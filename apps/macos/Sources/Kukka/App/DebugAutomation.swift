@@ -60,7 +60,9 @@ import KukkaCore
 ///                       panes, each drew its prompt), windows:<n> (n core windows, the
 ///                       hotkey panel's included), tabs:<n> (the focused pane's window has
 ///                       n tabs), log:<text> (a line of what notifications: writes contains
-///                       the text), logs:<n>:<text> (n such lines or more). A script that
+///                       the text), logs:<n>:<text> (n such lines or more), sheet:<text>
+///                       (a sheet on a window has a text that contains it), nosheet (no
+///                       window has a sheet). A script that
 ///                       starts with until: starts at once, not after the usual 1 s
 ///   snapshot:<path>     PNG of the key window (the app captures its own windows, so no
 ///                       Screen Recording permission is needed)
@@ -112,7 +114,8 @@ import KukkaCore
 ///   problem:<path>      the config banner: its text, whether each terminal window and the
 ///                       hotkey panel has it, the labels of its two buttons
 ///   bannerfix / bannermore  press the fix / second button of a terminal window's banner
-///   alert:<path>        the sheet that asks before a fix: its texts and buttons
+///   alert:<path>        the sheet of a window (the one that asks before a fix, a program
+///                       that did not start): its texts and buttons
 ///   alertpress:<title>  press that button of the sheet
 ///   problems:<path>     the rows of the Problems page (title | fix label)
 ///   problemfix:<n>      press the fix button of row n of the Problems page
@@ -255,6 +258,14 @@ enum DebugAutomation {
             let (n, text) = split(value)
             guard let n = Int(n) else { return nil }
             return { windows.attention.smokeLog.filter { $0.contains(text) }.count >= n }
+        case "nosheet":
+            return { NSApp.windows.allSatisfy { $0.attachedSheet == nil } }
+        case "sheet":
+            return {
+                NSApp.windows.lazy.compactMap(\.attachedSheet).contains { sheet in
+                    subviews(of: NSTextField.self, in: sheet).contains { $0.stringValue.contains(value) }
+                }
+            }
         default:
             return nil
         }

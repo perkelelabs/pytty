@@ -210,9 +210,10 @@ config. The Swift side mirrors it and does platform work only:
   editor, or answers with `OPEN_URL` or `OPEN_FILE` (the default application: `NSWorkspace`) or
   `SHOW_IN_FILE_MANAGER` (Finder). Finder opens a folder and selects a file
   (`activateFileViewerSelecting`). It also selects a package (an app), because to open it would
-  start it. `PROGRAM_FAILED` is a sheet on the window of the pane: a program or the editor did not
-  start, or ended with an error in the first 3 s (`open -a` with an app that is gone). Smoke runs
-  only log what would open or show.
+  start it. `PROGRAM_FAILED` is a sheet on the window of the pane ("Cannot start <program>: <reason>"): a
+  program or the editor did not start, or ended with an error in the first 3 s (`open -a` with an
+  app that is gone). A second failure waits until the first sheet is closed. Smoke runs only log
+  what would open or show; the sheet of a failure shows in them too, and is logged.
 - **Mouse.** Press/release/drag/move go to `kukka_app_mouse` (reporting, selection,
   focus-on-click); an `IGNORED` right click shows the context menu (core actions). Scrolling
   goes to `kukka_app_scroll` in lines (trackpad points divided by the cell height, wheel
@@ -348,7 +349,9 @@ config. The Swift side mirrors it and does platform work only:
   gives its command, another app `open -a <app>`, which gets the link at its end. A program of the
   list and an app also set "Open with": the program, or the program in a new window for a program
   of the terminal. When the kind of link changes, the list changes, and a program of the old list
-  goes away. Save is off while the program of the rule cannot be found.
+  goes away; a typed command stays (`ProgramChoice` in `KukkaModel`). Save is off while the
+  program of the rule cannot be found. An app is found in `/Applications` and in
+  `~/Applications`.
 - **Import from iTerm2** (`ITerm2ImportWindowController.swift`). On a launch without a
   config file, when iTerm2's settings exist (`kukka_iterm2_available`), a sheet on the first
   window asks "Import your iTerm2 profiles, colours, triggers and hotkey window?" with a
@@ -670,7 +673,8 @@ app exits with status 5 and logs the condition and the focused pane's screen: `p
 focused pane drew its first text, `text:<text>` its screen contains the text, `panes:<n>`
 n panes that each drew their prompt, `windows:<n>` n core windows with the hotkey panel,
 `tabs:<n>` the focused pane's window has n tabs, `log:<text>` / `logs:<n>:<text>` one or n
-lines of what `notifications:` writes contain the text; a script that starts with `until:`
+lines of what `notifications:` writes contain the text, `sheet:<text>` a sheet on a window
+has a text that contains it, `nosheet` no window has a sheet; a script that starts with `until:`
 starts at once instead of after 1 s), `snapshot:<png>`
 (the app captures its own window, no permission needed; in a busy VM the capture can show
 a frame older than the pane's last), `layout:<txt>` (core windows and
@@ -783,10 +787,13 @@ one, environment variables on Terminal and on a profile, and the automatic switc
 profile. In a sheet "Save" is the last
 button; the buttons of an `NSAlert` are in screen order (Cancel first).
 
-`scripts/checks-links.sh` (group `links`) checks what opens a link: Cmd-click on a folder, an app, a
-link to an app, a file of a rule and a file without a rule, the message for a program that does
-not start, and the Open Links page (add, another kind of link, a program that is missing, an app
-that the user chose, remove).
+`scripts/checks-links.sh` (group `links`) checks what opens a link: Cmd-click on a folder (Finder
+opens it), an app and a link to an app (Finder selects them, the app does not start), a file of a
+"File manager" rule, a file of a "System Default" rule, three programs that do not start (a
+rule's program that is missing, `links.editor = "nosuch"`, `open -a "No Such App"`) with their
+sheets, and two failures that come while no sheet is shown, whose sheets show one after the other. On the Open Links page: add, another kind of link (the list changes, a
+program of the old list goes, a typed command stays), a program that is missing, an app that the
+user chose (the sheet keeps its values), remove.
 
 `scripts/checks-round2.sh` (group `round2`) checks the settings round 2: the list rows, the Profiles tab with its sheets and Reset, "Manage
 Profiles…", the profile menus and items, the window size with timestamps, a command that

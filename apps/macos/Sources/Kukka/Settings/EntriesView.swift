@@ -1,5 +1,6 @@
 import AppKit
 import KukkaCore
+import KukkaModel
 import SwiftUI
 
 /// The Triggers, Link Rules and Open Links pages: the entries of the list as rows (title and
@@ -271,8 +272,7 @@ private struct LinkProgramField: View {
             }
         ) { Text(title) }
         .onChange(of: kind, initial: true) { old, new in
-            // A program of the list for another kind of link does not fit.
-            if old != new, programs.contains(where: { $0.command == command }) { command = nil }
+            if old != new { command = ProgramChoice.afterKindChange(command, oldPrograms: programs.map(\.command)) }
             programs = Core.installedLinkPrograms(new)
         }
     }

@@ -4,17 +4,27 @@
 # helpers (save, save_enabled, after) these checks use.
 # shellcheck shell=bash
 
-# --- Cmd-click: a folder, an app, a file of a rule, a program that does not start ------------
-# Each line of the pane is a path: the steps click the first row of the screen (the view is
-# flipped, and the padding is 6 points).
+# --- Cmd-click: a folder, an app, a file of a rule, programs that do not start --------------
+# Each line of the pane is a path or an address: the steps click the first row of the screen
+# (the view is flipped, and the padding is 6 points). A program that does not start gives a sheet
+# on the window, which takes no click until it is closed. late.sh ends with an error after 1 s,
+# the first run with 3, the next with 4: two clicks 0.3 s apart (each step that changes something
+# lets it settle 0.3 s) give two failures while no sheet is shown, and the second sheet waits for
+# the first.
 check links link-events
 check_link_events() {
   local dir
   dir=$(mktemp -d /tmp/kukka-links-XXXXXX) # short: a path must fit in one row
   mkdir "$dir/folder" "$dir/Some.app"
   ln -s Some.app "$dir/link"
-  touch "$dir/a.sel" "$dir/a.bad" "$dir/a.txt"
-  cat > "$KUKKA_CONFIG" <<'TOML'
+  touch "$dir/a.sel" "$dir/a.def" "$dir/a.bad" "$dir/a.txt"
+  # shellcheck disable=SC2016 # $0 is for late.sh
+  printf '#!/bin/sh\nsleep 1\n[ -e "$0.ran" ] && exit 4\ntouch "$0.ran"\nexit 3\n' > "$dir/late.sh"
+  chmod +x "$dir/late.sh"
+  cat > "$KUKKA_CONFIG" <<TOML
+[links]
+editor = "nosuch"
+
 [[links.open]]
 kind = "file"
 pattern = "*.sel"
@@ -22,34 +32,70 @@ open = "file_manager"
 
 [[links.open]]
 kind = "file"
+pattern = "*.def"
+open = "system"
+
+[[links.open]]
+kind = "file"
 pattern = "*.bad"
 program = "/no/such/viewer {path}"
+
+[[links.open]]
+kind = "web"
+pattern = "https://nosuch.example/*"
+program = 'open -a "No Such App" {url}'
+
+[[links.open]]
+kind = "web"
+pattern = "https://late.example/*"
+program = "$dir/late.sh {url}"
 TOML
+  # One link on the screen, Cmd-clicked.
+  show_and_click() {
+    # The arithmetic: the text is on the screen only when the command ran.
+    echo "type:clear; echo $1; echo $2-\$((40+2))"
+    echo "enter"
+    echo "until:text:$2-42"
+    echo "cmdclick:40,12"
+  }
   {
     echo "until:prompt"
-    for name in folder Some.app link a.sel a.bad a.txt; do
-      # The arithmetic: the text is on the screen only when the command ran.
-      echo "type:clear; echo $dir/$name; echo $name-\$((40+2))"
-      echo "enter"
-      echo "until:text:$name-42"
-      echo "cmdclick:40,12"
-      case $name in
-        a.bad) echo "until:log:Cannot start" ;;
-        *) echo "until:log:$dir/$name" ;;
-      esac
+    local name
+    for name in folder Some.app link a.sel a.def; do
+      show_and_click "$dir/$name" "${name//[^a-z]/}"
+      echo "until:log:$dir/$name"
     done
+    # A rule's program, links.editor, open -a: a sheet each, closed before the next click.
+    local n=0 link program
+    for name in "$dir/a.bad=/no/such/viewer" "$dir/a.txt=nosuch" "https://nosuch.example/x=open"; do
+      link=${name%%=*} program=${name#*=} n=$((n + 1))
+      show_and_click "$link" "fail$n"
+      echo "until:sheet:Cannot start $program:"
+      echo "alert:$tmp/links-sheet$n.txt"
+      echo "alertpress:OK"
+      echo "until:nosheet"
+    done
+    show_and_click https://late.example/x late
+    echo "cmdclick:40,12"
+    echo "until:sheet:exit status 3"
+    echo "alert:$tmp/links-late1.txt"
+    echo "alertpress:OK"
+    echo "until:sheet:exit status 4"
+    echo "alert:$tmp/links-late2.txt"
+    echo "alertpress:OK"
     echo "notifications:$tmp/links-log.txt"
     echo "quit"
   } | "$here/smoke.sh" -
   rm -rf "$dir"
   local line
   for line in "open in Finder $dir/folder" "select in Finder $dir/Some.app" "select in Finder $dir/link" \
-    "select in Finder $dir/a.sel" "open file://$dir/a.txt"; do
+    "select in Finder $dir/a.sel" "open file://$dir/a.def"; do
     grep -qxF "$line" "$tmp/links-log.txt" || fail "links: no \"$line\": $(cat "$tmp/links-log.txt")"
   done
-  grep -q '^Cannot start /no/such/viewer: .' "$tmp/links-log.txt" \
-    || fail "links: no message for a program that does not start: $(cat "$tmp/links-log.txt")"
-  echo "checks: links to a folder, an app, files, and a program that does not start ok"
+  ! grep -q "^open file://$dir/a.txt" "$tmp/links-log.txt" || fail "links: a text file went to the default app, not to links.editor"
+  # The texts of the sheets (the until: steps waited for each).
+  cat "$tmp"/links-sheet[123].txt "$tmp/links-late1.txt" "$tmp/links-late2.txt" | sed -n 's/^texts: /checks: sheet: /p'
+  echo "checks: links to a folder, an app, files, three programs that do not start, two sheets in a row ok"
 }
 
 # --- Open Links: programs of the list, another kind, a missing program, a chosen app ----------
@@ -75,6 +121,10 @@ o1() {
   ui set 2 'nosuch {url}'
   texts > "$tmp/o-missing.txt"
   if save_enabled; then echo on; else echo off; fi > "$tmp/o-missing-save.txt"
+  ui set 1 'https://example.com/*'
+  ui pick 0 Image  # a typed command stays with another kind of link
+  axs > "$tmp/o-typed.txt"
+  ui pick 0 'Web address'
   ui pick 1 'Program in a new window'
   ui press "$(after AXButton 'Program: starts a program')"  # Choose… (openpanel:)
   texts > "$tmp/o-app.txt"
@@ -107,8 +157,11 @@ STEPS
     || fail "open links: less: $(cat "$tmp/o-less.toml")"
   grep -q 'Cannot find the program .*nosuch' "$tmp/o-missing.txt" || fail "open links: no problem text for a missing program: $(cat "$tmp/o-missing.txt")"
   [[ $(cat "$tmp/o-missing-save.txt") == off ]] || fail "open links: Save is on for a missing program"
+  grep -q '^AXTextField | 2 | nosuch {url} ' "$tmp/o-typed.txt" || fail "open links: another kind took the typed command: $(cat "$tmp/o-typed.txt")"
   grep -qxF 'program = "open -a /System/Applications/TextEdit.app"' "$tmp/o-app.toml" \
     && [[ $(grep -c '^open = "window"' "$tmp/o-app.toml") == 1 ]] || fail "open links: a chosen app: $(cat "$tmp/o-app.toml")"
+  # The sheet keeps what was typed before "Choose…".
+  grep -qxF 'pattern = "https://example.com/*"' "$tmp/o-app.toml" || fail "open links: Choose lost the pattern: $(cat "$tmp/o-app.toml")"
   ! grep -q less "$tmp/o-removed.toml" && grep -q TextEdit "$tmp/o-removed.toml" || fail "open links: remove: $(cat "$tmp/o-removed.toml")"
   echo "checks: open links add, kind, missing program, chosen app, remove ok"
 }

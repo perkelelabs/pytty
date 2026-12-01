@@ -498,16 +498,16 @@ final class TerminalWindows: CoreDelegate {
         }
     }
 
-    /// The program of a link or the editor did not start: a sheet on the window of the pane.
+    /// The program of a link or the editor did not start: a sheet on the window of the pane (a
+    /// second one waits for the first). A smoke run also logs it, and shows no modal alert.
     private func showProgramFailed(_ program: String, _ error: String, in window: NSWindow?) {
         let alert = NSAlert()
         alert.messageText = "Cannot start \(program): \(error)"
         alert.alertStyle = .warning
-        if FocusPolicy.isSmokeTest {
-            attention.smokeLog.append(alert.messageText)
-        } else if let window {
+        if FocusPolicy.isSmokeTest { attention.smokeLog.append(alert.messageText) }
+        if let window {
             alert.beginSheetModal(for: window)
-        } else {
+        } else if !FocusPolicy.isSmokeTest {
             alert.runModal()
         }
     }

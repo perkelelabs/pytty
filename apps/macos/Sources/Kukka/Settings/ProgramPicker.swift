@@ -1,4 +1,5 @@
 import AppKit
+import KukkaModel
 import SwiftUI
 
 /// The control for a command, of `links.editor` (`EditorRow`) and of a rule of Open Links
@@ -23,20 +24,15 @@ struct ProgramPicker<Label: View>: View {
     let choose: (String) -> Void
     @ViewBuilder let label: () -> Label
 
-    /// The tag of Custom Command: never a command, which cannot hold a NUL.
-    private static var customTag: String { "\u{0}custom" }
-
-    private var isKnown: Bool { command.isEmpty || programs.contains { $0.command == command } }
-
     var body: some View {
         let selection = Binding<String>(
-            get: { custom || !isKnown ? Self.customTag : command },
-            set: { if $0 == Self.customTag { custom = true } else { select($0) } })
+            get: { ProgramChoice.selection(command: command, programs: programs.map(\.command), custom: custom) },
+            set: { if $0 == ProgramChoice.customTag { custom = true } else { select($0) } })
         VStack(alignment: .leading, spacing: 4) {
             Picker(selection: selection) {
                 Text(emptyTitle).tag("")
                 ForEach(programs, id: \.command) { Text($0.name).tag($0.command) }
-                Text("Custom Command").tag(Self.customTag)
+                Text("Custom Command").tag(ProgramChoice.customTag)
             } label: { label() }
             HStack {
                 if selection.wrappedValue.isEmpty {
