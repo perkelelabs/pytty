@@ -170,7 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case KUKKA_UI_PREFERENCES: settings.show()
         case KUKKA_UI_SHORTCUTS:
             settings.show()
-            settings.select(section: SettingsWindowController.shortcutsTab)
+            settings.select(section: SettingsWindowController.shortcutsPage)
         case KUKKA_UI_FIND_GLOBALLY: windows.globalFind.show()
         case KUKKA_UI_IMPORT_SETTINGS: iTerm2Import.show()
         case KUKKA_UI_COMMAND_PALETTE: palette.show(over: NSApp.keyWindow ?? NSApp.mainWindow)
@@ -191,7 +191,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// "Show Problems" of the config banner: the Settings on the Problems page.
     func showProblems() {
         settings.show()
-        settings.select(section: SettingsWindowController.problemsTab)
+        settings.select(section: SettingsWindowController.problemsPage)
     }
 
     // MARK: Actions when no terminal is focused

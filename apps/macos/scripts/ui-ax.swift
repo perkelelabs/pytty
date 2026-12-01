@@ -11,7 +11,16 @@
 //   ui-ax items <popup index>      the items of a pop-up button, separated by commas
 //   ui-ax pick <popup index> <item>    choose an item of a pop-up button
 //   ui-ax toggle <switch index>    AXPress of a switch
-// The window is the one with a toolbar; a sheet on it is searched instead when there is one.
+//   ui-ax pages                    one line for each page the window navigates to (a sidebar row
+//                                  or a toolbar item): page | name | reachable, or
+//                                  page | name | hidden | why. Reachable: the item has an
+//                                  element (a toolbar item in the overflow menu has none) and
+//                                  lies inside the window and the visible part of its scroll
+//                                  view. (No hit test: smoke runs' windows ignore the mouse, so
+//                                  one lands on the menu bar or the desktop.)
+// The window is the Settings window (AX identifier "kukka-settings"; else the one with a
+// toolbar); a sheet on it is searched instead when there is one. The controls are counted
+// without the sidebar (AX identifier "settings-sidebar"), so its rows do not move the indexes.
 // Every run first waits (10 s max) for that window and for its tree to hold still. An action
 // returns once the window showed its effect: the tree changed and held still again (the
 // Settings write the config file while they handle the action, so it is written by then).
@@ -58,7 +67,11 @@ struct Node {
     let enabled: String
 }
 
-let fetched = [kAXRoleAttribute, kAXValueAttribute, kAXPlaceholderValueAttribute, kAXEnabledAttribute, kAXChildrenAttribute]
+let fetched = [kAXRoleAttribute, kAXValueAttribute, kAXPlaceholderValueAttribute, kAXEnabledAttribute, kAXChildrenAttribute,
+               kAXIdentifierAttribute]
+/// The page list of the Settings window, which no check counts controls in.
+let sidebarID = "settings-sidebar"
+let settingsID = "kukka-settings"
 
 /// The descendants of `root` in the order of System Events' `entire contents`: depth first,
 /// each element before its children.
@@ -67,7 +80,7 @@ func tree(_ root: AXUIElement) -> [Node] {
     func walk(_ element: AXUIElement) {
         var values: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(element, fetched as CFArray, [], &values) == .success,
-              let list = values as? [AnyObject], list.count == fetched.count else { return }
+              let list = values as? [AnyObject], list.count == fetched.count, text(list[5]) != sidebarID else { return }
         out.append(Node(element: element, role: text(list[0]), value: text(list[1]), placeholder: text(list[2]),
                         enabled: text(list[3])))
         for child in (list[4] as? [AXUIElement]) ?? [] { walk(child) }
@@ -96,11 +109,22 @@ func dump(_ nodes: [Node]) -> String {
     }.joined()
 }
 
-/// The Settings window (the one with a toolbar), or the sheet on it.
+func application() -> AXUIElement? {
+    NSWorkspace.shared.runningApplications.first { $0.localizedName == "Kukka" }
+        .map { AXUIElementCreateApplication($0.processIdentifier) }
+}
+
+/// The Settings window: by its identifier, else (older builds) the one with a toolbar.
+func settingsWindow() -> AXUIElement? {
+    guard let app = application() else { return nil }
+    let windows = (attribute(app, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+    return windows.first { text(attribute($0, kAXIdentifierAttribute)) == settingsID }
+        ?? windows.first { children($0).contains { role($0) == "AXToolbar" } }
+}
+
+/// The Settings window, or the sheet on it.
 func root() -> AXUIElement? {
-    guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == "Kukka" }) else { return nil }
-    let windows = (attribute(AXUIElementCreateApplication(app.processIdentifier), kAXWindowsAttribute) as? [AXUIElement]) ?? []
-    guard let window = windows.first(where: { children($0).contains { role($0) == "AXToolbar" } }) else { return nil }
+    guard let window = settingsWindow() else { return nil }
     return children(window).first { role($0) == "AXSheet" } ?? window
 }
 
@@ -125,12 +149,58 @@ func settled(changedFrom before: String? = nil, timeout: Double) -> (AXUIElement
     return nil
 }
 
+func frame(_ element: AXUIElement) -> CGRect? {
+    guard let p = attribute(element, kAXPositionAttribute), let s = attribute(element, kAXSizeAttribute) else { return nil }
+    var origin = CGPoint.zero, size = CGSize.zero
+    guard AXValueGetValue(p as! AXValue, .cgPoint, &origin), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
+    return CGRect(origin: origin, size: size)
+}
+
+/// The name of a navigation item: its first static text (a sidebar row), else its title or
+/// description (a toolbar item).
+func name(_ element: AXUIElement) -> String {
+    func label(_ element: AXUIElement) -> String? {
+        if role(element) == "AXStaticText" { return text(attribute(element, kAXValueAttribute)) }
+        return children(element).lazy.compactMap(label).first
+    }
+    if let value = label(element) { return value }
+    return [kAXTitleAttribute, kAXDescriptionAttribute].lazy.map { text(attribute(element, $0)) }.first { !$0.isEmpty } ?? ""
+}
+
+/// Each page the Settings window navigates to: the rows of its sidebar, or the items of its
+/// toolbar (older builds; an item in the overflow menu has no element there).
+func pages() -> String {
+    guard let window = settingsWindow(), let bounds = frame(window) else { fail("no Settings window") }
+    var out = ""
+    func visit(_ element: AXUIElement, clip: CGRect, inNav: Bool) {
+        let r = role(element)
+        var clip = clip
+        if r == "AXScrollView", let f = frame(element) { clip = clip.intersection(f) }
+        let nav = inNav || r == "AXToolbar" || text(attribute(element, kAXIdentifierAttribute)) == sidebarID
+        let item = nav && (r == "AXRow" || (r != "AXToolbar" && ["AXButton", "AXRadioButton", "AXCheckBox"].contains(r)))
+        if item {
+            let label = name(element)
+            let f = frame(element) ?? .null
+            let why = f.isEmpty ? "no frame" : !clip.contains(f) ? "at \(f), outside \(clip)" : nil
+            out += "page | \(label) | " + (why.map { "hidden | \($0)" } ?? "reachable") + "\n"
+            return
+        }
+        for child in children(element) { visit(child, clip: clip, inNav: nav) }
+    }
+    visit(window, clip: bounds, inNav: false)
+    return out
+}
+
 let argv = CommandLine.arguments.dropFirst().map { $0 }
-guard let verb = argv.first else { fail("usage: ui-ax dump | press|toggle|items <index> | type|set|pick <index> <text>") }
+guard let verb = argv.first else { fail("usage: ui-ax dump | pages | press|toggle|items <index> | type|set|pick <index> <text>") }
 guard AXIsProcessTrusted() else { fail("not trusted for accessibility (System Settings > Privacy & Security > Accessibility)") }
 guard let (page, nodes) = settled(timeout: 10) else { fail("no Settings window, or it never held still") }
 if verb == "dump" {
     print(dump(nodes), terminator: "")
+    exit(0)
+}
+if verb == "pages" {
+    print(pages(), terminator: "")
     exit(0)
 }
 

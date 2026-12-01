@@ -283,9 +283,21 @@ config. The Swift side mirrors it and does platform work only:
   screen) the bar has `alphaValue` 0.35; it is checked after a search update, a new query,
   each placement and each frame of the pane (`outputDidChange`: every scroll, whatever its
   source, marks the pane dirty).
-- **Settings** (`Settings/`). cmd+, opens a native preferences window: one toolbar tab per
+- **Settings** (`Settings/`). cmd+, opens a native settings window laid out like System
+  Settings (`SettingsWindowController.swift`): an `NSSplitViewController` with a full-height
+  source-list sidebar (an SF Symbol and the name of each page; arrow keys move through it) and
+  the selected page on the right; the window title, in the unified toolbar over the page, is
+  the page's name (issue 25: the split controller carries it too, or the window says
+  "Untitled"). Every page has a row that shows at the default size: 760 pt wide (a 520 pt page
+  beside the sidebar) and as tall as the rows need (26 pt each, one spare for Problems), at
+  most the screen's height; minimum 720x420, where the sidebar scrolls. The toolbar tabs of the first version showed 8 of the 22 pages at their 600 pt
+  width and hid the rest behind the overflow chevron (check `settings-pages`). A page's controller lives as
+  long as the window, so it keeps its state; the window keeps the selected page when it is
+  closed and opened again, and `select(section:)` (deep links, `showProfiles`, `showSection`,
+  the `settings:<id>` step) selects a row. A page per
   config section (General, Font, Window, Terminal, Profiles, Theme, Hotkey Window,
-  Notifications, Clipboard; `colors`, `dark_colors` and `light_colors` have no tab: the rule is
+  Notifications, Clipboard, Links, Badge, Background Image, Startup, Session Restore, Shell
+  Integration, Images; `colors`, `dark_colors` and `light_colors` have no page: the rule is
   `ConfigOption.isColorOverride`, from `kukka_config_is_color_override_section`), each a grouped SwiftUI form generated from the core's schema
   (`kukka_app_config_options`: key, title, help, kind, range, choices, default, value, note,
   missing). Controls follow the kind: switch, stepper or slider (ranges up to 1), picker
@@ -306,14 +318,14 @@ config. The Swift side mirrors it and does platform work only:
   choices: "None", the profiles of the file, and a name that no profile has as
   "(Missing)", which writes nothing. Below it the core's note (when there is no profile or
   the profile is missing, red for a missing one) and "Manage Profiles…", which selects the
-  Profiles tab. The Profiles tab (`ProfilesView.swift`) is the one place where profiles are
+  Profiles page. The Profiles page (`ProfilesView.swift`) is the one place where profiles are
   made: `kukka_profiles_description`, a picker of the profiles (`kukka_app_profiles`, with
   what uses each), "New Profile…", "Rename…" and "Duplicate…" (a sheet that checks the name
   with `kukka_app_check_profile_name` at each key press) and "Delete…" (an alert with
   `kukka_app_profile_delete_text`). Then the fields of the selected profile
   (`kukka_app_profile_options`) by group, each with the row of its kind (`OptionRow`) and
   "Reset" when the profile sets it; an empty text field shows "Not set: <general value>".
-  The colours of the three override sections are no rows. The Theme tab, and the Profiles tab
+  The colours of the three override sections are no rows. The Theme page, and the Profiles page
   for the `colors` of the profile, end with a "Colors Set in config.toml" section
   (`ColorOverridesSection`, from `SettingsModel.colorOverrides` and `profileColorOverrides`):
   the colours that the file sets (value not the default), each with a "Remove" button that
@@ -324,16 +336,16 @@ config. The Swift side mirrors it and does platform work only:
   host, user, directory and program field, written through `kukka_app_set_profile_rules`
   when a field is submitted or a rule removed; a rule with no field is not written; each rule
   has its own field titles, "Rule 1 host").
-  The last four tabs are Triggers, Link Rules and Open Links (`EntriesView.swift`: rows from
+  The last four pages are Triggers, Link Rules and Open Links (`EntriesView.swift`: rows from
   `kukka_app_entries` with Move Up, Move Down, Edit and Remove; Remove asks with an
   `NSAlert` sheet; a sheet edits an entry with a control per `kukka_entry_fields` field, the
   profile picker says `empty_label`, a field hidden by `only_when` is passed as NULL, the
   problems come from `kukka_app_check_entry` at each change and Save is off while there is
-  one; `links.rules` and `links.open` have no row on the Links tab, and a problem about them leads
-  to their tab) and Keyboard Shortcuts (`ShortcutsEditorView.swift`, `kukka_app_shortcuts`: all
+  one; `links.rules` and `links.open` have no row on the Links page, and a problem about them leads
+  to their page) and Keyboard Shortcuts (`ShortcutsEditorView.swift`, `kukka_app_shortcuts`: all
   shortcuts of an action, a Remove button each, an "Add Shortcut" recorder that asks before it
   takes a shortcut from another action (`kukka_app_shortcut_owner`), "Revert"). It replaces the
-  read-only shortcuts window: `show_shortcuts` opens this tab. Every change goes
+  read-only shortcuts window: `show_shortcuts` opens this page. Every change goes
   through `kukka_app_set_config` (validated, comments kept, applied at once); a rejected
   value shows the core's message under the option. Writing a value that is already in effect
   is skipped, so opening Settings never touches the file. "Open Config File" uses the
@@ -380,7 +392,7 @@ config. The Swift side mirrors it and does platform work only:
   asks first with an `NSAlert` (`ConfigProblemFix`: Cancel is the default button, the accept
   button is destructive). The core writes only when the file still has the same entry; else
   the alert "Could not fix the problem" shows its message. A syntax error has no fix button.
-  The Settings window has the page "Problems (N)" first (`ProblemsView`), only while
+  The Settings window has the page "Problems (N)" first in the sidebar (`ProblemsView`), only while
   problems exist: a row has the title, the line, the fix button and, for a problem about an
   option, a button that leads to its row (the page of the section, scrolled to the row; for
   `profiles.<name>.<field>` the Profiles page of that profile), and "Open Configuration".
@@ -712,7 +724,7 @@ banner state: text, the banner in each terminal window and in the hotkey panel, 
 (into `KUKKA_CONFIG`), `options:<txt>` (what the Settings window shows: its tabs, the hotkey
 problem, the installed editors, and the value, choices and note of each option of the
 selected tab; `settings:` with no section selects General), `record:<shortcut>` (click the
-Settings tab's shortcut recorder and press the keys; `record:escape`, `record:backspace`),
+Settings page's shortcut recorder and press the keys; `record:escape`, `record:backspace`),
 `pick:<title>` (choose that item of a Settings pop-up through its open menu),
 `appearance:dark` / `appearance:light` (the app's appearance; empty: the system's),
 `field:<text>` (type into the tab's first editable field and press Return),
@@ -765,7 +777,7 @@ menu after the first press; with the window's check for held shortcuts removed e
 sends Select Tab 2 again.
 
 Each check is a function `check_<name>`, registered with `check <group> <name> [<needs>]` in
-the order of the full run. `vm.sh checks` runs all of them (68 checks; on 2026-12-01
+the order of the full run. `vm.sh checks` runs all of them (73 checks; all passed in 398 s on 2026-12-01; earlier that day
 the 67 other than `close-under-output`, which failed on `main` too, passed in 360 s, the group
 `links` in 30 s; 66 checks in 374 s on 2026-11-30, 633 s the day before: the `editors` and `round2` groups took 2 min together,
 7 min while System Events walked the accessibility tree);
@@ -811,7 +823,10 @@ buttons have no names in the accessibility tree), so `scripts/ui-ax.swift` (a co
 tool that `vm.sh` builds on the host and copies to the guest, like `vm-display.swift`; a host
 run of `checks.sh` builds it itself) presses and types in them through the accessibility API
 (`dump`, `press`, `type`, `set`, `toggle`, `items`, `pick`, counted by place among the controls
-of one role); AXPress and AXConfirm do not take the keyboard focus. It fetches a page's tree in
+of one role, without the sidebar's rows; `pages` lists each sidebar row or toolbar item and
+whether it lies inside the window and the visible part of its scroll view, for `settings-pages`
+(no hit test: the windows of smoke runs ignore the mouse); it finds the window by its
+accessibility identifier `kukka-settings`); AXPress and AXConfirm do not take the keyboard focus. It fetches a page's tree in
 one pass (each element's attributes in one request, a page in about 0.2 s, where System Events
 took 2 to 9 s), waits (10 s at most) for the Settings window and for its tree to hold still,
 and returns from an action once the window shows its effect: the tree changed and held still

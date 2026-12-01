@@ -1096,6 +1096,28 @@ STEPS
   echo "checks: Settings window titles ok"
 }
 
+# Every page of the Settings window can be chosen at a glance at its default size: each page
+# (Problems too) has a navigation item that lies inside the window and the visible part of its
+# list (ui-ax pages).
+# The toolbar tabs of the first window showed 8 of the 22 pages at its default width and hid
+# the rest (Notifications to Keyboard Shortcuts) behind the overflow chevron.
+check main settings-pages
+check_settings_pages() {
+  # Two problems: the Problems page is shown too.
+  printf '[window]\ncolumns = "wide"\nopacity = "high"\n' > "$KUKKA_CONFIG"
+  drive sh -c "'$ui_tool' pages > '$tmp/pages.txt'"
+  settings_run ''
+  local tabs missing='' page
+  tabs=$(sed -n 's/^tabs: //p' "$tmp/last-options.txt")
+  [[ $tabs == Problems* ]] || fail "settings-pages: no Problems page: $tabs"
+  while IFS= read -r page; do
+    grep -qxF "page | $page | reachable" "$tmp/pages.txt" || missing+="$page; "
+  done < <(tr ',' '\n' <<<"$tabs" | sed 's/^ *//')
+  [[ -z $missing ]] || fail "settings-pages: not reachable at the default size: $missing(the driver saw: $(paste -sd ";" "$tmp/pages.txt"))"
+  : > "$KUKKA_CONFIG"
+  echo "checks: Settings pages reachable ok"
+}
+
 # The About panel shows the version that `kukka --version`, `kukka status` and the app line of
 # `kukka doctor` show, without the build number of Info.plist (issue 32).
 check main about-version
@@ -1122,7 +1144,7 @@ STEPS
   echo "checks: About panel, kukka --version, status and doctor show $version"
 }
 
-# `snapshot:` writes a PNG of the terminal window and of the Settings window (600 points
+# `snapshot:` writes a PNG of the terminal window and of the Settings window (760 points
 # wide) without the Screen Recording permission (ScreenCaptureKit, issue 25).
 check main snapshot
 check_snapshot() {
@@ -1140,7 +1162,7 @@ STEPS
     [[ -s $png ]] || fail "snapshot: no $(basename "$png")"
   done
   width=$(sips -g pixelWidth "$tmp/snap-settings.png" | awk '/pixelWidth/ { print $2 }')
-  ((width == 600 || width == 1200)) || fail "snapshot: the Settings window is $width pixels wide"
+  ((width == 760 || width == 1520)) || fail "snapshot: the Settings window is $width pixels wide"
   echo "checks: snapshots of the terminal and the Settings window ok"
 }
 

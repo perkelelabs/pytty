@@ -127,11 +127,11 @@ import ScreenCaptureKit
 ///   alertpress:<title>  press that button of the sheet
 ///   problems:<path>     the rows of the Problems page (title | fix label)
 ///   problemfix:<n>      press the fix button of row n of the Problems page
-///   record:<shortcut>   click the shortcut recorder of the Settings tab shown and press the
+///   record:<shortcut>   click the shortcut recorder of the Settings page shown and press the
 ///                       keys (record:alt+a; record:escape cancels, record:backspace clears)
 ///   pick:<title>        choose the item with that title in the first pop-up button of the
-///                       Settings tab shown that has it (pick:Vim), through its open menu
-///   field:<text>        type text into the first editable field of the Settings tab shown
+///                       Settings page shown that has it (pick:Vim), through its open menu
+///   field:<text>        type text into the first editable field of the Settings page shown
 ///                       and press Return (field:nosuch {path})
 ///   choose:<path>       click the button right of that field ("Choose…" of the editor); the
 ///                       Open panel is skipped and returns the path
@@ -731,15 +731,13 @@ enum DebugAutomation {
             }
             snapshotOverride = controller.window
         case "options":
-            // What the Settings window shows: its tabs, and the selected tab's options as
+            // What the Settings window shows: its pages, and the selected page's options as
             // their rows get them.
             let settings = AppDelegate.shared.settingsWindow
-            let tabs = settings.window?.contentViewController as? NSTabViewController
             let model = settings.model
-            let index = tabs?.selectedTabViewItemIndex ?? -1
-            // The identifier of a tab is its section's key ("profiles" for Profiles).
-            let selected = tabs.flatMap { $0.tabViewItems.indices.contains(index) ? $0.tabViewItems[index].identifier as? String : nil }
-            var out = "tabs: \((tabs?.tabViewItems ?? []).map(\.label).joined(separator: ", "))\n"
+            // The identifier of a page is its section's key ("profiles" for Profiles).
+            let selected = settings.selectedPage
+            var out = "tabs: \(settings.pageTitles.joined(separator: ", "))\n"
                 + "hotkey problem: \(model.hotkeyProblem ?? "nil")\n"
                 + "editors: \(Core.installedEditors().map { $0.name ?? $0.command }.joined(separator: ", "))\n"
             var options = model.sections.first { $0.id == (selected ?? "") }?.options ?? []
@@ -857,7 +855,7 @@ enum DebugAutomation {
     /// `openpanel:`).
     static var chosenFile: URL?
 
-    /// The first editable text field of a window (the Settings tab shown).
+    /// The first editable text field of a window (the Settings page shown).
     private static func editableField(in window: NSWindow) -> NSTextField? {
         subviews(of: NSTextField.self, in: window).first { $0.isEditable && !$0.isHidden }
     }

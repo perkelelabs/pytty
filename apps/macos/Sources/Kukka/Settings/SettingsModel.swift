@@ -60,8 +60,8 @@ final class SettingsModel {
     static let fileOnlySections: Set<String> = ["profiles", "keybindings"]
     /// Options that a page of its own edits, with its tab: no row in their section.
     static let optionTabs = [
-        "links.rules": SettingsWindowController.linkRulesTab,
-        "links.open": SettingsWindowController.openLinksTab,
+        "links.rules": SettingsWindowController.linkRulesPage,
+        "links.open": SettingsWindowController.openLinksPage,
     ]
 
     init(core: Core) {

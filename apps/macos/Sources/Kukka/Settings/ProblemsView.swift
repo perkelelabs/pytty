@@ -4,7 +4,7 @@ import SwiftUI
 /// The Problems page: each problem of the config file in the words of the banner, where it
 /// is, and the button of its fix (the core decides both). A problem about an option leads
 /// to the row of that option. The page is first in the Settings, only while the file has
-/// problems (`SettingsWindowController.syncProblemsTab`).
+/// problems (`SettingsWindowController.syncProblemsPage`).
 struct ProblemsView: View {
     let model: SettingsModel
 
