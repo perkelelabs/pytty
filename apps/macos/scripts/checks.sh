@@ -1096,6 +1096,32 @@ STEPS
   echo "checks: Settings window titles ok"
 }
 
+# The About panel shows the version that `kukka --version`, `kukka status` and the app line of
+# `kukka doctor` show, without the build number of Info.plist (issue 32).
+check main about-version
+check_about_version() {
+  local cli=${KUKKA_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/Kukka.app}/Contents/Resources/bin/kukka
+  local version
+  version=$("$cli" --version)
+  version=${version#kukka }
+  [[ $version =~ ^(git-[0-9a-f]{10}(-dirty)?|[0-9]+\.[0-9]+\.[0-9]+)$ ]] || fail "kukka --version: $version"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+menuitem:Kukka>About Kukka
+texts:$tmp/about.txt
+type:clear; '$cli' status > '$tmp/status.txt'; '$cli' doctor > '$tmp/doctor.txt'; echo "cli-""done"
+enter
+until:text:cli-done
+quit
+STEPS
+  grep -A3 '^window NSPanel ' "$tmp/about.txt" | grep -qx "text \"$version\"" \
+    || fail "the About panel does not show $version: $(cat "$tmp/about.txt")"
+  grep -qw -- "$version" "$tmp/status.txt" || fail "kukka status does not show $version: $(cat "$tmp/status.txt")"
+  grep 'app' "$tmp/doctor.txt" | grep -q "kukka $version answers" \
+    || fail "the app line of kukka doctor does not show $version: $(cat "$tmp/doctor.txt")"
+  echo "checks: About panel, kukka --version, status and doctor show $version"
+}
+
 # `snapshot:` writes a PNG of the terminal window and of the Settings window (600 points
 # wide) without the Screen Recording permission (ScreenCaptureKit, issue 25).
 check main snapshot

@@ -72,6 +72,8 @@ import ScreenCaptureKit
 ///   screens:<path>      stop recording and write it: per frame "pane <n> frame <ns>" (when it
 ///                       was presented), then a "|<text>" line per row (what the pane showed)
 ///   windows:<path>      every window AppKit still has: address, class, visible, controller
+///   texts:<path>        the text fields of each visible window: a "window <class> title <t>"
+///                       line, then a "text <value>" line per field (the About panel)
 ///   ax:<path>           the focused pane's accessibility attributes (what VoiceOver reads)
 ///   searches:<path>     every pane with a search (Find or Find in All Panes) and its matches
 ///   waitfile:<path>     pause until the file exists (e.g. a shell command finished), 300 s max
@@ -564,6 +566,16 @@ enum DebugAutomation {
             let out = NSApp.windows.map { w in
                 "\(Unmanaged.passUnretained(w).toOpaque()) \(Swift.type(of: w)) visible \(w.isVisible)"
                     + " controller \(w.windowController.map { "\(Swift.type(of: $0))" } ?? "-") title \(w.title.debugDescription)"
+            }.joined(separator: "\n")
+            try? (out + "\n").write(toFile: arg, atomically: true, encoding: .utf8)
+        case "texts":
+            func fields(_ view: NSView) -> [String] {
+                ((view as? NSTextField).map { ["text \($0.stringValue.debugDescription)"] } ?? [])
+                    + view.subviews.flatMap(fields)
+            }
+            let out = NSApp.windows.filter(\.isVisible).map { w in
+                (["window \(Swift.type(of: w)) title \(w.title.debugDescription)"]
+                    + (w.contentView.map(fields) ?? [])).joined(separator: "\n")
             }.joined(separator: "\n")
             try? (out + "\n").write(toFile: arg, atomically: true, encoding: .utf8)
         case "searches":

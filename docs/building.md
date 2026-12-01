@@ -98,7 +98,9 @@ to the command and the table in step 1.
 ## Version
 
 kukka shows one of these versions to people: in `kukka --version`, `kukka status`,
-`kukka doctor`, the About dialog (macOS, Linux) and, for a Flatpak, `flatpak info`:
+`kukka doctor`, the About dialog (macOS, Linux) and, for a Flatpak, `flatpak info`. The macOS
+About panel leaves out the build number of `Info.plist` (the count of commits), which AppKit
+would add in parentheses:
 
 | Version | The build is from |
 |---|---|
