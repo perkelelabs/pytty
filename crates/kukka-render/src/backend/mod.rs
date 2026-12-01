@@ -163,6 +163,12 @@ pub(crate) trait Backend: Send {
         false
     }
 
+    /// The last frame was not presented because its window is occluded (macOS). Nothing is
+    /// owed: the frontend redraws when the window shows again.
+    fn occluded(&self) -> bool {
+        false
+    }
+
     /// Reports when the next presented frame reaches the display.
     #[cfg(target_os = "macos")]
     fn trace_next_present(&mut self, trace: PresentTrace);

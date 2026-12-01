@@ -851,7 +851,14 @@ MacBook Pro's default; `KUKKA_VM_DISPLAY=<w>x<h>` picks another 2x mode. The VM 
 offers 60 Hz only (no ProMotion), and render cost scales with the window's pixels, so the
 mode is part of every result (`vm.txt` and the run's first line name it). To look in, open
 the printed `vnc://<ip>` (the guest's own Screen Sharing, admin/admin); not during bench or
-latency runs, since screen sharing costs the guest CPU.
+latency runs, since screen sharing costs the guest CPU. The same tool then moves the mouse
+to where it is and shows a small window for a moment, which must come out visible: after
+long without input (42 h after boot, 2026-12-01) the guest's window server reported every
+window occluded while still drawing it, so the panes presented no frame at all, slow
+drawables never made a draw wait, and close-under-output failed with "no frame was
+skipped". Input ends that state; if it does not, the run stops with a message to reboot
+the VM. A frame skipped for an occluded window does not count as presented (the `frames:`
+and `screens:` steps), so a check of what panes show cannot pass for nothing.
 
 **Numbers from the VM are relative only.** The GPU is the Apple Paravirtual device and the
 display is virtual. Metal's `presentedTime` is always 0 there: tested with

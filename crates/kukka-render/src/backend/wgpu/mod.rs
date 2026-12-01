@@ -285,6 +285,10 @@ impl Backend for WgpuBackend {
         self.output.starved()
     }
 
+    fn occluded(&self) -> bool {
+        self.output.occluded()
+    }
+
     #[cfg(target_os = "macos")]
     fn trace_next_present(&mut self, trace: super::PresentTrace) {
         self.present_trace = Some(trace);

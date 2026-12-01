@@ -391,7 +391,8 @@ pub unsafe extern "C" fn kukka_surface_draw(surface: *mut KukkaSurface) -> bool 
             // Skipped for want of a drawable: the pane would keep showing its last frame
             // (scaled to a new size) until the terminal changes again.
             owed = renderer.starved();
-            presented = rendered && !owed;
+            // An occluded window presents nothing either (not owed: it redraws on showing).
+            presented = rendered && !owed && !renderer.occluded();
             s.force = owed;
             if presented {
                 s.probes.screens.presented(&s.frame);

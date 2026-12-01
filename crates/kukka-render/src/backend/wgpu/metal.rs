@@ -64,6 +64,8 @@ pub(super) struct MetalOutput {
     fetcher: Arc<Fetcher>,
     /// The last frame was skipped for want of a drawable (not for an occluded window).
     starved: bool,
+    /// The last frame was skipped because the window is occluded.
+    occluded: bool,
 }
 
 /// Debug builds: with `KUKKA_DEBUG_DRAWABLE_DELAY_MS=<ms>` the first drawable of each new
@@ -188,6 +190,7 @@ impl MetalOutput {
             backdrop: None,
             fetcher,
             starved: false,
+            occluded: false,
         })
     }
 
@@ -212,7 +215,8 @@ impl MetalOutput {
             self.layer.0.setOpaque(opaque);
         }
         self.starved = false;
-        if occluded(&self.layer.0) {
+        self.occluded = occluded(&self.layer.0);
+        if self.occluded {
             return Ok(None);
         }
         let Some(drawable) = self.take() else {
@@ -271,6 +275,12 @@ impl MetalOutput {
     /// freed no drawable in time: the frame is still owed.
     pub fn starved(&self) -> bool {
         self.starved
+    }
+
+    /// Whether the last [`acquire`](Self::acquire) skipped its frame because the window is
+    /// occluded: nothing was presented, and the window draws again once it shows.
+    pub fn occluded(&self) -> bool {
+        self.occluded
     }
 
     /// Takes the ready drawable, waiting up to [`WAIT`] for one. Drawables of an older size

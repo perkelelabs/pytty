@@ -186,6 +186,15 @@ impl Output {
         }
     }
 
+    /// Whether the last [`acquire`](Self::acquire) skipped its frame for an occluded window.
+    pub fn occluded(&self) -> bool {
+        match self {
+            #[cfg(target_os = "macos")]
+            Output::Metal(metal) => metal.occluded(),
+            _ => false,
+        }
+    }
+
     /// Presents a frame acquired here, after the commands drawing it were submitted.
     pub fn present(
         &self,

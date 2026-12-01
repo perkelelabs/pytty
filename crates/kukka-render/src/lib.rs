@@ -541,6 +541,12 @@ impl Renderer {
         self.backend.starved()
     }
 
+    /// Whether the last [`render`](Self::render) presented nothing because the window is
+    /// occluded (macOS). Not owed: the frontend redraws the pane when the window shows.
+    pub fn occluded(&self) -> bool {
+        self.backend.occluded()
+    }
+
     /// Lets go of the memory a pane keeps for bursts of output: for a pane that went idle or
     /// is hidden. That is the upload buffers and, for a dmabuf target, the free dmabufs but
     /// one spare (call `release_dmabuf` for what GTK released first). Frames after it

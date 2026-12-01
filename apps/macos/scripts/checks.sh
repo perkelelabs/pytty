@@ -177,7 +177,7 @@ check_close_under_output() {
   cat "$tmp/slow.log" >&2
   local slow_frames
   slow_frames=$(cat "$tmp"/slow-frames-[123].txt)
-  grep -q 'frame skipped' "$tmp/slow.log" || fail "slow drawables: no frame was skipped, the delay did not work"
+  grep -q 'frame skipped' "$tmp/slow.log" || fail "slow drawables: no frame was skipped, the delay did not work: ${slow_frames//$'\n'/;}"
   [[ $(grep -c . <<<"$slow_frames") -eq 7 ]] || fail "slow drawables: expected 2, 3, then 2 panes: ${slow_frames//$'\n'/;}"
   awk '{ if ($4 != $6 || $6 == "0x0") bad = 1 } END { exit bad }' <<<"$slow_frames" \
     || fail "slow drawables: a pane shows a frame of another size than its view: ${slow_frames//$'\n'/;}"
