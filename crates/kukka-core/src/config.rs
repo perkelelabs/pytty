@@ -43,7 +43,7 @@ pub use file::{ConfigFile, ConfigWatcher};
 pub(crate) use link_open::PLACEHOLDERS;
 pub use link_open::{LinkKind, LinkOpenConfig, LinkOpener, OpenItem, OpenPlace, OpenWith};
 pub use link_rules::{LinkActionName, LinkRuleConfig};
-pub use private_fs::{create_private_dir, write_private};
+pub use private_fs::{create_private_dir, read_state, write_private, write_state};
 pub use problems::{BannerMore, ConfigProblem, FixConfirmation, ProblemBanner, ProblemFix};
 pub use profile_choices::ProfileChoices;
 pub use profiles::{PROFILES_DESCRIPTION, ProfileUses, split_profile_key};

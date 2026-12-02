@@ -1275,7 +1275,10 @@ help is in [config.md](config.md), which is generated from the schema. Location:
 `Config::default_path()` (`~/.config/kukka/config.toml` on macOS and Linux,
 `%APPDATA%\kukka\config.toml` on Windows); colour scheme files in `themes/` next to it
 (`Config::themes_dir(path)`); state such as session restore and recent searches goes in
-`Config::state_dir()`, never in the config. The commented template
+`Config::state_dir()`, never in the config; `config::read_state(name)` and
+`config::write_state(name, value)` read and write one small private file there (0600, a
+`None` value removes it), such as the GNOME Shell extension's contract of the last run.
+The commented template
 (`crates/kukka-core/src/config_template.toml`, `config::TEMPLATE`) is written by the
 `open_config` action and by the first `set_config`.
 
