@@ -483,17 +483,24 @@ of the core), also not on "Other" or in search.
   (`foreground_process`), asks with an `AdwAlertDialog` ("2 programs are still running:
   sleep, vim") and answers `confirm_close(id, proceed)`. A confirmed quit arrives as `Quit`
   and is not asked again.
-- **Session restore**: the first activation calls the core's `restore_on_launch()` (it
-  checks `[restore]`); otherwise it opens a new window. A restored window gets its normal
-  size from `window_frame` and its state from `window_state` (`maximize()`, `fullscreen()`)
-  before it is presented (X11 maps it at once; Wayland gives clients no position). Window
-  size changes (`default-width`/`default-height`, which GTK does not change while the window
-  is maximized, full screen or tiled) go to `set_window_frame`, `maximized` and
-  `fullscreened` go to `set_window_state`; `shutdown` calls `save_on_quit()`. The app ends
-  when its last window closes, and the core keeps that window for the save, so the close
-  button restores like Quit. The quick terminal is marked with `set_hotkey_window` and never
-  saved. An open quick terminal keeps the app running after the last terminal window
-  closes; a later quit still saves that window, unless a new one opened.
+- **Session restore**: the first activation gives the core the GDK monitors as the
+  connected screens (`set_screens`: connector, manufacturer as the EDID vendor, model as
+  the product, no serial, geometry, scale) and calls the core's `restore_on_launch()` (it
+  checks `[restore]`); otherwise it opens a new window. On a desktop other than GNOME on
+  Wayland it then calls `forget_screens`: no extension reports places there, and a saved
+  place with a screen changes only by such a report. Each terminal window gets the size and
+  the state of `window_opening` (`set_default_size`, `maximize()`, `fullscreen()`) before
+  it is presented (X11 maps it at once); with no size GTK takes the natural size, the grid
+  of `window.columns` x `window.rows` in each pane. The desktop chooses the screen and the
+  position (Wayland gives a client neither). Window size changes (`default-width`/
+  `default-height`, which GTK does not change while the window is maximized, full screen or
+  tiled) go to `report_window_place` as `PlaceReport::Size`, `maximized` and `fullscreened`
+  as `PlaceReport::State`: the core files them only into a place with no screen. `shutdown`
+  calls `save_on_quit()`. The app ends when its last window closes, and the core keeps that
+  window for the save, so the close button restores like Quit. The quick terminal is marked
+  with `set_hotkey_window` and never saved. An open quick terminal keeps the app running
+  after the last terminal window closes; a later quit still saves that window, unless a new
+  one opened.
 - **Quit from the desktop**: GNOME Shell's "Quit" (app menu, Alt+Tab) activates the
   exported `app.quit` action (`shell_app_request_quit` in `src/shell-app.c`, GNOME Shell 46).
   The Ubuntu Dock's "Quit" and GNOME Shell without that action ask each window to close
@@ -507,9 +514,6 @@ of the core), also not on "Other" or in search.
   current scale (the renderer gets a new scale at once, not at the next frame) and rounds
   the padding to device pixels as the renderer does, so a new window holds exactly
   `window.columns` x `window.rows` at any scale (Mutter at 1, 1.25, 1.5, 1.75 and 2).
-  checks `[restore]`) and, if windows came back, sizes them from `window_frame` (Wayland gives
-  clients no position); otherwise it opens a new window. Window size changes go to
-  `set_window_frame`; `shutdown` calls `save_on_quit()`.
 - **Programs outlive the app** (`[restore] processes`, default on; the model is in
   [architecture](architecture.md#the-pty-daemon)): at startup the app enables the pty
   daemon the core finds (`Workspace::find_process_daemon`: `kukka-ptyd` next to the
@@ -1571,7 +1575,7 @@ kukka 1.131 INFO  kukka_linux::ui::window: window 1 1 s after map: saved 1000x65
 
 | Level | Line | Shows |
 |---|---|---|
-| `info` | `window <id> at map: saved <w>x<h>, size <w>x<h>, <state>, screen <connector>` | The window maps. `saved`: the size of the session, `none` for a new window. `size`: GTK's default size, the size that GTK asks for (`0x0`: none, GTK sizes the window to its content). `<state>`: `normal`, `maximized` or `fullscreen`. `screen`: the connector of the monitor that GDK reports for the surface, `none` if it reports none. The desktop has not answered yet: the screen can be GDK's guess |
+| `info` | `window <id> at map: saved <w>x<h>, size <w>x<h>, <state>, screen <connector>` | The window maps. `saved`: the size that the window opens with (`window_opening`), `none` for GTK's natural size (a new window). `size`: GTK's default size, the size that GTK asks for (`0x0`: none, GTK sizes the window to its content). `<state>`: `normal`, `maximized` or `fullscreen`. `screen`: the connector of the monitor that GDK reports for the surface, `none` if it reports none. The desktop has not answered yet: the screen can be GDK's guess |
 | `info` | `window <id> 1 s after map: ...` | The same fields one second later. `size` is the normal size that GTK keeps, also while the window is maximized; GTK fits it to the size bounds that the desktop sends |
 
 The id is the core's window id, `-` for a tab that was dragged out to a new window. To have

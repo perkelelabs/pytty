@@ -15,7 +15,7 @@ use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
 use kukka_core::config::{AppearanceMode, BellStyle, ProblemBanner};
 use kukka_core::session::Event;
-use kukka_core::workspace::{AppUi, WindowState};
+use kukka_core::workspace::AppUi;
 use kukka_core::{
     Appearance, ClipboardTarget, NotificationId, Notify, PaneId, PasteOutcome, Progress, WindowId,
     Workspace, WorkspaceEvent,
@@ -145,7 +145,11 @@ mod imp {
             let obj = self.obj();
             if self.start_quick.take() {
                 obj.toggle_quick_terminal(None);
-            } else if !self.restore_tried.replace(true) && obj.restore_session() {
+            } else if !self.restore_tried.replace(true)
+                // No GNOME Shell extension reports places on this desktop, so a saved place
+                // keeps no screen: only the extension changes a place with one.
+                && obj.restore_session(!quick::Desktop::current().uses_extension())
+            {
                 obj.finish_startup();
             } else {
                 // Like other GNOME terminals, launching again opens another window.
@@ -709,20 +713,15 @@ impl KukkaApplication {
             return;
         }
         let win = KukkaWindow::new(self, id);
-        // A restored window gets its saved size and state before it maps: X11 maps it at
-        // once. Wayland lets clients choose their size, not their position.
-        if let Some(frame) = with_ws(|ws| ws.window_frame(id)) {
-            win.set_default_size(frame.width as i32, frame.height as i32);
-        }
-        match with_ws(|ws| ws.window_state(id)) {
-            WindowState::Maximized => win.maximize(),
-            WindowState::Fullscreen => win.fullscreen(),
-            WindowState::Normal => {}
+        // The hotkey window places itself (`quick::setup`).
+        let quick = self.imp().quick_pending.take();
+        if !quick && let Some(opening) = with_ws(|ws| ws.window_opening(id)) {
+            win.apply_opening(&opening);
         }
         self.imp().windows.borrow_mut().insert(id, win.downgrade());
         win.sync();
         win.show_problems(problem_banner());
-        if self.imp().quick_pending.take() {
+        if quick {
             self.imp().quick.set(Some(id));
             with_ws(|ws| ws.set_hotkey_window(id));
             quick::setup(&win);
@@ -983,11 +982,24 @@ impl KukkaApplication {
     }
 
     /// Reopens the last session's windows (the core checks `[restore]`). Returns whether any
-    /// came back.
-    fn restore_session(&self) -> bool {
-        match with_ws(|ws| ws.restore_on_launch()) {
+    /// came back. They open on GDK's monitors (`Workspace::window_opening`). With `forget`
+    /// their saved places lose their screens first, so they follow GTK's size and state.
+    fn restore_session(&self, forget: bool) -> bool {
+        let screens = quick::gdk_screens();
+        let restored = with_ws(|ws| {
+            // No extension places windows yet: no window waits for a target.
+            for (window, _) in ws.set_screens(screens) {
+                ws.cancel_window_target(window);
+            }
+            let restored = ws.restore_on_launch();
+            if forget {
+                ws.forget_screens();
+            }
+            restored
+        });
+        match restored {
             Ok(windows) if !windows.is_empty() => {
-                // `create_native_window` gives them their saved size.
+                // `create_native_window` gives them their size and state.
                 self.pump();
                 true
             }

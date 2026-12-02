@@ -11,6 +11,7 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
 use kukka_core::config::{ProblemBanner, ProblemFix};
+use kukka_core::window_placement::{PlaceReport, WindowPlace};
 use kukka_core::workspace::WindowState;
 use kukka_core::{
     Action, KeyAction, LayoutNode, LayoutNodeKind, PaneId, SearchCase, SearchQuery, SearchStatus,
@@ -100,10 +101,25 @@ impl KukkaWindow {
     pub fn new(app: &KukkaApplication, id: WindowId) -> Self {
         let win = Self::new_pending(app);
         win.imp().id.set(Some(id));
-        // Before GTK changes it (`track`): none for a new window.
-        let saved = with_ws(|ws| ws.window_frame(id)).map(|f| (f.width, f.height));
-        win.imp().saved_size.set(saved);
         win
+    }
+
+    /// Gives a terminal window the size and the state of the place where it opens
+    /// (`Workspace::window_opening`), before it maps: X11 maps it at once. The desktop
+    /// chooses the screen and the position: Wayland gives a client neither.
+    pub fn apply_opening(&self, opening: &WindowPlace) {
+        let (size, state) = opening_size_state(opening);
+        // For the log at the map, before GTK changes it (`track`).
+        let saved = opening.frame.map(|f| (f.width, f.height));
+        self.imp().saved_size.set(saved);
+        if let Some((width, height)) = size {
+            self.set_default_size(width, height);
+        }
+        match state {
+            WindowState::Maximized => self.maximize(),
+            WindowState::Fullscreen => self.fullscreen(),
+            WindowState::Normal => {}
+        }
     }
 
     /// A window the core does not know yet: the target of a tab drag-out. It adopts the core
@@ -138,17 +154,13 @@ impl KukkaWindow {
                 }
             }
         });
-        // Remember the size for session restore (Wayland gives clients no position).
+        // GTK knows the size and the state, not the screen or the position (Wayland gives a
+        // client neither). The core files them only into a place with no screen, so GTK
+        // never changes a place that has one.
         let track = |win: &Self| {
             if let Some(id) = win.id() {
-                let (width, height) = win.default_size();
-                let frame = kukka_core::workspace::WindowFrame {
-                    x: 0.0,
-                    y: 0.0,
-                    width: width.into(),
-                    height: height.into(),
-                };
-                with_ws(|ws| ws.set_window_frame(id, frame));
+                let report = size_report(win.default_size());
+                with_ws(|ws| ws.report_window_place(id, report));
             }
         };
         win.connect_default_width_notify(track);
@@ -157,8 +169,8 @@ impl KukkaWindow {
         // size meanwhile.
         let track_state = |win: &Self| {
             if let Some(id) = win.id() {
-                let state = win.window_state();
-                with_ws(|ws| ws.set_window_state(id, state));
+                let report = PlaceReport::State(win.window_state());
+                with_ws(|ws| ws.report_window_place(id, report));
             }
         };
         win.connect_maximized_notify(track_state);
@@ -1356,6 +1368,22 @@ pub fn state_name(state: WindowState) -> &'static str {
     }
 }
 
+/// The size (`None`: GTK's natural size, the grid of `window.columns` x `window.rows` in each
+/// pane) and the state that a window opens with, from the place where it opens.
+fn opening_size_state(opening: &WindowPlace) -> (Option<(i32, i32)>, WindowState) {
+    let size = opening.frame.map(|f| (f.width as i32, f.height as i32));
+    (size, opening.state)
+}
+
+/// What GTK's size of a window tells the core: the size of the normal state, never a
+/// position or a screen.
+fn size_report((width, height): (i32, i32)) -> PlaceReport {
+    PlaceReport::Size {
+        width: width.into(),
+        height: height.into(),
+    }
+}
+
 fn tab_of(page: &adw::TabPage) -> Option<TabId> {
     page.child().downcast::<TabContent>().ok()?.tab()
 }
@@ -1372,6 +1400,96 @@ fn idle_pump() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kukka_core::window_placement::{WindowPlaces, WindowScreen};
+    use kukka_core::workspace::WindowFrame;
+
+    /// A monitor of the GNOME harness as GDK gives it: no serial.
+    fn gdk_screen(connector: &str, x: i32) -> WindowScreen {
+        let geometry = gdk::Rectangle::new(x, 0, 1600, 1000);
+        let (vendor, product) = (Some("MetaVendor"), Some("MetaVirtualMonitor"));
+        super::super::quick::window_screen(Some(connector), vendor, product, geometry, 2.0)
+    }
+
+    fn frame(width: f64, height: f64) -> WindowFrame {
+        WindowFrame {
+            x: 200.0,
+            y: 150.0,
+            width,
+            height,
+        }
+    }
+
+    fn place(state: WindowState, width: f64, screen: Option<&WindowScreen>) -> WindowPlace {
+        WindowPlace {
+            state,
+            frame: Some(frame(width, 670.0)),
+            screen: screen.cloned(),
+        }
+    }
+
+    #[test]
+    fn each_window_opens_with_the_size_and_state_of_its_place_on_the_gdk_monitors() {
+        use WindowState::{Fullscreen, Maximized, Normal};
+        let screens = [gdk_screen("Meta-0", 0), gdk_screen("Meta-1", 1600)];
+        // As the extension saved it, with a serial that GDK does not have.
+        let home = WindowScreen {
+            serial: "0x01".into(),
+            ..gdk_screen("Meta-1", 1600)
+        };
+        // Another monitor on the same connector: not connected.
+        let gone = WindowScreen {
+            vendor: "AUS".into(),
+            product: "PA32QCV".into(),
+            ..home.clone()
+        };
+        let opening = |home: WindowPlace, away: Option<WindowPlace>| {
+            opening_size_state(&WindowPlaces::new(home, away).opening(&screens))
+        };
+        // O1: the home screen is connected.
+        assert_eq!(
+            opening(place(Maximized, 1072.0, Some(&home)), None),
+            (Some((1072, 670)), Maximized)
+        );
+        // O2: it is not, the screen of the temporary place is.
+        let away = place(Fullscreen, 800.0, Some(&home));
+        assert_eq!(
+            opening(place(Normal, 1072.0, Some(&gone)), Some(away)),
+            (Some((800, 670)), Fullscreen)
+        );
+        // O3: neither is: GTK's natural size, normal.
+        assert_eq!(
+            opening(place(Maximized, 1072.0, Some(&gone)), None),
+            (None, Normal)
+        );
+        // O4: a place with no screen: its size and state.
+        assert_eq!(
+            opening(place(Maximized, 1072.0, None), None),
+            (Some((1072, 670)), Maximized)
+        );
+        // O6: a new window.
+        assert_eq!(opening(WindowPlace::default(), None), (None, Normal));
+    }
+
+    #[test]
+    fn track_reports_only_a_size_so_gtk_never_changes_a_place_with_a_screen() {
+        let report = size_report((900, 600));
+        assert_eq!(
+            report,
+            PlaceReport::Size {
+                width: 900.0,
+                height: 600.0
+            }
+        );
+        let screens = [gdk_screen("Meta-0", 0)];
+        let on_screen = place(WindowState::Normal, 1072.0, Some(&screens[0]));
+        let mut places = WindowPlaces::new(on_screen.clone(), None);
+        places.report(&report, &screens);
+        assert_eq!(places.home, on_screen);
+        // With no screen the size follows GTK and the position stays.
+        let mut places = WindowPlaces::new(place(WindowState::Normal, 1072.0, None), None);
+        places.report(&report, &screens);
+        assert_eq!(places.home.frame, Some(frame(900.0, 600.0)));
+    }
 
     #[test]
     fn placement_line_has_the_saved_size_the_size_the_state_and_the_screen() {

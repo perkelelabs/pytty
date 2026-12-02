@@ -22,6 +22,7 @@ use gtk::{gdk, glib};
 use gtk4_layer_shell::{Edge, LayerShell};
 use kukka_core::config::{HotkeyConfig, HotkeyPosition, HotkeyScreen};
 use kukka_core::hotkey_frame::{Cells, Frame, Length, hotkey_frame, hotkey_lengths};
+use kukka_core::window_placement::WindowScreen;
 
 use super::app::with_ws;
 use super::window::KukkaWindow;
@@ -355,10 +356,9 @@ fn overlap(a: Rect, b: Rect) -> bool {
 /// edge would show it there (X11 moves the window, and Sway draws the part of a layer
 /// surface outside its output on the output next to it).
 fn slide_stays_on(monitor: &gdk::Monitor, start: Rect) -> bool {
-    let monitors = monitor.display().monitors();
-    (0..monitors.n_items())
-        .filter_map(|i| monitors.item(i).and_downcast::<gdk::Monitor>())
-        .filter(|other| other != monitor)
+    monitors()
+        .iter()
+        .filter(|&other| other != monitor)
         .all(|other| !overlap(start, Rect::from(other.geometry())))
 }
 
@@ -699,10 +699,54 @@ fn chosen_monitor(config: &HotkeyConfig) -> Option<gdk::Monitor> {
 }
 
 fn first_monitor() -> Option<gdk::Monitor> {
-    gdk::Display::default()?
-        .monitors()
-        .item(0)
-        .and_downcast::<gdk::Monitor>()
+    monitors().into_iter().next()
+}
+
+/// The monitors of the default display.
+fn monitors() -> Vec<gdk::Monitor> {
+    gdk::Display::default().map_or_else(Vec::new, |display| {
+        display.monitors().iter().filter_map(Result::ok).collect()
+    })
+}
+
+/// The monitors of the default display as the core's connected screens: the screens for a
+/// desktop where no GNOME Shell extension sends them.
+pub fn gdk_screens() -> Vec<WindowScreen> {
+    monitors()
+        .iter()
+        .map(|m| {
+            window_screen(
+                m.connector().as_deref(),
+                m.manufacturer().as_deref(),
+                m.model().as_deref(),
+                m.geometry(),
+                m.scale(),
+            )
+        })
+        .collect()
+}
+
+/// A screen of the core from the fields of a GDK monitor: the manufacturer and the model are
+/// the EDID vendor and product. GDK has no serial.
+pub(super) fn window_screen(
+    connector: Option<&str>,
+    vendor: Option<&str>,
+    product: Option<&str>,
+    geometry: gdk::Rectangle,
+    scale: f64,
+) -> WindowScreen {
+    let text = |field: Option<&str>| field.unwrap_or_default().to_owned();
+    WindowScreen {
+        connector: text(connector),
+        vendor: text(vendor),
+        product: text(product),
+        serial: String::new(),
+        x: geometry.x().into(),
+        y: geometry.y().into(),
+        width: geometry.width().into(),
+        height: geometry.height().into(),
+        scale,
+    }
 }
 
 fn x11_surface(win: &KukkaWindow) -> Option<gdk4_x11::X11Surface> {
@@ -796,9 +840,8 @@ mod x11 {
         };
         let scale = super::first_monitor().map_or(1, |m| m.scale_factor());
         let (x, y) = point.map(|(x, y)| (x / scale, y / scale))?;
-        let monitors = display.monitors();
-        (0..monitors.n_items())
-            .filter_map(|i| monitors.item(i).and_downcast::<gdk::Monitor>())
+        super::monitors()
+            .into_iter()
             .find(|m| m.geometry().contains_point(x, y))
     }
 
@@ -1083,6 +1126,36 @@ mod tests {
             },
             right_screen
         ));
+    }
+
+    #[test]
+    fn a_gdk_monitor_is_a_screen_with_no_serial() {
+        let geometry = gdk::Rectangle::new(1440, 496, 3008, 1692);
+        assert_eq!(
+            window_screen(Some("DP-6"), Some("AUS"), Some("PA32QCV"), geometry, 2.0),
+            WindowScreen {
+                connector: "DP-6".into(),
+                vendor: "AUS".into(),
+                product: "PA32QCV".into(),
+                serial: String::new(),
+                x: 1440.0,
+                y: 496.0,
+                width: 3008.0,
+                height: 1692.0,
+                scale: 2.0,
+            }
+        );
+        // A field that GDK does not know is empty.
+        let unknown = window_screen(None, None, None, gdk::Rectangle::new(0, 0, 800, 600), 1.0);
+        assert_eq!(
+            unknown,
+            WindowScreen {
+                width: 800.0,
+                height: 600.0,
+                scale: 1.0,
+                ..WindowScreen::default()
+            }
+        );
     }
 
     /// The extension applies on GNOME on Wayland only.
