@@ -1869,7 +1869,8 @@ Shell 46.0 of Ubuntu 24.04 (`docker/linux-gnome46.Dockerfile`, started by
 `docker/gnome46-shell.sh`): kukka needs GTK 4.22 and runs in the GNOME image, the shell in
 its own container; they share the runtime directory (Wayland socket, session bus, log), the
 dconf database and the extension directory. A `<preset>.steps2` runs in a second launch of
-kukka against the same shell, as with `just linux screenshot`.
+kukka against the same shell, n times with `# relaunches: <n>`, as with `just linux
+screenshot`.
 
 The `tour` preset covers the phase 2 acceptance criteria: a real login shell, `printf
 '\e[1;31mred\e[0m 你好 🙂\n'` (bold red, CJK, colour emoji), a split, `seq 1 200` scrolled

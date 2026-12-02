@@ -4,6 +4,8 @@
 #   scripts/gnome46.sh <preset>   -> build/linux/<preset>.png; the log of GNOME Shell goes
 #                                    to build/linux/<preset>-gnome46.log; <preset>.steps2
 #                                    runs in a second launch of kukka, as for COMPOSITOR=gnome
+#                                    (its line `# relaunches: <n>` or KUKKA_RELAUNCHES: n
+#                                    launches)
 # GNOME Shell 46 runs in its own container (docker/linux-gnome46.Dockerfile); kukka, built
 # for GTK 4.22, runs in the GNOME image of the harness. The two share the Wayland socket, the
 # session bus and the log (a runtime directory), and the dconf database and the extension
@@ -40,18 +42,27 @@ main() {
     lvp="$(docker run --rm kukka-linux-gnome:dev sh -c 'ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1')"
     mkdir -p "$ROOT/build/linux"
     rm -f "$ROOT/build/linux/$name.png" "$ROOT/build/linux/$name"-*.png
+    local relaunches
+    relaunches="$(sed -n 's/^# relaunches: *\([0-9]*\)$/\1/p' "${preset}2" 2>/dev/null || true)"
+    export KUKKA_RELAUNCHES="${KUKKA_RELAUNCHES:-${relaunches:-1}}"
     docker run --rm --ulimit core=0 "${shared[@]}" -v "$ROOT:/src" -v "$TARGET_VOLUME:/target" \
         -e XDG_RUNTIME_DIR=/run46 -e WAYLAND_DISPLAY=wayland-46 \
         -e DBUS_SESSION_BUS_ADDRESS=unix:path=/run46/bus -e KUKKA_SHELL_BUS=unix:path=/run46/bus \
         -e COMPOSITOR=gnome -e XDG_CURRENT_DESKTOP=GNOME -e GTK_A11Y=none -e VK_DRIVER_FILES="$lvp" \
         -e ADW_DEBUG_COLOR_SCHEME=prefer-dark -e WAYLAND_DEBUG -e KUKKA_LOG \
         -e KUKKA_DEBUG_SCRIPT="$(cat "$preset")" -e KUKKA_SCREENSHOT="/src/build/linux/$name.png" \
-        -e KUKKA_DEBUG_SCRIPT2="$(cat "${preset}2" 2>/dev/null)" \
+        -e KUKKA_DEBUG_SCRIPT2="$(cat "${preset}2" 2>/dev/null)" -e KUKKA_RELAUNCHES \
         -w /src kukka-linux-gnome:dev \
         bash -c 'timeout 120 /target/debug/kukka-linux || exit $?
-            [[ -z "$KUKKA_DEBUG_SCRIPT2" ]] || KUKKA_DEBUG_SCRIPT="$KUKKA_DEBUG_SCRIPT2" \
-                KUKKA_SCREENSHOT="${KUKKA_SCREENSHOT%.png}-relaunch.png" timeout 120 /target/debug/kukka-linux
-            exit $?'
+            [[ -n "$KUKKA_DEBUG_SCRIPT2" ]] || exit 0
+            for run in $(seq "$KUKKA_RELAUNCHES"); do
+                suffix=relaunch
+                [[ "$run" == 1 ]] || suffix="relaunch$run"
+                KUKKA_DEBUG_SCRIPT="$KUKKA_DEBUG_SCRIPT2" \
+                    KUKKA_SCREENSHOT="${KUKKA_SCREENSHOT%.png}-$suffix.png" \
+                    timeout 120 /target/debug/kukka-linux || exit $?
+            done
+            exit 0'
     cp "$run/compositor.log" "$ROOT/build/linux/$name-gnome46.log"
 }
 
