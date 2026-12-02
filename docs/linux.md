@@ -1304,10 +1304,11 @@ and placement, with different support on each desktop.
    **Tests**: unit tests (decision, notes, row states, `a{sv}`, the versions of both
    sides, the frame table); `test-frame.js` with gjs; presets on headless GNOME Shell 50
    (`extension-gnome` with `KUKKA_GNOME_EXTENSION=on`, `extension-later` with `off`,
-   `extension-install`, `extension-rows` with `on` (the Hotkey Window page with the row in
-   each state, stand-in programs for a broken GNOME, the search, and `prefs-cut`: no label
-   cut short with "..."), `extension-animation` with `on` (show and hide with 0, 150 and
-   full screen, measured in the shell by `kukkaWatchEffects` of
+   `extension-install`, `extension-rows` with `on` (the Appearance page with the row in
+   each state, the row of the Hotkey Window page that leads there, the note of Restored
+   windows, stand-in programs for a broken GNOME, the search, and `prefs-cut` on the
+   Hotkey Window page: no label cut short with "..."), `extension-animation` with `on`
+   (show and hide with 0, 150 and full screen, measured in the shell by `kukkaWatchEffects` of
    `docker/gnome-shell-test.js`), `extension-screen` with `on` (each painted frame of each
    show, by `kukkaWatchFrames`: no frame on a monitor other than the target, for Screen
    "Primary", "Focused" and "Pointer", Right, Full Screen, Off and 150, the first show and

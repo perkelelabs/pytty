@@ -1,68 +1,96 @@
-# The Hotkey Window page with the row of the GNOME Shell extension in each state, all rows in
-# one screenshot per state: COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1500
-# (a tall screen for a tall preferences window). Each state: the row text and button, the
-# note of Position, and no label cut short with "..." (prefs-cut). The search finds the row
-# only while it shows. Stand-in programs in the container give the states that need a
-# broken GNOME (an error, an old GNOME version, a failed check). The states "not installed"
-# and "log out" are in extension-install. Checks print "extension-rows-check <name>:
-# ok|FAIL".
+# The row of the GNOME Shell extension on the Appearance page in each state, one screenshot
+# per state, and the row of the Hotkey Window page that leads there: COMPOSITOR=gnome
+# KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1500 (a tall screen for a tall preferences
+# window). Each state: the row text and button, and the notes of Position and of Restored
+# windows. On the Hotkey Window page no label is cut short with "..." (prefs-cut; the
+# Appearance and Other pages have drop-down values that are cut short at this width, with or
+# without the row). The search finds the row also while the hotkey window is off. Stand-in
+# programs in the container give the states that need a broken GNOME (an error, an old GNOME
+# version, a failed check). The states "not installed" and "log out" are in
+# extension-install. Checks print "extension-rows-check <name>: ok|FAIL".
 exec mkdir -p ~/.config/kukka && printf '[hotkey]\nshortcut = ""\nhide_on_focus_loss = false\n' > ~/.config/kukka/config.toml
 do reload_config
 do preferences
 prefs-resize 900 1400
-prefs hotkey
-exec sleep 1
-# No shortcut: the hotkey window is off, so the row does not show and search does not find it.
-prefs-shows hidden GNOME Shell Extension != GNOME
-prefs search:GNOME Shell
-exec sleep 0.5
-prefs-shows search-hidden GNOME Shell Extension != Hotkey Window
-prefs search:
-prefs hotkey
-shot hidden
-prefs-cut hidden-cut
-# A shortcut: the row shows; the extension is active.
-exec printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\n' > ~/.config/kukka/config.toml
-do reload_config
-prefs-subtitle active GNOME Shell Extension: The extension places the window.
+# No shortcut: the hotkey window is off. The row is on the Appearance page all the same, and
+# no row of the Hotkey Window page leads there.
+prefs appearance
+prefs-subtitle active GNOME Shell Extension: The extension places the windows of kukka.
 prefs-shows active-button GNOME Shell Extension = Remove
-prefs-shows active-position Position != GNOME chooses
+prefs-focus GNOME Shell Extension
 exec sleep 0.5
 shot active
-prefs-cut active-cut
-# Search finds the row; its result shows it on the Hotkey Window page.
+prefs hotkey
+exec sleep 1
+prefs-shows no-link-off GNOME Shell Extension != GNOME
+# Search finds the row; its result shows it on the Appearance page.
 prefs search:GNOME Shell
 exec sleep 0.5
-prefs-shows search-finds GNOME Shell Extension = Hotkey Window
+prefs-shows search-finds GNOME Shell Extension = Appearance
 shot search
 prefs-row GNOME Shell Extension
 exec sleep 0.5
 prefs-in-view search-reveals GNOME Shell Extension
+prefs-subtitle search-row GNOME Shell Extension: The extension places the windows of kukka.
 prefs search:
+# A shortcut: the hotkey window is on. The extension is active: no row leads to it, and the
+# rows have no notes.
+exec printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\n' > ~/.config/kukka/config.toml
+do reload_config
 prefs hotkey
-# Turned off in GNOME: Turn On, and the note of Position is back.
+prefs-subtitle shortcut-on Status: Active
+prefs-shows no-link-active GNOME Shell Extension != GNOME
+prefs-shows active-position Position != GNOME chooses
+prefs other
+prefs-shows active-restore Restored windows != GNOME chooses
+# Turned off in GNOME: the notes are back, and a row of the Hotkey Window page, with no
+# button of the extension, shows the row of the extension: Turn On.
 exec gnome-extensions disable terminal-extensions@kukka.dev
-prefs-subtitle off GNOME Shell Extension: The extension is turned off.
-prefs-shows off-button GNOME Shell Extension = Turn On
+prefs hotkey
+prefs-subtitle link GNOME Shell Extension: It puts this window at the screen edge. Find it on the Appearance page.
+prefs-shows link-button GNOME Shell Extension = Show
+prefs-shows link-no-turn-on GNOME Shell Extension != Turn On
 prefs-shows off-position Position = GNOME chooses
 exec sleep 0.5
+shot link
+prefs-cut link-cut
+# The hotkey window off: no row leads to the extension.
+exec printf '[hotkey]\nshortcut = ""\nhide_on_focus_loss = false\n' > ~/.config/kukka/config.toml
+do reload_config
+prefs-subtitle shortcut-off Status: Off
+prefs-shows no-link-hotkey-off GNOME Shell Extension != GNOME
+exec printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\n' > ~/.config/kukka/config.toml
+do reload_config
+prefs-subtitle link-again GNOME Shell Extension: Find it on the Appearance page.
+prefs other
+prefs-subtitle off-restore Restored windows: GNOME chooses the screen and the place without the kukka extension.
+prefs-focus Restored windows
+exec sleep 0.5
+shot restore
+prefs hotkey
+prefs-click GNOME Shell Extension > Show
+prefs-subtitle off GNOME Shell Extension: The extension is turned off.
+exec sleep 0.5
+prefs-in-view show-reveals GNOME Shell Extension
+prefs-shows off-button GNOME Shell Extension = Turn On
 shot off
-prefs-cut off-cut
 prefs-row Turn On
-prefs-subtitle on-again GNOME Shell Extension: The extension places the window.
+prefs-subtitle on-again GNOME Shell Extension: The extension places the windows of kukka.
+prefs hotkey
+prefs-shows no-link-on-again GNOME Shell Extension != GNOME
 # Other files than kukka's: Update. The row checks again when the window opens again.
 exec printf '\n' >> ~/.local/share/gnome-shell/extensions/terminal-extensions@kukka.dev/frame.js
 prefs-close
 do preferences
 prefs-resize 900 1400
-prefs hotkey
+prefs appearance
 prefs-subtitle update GNOME Shell Extension: An update of the extension is available.
 prefs-shows update-button GNOME Shell Extension = Update
+prefs-focus GNOME Shell Extension
 exec sleep 0.5
 shot update
-prefs-cut update-cut
 prefs-row Update
-prefs-subtitle updated GNOME Shell Extension: The extension places the window.
+prefs-subtitle updated GNOME Shell Extension: The extension places the windows of kukka.
 exec cmp -s ~/.local/share/gnome-shell/extensions/terminal-extensions@kukka.dev/frame.js /src/apps/linux/gnome-shell-extension/frame.js && echo "extension-rows-check updated-files: ok" || echo "extension-rows-check updated-files: FAIL"
 # GNOME runs no extension of the user: no button.
 exec gsettings set org.gnome.shell disable-user-extensions true
@@ -70,9 +98,8 @@ prefs-subtitle all-off GNOME Shell Extension: GNOME has all extensions turned of
 prefs-shows all-off-button GNOME Shell Extension != Install
 exec sleep 0.5
 shot all-off
-prefs-cut all-off-cut
 exec gsettings set org.gnome.shell disable-user-extensions false
-prefs-subtitle all-on GNOME Shell Extension: The extension places the window.
+prefs-subtitle all-on GNOME Shell Extension: The extension places the windows of kukka.
 # The next states need the extension off.
 exec gnome-extensions disable terminal-extensions@kukka.dev
 prefs-subtitle off-again GNOME Shell Extension: The extension is turned off.
@@ -81,41 +108,41 @@ exec mv /usr/bin/gnome-extensions /usr/bin/gnome-extensions.real && printf '#!/b
 prefs-close
 do preferences
 prefs-resize 900 1400
-prefs hotkey
+prefs appearance
 prefs-subtitle error GNOME Shell Extension: GNOME reports an error in the extension.
 prefs-shows error-button GNOME Shell Extension = Install
+prefs-focus GNOME Shell Extension
 exec sleep 0.5
 shot error
-prefs-cut error-cut
 exec mv /usr/bin/gnome-extensions.real /usr/bin/gnome-extensions
 # A GNOME version that metadata.json does not list: no button.
 exec mv /usr/bin/gnome-shell /usr/bin/gnome-shell.real && printf '#!/bin/sh\necho "GNOME Shell 45.0"\n' > /usr/bin/gnome-shell && chmod +x /usr/bin/gnome-shell
 prefs-close
 do preferences
 prefs-resize 900 1400
-prefs hotkey
+prefs appearance
 prefs-subtitle old-gnome GNOME Shell Extension: This GNOME version cannot use the extension.
+prefs-focus GNOME Shell Extension
 exec sleep 0.5
 shot old-gnome
-prefs-cut old-gnome-cut
 exec mv /usr/bin/gnome-shell.real /usr/bin/gnome-shell
 # The check fails (gsettings cannot read GNOME's list): the reason, and Install.
 exec mv /usr/bin/gsettings /usr/bin/gsettings.real && printf '#!/bin/sh\ncase "$*" in *enabled-extensions*) echo "gsettings: no answer from dconf" >&2; exit 1;; esac\nexec /usr/bin/gsettings.real "$@"\n' > /usr/bin/gsettings && chmod +x /usr/bin/gsettings
 prefs-close
 do preferences
 prefs-resize 900 1400
-prefs hotkey
+prefs appearance
 prefs-subtitle check-failed GNOME Shell Extension: Cannot check the extension: gsettings: no answer from dconf
+prefs-focus GNOME Shell Extension
 exec sleep 0.5
 shot check-failed
-prefs-cut check-failed-cut
 exec mv /usr/bin/gsettings.real /usr/bin/gsettings
-# Back to the extension that places the window.
+# Back to the extension that places the windows.
 prefs-close
 do preferences
 prefs-resize 900 1400
-prefs hotkey
+prefs appearance
 prefs-subtitle back-off GNOME Shell Extension: The extension is turned off.
 prefs-row Turn On
-prefs-subtitle back-on GNOME Shell Extension: The extension places the window.
+prefs-subtitle back-on GNOME Shell Extension: The extension places the windows of kukka.
 exec /src/docker/quick-frame.sh --shell-log extension-rows

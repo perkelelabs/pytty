@@ -787,19 +787,14 @@ fn add_pages(
         "view-more-symbolic",
         other.as_slice(),
     )));
+    // The group of the GNOME Shell extension on the Appearance page, which comes first.
+    let mut extension: Option<adw::PreferencesGroup> = None;
     for (name, title, icon, sections) in pages {
         let page = adw::PreferencesPage::new();
         if name == "hotkey" {
             page.add(&quick_terminal_status(app, weak.clone()));
-            if let Some(group) = super::gnome_extension::group(app) {
-                page.add(&group);
-                search.push(SearchItem {
-                    title: "GNOME Shell Extension".to_owned(),
-                    subtitle: title.to_owned(),
-                    page: name,
-                    row: group.upcast(),
-                    key: None,
-                });
+            if let Some(extension) = &extension {
+                page.add(&extension_link(app, weak.clone(), extension));
             }
         }
         let mut groups: Vec<(&str, adw::PreferencesGroup)> = Vec::new();
@@ -896,6 +891,20 @@ fn add_pages(
                 row,
                 key: Some(option.key.clone()),
             });
+        }
+        // After the group "Window", which has the size of the windows.
+        if name == "appearance" {
+            extension = super::gnome_extension::group();
+            if let Some(group) = &extension {
+                page.add(group);
+                search.push(SearchItem {
+                    title: "GNOME Shell Extension".to_owned(),
+                    subtitle: format!("{title} › GNOME Shell"),
+                    page: name,
+                    row: group.clone().upcast(),
+                    key: None,
+                });
+            }
         }
         if name == "terminal" {
             page.add(&config_file_group());
@@ -1069,8 +1078,7 @@ fn search_widgets(prefs: Weak<Prefs>) -> (gtk::SearchBar, gtk::SearchEntry, gtk:
                 .iter()
                 .enumerate()
                 .filter(|(_, item)| {
-                    // A hidden row (the GNOME Shell extension without the hotkey window)
-                    // is no result.
+                    // A hidden row is no result.
                     !query.is_empty()
                         && item.row.is_visible()
                         && (item.title.to_lowercase().contains(&query)
@@ -1564,5 +1572,54 @@ fn quick_terminal_status(app: &KukkaApplication, prefs: Weak<Prefs>) -> adw::Pre
     });
     fallback.add_suffix(&copy);
     group.add(&fallback);
+    group
+}
+
+/// On the Hotkey Window page, while the hotkey window is enabled and the GNOME Shell extension
+/// is not active: a row that leads to the row of the extension (in `extension`) on the
+/// Appearance page. It has no Install button: the extension has one place.
+fn extension_link(
+    app: &KukkaApplication,
+    prefs: Weak<Prefs>,
+    extension: &adw::PreferencesGroup,
+) -> adw::PreferencesGroup {
+    let show = gtk::Button::builder()
+        .label("Show")
+        .valign(gtk::Align::Center)
+        .build();
+    show.connect_clicked(glib::clone!(
+        #[weak]
+        extension,
+        move |_| {
+            if let Some(prefs) = prefs.upgrade() {
+                prefs.reveal("appearance", extension.upcast_ref());
+            }
+        }
+    ));
+    let row = adw::ActionRow::builder()
+        .title("GNOME Shell Extension")
+        .subtitle("It puts this window at the screen edge. Find it on the Appearance page.")
+        .activatable_widget(&show)
+        .build();
+    row.add_suffix(&show);
+    let group = adw::PreferencesGroup::new();
+    group.add(&row);
+    let update = |group: &adw::PreferencesGroup, status: &str| {
+        group.set_visible(
+            super::hotkey::is_active(status) && super::gnome_extension::active().is_none(),
+        );
+    };
+    update(&group, &app.hotkey_status());
+    app.connect_hotkey_status_notify(glib::clone!(
+        #[weak]
+        group,
+        move |app| update(&group, &app.hotkey_status())
+    ));
+    let weak = (group.downgrade(), app.downgrade());
+    super::gnome_extension::connect_changed(move || {
+        if let (Some(group), Some(app)) = (weak.0.upgrade(), weak.1.upgrade()) {
+            update(&group, &app.hotkey_status());
+        }
+    });
     group
 }

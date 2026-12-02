@@ -1,7 +1,8 @@
 # Not GNOME on Wayland: nothing of the GNOME Shell extension. Run with COMPOSITOR=sway
 # KUKKA_DESKTOP=KDE (layer-shell) and with COMPOSITOR=x11 KUKKA_DESKTOP=GNOME (GNOME on X11:
 # kukka places the window with Xlib). Stand-in programs log each run of gnome-extensions and
-# gnome-shell. Checks print "extension-absent-check <name>: ok|FAIL".
+# gnome-shell. The row "Restored windows" says that the desktop places the windows. Checks
+# print "extension-absent-check <name>: ok|FAIL".
 exec for p in gnome-extensions gnome-shell; do printf '#!/bin/sh\necho "$0 $*" >> /tmp/extension-commands.log\n' > /usr/bin/$p; chmod +x /usr/bin/$p; done
 exec mkdir -p ~/.config/kukka && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\n' > ~/.config/kukka/config.toml
 do reload_config
@@ -12,11 +13,16 @@ prefs hotkey
 exec sleep 1
 prefs-shows no-row GNOME Shell Extension != GNOME
 shot page
+prefs appearance
+prefs-shows no-appearance-row GNOME Shell Extension != GNOME
 # The search does not find it either.
 prefs search:GNOME Shell
 exec sleep 0.5
-prefs-shows no-search GNOME Shell Extension != Hotkey Window
+prefs-shows no-search GNOME Shell Extension != GNOME
 prefs search:
+# The desktop places a restored window.
+prefs other
+prefs-subtitle restore-note Restored windows: The desktop chooses the place.
 exec gdbus introspect --session --dest dev.kukka.Kukka --object-path /dev/kukka/Kukka/QuickTerminal | grep -q "interface dev.kukka.Kukka.QuickTerminal" && echo "extension-absent-check no-object: FAIL" || echo "extension-absent-check no-object: ok"
 # kukka serves the object of contract 3 before GTK runs; on GNOME on X11 it removes it.
 exec gdbus introspect --session --dest dev.kukka.Kukka --object-path /dev/kukka/Kukka/ShellExtension | grep -q "interface dev.kukka.Kukka.ShellExtension" && echo "extension-absent-check no-object3: FAIL" || echo "extension-absent-check no-object3: ok"

@@ -20,8 +20,10 @@ exec /src/docker/quick-frame.sh --flags extension-old not-placed 'above=false*'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/extension-old-window.png
 do preferences
 prefs hotkey
-prefs-subtitle row GNOME Shell Extension: An update of the extension is available.
+prefs-subtitle link GNOME Shell Extension: Find it on the Appearance page.
 prefs-subtitle note Position: GNOME chooses the place
+prefs appearance
+prefs-subtitle row GNOME Shell Extension: An update of the extension is available.
 shot prefs
 # Update writes the new files; GNOME starts them at the next login.
 prefs-click GNOME Shell Extension > Update

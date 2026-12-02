@@ -18,8 +18,10 @@ exec /src/docker/quick-frame.sh extension-gnome top '0,32 1600x387'
 exec /src/docker/quick-frame.sh --flags extension-gnome above-sticky 'above=true sticky=true'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/extension-gnome-top.png
 do preferences
+prefs appearance
+prefs-subtitle row GNOME Shell Extension: The extension places the windows of kukka.
 prefs hotkey
-prefs-subtitle row GNOME Shell Extension: The extension places the window.
+prefs-shows no-link GNOME Shell Extension != GNOME
 prefs-shows no-position-note Position != GNOME chooses
 prefs-shows no-screen-note Screen != No effect
 prefs-subtitle animation-note Animation (ms): GNOME animates it unless it is Off.
@@ -70,17 +72,22 @@ exec sed -i 's/^screen = .*/screen = "primary"\nall_workspaces = false/' ~/.conf
 do reload_config
 exec /src/docker/quick-frame.sh extension-gnome primary-again '0,32 1600x387'
 exec /src/docker/quick-frame.sh --flags extension-gnome not-sticky 'above=true sticky=false'
-# The extension goes off while kukka runs: GNOME places the window again, the row offers
-# Turn On, and the notes are back. Turn On brings it back at once.
+# The extension goes off while kukka runs: GNOME places the window again, the notes are
+# back, and a row leads to the row of the extension, which offers Turn On. Turn On brings
+# it back at once.
 exec gnome-extensions disable terminal-extensions@kukka.dev && sleep 1
 do preferences
 prefs hotkey
-prefs-subtitle off-row GNOME Shell Extension: The extension is turned off.
+prefs-subtitle off-link GNOME Shell Extension: Find it on the Appearance page.
 prefs-subtitle off-note Position: GNOME chooses the place
 shot off
+prefs-click GNOME Shell Extension > Show
+prefs-subtitle off-row GNOME Shell Extension: The extension is turned off.
 prefs-row Turn On
-prefs-subtitle on-again GNOME Shell Extension: The extension places the window.
+prefs-subtitle on-again GNOME Shell Extension: The extension places the windows of kukka.
+prefs hotkey
 prefs-shows on-again-note Position != GNOME chooses
+prefs-shows on-again-no-link GNOME Shell Extension != GNOME
 prefs-close
 exec /src/docker/quick-frame.sh --activate
 gaction app.toggle-quick-terminal

@@ -11,7 +11,8 @@
 //! 0 it shows and hides at once. On GNOME the GNOME Shell extension (`gnome_extension`)
 //! places the window, and with 0 it turns GNOME's own animation off for it.
 //! [`Desktop::note`] gives the preferences one sentence for each option that has no effect
-//! here. The window has no title bar on each desktop: it is a panel, not a document window.
+//! here, and one for the row "Restored windows". The window has no title bar on each
+//! desktop: it is a panel, not a document window.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -74,42 +75,52 @@ impl Desktop {
         self == Desktop::Gnome
     }
 
-    /// The sentence that the preferences row of `[hotkey]` option `key` adds on this
-    /// desktop: why the option has no effect here, and what happens instead. `None`: the
-    /// option works, also where the active GNOME Shell extension (`extension`) places the
-    /// window. Short, so that the value of a drop-down row stays in view beside it.
+    /// The sentence that the preferences row of option `key` (`hotkey.position`...) adds on
+    /// this desktop: why a `[hotkey]` option has no effect here and what happens instead, or
+    /// who places a restored window (`restore.window_frame`). `None`: the option works, also
+    /// where the active GNOME Shell extension (`extension`) places the windows. The notes of
+    /// `[hotkey]` are short, so that the value of a drop-down row stays in view beside them.
     pub fn note(self, key: &str, extension: bool) -> Option<&'static str> {
         use Desktop::*;
-        // The extension places the window. It does not slide it: GNOME animates it, and
-        // with Off (0) the extension turns GNOME's animation off for it.
+        // The extension places the windows. It does not slide the hotkey window: GNOME
+        // animates it, and with Off (0) the extension turns GNOME's animation off for it.
         if extension && self.uses_extension() {
-            return (key == "animation_ms").then_some("GNOME animates it unless it is Off.");
+            return (key == "hotkey.animation_ms").then_some("GNOME animates it unless it is Off.");
         }
         Some(match (self, key) {
-            (Gnome, "position") => "GNOME chooses the place; this sets the shape.",
-            (OtherWayland, "position") => "The desktop picks the place; this sets the shape.",
-            (Gnome, "screen") => "No effect: GNOME uses the pointer's screen.",
-            (OtherWayland, "screen") => "No effect: the desktop chooses the screen.",
-            (LayerShell, "screen") => "The desktop chooses for Pointer and Focused.",
-            (Gnome, "animation_ms") => "No effect: GNOME has its own animation.",
-            (OtherWayland, "animation_ms") => "No effect: the desktop has its own animation.",
-            (Gnome, "all_workspaces") => "No effect: GNOME opens it on the workspace in use.",
-            (OtherWayland, "all_workspaces") => "No effect: it opens on the workspace in use.",
-            (LayerShell, "all_workspaces") => "No effect: it shows on every workspace here.",
+            (Gnome, "hotkey.position") => "GNOME chooses the place; this sets the shape.",
+            (OtherWayland, "hotkey.position") => {
+                "The desktop picks the place; this sets the shape."
+            }
+            (Gnome, "hotkey.screen") => "No effect: GNOME uses the pointer's screen.",
+            (OtherWayland, "hotkey.screen") => "No effect: the desktop chooses the screen.",
+            (LayerShell, "hotkey.screen") => "The desktop chooses for Pointer and Focused.",
+            (Gnome, "hotkey.animation_ms") => "No effect: GNOME has its own animation.",
+            (OtherWayland, "hotkey.animation_ms") => {
+                "No effect: the desktop has its own animation."
+            }
+            (Gnome, "hotkey.all_workspaces") => {
+                "No effect: GNOME opens it on the workspace in use."
+            }
+            (OtherWayland, "hotkey.all_workspaces") => {
+                "No effect: it opens on the workspace in use."
+            }
+            (LayerShell, "hotkey.all_workspaces") => "No effect: it shows on every workspace here.",
+            (Gnome, "restore.window_frame") => {
+                "GNOME chooses the screen and the place without the kukka extension."
+            }
+            (_, "restore.window_frame") => "The desktop chooses the place.",
             _ => return None,
         })
     }
 }
 
-/// Adapts the preferences row of `[hotkey]` option `key` (`hotkey.position`...) to this
-/// desktop: "Off" for an animation of 0, and the note under `help`, kept current while the
-/// GNOME Shell extension comes and goes.
+/// Adapts the preferences row of option `key` (`hotkey.position`...) to this desktop: "Off"
+/// for an animation of 0, and the note under `help` ([`Desktop::note`]), kept current while
+/// the GNOME Shell extension comes and goes.
 pub fn adapt_row(row: &adw::ActionRow, key: &str, help: &str) {
     let desktop = Desktop::current();
-    let Some(key) = key.strip_prefix("hotkey.") else {
-        return;
-    };
-    if key == "animation_ms"
+    if key == "hotkey.animation_ms"
         && let Some(row) = row.downcast_ref::<adw::SpinRow>()
     {
         show_off(row);
@@ -1199,15 +1210,15 @@ mod tests {
     #[test]
     fn notes_name_only_the_options_without_effect() {
         let keys = [
-            "shortcut",
-            "position",
-            "screen",
-            "height",
-            "width",
-            "animation_ms",
-            "hide_on_focus_loss",
-            "all_workspaces",
-            "profile",
+            "hotkey.shortcut",
+            "hotkey.position",
+            "hotkey.screen",
+            "hotkey.height",
+            "hotkey.width",
+            "hotkey.animation_ms",
+            "hotkey.hide_on_focus_loss",
+            "hotkey.all_workspaces",
+            "hotkey.profile",
         ];
         let noted = |desktop: Desktop| -> Vec<&str> {
             keys.into_iter()
@@ -1217,27 +1228,40 @@ mod tests {
         assert_eq!(noted(Desktop::X11), Vec::<&str>::new());
         assert_eq!(
             noted(Desktop::Gnome),
-            ["position", "screen", "animation_ms", "all_workspaces"]
+            [
+                "hotkey.position",
+                "hotkey.screen",
+                "hotkey.animation_ms",
+                "hotkey.all_workspaces"
+            ]
         );
         assert_eq!(
             noted(Desktop::OtherWayland),
-            ["position", "screen", "animation_ms", "all_workspaces"]
+            [
+                "hotkey.position",
+                "hotkey.screen",
+                "hotkey.animation_ms",
+                "hotkey.all_workspaces"
+            ]
         );
-        assert_eq!(noted(Desktop::LayerShell), ["screen", "all_workspaces"]);
+        assert_eq!(
+            noted(Desktop::LayerShell),
+            ["hotkey.screen", "hotkey.all_workspaces"]
+        );
         // With the GNOME Shell extension every option works on GNOME; the animation is
         // GNOME's, unless it is Off. The extension changes nothing elsewhere.
         let with_extension: Vec<&str> = keys
             .into_iter()
             .filter(|key| Desktop::Gnome.note(key, true).is_some())
             .collect();
-        assert_eq!(with_extension, ["animation_ms"]);
+        assert_eq!(with_extension, ["hotkey.animation_ms"]);
         assert_eq!(
-            Desktop::Gnome.note("animation_ms", true),
+            Desktop::Gnome.note("hotkey.animation_ms", true),
             Some("GNOME animates it unless it is Off.")
         );
         assert_eq!(
-            Desktop::LayerShell.note("screen", true),
-            Desktop::LayerShell.note("screen", false)
+            Desktop::LayerShell.note("hotkey.screen", true),
+            Desktop::LayerShell.note("hotkey.screen", false)
         );
         // One short sentence each, in words a user knows.
         for desktop in [Desktop::Gnome, Desktop::OtherWayland, Desktop::LayerShell] {
@@ -1253,5 +1277,25 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The row "Restored windows" says who places a restored window where kukka cannot.
+    #[test]
+    fn restore_note_names_who_places_the_window() {
+        let key = "restore.window_frame";
+        assert_eq!(
+            Desktop::Gnome.note(key, false),
+            Some("GNOME chooses the screen and the place without the kukka extension.")
+        );
+        assert_eq!(Desktop::Gnome.note(key, true), None);
+        for desktop in [Desktop::OtherWayland, Desktop::LayerShell, Desktop::X11] {
+            for extension in [false, true] {
+                assert_eq!(
+                    desktop.note(key, extension),
+                    Some("The desktop chooses the place.")
+                );
+            }
+        }
+        assert_eq!(Desktop::Gnome.note("restore.enabled", false), None);
     }
 }

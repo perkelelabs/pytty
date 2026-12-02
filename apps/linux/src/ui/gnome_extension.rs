@@ -5,7 +5,7 @@
 //!
 //! This module serves the D-Bus object that the extension reads, knows when the extension
 //! is active, and installs, updates, turns on and removes it, each only after a click in
-//! Preferences > Hotkey Window. All of it happens only where
+//! Preferences > Appearance. All of it happens only where
 //! [`Desktop::uses_extension`](super::quick::Desktop::uses_extension) says so: on any
 //! other desktop there is no object, no host command, no row and no log line.
 
@@ -23,9 +23,9 @@ use kukka_core::window_placement::{PlaceReport, WindowPlace, WindowScreen};
 use kukka_core::workspace::{WindowFrame, WindowState};
 
 use super::app::{KukkaApplication, with_ws};
+use super::gnome_keys;
 use super::quick::{self, Desktop, Lengths};
 use super::window::{KukkaWindow, state_name};
-use super::{gnome_keys, hotkey};
 
 mod gate;
 use gate::{Confirmation, Effect, Gate, Key};
@@ -1010,7 +1010,10 @@ pub fn row_state(report: Result<&Report, &str>, active: Option<u32>) -> RowState
                 Some(Action::Update),
             )
         } else {
-            state("The extension places the window.", Some(Action::Remove))
+            state(
+                "The extension places the windows of kukka.",
+                Some(Action::Remove),
+            )
         };
     }
     let supported = report.shell.is_some_and(|v| SHELL_VERSIONS.contains(&v));
@@ -1019,7 +1022,7 @@ pub fn row_state(report: Result<&Report, &str>, active: Option<u32>) -> RowState
     }
     match (report.files, report.loaded) {
         (Files::Missing, _) => state(
-            "GNOME chooses the place of this window. With the kukka extension for GNOME Shell, kukka puts it at the screen edge.",
+            "GNOME chooses the screen and the place of each window. With the kukka extension for GNOME Shell, a window comes back where it was, and the hotkey window opens at the screen edge.",
             Some(Action::Install),
         ),
         (Files::Different, _) => state(
@@ -1200,7 +1203,7 @@ while [ $# -ge 2 ]; do printf '%s' "$2" > "$dir/$1.new"; mv "$dir/$1.new" "$dir/
     }
 }
 
-// ---- The row of Preferences > Hotkey Window --------------------------------------------
+// ---- The row of Preferences > Appearance -----------------------------------------------
 
 /// The row of the extension and the action of its button.
 struct ExtensionRow {
@@ -1209,9 +1212,8 @@ struct ExtensionRow {
     action: Cell<Option<Action>>,
 }
 
-/// The group with the row of the extension, on the desktop that uses it. It shows while
-/// the hotkey window is enabled (the Status row says "Active").
-pub fn group(app: &KukkaApplication) -> Option<adw::PreferencesGroup> {
+/// The group "GNOME Shell" with the row of the extension, on the desktop that uses it.
+pub fn group() -> Option<adw::PreferencesGroup> {
     if SERVICE.with_borrow(Option::is_none) {
         return None;
     }
@@ -1227,34 +1229,17 @@ pub fn group(app: &KukkaApplication) -> Option<adw::PreferencesGroup> {
         action: Cell::new(None),
     });
     shown.row.add_suffix(&shown.button);
-    let group = adw::PreferencesGroup::new();
+    let group = adw::PreferencesGroup::builder()
+        .title("GNOME Shell")
+        .build();
     group.add(&shown.row);
     // The button keeps the row state; GTK drops the handler with the button.
     let state = shown.clone();
     shown.button.connect_clicked(move |_| run(&state));
-    let update = |group: &adw::PreferencesGroup, status: &str, shown: &Rc<ExtensionRow>| {
-        let on = hotkey::is_active(status);
-        group.set_visible(on);
-        if on {
-            refresh(shown);
-        }
-    };
-    update(&group, &app.hotkey_status(), &shown);
+    refresh(&shown);
     let weak = Rc::downgrade(&shown);
-    app.connect_hotkey_status_notify(glib::clone!(
-        #[weak]
-        group,
-        move |app| {
-            if let Some(shown) = weak.upgrade() {
-                update(&group, &app.hotkey_status(), &shown);
-            }
-        }
-    ));
-    let weak = (group.downgrade(), Rc::downgrade(&shown));
     connect_changed(move || {
-        if let (Some(group), Some(shown)) = (weak.0.upgrade(), weak.1.upgrade())
-            && group.is_visible()
-        {
+        if let Some(shown) = weak.upgrade() {
             refresh(&shown);
         }
     });
@@ -1321,8 +1306,13 @@ mod tests {
     fn rows_for_each_state() {
         let row = |r: &Report, active| row_state(Ok(r), active);
         let not_installed = row(&report(Files::Missing, false, Loaded::No), None);
-        assert_eq!(not_installed.action, Some(Action::Install));
-        assert!(not_installed.text.starts_with("GNOME chooses the place"));
+        assert_eq!(
+            not_installed,
+            state(
+                "GNOME chooses the screen and the place of each window. With the kukka extension for GNOME Shell, a window comes back where it was, and the hotkey window opens at the screen edge.",
+                Some(Action::Install)
+            )
+        );
         // Installed after the login: GNOME Shell loads it at the next login.
         let waiting = row(&report(Files::Same, true, Loaded::No), None);
         assert_eq!(
@@ -1337,7 +1327,10 @@ mod tests {
         let active = row(&report(Files::Same, true, Loaded::Active), Some(VERSION));
         assert_eq!(
             active,
-            state("The extension places the window.", Some(Action::Remove))
+            state(
+                "The extension places the windows of kukka.",
+                Some(Action::Remove)
+            )
         );
         let old = row(
             &report(Files::Same, true, Loaded::Active),
