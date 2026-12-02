@@ -1342,13 +1342,18 @@ fn placement_line(
 ) -> String {
     let id = id.map_or_else(|| "-".into(), |id| id.get().to_string());
     let saved = saved.map_or_else(|| "none".into(), |(w, h)| format!("{w}x{h}"));
-    let state = match state {
+    let state = state_name(state);
+    let screen = screen.unwrap_or("none");
+    format!("window {id} {when}: saved {saved}, size {width}x{height}, {state}, screen {screen}")
+}
+
+/// The name of `state` in the log and in the D-Bus contract of the GNOME Shell extension.
+pub fn state_name(state: WindowState) -> &'static str {
+    match state {
         WindowState::Normal => "normal",
         WindowState::Maximized => "maximized",
         WindowState::Fullscreen => "fullscreen",
-    };
-    let screen = screen.unwrap_or("none");
-    format!("window {id} {when}: saved {saved}, size {width}x{height}, {state}, screen {screen}")
+    }
 }
 
 fn tab_of(page: &adw::TabPage) -> Option<TabId> {

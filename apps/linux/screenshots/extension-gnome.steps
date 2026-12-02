@@ -12,6 +12,8 @@ gaction app.toggle-quick-terminal
 expect-windows 2
 # The extension gives the window the focus.
 expect-quick shown shown
+# The object of contract 3 is there too, next to the one that this extension reads.
+exec gdbus call --session --dest dev.kukka.Kukka --object-path /dev/kukka/Kukka/ShellExtension --method org.freedesktop.DBus.Properties.Get dev.kukka.Kukka.ShellExtension Version | grep -q '<uint32 3>' && echo "extension-gnome-check contract3: ok" || echo "extension-gnome-check contract3: FAIL"
 exec /src/docker/quick-frame.sh extension-gnome top '0,32 1600x387'
 exec /src/docker/quick-frame.sh --flags extension-gnome above-sticky 'above=true sticky=true'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/extension-gnome-top.png

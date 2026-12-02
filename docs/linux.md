@@ -1072,6 +1072,23 @@ and placement, with different support on each desktop.
    row offers Update (the installed files differ). The new extension sends its `contract`
    in `Hello`.
 
+   **Contract 3** (issue #35, in progress: the extension will place the terminal windows
+   too). kukka also serves `/dev/kukka/Kukka/ShellExtension`, interface
+   `dev.kukka.Kukka.ShellExtension`, `Version` 3, with `Hello`, `Goodbye`, `Screens`,
+   `GetHotkey` and `HotkeyChanged` (the `a{sv}` of `GetPlacement`), `GetWindows` (a serial
+   and the windows; an empty list for now), `WindowsChanged`, `Applied` and `WindowFrame`.
+   It serves this object in `dbus_register`, before it asks for its bus name, so an
+   extension that sees the name finds the object; `startup` removes it on GNOME on X11.
+   kukka ignores a `Hello` without `contract` 3, and takes `Screens`, `Applied` and
+   `WindowFrame` only from the sender of the last valid `Hello`. It checks `Screens` (at
+   most 16 screens; each `connector` there, not empty and unique; each text at most 128
+   bytes; each number finite; the width, the height and the scale above 0) and
+   `WindowFrame` (an open terminal window that is not the hotkey window, a connector of
+   the last `Screens`, a known state; with `normal` the width and the height from 1 to
+   32767, `x` and `y` from -32767 to 32767). Each call succeeds, also an ignored one;
+   `KUKKA_LOG=debug` shows each message as `extension: ...`, and the reason of an ignored
+   one. Nothing uses the data yet.
+
    **The window.** GTK 4 gives Mutter the application id, the window object path
    (`/dev/kukka/Kukka/window/<id>` of a `GtkApplicationWindow`; `KukkaWindow` is an
    `AdwApplicationWindow`) and the unique bus name of each new toplevel

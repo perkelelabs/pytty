@@ -123,6 +123,23 @@ mod imp {
             gnome_extension::start(&obj);
         }
 
+        // GApplication calls it before it asks for the bus name, and again in a second
+        // instance, which then finds the first one and calls `dbus_unregister`.
+        fn dbus_register(
+            &self,
+            connection: &gio::DBusConnection,
+            object_path: &str,
+        ) -> Result<(), glib::Error> {
+            self.parent_dbus_register(connection, object_path)?;
+            gnome_extension::register(connection);
+            Ok(())
+        }
+
+        fn dbus_unregister(&self, connection: &gio::DBusConnection, object_path: &str) {
+            gnome_extension::unregister();
+            self.parent_dbus_unregister(connection, object_path);
+        }
+
         fn activate(&self) {
             self.parent_activate();
             let obj = self.obj();
@@ -251,6 +268,11 @@ impl KukkaApplication {
     /// The running application, from anywhere on the UI thread.
     pub fn get() -> Option<Self> {
         gio::Application::default().and_downcast()
+    }
+
+    /// Whether `startup` made the workspace: a second instance never does.
+    pub fn has_workspace(&self) -> bool {
+        self.imp().workspace.get().is_some()
     }
 
     fn start_workspace(&self) {

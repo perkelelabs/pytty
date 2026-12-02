@@ -15,11 +15,14 @@ use std::sync::Mutex;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
+use kukka_core::WindowId;
 use kukka_core::config::HotkeyConfig;
 use kukka_core::hotkey_frame::Length;
+use kukka_core::workspace::{WindowFrame, WindowState};
 
 use super::app::{KukkaApplication, with_ws};
 use super::quick::{self, Desktop, Lengths};
+use super::window::{KukkaWindow, state_name};
 use super::{gnome_keys, hotkey};
 
 pub const UUID: &str = "hotkey-window@kukka.dev";
@@ -58,6 +61,39 @@ const INTROSPECTION: &str = r#"<node>
   </interface>
 </node>"#;
 
+/// The object of contract 3: the extension places the terminal windows too (issue #35).
+/// kukka serves it next to the object of contract 2 until the extension moves to it; nothing
+/// uses its data yet.
+const SHELL_OBJECT_PATH: &str = "/dev/kukka/Kukka/ShellExtension";
+const SHELL_INTERFACE: &str = "dev.kukka.Kukka.ShellExtension";
+/// Its `Version`. kukka ignores a `Hello` on it without this `contract`.
+const SHELL_CONTRACT: u32 = 3;
+const SHELL_INTROSPECTION: &str = r#"<node>
+  <interface name="dev.kukka.Kukka.ShellExtension">
+    <property name="Version" type="u" access="read"/>
+    <method name="Hello"><arg name="extension" type="a{sv}" direction="in"/></method>
+    <method name="Goodbye"/>
+    <method name="Screens"><arg name="screens" type="aa{sv}" direction="in"/></method>
+    <method name="GetHotkey"><arg name="hotkey" type="a{sv}" direction="out"/></method>
+    <signal name="HotkeyChanged"><arg name="hotkey" type="a{sv}"/></signal>
+    <method name="GetWindows">
+      <arg name="serial" type="u" direction="out"/>
+      <arg name="windows" type="aa{sv}" direction="out"/>
+    </method>
+    <signal name="WindowsChanged"><arg name="serial" type="u"/></signal>
+    <method name="Applied"><arg name="serial" type="u" direction="in"/></method>
+    <method name="WindowFrame"><arg name="frame" type="a{sv}" direction="in"/></method>
+  </interface>
+</node>"#;
+/// The checks of `Screens`: at most this many screens, this many bytes in each text.
+const MAX_SCREENS: usize = 16;
+const MAX_TEXT: usize = 128;
+/// The range of each number of the frame in `WindowFrame`, in logical pixels.
+const MAX_LENGTH: f64 = 32767.0;
+
+/// A method call on an object: sender, method, parameters.
+type MethodCall = fn(Option<&str>, &str, &glib::Variant, gio::DBusMethodInvocation);
+
 /// The extension between its `Hello` and its `Goodbye` (or until it leaves the bus).
 struct Peer {
     name: String,
@@ -71,44 +107,100 @@ struct Peer {
 
 struct Service {
     connection: gio::DBusConnection,
+    /// The extension on the object of contract 2.
     peer: Option<Peer>,
+    /// The object of contract 3 (none when its registration failed), its extension and the
+    /// last valid `Screens` of that extension.
+    shell: Option<gio::RegistrationId>,
+    peer3: Option<Peer>,
+    screens: Vec<Screen>,
     /// The last placement sent, so that a change goes out once.
     sent: Option<glib::Variant>,
     /// Called when the extension comes or goes.
     listeners: Vec<Box<dyn Fn()>>,
 }
 
+impl Service {
+    fn new(connection: gio::DBusConnection, shell: Option<gio::RegistrationId>) -> Self {
+        Self {
+            connection,
+            peer: None,
+            shell,
+            peer3: None,
+            screens: Vec::new(),
+            sent: None,
+            listeners: Vec::new(),
+        }
+    }
+}
+
 thread_local! {
     static SERVICE: RefCell<Option<Service>> = const { RefCell::new(None) };
 }
 
-/// Serves the D-Bus object, on the desktop that uses the extension only.
+/// Serves the interface `interface` of `xml` at `path`; `contract` is its `Version`.
+fn serve(
+    connection: &gio::DBusConnection,
+    (path, xml, interface): (&str, &str, &str),
+    contract: u32,
+    call: MethodCall,
+) -> Result<gio::RegistrationId, glib::Error> {
+    let info = gio::DBusNodeInfo::for_xml(xml)
+        .ok()
+        .and_then(|node| node.lookup_interface(interface))
+        .expect("a valid interface description");
+    connection
+        .register_object(path, &info)
+        .method_call(move |_, sender, _, _, method, parameters, invocation| {
+            call(sender, method, &parameters, invocation);
+        })
+        .property(move |_, _, _, _, _| contract.to_variant())
+        .build()
+}
+
+/// Serves the object of contract 3, from `dbus_register`: before kukka asks for its bus
+/// name, so an extension that sees the name finds the object. GTK does not run yet, so only
+/// the environment says GNOME here; [`start`] removes the object on GNOME on X11.
+pub fn register(connection: &gio::DBusConnection) {
+    if !gnome_keys::is_gnome(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref()) {
+        return;
+    }
+    let object = (SHELL_OBJECT_PATH, SHELL_INTROSPECTION, SHELL_INTERFACE);
+    match serve(connection, object, SHELL_CONTRACT, shell_method_call) {
+        Ok(id) => SERVICE.set(Some(Service::new(connection.clone(), Some(id)))),
+        Err(err) => glib::g_warning!("kukka", "GNOME Shell extension object: {err}"),
+    }
+}
+
+/// Removes the object of contract 3 and forgets each extension: from `dbus_unregister` (a
+/// second instance, or the end), and where the desktop does not use the extension.
+pub fn unregister() {
+    let Some(service) = SERVICE.take() else {
+        return;
+    };
+    if let Some(id) = service.shell {
+        let _ = service.connection.unregister_object(id);
+    }
+    for peer in [service.peer, service.peer3].into_iter().flatten() {
+        (peer.unwatch)();
+    }
+}
+
+/// Serves the object of contract 2, on the desktop that uses the extension only.
 pub fn start(app: &KukkaApplication) {
     if !Desktop::current().uses_extension() {
+        unregister();
         return;
     }
     let Some(connection) = app.dbus_connection() else {
         return;
     };
-    let info = gio::DBusNodeInfo::for_xml(INTROSPECTION)
-        .ok()
-        .and_then(|node| node.lookup_interface(INTERFACE))
-        .expect("a valid interface description");
-    let registered = connection
-        .register_object(OBJECT_PATH, &info)
-        .method_call(|_, sender, _, _, method, parameters, invocation| {
-            method_call(sender, method, &parameters, invocation);
-        })
-        .property(|_, _, _, _, _| CONTRACT.to_variant())
-        .build();
-    match registered {
+    let object = (OBJECT_PATH, INTROSPECTION, INTERFACE);
+    match serve(&connection, object, CONTRACT, method_call) {
         Ok(_) => {
-            SERVICE.set(Some(Service {
-                connection,
-                peer: None,
-                sent: None,
-                listeners: Vec::new(),
-            }));
+            SERVICE.with_borrow_mut(|service| {
+                service.get_or_insert_with(|| Service::new(connection, None));
+            });
             // An extension that asked before the object was there waits for this signal.
             placement_changed();
         }
@@ -132,7 +224,7 @@ fn method_call(
             let (version, contract) = (number("version").unwrap_or(0), number("contract"));
             invocation.return_value(None);
             if let Some(sender) = sender {
-                hello(sender, version, contract.unwrap_or(1));
+                hello(sender, version, contract.unwrap_or(1), false);
             }
         }
         "Goodbye" => {
@@ -148,11 +240,19 @@ fn method_call(
     }
 }
 
-fn hello(sender: &str, version: u32, contract: u32) {
+/// `sender` is the extension of the object of contract 3 (`shell`) or of contract 2. It
+/// replaces the extension before it on that object.
+fn hello(sender: &str, version: u32, contract: u32, shell: bool) {
     let name = sender.to_owned();
     SERVICE.with_borrow_mut(|service| {
         let Some(service) = service else { return };
-        if let Some(old) = service.peer.take() {
+        let slot = if shell {
+            service.screens.clear();
+            &mut service.peer3
+        } else {
+            &mut service.peer
+        };
+        if let Some(old) = slot.take() {
             (old.unwatch)();
         }
         let watch = gio::bus_watch_name_on_connection(
@@ -162,7 +262,7 @@ fn hello(sender: &str, version: u32, contract: u32) {
             |_, _, _| {},
             |_, name| goodbye(name),
         );
-        service.peer = Some(Peer {
+        *slot = Some(Peer {
             name,
             version,
             contract,
@@ -173,22 +273,28 @@ fn hello(sender: &str, version: u32, contract: u32) {
 }
 
 fn goodbye(sender: &str) {
-    let left = SERVICE.with_borrow_mut(|service| {
-        let service = service.as_mut()?;
-        if service
-            .peer
-            .as_ref()
-            .is_some_and(|peer| peer.name == sender)
-        {
-            service.peer.take()
-        } else {
-            None
+    let left: Vec<Peer> = SERVICE.with_borrow_mut(|service| {
+        let Some(service) = service else {
+            return Vec::new();
+        };
+        let mut left = Vec::new();
+        for slot in [&mut service.peer, &mut service.peer3] {
+            if slot.as_ref().is_some_and(|peer| peer.name == sender) {
+                left.extend(slot.take());
+            }
         }
+        if service.peer3.is_none() {
+            service.screens.clear();
+        }
+        left
     });
-    if let Some(peer) = left {
-        (peer.unwatch)();
-        changed();
+    if left.is_empty() {
+        return;
     }
+    for peer in left {
+        (peer.unwatch)();
+    }
+    changed();
 }
 
 /// Tells the listeners that the extension came or went (after the borrow ends: they read
@@ -221,15 +327,21 @@ pub fn connect_changed(listener: impl Fn() + 'static) {
 }
 
 /// The version of the active extension; `None` when no extension is active, also when an
-/// extension of an older contract is there: it does not place the window.
+/// extension of an older contract is there: it does not place the window. An extension of
+/// contract 3 on its own object is active too.
 pub fn active() -> Option<u32> {
     SERVICE.with_borrow(|service| {
-        let peer = service.as_ref()?.peer.as_ref()?;
-        (peer.contract == CONTRACT).then_some(peer.version)
+        let service = service.as_ref()?;
+        let old = service
+            .peer
+            .as_ref()
+            .filter(|peer| peer.contract == CONTRACT);
+        service.peer3.as_ref().or(old).map(|peer| peer.version)
     })
 }
 
-/// Sends `PlacementChanged` when the placement differs from the last one sent.
+/// Sends `PlacementChanged`, and `HotkeyChanged` of contract 3, when the placement differs
+/// from the last one sent.
 pub fn placement_changed() {
     if SERVICE.with_borrow(Option::is_none) {
         return;
@@ -240,14 +352,19 @@ pub fn placement_changed() {
         if service.sent.as_ref() == Some(&placement) {
             return;
         }
-        if let Err(err) = service.connection.emit_signal(
-            None,
-            OBJECT_PATH,
-            INTERFACE,
-            "PlacementChanged",
-            Some(&glib::Variant::tuple_from_iter([placement.clone()])),
-        ) {
-            glib::g_warning!("kukka", "GNOME Shell extension signal: {err}");
+        let mut signals = vec![(OBJECT_PATH, INTERFACE, "PlacementChanged")];
+        if service.shell.is_some() {
+            signals.push((SHELL_OBJECT_PATH, SHELL_INTERFACE, "HotkeyChanged"));
+        }
+        let args = glib::Variant::tuple_from_iter([placement.clone()]);
+        for (path, interface, signal) in signals {
+            if let Err(err) =
+                service
+                    .connection
+                    .emit_signal(None, path, interface, signal, Some(&args))
+            {
+                glib::g_warning!("kukka", "GNOME Shell extension signal: {err}");
+            }
         }
         service.sent = Some(placement);
     });
@@ -260,13 +377,14 @@ fn placement() -> glib::Variant {
         .and_then(|app| {
             let path = app.dbus_object_path()?;
             let id = gtk::prelude::ApplicationWindowExt::id(&app.quick_window()?);
-            Some(format!("{path}/window/{id}"))
+            Some(window_path(&path, id))
         })
         .unwrap_or_default();
     placement_variant(&config, &window, quick::lengths_now())
 }
 
-/// The `a{sv}` of `GetPlacement` and `PlacementChanged`: `window` is the GTK object path of
+/// The `a{sv}` of `GetPlacement` and `PlacementChanged`, and of `GetHotkey` and
+/// `HotkeyChanged` of contract 3: `window` is the GTK object path of
 /// the hotkey window (empty when there is none); `height` and `width` are `a{sv}` with
 /// `share` (`d`, of the work area) or `pixels` (`d`, logical pixels of the rows or columns).
 fn placement_variant(
@@ -291,6 +409,332 @@ fn placement_variant(
     dict.insert("animation_ms", config.animation_ms);
     dict.insert("all_workspaces", config.all_workspaces);
     dict.end()
+}
+
+// ---- Contract 3 -------------------------------------------------------------------------
+
+/// A screen of `Screens`: its place in the arrangement in logical pixels, and its identity.
+/// The fields are those of the core's `WindowScreen`, so that the placement of the terminal
+/// windows can map one to the other. `primary` is not kept.
+#[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code, reason = "the window placement reads it")]
+struct Screen {
+    connector: String,
+    vendor: String,
+    product: String,
+    serial: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    scale: f64,
+}
+
+/// A valid `WindowFrame`: the window is on the screen `connector`, in `state`, and in the
+/// normal state at `frame` (logical pixels from the top left corner of that screen). The
+/// state `other` (GNOME tiled the window or maximized it in one direction) is `Normal` with
+/// no frame. `placed`: the report confirms the target of the window.
+#[derive(Debug, PartialEq)]
+#[allow(dead_code, reason = "the window placement reads it")]
+struct FrameReport {
+    connector: String,
+    state: WindowState,
+    frame: Option<WindowFrame>,
+    placed: bool,
+}
+
+/// Where the extension puts a terminal window: the `target` of `GetWindows`. With no
+/// screen it takes the screen with the pointer, with no position it centres the window
+/// with a cascade, with no size the window keeps its size.
+#[allow(dead_code, reason = "the window placement makes it")]
+struct Target {
+    state: WindowState,
+    screen: Option<String>,
+    position: Option<(f64, f64)>,
+    size: Option<(f64, f64)>,
+}
+
+/// A call on the object of contract 3. Each call succeeds, also one that kukka ignores: an
+/// error would write a line in the log of GNOME Shell. The reason goes to the debug log.
+fn shell_method_call(
+    sender: Option<&str>,
+    method: &str,
+    parameters: &glib::Variant,
+    invocation: gio::DBusMethodInvocation,
+) {
+    let reply = match method {
+        // No workspace: a second instance (its object goes before a call can come).
+        "GetHotkey" => Some(glib::Variant::tuple_from_iter([
+            if KukkaApplication::get().is_some_and(|app| app.has_workspace()) {
+                placement()
+            } else {
+                glib::VariantDict::new(None).end()
+            },
+        ])),
+        "GetWindows" => Some(windows_reply(0, &[])),
+        _ => None,
+    };
+    invocation.return_value(reply.as_ref());
+    let Some(sender) = sender else { return };
+    let peer = SERVICE.with_borrow(|service| Some(service.as_ref()?.peer3.as_ref()?.name.clone()));
+    let done = match method {
+        "Hello" => contract3_version(&parameters.child_value(0)).map(|version| {
+            log::debug!("extension: hello of contract 3 from {sender}, version {version}");
+            hello(sender, version, SHELL_CONTRACT, true);
+        }),
+        "Goodbye" => {
+            goodbye(sender);
+            Ok(())
+        }
+        "Screens" | "Applied" | "WindowFrame" if !accepts(peer.as_deref(), sender) => {
+            Err("not the sender of the last Hello".to_owned())
+        }
+        "Screens" => parse_screens(&parameters.child_value(0)).map(|screens| {
+            let connectors: Vec<&str> = screens.iter().map(|s| s.connector.as_str()).collect();
+            log::debug!("extension: screens {}", connectors.join(", "));
+            SERVICE.with_borrow_mut(|service| {
+                if let Some(service) = service {
+                    service.screens = screens;
+                }
+            });
+        }),
+        "Applied" => {
+            let serial = parameters.child_value(0).get::<u32>().unwrap_or_default();
+            log::debug!("extension: applied {serial}");
+            Ok(())
+        }
+        "WindowFrame" => {
+            let connectors: Vec<String> = SERVICE.with_borrow(|service| {
+                service
+                    .iter()
+                    .flat_map(|service| service.screens.iter().map(|s| s.connector.clone()))
+                    .collect()
+            });
+            parse_frame(&parameters.child_value(0), terminal_window, &connectors)
+                .map(|(id, report)| log::debug!("extension: window {} frame {report:?}", id.get()))
+        }
+        _ => Ok(()),
+    };
+    if let Err(reason) = done {
+        log::debug!("extension: ignored {method} of {sender}: {reason}");
+    }
+}
+
+/// The version of the extension when its `Hello` is for contract 3; else why kukka ignores
+/// the `Hello`.
+fn contract3_version(extension: &glib::Variant) -> Result<u32, String> {
+    let dict = glib::VariantDict::new(Some(extension));
+    match value::<u32>(&dict, "contract")? {
+        Some(SHELL_CONTRACT) => Ok(value(&dict, "version")?.unwrap_or(0)),
+        Some(contract) => Err(format!("contract {contract}")),
+        None => Err("no contract".to_owned()),
+    }
+}
+
+/// Whether a `Screens`, `Applied` or `WindowFrame` of `sender` counts: only the sender of
+/// the last valid `Hello` (`peer`) sends them.
+fn accepts(peer: Option<&str>, sender: &str) -> bool {
+    peer == Some(sender)
+}
+
+/// The value of `key`: none when it is absent, an error when it has another type.
+fn value<T: glib::prelude::FromVariant>(
+    dict: &glib::VariantDict,
+    key: &str,
+) -> Result<Option<T>, String> {
+    dict.lookup(key)
+        .map_err(|_| format!("{key} is not {}", T::static_variant_type().as_str()))
+}
+
+fn required<T: glib::prelude::FromVariant>(
+    dict: &glib::VariantDict,
+    key: &str,
+) -> Result<T, String> {
+    value(dict, key)?.ok_or_else(|| format!("no {key}"))
+}
+
+/// The list of `Screens` (`aa{sv}`), when each check passes: at most 16 screens; each
+/// `connector` there, not empty and unique; each text at most 128 bytes (an absent one is
+/// empty); each number there and finite; the width, the height and the scale above 0.
+fn parse_screens(screens: &glib::Variant) -> Result<Vec<Screen>, String> {
+    if screens.n_children() > MAX_SCREENS {
+        return Err(format!("{} screens", screens.n_children()));
+    }
+    let mut list: Vec<Screen> = Vec::new();
+    for screen in screens.iter() {
+        let dict = glib::VariantDict::new(Some(&screen));
+        let connector = text(&dict, "connector")?;
+        if connector.is_empty() {
+            return Err("a screen with no connector".to_owned());
+        }
+        if list.iter().any(|s| s.connector == connector) {
+            return Err(format!("the connector {connector} two times"));
+        }
+        let number = |key: &str, min: f64| -> Result<f64, String> {
+            let number: f64 = required(&dict, key)?;
+            if number.is_finite() && number > min {
+                Ok(number)
+            } else {
+                Err(format!("{key} is {number}"))
+            }
+        };
+        // Only its type counts: the placement does not keep it.
+        value::<bool>(&dict, "primary")?;
+        list.push(Screen {
+            vendor: text(&dict, "vendor")?,
+            product: text(&dict, "product")?,
+            serial: text(&dict, "serial")?,
+            x: number("x", f64::NEG_INFINITY)?,
+            y: number("y", f64::NEG_INFINITY)?,
+            width: number("width", 0.0)?,
+            height: number("height", 0.0)?,
+            scale: number("scale", 0.0)?,
+            connector,
+        });
+    }
+    Ok(list)
+}
+
+/// A text of `Screens`: at most 128 bytes, empty when absent.
+fn text(dict: &glib::VariantDict, key: &str) -> Result<String, String> {
+    let text: String = value(dict, key)?.unwrap_or_default();
+    if text.len() > MAX_TEXT {
+        return Err(format!("{key} has {} bytes", text.len()));
+    }
+    Ok(text)
+}
+
+/// The report of `WindowFrame` (`a{sv}`) and its window, when each check passes: `window`
+/// gives a terminal window by `window_of`; `screen` is one of `connectors` (of the last
+/// valid `Screens`); `state` is known; with `normal` the frame is there, `width` and
+/// `height` from 1 to 32767, `x` and `y` from -32767 to 32767.
+fn parse_frame(
+    frame: &glib::Variant,
+    window_of: impl Fn(&str) -> Option<WindowId>,
+    connectors: &[String],
+) -> Result<(WindowId, FrameReport), String> {
+    let dict = glib::VariantDict::new(Some(frame));
+    let path: String = required(&dict, "window")?;
+    let id = window_of(&path).ok_or_else(|| format!("{path} is not a terminal window"))?;
+    let connector: String = required(&dict, "screen")?;
+    if !connectors.contains(&connector) {
+        return Err(format!("the screen {connector} is not in the last Screens"));
+    }
+    let state: String = required(&dict, "state")?;
+    let (state, frame) = match state.as_str() {
+        "normal" => {
+            let number = |key: &str, min: f64| -> Result<f64, String> {
+                let number: f64 = required(&dict, key)?;
+                if (min..=MAX_LENGTH).contains(&number) {
+                    Ok(number)
+                } else {
+                    Err(format!("{key} is {number}"))
+                }
+            };
+            let frame = WindowFrame {
+                x: number("x", -MAX_LENGTH)?,
+                y: number("y", -MAX_LENGTH)?,
+                width: number("width", 1.0)?,
+                height: number("height", 1.0)?,
+            };
+            (WindowState::Normal, Some(frame))
+        }
+        "maximized" => (WindowState::Maximized, None),
+        "fullscreen" => (WindowState::Fullscreen, None),
+        "other" => (WindowState::Normal, None),
+        _ => return Err(format!("the state {state}")),
+    };
+    let placed = value(&dict, "placed")?.unwrap_or(false);
+    Ok((
+        id,
+        FrameReport {
+            connector,
+            state,
+            frame,
+            placed,
+        },
+    ))
+}
+
+/// The GTK object path of the window with the GTK id `id`, of the application at
+/// `app_path`.
+fn window_path(app_path: &str, id: u32) -> String {
+    format!("{app_path}/window/{id}")
+}
+
+/// The GTK id of the window at `path`, when it is a window of the application at
+/// `app_path` ([`window_path`] backwards).
+fn gtk_id_of(app_path: &str, path: &str) -> Option<u32> {
+    let id = path
+        .strip_prefix(app_path)?
+        .strip_prefix("/window/")?
+        .parse()
+        .ok()?;
+    (window_path(app_path, id) == path).then_some(id)
+}
+
+/// The terminal window at `path`: one of `windows` (the GTK id and the core id of each
+/// open window), not the hotkey window (`hotkey`, its GTK id).
+fn window_at(
+    app_path: &str,
+    path: &str,
+    windows: &[(u32, WindowId)],
+    hotkey: Option<u32>,
+) -> Option<WindowId> {
+    let gtk_id = gtk_id_of(app_path, path).filter(|&id| Some(id) != hotkey)?;
+    windows
+        .iter()
+        .find(|(id, _)| *id == gtk_id)
+        .map(|&(_, window)| window)
+}
+
+/// The terminal window of this kukka at the object path `path`.
+fn terminal_window(path: &str) -> Option<WindowId> {
+    let app = KukkaApplication::get()?;
+    let gtk_id = |win: &KukkaWindow| gtk::prelude::ApplicationWindowExt::id(win);
+    let windows: Vec<(u32, WindowId)> = app
+        .kukka_windows()
+        .iter()
+        .filter_map(|win| Some((gtk_id(win), win.id()?)))
+        .collect();
+    let hotkey = app.quick_window().map(|win| gtk_id(&win));
+    window_at(&app.dbus_object_path()?, path, &windows, hotkey)
+}
+
+/// The `target` of a window in `GetWindows`: `state` (`s`) always, `screen` (`s`), `x`
+/// and `y`, `width` and `height` (`d`) when the target has them.
+fn target_variant(target: &Target) -> glib::Variant {
+    let dict = glib::VariantDict::new(None);
+    dict.insert("state", state_name(target.state));
+    if let Some(screen) = &target.screen {
+        dict.insert("screen", screen.as_str());
+    }
+    if let Some((x, y)) = target.position {
+        dict.insert("x", x);
+        dict.insert("y", y);
+    }
+    if let Some((width, height)) = target.size {
+        dict.insert("width", width);
+        dict.insert("height", height);
+    }
+    dict.end()
+}
+
+/// The reply of `GetWindows`, `(uaa{sv})`: the serial of the list, and for each open
+/// terminal window its object path (`window`) and, while it waits for one, its `target`.
+fn windows_reply(serial: u32, windows: &[(String, Option<Target>)]) -> glib::Variant {
+    let list = windows.iter().map(|(path, target)| {
+        let dict = glib::VariantDict::new(None);
+        dict.insert("window", path.as_str());
+        if let Some(target) = target {
+            dict.insert_value("target", &target_variant(target));
+        }
+        dict.end()
+    });
+    glib::Variant::tuple_from_iter([
+        serial.to_variant(),
+        glib::Variant::array_from_iter_with_type(glib::VariantTy::VARDICT, list),
+    ])
 }
 
 // ---- The extension on the host -------------------------------------------------------
@@ -778,6 +1222,352 @@ mod tests {
         assert_eq!(placement.type_().as_str(), "a{sv}");
     }
 
+    /// An `a{sv}` with `entries`.
+    fn dict(entries: &[(&str, glib::Variant)]) -> glib::Variant {
+        let dict = glib::VariantDict::new(None);
+        for (key, value) in entries {
+            dict.insert_value(key, value);
+        }
+        dict.end()
+    }
+
+    fn vardicts(entries: impl IntoIterator<Item = glib::Variant>) -> glib::Variant {
+        glib::Variant::array_from_iter_with_type(glib::VariantTy::VARDICT, entries)
+    }
+
+    /// A valid screen of `Screens` with `changes` over its keys (`None` removes the key).
+    fn screen(connector: &str, changes: &[(&str, Option<glib::Variant>)]) -> glib::Variant {
+        let dict = glib::VariantDict::new(None);
+        dict.insert("connector", connector);
+        dict.insert("vendor", "MetaVendor");
+        dict.insert("product", "MetaVirtualMonitor");
+        dict.insert("serial", "0x00");
+        for (key, value) in [
+            ("x", 1000.0),
+            ("y", 0.0),
+            ("width", 1600.0),
+            ("height", 1000.0),
+            ("scale", 2.0),
+        ] {
+            dict.insert(key, value);
+        }
+        dict.insert("primary", true);
+        for (key, value) in changes {
+            match value {
+                Some(value) => dict.insert_value(key, value),
+                None => {
+                    dict.remove(key);
+                }
+            }
+        }
+        dict.end()
+    }
+
+    fn screens(list: impl IntoIterator<Item = glib::Variant>) -> Result<Vec<Screen>, String> {
+        parse_screens(&vardicts(list))
+    }
+
+    /// The interface of contract 3 has each member of the plan (issue #35, 5.2).
+    #[test]
+    fn contract_3_interface() {
+        let node = gio::DBusNodeInfo::for_xml(SHELL_INTROSPECTION).expect("valid XML");
+        let interface = node
+            .lookup_interface(SHELL_INTERFACE)
+            .expect(SHELL_INTERFACE);
+        assert!(interface.lookup_property("Version").is_some());
+        for method in [
+            "Hello",
+            "Goodbye",
+            "Screens",
+            "GetHotkey",
+            "GetWindows",
+            "Applied",
+            "WindowFrame",
+        ] {
+            assert!(interface.lookup_method(method).is_some(), "{method}");
+        }
+        for signal in ["HotkeyChanged", "WindowsChanged"] {
+            assert!(interface.lookup_signal(signal).is_some(), "{signal}");
+        }
+    }
+
+    #[test]
+    fn hello_of_contract_3_only() {
+        let hello = |contract: Option<glib::Variant>| {
+            let mut entries = vec![("version", 3u32.to_variant())];
+            entries.extend(contract.map(|c| ("contract", c)));
+            contract3_version(&dict(&entries))
+        };
+        assert!(hello(None).is_err());
+        assert!(hello(Some(2u32.to_variant())).is_err());
+        assert!(hello(Some(4u32.to_variant())).is_err());
+        assert!(hello(Some("3".to_variant())).is_err());
+        assert_eq!(hello(Some(3u32.to_variant())), Ok(3));
+        assert_eq!(
+            contract3_version(&dict(&[("contract", 3u32.to_variant())])),
+            Ok(0)
+        );
+    }
+
+    #[test]
+    fn only_the_peer_sends() {
+        assert!(accepts(Some(":1.5"), ":1.5"));
+        assert!(!accepts(Some(":1.5"), ":1.6"));
+        assert!(!accepts(None, ":1.5"));
+    }
+
+    #[test]
+    fn valid_screens() {
+        let list = screens([
+            screen("Meta-0", &[]),
+            screen("Meta-1", &[("x", Some(0.0.to_variant())), ("vendor", None)]),
+            screen("Meta-2", &[("primary", None), ("serial", None)]),
+        ])
+        .unwrap();
+        assert_eq!(list.len(), 3);
+        assert_eq!(
+            list[0],
+            Screen {
+                connector: "Meta-0".into(),
+                vendor: "MetaVendor".into(),
+                product: "MetaVirtualMonitor".into(),
+                serial: "0x00".into(),
+                x: 1000.0,
+                y: 0.0,
+                width: 1600.0,
+                height: 1000.0,
+                scale: 2.0,
+            }
+        );
+        assert_eq!(list[1].vendor, "");
+        assert_eq!(list[2].serial, "");
+        assert_eq!(screens([]), Ok(Vec::new()));
+        let longest = "v".repeat(128);
+        assert!(screens([screen("Meta-0", &[("vendor", Some(longest.to_variant()))])]).is_ok());
+        let many = (0..16).map(|i| screen(&format!("Meta-{i}"), &[]));
+        assert_eq!(screens(many).unwrap().len(), 16);
+    }
+
+    #[test]
+    fn invalid_screens() {
+        let one = |changes: &[(&str, Option<glib::Variant>)]| screens([screen("Meta-0", changes)]);
+        let too_many = (0..17).map(|i| screen(&format!("Meta-{i}"), &[]));
+        assert!(screens(too_many).is_err());
+        let long = Some("v".repeat(129).to_variant());
+        for key in ["connector", "vendor", "product", "serial"] {
+            assert!(one(&[(key, long.clone())]).is_err(), "{key}");
+        }
+        assert!(one(&[("x", Some(f64::NAN.to_variant()))]).is_err());
+        assert!(one(&[("y", Some(f64::INFINITY.to_variant()))]).is_err());
+        assert!(one(&[("width", Some(0.0.to_variant()))]).is_err());
+        assert!(one(&[("height", Some((-1.0).to_variant()))]).is_err());
+        assert!(one(&[("scale", Some(0.0.to_variant()))]).is_err());
+        assert!(one(&[("scale", None)]).is_err());
+        assert!(one(&[("connector", None)]).is_err());
+        assert!(one(&[("connector", Some("".to_variant()))]).is_err());
+        assert!(screens([screen("Meta-0", &[]), screen("Meta-0", &[])]).is_err());
+        // A wrong type fails the whole message.
+        assert!(one(&[("connector", Some(3.0.to_variant()))]).is_err());
+        assert!(one(&[("width", Some(1600u32.to_variant()))]).is_err());
+        assert!(one(&[("primary", Some("yes".to_variant()))]).is_err());
+        let good_and_bad = [
+            screen("Meta-0", &[]),
+            screen("Meta-1", &[("height", Some(f64::NAN.to_variant()))]),
+        ];
+        assert!(screens(good_and_bad).is_err());
+    }
+
+    const APP: &str = "/dev/kukka/Kukka";
+
+    #[test]
+    fn window_paths() {
+        assert_eq!(window_path(APP, 3), "/dev/kukka/Kukka/window/3");
+        assert_eq!(gtk_id_of(APP, &window_path(APP, 3)), Some(3));
+        assert_eq!(gtk_id_of("/org/other/App", &window_path(APP, 3)), None);
+        assert_eq!(gtk_id_of(APP, "/org/other/App/window/3"), None);
+        assert_eq!(gtk_id_of(APP, "/dev/kukka/Kukka/window/+3"), None);
+        assert_eq!(gtk_id_of(APP, "/dev/kukka/Kukka/window/"), None);
+        assert_eq!(gtk_id_of(APP, "/dev/kukka/Kukka/windows/3"), None);
+    }
+
+    /// A valid normal `WindowFrame` with `changes` over its keys (`None` removes the key).
+    fn frame(changes: &[(&str, Option<glib::Variant>)]) -> Result<(WindowId, FrameReport), String> {
+        let dict = glib::VariantDict::new(None);
+        dict.insert("window", "/dev/kukka/Kukka/window/1");
+        dict.insert("screen", "Meta-1");
+        dict.insert("state", "normal");
+        for (key, value) in [
+            ("x", 100.0),
+            ("y", 50.5),
+            ("width", 912.0),
+            ("height", 582.0),
+        ] {
+            dict.insert(key, value);
+        }
+        for (key, value) in changes {
+            match value {
+                Some(value) => dict.insert_value(key, value),
+                None => {
+                    dict.remove(key);
+                }
+            }
+        }
+        // Window 1 and the hotkey window 2 are open.
+        let windows = [(1, WindowId::from_raw(5)), (2, WindowId::from_raw(6))];
+        let connectors = ["Meta-0".to_owned(), "Meta-1".to_owned()];
+        parse_frame(
+            &dict.end(),
+            |path| window_at(APP, path, &windows, Some(2)),
+            &connectors,
+        )
+    }
+
+    #[test]
+    fn valid_frames() {
+        assert_eq!(
+            frame(&[("placed", Some(true.to_variant()))]),
+            Ok((
+                WindowId::from_raw(5),
+                FrameReport {
+                    connector: "Meta-1".into(),
+                    state: WindowState::Normal,
+                    frame: Some(WindowFrame {
+                        x: 100.0,
+                        y: 50.5,
+                        width: 912.0,
+                        height: 582.0
+                    }),
+                    placed: true,
+                }
+            ))
+        );
+        // No `placed`: a report, not a confirmation.
+        assert!(!frame(&[]).unwrap().1.placed);
+        let edges = frame(&[
+            ("x", Some(32767.0.to_variant())),
+            ("y", Some((-32767.0).to_variant())),
+            ("width", Some(1.0.to_variant())),
+            ("height", Some(32767.0.to_variant())),
+        ]);
+        assert!(edges.is_ok());
+        // Another state: the frame is not read.
+        let maximized = frame(&[
+            ("state", Some("maximized".to_variant())),
+            ("width", Some(0.0.to_variant())),
+        ])
+        .unwrap()
+        .1;
+        assert_eq!(
+            (maximized.state, maximized.frame),
+            (WindowState::Maximized, None)
+        );
+        let fullscreen = frame(&[("state", Some("fullscreen".to_variant())), ("x", None)]);
+        assert_eq!(fullscreen.unwrap().1.state, WindowState::Fullscreen);
+        // Tiled, or maximized in one direction: only the screen counts.
+        let other = frame(&[("state", Some("other".to_variant()))]).unwrap().1;
+        assert_eq!((other.state, other.frame), (WindowState::Normal, None));
+    }
+
+    #[test]
+    fn invalid_frames() {
+        let path = |p: &str| Some(p.to_variant());
+        assert!(frame(&[("window", path("/dev/kukka/Kukka/window/7"))]).is_err());
+        // The hotkey window.
+        assert!(frame(&[("window", path("/dev/kukka/Kukka/window/2"))]).is_err());
+        assert!(frame(&[("window", path("/org/other/App/window/1"))]).is_err());
+        assert!(frame(&[("window", None)]).is_err());
+        assert!(frame(&[("screen", path("Meta-2"))]).is_err());
+        assert!(frame(&[("screen", None)]).is_err());
+        assert!(frame(&[("state", path("minimized"))]).is_err());
+        assert!(frame(&[("state", None)]).is_err());
+        assert!(frame(&[("width", None)]).is_err());
+        assert!(frame(&[("width", Some(0.0.to_variant()))]).is_err());
+        assert!(frame(&[("width", Some(32768.0.to_variant()))]).is_err());
+        assert!(frame(&[("height", Some(0.5.to_variant()))]).is_err());
+        assert!(frame(&[("x", Some((-32768.0).to_variant()))]).is_err());
+        assert!(frame(&[("y", Some(32768.0.to_variant()))]).is_err());
+        assert!(frame(&[("x", Some(f64::NAN.to_variant()))]).is_err());
+        assert!(frame(&[("y", Some(f64::INFINITY.to_variant()))]).is_err());
+        // A wrong type fails the whole message.
+        assert!(frame(&[("x", Some(100i32.to_variant()))]).is_err());
+        assert!(frame(&[("placed", Some(1u32.to_variant()))]).is_err());
+    }
+
+    #[test]
+    fn target_content() {
+        use WindowState::{Fullscreen, Maximized, Normal};
+        // The keys of the target, each with the type of its value.
+        let keys = |state, screen: Option<&str>, position, size| {
+            let target = Target {
+                state,
+                screen: screen.map(Into::into),
+                position,
+                size,
+            };
+            let variant = target_variant(&target);
+            assert_eq!(variant.type_().as_str(), "a{sv}");
+            let mut keys: Vec<String> = variant
+                .iter()
+                .map(|entry| {
+                    let value = entry.child_value(1).as_variant().unwrap();
+                    format!("{} {}", entry.child_value(0).str().unwrap(), value.type_())
+                })
+                .collect();
+            keys.sort();
+            keys.join(", ")
+        };
+        assert_eq!(keys(Fullscreen, None, None, None), "state s");
+        assert_eq!(
+            keys(Maximized, Some("DP-6"), None, None),
+            "screen s, state s"
+        );
+        let at = keys(Normal, Some("DP-6"), Some((200.0, 150.0)), None);
+        assert_eq!(at, "screen s, state s, x d, y d");
+        let sized = keys(Normal, None, None, Some((1072.0, 670.0)));
+        assert_eq!(sized, "height d, state s, width d");
+        let all = target_variant(&Target {
+            state: Normal,
+            screen: Some("DP-6".into()),
+            position: Some((200.0, 150.5)),
+            size: Some((1072.0, 670.0)),
+        });
+        let all = glib::VariantDict::new(Some(&all));
+        assert_eq!(all.lookup::<String>("state").unwrap().unwrap(), "normal");
+        assert_eq!(all.lookup::<String>("screen").unwrap().unwrap(), "DP-6");
+        assert_eq!(all.lookup::<f64>("y").unwrap(), Some(150.5));
+        assert_eq!(all.lookup::<f64>("width").unwrap(), Some(1072.0));
+    }
+
+    #[test]
+    fn windows_content() {
+        assert_eq!(windows_reply(0, &[]).type_().as_str(), "(uaa{sv})");
+        let target = Target {
+            state: WindowState::Maximized,
+            screen: None,
+            position: None,
+            size: None,
+        };
+        let reply = windows_reply(
+            7,
+            &[
+                ("/dev/kukka/Kukka/window/1".into(), None),
+                ("/dev/kukka/Kukka/window/3".into(), Some(target)),
+            ],
+        );
+        assert_eq!(reply.type_().as_str(), "(uaa{sv})");
+        assert_eq!(reply.child_value(0).get::<u32>(), Some(7));
+        let windows = reply.child_value(1);
+        let first = glib::VariantDict::new(Some(&windows.child_value(0)));
+        assert_eq!(
+            first.lookup::<String>("window").unwrap().unwrap(),
+            "/dev/kukka/Kukka/window/1"
+        );
+        assert!(!first.contains("target"));
+        let second = glib::VariantDict::new(Some(&windows.child_value(1)));
+        let target = second.lookup_value("target", None).unwrap();
+        assert_eq!(target.type_().as_str(), "a{sv}");
+    }
+
     /// The constants here and in the extension's files agree.
     #[test]
     fn same_versions_as_the_extension() {
@@ -794,5 +1584,12 @@ mod tests {
             metadata.contains(&format!("\"shell-version\": [{}]", versions.join(", "))),
             "{metadata}"
         );
+        // The names of contract 3 belong to the application id, as those of contract 2.
+        let app_path = format!("/{}", crate::APP_ID.replace('.', "/"));
+        assert_eq!(OBJECT_PATH, format!("{app_path}/QuickTerminal"));
+        assert_eq!(INTERFACE, format!("{}.QuickTerminal", crate::APP_ID));
+        assert_eq!(SHELL_OBJECT_PATH, format!("{app_path}/ShellExtension"));
+        assert_eq!(SHELL_INTERFACE, format!("{}.ShellExtension", crate::APP_ID));
+        assert!(SHELL_INTROSPECTION.contains(&format!("<interface name=\"{SHELL_INTERFACE}\">")));
     }
 }
