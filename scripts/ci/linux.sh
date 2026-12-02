@@ -113,6 +113,10 @@ step_screenshots() {
       extension-absent)
         vars=(COMPOSITOR=sway KUKKA_DESKTOP=KDE)
         again=(COMPOSITOR=x11 KUKKA_DESKTOP=GNOME) ;;
+      # Again with no GNOME Shell: Mutter has the schemas and gjs of GNOME.
+      ext-uninstall)
+        vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on)
+        again=(COMPOSITOR=mutter) ;;
       a11y) vars+=(GTK_A11Y=atspi) ;;
       prefs) style=light ;;
     esac

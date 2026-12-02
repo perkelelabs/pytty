@@ -1,0 +1,38 @@
+# `just ext-uninstall` (scripts/gnome-extension-uninstall.sh) removes kukka's GNOME Shell
+# extension: its UUID from the two lists of org.gnome.shell, and its directory. Run with
+# COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on (GNOME Shell 50), with KUKKA_GNOME_EXTENSION=on
+# just linux screenshot-gnome46 ext-uninstall (GNOME Shell 46), and with COMPOSITOR=mutter
+# (the schemas and gjs of GNOME, but no GNOME Shell runs; this run also has a case with no
+# session bus). The lines that start with "#> " are the helpers of the steps. Checks print
+# "ext-uninstall-check <name>: ok|FAIL".
+#> u=hotkey-window@kukka.dev
+#> d=$HOME/.local/share/gnome-shell/extensions/$u
+#> lists() { gsettings set org.gnome.shell enabled-extensions "$1"; gsettings set org.gnome.shell disabled-extensions "$2"; }
+#> run() { /src/scripts/gnome-extension-uninstall.sh "$@" > /tmp/eu.out 2>&1; echo "exit=$?" >> /tmp/eu.out; sed 's/^/  ext-uninstall: /' /tmp/eu.out; }
+#> state() { echo "$(tail -1 /tmp/eu.out) removed=$(grep -c ^Removed /tmp/eu.out) $(gsettings get org.gnome.shell enabled-extensions) $(gsettings get org.gnome.shell disabled-extensions) dir=$(test -e "$d" && echo yes || echo no)"; }
+#> shell() { for _ in $(seq 25); do t=$(gnome-extensions info $u 2>&1 | sed -n 's/^ *State: //p'); [ "$t" = "$1" ] && break; sleep 0.2; done; echo "$t"; }
+#> check() { if [ "$2" = "$3" ]; then echo "ext-uninstall-check $1: ok"; else echo "ext-uninstall-check $1: FAIL ($2; expected $3)"; fi; }
+exec sed -n 's/^#> //p' /src/apps/linux/screenshots/ext-uninstall.steps > /tmp/eu.sh
+# Programs that fail, for a PATH that starts with them (Homebrew's gsettings has no dconf).
+exec mkdir -p /tmp/fail && for p in gsettings gjs rm dbus-run-session dbus-daemon; do printf '#!/bin/sh\necho "$0" >> /tmp/fail.log\nexit 1\n' > /tmp/fail/$p; chmod +x /tmp/fail/$p; done
+# Installed, on and loaded (the GNOME Shell runs it), between other UUIDs.
+exec . /tmp/eu.sh; lists "['a@test.dev', '$u', 'b@test.dev']" "['c@test.dev', 'd@test.dev']"; mkdir -p "$d"; [ -z "$KUKKA_SHELL_BUS" ] || check loaded "$(shell ACTIVE)" ACTIVE
+exec . /tmp/eu.sh; run; check removed "$(state)" "exit=0 removed=2 ['a@test.dev', 'b@test.dev'] ['c@test.dev', 'd@test.dev'] dir=no"
+exec . /tmp/eu.sh; [ -z "$KUKKA_SHELL_BUS" ] || check not-active "$(shell INACTIVE)" INACTIVE
+exec . /tmp/eu.sh; run; check second-run "$(state)" "exit=0 removed=0 ['a@test.dev', 'b@test.dev'] ['c@test.dev', 'd@test.dev'] dir=no"
+exec . /tmp/eu.sh; run never@test.dev; check never-installed "$(state)" "exit=0 removed=0 ['a@test.dev', 'b@test.dev'] ['c@test.dev', 'd@test.dev'] dir=no"
+# The UUID only in disabled-extensions, and in both lists (first and last).
+exec . /tmp/eu.sh; lists "['a@test.dev']" "['c@test.dev', '$u', 'd@test.dev']"; run; check only-disabled "$(state)" "exit=0 removed=1 ['a@test.dev'] ['c@test.dev', 'd@test.dev'] dir=no"
+exec . /tmp/eu.sh; lists "['$u', 'a@test.dev']" "['c@test.dev', '$u']"; mkdir -p "$d"; run; check both-lists "$(state)" "exit=0 removed=3 ['a@test.dev'] ['c@test.dev'] dir=no"
+# The cases below keep the UUID out of enabled-extensions: the GNOME Shell does not turn
+# the extension (still in its memory) on again.
+exec . /tmp/eu.sh; lists "@as []" "['$u']"; mkdir -p "$d"; (PATH=/tmp/fail:$PATH; run); check failing-path "$(state) $(cat /tmp/fail.log 2>/dev/null)" "exit=0 removed=2 @as [] @as [] dir=no "
+exec . /tmp/eu.sh; mkdir -p "$d" /tmp/xdg/gnome-shell/extensions/$u; (export XDG_DATA_HOME=/tmp/xdg; run); check xdg-data-home "$(state) xdg=$(test -e /tmp/xdg/gnome-shell/extensions/$u && echo yes || echo no)" "exit=0 removed=1 @as [] @as [] dir=yes xdg=no"
+exec . /tmp/eu.sh; lists "@as []" "['$u']"; run ''; check empty-argument "$(state)" "exit=2 removed=0 @as [] ['$u'] dir=yes"
+exec . /tmp/eu.sh; run hotkey-window.kukka.dev; check no-at "$(state)" "exit=2 removed=0 @as [] ['$u'] dir=yes"
+exec . /tmp/eu.sh; run "../$u"; check slash "$(state)" "exit=2 removed=0 @as [] ['$u'] dir=yes"
+# No schema org.gnome.shell (no GNOME Shell installed): only the directory goes.
+exec . /tmp/eu.sh; (export XDG_DATA_DIRS=/nonexistent; run); check no-schema "$(state)" "exit=0 removed=1 @as [] ['$u'] dir=no"
+# No session bus (and the failing programs first in PATH): dbus-run-session gives one.
+exec . /tmp/eu.sh; [ -n "$KUKKA_SHELL_BUS" ] || { lists "@as []" "['b@test.dev', '$u']"; mkdir -p "$d"; (unset DBUS_SESSION_BUS_ADDRESS XDG_RUNTIME_DIR; PATH=/tmp/fail:$PATH; run); check no-bus "$(state) $(cat /tmp/fail.log 2>/dev/null)" "exit=0 removed=2 @as [] ['b@test.dev'] dir=no "; }
+exec /src/docker/quick-frame.sh --shell-log ext-uninstall

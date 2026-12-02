@@ -66,6 +66,15 @@ install: macos::install
 [linux]
 install: linux::install
 
+# Remove kukka from this machine (the Flatpak and the .deb); `force`: also while kukka runs
+[linux]
+uninstall mode="": (linux::uninstall mode)
+
+# Remove kukka's GNOME Shell extension of this user, or the extension with this UUID
+[linux]
+ext-uninstall *uuid:
+    @"{{ just_executable() }}" linux ext-uninstall "$@"
+
 # Show the latest GitHub Actions runs of this branch
 ci-status:
     gh run list --branch "$(git branch --show-current)" --limit 10

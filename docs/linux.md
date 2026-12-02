@@ -1182,7 +1182,9 @@ and placement, with different support on each desktop.
    `${XDG_DATA_HOME:-~/.local/share}/gnome-shell/extensions/hotkey-window@kukka.dev/` (each
    through a temporary file), and `gsettings` adds the UUID to `org.gnome.shell
    enabled-extensions` (and takes it from `disabled-extensions`); Remove takes it from the
-   list and deletes that directory. GNOME Shell reads the extension directories only at
+   list and deletes that directory. Without kukka, `just ext-uninstall`
+   (`scripts/gnome-extension-uninstall.sh`) takes the UUID from both lists and deletes the
+   directory (preset `ext-uninstall`). GNOME Shell reads the extension directories only at
    its start (gnome-shell 46.0 `js/ui/extensionSystem.js` lines 729 to 792), so on Wayland
    a new or updated extension starts at the next login; `gnome-extensions enable` cannot
    turn on an extension that the running shell does not know (`EnableExtension` returns
@@ -1650,6 +1652,12 @@ COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-
                                              # KUKKA_DESKTOP=KDE, COMPOSITOR=x11
                                              # KUKKA_DESKTOP=GNOME); just linux screenshot-gnome46
                                              # <preset> runs them on GNOME Shell 46
+COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot ext-uninstall
+                                             # just ext-uninstall: the UUID out of the two
+                                             # lists, the directory gone, the shell turns the
+                                             # extension off, a second run, the guards; also
+                                             # on GNOME Shell 46 and with COMPOSITOR=mutter
+                                             # (no GNOME Shell; also no session bus)
 COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-screen
                                              # each frame of each show is on the target
                                              # screen (no frame on the other screen)

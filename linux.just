@@ -65,8 +65,38 @@ flatpak-status:
 flatpak-info:
     flatpak info --user dev.kukka.Kukka
 
-# Remove kukka from this machine (the Flatpak and the .deb, whichever is installed)
+# Remove kukka from this machine (the Flatpak and the .deb); `force`: also while kukka runs
 [linux]
-uninstall:
-    -flatpak uninstall --user -y dev.kukka.Kukka
-    -if dpkg -s kukka >/dev/null 2>&1; then sudo apt-get remove -y kukka; fi
+uninstall mode="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    case "$1" in
+        force) ;;
+        "")
+            if [[ -n "${KUKKA_PANE:-}" ]] || pgrep -x kukka > /dev/null; then
+                echo "Stopped: kukka runs, or this runs in a pane of kukka. The removal does not stop" >&2
+                echo "kukka or the programs of its panes: they run on from the removed files until kukka" >&2
+                echo "quits. After that, kukka does not start until it is installed again, and each" >&2
+                echo "program that the quit keeps runs on with no window. Quit kukka first (Quit and End" >&2
+                echo "Programs ends all programs), or remove it now: just uninstall force" >&2
+                exit 1
+            fi
+            ;;
+        *) echo "usage: just uninstall [force]" >&2; exit 2 ;;
+    esac
+    echo "Removes kukka: the Flatpak dev.kukka.Kukka of this user and the .deb, if installed."
+    echo "Keeps:"
+    echo "  the config: ~/.config/kukka"
+    echo "  the state and the cache (the session, the log): ~/.var/app/dev.kukka.Kukka"
+    echo "  the GNOME Shell extension"
+    echo "  the GNOME custom shortcut \"kukka Hotkey Window\""
+    if flatpak info --user dev.kukka.Kukka > /dev/null 2>&1; then
+        flatpak uninstall --user -y dev.kukka.Kukka
+    fi
+    if dpkg -s kukka > /dev/null 2>&1; then sudo apt-get remove -y kukka; fi
+    echo "To remove the GNOME Shell extension too: just ext-uninstall"
+
+# Remove kukka's GNOME Shell extension of this user, or the extension with this UUID
+[linux]
+ext-uninstall *uuid:
+    scripts/gnome-extension-uninstall.sh "$@"
