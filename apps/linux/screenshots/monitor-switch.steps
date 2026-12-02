@@ -1,0 +1,23 @@
+# kukkaMonitor of docker/gnome-shell-test.js turns a virtual monitor off and on, as a dock that
+# goes away and comes back: COMPOSITOR=gnome KUKKA_MONITORS="1600x1000 1280x800 1600x1200"
+# (also on GNOME Shell 46: just linux screenshot-gnome46). Mutter puts the monitor with the
+# most pixels (Meta-2) primary at the left. A monitor in the middle goes away and comes back
+# at its place; the primary goes away (the next one becomes primary) and comes back with
+# scale 2, and keeps that scale. Checks print "monitor-switch-check <name>: ok|FAIL".
+exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1
+exec /src/docker/quick-frame.sh --monitors monitor-switch start '0,0 1600x1200@1 primary 1600,0 1600x1000@1 3200,0 1280x800@1'
+exec /src/docker/quick-frame.sh --main 'kukkaMonitor(0, false)'
+exec /src/docker/quick-frame.sh --monitors monitor-switch middle-off '0,0 1600x1200@1 primary 1600,0 1280x800@1'
+exec /src/docker/quick-frame.sh --main 'kukkaMonitor(0, true)'
+exec /src/docker/quick-frame.sh --monitors monitor-switch middle-on '0,0 1600x1200@1 primary 1600,0 1600x1000@1 3200,0 1280x800@1'
+exec /src/docker/quick-frame.sh --main 'kukkaMonitor(2, false)'
+exec /src/docker/quick-frame.sh --monitors monitor-switch primary-off '0,0 1600x1000@1 primary 1600,0 1280x800@1'
+exec /src/docker/quick-frame.sh --main 'kukkaMonitor(2, true, 2)'
+exec /src/docker/quick-frame.sh --monitors monitor-switch scale-on '0,0 *x*@2 * 1600x1000@1 primary * 1280x800@1'
+exec /src/docker/quick-frame.sh --main 'kukkaMonitor(2, false)'
+exec /src/docker/quick-frame.sh --monitors monitor-switch primary-off-again '0,0 1600x1000@1 primary 1600,0 1280x800@1'
+exec /src/docker/quick-frame.sh --main 'kukkaMonitor(2, true)'
+exec /src/docker/quick-frame.sh --monitors monitor-switch scale-kept '0,0 *x*@2 * 1600x1000@1 primary * 1280x800@1'
+exec /src/docker/quick-frame.sh --main 'kukkaMonitor(2, true, 1)'
+exec /src/docker/quick-frame.sh --monitors monitor-switch scale-back '0,0 1600x1200@1 1600,0 1600x1000@1 primary 3200,0 1280x800@1'
+exec /src/docker/quick-frame.sh --shell-log monitor-switch

@@ -1661,6 +1661,11 @@ COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot ext-uninst
 COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-screen
                                              # each frame of each show is on the target
                                              # screen (no frame on the other screen)
+COMPOSITOR=gnome KUKKA_MONITORS="1600x1000 1280x800 1600x1200" scripts/linux.sh screenshot monitor-switch
+                                             # kukkaMonitor of docker/gnome-shell-test.js
+                                             # turns a monitor off and on, also with
+                                             # another scale (a dock that goes away and
+                                             # comes back; also on GNOME Shell 46)
 COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot hotkey-size-gnome
                                              # height and width in rows and columns with
                                              # the extension, on a wide and a narrow screen;

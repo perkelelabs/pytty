@@ -24,6 +24,7 @@ export function init() {
     globalThis.kukkaWatchEffects = watchEffects;
     globalThis.kukkaWatchFrames = watchFrames;
     globalThis.kukkaPrimary = setPrimary;
+    globalThis.kukkaMonitor = switchMonitor;
     globalThis.kukkaLayout = setLayout;
     globalThis.kukkaLayoutResult = () => layoutResult;
     globalThis.kukkaPointerAtCreate = pointerAtCreate;
@@ -110,6 +111,66 @@ function setPrimary(index) {
         const config = logical.map(([x, y, scale, transform, , specs], i) =>
             [x, y, scale, transform, i === index,
                 specs.map(([connector]) => [connector, mode(connector), {}])]);
+        call('ApplyMonitorsConfig', new GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})',
+            [serial, 1, config, {}]));
+    });
+}
+
+// For kukkaMonitor: the order of the monitors from the left at its first call, and the scale
+// of each connector when it was last on.
+let monitorOrder = null;
+const monitorScales = new Map();
+
+// For Eval: kukkaMonitor(index, on, scale) turns the virtual monitor `index` (the order of
+// KUKKA_MONITORS: connector Meta-<index>) off or on, with `scale` or the scale that it had,
+// through ApplyMonitorsConfig (temporary), as a dock that goes away and comes back. The
+// primary monitor stays, or the first one from the left becomes primary. Asynchronous, as
+// kukkaPrimary.
+// ponytail: one row at y 0 in the order of the first call (a config must have no gap); a
+// layout with monitors above each other is not kept.
+function switchMonitor(index, on, scale) {
+    const call = (method, parameters, done) => Gio.DBus.session.call(
+        'org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
+        'org.gnome.Mutter.DisplayConfig', method, parameters, null, Gio.DBusCallFlags.NONE, -1,
+        null, (bus, result) => done?.(bus.call_finish(result)));
+    call('GetCurrentState', null, reply => {
+        const [serial, monitors, logical, properties] = reply.deepUnpack();
+        const physical = properties['layout-mode']?.unpack() === 2;
+        const connectors = monitors.map(([spec]) => spec[0]);
+        const target = connectors[index];
+        monitorOrder ??= [...logical].sort((a, b) => a[0] - b[0])
+            .flatMap(([, , , , , specs]) => specs.map(([connector]) => connector));
+        const enabled = new Set();
+        let primary = null;
+        for (const [, , s, , isPrimary, specs] of logical) {
+            for (const [connector] of specs) {
+                enabled.add(connector);
+                monitorScales.set(connector, s);
+                if (isPrimary)
+                    primary = connector;
+            }
+        }
+        if (on)
+            enabled.add(target);
+        else
+            enabled.delete(target);
+        if (scale)
+            monitorScales.set(target, scale);
+        const list = [...monitorOrder, ...connectors.filter(c => !monitorOrder.includes(c))]
+            .filter(c => enabled.has(c));
+        if (!enabled.has(primary))
+            primary = list[0];
+        const flag = (mode, name) => mode[6][name]?.unpack();
+        let x = 0;
+        const config = list.map(connector => {
+            const modes = monitors.find(([spec]) => spec[0] === connector)[1];
+            const mode = modes.find(m => flag(m, 'is-current')) ??
+                modes.find(m => flag(m, 'is-preferred')) ?? modes[0];
+            const s = monitorScales.get(connector) ?? 1;
+            const monitor = [x, 0, s, 0, connector === primary, [[connector, mode[0], {}]]];
+            x += Math.round(physical ? mode[1] : mode[1] / s);
+            return monitor;
+        });
         call('ApplyMonitorsConfig', new GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})',
             [serial, 1, config, {}]));
     });
