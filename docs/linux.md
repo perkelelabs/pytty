@@ -1827,7 +1827,12 @@ installs kukka's GNOME Shell extension in the container before the shell starts 
 `KUKKA_SCALE` as for mutter (`KUKKA_LAYOUT=physical` with it: the layout of GNOME without fractional scaling); the shell on its own session bus and a private stand-in for
 the system bus, `XDG_CURRENT_DESKTOP=GNOME`; `docker/gnome-shell-test.js` turns on unsafe
 mode and adds a virtual keyboard and pointer, and `docker/quick-frame.sh` reads window
-frames through `org.gnome.Shell.Eval`, moves the pointer and captures the screen), runs the
+frames through `org.gnome.Shell.Eval`, moves the pointer and captures the screen; helpers
+for Eval set the scale, the origin and the primary flag of each monitor (`kukkaLayout`,
+also on GNOME 46, which has no `gdctl`), move the pointer when Mutter creates the next
+window (`kukkaPointerAtCreate`) and check each painted frame of a window against one
+rectangle (`kukkaFramesAt`, `quick-frame.sh --frames-at`); the preset `gnome-harness`
+checks them), runs the
 debug build under `dbus-run-session` with `KUKKA_DEBUG_SCRIPT` (the preset's steps),
 `XDG_CURRENT_DESKTOP` from `KUKKA_DESKTOP` (empty by default, never the host's) and
 `KUKKA_SCREENSHOT=build/linux/<name>.png`. Steps (`ui/debug.rs`): `do <core action>`,

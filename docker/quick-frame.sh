@@ -32,6 +32,15 @@
 #                                           index), and the summary of kukkaFrames
 #                                           (gnome-shell-test.js) matches the bash pattern;
 #                                           then "<stem>-frames <name>: <each frame>"
+#   quick-frame.sh --frames-at <stem> <name> '<x>,<y> <w>x<h>'
+#                                           GNOME: the same, ok when each frame that showed
+#                                           the newest kukka window showed it with this
+#                                           frame rectangle (kukkaFramesAt)
+#   quick-frame.sh --check <stem> <name> <js> <pattern>
+#                                           GNOME: "<stem>-check <name>: ok|FAIL (<value>)":
+#                                           ok when the value of <js> in GNOME Shell matches
+#                                           the bash pattern within 5 s
+#                                           (`kukkaLayoutResult()` ok after a kukkaLayout)
 # The frame is "x,y wxh", then on GNOME " fullscreen" for a full-screen window, on X11
 # " skip-taskbar" and " all-desktops" for those window manager hints.
 set -uo pipefail
@@ -101,6 +110,28 @@ if [[ "$1" == --watch-frames ]]; then
     exit
 fi
 unquote() { sed -E "s/^\(true, '\"?//; s/\"?'\)$//"; }
+if [[ "$1" == --check ]]; then
+    for _ in $(seq 50); do
+        value=$(shell_eval "$4" | unquote)
+        # shellcheck disable=SC2053 # the expected value is a pattern
+        [[ "$value" == $5 ]] && { echo "$2-check $3: ok ($value)"; exit; }
+        sleep 0.1
+    done
+    echo "$2-check $3: FAIL ($value, expected $5)"
+    exit
+fi
+if [[ "$1" == --frames-at ]]; then
+    for _ in $(seq 30); do
+        summary=$(shell_eval "kukkaFramesAt('$4')" | unquote)
+        [[ "$summary" != pending ]] && break
+        sleep 0.1
+    done
+    result=FAIL
+    [[ "$summary" == ok* ]] && result=ok
+    echo "$2-check $3: $result ($summary, expected each frame at $4)"
+    echo "$2-frames $3: $(shell_eval 'kukkaFrameLog()' | unquote)"
+    exit
+fi
 if [[ "$1" == --frames ]]; then
     for _ in $(seq 30); do
         summary=$(shell_eval "kukkaFrames($4)" | unquote)

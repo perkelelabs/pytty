@@ -1,0 +1,28 @@
+# The helpers of the GNOME harness check themselves (docker/gnome-shell-test.js,
+# docker/quick-frame.sh): COMPOSITOR=gnome KUKKA_MONITORS="3200x2000 1500x900 800x1280", also
+# with GNOME Shell 46. kukkaLayout gives the screens the scales 2, 1.5 and 1, puts the large
+# one between the two others and makes it primary. kukkaPointerTo puts the pointer on the
+# small screen. kukkaPointerAtCreate moves it to the large screen when Mutter creates the
+# next window, so GNOME places that window on the large screen. kukkaFramesAt finds each
+# painted frame of that window at its frame rectangle, and not at another one. Checks print
+# "gnome-harness-check <name>: ok|FAIL".
+exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1
+exec /src/docker/quick-frame.sh --main 'kukkaLayout([{scale: 2, x: 1000, y: 0, primary: true}, {scale: 1.5, x: 0, y: 0}, {scale: 1, x: 2600, y: 0}])'
+exec /src/docker/quick-frame.sh --check gnome-harness layout 'kukkaLayoutResult()' ok
+exec /src/docker/quick-frame.sh --check gnome-harness screens '[0, 1, 2].map(i => { const g = global.display.get_monitor_geometry(i); return `${g.x},${g.y} ${g.width}x${g.height}@${global.display.get_monitor_scale(i)}`; }).join(" ") + " primary=" + global.display.get_primary_monitor()' '1000,0 1600x1000@2 0,0 1000x600@1.5 2600,0 800x1280@1 primary=0'
+# A small new window (it takes the size of the first): GNOME 46 maximizes a window larger
+# than 80 % of the work area of the screen at the origin (here the small one), and then
+# shows it at two places.
+resize 600 400
+exec /src/docker/quick-frame.sh --pointer 500 300
+exec /src/docker/quick-frame.sh --check gnome-harness pointer 'global.get_pointer().slice(0, 2).join()' 500,300
+# The new layout can show the overview again, which hides each window: no frame would count.
+exec /src/docker/quick-frame.sh --main 'kukkaWatchFrames(); kukkaPointerAtCreate(1800, 500); Main.overview.hide()'; sleep 1
+exec /src/docker/quick-frame.sh --check gnome-harness no-overview 'Main.overview.visible' false
+do new_window
+expect-windows 2
+exec /src/docker/quick-frame.sh --check gnome-harness hook 'kukkaPointerHook()' 'fired: created on monitor 1, pointer to 1800,500'
+exec /src/docker/quick-frame.sh --check gnome-harness placed 'global.get_window_actors().map(a => a.meta_window).filter(w => w.get_wm_class() === "dev.kukka.Kukka").sort((a, b) => b.get_stable_sequence() - a.get_stable_sequence())[0].get_monitor()' 0
+exec /src/docker/quick-frame.sh --check gnome-harness frames-at 'const r = global.get_window_actors().map(a => a.meta_window).filter(w => w.get_wm_class() === "dev.kukka.Kukka").sort((a, b) => b.get_stable_sequence() - a.get_stable_sequence())[0].get_frame_rect(); kukkaFramesAt(`${r.x},${r.y} ${r.width}x${r.height}`)' 'ok shown=[1-9]*'
+exec /src/docker/quick-frame.sh --check gnome-harness frames-elsewhere "kukkaFramesAt('0,0 1x1')" 'FAIL shown=[1-9]* off=[1-9]* first=actor *'
+exec /src/docker/quick-frame.sh --shell-log gnome-harness

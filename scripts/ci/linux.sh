@@ -97,6 +97,7 @@ step_screenshots() {
       window-size | window-state | ended-state | timestamps-restore | file-manager) vars=(COMPOSITOR=mutter) ;;
       quick-gnome | notifications) vars=(COMPOSITOR=gnome) ;;
       quick-scale) vars=(COMPOSITOR=gnome KUKKA_MONITORS=1600x1000) ;;
+      gnome-harness) vars=(COMPOSITOR=gnome "KUKKA_MONITORS=3200x2000 1500x900 800x1280") ;;
       hotkey) vars=(COMPOSITOR=x11 KUKKA_DESKTOP=GNOME) ;;
       extension-gnome | extension-animation | extension-screen | hotkey-size-gnome | hotkey-size-screens) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on) ;;
       # It needs the files of an older extension (its header says how to run it).

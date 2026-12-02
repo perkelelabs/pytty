@@ -15,12 +15,82 @@ export function init() {
     const seat = Clutter.get_default_backend().get_default_seat();
     devices = [Clutter.InputDeviceType.KEYBOARD_DEVICE, Clutter.InputDeviceType.POINTER_DEVICE]
         .map(type => seat.create_virtual_device(type));
-    // For Eval: kukkaPointerTo(x, y) moves the pointer (docker/quick-frame.sh --pointer).
-    globalThis.kukkaPointerTo = (x, y) =>
-        devices[1].notify_absolute_motion(GLib.get_monotonic_time(), x, y);
+    // For Eval: kukkaPointerTo(x, y) moves the pointer (docker/quick-frame.sh --pointer). Two
+    // times: of the first motion of the virtual pointer, Mutter takes only the y.
+    globalThis.kukkaPointerTo = (x, y) => {
+        for (let i = 0; i < 2; i++)
+            devices[1].notify_absolute_motion(GLib.get_monotonic_time(), x, y);
+    };
     globalThis.kukkaWatchEffects = watchEffects;
     globalThis.kukkaWatchFrames = watchFrames;
     globalThis.kukkaPrimary = setPrimary;
+    globalThis.kukkaLayout = setLayout;
+    globalThis.kukkaLayoutResult = () => layoutResult;
+    globalThis.kukkaPointerAtCreate = pointerAtCreate;
+    globalThis.kukkaPointerHook = () => pointerHook;
+}
+
+// For Eval: kukkaPointerAtCreate(x, y) moves the pointer to x, y when Mutter creates its next
+// window: after Mutter gave the window the monitor of the pointer, before its first buffer
+// (GNOME places a window on the monitor of the pointer at its first show).
+// kukkaPointerHook() reads "armed", or "fired: created on monitor <n>, pointer to <x>,<y>".
+let pointerHook = 'none';
+function pointerAtCreate(x, y) {
+    pointerHook = 'armed';
+    const id = global.display.connect('window-created', (_display, window) => {
+        global.display.disconnect(id);
+        globalThis.kukkaPointerTo(x, y);
+        pointerHook = `fired: created on monitor ${window.get_monitor()}, pointer to ${x},${y}`;
+    });
+}
+
+// For Eval: kukkaLayout([{scale, x, y, primary}, ...]) sets the scale, the origin (logical
+// pixels) and the primary flag of each monitor, in the order of their connectors (Meta-0,
+// Meta-1...), through org.gnome.Mutter.DisplayConfig.ApplyMonitorsConfig (temporary, logical
+// layout mode, as on a desktop with fractional scaling). Each scale becomes the nearest one
+// that Mutter supports for the mode (1.5 can be 1.5009...). GNOME 46 has fractional scales
+// and the logical layout mode only with Mutter's experimental feature
+// scale-monitor-framebuffer: kukkaLayout turns it on first. kukkaLayoutResult() reads
+// "pending", "ok" or "error: <message>" (`docker/quick-frame.sh --check` waits for "ok").
+let layoutResult = 'none';
+function setLayout(monitors) {
+    layoutResult = 'pending';
+    const fail = e => (layoutResult = `error: ${e.message ?? e}`);
+    const call = (method, parameters, done) => Gio.DBus.session.call(
+        'org.gnome.Mutter.DisplayConfig', '/org/gnome/Mutter/DisplayConfig',
+        'org.gnome.Mutter.DisplayConfig', method, parameters, null, Gio.DBusCallFlags.NONE, -1,
+        null, (bus, result) => {
+            try {
+                done(bus.call_finish(result));
+            } catch (e) {
+                fail(e);
+            }
+        });
+    const apply = () => call('GetCurrentState', null, reply => {
+        const [serial, outputs, , properties] = reply.deepUnpack();
+        if (!properties['supports-changing-layout-mode']?.unpack()) {
+            // Mutter reconfigures the monitors when it reads the new value.
+            const id = Main.layoutManager.connect('monitors-changed', () => {
+                Main.layoutManager.disconnect(id);
+                apply();
+            });
+            const settings = new Gio.Settings({schema_id: 'org.gnome.mutter'});
+            settings.set_strv('experimental-features',
+                [...settings.get_strv('experimental-features'), 'scale-monitor-framebuffer']);
+            return;
+        }
+        const config = outputs.map(([[connector], modes], i) => {
+            const mode = modes.find(m => m[6]['is-current']?.unpack());
+            const {scale, x, y, primary} = monitors[i];
+            const supported = mode[5].reduce((best, s) =>
+                Math.abs(s - scale) < Math.abs(best - scale) ? s : best);
+            return [x, y, supported, 0, Boolean(primary), [[connector, mode[0], {}]]];
+        });
+        call('ApplyMonitorsConfig', new GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})',
+            [serial, 1, config, {'layout-mode': new GLib.Variant('u', 1)}]),
+        () => (layoutResult = 'ok'));
+    });
+    apply();
 }
 
 // For Eval: kukkaPrimary(index) makes monitor `index` the primary monitor and keeps the place
@@ -53,8 +123,9 @@ function setPrimary(index) {
 // monitor. kukkaFrames(target) reads the newest window 1 s after its map: "shown=<frames>
 // wrong=<frames on a monitor other than target> monitors=<monitor>:<frames>,...
 // sizes=<frame sizes> map=<size at the map> animated=<yes: a frame was not fully opaque|no>",
-// or "pending". kukkaFrameLog() lists its frames and moves: "<ms after map> m<monitor>
-// <actor|clone> op=<opacity> <x>,<y> <w>x<h> rect=<frame rect>" (with "hidden" for an item
+// or "pending"; kukkaFramesAt (below) checks each frame against one rectangle.
+// kukkaFrameLog() lists its frames and moves: "<ms after map> m<monitor> <actor|clone>
+// op=<opacity> <x>,<y> <w>x<h> rect=<frame rect>" (with "hidden" for an item
 // that a monitor painted but cannot show), and "<ms> <map|moved|resized> rect=<frame rect>".
 function watchFrames() {
     if (globalThis.kukkaFrames)
@@ -114,6 +185,7 @@ function watchFrames() {
                     show.frames.push({
                         monitor: monitorOf(view),
                         size: `${r.width}x${r.height}`,
+                        rect: `${kind} ${r.x},${r.y} ${r.width}x${r.height}`,
                         opaque: item.get_paint_opacity() === 255,
                     });
                 }
@@ -134,6 +206,19 @@ function watchFrames() {
         return `shown=${show.frames.length} wrong=${wrong} ` +
             `monitors=${[...count].map(([m, n]) => `${m}:${n}`).join(',')} sizes=${sizes.join(',')} ` +
             `map=${show.size} animated=${animated}`;
+    };
+    // kukkaFramesAt('<x>,<y> <w>x<h>'): "ok shown=<frames>" when each frame that showed the
+    // newest window showed its actor with this frame rectangle (stage pixels), else
+    // "FAIL shown=<frames> off=<other frames> first=<actor|clone> <rect>"; or "pending".
+    globalThis.kukkaFramesAt = want => {
+        const show = last();
+        if (!show || ms() - show.mapped < 1000)
+            return 'pending';
+        const off = show.frames.filter(f => f.rect !== `actor ${want}`);
+        const shown = show.frames.length;
+        return off.length || !shown
+            ? `FAIL shown=${shown} off=${off.length} first=${off[0]?.rect ?? 'none'}`
+            : `ok shown=${shown}`;
     };
     globalThis.kukkaFrameLog = () => last()?.log.join(' | ') ?? 'none';
 }
