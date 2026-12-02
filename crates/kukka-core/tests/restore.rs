@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use kukka_core::config::RestoredFrame;
 use kukka_core::window_placement::{PlaceReport, WindowPlace, WindowScreen};
 use kukka_core::workspace::{AppUi, SavedPinned, SavedTab, WindowFrame, WindowState};
 use kukka_core::{
@@ -594,6 +595,28 @@ fn an_older_kukka_reads_the_home_place_of_a_new_file() {
     assert_eq!(window.frame, home.frame);
     assert!(window.pinned.is_none());
     assert_eq!(window.tabs.len(), 1);
+}
+
+#[test]
+fn with_default_size_a_restored_window_keeps_only_its_state() {
+    let mut h = Harness::new("default-size", "read x", |_| {});
+    let (_, home, _) = window_with_two_places(&mut h);
+    h.ws.save_session(&h.dir, false).unwrap();
+    let (mut next, _) = workspace("read x", |c| {
+        c.restore.window_frame = RestoredFrame::DefaultSize;
+    });
+    next.set_screens(vec![large(), laptop()]);
+    let restored = next.restore_session(&h.dir).unwrap();
+    let state_only = WindowPlace {
+        state: WindowState::Maximized,
+        ..WindowPlace::default()
+    };
+    assert_eq!(home.state, state_only.state);
+    assert_eq!(next.window_home(restored[0]), Some(state_only.clone()));
+    assert_eq!(next.window_away(restored[0]), None);
+    assert_eq!(next.window_frame(restored[0]), None);
+    // It opens as a new window does, in its state.
+    assert_eq!(next.window_opening(restored[0]), Some(state_only));
 }
 
 #[test]

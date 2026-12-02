@@ -263,6 +263,52 @@ fn options_describe_the_schema() {
     assert_eq!(keys, unique);
 }
 
+/// `restore.window_frame`: a choice of `[restore]`, `last` unless the file says otherwise.
+#[test]
+fn restored_windows_is_a_choice_of_restore() {
+    assert_eq!(Config::default().restore.window_frame, RestoredFrame::Last);
+    let config = Config::from_toml("[restore]\nwindow_frame = \"default\"\n").unwrap();
+    assert_eq!(config.restore.window_frame, RestoredFrame::DefaultSize);
+    let option = config.option("restore.window_frame").unwrap();
+    assert_eq!(
+        (option.section, option.section_title, option.title),
+        ("restore", "Session Restore", "Restored windows")
+    );
+    assert_eq!(option.default, ConfigValue::from("last"));
+    assert_eq!(option.value, ConfigValue::from("default"));
+    let OptionKind::Choice(choices) = option.kind else {
+        panic!("{:?}", option.kind)
+    };
+    assert_eq!(
+        choices
+            .iter()
+            .map(|c| (c.value, c.label))
+            .collect::<Vec<_>>(),
+        [
+            ("last", "Last size and position"),
+            ("default", "Default size")
+        ]
+    );
+}
+
+/// A value that is not a choice is skipped (ADR 0004): the default, and the rest applies.
+#[test]
+fn a_wrong_restored_windows_value_is_skipped() {
+    let config = Config::parse(
+        "[restore]\nwindow_frame = \"centre\"\nenabled = false\n",
+        Some(Path::new("c.toml")),
+    )
+    .unwrap();
+    assert_eq!(
+        skipped(&config),
+        [
+            "c.toml:2:1: `window_frame` in [restore] must be one of \"last\", \"default\", not \"centre\": kukka uses the default"
+        ]
+    );
+    assert_eq!(config.restore.window_frame, RestoredFrame::Last);
+    assert!(!config.restore.enabled);
+}
+
 #[test]
 fn profile_options_name_a_profile() {
     let config = Config::from_toml("default_profile = \"Petrus\"\n").unwrap();

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{PaneStart, SpawnOptions, Window, WindowFrame, WindowState, Workspace, WorkspaceEvent};
 use crate::action::{Action, Direction, Platform};
+use crate::config::RestoredFrame;
 use crate::layout::{Axis, Node, PaneId, Pinned, SplitId, Tab, WindowId, WindowLayout};
 use crate::session::Result;
 use crate::window_placement::{WindowPlace, WindowPlaces, WindowScreen, is_normal};
@@ -563,13 +564,15 @@ impl Workspace {
                     });
                 }
             }
+            // `default`: a new window that keeps its state.
+            let last = self.config.restore.window_frame == RestoredFrame::Last;
             let home = WindowPlace {
                 state: window.state,
-                frame: window.frame,
-                screen: window.screen,
+                frame: window.frame.filter(|_| last),
+                screen: window.screen.filter(|_| last),
             };
             self.windows.push(Window {
-                places: WindowPlaces::new(home, window.away),
+                places: WindowPlaces::new(home, window.away.filter(|_| last)),
                 ..Window::new(id, layout, window.font_size)
             });
             self.sync_broadcast(id);

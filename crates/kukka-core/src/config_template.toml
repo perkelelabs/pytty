@@ -23,7 +23,7 @@
 # variations = ["wdth=87.5"]  # variable font axes, "tag=value"
 
 [window]
-# columns = 100               # size of a new window; a restored window keeps its own
+# columns = 100               # size of a new window; restore.window_frame: of a restored one
 # rows = 30
 # padding = 6                 # points around the grid
 # opacity = 1.0
@@ -150,6 +150,7 @@
 [restore]
 # Comes back: the windows open at quit, or the last window you closed if kukka ended with it.
 # enabled = true              # reopen last session's windows, tabs and splits
+# window_frame = "last"       # restored windows: last (size and place), default (Columns, Rows)
 # contents = false            # with each terminal's screen and scrollback (state dir)
 # skip = ["top"]              # foreground program names to omit when saving panes
 # processes = true            # programs keep running across quit, crash and update (macOS, Linux)

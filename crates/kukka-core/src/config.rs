@@ -159,9 +159,9 @@ choice! {
 section! {
     /// `[window]`.
     pub struct WindowConfig {
-        /// Width of a new window in cells. A restored window keeps its own size.
+        /// Width of a new window in cells, also of a restored window when `[restore] window_frame` is `default`.
         columns: u16 = 100, "Columns", int(10, 1000);
-        /// Height of a new window in cells. A restored window keeps its own size.
+        /// Height of a new window in cells, also of a restored window when `[restore] window_frame` is `default`.
         rows: u16 = 30, "Rows", int(4, 500);
         /// Space around the grid, in points.
         padding: u16 = 6, "Padding", int(0, 100);
@@ -487,11 +487,21 @@ section! {
     }
 }
 
+choice! {
+    /// Where a restored window opens (`restore.window_frame`).
+    pub enum RestoredFrame {
+        Last => "last", "Last size and position";
+        DefaultSize => "default", "Default size";
+    }
+}
+
 section! {
     /// `[restore]`: windows, tabs and splits come back at the next launch.
     pub struct RestoreConfig {
-        /// Reopen the windows of the last session at launch, with their tabs, splits, directories, size and maximized or full screen state: the windows open at quit, or the last window you closed when kukka ended with it (saved in the private state directory, never in the config).
+        /// Reopen the windows of the last session at launch, with their tabs, splits, directories and maximized or full screen state, and with the size and place that `window_frame` gives them: the windows open at quit, or the last window you closed when kukka ended with it (saved in the private state directory, never in the config).
         enabled: bool = true, "Restore windows";
+        /// Where a restored window opens. `last`: with the size that it had, and on its screen at its place where the desktop permits. `default`: as a new window, with the Columns and Rows of the Window settings. A maximized or full screen window keeps that state.
+        window_frame: RestoredFrame = RestoredFrame::Last, "Restored windows";
         /// Also restore each terminal's screen and scrollback. Off by default: scrollback can hold secrets, and it is stored unencrypted in the state directory (private to you: 0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows).
         contents: bool = false, "Restore terminal contents";
         /// Keep the programs in the panes running when the app quits, crashes or is updated, and show them again at the next launch (macOS and Linux; needs `enabled`). A small daemon (`kukka-ptyd`) owns the terminals and outlives the app; while no app runs it keeps the end of each program's output (4 MiB) and, after a quit, each screen and scrollback, in memory only. Closing a pane, tab or window ends its programs as always, except the close button (or Alt+F4) of the last window on Linux, which quits as Quit does; `quit_and_end_programs` quits and ends them all. Off: programs end with the app.
