@@ -53,6 +53,8 @@ mod imp {
         pub core_closed: Cell<bool>,
         /// Page whose tab context menu is open; `None` means the selected page.
         pub menu_page: RefCell<Option<adw::TabPage>>,
+        /// The size of the session when the window was made, for the log at the map.
+        pub saved_size: Cell<Option<(f64, f64)>>,
     }
 
     #[glib::object_subclass]
@@ -98,6 +100,9 @@ impl KukkaWindow {
     pub fn new(app: &KukkaApplication, id: WindowId) -> Self {
         let win = Self::new_pending(app);
         win.imp().id.set(Some(id));
+        // Before GTK changes it (`track`): none for a new window.
+        let saved = with_ws(|ws| ws.window_frame(id)).map(|f| (f.width, f.height));
+        win.imp().saved_size.set(saved);
         win
     }
 
@@ -152,13 +157,7 @@ impl KukkaWindow {
         // size meanwhile.
         let track_state = |win: &Self| {
             if let Some(id) = win.id() {
-                let state = if win.is_fullscreen() {
-                    WindowState::Fullscreen
-                } else if win.is_maximized() {
-                    WindowState::Maximized
-                } else {
-                    WindowState::Normal
-                };
+                let state = win.window_state();
                 with_ws(|ws| ws.set_window_state(id, state));
             }
         };
@@ -176,11 +175,59 @@ impl KukkaWindow {
                 with_ws(|ws| ws.set_window_focused(id, active));
             }
         });
+        win.connect_map(Self::log_placement);
         win
     }
 
     pub fn id(&self) -> Option<WindowId> {
         self.imp().id.get()
+    }
+
+    fn window_state(&self) -> WindowState {
+        if self.is_fullscreen() {
+            WindowState::Fullscreen
+        } else if self.is_maximized() {
+            WindowState::Maximized
+        } else {
+            WindowState::Normal
+        }
+    }
+
+    /// Logs the size, the state and the screen of a terminal window at its map and one
+    /// second later (`docs/linux.md`, "Debug log"): evidence for a window that the desktop
+    /// opens with another size or state than the saved ones.
+    fn log_placement(&self) {
+        // The hotkey window places itself (`quick.rs`).
+        if self.hides_on_close() || !log::log_enabled!(log::Level::Info) {
+            return;
+        }
+        self.log_frame("at map");
+        glib::timeout_add_local_once(
+            std::time::Duration::from_secs(1),
+            glib::clone!(
+                #[weak(rename_to = win)]
+                self,
+                move || win.log_frame("1 s after map")
+            ),
+        );
+    }
+
+    fn log_frame(&self, when: &str) {
+        let screen = self
+            .surface()
+            .and_then(|surface| WidgetExt::display(self).monitor_at_surface(&surface))
+            .and_then(|monitor| monitor.connector());
+        log::info!(
+            "{}",
+            placement_line(
+                self.id(),
+                when,
+                self.imp().saved_size.get(),
+                self.default_size(),
+                self.window_state(),
+                screen.as_deref(),
+            )
+        );
     }
 
     /// A window without panes closes: tell the core and forget the mapping.
@@ -1283,6 +1330,27 @@ impl KukkaWindow {
     }
 }
 
+/// `window <id> <when>: saved <w>x<h>|none, size <w>x<h>, <state>, screen <connector>|none`.
+/// The id is `-` for a window the core does not know yet (a tab dragged out).
+fn placement_line(
+    id: Option<WindowId>,
+    when: &str,
+    saved: Option<(f64, f64)>,
+    (width, height): (i32, i32),
+    state: WindowState,
+    screen: Option<&str>,
+) -> String {
+    let id = id.map_or_else(|| "-".into(), |id| id.get().to_string());
+    let saved = saved.map_or_else(|| "none".into(), |(w, h)| format!("{w}x{h}"));
+    let state = match state {
+        WindowState::Normal => "normal",
+        WindowState::Maximized => "maximized",
+        WindowState::Fullscreen => "fullscreen",
+    };
+    let screen = screen.unwrap_or("none");
+    format!("window {id} {when}: saved {saved}, size {width}x{height}, {state}, screen {screen}")
+}
+
 fn tab_of(page: &adw::TabPage) -> Option<TabId> {
     page.child().downcast::<TabContent>().ok()?.tab()
 }
@@ -1294,4 +1362,35 @@ fn idle_pump() {
             app.pump();
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placement_line_has_the_saved_size_the_size_the_state_and_the_screen() {
+        let line = placement_line(
+            Some(WindowId::from_raw(3)),
+            "at map",
+            Some((2005.0, 1660.0)),
+            (1920, 1131),
+            WindowState::Normal,
+            Some("eDP-1"),
+        );
+        assert_eq!(
+            line,
+            "window 3 at map: saved 2005x1660, size 1920x1131, normal, screen eDP-1"
+        );
+    }
+
+    #[test]
+    fn placement_line_of_a_new_window_on_no_known_screen() {
+        let line = |state| placement_line(None, "1 s after map", None, (800, 600), state, None);
+        assert_eq!(
+            line(WindowState::Maximized),
+            "window - 1 s after map: saved none, size 800x600, maximized, screen none"
+        );
+        assert!(line(WindowState::Fullscreen).contains(", fullscreen, "));
+    }
 }

@@ -1540,6 +1540,24 @@ frame and one spare. The drop spare step keeps the held buffers and the current 
 if a trim line shows `4 remain` with 3 or 4 held, GTK or the compositor keeps the old
 frames. If no trim line shows for a pane, its timer did not run.
 
+Lines about the terminal windows (not the hotkey window), two for each window that opens:
+at its map and one second later (a GLib timer). They show what the desktop did with the
+saved size and state, for example a window that GNOME maximized or put on another screen.
+A restored window that was maximized:
+
+```
+kukka 0.128 INFO  kukka_linux::ui::window: window 1 at map: saved 1000x650, size 1000x650, maximized, screen Meta-0
+kukka 1.131 INFO  kukka_linux::ui::window: window 1 1 s after map: saved 1000x650, size 1000x650, maximized, screen Meta-0
+```
+
+| Level | Line | Shows |
+|---|---|---|
+| `info` | `window <id> at map: saved <w>x<h>, size <w>x<h>, <state>, screen <connector>` | The window maps. `saved`: the size of the session, `none` for a new window. `size`: GTK's default size, the size that GTK asks for (`0x0`: none, GTK sizes the window to its content). `<state>`: `normal`, `maximized` or `fullscreen`. `screen`: the connector of the monitor that GDK reports for the surface, `none` if it reports none. The desktop has not answered yet: the screen can be GDK's guess |
+| `info` | `window <id> 1 s after map: ...` | The same fields one second later. `size` is the normal size that GTK keeps, also while the window is maximized; GTK fits it to the size bounds that the desktop sends |
+
+The id is the core's window id, `-` for a tab that was dragged out to a new window. To have
+these lines at each start of the installed Flatpak, set `KUKKA_LOG=info` as below.
+
 The installed Flatpak:
 
 ```
