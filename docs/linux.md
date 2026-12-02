@@ -1928,8 +1928,16 @@ frames through `org.gnome.Shell.Eval`, moves the pointer and captures the screen
 for Eval set the scale, the origin and the primary flag of each monitor (`kukkaLayout`,
 also on GNOME 46, which has no `gdctl`), move the pointer when Mutter creates the next
 window (`kukkaPointerAtCreate`) and check each painted frame of a window against one
-rectangle (`kukkaFramesAt`, `quick-frame.sh --frames-at`); the preset `gnome-harness`
-checks them), runs the
+rectangle (`kukkaFramesAt`, `quick-frame.sh --frames-at`; the preset `gnome-harness`
+checks them); `kukkaWindows` and `kukkaCentred` describe each terminal window in logical
+pixels, from the corner of its screen or from the centre of the work area; `kukkaMove`,
+`kukkaPointerOn`, `kukkaMaximize` and `kukkaStrut` move a window or the pointer to a
+monitor (by its connector), maximize a window, or make a work area smaller as a dock does;
+with `KUKKA_LAYOUT=physical` `kukkaLayout` keeps the physical layout mode, also on GNOME
+46; the hot corner is off; the virtual monitors are equal monitors for kukka (vendor
+`MetaVendor`, product `MetaVirtualMonitor`, only the serial differs), so the home screen of a
+window that goes away is found on another one, and a preset gets a home screen that is not
+connected through another vendor in the session file), runs the
 debug build under `dbus-run-session` with `KUKKA_DEBUG_SCRIPT` (the preset's steps),
 `XDG_CURRENT_DESKTOP` from `KUKKA_DESKTOP` (empty by default, never the host's) and
 `KUKKA_SCREENSHOT=build/linux/<name>.png`. Steps (`ui/debug.rs`): `do <core action>`,
@@ -1949,8 +1957,12 @@ maximize|unmaximize|fullscreen|unfullscreen`, `check-window` / `check-text` /
 scripted run ends them). A
 `<name>.steps2` file runs a second launch in the same container (session restore); its line
 `# relaunches: <n>` (or `KUKKA_RELAUNCHES`) runs it n times, as `<name>-relaunch`,
-`<name>-relaunch2`... Screenshots wait until no pane has a
-frame pending, then render the window through `GtkWidgetPaintable`, so dialogs are included.
+`<name>-relaunch2`... Before each of them `/tmp/before-launch`, when a preset wrote it
+(the `window-place-*` presets copy their `<name>.before`), runs with the number of the
+launch: it can change the session file or move the pointer. `/tmp/kukka.log` has the
+stderr of each launch (`KUKKA_LOG`). Each step and each screenshot waits until no pane has
+a frame pending, at most 5 s (GNOME sends no frame callbacks to a window that another window
+covers); screenshots then render the window through `GtkWidgetPaintable`, so dialogs are included.
 
 Both GNOME options run in the image `kukka-linux-gnome:dev` (`docker/linux-gnome.Dockerfile`:
 Mutter and GNOME Shell on top of the main image, which keeps its tag). Mutter brings
@@ -1965,9 +1977,12 @@ screenshot-gnome46 <preset>` (`scripts/gnome46.sh`) runs a `gnome` preset agains
 Shell 46.0 of Ubuntu 24.04 (`docker/linux-gnome46.Dockerfile`, started by
 `docker/gnome46-shell.sh`): kukka needs GTK 4.22 and runs in the GNOME image, the shell in
 its own container; they share the runtime directory (Wayland socket, session bus, log), the
-dconf database and the extension directory. A `<preset>.steps2` runs in a second launch of
-kukka against the same shell, n times with `# relaunches: <n>`, as with `just linux
-screenshot`.
+dconf database and the extension directory. kukka starts when the shell is ready and, with
+`KUKKA_GNOME_EXTENSION=on`, the extension is enabled. GNOME Shell 46 at times stalls
+minutes at its start and then keeps the extension off: after 30 s the script prints "GNOME
+Shell not ready in 30 s" and starts a second shell. A `<preset>.steps2` runs in a second
+launch of kukka against the same shell, n times with `# relaunches: <n>`, as with `just
+linux screenshot`.
 
 The `tour` preset covers the phase 2 acceptance criteria: a real login shell, `printf
 '\e[1;31mred\e[0m 你好 🙂\n'` (bold red, CJK, colour emoji), a split, `seq 1 200` scrolled

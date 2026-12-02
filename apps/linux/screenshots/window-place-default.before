@@ -1,0 +1,8 @@
+# Before each launch of window-place-default.steps2, with the number of the launch: the
+# pointer on the large screen, and the state that the window must have there.
+q=/src/docker/quick-frame.sh
+$q --main 'kukkaPointerOn("Meta-0"); kukkaWatchFrames()'
+case $1 in
+    1) echo 'Meta-0 * normal' ;;
+    *) echo 'Meta-0 * maximized' ;;
+esac > /tmp/window-place-default.want

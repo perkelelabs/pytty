@@ -1,0 +1,7 @@
+# relaunches: 3
+# Each launch of window-place-move: the user moves the window (window-place-move.before
+# says where).
+expect-windows 1
+exec read -r i x y < /tmp/window-place-move.to; /src/docker/quick-frame.sh --main "kukkaMove(0, \"Meta-$i\", $x, $y)"; sleep 1
+exec read -r i x y < /tmp/window-place-move.to; /src/docker/quick-frame.sh --check window-place-move-relaunch moved 'kukkaWindows()' "Meta-$i $x,$y * normal"
+exec /src/docker/quick-frame.sh --shell-log window-place-move-relaunch

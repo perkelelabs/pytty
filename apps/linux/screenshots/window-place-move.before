@@ -1,0 +1,31 @@
+# Before each launch of window-place-move.steps2, with the number of the launch: the
+# checks of the places that the quit before saved, the change of the session file, and the
+# move of the next launch ("<monitor> <x> <y>").
+q=/src/docker/quick-frame.sh
+f=~/.local/state/kukka/session.toml
+block() { sed -n "/^\[windows\.$1\]/,/^$/p" "$f" | tr '\n' ' '; }
+check() {
+    if [[ "$(block "$2")" == $3 ]]; then
+        echo "window-place-move-check $1: ok"
+    else
+        echo "window-place-move-check $1: FAIL ($(block "$2"))"
+    fi
+}
+$q --main 'kukkaPointerOn("Meta-0")'
+case $1 in
+    1)
+        # The home screen is connected: the move changes the home place.
+        echo '2 50 300' > /tmp/window-place-move.to ;;
+    2)
+        check home-moved frame '*x = 50.0 y = 300.0 width = 600.0 height = 400.0*'
+        check home-screen-moved screen '*connector = "Meta-2"*'
+        check no-away away.screen ''
+        # The home screen is not connected: the move changes the temporary place.
+        sed -i 's/^vendor = "MetaVendor"$/vendor = "Gone"/' "$f"
+        echo '1 10 10' > /tmp/window-place-move.to ;;
+    *)
+        check home-kept frame '*x = 50.0 y = 300.0 width = 600.0 height = 400.0*'
+        check home-screen-kept screen '*connector = "Meta-2" vendor = "Gone"*'
+        check away-moved away.frame '*x = 10.0 y = 10.0*'
+        check away-screen-moved away.screen '*connector = "Meta-1"*' ;;
+esac

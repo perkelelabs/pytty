@@ -1,0 +1,49 @@
+# Before each launch of window-place-away.steps2, with the number of the launch: the
+# checks of the places that the quit before saved, the change of the session file for the
+# next case, the pointer, and the place that the window must have.
+q=/src/docker/quick-frame.sh
+f=~/.local/state/kukka/session.toml
+block() { sed -n "/^\[windows\.$1\]/,/^$/p" "$f" | tr '\n' ' '; }
+check() {
+    if [[ "$(block "$2")" == $3 ]]; then
+        echo "window-place-away-check $1: ok"
+    else
+        echo "window-place-away-check $1: FAIL ($(block "$2"))"
+    fi
+}
+# The home place that the quits keep: on a monitor that is not connected.
+home() {
+    check "home-$1" frame '*x = 200.0 y = 150.0 width = 800.0 height = 500.0*'
+    check "home-screen-$1" screen '*connector = "Meta-0" vendor = "Gone"*'
+}
+case $1 in
+    1)
+        # Another monitor than each that is connected (step 1 of the identity rule), and a
+        # temporary place on the small screen.
+        sed -i 's/^vendor = "MetaVendor"$/vendor = "Gone"/' "$f"
+        away='[windows.away.frame]\nx = 40.0\ny = 30.0\nwidth = 700.0\nheight = 450.0\n\n'
+        away+='[windows.away.screen]\nconnector = "Meta-1"\nvendor = "MetaVendor"\n'
+        away+='product = "MetaVirtualMonitor"\nserial = "0x01"\nx = 0.0\ny = 0.0\n'
+        away+='width = 1000.0\nheight = 600.0\nscale = 1.5\n\n'
+        sed -i "0,/^\[\[windows\.tabs\]\]$/s//${away}[[windows.tabs]]/" "$f"
+        $q --main 'kukkaPointerOn("Meta-2"); kukkaWatchFrames()'
+        echo 'Meta-1 40,30 700x450 normal' > /tmp/window-place-away.want
+        echo 'Meta-1 *' > /tmp/window-place-away.centred ;;
+    2)
+        home 1
+        check away-1 away.screen '*connector = "Meta-1"*'
+        # No temporary place.
+        sed -i '/^\[windows\.away/,/^\[\[windows\.tabs\]\]$/{/^\[\[windows\.tabs\]\]$/!d}' "$f"
+        $q --main 'kukkaPointerOn("Meta-0")'
+        echo 'Meta-0 * normal' > /tmp/window-place-away.want
+        echo 'Meta-0 0,0' > /tmp/window-place-away.centred ;;
+    *)
+        home 2
+        check away-2 away.screen '*connector = "Meta-0"*'
+        # No screen: the file of an older kukka.
+        sed -i '/^\[windows\.screen\]/,/^$/d' "$f"
+        sed -i '/^\[windows\.away/,/^\[\[windows\.tabs\]\]$/{/^\[\[windows\.tabs\]\]$/!d}' "$f"
+        $q --main 'kukkaPointerOn("Meta-2")'
+        echo 'Meta-2 * 800x500 normal' > /tmp/window-place-away.want
+        echo 'Meta-2 0,0' > /tmp/window-place-away.centred ;;
+esac

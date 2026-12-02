@@ -1,0 +1,24 @@
+# Before each launch of window-place-gone.steps2, with the number of the launch: the
+# extension off, and the checks of the session file that the quit before saved.
+f=~/.local/state/kukka/session.toml
+DBUS_SESSION_BUS_ADDRESS="$KUKKA_SHELL_BUS" gnome-extensions disable terminal-extensions@kukka.dev
+check() {
+    if [[ "$(sed -n "/^\[windows\.$2\]/,/^$/p" "$f" | tr '\n' ' ')" == $3 ]]; then
+        echo "window-place-gone-check $1: ok"
+    else
+        echo "window-place-gone-check $1: FAIL ($(sed -n "/^\[windows\.$2\]/,/^$/p" "$f" | tr '\n' ' '))"
+    fi
+}
+case $1 in
+    1) ;;
+    2)
+        # The first start without the extension kept the places, and removed the state file.
+        check kept-frame frame '*x = 200.0 y = 150.0 width = 600.0 height = 400.0*'
+        check kept-screen screen '*connector = "Meta-0"*'
+        [ ! -e ~/.local/state/kukka/gnome-extension ] && echo "window-place-gone-check no-state-file: ok" ||
+            echo "window-place-gone-check no-state-file: FAIL" ;;
+    *)
+        # The second forgot the screens: the size of GTK, no screen.
+        check gtk-size frame '*width = 650.0 height = 420.0*'
+        check no-screen screen '' ;;
+esac

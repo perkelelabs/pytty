@@ -1,0 +1,51 @@
+# New terminal windows with kukka's GNOME Shell extension (O6, C4, C9): COMPOSITOR=gnome
+# KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS="3200x2000 1500x900 800x1280", also with GNOME
+# Shell 46 (KUKKA_LAYOUT=physical too). kukkaLayout of docker/gnome-shell-test.js gives the
+# screens the scales 2 (Meta-0, primary), 1.5 (Meta-1) and 1 (Meta-2). With the pointer on a
+# screen, new windows open there centred in the work area, then one and two steps of the
+# cascade (32 logical pixels), and each painted frame of a new window is at its final place
+# (kukkaFramesFinal). New Window gives a window the grid of the window that it comes from
+# (window-place-default checks the default grid). On the small screen that grid covers
+# more than 80 % of the work area, which GNOME maximizes by itself: the extension undoes
+# it. After the quit each window has a home place with a screen and comes back there
+# (window-place-new.steps2). kukkaWindows and kukkaCentred
+# describe each window from the oldest, separated by "; ". Checks print
+# "window-place-new-check <name>: ok|FAIL".
+exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1
+exec /src/docker/quick-frame.sh --main 'kukkaLayout([{scale: 2, x: 1000, y: 0, primary: true}, {scale: 1.5, x: 0, y: 0}, {scale: 1, x: 2600, y: 0}])'
+exec /src/docker/quick-frame.sh --check window-place-new layout 'kukkaLayoutResult()' ok
+# The new layout can show the overview again, which hides each window.
+exec sleep 2; /src/docker/quick-frame.sh --check window-place-new no-overview 'Main.overview.hide(); Main.overview.visible' false
+exec /src/docker/quick-frame.sh --main 'kukkaWatchFrames()'
+# The first window out of the way, low at the left of the large screen.
+exec /src/docker/quick-frame.sh --main 'kukkaMove(0, "Meta-0", 0, 400)'; sleep 1
+exec /src/docker/quick-frame.sh --check window-place-new first 'kukkaWindows()' 'Meta-0 0,400 * normal'
+# The large screen.
+exec /src/docker/quick-frame.sh --main 'kukkaPointerOn("Meta-0")'
+do new_window
+expect-windows 2
+exec /src/docker/quick-frame.sh --check window-place-new large-1 'kukkaCentred()' '*; Meta-0 0,0'
+exec /src/docker/quick-frame.sh --check window-place-new large-1-frames 'kukkaFramesFinal()' 'ok shown=*'
+do new_window
+expect-windows 3
+exec /src/docker/quick-frame.sh --check window-place-new large-2 'kukkaCentred()' '*; Meta-0 0,0; Meta-0 32,32'
+exec /src/docker/quick-frame.sh --check window-place-new large-2-frames 'kukkaFramesFinal()' 'ok shown=*'
+do new_window
+expect-windows 4
+exec /src/docker/quick-frame.sh --check window-place-new large-3 'kukkaCentred()' '*; Meta-0 0,0; Meta-0 32,32; Meta-0 64,64'
+exec /src/docker/quick-frame.sh --check window-place-new large-3-frames 'kukkaFramesFinal()' 'ok shown=*'
+# The portrait screen.
+exec /src/docker/quick-frame.sh --main 'kukkaPointerOn("Meta-2")'
+do new_window
+expect-windows 5
+exec /src/docker/quick-frame.sh --check window-place-new portrait 'kukkaCentred()' '*; Meta-2 0,0'
+exec /src/docker/quick-frame.sh --check window-place-new portrait-frames 'kukkaFramesFinal()' 'ok shown=*'
+# The small screen: not maximized, centred.
+exec /src/docker/quick-frame.sh --main 'kukkaPointerOn("Meta-1")'
+do new_window
+expect-windows 6
+exec /src/docker/quick-frame.sh --check window-place-new small 'kukkaWindows()' '*; Meta-1 * normal'
+exec /src/docker/quick-frame.sh --check window-place-new small-centred 'kukkaCentred()' '*; Meta-1 0,0'
+exec /src/docker/quick-frame.sh --check window-place-new small-frames 'kukkaFramesFinal()' 'ok shown=*'
+exec /src/docker/quick-frame.sh --check window-place-new before-quit 'kukkaWindows()' '*' > /tmp/window-place-new.before
+exec /src/docker/quick-frame.sh --shell-log window-place-new

@@ -99,6 +99,9 @@ const QUICK_SIZE_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL: Duration = Duration::from_millis(16);
 /// Consecutive quiet polls (no pending frame or event) before a screenshot.
 const SETTLE_POLLS: u32 = 6;
+/// The longest wait for them: GNOME sends no frame callbacks to a window that another window
+/// covers, so a pane there keeps its frame pending.
+const SETTLE_MAX: Duration = Duration::from_secs(5);
 /// Longer than `GtkSearchEntry:search-delay`.
 const SEARCH_DELAY: Duration = Duration::from_millis(250);
 /// A longer gap between two frames of a pane means its output paused: not a frame interval.
@@ -1541,10 +1544,17 @@ fn mouse(win: &KukkaWindow, arg: &str) {
 }
 
 /// Waits until no visible pane (in any window) has a frame pending for a few polls in a row
-/// (panes in hidden tabs get no frame clock ticks until shown).
+/// (panes in hidden tabs get no frame clock ticks until shown), at most [`SETTLE_MAX`].
 async fn settle(_win: &KukkaWindow) {
+    let start = Instant::now();
     let mut quiet = 0;
     while quiet < SETTLE_POLLS {
+        if start.elapsed() >= SETTLE_MAX {
+            eprintln!(
+                "KUKKA_DEBUG_SCRIPT: a frame is pending after {SETTLE_MAX:?} (a covered window?)"
+            );
+            return;
+        }
         glib::timeout_future(POLL).await;
         let windows = KukkaApplication::get()
             .map(|app| app.kukka_windows())

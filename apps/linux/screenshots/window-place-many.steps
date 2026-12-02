@@ -1,0 +1,23 @@
+# Three windows restored at one cold start (C13, D5): COMPOSITOR=gnome
+# KUKKA_GNOME_EXTENSION=on KUKKA_LOG=info KUKKA_MONITORS="3200x2000 1500x900 800x1280", also
+# with GNOME Shell 46 (KUKKA_LAYOUT=physical too). The screens as in window-place-new. One
+# window on each screen; at the next start each is at its place, and kukka's log has one
+# line for the acknowledgement of the extension that shows the three ("extension: applied
+# <serial>, 3 windows shown, <ms> ms after the activation", /tmp/kukka.log of
+# docker/screenshot.sh). Checks print "window-place-many-check <name>: ok|FAIL" (the
+# relaunch: "window-place-many-relaunch-check").
+exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1
+exec /src/docker/quick-frame.sh --main 'kukkaLayout([{scale: 2, x: 1000, y: 0, primary: true}, {scale: 1.5, x: 0, y: 0}, {scale: 1, x: 2600, y: 0}])'
+exec /src/docker/quick-frame.sh --check window-place-many layout 'kukkaLayoutResult()' ok
+exec sleep 2; /src/docker/quick-frame.sh --check window-place-many no-overview 'Main.overview.hide(); Main.overview.visible' false
+resize 600 400
+exec /src/docker/quick-frame.sh --main 'kukkaMove(0, "Meta-0", 100, 100); kukkaPointerOn("Meta-0")'; sleep 1
+do new_window
+expect-windows 2
+exec /src/docker/quick-frame.sh --main 'kukkaMove(1, "Meta-1", 50, 40)'; sleep 1
+do new_window
+expect-windows 3
+exec /src/docker/quick-frame.sh --main 'kukkaMove(2, "Meta-2", 60, 300)'; sleep 1
+exec /src/docker/quick-frame.sh --check window-place-many places 'kukkaWindows()' 'Meta-0 100,100 600x400 normal; Meta-1 50,40 * normal; Meta-2 60,300 * normal' | tee /tmp/window-place-many.places
+exec cp /src/apps/linux/screenshots/window-place-many.before /tmp/before-launch
+exec /src/docker/quick-frame.sh --shell-log window-place-many

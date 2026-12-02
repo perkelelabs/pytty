@@ -28,9 +28,24 @@ for size in ${KUKKA_MONITORS:-1600x1000 1280x800}; do monitors+=(--virtual-monit
 gnome-shell --headless --wayland --no-x11 --wayland-display="$WAYLAND_DISPLAY" --force-animations \
     "${monitors[@]}" \
     --automation-script=/src/docker/gnome-shell-test.js > /run46/compositor.log 2>&1 &
-for _ in $(seq 300); do
-    gdbus call --session --dest org.gnome.Shell --object-path /org/gnome/Shell \
-        --method org.gnome.Shell.Eval 'Main.overview.hide()' 2>/dev/null | grep -q true && break
+# Ready: the overview is hidden, and the extension is enabled when it is on (GNOME 46 at
+# times stalls minutes at its start and then keeps it off: scripts/gnome46.sh starts again).
+shell_eval() {
+    gdbus call --session --timeout 1 --dest org.gnome.Shell --object-path /org/gnome/Shell \
+        --method org.gnome.Shell.Eval "$1" 2>/dev/null
+}
+ready='Main.overview.hide(); true'
+[[ "${KUKKA_GNOME_EXTENSION:-}" == on ]] &&
+    ready="Main.overview.hide(); Main.extensionManager.lookup('$uuid')?.state === 1"
+SECONDS=0
+until shell_eval "$ready" | grep -q "'true'"; do
+    if ((SECONDS >= 30)); then
+        state="const e = Main.extensionManager.lookup('${uuid:-}');
+            [e?.state, e?.error, global.settings.get_strv('enabled-extensions')]"
+        echo "GNOME Shell not ready in 30 s (extension state, error, list:" \
+            "$(shell_eval "$state"))" >> /run46/version.txt
+        break
+    fi
     sleep 0.1
 done
 touch /run46/ready

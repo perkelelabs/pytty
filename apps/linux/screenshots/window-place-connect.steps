@@ -1,0 +1,42 @@
+# The home screen comes back (T1 at a connect, C12, S8): COMPOSITOR=gnome
+# KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS="3200x2000 1500x900 800x1280", also with GNOME
+# Shell 46 (KUKKA_LAYOUT=physical too). The screens as in window-place-new. A maximized and
+# a normal window on the large screen; the large monitor goes away, and the windows have
+# their home places on the equal monitor at its saved origin (window-place-disconnect says
+# why). A third window opens on the small screen. When the large monitor comes back the two
+# windows are at their home places on it again (the serial finds it), and the third stays.
+# The same when two monitors come back one after the other. After the quit the home places
+# are the same, and the next launch (window-place-connect.steps2, the 90 s of one launch
+# are too short for all) restores the windows there; the large monitor comes back with
+# another scale and gets its own 200 ms later, and the windows have their full home frames;
+# they stay there after one more change of the monitors. The normal window is the newer
+# one: a window under a maximized one gets no frame callbacks, and each step would wait
+# for its frame (docs/linux.md). Checks print "window-place-connect-check <name>: ok|FAIL"
+# (the relaunch: "window-place-connect-relaunch-check").
+exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1
+exec /src/docker/quick-frame.sh --main 'kukkaLayout([{scale: 2, x: 1000, y: 0, primary: true}, {scale: 1.5, x: 0, y: 0}, {scale: 1, x: 2600, y: 0}])'
+exec /src/docker/quick-frame.sh --check window-place-connect layout 'kukkaLayoutResult()' ok
+exec sleep 2; /src/docker/quick-frame.sh --check window-place-connect no-overview 'Main.overview.hide(); Main.overview.visible' false
+resize 600 400
+exec /src/docker/quick-frame.sh --main 'kukkaPointerOn("Meta-0")'
+do new_window
+expect-windows 2
+exec /src/docker/quick-frame.sh --main 'kukkaMove(0, "Meta-0", 200, 150); kukkaMove(1, "Meta-0", 300, 400)'; sleep 1
+exec /src/docker/quick-frame.sh --main 'kukkaMaximize(0)'; sleep 1
+exec /src/docker/quick-frame.sh --check window-place-connect home 'kukkaWindows()' 'Meta-0 * maximized; Meta-0 300,400 * normal'
+exec /src/docker/quick-frame.sh --main 'kukkaMonitor(0, false)'; sleep 2
+exec /src/docker/quick-frame.sh --check window-place-connect away 'kukkaWindows()' 'Meta-2 0,0 800x1280 maximized; Meta-2 *,400 * normal'
+exec /src/docker/quick-frame.sh --main 'kukkaPointerOn("Meta-1")'; sleep 1
+do new_window
+expect-windows 3
+exec /src/docker/quick-frame.sh --check window-place-connect third 'kukkaWindows()' '*; Meta-1 * normal'
+# Back: the two go home, the third stays.
+exec /src/docker/quick-frame.sh --main 'kukkaMonitor(0, true)'; sleep 2
+# (The large monitor is no longer the primary one: no top bar on it.)
+exec echo 'Meta-0 * maximized; Meta-0 300,400 * normal; Meta-1 * normal' > /tmp/window-place-connect.want
+exec /src/docker/quick-frame.sh --check window-place-connect back 'kukkaWindows()' "$(cat /tmp/window-place-connect.want)"
+# Two monitors that come back one after the other.
+exec /src/docker/quick-frame.sh --main 'kukkaMonitor(0, false)'; sleep 1; /src/docker/quick-frame.sh --main 'kukkaMonitor(2, false)'; sleep 2
+exec /src/docker/quick-frame.sh --main 'kukkaMonitor(2, true)'; sleep 1; /src/docker/quick-frame.sh --main 'kukkaMonitor(0, true)'; sleep 2
+exec /src/docker/quick-frame.sh --check window-place-connect back-two 'kukkaWindows()' "$(cat /tmp/window-place-connect.want)"
+exec /src/docker/quick-frame.sh --shell-log window-place-connect

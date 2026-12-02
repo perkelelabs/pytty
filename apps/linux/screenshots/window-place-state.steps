@@ -1,0 +1,19 @@
+# A restored window with the maximized, then the full screen state (spikes S5, S6):
+# COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS="3200x2000 1500x900 800x1280",
+# also with GNOME Shell 46 (KUKKA_LAYOUT=physical too). The screens as in window-place-new.
+# The home place is maximized on the large screen; window-place-state.before puts the
+# pointer on the small screen. The window is in its state on the large screen from its
+# first painted frame; then it goes full screen for the next launch, where it is full
+# screen there. Checks print "window-place-state-check <name>: ok|FAIL" (the relaunches:
+# "window-place-state-relaunch-check").
+exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1
+exec /src/docker/quick-frame.sh --main 'kukkaLayout([{scale: 2, x: 1000, y: 0, primary: true}, {scale: 1.5, x: 0, y: 0}, {scale: 1, x: 2600, y: 0}])'
+exec /src/docker/quick-frame.sh --check window-place-state layout 'kukkaLayoutResult()' ok
+exec sleep 2; /src/docker/quick-frame.sh --check window-place-state no-overview 'Main.overview.hide(); Main.overview.visible' false
+resize 800 500
+exec /src/docker/quick-frame.sh --main 'kukkaMove(0, "Meta-0", 200, 150)'; sleep 1
+window-state maximize
+check-size maximized 800x500 maximized
+exec /src/docker/quick-frame.sh --check window-place-state home 'kukkaWindows()' 'Meta-0 * maximized'
+exec cp /src/apps/linux/screenshots/window-place-state.before /tmp/before-launch
+exec /src/docker/quick-frame.sh --shell-log window-place-state

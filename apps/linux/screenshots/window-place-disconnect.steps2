@@ -1,0 +1,5 @@
+# The launch of window-place-disconnect without the large monitor: each window at its
+# temporary place (O2).
+expect-windows 2
+exec v=$(sed -n 's/.*: ok (\(.*\))$/\1/p' /tmp/window-place-disconnect.away); /src/docker/quick-frame.sh --check window-place-disconnect-relaunch away 'kukkaWindows()' "${v:-none}"
+exec /src/docker/quick-frame.sh --shell-log window-place-disconnect-relaunch

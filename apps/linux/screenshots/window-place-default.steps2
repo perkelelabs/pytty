@@ -1,0 +1,11 @@
+# relaunches: 2
+# Each launch of window-place-default: centred on the pointer's screen, normal, then
+# maximized; the default grid in the normal state. Maximized for the next launch.
+expect-windows 1
+exec /src/docker/quick-frame.sh --check window-place-default-relaunch place 'kukkaWindows()' "$(cat /tmp/window-place-default.want)"
+exec /src/docker/quick-frame.sh --check window-place-default-relaunch centred 'kukkaCentred()' 'Meta-0 0,0'
+exec /src/docker/quick-frame.sh --check window-place-default-relaunch frames 'kukkaFramesFinal()' 'ok shown=*'
+window-state unmaximize
+check-grid default-grid 100x30
+window-state maximize
+exec /src/docker/quick-frame.sh --shell-log window-place-default-relaunch

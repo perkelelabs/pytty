@@ -27,16 +27,20 @@ if [[ -n "${KUKKA_FLATPAK:-}" ]]; then
         --filesystem="$(dirname "$out")" --env=KUKKA_SCREENSHOT="$out" \
         --env=KUKKA_DEBUG_SCRIPT="${KUKKA_DEBUG_SCRIPT:-}" --env=GTK_A11Y="$GTK_A11Y" dev.kukka.Kukka
 else
-    KUKKA_SCREENSHOT="$out" with_bus timeout 90 "$app"
+    KUKKA_SCREENSHOT="$out" with_bus timeout 90 "$app" 2> >(tee -a /tmp/kukka.log >&2)
 fi
 test -s "$out"
 # Later launches in the same container (same state directory): session restore checks.
-# KUKKA_RELAUNCHES runs the second script that many times (close and open cycles).
+# KUKKA_RELAUNCHES runs the second script that many times (close and open cycles). A script
+# /tmp/before-launch, which a preset writes, runs before each of them with the number of the
+# launch (1 for the first relaunch): it can change the session file that kukka wrote at its
+# quit, or move the pointer. /tmp/kukka.log has the stderr of each launch (KUKKA_LOG).
 if [[ -n "${KUKKA_DEBUG_SCRIPT2:-}" ]]; then
     for run in $(seq "${KUKKA_RELAUNCHES:-1}"); do
+        [[ ! -f /tmp/before-launch ]] || bash /tmp/before-launch "$run"
         suffix=relaunch
         [[ "$run" == 1 ]] || suffix="relaunch$run"
         KUKKA_DEBUG_SCRIPT="$KUKKA_DEBUG_SCRIPT2" KUKKA_SCREENSHOT="${out%.png}-$suffix.png" \
-            with_bus timeout 90 "$app"
+            with_bus timeout 90 "$app" 2> >(tee -a /tmp/kukka.log >&2)
     done
 fi

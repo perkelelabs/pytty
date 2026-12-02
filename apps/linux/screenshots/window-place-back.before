@@ -1,0 +1,4 @@
+# Before the launch of window-place-back.steps2: the extension off, the pointer on the
+# portrait screen.
+DBUS_SESSION_BUS_ADDRESS="$KUKKA_SHELL_BUS" gnome-extensions disable terminal-extensions@kukka.dev
+/src/docker/quick-frame.sh --main 'kukkaPointerOn("Meta-2")'

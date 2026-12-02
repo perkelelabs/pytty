@@ -1,0 +1,13 @@
+# The launch of window-place-back with the extension off.
+expect-windows 1
+exec /src/docker/quick-frame.sh --check window-place-back-relaunch without 'kukkaWindows()' 'Meta-2 * 600x400 normal'
+exec gnome-extensions enable terminal-extensions@kukka.dev; sleep 2
+exec /src/docker/quick-frame.sh --check window-place-back-relaunch greeting 'kukkaWindows()' 'Meta-0 200,150 600x400 normal'
+exec gnome-extensions disable terminal-extensions@kukka.dev; sleep 1; gnome-extensions enable terminal-extensions@kukka.dev; sleep 2
+exec /src/docker/quick-frame.sh --check window-place-back-relaunch again 'kukkaWindows()' 'Meta-0 200,150 600x400 normal'
+exec gnome-extensions disable terminal-extensions@kukka.dev; sleep 1
+resize 700 450
+exec /src/docker/quick-frame.sh --main 'kukkaMonitor(0, false)'; sleep 2; /src/docker/quick-frame.sh --main 'kukkaMonitor(0, true)'; sleep 2
+exec gnome-extensions enable terminal-extensions@kukka.dev; sleep 2
+exec /src/docker/quick-frame.sh --check window-place-back-relaunch home-again 'kukkaWindows()' 'Meta-0 200,150 600x400 normal'
+exec /src/docker/quick-frame.sh --shell-log window-place-back-relaunch

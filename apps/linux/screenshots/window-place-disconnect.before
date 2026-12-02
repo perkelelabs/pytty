@@ -1,0 +1,17 @@
+# Before the launch of window-place-disconnect.steps2: the places that the quit saved. Each
+# window keeps its home on Meta-0 (found on the equal monitor) and has no temporary place;
+# the maximized one keeps its state.
+f=~/.local/state/kukka/session.toml
+blocks() { sed -n "/^\[windows\.$1\]/,/^$/p" "$f" | grep -c "$2"; }
+check() {
+    if [[ "$2" == "$3" ]]; then
+        echo "window-place-disconnect-check $1: ok"
+    else
+        echo "window-place-disconnect-check $1: FAIL ($2, expected $3)"
+    fi
+}
+check home-screens "$(blocks screen 'connector = "Meta-0"')" 2
+check no-away "$(grep -c '^\[windows\.away' "$f")" 0
+check home-frame "$(blocks frame 'x = 300.0')" 1
+check states "$(grep -c '^state = "maximized"$' "$f")" 1
+/src/docker/quick-frame.sh --main 'kukkaPointerOn("Meta-1")'

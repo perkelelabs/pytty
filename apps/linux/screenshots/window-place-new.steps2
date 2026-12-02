@@ -1,0 +1,6 @@
+# Second launch of window-place-new: the session file has a home screen for each window
+# (P4), and each window comes back at its place (O1).
+expect-windows 6
+exec n=$(grep -c '^\[windows.screen\]' ~/.local/state/kukka/session.toml); [ "$n" = 6 ] && echo "window-place-new-relaunch-check screens: ok" || echo "window-place-new-relaunch-check screens: FAIL ($n)"
+exec v=$(sed -n 's/.*: ok (\(.*\))$/\1/p' /tmp/window-place-new.before); /src/docker/quick-frame.sh --check window-place-new-relaunch places 'kukkaWindows()' "${v:-none}"
+exec /src/docker/quick-frame.sh --shell-log window-place-new-relaunch

@@ -1,0 +1,5 @@
+# After the quit of window-place-workarea: the home place is the one before the panel (P2).
+expect-windows 1
+exec home=$(sed -n '/^\[windows\.frame\]/,/^$/p' ~/.local/state/kukka/session.toml | tr '\n' ' '); [[ "$home" == *'x = 200.0 y = 600.0 width = 600.0 height = 380.0'* ]] && echo "window-place-workarea-relaunch-check file: ok" || echo "window-place-workarea-relaunch-check file: FAIL ($home)"
+exec /src/docker/quick-frame.sh --check window-place-workarea-relaunch place 'kukkaWindows()' 'Meta-0 200,600 600x380 normal'
+exec /src/docker/quick-frame.sh --shell-log window-place-workarea-relaunch

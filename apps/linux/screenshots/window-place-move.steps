@@ -1,0 +1,17 @@
+# A move of the user is saved (T2, P5, P6): COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on
+# KUKKA_MONITORS="3200x2000 1500x900 800x1280", also with GNOME Shell 46
+# (KUKKA_LAYOUT=physical too). The screens as in window-place-new. The window has a home
+# place on the large screen and moves to the portrait screen: that is its home screen from
+# then on. Then window-place-move.before names another monitor in the file: a move to the
+# small screen changes only the temporary place. Checks print
+# "window-place-move-check <name>: ok|FAIL" (the relaunches:
+# "window-place-move-relaunch-check").
+exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1
+exec /src/docker/quick-frame.sh --main 'kukkaLayout([{scale: 2, x: 1000, y: 0, primary: true}, {scale: 1.5, x: 0, y: 0}, {scale: 1, x: 2600, y: 0}])'
+exec /src/docker/quick-frame.sh --check window-place-move layout 'kukkaLayoutResult()' ok
+exec sleep 2; /src/docker/quick-frame.sh --check window-place-move no-overview 'Main.overview.hide(); Main.overview.visible' false
+resize 600 400
+exec /src/docker/quick-frame.sh --main 'kukkaMove(0, "Meta-0", 200, 150)'; sleep 1
+exec /src/docker/quick-frame.sh --check window-place-move home 'kukkaWindows()' 'Meta-0 200,150 600x400 normal'
+exec cp /src/apps/linux/screenshots/window-place-move.before /tmp/before-launch
+exec /src/docker/quick-frame.sh --shell-log window-place-move

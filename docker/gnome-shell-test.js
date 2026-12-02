@@ -5,6 +5,8 @@
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
+import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 let devices = [];
@@ -12,6 +14,10 @@ let devices = [];
 export function init() {
     Main.messageTray.bannerBlocked = true;
     global.context.unsafe_mode = true;
+    // The pointer starts at 0,0, the hot corner: its first move would show the overview,
+    // which hides each window.
+    new Gio.Settings({schema_id: 'org.gnome.desktop.interface'})
+        .set_boolean('enable-hot-corners', false);
     const seat = Clutter.get_default_backend().get_default_seat();
     devices = [Clutter.InputDeviceType.KEYBOARD_DEVICE, Clutter.InputDeviceType.POINTER_DEVICE]
         .map(type => seat.create_virtual_device(type));
@@ -29,6 +35,111 @@ export function init() {
     globalThis.kukkaLayoutResult = () => layoutResult;
     globalThis.kukkaPointerAtCreate = pointerAtCreate;
     globalThis.kukkaPointerHook = () => pointerHook;
+    globalThis.kukkaWindows = () => terminalWindows().map(describe).join('; ');
+    globalThis.kukkaCentred = () => terminalWindows().map(centredBy).join('; ');
+    // kukkaPointerOn(connector): the pointer to the centre of that monitor.
+    globalThis.kukkaPointerOn = connector => {
+        const g = global.display.get_monitor_geometry(monitorIndex(connector));
+        globalThis.kukkaPointerTo(g.x + g.width / 2, g.y + g.height / 2);
+    };
+    // kukkaPointerAtCreateOn(connector): kukkaPointerAtCreate to the centre of that monitor.
+    globalThis.kukkaPointerAtCreateOn = connector => {
+        const g = global.display.get_monitor_geometry(monitorIndex(connector));
+        pointerAtCreate(g.x + g.width / 2, g.y + g.height / 2);
+    };
+    // kukkaMove(n, connector, x, y): the n-th terminal window (0 the oldest) to x, y logical
+    // pixels from the top left corner of that monitor, as a move of the user.
+    globalThis.kukkaMove = (n, connector, x, y) => {
+        const index = monitorIndex(connector);
+        const g = global.display.get_monitor_geometry(index);
+        const f = physicalLayout ? global.display.get_monitor_scale(index) : 1;
+        terminalWindows()[n].move_frame(true, g.x + x * f, g.y + y * f);
+    };
+    // kukkaMaximize(n): GNOME maximizes the n-th terminal window (0 the oldest).
+    globalThis.kukkaMaximize = n => {
+        const window = terminalWindows()[n];
+        if (window.set_unmaximize_flags)
+            window.maximize();
+        else
+            window.maximize(Meta.MaximizeFlags.BOTH);
+    };
+    // kukkaStrut(connector, height): a panel of `height` logical pixels at the bottom of that
+    // monitor that makes its work area smaller, as a dock does; 0 removes it.
+    globalThis.kukkaStrut = (connector, height) => {
+        strut?.destroy();
+        strut = null;
+        if (!height)
+            return;
+        const index = monitorIndex(connector);
+        const g = global.display.get_monitor_geometry(index);
+        const h = physicalLayout ? height * global.display.get_monitor_scale(index) : height;
+        strut = new St.Widget({x: g.x, y: g.y + g.height - h, width: g.width, height: h});
+        Main.layoutManager.addChrome(strut, {affectsStruts: true});
+    };
+}
+
+let strut = null;
+
+// The terminal windows of kukka (each window but Preferences), from the oldest.
+function terminalWindows() {
+    return global.get_window_actors().map(a => a.meta_window)
+        .filter(w => w.get_gtk_application_id() === 'dev.kukka.Kukka' &&
+            w.get_title() !== 'Preferences')
+        .sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence());
+}
+
+// The index of the monitor of a connector (the index changes when a monitor goes away).
+function monitorIndex(connector) {
+    return global.backend.get_monitor_manager().get_monitor_for_connector(connector);
+}
+
+// The connector of a Mutter monitor (the virtual monitors are Meta-<n>).
+function connector(index) {
+    const manager = global.backend.get_monitor_manager();
+    for (let i = 0; i < 8; i++) {
+        if (manager.get_monitor_for_connector(`Meta-${i}`) === index)
+            return `Meta-${i}`;
+    }
+    return `?${index}`;
+}
+
+// Stage pixels of monitor `index` to logical pixels: the stage has physical pixels in the
+// physical layout.
+function logical(index, n) {
+    return physicalLayout ? Math.round(n / global.display.get_monitor_scale(index)) : n;
+}
+
+// For Eval: kukkaWindows() describes each terminal window as kukka's extension reports it:
+// "<connector> <x>,<y> <width>x<height> <normal|maximized|fullscreen|other>", the position
+// from the top left corner of its monitor, in logical pixels, separated by "; ".
+function describe(w) {
+    const index = w.get_monitor();
+    const g = global.display.get_monitor_geometry(index);
+    const r = w.get_frame_rect();
+    const l = n => logical(index, n);
+    let state = 'normal';
+    if (w.is_fullscreen())
+        state = 'fullscreen';
+    else if (w.maximized_horizontally && w.maximized_vertically)
+        state = 'maximized';
+    else if (w.maximized_horizontally || w.maximized_vertically)
+        state = 'other';
+    return `${connector(index)} ${l(r.x - g.x)},${l(r.y - g.y)} ${l(r.width)}x${l(r.height)} ` +
+        state;
+}
+
+// For Eval: kukkaCentred() gives, for each terminal window, "<connector> <dx>,<dy>": how far
+// its frame is from the centre of the work area of its monitor (0,0 centred, 32,32 one step
+// of the cascade, in logical pixels), separated by "; ". The centre is rounded in logical
+// pixels, as the extension rounds it (frame.js).
+function centredBy(w) {
+    const index = w.get_monitor();
+    const a = w.get_work_area_for_monitor(index);
+    const r = w.get_frame_rect();
+    const f = physicalLayout ? global.display.get_monitor_scale(index) : 1;
+    const off = (from, room) => Math.round(from / f - Math.round(room / f / 2));
+    return `${connector(index)} ${off(r.x - a.x, a.width - r.width)},` +
+        `${off(r.y - a.y, a.height - r.height)}`;
 }
 
 // For Eval: kukkaPointerAtCreate(x, y) moves the pointer to x, y when Mutter creates its next
@@ -51,8 +162,12 @@ function pointerAtCreate(x, y) {
 // layout mode, as on a desktop with fractional scaling). Each scale becomes the nearest one
 // that Mutter supports for the mode (1.5 can be 1.5009...). GNOME 46 has fractional scales
 // and the logical layout mode only with Mutter's experimental feature
-// scale-monitor-framebuffer: kukkaLayout turns it on first. kukkaLayoutResult() reads
-// "pending", "ok" or "error: <message>" (`docker/quick-frame.sh --check` waits for "ok").
+// scale-monitor-framebuffer: kukkaLayout turns it on first. With KUKKA_LAYOUT=physical (the
+// environment of GNOME Shell) it sets the physical layout mode instead, as on a desktop with
+// no fractional scaling: each scale becomes the nearest whole one that Mutter supports, and
+// the monitors are in one row in the order of their x. kukkaLayoutResult() reads "pending",
+// "ok" or "error: <message>" (`docker/quick-frame.sh --check` waits for "ok").
+const physicalLayout = GLib.getenv('KUKKA_LAYOUT') === 'physical';
 let layoutResult = 'none';
 function setLayout(monitors) {
     layoutResult = 'pending';
@@ -69,7 +184,8 @@ function setLayout(monitors) {
         });
     const apply = () => call('GetCurrentState', null, reply => {
         const [serial, outputs, , properties] = reply.deepUnpack();
-        if (!properties['supports-changing-layout-mode']?.unpack()) {
+        const changes = properties['supports-changing-layout-mode']?.unpack();
+        if (!changes && !physicalLayout) {
             // Mutter reconfigures the monitors when it reads the new value.
             const id = Main.layoutManager.connect('monitors-changed', () => {
                 Main.layoutManager.disconnect(id);
@@ -83,12 +199,22 @@ function setLayout(monitors) {
         const config = outputs.map(([[connector], modes], i) => {
             const mode = modes.find(m => m[6]['is-current']?.unpack());
             const {scale, x, y, primary} = monitors[i];
-            const supported = mode[5].reduce((best, s) =>
+            const scales = mode[5].filter(s => !physicalLayout || Number.isInteger(s));
+            const supported = scales.reduce((best, s) =>
                 Math.abs(s - scale) < Math.abs(best - scale) ? s : best);
-            return [x, y, supported, 0, Boolean(primary), [[connector, mode[0], {}]]];
+            return [x, y, supported, 0, Boolean(primary), [[connector, mode[0], {}]], mode[1]];
         });
+        if (physicalLayout) {
+            let left = 0;
+            for (const c of [...config].sort((a, b) => a[0] - b[0])) {
+                [c[0], c[1]] = [left, 0];
+                left += c[6];
+            }
+        }
+        const mode = physicalLayout ? 2 : 1;
         call('ApplyMonitorsConfig', new GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})',
-            [serial, 1, config, {'layout-mode': new GLib.Variant('u', 1)}]),
+            [serial, 1, config.map(c => c.slice(0, 6)),
+                changes ? {'layout-mode': new GLib.Variant('u', mode)} : {}]),
         () => (layoutResult = 'ok'));
     });
     apply();
@@ -280,6 +406,12 @@ function watchFrames() {
         return off.length || !shown
             ? `FAIL shown=${shown} off=${off.length} first=${off[0]?.rect ?? 'none'}`
             : `ok shown=${shown}`;
+    };
+    // kukkaFramesFinal(): kukkaFramesAt with the frame rectangle that the newest window has
+    // now, its final place.
+    globalThis.kukkaFramesFinal = () => {
+        const r = [...shows.keys()].pop()?.get_frame_rect();
+        return r ? globalThis.kukkaFramesAt(`${r.x},${r.y} ${r.width}x${r.height}`) : 'pending';
     };
     globalThis.kukkaFrameLog = () => last()?.log.join(' | ') ?? 'none';
 }

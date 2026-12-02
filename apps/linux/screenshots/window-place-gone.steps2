@@ -1,0 +1,7 @@
+# relaunches: 3
+# Each launch of window-place-gone without the extension: GTK gives the window another
+# size.
+expect-windows 1
+resize 650 420
+check-size resized 650x420 normal
+exec /src/docker/quick-frame.sh --shell-log window-place-gone-relaunch
