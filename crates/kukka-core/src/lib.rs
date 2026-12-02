@@ -26,6 +26,7 @@ pub mod theme;
 mod timestamps;
 mod tmux;
 pub mod triggers;
+pub mod window_placement;
 pub mod workspace;
 
 pub use action::{Action, Direction, KeyBindings, KeyChord, Platform};

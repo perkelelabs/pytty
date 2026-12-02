@@ -1,0 +1,35 @@
+{
+  "about": "Two rules for the frame of a terminal window that need the work area, so GNOME Shell applies them. The core tests (window_placement.rs) and the test of the GNOME Shell extension read this table, so both give the same frames. Each rectangle is [x, y, width, height] in logical pixels of the arrangement of the screens; work is the part of the screen without panels and docks. fit: the frame of a target. Its width and height become at most those of the work area, then it moves into the work area by the shortest way. centred: a window of size [width, height] that has no saved position. Its size is fitted as above, then it is at the centre of the work area: the offsets from the work area are rounded half away from zero, and they are never negative, so the rule is the same in every language. taken: the top left corners of the other terminal windows on that screen. While one of them is less than half a step (16) away from the place in each direction, the place moves one step (32) down and to the right, as long as the window stays in the work area. result: the frame.",
+  "fit": [
+    {"frame": [100, 100, 800, 600], "work": [0, 32, 1920, 1048], "result": [100, 100, 800, 600]},
+    {"frame": [0, 32, 1920, 1048], "work": [0, 32, 1920, 1048], "result": [0, 32, 1920, 1048]},
+    {"frame": [100, 100, 2400, 600], "work": [0, 32, 1920, 1048], "result": [0, 100, 1920, 600]},
+    {"frame": [100, 100, 800, 1200], "work": [0, 32, 1920, 1048], "result": [100, 32, 800, 1048]},
+    {"frame": [500, 500, 3000, 2000], "work": [0, 32, 1920, 1048], "result": [0, 32, 1920, 1048]},
+    {"frame": [1500, 100, 800, 600], "work": [0, 32, 1920, 1048], "result": [1120, 100, 800, 600]},
+    {"frame": [100, 800, 800, 600], "work": [0, 32, 1920, 1048], "result": [100, 480, 800, 600]},
+    {"frame": [100, 0, 800, 600], "work": [0, 32, 1920, 1048], "result": [100, 32, 800, 600]},
+    {"frame": [-50, 100, 800, 600], "work": [0, 32, 1920, 1048], "result": [0, 100, 800, 600]},
+    {"frame": [-1500, -20, 600, 400], "work": [-1440, 0, 1440, 900], "result": [-1440, 0, 600, 400]},
+    {"frame": [1200, 150, 1072, 670], "work": [1000, 32, 1600, 968], "result": [1200, 150, 1072, 670]},
+    {"frame": [2000, 500, 1072.5, 670.5], "work": [1000, 32, 1600, 968], "result": [1527.5, 329.5, 1072.5, 670.5]},
+    {"frame": [200, 150, 1072, 670], "work": [0, 32, 1000, 568], "result": [0, 32, 1000, 568]}
+  ],
+  "centred": [
+    {"size": [1000, 650], "work": [0, 32, 1920, 1048], "taken": [], "result": [460, 231, 1000, 650]},
+    {"size": [1000, 650], "work": [0, 32, 1920, 1048], "taken": [[460, 231]], "result": [492, 263, 1000, 650]},
+    {"size": [1000, 650], "work": [0, 32, 1920, 1048], "taken": [[460, 231], [492, 263]], "result": [524, 295, 1000, 650]},
+    {"size": [1000, 650], "work": [0, 32, 1920, 1048], "taken": [[492, 263], [460, 231]], "result": [524, 295, 1000, 650]},
+    {"size": [1000, 650], "work": [0, 32, 1920, 1048], "taken": [[460, 231], [524, 295]], "result": [492, 263, 1000, 650]},
+    {"size": [1000, 650], "work": [0, 32, 1920, 1048], "taken": [[470, 240]], "result": [492, 263, 1000, 650]},
+    {"size": [1000, 650], "work": [0, 32, 1920, 1048], "taken": [[460.6667, 230.6667]], "result": [492, 263, 1000, 650]},
+    {"size": [1000, 650], "work": [0, 32, 1920, 1048], "taken": [[476, 231]], "result": [460, 231, 1000, 650]},
+    {"size": [1000, 650], "work": [0, 32, 1920, 1048], "taken": [[0, 32]], "result": [460, 231, 1000, 650]},
+    {"size": [2400, 1200], "work": [0, 32, 1920, 1048], "taken": [], "result": [0, 32, 1920, 1048]},
+    {"size": [2400, 1200], "work": [0, 32, 1920, 1048], "taken": [[0, 32]], "result": [0, 32, 1920, 1048]},
+    {"size": [1800, 1000], "work": [0, 32, 1920, 1048], "taken": [[60, 56]], "result": [60, 56, 1800, 1000]},
+    {"size": [1071, 671], "work": [1000, 0, 1600, 1000], "taken": [], "result": [1265, 165, 1071, 671]},
+    {"size": [800, 500], "work": [-1440, 0, 1440, 868], "taken": [[-1120, 184]], "result": [-1088, 216, 800, 500]},
+    {"size": [1072, 670], "work": [0, 0, 1000, 600], "taken": [], "result": [0, 0, 1000, 600]}
+  ]
+}
