@@ -10,7 +10,7 @@
 # PATH, and its gsettings has no dconf.
 set -euo pipefail
 
-uuid="${1-hotkey-window@kukka.dev}"
+uuid="${1-terminal-extensions@kukka.dev}"
 if (($# > 1)) || [[ -z "$uuid" || "$uuid" != *@* || "$uuid" == */* ]]; then
     echo "usage: $0 [uuid]: a UUID has an @ and no /" >&2
     exit 2

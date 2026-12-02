@@ -41,7 +41,7 @@ prefs-in-view search-reveals GNOME Shell Extension
 prefs search:
 prefs hotkey
 # Turned off in GNOME: Turn On, and the note of Position is back.
-exec gnome-extensions disable hotkey-window@kukka.dev
+exec gnome-extensions disable terminal-extensions@kukka.dev
 prefs-subtitle off GNOME Shell Extension: The extension is turned off.
 prefs-shows off-button GNOME Shell Extension = Turn On
 prefs-shows off-position Position = GNOME chooses
@@ -51,7 +51,7 @@ prefs-cut off-cut
 prefs-row Turn On
 prefs-subtitle on-again GNOME Shell Extension: The extension places the window.
 # Other files than kukka's: Update. The row checks again when the window opens again.
-exec printf '\n' >> ~/.local/share/gnome-shell/extensions/hotkey-window@kukka.dev/frame.js
+exec printf '\n' >> ~/.local/share/gnome-shell/extensions/terminal-extensions@kukka.dev/frame.js
 prefs-close
 do preferences
 prefs-resize 900 1400
@@ -63,7 +63,7 @@ shot update
 prefs-cut update-cut
 prefs-row Update
 prefs-subtitle updated GNOME Shell Extension: The extension places the window.
-exec cmp -s ~/.local/share/gnome-shell/extensions/hotkey-window@kukka.dev/frame.js /src/apps/linux/gnome-shell-extension/frame.js && echo "extension-rows-check updated-files: ok" || echo "extension-rows-check updated-files: FAIL"
+exec cmp -s ~/.local/share/gnome-shell/extensions/terminal-extensions@kukka.dev/frame.js /src/apps/linux/gnome-shell-extension/frame.js && echo "extension-rows-check updated-files: ok" || echo "extension-rows-check updated-files: FAIL"
 # GNOME runs no extension of the user: no button.
 exec gsettings set org.gnome.shell disable-user-extensions true
 prefs-subtitle all-off GNOME Shell Extension: GNOME has all extensions turned off.
@@ -74,7 +74,7 @@ prefs-cut all-off-cut
 exec gsettings set org.gnome.shell disable-user-extensions false
 prefs-subtitle all-on GNOME Shell Extension: The extension places the window.
 # The next states need the extension off.
-exec gnome-extensions disable hotkey-window@kukka.dev
+exec gnome-extensions disable terminal-extensions@kukka.dev
 prefs-subtitle off-again GNOME Shell Extension: The extension is turned off.
 # GNOME reports an error in the extension: Install.
 exec mv /usr/bin/gnome-extensions /usr/bin/gnome-extensions.real && printf '#!/bin/sh\n/usr/bin/gnome-extensions.real "$@" | sed "s/State: .*/State: ERROR/"\n' > /usr/bin/gnome-extensions && chmod +x /usr/bin/gnome-extensions

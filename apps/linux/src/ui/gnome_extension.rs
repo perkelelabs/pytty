@@ -1,6 +1,7 @@
-//! kukka's GNOME Shell extension "kukka Hotkey Window" (`apps/linux/gnome-shell-extension/`,
-//! docs/linux.md "GNOME Shell extension"). GNOME places every new window itself; the
-//! extension runs in GNOME Shell and puts the hotkey window where `[hotkey]` says.
+//! kukka's GNOME Shell extension "Kukka Terminal Extensions"
+//! (`apps/linux/gnome-shell-extension/`, docs/linux.md "GNOME Shell extension"). GNOME
+//! places every new window itself; the extension runs in GNOME Shell, puts the hotkey window
+//! where `[hotkey]` says and each terminal window at the place that kukka gives it.
 //!
 //! This module serves the D-Bus object that the extension reads, knows when the extension
 //! is active, and installs, updates, turns on and removes it, each only after a click in
@@ -30,14 +31,15 @@ mod gate;
 use gate::{Confirmation, Effect, Gate, Key};
 pub use gate::{Target, target_of};
 
-pub const UUID: &str = "hotkey-window@kukka.dev";
+pub const UUID: &str = "terminal-extensions@kukka.dev";
 const OBJECT_PATH: &str = "/dev/kukka/Kukka/QuickTerminal";
 const INTERFACE: &str = "dev.kukka.Kukka.QuickTerminal";
 /// The `Version` property: the D-Bus contract (`CONTRACT` in extension.js). 2: the
 /// placement has `height` and `width` (a share or pixels) in place of a percentage.
 const CONTRACT: u32 = 2;
-/// The version of the bundled extension (`VERSION` in extension.js).
-const VERSION: u32 = 2;
+/// The version of the bundled extension (`VERSION` in extension.js). 3: contract 3 and the
+/// terminal windows.
+const VERSION: u32 = 3;
 /// The major versions of GNOME Shell in metadata.json.
 const SHELL_VERSIONS: &[u32] = &[46, 47, 48, 49, 50];
 /// The files of the extension, in the binary until the user selects Install.
@@ -54,6 +56,10 @@ const FILES: &[(&str, &str)] = &[
         "frame.js",
         include_str!("../../gnome-shell-extension/frame.js"),
     ),
+    (
+        "windows.js",
+        include_str!("../../gnome-shell-extension/windows.js"),
+    ),
 ];
 
 const INTROSPECTION: &str = r#"<node>
@@ -67,8 +73,8 @@ const INTROSPECTION: &str = r#"<node>
 </node>"#;
 
 /// The object of contract 3: the extension places the terminal windows too (issue #35).
-/// kukka serves it next to the object of contract 2 until the extension moves to it; nothing
-/// uses its data yet.
+/// The bundled extension uses it; kukka serves the object of contract 2 next to it for an
+/// extension of an older kukka.
 const SHELL_OBJECT_PATH: &str = "/dev/kukka/Kukka/ShellExtension";
 const SHELL_INTERFACE: &str = "dev.kukka.Kukka.ShellExtension";
 /// Its `Version`. kukka ignores a `Hello` on it without this `contract`.
@@ -1363,7 +1369,8 @@ mod tests {
         assert_eq!(shell_major("GNOME Shell 50.6"), Some(50));
         assert_eq!(shell_major(""), None);
         assert_eq!(loaded_state(None), Loaded::No);
-        let info = "hotkey-window@kukka.dev\n  Name: kukka Hotkey Window\n  State: ACTIVE\n";
+        let info =
+            "terminal-extensions@kukka.dev\n  Name: Kukka Terminal Extensions\n  State: ACTIVE\n";
         assert_eq!(loaded_state(Some(info)), Loaded::Active);
         assert_eq!(
             loaded_state(Some("  State: OUT OF DATE\n")),
@@ -1763,11 +1770,11 @@ mod tests {
     #[test]
     fn same_versions_as_the_extension() {
         let script = FILES[1].1;
-        assert!(script.contains(&format!("const CONTRACT = {CONTRACT};")));
+        assert!(script.contains(&format!("const CONTRACT = {SHELL_CONTRACT};")));
         assert!(script.contains(&format!("const VERSION = {VERSION};")));
         assert!(script.contains(&format!("const BUS_NAME = '{}';", crate::APP_ID)));
-        assert!(script.contains(&format!("const OBJECT_PATH = '{OBJECT_PATH}';")));
-        assert!(script.contains(&format!("const INTERFACE = '{INTERFACE}';")));
+        assert!(script.contains(&format!("const OBJECT_PATH = '{SHELL_OBJECT_PATH}';")));
+        assert!(script.contains(&format!("const INTERFACE = '{SHELL_INTERFACE}';")));
         let metadata = FILES[0].1;
         assert!(metadata.contains(&format!("\"uuid\": \"{UUID}\"")));
         let versions: Vec<String> = SHELL_VERSIONS.iter().map(|v| format!("\"{v}\"")).collect();

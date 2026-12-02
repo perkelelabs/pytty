@@ -72,7 +72,7 @@ exec /src/docker/quick-frame.sh extension-gnome primary-again '0,32 1600x387'
 exec /src/docker/quick-frame.sh --flags extension-gnome not-sticky 'above=true sticky=false'
 # The extension goes off while kukka runs: GNOME places the window again, the row offers
 # Turn On, and the notes are back. Turn On brings it back at once.
-exec gnome-extensions disable hotkey-window@kukka.dev && sleep 1
+exec gnome-extensions disable terminal-extensions@kukka.dev && sleep 1
 do preferences
 prefs hotkey
 prefs-subtitle off-row GNOME Shell Extension: The extension is turned off.

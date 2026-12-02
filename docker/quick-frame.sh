@@ -94,7 +94,7 @@ if [[ "$1" == --main ]]; then
     exit
 fi
 if [[ "$1" == --shell-log ]]; then
-    found=$(grep -E "JS ERROR|hotkey-window@kukka.dev" "$XDG_RUNTIME_DIR/compositor.log")
+    found=$(grep -E "JS ERROR|@kukka.dev" "$XDG_RUNTIME_DIR/compositor.log")
     if [[ -z "$found" ]]; then
         echo "$2-check shell-log: ok"
     else

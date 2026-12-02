@@ -74,13 +74,13 @@ case "${COMPOSITOR:-weston}" in
         # KUKKA_GNOME_EXTENSION_FROM: another directory of its files, relative to the
         # repository (an older version, for a check of an update).
         if [[ -n "${KUKKA_GNOME_EXTENSION:-}" ]]; then
-            extension="$HOME/.local/share/gnome-shell/extensions/hotkey-window@kukka.dev"
-            mkdir -p "$extension"
             from="$(dirname "${BASH_SOURCE[0]}")/../${KUKKA_GNOME_EXTENSION_FROM:-apps/linux/gnome-shell-extension}"
-            cp "$from"/{metadata.json,extension.js,frame.js} \
-                "$extension/"
+            uuid="$(sed -n 's/^ *"uuid": "\(.*\)",$/\1/p' "$from/metadata.json")"
+            extension="$HOME/.local/share/gnome-shell/extensions/$uuid"
+            mkdir -p "$extension"
+            cp "$from"/metadata.json "$from"/*.js "$extension/"
             list="@as []"
-            [[ "$KUKKA_GNOME_EXTENSION" == on ]] && list="['hotkey-window@kukka.dev']"
+            [[ "$KUKKA_GNOME_EXTENSION" == on ]] && list="['$uuid']"
             DBUS_SESSION_BUS_ADDRESS="$bus" gsettings set org.gnome.shell enabled-extensions "$list"
         fi
         monitors=()

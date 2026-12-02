@@ -5,7 +5,7 @@
 # (the schemas and gjs of GNOME, but no GNOME Shell runs; this run also has a case with no
 # session bus). The lines that start with "#> " are the helpers of the steps. Checks print
 # "ext-uninstall-check <name>: ok|FAIL".
-#> u=hotkey-window@kukka.dev
+#> u=terminal-extensions@kukka.dev
 #> d=$HOME/.local/share/gnome-shell/extensions/$u
 #> lists() { gsettings set org.gnome.shell enabled-extensions "$1"; gsettings set org.gnome.shell disabled-extensions "$2"; }
 #> run() { /src/scripts/gnome-extension-uninstall.sh "$@" > /tmp/eu.out 2>&1; echo "exit=$?" >> /tmp/eu.out; sed 's/^/  ext-uninstall: /' /tmp/eu.out; }
@@ -29,7 +29,7 @@ exec . /tmp/eu.sh; lists "['$u', 'a@test.dev']" "['c@test.dev', '$u']"; mkdir -p
 exec . /tmp/eu.sh; lists "@as []" "['$u']"; mkdir -p "$d"; (PATH=/tmp/fail:$PATH; run); check failing-path "$(state) $(cat /tmp/fail.log 2>/dev/null)" "exit=0 removed=2 @as [] @as [] dir=no "
 exec . /tmp/eu.sh; mkdir -p "$d" /tmp/xdg/gnome-shell/extensions/$u; (export XDG_DATA_HOME=/tmp/xdg; run); check xdg-data-home "$(state) xdg=$(test -e /tmp/xdg/gnome-shell/extensions/$u && echo yes || echo no)" "exit=0 removed=1 @as [] @as [] dir=yes xdg=no"
 exec . /tmp/eu.sh; lists "@as []" "['$u']"; run ''; check empty-argument "$(state)" "exit=2 removed=0 @as [] ['$u'] dir=yes"
-exec . /tmp/eu.sh; run hotkey-window.kukka.dev; check no-at "$(state)" "exit=2 removed=0 @as [] ['$u'] dir=yes"
+exec . /tmp/eu.sh; run terminal-extensions.kukka.dev; check no-at "$(state)" "exit=2 removed=0 @as [] ['$u'] dir=yes"
 exec . /tmp/eu.sh; run "../$u"; check slash "$(state)" "exit=2 removed=0 @as [] ['$u'] dir=yes"
 # No schema org.gnome.shell (no GNOME Shell installed): only the directory goes.
 exec . /tmp/eu.sh; (export XDG_DATA_DIRS=/nonexistent; run); check no-schema "$(state)" "exit=0 removed=1 @as [] ['$u'] dir=no"

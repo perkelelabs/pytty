@@ -1,5 +1,6 @@
-// The frame of the kukka hotkey window: the same rule as kukka's core
-// (crates/kukka-core/src/hotkey_frame.rs). test-frame.js checks both against one table.
+// The frames of kukka's windows: the same rules as kukka's core
+// (crates/kukka-core/src/hotkey_frame.rs and window_placement.rs). test-frame.js checks both
+// against the tables of the core.
 
 /**
  * @param {string} position - top, bottom, left, right, center or fullscreen
@@ -38,4 +39,53 @@ export function hotkeyFrame(position, height, width, work, screen) {
 function length(size, whole) {
     const pixels = 'share' in size ? whole * size.share : size.pixels;
     return Math.min(Math.round(pixels), whole);
+}
+
+/** The step of the cascade of `centred`, as `CASCADE_STEP` of the core. */
+const CASCADE_STEP = 32;
+
+/**
+ * A frame fitted into the work area: its width and height at most those of `work`, then
+ * moved into `work` by the shortest way.
+ * @param {{x: number, y: number, width: number, height: number}} frame
+ * @param {{x: number, y: number, width: number, height: number}} work
+ */
+export function fit(frame, work) {
+    const width = Math.min(frame.width, work.width);
+    const height = Math.min(frame.height, work.height);
+    return {
+        x: Math.max(work.x, Math.min(frame.x, work.x + work.width - width)),
+        y: Math.max(work.y, Math.min(frame.y, work.y + work.height - height)),
+        width,
+        height,
+    };
+}
+
+/**
+ * The frame of a window of `size` that has no saved position: its size fitted into `work`,
+ * at the centre of `work`. While a corner in `taken` (the top left corners of the other
+ * terminal windows on the screen, `[x, y]`) is less than half a step from the place in each
+ * direction, the place moves one step down and to the right, as long as the window stays in
+ * `work`. The offsets are not negative, so Math.round rounds as the core does.
+ * @param {{width: number, height: number}} size
+ * @param {{x: number, y: number, width: number, height: number}} work
+ * @param {number[][]} taken
+ */
+export function centred(size, work, taken) {
+    const width = Math.min(size.width, work.width);
+    const height = Math.min(size.height, work.height);
+    let x = work.x + Math.round((work.width - width) / 2);
+    let y = work.y + Math.round((work.height - height) / 2);
+    const near = (a, b) => Math.abs(a - b) < CASCADE_STEP / 2;
+    // Each taken corner blocks one place at most.
+    for (let i = 0; i < taken.length; i++) {
+        const isTaken = taken.some(([tx, ty]) => near(tx, x) && near(ty, y));
+        const fits = x + CASCADE_STEP + width <= work.x + work.width &&
+            y + CASCADE_STEP + height <= work.y + work.height;
+        if (!isTaken || !fits)
+            break;
+        x += CASCADE_STEP;
+        y += CASCADE_STEP;
+    }
+    return {x, y, width, height};
 }

@@ -13,12 +13,13 @@ dbus-daemon --session --address="$bus" --fork >/dev/null
 dbus-daemon --session --address="$system_bus" --fork >/dev/null
 export DBUS_SESSION_BUS_ADDRESS="$bus" DBUS_SYSTEM_BUS_ADDRESS="$system_bus"
 if [[ -n "${KUKKA_GNOME_EXTENSION:-}" ]]; then
-    extension=/root/.local/share/gnome-shell/extensions/hotkey-window@kukka.dev
+    from="/src/${KUKKA_GNOME_EXTENSION_FROM:-apps/linux/gnome-shell-extension}"
+    uuid="$(sed -n 's/^ *"uuid": "\(.*\)",$/\1/p' "$from/metadata.json")"
+    extension="/root/.local/share/gnome-shell/extensions/$uuid"
     mkdir -p "$extension"
-    cp "/src/${KUKKA_GNOME_EXTENSION_FROM:-apps/linux/gnome-shell-extension}"/{metadata.json,extension.js,frame.js} \
-        "$extension/"
+    cp "$from"/metadata.json "$from"/*.js "$extension/"
     list="@as []"
-    [[ "$KUKKA_GNOME_EXTENSION" == on ]] && list="['hotkey-window@kukka.dev']"
+    [[ "$KUKKA_GNOME_EXTENSION" == on ]] && list="['$uuid']"
     gsettings set org.gnome.shell enabled-extensions "$list"
 fi
 gnome-shell --version > /run46/version.txt
