@@ -483,16 +483,21 @@ of the core), also not on "Other" or in search.
   (`foreground_process`), asks with an `AdwAlertDialog` ("2 programs are still running:
   sleep, vim") and answers `confirm_close(id, proceed)`. A confirmed quit arrives as `Quit`
   and is not asked again.
-- **Session restore**: the first activation gives the core the GDK monitors as the
-  connected screens (`set_screens`: connector, manufacturer as the EDID vendor, model as
-  the product, no serial, geometry, scale) and calls the core's `restore_on_launch()` (it
-  checks `[restore]`); otherwise it opens a new window. On a desktop other than GNOME on
-  Wayland it then calls `forget_screens`: no extension reports places there, and a saved
-  place with a screen changes only by such a report. Each terminal window gets the size and
-  the state of `window_opening` (`set_default_size`, `maximize()`, `fullscreen()`) before
-  it is presented (X11 maps it at once); with no size GTK takes the natural size, the grid
-  of `window.columns` x `window.rows` in each pane. The desktop chooses the screen and the
-  position (Wayland gives a client neither). Window size changes (`default-width`/
+- **Session restore**: the first activation gives the core the connected screens
+  (`set_screens`): those of the GNOME Shell extension (contract 3, see "GNOME Shell
+  extension"), else the GDK monitors (connector, manufacturer as the EDID vendor, model as
+  the product, no serial, geometry, scale). It calls the core's `restore_on_launch()` (it
+  checks `[restore]`); otherwise it opens a new window. Then it calls `forget_screens` on a
+  desktop other than GNOME on Wayland, and on GNOME on Wayland when the extension was not
+  there in the run before (no state file) and has not greeted yet: no extension reports
+  places then, and a saved place with a screen changes only by such a report
+  (`KUKKA_LOG=info` writes `session: the screens of the saved places are forgotten` when a
+  place had one). Each terminal window gets the size and the state of `window_opening`
+  (`set_default_size`, `maximize()`, `fullscreen()`, or `fullscreen_on_monitor()` for a
+  place on a screen that GDK has) before it is presented (X11 maps it at once); with no
+  size GTK takes the natural size, the grid of `window.columns` x `window.rows` in each
+  pane. The desktop chooses the screen and the position (Wayland gives a client neither),
+  or the extension moves the window. Window size changes (`default-width`/
   `default-height`, which GTK does not change while the window is maximized, full screen or
   tiled) go to `report_window_place` as `PlaceReport::Size`, `maximized` and `fullscreened`
   as `PlaceReport::State`: the core files them only into a place with no screen. `shutdown`
@@ -1080,7 +1085,8 @@ and placement, with different support on each desktop.
    too). kukka also serves `/dev/kukka/Kukka/ShellExtension`, interface
    `dev.kukka.Kukka.ShellExtension`, `Version` 3, with `Hello`, `Goodbye`, `Screens`,
    `GetHotkey` and `HotkeyChanged` (the `a{sv}` of `GetPlacement`), `GetWindows` (a serial
-   and the windows; an empty list for now), `WindowsChanged`, `Applied` and `WindowFrame`.
+   and each terminal window with its target), `WindowsChanged`, `Applied` and
+   `WindowFrame`.
    It serves this object in `dbus_register`, before it asks for its bus name, so an
    extension that sees the name finds the object; `startup` removes it on GNOME on X11.
    kukka ignores a `Hello` without `contract` 3, and takes `Screens`, `Applied` and
@@ -1091,7 +1097,35 @@ and placement, with different support on each desktop.
    the last `Screens`, a known state; with `normal` the width and the height from 1 to
    32767, `x` and `y` from -32767 to 32767). Each call succeeds, also an ignored one;
    `KUKKA_LOG=debug` shows each message as `extension: ...`, and the reason of an ignored
-   one. Nothing uses the data yet.
+   one.
+
+   **The targets and the show gate** (`src/ui/gnome_extension/gate.rs`, a pure state
+   machine with unit tests). While an extension of contract 3 has greeted and sent its
+   `Screens`, each terminal window that opens gets a target (the place of
+   `wait_for_target`: the connector, the position and the size of its place on a screen,
+   else only its size and state; a full screen window only its state, as GTK makes it full
+   screen on the monitor; a window that a tab leaves for `normal`). The core gets each
+   `Screens` (`set_screens`), and each window gets the target of its home place or none
+   (T1). Each change of a target gets the next serial of the list, and the turn of the main
+   loop ends with one `WindowsChanged`. kukka shows a new window after the extension says
+   `Applied` with its serial or a later one, at the latest 250 ms after the activation at a
+   cold start and 100 ms after a later window opens; at that limit the window shows and
+   keeps its target while the extension is there (it then applies the target to the window
+   that shows). A `WindowFrame` with `placed` ends the target only when the extension had
+   the target's list before it (its serial is at most the last `Applied`); an earlier one
+   counts as no confirmation, and the core ignores each report of a window that waits for
+   a target. A target that is not confirmed in 2 s goes. `Goodbye` or the end of the
+   extension's bus name ends each target and shows each held window.
+
+   **The state file** `gnome-extension` in the state directory (`~/.local/state/kukka`, in
+   the Flatpak its own) has the contract of the extension that greeted, `3`: a `Hello`
+   writes it. A start with the file waits up to 250 ms from the activation for the
+   extension's `Screens` before it opens the first windows (kukka holds the application,
+   which has no window yet, and a quit then does not save the session); with no greeting
+   in that time it removes the file, and the next start forgets the screens of the saved
+   places. A start
+   with no file waits for nothing. With no extension of contract 3 nothing waits and no
+   window has a target.
 
    **The window.** GTK 4 gives Mutter the application id, the window object path
    (`/dev/kukka/Kukka/window/<id>` of a `GtkApplicationWindow`; `KukkaWindow` is an
@@ -1580,6 +1614,24 @@ kukka 1.131 INFO  kukka_linux::ui::window: window 1 1 s after map: saved 1000x65
 
 The id is the core's window id, `-` for a tab that was dragged out to a new window. To have
 these lines at each start of the installed Flatpak, set `KUKKA_LOG=info` as below.
+
+Lines about the GNOME Shell extension of contract 3 and the targets of the terminal windows
+(see "GNOME Shell extension"). `<ms> ms after the activation` counts from the first
+activation, `before the activation` when there was none yet. `<key>` is the GTK id of the
+window, the last part of its object path:
+
+| Level | Line | Shows |
+|---|---|---|
+| `info` | `extension: hello version <v> shell <s>, <ms> ms after the activation` | The extension greeted |
+| `info` | `extension: screens <n> (<connectors>), <ms> ms after the activation` | Each valid `Screens` |
+| `info` | `window <key>: target <state> <connector\|pointer> <x>,<y>\|centred <w>x<h>\|own size, serial <n>` | A window got a target (at its opening, or at a `Screens`) |
+| `info` | `extension: applied <serial>, <n> windows shown, <ms> ms after the activation` | An `Applied` that showed held windows |
+| `warn` | `window <key>, ...: shown without the extension after <ms> ms (limit <n> ms)` | Windows that showed at the limit, one line for each limit (a cold start has one). With the extension there they keep their targets |
+| `warn` | `extension: no greeting in 250 ms`, `extension: no screens in 250 ms` | A start that waited for the extension opened its windows without it |
+| `info` | `window <key>: target cancelled (<reason>)` | A target went: its screen is not in a new `Screens`, or no confirmation came in 2 s |
+| `info` | `extension: gone` | `Goodbye`, or the extension left the bus: each target went |
+| `info` | `session: the screens of the saved places are forgotten` | The first activation removed the screens of the saved places |
+| `debug` | `extension: ignored <method> of <sender>: <reason>` | A message that kukka ignored, and why |
 
 The installed Flatpak:
 

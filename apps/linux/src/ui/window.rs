@@ -25,7 +25,7 @@ use super::pinned::PinnedSplit;
 use super::tab::TabContent;
 use super::terminal::TerminalWidget;
 use super::top_row::TopRow;
-use super::{keys, menus, preferences, problems_page};
+use super::{gnome_extension, keys, menus, preferences, problems_page, quick};
 
 mod imp {
     use super::*;
@@ -105,8 +105,10 @@ impl KukkaWindow {
     }
 
     /// Gives a terminal window the size and the state of the place where it opens
-    /// (`Workspace::window_opening`), before it maps: X11 maps it at once. The desktop
-    /// chooses the screen and the position: Wayland gives a client neither.
+    /// (`Workspace::window_opening`), before it maps: X11 maps it at once. Full screen is on
+    /// the monitor of the place when GDK has its connector. Else the desktop chooses the
+    /// screen, and the position: Wayland gives a client neither (the GNOME Shell extension
+    /// moves the window). Again with a new place while `gnome_extension` holds the window.
     pub fn apply_opening(&self, opening: &WindowPlace) {
         let (size, state) = opening_size_state(opening);
         // For the log at the map, before GTK changes it (`track`).
@@ -115,10 +117,21 @@ impl KukkaWindow {
         if let Some((width, height)) = size {
             self.set_default_size(width, height);
         }
+        let connector = opening.screen.as_ref().map(|s| s.connector.as_str());
         match state {
             WindowState::Maximized => self.maximize(),
-            WindowState::Fullscreen => self.fullscreen(),
-            WindowState::Normal => {}
+            WindowState::Fullscreen => match connector.and_then(quick::monitor_of) {
+                Some(monitor) => self.fullscreen_on_monitor(&monitor),
+                None => self.fullscreen(),
+            },
+            WindowState::Normal => {
+                if self.is_fullscreen() {
+                    self.unfullscreen();
+                }
+                if self.is_maximized() {
+                    self.unmaximize();
+                }
+            }
         }
     }
 
@@ -188,7 +201,18 @@ impl KukkaWindow {
             }
         });
         win.connect_map(Self::log_placement);
+        // GTK gave the window its id when it joined the application, above.
+        let key = gtk::prelude::ApplicationWindowExt::id(&win);
+        win.connect_destroy(move |_| gnome_extension::closed(key));
         win
+    }
+
+    /// Shows a window that a tab leaves for (O7 of issue #35): centred with its own size on
+    /// the screen with the pointer, when the GNOME Shell extension has the target.
+    fn present_for_tab(&self) {
+        if !gnome_extension::hold(self, gnome_extension::Target::normal()) {
+            self.present();
+        }
     }
 
     pub fn id(&self) -> Option<WindowId> {
@@ -884,7 +908,7 @@ impl KukkaWindow {
             move |_| {
                 let app = win.application().and_downcast::<KukkaApplication>()?;
                 let target = KukkaWindow::new_pending(&app);
-                target.present();
+                target.present_for_tab();
                 Some(target.tab_view().clone())
             }
         ));
@@ -1232,7 +1256,7 @@ impl KukkaWindow {
             return;
         };
         let target = KukkaWindow::new_pending(&app);
-        target.present();
+        target.present_for_tab();
         self.tab_view().transfer_page(page, target.tab_view(), 0);
     }
 

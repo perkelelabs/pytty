@@ -18,12 +18,17 @@ use gtk::{gio, glib};
 use kukka_core::WindowId;
 use kukka_core::config::HotkeyConfig;
 use kukka_core::hotkey_frame::Length;
+use kukka_core::window_placement::{PlaceReport, WindowPlace, WindowScreen};
 use kukka_core::workspace::{WindowFrame, WindowState};
 
 use super::app::{KukkaApplication, with_ws};
 use super::quick::{self, Desktop, Lengths};
 use super::window::{KukkaWindow, state_name};
 use super::{gnome_keys, hotkey};
+
+mod gate;
+use gate::{Confirmation, Effect, Gate, Key};
+pub use gate::{Target, target_of};
 
 pub const UUID: &str = "hotkey-window@kukka.dev";
 const OBJECT_PATH: &str = "/dev/kukka/Kukka/QuickTerminal";
@@ -113,7 +118,7 @@ struct Service {
     /// last valid `Screens` of that extension.
     shell: Option<gio::RegistrationId>,
     peer3: Option<Peer>,
-    screens: Vec<Screen>,
+    screens: Vec<WindowScreen>,
     /// The last placement sent, so that a change goes out once.
     sent: Option<glib::Variant>,
     /// Called when the extension comes or goes.
@@ -136,6 +141,143 @@ impl Service {
 
 thread_local! {
     static SERVICE: RefCell<Option<Service>> = const { RefCell::new(None) };
+    /// When the terminal windows show (`gate.rs`); used only where the desktop uses the
+    /// extension.
+    static GATE: RefCell<Gate> = RefCell::new(Gate::new(false, None));
+    /// Keeps the app while the first windows wait: GApplication ends an app with no window.
+    static WAIT_HOLD: RefCell<Option<gio::ApplicationHoldGuard>> = const { RefCell::new(None) };
+}
+
+/// The state file (in `Config::state_dir()`) with the contract of the extension that greeted
+/// the last time: at a start, kukka waits for the extension when it has 3.
+const STATE_FILE: &str = "gnome-extension";
+
+/// The time of the gate: ms of the monotonic clock.
+fn now() -> u64 {
+    u64::try_from(glib::monotonic_time() / 1000).unwrap_or_default()
+}
+
+/// Gives the gate `event`, then runs its effects (after the borrow: they open windows).
+fn gate(event: impl FnOnce(&mut Gate) -> Vec<Effect>) {
+    let effects = GATE.with_borrow_mut(event);
+    run_effects(effects);
+}
+
+fn run_effects(effects: Vec<Effect>) {
+    let Some(app) = KukkaApplication::get() else {
+        return;
+    };
+    for effect in effects {
+        match effect {
+            Effect::FirstWindows {
+                from_extension,
+                forget,
+            } => {
+                app.first_windows(from_extension, forget);
+                WAIT_HOLD.take();
+                gate(Gate::first_windows_done);
+            }
+            Effect::OpenWindow => app.open_window(),
+            Effect::Show(key) => {
+                if let Some(win) = app.window_by_id(key) {
+                    win.present();
+                }
+            }
+            Effect::Cancelled(key) => {
+                let window = app.window_by_id(key).and_downcast::<KukkaWindow>();
+                if let Some(id) = window.and_then(|win| win.id()) {
+                    with_ws(|ws| ws.cancel_window_target(id));
+                }
+            }
+            Effect::Emit(serial) => windows_changed(serial),
+            Effect::Timer(at) => {
+                let delay = std::time::Duration::from_millis(at.saturating_sub(now()));
+                glib::timeout_add_local_once(delay, || {
+                    gate(|gate| gate.tick(now()));
+                    gate(Gate::flush);
+                });
+            }
+            Effect::File(contract) => {
+                let text = contract.map(|contract| format!("{contract}\n"));
+                if let Err(err) = kukka_core::config::write_state(STATE_FILE, text.as_deref()) {
+                    log::warn!("extension: the state file: {err}");
+                }
+            }
+            Effect::Log(level, line) => log::log!(level, "{line}"),
+        }
+    }
+}
+
+/// An activation that is not the start of the hotkey window: the first one opens the first
+/// windows, when the extension has sent its screens or cannot come any more; each later one
+/// opens a window.
+pub fn activate() {
+    gate(|gate| gate.activate(now()));
+    if waiting() {
+        WAIT_HOLD.set(KukkaApplication::get().map(|app| app.hold()));
+    }
+}
+
+/// Whether the first windows wait for the extension: the session is not restored yet, so
+/// a quit then must not save it.
+pub fn waiting() -> bool {
+    GATE.with_borrow(Gate::waiting)
+}
+
+/// A terminal window opens with `target`: whether kukka holds it until the extension has
+/// the target (`Applied`), at most until its limit. Else the caller shows it now.
+pub fn hold(win: &KukkaWindow, target: Target) -> bool {
+    let (held, effects) = GATE.with_borrow_mut(|gate| gate.open(key(win), target, now()));
+    run_effects(effects);
+    held
+}
+
+/// Whether kukka holds `win`: nothing else shows it then.
+pub fn is_held(win: &KukkaWindow) -> bool {
+    GATE.with_borrow(|gate| gate.is_held(key(win)))
+}
+
+/// The window with the GTK id `key` closed (also at the end of the process).
+pub fn closed(key: Key) {
+    let _ = GATE.try_with(|gate| gate.borrow_mut().closed(key));
+}
+
+/// The end of a turn that can open windows or change targets: one `WindowsChanged` for all
+/// of it.
+pub fn flush() {
+    gate(Gate::flush);
+}
+
+/// The GTK id of `win`, the last part of its object path.
+fn key(win: &KukkaWindow) -> Key {
+    gtk::prelude::ApplicationWindowExt::id(win)
+}
+
+/// Each open terminal window: not the hotkey window, also a window from a tab that the core
+/// does not know yet.
+fn terminal_windows(app: &KukkaApplication) -> Vec<KukkaWindow> {
+    let hotkey = app.quick_window();
+    app.windows()
+        .into_iter()
+        .filter_map(|win| win.downcast::<KukkaWindow>().ok())
+        .filter(|win| Some(win) != hotkey.as_ref())
+        .collect()
+}
+
+fn windows_changed(serial: u32) {
+    SERVICE.with_borrow(|service| {
+        let Some(service) = service.as_ref().filter(|s| s.shell.is_some()) else {
+            return;
+        };
+        let args = (serial,).to_variant();
+        let path = (SHELL_OBJECT_PATH, SHELL_INTERFACE, "WindowsChanged");
+        if let Err(err) = service
+            .connection
+            .emit_signal(None, path.0, path.1, path.2, Some(&args))
+        {
+            glib::g_warning!("kukka", "GNOME Shell extension signal: {err}");
+        }
+    });
 }
 
 /// Serves the interface `interface` of `xml` at `path`; `contract` is its `Version`.
@@ -186,12 +328,15 @@ pub fn unregister() {
     }
 }
 
-/// Serves the object of contract 2, on the desktop that uses the extension only.
+/// Serves the object of contract 2, on the desktop that uses the extension only. There the
+/// gate reads the state file: the contract of the extension of the run before.
 pub fn start(app: &KukkaApplication) {
     if !Desktop::current().uses_extension() {
         unregister();
         return;
     }
+    let file = kukka_core::config::read_state(STATE_FILE).map(|text| text.parse().unwrap_or(0));
+    GATE.set(Gate::new(true, file));
     let Some(connection) = app.dbus_connection() else {
         return;
     };
@@ -273,10 +418,11 @@ fn hello(sender: &str, version: u32, contract: u32, shell: bool) {
 }
 
 fn goodbye(sender: &str) {
-    let left: Vec<Peer> = SERVICE.with_borrow_mut(|service| {
+    let (left, shell): (Vec<Peer>, bool) = SERVICE.with_borrow_mut(|service| {
         let Some(service) = service else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
+        let shell = service.peer3.as_ref().is_some_and(|p| p.name == sender);
         let mut left = Vec::new();
         for slot in [&mut service.peer, &mut service.peer3] {
             if slot.as_ref().is_some_and(|peer| peer.name == sender) {
@@ -286,13 +432,17 @@ fn goodbye(sender: &str) {
         if service.peer3.is_none() {
             service.screens.clear();
         }
-        left
+        (left, shell)
     });
     if left.is_empty() {
         return;
     }
     for peer in left {
         (peer.unwatch)();
+    }
+    if shell {
+        gate(|gate| gate.gone(now()));
+        flush();
     }
     changed();
 }
@@ -413,47 +563,6 @@ fn placement_variant(
 
 // ---- Contract 3 -------------------------------------------------------------------------
 
-/// A screen of `Screens`: its place in the arrangement in logical pixels, and its identity.
-/// The fields are those of the core's `WindowScreen`, so that the placement of the terminal
-/// windows can map one to the other. `primary` is not kept.
-#[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code, reason = "the window placement reads it")]
-struct Screen {
-    connector: String,
-    vendor: String,
-    product: String,
-    serial: String,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-    scale: f64,
-}
-
-/// A valid `WindowFrame`: the window is on the screen `connector`, in `state`, and in the
-/// normal state at `frame` (logical pixels from the top left corner of that screen). The
-/// state `other` (GNOME tiled the window or maximized it in one direction) is `Normal` with
-/// no frame. `placed`: the report confirms the target of the window.
-#[derive(Debug, PartialEq)]
-#[allow(dead_code, reason = "the window placement reads it")]
-struct FrameReport {
-    connector: String,
-    state: WindowState,
-    frame: Option<WindowFrame>,
-    placed: bool,
-}
-
-/// Where the extension puts a terminal window: the `target` of `GetWindows`. With no
-/// screen it takes the screen with the pointer, with no position it centres the window
-/// with a cascade, with no size the window keeps its size.
-#[allow(dead_code, reason = "the window placement makes it")]
-struct Target {
-    state: WindowState,
-    screen: Option<String>,
-    position: Option<(f64, f64)>,
-    size: Option<(f64, f64)>,
-}
-
 /// A call on the object of contract 3. Each call succeeds, also one that kukka ignores: an
 /// error would write a line in the log of GNOME Shell. The reason goes to the debug log.
 fn shell_method_call(
@@ -462,25 +571,29 @@ fn shell_method_call(
     parameters: &glib::Variant,
     invocation: gio::DBusMethodInvocation,
 ) {
+    // No workspace: a second instance (its object goes before a call can come).
+    let ready = KukkaApplication::get().is_some_and(|app| app.has_workspace());
     let reply = match method {
-        // No workspace: a second instance (its object goes before a call can come).
-        "GetHotkey" => Some(glib::Variant::tuple_from_iter([
-            if KukkaApplication::get().is_some_and(|app| app.has_workspace()) {
-                placement()
-            } else {
-                glib::VariantDict::new(None).end()
-            },
-        ])),
-        "GetWindows" => Some(windows_reply(0, &[])),
+        "GetHotkey" => Some(glib::Variant::tuple_from_iter([if ready {
+            placement()
+        } else {
+            glib::VariantDict::new(None).end()
+        }])),
+        "GetWindows" => Some(windows_now()),
         _ => None,
     };
     invocation.return_value(reply.as_ref());
-    let Some(sender) = sender else { return };
+    let Some(sender) = sender.filter(|_| ready) else {
+        return;
+    };
     let peer = SERVICE.with_borrow(|service| Some(service.as_ref()?.peer3.as_ref()?.name.clone()));
     let done = match method {
         "Hello" => contract3_version(&parameters.child_value(0)).map(|version| {
             log::debug!("extension: hello of contract 3 from {sender}, version {version}");
             hello(sender, version, SHELL_CONTRACT, true);
+            let extension = glib::VariantDict::new(Some(&parameters.child_value(0)));
+            let shell = text(&extension, "shell").unwrap_or_default();
+            gate(|gate| gate.hello(now(), version, &shell));
         }),
         "Goodbye" => {
             goodbye(sender);
@@ -490,17 +603,16 @@ fn shell_method_call(
             Err("not the sender of the last Hello".to_owned())
         }
         "Screens" => parse_screens(&parameters.child_value(0)).map(|screens| {
-            let connectors: Vec<&str> = screens.iter().map(|s| s.connector.as_str()).collect();
-            log::debug!("extension: screens {}", connectors.join(", "));
             SERVICE.with_borrow_mut(|service| {
                 if let Some(service) = service {
-                    service.screens = screens;
+                    service.screens.clone_from(&screens);
                 }
             });
+            screens_changed(screens);
         }),
         "Applied" => {
             let serial = parameters.child_value(0).get::<u32>().unwrap_or_default();
-            log::debug!("extension: applied {serial}");
+            gate(|gate| gate.applied(serial, now()));
             Ok(())
         }
         "WindowFrame" => {
@@ -511,13 +623,82 @@ fn shell_method_call(
                     .collect()
             });
             parse_frame(&parameters.child_value(0), terminal_window, &connectors)
-                .map(|(id, report)| log::debug!("extension: window {} frame {report:?}", id.get()))
+                .map(|((key, id), report)| frame_reported(key, id, report))
         }
         _ => Ok(()),
     };
     if let Err(reason) = done {
         log::debug!("extension: ignored {method} of {sender}: {reason}");
     }
+}
+
+/// The reply of `GetWindows` now: the serial of the gate, and each open terminal window
+/// with its target.
+fn windows_now() -> glib::Variant {
+    let windows: Vec<(String, Option<Target>)> = KukkaApplication::get()
+        .and_then(|app| {
+            let app_path = app.dbus_object_path()?;
+            Some(GATE.with_borrow(|gate| {
+                terminal_windows(&app)
+                    .iter()
+                    .map(|win| {
+                        let key = key(win);
+                        (window_path(&app_path, key), gate.target(key).cloned())
+                    })
+                    .collect()
+            }))
+        })
+        .unwrap_or_default();
+    windows_reply(GATE.with_borrow(Gate::serial), &windows)
+}
+
+/// A valid `Screens` (T1): the core gets the list, and each terminal window that is open
+/// then gets the target of its home place or none. The first windows of a cold start that
+/// waited for the extension open on the list.
+fn screens_changed(screens: Vec<WindowScreen>) {
+    let Some(app) = KukkaApplication::get() else {
+        return;
+    };
+    let connectors: Vec<String> = screens.iter().map(|s| s.connector.clone()).collect();
+    let mut targets = with_ws(|ws| ws.set_screens(screens));
+    let windows: Vec<(KukkaWindow, Option<WindowPlace>)> = terminal_windows(&app)
+        .into_iter()
+        .map(|win| {
+            let place = win
+                .id()
+                .and_then(|id| targets.iter().position(|(w, _)| *w == id))
+                .map(|i| targets.swap_remove(i).1);
+            (win, place)
+        })
+        .collect();
+    gate(|gate| gate.screens(now(), &connectors));
+    // A window that kukka holds still opens: GTK gets the size and the state of its new
+    // target before the first buffer, and the extension gets only the state of a full screen.
+    let list: Vec<(Key, Option<Target>)> = windows
+        .iter()
+        .map(|(win, place)| {
+            let opening = is_held(win);
+            if let Some(place) = place.as_ref().filter(|_| opening) {
+                win.apply_opening(place);
+            }
+            (key(win), place.as_ref().map(|p| target_of(p, opening)))
+        })
+        .collect();
+    gate(|gate| gate.retarget(&list, now()));
+    flush();
+}
+
+/// A valid `WindowFrame` of the window `key` (core id `id`). A confirmation (`placed`) that
+/// the extension sent before it had the present target of the window is none (G2): the
+/// core ignores it, as each other report while the window waits for a target (P1).
+fn frame_reported(key: Key, id: WindowId, report: PlaceReport) {
+    let placed = matches!(report, PlaceReport::Shell { placed: true, .. });
+    if placed && GATE.with_borrow_mut(|gate| gate.confirmed(key)) == Confirmation::Stale {
+        log::debug!("extension: window {key}: a confirmation of an earlier target");
+        return;
+    }
+    log::debug!("extension: window {key} frame {report:?}");
+    with_ws(|ws| ws.report_window_place(id, report));
 }
 
 /// The version of the extension when its `Hello` is for contract 3; else why kukka ignores
@@ -556,11 +737,11 @@ fn required<T: glib::prelude::FromVariant>(
 /// The list of `Screens` (`aa{sv}`), when each check passes: at most 16 screens; each
 /// `connector` there, not empty and unique; each text at most 128 bytes (an absent one is
 /// empty); each number there and finite; the width, the height and the scale above 0.
-fn parse_screens(screens: &glib::Variant) -> Result<Vec<Screen>, String> {
+fn parse_screens(screens: &glib::Variant) -> Result<Vec<WindowScreen>, String> {
     if screens.n_children() > MAX_SCREENS {
         return Err(format!("{} screens", screens.n_children()));
     }
-    let mut list: Vec<Screen> = Vec::new();
+    let mut list: Vec<WindowScreen> = Vec::new();
     for screen in screens.iter() {
         let dict = glib::VariantDict::new(Some(&screen));
         let connector = text(&dict, "connector")?;
@@ -580,7 +761,7 @@ fn parse_screens(screens: &glib::Variant) -> Result<Vec<Screen>, String> {
         };
         // Only its type counts: the placement does not keep it.
         value::<bool>(&dict, "primary")?;
-        list.push(Screen {
+        list.push(WindowScreen {
             vendor: text(&dict, "vendor")?,
             product: text(&dict, "product")?,
             serial: text(&dict, "serial")?,
@@ -604,15 +785,17 @@ fn text(dict: &glib::VariantDict, key: &str) -> Result<String, String> {
     Ok(text)
 }
 
-/// The report of `WindowFrame` (`a{sv}`) and its window, when each check passes: `window`
-/// gives a terminal window by `window_of`; `screen` is one of `connectors` (of the last
-/// valid `Screens`); `state` is known; with `normal` the frame is there, `width` and
-/// `height` from 1 to 32767, `x` and `y` from -32767 to 32767.
+/// The report of `WindowFrame` (`a{sv}`) and its window (the GTK id and the core id), when
+/// each check passes: `window` gives a terminal window by `window_of`; `screen` is one of
+/// `connectors` (of the last valid `Screens`); `state` is known; with `normal` the frame is
+/// there, `width` and `height` from 1 to 32767, `x` and `y` from -32767 to 32767. The state
+/// `other` (GNOME tiled the window or maximized it in one direction) is `Normal` with no
+/// frame. `placed`: the report confirms the target of the window.
 fn parse_frame(
     frame: &glib::Variant,
-    window_of: impl Fn(&str) -> Option<WindowId>,
+    window_of: impl Fn(&str) -> Option<(Key, WindowId)>,
     connectors: &[String],
-) -> Result<(WindowId, FrameReport), String> {
+) -> Result<((Key, WindowId), PlaceReport), String> {
     let dict = glib::VariantDict::new(Some(frame));
     let path: String = required(&dict, "window")?;
     let id = window_of(&path).ok_or_else(|| format!("{path} is not a terminal window"))?;
@@ -647,7 +830,7 @@ fn parse_frame(
     let placed = value(&dict, "placed")?.unwrap_or(false);
     Ok((
         id,
-        FrameReport {
+        PlaceReport::Shell {
             connector,
             state,
             frame,
@@ -678,26 +861,22 @@ fn gtk_id_of(app_path: &str, path: &str) -> Option<u32> {
 fn window_at(
     app_path: &str,
     path: &str,
-    windows: &[(u32, WindowId)],
-    hotkey: Option<u32>,
-) -> Option<WindowId> {
+    windows: &[(Key, WindowId)],
+    hotkey: Option<Key>,
+) -> Option<(Key, WindowId)> {
     let gtk_id = gtk_id_of(app_path, path).filter(|&id| Some(id) != hotkey)?;
-    windows
-        .iter()
-        .find(|(id, _)| *id == gtk_id)
-        .map(|&(_, window)| window)
+    windows.iter().find(|(id, _)| *id == gtk_id).copied()
 }
 
 /// The terminal window of this kukka at the object path `path`.
-fn terminal_window(path: &str) -> Option<WindowId> {
+fn terminal_window(path: &str) -> Option<(Key, WindowId)> {
     let app = KukkaApplication::get()?;
-    let gtk_id = |win: &KukkaWindow| gtk::prelude::ApplicationWindowExt::id(win);
-    let windows: Vec<(u32, WindowId)> = app
+    let windows: Vec<(Key, WindowId)> = app
         .kukka_windows()
         .iter()
-        .filter_map(|win| Some((gtk_id(win), win.id()?)))
+        .filter_map(|win| Some((key(win), win.id()?)))
         .collect();
-    let hotkey = app.quick_window().map(|win| gtk_id(&win));
+    let hotkey = app.quick_window().map(|win| key(&win));
     window_at(&app.dbus_object_path()?, path, &windows, hotkey)
 }
 
@@ -1263,7 +1442,7 @@ mod tests {
         dict.end()
     }
 
-    fn screens(list: impl IntoIterator<Item = glib::Variant>) -> Result<Vec<Screen>, String> {
+    fn screens(list: impl IntoIterator<Item = glib::Variant>) -> Result<Vec<WindowScreen>, String> {
         parse_screens(&vardicts(list))
     }
 
@@ -1327,7 +1506,7 @@ mod tests {
         assert_eq!(list.len(), 3);
         assert_eq!(
             list[0],
-            Screen {
+            WindowScreen {
                 connector: "Meta-0".into(),
                 vendor: "MetaVendor".into(),
                 product: "MetaVirtualMonitor".into(),
@@ -1391,7 +1570,9 @@ mod tests {
     }
 
     /// A valid normal `WindowFrame` with `changes` over its keys (`None` removes the key).
-    fn frame(changes: &[(&str, Option<glib::Variant>)]) -> Result<(WindowId, FrameReport), String> {
+    fn frame(
+        changes: &[(&str, Option<glib::Variant>)],
+    ) -> Result<((Key, WindowId), PlaceReport), String> {
         let dict = glib::VariantDict::new(None);
         dict.insert("window", "/dev/kukka/Kukka/window/1");
         dict.insert("screen", "Meta-1");
@@ -1422,13 +1603,28 @@ mod tests {
         )
     }
 
+    /// The state, the frame and `placed` of a valid frame.
+    fn shell(
+        changes: &[(&str, Option<glib::Variant>)],
+    ) -> (WindowState, Option<WindowFrame>, bool) {
+        match frame(changes).unwrap().1 {
+            PlaceReport::Shell {
+                state,
+                frame,
+                placed,
+                ..
+            } => (state, frame, placed),
+            report => panic!("{report:?}"),
+        }
+    }
+
     #[test]
     fn valid_frames() {
         assert_eq!(
             frame(&[("placed", Some(true.to_variant()))]),
             Ok((
-                WindowId::from_raw(5),
-                FrameReport {
+                (1, WindowId::from_raw(5)),
+                PlaceReport::Shell {
                     connector: "Meta-1".into(),
                     state: WindowState::Normal,
                     frame: Some(WindowFrame {
@@ -1442,7 +1638,7 @@ mod tests {
             ))
         );
         // No `placed`: a report, not a confirmation.
-        assert!(!frame(&[]).unwrap().1.placed);
+        assert!(!shell(&[]).2);
         let edges = frame(&[
             ("x", Some(32767.0.to_variant())),
             ("y", Some((-32767.0).to_variant())),
@@ -1451,21 +1647,16 @@ mod tests {
         ]);
         assert!(edges.is_ok());
         // Another state: the frame is not read.
-        let maximized = frame(&[
+        let maximized = shell(&[
             ("state", Some("maximized".to_variant())),
             ("width", Some(0.0.to_variant())),
-        ])
-        .unwrap()
-        .1;
-        assert_eq!(
-            (maximized.state, maximized.frame),
-            (WindowState::Maximized, None)
-        );
-        let fullscreen = frame(&[("state", Some("fullscreen".to_variant())), ("x", None)]);
-        assert_eq!(fullscreen.unwrap().1.state, WindowState::Fullscreen);
+        ]);
+        assert_eq!(maximized, (WindowState::Maximized, None, false));
+        let fullscreen = shell(&[("state", Some("fullscreen".to_variant())), ("x", None)]);
+        assert_eq!(fullscreen.0, WindowState::Fullscreen);
         // Tiled, or maximized in one direction: only the screen counts.
-        let other = frame(&[("state", Some("other".to_variant()))]).unwrap().1;
-        assert_eq!((other.state, other.frame), (WindowState::Normal, None));
+        let other = shell(&[("state", Some("other".to_variant()))]);
+        assert_eq!(other, (WindowState::Normal, None, false));
     }
 
     #[test]

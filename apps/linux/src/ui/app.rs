@@ -58,8 +58,6 @@ mod imp {
         pub quick_pending: Cell<bool>,
         /// Launched with `--toggle-quick-terminal` while no instance was running.
         pub start_quick: Cell<bool>,
-        /// Session restore runs once, on the first activation.
-        pub restore_tried: Cell<bool>,
         /// Windows asked to close in this main-loop turn (`request_close`).
         pub closing: RefCell<Vec<WindowId>>,
     }
@@ -80,7 +78,6 @@ mod imp {
                 quick: Cell::default(),
                 quick_pending: Cell::default(),
                 start_quick: Cell::default(),
-                restore_tried: Cell::default(),
                 closing: RefCell::default(),
             }
         }
@@ -145,20 +142,19 @@ mod imp {
             let obj = self.obj();
             if self.start_quick.take() {
                 obj.toggle_quick_terminal(None);
-            } else if !self.restore_tried.replace(true)
-                // No GNOME Shell extension reports places on this desktop, so a saved place
-                // keeps no screen: only the extension changes a place with one.
-                && obj.restore_session(!quick::Desktop::current().uses_extension())
-            {
-                obj.finish_startup();
             } else {
-                // Like other GNOME terminals, launching again opens another window.
-                obj.open_window();
+                // The first one restores the session (`first_windows`), maybe after a wait
+                // for the GNOME Shell extension; like other GNOME terminals, launching again
+                // opens another window.
+                gnome_extension::activate();
             }
         }
 
         fn shutdown(&self) {
-            self.obj().save_session();
+            // A quit while the first windows wait for the extension keeps the saved session.
+            if !gnome_extension::waiting() {
+                self.obj().save_session();
+            }
             self.obj().withdraw_all_notifications();
             // Dropping the workspace hangs up every session.
             self.windows.borrow_mut().clear();
@@ -469,6 +465,8 @@ impl KukkaApplication {
                 self.handle(event);
             }
         }
+        // The windows of this turn and their targets go to the extension in one list.
+        gnome_extension::flush();
     }
 
     /// Performs a core action on `pane` (or the focused pane of the active window).
@@ -657,7 +655,7 @@ impl KukkaApplication {
                     // The hidden hotkey window shows as the hotkey shows it.
                     if self.imp().quick.get() == Some(id) {
                         quick::present(&win);
-                    } else {
+                    } else if !gnome_extension::is_held(&win) {
                         win.present();
                     }
                 }
@@ -715,8 +713,11 @@ impl KukkaApplication {
         let win = KukkaWindow::new(self, id);
         // The hotkey window places itself (`quick::setup`).
         let quick = self.imp().quick_pending.take();
-        if !quick && let Some(opening) = with_ws(|ws| ws.window_opening(id)) {
-            win.apply_opening(&opening);
+        let opening = (!quick)
+            .then(|| with_ws(|ws| ws.window_opening(id)))
+            .flatten();
+        if let Some(opening) = &opening {
+            win.apply_opening(opening);
         }
         self.imp().windows.borrow_mut().insert(id, win.downgrade());
         win.sync();
@@ -727,7 +728,14 @@ impl KukkaApplication {
             quick::setup(&win);
         }
         debug::install(self, &win);
-        win.present();
+        // With the GNOME Shell extension the window shows when the extension has its target,
+        // and the core ignores its reports until the extension confirms it.
+        let target = opening.map(|opening| gnome_extension::target_of(&opening, true));
+        if target.is_some_and(|target| gnome_extension::hold(&win, target)) {
+            with_ws(|ws| ws.wait_for_target(id));
+        } else {
+            win.present();
+        }
     }
 
     fn pane_event(&self, pane: PaneId, event: Event) {
@@ -981,19 +989,28 @@ impl KukkaApplication {
         dialog.present(window.or_else(|| self.main_window()).as_ref());
     }
 
-    /// Reopens the last session's windows (the core checks `[restore]`). Returns whether any
-    /// came back. They open on GDK's monitors (`Workspace::window_opening`). With `forget`
-    /// their saved places lose their screens first, so they follow GTK's size and state.
-    fn restore_session(&self, forget: bool) -> bool {
-        let screens = quick::gdk_screens();
+    /// The first activation (`gnome_extension::activate`): reopens the last session's windows
+    /// (the core checks `[restore]`), else one new window. They open on the screens of the
+    /// GNOME Shell extension (`from_extension`), else on GDK's monitors
+    /// (`Workspace::window_opening`). With `forget` their saved places lose their screens
+    /// first, so they follow GTK's size and state: on a desktop with no extension, or when
+    /// the extension was not there in the run before.
+    pub fn first_windows(&self, from_extension: bool, forget: bool) {
         let restored = with_ws(|ws| {
-            // No extension places windows yet: no window waits for a target.
-            for (window, _) in ws.set_screens(screens) {
-                ws.cancel_window_target(window);
+            if !from_extension {
+                // No extension places windows now: no window waits for a target.
+                for (window, _) in ws.set_screens(quick::gdk_screens()) {
+                    ws.cancel_window_target(window);
+                }
             }
             let restored = ws.restore_on_launch();
-            if forget {
+            let placed = |w| {
+                ws.window_home(w).is_some_and(|home| home.screen.is_some())
+                    || ws.window_away(w).is_some()
+            };
+            if forget && ws.windows().into_iter().any(placed) {
                 ws.forget_screens();
+                log::info!("session: the screens of the saved places are forgotten");
             }
             restored
         });
@@ -1001,12 +1018,12 @@ impl KukkaApplication {
             Ok(windows) if !windows.is_empty() => {
                 // `create_native_window` gives them their size and state.
                 self.pump();
-                true
+                self.finish_startup();
             }
-            Ok(_) => false,
+            Ok(_) => self.open_window(),
             Err(err) => {
                 glib::g_warning!("kukka", "session restore: {err}");
-                false
+                self.open_window();
             }
         }
     }
@@ -1089,7 +1106,9 @@ impl KukkaApplication {
         if with_ws(|ws| ws.activate_pane(pane)) {
             self.pump();
         } else if let Some(win) = self.main_window() {
-            win.present();
+            if !gnome_extension::is_held(&win) {
+                win.present();
+            }
         } else {
             self.activate();
         }

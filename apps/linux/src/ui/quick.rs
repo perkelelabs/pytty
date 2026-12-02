@@ -709,6 +709,14 @@ fn monitors() -> Vec<gdk::Monitor> {
     })
 }
 
+/// The monitor with `connector` (a GDK index is not a Mutter index: only the connector maps
+/// one to the other).
+pub fn monitor_of(connector: &str) -> Option<gdk::Monitor> {
+    monitors()
+        .into_iter()
+        .find(|m| m.connector().as_deref() == Some(connector))
+}
+
 /// The monitors of the default display as the core's connected screens: the screens for a
 /// desktop where no GNOME Shell extension sends them.
 pub fn gdk_screens() -> Vec<WindowScreen> {

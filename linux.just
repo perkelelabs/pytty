@@ -13,6 +13,10 @@ build:
 test:
     scripts/ci/linux.sh test
 
+# Run a cargo command in Docker, such as `just linux cargo test -p kukka-linux gate`
+cargo *args:
+    scripts/linux.sh cargo "$@"
+
 # Compare the renderer against the Linux golden images
 goldens:
     scripts/ci/linux.sh goldens
