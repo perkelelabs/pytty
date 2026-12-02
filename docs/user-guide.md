@@ -694,8 +694,7 @@ The size of a window:
 - **Restored windows** in the Session Restore settings (Other > Session Restore on Linux;
   `restore.window_frame`) changes that: **Default size** opens each window that comes back
   as a new window, with the Columns and Rows of the Window settings. A maximized or full
-  screen window stays maximized or full screen (not yet on macOS: there it opens as a
-  normal window). **Last size and position** is the default.
+  screen window stays maximized or full screen. **Last size and position** is the default.
 - A new window (New Window, or a launch with nothing to restore) gets the Columns and Rows
   of the Window settings (Appearance > Window on Linux; `window.columns`, `window.rows`), at
   the scale of its display.

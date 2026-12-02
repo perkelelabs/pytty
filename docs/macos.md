@@ -524,10 +524,12 @@ config. The Swift side mirrors it and does platform work only:
   `kukka_app_save_on_quit` and launch calls `kukka_app_restore_on_launch` (the core's
   `save_on_quit` / `restore_on_launch`, which read `[restore]` themselves), which recreates
   windows, tabs, splits, working directories and (with `contents`) scrollback;
-  `kukka_app_window_frame` puts each window back where it was. The app stays open when its
-  last window closes, so the core keeps no closed window on macOS: only the windows open at
-  quit come back. The hotkey panel's core window is opened with
-  `kukka_app_open_hotkey_window`, which marks it as never saved and makes it use
+  `kukka_app_window_frame` puts each window back where it was. With
+  `window_frame = "default"` it gives no frame, and a frame on no connected screen is not
+  used: the window then opens as a new one (configured grid, cascaded), full screen if it
+  was. The app stays open when its last window closes, so the core keeps no closed window
+  on macOS: only the windows open at quit come back. The hotkey panel's core window is
+  opened with `kukka_app_open_hotkey_window`, which marks it as never saved and makes it use
   `hotkey.profile` (also for its new tabs and splits; a change of the profile applies at
   once). Smoke runs set
   `XDG_STATE_HOME` to `KUKKA_STATE_DIR` (to test restore across runs) or a temp directory
