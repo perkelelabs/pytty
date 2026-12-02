@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use kukka_core::workspace::{AppUi, WindowFrame, WindowState};
+use kukka_core::window_placement::{PlaceReport, WindowPlace, WindowScreen};
+use kukka_core::workspace::{AppUi, SavedPinned, SavedTab, WindowFrame, WindowState};
 use kukka_core::{
     Action, Config, Direction, Frame, LayoutNodeKind, Notify, PaneId, WindowId, Workspace,
     WorkspaceEvent,
@@ -414,4 +415,272 @@ fn with_restore_off_a_closed_window_is_not_kept() {
     let (_, panes) = h.window(2);
     assert!(h.ws.perform(Action::CloseWindow, panes[0]).unwrap());
     assert_eq!(h.next_launch(false), [] as [usize; 0]);
+}
+
+/// The large screen of issue #35, as the GNOME Shell extension sends it.
+fn large() -> WindowScreen {
+    WindowScreen {
+        connector: "DP-6".into(),
+        vendor: "AUS".into(),
+        product: "PA32QCV".into(),
+        serial: "L1".into(),
+        x: 1440.0,
+        y: 496.0,
+        width: 3008.0,
+        height: 1692.0,
+        scale: 2.0,
+    }
+}
+
+/// The laptop screen: its EDID has no serial.
+fn laptop() -> WindowScreen {
+    WindowScreen {
+        connector: "eDP-1".into(),
+        vendor: "SDC".into(),
+        product: "0x41b3".into(),
+        serial: String::new(),
+        x: 4448.0,
+        y: 788.0,
+        width: 1920.0,
+        height: 1200.0,
+        scale: 1.5,
+    }
+}
+
+fn frame(x: f64, y: f64, width: f64, height: f64) -> WindowFrame {
+    WindowFrame {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+/// A report of the GNOME Shell extension: the window in the normal state at `frame`.
+fn shell(screen: &WindowScreen, frame: WindowFrame, placed: bool) -> PlaceReport {
+    PlaceReport::Shell {
+        connector: screen.connector.clone(),
+        state: WindowState::Normal,
+        frame: Some(frame),
+        placed,
+    }
+}
+
+/// A window with a maximized home place on the large screen and a temporary place on the
+/// laptop screen, after the dock went away.
+fn window_with_two_places(h: &mut Harness) -> (WindowId, WindowPlace, WindowPlace) {
+    let (window, _) = h.window(1);
+    h.ws.set_screens(vec![large(), laptop()]);
+    let home = shell(&large(), frame(565.0, 0.0, 2005.0, 1660.0), false);
+    h.ws.report_window_place(window, home);
+    let maximized = PlaceReport::Shell {
+        connector: "DP-6".into(),
+        state: WindowState::Maximized,
+        frame: None,
+        placed: false,
+    };
+    h.ws.report_window_place(window, maximized);
+    assert_eq!(h.ws.set_screens(vec![laptop()]), []);
+    let away = shell(&laptop(), frame(100.0, 50.0, 1200.0, 800.0), false);
+    h.ws.report_window_place(window, away);
+    let home = WindowPlace {
+        state: WindowState::Maximized,
+        frame: Some(frame(565.0, 0.0, 2005.0, 1660.0)),
+        screen: Some(large()),
+    };
+    let away = WindowPlace {
+        state: WindowState::Normal,
+        frame: Some(frame(100.0, 50.0, 1200.0, 800.0)),
+        screen: Some(laptop()),
+    };
+    assert_eq!(h.ws.window_home(window).as_ref(), Some(&home));
+    assert_eq!(h.ws.window_away(window).as_ref(), Some(&away));
+    (window, home, away)
+}
+
+#[test]
+fn a_window_comes_back_with_its_home_place_and_its_temporary_place() {
+    let mut h = Harness::new("places", "read x", |_| {});
+    let (_, home, away) = window_with_two_places(&mut h);
+    h.ws.save_session(&h.dir, false).unwrap();
+    let text = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
+    for table in [
+        "[windows.screen]",
+        "[windows.away.frame]",
+        "[windows.away.screen]",
+    ] {
+        assert!(text.contains(table), "{text}");
+    }
+    let (mut next, _) = workspace("read x", |_| {});
+    let restored = next.restore_session(&h.dir).unwrap();
+    assert_eq!(next.window_home(restored[0]), Some(home.clone()));
+    assert_eq!(next.window_away(restored[0]), Some(away));
+    // macOS and Windows read the home place as before.
+    assert_eq!(next.window_frame(restored[0]), home.frame);
+    assert_eq!(next.window_state(restored[0]), WindowState::Maximized);
+}
+
+/// A session file of a kukka from before the two places.
+const OLDER_FILE: &str = r#"version = 1
+
+[[windows]]
+active_tab = 0
+font_size = 11.0
+
+[windows.frame]
+x = 0.0
+y = 0.0
+width = 2005.0
+height = 1660.0
+
+[[windows.tabs]]
+zoomed = false
+
+[[windows.tabs.nodes]]
+kind = "pane"
+focused = true
+"#;
+
+#[test]
+fn a_file_of_an_older_kukka_gives_a_home_place_without_a_screen() {
+    let h = Harness::new("older-file", "read x", |_| {});
+    std::fs::create_dir_all(&h.dir).unwrap();
+    std::fs::write(h.dir.join("session.toml"), OLDER_FILE).unwrap();
+    let (mut next, _) = workspace("read x", |_| {});
+    let restored = next.restore_session(&h.dir).unwrap();
+    assert_eq!(restored.len(), 1);
+    let home = WindowPlace {
+        state: WindowState::Normal,
+        frame: Some(frame(0.0, 0.0, 2005.0, 1660.0)),
+        screen: None,
+    };
+    assert_eq!(next.window_home(restored[0]), Some(home));
+    assert_eq!(next.window_away(restored[0]), None);
+}
+
+/// `SavedSession` and `SavedWindow` as a kukka from before the two places has them.
+#[derive(serde::Deserialize)]
+struct OlderSession {
+    version: u32,
+    #[serde(default)]
+    windows: Vec<OlderWindow>,
+}
+
+#[derive(serde::Deserialize)]
+struct OlderWindow {
+    active_tab: usize,
+    font_size: f32,
+    #[serde(default)]
+    state: WindowState,
+    #[serde(default)]
+    frame: Option<WindowFrame>,
+    #[serde(default)]
+    pinned: Option<SavedPinned>,
+    tabs: Vec<SavedTab>,
+}
+
+#[test]
+fn an_older_kukka_reads_the_home_place_of_a_new_file() {
+    let mut h = Harness::new("newer-file", "read x", |_| {});
+    let (_, home, _) = window_with_two_places(&mut h);
+    h.ws.save_session(&h.dir, false).unwrap();
+    let text = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
+    let older: OlderSession = toml::from_str(&text).unwrap();
+    assert_eq!(older.version, 1);
+    let window = &older.windows[0];
+    assert_eq!(window.active_tab, 0);
+    assert!(window.font_size > 0.0);
+    assert_eq!(window.state, home.state);
+    assert_eq!(window.frame, home.frame);
+    assert!(window.pinned.is_none());
+    assert_eq!(window.tabs.len(), 1);
+}
+
+#[test]
+fn set_window_frame_and_state_write_the_home_place() {
+    let mut h = Harness::new("home-api", "read x", |_| {});
+    let (window, _) = h.window(1);
+    h.ws.set_window_frame(window, frame(40.0, 50.0, 900.0, 600.0));
+    h.ws.set_window_state(window, WindowState::Fullscreen);
+    let home = WindowPlace {
+        state: WindowState::Fullscreen,
+        frame: Some(frame(40.0, 50.0, 900.0, 600.0)),
+        screen: None,
+    };
+    assert_eq!(h.ws.window_home(window), Some(home));
+    assert_eq!(h.ws.window_away(window), None);
+}
+
+#[test]
+fn a_report_with_only_a_size_keeps_the_position() {
+    let mut h = Harness::new("size-report", "read x", |_| {});
+    let (window, _) = h.window(1);
+    h.ws.set_window_frame(window, frame(40.0, 50.0, 900.0, 600.0));
+    let size = |width, height| PlaceReport::Size { width, height };
+    h.ws.report_window_place(window, size(1000.0, 700.0));
+    h.ws.report_window_place(window, PlaceReport::State(WindowState::Maximized));
+    assert_eq!(
+        h.ws.window_frame(window),
+        Some(frame(40.0, 50.0, 1000.0, 700.0))
+    );
+    assert_eq!(h.ws.window_state(window), WindowState::Maximized);
+    // A home place with a screen does not follow the toolkit.
+    h.ws.set_screens(vec![large()]);
+    let placed = frame(10.0, 20.0, 1600.0, 900.0);
+    h.ws.report_window_place(window, shell(&large(), placed, false));
+    h.ws.report_window_place(window, size(800.0, 500.0));
+    assert_eq!(h.ws.window_frame(window), Some(placed));
+    assert_eq!(h.ws.window_state(window), WindowState::Normal);
+}
+
+#[test]
+fn each_terminal_window_waits_for_its_target() {
+    let mut h = Harness::new("targets", "read x", |_| {});
+    let (window, _) = h.window(1);
+    let hotkey = h.ws.open_hotkey_window().unwrap();
+    h.ws.set_screens(vec![laptop(), large()]);
+    let home = frame(565.0, 0.0, 2005.0, 1660.0);
+    for w in [window, hotkey] {
+        h.ws.report_window_place(w, shell(&large(), home, false));
+    }
+    let (opening, _) = h.window(1);
+    assert_eq!(h.ws.window_target(opening), None);
+    assert_eq!(h.ws.window_opening(opening), Some(WindowPlace::default()));
+    assert_eq!(h.ws.wait_for_target(opening), Some(WindowPlace::default()));
+    // A list of screens: the window goes home, the new window still opens, and the hotkey
+    // window is not a terminal window.
+    let home_place = WindowPlace {
+        state: WindowState::Normal,
+        frame: Some(home),
+        screen: Some(large()),
+    };
+    assert_eq!(
+        h.ws.set_screens(vec![large(), laptop()]),
+        [
+            (window, home_place.clone()),
+            (opening, WindowPlace::default())
+        ]
+    );
+    assert_eq!(h.ws.window_target(window), Some(home_place.clone()));
+    assert_eq!(h.ws.window_target(hotkey), None);
+    // While the target waits, a report changes nothing.
+    let moved = frame(0.0, 0.0, 1500.0, 846.0);
+    h.ws.report_window_place(window, shell(&large(), moved, false));
+    assert_eq!(h.ws.window_home(window), Some(home_place.clone()));
+    // The confirmation ends it.
+    h.ws.report_window_place(window, shell(&large(), moved, true));
+    assert_eq!(h.ws.window_target(window), None);
+    assert_eq!(h.ws.window_home(window), Some(home_place));
+    // Shown before the extension had the target: no target, so a report counts.
+    h.ws.cancel_window_target(opening);
+    assert_eq!(h.ws.window_target(opening), None);
+    h.ws.report_window_place(opening, shell(&laptop(), moved, false));
+    assert_eq!(
+        h.ws.window_home(opening).and_then(|home| home.screen),
+        Some(laptop())
+    );
+    // The extension is gone for good (case A5).
+    h.ws.forget_screens();
+    assert_eq!(h.ws.window_home(window).unwrap().screen, None);
+    assert_eq!(h.ws.window_home(window).unwrap().frame, Some(home));
 }

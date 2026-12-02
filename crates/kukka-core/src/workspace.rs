@@ -43,6 +43,7 @@ use crate::links::{self, Hit};
 use crate::session::{Error, Event, MouseOutcome, PasteOutcome, Result, Session};
 use crate::shortcuts::{self, ShortcutInfo};
 use crate::status::AttentionGroup;
+use crate::window_placement::{PlaceReport, WindowPlace, WindowPlaces, WindowScreen};
 
 /// What a notification is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -342,9 +343,8 @@ struct Window {
     layout: WindowLayout,
     font_size: f32,
     focused: bool,
-    /// Where the frontend last put it, for restoring.
-    frame: Option<WindowFrame>,
-    state: WindowState,
+    /// Where it belongs and where it was, for restoring, and the target it waits for.
+    places: WindowPlaces,
     /// Panes that type together ([`Workspace::set_broadcast`]).
     broadcast: Option<Broadcast>,
 }
@@ -358,14 +358,15 @@ impl Window {
             layout,
             font_size,
             focused: false,
-            frame: None,
-            state: WindowState::Normal,
+            places: WindowPlaces::default(),
             broadcast: None,
         }
     }
 }
 
-/// A window's position and size in the frontend's units (points), saved with the session.
+/// A window's position and size, saved with the session: in the frontend's units (points),
+/// or in logical pixels from the top left corner of the screen of its place
+/// ([`crate::window_placement::WindowPlace`]).
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WindowFrame {
     pub x: f64,
@@ -445,6 +446,8 @@ pub struct Workspace {
     quick_exit: std::time::Duration,
     /// The daemon that programs outlive the app in (`[restore] processes`).
     processes: processes::Processes,
+    /// The connected screens ([`Workspace::set_screens`]).
+    screens: Vec<WindowScreen>,
 }
 
 /// How a new pane's terminal starts.
@@ -506,6 +509,7 @@ impl Workspace {
             config_failure: None,
             watch_failure: None,
             quick_exit: ended::QUICK_EXIT,
+            screens: Vec::new(),
         };
         workspace.set_reported_warnings(&warnings);
         workspace.check_commands();
@@ -1064,29 +1068,106 @@ impl Workspace {
         Ok(Some(opened))
     }
 
-    /// Remember where a window is (call when it moves or resizes); saved with the session.
+    /// Remember where a window is (call when it moves or resizes); saved with the session as
+    /// the frame of its home place.
     pub fn set_window_frame(&mut self, window: WindowId, frame: WindowFrame) {
         if let Some(w) = self.window_mut(window) {
-            w.frame = Some(frame);
+            w.places.home.frame = Some(frame);
         }
     }
 
-    /// Where a window was: after [`Workspace::restore_session`], where to put it.
+    /// Where a window was: after [`Workspace::restore_session`], where to put it. The frame of
+    /// its home place.
     pub fn window_frame(&self, window: WindowId) -> Option<WindowFrame> {
-        self.window(window)?.frame
+        self.window(window)?.places.home.frame
     }
 
     /// Remember how a window is shown (call when it is maximized, made full screen or
     /// shown normally again); saved with the session. Its frame keeps the normal size.
     pub fn set_window_state(&mut self, window: WindowId, state: WindowState) {
         if let Some(w) = self.window_mut(window) {
-            w.state = state;
+            w.places.home.state = state;
         }
     }
 
     /// How a window was shown: after [`Workspace::restore_session`], how to show it.
     pub fn window_state(&self, window: WindowId) -> WindowState {
-        self.window(window).map_or(WindowState::Normal, |w| w.state)
+        self.window(window)
+            .map_or(WindowState::Normal, |w| w.places.home.state)
+    }
+
+    /// The place where a window belongs, saved with the session (`docs/core-api.md`, "Window
+    /// places").
+    pub fn window_home(&self, window: WindowId) -> Option<WindowPlace> {
+        Some(self.window(window)?.places.home.clone())
+    }
+
+    /// The latest place of a window while its home screen was not connected.
+    pub fn window_away(&self, window: WindowId) -> Option<WindowPlace> {
+        self.window(window)?.places.away.clone()
+    }
+
+    /// The connected screens, from the GNOME Shell extension (or, without one, the
+    /// toolkit's monitors). Returns each terminal window that waits for a target after it,
+    /// with that target: a window whose home screen is connected gets its home place (also
+    /// when it is there), a window that opens gets its opening on these screens, and every
+    /// other target is cancelled. A frontend that no extension places windows for ignores
+    /// the targets.
+    pub fn set_screens(&mut self, screens: Vec<WindowScreen>) -> Vec<(WindowId, WindowPlace)> {
+        self.screens = screens;
+        let hotkey = self.hotkey_window;
+        self.windows
+            .iter_mut()
+            .filter(|w| Some(w.id) != hotkey)
+            .filter_map(|w| Some((w.id, w.places.go_home(&self.screens)?.clone())))
+            .collect()
+    }
+
+    /// The extension is gone for good (it was not there in the run before): each saved place
+    /// forgets its screen, so each window keeps its size and state and follows the toolkit.
+    /// Call it before the restored windows open.
+    pub fn forget_screens(&mut self) {
+        for w in &mut self.windows {
+            w.places.forget_screens();
+        }
+    }
+
+    /// Where `window` opens on the connected screens: a place with a screen (its present
+    /// connector) at the frame's position on it, or a place without one, which opens on the
+    /// screen with the pointer, centred with a cascade, with the frame's size or the default
+    /// size (`window.columns` x `window.rows`) when there is no frame.
+    pub fn window_opening(&self, window: WindowId) -> Option<WindowPlace> {
+        Some(self.window(window)?.places.opening(&self.screens))
+    }
+
+    /// As [`Workspace::window_opening`], and the extension places `window` as it opens: the
+    /// window waits for its opening as its target until the extension confirms it,
+    /// [`Workspace::cancel_window_target`], or [`Workspace::set_screens`].
+    pub fn wait_for_target(&mut self, window: WindowId) -> Option<WindowPlace> {
+        let screens = &self.screens;
+        let w = self.windows.iter_mut().find(|w| w.id == window)?;
+        Some(w.places.wait_for_opening(screens))
+    }
+
+    /// `window` no longer waits for its target: it showed before the extension had it.
+    pub fn cancel_window_target(&mut self, window: WindowId) {
+        if let Some(w) = self.window_mut(window) {
+            w.places.cancel_target();
+        }
+    }
+
+    /// The target that `window` waits for: what the extension has to do with it.
+    pub fn window_target(&self, window: WindowId) -> Option<WindowPlace> {
+        self.window(window)?.places.target().cloned()
+    }
+
+    /// File a change of `window`: into its home place or its temporary place, or nowhere
+    /// while it waits for a target (`docs/core-api.md`, "Window places").
+    pub fn report_window_place(&mut self, window: WindowId, report: PlaceReport) {
+        let screens = &self.screens;
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == window) {
+            w.places.report(&report, screens);
+        }
     }
 
     pub fn windows(&self) -> Vec<WindowId> {

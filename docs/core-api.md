@@ -787,7 +787,8 @@ Which windows are saved:
   daemon, not after `end_programs_on_quit()`): its programs run on and come back, and
   `quit` asks only about the ones it ends.
 
-- `session.toml` holds the windows (normal frame, state, font size, active tab), their
+- `session.toml` holds the windows (the home place: normal frame, state and screen; the
+  temporary place; font size, active tab; see "Window places"), their
   tabs (title, zoom) and each tab's split tree in pre-order with every pane's directory
   (`working_directory()`), profile and focus. Restored panes start their profile's shell
   in that directory.
@@ -800,6 +801,87 @@ Which windows are saved:
 - A missing, unreadable or incompatible (other `version`) file restores nothing.
 - `Session::snapshot()` and `Session::spawn_restored(config, wakeup, snapshot)` do the same
   for a single session.
+
+### Window places
+
+Where kukka can place its windows (GNOME on Wayland with kukka's GNOME Shell extension), a
+terminal window has two saved places, each a `window_placement::WindowPlace` (a screen or
+none, the frame of the normal state, a state): its home place, where it belongs, and its
+temporary place, where it was while its home screen was not connected. With a screen
+(`WindowScreen`: connector, EDID vendor, product and serial, origin and size in the
+arrangement in logical pixels, scale), the position of the frame is from the top left
+corner of that screen. `set_window_frame`, `set_window_state`, `window_frame` and
+`window_state` read and write the home place: macOS and Windows use only them, so their
+home place never has a screen. The rules are pure functions in `window_placement`; the
+workspace keeps the places, the connected screens and the targets. No C ABI function yet
+(ADR 0010).
+
+```rust
+// the connected screens: from the extension after its greeting, after each change of the
+// monitors and after each change of a work area, also when the list is the same; without
+// it, the toolkit's monitors. Returns each window that waits for a target, with it.
+let targets: Vec<(WindowId, WindowPlace)> = ws.set_screens(screens);
+// at launch, when the extension was not there in the run before: before the windows open
+ws.forget_screens();
+// a window opens: where (size and state; screen and position for the extension)
+let place = ws.window_opening(window).unwrap();
+// ... or the extension places it: the same place, and the window waits for it as its target
+let place = ws.wait_for_target(window).unwrap();
+ws.cancel_window_target(window); // shown before the extension had the target
+let target = ws.window_target(window); // what the extension has to do with the window
+// a change of a window, from the extension or the toolkit
+ws.report_window_place(window, PlaceReport::Shell { connector, state, frame, placed });
+ws.report_window_place(window, PlaceReport::Size { width, height });
+ws.report_window_place(window, PlaceReport::State(state));
+let (home, away) = (ws.window_home(window), ws.window_away(window));
+```
+
+- Opening: the home place when its screen is connected, else the temporary place when its
+  screen is connected, else `WindowPlace::default()` (the default size in the normal
+  state, no screen). A home place without a screen (a new window, a file of an older
+  kukka, a window that was never placed) is the opening as it is: its size and state. A
+  place with a screen names the connected screen with its present connector, and the
+  window goes to the position of the frame on it. A place without a screen opens on the
+  screen with the pointer, centred with a cascade, with the size of its frame, or with
+  `window.columns` x `window.rows` when it has no frame. Each frame is fitted into the
+  work area of its screen.
+- Targets live in the core, one at most for each window; a frontend reads them with
+  `window_target` and does not keep its own. `wait_for_target` adds one (the opening of a
+  window that the extension places), `set_screens` replaces or cancels each one, and a
+  report with `placed` (the extension's confirmation) or `cancel_window_target` ends one.
+  At a list of screens, a window that waits for its opening gets the opening on the new
+  screens; every other terminal window gets its home place when its home screen is
+  connected (also when it is there already: the extension confirms at once) and no target
+  when it is not. The hotkey window never gets one. A frontend that has no extension
+  ignores the targets that `set_screens` returns: only reports of the extension look at
+  them.
+- `report_window_place` files a report. A report of the toolkit (`Size`, `State`) changes
+  only a home place without a screen, and a size keeps the position. A report of the
+  extension (`Shell`: the connector of the window's screen, its state, the frame in the
+  normal state from the top left corner of that screen; a window that GNOME tiled is
+  `Normal` with no frame) follows the first rule that applies:
+  1. The window waits for a target and the report is not its confirmation: nothing.
+  2. A confirmation, and the home screen is connected: nothing. A frame that the extension
+     made smaller to fit a work area never becomes the home place.
+  3. A confirmation, and the home screen is not connected: the temporary place.
+  4. The home place has no screen: the home place.
+  5. The home screen is connected: the home place, also on another screen, which is the
+     home screen from then on.
+  6. The home screen is not connected: the temporary place.
+
+  A report on a connector that is not in the last list changes no place; a confirmation
+  still ends the target. A report without a frame keeps the frame of the place.
+- A screen is connected when `window_placement::find_screen` finds it in the last list:
+  the screens with the same EDID vendor and product (any connector), or without them the
+  same connector and size; of several equal monitors the one with the same serial, the
+  same origin, the same connector, or the first.
+- `window_placement::fit` and `window_placement::centred` (with a cascade of
+  `CASCADE_STEP`) are the two rules that need the work area, which only the extension
+  knows. The extension has a JavaScript copy, checked against the shared cases in
+  `crates/kukka-core/src/window_placement/cases.json`.
+- In `session.toml` the home screen is `[windows.screen]` and the temporary place is
+  `[windows.away]` with its own `frame` and `screen`. An older kukka ignores the two tables
+  and restores the size and the state of the home place.
 
 ### Programs that outlive the app
 

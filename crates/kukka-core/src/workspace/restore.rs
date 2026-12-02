@@ -12,6 +12,7 @@ use super::{PaneStart, SpawnOptions, Window, WindowFrame, WindowState, Workspace
 use crate::action::{Action, Direction, Platform};
 use crate::layout::{Axis, Node, PaneId, Pinned, SplitId, Tab, WindowId, WindowLayout};
 use crate::session::Result;
+use crate::window_placement::{WindowPlace, WindowPlaces, WindowScreen, is_normal};
 use kukka_vt::GridSize;
 
 const STATE_FILE: &str = "session.toml";
@@ -28,6 +29,8 @@ pub struct SavedSession {
     pub windows: Vec<SavedWindow>,
 }
 
+/// A saved window. `state`, `frame` and `screen` are its home place: an older kukka, which
+/// does not know `screen` and `away`, reads the state and the frame of the home place.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedWindow {
     pub active_tab: usize,
@@ -36,6 +39,12 @@ pub struct SavedWindow {
     pub state: WindowState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<WindowFrame>,
+    /// The home screen; with it, the position of `frame` is from its top left corner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen: Option<WindowScreen>,
+    /// The temporary place: where the window was while its home screen was not connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away: Option<WindowPlace>,
     /// The pane shown in every tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<SavedPinned>,
@@ -406,11 +415,14 @@ impl Workspace {
         if tabs.is_empty() {
             return None;
         }
+        let places = &window.places;
         Some(SavedWindow {
             active_tab: active_tab.min(tabs.len() - 1),
             font_size: window.font_size,
-            state: window.state,
-            frame: window.frame,
+            state: places.home.state,
+            frame: places.home.frame,
+            screen: places.home.screen.clone(),
+            away: places.away.clone(),
             pinned,
             tabs,
         })
@@ -551,9 +563,13 @@ impl Workspace {
                     });
                 }
             }
-            self.windows.push(Window {
-                frame: window.frame,
+            let home = WindowPlace {
                 state: window.state,
+                frame: window.frame,
+                screen: window.screen,
+            };
+            self.windows.push(Window {
+                places: WindowPlaces::new(home, window.away),
                 ..Window::new(id, layout, window.font_size)
             });
             self.sync_broadcast(id);
@@ -651,10 +667,6 @@ fn save_tree(
     }
 }
 
-fn is_normal(state: &WindowState) -> bool {
-    *state == WindowState::Normal
-}
-
 /// A file name this module wrote, not a path somewhere else.
 /// Remove the snapshot files in `dir` that `keep` does not want.
 fn remove_snapshots(dir: &Path, keep: impl Fn(&str) -> bool) -> io::Result<()> {
@@ -742,6 +754,19 @@ mod tests {
                     y: 20.0,
                     width: 800.0,
                     height: 600.0,
+                }),
+                screen: Some(WindowScreen {
+                    connector: "DP-6".into(),
+                    scale: 2.0,
+                    ..WindowScreen::default()
+                }),
+                away: Some(WindowPlace {
+                    state: WindowState::Fullscreen,
+                    frame: None,
+                    screen: Some(WindowScreen {
+                        connector: "eDP-1".into(),
+                        ..WindowScreen::default()
+                    }),
                 }),
                 pinned: Some(SavedPinned {
                     edge: "down".into(),
