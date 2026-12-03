@@ -36,8 +36,8 @@ On Linux the desktop limits some options; the settings window says so on each ro
 GNOME on Wayland, GNOME chooses where the window opens and on which screen: `position` sets \
 only its shape (wide, tall, centred or full screen), and `screen`, `animation_ms` and \
 `all_workspaces` have no effect, unless kukka's GNOME Shell extension is installed \
-(Settings > Hotkey Window): then all of them work, but there is no slide: GNOME animates \
-the window, and `animation_ms = 0` turns that off. On KDE Plasma, Sway \
+(Preferences > Appearance > GNOME Shell): then all of them work, but there is no slide: \
+GNOME animates the window, and `animation_ms = 0` turns that off. On KDE Plasma, Sway \
 and Hyprland, `pointer` and `focused` both let the desktop choose the screen, and the window \
 is on every workspace. On X11 every option works. Details: \
 [linux.md](linux.md#quick-terminal-and-global-hotkey).",

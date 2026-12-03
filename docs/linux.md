@@ -496,8 +496,9 @@ of the core), also not on "Other" or in search.
   (`set_default_size`, `maximize()`, `fullscreen()`, or `fullscreen_on_monitor()` for a
   place on a screen that GDK has) before it is presented (X11 maps it at once); with no
   size GTK takes the natural size, the grid of `window.columns` x `window.rows` in each
-  pane. The desktop chooses the screen and the position (Wayland gives a client neither),
-  or the extension moves the window. Window size changes (`default-width`/
+  pane. The desktop chooses the screen and the position (Wayland gives a client neither);
+  on GNOME on Wayland the extension moves each window to its place (its target, see
+  "GNOME Shell extension"). Window size changes (`default-width`/
   `default-height`, which GTK does not change while the window is maximized, full screen or
   tiled) go to `report_window_place` as `PlaceReport::Size`, `maximized` and `fullscreened`
   as `PlaceReport::State`: the core files them only into a place with no screen. `shutdown`
@@ -1054,9 +1055,12 @@ and placement, with different support on each desktop.
    `animation_ms` and `all_workspaces` add one sentence that says what GNOME does instead
    (`Desktop::note`); while the extension is active, only `animation_ms` has a note:
    "GNOME animates it unless it is Off."
-6. **GNOME Shell extension "kukka Hotkey Window"** (`apps/linux/gnome-shell-extension/`,
-   UUID `hotkey-window@kukka.dev`; kukka's side in `src/ui/gnome_extension.rs`). It runs
-   in GNOME Shell, which can move a window, and puts the hotkey window where `[hotkey]` says.
+6. **GNOME Shell extension "Kukka Terminal Extensions"** (`apps/linux/gnome-shell-extension/`:
+   `extension.js`, `windows.js` for the terminal windows, `frame.js`; UUID
+   `terminal-extensions@kukka.dev`; kukka's side in `src/ui/gnome_extension.rs`). It runs
+   in GNOME Shell, which can move a window: it puts the hotkey window where `[hotkey]`
+   says, and each terminal window at the place that the core gives it (its home place, ADR
+   0022).
 
    **Only GNOME on Wayland**: `Desktop::uses_extension` (`src/ui/quick.rs`, unit-tested
    for GNOME, KDE, Sway, Hyprland, GNOME on X11 and an unknown Wayland desktop) is true for
@@ -1066,46 +1070,48 @@ and placement, with different support on each desktop.
    binary (`include_str!`) until the user selects Install. `metadata.json` lists GNOME Shell
    versions only. The extension stays idle where kukka serves no object (GNOME on X11).
 
-   **D-Bus contract.** kukka is the service on its own name `dev.kukka.Kukka` (no new
+   **D-Bus contract 3.** kukka is the service on its own name `dev.kukka.Kukka` (no new
    Flatpak permission: the D-Bus proxy of Flatpak lets any peer outside the sandbox call
    methods of the app and lets the app send signals, `flatpak-proxy.c` of xdg-dbus-proxy,
-   lines 85 to 105 and 2999 to 3028, main branch). Object `/dev/kukka/Kukka/QuickTerminal`, interface
-   `dev.kukka.Kukka.QuickTerminal`:
+   lines 85 to 105 and 2999 to 3028, main branch). Object `/dev/kukka/Kukka/ShellExtension`,
+   interface `dev.kukka.Kukka.ShellExtension`:
 
    | Member | Direction | Content |
    |---|---|---|
-   | Property `Version` | read | `u`, 2: the contract |
-   | Method `GetPlacement` | extension to kukka | `a{sv}`: `window` (`s`, the GTK window object path of the hotkey window, empty when there is none), `position` (`s`), `screen` (`s`), `height` and `width` (each `a{sv}` with `share` (`d`, a share of the work area) or `pixels` (`d`, the logical pixels of its rows or columns)), `animation_ms` (`u`), `all_workspaces` (`b`) |
-   | Signal `PlacementChanged` | kukka to extension | the same `a{sv}`, when it changes; kukka sends it once when it serves the object |
-   | Method `Hello` | extension to kukka | `a{sv}`: `version` (`u`, the extension), `contract` (`u`, the `Version` that it reads; an extension of contract 1 does not send it), `shell` (`s`, the GNOME Shell version) |
+   | Property `Version` | read | `u`, 3: the contract |
+   | Method `Hello` | extension to kukka | `a{sv}`: `version` (`u`, the extension), `contract` (`u`, the `Version` that it reads), `shell` (`s`, the GNOME Shell version) |
    | Method `Goodbye` | extension to kukka | none |
+   | Method `Screens` | extension to kukka | `aa{sv}`, one for each connected screen (a logical monitor of `GetCurrentState`): `connector`, `vendor`, `product`, `serial` (`s`), `x`, `y` (`d`, its origin in the arrangement), `width`, `height` (`d`), `scale` (`d`), `primary` (`b`); all lengths in logical pixels. Sent after `Hello`, and after each change of the monitors or of a work area, also when the list is the same |
+   | Method `GetHotkey` | extension to kukka | `a{sv}`: `window` (`s`, the GTK window object path of the hotkey window, empty when there is none), `position` (`s`), `screen` (`s`), `height` and `width` (each `a{sv}` with `share` (`d`, a share of the work area) or `pixels` (`d`, the logical pixels of its rows or columns)), `animation_ms` (`u`), `all_workspaces` (`b`) |
+   | Signal `HotkeyChanged` | kukka to extension | the same `a{sv}`, when it changes; kukka sends it once when it serves the object |
+   | Method `GetWindows` | extension to kukka | `(u aa{sv})`: the serial of the list, and for each terminal window `window` (`s`, its GTK window object path) and, while it waits for a place, `target` (`a{sv}`, below) |
+   | Signal `WindowsChanged` | kukka to extension | `u`, the new serial: a target came, changed or went |
+   | Method `Applied` | extension to kukka | `u`: the serial of the list that the extension has now |
+   | Method `WindowFrame` | extension to kukka | `a{sv}`: `window` (`s`), `screen` (`s`, a connector), `state` (`s`: `normal`, `maximized`, `fullscreen`, or `other` for a window that GNOME tiled), with `normal` also `x`, `y`, `width`, `height` (`d`, logical pixels from the corner of the screen), and `placed` (`b`: the confirmation of a target) |
 
-   The extension watches the name (never with auto start), reads `Version`, says `Hello`
-   and reads the placement. kukka owns its name a moment before it serves the object: an
-   extension that asked too early asks again on the first `PlacementChanged`. kukka knows
-   that the extension is active between `Hello` and `Goodbye`, or until the sender leaves
-   the bus. A new key in the `a{sv}` needs no new `Version`; a change that an old extension
-   cannot use does, and the preferences then offer Update (the extension's `VERSION` is
-   older than kukka's, or its files differ). The constants in `extension.js` and
-   `gnome_extension.rs` are checked against each other by a unit test.
+   A `target` has `state` (`normal`, `maximized` or `fullscreen`), and `screen` (a
+   connector of the last `Screens`; absent: the screen with the pointer), `x` and `y`
+   (logical pixels from the corner of the screen; absent: centred in the work area, one
+   step of 32 pixels down and to the right while another terminal window has its corner
+   there), `width` and `height` (logical pixels; absent: the size that the window has).
+   The extension does not read the frame of a target that is not `normal`; a full screen
+   target at the opening has only `state`, as kukka asks GTK for full screen on its
+   monitor.
 
-   **Contract 2** (a height and a width in place of the one percentage of contract 1). An
-   extension of contract 1 that a user installed earlier keeps running with a new kukka
-   until the user selects Update and logs in again: it reads `Version` 2, says `Hello`
-   (version 1, no `contract`), then reads no placement and moves no window. kukka counts
-   only an extension of its own contract as active (`gnome_extension::active`): so kukka
-   sets the size, GNOME places the window, the notes of the rows say so, and the extension
-   row offers Update (the installed files differ). The new extension sends its `contract`
-   in `Hello`.
+   The extension watches the name (never with auto start), reads `Version`, says `Hello`,
+   sends `Screens` and reads `GetHotkey` and `GetWindows`. kukka serves the object in
+   `dbus_register`, before it asks for its bus name, so an extension that sees the name
+   finds the object; `startup` removes it on GNOME on X11. An extension that asked too
+   early (a remote error, which it does not log) greets at the first signal. kukka knows
+   that the extension is active between a `Hello` with `contract` 3 and `Goodbye`, or until
+   the sender leaves the bus. A new key in an `a{sv}` needs no new `Version`; a change that
+   an old extension cannot use does, and the preferences then offer Update (the
+   extension's `VERSION` is older than kukka's, or its files differ). The constants in
+   `extension.js` and `gnome_extension.rs` are checked against each other by a unit test.
+   The extension of an older kukka (contracts 1 and 2, another UUID and another object)
+   finds no object and does nothing, also next to this one (preset `extension-two`);
+   `just ext-uninstall <uuid>` removes it (ADR 0022 names its UUID).
 
-   **Contract 3** (issue #35, in progress: the extension will place the terminal windows
-   too). kukka also serves `/dev/kukka/Kukka/ShellExtension`, interface
-   `dev.kukka.Kukka.ShellExtension`, `Version` 3, with `Hello`, `Goodbye`, `Screens`,
-   `GetHotkey` and `HotkeyChanged` (the `a{sv}` of `GetPlacement`), `GetWindows` (a serial
-   and each terminal window with its target), `WindowsChanged`, `Applied` and
-   `WindowFrame`.
-   It serves this object in `dbus_register`, before it asks for its bus name, so an
-   extension that sees the name finds the object; `startup` removes it on GNOME on X11.
    kukka ignores a `Hello` without `contract` 3, and takes `Screens`, `Applied` and
    `WindowFrame` only from the sender of the last valid `Hello`. It checks `Screens` (at
    most 16 screens; each `connector` there, not empty and unique; each text at most 128
@@ -1154,13 +1160,15 @@ and placement, with different support on each desktop.
    `window-created` at once, before the properties; they come with
    `notify::gtk-window-object-path` (`src/core/window.c` lines 7274 to 7310). The
    extension accepts a window only when the three values are the ones of the kukka that
-   owns `dev.kukka.Kukka` and of the placement's `window`. It then: chooses the monitor
-   (`screen`: pointer, the monitor of the focus window, or primary), computes the frame in
+   owns `dev.kukka.Kukka`, and the path is the `window` of `GetHotkey` (the hotkey window)
+   or a path of the last `GetWindows` (a terminal window, below). Each other window of
+   kukka, such as Preferences, is never touched. For the hotkey window it then: chooses
+   the monitor (`screen`: pointer, the monitor of the focus window, or primary), computes the frame in
    the monitor's work area with `frame.js` (the core's rule, see below), moves the window
    to that monitor and its frame, keeps it above, sticks or unsticks it
    (`all_workspaces`), and at map places it again and gives it the focus
    (`Main.activateWindow`). In full screen it only chooses the monitor; kukka asks for the
-   state. It places the window again on `PlacementChanged`, when the monitors or work
+   state. It places the window again on `HotkeyChanged`, when the monitors or work
    areas change, and when the window leaves full screen. The first visible frame is at
    the right place: the extension moves the window in the `map` signal, before GNOME
    draws it. Its size is kukka's own guess (the share of the whole screen) for one round
@@ -1200,6 +1208,59 @@ and placement, with different support on each desktop.
    monitor (all but Full Screen and Screen "Pointer"); now none, and with 150 GNOME's open
    animation runs on the target monitor.
 
+   **A terminal window** (`windows.js`, one `Win` for each window of the list; spikes S1
+   to S10 of issue #35). A target that comes before the window shows is its opening:
+   `maximized` with a `screen` moves the window with `move_to_monitor` before its first
+   buffer (a window with no size has an unconstrained frame of 0x0, so Mutter plays no move
+   effect: it is maximized there from its first frame, with GNOME's open animation);
+   `fullscreen` moves nothing (kukka asked GTK for the monitor). For `normal`, at the first
+   size (`size-changed` of the first buffer, before the map) the extension computes the
+   frame in the work area of the target's screen, or of the screen with the pointer: `fit`
+   of the saved position, or `centred`. GTK made the size fit the screen where Mutter
+   created the window, and Mutter maximizes a window that covers more than 80 % of a work
+   area (`auto-maximize`). When the size is not that of the frame, when GNOME will
+   maximize the window, or when the target has no size on a screen with a fractional scale
+   (GTK draws the first buffers at another scale), the window is invisible when it shows:
+   GNOME skips its open animation, and the actor has the opacity 0 from the map. At the
+   map the extension undoes a maximize (a skipped effect first, else GNOME shows a copy of
+   the maximized frame), moves the window with its present size, then asks for the frame.
+   When GTK takes an older configure after that (GNOME 50: the maximized one), Mutter
+   moves the window back, and the extension corrects again from an idle source, at most 3
+   times. The window shows when its frame has stayed at the target for 100 ms, at the
+   latest 500 ms after the map. Mutter 49 and 50 maximize in an idle source after the
+   placement, so the extension undoes one maximize until the first idle source of low
+   priority after the map, and confirms after it. In the physical layout a window that
+   opens on a screen with another scale stays invisible until GTK has drawn it at that
+   scale, at most 500 ms.
+
+   A target for a window that shows (T1, or one that came after the limit of the gate)
+   moves nothing when the window is at the target (`normal`: its frame; `maximized` or
+   `fullscreen`: that state on the target's screen; tiled by GNOME, state `other`: on that
+   screen), when the screen is not there, or when the user has the window in a grab (its
+   drop place is then a report). Else the extension ends a maximized or full screen state,
+   moves the window with its present size to the target's screen (`move_frame`), asks for
+   the frame (`move_resize_frame`), and makes the state of the target, each step with a
+   skipped effect, so GNOME plays no size change animation. With `user_op` true the screen
+   becomes the preferred screen of Mutter, which then does not move the window back at the
+   next change of the monitors; `move_to_monitor` leaves the old screen preferred for a
+   window whose size changes, and plays a copy of the size change animation (spike S8).
+   The window is not hidden: the move is one jump, and one frame
+   can show the window at the target position with its old size. The extension confirms
+   (`placed`) when the window has stayed at the target for 100 ms, places it again when
+   GNOME moved it back (at most 3 times: GNOME 46 moves a window back when GTK takes a
+   configure of before the move), and confirms at the latest 500 ms after the target.
+
+   **Reports.** The extension sends the `WindowFrame` of a terminal window from an idle
+   source after a change of its position, size or state, never in the handler of the
+   change, and at once at the end of a grab. While a target is in work it sends only the
+   confirmation, and it sends no report that is equal to the last one of that window. At
+   `monitors-changed` and `workareas-changed` it holds the reports, reads
+   `GetCurrentState` (asynchronous, a timeout of 1 s, asked again at most 3 times: a busy
+   shell at its start answers late), sends `Screens`, and then the reports: Mutter moves
+   the windows before it sends these signals, so kukka gets the new list before the move
+   that GNOME made. The lengths are logical pixels from the corner of the screen: in the
+   physical layout the extension divides by the scale of the monitor.
+
    **Animation off.** With `animation_ms = 0` the extension calls
    `Main.wm.skipNextEffect(actor)` (`window.get_compositor_private()`): the window manager
    puts the actor in `_skippedActors`, and its next effect (open, close, size change)
@@ -1233,31 +1294,35 @@ and placement, with different support on each desktop.
    kukka takes the scale of the window's surface on it (`quick::screen_scale`); at the first
    show on such a monitor the size is right one round trip after the window maps. Preset
    `hotkey-size-scale`: the logical and the physical layout at scale 2.
-   `frame.js` is a copy for the extension: `gjs -m
+   `frame.js` is a copy for the extension, also of the core's `fit` and `centred`
+   (`kukka_core::window_placement`) for the terminal windows: `gjs -m
    apps/linux/gnome-shell-extension/test-frame.js` checks it against
-   `crates/kukka-core/src/hotkey_frame/cases.json`, the table of the core test. The macOS
+   `crates/kukka-core/src/hotkey_frame/cases.json` and
+   `crates/kukka-core/src/window_placement/cases.json`, the tables of the core tests. The macOS
    frontend (`HotkeyGeometry`) still has the rule of one share in Swift: it does not read
    `height` and `width` yet.
 
    **Safety in GNOME Shell.** No synchronous D-Bus call, no change of GNOME Shell code;
-   one timer only (the 500 ms limit of a hidden window, see **The screen**), which it
-   removes when the window shows or goes and in `disable()`; each signal and reply handler
-   catches and logs its errors (a cancelled call is no error); nothing is made before
-   `enable()`; `disable()` sends `Goodbye`, cancels the pending calls, removes the name
-   watch and each signal, and shows a hidden window again. GNOME disables extensions on
-   the lock screen; enable after disable works any number of times (preset
-   `extension-gnome`).
+   its timers and idle sources (the 500 ms limit of a hidden window and of a target, the
+   check after 100 ms, a correction, the reports) are removed when the window shows or goes
+   and in `disable()`: each terminal window keeps the ids of its own; each signal, reply
+   and source handler catches and logs its errors (a cancelled call is no error); nothing
+   is made before `enable()`; `disable()` sends `Goodbye`, cancels the pending calls,
+   removes the name watch and each signal, and shows each hidden window again. GNOME
+   disables extensions on the lock screen; enable after disable works any number of
+   times (preset `extension-gnome`).
 
-   **Install, update, turn on, remove** run only after a click in Preferences > Hotkey
-   Window, on a worker thread, through the host's programs (`flatpak-spawn --host env
-   PATH=/usr/bin:/bin...`, as `gnome_keys.rs`): `sh` writes the three files to
-   `${XDG_DATA_HOME:-~/.local/share}/gnome-shell/extensions/hotkey-window@kukka.dev/` (each
+   **Install, update, turn on, remove** run only after a click in Preferences >
+   Appearance, on a worker thread, through the host's programs (`flatpak-spawn --host env
+   PATH=/usr/bin:/bin...`, as `gnome_keys.rs`): `sh` writes the four files to
+   `${XDG_DATA_HOME:-~/.local/share}/gnome-shell/extensions/terminal-extensions@kukka.dev/` (each
    through a temporary file), and `gsettings` adds the UUID to `org.gnome.shell
    enabled-extensions` (and takes it from `disabled-extensions`); Remove takes it from the
    list and deletes that directory. Without kukka, `just ext-uninstall`
    (`scripts/gnome-extension-uninstall.sh`) takes the UUID from both lists and deletes the
-   directory (preset `ext-uninstall`). GNOME Shell reads the extension directories only at
-   its start (gnome-shell 46.0 `js/ui/extensionSystem.js` lines 729 to 792), so on Wayland
+   directory (preset `ext-uninstall`); `just ext-uninstall <uuid>` does it for another
+   UUID, such as that of the extension of an older kukka. GNOME Shell reads the extension
+   directories only at its start (gnome-shell 46.0 `js/ui/extensionSystem.js` lines 729 to 792), so on Wayland
    a new or updated extension starts at the next login; `gnome-extensions enable` cannot
    turn on an extension that the running shell does not know (`EnableExtension` returns
    false, `extensionSystem.js` lines 275 to 293). A loaded extension turns on at once when
@@ -1266,14 +1331,22 @@ and placement, with different support on each desktop.
    files (compared with the files in the binary); kukka writes nothing at start or at a
    config reload.
 
-   **The row** "GNOME Shell Extension" (Preferences > Hotkey Window, own group under the
-   shortcut status) shows on GNOME on Wayland while the Status row says "Active" (the
-   hotkey window is enabled; `hotkey::is_active`). `gnome_extension::row_state` (unit
-   tested) gives its text and button: not installed (Install), installed but not loaded
-   ("Log out and log in again to start the extension.", Remove), turned off (Turn On),
-   active ("The extension places the window.", Remove), older files or an older running
-   extension (Update), a GNOME version that is not in `metadata.json`, or GNOME with all
-   extensions turned off (no button), an error of GNOME or of the check (Install).
+   **The row** "GNOME Shell Extension" (Preferences > Appearance, group "GNOME Shell"
+   after the group "Window") shows on GNOME on Wayland, also while the hotkey window is
+   off. `gnome_extension::row_state` (unit tested) gives its text and button: not
+   installed ("GNOME chooses the screen and the place of each window. With the kukka
+   extension for GNOME Shell, a window comes back where it was, and the hotkey window
+   opens at the screen edge.", Install), installed but not loaded ("Log out and log in
+   again to start the extension.", Remove), turned off (Turn On), active ("The extension
+   places the windows of kukka.", Remove), older files or an older running extension
+   (Update), a GNOME version that is not in `metadata.json`, or GNOME with all extensions
+   turned off (no button), an error of GNOME or of the check (Install). While the hotkey
+   window is enabled and the extension is not active, the Hotkey Window page has a row
+   "GNOME Shell Extension" ("It puts this window at the screen edge. Find it on the
+   Appearance page.") with a button Show that opens the Appearance page at the row; it has
+   no Install button. The row "Restored windows" (page Other) has a note without the
+   active extension: "GNOME chooses the screen and the place without the kukka
+   extension." (elsewhere: "The desktop chooses the place.").
 
    **A new GNOME release** (each six months): run `COMPOSITOR=gnome
    KUKKA_GNOME_EXTENSION=on just linux screenshot extension-gnome` with the new GNOME Shell in
@@ -1286,20 +1359,39 @@ and placement, with different support on each desktop.
    `_unstick` (4985, 4998), `_make_above` (3275), `_is_above` (7603, checks only),
    `_is_fullscreen` (2802), `_get_monitor` (3639), `_move_to_monitor` (4142),
    `_get_work_area_for_monitor` (5921), `_move_resize_frame` (4113), `_move_frame` (4023),
-   `_get_frame_rect` (4486), the signals
+   `_get_frame_rect` (4486), for the terminal windows also `_maximize` (2715), `_unmaximize`
+   (3147), `_make_fullscreen` (3335), `_unmake_fullscreen` (3363),
+   `_get_work_area_current_monitor` (5905), the properties `maximized-horizontally` and
+   `maximized-vertically` (496, 500); the signals
    `unmanaged` (640), `unmanaging` (632), `notify::fullscreen` (492),
    `notify::gtk-window-object-path` (562), `position-changed` (659) and `size-changed`
    (692), `meta_window_get_compositor_private`; `meta_display_get_primary_monitor`, `_get_current_monitor`,
-   `_get_monitor_geometry`, the property `focus-window` (`src/core/display.c` lines 3356,
-   3313, 3382, 2619), the signals `window-created` (362) and `workareas-changed` (557);
-   GNOME Shell `global.window_manager` signal `map` (`src/shell-wm.c` line 97),
-   `Main.activateWindow` (`js/ui/main.js` line 821), `Main.wm.skipNextEffect`
+   `_get_monitor_geometry`, `_get_monitor_scale`, the property `focus-window`
+   (`src/core/display.c` lines 3356, 3313, 3382, 3415, 2619), the signals `window-created`
+   (362), `grab-op-begin` (387), `grab-op-end` (397) and `workareas-changed` (557);
+   `meta_prefs_get_auto_maximize` (`src/core/prefs.c` line 2104, called only when it
+   exists); `meta_backend_get_monitor_manager` (`src/backends/meta-backend.c` line 1347)
+   and `meta_monitor_manager_get_monitor_for_connector`
+   (`src/backends/meta-monitor-manager.c` line 3911); the property `meta-window` of
+   `MetaWindowActor` (`src/compositor/meta-window-actor.c` line 217); the D-Bus method
+   `org.gnome.Mutter.DisplayConfig.GetCurrentState`
+   (`data/dbus-interfaces/org.gnome.Mutter.DisplayConfig.xml` line 434: the connector,
+   vendor, product and serial of each monitor, each logical monitor, and `layout-mode`).
+   Mutter 49 changed `maximize` and `unmaximize` (no flags; `set_unmaximize_flags` is new,
+   49.0 `src/meta/window.h` lines 289 to 292 and 457 to 461) and maximizes a new window in
+   an idle source after the placement (49.0 and 50.0 `src/core/place.c` line 1099): the
+   extension checks for `set_unmaximize_flags` and has code for the two forms. GNOME Shell
+   `global.window_manager` signals `map` and `size-change` (`src/shell-wm.c` lines 97,
+   89), `global.backend` and `global.get_window_actors()` (`src/shell-global.c` lines 575,
+   873), `Main.activateWindow` (`js/ui/main.js` line 821), `Main.wm.skipNextEffect`
    (`js/ui/windowManager.js` line 1091), `Main.layoutManager`
    `monitors-changed` (`js/ui/layout.js` line 197), `Config.PACKAGE_VERSION`, the
    `Extension` class (`js/extensions/extension.js` line 7); Gio `bus_watch_name`,
-   `DBus.session.call` and `signal_subscribe`; GLib `timeout_add` and `source_remove`; the
-   Clutter property `opacity` of the window actor. Each of them is also in the 47.0, 48.0 and
-   49.0 sources, and the harness runs 50.6.
+   `DBus.session.call` and `signal_subscribe`; GLib `timeout_add`, `idle_add` and
+   `source_remove`; the Clutter property `opacity` of the window actor. The functions of
+   the hotkey window are also in the 47.0, 48.0 and 49.0 sources; the harness runs 46.0
+   and 50.6 (47 to 49 for the terminal windows: source reading only, issue #35). Run the
+   presets of the terminal windows (`window-place-*`, below) on the new release too.
 
    **Tests**: unit tests (decision, notes, row states, `a{sv}`, the versions of both
    sides, the frame table); `test-frame.js` with gjs; presets on headless GNOME Shell 50
@@ -1318,11 +1410,19 @@ and placement, with different support on each desktop.
    a narrow primary screen `kukkaPrimary` of `docker/gnome-shell-test.js` changes the
    primary monitor, as Mutter makes the monitor with the most pixels primary), and
    `extension-scale` with `on` at monitor scale 1, 1.5
-   and 2 as `quick-scale`), each of them also against GNOME Shell 46 of Ubuntu 24.04 with
+   and 2 as `quick-scale`; the terminal windows: `window-place-new`, `-restore`, `-state`,
+   `-many`, `-away`, `-default`, `-layout`, `-move`, `-workarea`, `-disconnect`,
+   `-connect`, `-back` and `-gone`, each with `on` and three screens
+   (`KUKKA_MONITORS="3200x2000 1500x900 800x1280"` at the scales 2, 1.5 and 1, as the
+   screens of issue #35; a `.steps2` relaunches kukka, a `.before` changes the session file
+   or moves the pointer before it; also with `KUKKA_LAYOUT=physical` on GNOME 46)), each of
+   them also against GNOME Shell 46 of Ubuntu 24.04 with
    `just linux screenshot-gnome46 <preset>` (`scripts/gnome46.sh`; it takes `KUKKA_MONITORS`, but not
-   `KUKKA_SCALE`: GNOME 46 has no `gdctl`), and `extension-absent` on Sway with `KUKKA_DESKTOP=KDE` and on X11 with
-   `KUKKA_DESKTOP=GNOME`. The CI screenshot step (`step_screenshots` in
-   `scripts/ci/linux.sh`) runs each of them with its variables. Each GNOME preset ends with
+   `KUKKA_SCALE`: GNOME 46 has no `gdctl`), `extension-absent` and `window-place-absent`
+   on Sway with `KUKKA_DESKTOP=KDE` and on X11 with `KUKKA_DESKTOP=GNOME`, and
+   `extension-two` (not in CI: its header says how to take the files of the extension of
+   an older kukka from the repository) with the two extensions on. The CI screenshot step
+   (`step_screenshots` in `scripts/ci/linux.sh`) runs each of them with its variables. Each GNOME preset ends with
    a check that the log of GNOME Shell has no "JS ERROR" and no line of the extension. The
    preferences search finds the row only while it shows. `quick`, `quick-x11` and
    `quick-gnome` check kukka's own slide with `quick-slide` (none with 0, and none on
@@ -1745,6 +1845,14 @@ COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-
                                              # KUKKA_DESKTOP=KDE, COMPOSITOR=x11
                                              # KUKKA_DESKTOP=GNOME); just linux screenshot-gnome46
                                              # <preset> runs them on GNOME Shell 46
+COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS="3200x2000 1500x900 800x1280" scripts/linux.sh screenshot window-place-restore
+                                             # the extension places a terminal window: a
+                                             # restored one at its home place from its first
+                                             # frame; also each window-place-* preset of
+                                             # "GNOME Shell extension" (Tests), on GNOME
+                                             # Shell 46 also with KUKKA_LAYOUT=physical, and
+                                             # extension-two (the extension of an older kukka
+                                             # next to it; its header says how; not in CI)
 COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot ext-uninstall
                                              # just ext-uninstall: the UUID out of the two
                                              # lists, the directory gone, the shell turns the
@@ -1766,10 +1874,9 @@ COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot hotkey-siz
                                              # other screen), hotkey-size-x11 (COMPOSITOR=x11),
                                              # hotkey-size-sway (COMPOSITOR=sway),
                                              # hotkey-size-scale (scale 2, also with
-                                             # KUKKA_LAYOUT=physical), hotkey-profile-times
+                                             # KUKKA_LAYOUT=physical) and hotkey-profile-times
                                              # (COMPOSITOR=x11: no times in the hotkey window
-                                             # through its profile) and extension-old (an
-                                             # extension of contract 1; not in CI)
+                                             # through its profile)
 scripts/linux.sh screenshot quick-quit       # dock Quit with the quick terminal shown; also
                                              # quick-sigterm, quick-last (last normal window
                                              # closed, then app.quit): never saved
@@ -1921,7 +2028,7 @@ address is in `$XDG_RUNTIME_DIR/mutter-bus`; no capture of the whole output), or
 `COMPOSITOR=gnome` headless GNOME Shell (Mutter with the top bar and its work area, with
 its animations (`--force-animations`: it turns them off with software rendering); the app
 runs on the shell's session bus, as on a GNOME desktop; `KUKKA_GNOME_EXTENSION=on` or `off`
-installs kukka's GNOME Shell extension in the container before the shell starts (`KUKKA_GNOME_EXTENSION_FROM` takes its files from another directory of the repository, such as an older version for `extension-old`); `KUKKA_MONITORS` default `1600x1000 1280x800`, and
+installs kukka's GNOME Shell extension in the container before the shell starts (`KUKKA_GNOME_EXTENSION_FROM` takes the files from other directories of the repository, separated by spaces, one extension each, such as an older version for `extension-two`); `KUKKA_MONITORS` default `1600x1000 1280x800`, and
 `KUKKA_SCALE` as for mutter (`KUKKA_LAYOUT=physical` with it: the layout of GNOME without fractional scaling); the shell on its own session bus and a private stand-in for
 the system bus, `XDG_CURRENT_DESKTOP=GNOME`; `docker/gnome-shell-test.js` turns on unsafe
 mode and adds a virtual keyboard and pointer, and `docker/quick-frame.sh` reads window
@@ -1994,8 +2101,9 @@ tab, and a window resize with reflow.
 
 - Rendering runs on the UI thread's frame clock; `session_handle` + `needs_render` allow a
   render thread later if profiling asks for it.
-- Session restore cannot place windows: Wayland lets clients choose only their size, and
-  GTK 4 has no call that moves a window on X11 (kukka does not use Xlib for it).
+- Session restore places windows on their screens only on GNOME on Wayland with the
+  extension: elsewhere Wayland lets clients choose only their size, and GTK 4 has no call
+  that moves a window on X11 (kukka does not use Xlib for it).
 - Scaling has been verified on headless sway, and the size of a new window on headless
   Mutter at 1, 1.25, 1.5, 1.75 and 2, with the software renderer only; real GPUs and a
   real GNOME session remain to be checked.

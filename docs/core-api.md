@@ -745,10 +745,12 @@ let restored = ws.restore_on_launch()?;
 if restored.is_empty() { ws.open_window(None)?; }
 for window in restored {
     /* WindowOpened follows; place it at ws.window_frame(window), then show it as
-       ws.window_state(window) says (Normal, Maximized, Fullscreen) */
+       ws.window_state(window) says (Normal, Maximized, Fullscreen). Linux asks
+       ws.window_opening(window) instead (see "Window places") */
 }
 ws.finish_startup()?; // once the initial windows and the scripting server are ready
-// whenever a window moves or resizes while it is shown normally
+// whenever a window moves or resizes while it is shown normally (Linux reports it with
+// ws.report_window_place instead, see "Window places")
 ws.set_window_frame(window, WindowFrame { x, y, width, height });
 // whenever it is maximized, made full screen or shown normally again
 ws.set_window_state(window, WindowState::Maximized);
@@ -822,7 +824,8 @@ workspace keeps the places, the connected screens and the targets. No C ABI func
 // monitors and after each change of a work area, also when the list is the same; without
 // it, the toolkit's monitors. Returns each window that waits for a target, with it.
 let targets: Vec<(WindowId, WindowPlace)> = ws.set_screens(screens);
-// at launch, when the extension was not there in the run before: before the windows open
+// at launch, before the windows open: when the extension was not there in the run before,
+// and at each launch on a desktop where no extension can place windows
 ws.forget_screens();
 // a window opens: where (size and state; screen and position for the extension)
 let place = ws.window_opening(window).unwrap();

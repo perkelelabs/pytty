@@ -1,6 +1,7 @@
 # The height and the width of the hotkey window
 
-Status: accepted.
+Status: accepted. ADR 0022 moves the height and the width to contract 3 of a new D-Bus
+interface.
 
 The hotkey window had one size, a percentage of the screen, so at the top of a wide screen
 it was as wide as the screen. Its height and its width are now two options that each take

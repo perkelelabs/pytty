@@ -1,6 +1,7 @@
 # A GNOME Shell extension places the hotkey window on GNOME Wayland
 
-Status: accepted.
+Status: accepted. ADR 0022 adds the terminal windows and replaces the UUID, the D-Bus names and
+the contract.
 
 On GNOME on Wayland an application cannot set the position of its window. kukka ships a
 small GNOME Shell extension that runs in the compositor and moves only the hotkey window

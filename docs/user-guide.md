@@ -482,13 +482,15 @@ each option that has no effect on your desktop.
   animation and "On all workspaces" have no effect: GNOME animates the window and opens it
   on the workspace in use.
 - **GNOME on Wayland with the kukka extension**: kukka has a small extension for GNOME
-  Shell that puts the hotkey window at the chosen edge of the chosen screen, above other
-  windows and on every workspace if you want. When the hotkey window is enabled (the Status
-  row says "Active"), Settings > Hotkey Window shows the row "GNOME Shell Extension" with
-  an Install button. After Install, log out and log in again once: GNOME starts a new
-  extension only at login. The row then says "The extension places the window." There is
-  no slide: GNOME animates the window on its screen, and with Animation "Off" it shows and
-  hides at once.
+  Shell, "Kukka Terminal Extensions". It puts the hotkey window at the chosen edge of the
+  chosen screen, above other windows and on every workspace if you want, and it puts each
+  other window of kukka back on its screen (see "Session restore and privacy"). The row
+  "GNOME Shell Extension" in Preferences > Appearance > GNOME Shell has an Install button.
+  While the hotkey window is enabled and the extension is not active, the Hotkey Window
+  page has a row with a Show button that opens that row. After Install, log out and log in
+  again once: GNOME starts a new extension only at login. The row then says "The extension
+  places the windows of kukka." There is no slide: GNOME animates the hotkey window on its
+  screen, and with Animation "Off" it shows and hides at once.
   Remove takes the extension away again; you can also turn
   it off in GNOME's Extensions app. kukka installs nothing by itself, and the extension
   does nothing on other desktops.
@@ -671,7 +673,8 @@ reason.
 ## Session restore and privacy
 
 kukka reopens your windows, tabs, splits and their directories at the next launch
-(`restore.enabled`), with the size of each window, and maximized or full screen if it was:
+(`restore.enabled`), with the size and the place of each window, and maximized or full
+screen if it was:
 
 - Quit (kukka's menu or shortcut, "Quit" in the GNOME dock or app menu, "Close all windows"
   in the Windows taskbar, "Quit" in the macOS Dock, also logout and shutdown): every window
@@ -686,7 +689,7 @@ kukka reopens your windows, tabs, splits and their directories at the next launc
 - On macOS kukka stays open when you close its last window, so only the windows open when
   you quit come back.
 
-The size of a window:
+The size and the place of a window:
 
 - A window that comes back gets the size it had, and it is maximized or full screen again
   if it was. On the same display its normal size stays the same over any number of quits
@@ -698,12 +701,30 @@ The size of a window:
 - A new window (New Window, or a launch with nothing to restore) gets the Columns and Rows
   of the Window settings (Appearance > Window on Linux; `window.columns`, `window.rows`), at
   the scale of its display.
-- macOS and Windows put a restored window back where it was. On Linux the desktop places
-  each window; on Wayland no program can choose its position. GNOME opens a window on the
-  display under the pointer, at a free place or near the top left corner. If the saved size
-  is larger than that display, the window gets smaller and keeps the smaller size. GNOME
-  maximizes a new window that covers more than 80 % of the free area of the display (GNOME
-  setting `org.gnome.mutter auto-maximize`).
+- macOS and Windows put a restored window back where it was.
+- On GNOME on Wayland with the kukka extension (see "Hotkey window"), each window has a
+  home place: a display, a place on it, a size and a state. While the home display is
+  connected, the home place follows each change of the window, also a move to another
+  display, which is then the home display. A window comes back at its home place. When its
+  home display is not connected (the dock is away), it comes back where it was while that
+  display was away (its temporary place), or as a new window. A new window opens in the
+  centre of the display under the pointer, each next one a step lower and to the right,
+  and that display is its home. A window is never larger than the free area of its
+  display, and a window that kukka makes smaller to fit keeps its larger home size.
+- While kukka runs, a window jumps to its home place when its home display connects, also
+  when you put it on another display meanwhile. It also goes back there when another
+  display or a panel changes, so what GNOME changes then is not kept. A window that you
+  drag at that moment stays where you drop it, and that place is its home. To keep a window
+  on the laptop display, move it there while its home display is connected.
+- While the extension is off (GNOME turns it off on the lock screen), the saved places do
+  not change. When it is on again, each window goes to its home place.
+- Without the extension, and on other Linux desktops, the desktop places each window; on
+  Wayland no program can choose its position. GNOME opens a window on the display under the
+  pointer, at a free place or near the top left corner. If the saved size is larger than
+  that display, the window gets smaller and keeps the smaller size. GNOME maximizes a new
+  window that covers more than 80 % of the free area of the display (GNOME setting
+  `org.gnome.mutter auto-maximize`). A launch on another desktop, or the second launch in a
+  row without the extension on GNOME, forgets the home places.
 
 It does not save what was on screen unless you turn on
 `restore.contents`: scrollback often holds passwords or tokens a command printed, so keeping
