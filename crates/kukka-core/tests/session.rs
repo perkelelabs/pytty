@@ -1613,6 +1613,112 @@ fn precise_scrolling_sends_arrows_on_the_alternate_screen() {
     h.wait_for_text("^[[A");
 }
 
+const GLIDE_FRAME: Duration = Duration::from_millis(16);
+
+/// Ticks the glide at 60 frames per second until it ends; gives the number of ticks.
+fn glide_to_the_end(session: &Session) -> usize {
+    let mut ticks = 1;
+    while session.scroll_glide_tick(GLIDE_FRAME).unwrap() {
+        ticks += 1;
+        assert!(ticks < 1000, "the glide does not end");
+    }
+    ticks
+}
+
+#[test]
+fn glide_scrolls_the_view_and_ends() {
+    let Some(mut h) = Harness::spawn(&sixty_rows()) else {
+        return;
+    };
+    h.wait_for_text("$");
+    h.wait_for("the bottom", |h| h.lines()[0] == "row 37");
+    assert!(h.session.scroll_glide_start(-42.0));
+    glide_to_the_end(&h.session);
+    // (42 - 4) / 4 = 9.5 lines.
+    h.wait_for("nine lines up", |h| h.lines()[0] == "row 28");
+    assert!(!h.session.scroll_glide_tick(GLIDE_FRAME).unwrap());
+    h.session.write(b"\n");
+}
+
+#[test]
+fn glide_stops_at_the_top() {
+    let Some(mut h) = Harness::spawn(&sixty_rows()) else {
+        return;
+    };
+    h.wait_for_text("$");
+    assert!(h.session.scroll_glide_start(-2000.0));
+    // The full glide is approximately 97 ticks.
+    assert!(glide_to_the_end(&h.session) < 20);
+    h.wait_for("the top", |h| h.lines()[0] == "row 0");
+    // The glide left no fraction behind.
+    assert_eq!(h.session.scroll_lines(0.6).unwrap(), MouseOutcome::Ignored);
+    assert_eq!(h.session.scroll_lines(0.6).unwrap(), MouseOutcome::Scrolled);
+    h.session.write(b"\n");
+}
+
+#[test]
+fn input_ends_a_glide() {
+    let Some(mut h) = Harness::spawn(&sixty_rows()) else {
+        return;
+    };
+    h.wait_for_text("$");
+    let ends_the_glide = |what: &str, input: &dyn Fn()| {
+        assert!(h.session.scroll_glide_start(-200.0), "{what}");
+        assert!(h.session.scroll_glide_tick(GLIDE_FRAME).unwrap(), "{what}");
+        input();
+        assert!(!h.session.scroll_glide_tick(GLIDE_FRAME).unwrap(), "{what}");
+    };
+    ends_the_glide("a precise scroll", &|| {
+        h.session.scroll_lines(0.1).unwrap();
+    });
+    ends_the_glide("a button press", &|| {
+        h.click(MouseAction::Press, 2, 2);
+    });
+    ends_the_glide("a key press", &|| h.type_text("x"));
+    h.session.write(b"\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn glide_does_not_start_with_mouse_reporting() {
+    let Some(mut h) =
+        Harness::spawn(&["/bin/sh", "-c", "printf '\\033[?1000h'; echo ready; read x"])
+    else {
+        return;
+    };
+    h.wait_for("mouse reporting", |h| {
+        h.lines().iter().any(|l| l == "ready")
+    });
+    assert!(h.session.wheel_reported());
+    assert!(!h.session.scroll_glide_start(-42.0));
+    assert!(!h.session.scroll_glide_tick(GLIDE_FRAME).unwrap());
+    h.session.write(b"\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn glide_sends_arrows_on_the_alternate_screen() {
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "printf '\\033[?1049h\\033[?1007h'; echo ready; cat -v",
+    ]) else {
+        return;
+    };
+    h.wait_for("the alternate screen", |h| {
+        h.lines().iter().any(|l| l == "ready")
+    });
+    assert!(!h.session.wheel_reported());
+    assert!(h.session.scroll_glide_start(-42.0));
+    glide_to_the_end(&h.session);
+    h.wait_for_text(&"^[[A".repeat(9));
+    let lines = h.lines();
+    assert!(
+        !lines.iter().any(|l| l.contains(&"^[[A".repeat(10))),
+        "{lines:?}"
+    );
+}
+
 /// A program that ends right after it started with no input keeps its pane
 /// (`Workspace`); a focus report that the program asked for is not input.
 #[cfg(unix)]

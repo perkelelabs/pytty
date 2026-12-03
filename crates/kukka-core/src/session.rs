@@ -31,6 +31,7 @@ use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 use crate::config::Osc52Read;
 use crate::frame::{self, FrameInputs, HoverSpan};
 use crate::links::{self, Hit, LinkRules, LinkTarget};
+use crate::scroll_glide::ScrollGlide;
 use crate::status::{PaneStatus, StatusTracker};
 use crate::theme::Theme;
 
@@ -823,6 +824,8 @@ struct InputSide {
     pointer: (f32, f32),
     /// Fraction of a line left over from precise scrolling.
     scroll_remainder: f64,
+    /// The view glides on after the fingers lifted ([`Session::scroll_glide_start`]).
+    glide: Option<ScrollGlide>,
     links: Arc<LinkRules>,
     /// The link under the pointer, drawn underlined.
     hover: Option<Hit>,
@@ -1045,6 +1048,7 @@ impl Session {
                 buttons_down: 0,
                 pointer: (0.0, 0.0),
                 scroll_remainder: 0.0,
+                glide: None,
                 links: config.link_rules,
                 hover: None,
                 clicks: 0,
@@ -1134,7 +1138,7 @@ impl Session {
             return Ok(true);
         }
         let mut bytes = Vec::new();
-        let changed = {
+        let (pressed, changed) = {
             let mut vt = self.shared.vt.lock();
             vt.encode_key(event, &mut bytes)?;
             let pressed = !bytes.is_empty() && event.action != KeyAction::Release;
@@ -1142,10 +1146,13 @@ impl Session {
             // A modifier alone can send bytes (kitty keyboard protocol), but it also starts
             // the chord that copies the selection.
             let deselected = pressed && !event.code.is_modifier() && end_selection(&mut vt);
-            scrolled || deselected
+            (pressed, scrolled || deselected)
         };
         if bytes.is_empty() {
             return Ok(false);
+        }
+        if pressed {
+            self.scroll_glide_stop();
         }
         self.input_sent.store(true, Ordering::Release);
         self.send(bytes);
@@ -1260,6 +1267,7 @@ impl Session {
             vt.scroll(Scroll::Bottom);
             vt.take_replies()
         };
+        self.scroll_glide_stop();
         self.write(&bytes);
         self.shared.mark_dirty();
         Ok(PasteOutcome::Pasted)
@@ -1273,7 +1281,10 @@ impl Session {
         input.pointer = (event.x, event.y);
         if let Some(bit) = event.button.and_then(button_bit) {
             match event.action {
-                MouseAction::Press => input.buttons_down |= bit,
+                MouseAction::Press => {
+                    input.buttons_down |= bit;
+                    input.glide = None;
+                }
                 MouseAction::Release => input.buttons_down &= !bit,
                 MouseAction::Motion => {}
             }
@@ -1303,22 +1314,40 @@ impl Session {
     /// trackpad scrolling; they accumulate until a whole line is reached. Routed like wheel
     /// events: wheel reports at the last pointer position when the program enabled mouse
     /// reporting, arrow keys on the alternate screen with DECSET 1007, otherwise the
-    /// viewport scrolls.
+    /// viewport scrolls. Ends a glide.
     pub fn scroll_lines(&self, lines: f64) -> Result<MouseOutcome> {
         if !lines.is_finite() {
             return Ok(MouseOutcome::Ignored);
         }
         let mut input = self.pointer.lock();
+        input.glide = None;
+        let mut vt = self.shared.vt.lock();
+        let (outcome, _) = self.scroll_precise(&mut input, &mut vt, lines)?;
+        drop(vt);
+        drop(input);
+        if outcome == MouseOutcome::Scrolled {
+            self.shared.mark_dirty();
+        }
+        Ok(outcome)
+    }
+
+    /// [`Session::scroll_lines`] after its checks. Also tells whether whole lines were due
+    /// but the view did not move: the top or the bottom of the scrollback.
+    fn scroll_precise(
+        &self,
+        input: &mut InputSide,
+        vt: &mut Vt,
+        lines: f64,
+    ) -> Result<(MouseOutcome, bool)> {
         let total = input.scroll_remainder + lines;
         let whole = total.trunc();
         input.scroll_remainder = total - whole;
         // Far more lines than any screen; also keeps the cast exact.
         let whole = whole.clamp(-1e6, 1e6) as isize;
         if whole == 0 {
-            return Ok(MouseOutcome::Ignored);
+            return Ok((MouseOutcome::Ignored, false));
         }
-        let mut vt = self.shared.vt.lock();
-        let outcome = if vt.mouse_tracking() {
+        if vt.mouse_tracking() {
             let (x, y) = input.pointer;
             let wheel = MouseEvent {
                 action: MouseAction::Press,
@@ -1336,16 +1365,71 @@ impl Session {
                 vt.encode_mouse(&wheel, input.buttons_down != 0, &mut bytes)?;
             }
             self.write(&bytes);
-            MouseOutcome::Reported
+            return Ok((MouseOutcome::Reported, false));
+        }
+        let top = vt.viewport_top();
+        let outcome = self.wheel(vt, whole)?;
+        Ok((
+            outcome,
+            outcome == MouseOutcome::Scrolled && vt.viewport_top() == top,
+        ))
+    }
+
+    /// The program gets wheel scrolling as mouse reports: a frontend scales touchpad
+    /// motion for the scrollback only, as the program chooses its own speed.
+    pub fn wheel_reported(&self) -> bool {
+        self.shared.vt.lock().mouse_tracking()
+    }
+
+    /// Start a glide after the fingers lifted from a touchpad, from their velocity in lines
+    /// per second (negative: up). The view then slows down as in GTK. Returns whether a
+    /// glide started: not with mouse reporting, nor below 4 lines per second. Call
+    /// [`Session::scroll_glide_tick`] on each frame until it returns `false`.
+    pub fn scroll_glide_start(&self, lines_per_second: f64) -> bool {
+        let mut input = self.pointer.lock();
+        let reported = self.shared.vt.lock().mouse_tracking();
+        input.glide = if reported {
+            None
         } else {
-            self.wheel(&mut vt, whole)?
+            ScrollGlide::start(lines_per_second)
         };
+        input.glide.is_some()
+    }
+
+    /// Scroll for the `dt` since the last frame of the glide, routed as
+    /// [`Session::scroll_lines`]. Returns whether to keep ticking: `false` when the glide
+    /// slowed down, reached the top or the bottom of the scrollback, mouse reporting came
+    /// on, `dt` was longer than 250 ms (the frame clock had stopped), or input ended it (a
+    /// precise scroll, a button press, a key press that sends bytes, a paste, a scroll).
+    pub fn scroll_glide_tick(&self, dt: Duration) -> Result<bool> {
+        let mut input = self.pointer.lock();
+        let Some(mut glide) = input.glide.take() else {
+            return Ok(false);
+        };
+        let mut vt = self.shared.vt.lock();
+        if vt.mouse_tracking() {
+            return Ok(false);
+        }
+        let lines = glide.advance(dt);
+        let (outcome, at_edge) = self.scroll_precise(&mut input, &mut vt, lines)?;
+        if at_edge {
+            input.scroll_remainder = 0.0;
+        }
+        let keep = !at_edge && !glide.finished();
+        if keep {
+            input.glide = Some(glide);
+        }
         drop(vt);
         drop(input);
         if outcome == MouseOutcome::Scrolled {
             self.shared.mark_dirty();
         }
-        Ok(outcome)
+        Ok(keep)
+    }
+
+    /// End a glide (the fingers touched the touchpad again).
+    pub fn scroll_glide_stop(&self) {
+        self.pointer.lock().glide = None;
     }
 
     /// A selection drag left the pointer above or below the pane, where the view should
@@ -1589,6 +1673,7 @@ impl Session {
     }
 
     pub fn scroll(&self, scroll: Scroll) {
+        self.scroll_glide_stop();
         self.shared.vt.lock().scroll(scroll);
         self.shared.mark_dirty();
     }

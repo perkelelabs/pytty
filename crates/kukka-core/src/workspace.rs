@@ -1776,6 +1776,32 @@ impl Workspace {
         }
     }
 
+    /// The fingers lifted from a touchpad at `lines_per_second`: the view of `pane` glides
+    /// on ([`Session::scroll_glide_start`]). When this returns `true`, the frontend calls
+    /// [`Workspace::scroll_glide_tick`] on each frame of its UI thread until that returns
+    /// `false`. For a toolkit that gives only the velocity (GTK); macOS and Windows get the
+    /// glide from the system as scroll events.
+    pub fn scroll_glide_start(&self, pane: PaneId, lines_per_second: f64) -> bool {
+        self.session(pane)
+            .is_some_and(|session| session.scroll_glide_start(lines_per_second))
+    }
+
+    /// One frame of a glide, `dt` after the last one ([`Session::scroll_glide_tick`]);
+    /// `false` (stop ticking) when the glide ended or the pane is gone.
+    pub fn scroll_glide_tick(&self, pane: PaneId, dt: std::time::Duration) -> Result<bool> {
+        match self.session(pane) {
+            Some(session) => session.scroll_glide_tick(dt),
+            None => Ok(false),
+        }
+    }
+
+    /// The fingers touched the touchpad again: end the glide of `pane`.
+    pub fn scroll_glide_stop(&self, pane: PaneId) {
+        if let Some(session) = self.session(pane) {
+            session.scroll_glide_stop();
+        }
+    }
+
     /// Search a pane's screen and scrollback for literal text (smart case); an empty
     /// needle closes the search.
     pub fn search(&mut self, pane: PaneId, needle: &str) -> Result<SearchStatus> {
