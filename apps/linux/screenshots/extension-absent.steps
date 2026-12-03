@@ -23,8 +23,7 @@ prefs search:
 # The desktop places a restored window.
 prefs other
 prefs-subtitle restore-note Restored windows: The desktop chooses the place.
-exec gdbus introspect --session --dest dev.kukka.Kukka --object-path /dev/kukka/Kukka/QuickTerminal | grep -q "interface dev.kukka.Kukka.QuickTerminal" && echo "extension-absent-check no-object: FAIL" || echo "extension-absent-check no-object: ok"
-# kukka serves the object of contract 3 before GTK runs; on GNOME on X11 it removes it.
-exec gdbus introspect --session --dest dev.kukka.Kukka --object-path /dev/kukka/Kukka/ShellExtension | grep -q "interface dev.kukka.Kukka.ShellExtension" && echo "extension-absent-check no-object3: FAIL" || echo "extension-absent-check no-object3: ok"
+# kukka serves the object before GTK runs; on GNOME on X11 it removes it.
+exec gdbus introspect --session --dest dev.kukka.Kukka --object-path /dev/kukka/Kukka/ShellExtension | grep -q "interface dev.kukka.Kukka.ShellExtension" && echo "extension-absent-check no-object: FAIL" || echo "extension-absent-check no-object: ok"
 exec [ ! -e /tmp/extension-commands.log ] && echo "extension-absent-check no-command: ok" || { echo "extension-absent-check no-command: FAIL"; cat /tmp/extension-commands.log; }
 exec [ ! -e ~/.local/share/gnome-shell ] && echo "extension-absent-check no-files: ok" || echo "extension-absent-check no-files: FAIL"

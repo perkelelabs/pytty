@@ -12,14 +12,18 @@ system_bus="unix:path=/run46/system_bus"
 dbus-daemon --session --address="$bus" --fork >/dev/null
 dbus-daemon --session --address="$system_bus" --fork >/dev/null
 export DBUS_SESSION_BUS_ADDRESS="$bus" DBUS_SYSTEM_BUS_ADDRESS="$system_bus"
+uuids=()
 if [[ -n "${KUKKA_GNOME_EXTENSION:-}" ]]; then
-    from="/src/${KUKKA_GNOME_EXTENSION_FROM:-apps/linux/gnome-shell-extension}"
-    uuid="$(sed -n 's/^ *"uuid": "\(.*\)",$/\1/p' "$from/metadata.json")"
-    extension="/root/.local/share/gnome-shell/extensions/$uuid"
-    mkdir -p "$extension"
-    cp "$from"/metadata.json "$from"/*.js "$extension/"
+    for dir in ${KUKKA_GNOME_EXTENSION_FROM:-apps/linux/gnome-shell-extension}; do
+        from="/src/$dir"
+        uuid="$(sed -n 's/^ *"uuid": "\(.*\)",$/\1/p' "$from/metadata.json")"
+        extension="/root/.local/share/gnome-shell/extensions/$uuid"
+        mkdir -p "$extension"
+        cp "$from"/metadata.json "$from"/*.js "$extension/"
+        uuids+=("'$uuid'")
+    done
     list="@as []"
-    [[ "$KUKKA_GNOME_EXTENSION" == on ]] && list="['$uuid']"
+    [[ "$KUKKA_GNOME_EXTENSION" == on ]] && list="[$(IFS=,; echo "${uuids[*]}")]"
     gsettings set org.gnome.shell enabled-extensions "$list"
 fi
 gnome-shell --version > /run46/version.txt
@@ -35,14 +39,15 @@ shell_eval() {
         --method org.gnome.Shell.Eval "$1" 2>/dev/null
 }
 ready='Main.overview.hide(); true'
+list="[$(IFS=,; echo "${uuids[*]}")]"
 [[ "${KUKKA_GNOME_EXTENSION:-}" == on ]] &&
-    ready="Main.overview.hide(); Main.extensionManager.lookup('$uuid')?.state === 1"
+    ready="Main.overview.hide(); $list.every(u => Main.extensionManager.lookup(u)?.state === 1)"
 SECONDS=0
 until shell_eval "$ready" | grep -q "'true'"; do
     if ((SECONDS >= 30)); then
-        state="const e = Main.extensionManager.lookup('${uuid:-}');
-            [e?.state, e?.error, global.settings.get_strv('enabled-extensions')]"
-        echo "GNOME Shell not ready in 30 s (extension state, error, list:" \
+        state="[$list.map(u => [Main.extensionManager.lookup(u)?.state,
+            Main.extensionManager.lookup(u)?.error]), global.settings.get_strv('enabled-extensions')]"
+        echo "GNOME Shell not ready in 30 s (extension states and errors, list:" \
             "$(shell_eval "$state"))" >> /run46/version.txt
         break
     fi

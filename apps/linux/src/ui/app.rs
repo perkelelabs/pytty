@@ -117,7 +117,7 @@ mod imp {
             }
             obj.load_css();
             obj.start_workspace();
-            gnome_extension::start(&obj);
+            gnome_extension::start();
         }
 
         // GApplication calls it before it asks for the bus name, and again in a second

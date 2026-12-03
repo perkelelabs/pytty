@@ -102,7 +102,7 @@ step_screenshots() {
       hotkey) vars=(COMPOSITOR=x11 KUKKA_DESKTOP=GNOME) ;;
       extension-gnome | extension-animation | extension-screen | hotkey-size-gnome | hotkey-size-screens) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on) ;;
       # It needs the files of an older extension (its header says how to run it).
-      extension-old) continue ;;
+      extension-two) continue ;;
       extension-later) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=off) ;;
       extension-install) vars=(COMPOSITOR=gnome KUKKA_MONITORS=1600x1500) ;;
       extension-rows) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1500) ;;

@@ -32,11 +32,13 @@ use gate::{Confirmation, Effect, Gate, Key};
 pub use gate::{Target, target_of};
 
 pub const UUID: &str = "terminal-extensions@kukka.dev";
-const OBJECT_PATH: &str = "/dev/kukka/Kukka/QuickTerminal";
-const INTERFACE: &str = "dev.kukka.Kukka.QuickTerminal";
-/// The `Version` property: the D-Bus contract (`CONTRACT` in extension.js). 2: the
-/// placement has `height` and `width` (a share or pixels) in place of a percentage.
-const CONTRACT: u32 = 2;
+/// The object of contract 3 (issue #35, ADR 0022): the hotkey window and the terminal
+/// windows.
+const OBJECT_PATH: &str = "/dev/kukka/Kukka/ShellExtension";
+const INTERFACE: &str = "dev.kukka.Kukka.ShellExtension";
+/// The `Version` property: the D-Bus contract (`CONTRACT` in extension.js). kukka ignores
+/// a `Hello` without this `contract`.
+const CONTRACT: u32 = 3;
 /// The version of the bundled extension (`VERSION` in extension.js). 3: contract 3 and the
 /// terminal windows.
 const VERSION: u32 = 3;
@@ -63,23 +65,6 @@ const FILES: &[(&str, &str)] = &[
 ];
 
 const INTROSPECTION: &str = r#"<node>
-  <interface name="dev.kukka.Kukka.QuickTerminal">
-    <property name="Version" type="u" access="read"/>
-    <method name="GetPlacement"><arg name="placement" type="a{sv}" direction="out"/></method>
-    <method name="Hello"><arg name="extension" type="a{sv}" direction="in"/></method>
-    <method name="Goodbye"/>
-    <signal name="PlacementChanged"><arg name="placement" type="a{sv}"/></signal>
-  </interface>
-</node>"#;
-
-/// The object of contract 3: the extension places the terminal windows too (issue #35).
-/// The bundled extension uses it; kukka serves the object of contract 2 next to it for an
-/// extension of an older kukka.
-const SHELL_OBJECT_PATH: &str = "/dev/kukka/Kukka/ShellExtension";
-const SHELL_INTERFACE: &str = "dev.kukka.Kukka.ShellExtension";
-/// Its `Version`. kukka ignores a `Hello` on it without this `contract`.
-const SHELL_CONTRACT: u32 = 3;
-const SHELL_INTROSPECTION: &str = r#"<node>
   <interface name="dev.kukka.Kukka.ShellExtension">
     <property name="Version" type="u" access="read"/>
     <method name="Hello"><arg name="extension" type="a{sv}" direction="in"/></method>
@@ -102,28 +87,19 @@ const MAX_TEXT: usize = 128;
 /// The range of each number of the frame in `WindowFrame`, in logical pixels.
 const MAX_LENGTH: f64 = 32767.0;
 
-/// A method call on an object: sender, method, parameters.
-type MethodCall = fn(Option<&str>, &str, &glib::Variant, gio::DBusMethodInvocation);
-
 /// The extension between its `Hello` and its `Goodbye` (or until it leaves the bus).
 struct Peer {
     name: String,
     version: u32,
-    /// The contract that it reads. An extension of contract 1 says no contract: it does not
-    /// read the placement of this kukka and stays idle until the user updates it.
-    contract: u32,
     /// Ends the watch of its bus name (gio does not export the type of the watch id).
     unwatch: Box<dyn FnOnce()>,
 }
 
 struct Service {
     connection: gio::DBusConnection,
-    /// The extension on the object of contract 2.
+    /// The object, the extension and the last valid `Screens` of that extension.
+    object: gio::RegistrationId,
     peer: Option<Peer>,
-    /// The object of contract 3 (none when its registration failed), its extension and the
-    /// last valid `Screens` of that extension.
-    shell: Option<gio::RegistrationId>,
-    peer3: Option<Peer>,
     screens: Vec<WindowScreen>,
     /// The last placement sent, so that a change goes out once.
     sent: Option<glib::Variant>,
@@ -132,12 +108,11 @@ struct Service {
 }
 
 impl Service {
-    fn new(connection: gio::DBusConnection, shell: Option<gio::RegistrationId>) -> Self {
+    fn new(connection: gio::DBusConnection, object: gio::RegistrationId) -> Self {
         Self {
             connection,
+            object,
             peer: None,
-            shell,
-            peer3: None,
             screens: Vec::new(),
             sent: None,
             listeners: Vec::new(),
@@ -272,138 +247,79 @@ fn terminal_windows(app: &KukkaApplication) -> Vec<KukkaWindow> {
 
 fn windows_changed(serial: u32) {
     SERVICE.with_borrow(|service| {
-        let Some(service) = service.as_ref().filter(|s| s.shell.is_some()) else {
+        let Some(service) = service.as_ref() else {
             return;
         };
         let args = (serial,).to_variant();
-        let path = (SHELL_OBJECT_PATH, SHELL_INTERFACE, "WindowsChanged");
-        if let Err(err) = service
-            .connection
-            .emit_signal(None, path.0, path.1, path.2, Some(&args))
-        {
+        if let Err(err) = service.connection.emit_signal(
+            None,
+            OBJECT_PATH,
+            INTERFACE,
+            "WindowsChanged",
+            Some(&args),
+        ) {
             glib::g_warning!("kukka", "GNOME Shell extension signal: {err}");
         }
     });
 }
 
-/// Serves the interface `interface` of `xml` at `path`; `contract` is its `Version`.
-fn serve(
-    connection: &gio::DBusConnection,
-    (path, xml, interface): (&str, &str, &str),
-    contract: u32,
-    call: MethodCall,
-) -> Result<gio::RegistrationId, glib::Error> {
-    let info = gio::DBusNodeInfo::for_xml(xml)
-        .ok()
-        .and_then(|node| node.lookup_interface(interface))
-        .expect("a valid interface description");
-    connection
-        .register_object(path, &info)
-        .method_call(move |_, sender, _, _, method, parameters, invocation| {
-            call(sender, method, &parameters, invocation);
-        })
-        .property(move |_, _, _, _, _| contract.to_variant())
-        .build()
-}
-
-/// Serves the object of contract 3, from `dbus_register`: before kukka asks for its bus
-/// name, so an extension that sees the name finds the object. GTK does not run yet, so only
-/// the environment says GNOME here; [`start`] removes the object on GNOME on X11.
+/// Serves the object, from `dbus_register`: before kukka asks for its bus name, so an
+/// extension that sees the name finds the object. GTK does not run yet, so only the
+/// environment says GNOME here; [`start`] removes the object on GNOME on X11.
 pub fn register(connection: &gio::DBusConnection) {
     if !gnome_keys::is_gnome(std::env::var("XDG_CURRENT_DESKTOP").ok().as_deref()) {
         return;
     }
-    let object = (SHELL_OBJECT_PATH, SHELL_INTROSPECTION, SHELL_INTERFACE);
-    match serve(connection, object, SHELL_CONTRACT, shell_method_call) {
-        Ok(id) => SERVICE.set(Some(Service::new(connection.clone(), Some(id)))),
+    let info = gio::DBusNodeInfo::for_xml(INTROSPECTION)
+        .ok()
+        .and_then(|node| node.lookup_interface(INTERFACE))
+        .expect("a valid interface description");
+    let registered = connection
+        .register_object(OBJECT_PATH, &info)
+        .method_call(|_, sender, _, _, method, parameters, invocation| {
+            method_call(sender, method, &parameters, invocation);
+        })
+        .property(|_, _, _, _, _| CONTRACT.to_variant())
+        .build();
+    match registered {
+        Ok(id) => SERVICE.set(Some(Service::new(connection.clone(), id))),
         Err(err) => glib::g_warning!("kukka", "GNOME Shell extension object: {err}"),
     }
 }
 
-/// Removes the object of contract 3 and forgets each extension: from `dbus_unregister` (a
-/// second instance, or the end), and where the desktop does not use the extension.
+/// Removes the object and forgets the extension: from `dbus_unregister` (a second
+/// instance, or the end), and where the desktop does not use the extension.
 pub fn unregister() {
     let Some(service) = SERVICE.take() else {
         return;
     };
-    if let Some(id) = service.shell {
-        let _ = service.connection.unregister_object(id);
-    }
-    for peer in [service.peer, service.peer3].into_iter().flatten() {
+    let _ = service.connection.unregister_object(service.object);
+    if let Some(peer) = service.peer {
         (peer.unwatch)();
     }
 }
 
-/// Serves the object of contract 2, on the desktop that uses the extension only. There the
-/// gate reads the state file: the contract of the extension of the run before.
-pub fn start(app: &KukkaApplication) {
+/// On the desktop that uses the extension: the gate reads the state file (the contract of
+/// the extension of the run before), and `HotkeyChanged` goes out once. Elsewhere the
+/// object goes.
+pub fn start() {
     if !Desktop::current().uses_extension() {
         unregister();
         return;
     }
     let file = kukka_core::config::read_state(STATE_FILE).map(|text| text.parse().unwrap_or(0));
     GATE.set(Gate::new(true, file));
-    let Some(connection) = app.dbus_connection() else {
-        return;
-    };
-    let object = (OBJECT_PATH, INTROSPECTION, INTERFACE);
-    match serve(&connection, object, CONTRACT, method_call) {
-        Ok(_) => {
-            SERVICE.with_borrow_mut(|service| {
-                service.get_or_insert_with(|| Service::new(connection, None));
-            });
-            // An extension that asked before the object was there waits for this signal.
-            placement_changed();
-        }
-        Err(err) => glib::g_warning!("kukka", "GNOME Shell extension object: {err}"),
-    }
+    // An extension that asked before kukka had its workspace greets at this signal.
+    placement_changed();
 }
 
-fn method_call(
-    sender: Option<&str>,
-    method: &str,
-    parameters: &glib::Variant,
-    invocation: gio::DBusMethodInvocation,
-) {
-    match method {
-        "GetPlacement" => {
-            invocation.return_value(Some(&glib::Variant::tuple_from_iter([placement()])));
-        }
-        "Hello" => {
-            let extension = glib::VariantDict::new(Some(&parameters.child_value(0)));
-            let number = |key| extension.lookup::<u32>(key).ok().flatten();
-            let (version, contract) = (number("version").unwrap_or(0), number("contract"));
-            invocation.return_value(None);
-            if let Some(sender) = sender {
-                hello(sender, version, contract.unwrap_or(1), false);
-            }
-        }
-        "Goodbye" => {
-            invocation.return_value(None);
-            if let Some(sender) = sender {
-                goodbye(sender);
-            }
-        }
-        _ => invocation.return_dbus_error(
-            "org.freedesktop.DBus.Error.UnknownMethod",
-            &format!("no method {method}"),
-        ),
-    }
-}
-
-/// `sender` is the extension of the object of contract 3 (`shell`) or of contract 2. It
-/// replaces the extension before it on that object.
-fn hello(sender: &str, version: u32, contract: u32, shell: bool) {
+/// `sender` is the extension now: it replaces the one before it.
+fn hello(sender: &str, version: u32) {
     let name = sender.to_owned();
     SERVICE.with_borrow_mut(|service| {
         let Some(service) = service else { return };
-        let slot = if shell {
-            service.screens.clear();
-            &mut service.peer3
-        } else {
-            &mut service.peer
-        };
-        if let Some(old) = slot.take() {
+        service.screens.clear();
+        if let Some(old) = service.peer.take() {
             (old.unwatch)();
         }
         let watch = gio::bus_watch_name_on_connection(
@@ -413,10 +329,9 @@ fn hello(sender: &str, version: u32, contract: u32, shell: bool) {
             |_, _, _| {},
             |_, name| goodbye(name),
         );
-        *slot = Some(Peer {
+        service.peer = Some(Peer {
             name,
             version,
-            contract,
             unwatch: Box::new(move || gio::bus_unwatch_name(watch)),
         });
     });
@@ -424,32 +339,20 @@ fn hello(sender: &str, version: u32, contract: u32, shell: bool) {
 }
 
 fn goodbye(sender: &str) {
-    let (left, shell): (Vec<Peer>, bool) = SERVICE.with_borrow_mut(|service| {
-        let Some(service) = service else {
-            return (Vec::new(), false);
-        };
-        let shell = service.peer3.as_ref().is_some_and(|p| p.name == sender);
-        let mut left = Vec::new();
-        for slot in [&mut service.peer, &mut service.peer3] {
-            if slot.as_ref().is_some_and(|peer| peer.name == sender) {
-                left.extend(slot.take());
-            }
+    let left = SERVICE.with_borrow_mut(|service| {
+        let service = service.as_mut()?;
+        if service.peer.as_ref()?.name != sender {
+            return None;
         }
-        if service.peer3.is_none() {
-            service.screens.clear();
-        }
-        (left, shell)
+        service.screens.clear();
+        service.peer.take()
     });
-    if left.is_empty() {
+    let Some(peer) = left else {
         return;
-    }
-    for peer in left {
-        (peer.unwatch)();
-    }
-    if shell {
-        gate(|gate| gate.gone(now()));
-        flush();
-    }
+    };
+    (peer.unwatch)();
+    gate(|gate| gate.gone(now()));
+    flush();
     changed();
 }
 
@@ -482,22 +385,13 @@ pub fn connect_changed(listener: impl Fn() + 'static) {
     });
 }
 
-/// The version of the active extension; `None` when no extension is active, also when an
-/// extension of an older contract is there: it does not place the window. An extension of
-/// contract 3 on its own object is active too.
+/// The version of the active extension (one that said `Hello` with contract 3); `None`
+/// when no extension is active.
 pub fn active() -> Option<u32> {
-    SERVICE.with_borrow(|service| {
-        let service = service.as_ref()?;
-        let old = service
-            .peer
-            .as_ref()
-            .filter(|peer| peer.contract == CONTRACT);
-        service.peer3.as_ref().or(old).map(|peer| peer.version)
-    })
+    SERVICE.with_borrow(|service| Some(service.as_ref()?.peer.as_ref()?.version))
 }
 
-/// Sends `PlacementChanged`, and `HotkeyChanged` of contract 3, when the placement differs
-/// from the last one sent.
+/// Sends `HotkeyChanged` when the placement differs from the last one sent.
 pub fn placement_changed() {
     if SERVICE.with_borrow(Option::is_none) {
         return;
@@ -508,19 +402,15 @@ pub fn placement_changed() {
         if service.sent.as_ref() == Some(&placement) {
             return;
         }
-        let mut signals = vec![(OBJECT_PATH, INTERFACE, "PlacementChanged")];
-        if service.shell.is_some() {
-            signals.push((SHELL_OBJECT_PATH, SHELL_INTERFACE, "HotkeyChanged"));
-        }
         let args = glib::Variant::tuple_from_iter([placement.clone()]);
-        for (path, interface, signal) in signals {
-            if let Err(err) =
-                service
-                    .connection
-                    .emit_signal(None, path, interface, signal, Some(&args))
-            {
-                glib::g_warning!("kukka", "GNOME Shell extension signal: {err}");
-            }
+        if let Err(err) = service.connection.emit_signal(
+            None,
+            OBJECT_PATH,
+            INTERFACE,
+            "HotkeyChanged",
+            Some(&args),
+        ) {
+            glib::g_warning!("kukka", "GNOME Shell extension signal: {err}");
         }
         service.sent = Some(placement);
     });
@@ -539,8 +429,7 @@ fn placement() -> glib::Variant {
     placement_variant(&config, &window, quick::lengths_now())
 }
 
-/// The `a{sv}` of `GetPlacement` and `PlacementChanged`, and of `GetHotkey` and
-/// `HotkeyChanged` of contract 3: `window` is the GTK object path of
+/// The `a{sv}` of `GetHotkey` and `HotkeyChanged`: `window` is the GTK object path of
 /// the hotkey window (empty when there is none); `height` and `width` are `a{sv}` with
 /// `share` (`d`, of the work area) or `pixels` (`d`, logical pixels of the rows or columns).
 fn placement_variant(
@@ -569,9 +458,9 @@ fn placement_variant(
 
 // ---- Contract 3 -------------------------------------------------------------------------
 
-/// A call on the object of contract 3. Each call succeeds, also one that kukka ignores: an
+/// A call on the object. Each call succeeds, also one that kukka ignores: an
 /// error would write a line in the log of GNOME Shell. The reason goes to the debug log.
-fn shell_method_call(
+fn method_call(
     sender: Option<&str>,
     method: &str,
     parameters: &glib::Variant,
@@ -592,11 +481,11 @@ fn shell_method_call(
     let Some(sender) = sender.filter(|_| ready) else {
         return;
     };
-    let peer = SERVICE.with_borrow(|service| Some(service.as_ref()?.peer3.as_ref()?.name.clone()));
+    let peer = SERVICE.with_borrow(|service| Some(service.as_ref()?.peer.as_ref()?.name.clone()));
     let done = match method {
         "Hello" => contract3_version(&parameters.child_value(0)).map(|version| {
             log::debug!("extension: hello of contract 3 from {sender}, version {version}");
-            hello(sender, version, SHELL_CONTRACT, true);
+            hello(sender, version);
             let extension = glib::VariantDict::new(Some(&parameters.child_value(0)));
             let shell = text(&extension, "shell").unwrap_or_default();
             gate(|gate| gate.hello(now(), version, &shell));
@@ -712,7 +601,7 @@ fn frame_reported(key: Key, id: WindowId, report: PlaceReport) {
 fn contract3_version(extension: &glib::Variant) -> Result<u32, String> {
     let dict = glib::VariantDict::new(Some(extension));
     match value::<u32>(&dict, "contract")? {
-        Some(SHELL_CONTRACT) => Ok(value(&dict, "version")?.unwrap_or(0)),
+        Some(CONTRACT) => Ok(value(&dict, "version")?.unwrap_or(0)),
         Some(contract) => Err(format!("contract {contract}")),
         None => Err("no contract".to_owned()),
     }
@@ -1449,10 +1338,8 @@ mod tests {
     /// The interface of contract 3 has each member of the plan (issue #35, 5.2).
     #[test]
     fn contract_3_interface() {
-        let node = gio::DBusNodeInfo::for_xml(SHELL_INTROSPECTION).expect("valid XML");
-        let interface = node
-            .lookup_interface(SHELL_INTERFACE)
-            .expect(SHELL_INTERFACE);
+        let node = gio::DBusNodeInfo::for_xml(INTROSPECTION).expect("valid XML");
+        let interface = node.lookup_interface(INTERFACE).expect(INTERFACE);
         assert!(interface.lookup_property("Version").is_some());
         for method in [
             "Hello",
@@ -1763,11 +1650,11 @@ mod tests {
     #[test]
     fn same_versions_as_the_extension() {
         let script = FILES[1].1;
-        assert!(script.contains(&format!("const CONTRACT = {SHELL_CONTRACT};")));
+        assert!(script.contains(&format!("const CONTRACT = {CONTRACT};")));
         assert!(script.contains(&format!("const VERSION = {VERSION};")));
         assert!(script.contains(&format!("const BUS_NAME = '{}';", crate::APP_ID)));
-        assert!(script.contains(&format!("const OBJECT_PATH = '{SHELL_OBJECT_PATH}';")));
-        assert!(script.contains(&format!("const INTERFACE = '{SHELL_INTERFACE}';")));
+        assert!(script.contains(&format!("const OBJECT_PATH = '{OBJECT_PATH}';")));
+        assert!(script.contains(&format!("const INTERFACE = '{INTERFACE}';")));
         let metadata = FILES[0].1;
         assert!(metadata.contains(&format!("\"uuid\": \"{UUID}\"")));
         let versions: Vec<String> = SHELL_VERSIONS.iter().map(|v| format!("\"{v}\"")).collect();
@@ -1775,12 +1662,10 @@ mod tests {
             metadata.contains(&format!("\"shell-version\": [{}]", versions.join(", "))),
             "{metadata}"
         );
-        // The names of contract 3 belong to the application id, as those of contract 2.
+        // The names belong to the application id.
         let app_path = format!("/{}", crate::APP_ID.replace('.', "/"));
-        assert_eq!(OBJECT_PATH, format!("{app_path}/QuickTerminal"));
-        assert_eq!(INTERFACE, format!("{}.QuickTerminal", crate::APP_ID));
-        assert_eq!(SHELL_OBJECT_PATH, format!("{app_path}/ShellExtension"));
-        assert_eq!(SHELL_INTERFACE, format!("{}.ShellExtension", crate::APP_ID));
-        assert!(SHELL_INTROSPECTION.contains(&format!("<interface name=\"{SHELL_INTERFACE}\">")));
+        assert_eq!(OBJECT_PATH, format!("{app_path}/ShellExtension"));
+        assert_eq!(INTERFACE, format!("{}.ShellExtension", crate::APP_ID));
+        assert!(INTROSPECTION.contains(&format!("<interface name=\"{INTERFACE}\">")));
     }
 }

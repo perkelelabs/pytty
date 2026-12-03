@@ -71,16 +71,20 @@ case "${COMPOSITOR:-weston}" in
         dbus-daemon --session --address="$system_bus" --fork >/dev/null
         # KUKKA_GNOME_EXTENSION=on (or off): kukka's GNOME Shell extension is installed in
         # this container before the shell starts, turned on (or off), as after a login.
-        # KUKKA_GNOME_EXTENSION_FROM: another directory of its files, relative to the
-        # repository (an older version, for a check of an update).
+        # KUKKA_GNOME_EXTENSION_FROM: other directories of its files, relative to the
+        # repository and separated by spaces, one extension each (an older version).
         if [[ -n "${KUKKA_GNOME_EXTENSION:-}" ]]; then
-            from="$(dirname "${BASH_SOURCE[0]}")/../${KUKKA_GNOME_EXTENSION_FROM:-apps/linux/gnome-shell-extension}"
-            uuid="$(sed -n 's/^ *"uuid": "\(.*\)",$/\1/p' "$from/metadata.json")"
-            extension="$HOME/.local/share/gnome-shell/extensions/$uuid"
-            mkdir -p "$extension"
-            cp "$from"/metadata.json "$from"/*.js "$extension/"
+            uuids=()
+            for dir in ${KUKKA_GNOME_EXTENSION_FROM:-apps/linux/gnome-shell-extension}; do
+                from="$(dirname "${BASH_SOURCE[0]}")/../$dir"
+                uuid="$(sed -n 's/^ *"uuid": "\(.*\)",$/\1/p' "$from/metadata.json")"
+                extension="$HOME/.local/share/gnome-shell/extensions/$uuid"
+                mkdir -p "$extension"
+                cp "$from"/metadata.json "$from"/*.js "$extension/"
+                uuids+=("'$uuid'")
+            done
             list="@as []"
-            [[ "$KUKKA_GNOME_EXTENSION" == on ]] && list="['$uuid']"
+            [[ "$KUKKA_GNOME_EXTENSION" == on ]] && list="[$(IFS=,; echo "${uuids[*]}")]"
             DBUS_SESSION_BUS_ADDRESS="$bus" gsettings set org.gnome.shell enabled-extensions "$list"
         fi
         monitors=()
