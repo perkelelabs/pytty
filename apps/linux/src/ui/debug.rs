@@ -36,6 +36,7 @@
 //! | `problems-page <what> shown\|hidden` | Print `<stem>-check <what>: ok\|FAIL`: ok when the Problems page of the open preferences window is in its sidebar (`shown`) or not |
 //! | `select <c1> <r1> <c2> <r2>` | Drag-select from cell to cell with the mouse |
 //! | `mouse down\|drag\|up <col> <row>` | One left-button event at a cell (fractions, cells outside the pane allowed): a drag held across steps, through the widget's mouse path (selection autoscroll) |
+//! | `glide <lines per second>` | Start the glide of the focused pane as the fingers that lift from a touchpad at this velocity do (negative: up), with the ticks on the frame clock |
 //! | `check-selection <what> <min lines>` | Print `<stem>-check <what>: ok\|FAIL`: the selection has at least that many lines |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
 //! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs, a dialog of the preferences) |
@@ -633,6 +634,10 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             }
             "select" => select(win, arg),
             "mouse" => mouse(win, arg),
+            "glide" => match (win.focused_terminal(), arg.trim().parse::<f64>()) {
+                (Some(term), Ok(lines_per_second)) => term.start_glide(lines_per_second),
+                _ => eprintln!("KUKKA_DEBUG_SCRIPT: glide <lines per second>"),
+            },
             "check-selection" => {
                 let (what, min) = arg.split_once(' ').unwrap_or((arg, "1"));
                 let min: usize = min.trim().parse().unwrap_or(1);

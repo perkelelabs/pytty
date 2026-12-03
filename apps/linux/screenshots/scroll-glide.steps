@@ -1,0 +1,8 @@
+# A glide scrolls on the frame clock after the fingers lift and stops at the top and at
+# the bottom of the scrollback. Checks print "scroll-glide-check <name>: ok|FAIL".
+type PS1='$ '; clear; seq 1001 1300\n
+expect 1299
+glide -2000
+check-text reaches-the-top 1001
+glide 2000
+check-text returns-to-the-bottom 1299

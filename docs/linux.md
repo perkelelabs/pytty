@@ -783,9 +783,23 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   show a toast with the reason. See "Links in the Flatpak". The
   pointer follows `session.mouse_shape()`: a hand over links, else the program's
   OSC 22 shape, else the arrow while the program has mouse reporting on, else the I-beam.
-- **Scroll.** Touchpad pixels / cell height and wheel notches x 3 go to
+- **Scroll.** Touchpad pixels x 2.5 / cell height and wheel notches x 3 go to
   `Workspace::scroll` as fractional lines; the core routes them (scrollback, mouse
-  reporting, alternate-screen arrows).
+  reporting, alternate-screen arrows). The gain 2.5 (`TOUCHPAD_GAIN` in
+  `terminal.rs`) is GTK's `MAGIC_SCROLL_FACTOR`: each `GtkScrolledWindow` multiplies
+  touchpad pixels by it, so the scrollback moves as far as the other applications. A
+  program with mouse reporting (`session.wheel_reported()`) gets the pixels with no gain,
+  because it multiplies each wheel report itself. The scroll controller has the `KINETIC`
+  flag: when the fingers lift, `decelerate` gives their velocity in units per second
+  (GTK's documentation says per millisecond, its code divides the sum of the deltas of the
+  last 150 ms by milliseconds and multiplies by 1000). The same conversion makes it lines
+  per second for `Workspace::scroll_glide_start`, and a tick callback on the frame clock
+  calls `scroll_glide_tick` until it returns false. The glide slows down as GTK's does
+  (v0 * e^(-4t)). It stops when the fingers touch the touchpad again (`scroll-begin`), at
+  the top or the bottom of the scrollback, at a click, a key press that sends bytes, a
+  paste or a new scroll, and after a frame gap of more than 250 ms (a hidden tab gets no
+  ticks). With mouse reporting there is no glide. X11 gives wheel units, so no gain there;
+  the glide on X11 needs a stop event from GDK and is not tested. Preset `scroll-glide` checks the glide.
 - **Clipboard.** `CopyToClipboard` / OSC 52 writes set the clipboard or primary
   selection; `PasteRequested` reads it and calls `paste`; `NeedsConfirmation` shows an
   `AdwAlertDialog` before `paste_unchecked`. Dropped files are shell-quoted and pasted.
@@ -1686,6 +1700,8 @@ scripts/linux.sh screenshot find             # find panel: no grid change, a mat
                                              # of it, translucent on a first screen, a split, a
                                              # narrow window, timestamps, light (find-*.png)
 COMPOSITOR=x11 scripts/linux.sh screenshot find-quick  # the find panel in the quick terminal
+scripts/linux.sh screenshot scroll-glide     # a glide reaches the top and the bottom of the
+                                             # scrollback; prints "scroll-glide-check <name>: ok|FAIL"
 scripts/linux.sh screenshot prefs "" light   # preferences window: Appearance, Color Schemes, Nord, narrow
                                              # (build/linux/prefs-*-preferences.png)
 scripts/linux.sh screenshot config-error     # syntax error -> banner, old config stays

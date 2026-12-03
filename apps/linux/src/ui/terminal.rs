@@ -42,6 +42,12 @@ const DROP_SPARE_DELAY_MS: u64 = 30_000;
 
 const MAX_RENDERER_FAILURES: u32 = 2;
 
+/// Touchpad pixels and the glide velocity are multiplied by this for the scrollback, as GTK
+/// does for each `GtkScrolledWindow` (`MAGIC_SCROLL_FACTOR`), so the scrollback moves as far
+/// as the other applications. Programs with mouse reporting get the pixels unscaled: they
+/// multiply each wheel report themselves.
+const TOUCHPAD_GAIN: f64 = 2.5;
+
 mod imp {
     use super::*;
 
@@ -64,6 +70,8 @@ mod imp {
         pub needs_resize: Cell<bool>,
         pub needs_render: Cell<bool>,
         pub tick: RefCell<Option<gtk::TickCallbackId>>,
+        /// Ticks the core's glide after the fingers lifted from the touchpad.
+        pub glide: RefCell<Option<gtk::TickCallbackId>>,
         pub blink: RefCell<Option<glib::SourceId>>,
         /// Selection autoscroll while a drag holds the pointer above or below the pane.
         pub autoscroll: RefCell<Option<glib::SourceId>>,
@@ -1090,12 +1098,60 @@ impl TerminalWidget {
     /// reporting at the last pointer position, or arrow keys on the alternate screen).
     fn on_scroll(&self, controller: &gtk::EventControllerScroll, dy: f64) {
         let Some(pane) = self.pane() else { return };
-        let lines = match controller.unit() {
-            gdk::ScrollUnit::Surface => dy / self.cell_size_logical().1,
-            _ => dy * 3.0,
-        };
+        let lines = dy * self.lines_per_unit(controller.unit());
         if let Err(err) = with_ws(|ws| ws.scroll(pane, lines)) {
             glib::g_warning!("kukka", "scroll: {err}");
+        }
+    }
+
+    /// Lines for one unit of a scroll delta, or of a velocity per second.
+    fn lines_per_unit(&self, unit: gdk::ScrollUnit) -> f64 {
+        match unit {
+            gdk::ScrollUnit::Surface => {
+                let reported = self
+                    .imp()
+                    .session
+                    .get()
+                    .is_some_and(|session| session.wheel_reported());
+                let gain = if reported { 1.0 } else { TOUCHPAD_GAIN };
+                gain / self.cell_size_logical().1
+            }
+            _ => 3.0,
+        }
+    }
+
+    /// The view glides on at `lines_per_second` (negative: up), as after the fingers lift
+    /// from a touchpad: the core steps the glide on each frame until it ends.
+    pub fn start_glide(&self, lines_per_second: f64) {
+        let Some(pane) = self.pane() else { return };
+        self.stop_glide();
+        if !with_ws(|ws| ws.scroll_glide_start(pane, lines_per_second)) {
+            return;
+        }
+        // The frame clock can be idle now, and its old frame time would make a long first
+        // step.
+        let last = Cell::new(glib::monotonic_time());
+        let id = self.add_tick_callback(move |term, clock| {
+            let now = clock.frame_time();
+            let dt = u64::try_from(now - last.replace(now)).unwrap_or(0);
+            let keep =
+                with_ws(|ws| ws.scroll_glide_tick(pane, std::time::Duration::from_micros(dt)))
+                    .inspect_err(|err| glib::g_warning!("kukka", "glide: {err}"))
+                    .unwrap_or(false);
+            if keep {
+                glib::ControlFlow::Continue
+            } else {
+                // Ended by returning Break: the id must not be removed again.
+                term.imp().glide.take();
+                glib::ControlFlow::Break
+            }
+        });
+        self.imp().glide.replace(Some(id));
+    }
+
+    fn stop_glide(&self) {
+        if let Some(id) = self.imp().glide.take() {
+            id.remove();
         }
     }
 
@@ -1147,7 +1203,28 @@ impl TerminalWidget {
         ));
         self.add_controller(pointer);
 
-        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        let scroll = gtk::EventControllerScroll::new(
+            gtk::EventControllerScrollFlags::VERTICAL | gtk::EventControllerScrollFlags::KINETIC,
+        );
+        // The fingers touched the touchpad: a glide stops.
+        scroll.connect_scroll_begin(glib::clone!(
+            #[weak(rename_to = term)]
+            self,
+            move |_| {
+                term.stop_glide();
+                if let Some(pane) = term.pane() {
+                    with_ws(|ws| ws.scroll_glide_stop(pane));
+                }
+            }
+        ));
+        // The fingers lifted: GTK gives their velocity in units per second (its
+        // documentation says per millisecond, its code divides by milliseconds and
+        // multiplies by 1000).
+        scroll.connect_decelerate(glib::clone!(
+            #[weak(rename_to = term)]
+            self,
+            move |ctl, _vel_x, vel_y| term.start_glide(vel_y * term.lines_per_unit(ctl.unit()))
+        ));
         scroll.connect_scroll(glib::clone!(
             #[weak(rename_to = term)]
             self,
