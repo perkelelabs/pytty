@@ -798,7 +798,10 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   (v0 * e^(-4t)). It stops when the fingers touch the touchpad again (`scroll-begin`), at
   the top or the bottom of the scrollback, at a click, a key press that sends bytes, a
   paste or a new scroll, and after a frame gap of more than 250 ms (a hidden tab gets no
-  ticks). With mouse reporting there is no glide. X11 gives wheel units, so no gain there;
+  ticks). With mouse reporting the glide goes to the program as wheel reports, with no
+  gain, as the momentum events of macOS do; the core cannot see an edge there, so the
+  glide runs to its end. A glide ends when mouse reporting turns on or off. X11 gives
+  wheel units, so no gain there;
   the glide on X11 needs a stop event from GDK and is not tested. Preset `scroll-glide` checks the glide.
 - **Clipboard.** `CopyToClipboard` / OSC 52 writes set the clipboard or primary
   selection; `PasteRequested` reads it and calls `paste`; `NeedsConfirmation` shows an

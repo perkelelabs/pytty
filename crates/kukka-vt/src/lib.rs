@@ -1109,6 +1109,9 @@ impl Vt {
                 x: event.x,
                 y: event.y,
             });
+        // The retry of `encode_to_vec` reserves too little when `out` already has some spare
+        // room, and fails. Room for the longest report (SGR pixels) avoids the retry.
+        out.reserve(32);
         self.mouse_encoder.encode_to_vec(&self.mouse_event, out)?;
         Ok(())
     }

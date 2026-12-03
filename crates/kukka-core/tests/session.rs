@@ -1678,19 +1678,55 @@ fn input_ends_a_glide() {
     h.session.write(b"\n");
 }
 
+/// With mouse reporting, a glide goes to the program as wheel reports, as the momentum
+/// events of macOS do: one report for each whole line, at the last pointer position.
 #[cfg(unix)]
 #[test]
-fn glide_does_not_start_with_mouse_reporting() {
-    let Some(mut h) =
-        Harness::spawn(&["/bin/sh", "-c", "printf '\\033[?1000h'; echo ready; read x"])
-    else {
+fn glide_sends_wheel_reports_with_mouse_reporting() {
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "printf '\\033[?1000h\\033[?1006h'; echo ready; cat -v",
+    ]) else {
         return;
     };
     h.wait_for("mouse reporting", |h| {
         h.lines().iter().any(|l| l == "ready")
     });
+    h.click(MouseAction::Motion, 4, 2);
     assert!(h.session.wheel_reported());
-    assert!(!h.session.scroll_glide_start(-42.0));
+    assert!(h.session.scroll_glide_start(-42.0));
+    glide_to_the_end(&h.session);
+    // (42 - 4) / 4 = 9.5 lines. The reports wrap, so count them in all rows together.
+    let reports = |h: &Harness| h.lines().concat().matches("^[[<64;5;3M").count();
+    h.wait_for("nine wheel reports", |h| reports(h) >= 9);
+    assert_eq!(reports(&h), 9, "{:?}", h.lines());
+}
+
+/// A glide ends when mouse reporting turns on or off: its lines would go to a different
+/// place than the fingers sent them.
+#[cfg(unix)]
+#[test]
+fn glide_ends_when_mouse_reporting_changes() {
+    let Some(mut h) = Harness::spawn(&[
+        "/bin/sh",
+        "-c",
+        "seq 1 60; printf '\\033[?1000h'; read x; printf '\\033[?1000l'; read x; \
+         printf '\\033[?1000h'; read x",
+    ]) else {
+        return;
+    };
+    h.wait_for("mouse reporting on", |h| h.session.wheel_reported());
+    assert!(h.session.scroll_glide_start(-200.0));
+    assert!(h.session.scroll_glide_tick(GLIDE_FRAME).unwrap());
+    h.session.write(b"\n");
+    h.wait_for("mouse reporting off", |h| !h.session.wheel_reported());
+    assert!(!h.session.scroll_glide_tick(GLIDE_FRAME).unwrap());
+
+    assert!(h.session.scroll_glide_start(-200.0));
+    assert!(h.session.scroll_glide_tick(GLIDE_FRAME).unwrap());
+    h.session.write(b"\n");
+    h.wait_for("mouse reporting on again", |h| h.session.wheel_reported());
     assert!(!h.session.scroll_glide_tick(GLIDE_FRAME).unwrap());
     h.session.write(b"\n");
 }

@@ -1,9 +1,9 @@
 use std::time::Duration;
 
 use kukka_vt::{
-    CellFlags, CellPoint, ClipboardTarget, Dirty, GridSize, KeyCode, KeyEvent, Mods, ProgramState,
-    Progress, RenderView, Rgb, ScreenPoint, Scroll, SearchCase, SearchCover, SearchQuery,
-    SearchStatus, SemanticMark, Vt, VtCell, VtColor, VtEvent,
+    CellFlags, CellPoint, ClipboardTarget, Dirty, GridSize, KeyCode, KeyEvent, Mods, MouseAction,
+    MouseButton, MouseEvent, ProgramState, Progress, RenderView, Rgb, ScreenPoint, Scroll,
+    SearchCase, SearchCover, SearchQuery, SearchStatus, SemanticMark, Vt, VtCell, VtColor, VtEvent,
 };
 
 /// Render every row and return the text of each, trailing blanks trimmed.
@@ -1139,4 +1139,29 @@ fn maps_cells_to_line_text_and_back() {
         vt.to_viewport(ScreenPoint::new(4, 2)),
         Some(CellPoint { col: 4, row: 2 })
     );
+}
+
+#[test]
+fn appends_many_mouse_reports_to_one_buffer() {
+    let mut vt = Vt::new(20, 3).unwrap();
+    vt.resize(GridSize {
+        cell_width: 8,
+        cell_height: 16,
+        ..GridSize::new(20, 3)
+    })
+    .unwrap();
+    // X10 encoding: six bytes for each report.
+    vt.feed(b"\x1b[?1000h");
+    let wheel = MouseEvent {
+        action: MouseAction::Press,
+        button: Some(MouseButton::WheelUp),
+        mods: Mods::empty(),
+        x: 0.0,
+        y: 0.0,
+    };
+    let mut out = Vec::new();
+    for _ in 0..5 {
+        vt.encode_mouse(&wheel, false, &mut out).unwrap();
+    }
+    assert_eq!(out, b"\x1b[M`!!".repeat(5));
 }

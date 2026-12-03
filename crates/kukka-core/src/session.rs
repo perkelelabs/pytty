@@ -826,6 +826,8 @@ struct InputSide {
     scroll_remainder: f64,
     /// The view glides on after the fingers lifted ([`Session::scroll_glide_start`]).
     glide: Option<ScrollGlide>,
+    /// Mouse reporting was on when the glide started. The glide ends when this changes.
+    glide_reported: bool,
     links: Arc<LinkRules>,
     /// The link under the pointer, drawn underlined.
     hover: Option<Hit>,
@@ -1062,6 +1064,7 @@ impl Session {
                 pointer: (0.0, 0.0),
                 scroll_remainder: 0.0,
                 glide: None,
+                glide_reported: false,
                 links: config.link_rules,
                 hover: None,
                 clicks: 0,
@@ -1396,31 +1399,28 @@ impl Session {
 
     /// Start a glide after the fingers lifted from a touchpad, from their velocity in lines
     /// per second (negative: up). The view then slows down as in GTK. Returns whether a
-    /// glide started: not with mouse reporting, nor below 4 lines per second. Call
-    /// [`Session::scroll_glide_tick`] on each frame until it returns `false`.
+    /// glide started: not below 4 lines per second. Call [`Session::scroll_glide_tick`] on
+    /// each frame until it returns `false`.
     pub fn scroll_glide_start(&self, lines_per_second: f64) -> bool {
         let mut input = self.pointer.lock();
-        let reported = self.shared.vt.lock().mouse_tracking();
-        input.glide = if reported {
-            None
-        } else {
-            ScrollGlide::start(lines_per_second)
-        };
+        input.glide_reported = self.shared.vt.lock().mouse_tracking();
+        input.glide = ScrollGlide::start(lines_per_second);
         input.glide.is_some()
     }
 
     /// Scroll for the `dt` since the last frame of the glide, routed as
-    /// [`Session::scroll_lines`]. Returns whether to keep ticking: `false` when the glide
-    /// slowed down, reached the top or the bottom of the scrollback, mouse reporting came
-    /// on, `dt` was longer than 250 ms (the frame clock had stopped), or input ended it (a
-    /// precise scroll, a button press, a key press that sends bytes, a paste, a scroll).
+    /// [`Session::scroll_lines`]: with mouse reporting, one wheel report for each whole
+    /// line. Returns whether to keep ticking: `false` when the glide slowed down, reached
+    /// the top or the bottom of the scrollback, mouse reporting turned on or off, `dt` was
+    /// longer than 250 ms (the frame clock had stopped), or input ended it (a precise
+    /// scroll, a button press, a key press that sends bytes, a paste, a scroll).
     pub fn scroll_glide_tick(&self, dt: Duration) -> Result<bool> {
         let mut input = self.pointer.lock();
         let Some(mut glide) = input.glide.take() else {
             return Ok(false);
         };
         let mut vt = self.shared.vt.lock();
-        if vt.mouse_tracking() {
+        if vt.mouse_tracking() != input.glide_reported {
             return Ok(false);
         }
         let lines = glide.advance(dt);
