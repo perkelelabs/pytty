@@ -909,7 +909,8 @@ impl Session {
 
     fn spawn_inner(config: SessionConfig, wakeup: Wakeup, snapshot: Option<&[u8]>) -> Result<Self> {
         let (size, _) = grid_in_pane(grid_size(&config), config.timestamps);
-        let vt = configured_vt(&config, size, snapshot)?;
+        let restored = snapshot.and_then(|snapshot| Vt::restore(snapshot).ok());
+        let vt = configured_vt(&config, size, restored)?;
         let command = pty_command(&config);
         let through_daemon = config.daemon.as_ref().and_then(|daemon| {
             let spawned = daemon.spawn(&command, pty_size(size), config.daemon_tag);
@@ -928,10 +929,13 @@ impl Session {
 
     /// Show a session of `config.daemon` that runs without an app again (restoring after a
     /// restart): its program carries on where it was. The terminal has the contents the
-    /// app that left gave the daemon ([`Session::detach`]), then what the program wrote
-    /// meanwhile, and keeps the size it had (`config.size` only gives the cell size).
-    /// After a crash there are no contents: the program is asked to redraw. Fails when the
-    /// daemon does not have the session (any more) or it is attached elsewhere.
+    /// app that left gave the daemon ([`Session::detach`]) with the screen and the modes
+    /// the program set ([`Vt::resume`]), then what the program wrote meanwhile. The grid
+    /// keeps the size the program has (`config.size` only gives the cell size), and the
+    /// pane adds the timestamp column only when the program is not on the alternate screen.
+    /// After a crash, or when the contents do not decode, there are no contents: the
+    /// program is asked to redraw. Fails when the daemon does not have the session (any
+    /// more) or it is attached elsewhere.
     pub fn attach(
         mut config: SessionConfig,
         wakeup: Wakeup,
@@ -942,24 +946,33 @@ impl Session {
         };
         let attached = daemon.attach(id)?;
         let size = attached.size;
-        // The pane around the terminal: with the timestamp column when it fits.
-        let times = config.timestamps
-            && size.cols.saturating_add(TIMESTAMP_COLUMNS) >= MIN_COLUMNS_WITH_TIMESTAMPS;
-        config.size = GridSize {
-            cols: size.cols + if times { TIMESTAMP_COLUMNS } else { 0 },
-            rows: size.rows,
+        let grid = GridSize {
+            cols: size.cols.max(1),
+            rows: size.rows.max(1),
             ..config.size
         };
-        let (grid, _) = grid_in_pane(grid_size(&config), config.timestamps);
-        let restored = attached.snapshot.is_some();
-        let vt = configured_vt(&config, grid, attached.snapshot.as_deref())?;
+        let resumed = attached.snapshot.as_deref().and_then(|snapshot| {
+            Vt::resume(snapshot)
+                .inspect_err(|err| log::warn!("the screen of session {id} does not decode ({err}); the program is asked to repaint"))
+                .ok()
+        });
+        let repaint = resumed.is_none();
+        let vt = configured_vt(&config, grid, resumed)?;
+        // The pane around the grid: with the timestamp column when `fit` shows it.
+        let times = config.timestamps
+            && !vt.alt_screen()
+            && grid.cols.saturating_add(TIMESTAMP_COLUMNS) >= MIN_COLUMNS_WITH_TIMESTAMPS;
+        config.size = GridSize {
+            cols: grid.cols + if times { TIMESTAMP_COLUMNS } else { 0 },
+            ..grid
+        };
         if attached.truncated {
             log::info!(
                 "session {id} wrote more while detached than the daemon keeps; the oldest of it is missing"
             );
         }
         let session = Self::on_pty(config, wakeup, vt, attached.pty)?;
-        if !restored && let Program::Pty { master, .. } = &session.program {
+        if repaint && let Program::Pty { master, .. } = &session.program {
             // Nothing to show of what was on screen: a size change and back makes
             // full-screen programs repaint (SIGWINCH).
             let nudged = PtySize {
@@ -2944,11 +2957,11 @@ fn grid_in_pane(pane: GridSize, times: bool) -> (GridSize, bool) {
     }
 }
 
-/// A terminal of `size` set up as `config` says, with the contents of `snapshot` if it
-/// decodes.
-fn configured_vt(config: &SessionConfig, size: GridSize, snapshot: Option<&[u8]>) -> Result<Vt> {
+/// A terminal of `size` set up as `config` says: `restored` (from a snapshot) if there is
+/// one, else a new one.
+fn configured_vt(config: &SessionConfig, size: GridSize, restored: Option<Vt>) -> Result<Vt> {
     // Restored contents are not output: triggers only see what comes after.
-    let mut vt = match snapshot.and_then(|snapshot| Vt::restore(snapshot).ok()) {
+    let mut vt = match restored {
         Some(vt) => vt,
         None => Vt::new(size.cols, size.rows)?,
     };

@@ -354,7 +354,7 @@ impl Vt {
     /// left the alternate screen, reports no mouse, takes plain keys) and the cursor starts
     /// a fresh line. The restored rows have no [`Vt::row_times`]: the snapshot does not keep
     /// them. Snapshots from another engine version may not decode; start without
-    /// the contents then.
+    /// the contents then. For the program that made the snapshot, see [`Vt::resume`].
     pub fn restore(snapshot: &[u8]) -> Result<Self> {
         let term = libghostty_vt::snapshot::Decoder::new_buf(snapshot)?.decode()?;
         let mut vt = Self::with_terminal(term)?;
@@ -367,6 +367,21 @@ impl Vt {
             vt.term.vt_write(b"\r\n");
         }
         vt.line_times.start_at_cursor(&vt.term);
+        Ok(vt)
+    }
+
+    /// A terminal restored from a [`Vt::snapshot`] for the program that made it and still
+    /// runs: the screen it is on, the cursor and the modes it set stay, as the program
+    /// continues where it was and does not set them again. The restored rows have no
+    /// [`Vt::row_times`]. Snapshots from another engine version may not decode.
+    pub fn resume(snapshot: &[u8]) -> Result<Self> {
+        let term = libghostty_vt::snapshot::Decoder::new_buf(snapshot)?.decode()?;
+        let mut vt = Self::with_terminal(term)?;
+        if vt.alt_screen() {
+            vt.line_times.start_at_next_record();
+        } else {
+            vt.line_times.start_at_cursor(&vt.term);
+        }
         Ok(vt)
     }
 
@@ -389,7 +404,7 @@ impl Vt {
     }
 
     /// The whole terminal (screen, scrollback, modes) as an engine snapshot, for
-    /// [`Vt::restore`] after a restart.
+    /// [`Vt::restore`] or [`Vt::resume`] after a restart.
     pub fn snapshot(&mut self) -> Result<Vec<u8>> {
         let mut out = Vec::new();
         self.term.encode_snapshot(&mut out)?;

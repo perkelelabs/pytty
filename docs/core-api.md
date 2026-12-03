@@ -912,10 +912,14 @@ if let Some(program) = Workspace::find_process_daemon() {
   The workspace is finished afterwards: call it once, on the way out.
 - `restore_on_launch()` attaches each saved pane to its session when the daemon still has
   it (`Session::attach(config, wakeup, id)`: the snapshot, then what the program wrote
-  meanwhile, then live output; the terminal keeps the size it had). Other panes start a new
-  shell as before. Sessions of the daemon that no saved pane names (the app crashed, or the
-  saved session was lost) are shown as new tabs: nothing runs on unseen. After a crash
-  there is no snapshot; the program gets a size change and back (SIGWINCH) to repaint.
+  meanwhile, then live output). The snapshot keeps the screen and the modes of the program
+  (`Vt::resume`): a program on the alternate screen stays there, and its mouse reporting,
+  bracketed paste and keyboard modes stay on. The grid keeps the size the program has. The
+  pane adds the timestamp column only when the program is not on the alternate screen.
+  Other panes start a new shell as before. Sessions of the daemon that no saved pane names
+  (the app crashed, or the saved session was lost) are shown as new tabs: nothing runs on
+  unseen. After a crash there is no snapshot, and a snapshot from another engine version
+  does not decode. Then the program gets a size change and back (SIGWINCH) to repaint.
 - With `processes` off (or `enabled` off), sessions a previous run left in the daemon are
   hung up at launch.
 - `quit` asks (`ConfirmClose`) only about the programs that quitting ends, so with every
@@ -1150,7 +1154,9 @@ history too. Rows written in the same second share one tracked position, so this
 30 ns per PTY read whatever the output (`cargo run --release -p kukka-vt --example
 feed_throughput`). Positions follow their rows as the history scrolls, is trimmed, cleared
 or reflows; a row the cursor came back to (a progress bar, a redraw) takes the newer time.
-Rows restored from a snapshot (`Vt::restore`) have no time; output after the restore has.
+Rows restored from a snapshot (`Vt::restore`, `Vt::resume`) have no time; output after the
+restore has. When the snapshot is on the alternate screen (`Vt::resume`), the times start
+when the program goes back to the primary screen, at the row of the cursor.
 
 ```rust
 session.set_timestamps(true);                // the workspace sets it, see below

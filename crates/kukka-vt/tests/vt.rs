@@ -317,6 +317,46 @@ fn restored_rows_have_no_time() {
 }
 
 #[test]
+fn a_resumed_terminal_keeps_the_screen_and_modes() {
+    // A full-screen program that runs on: alternate screen, mouse reporting, bracketed
+    // paste, kitty keyboard flags.
+    let mut vt = Vt::new(20, 4).unwrap();
+    vt.feed(b"$ app\r\n\x1b[?1049h\x1b[?1000h\x1b[?1006h\x1b[?2004h\x1b[>1u\x1b[2;3Hdrawn");
+    let snapshot = vt.snapshot().unwrap();
+    let mut resumed = Vt::resume(&snapshot).unwrap();
+    assert!(resumed.alt_screen());
+    assert!(resumed.mouse_tracking() && resumed.bracketed_paste());
+    let mut view = RenderView::new().unwrap();
+    assert_eq!(screen(&mut resumed, &mut view)[1], "  drawn");
+    assert_eq!(resumed.cursor(), CellPoint { col: 7, row: 1 });
+    let mut out = Vec::new();
+    resumed
+        .encode_key(&KeyEvent::text(KeyCode::KeyA, Mods::CTRL, "a"), &mut out)
+        .unwrap();
+    assert_eq!(out, b"\x1b[97;5u");
+    // The same snapshot for a new program: the defaults.
+    let restored = Vt::restore(&snapshot).unwrap();
+    assert!(!restored.alt_screen());
+    assert!(!restored.mouse_tracking() && !restored.bracketed_paste());
+    assert!(Vt::resume(b"nonsense").is_err());
+}
+
+#[test]
+fn rows_restored_under_a_full_screen_program_get_no_time() {
+    let mut vt = Vt::new(20, 10).unwrap();
+    vt.feed(b"old 1\r\nold 2\r\n$ app\r\n\x1b[?1049h\x1b[2J\x1b[5;1Hfull-screen");
+    let mut resumed = Vt::resume(&vt.snapshot().unwrap()).unwrap();
+    resumed.feed(b"\x1b[7;1Hmore");
+    assert!(resumed.row_times().is_empty());
+    // The program ends and the shell prompts below the restored rows.
+    resumed.feed(b"\x1b[?1049l$ ");
+    let rows = |vt: &Vt| -> Vec<u16> { vt.row_times().iter().map(|(row, _)| *row).collect() };
+    assert_eq!(rows(&resumed), [3]);
+    resumed.feed(b"echo new\r\nnew\r\n$ ");
+    assert_eq!(rows(&resumed), [3, 4, 5]);
+}
+
+#[test]
 fn compresses_idle_scrollback_without_losing_it() {
     let mut vt = long_history(20_000);
     let mut steps = 0;

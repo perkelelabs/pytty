@@ -1,16 +1,19 @@
 //! The daemon as the app uses it: each test starts the real `kukka-ptyd` on a private
-//! socket in a directory of its own and talks to it through `kukka_pty::Daemon`.
+//! socket in a directory of its own and talks to it through `kukka_pty::Daemon`, or through
+//! the sessions of the core.
 #![cfg(unix)]
 
 use std::io::{Read, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 
-use kukka_pty::{Command, Daemon, Pty, PtyReader, PtySize, PtyWriter};
+use kukka_core::{Frame, GridSize, Session, SessionConfig};
+use kukka_pty::{Command, Daemon, Pty, PtyReader, PtySize, PtyWriter, SessionId};
 
 mod support;
 use support::{PTYD, TIMEOUT, alive, wait_until};
@@ -285,6 +288,135 @@ fn a_crash_leaves_sessions_running_and_a_goodbye_ends_them() {
     wait_until("the daemon outlived its last session", || {
         !alive(daemon_pid)
     });
+}
+
+/// A session of the core in the daemon, with timestamps on, running `script` in a pane of
+/// 100 columns.
+fn core_session(daemon: Daemon, script: &str) -> Session {
+    let config = SessionConfig {
+        command: vec!["/bin/sh".into(), "-c".into(), script.into()],
+        size: GridSize::new(100, 24),
+        timestamps: true,
+        daemon: Some(daemon),
+        ..SessionConfig::default()
+    };
+    let session = Session::spawn(config, Arc::new(|| {})).unwrap();
+    assert!(session.daemon_session().is_some(), "not a daemon session");
+    session
+}
+
+/// Show session `id` again, as the next app does, with timestamps on.
+fn attach(daemon: Daemon, id: SessionId) -> Session {
+    let config = SessionConfig {
+        timestamps: true,
+        daemon: Some(daemon),
+        ..SessionConfig::default()
+    };
+    Session::attach(config, Arc::new(|| {}), id).unwrap()
+}
+
+/// The frame the app paints next. The grid fits the pane first.
+fn drawn(session: &Session) -> Frame {
+    let mut frame = Frame::default();
+    session.fill_frame(&mut frame).unwrap();
+    frame
+}
+
+fn wait_for_text(session: &Session, needle: &str) {
+    wait_until(&format!("no {needle:?} on screen"), || {
+        session.text(false).unwrap().contains(needle)
+    });
+}
+
+/// A full-screen program that a quit left running comes back on the alternate screen: the
+/// grid is the size of its terminal and there is no timestamp column. When the program
+/// ends, the column comes back, and the rows from before the quit have no time.
+#[test]
+fn a_full_screen_program_shows_no_timestamps_after_an_attach() {
+    let dir = StateDir::new();
+    // Enters the alternate screen one time and then only draws, as herdr.
+    let script = "stty -echo; printf 'before\\r\\n\\033[?1049h\\033[2J\\033[Hfull-screen'; \
+                  read -r line; printf '\\033[5;1Hdrew-%s' \"$line\"; \
+                  read -r line; printf '\\033[?1049l'; \
+                  read -r line; printf 'back-%s\\r\\n' \"$line\"; exec cat";
+    let session = core_session(dir.connect(), script);
+    wait_for_text(&session, "full-screen");
+    assert!(drawn(&session).timestamps.is_none());
+    assert_eq!(session.size().cols, 100);
+    let id = session.detach().expect("not left running");
+    drop(session);
+
+    let session = attach(dir.connect(), id);
+    assert_eq!(
+        session.size().cols,
+        100,
+        "the grid is not the program's size"
+    );
+    assert_eq!(session.pane_size().cols, 100);
+    assert!(drawn(&session).timestamps.is_none(), "the column shows");
+    session.write(b"one\n");
+    wait_for_text(&session, "drew-one");
+    assert!(drawn(&session).timestamps.is_none(), "the column shows");
+    assert_eq!(session.size().cols, 100);
+
+    // The program ends: back on the primary screen, then more output.
+    session.write(b"two\n");
+    wait_until("the program stayed on the alternate screen", || {
+        !session.text(false).unwrap().contains("drew-one")
+    });
+    session.write(b"three\n");
+    wait_for_text(&session, "back-three");
+    let times = drawn(&session)
+        .timestamps
+        .expect("no column on the primary screen");
+    assert_eq!(session.size().cols, 90);
+    let rows: Vec<u16> = times.rows.iter().map(|time| time.row).collect();
+    assert_eq!(rows, [1], "row 0 is from before the quit");
+    session.close();
+}
+
+/// A program on the primary screen keeps its timestamp column after an attach: the pane is
+/// the grid and the column.
+#[test]
+fn a_program_on_the_primary_screen_keeps_its_timestamps_after_an_attach() {
+    let dir = StateDir::new();
+    let session = core_session(dir.connect(), "echo plain; exec cat");
+    wait_for_text(&session, "plain");
+    assert!(drawn(&session).timestamps.is_some());
+    assert_eq!(session.size().cols, 90);
+    let id = session.detach().expect("not left running");
+    drop(session);
+
+    let session = attach(dir.connect(), id);
+    assert_eq!((session.size().cols, session.pane_size().cols), (90, 100));
+    assert!(drawn(&session).timestamps.is_some());
+    assert_eq!(session.size().cols, 90);
+    session.close();
+}
+
+/// A snapshot that does not decode (from another engine version) shows nothing of the
+/// screen: the attach asks the program to paint again, as after a crash.
+#[test]
+fn an_attach_with_a_snapshot_that_does_not_decode_asks_for_a_repaint() {
+    let dir = StateDir::new();
+    let daemon = dir.connect();
+    let command = Command::new("/bin/sh")
+        .arg("-c")
+        .arg("trap 'echo repaint' WINCH; echo ready; while :; do sleep 0.1; done");
+    let mut program = Shell::of(daemon.spawn(&command, PtySize::new(80, 24), TAG).unwrap());
+    program.output.wait_for("ready");
+    let id = program.child.session().unwrap();
+    program.child.stop_reading();
+    program.output.wait_for_end();
+    program
+        .child
+        .detach(Some(b"not a snapshot".to_vec()))
+        .unwrap();
+    drop(program);
+
+    let session = attach(daemon, id);
+    wait_for_text(&session, "repaint");
+    session.close();
 }
 
 /// A session nobody shows can be ended without attaching to it.

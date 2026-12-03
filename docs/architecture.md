@@ -112,9 +112,12 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
 - **Screen state.** On a clean quit the app stops reading each terminal, takes the engine
   snapshot (screen, scrollback, modes) and hands it to the daemon with the detach. The
   daemon keeps it in memory only, never on disk, and returns it on attach; the app restores
-  it and then parses the buffered output. After a crash there is no snapshot: the app
-  attaches anyway, shows the buffered output and changes the terminal's size and back, so
-  full-screen programs repaint (SIGWINCH).
+  it and then parses the buffered output. The program continues and does not set its
+  screen and modes again, so the restored terminal keeps them (`Vt::resume`; a new program
+  below old contents gets `Vt::restore`, which sets them back to the defaults). After a
+  crash there is no snapshot, and a snapshot from another engine version does not decode:
+  the app attaches anyway, shows the buffered output and changes the terminal's size and
+  back, so full-screen programs repaint (SIGWINCH).
 - **What ends a program.** Closing its pane, tab or window (a hang-up, as always; on Linux
   the close button of the last window is a quit, as the app ends with it),
   `quit_and_end_programs`, a quit for the panes that are not saved (the hotkey window,

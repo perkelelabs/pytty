@@ -30,6 +30,8 @@ pub(crate) struct LineTimes {
     /// The last [`LineTimes::record`]: (rows of history, cursor row, time). Output that
     /// left all three as they were changes nothing.
     last: Option<(u64, u16, i64)>,
+    /// [`LineTimes::start_at_next_record`] was called.
+    start_pending: bool,
 }
 
 impl LineTimes {
@@ -43,6 +45,9 @@ impl LineTimes {
         cursor_y: u16,
         time: i64,
     ) {
+        if std::mem::take(&mut self.start_pending) {
+            self.start_at_cursor(term);
+        }
         if self.last.replace((scrollback, cursor_y, time)) == Some((scrollback, cursor_y, time)) {
             return;
         }
@@ -97,6 +102,14 @@ impl LineTimes {
         };
         let at = rows.point(0, rows.scrollback + u64::from(y));
         self.end = at.and_then(|at| term.track_grid_ref(at).ok());
+    }
+
+    /// [`LineTimes::start_at_cursor`] at the next [`LineTimes::record`]: for contents
+    /// restored on the alternate screen, where the cursor of the primary screen is not
+    /// known until the program goes back there. Lines that the same output writes above
+    /// the cursor get no time either.
+    pub(crate) fn start_at_next_record(&mut self) {
+        self.start_pending = true;
     }
 
     /// The times of viewport rows `top..top + rows` that have one: (viewport row, time).
