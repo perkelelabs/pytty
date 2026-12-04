@@ -883,9 +883,10 @@ enum DebugAutomation {
     /// `openpanel:`).
     static var chosenFile: URL?
 
-    /// The first editable text field of a window (the Settings page shown).
+    /// The first editable text field of a window (the Settings page shown, not the sidebar's
+    /// search field).
     private static func editableField(in window: NSWindow) -> NSTextField? {
-        subviews(of: NSTextField.self, in: window).first { $0.isEditable && !$0.isHidden }
+        subviews(of: NSTextField.self, in: window).first { $0.isEditable && !$0.isHidden && !($0 is NSSearchField) }
     }
 
     /// The views of a class in a window, depth first.

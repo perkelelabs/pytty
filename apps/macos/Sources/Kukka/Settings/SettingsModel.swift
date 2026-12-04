@@ -18,8 +18,10 @@ final class SettingsModel {
     private(set) var schemes: [ColorSchemeInfo] = []
     /// The config problems, for the Problems page (ADR 0004).
     private(set) var problems: [ConfigProblemInfo] = []
-    /// The option that the Problems page led to: its page scrolls to its row.
+    /// The option that the Problems page or the search led to: its page scrolls to its row.
     private(set) var revealed: String?
+    /// Counts the leads, so that a page scrolls to the same row again.
+    private(set) var reveals = 0
     /// Why the hotkey window's shortcut is not registered, shown under its recorder.
     var hotkeyProblem: String?
     /// The last rejected edit, shown under the option.
@@ -123,14 +125,20 @@ final class SettingsModel {
             guard let dot = rest.lastIndex(of: "."), profiles.contains(where: { $0.name == rest[..<dot] }) else { return false }
             selectProfile(String(rest[..<dot]))
             revealed = key
+            reveals += 1
             showProfiles()
             return true
         }
         guard let section = sections.first(where: { $0.options.contains { $0.key == key } }) else { return false }
         revealed = key
+        reveals += 1
         showSection(section.id)
         return true
     }
+
+    /// The options that the search of the window finds for `query`, in the core's order (the
+    /// order of Linux and Windows), without those that `reveal` cannot lead to.
+    func searchOptions(_ query: String) -> [OptionMatch] { core.searchOptions(query).filter { canReveal($0.key) } }
 
     private func loadProfileOptions() {
         let all = selectedProfile.map { core.profileOptions($0) } ?? []

@@ -409,6 +409,16 @@ struct ConfigOption: Identifiable {
     var effective: String { value.isEmpty ? defaultValue : value }
 }
 
+/// An option that the search of the settings window found (`kukka_app_search_options`).
+struct OptionMatch {
+    var key: String
+    var section: String
+    var sectionTitle: String
+    var title: String
+    /// Character offsets of `title` to embolden; none when only another text matched.
+    var matched: [Int]
+}
+
 struct ColorSchemeInfo: Hashable {
     var name: String
     var title: String
@@ -447,6 +457,22 @@ extension Core {
             kukka_app_config_options(handle, { userdata, option in
                 guard let userdata, let o = option?.pointee else { return }
                 userdata.assumingMemoryBound(to: [ConfigOption].self).pointee.append(ConfigOption(o))
+            }, sink)
+        }
+        return result
+    }
+
+    /// The options that the search of the settings window finds for `query`, best first: the
+    /// same options in the same order as the core gives Linux and Windows.
+    func searchOptions(_ query: String) -> [OptionMatch] {
+        var result: [OptionMatch] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_search_options(handle, query, { userdata, match in
+                guard let userdata, let m = match?.pointee else { return }
+                userdata.assumingMemoryBound(to: [OptionMatch].self).pointee.append(OptionMatch(
+                    key: String(cString: m.key), section: String(cString: m.section),
+                    sectionTitle: String(cString: m.section_title), title: String(cString: m.title),
+                    matched: UnsafeBufferPointer(start: m.matched, count: m.matched_count).map { Int($0) }))
             }, sink)
         }
         return result

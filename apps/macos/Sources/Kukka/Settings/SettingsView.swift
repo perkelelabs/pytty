@@ -12,9 +12,9 @@ struct SettingsSectionView: View {
     var body: some View {
         ScrollViewReader { proxy in
             form
-                // The Problems page led to a row of this page.
-                .onChange(of: model.revealed, initial: true) { _, key in
-                    guard let key, model.option(key)?.section == sectionID else { return }
+                // The Problems page or the search led to a row of this page.
+                .onChange(of: model.reveals, initial: true) {
+                    guard let key = model.revealed, model.option(key)?.section == sectionID else { return }
                     DispatchQueue.main.async { withAnimation { proxy.scrollTo(key, anchor: .center) } }
                 }
         }

@@ -20,7 +20,8 @@
 //                                  one lands on the menu bar or the desktop.)
 // The window is the Settings window (AX identifier "kukka-settings"; else the one with a
 // toolbar); a sheet on it is searched instead when there is one. The controls are counted
-// without the sidebar (AX identifier "settings-sidebar"), so its rows do not move the indexes.
+// without the sidebar (AX identifier "settings-sidebar") and its search field
+// ("settings-search"), so they do not move the indexes.
 // Every run first waits (10 s max) for that window and for its tree to hold still. An action
 // returns once the window showed its effect: the tree changed and held still again (the
 // Settings write the config file while they handle the action, so it is written by then).
@@ -69,8 +70,9 @@ struct Node {
 
 let fetched = [kAXRoleAttribute, kAXValueAttribute, kAXPlaceholderValueAttribute, kAXEnabledAttribute, kAXChildrenAttribute,
                kAXIdentifierAttribute]
-/// The page list of the Settings window, which no check counts controls in.
+/// The page list of the Settings window and its search field, which no check counts controls in.
 let sidebarID = "settings-sidebar"
+let skipped = [sidebarID, "settings-search"]
 let settingsID = "kukka-settings"
 
 /// The descendants of `root` in the order of System Events' `entire contents`: depth first,
@@ -80,7 +82,7 @@ func tree(_ root: AXUIElement) -> [Node] {
     func walk(_ element: AXUIElement) {
         var values: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(element, fetched as CFArray, [], &values) == .success,
-              let list = values as? [AnyObject], list.count == fetched.count, text(list[5]) != sidebarID else { return }
+              let list = values as? [AnyObject], list.count == fetched.count, !skipped.contains(text(list[5])) else { return }
         out.append(Node(element: element, role: text(list[0]), value: text(list[1]), placeholder: text(list[2]),
                         enabled: text(list[3])))
         for child in (list[4] as? [AXUIElement]) ?? [] { walk(child) }
