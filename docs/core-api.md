@@ -1473,7 +1473,8 @@ overrides (`is_color_override_section`) and the tables that only the file edits
 (`links.handlers`). It finds `links.rules` and `links.open`: their rows are the Link Rules
 and Open Links pages. A frontend that has no row for a result removes it and keeps the
 order of the others. It takes about 50 µs for the default config: search on every
-keystroke.
+keystroke. `search_options` and `search_shortcuts` use only the first 200 characters of the
+query (`palette::MAX_QUERY_CHARS`), so a long pasted text does not slow each key press.
 
 The C ABI (`crates/kukka-ffi/src/config.rs`): `kukka_app_search_options(app, query,
 callback, userdata)` calls `callback` with a `KukkaOptionMatch` (`key`, `section`,

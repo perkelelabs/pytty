@@ -301,4 +301,12 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn a_long_query_counts_only_its_first_200_characters() {
+        let config = Config::default();
+        // "zzzz" is after character 200; the cut is in a "€" run, not at a byte offset.
+        let long = format!("scroll  !{} zzzz", "€".repeat(500));
+        assert_eq!(keys(&config, &long), keys(&config, "scroll"));
+    }
 }

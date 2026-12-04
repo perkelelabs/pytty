@@ -246,6 +246,9 @@ pub(crate) fn place(tab: Option<usize>, window: usize, windows: usize) -> String
 /// Below this many exact matches of enabled items, typo-tolerant ones are added after them.
 const MIN_EXACT_MATCHES: usize = 3;
 
+/// The characters of a query that the searches of a settings window use ([`rank_with_texts`]).
+pub(crate) const MAX_QUERY_CHARS: usize = 200;
+
 /// The `items` whose titles match `query`, ranked as the palette ranks them, with their
 /// `matched` characters; an empty query keeps all of them in their order. Disabled items come
 /// after the enabled ones.
@@ -351,12 +354,18 @@ fn add_new(found: &mut Vec<(usize, Vec<u32>)>, more: Vec<(usize, Vec<u32>)>) {
 /// the query and the texts are matched in lower case, so "Scroll" finds what "scroll"
 /// finds, and "link" ranks "Open Links" (a word start) above "Blinking". Equal matches keep
 /// the order of `titles`; `matched` is empty when the title has none of the words; an empty
-/// query gives every item in order.
+/// query gives every item in order. Only the first [`MAX_QUERY_CHARS`] characters of `query`
+/// count.
 pub(crate) fn rank_with_texts(
     titles: &[&str],
     texts: &[Vec<&str>],
     query: &str,
 ) -> Vec<(usize, Vec<u32>)> {
+    // A long pasted text would make each key press slow.
+    let query = match query.char_indices().nth(MAX_QUERY_CHARS) {
+        Some((end, _)) => &query[..end],
+        None => query,
+    };
     let query = lower(query.trim());
     if query.is_empty() {
         return (0..titles.len()).map(|i| (i, Vec::new())).collect();

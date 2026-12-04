@@ -569,4 +569,13 @@ mod tests {
         assert!(at("toggle_fullscreen") < at("toggle_zoom"), "{ids:?}");
         assert!(search_ids(&Config::default(), LINUX, "zzzzqqq").is_empty());
     }
+
+    #[test]
+    fn a_long_shortcut_query_counts_only_its_first_200_characters() {
+        let config = Config::default();
+        // "zzzz" is after character 200; the cut is in a "€" run, not at a byte offset.
+        let long = format!("font size  !{} zzzz", "€".repeat(500));
+        let short = search_ids(&config, LINUX, "font size");
+        assert_eq!(search_ids(&config, LINUX, &long), short);
+    }
 }
