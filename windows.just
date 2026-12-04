@@ -15,6 +15,10 @@ build target=windows_target:
 clippy target=windows_target:
     CARGO_TARGET_DIR=target/windows cargo xwin clippy --locked -p kukka-windows --all-targets --target "$1"
 
+# Run the platform-independent tests of the Windows app (its model modules) on this host
+test:
+    cargo test --locked -p kukka-windows
+
 # Install the Rust part of the Windows cross toolchain: the MSVC target and cargo-xwin
 setup target=windows_target:
     rustup target add "$1"

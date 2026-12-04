@@ -233,7 +233,7 @@ from the ziglang.org tarball, as `scripts/vm/linux-provision.sh` does.
 | Build `kukka.exe` (debug: console subsystem, logs on stderr) | `CARGO_TARGET_DIR=target/windows cargo xwin build --target x86_64-pc-windows-msvc -p kukka-windows` |
 | Release (GUI subsystem) | add `--release` |
 | Windows on ARM | `--target aarch64-pc-windows-msvc` |
-| Platform-independent tests (any host) | `cargo test -p kukka-windows` |
+| Platform-independent tests (any host) | `just windows test` (`cargo test --locked -p kukka-windows`) |
 | Scripted self-test on Windows (see [windows.md](windows.md#scripted-self-test-and-ci)) | `` $env:KUKKA_DEBUG_SCRIPT = "type echo ('ku' + 'kka')\n`nexpect kukka`nshot kukka.png`nquit"; target\windows\x86_64-pc-windows-msvc\debug\kukka.exe `` (typed text must not contain the expected output) |
 | Sideloaded ConPTY next to the exe (pinned NuGet package) | `apps/windows/scripts/fetch-conpty.sh [triple] [profile]` |
 | Installer and zip (on Windows, after a release build and `fetch-conpty.sh <triple> release`, see [windows.md](windows.md#packaging)) | `apps/windows/packaging/package.ps1 -Target x86_64-pc-windows-msvc` |
