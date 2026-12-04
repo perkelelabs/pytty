@@ -36,24 +36,26 @@ kukka set-config theme.dark dracula
 kukka set-config window.opacity --reset
 ```
 
-To find a setting, type in the search field of the settings window (on Linux: the
-magnifying glass at the top of Preferences, or Ctrl+F). Each word must match, and case does
-not matter. The results come in this order:
+To find a setting, type in the search field of the settings window. Each word must match,
+and case does not matter. The settings come first: those whose name has your words, then
+those whose section, key in the file (`terminal.scrollback_mb`) or search keyword has them
+("transparency" finds Opacity, "quake" the hotkey window settings), then those whose help
+text has them, last the names that have the letters of your words in their order. "scroll"
+gives Scrollback first, then three session restore settings whose help mentions the
+scrollback. After the settings come the pages whose name has each word: "appearance" gives
+the Appearance setting, then the Appearance page.
 
-1. Settings. First those whose name has your words, then those whose section, key in the
-   file (`terminal.scrollback_mb`) or search keyword has them ("transparency" finds
-   Opacity, "quake" the hotkey window settings), then those whose help text has them, last
-   the names that have the letters of your words in their order. The matched letters of a
-   name are bold. "scroll" gives Scrollback first, then three session restore settings
-   whose help mentions the scrollback.
-2. Keyboard shortcuts, by the name of the action or its id (`toggle_zoom`). A click shows
-   the shortcut on the Keyboard Shortcuts page.
-3. The pages whose name has each word: "appearance" gives the Appearance page, "keyboard"
-   the Keyboard Shortcuts page. On Linux also New Profile, the fields of a profile and the
-   GNOME Shell Extension group.
+On Linux, the magnifying glass at the top of Preferences or Ctrl+F opens the search. Its
+list also has the keyboard shortcuts, after the settings and before the pages, by the name
+of the action or its id (`toggle_zoom`). The matched letters of a setting's name are bold,
+and the last part also has New Profile, the fields of a profile and the GNOME Shell
+Extension group. A click on a result shows its page with the focus on the row.
 
-A click on a result shows its page with the focus on the row. The same words give the same
-settings in the same order on macOS, Windows and Linux.
+On Windows, the search field "Find a setting" is above the list of pages. Enter shows the
+first result, Escape empties the field, and **Show setting** shows the page of the setting
+with the focus on its control. On Windows and macOS, the Keyboard Shortcuts page has a
+search field of its own ("Find a shortcut" on Windows), which lists the shortcuts in the
+same order as the Linux search.
 
 New panes start your login shell. To start another program, set the command. On Linux, in
 Preferences > Terminal > Command, "Path to command" is the program, for example

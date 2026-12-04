@@ -190,17 +190,19 @@ Search in Preferences (`search_results` in `preferences.rs`) lists three groups,
 order. First the option rows, in the order of the core search
 (`ws.config().search_options(query)`: title, then section title, key and search keywords,
 then help text, then fuzzy title; [core API](core-api.md#search-of-a-settings-window)),
-with the matched characters of the title in bold. Link Rules and Open Links are in this
-group: their rows are the options `links.rules` and `links.open`. Then the rows of the
-Keyboard Shortcuts page, in the order of `ws.search_shortcuts(query)` (title, then action
-id). Last, in sidebar order, the rows whose title has each word of the query that does not
-start with `!` (case ignored): a row for each page (subtitle "Page": "appearance" finds the
-Appearance page, "keyboard" Keyboard Shortcuts, "trigger" Triggers), New Profile, the
-fields of a profile, Automatic switching and the GNOME Shell Extension group. A core result
-that has no row in the window, or whose row is hidden, is left out; Import Settings has no
-row on Linux. The subtitle "Page › Section" of a result is not searched: the page row stands
-for the page. `just linux screenshot prefs-search` checks for the queries of the core test
-that the option rows come in the order of the core search.
+with the matched characters of the title in bold (not for Link Rules, whose title in the
+core is "Rules"). Link Rules and Open Links are in this group: their rows are the options
+`links.rules` and `links.open`. Then the rows of the Keyboard Shortcuts page, in the order
+of `ws.search_shortcuts(query)` (title, then action id, then fuzzy title). Last, in
+sidebar order, the rows whose title has each word of the query that does not start with
+`!` (case ignored; the page rule of the core API): a row for each page (subtitle "Page":
+"appearance" finds the Appearance page, "keyboard" Keyboard Shortcuts, "trigger"
+Triggers), New Profile, the fields of a profile, Automatic switching and the GNOME Shell
+Extension group. A core result that has no row in the window, or whose row is hidden, is
+left out; Import Settings has no row on Linux. The subtitle "Page › Section" of a result
+is not searched: the page row stands for the page. `just linux screenshot prefs-search`
+checks for the queries of the core test that the option rows come in the order of the
+core search.
 
 A click on a result (`Prefs::reveal`) closes the search, shows the
 page of the row and gives the focus to the row, and the page scrolls to the focus row. The
