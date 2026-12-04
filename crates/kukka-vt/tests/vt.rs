@@ -1351,3 +1351,37 @@ fn copies_last_command_with_wrapped_command_multiline_prompt_and_right_prompt() 
     assert!(!vt.has_last_command());
     assert_eq!(vt.last_command_text().unwrap(), None);
 }
+
+#[test]
+fn copies_last_command_from_real_zsh_oh_my_zsh_stream() {
+    let mut vt = Vt::new(80, 24).unwrap();
+    // Exact stream captured from zsh 5.9 + oh-my-zsh (robbyrussell) + kukka-integration.zsh
+    vt.feed(
+        b"\x1b]133;A\x07\r\x1b[0m\x1b[27m\x1b[24m\x1b[J\x1b[01;32m\xe2\x9e\x9c  \x1b[36mkukka\x1b[00m \x1b[01;34mgit:(\x1b[31mmain\x1b[34m)\x1b[00m \x1b]133;B\x07\x1b[K\x1b[?1h\x1b=\x1b[?2004hu\x08uptime\x1b[?1l\x1b>\x1b[?2004l\r\r\n\x1b]2;uptime\x07\x1b]1;uptime\x07\x1b]133;C\x07\x1b]2;uptime\x07 22:58:20 up 22:27,  1 user,  load average: 1.40, 1.77, 2.23\r\n\x1b[1m\x1b[7m%\x1b[27m\x1b[1m\x1b[0m                                                                               \r \r\x1b]2;mpa@x:~/Projects/kukka\x07\x1b]1;..rojects/kukka\x07\x1b]7;file://x/home/mpa/Projects/kukka\x1b\\\x1b]133;D;0\x07\x1b]133;A\x07\r\x1b[0m\x1b[27m\x1b[24m\x1b[J\x1b[01;32m\xe2\x9e\x9c  \x1b[36mkukka\x1b[00m \x1b[01;34mgit:(\x1b[31mmain\x1b[34m)\x1b[00m \x1b]133;B\x07",
+    );
+    assert_eq!(
+        vt.last_command_text().unwrap().as_deref(),
+        Some(
+            "\u{279c}  kukka git:(main) uptime\n 22:58:20 up 22:27,  1 user,  load average: 1.40, 1.77, 2.23"
+        )
+    );
+}
+
+#[test]
+fn copies_first_command_after_resume_without_prompt_start_mark() {
+    // Prompt was drawn before an app restart, so the resumed Vt never saw OSC 133 A/B
+    // for this command, only C and D.
+    let mut before = Vt::new(40, 8).unwrap();
+    before.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07");
+    let snap = before.snapshot().unwrap();
+
+    let mut resumed = Vt::resume(&snap).unwrap();
+    resumed.feed(
+        b"uptime\r\n\x1b]133;C\x0713:46 up 3 days\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07",
+    );
+    assert!(resumed.has_last_command());
+    assert_eq!(
+        resumed.last_command_text().unwrap().as_deref(),
+        Some("$ uptime\n13:46 up 3 days")
+    );
+}

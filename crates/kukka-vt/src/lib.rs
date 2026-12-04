@@ -704,17 +704,22 @@ impl Vt {
         self.term.track_grid_ref(point).ok()
     }
 
+    /// The cell right before the cursor (on the row above when the cursor is at column 0).
+    fn cursor_prev(&self) -> Option<PointCoordinate> {
+        let (x, y) = (self.term.cursor_x().ok()?, self.term.cursor_y().ok()?);
+        match x.checked_sub(1) {
+            Some(x) => Some(PointCoordinate { x, y: y.into() }),
+            None => Some(PointCoordinate {
+                x: self.size.cols - 1,
+                y: u32::from(y.checked_sub(1)?),
+            }),
+        }
+    }
+
     /// The cell right before the cursor (on the row above when the cursor is at column 0),
     /// stopped before any right prompt on that row after `after`.
     fn command_end(&self, after: &TrackedGridRef) -> Option<PointCoordinate> {
-        let (x, y) = (self.term.cursor_x().ok()?, self.term.cursor_y().ok()?);
-        let mut end = match x.checked_sub(1) {
-            Some(x) => PointCoordinate { x, y: y.into() },
-            None => PointCoordinate {
-                x: self.size.cols - 1,
-                y: u32::from(y.checked_sub(1)?),
-            },
-        };
+        let mut end = self.cursor_prev()?;
         // A right prompt drawn after the input is not part of the command.
         let active = |r: &TrackedGridRef| r.point(PointSpace::Active).ok().flatten();
         if let Some(right) = self.right_prompt.as_ref().and_then(active) {
@@ -801,7 +806,9 @@ impl Vt {
         Some(out)
     }
 
-    /// The prompt and command line (OSC 133 `A`..`C`), without any right prompt.
+    /// The prompt and command line (OSC 133 `A`..`C`), without any right prompt. Falls back to
+    /// the logical line ending before `C` when `A`/`B` were not seen (for example the first
+    /// command run in a tab resumed from a snapshot).
     fn prompt_and_command(&self, reported_cmdline: Option<&str>) -> Option<String> {
         if let Some(cmd) = reported_cmdline {
             if let Some(prefix) = self.prompt_prefix() {
@@ -811,13 +818,26 @@ impl Vt {
                 return Some(cmd.to_owned());
             }
         }
-        let start_ref = self.prompt_start.as_ref().or(self.command_start.as_ref())?;
-        let start = start_ref.snapshot(&self.term).ok()??;
-        let after = self.command_start.as_ref().unwrap_or(start_ref);
-        let end = self
-            .term
-            .grid_ref(Point::Active(self.command_end(after)?))
-            .ok()?;
+        let end_coord = match self.command_start.as_ref().or(self.prompt_start.as_ref()) {
+            Some(after) => self.command_end(after)?,
+            None => self.cursor_prev()?,
+        };
+        let end = self.term.grid_ref(Point::Active(end_coord)).ok()?;
+        let start = self
+            .prompt_start
+            .as_ref()
+            .or(self.command_start.as_ref())
+            .and_then(|r| r.snapshot(&self.term).ok().flatten())
+            .or_else(|| {
+                let end_screen = self
+                    .term
+                    .point_from_grid_ref(&end, PointSpace::Screen)
+                    .ok()??;
+                let start_row = text::line_start(&self.term, u64::from(end_screen.y));
+                self.term
+                    .grid_ref(text::point(&self.term, 0, start_row)?)
+                    .ok()
+            })?;
         let selection = Selection::new(start, end, false);
         let options = FormatOptions::new()
             .with_unwrap(true)
