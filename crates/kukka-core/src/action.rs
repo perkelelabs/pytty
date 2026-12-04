@@ -77,6 +77,8 @@ pub enum Action {
     PasteSelection,
     /// Paste the clipboard as one argument, quoted for the shell.
     PasteEscaped,
+    /// Pick a file of the shell's folder in a list at the cursor, and type its path.
+    InsertPath,
     SelectAll,
     Find,
     FindNext,
@@ -183,6 +185,7 @@ impl Action {
         ("paste", Action::Paste, "Paste"),
         ("paste_selection", Action::PasteSelection, "Paste Selection"),
         ("paste_escaped", Action::PasteEscaped, "Paste Escaped"),
+        ("insert_path", Action::InsertPath, "Insert Path"),
         ("select_all", Action::SelectAll, "Select All"),
         ("copy_mode", Action::CopyMode, "Copy Mode"),
         ("find", Action::Find, "Find"),
@@ -374,6 +377,7 @@ impl Action {
             Action::Paste,
             Action::PasteSelection,
             Action::PasteEscaped,
+            Action::InsertPath,
             Action::SelectAll,
             Action::CopyMode,
             Action::Find,
@@ -955,6 +959,7 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+c", Action::Copy),
     ("cmd+v", Action::Paste),
     ("cmd+ctrl+v", Action::PasteEscaped),
+    ("cmd+ctrl+i", Action::InsertPath),
     ("cmd+a", Action::SelectAll),
     ("cmd+shift+c", Action::CopyMode),
     ("cmd+f", Action::Find),
@@ -1044,6 +1049,7 @@ const PC_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+shift+v", Action::Paste),
     ("shift+insert", Action::PasteSelection),
     ("ctrl+shift+alt+v", Action::PasteEscaped),
+    ("ctrl+shift+alt+i", Action::InsertPath),
     ("ctrl+shift+a", Action::SelectAll),
     ("ctrl+shift+space", Action::CopyMode),
     ("ctrl+shift+f", Action::Find),
@@ -1273,18 +1279,20 @@ mod tests {
         }
     }
 
-    /// Paste Escaped has a free chord on each platform: Tecolot's on macOS, the paste chord
-    /// with Alt on Windows and Linux (`ctrl+shift+alt` as for `find_globally`).
+    /// Paste Escaped and Insert Path have free chords on each platform: Tecolot's on macOS
+    /// (Ctrl+Cmd), Ctrl+Shift+Alt on Windows and Linux (as `find_globally`), where
+    /// `ctrl+shift+i` is the broadcast toggle.
     #[test]
     fn quoting_actions_have_free_shortcuts() {
-        for (platform, chord) in [
-            (Platform::MacOs, "cmd+ctrl+v"),
-            (Platform::Linux, "ctrl+shift+alt+v"),
-            (Platform::Windows, "ctrl+shift+alt+v"),
+        for (platform, paste, insert) in [
+            (Platform::MacOs, "cmd+ctrl+v", "cmd+ctrl+i"),
+            (Platform::Linux, "ctrl+shift+alt+v", "ctrl+shift+alt+i"),
+            (Platform::Windows, "ctrl+shift+alt+v", "ctrl+shift+alt+i"),
         ] {
             let bindings = KeyBindings::defaults(platform);
-            let chord: KeyChord = chord.parse().unwrap();
-            assert_eq!(bindings.chords_for(Action::PasteEscaped), [chord]);
+            let chord = |text: &str| -> KeyChord { text.parse().unwrap() };
+            assert_eq!(bindings.chords_for(Action::PasteEscaped), [chord(paste)]);
+            assert_eq!(bindings.chords_for(Action::InsertPath), [chord(insert)]);
         }
     }
 

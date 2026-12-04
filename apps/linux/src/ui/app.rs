@@ -631,8 +631,9 @@ impl KukkaApplication {
                 }
             }
             WorkspaceEvent::PasteRequested { pane, target } => self.paste_from(pane, target),
-            // Paste Escaped is not on Linux yet.
-            WorkspaceEvent::PasteEscapedRequested { .. } => {}
+            // Paste Escaped and Insert Path are not on Linux yet.
+            WorkspaceEvent::PasteEscapedRequested { .. }
+            | WorkspaceEvent::InsertPathReady { .. } => {}
             WorkspaceEvent::ShowFind { pane } => {
                 if let Some(win) = self.window_of(pane) {
                     win.show_find(pane);

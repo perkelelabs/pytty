@@ -291,6 +291,7 @@ for example "Needs two or more panes".
 | `copy` | Copy | `CopyToClipboard` (disabled without a selection) |
 | `copy_last_command` | Copy Last Command and Output | `CopyToClipboard` of the last command's prompt, command line and output (OSC 133; disabled until a command has run); `cmd+shift+l` on macOS, `ctrl+shift+l` elsewhere |
 | `paste` `paste_selection` | Paste... | `PasteRequested`; reply with `paste(pane, text)` |
+| `insert_path` | Insert Path | `Ui { .., ui: AppUi::InsertPath(pane) }`: the list at the cursor (see [Insert Path](#insert-path)), also when it says why there is none; `cmd+ctrl+i` / `ctrl+shift+alt+i` |
 | `paste_escaped` | Paste Escaped | `PasteEscapedRequested`; reply with `paste_escaped(pane, text)`: the clipboard as one argument, quoted for the shell (see [Quoting of dropped paths](#quoting-of-dropped-paths)); `cmd+ctrl+v` / `ctrl+shift+alt+v` |
 | `select_all` | Select All | in the core |
 | `copy_mode` | Copy Mode | toggles [copy mode](#copy-mode); `cmd+shift+c` / `ctrl+shift+space` |
@@ -346,11 +347,12 @@ first (the `+` key, which needs no Shift on Nordic and German layouts), then `=`
 | `PasteEscapedRequested { pane }` | Read the clipboard (`Standard`), call `paste_escaped(pane, text)` (see [Quoting of dropped paths](#quoting-of-dropped-paths)). |
 | `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`, `status.complete`); for Find Globally re-read `search_results()`. |
 | `ActivateWindow(window)` | Bring the window to the front and focus it (`reveal_match` jumped there). |
-| `Ui { window, ui: AppUi }` | Show platform UI an action asked for (settings, shortcuts, command palette, global find, the [activity list](#activity-list); toggle the hotkey window; `ConfirmClose(id)`: ask before closing, see `confirm_close`; `BroadcastChooser(pane)`: a menu of `broadcast_choices(pane)` at the pane, see [Broadcast input](#broadcast-input)) for that window. `AppUi` is `#[non_exhaustive]`: keep a fallback arm. |
+| `Ui { window, ui: AppUi }` | Show platform UI an action asked for (settings, shortcuts, command palette, global find, the [activity list](#activity-list); toggle the hotkey window; `ConfirmClose(id)`: ask before closing, see `confirm_close`; `BroadcastChooser(pane)`: a menu of `broadcast_choices(pane)` at the pane, see [Broadcast input](#broadcast-input); `InsertPath(pane)`: the list at the cursor of the pane, see [Insert Path](#insert-path)) for that window. `AppUi` is `#[non_exhaustive]`: keep a fallback arm. |
 | `FontSizeChanged { window, points }` | Re-rasterize, recompute grids, `resize` the panes. |
 | `ToggleFullscreen(window)`, `OpenConfig(path)`, `Quit` | Platform actions. |
 | `ConfigReloaded { warnings }`, `ConfigFailed(diagnostic)` | Re-read `ws.config()` (font, padding, window options); show problems in a non-modal banner (`ConfigDiagnostic` has line and column); the old config stays on failure. `ConfigReloaded` also comes without a reload when the warnings change (a command that cannot start, see [Problems](#problems)). |
 | `PaneAppearanceChanged { pane }` | A pane's font zoom, profile or badge changed: re-read `pane_font_config(pane)` (re-rasterize if it differs) and `pane_badge(pane)`. Colours update by themselves. |
+| `InsertPathReady { pane }` | The folder that the Insert Path list of the pane asked for is read: call `insert_path_items` again (see [Insert Path](#insert-path)). |
 | `WithdrawNotifications(ids)` | Remove these desktop notifications (`register_notification`) from the desktop: their pane came into view or closed. An id that the user cleared already must be harmless. |
 
 With `close_on_exit` (default on) a pane whose program exits is closed right after its
@@ -623,6 +625,69 @@ first, see above; the cmd quoting puts them in double quotes).
   program: double quotes.
 - Without bracketed paste a control character other than tab needs confirmation in
   `paste` too (`paste_is_safe`).
+
+## Insert Path
+
+The action `insert_path` asks for a list at the cursor of a pane
+(`Ui { window, ui: AppUi::InsertPath(pane) }`), also when the pane has no folder for it. The
+user picks a file or a folder of the shell's folder with the keyboard, and the core types its
+path at the cursor, quoted for the shell. It replaces nothing: the word at the cursor stays.
+
+```rust
+ws.insert_path_start(pane) -> Result<InsertPath { directory }, Unavailable>
+ws.insert_path_items(pane, &directory, query) -> PathList   // Loading | Ready(items) | Failed(text)
+ws.insert_path_commit(pane, &path) -> Result<QuotedPaste>    // see Quoting of dropped paths
+ws.insert_path_end(pane)                                     // the list closed
+// items: Vec<PathItem { name, kind: Folder | File, matched }>
+```
+
+- `insert_path_start` gives the folder of the shell: the folder that it reports (OSC 7), else
+  the folder of the program in front or of the shell (macOS, Linux). `Err` tells why there is
+  no list; show its `to_string()` at the cursor: `RemoteFolder` ("Needs a shell on this
+  machine") or `NoFolder` ("Needs the folder of the shell"). `RemoteFolder` comes for a host
+  that is not this machine in OSC 7 or OSC 1337 RemoteHost, and from a guess by the names of
+  the programs: `ssh` or `mosh-client` in front, or `wsl` anywhere under the shell on
+  Windows (as `Shell::detect` looks). Their remote shell often reports nothing, so the folder
+  that the local shell reported is old. The guess misses other forms, such as `sudo ssh`,
+  `autossh` or `gcloud compute ssh`. The start asks for the program in front once, which in
+  the Flatpak is a short request to the host agent, as for the profile rules. Each start
+  forgets the folders read before.
+- The action state (`ActionInfo::unavailable`, for menus and the palette) uses only what
+  the terminal reported, with no process queries, because the palette asks it on each key
+  press: `RemoteFolder` for a host in OSC 7 or OSC 1337 RemoteHost, else enabled. In a pane
+  with `ssh` but no shell integration the action is enabled, and the list shows the reason
+  from `insert_path_start`.
+- `insert_path_items` gives the items of `directory` that match `query`: folders first (a link
+  to a folder is a folder), then the files, each by name with no difference for case; a
+  query ranks the names as `palette_items` ranks titles, and equal matches keep that order.
+  Names that start with a dot only when the query starts with a dot. `MAX_PATH_ITEMS` (500)
+  at most; a name that is not valid Unicode is left out (another name would reach the shell).
+  `matched` holds the character indices of `name` to embolden. The first call for a folder
+  gives `Loading` and starts to read it on a worker thread (`kukka_pty::list_dir`; in the
+  Flatpak the host agent reads the folder of the host, protocol 1.4 `ListDir`). When the read
+  is done, `poll_events` gives `InsertPathReady { pane }`: call `insert_path_items` again.
+  After that the call only filters, so call it on every keystroke. `Failed` has a text to
+  show: "The list is not available: " and the system's error for a folder that cannot be
+  read, or "The list needs a newer host agent (kukka-host-agent)." from a host agent older
+  than protocol 1.4. The core keeps one folder, the last one asked for: a late result of
+  another folder is dropped.
+- `insert_path_end(pane)`: call it when the list of the pane closes. It forgets the folder,
+  so the next list reads it again.
+- Keys of the list (frontend): typed text is the query, Tab or Right goes into a folder
+  (`directory.join(name)`), Left goes up (`directory.parent()`), Enter inserts
+  (`insert_path_commit(pane, directory.join(name))`), Escape closes.
+- `insert_path_commit` types the path relative to the folder of the shell when it is in that
+  folder (`.` for the folder itself, `./` first for a name that starts with `-`, which a
+  program reads as an option), else in full, quoted as `dropped_paths` quotes one path
+  (see [Quoting of dropped paths](#quoting-of-dropped-paths)): `Pasted`, or
+  `NeedsConfirmation(quoted)` with nothing typed (a control character in the name; on Windows
+  also the characters that a shell can expand in quotes): show `shell_quote::WARNING` and
+  `preview(quoted)`, and on yes call `paste_unchecked(pane, quoted)`. A path that is not
+  valid Unicode types nothing.
+- Threading: the UI thread never waits for a disk or the agent for the list. Each read of a
+  folder has a thread (`kukka-insert-path`). On a disk that hangs the thread stays until the
+  disk answers, and the list stays `Loading`; Escape closes it (`insert_path_end`), and
+  another folder starts another read.
 
 ## Search
 

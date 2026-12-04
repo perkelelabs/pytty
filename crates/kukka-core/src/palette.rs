@@ -309,7 +309,7 @@ fn match_titles(
 /// Titles matching `query` with the matched character indices, best first. Space-separated
 /// words must all match (fzf syntax: `'exact`, `^prefix`, `suffix$`, `!not`). Typo-tolerant
 /// matches follow the others, only when fewer than three titles with `counts(index)` match.
-fn rank_titles(
+pub(crate) fn rank_titles(
     titles: &[&str],
     query: &str,
     counts: impl Fn(usize) -> bool,
@@ -455,7 +455,7 @@ fn action_category(id: &str) -> &'static str {
             "View"
         }
         "copy" | "copy_last_command" | "paste" | "paste_selection" | "paste_escaped"
-        | "select_all" | "select_last_output" | "copy_mode" | "open_link" => "Edit",
+        | "insert_path" | "select_all" | "select_last_output" | "copy_mode" | "open_link" => "Edit",
         "find" | "find_next" | "find_previous" | "find_globally" => "Find",
         "open_config" | "reload_config" | "preferences" | "import_settings" => "Configuration",
         "broadcast_toggle"

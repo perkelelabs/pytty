@@ -323,6 +323,11 @@ typedef enum {
    * Paste Escaped: read the clipboard and call `kukka_app_paste_escaped` for `pane`.
    */
   KUKKA_EVENT_KIND_PASTE_ESCAPED_REQUESTED,
+  /**
+   * The folder that the Insert Path list of `pane` asked for is read: call
+   * `kukka_app_insert_path_items` again.
+   */
+  KUKKA_EVENT_KIND_INSERT_PATH_READY,
 } KukkaEventKind;
 
 /**
@@ -501,6 +506,11 @@ typedef enum {
    * read it again when `kukka_app_activity_revision` changes.
    */
   KUKKA_UI_ACTIVITY,
+  /**
+   * The Insert Path list at the cursor of `pane`: start it with
+   * `kukka_app_insert_path_start`, which can give the reason why there is no list.
+   */
+  KUKKA_UI_INSERT_PATH,
   /**
    * Something newer than this library knows.
    */

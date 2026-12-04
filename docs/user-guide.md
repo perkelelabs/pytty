@@ -170,6 +170,7 @@ Cmd+9 and Alt+9 select the last tab.
 | Paste | `⌘V` | `Ctrl+Shift+V` | `Ctrl+Shift+V` |
 | Paste Selection | - | `Shift+Insert` | `Shift+Insert` |
 | Paste Escaped | `⌃⌘V` | `Ctrl+Alt+Shift+V` | `Ctrl+Alt+Shift+V` |
+| Insert Path | `⌃⌘I` | `Ctrl+Alt+Shift+I` | `Ctrl+Alt+Shift+I` |
 | Select All | `⌘A` | `Ctrl+Shift+A` | `Ctrl+Shift+A` |
 | Copy Mode | `⇧⌘C` | `Ctrl+Shift+Space` | `Ctrl+Shift+Space` |
 | Find | `⌘F` | `Ctrl+Shift+F` | `Ctrl+Shift+F` |

@@ -638,8 +638,9 @@ impl App {
             }
             // Windows has no primary selection.
             WorkspaceEvent::CopyToClipboard { .. } | WorkspaceEvent::PasteRequested { .. } => {}
-            // Paste Escaped is not on Windows yet.
-            WorkspaceEvent::PasteEscapedRequested { .. } => {}
+            // Paste Escaped and Insert Path are not on Windows yet.
+            WorkspaceEvent::PasteEscapedRequested { .. }
+            | WorkspaceEvent::InsertPathReady { .. } => {}
             WorkspaceEvent::ShowFind { pane } => {
                 if let Some(window) = self.window_of_pane(pane) {
                     window.show_find(pane);

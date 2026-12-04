@@ -92,6 +92,9 @@ pub enum KukkaEventKind {
     ProgramFailed,
     /// Paste Escaped: read the clipboard and call `kukka_app_paste_escaped` for `pane`.
     PasteEscapedRequested,
+    /// The folder that the Insert Path list of `pane` asked for is read: call
+    /// `kukka_app_insert_path_items` again.
+    InsertPathReady,
 }
 
 /// The state a tab indicator shows (`StatusChanged`).
@@ -130,6 +133,9 @@ pub enum KukkaUi {
     /// The activity list: the palette popup over `kukka_app_activity_items`. While it shows,
     /// read it again when `kukka_app_activity_revision` changes.
     Activity,
+    /// The Insert Path list at the cursor of `pane`: start it with
+    /// `kukka_app_insert_path_start`, which can give the reason why there is no list.
+    InsertPath,
     /// Something newer than this library knows.
     Other,
 }
@@ -406,6 +412,10 @@ pub unsafe extern "C" fn kukka_app_poll_events(
                         KukkaUi::BroadcastChooser
                     }
                     AppUi::Activity => KukkaUi::Activity,
+                    AppUi::InsertPath(pane) => {
+                        e.pane = pane.get();
+                        KukkaUi::InsertPath
+                    }
                     _ => KukkaUi::Other,
                 } as i32;
                 e
@@ -416,6 +426,11 @@ pub unsafe extern "C" fn kukka_app_poll_events(
             WorkspaceEvent::WithdrawNotifications(ids) => {
                 ids.into_iter().for_each(|id| emit(&withdraw(id)));
                 continue;
+            }
+            WorkspaceEvent::InsertPathReady { pane } => {
+                let mut e = Builder::new(KukkaEventKind::InsertPathReady);
+                e.pane = pane.get();
+                e
             }
         };
         emit(&builder);

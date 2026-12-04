@@ -13,6 +13,7 @@ mod activity;
 mod broadcast;
 mod command_check;
 mod ended;
+mod insert_path;
 mod link_opening;
 mod processes;
 mod restore;
@@ -142,6 +143,11 @@ pub enum WorkspaceEvent {
     /// Remove these desktop notifications from the desktop
     /// ([`Workspace::register_notification`]): their pane came into view or closed.
     WithdrawNotifications(Vec<NotificationId>),
+    /// The folder that the Insert Path list of `pane` asked for is read: call
+    /// [`Workspace::insert_path_items`] again.
+    InsertPathReady {
+        pane: PaneId,
+    },
 }
 
 /// Names a desktop notification of a pane ([`Workspace::register_notification`]). Ids
@@ -168,6 +174,7 @@ pub struct SpawnOptions {
 
 pub use activity::{ActivityEntry, ActivityGroup};
 pub use broadcast::Broadcast;
+pub use insert_path::{InsertPath, MAX_PATH_ITEMS, PathItem, PathItemKind, PathList};
 pub use restore::{
     SavedNode, SavedPane, SavedPinned, SavedSession, SavedTab, SavedWindow, default_state_dir,
 };
@@ -200,6 +207,9 @@ pub enum AppUi {
     /// The activity list: the palette popup over [`Workspace::activity_items`]
     /// (`show_activity`). Read it again when [`Workspace::activity_revision`] changes.
     Activity,
+    /// The Insert Path list at the cursor of this pane (`insert_path`): start it with
+    /// [`Workspace::insert_path_start`], which can say why there is no list.
+    InsertPath(PaneId),
 }
 
 /// A close waiting for the user's answer ([`AppUi::ConfirmClose`]).
@@ -302,6 +312,10 @@ pub enum Unavailable {
     NoPinnedPane,
     /// Pin Pane: tmux lays out its own panes.
     TmuxPane,
+    /// Insert Path: the shell reports no folder, and the folder of its process is not known.
+    NoFolder,
+    /// Insert Path: the shell runs on another machine.
+    RemoteFolder,
     /// The pane has no terminal, or the action never runs (`unbind`).
     NotNow,
 }
@@ -329,6 +343,8 @@ impl fmt::Display for Unavailable {
             Self::PinnedPane => "Not for a pinned pane",
             Self::NoPinnedPane => "Needs a pinned pane",
             Self::TmuxPane => "Not for a tmux pane",
+            Self::NoFolder => "Needs the folder of the shell",
+            Self::RemoteFolder => "Needs a shell on this machine",
             Self::NotNow => "Not available now",
         };
         f.write_str(text)
@@ -454,6 +470,8 @@ pub struct Workspace {
     /// The last `broadcast_toggle`, while its key may still repeat.
     broadcast_press: Option<broadcast::BroadcastPress>,
     command_problems: command_check::CommandProblems,
+    /// The folder that Insert Path reads.
+    insert_path: insert_path::Listing,
     /// Why the last load of the config file failed, until a load succeeds: the first line
     /// of the config warnings.
     config_failure: Option<ConfigDiagnostic>,
@@ -526,6 +544,7 @@ impl Workspace {
             broadcast_press: None,
             processes: processes::Processes::default(),
             command_problems: Default::default(),
+            insert_path: Default::default(),
             config_failure: None,
             watch_failure: None,
             quick_exit: ended::QUICK_EXIT,
@@ -1809,6 +1828,15 @@ impl Workspace {
             return Ok(QuotedPaste::Pasted);
         }
         let quoted = self.dropped_paths(pane, [text]);
+        self.paste_quoted(pane, quoted)
+    }
+
+    /// Pastes `quoted`, unless its quoting or `paste` asks first.
+    fn paste_quoted(
+        &mut self,
+        pane: PaneId,
+        quoted: crate::shell_quote::DroppedPaths,
+    ) -> Result<QuotedPaste> {
         if quoted.confirm {
             return Ok(QuotedPaste::NeedsConfirmation(quoted.text));
         }
@@ -2256,6 +2284,14 @@ impl Workspace {
                 false,
             ),
             Action::CopyMode => (has_session, session.is_some_and(Session::copy_mode)),
+            // Only what the terminal reported: the start checks the programs.
+            Action::InsertPath => (
+                has_session.or(need(
+                    !session.is_some_and(insert_path::reports_another_machine),
+                    Unavailable::RemoteFolder,
+                )),
+                false,
+            ),
             Action::ToggleTimestamps => (has_session, session.is_some_and(Session::timestamps)),
             Action::BroadcastToggle
             | Action::BroadcastAll
@@ -2399,6 +2435,11 @@ impl Workspace {
             Action::PasteEscaped => {
                 self.push(WorkspaceEvent::PasteEscapedRequested { pane: target })
             }
+            // Also without a folder: the frontend shows why at the cursor.
+            Action::InsertPath => self.push(WorkspaceEvent::Ui {
+                window,
+                ui: AppUi::InsertPath(target),
+            }),
             Action::SelectAll => session.select_all()?,
             Action::ToggleTimestamps => {
                 let on = !session.timestamps();
@@ -2545,6 +2586,7 @@ impl Workspace {
             self.apply_config(result);
         }
         self.take_command_check();
+        self.take_insert_path_ready();
         let mut exited = Vec::new();
         let mut links = Vec::new();
         let mut moved = Vec::new();
