@@ -294,7 +294,25 @@ config. The Swift side mirrors it and does platform work only:
   width and hid the rest behind the overflow chevron (check `settings-pages`). A page's controller lives as
   long as the window, so it keeps its state; the window keeps the selected page when it is
   closed and opened again, and `select(section:)` (deep links, `showProfiles`, `showSection`,
-  the `settings:<id>` step) selects a row. A page per
+  the `settings:<id>` step) selects a row. A search field over the sidebar, as in System
+  Settings, shows the results in place of the pages while it has text: the options of
+  `kukka_app_search_options` in the core's order (the order of Linux and Windows; see "Search
+  of a settings window" in docs/core-api.md), each with its section under the title and the
+  matched characters in bold, without a result that no page has a row for
+  (`SettingsModel.canReveal`; `links.rules` and `links.open` lead to their pages). After the
+  options come the pages whose title has each word of the query that does not start with `!`,
+  ignoring case (`SettingsSearch.pageMatches`, the rule of Linux and Windows too): "keyboard"
+  gives Keyboard Shortcuts. As on Linux, Link Rules and Open Links (their options are
+  results already) and Problems (not always there) give no page row. A click shows the page
+  and scrolls to the option (`SettingsModel.reveal`; `reveals` counts the leads, so a second
+  click on the same result scrolls there again); the results stay until the field is empty.
+  A query of only spaces shows the pages, as on Linux and Windows. Down arrow and Return in
+  the field go to the first result, Up on the first result goes back to the field, and Escape
+  in the field or the list empties it. A page chosen from outside the sidebar (the Problems
+  page, `select(section:)`) and opening the window empty the field too. The field's
+  accessibility label is "Search settings", the one of the Keyboard Shortcuts page "Search
+  shortcuts". At the default width of the sidebar (190 pt) a long title is cut; hovering
+  shows it whole. The shortcuts are searched only on their page. A page per
   config section (General, Font, Window, Terminal, Profiles, Theme, Hotkey Window,
   Notifications, Clipboard, Links, Badge, Background Image, Startup, Session Restore, Shell
   Integration, Images; `colors`, `dark_colors` and `light_colors` have no page: the rule is
@@ -342,7 +360,10 @@ config. The Swift side mirrors it and does platform work only:
   profile picker says `empty_label`, a field hidden by `only_when` is passed as NULL, the
   problems come from `kukka_app_check_entry` at each change and Save is off while there is
   one; `links.rules` and `links.open` have no row on the Links page, and a problem about them leads
-  to their page) and Keyboard Shortcuts (`ShortcutsEditorView.swift`, `kukka_app_shortcuts`: all
+  to their page) and Keyboard Shortcuts (`ShortcutsEditorView.swift`, `kukka_app_shortcuts`; its
+  search field lists `kukka_app_search_shortcuts` in its order, so the ids count too and the
+  order is that of Linux and Windows: "font size" gives Make Text Bigger, Make Text Smaller
+  and Make Text Normal Size; all
   shortcuts of an action, a Remove button each, an "Add Shortcut" recorder that asks before it
   takes a shortcut from another action (`kukka_app_shortcut_owner`), "Revert"). It replaces the
   read-only shortcuts window: `show_shortcuts` opens this page. Every change goes
@@ -738,10 +759,11 @@ broadcast chooser a held shortcut asked for, in the format of `menu:`; empty whe
 `launch:<path>`, `newpane:<action>:<path>`, `switch:<action>:<path>`,
 `scroll:<points>:<n>:<path>` (timings, docs/performance.md), `settings:<section>` (snapshots then capture the
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
-banner state: text, the banner in each terminal window and in the hotkey panel, the labels of its two buttons), `bannerfix` / `bannermore` (press them), `alert:<txt>` / `alertpress:<title>` (the sheet that asks before a fix: read it, press a button), `problems:<txt>` / `problemfix:<n>` (the rows of the Problems page, and the fix button of a row), `window:<title>` (snapshots capture that window), `menu:<txt>` (the main menu and the focused pane's context menu, with enabled and checked states), `target:hotkey` / `target:default` (aim `type:`, `enter` and `ax:` at the hotkey panel, or back), `windowinfo:<file>` (frames, full screen state and the visible frame of the screen of each window), `texts:<file>` (the title and the text fields of each visible window, such as the About panel), `setframe:x,y,w,h` (set the frame of the focused window, in points, and post a move notification), `fullscreen` (toggle full screen of the focused window), `openprofile:<new_tab|new_window>:<name>` (the profile item of the Shell menu for the focused pane), `menuitem:<Menu>><Item>` (click that menu item by its titles, for example `menuitem:Shell>New Tab with Profile>work`), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
+banner state: text, the banner in each terminal window and in the hotkey panel, the labels of its two buttons), `bannerfix` / `bannermore` (press them), `alert:<txt>` / `alertpress:<title>` (the sheet that asks before a fix: read it, press a button), `problems:<txt>` / `problemfix:<n>` (the rows of the Problems page, and the fix button of a row), `settingssearch:<query>` (type into the search field of the Settings sidebar; empty clears it), `settingsrows:<txt>` (the rows the sidebar shows: `page <id> | <title>`, or for a result `option <key> | <title> | <section>`), `settingsrow:<n>` (click row n of the sidebar; on the selected row it leads there again), `settingskey:<escape|up>` (press the key in the list of the sidebar), `window:<title>` (snapshots capture that window), `menu:<txt>` (the main menu and the focused pane's context menu, with enabled and checked states), `target:hotkey` / `target:default` (aim `type:`, `enter` and `ax:` at the hotkey panel, or back), `windowinfo:<file>` (frames, full screen state and the visible frame of the screen of each window), `texts:<file>` (the title and the text fields of each visible window, such as the About panel), `setframe:x,y,w,h` (set the frame of the focused window, in points, and post a move notification), `fullscreen` (toggle full screen of the focused window), `openprofile:<new_tab|new_window>:<name>` (the profile item of the Shell menu for the focused pane), `menuitem:<Menu>><Item>` (click that menu item by its titles, for example `menuitem:Shell>New Tab with Profile>work`), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
 (into `KUKKA_CONFIG`), `options:<txt>` (what the Settings window shows: its tabs, the hotkey
-problem, the installed editors, and the value, choices and note of each option of the
-selected tab; `settings:` with no section selects General), `record:<shortcut>` (click the
+problem, the installed editors, the option that a page last led to with the number of leads
+(`revealed:`), and the value, choices and note of each option of the selected tab;
+`settings:` with no section selects General), `record:<shortcut>` (click the
 Settings page's shortcut recorder and press the keys; `record:escape`, `record:backspace`),
 `pick:<title>` (choose that item of a Settings pop-up through its open menu),
 `appearance:dark` / `appearance:light` (the app's appearance; empty: the system's),
@@ -753,7 +775,7 @@ Open panel skipped), `openpanel:<path>` (the next Open panel is skipped and retu
 `quit:keep` (quits as the user does: with `[restore] processes` the programs keep running
 for the next run with the same `KUKKA_STATE_DIR`). After a step that changes something the
 next one comes 0.3 s later; after one that only writes down state (`layout:`, `ax:`,
-`options:`, `problem:`, `menu:`, `chooser:` ...) at once.
+`options:`, `problem:`, `menu:`, `chooser:`, `settingsrows:` ...) at once.
 `KUKKA_TRACE_EVENTS=1` logs every core event.
 `KUKKA_CONFIG=<file>` points the app at a test config
 instead of `~/.config/kukka/config.toml` (never edit the user's config in tests). `scripts/smoke.sh`
@@ -780,7 +802,11 @@ the version of the About panel against `kukka --version`, `status` and `doctor` 
 editor chooser and the shortcut recorder, a `terminal.command` that cannot start, and the
 activity list (`activity`: the four ways that open it, its groups, the selected row when
 rows move or leave and when the list becomes empty, Return to a pane and to a notification;
-`paletterows:`). The
+`paletterows:`), and the search of the Settings window (`settings-search`: the order of the
+core's golden test for "scroll", "quake" and "link", the page rows for "keyboard" and "link",
+two clicks on a result, Escape in the list, a query of only spaces, a page chosen from
+outside the sidebar, an empty field, and "font size" on the Keyboard Shortcuts page through
+`ui-ax`). The
 check `programs-outlive-app` quits with `quit:keep` while a program waits for input, starts the app again with the same state directory and
 requires the same shell pid, the screen as it was and the program still answering; then
 that closing a pane ends its program, and that no shell and no pty daemon is left after
@@ -798,7 +824,7 @@ menu after the first press; with the window's check for held shortcuts removed e
 sends Select Tab 2 again.
 
 Each check is a function `check_<name>`, registered with `check <group> <name> [<needs>]` in
-the order of the full run. `vm.sh checks` runs all of them (74 checks; all passed in 410 s on 2026-12-05; 73 in 398 s on 2026-12-01, earlier that day
+the order of the full run. `vm.sh checks` runs all of them (75 checks; all passed in 413 s on 2026-12-05; 74 in 410 s earlier that day, 73 in 398 s on 2026-12-01, earlier that day
 the 67 other than `close-under-output`, which failed on `main` too, passed in 360 s, the group
 `links` in 30 s; 66 checks in 374 s on 2026-11-30, 633 s the day before: the `editors` and `round2` groups took 2 min together,
 7 min while System Events walked the accessibility tree);
@@ -844,7 +870,7 @@ buttons have no names in the accessibility tree), so `scripts/ui-ax.swift` (a co
 tool that `vm.sh` builds on the host and copies to the guest, like `vm-display.swift`; a host
 run of `checks.sh` builds it itself) presses and types in them through the accessibility API
 (`dump`, `press`, `type`, `set`, `toggle`, `items`, `pick`, counted by place among the controls
-of one role, without the sidebar's rows; `pages` lists each sidebar row or toolbar item and
+of one role, without the sidebar's rows and its search field; `pages` lists each sidebar row or toolbar item and
 whether it lies inside the window and the visible part of its scroll view, for `settings-pages`
 (no hit test: the windows of smoke runs ignore the mouse); it finds the window by its
 accessibility identifier `kukka-settings`); AXPress and AXConfirm do not take the keyboard focus. It fetches a page's tree in
