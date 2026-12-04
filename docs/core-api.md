@@ -291,6 +291,7 @@ for example "Needs two or more panes".
 | `copy` | Copy | `CopyToClipboard` (disabled without a selection) |
 | `copy_last_command` | Copy Last Command and Output | `CopyToClipboard` of the last command's prompt, command line and output (OSC 133; disabled until a command has run); `cmd+shift+l` on macOS, `ctrl+shift+l` elsewhere |
 | `paste` `paste_selection` | Paste... | `PasteRequested`; reply with `paste(pane, text)` |
+| `paste_escaped` | Paste Escaped | `PasteEscapedRequested`; reply with `paste_escaped(pane, text)`: the clipboard as one argument, quoted for the shell (see [Quoting of dropped paths](#quoting-of-dropped-paths)); `cmd+ctrl+v` / `ctrl+shift+alt+v` |
 | `select_all` | Select All | in the core |
 | `copy_mode` | Copy Mode | toggles [copy mode](#copy-mode); `cmd+shift+c` / `ctrl+shift+space` |
 | `find` | Find | `ShowFind`; the find bar calls `search_query` |
@@ -342,6 +343,7 @@ first (the `+` key, which needs no Shift on Nordic and German layouts), then `=`
 | `Pane { pane, event }` | Session events: `OpenUrl(url)` and `OpenFile { path, line, column, directory }` (open them with the default application of the system), `ShowInFileManager { path, directory }` (see [Links](#links-and-smart-selection)), `ProgramFailed { program, error }` (a program for this pane did not start: tell the user), `CommandFinished { exit_code, duration, command_line }`, `StatusChanged(PaneStatus)` (see [Shell integration](#shell-integration-and-program-status)), `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52 write), `ClipboardReadRequest { target, confirm }` (OSC 52 read, see the Sessions table), `BadgeFormat(format)` (OSC 1337 SetBadgeFormat, decoded; empty removes the badge), `RemoteHostChanged(Option<RemoteHost { user, host }>)` (the machine the shell runs on changed), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `Download { name, data }` (a file the program sent with OSC 1337 File `inline=0`; ask before saving; none with `[images] downloads = "deny"`), `ChildExited(ExitStatus)`. |
 | `CopyToClipboard { text, target }` | Write the clipboard (`Standard`) or primary selection (`Primary`). |
 | `PasteRequested { pane, target }` | Read that clipboard, call `paste(pane, text)`. |
+| `PasteEscapedRequested { pane }` | Read the clipboard (`Standard`), call `paste_escaped(pane, text)` (see [Quoting of dropped paths](#quoting-of-dropped-paths)). |
 | `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`, `status.complete`); for Find Globally re-read `search_results()`. |
 | `ActivateWindow(window)` | Bring the window to the front and focus it (`reveal_match` jumped there). |
 | `Ui { window, ui: AppUi }` | Show platform UI an action asked for (settings, shortcuts, command palette, global find, the [activity list](#activity-list); toggle the hotkey window; `ConfirmClose(id)`: ask before closing, see `confirm_close`; `BroadcastChooser(pane)`: a menu of `broadcast_choices(pane)` at the pane, see [Broadcast input](#broadcast-input)) for that window. `AppUi` is `#[non_exhaustive]`: keep a fallback arm. |
@@ -586,8 +588,26 @@ shows `shell_quote::preview(text)` (`kukka_text_preview`: control characters as 
 `\n`, a long text cut in the middle); on yes call `paste_unchecked`, otherwise `paste`. The
 same `preview` belongs in the dialog of every other `NeedsConfirmation`. `confirm` is set
 when a path has a control character (in any mode: Ctrl-A, Ctrl-K and CR in a file name edit
-a shell line). On Windows it is also set for `$`, a backtick, `%`, `!`, `&`, `^`, `'` and
-U+2018 to U+201F in a path, whatever shell was detected: the detection can be wrong.
+a shell line). On Windows it is also set for `$`, a backtick, `%`, `!`, `&`, `^`, `'`, `"`,
+`|`, `<`, `>` and U+2018 to U+201F in a path, whatever shell was detected: the detection
+can be wrong, and cmd reads `|`, `<` and `>` in the single quotes of the other shells.
+
+```rust
+ws.paste_escaped(pane, text) -> Result<QuotedPaste>   // Pasted | NeedsConfirmation(quoted)
+```
+
+Paste Escaped (`paste_escaped`, `PasteEscapedRequested`) types the clipboard as one argument:
+`text` quoted as one dropped path (`dropped_paths(pane, [text])`), the same rules for each
+shell. When no confirmation is needed the core pastes it (`paste`) and gives `Pasted`.
+Otherwise nothing is typed and `NeedsConfirmation` has the quoted text: show
+`shell_quote::WARNING` and `preview(quoted)`, and on yes call `paste_unchecked(pane, quoted)`.
+One line ending at the end of the text (`\n` or `\r\n`, which a copy often takes with the
+text) is dropped first; any other control character asks first. Empty text types nothing.
+The C ABI is `kukka_app_paste_escaped(app, pane, text, len)`:
+NULL when it pasted, else the quoted text to confirm (free with `kukka_string_free`); the
+event is `KUKKA_EVENT_KIND_PASTE_ESCAPED_REQUESTED`. Clipboard text can hold what a path
+cannot: a `"` ends the quotes of cmd, and cmd reads `<`, `>` and `|` (on Windows they ask
+first, see above; the cmd quoting puts them in double quotes).
 
 - macOS and Linux: POSIX (sh, bash, zsh, fish). Safe words stay as they are, anything else
   goes in single quotes. Nothing that fish reads as an escape stays inside the quotes: `'`
@@ -596,7 +616,7 @@ U+2018 to U+201F in a path, whatever shell was detected: the detection can be wr
   foreground group, so `foreground_process` follows the newest child of each process, and
   `descendants` lists the whole tree: `wsl` or `ssh` anywhere in it means POSIX, else the
   foreground program decides. `cmd.exe`: double quotes around a path
-  with white space or a special character. `powershell.exe`,
+  with white space or a special character (`<`, `>` and `|` too). `powershell.exe`,
   `pwsh.exe`: single quotes, where nothing expands; `'` and the curly quotes U+2018 to
   U+201B are doubled. `wsl.exe`, `ssh.exe`, `bash.exe` and other POSIX shells: the POSIX
   rule (the path is not translated: `C:\x` stays a Windows path inside WSL). Any other

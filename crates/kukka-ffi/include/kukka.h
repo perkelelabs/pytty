@@ -319,6 +319,10 @@ typedef enum {
    * the program, `text` the reason.
    */
   KUKKA_EVENT_KIND_PROGRAM_FAILED,
+  /**
+   * Paste Escaped: read the clipboard and call `kukka_app_paste_escaped` for `pane`.
+   */
+  KUKKA_EVENT_KIND_PASTE_ESCAPED_REQUESTED,
 } KukkaEventKind;
 
 /**
@@ -2053,6 +2057,19 @@ char *kukka_app_dropped_paths(KukkaApp *app,
                               bool *confirm);
 
 /**
+ * Paste Escaped (`KUKKA_EVENT_KIND_PASTE_ESCAPED_REQUESTED`): pastes `len` bytes of
+ * clipboard text into `pane` as one argument, quoted for the shell as dropped paths are
+ * (`Workspace::paste_escaped`). NULL when it pasted, or when the text is empty. Otherwise
+ * nothing was typed: the result is the quoted text, owned (free with `kukka_string_free`).
+ * Show `kukka_dropped_paths_warning` and `kukka_text_preview` of it, and when the user says
+ * yes, give it to `kukka_app_paste_unchecked`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `text` points to `len` bytes.
+ */
+char *kukka_app_paste_escaped(KukkaApp *app, uint64_t pane, const char *text, size_t len);
+
+/**
  * `text` for a confirmation dialog (`kukka_core::shell_quote::preview`): control characters
  * visible, a long text cut in the middle. Owned (free with `kukka_string_free`); NULL when
  * `text` is NULL or not UTF-8.
@@ -2063,8 +2080,8 @@ char *kukka_app_dropped_paths(KukkaApp *app,
 char *kukka_text_preview(const char *text);
 
 /**
- * What a dialog says when `kukka_app_dropped_paths` set `*confirm`. Owned (free with
- * `kukka_string_free`).
+ * What a dialog says when `kukka_app_dropped_paths` set `*confirm` or
+ * `kukka_app_paste_escaped` gave text to confirm. Owned (free with `kukka_string_free`).
  */
 char *kukka_dropped_paths_warning(void);
 

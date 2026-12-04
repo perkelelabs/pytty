@@ -75,6 +75,8 @@ pub enum Action {
     Paste,
     /// Paste the primary selection (X11/Wayland).
     PasteSelection,
+    /// Paste the clipboard as one argument, quoted for the shell.
+    PasteEscaped,
     SelectAll,
     Find,
     FindNext,
@@ -180,6 +182,7 @@ impl Action {
         ),
         ("paste", Action::Paste, "Paste"),
         ("paste_selection", Action::PasteSelection, "Paste Selection"),
+        ("paste_escaped", Action::PasteEscaped, "Paste Escaped"),
         ("select_all", Action::SelectAll, "Select All"),
         ("copy_mode", Action::CopyMode, "Copy Mode"),
         ("find", Action::Find, "Find"),
@@ -370,6 +373,7 @@ impl Action {
             Action::CopyLastCommand,
             Action::Paste,
             Action::PasteSelection,
+            Action::PasteEscaped,
             Action::SelectAll,
             Action::CopyMode,
             Action::Find,
@@ -950,6 +954,7 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+9", Action::SelectTab(0)),
     ("cmd+c", Action::Copy),
     ("cmd+v", Action::Paste),
+    ("cmd+ctrl+v", Action::PasteEscaped),
     ("cmd+a", Action::SelectAll),
     ("cmd+shift+c", Action::CopyMode),
     ("cmd+f", Action::Find),
@@ -1038,6 +1043,7 @@ const PC_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+shift+l", Action::CopyLastCommand),
     ("ctrl+shift+v", Action::Paste),
     ("shift+insert", Action::PasteSelection),
+    ("ctrl+shift+alt+v", Action::PasteEscaped),
     ("ctrl+shift+a", Action::SelectAll),
     ("ctrl+shift+space", Action::CopyMode),
     ("ctrl+shift+f", Action::Find),
@@ -1264,6 +1270,21 @@ mod tests {
                 bindings.chord_for(Action::BroadcastTab),
                 Some("cmd+alt+i".parse().unwrap())
             );
+        }
+    }
+
+    /// Paste Escaped has a free chord on each platform: Tecolot's on macOS, the paste chord
+    /// with Alt on Windows and Linux (`ctrl+shift+alt` as for `find_globally`).
+    #[test]
+    fn quoting_actions_have_free_shortcuts() {
+        for (platform, chord) in [
+            (Platform::MacOs, "cmd+ctrl+v"),
+            (Platform::Linux, "ctrl+shift+alt+v"),
+            (Platform::Windows, "ctrl+shift+alt+v"),
+        ] {
+            let bindings = KeyBindings::defaults(platform);
+            let chord: KeyChord = chord.parse().unwrap();
+            assert_eq!(bindings.chords_for(Action::PasteEscaped), [chord]);
         }
     }
 

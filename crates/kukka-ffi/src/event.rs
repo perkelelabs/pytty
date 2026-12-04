@@ -90,6 +90,8 @@ pub enum KukkaEventKind {
     /// A program for `pane` (for a link, the editor) did not start: tell the user. `title` is
     /// the program, `text` the reason.
     ProgramFailed,
+    /// Paste Escaped: read the clipboard and call `kukka_app_paste_escaped` for `pane`.
+    PasteEscapedRequested,
 }
 
 /// The state a tab indicator shows (`StatusChanged`).
@@ -333,6 +335,11 @@ pub unsafe extern "C" fn kukka_app_poll_events(
                 let mut e = Builder::new(KukkaEventKind::PasteRequested);
                 e.pane = pane.get();
                 e.primary = target == ClipboardTarget::Primary;
+                e
+            }
+            WorkspaceEvent::PasteEscapedRequested { pane } => {
+                let mut e = Builder::new(KukkaEventKind::PasteEscapedRequested);
+                e.pane = pane.get();
                 e
             }
             WorkspaceEvent::ShowFind { pane } => {
@@ -658,6 +665,47 @@ mod tests {
         );
         assert!(unsafe { crate::kukka_app_perform(app, c"show_activity".as_ptr(), pane) });
         assert!(poll().contains(&(KukkaEventKind::ShowUi, KukkaUi::Activity as i32)));
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `paste_escaped` asks for the clipboard; the quoted text goes to the pane, or comes back
+    /// to be confirmed.
+    #[test]
+    fn paste_escaped_asks_for_the_clipboard_and_quotes_it() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-esc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n",
+        )
+        .unwrap();
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let window = unsafe { crate::kukka_app_open_window(app) };
+        let pane = unsafe { crate::kukka_app_focused_pane(app, window) };
+        let mut events: Vec<(KukkaEventKind, i32)> = Vec::new();
+        unsafe { kukka_app_poll_events(app, Some(collect_codes), (&raw mut events).cast()) };
+        assert!(unsafe { crate::kukka_app_perform(app, c"paste_escaped".as_ptr(), pane) });
+        events.clear();
+        unsafe { kukka_app_poll_events(app, Some(collect_codes), (&raw mut events).cast()) };
+        assert!(events.contains(&(KukkaEventKind::PasteEscapedRequested, 0)));
+
+        let paste = |text: &str| {
+            let quoted = unsafe {
+                crate::kukka_app_paste_escaped(app, pane, text.as_ptr().cast(), text.len())
+            };
+            if quoted.is_null() {
+                return None;
+            }
+            let owned = string(quoted);
+            unsafe { crate::kukka_string_free(quoted) };
+            Some(owned)
+        };
+        assert_eq!(paste("a b"), None, "pasted at once");
+        assert_eq!(paste(""), None);
+        assert_eq!(paste("a\nb").as_deref(), Some("'a\nb'"), "to confirm");
         unsafe { crate::kukka_app_free(app) };
         let _ = std::fs::remove_dir_all(&dir);
     }

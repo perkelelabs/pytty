@@ -3,6 +3,7 @@
 
 use std::ffi::{CString, c_char, c_void};
 
+use kukka_core::shell_quote::QuotedPaste;
 use kukka_core::workspace::{WindowFrame, WindowState};
 use kukka_core::{Action, ClipboardTarget, MouseShape, SearchCase, SearchQuery, TabId, WindowId};
 
@@ -602,6 +603,30 @@ pub unsafe extern "C" fn kukka_app_dropped_paths(
     crate::owned_string(&dropped.text)
 }
 
+/// Paste Escaped (`KUKKA_EVENT_KIND_PASTE_ESCAPED_REQUESTED`): pastes `len` bytes of
+/// clipboard text into `pane` as one argument, quoted for the shell as dropped paths are
+/// (`Workspace::paste_escaped`). NULL when it pasted, or when the text is empty. Otherwise
+/// nothing was typed: the result is the quoted text, owned (free with `kukka_string_free`).
+/// Show `kukka_dropped_paths_warning` and `kukka_text_preview` of it, and when the user says
+/// yes, give it to `kukka_app_paste_unchecked`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `text` points to `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_paste_escaped(
+    app: *mut KukkaApp,
+    pane: u64,
+    text: *const c_char,
+    len: usize,
+) -> *mut c_char {
+    let app = unsafe { self::app(app) };
+    let text = unsafe { read_bytes(text, len) };
+    match log_err("paste", app.ws.paste_escaped(self::pane(pane), &text)) {
+        Some(QuotedPaste::NeedsConfirmation(quoted)) => crate::owned_string(&quoted),
+        _ => std::ptr::null_mut(),
+    }
+}
+
 /// `text` for a confirmation dialog (`kukka_core::shell_quote::preview`): control characters
 /// visible, a long text cut in the middle. Owned (free with `kukka_string_free`); NULL when
 /// `text` is NULL or not UTF-8.
@@ -615,8 +640,8 @@ pub unsafe extern "C" fn kukka_text_preview(text: *const c_char) -> *mut c_char 
     })
 }
 
-/// What a dialog says when `kukka_app_dropped_paths` set `*confirm`. Owned (free with
-/// `kukka_string_free`).
+/// What a dialog says when `kukka_app_dropped_paths` set `*confirm` or
+/// `kukka_app_paste_escaped` gave text to confirm. Owned (free with `kukka_string_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn kukka_dropped_paths_warning() -> *mut c_char {
     crate::owned_string(kukka_core::shell_quote::WARNING)

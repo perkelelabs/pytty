@@ -42,6 +42,7 @@ use crate::layout::{
 };
 use crate::links::{self, Hit};
 use crate::session::{Error, Event, MouseOutcome, PasteOutcome, Result, Session};
+use crate::shell_quote::QuotedPaste;
 use crate::shortcuts::{self, ShortcutInfo};
 use crate::status::AttentionGroup;
 use crate::window_placement::{PlaceReport, WindowPlace, WindowPlaces, WindowScreen};
@@ -81,6 +82,11 @@ pub enum WorkspaceEvent {
     PasteRequested {
         pane: PaneId,
         target: ClipboardTarget,
+    },
+    /// Read the clipboard (as for [`WorkspaceEvent::PasteRequested`] with
+    /// [`ClipboardTarget::Standard`]) and pass the text to [`Workspace::paste_escaped`].
+    PasteEscapedRequested {
+        pane: PaneId,
     },
     /// Show the find bar for a pane; it calls [`Workspace::search_query`].
     ShowFind {
@@ -1790,6 +1796,28 @@ impl Workspace {
         crate::shell_quote::quote_dropped(shell, cfg!(windows), paths)
     }
 
+    /// Paste Escaped: paste `text` (the clipboard) as one argument, quoted for the shell that
+    /// reads it as [`Workspace::dropped_paths`] quotes a path. One line ending at the end
+    /// (`\n` or `\r\n`, which a copy often takes with the text) is dropped. When the quoting
+    /// asks first, nothing is typed and [`QuotedPaste::NeedsConfirmation`] has the quoted
+    /// text. Empty text pastes nothing.
+    pub fn paste_escaped(&mut self, pane: PaneId, text: &str) -> Result<QuotedPaste> {
+        let text = text
+            .strip_suffix('\n')
+            .map_or(text, |text| text.strip_suffix('\r').unwrap_or(text));
+        if text.is_empty() {
+            return Ok(QuotedPaste::Pasted);
+        }
+        let quoted = self.dropped_paths(pane, [text]);
+        if quoted.confirm {
+            return Ok(QuotedPaste::NeedsConfirmation(quoted.text));
+        }
+        Ok(match self.paste(pane, &quoted.text)? {
+            PasteOutcome::Pasted => QuotedPaste::Pasted,
+            PasteOutcome::NeedsConfirmation => QuotedPaste::NeedsConfirmation(quoted.text),
+        })
+    }
+
     pub fn paste_unchecked(&mut self, pane: PaneId, text: &str) -> Result<()> {
         let Some(session) = self.session(pane) else {
             return Ok(());
@@ -2367,6 +2395,9 @@ impl Workspace {
                     pane: target,
                     target: target_clipboard,
                 });
+            }
+            Action::PasteEscaped => {
+                self.push(WorkspaceEvent::PasteEscapedRequested { pane: target })
             }
             Action::SelectAll => session.select_all()?,
             Action::ToggleTimestamps => {
