@@ -1412,6 +1412,41 @@ struct, its `Default` and its schema from one declaration, so they cannot drift;
 check that every option round-trips through `set_config`, appears in the template, and that
 `config.md` is current.
 
+### Search of a settings window
+
+```rust
+ws.config().search_options(query) -> Vec<OptionMatch { key, section, section_title, title, matched }>
+```
+
+Settings windows search their options with this function, so that the same query gives
+the same options in the same order on each platform. Nothing in it depends on the platform or on
+the values of the config. The order:
+
+1. The options whose title matches, ranked as `palette_items` ranks titles (frizbee;
+   space-separated words must all match; `'exact`, `^prefix`, `suffix$`, `!not`).
+2. The options that have each word of the query in the title, the section title or the key.
+3. The options that have each word in one of these or in the help text.
+4. Only when no option matches in 1 to 3: typo-tolerant title matches (one typo per four
+   characters, as the palette).
+
+In steps 2 and 3 a word must be in the text as it is (`'word`), because a fuzzy match in a
+long help text finds the letters of most short words. The palette adds typo-tolerant matches
+below three matches; the search does not, because that adds unrelated options to a short
+list of good results ("Skip foreground programs" for "font size"). Case never matters: the
+palette's smart case would make "Scroll" miss the help texts. Equal matches keep the
+schema order. `matched` holds the character indices of `title` to embolden; it is empty when
+only the section title, the key or the help text has the words. An empty query gives every
+option that the search can find, in schema order. "scroll" finds `terminal.scrollback_mb`,
+then `restore.contents`, `restore.processes` and `restore.skip`, whose help texts have the
+word.
+
+The search leaves out the options that no settings window has a row for: the colour
+overrides (`is_color_override_section`) and the tables that only the file edits
+(`links.handlers`). It finds `links.rules` and `links.open`: their rows are the Link Rules
+and Open Links pages. A frontend that has no row for a result (another page of its own)
+removes it and keeps the order of the others. It takes about 50 µs for the default config:
+search on every keystroke.
+
 ### Editing
 
 ```rust

@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use frizbee::{Config as MatchConfig, Matcher, Pattern};
+use frizbee::{CaseMatching, Config as MatchConfig, Matcher, Matching, Pattern};
 
 use crate::action::Action;
 use crate::config::{Appearance, ConfigError, color_schemes};
@@ -314,16 +314,86 @@ fn rank_titles(
     let patterns = Pattern::parse_query(query);
     let mut found = match_titles(titles, patterns.iter().cloned());
     if found.iter().filter(|(i, _)| counts(*i)).count() < MIN_EXACT_MATCHES {
-        let typo_tolerant = patterns.into_iter().map(|pattern| {
-            // One typo per four characters, so short queries stay exact.
-            let typos = u16::try_from(pattern.needle.chars().count() / 4).unwrap_or(u16::MAX);
-            pattern.max_typos(Some(typos))
-        });
-        for (index, matched) in match_titles(titles, typo_tolerant) {
-            if !found.iter().any(|(i, _)| *i == index) {
-                found.push((index, matched));
-            }
+        add_new(&mut found, match_titles(titles, typo_tolerant(patterns)));
+    }
+    found
+}
+
+/// `patterns` with one typo per four characters, so short queries stay exact.
+fn typo_tolerant(patterns: Vec<Pattern>) -> impl Iterator<Item = Pattern> {
+    patterns.into_iter().map(|pattern| {
+        let typos = u16::try_from(pattern.needle.chars().count() / 4).unwrap_or(u16::MAX);
+        pattern.max_typos(Some(typos))
+    })
+}
+
+/// Adds the matches of `more` whose items are not in `found`, after them.
+fn add_new(found: &mut Vec<(usize, Vec<u32>)>, more: Vec<(usize, Vec<u32>)>) {
+    for (index, matched) in more {
+        if !found.iter().any(|(i, _)| *i == index) {
+            found.push((index, matched));
         }
+    }
+}
+
+/// Items that match `query`, best first, for the search of a settings window: `(index,
+/// matched character indices of the title)`. `texts[i]` has the other texts of item `i`,
+/// the most important first. First the items whose title matches, ranked as
+/// [`filter_titles`] ranks them; then the items that have each word of the query in the
+/// title or the first text; then in the title or the first two texts; and so on. In the
+/// texts a word must be there as it is (`'word`): a long text has the letters of most short
+/// words in their order. Typo-tolerant title matches come only when nothing matches
+/// otherwise ([`crate::Config::search_options`] tells why). Case never matters, also for a
+/// word with a capital letter (the palette's smart case would make "Scroll" miss the help
+/// texts). Equal matches keep the order of `titles`; `matched` is empty when the title has
+/// none of the words; an empty query gives every item in order.
+pub(crate) fn rank_with_texts(
+    titles: &[&str],
+    texts: &[Vec<&str>],
+    query: &str,
+) -> Vec<(usize, Vec<u32>)> {
+    let query = query.trim();
+    if query.is_empty() {
+        return (0..titles.len()).map(|i| (i, Vec::new())).collect();
+    }
+    let patterns: Vec<Pattern> = Pattern::parse_query(query)
+        .into_iter()
+        .map(|pattern| pattern.casing(Some(CaseMatching::Ignore)))
+        .collect();
+    let mut found = match_titles(titles, patterns.iter().cloned());
+    let words: Vec<Pattern> = patterns
+        .iter()
+        .map(|pattern| match pattern.config.matching {
+            None => pattern.clone().matching(Some(Matching::Substring)),
+            Some(_) => pattern.clone(),
+        })
+        .collect();
+    let count = texts.iter().map(Vec::len).max().unwrap_or(0);
+    for used in 1..=count {
+        // The title comes first, so the indices of its characters stay the same.
+        let haystacks: Vec<String> = titles
+            .iter()
+            .zip(texts)
+            .map(|(title, texts)| {
+                let parts: Vec<&str> = std::iter::once(*title)
+                    .chain(texts.iter().take(used).copied())
+                    .collect();
+                parts.join("\n")
+            })
+            .collect();
+        let haystacks: Vec<&str> = haystacks.iter().map(String::as_str).collect();
+        let matches = match_titles(&haystacks, words.iter().cloned())
+            .into_iter()
+            .map(|(index, mut matched)| {
+                let title = titles.get(index).map_or(0, |t| t.chars().count());
+                matched.retain(|&c| (c as usize) < title);
+                (index, matched)
+            })
+            .collect();
+        add_new(&mut found, matches);
+    }
+    if found.is_empty() {
+        found = match_titles(titles, typo_tolerant(patterns));
     }
     found
 }

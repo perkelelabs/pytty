@@ -23,6 +23,7 @@ mod profiles;
 mod reference;
 pub mod schema;
 pub(crate) mod schemes;
+mod search;
 mod triggers;
 
 use std::collections::BTreeMap;
@@ -56,6 +57,7 @@ pub use schemes::{
     load_color_schemes, load_scheme_file, save_scheme, scheme_colors, scheme_theme,
     set_scheme_color,
 };
+pub use search::OptionMatch;
 pub use triggers::{Trigger, TriggerAction, TriggerActionName, TriggerConfig};
 
 use crate::action::{KeyBindings, KeyChord, Platform};
