@@ -1,0 +1,148 @@
+# The activity list (`show_activity`): the panes that need the user, in the palette popup.
+# Run with COMPOSITOR=x11: xdotool sends real keys and activates the first window again
+# after the second one opens. Tab 1 gets a desktop notification while it is not in view,
+# tab 2 works, tab 3 failed, tab 4 needs the user and the pane of window 2 finished. Checks
+# print "activity-check <name>: ok|FAIL".
+#
+# The pointer goes out of the window: a list with `single-click-activate` selects the row
+# under the pointer.
+exec xdotool mousemove 5 995
+#
+# No pane is in the list: one disabled row. Enter on it does nothing.
+do show_activity
+dialog-shows empty = No pane needs you
+shot empty
+exec xdotool key Return && sleep 0.5
+dialog-shows empty-enter = No pane needs you
+exec xdotool key Escape && sleep 0.5
+#
+# report.sh STATE TITLE [FILE]: an OSC 7501 report (title in base64), then "done" when FILE
+# exists. The program keeps running, so that `working` and `blocked` stay.
+exec printf '%s\n' 'printf "\033]7501;state=%s:title=%s\033\\\\" "$1" "$2"' 'echo "reported-$1"' 'if [ -n "$3" ]; then while [ ! -e "$3" ]; do sleep 0.1; done; printf "\033]7501;state=done:title=%s\033\\\\" "$2"; echo reported-done; fi' 'exec sleep 600' > /tmp/report.sh
+exec printf '%s\n' 'sleep 2' 'printf "\033]9;Copy finished\007"' > /tmp/notify.sh
+type sh /tmp/notify.sh\n
+do new_tab
+# Build, working until /tmp/build-done exists.
+type sh /tmp/report.sh working QnVpbGQ= /tmp/build-done\n
+expect reported-working
+do new_tab
+# Tests
+type sh /tmp/report.sh error VGVzdHM=\n
+expect reported-error
+do new_tab
+# Deploy
+type sh /tmp/report.sh blocked:kind=question RGVwbG95\n
+expect reported-blocked
+# Release, in a second window.
+exec /target/debug/kukka-linux new-window -- sh /tmp/report.sh done UmVsZWFzZQ==
+expect-windows 2
+exec sleep 2; xdotool windowactivate --sync "$(xdotool search --onlyvisible --class kukka | sort -n | head -1)"; sleep 0.5
+exec /target/debug/kukka-linux activity
+#
+# All groups, in their order. The first row is selected.
+do show_activity
+expect-dialog groups-blocked = Needs you · Tab 4 in window 1
+expect-dialog groups-failed = Failed · Tab 3 in window 1
+expect-dialog groups-finished = Finished · Tab 1 in window 2
+expect-dialog groups-working = Working · Tab 2 in window 1
+expect-dialog groups-notifications = Notifications · Tab 1 in window 1
+shot groups
+# Down twice selects Release. Then Build finishes while the list shows: the list reads its
+# rows again, Build goes to the Finished group before Release, and Release stays selected
+# (activity-selected.png and activity-reloaded.png).
+exec xdotool key Down && sleep 0.3
+exec xdotool key Down && sleep 0.3
+shot selected
+exec touch /tmp/build-done
+expect-dialog reloaded = Finished · Tab 2 in window 1
+expect-dialog reloaded-no-working != Working ·
+shot reloaded
+# Enter on Release goes to the pane in the other window.
+exec xdotool key Return
+exec w=$(xdotool search --onlyvisible --class kukka | sort -n | tail -1); for i in $(seq 100); do a=$(xdotool getactivewindow); [ "$a" = "$w" ] && break; sleep 0.1; done; [ "$a" = "$w" ] && r=ok || r=FAIL; echo "activity-check enter-window: $r (active $a, window 2 $w)"
+#
+# Enter goes to the pane in another tab of this window: tab 3 from tab 4.
+exec xdotool windowactivate --sync "$(xdotool search --onlyvisible --class kukka | sort -n | head -1)"; sleep 0.5
+do show_activity
+dialog-text Tests
+shot filtered
+exec xdotool key Return
+check-text enter-tab reported-error
+shot enter-tab
+#
+# A click on a row after a reload. torow.sh moves the pointer to a row of the list (the
+# second row: Tests) and leaves it there.
+exec printf '%s\n' 'W=$(xdotool search --onlyvisible --class kukka | sort -n | head -1); eval "$(xdotool getwindowgeometry --shell $W)"; xdotool mousemove $((X+450)) $((Y+$1))' > /tmp/torow.sh
+# The rows do not change: a pane that is not in the list (a new tab) changes its title. The
+# first click goes to the pane.
+exec printf '%s\n' 'sleep 3' 'printf "\033]0;new title\007"' 'exec sleep 600' > /tmp/retitle.sh
+do new_tab
+type sh /tmp/retitle.sh\n
+do show_activity
+exec sh /tmp/torow.sh 184; for i in $(seq 100); do /target/debug/kukka-linux list --json | grep -q 'new title' && break; sleep 0.1; done; sleep 0.5; xdotool click 1
+expect-dialog click-after-title-closed != Go to a pane
+check-text click-after-title reported-error
+exec xdotool mousemove 5 995
+# Another row changes: a new pane (Lint) comes into the Working group, after the row under
+# the pointer. The first click goes to the pane.
+do new_tab
+type sleep 3; sh /tmp/report.sh working TGludA==\n
+do show_activity
+exec sh /tmp/torow.sh 184; for i in $(seq 100); do /target/debug/kukka-linux activity | grep -q Lint && break; sleep 0.1; done; sleep 0.5; xdotool click 1
+expect-dialog click-after-change-closed != Go to a pane
+check-text click-after-change reported-error
+exec xdotool mousemove 5 995
+# Rows move under a pointer that does not move. A click must not go to the row that was under
+# the pointer before: it goes to the row under the pointer, or it only selects that row. Two
+# clicks, so that both are ok: the second click then goes to the row under the pointer.
+# blocked.sh TITLE NAME [FILE]: an OSC 7501 `blocked` report, then `idle` when FILE exists.
+exec printf '%s\n' 'printf "\033]7501;state=blocked:title=%s\033\\\\" "$1"' 'echo "blocked-$2"' 'if [ -n "$3" ]; then while [ ! -e "$3" ]; do sleep 0.1; done; printf "\033]7501;state=idle\033\\\\"; echo "idle-$2"; fi' 'exec sleep 600' > /tmp/blocked.sh
+# A new pane (Gate) comes into the Needs you group, above the row under the pointer (Tests).
+# Gate is then under the pointer. The list opens in tab 5, which is not in the list.
+do new_tab
+type sleep 3; sh /tmp/blocked.sh R2F0ZQ== gate\n
+do select_tab:5
+do show_activity
+exec sh /tmp/torow.sh 184; for i in $(seq 100); do /target/debug/kukka-linux activity | grep -q Gate && break; sleep 0.1; done; sleep 0.5; xwd -root -silent | magick xwd:- png:/src/build/linux/activity-pane-above-screen.png; xdotool click 1; sleep 1; xdotool click 1
+expect-dialog click-pane-above-closed != Go to a pane
+check-text click-pane-above blocked-gate
+exec xdotool mousemove 5 995
+# A pane (Hold) above the row under the pointer (Tests, the fourth row) leaves the list.
+# Build is then under the pointer (activity-pane-gone-before.png shows the rows before).
+do new_tab
+type sh /tmp/blocked.sh SG9sZA== hold /tmp/hold-idle\n
+expect blocked-hold
+do select_tab:5
+do show_activity
+expect-dialog pane-gone-before = Hold
+exec sh /tmp/torow.sh 280; sleep 0.5
+shot pane-gone-before
+exec touch /tmp/hold-idle; for i in $(seq 100); do /target/debug/kukka-linux activity | grep -q Hold || break; sleep 0.1; done; sleep 0.5; xwd -root -silent | magick xwd:- png:/src/build/linux/activity-pane-gone-screen.png; xdotool click 1; sleep 1; xdotool click 1
+expect-dialog click-pane-gone-closed != Go to a pane
+check-text click-pane-gone reported-done
+exec xdotool mousemove 5 995
+#
+# From the command palette: its "Activity" row has no shortcut, and Enter opens the list.
+do command_palette
+dialog-text 'activity
+shot palette-row
+exec xdotool key Return
+expect-dialog from-palette = Needs you ·
+shot from-palette
+exec xdotool key Escape && sleep 0.5
+# From the main menu: activity-menu-screen.png shows its item.
+menu-open
+exec sleep 0.5 && xwd -root -silent | magick xwd:- png:/src/build/linux/activity-menu-screen.png
+menu-close
+menu-activate Activity
+expect-dialog from-menu = Needs you ·
+#
+# Lists in two windows: the list of window 2 opens (activity-two-lists.png) and closes, and
+# the list of window 1 still reads its rows again when a new pane needs the user
+# (activity.png).
+exec xdotool windowactivate --sync "$(xdotool search --onlyvisible --class kukka | sort -n | tail -1)"; sleep 0.5; xdotool key ctrl+shift+p; sleep 0.8; xdotool type activity; sleep 0.8; xdotool key Return; sleep 1
+exec xwd -root -silent | magick xwd:- png:/src/build/linux/activity-two-lists.png
+exec xdotool key Escape && sleep 0.5
+exec /target/debug/kukka-linux new-window -- sh /tmp/report.sh blocked U2hpcA==
+expect-dialog two-lists = Ship
+exec sleep 1

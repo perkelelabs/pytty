@@ -41,6 +41,7 @@
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
 //! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs, a dialog of the preferences) |
 //! | `dialog-shows <what> = <text>` / `... != <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the open alert dialog (of a window or the preferences) shows `text` in a mapped label (or does not) |
+//! | `expect-dialog <what> = <text>` / `... != <text>` | The same as `dialog-shows`, but it waits up to 15 s until the check is ok (the result of a reload or of a key) |
 //! | `dialog-response <id>` | Answer the open alert dialog (`close`, `cancel`...), also in the preferences |
 //! | `preedit <text>` / `commit <text>` | Simulate input method pre-edit / commit |
 //! | `resize <w> <h>` | Resize the window (logical pixels) |
@@ -70,7 +71,7 @@
 //! | `prefs-value <what> <title> = <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the text field of the row titled `title` (a spin or entry row) shows `text` |
 //! | `prefs-cut <what>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when no shown label of the open preferences window is cut short with "..." (a drop-down value that has no space) |
 //! | `menu-items <what> <submenu> = <items>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the submenu titled `submenu` of the main menu has the item labels `items` (as written in the menu model), separated by `\|`, with `-` between sections |
-//! | `menu-activate <submenu> > <item>` | Activate the item labelled `item` of the submenu titled `submenu` of the main menu |
+//! | `menu-activate [<submenu> > ]<item>` | Activate the item labelled `item` of the main menu, or of its submenu titled `submenu` |
 //! | `menu-open [<submenu>]` / `menu-close` | Open the main menu, or show its submenu titled `submenu` as a popover at the menu button (a screenshot of the output shows it); close it |
 //! | `prefs-close` | Close the open preferences window; the next `do preferences` builds a new one |
 //! | `prefs-search <what> open\|closed` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the preferences window is open and its search is open with the focus in the search entry (`open`), or closed (`closed`) |
@@ -765,8 +766,11 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 check(screenshot, what, shown == expected, &shown);
             }
             "menu-activate" => {
-                let (title, label) = arg.split_once(" > ").unwrap_or((arg, ""));
-                match main_submenu(win, title).and_then(|m| menu_item_action(&m, label)) {
+                let (menu, label) = match arg.split_once(" > ") {
+                    Some((title, label)) => (main_submenu(win, title), label),
+                    None => (win.menu_button().menu_model(), arg),
+                };
+                match menu.and_then(|menu| menu_item_action(&menu, label)) {
                     Some((action, target)) => {
                         if let Err(err) = WidgetExt::activate_action(win, &action, target.as_ref())
                         {
@@ -811,21 +815,29 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 None => eprintln!("KUKKA_DEBUG_SCRIPT: no preferences row {arg:?}"),
             },
-            "dialog-shows" => {
+            "dialog-shows" | "expect-dialog" => {
                 let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
                 let (text, wanted) = match (rest.strip_prefix("!= "), rest.strip_prefix("= ")) {
                     (Some(text), _) => (text, false),
                     (None, Some(text)) => (text, true),
                     _ => (rest, true),
                 };
-                let shown = win
-                    .visible_dialog()
-                    .or_else(|| preferences::debug_window().and_then(|p| p.visible_dialog()))
-                    .map(|dialog| shown_text(dialog.upcast_ref()));
-                let ok = shown
-                    .as_deref()
-                    .map_or(!wanted, |shown| shown.contains(text) == wanted);
-                check(screenshot, what, ok, &format!("{shown:?}"));
+                let shown = || {
+                    win.visible_dialog()
+                        .or_else(|| preferences::debug_window().and_then(|p| p.visible_dialog()))
+                        .map(|dialog| shown_text(dialog.upcast_ref()))
+                };
+                let ok = |shown: &Option<String>| {
+                    shown
+                        .as_deref()
+                        .map_or(!wanted, |shown| shown.contains(text) == wanted)
+                };
+                let start = Instant::now();
+                while step == "expect-dialog" && !ok(&shown()) && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                let shown = shown();
+                check(screenshot, what, ok(&shown), &format!("{shown:?}"));
             }
             "prefs-click" => {
                 let (title, button) = arg.split_once(" > ").unwrap_or((arg, ""));

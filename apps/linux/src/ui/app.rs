@@ -465,6 +465,7 @@ impl KukkaApplication {
                 self.handle(event);
             }
         }
+        super::palette::refresh_activity();
         // The windows of this turn and their targets go to the extension in one list.
         gnome_extension::flush();
     }
@@ -809,6 +810,7 @@ impl KukkaApplication {
             AppUi::Preferences => preferences::present(self, win.as_ref()),
             AppUi::Shortcuts => preferences::present_shortcuts(self, win.as_ref()),
             AppUi::CommandPalette => win.iter().for_each(super::palette::present),
+            AppUi::Activity => win.iter().for_each(super::palette::present_activity),
             AppUi::FindGlobally => win.iter().for_each(super::global_find::present),
             AppUi::ToggleHotkeyWindow => self.toggle_quick_terminal(None),
             AppUi::ConfirmClose(id) => self.ask_close(win, id),

@@ -677,7 +677,7 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
 - **Menus** (`menus.rs`) list core action ids; items activate `win.do('<id>')` with the
   core's title and show its shortcut as a display-only `accel` attribute. They are rebuilt
   on `ConfigReloaded`. Preferences (`ctrl+,`), Keyboard Shortcuts, Command Palette, Find in
-  All Panes and Toggle Hotkey Window are core actions that come back as
+  All Panes, Activity and Toggle Hotkey Window are core actions that come back as
   `WorkspaceEvent::Ui`; the frontend only shows the UI. Toggles (`menus::TOGGLES`:
   `toggle_zoom`, `pin_pane`) are stateful window actions (`win.toggle-zoom`, `win.pin-pane`)
   that perform the core action; every sync sets their check mark and sensitivity from
@@ -703,6 +703,29 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   and Enter or a click on it does nothing and keeps the dialog open. Escape
   closes it: the search field takes Escape as `stop-search`, so `search_dialog` closes the
   dialog on that signal (Find in All Panes too).
+- **Activity list** (`palette.rs`, `show_activity`, no default shortcut; "Activity" in the
+  primary menu after Find in All Panes, and in the command palette): the same dialog with
+  the core's `activity_items(query)`, one row per pane that needs the user, with the group,
+  the place and the directory as subtitle. Enter or a click goes to the pane
+  (`run_palette_item("pane:<id>")`); the row "No pane needs you" of an empty list is
+  disabled. While lists show (one in each window at most), `pump` calls `refresh_activity`
+  after its event loop: when `activity_revision()` changed, each list reads its rows again
+  for the text of its field. Only the rows from the first to the last difference are
+  replaced (`changed_rows`), and equal rows change nothing. GTK sends a press to the row
+  that was under the pointer when the pointer last moved, and gives that row the state
+  `PRELIGHT`. When rows move under a pointer that does not move (a pane comes into the list
+  or leaves it above the row under the pointer), that is another row. So a capture-phase
+  `GtkGestureClick` on the list (the command palette has it too) takes a press on a row
+  that is not `PRELIGHT`: the click only selects the row under the pointer (GTK selects it
+  on the release), and the next click goes to its pane. A click never goes to a different
+  pane than the row under the pointer. Known limit: a row that is replaced while the
+  pointer stays on it is not `PRELIGHT` either, so a click on it only selects. A row that
+  shows the title of its pane (an OSC 7501 record with no title and no message, OSC 9;4
+  progress only, or desktop notifications only) is replaced each time that title changes.
+  If that title changes many times each second, a click on that row goes to the pane only
+  when no change comes between the last pointer move and the click; else it only selects.
+  Enter goes to the pane. The selected pane stays selected and in view (an empty list has
+  no selection). Preset `activity` (COMPOSITOR=x11).
 - **Find panel** (`find` action, `find_panel.rs`, ADR 0003): a panel over the top right
   corner of the pane that it searches, 8 px from its edges, 432 px wide where the pane
   leaves room, else the pane's width less the margins. It is a child of the `TabContent` of
@@ -1896,6 +1919,12 @@ COMPOSITOR=x11 scripts/linux.sh screenshot palette  # command palette: "split", 
                                              # "pane" (disabled actions dimmed, last), the
                                              # end of the full list, Enter on a disabled row
 scripts/linux.sh screenshot global-find      # Find in All Panes across two tabs
+COMPOSITOR=x11 scripts/linux.sh screenshot activity  # the activity list: empty, all groups
+                                             # in two windows, the reload while it shows,
+                                             # Enter to another window and tab, a click
+                                             # after a reload, from the menu and the
+                                             # palette, lists in two windows;
+                                             # "activity-check <name>: ok|FAIL"
 scripts/linux.sh screenshot busy             # close_pane on `sleep` -> busy-ask.png, then closed
 scripts/linux.sh screenshot busy-quit        # quit with two programs -> one confirmation
 scripts/linux.sh screenshot osc52            # OSC 52 read -> permission prompt

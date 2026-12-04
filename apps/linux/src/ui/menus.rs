@@ -23,6 +23,7 @@ pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
             "preferences",
             "show_shortcuts",
             "command_palette",
+            "show_activity",
             "toggle_hotkey_window",
             "open_config",
             "reload_config",
@@ -256,6 +257,7 @@ pub fn primary() -> gio::Menu {
             &[
                 Core("find"),
                 Core("find_globally"),
+                Core("show_activity"),
                 Core("command_palette"),
                 Core("toggle_fullscreen"),
             ],
@@ -356,6 +358,7 @@ mod tests {
             "show_shortcuts",
             "command_palette",
             "find_globally",
+            "show_activity",
         ];
         for id in ids.iter().chain(TOGGLES) {
             assert!(id.parse::<Action>().is_ok(), "{id}");
