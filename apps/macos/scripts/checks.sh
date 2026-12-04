@@ -940,26 +940,36 @@ STEPS
 
 # The activity list (issue 37) in the panel of the command palette. An empty list has one
 # disabled row, and Return keeps it open. The menu item, the core action, the row of the
-# command palette (with no shortcut) and the step `activity:` open it. Then four tabs report
-# with OSC 7501 (report.sh) and print a marker: the rows come in their groups; when Build
-# goes from Working to Finished while the list shows, Release stays selected; Return goes
-# to Release, and then to Tests through the query "Tests".
+# command palette (with no shortcut) and the step `activity:` open it. Then six tabs report
+# with OSC 7501 (report.sh) and print a marker, or post a notification (Copy). While the
+# list shows: the rows come in their groups; when the selected pane (Zed) leaves the list,
+# the first row is selected; when Build goes from Working to Finished, Release stays
+# selected; when every pane leaves, the disabled row shows and Return keeps it open. Return
+# goes to Release, to Copy (its notification goes, and its row with it), and to Tests
+# through the query "Tests". Not checked: the equal-rows guard of `activityChanged` (rows
+# equal to those that show change nothing); only a click with a real pointer on a row shows it.
 check main activity
 check_activity() {
   export KUKKA_STATE_DIR=$tmp/state-activity
-  # report.sh STATE TITLE [FILE NEXT]: an OSC 7501 report (the title in base64) and the
-  # marker reported-STATE; with FILE, the report NEXT (then-NEXT) once the file exists.
-  # The program keeps running, so that the state stays.
+  # report.sh STATE TITLE [FILE NEXT]...: an OSC 7501 report (the title in base64) and the
+  # marker reported-STATE; then for each FILE, the report NEXT (then-NEXT) once the file
+  # exists. The program keeps running, so that the state stays.
   cat > "$tmp/report.sh" <<'SH'
-printf '\033]7501;state=%s:title=%s\033\\' "$1" "$2"
-echo "reported-$1"
-if [ -n "$3" ]; then
-  while [ ! -e "$3" ]; do sleep 0.1; done
-  printf '\033]7501;state=%s:title=%s\033\\' "$4" "$2"
-  echo "then-$4"
-fi
+state=$1 title=$2
+shift 2
+printf '\033]7501;state=%s:title=%s\033\\' "$state" "$title"
+echo "reported-$state"
+while [ $# -ge 2 ]; do
+  while [ ! -e "$1" ]; do sleep 0.1; done
+  printf '\033]7501;state=%s:title=%s\033\\' "$2" "$title"
+  echo "then-$2"
+  shift 2
+done
 exec sleep 600
 SH
+  # The query goes back to empty (activity: then escape) before the rows are selected: a
+  # change of the query makes the panel read its rows again and select the first one, on a
+  # later pass of SwiftUI.
   "$here/smoke.sh" - <<STEPS
 until:prompt
 activity:
@@ -986,35 +996,65 @@ windows:$tmp/activity-shut-3.txt
 activity:x
 windows:$tmp/activity-open-4.txt
 escape
-type:sh $tmp/report.sh working QnVpbGQ= $tmp/build-done done
+activity:
+escape
+type:printf '\033]0;Copy\007'; sleep 1; printf '\033]9;Copy finished\007'; sleep 600
+enter
+core:new_tab
+until:tabs:2
+type:sh $tmp/report.sh working QnVpbGQ= $tmp/build-done done $tmp/all-idle idle
 enter
 until:text:reported-working
 core:new_tab
-until:tabs:2
-type:sh $tmp/report.sh error VGVzdHM=
+until:tabs:3
+type:sh $tmp/report.sh error VGVzdHM= $tmp/all-idle idle
 enter
 until:text:reported-error
 core:new_tab
-until:tabs:3
-type:sh $tmp/report.sh done UmVsZWFzZQ==
+until:tabs:4
+type:sh $tmp/report.sh done UmVsZWFzZQ== $tmp/all-idle idle
 enter
 until:text:reported-done
 core:new_tab
-until:tabs:4
-type:sh $tmp/report.sh blocked RGVwbG95
+until:tabs:5
+type:sh $tmp/report.sh blocked RGVwbG95 $tmp/all-idle idle
 enter
 until:text:reported-blocked
+core:new_tab
+until:tabs:6
+type:sh $tmp/report.sh working WmVk $tmp/zed-idle idle
+enter
+until:text:reported-working
+until:log:Copy finished
 activity:
 paletterows:$tmp/activity-groups.txt
+paletteselect:4
+mark:$tmp/zed-idle
+until:nopalette:Zed
+paletterows:$tmp/activity-left.txt
 paletteselect:2
 mark:$tmp/build-done
-until:palette:Finished · Tab 1
+until:palette:Finished · Tab 2
 paletterows:$tmp/activity-reloaded.txt
 paletterun
 ax:$tmp/activity-release.txt
+corefocus
+activity:
+paletteselect:4
+paletterows:$tmp/activity-copy.txt
+paletterun
+until:log:withdraw pane-notification-
+activity:
+paletterows:$tmp/activity-copy-gone.txt
 activity:Tests
 paletterun
 ax:$tmp/ax.txt
+activity:
+mark:$tmp/all-idle
+until:palette:No pane needs you
+paletterows:$tmp/activity-emptied.txt
+paletterun
+windows:$tmp/activity-emptied-return.txt
 quit
 STEPS
   grep -qx '\* No pane needs you |  | - (disabled)' "$tmp/activity-empty.txt" \
@@ -1032,17 +1072,32 @@ STEPS
     || fail "activity: the palette row Activity is not first or has a shortcut: $(cat "$tmp/activity-palette.txt")"
   grep -q 'No pane needs you' "$tmp/activity-open-3-rows.txt" \
     || fail "activity: the palette row did not show the list: $(cat "$tmp/activity-open-3-rows.txt")"
-  # Each row up to its place: the directory after it is the shell's.
-  local rows
-  rows=$(sed -E 's/(Tab [0-9]+).*/\1/' "$tmp/activity-groups.txt")
-  [[ $rows == $'* Deploy | Needs you · Tab 4\n  Tests | Failed · Tab 2\n  Release | Finished · Tab 3\n  Build | Working · Tab 1' ]] \
-    || fail "activity: the rows are not in their groups: $(cat "$tmp/activity-groups.txt")"
-  rows=$(sed -E 's/(Tab [0-9]+).*/\1/' "$tmp/activity-reloaded.txt")
-  [[ $rows == $'  Deploy | Needs you · Tab 4\n  Tests | Failed · Tab 2\n  Build | Finished · Tab 1\n* Release | Finished · Tab 3' ]] \
-    || fail "activity: Release is not selected after Build finished: $(cat "$tmp/activity-reloaded.txt")"
+  # activity_rows FILE WHY ROW...: the rows of activity-FILE.txt, each up to its place (the
+  # directory after it is the shell's), the selected one with "* ".
+  activity_rows() {
+    [[ $(sed -E 's/(Tab [0-9]+).*/\1/' "$tmp/activity-$1.txt") == "$(printf '%s\n' "${@:3}")" ]] \
+      || fail "activity: $2: $(cat "$tmp/activity-$1.txt")"
+  }
+  activity_rows groups "the rows are not in their groups" '* Deploy | Needs you · Tab 5' \
+    '  Tests | Failed · Tab 3' '  Release | Finished · Tab 4' '  Build | Working · Tab 2' \
+    '  Zed | Working · Tab 6' '  Copy | Notifications · Tab 1'
+  activity_rows left "the first row is not selected after the selected pane left" \
+    '* Deploy | Needs you · Tab 5' '  Tests | Failed · Tab 3' '  Release | Finished · Tab 4' \
+    '  Build | Working · Tab 2' '  Copy | Notifications · Tab 1'
+  activity_rows reloaded "Release is not selected after Build finished" '  Deploy | Needs you · Tab 5' \
+    '  Tests | Failed · Tab 3' '  Build | Finished · Tab 2' '* Release | Finished · Tab 4' \
+    '  Copy | Notifications · Tab 1'
   sed -n '/^value:/,$p' "$tmp/activity-release.txt" | grep -qx 'reported-done *' \
     || fail "activity: Return did not go to Release: $(sed -n '/^value:/,$p' "$tmp/activity-release.txt" | tr '\n' ' ')"
+  grep -q '^\* Copy | Notifications · Tab 1' "$tmp/activity-copy.txt" \
+    || fail "activity: the row of Copy is not selected: $(cat "$tmp/activity-copy.txt")"
+  ! grep -q 'Notifications' "$tmp/activity-copy-gone.txt" \
+    || fail "activity: the row of Copy stayed after Return on it: $(cat "$tmp/activity-copy-gone.txt")"
   screen | grep -qx 'reported-error *' || fail "activity: Return on Tests did not go to its pane: $(screen | tr '\n' ' ')"
+  grep -qx '\* No pane needs you |  | - (disabled)' "$tmp/activity-emptied.txt" \
+    || fail "activity: the list did not become the disabled row: $(cat "$tmp/activity-emptied.txt")"
+  panel CommandPaletteController "$tmp/activity-emptied-return.txt" | grep -q 'visible true' \
+    || fail "activity: Return on the emptied list closed it"
   echo "checks: activity list ok"
   export KUKKA_STATE_DIR=$tmp/state
 }

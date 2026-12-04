@@ -73,9 +73,9 @@ import ScreenCaptureKit
 ///                       the text), logs:<n>:<text> (n such lines or more), sheet:<text>
 ///                       (a sheet on a window has a text that contains it), nosheet (no
 ///                       window has a sheet), palette:<text> (a row of the palette or
-///                       the activity list has a title or subtitle that contains it). A
-///                       script that starts with until: starts at once, not after the
-///                       usual 1 s
+///                       the activity list has a title or subtitle that contains it),
+///                       nopalette:<text> (no row has). A script that starts with until:
+///                       starts at once, not after the usual 1 s
 ///   snapshot:<path>     PNG of the key window with its sheet (the app captures its own
 ///                       windows, so no Screen Recording permission is needed)
 ///   appearance:<dark|light>  the app's appearance (empty: the system's)
@@ -277,8 +277,11 @@ enum DebugAutomation {
             return { windows.attention.smokeLog.filter { $0.contains(text) }.count >= n }
         case "nosheet":
             return { NSApp.windows.allSatisfy { $0.attachedSheet == nil } }
-        case "palette":
-            return { AppDelegate.shared.palette.model.items.contains { $0.title.contains(value) || $0.subtitle.contains(value) } }
+        case "palette", "nopalette":
+            return {
+                AppDelegate.shared.palette.model.items.contains { $0.title.contains(value) || $0.subtitle.contains(value) }
+                    == (kind == "palette")
+            }
         case "sheet":
             return {
                 NSApp.windows.lazy.compactMap(\.attachedSheet).contains { sheet in

@@ -704,8 +704,9 @@ focused pane drew its first text, `text:<text>` its screen contains the text, `p
 n panes that each drew their prompt, `windows:<n>` n core windows with the hotkey panel,
 `tabs:<n>` the focused pane's window has n tabs, `log:<text>` / `logs:<n>:<text>` one or n
 lines of what `notifications:` writes contain the text, `sheet:<text>` a sheet on a window
-has a text that contains it, `nosheet` no window has a sheet, `palette:<text>` a row of the palette or the activity list has it in its title or subtitle; a script that starts with `until:`
-starts at once instead of after 1 s), `snapshot:<png>`
+has a text that contains it, `nosheet` no window has a sheet, `palette:<text>` a row of the
+palette or the activity list has it in its title or subtitle, `nopalette:<text>` no row has
+it; a script that starts with `until:` starts at once instead of after 1 s), `snapshot:<png>`
 (the app captures its own window and its sheet with ScreenCaptureKit, which gives a process its own
 windows without the Screen Recording permission, macOS 14.4 or later; the next step waits
 for the file; in a busy VM the capture can show a frame older than the pane's last), `layout:<txt>` (core windows and
@@ -715,7 +716,10 @@ opened; smoke runs never post, nor open a URL or file in its default app; the re
 focused pane's accessibility attributes), `searches:<txt>` (every pane with a search and its
 match count),
 `find:<pattern>` / `findregex:<pattern>`, `findbar:<txt>` (the find bar of the focused pane: its size, opacity, shown controls, and whether the core says the match is under it), `findall:<pattern>` (Find in All Panes),
-`palette:<query>` (snapshots capture the palette), `activity:<query>` (the same for the activity list), `paletterun` (run the selected row of the palette), `paletterows:<txt>` (its rows: `title | subtitle | shortcut`, `(disabled)`, `* ` before the selected one), `paletteselect:<row>` (select a row, as the arrows do), `key:<chord>` (a shortcut such as
+`palette:<query>` (snapshots capture the palette), `activity:<query>` (the same for the
+activity list), `paletterun` (run the selected row of the palette), `paletterows:<txt>` (its
+rows: `title | subtitle | shortcut`, `(disabled)`, `* ` before the selected one),
+`paletteselect:<row>` (select a row, as the arrows do), `key:<chord>` (a shortcut such as
 `cmd+shift+i` or `cmd+2` pressed and released: modifiers `cmd`, `shift`, `alt`, `ctrl` and
 a letter or digit; each event is dispatched as `NSApplication.sendEvent` dispatches a key
 equivalent: the focused pane's window (`performKeyEquivalent`), then the main menu's own
@@ -774,8 +778,9 @@ not come back), the profile choosers, the Profiles tab and the hotkey problem of
 (`options:`), the title of the Settings window on each path that selects a tab (`windows:`),
 the version of the About panel against `kukka --version`, `status` and `doctor` (`texts:`), the
 editor chooser and the shortcut recorder, a `terminal.command` that cannot start, and the
-activity list (`activity`: the four ways that open it, its groups, the selected pane when the
-rows move, Return to a pane; `paletterows:`). The
+activity list (`activity`: the four ways that open it, its groups, the selected row when
+rows move or leave and when the list becomes empty, Return to a pane and to a notification;
+`paletterows:`). The
 check `programs-outlive-app` quits with `quit:keep` while a program waits for input, starts the app again with the same state directory and
 requires the same shell pid, the screen as it was and the program still answering; then
 that closing a pane ends its program, and that no shell and no pty daemon is left after
@@ -793,7 +798,7 @@ menu after the first press; with the window's check for held shortcuts removed e
 sends Select Tab 2 again.
 
 Each check is a function `check_<name>`, registered with `check <group> <name> [<needs>]` in
-the order of the full run. `vm.sh checks` runs all of them (74 checks; all passed in 415 s on 2026-12-05; 73 in 398 s on 2026-12-01, earlier that day
+the order of the full run. `vm.sh checks` runs all of them (74 checks; all passed in 410 s on 2026-12-05; 73 in 398 s on 2026-12-01, earlier that day
 the 67 other than `close-under-output`, which failed on `main` too, passed in 360 s, the group
 `links` in 30 s; 66 checks in 374 s on 2026-11-30, 633 s the day before: the `editors` and `round2` groups took 2 min together,
 7 min while System Events walked the accessibility tree);
