@@ -1574,11 +1574,12 @@ void kukka_app_config_options(KukkaApp *app, KukkaConfigOptionCallback callback,
  * Calls `callback` for each option that the search of the settings window finds for
  * `query`, best first (`Config::search_options`, see "Search of a settings window" in
  * docs/core-api.md): the same options in the same order as the core gives Linux and
- * Windows. An empty query gives every option that the search can find, in schema order.
- * Cheap: call it on every keystroke.
+ * Windows. An empty query gives every option that the search can find, in schema order; a
+ * NULL or invalid UTF-8 query reads as empty. Cheap: call it on every keystroke.
  *
  * # Safety
- * `app` is a live `KukkaApp` (main thread); `query` is a valid string; `callback` valid.
+ * `app` is a live `KukkaApp` (main thread); `query` is NULL or a NUL-terminated string;
+ * `callback` valid.
  */
 void kukka_app_search_options(KukkaApp *app,
                               const char *query,
@@ -2630,11 +2631,12 @@ void kukka_app_shortcuts(KukkaApp *app, KukkaShortcutInfoCallback callback, void
  * Calls `callback` for each action that the search of the Keyboard Shortcuts page finds for
  * `query`, best first (`Workspace::search_shortcuts`, see "Search of a settings window" in
  * docs/core-api.md): the same actions in the same order as the core gives Linux and
- * Windows. An empty query gives every action, as `kukka_app_shortcuts` does. Cheap: call it
- * on every keystroke.
+ * Windows. An empty query gives every action, as `kukka_app_shortcuts` does; a NULL or
+ * invalid UTF-8 query reads as empty. Cheap: call it on every keystroke.
  *
  * # Safety
- * `app` is a live `KukkaApp` (main thread); `query` is a valid string; `callback` valid.
+ * `app` is a live `KukkaApp` (main thread); `query` is NULL or a NUL-terminated string;
+ * `callback` valid.
  */
 void kukka_app_search_shortcuts(KukkaApp *app,
                                 const char *query,

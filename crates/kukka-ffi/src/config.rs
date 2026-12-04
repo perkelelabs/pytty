@@ -221,11 +221,12 @@ pub type KukkaOptionMatchCallback =
 /// Calls `callback` for each option that the search of the settings window finds for
 /// `query`, best first (`Config::search_options`, see "Search of a settings window" in
 /// docs/core-api.md): the same options in the same order as the core gives Linux and
-/// Windows. An empty query gives every option that the search can find, in schema order.
-/// Cheap: call it on every keystroke.
+/// Windows. An empty query gives every option that the search can find, in schema order; a
+/// NULL or invalid UTF-8 query reads as empty. Cheap: call it on every keystroke.
 ///
 /// # Safety
-/// `app` is a live `KukkaApp` (main thread); `query` is a valid string; `callback` valid.
+/// `app` is a live `KukkaApp` (main thread); `query` is NULL or a NUL-terminated string;
+/// `callback` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_search_options(
     app: *mut KukkaApp,

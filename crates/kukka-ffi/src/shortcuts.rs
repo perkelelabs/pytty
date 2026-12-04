@@ -49,11 +49,12 @@ pub unsafe extern "C" fn kukka_app_shortcuts(
 /// Calls `callback` for each action that the search of the Keyboard Shortcuts page finds for
 /// `query`, best first (`Workspace::search_shortcuts`, see "Search of a settings window" in
 /// docs/core-api.md): the same actions in the same order as the core gives Linux and
-/// Windows. An empty query gives every action, as `kukka_app_shortcuts` does. Cheap: call it
-/// on every keystroke.
+/// Windows. An empty query gives every action, as `kukka_app_shortcuts` does; a NULL or
+/// invalid UTF-8 query reads as empty. Cheap: call it on every keystroke.
 ///
 /// # Safety
-/// `app` is a live `KukkaApp` (main thread); `query` is a valid string; `callback` valid.
+/// `app` is a live `KukkaApp` (main thread); `query` is NULL or a NUL-terminated string;
+/// `callback` valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_search_shortcuts(
     app: *mut KukkaApp,
