@@ -83,8 +83,10 @@ const TIMER_SELECTION_AUTOSCROLL: usize = 5;
 const FIND_COUNT_MS: u32 = 250;
 /// Re-evaluate the active look after focus moved between this window and its find bar.
 const WM_APP_ACTIVE: u32 = WM_APP + 5;
-/// System menu command id (below 0xF000 and a multiple of 16, as `WM_SYSCOMMAND` requires).
+/// System menu command ids (below 0xF000 and multiples of 16, as `WM_SYSCOMMAND` requires;
+/// `profile_menu` has the others).
 const IDM_SETTINGS: usize = 0x0010;
+const IDM_ACTIVITY: usize = 0x0030;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowKind {
@@ -425,8 +427,8 @@ impl Window {
                     windows::core::w!("NonRudeHWND"),
                     Some(windows::Win32::Foundation::HANDLE(1 as _)),
                 );
-                // "New Window with Profile", "New Tab with Profile" and "Settings" in the
-                // window menu (Alt+Space, right-click on the tab strip).
+                // "New Window with Profile", "New Tab with Profile", "Activity" and "Settings"
+                // in the window menu (Alt+Space, right-click on the tab strip).
                 let menu = GetSystemMenu(hwnd, false);
                 if !menu.is_invalid() {
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -446,6 +448,8 @@ impl Window {
                         window.profile_menus.set(Some((tab, new_window)));
                         window.fill_profile_menus();
                     }
+                    let _ =
+                        AppendMenuW(menu, MF_STRING, IDM_ACTIVITY, windows::core::w!("Activity"));
                     let _ =
                         AppendMenuW(menu, MF_STRING, IDM_SETTINGS, windows::core::w!("Settings"));
                 }
@@ -1803,6 +1807,7 @@ impl Window {
         let entries = match mode {
             PaletteMode::FindGlobally => Vec::new(),
             PaletteMode::Commands => self.palette_entries(""),
+            PaletteMode::Activity => self.activity_entries(""),
             PaletteMode::Shortcuts => self.action_entries(true),
         };
         let (top, dark, dpi) = {
@@ -1877,11 +1882,44 @@ impl Window {
             .collect()
     }
 
+    /// The core's activity list: the panes that need the user, with the group, the place
+    /// and the directory under the title. An empty list is one disabled row.
+    fn activity_entries(&self, query: &str) -> Vec<PaletteEntry> {
+        self.app
+            .ws()
+            .activity_items(query)
+            .into_iter()
+            .map(|item| PaletteEntry {
+                title: item.title,
+                matched: item.matched,
+                detail: item.subtitle,
+                action: EntryAction::PaletteItem(item.id),
+                enabled: item.enabled,
+            })
+            .collect()
+    }
+
+    /// The activity list can have changed: read the rows of an open list again, and keep
+    /// the selected pane selected.
+    pub fn activity_changed(&self) {
+        let palette = self.palette.borrow().clone();
+        if let Some(palette) = palette.filter(|p| p.is_open() && p.mode() == PaletteMode::Activity)
+        {
+            palette.reload(self.activity_entries(&palette.query()));
+        }
+    }
+
     /// The palette's field changed: re-rank the command palette, or search all panes.
     pub fn palette_query(&self, mode: PaletteMode, text: &str) {
         match mode {
             PaletteMode::Commands => {
                 let entries = self.palette_entries(text);
+                if let Some(palette) = self.palette.borrow().clone() {
+                    palette.set_entries(entries);
+                }
+            }
+            PaletteMode::Activity => {
+                let entries = self.activity_entries(text);
                 if let Some(palette) = self.palette.borrow().clone() {
                     palette.set_entries(entries);
                 }
@@ -3095,6 +3133,10 @@ impl Window {
             }
             WM_SYSCOMMAND if wp.0 & 0xFFF0 == IDM_SETTINGS => {
                 self.app.open_settings();
+                Some(LRESULT(0))
+            }
+            WM_SYSCOMMAND if wp.0 & 0xFFF0 == IDM_ACTIVITY => {
+                self.perform("show_activity", None);
                 Some(LRESULT(0))
             }
             WM_SYSCOMMAND if self.profile_command(wp.0 & 0xFFF0) => Some(LRESULT(0)),

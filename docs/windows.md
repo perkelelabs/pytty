@@ -127,7 +127,7 @@ tab.
 | `StatusChanged(PaneStatus)` | A dot on the tab icon for the pane that needs the user most (`attention()`): the program's OSC 21337 indicator colour, else blocked orange, error red, done green, working accent. A pinned pane counts for the selected tab's dot only, not for every tab (it is in view whichever tab is selected, as the core's `tab_showing` says; `tab_model::status_panes`); OSC 9;4 / OSC 7501 progress on the taskbar button |
 | `CommandFinished` | Nothing of its own: long commands arrive as `Notification` (the core times them) |
 | `Download { name, data }` (OSC 1337 File `inline=0`, `it2dl`) | Never saved silently: the system Save dialog (`IFileSaveDialog`) opens in Downloads with the sent name reduced to a plain file name; cancel discards it |
-| `Ui { window, ui }` | `Preferences`: Settings window; `CommandPalette`, `Shortcuts`, `FindGlobally`: the palette (below); `ToggleHotkeyWindow`: the dropdown; `ConfirmClose(id)`: the close question (below); `BroadcastChooser(pane)`: the core's `broadcast_choices(pane)` as a popup menu (`TrackPopupMenu`) under the text cursor, check marks and grayed rows as the core says, the pick performed on the pane (the broadcast shortcut, Ctrl+Shift+I, held down); anything newer is logged |
+| `Ui { window, ui }` | `Preferences`: Settings window; `CommandPalette`, `Shortcuts`, `FindGlobally`, `Activity`: the palette (below); `ToggleHotkeyWindow`: the dropdown; `ConfirmClose(id)`: the close question (below); `BroadcastChooser(pane)`: the core's `broadcast_choices(pane)` as a popup menu (`TrackPopupMenu`) under the text cursor, check marks and grayed rows as the core says, the pick performed on the pane (the broadcast shortcut, Ctrl+Shift+I, held down); anything newer is logged |
 | `ActivateWindow` | Restore and `SetForegroundWindow` (shows the dropdown if hidden) |
 | `PaneAppearanceChanged` | Re-read `pane_font_config(pane)` (renderers are re-fonted only when the font differs; every pane's renderer always gets its own profile's font) |
 | Scripting (`kukka-ipc`) | `kukka_ipc::Server::start` after `Workspace::load` (named pipe `\\.\pipe\kukka-<user>`, owner + SYSTEM DACL); every pump first runs `server.process(ws)`, then `poll_events`; app requests: toggle the hotkey window, show a toast. `kukka.exe <subcommand>` is the CLI (`kukka_cli::run`, docs/scripting.md) |
@@ -411,16 +411,17 @@ Opened by the core's `preferences` action (Ctrl+,) through `Ui { ui: Preferences
 the window menu ("Settings", Alt+Space or right-click on the tab strip). Debug-script steps:
 `settings`, `shotsettings <png>`.
 
-The window menu also has "New Window with Profile" and "New Tab with Profile" above
-"Settings": popup submenus with an item per profile of the config, then "Manage profiles…"
-(the settings on the Profiles page), alone without a profile. A right-click on the new-tab
-button (+) opens the list of "New Tab with Profile". The items call
+The window menu also has "New Window with Profile", "New Tab with Profile" and "Activity"
+(the activity list, below) above "Settings". The first two are popup submenus with an item
+per profile of the config, then "Manage profiles…" (the settings on the Profiles page),
+alone without a profile. A right-click on the new-tab button (+) opens the list of "New
+Tab with Profile". The items call
 `ws.open_with_profile(Action::NewTab / NewWindow, focused pane, name)`, as the palette does.
 The command ids (`profile_menu.rs`, unit-tested) are multiples of 16 below 0xF000, as
 `WM_SYSCOMMAND` needs; a name has its `&` doubled (an access key otherwise) and is cut with
 "…" after 40 characters. The window fills the submenus again on each `ConfigReloaded`.
 
-## Command palette, shortcuts, Find in All Panes
+## Command palette, shortcuts, Find in All Panes, activity list
 
 One popup (`src/win/palette.rs`): a search
 field over an owner-drawn list, centred under the tab strip, closed by Esc or by clicking
@@ -440,6 +441,14 @@ elsewhere; Up/Down/PgUp/PgDn move the selection, Enter or a double-click runs it
   newest match's preview line), refreshed on every `SearchUpdated` from `search_results()`;
   Enter calls `reveal_match(pane, 0)` (the core activates that window); Esc ends every
   search.
+- **Activity list** (`show_activity`, no default shortcut; "Activity" in the window menu and
+  in the command palette): the core's `activity_items(query)`, re-queried on every
+  keystroke, one row of two lines per pane that needs the user (the title, then the group,
+  the place and the directory). Enter runs `run_palette_item("pane:<id>")`, which goes to
+  the pane; the row "No pane needs you" of an empty list is disabled. After each `pump`
+  the app compares `activity_revision()` with the number of the last `pump`; when it
+  changed, an open list reads its rows again (`Palette::reload`), and the selected pane
+  stays selected.
 
 ## Accessibility (UI Automation)
 
@@ -714,7 +723,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 | `src/win/settings.rs`, `fonts.rs` | Settings window, monospaced font list |
 | `src/win/findbar.rs`, `notify.rs`, `hotkey.rs` | Find bar, toasts, global hotkey chord |
 | `src/win/dialogs.rs`, `import.rs` | Task dialogs (close confirmation, import offer, notices); Windows Terminal import |
-| `src/win/palette.rs`, `uia.rs` | Command palette / shortcuts / Find in All Panes; UI Automation text provider |
+| `src/win/palette.rs`, `uia.rs` | Command palette / shortcuts / Find in All Panes / activity list; UI Automation text provider |
 | `src/win/input.rs`, `ime.rs`, `clipboard.rs`, `dragdrop.rs`, `theme.rs` | As named |
 
 ## Scripted self-test and CI

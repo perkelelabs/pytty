@@ -1,10 +1,13 @@
-//! The command palette, the keyboard-shortcut list and Find in All Panes: one popup with a
-//! search field over a list (Windows Terminal / VS Code style), opened from the core's
-//! `Ui` event. Real Win32 controls (Edit + owner-drawn list box) in an owned popup, for the
-//! same reason as the find bar (`findbar.rs`): terminal windows have no GDI surface.
+//! The command palette, the keyboard-shortcut list, Find in All Panes and the activity list:
+//! one popup with a search field over a list (Windows Terminal / VS Code style), opened from
+//! the core's `Ui` event. Real Win32 controls (Edit + owner-drawn list box) in an owned
+//! popup, for the same reason as the find bar (`findbar.rs`): terminal windows have no GDI
+//! surface.
 //!
 //! The window supplies the entries ([`Entry`]) and runs the chosen one; the popup filters
 //! (commands, shortcuts) or asks the window to search again (global find) on every edit.
+//! The activity list also reads its rows again when the core's `activity_revision` changes
+//! ([`Palette::reload`]).
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -55,6 +58,8 @@ pub enum Mode {
     Commands,
     Shortcuts,
     FindGlobally,
+    /// The activity list: the panes that need the user.
+    Activity,
 }
 
 impl Mode {
@@ -63,11 +68,18 @@ impl Mode {
             Mode::Commands => "Type a command, tab, profile or colour scheme",
             Mode::Shortcuts => "Search keyboard shortcuts",
             Mode::FindGlobally => "Find in all panes",
+            Mode::Activity => "Go to a pane",
         }
+    }
+
+    /// Rows of two lines: the detail is under the title (a match preview, the group and the
+    /// place of a pane), not at the right.
+    fn two_lines(self) -> bool {
+        matches!(self, Mode::FindGlobally | Mode::Activity)
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub title: String,
     /// Character indices of `title` the query matched (drawn bold).
@@ -80,7 +92,7 @@ pub struct Entry {
     pub enabled: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EntryAction {
     /// Run a core action by id.
     Perform(String),
@@ -226,7 +238,7 @@ impl Palette {
     }
 
     fn row_height(&self) -> i32 {
-        self.px(if self.mode.get() == Mode::FindGlobally {
+        self.px(if self.mode.get().two_lines() {
             ROW_TWO_LINES
         } else {
             ROW
@@ -308,6 +320,28 @@ impl Palette {
     pub fn set_entries(&self, entries: Vec<Entry>) {
         *self.entries.borrow_mut() = entries;
         self.refilter();
+    }
+
+    /// Replace the entries and keep the selected one selected, when it is still there (the
+    /// activity list reads its rows again while it shows). Equal entries change nothing: to
+    /// fill the list box again would move its scroll position back to the top.
+    pub fn reload(&self, entries: Vec<Entry>) {
+        if *self.entries.borrow() == entries {
+            return;
+        }
+        let selected = self.selected_entry().map(|entry| entry.action);
+        self.set_entries(entries);
+        let position = selected.and_then(|action| {
+            let entries = self.entries.borrow();
+            self.shown
+                .borrow()
+                .iter()
+                .position(|&i| entries[i].action == action)
+        });
+        if let Some(position) = position {
+            // SAFETY: our own list box.
+            unsafe { SendMessageW(self.list, LB_SETCURSEL, Some(WPARAM(position)), None) };
+        }
     }
 
     pub fn query(&self) -> String {
@@ -492,7 +526,7 @@ impl Palette {
                 SelectObject(item.hDC, old_brush);
             }
             SetBkMode(item.hDC, TRANSPARENT);
-            let two_lines = self.mode.get() == Mode::FindGlobally;
+            let two_lines = self.mode.get().two_lines();
             let (title_rect, mut detail_rect) = if two_lines {
                 let mid = r.top + (r.bottom - r.top) / 2;
                 (

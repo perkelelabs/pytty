@@ -96,6 +96,9 @@ pub struct App {
     /// The config problem banner of each window (`ProblemBanner::of` the config problems),
     /// until the config has none.
     config_banner: RefCell<Option<ProblemBanner>>,
+    /// The core's `activity_revision` after the last `pump`: an open activity list reads its
+    /// rows again when it changes.
+    activity_revision: Cell<u64>,
 }
 
 impl App {
@@ -124,6 +127,7 @@ impl App {
             ipc: RefCell::new(None),
             closing: RefCell::new(Vec::new()),
             config_banner: RefCell::new(None),
+            activity_revision: Cell::new(0),
         });
         notify::register(hinstance);
         app.register_classes()?;
@@ -546,6 +550,12 @@ impl App {
         for event in events {
             self.apply(event);
         }
+        let revision = self.ws().activity_revision();
+        if self.activity_revision.replace(revision) != revision {
+            for window in self.live_windows() {
+                window.activity_changed();
+            }
+        }
     }
 
     /// An action asked for platform UI.
@@ -565,6 +575,7 @@ impl App {
             AppUi::CommandPalette => Mode::Commands,
             AppUi::Shortcuts => Mode::Shortcuts,
             AppUi::FindGlobally => Mode::FindGlobally,
+            AppUi::Activity => Mode::Activity,
             AppUi::ImportSettings => {
                 let owner = self.window(window).map(|w| w.hwnd());
                 return self.import_windows_terminal(owner, false);
