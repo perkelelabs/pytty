@@ -332,11 +332,8 @@ fn typo_tolerant(patterns: Vec<Pattern>) -> impl Iterator<Item = Pattern> {
 
 /// Adds the matches of `more` whose items are not in `found`, after them.
 fn add_new(found: &mut Vec<(usize, Vec<u32>)>, more: Vec<(usize, Vec<u32>)>) {
-    for (index, matched) in more {
-        if !found.iter().any(|(i, _)| *i == index) {
-            found.push((index, matched));
-        }
-    }
+    let mut seen: std::collections::HashSet<usize> = found.iter().map(|(i, _)| *i).collect();
+    found.extend(more.into_iter().filter(|(index, _)| seen.insert(*index)));
 }
 
 /// Items that match `query`, best first, for the search of a settings window: `(index,
@@ -577,6 +574,19 @@ mod tests {
             .collect();
         chars.sort_unstable();
         assert_eq!(chars, [3, 4]);
+    }
+
+    /// Typo matches are added in linear time: 100 000 file names (an Insert Path folder)
+    /// with no exact match took over a second when each one searched the list.
+    #[test]
+    fn many_typo_matches_rank_quickly() {
+        let names: Vec<String> = (0..100_000).map(|i| format!("IMG_{i:06}.jpg")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let start = std::time::Instant::now();
+        let found = rank_titles(&names, "imgx", |_| true);
+        let took = start.elapsed();
+        assert!(found.len() > 1000, "{}", found.len());
+        assert!(took < std::time::Duration::from_millis(500), "{took:?}");
     }
 
     #[cfg(unix)]
