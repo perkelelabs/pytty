@@ -435,10 +435,10 @@ on its pane when you click another pane; **Find** in the other pane searches tha
 ## Activity list
 
 The activity list shows the panes of all windows that need you. To open it, select
-**Activity** in the main menu on Linux or in the window menu on Windows (Alt+Space, or a
-right-click on the tab strip). It is also in the command palette. It has no default
-shortcut: give it one in the keyboard shortcut settings, or bind `show_activity` in
-`[keybindings]`.
+**Activity** in the Window menu on macOS, in the main menu on Linux or in the window menu
+on Windows (Alt+Space, or a right-click on the tab strip). It is also in the command
+palette. It has no default shortcut: give it one in the keyboard shortcut settings, or
+bind `show_activity` in `[keybindings]`.
 
 The list has these groups, in this order:
 

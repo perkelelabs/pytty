@@ -484,8 +484,8 @@ config. The Swift side mirrors it and does platform work only:
 - **App UI actions.** `SHOW_UI` (core `WorkspaceEvent::Ui`) opens Settings
   (`preferences`, cmd+,; `open_config` is cmd+alt+,), the Keyboard Shortcuts tab of Settings
   (`show_shortcuts`: every action with all its shortcuts, searchable, editable), Find in All
-  Panes, the command palette, or toggles the hotkey window. The menu shows the core's
-  shortcuts for all of them; nothing is overridden natively.
+  Panes, the command palette, the activity list, or toggles the hotkey window. The menu
+  shows the core's shortcuts for all of them; nothing is overridden natively.
 - **Command palette** (`CommandPaletteController.swift`, `command_palette`, cmd+shift+p): a
   Spotlight-style floating panel near the top of the window. Every keystroke asks
   `kukka_app_palette_items` (the core ranks actions, tabs, profiles and colour schemes and
@@ -494,6 +494,15 @@ config. The Swift side mirrors it and does platform work only:
   action (`enabled` false, last in the list) has its title in `disabledControlTextColor`
   and the reason in its subtitle; the arrows can select it, and Return or a click does
   nothing and keeps the panel open.
+- **Activity list** (`CommandPaletteController.swift` in its activity mode, `show_activity`,
+  no default shortcut; Window > Activity and the command palette): the same panel with the
+  rows of `kukka_app_activity_items`, one per pane that needs the user, with the group, the
+  place and the directory as subtitle. Return runs `kukka_app_run_palette_item`, which
+  goes to the pane; the row "No pane needs you" of an empty list is disabled. After each
+  batch of events, `TerminalWindows.coreDidHandleEvents` compares
+  `kukka_app_activity_revision` with the number of the last batch; when it changed, an open
+  list reads its rows again (`activityChanged`), and the selected pane stays selected.
+  `AppDelegate` makes the panel on first use, so that a change of the list does not make it.
 - **Find in All Panes** (`GlobalFindController.swift`, `find_globally`): a panel with a
   search field, regex and case toggles and a list of panes with their matching lines
   (`kukka_app_search_all`, refreshed on `SEARCH_UPDATED` via `kukka_app_search_results`);
@@ -703,7 +712,7 @@ opened; smoke runs never post, nor open a URL or file in its default app; the re
 focused pane's accessibility attributes), `searches:<txt>` (every pane with a search and its
 match count),
 `find:<pattern>` / `findregex:<pattern>`, `findbar:<txt>` (the find bar of the focused pane: its size, opacity, shown controls, and whether the core says the match is under it), `findall:<pattern>` (Find in All Panes),
-`palette:<query>` (snapshots capture the palette), `paletterun` (run the selected row of the palette), `key:<chord>` (a shortcut such as
+`palette:<query>` (snapshots capture the palette), `activity:<query>` (the same for the activity list), `paletterun` (run the selected row of the palette), `key:<chord>` (a shortcut such as
 `cmd+shift+i` or `cmd+2` pressed and released: modifiers `cmd`, `shift`, `alt`, `ctrl` and
 a letter or digit; each event is dispatched as `NSApplication.sendEvent` dispatches a key
 equivalent: the focused pane's window (`performKeyEquivalent`), then the main menu's own

@@ -78,10 +78,10 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   window. Typing in a pane clears its errors and completions. Groups keep your manual
   order, including moves made while grouping is on. Regrouping waits until a drag ends
   and preserves the selected tab. Session restore uses the manual order. The default is
-  `"manual"`. The activity list (`show_activity`, in the command palette and in the menus
-  on Linux and Windows, no default shortcut) shows the panes of all windows that need you,
-  failed, finished or work, or that have desktop notifications that you did not see; Enter
-  goes to the pane. `kukka activity` prints it for scripts.
+  `"manual"`. The activity list (`show_activity`, in the command palette and in the menus,
+  no default shortcut) shows the panes of all windows that need you, failed, finished or
+  work, or that have desktop notifications that you did not see; Enter goes to the pane.
+  `kukka activity` prints it for scripts.
 - Scripting via a small CLI + local IPC (no Python runtime download)
 
 ## P2: nice to have
