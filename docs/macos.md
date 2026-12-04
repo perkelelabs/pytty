@@ -773,7 +773,9 @@ interrupting `sleep`. It also checks session restore (the hotkey panel and a clo
 not come back), the profile choosers, the Profiles tab and the hotkey problem of Settings
 (`options:`), the title of the Settings window on each path that selects a tab (`windows:`),
 the version of the About panel against `kukka --version`, `status` and `doctor` (`texts:`), the
-editor chooser and the shortcut recorder, and a `terminal.command` that cannot start. The
+editor chooser and the shortcut recorder, a `terminal.command` that cannot start, and the
+activity list (`activity`: the four ways that open it, its groups, the selected pane when the
+rows move, Return to a pane; `paletterows:`). The
 check `programs-outlive-app` quits with `quit:keep` while a program waits for input, starts the app again with the same state directory and
 requires the same shell pid, the screen as it was and the program still answering; then
 that closing a pane ends its program, and that no shell and no pty daemon is left after
@@ -791,7 +793,7 @@ menu after the first press; with the window's check for held shortcuts removed e
 sends Select Tab 2 again.
 
 Each check is a function `check_<name>`, registered with `check <group> <name> [<needs>]` in
-the order of the full run. `vm.sh checks` runs all of them (73 checks; all passed in 398 s on 2026-12-01; earlier that day
+the order of the full run. `vm.sh checks` runs all of them (74 checks; all passed in 415 s on 2026-12-05; 73 in 398 s on 2026-12-01, earlier that day
 the 67 other than `close-under-output`, which failed on `main` too, passed in 360 s, the group
 `links` in 30 s; 66 checks in 374 s on 2026-11-30, 633 s the day before: the `editors` and `round2` groups took 2 min together,
 7 min while System Events walked the accessibility tree);
@@ -852,8 +854,11 @@ controls after it: correct the `ui` calls of `checks-round2.sh`, `checks-problem
 `checks-editors.sh` and `checks-links.sh` for that page in the same change. The app waits for
 the driver with `mark:` and `waitfile:`. Not scriptable without focus or a display: a window
 in full screen (the transition activates the app), the slide of the hotkey panel (the VM
-does not animate it), and a move or resize by the user (the delegate calls are only
-simulated with `setframe:`). The VM has one screen, so the hotkey panel next to another
+does not animate it), a move or resize by the user (the delegate calls are only
+simulated with `setframe:`), and a click on a row of the command palette or the activity
+list: the panel of a smoke run is not key, so a click sent to it (`NSWindow.sendEvent`, or
+`mouseDown` of the row's view) does not reach the row's `onTapGesture` (tested on
+2026-12-05); those clicks are tested by hand in a run that is not a smoke run. The VM has one screen, so the hotkey panel next to another
 screen is by hand on real hardware (`HotkeyGeometryTests` has the logic): with a second
 screen above or beside the primary one (System Settings > Displays > Arrange), set
 `hotkey.screen = "primary"`, `animation_ms = 400` and `shortcut = "ctrl+grave"`; at
