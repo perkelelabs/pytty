@@ -7,12 +7,18 @@ import SwiftUI
 /// The core ranks every action, tab, profile and colour scheme for the query; Return runs
 /// the selected row, the arrows move, Escape or clicking elsewhere closes it. Disabled
 /// actions come last, dimmed, with the reason as subtitle; choosing one does nothing.
+///
+/// The activity list (core `show_activity`) is the same panel with the panes that need the
+/// user (`activityItems`); Return goes to the pane. While it shows, `activityChanged` reads
+/// its rows again.
 final class CommandPaletteController: NSWindowController, NSWindowDelegate {
     @Observable
     final class Model {
         var query = ""
         var items: [PaletteItem] = []
         var selection = 0
+        /// The activity list, not the command palette.
+        var activity = false
     }
 
     let model = Model()
@@ -41,9 +47,11 @@ final class CommandPaletteController: NSWindowController, NSWindowDelegate {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not supported") }
 
-    /// Opens over `parent` (or the main screen), with an empty query.
-    func show(over parent: NSWindow?) {
+    /// Opens over `parent` (or the main screen), with an empty query: the command palette, or
+    /// the activity list.
+    func show(over parent: NSWindow?, activity: Bool = false) {
         guard let window else { return }
+        model.activity = activity
         model.query = ""
         update()
         let area = parent?.frame ?? NSScreen.main?.visibleFrame ?? .zero
@@ -52,7 +60,7 @@ final class CommandPaletteController: NSWindowController, NSWindowDelegate {
     }
 
     private func update() {
-        model.items = core.paletteItems(model.query)
+        model.items = model.activity ? core.activityItems(model.query) : core.paletteItems(model.query)
         model.selection = 0
     }
 
@@ -61,6 +69,15 @@ final class CommandPaletteController: NSWindowController, NSWindowDelegate {
         guard let item = item ?? model.items[safe: model.selection], item.enabled else { return }
         close()
         core.runPaletteItem(item.id)
+    }
+
+    /// The activity list can have changed: an open list reads its rows again, and the
+    /// selected pane stays selected.
+    func activityChanged() {
+        guard model.activity, window?.isVisible == true else { return }
+        let selected = model.items[safe: model.selection]?.id
+        model.items = core.activityItems(model.query)
+        model.selection = model.items.firstIndex { $0.id == selected } ?? 0
     }
 
     func windowDidResignKey(_ notification: Notification) { close() }
@@ -86,7 +103,7 @@ private struct PaletteView: View {
         VStack(spacing: 0) {
             HStack {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                TextField("Run a command, switch tab, pick a profile or colour scheme", text: $model.query)
+                TextField(prompt, text: $model.query)
                     .textFieldStyle(.plain)
                     .font(.title3)
                     .focused($focused)
@@ -113,6 +130,10 @@ private struct PaletteView: View {
         .frame(width: 600, height: 380)
         .ignoresSafeArea()
         .onAppear { focused = true }
+    }
+
+    private var prompt: String {
+        model.activity ? "Go to a pane" : "Run a command, switch tab, pick a profile or colour scheme"
     }
 
     private func move(_ delta: Int) -> KeyPress.Result {
@@ -144,6 +165,7 @@ private struct PaletteView: View {
         case KUKKA_PALETTE_KIND_TAB: "macwindow"
         case KUKKA_PALETTE_KIND_PROFILE: "person.crop.square"
         case KUKKA_PALETTE_KIND_COLOR_SCHEME: "paintpalette"
+        case KUKKA_PALETTE_KIND_PANE: "terminal"
         default: "command"
         }
     }

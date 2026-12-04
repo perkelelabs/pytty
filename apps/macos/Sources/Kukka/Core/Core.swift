@@ -923,6 +923,26 @@ extension Core {
 
     @discardableResult
     func runPaletteItem(_ id: String) -> Bool { kukka_app_run_palette_item(handle, id) }
+
+    /// The activity list: the panes that need the user, as palette rows (kind
+    /// `KUKKA_PALETTE_KIND_PANE`; `runPaletteItem` goes to the pane).
+    func activityItems(_ query: String) -> [PaletteItem] {
+        var items: [PaletteItem] = []
+        withUnsafeMutablePointer(to: &items) { sink in
+            kukka_app_activity_items(handle, query, { userdata, item in
+                guard let userdata, let i = item?.pointee else { return }
+                userdata.assumingMemoryBound(to: [PaletteItem].self).pointee.append(PaletteItem(
+                    id: String(cString: i.id), title: String(cString: i.title), subtitle: String(cString: i.subtitle),
+                    shortcut: i.shortcut.map { String(cString: $0) }, kind: i.kind,
+                    matched: UnsafeBufferPointer(start: i.matched, count: i.matched_count).map { Int($0) },
+                    enabled: i.enabled))
+            }, sink)
+        }
+        return items
+    }
+
+    /// Changes when the activity list can change: compare it after the events of a poll.
+    var activityRevision: UInt64 { kukka_app_activity_revision(handle) }
 }
 
 // MARK: - Import from iTerm2

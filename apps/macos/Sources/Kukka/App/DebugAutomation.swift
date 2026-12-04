@@ -48,6 +48,7 @@ import ScreenCaptureKit
 ///   find:<pattern>      open the focused pane's find bar and search for the pattern
 ///   findall:<pattern>   Find in All Panes
 ///   palette:<query>     the command palette with a query (snapshots capture it)
+///   activity:<query>    the activity list with a query (snapshots capture it)
 ///   findregex:<pattern> the same as a regular expression
 ///   settings:<section> open the Settings window at a section; snapshots then capture it
 ///                       (settings:close closes it and snapshots go back to the terminal)
@@ -485,6 +486,13 @@ enum DebugAutomation {
             palette.show(over: targetWindow)
             palette.model.query = arg
             palette.model.items = AppDelegate.shared.core.paletteItems(arg)
+            snapshotOverride = palette.window
+        case "activity":
+            // The activity list with `arg` in its field; `paletterun` goes to the selected pane.
+            let palette = AppDelegate.shared.palette
+            palette.show(over: targetWindow, activity: true)
+            palette.model.query = arg
+            palette.model.items = AppDelegate.shared.core.activityItems(arg)
             snapshotOverride = palette.window
         case "paletterun":
             // Return in the palette: runs the selected row (the key goes to the pane in a smoke run).

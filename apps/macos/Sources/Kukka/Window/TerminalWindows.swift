@@ -30,6 +30,10 @@ final class TerminalWindows: CoreDelegate {
     private var globalFindNeedsRefresh = false
     /// App UI the core asks for (Settings, the shortcut list).
     var onShowUi: ((KukkaUi) -> Void)?
+    /// The activity list can have changed: `Core.activityRevision` is different after a batch
+    /// of events.
+    var onActivityChanged: (() -> Void)?
+    private var activityRevision: UInt64 = 0
     /// The core said quit (after asking about running programs, if any).
     private(set) var quitting = false
     /// The config was reloaded or edited (menus, hotkey, appearance, Settings follow).
@@ -320,6 +324,12 @@ final class TerminalWindows: CoreDelegate {
         if globalFindNeedsRefresh {
             globalFindNeedsRefresh = false
             globalFind.refresh()
+        }
+        // After the events: their handling can register notifications, which changes it too.
+        let revision = core.activityRevision
+        if revision != activityRevision {
+            activityRevision = revision
+            onActivityChanged?()
         }
         if configEvents {
             configEvents = false

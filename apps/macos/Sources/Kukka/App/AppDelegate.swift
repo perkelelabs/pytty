@@ -51,6 +51,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windows.onToggleHotkeyWindow = { [weak self] in self?.hotkeyWindow.toggle() }
         windows.onHotkeyFrameInputsChanged = { [weak self] window in self?.hotkeyWindow.frameInputsChanged(window: window) }
         windows.onShowUi = { [weak self] ui in self?.show(ui) }
+        windows.onActivityChanged = { [weak self] in self?.paletteController?.activityChanged() }
         windows.onConfigChanged = { [weak self] in self?.configChanged() }
         // The colour scheme follows the system appearance from the first frame.
         core.setAppearance(dark: systemIsDark)
@@ -161,7 +162,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @IBAction func showSettings(_ sender: Any?) { settings.show() }
 
-    private(set) lazy var palette = CommandPaletteController(core: core)
+    private var paletteController: CommandPaletteController?
+    /// The command palette and the activity list, made on first use.
+    var palette: CommandPaletteController {
+        if let paletteController { return paletteController }
+        let palette = CommandPaletteController(core: core)
+        paletteController = palette
+        return palette
+    }
     private(set) lazy var iTerm2Import = ITerm2ImportWindowController(core: core)
 
     /// App UI the core's actions ask for.
@@ -174,6 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case KUKKA_UI_FIND_GLOBALLY: windows.globalFind.show()
         case KUKKA_UI_IMPORT_SETTINGS: iTerm2Import.show()
         case KUKKA_UI_COMMAND_PALETTE: palette.show(over: NSApp.keyWindow ?? NSApp.mainWindow)
+        case KUKKA_UI_ACTIVITY: palette.show(over: NSApp.keyWindow ?? NSApp.mainWindow, activity: true)
         default:
             NSSound.beep()
         }
