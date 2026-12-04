@@ -20,6 +20,8 @@ build() {
   git -c http.userAgent='kukka-dev (https://github.com/matti/kukka)' \
     clone --quiet https://github.com/alacritty/vtebench "$dir/src"
   git -C "$dir/src" -c advice.detachedHead=false checkout --quiet "$VTEBENCH_COMMIT"
+  # DIR can be in the target/ of this repo: keep cargo from taking the clone into its workspace.
+  echo '[workspace]' >>"$dir/src/Cargo.toml"
   cargo build --release --locked --manifest-path "$dir/src/Cargo.toml" --target-dir "$dir/target"
   cp "$dir/target/release/vtebench" "$dir/vtebench"
   cp -R "$dir/src/benchmarks" "$dir/benchmarks"
