@@ -200,6 +200,62 @@ pub(crate) unsafe fn send_option(
     unsafe { callback(userdata, &c) };
 }
 
+/// One result of `kukka_app_search_options`. Strings and `matched` valid during the callback.
+#[repr(C)]
+pub struct KukkaOptionMatch {
+    /// The dotted key of the option, as `KukkaConfigOption::key`: show its row. The rows of
+    /// `links.rules` and `links.open` are the pages of these lists.
+    pub key: *const c_char,
+    pub section: *const c_char,
+    pub section_title: *const c_char,
+    pub title: *const c_char,
+    /// Character (Unicode scalar) indices of `title` that matched, ascending; none when only
+    /// the section title, the key or the help text has the words of the query.
+    pub matched: *const u32,
+    pub matched_count: usize,
+}
+
+pub type KukkaOptionMatchCallback =
+    Option<unsafe extern "C" fn(userdata: *mut c_void, item: *const KukkaOptionMatch)>;
+
+/// Calls `callback` for each option that the search of the settings window finds for
+/// `query`, best first (`Config::search_options`, see "Search of a settings window" in
+/// docs/core-api.md): the same options in the same order as the core gives Linux and
+/// Windows. An empty query gives every option that the search can find, in schema order.
+/// Cheap: call it on every keystroke.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `query` is a valid string; `callback` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_search_options(
+    app: *mut KukkaApp,
+    query: *const c_char,
+    callback: KukkaOptionMatchCallback,
+    userdata: *mut c_void,
+) {
+    let app = unsafe { self::app(app) };
+    let Some(callback) = callback else { return };
+    let query = unsafe { read_str(query) }.unwrap_or_default();
+    for found in app.ws.config().search_options(query) {
+        let strings = [
+            c_string(&found.key),
+            c_string(found.section),
+            c_string(found.section_title),
+            c_string(found.title),
+        ];
+        let c = KukkaOptionMatch {
+            key: strings[0].as_ptr(),
+            section: strings[1].as_ptr(),
+            section_title: strings[2].as_ptr(),
+            title: strings[3].as_ptr(),
+            matched: found.matched.as_ptr(),
+            matched_count: found.matched.len(),
+        };
+        // SAFETY: guaranteed by the caller.
+        unsafe { callback(userdata, &c) };
+    }
+}
+
 /// The current value of `key` as a TOML literal (owned, `kukka_string_free`); the default
 /// when unset; NULL for an unknown key.
 ///
@@ -475,5 +531,44 @@ mod tests {
         assert_eq!(key, "hotkey.profile");
         assert_eq!(choices, &[pair("", "None"), pair("work", "work")]);
         assert_eq!((note.as_str(), *missing), ("", false));
+    }
+
+    /// Key and matched characters of each result.
+    type Found = Vec<(String, Vec<u32>)>;
+
+    unsafe extern "C" fn collect_matches(userdata: *mut c_void, item: *const KukkaOptionMatch) {
+        let out = unsafe { &mut *userdata.cast::<Found>() };
+        let item = unsafe { &*item };
+        let key = unsafe { std::ffi::CStr::from_ptr(item.key) }.to_string_lossy();
+        let matched = unsafe { std::slice::from_raw_parts(item.matched, item.matched_count) };
+        out.push((key.into_owned(), matched.to_vec()));
+    }
+
+    #[test]
+    fn searches_the_options_as_the_core() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-search-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "").unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let mut found: Found = Vec::new();
+        let userdata = (&raw mut found).cast();
+        unsafe {
+            kukka_app_search_options(app, c"scroll".as_ptr(), Some(collect_matches), userdata)
+        };
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let core: Found = kukka_core::Config::default()
+            .search_options("scroll")
+            .into_iter()
+            .map(|m| (m.key, m.matched))
+            .collect();
+        assert_eq!(found, core);
+        assert_eq!(
+            found[0],
+            ("terminal.scrollback_mb".into(), vec![0, 1, 2, 3, 4, 5])
+        );
     }
 }

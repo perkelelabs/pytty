@@ -260,7 +260,8 @@ value is the action and the entries of its default chords, so all defaults come 
 a workspace, and `shortcuts::set_shortcut_edits` / `add_shortcut_edits` / `remove_shortcut_edits` /
 `revert_shortcut_edits` compute the edits. The C ABI (`crates/kukka-ffi/src/shortcuts.rs`):
 `kukka_app_shortcuts` (a `KukkaShortcutInfo` for each action: id, title, the chords in effect
-and the defaults as text such as `ctrl+shift+t`, `overridden`), `kukka_app_shortcut_owner`,
+and the defaults as text such as `ctrl+shift+t`, `overridden`), `kukka_app_search_shortcuts`
+(the same for the results of `search_shortcuts`), `kukka_app_shortcut_owner`,
 `kukka_app_add_shortcut`, `kukka_app_remove_shortcut` and `kukka_app_revert_shortcut`. `from_key_event` gives `None` for a modifier key alone, a release, a composing key
 and keys the syntax cannot write (keypad); a letter of a non-Latin layout gives the US
 letter of its key.
@@ -1455,9 +1456,15 @@ word.
 The search leaves out the options that no settings window has a row for: the colour
 overrides (`is_color_override_section`) and the tables that only the file edits
 (`links.handlers`). It finds `links.rules` and `links.open`: their rows are the Link Rules
-and Open Links pages. A frontend that has no row for a result (another page of its own)
-removes it and keeps the order of the others. It takes about 50 µs for the default config:
-search on every keystroke.
+and Open Links pages. A frontend that has no row for a result removes it and keeps the
+order of the others. It takes about 50 µs for the default config: search on every
+keystroke.
+
+The C ABI (`crates/kukka-ffi/src/config.rs`): `kukka_app_search_options(app, query,
+callback, userdata)` calls `callback` with a `KukkaOptionMatch` (`key`, `section`,
+`section_title`, `title`, `matched`, `matched_count`) for each result, in order.
+`kukka_app_search_shortcuts(app, query, callback, userdata)` gives the results of
+`search_shortcuts` as `kukka_app_shortcuts` gives all actions.
 
 ### Editing
 

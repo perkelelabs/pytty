@@ -626,6 +626,28 @@ typedef struct {
 typedef void (*KukkaConfigOptionCallback)(void *userdata, const KukkaConfigOption *option);
 
 /**
+ * One result of `kukka_app_search_options`. Strings and `matched` valid during the callback.
+ */
+typedef struct {
+  /**
+   * The dotted key of the option, as `KukkaConfigOption::key`: show its row. The rows of
+   * `links.rules` and `links.open` are the pages of these lists.
+   */
+  const char *key;
+  const char *section;
+  const char *section_title;
+  const char *title;
+  /**
+   * Character (Unicode scalar) indices of `title` that matched, ascending; none when only
+   * the section title, the key or the help text has the words of the query.
+   */
+  const uint32_t *matched;
+  size_t matched_count;
+} KukkaOptionMatch;
+
+typedef void (*KukkaOptionMatchCallback)(void *userdata, const KukkaOptionMatch *item);
+
+/**
  * A colour scheme a picker lists. Strings valid during the callback.
  */
 typedef struct {
@@ -1547,6 +1569,21 @@ void kukka_app_set_cursor_blink_on(KukkaApp *app, uint64_t pane, bool on);
  * `app` is a live `KukkaApp` (main thread); `callback` is valid.
  */
 void kukka_app_config_options(KukkaApp *app, KukkaConfigOptionCallback callback, void *userdata);
+
+/**
+ * Calls `callback` for each option that the search of the settings window finds for
+ * `query`, best first (`Config::search_options`, see "Search of a settings window" in
+ * docs/core-api.md): the same options in the same order as the core gives Linux and
+ * Windows. An empty query gives every option that the search can find, in schema order.
+ * Cheap: call it on every keystroke.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `query` is a valid string; `callback` valid.
+ */
+void kukka_app_search_options(KukkaApp *app,
+                              const char *query,
+                              KukkaOptionMatchCallback callback,
+                              void *userdata);
 
 /**
  * The current value of `key` as a TOML literal (owned, `kukka_string_free`); the default
@@ -2588,6 +2625,21 @@ bool kukka_app_search_match_covered(KukkaApp *app, uint64_t pane);
  * `app` is a live `KukkaApp` (main thread); `callback` is valid.
  */
 void kukka_app_shortcuts(KukkaApp *app, KukkaShortcutInfoCallback callback, void *userdata);
+
+/**
+ * Calls `callback` for each action that the search of the Keyboard Shortcuts page finds for
+ * `query`, best first (`Workspace::search_shortcuts`, see "Search of a settings window" in
+ * docs/core-api.md): the same actions in the same order as the core gives Linux and
+ * Windows. An empty query gives every action, as `kukka_app_shortcuts` does. Cheap: call it
+ * on every keystroke.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `query` is a valid string; `callback` valid.
+ */
+void kukka_app_search_shortcuts(KukkaApp *app,
+                                const char *query,
+                                KukkaShortcutInfoCallback callback,
+                                void *userdata);
 
 /**
  * The action that has `chord` now, as `KukkaShortcutInfo::action` writes it (owned,

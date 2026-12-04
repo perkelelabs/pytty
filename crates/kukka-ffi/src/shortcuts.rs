@@ -6,7 +6,7 @@
 
 use std::ffi::{CString, c_char, c_void};
 
-use kukka_core::{Action, KeyChord};
+use kukka_core::{Action, KeyChord, ShortcutInfo};
 
 use crate::app::{KukkaApp, app};
 use crate::{c_string, fail, owned_string, read_str};
@@ -42,7 +42,42 @@ pub unsafe extern "C" fn kukka_app_shortcuts(
 ) {
     let app = unsafe { self::app(app) };
     let Some(callback) = callback else { return };
-    for info in app.ws.shortcuts() {
+    // SAFETY: guaranteed by the caller.
+    unsafe { send_shortcuts(app.ws.shortcuts(), callback, userdata) };
+}
+
+/// Calls `callback` for each action that the search of the Keyboard Shortcuts page finds for
+/// `query`, best first (`Workspace::search_shortcuts`, see "Search of a settings window" in
+/// docs/core-api.md): the same actions in the same order as the core gives Linux and
+/// Windows. An empty query gives every action, as `kukka_app_shortcuts` does. Cheap: call it
+/// on every keystroke.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `query` is a valid string; `callback` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_search_shortcuts(
+    app: *mut KukkaApp,
+    query: *const c_char,
+    callback: KukkaShortcutInfoCallback,
+    userdata: *mut c_void,
+) {
+    let app = unsafe { self::app(app) };
+    let Some(callback) = callback else { return };
+    let query = unsafe { read_str(query) }.unwrap_or_default();
+    // SAFETY: guaranteed by the caller.
+    unsafe { send_shortcuts(app.ws.search_shortcuts(query), callback, userdata) };
+}
+
+/// Calls `callback` with each of `infos`.
+///
+/// # Safety
+/// `callback` is valid and accepts `userdata`.
+unsafe fn send_shortcuts(
+    infos: Vec<ShortcutInfo>,
+    callback: unsafe extern "C" fn(userdata: *mut c_void, info: *const KukkaShortcutInfo),
+    userdata: *mut c_void,
+) {
+    for info in infos {
         let strings = |chords: &[KeyChord]| -> Vec<CString> {
             chords.iter().map(|c| c_string(&c.to_string())).collect()
         };
@@ -247,5 +282,41 @@ mod tests {
         let written = std::fs::read_to_string(&path).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!written.contains("ctrl+alt+9"), "{written}");
+    }
+
+    unsafe extern "C" fn collect_ids(userdata: *mut c_void, info: *const KukkaShortcutInfo) {
+        let out = unsafe { &mut *userdata.cast::<Vec<String>>() };
+        out.push(text(unsafe { &*info }.action));
+    }
+
+    #[test]
+    fn searches_the_shortcuts_as_the_core() {
+        let dir =
+            std::env::temp_dir().join(format!("kukka-ffi-search-keys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "").unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let search = |query: &std::ffi::CStr| {
+            let mut ids: Vec<String> = Vec::new();
+            let userdata = (&raw mut ids).cast();
+            unsafe { kukka_app_search_shortcuts(app, query.as_ptr(), Some(collect_ids), userdata) };
+            ids
+        };
+        let (font, all) = (search(c"font size"), search(c""));
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            font,
+            [
+                "increase_font_size",
+                "decrease_font_size",
+                "reset_font_size"
+            ]
+        );
+        let every: Vec<String> = Action::all().into_iter().map(Action::id).collect();
+        assert_eq!(all, every);
     }
 }
