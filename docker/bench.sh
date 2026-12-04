@@ -46,8 +46,9 @@ for f; do while [ ! -f "$f" ]; do sleep 0.05; done; done
 SH
 chmod +x "$bin"/*
 
+# Each launch has a new state directory: else it reopens the panes of the last launch.
 launch() {
-    KUKKA_CONFIG="$1" KUKKA_DEBUG_SCRIPT="$2" timeout 900 dbus-run-session -- "$app" >>"$out/app.log" 2>&1 || true
+    XDG_STATE_HOME="$(mktemp -d)" KUKKA_CONFIG="$1" KUKKA_DEBUG_SCRIPT="$2" timeout 900 dbus-run-session -- "$app" >>"$out/app.log" 2>&1 || true
 }
 
 printf '' >"$out/config.toml"
