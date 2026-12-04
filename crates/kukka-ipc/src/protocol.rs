@@ -29,6 +29,9 @@ pub enum Command {
     Hello,
     /// Every window, tab and pane.
     List,
+    /// The panes that need the user, failed, finished or work, or that have desktop
+    /// notifications, in the order of the activity list.
+    Activity,
     NewWindow {
         #[serde(flatten)]
         spawn: Spawn,
@@ -200,6 +203,23 @@ pub struct PaneInfo {
     /// The shell reported a prompt (OSC 133): shell integration works in this pane.
     #[serde(default)]
     pub prompt_marks: bool,
+}
+
+/// One pane of the `activity` result.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ActivityInfo {
+    pub pane: u64,
+    pub window: u64,
+    /// `None` for a pinned pane, which shows in every tab of its window.
+    pub tab: Option<u64>,
+    /// Why the pane is in the list: `blocked`, `error`, `done`, `working` or
+    /// `notifications`.
+    pub group: String,
+    pub title: String,
+    /// For people: the group, the place and the directory (`Needs you · Tab 3 · /src`).
+    pub subtitle: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 #[cfg(test)]

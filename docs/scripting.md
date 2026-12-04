@@ -6,6 +6,7 @@ write a line of JSON can drive it.
 
 ```sh
 kukka list                                  # windows, tabs, panes (--json for scripts)
+kukka activity                              # panes that need you, as JSON lines
 kukka new-tab --cwd ~/src/kukka -- nvim     # program after `--`
 kukka split --direction down -- htop
 kukka send-text 'make test\n'               # typed into this pane (or the focused one)
@@ -30,6 +31,16 @@ kukka doctor                                # check config, fonts, shell integra
 (every session gets `KUKKA_PANE`), else on the focused pane of the focused window. Relative
 `--cwd` directories are resolved by the CLI. Errors go to stderr with exit status 1; usage
 errors exit with 2.
+
+`kukka activity` prints the [activity list](core-api.md#activity-list) of the app, one JSON
+object for each pane, in the order of the list: first the panes whose program waits for you,
+then the ones that failed, finished or work, then the panes with desktop notifications that
+you did not see. When no pane is in the list, it prints nothing. For example, to go to the
+first one:
+
+```sh
+kukka activity | head -n 1 | jq '.pane' | xargs -r -I{} kukka focus --pane {}
+```
 
 The [version](building.md#version) of `kukka --version` is the one of the installed program;
 `kukka status` gives the one of the app that runs, which is the older one after an update
@@ -95,6 +106,7 @@ numbers `list` returns; a missing `pane` means the focused pane of the focused w
 |---|---|---|
 | `hello` | | `{version, protocol, pid}`; `version` is a text for people ([version](building.md#version)), do not compare it |
 | `list` | | `[{id, focused, tabs: [{id, title, active, panes: [{id, title, focused, pinned?, cwd?, pid, columns, rows, profile?, badge?, prompt_marks}]}]}]`; each pinned member is listed under every tab of its window with `pinned: true`. Splitting one with `kukka split` adds the new pane to that group |
+| `activity` | | `[{pane, window, tab, group, title, subtitle, cwd?}]`, in the order of the activity list; `group` is `blocked`, `error`, `done`, `working` or `notifications`; `tab` is `null` for a pinned pane; `subtitle` is the text of the list, with `~` for the home folder (`Needs you · Tab 3 · ~/src`); `cwd` is the full path. An app older than this command answers `bad request` |
 | `new-window` | `cwd?`, `command?`, `profile?` | `{window, pane}` |
 | `new-tab` | `pane?`, `cwd?`, `command?`, `profile?` | `{tab, pane}` |
 | `split` | `pane?`, `direction?` (`right` default, `down`, `left`, `up`), `cwd?`, `command?`, `profile?` | `{pane}` |

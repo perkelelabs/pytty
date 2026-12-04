@@ -8,7 +8,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use kukka_core::{Notify, Workspace};
-use kukka_ipc::protocol::{Command, Spawn, SplitDirection, WindowInfo};
+use kukka_ipc::protocol::{ActivityInfo, Command, Spawn, SplitDirection, WindowInfo};
 use kukka_ipc::{AppRequest, Client, ClientError, Server};
 use serde_json::{Value, json};
 
@@ -245,5 +245,49 @@ fn socket_is_private() {
     with_server("perm", |socket| {
         let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "{mode:o}");
+    });
+}
+
+#[test]
+fn lists_the_activity() {
+    with_server("activity", |socket| {
+        let mut c = Client::connect_to(&socket).unwrap();
+        let activity = |c: &mut Client| -> Vec<ActivityInfo> {
+            serde_json::from_value(c.call(Command::Activity).unwrap()).unwrap()
+        };
+        assert!(activity(&mut c).is_empty());
+        let windows: Vec<WindowInfo> =
+            serde_json::from_value(c.call(Command::List).unwrap()).unwrap();
+        let (window, tab) = (windows[0].id, &windows[0].tabs[0]);
+        let pane = tab.panes[0].id;
+        // A program that finished: `done` stays until the user types in the pane. The title
+        // is "Deploy" in base64.
+        c.call(Command::SendText {
+            pane: Some(pane),
+            text: "printf '\\033]7501;state=done:title=RGVwbG95\\033\\\\'\n".into(),
+            paste: false,
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let listed = loop {
+            let listed = activity(&mut c);
+            if !listed.is_empty() {
+                break listed;
+            }
+            assert!(Instant::now() < deadline, "no activity");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(
+            listed,
+            [ActivityInfo {
+                pane,
+                window,
+                tab: Some(tab.id),
+                group: "done".into(),
+                title: "Deploy".into(),
+                subtitle: "Finished \u{b7} Tab 1".into(),
+                cwd: None,
+            }]
+        );
     });
 }

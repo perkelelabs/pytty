@@ -16,8 +16,8 @@ use kukka_core::{
 use serde_json::{Value, json};
 
 use crate::protocol::{
-    Command, PROTOCOL_VERSION, PaneInfo, Request, Response, Spawn, SplitDirection, TabInfo,
-    WindowInfo,
+    ActivityInfo, Command, PROTOCOL_VERSION, PaneInfo, Request, Response, Spawn, SplitDirection,
+    TabInfo, WindowInfo,
 };
 
 /// How long a connection waits for the UI thread before giving up on a request.
@@ -220,6 +220,7 @@ fn execute(
             "pid": std::process::id(),
         })),
         Command::List => Ok(serde_json::to_value(list(ws)).map_err(|e| e.to_string())?),
+        Command::Activity => Ok(serde_json::to_value(activity(ws)).map_err(|e| e.to_string())?),
         Command::NewWindow { spawn } => {
             let window = ws
                 .open_window_with(None, &spawn_options(spawn))
@@ -412,6 +413,21 @@ fn list(ws: &Workspace) -> Vec<WindowInfo> {
                         .collect(),
                 })
                 .collect(),
+        })
+        .collect()
+}
+
+fn activity(ws: &Workspace) -> Vec<ActivityInfo> {
+    ws.activity()
+        .into_iter()
+        .map(|entry| ActivityInfo {
+            pane: entry.pane.get(),
+            window: entry.window.get(),
+            tab: entry.tab.map(|tab| tab.get()),
+            group: entry.group.id().to_owned(),
+            subtitle: entry.subtitle(),
+            title: entry.title,
+            cwd: entry.cwd.map(|cwd| cwd.to_string_lossy().into_owned()),
         })
         .collect()
 }

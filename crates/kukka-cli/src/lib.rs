@@ -62,6 +62,8 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
+    /// Print the panes that need you, failed, finished or work, as JSON lines
+    Activity,
     /// Open a window
     NewWindow(SpawnArgs),
     /// Open a tab next to a pane
@@ -287,6 +289,13 @@ fn execute(cmd: Cmd) -> Result<(), ClientError> {
                 n => Err(ClientError::Failed(format!("{n} problem(s) need fixing"))),
             };
         }
+        Cmd::Activity => {
+            let value = Client::connect()?.call(Command::Activity)?;
+            for line in json_lines(&value)? {
+                println!("{line}");
+            }
+            return Ok(());
+        }
         Cmd::List { json } => {
             let value = Client::connect()?.call(Command::List)?;
             if json {
@@ -472,6 +481,14 @@ fn toml_literal(text: &str) -> Value {
     Value::String(text.to_owned())
 }
 
+/// A list result as JSON lines: one compact line for each element.
+fn json_lines(value: &Value) -> Result<Vec<String>, ClientError> {
+    let items = value
+        .as_array()
+        .ok_or_else(|| ClientError::Protocol(format!("expected a list, got {value}")))?;
+    Ok(items.iter().map(Value::to_string).collect())
+}
+
 fn print_json(value: &Value) {
     println!(
         "{}",
@@ -552,7 +569,26 @@ mod tests {
         };
         assert!(matches!(direction, Side::Down));
         assert_eq!(spawn.command, ["htop", "-d", "5"]);
+        let cli = Cli::try_parse_from(["kukka", "activity"]).unwrap();
+        assert!(matches!(cli.command, Cmd::Activity));
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn prints_a_list_as_json_lines() {
+        let list = serde_json::json!([
+            {"pane": 3, "group": "blocked", "title": "Deploy"},
+            {"pane": 5, "group": "working", "title": "Build \"x\""},
+        ]);
+        assert_eq!(
+            json_lines(&list).unwrap(),
+            [
+                r#"{"group":"blocked","pane":3,"title":"Deploy"}"#,
+                r#"{"group":"working","pane":5,"title":"Build \"x\""}"#,
+            ]
+        );
+        assert!(json_lines(&serde_json::json!([])).unwrap().is_empty());
+        assert!(json_lines(&Value::Null).is_err());
     }
 
     #[test]
