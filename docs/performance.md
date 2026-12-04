@@ -9,7 +9,7 @@ GUI runs happen in the Tart VM: `just macos bench` or `apps/macos/scripts/vm.sh 
 (paravirtualized GPU, no presented times): compare builds in the VM, measure absolute
 numbers on real hardware only with the user's OK ([macOS](macos.md#gui-runs-in-the-vm)).
 On Linux, `just linux bench` (`scripts/linux.sh bench`) runs the same phases in Docker
-([Linux](#linux)), and also [vtebench](#vtebench).
+([Linux](#linux)).
 
 ## What it measures
 
@@ -22,6 +22,7 @@ On Linux, `just linux bench` (`scripts/linux.sh bench`) runs the same phases in 
 | Memory | Physical footprint (Activity Monitor's "Memory") and resident size after `seq 1 1000000` in 1 pane, then in each of 4 panes; right after the output and 6 s later. |
 | Idle CPU | 4 idle panes with `cursor_blink = true` and core focus on (blinking), CPU time over 10 s from `ps`. |
 | 4 busy panes | `seq 1 3000000` in 4 panes at once: per-pane tick counts and **frame interval** (time between a pane's consecutive presents while it keeps rendering: its frame rate as the user sees it). |
+| vtebench | Phase V: the 12 default workloads of [vtebench](#vtebench) in one pane of 100 by 37 cells, and on the PTY floor. `just macos bench-vtebench` runs only this phase. |
 
 `BENCH_PHASES=AD` runs a subset. `KUKKA_SHARED_RENDER_THREAD=1` (automation builds) puts all
 panes on one render thread instead of one each, for A/B runs.
@@ -311,12 +312,30 @@ samples are in `vtebench.dat` and `vtebench-floor.dat` of the same directory.
   faster than it in one run (run 1 on the AMD Ryzen machine below, in the five `y\n`
   workloads).
 
+On macOS, `just macos bench-vtebench` runs it as phase V of `apps/macos/scripts/bench.sh` in
+the Tart VM, and `just macos bench` runs it after the other phases. `vm.sh` builds vtebench
+on the host into `target/macos/vtebench` and copies it to the guest
+([macOS](macos.md#gui-runs-in-the-vm)). The table is in the `results.txt` of the run
+(`target/macos/vm/<time>-bench/bench/<time>/`). The rest is as on Linux, with two
+differences:
+
+- vtebench runs each workload with stdout a pipe. The `tput` of macOS (ncurses 6.0) then
+  answers 80 by 24, also with stdin on the tty. So the bench runs vtebench and the floor
+  with `COLUMNS=100 LINES=37` in the environment, and `tput` answers 100 by 37.
+  `results.txt` records what `tput` answers the workloads without and with these. With
+  them, the plain `tput lines` of `scrolling_top_region` gives 37 too: its region is rows 2
+  to 37, not 2 to 24 as on Linux.
+- macOS `ps -o tty=` prints the tty name with a trailing space, and `/bin/sh` does not split
+  a redirect word, so the `tput ... < /dev/$(ps -o tty= -p $$)` of the workloads fails.
+  `scripts/vtebench.sh build` on macOS trims the space (`| tr -d " "`). Without that,
+  `cursor_motion` and `light_cells` print nothing and vtebench leaves them out.
+
 ### Results
 
 There is one subsection for each machine. **The numbers are relative only**: compare them
 with other numbers of the same machine. The table of Tecolot (macOS on a Mac Studio M3
-Ultra) does not compare with them: other operating system, other PTY, other hardware.
-Compare terminals on the same machine at the same time.
+Ultra) does not compare with them: other hardware, and for Linux another operating system
+and PTY. Compare terminals on the same machine at the same time.
 
 #### Linux on AMD Ryzen AI Max+ PRO 395
 
@@ -433,6 +452,77 @@ write one sample, in ms:
   (1.04 times) and `unicode` (0.99 times) are near the floor.
 - The VM, the CPU architecture (aarch64) and the kernel are not the same as on the
   machine above, so do not compare the times of the two machines.
+
+#### macOS on Apple M5 Pro
+
+2026-12-04, MacBook Pro (Mac17,8), Apple M5 Pro (18 cores: 6 Super, 12 Performance), 48 GB
+memory, macOS 27.2.1, the bench build of the app code `203a1aa`. One run of phase V on the
+host, from 22:24 to 22:28 EET:
+`KUKKA_ALLOW_HOST_GUI=1 BENCH_PHASES=V apps/macos/scripts/bench.sh --no-build`. No other
+build, test, VM run or bench ran on the Mac (a check each 30 s): Docker Desktop was shut
+down, and colima and the Tart VM were stopped. The load average of the Mac was 1.8 to 3.8
+on its 18 cores. Mean time to write one sample, in ms:
+
+| Workload | kukka | PTY floor |
+|---|---|---|
+| `cursor_motion` | 10.38 | 7.06 |
+| `dense_cells` | 16.11 | 12.74 |
+| `light_cells` | 6.44 | 6.71 |
+| `medium_cells` | 6.33 | 5.00 |
+| `scrolling` | 18.29 | 9.02 |
+| `scrolling_bottom_region` | 12.09 | 9.02 |
+| `scrolling_bottom_small_region` | 11.56 | 9.02 |
+| `scrolling_fullscreen` | 6.01 | 6.26 |
+| `scrolling_top_region` | 11.82 | 9.04 |
+| `scrolling_top_small_region` | 11.40 | 9.02 |
+| `sync_medium_cells` | 6.42 | 5.01 |
+| `unicode` | 6.21 | 7.29 |
+| Sum | 123.06 | 95.19 |
+
+- It is one run, so it does not show how much the numbers change from run to run.
+- **kukka takes 1.29 times the floor in the sum**, and more time than the floor in 9 of
+  the 12 workloads.
+- **Most of the difference is in the five workloads that write only `y\n`**: 20.0 of the
+  27.9 ms. They take 9.0 ms on the floor. kukka takes 11.4 to 12.1 ms on the four
+  `*_region` ones (1.26 to 1.34 times the floor) and 18.29 ms on `scrolling` (2.03 times,
+  with the highest standard deviation of the run, 3.65 ms).
+- **On the other seven workloads kukka takes 0.85 to 1.47 times the floor**: the most on
+  `cursor_motion` (1.47 times), and 1.26 to 1.28 times on `dense_cells`, `medium_cells` and
+  `sync_medium_cells`. kukka is faster than the floor on `unicode` (0.85 times),
+  `light_cells` and `scrolling_fullscreen` (0.96 times).
+
+#### macOS in a Tart VM on Apple M5 Pro
+
+2026-12-04, the Tart VM `kukka-vm` (6 CPUs, 12 GiB, [macOS](macos.md#gui-runs-in-the-vm)) on
+the Mac above, with the same bench build. One run of `just macos bench-vtebench` at
+22:19 EET, just before the host run. As in that run, no other job ran, and Docker Desktop
+and colima were off. VM numbers are relative only: compare builds in the VM. Mean time to
+write one sample, in ms:
+
+| Workload | kukka | PTY floor |
+|---|---|---|
+| `cursor_motion` | 23.90 | 22.76 |
+| `dense_cells` | 38.33 | 36.59 |
+| `light_cells` | 14.25 | 13.91 |
+| `medium_cells` | 15.09 | 14.12 |
+| `scrolling` | 22.62 | 21.84 |
+| `scrolling_bottom_region` | 23.01 | 21.86 |
+| `scrolling_bottom_small_region` | 23.03 | 21.87 |
+| `scrolling_fullscreen` | 14.95 | 14.55 |
+| `scrolling_top_region` | 23.03 | 21.86 |
+| `scrolling_top_small_region` | 23.09 | 21.85 |
+| `sync_medium_cells` | 15.91 | 14.95 |
+| `unicode` | 15.00 | 14.85 |
+| Sum | 252.21 | 241.01 |
+
+- It is one run. Two earlier runs of the branch, while Docker Desktop ran on the Mac, gave
+  1.03 and 1.12 times the floor in the sum.
+- **kukka takes 1.01 to 1.07 times the floor in all 12 workloads**, and 1.05 times in the
+  sum.
+- In the VM the floor itself is slow (241.01 ms, against 95.19 ms on the host of the same
+  Mac): there, the time to make the bytes decides the result more than the terminal does,
+  and the VM shows little of the difference between kukka and the floor. Compare kukka
+  with the floor on the host.
 
 ### Ghostty in the Docker image
 
