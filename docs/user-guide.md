@@ -36,6 +36,25 @@ kukka set-config theme.dark dracula
 kukka set-config window.opacity --reset
 ```
 
+To find a setting, type in the search field of the settings window (on Linux: the
+magnifying glass at the top of Preferences, or Ctrl+F). Each word must match, and case does
+not matter. The results come in this order:
+
+1. Settings. First those whose name has your words, then those whose section, key in the
+   file (`terminal.scrollback_mb`) or search keyword has them ("transparency" finds
+   Opacity, "quake" the hotkey window settings), then those whose help text has them, last
+   the names that have the letters of your words in their order. The matched letters of a
+   name are bold. "scroll" gives Scrollback first, then three session restore settings
+   whose help mentions the scrollback.
+2. Keyboard shortcuts, by the name of the action or its id (`toggle_zoom`). A click shows
+   the shortcut on the Keyboard Shortcuts page.
+3. The pages whose name has each word: "appearance" gives the Appearance page, "keyboard"
+   the Keyboard Shortcuts page. On Linux also New Profile, the fields of a profile and the
+   GNOME Shell Extension group.
+
+A click on a result shows its page with the focus on the row. The same words give the same
+settings in the same order on macOS, Windows and Linux.
+
 New panes start your login shell. To start another program, set the command. On Linux, in
 Preferences > Terminal > Command, "Path to command" is the program, for example
 `/bin/zsh`. "Add Argument" adds "Argument 1", "Argument 2" and so on, for example `-l`.
