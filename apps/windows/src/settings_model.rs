@@ -9,7 +9,7 @@ use kukka_core::config::{
     COMMAND_OPTIONS, ConfigOption, ConfigProblem, ConfigValue, EntryField, EntryFieldKind,
     EntryKind, EntryValues, FieldProblem, LinkKind, OpenPlace, OptionKind, PROFILES_DESCRIPTION,
     PercentOrCount, ProblemFix, ProfileChoices, ProgramError, SchemeInfo,
-    is_color_override_section,
+    is_color_override_section, split_profile_key,
 };
 use kukka_core::editors::{self, EditorChoice, ProgramState};
 use kukka_core::link_programs::{self, ProgramChoice};
@@ -36,10 +36,13 @@ pub const PROBLEM_ROW: &str = "#problem:";
 /// They are on the Theme page and the Profiles page; the button of the row removes the colour.
 pub const COLOR_ROW: &str = "#color:";
 
-/// Whether a row is a button (a card of the Problems page, a set colour, or a button of a
-/// list page).
+/// Whether a row is a button (a card of the Problems page, a set colour, a button of a list
+/// page, or a search result).
 pub fn is_button_row(key: &str) -> bool {
-    key.starts_with(PROBLEM_ROW) || key.starts_with(COLOR_ROW) || is_entry_button_row(key)
+    key.starts_with(PROBLEM_ROW)
+        || key.starts_with(COLOR_ROW)
+        || is_entry_button_row(key)
+        || is_search_row(key)
 }
 
 /// One row for each colour of `options` that the config sets in a colour override section
@@ -693,6 +696,15 @@ pub const ENTRY_FIELD: &str = "#field:";
 /// The key of a shortcut row of the Keyboard Shortcuts page: `#shortcut:` and the action id.
 pub const SHORTCUT_ROW: &str = "#shortcut:";
 
+/// The section of the page that edits the list `kind`.
+fn entry_section(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::Trigger => TRIGGERS,
+        EntryKind::LinkRule => LINK_RULES,
+        EntryKind::LinkOpen => OPEN_LINKS,
+    }
+}
+
 /// The list that the page of section `key` edits.
 pub fn entry_kind_of(key: &str) -> Option<EntryKind> {
     match key {
@@ -857,11 +869,7 @@ pub fn entry_page(
     kind: EntryKind,
     current: Option<(Option<usize>, &EntryValues)>,
 ) -> Vec<ConfigOption> {
-    let section = match kind {
-        EntryKind::Trigger => TRIGGERS,
-        EntryKind::LinkRule => LINK_RULES,
-        EntryKind::LinkOpen => OPEN_LINKS,
-    };
+    let section = entry_section(kind);
     let row = |key: &str, title: &'static str, help: String, value: &str, default: ConfigValue| {
         ConfigOption {
             key: key.to_owned(),
@@ -1042,6 +1050,85 @@ pub fn shortcut_moved_text(chord: &KeyChord, other: &str, own: &str) -> String {
         "{} was the shortcut of {other}. It is the shortcut of {own} now.",
         chord.label(Platform::Windows)
     )
+}
+
+// ---- Search ------------------------------------------------------------------------------
+
+/// The keys of the rows of the search results: `#found:` and the key of an option, or
+/// `#page:` and the key of a section.
+pub const FOUND_ROW: &str = "#found:";
+pub const PAGE_ROW: &str = "#page:";
+
+/// The label of the button of a page row.
+pub const SHOW_PAGE: &str = "Show page";
+
+pub fn is_search_row(key: &str) -> bool {
+    key.starts_with(FOUND_ROW) || key.starts_with(PAGE_ROW)
+}
+
+/// The index in `sections` of the page with the row of the option at `key`: a field of a
+/// profile is on the Profiles page, a list (`links.rules`) has a page of its own.
+pub fn page_of(sections: &[Section], key: &str) -> Option<usize> {
+    let list = EntryKind::ALL.into_iter().find(|kind| kind.key() == key);
+    let page = match (split_profile_key(key), list) {
+        (Some(_), _) => PROFILES,
+        (None, Some(kind)) => entry_section(kind),
+        (None, None) => {
+            return sections
+                .iter()
+                .position(|s| s.options.iter().any(|o| o.key == key));
+        }
+    };
+    sections.iter().position(|s| s.key == page)
+}
+
+/// Whether a page title has each word of `query` (case ignored); the `!not` words do not
+/// count.
+pub fn page_matches(title: &str, query: &str) -> bool {
+    let title = title.to_lowercase();
+    let mut words = query
+        .split_whitespace()
+        .filter(|word| !word.starts_with('!'))
+        .peekable();
+    words.peek().is_some() && words.all(|word| title.contains(&word.to_lowercase()))
+}
+
+/// The rows of the search of the settings window: a row for each option that
+/// `Config::search_options` finds, in its order, with its page as help, then a row for each page
+/// whose title has the words of `query`, in the order of the navigation list. An option
+/// without a row on a page is no result. The Link Rules and Open Links pages get no page
+/// row: the core finds them as the options `links.rules` and `links.open`. The Problems page
+/// gets none either: it is there only while the config has problems. The rules are those of
+/// Linux and macOS.
+pub fn search_rows(config: &Config, sections: &[Section], query: &str) -> Vec<ConfigOption> {
+    let row = |key: String, title: &'static str, help: &str, label: &str| ConfigOption {
+        key,
+        section: "",
+        section_title: "",
+        title,
+        help: help.to_owned(),
+        kind: OptionKind::Text,
+        default: ConfigValue::Unset,
+        value: ConfigValue::from(label),
+    };
+    let found = config.search_options(query);
+    let options = found.iter().filter_map(|found| {
+        let page = &sections[page_of(sections, &found.key)?];
+        let key = format!("{FOUND_ROW}{}", found.key);
+        Some(row(key, found.title, page.title, SHOW_SETTING))
+    });
+    let pages = sections
+        .iter()
+        .filter(|s| !matches!(s.key, LINK_RULES | OPEN_LINKS | PROBLEMS))
+        .filter(|s| page_matches(s.title, query))
+        .map(|s| row(format!("{PAGE_ROW}{}", s.key), s.title, "Page", SHOW_PAGE));
+    options.chain(pages).collect()
+}
+
+/// What a screen reader calls the button of a search result: its label and the title of its
+/// card ("Show setting: Scrollback (MiB)"). Each card has the same button label.
+pub fn result_name(row: &ConfigOption) -> String {
+    format!("{}: {}", value_text(&row.value), row.title)
 }
 
 fn format_float(f: f64) -> String {
@@ -1821,5 +1908,107 @@ mod tests {
         none.chords.clear();
         assert_eq!(shortcut_label(&shortcut_rows(&[none.clone()])[0]), "Off");
         assert_eq!(shortcut_choices(&none)[0].1, "Set a shortcut\u{2026}");
+    }
+
+    /// The option rows of a search: the keys of the options.
+    fn found_keys(rows: &[ConfigOption]) -> Vec<&str> {
+        rows.iter()
+            .filter_map(|row| row.key.strip_prefix(FOUND_ROW))
+            .collect()
+    }
+
+    /// The settings windows of the three platforms show the options of `search_options` in
+    /// its order: this is the check of Windows. Each option that the search can find has a
+    /// row here (the empty query lists them all).
+    #[test]
+    fn the_search_shows_the_options_of_the_core_in_its_order() {
+        let config = Config::default();
+        let sections = with_problems(sections(config.options()), true);
+        assert_eq!(
+            found_keys(&search_rows(&config, &sections, "scroll")),
+            [
+                "terminal.scrollback_mb",
+                "restore.contents",
+                "restore.processes",
+                "restore.skip"
+            ]
+        );
+        for query in [
+            "",
+            "restore",
+            "font size",
+            "theme",
+            "link",
+            "color",
+            "quake",
+        ] {
+            let found = config.search_options(query);
+            let core: Vec<&str> = found.iter().map(|found| found.key.as_str()).collect();
+            let rows = search_rows(&config, &sections, query);
+            assert_eq!(found_keys(&rows), core, "{query}");
+        }
+        let rows = search_rows(&config, &sections, "scroll");
+        assert_eq!(
+            (rows[0].title, rows[0].help.as_str()),
+            ("Scrollback (MiB)", "Terminal")
+        );
+        assert!(is_button_row(&rows[0].key));
+        assert_eq!(value_text(&rows[0].value), SHOW_SETTING);
+        assert_eq!(result_name(&rows[0]), "Show setting: Scrollback (MiB)");
+    }
+
+    /// After the options, the pages whose title has each word, in the order of the list.
+    #[test]
+    fn the_search_shows_the_pages_whose_title_matches() {
+        let config = Config::default();
+        let sections = with_problems(sections(config.options()), true);
+        let pages = |query: &str| -> Vec<String> {
+            let rows = search_rows(&config, &sections, query);
+            let at = rows.iter().position(|row| row.key.starts_with(PAGE_ROW));
+            assert!(
+                rows[at.unwrap_or(rows.len())..]
+                    .iter()
+                    .all(|row| row.key.starts_with(PAGE_ROW)),
+                "{query}: the pages come last"
+            );
+            rows.iter()
+                .filter_map(|row| row.key.strip_prefix(PAGE_ROW))
+                .map(str::to_owned)
+                .collect()
+        };
+        assert_eq!(pages("keyboard"), [SHORTCUTS]);
+        assert_eq!(pages("Short KEY"), [SHORTCUTS]);
+        assert_eq!(
+            pages("link"),
+            ["links"],
+            "the core finds the lists as options"
+        );
+        assert_eq!(pages("profiles"), [PROFILES]);
+        assert_eq!(pages("triggers"), [TRIGGERS]);
+        assert!(
+            pages("problem").is_empty(),
+            "a page that is there only sometimes"
+        );
+        assert_eq!(
+            pages("keyboard !shortcuts"),
+            [SHORTCUTS],
+            "only positive words"
+        );
+        assert!(pages("!keyboard").is_empty());
+        assert!(pages("keyboard window").is_empty());
+    }
+
+    #[test]
+    fn a_result_shows_the_page_of_its_option() {
+        let config = Config::from_toml("[profiles.work]\n").unwrap();
+        let sections = sections(config.options());
+        let page = |key: &str| page_of(&sections, key).map(|i| sections[i].key);
+        assert_eq!(page("font.size"), Some("font"));
+        assert_eq!(page("default_profile"), Some(""));
+        assert_eq!(page("links.rules"), Some(LINK_RULES));
+        assert_eq!(page("links.open"), Some(OPEN_LINKS));
+        assert_eq!(page("triggers"), Some(TRIGGERS));
+        assert_eq!(page("profiles.work.font_size"), Some(PROFILES));
+        assert_eq!(page("colors.background"), None, "no page");
     }
 }

@@ -17,6 +17,9 @@
 //! rows or columns (the height and width of the hotkey window) -> a number edit + a drop-down of
 //! its unit ("%" or "rows"). The status line names a hotkey that does not work.
 //!
+//! The search field above the navigation list shows the options of `Config::search_options`
+//! in its order, then the pages whose title has the words.
+//!
 //! The Profiles page (after Terminal) edits one profile: a drop-down of the profiles with
 //! "New profile", its name (an edit that renames it) with "Delete…", then its fields
 //! (`Config::profile_options`) with the controls above. An empty field, the third state of a
@@ -96,8 +99,12 @@ const ID_NAV: u16 = 10;
 const ID_LINK: u16 = 11;
 const ID_STATUS: u16 = 12;
 const ID_TITLE: u16 = 13;
+const ID_SEARCH: u16 = 14;
 /// Row controls: `ID_ROW + index * 4 + part`.
 const ID_ROW: u16 = 100;
+
+/// `Settings::current` while the page shows the results of the search field.
+const SEARCH: usize = usize::MAX;
 
 /// Posted by the worker thread of a program check (`check_then_commit`).
 const WM_PROGRAM_CHECKED: u32 = WM_APP + 1;
@@ -219,6 +226,12 @@ impl Gdi {
 pub struct Settings {
     app: Weak<App>,
     hwnd: Cell<HWND>,
+    /// The search field above the navigation list: while it has text, the page shows the
+    /// results (`current` is `SEARCH`).
+    search: Cell<HWND>,
+    /// The section that the page showed before the search; it shows again when the search
+    /// field is empty again.
+    search_from: Cell<&'static str>,
     nav: Cell<HWND>,
     title: Cell<HWND>,
     page: Cell<HWND>,
@@ -303,6 +316,8 @@ impl Settings {
         let settings = Rc::new(Self {
             app: Rc::downgrade(app),
             hwnd: Cell::default(),
+            search: Cell::default(),
+            search_from: Cell::new(""),
             nav: Cell::default(),
             title: Cell::default(),
             page: Cell::default(),
@@ -401,6 +416,32 @@ impl Settings {
         // SAFETY: children of our own window.
         unsafe {
             self.dpi.set(GetDpiForWindow(hwnd));
+            // The search field.
+            let field = |id: u16, cue: PCWSTR| {
+                let edit = CreateWindowExW(
+                    WS_EX_CLIENTEDGE,
+                    w!("EDIT"),
+                    PCWSTR::null(),
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(hwnd),
+                    Some(HMENU(usize::from(id) as _)),
+                    Some(hinstance),
+                    None,
+                )?;
+                SendMessageW(
+                    edit,
+                    EM_SETCUEBANNER,
+                    Some(WPARAM(1)),
+                    Some(LPARAM(cue.as_ptr() as isize)),
+                );
+                windows::core::Result::Ok(edit)
+            };
+            // Created first: the tab order starts with it.
+            self.search.set(field(ID_SEARCH, w!("Find a setting"))?);
             let nav = CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 w!("LISTBOX"),
@@ -462,6 +503,8 @@ impl Settings {
             };
             let title = label(ID_TITLE)?;
             let status = label(ID_STATUS)?;
+            // An edit takes its name from the label before it; this one has none.
+            super::findbar::set_accessible_names(&[(self.search.get(), "Find a setting")]);
             let page = CreateWindowExW(
                 WS_EX_CONTROLPARENT,
                 PAGE_CLASS,
@@ -485,13 +528,7 @@ impl Settings {
         self.style();
         self.load_sections();
         // The Problems page opens with "Show Problems" of the banner, not by default.
-        let first = self
-            .sections
-            .borrow()
-            .iter()
-            .position(|s| s.key != settings_model::PROBLEMS)
-            .unwrap_or(0);
-        self.select(first);
+        self.select(self.section_index(None));
         Ok(())
     }
 
@@ -569,7 +606,10 @@ impl Settings {
             for h in [self.nav.get(), self.page.get()] {
                 let _ = SetWindowTheme(h, explorer, PCWSTR::null());
             }
+            let edit = if dark { w!("DarkMode_CFD") } else { explorer };
+            let _ = SetWindowTheme(self.search.get(), edit, PCWSTR::null());
             for (h, f) in [
+                (self.search.get(), body),
                 (self.nav.get(), body),
                 (self.link.get(), body),
                 (self.status.get(), body),
@@ -606,12 +646,21 @@ impl Settings {
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             };
+            let field_h = self.px(CONTROL_H);
+            place(
+                self.search.get(),
+                self.px(12.0),
+                pad,
+                nav_w - self.px(24.0),
+                field_h,
+            );
+            let nav_y = pad + field_h + self.px(8.0);
             place(
                 self.nav.get(),
                 self.px(8.0),
-                pad,
+                nav_y,
                 nav_w - self.px(16.0),
-                h - pad * 2 - link_h,
+                h - nav_y - pad - link_h,
             );
             place(
                 self.link.get(),
@@ -678,7 +727,8 @@ impl Settings {
         self.build_rows();
     }
 
-    /// Selects section `index` in the navigation list and shows its title.
+    /// Selects section `index` in the navigation list and shows its title; `SEARCH` selects
+    /// none. Another page than the results empties the search field.
     fn show_section(&self, index: usize) {
         if self.current.replace(index) != index {
             *self.entry.borrow_mut() = None;
@@ -690,6 +740,75 @@ impl Settings {
         let text = wide(title);
         // SAFETY: our own label.
         let _ = unsafe { SetWindowTextW(self.title.get(), pcwstr(&text)) };
+        if index != SEARCH && !window_text(self.search.get()).is_empty() {
+            // Its EN_CHANGE finds `current` changed already: `search_changed` does nothing.
+            // SAFETY: our own edit.
+            let _ = unsafe { SetWindowTextW(self.search.get(), PCWSTR::null()) };
+        }
+    }
+
+    /// The index of section `key`, else of the first page that is not the Problems page.
+    fn section_index(&self, key: Option<&str>) -> usize {
+        let sections = self.sections.borrow();
+        sections
+            .iter()
+            .position(|s| Some(s.key) == key)
+            .or_else(|| {
+                sections
+                    .iter()
+                    .position(|s| s.key != settings_model::PROBLEMS)
+            })
+            .unwrap_or(0)
+    }
+
+    /// The text of the search field changed: the page shows the results while it has text,
+    /// and the page from before the search when it is empty again.
+    fn search_changed(&self) {
+        let searching = !window_text(self.search.get()).trim().is_empty();
+        match (searching, self.current.get() == SEARCH) {
+            (true, false) => {
+                let from = self
+                    .sections
+                    .borrow()
+                    .get(self.current.get())
+                    .map(|s| s.key);
+                self.search_from.set(from.unwrap_or_default());
+                self.select(SEARCH);
+            }
+            (true, true) => self.build_rows(),
+            (false, true) => self.select(self.section_index(Some(self.search_from.get()))),
+            (false, false) => {}
+        }
+    }
+
+    /// The rows of the results of the search field (`Config::search_options`), and the title
+    /// of the page.
+    fn search_page(&self) -> Vec<ConfigOption> {
+        let Some(app) = self.app.upgrade() else {
+            return Vec::new();
+        };
+        let query = window_text(self.search.get());
+        let rows = settings_model::search_rows(app.ws().config(), &self.sections.borrow(), &query);
+        let title = if rows.is_empty() {
+            "No results"
+        } else {
+            "Search results"
+        };
+        let title = wide(title);
+        // SAFETY: our own label.
+        let _ = unsafe { SetWindowTextW(self.title.get(), pcwstr(&title)) };
+        rows
+    }
+
+    /// A button of the search results: the row of its option on its page, or its page.
+    fn open_result(&self, key: &str) {
+        if let Some(option) = key.strip_prefix(settings_model::FOUND_ROW) {
+            self.show_option(option);
+        } else if let Some(page) = key.strip_prefix(settings_model::PAGE_ROW) {
+            self.show_page(page);
+            // No row has this key: `focus_row` focuses the navigation list.
+            *self.focus_option.borrow_mut() = Some(key.to_owned());
+        }
     }
 
     /// Recreate the page's controls for the current section.
@@ -697,6 +816,12 @@ impl Settings {
         let page = self.page.get();
         // Taken out first: destroying a focused edit sends EN_KILLFOCUS, which reads the rows.
         let old = std::mem::take(&mut *self.rows.borrow_mut());
+        let named: Vec<HWND> = old
+            .iter()
+            .filter(|row| settings_model::is_search_row(&row.option.key))
+            .map(|row| row.control)
+            .collect();
+        super::findbar::clear_accessible_names(&named);
         for row in old {
             // SAFETY: destroying controls this page created.
             unsafe {
@@ -716,7 +841,9 @@ impl Settings {
         self.scroll.set(0);
         let cards = settings_model::problem_cards(&self.problems.borrow());
         let mut titles: Vec<String> = Vec::new();
-        let options: Vec<ConfigOption> = if self.on_profiles_page() {
+        let options: Vec<ConfigOption> = if self.current.get() == SEARCH {
+            self.search_page()
+        } else if self.on_profiles_page() {
             self.profile_page()
         } else if let Some(kind) = self.entry_kind() {
             self.entry_rows(kind)
@@ -796,6 +923,14 @@ impl Settings {
                 Err(err) => log!("settings row failed: {err}"),
             }
         }
+        // Each result button has the same label: its name tells which card it is.
+        let names: Vec<(HWND, String)> = rows
+            .iter()
+            .filter(|row| settings_model::is_search_row(&row.option.key))
+            .map(|row| (row.control, settings_model::result_name(&row.option)))
+            .collect();
+        let names: Vec<(HWND, &str)> = names.iter().map(|(h, n)| (*h, n.as_str())).collect();
+        super::findbar::set_accessible_names(&names);
         *self.rows.borrow_mut() = rows;
         self.refresh_values();
         self.update_entry_page();
@@ -890,15 +1025,19 @@ impl Settings {
         rows
     }
 
-    /// Shows the Profiles page (the "Manage profiles" button of a profile option). The rows
-    /// are built again after the button has handled its click.
+    /// Shows the Profiles page (the "Manage profiles" button of a profile option).
     pub fn show_profiles(&self) {
-        let index = self
-            .sections
-            .borrow()
-            .iter()
-            .position(|s| s.key == settings_model::PROFILES);
+        self.show_page(settings_model::PROFILES);
+    }
+
+    /// Shows the page of section `key`. The rows are built again after the control that asked
+    /// has handled its click.
+    fn show_page(&self, key: &str) {
+        let index = self.sections.borrow().iter().position(|s| s.key == key);
         if let Some(index) = index {
+            // The page starts at its top: `rebuild_rows` keeps the scroll of a page of a list
+            // or of shortcuts.
+            self.scroll.set(0);
             self.show_section(index);
             self.post_rebuild();
         }
@@ -981,7 +1120,7 @@ impl Settings {
         // A page of a list or of shortcuts stays where it was: each change builds it again.
         let scroll = self.scroll.get();
         self.build_rows();
-        if self.entry_kind().is_some() || self.on_shortcuts_page() {
+        if self.entry_kind().is_some() || self.on_shortcuts_page() || self.current.get() == SEARCH {
             self.scroll_to(scroll);
         }
         if let Some(key) = self.focus_option.take() {
@@ -1005,10 +1144,16 @@ impl Settings {
         }
     }
 
-    /// Scrolls the card of the option at `key` into view and focuses its control.
+    /// Scrolls the card of the option at `key` into view and focuses its control. Without such
+    /// a row (a page that a search result showed, a list such as `links.rules`) the navigation
+    /// list gets the focus: the control that had it is gone.
     fn focus_row(&self, key: &str) {
         let index = self.rows.borrow().iter().position(|r| r.option.key == key);
-        let Some(index) = index else { return };
+        let Some(index) = index else {
+            // SAFETY: our own list box.
+            let _ = unsafe { SetFocus(Some(self.nav.get())) };
+            return;
+        };
         let top = self.cards.borrow().get(index).map(|&(top, _)| top);
         if let Some(top) = top {
             self.scroll_to(top);
@@ -1425,6 +1570,12 @@ impl Settings {
             }
             return;
         }
+        if settings_model::is_search_row(&key) {
+            if code == BN_CLICKED {
+                self.open_result(&key);
+            }
+            return;
+        }
         if key.starts_with(settings_model::ENTRY_FIELD) && code == EN_CHANGE {
             // Typing: the form shows what is wrong now; the entry is written when the field
             // loses the focus.
@@ -1568,17 +1719,14 @@ impl Settings {
     }
 
     /// Shows the row of the option at `key` with the focus in it; a field of a profile on the
-    /// Profiles page of its profile.
+    /// Profiles page of its profile, a list on its page.
     fn show_option(&self, key: &str) {
-        let profile = kukka_core::config::split_profile_key(key).map(|(profile, _)| profile);
-        let index = self.sections.borrow().iter().position(|s| match profile {
-            Some(_) => s.key == settings_model::PROFILES,
-            None => s.options.iter().any(|o| o.key == key),
-        });
-        if profile.is_some() {
-            *self.profile.borrow_mut() = profile;
+        let index = settings_model::page_of(&self.sections.borrow(), key);
+        if let Some((profile, _)) = kukka_core::config::split_profile_key(key) {
+            *self.profile.borrow_mut() = Some(profile);
         }
         if let Some(index) = index {
+            self.scroll.set(0);
             self.show_section(index);
             *self.focus_option.borrow_mut() = Some(key.to_owned());
             self.post_rebuild();
@@ -1587,15 +1735,7 @@ impl Settings {
 
     /// Shows the Problems page ("Show Problems" of the banner).
     pub fn show_problems(&self) {
-        let index = self
-            .sections
-            .borrow()
-            .iter()
-            .position(|s| s.key == settings_model::PROBLEMS);
-        if let Some(index) = index {
-            self.show_section(index);
-            self.post_rebuild();
-        }
+        self.show_page(settings_model::PROBLEMS);
     }
 
     /// After a load: the Problems page shows the problems of the config, and the navigation
@@ -1620,17 +1760,9 @@ impl Settings {
                 .get(self.current.get())
                 .map(|s| s.key);
             self.load_sections();
-            let index = {
-                let sections = self.sections.borrow();
-                sections
-                    .iter()
-                    .position(|s| Some(s.key) == current)
-                    .or_else(|| {
-                        sections
-                            .iter()
-                            .position(|s| s.key != settings_model::PROBLEMS)
-                    })
-                    .unwrap_or(0)
+            let index = match self.current.get() {
+                SEARCH => SEARCH,
+                _ => self.section_index(current),
             };
             self.show_section(index);
             self.post_rebuild();
@@ -2623,10 +2755,34 @@ impl Settings {
                     }
                     return Some(LRESULT(0));
                 }
+                if code == EN_CHANGE && id == ID_SEARCH {
+                    self.search_changed();
+                    return Some(LRESULT(0));
+                }
+                if u32::from(id) == IDCANCEL.0 as u32 {
+                    // Escape (IsDialogMessage turns it into IDCANCEL) empties the search field;
+                    // its EN_CHANGE does the rest.
+                    // SAFETY: plain query.
+                    let focus = unsafe { GetFocus() };
+                    if focus == self.search.get() {
+                        // SAFETY: our own edit.
+                        let _ = unsafe { SetWindowTextW(focus, PCWSTR::null()) };
+                        return Some(LRESULT(0));
+                    }
+                    return None;
+                }
                 if u32::from(id) == IDOK.0 as u32 {
                     // Enter in an edit (IsDialogMessage turns it into IDOK): commit it.
                     // SAFETY: plain query.
                     let focus = unsafe { GetFocus() };
+                    if focus == self.search.get() {
+                        // Enter in the search field: the first result.
+                        let first = self.rows.borrow().first().map(|r| r.option.key.clone());
+                        if let Some(key) = first {
+                            self.open_result(&key);
+                        }
+                        return Some(LRESULT(0));
+                    }
                     if let Some(index) =
                         self.row_of(focus).or_else(|| self.row_of(parent_of(focus)))
                     {

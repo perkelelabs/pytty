@@ -261,7 +261,9 @@ palette has the keyboard focus (`report_focus`: `WM_KILLFOCUS` to one of them is
 true and a finished command posts no desktop toast for the pane in front of the user
 (ADR 0002). Dark mode uses the `DarkMode_CFD` / `DarkMode_Explorer` control
 themes (as Explorer and the file dialog do) plus `WM_CTLCOLOR*`; Win11 small rounded corners;
-icon buttons get screen-reader names through MSAA dynamic annotation (`IAccPropServices`).
+icon buttons get screen-reader names through MSAA dynamic annotation (`IAccPropServices`,
+`findbar::set_accessible_names`); the Settings window names its search field and its search
+result buttons the same way, and clears the names of the buttons before it destroys them.
 Debug-script steps: `find <text>`, `findnext`, `findprev`, `findclose`; `shot` composites the
 bar into the capture.
 
@@ -269,8 +271,9 @@ bar into the capture.
 
 Rendered entirely from the core's schema (`ws.config().options()`; `src/win/settings.rs`, model
 in `src/settings_model.rs`, unit-tested), so a new option shows up without frontend changes.
-Windows 11 Settings layout with classic Win32 controls: a navigation list of sections (owner-drawn
-list box with rounded selection and the accent pill; top-level options are "General") and an
+Windows 11 Settings layout with classic Win32 controls: a search field (below), a navigation
+list of sections (owner-drawn list box with rounded selection and the accent pill; top-level
+options are "General") and an
 "Open config file" link (SysLink, with "Import from Windows Terminal..." below it when Windows
 Terminal's settings exist) on the left; the section title and option cards (rounded,
 title, help wrapped to as many lines as it needs with the card growing to fit, control on the right) in a scrolling page on the right; a status line
@@ -351,6 +354,30 @@ invalid). A draft is written by its "Add Trigger" / "Add Link Rule" / "Add Rule"
 (`ws.add_entry`);
 with a problem it shows the problems instead. The page follows a change of the file
 (`lists_changed`).
+
+The search field above the navigation list ("Find a setting") searches with
+`Config::search_options`, the ranking of all three platforms ([core API](core-api.md), "Search of
+a settings window"). While the field has text, the navigation list selects nothing and the page
+"Search results" ("No results" when nothing matches) has a card for each option that the core
+finds, in its order: the title of the option, its page as the help, and a "Show setting"
+button. After them comes a card for each page whose title has each word of the query (case
+ignored; a `!not` word does not count, and at least one other word is needed), in the order
+of the navigation list, with a "Show page" button: "keyboard" finds Keyboard Shortcuts
+(`settings_model::search_rows`, keys `#found:<option key>` and `#page:<section>`; unit tests
+check the order of the core). As on Linux, Link Rules and Open Links get no page card (the
+core finds them as the options `links.rules` and `links.open`), nor does the Problems page,
+which is there only while the config has problems. "Show setting" shows the page of the
+option, scrolls to its card and focuses its control, as "Show setting" of the Problems page
+does (`settings_model::page_of`: a field of a profile is on the Profiles page, `links.rules`
+and `links.open` show the Link Rules and Open Links pages); "Show page" shows the page. Enter
+in the field shows the first result. A screen reader calls each button by its label and the
+title of its card ("Show setting: Scrollback (MiB)"). After "Show page", and after "Show
+setting" of a list (`links.rules`), the navigation list has the focus. Each key press builds
+the cards again. Another page (a click in the navigation list, a result, "Show Problems" of
+the banner) empties the field; when the user empties it (Escape empties it too), the page from
+before the search shows again. The characters of a title
+that matched are not bold: the title of a card is a static label with one font. The settings
+search finds no shortcuts.
 
 The Keyboard Shortcuts page (`settings_model::shortcut_rows`) has a card for each action of
 `ws.shortcuts()` (its default in the help) with a button that shows all its shortcuts, or

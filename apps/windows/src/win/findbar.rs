@@ -536,12 +536,14 @@ impl Drop for FindBar {
 
 /// Name the controls for screen readers: the icon buttons' text is a private-use glyph, so
 /// attach a name through MSAA dynamic annotation (UI Automation honours it for Win32 controls).
-fn set_accessible_names(names: &[(HWND, &str)]) {
-    // SAFETY: in-proc COM activation and annotation calls on our own controls.
+/// The Settings window names its search fields and its result buttons with it.
+pub(super) fn set_accessible_names(names: &[(HWND, &str)]) {
+    if names.is_empty() {
+        return;
+    }
+    // SAFETY: annotation calls on our own controls.
     unsafe {
-        let Ok(props): windows::core::Result<IAccPropServices> =
-            CoCreateInstance(&CLSID_AccPropServices, None, CLSCTX_INPROC_SERVER)
-        else {
+        let Ok(props) = prop_services() else {
             return;
         };
         for (control, name) in names {
@@ -555,6 +557,34 @@ fn set_accessible_names(names: &[(HWND, &str)]) {
             );
         }
     }
+}
+
+/// Removes the names of [`set_accessible_names`] from controls that go: the documentation
+/// does not say that a destroyed window loses them, and a new control can get its handle.
+pub(super) fn clear_accessible_names(controls: &[HWND]) {
+    if controls.is_empty() {
+        return;
+    }
+    // SAFETY: annotation calls on our own controls.
+    unsafe {
+        let Ok(props) = prop_services() else {
+            return;
+        };
+        for control in controls {
+            let _ = props.ClearHwndProps(
+                *control,
+                OBJID_CLIENT.0 as u32,
+                CHILDID_SELF,
+                &[PROPID_ACC_NAME],
+            );
+        }
+    }
+}
+
+/// The annotation service of MSAA (in-proc COM; the UI thread has COM).
+fn prop_services() -> windows::core::Result<IAccPropServices> {
+    // SAFETY: in-proc COM activation.
+    unsafe { CoCreateInstance(&CLSID_AccPropServices, None, CLSCTX_INPROC_SERVER) }
 }
 
 fn icon_family() -> PCWSTR {
