@@ -1184,11 +1184,13 @@ fn preferences_row(title: &str) -> Option<gtk::Widget> {
     let window = preferences::debug_window()?;
     let found = find(window.upcast_ref(), &|w| {
         w.is_mapped()
-            && (w
-                .downcast_ref::<adw::PreferencesRow>()
-                .is_some_and(|row| row.title() == title)
-                || w.downcast_ref::<adw::ButtonContent>()
-                    .is_some_and(|content| content.label() == title)
+            && (w.downcast_ref::<adw::PreferencesRow>().is_some_and(|row| {
+                // A search result has markup for its bold letters.
+                let text = gtk::pango::parse_markup(&row.title(), '\0').map(|(_, t, _)| t);
+                row.title() == title || text.is_ok_and(|text| text == title)
+            }) || w
+                .downcast_ref::<adw::ButtonContent>()
+                .is_some_and(|content| content.label() == title)
                 || w.downcast_ref::<gtk::Button>().is_some_and(|button| {
                     button.label().as_deref() == Some(title)
                         || button.tooltip_text().as_deref() == Some(title)
