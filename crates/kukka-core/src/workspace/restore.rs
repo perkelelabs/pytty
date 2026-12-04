@@ -79,6 +79,9 @@ pub struct SavedPane {
     /// The daemon session the pane's program was left running in (`[restore] processes`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<String>,
+    /// Per-pane font zoom in points (`None` when at the default size).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f32>,
 }
 
 /// What a save takes along.
@@ -475,6 +478,7 @@ impl Workspace {
             profile: state.and_then(|p| p.profile.clone()),
             contents,
             process,
+            font_size: state.and_then(|p| p.font_size),
         }
     }
 
@@ -492,23 +496,41 @@ impl Workspace {
             command: None,
             profile: saved.profile,
         };
+        let font_size = saved
+            .font_size
+            .map(|s| s.clamp(super::FONT_SIZE_RANGE.0, super::FONT_SIZE_RANGE.1));
         let session = saved.process.and_then(|id| id.parse().ok());
         let waiting = session.and_then(|id| Some((id, self.claim_detached(id)?)));
-        if let Some((id, known_as)) = waiting {
+        let pane = if let Some((id, known_as)) = waiting {
             let start = PaneStart::Attach(id, known_as);
             match self.spawn_pane_with(window, size, None, &spawn, start) {
-                Ok(pane) => return Ok(pane),
-                Err(err) => log::warn!("session {id} could not be shown again: {err}"),
+                Ok(pane) => Some(pane),
+                Err(err) => {
+                    log::warn!("session {id} could not be shown again: {err}");
+                    None
+                }
             }
-        } else if let Some(id) = session {
-            log::info!("session {id} is gone: its pane starts a new shell");
+        } else {
+            if let Some(id) = session {
+                log::info!("session {id} is gone: its pane starts a new shell");
+            }
+            None
+        };
+        let pane = match pane {
+            Some(pane) => pane,
+            None => {
+                let snapshot = saved
+                    .contents
+                    .filter(|name| is_snapshot_name(name))
+                    .and_then(|name| std::fs::read(dir.join(name)).ok());
+                let start = PaneStart::below(snapshot.as_deref());
+                self.spawn_pane_with(window, size, None, &spawn, start)?
+            }
+        };
+        if let Some(state) = self.panes.get_mut(&pane) {
+            state.font_size = font_size;
         }
-        let snapshot = saved
-            .contents
-            .filter(|name| is_snapshot_name(name))
-            .and_then(|name| std::fs::read(dir.join(name)).ok());
-        let start = PaneStart::below(snapshot.as_deref());
-        self.spawn_pane_with(window, size, None, &spawn, start)
+        Ok(pane)
     }
 
     /// Open the windows saved in `dir` and return them; none when nothing was saved or the

@@ -684,10 +684,16 @@ impl KukkaApplication {
             // A quit with programs running was confirmed already (`AppUi::ConfirmClose`).
             WorkspaceEvent::Quit => self.quit(),
             WorkspaceEvent::Ui { window, ui } => self.show_ui(window, ui),
-            // Profile switch of one pane: its font (the badge comes through `Frame::badge`).
+            // Profile switch or font zoom of one pane (badges come through `Frame::badge`).
             WorkspaceEvent::PaneAppearanceChanged { pane } => {
                 if let Some(term) = self.terminal(pane) {
                     term.appearance_changed();
+                }
+                if let Some(quick_id) = self.imp().quick.get()
+                    && with_ws(|ws| ws.window_of(pane) == Some(quick_id))
+                    && let Some(win) = self.window(quick_id)
+                {
+                    quick::config_changed(&win);
                 }
             }
             WorkspaceEvent::WithdrawNotifications(ids) => {

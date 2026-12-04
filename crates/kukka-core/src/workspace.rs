@@ -339,6 +339,9 @@ struct Pane {
     badge: Option<String>,
     /// Set by `toggle_timestamps`; wins over [`Config::timestamps`].
     timestamps: Option<bool>,
+    /// Per-pane font zoom (`IncreaseFontSize` / `DecreaseFontSize`), in points relative to
+    /// `config.font.size`; `None` uses the window/config default.
+    font_size: Option<f32>,
     /// The tmux pane it shows, for panes of a tmux client.
     tmux: Option<tmux::TmuxPane>,
     /// How its program started; `None` for a tmux pane, which has no program here.
@@ -848,24 +851,35 @@ impl Workspace {
         self.config.font_config(points)
     }
 
-    /// The renderer font for a pane: its window's size with the pane's profile's
-    /// `font_family` / `font_size` (automatic profile switching).
+    /// The renderer font for a pane: its zoom (else its window's size) with the pane's
+    /// profile's `font_family` / `font_size` (automatic profile switching).
     pub fn pane_font_config(&self, pane: PaneId) -> kukka_text::FontConfig {
         let points = self
-            .window_of(pane)
-            .and_then(|w| self.window(w))
-            .map_or(self.config.font.size, |w| w.font_size);
+            .panes
+            .get(&pane)
+            .and_then(|p| p.font_size)
+            .or_else(|| {
+                self.window_of(pane)
+                    .and_then(|w| self.window(w))
+                    .map(|w| w.font_size)
+            })
+            .unwrap_or(self.config.font.size);
         self.config
             .profile_font_config(self.pane_profile(pane), points)
     }
 
     /// The renderer font of the hotkey window `window` (`None`: before it exists): the font
-    /// of `hotkey.profile` at the window's zoom. Its cells turn the rows and columns of
-    /// `hotkey.height` and `hotkey.width` into pixels (`hotkey_frame::hotkey_lengths`).
+    /// of `hotkey.profile` at its focused pane's zoom (else the window's). Its cells turn the
+    /// rows and columns of `hotkey.height` and `hotkey.width` into pixels
+    /// (`hotkey_frame::hotkey_lengths`).
     pub fn hotkey_font_config(&self, window: Option<WindowId>) -> kukka_text::FontConfig {
         let points = window
-            .and_then(|w| self.window(w))
-            .map_or(self.config.font.size, |w| w.font_size);
+            .and_then(|w| {
+                self.focused_pane(w)
+                    .and_then(|p| self.panes.get(&p)?.font_size)
+                    .or_else(|| self.window(w).map(|win| win.font_size))
+            })
+            .unwrap_or(self.config.font.size);
         self.config
             .profile_font_config(self.config.hotkey.profile.as_deref(), points)
     }
@@ -2393,20 +2407,26 @@ impl Workspace {
             Action::ResetTerminal => session.reset(),
             Action::IncreaseFontSize | Action::DecreaseFontSize | Action::ResetFontSize => {
                 let default = self.config.font.size;
-                let Some(w) = self.window_mut(window) else {
+                let base = self.window(window).map_or(default, |w| w.font_size);
+                let Some(pane) = self.panes.get_mut(&target) else {
                     return Ok(false);
                 };
+                let current = pane.font_size.unwrap_or(base);
                 let points = match action {
-                    Action::IncreaseFontSize => w.font_size + 1.0,
-                    Action::DecreaseFontSize => w.font_size - 1.0,
+                    Action::IncreaseFontSize => current + 1.0,
+                    Action::DecreaseFontSize => current - 1.0,
                     _ => default,
                 }
                 .clamp(FONT_SIZE_RANGE.0, FONT_SIZE_RANGE.1);
-                if points == w.font_size {
+                if points == current {
                     return Ok(false);
                 }
-                w.font_size = points;
-                self.push(WorkspaceEvent::FontSizeChanged { window, points });
+                pane.font_size = if action == Action::ResetFontSize && base == default {
+                    None
+                } else {
+                    Some(points)
+                };
+                self.push(WorkspaceEvent::PaneAppearanceChanged { pane: target });
             }
             Action::ToggleFullscreen => self.push(WorkspaceEvent::ToggleFullscreen(window)),
             Action::OpenConfig => {
@@ -2781,6 +2801,7 @@ impl Workspace {
                 profile: spawn.profile.clone(),
                 badge: None,
                 timestamps: None,
+                font_size: None,
                 tmux: None,
                 start: origin,
             },
@@ -2954,6 +2975,9 @@ impl Workspace {
                 }
                 let new_size = self.config.font.size;
                 if new_size != old_size {
+                    for pane in self.panes.values_mut() {
+                        pane.font_size = None;
+                    }
                     let ids = self.windows();
                     for window in ids {
                         if let Some(w) = self.window_mut(window) {
@@ -3466,7 +3490,6 @@ mod tests {
         ws.perform(Action::Find, pane).unwrap();
         ws.perform(Action::IncreaseFontSize, pane).unwrap();
         ws.perform(Action::Quit, pane).unwrap();
-        let size = ws.config().font.size + 1.0;
         assert_eq!(
             ws.poll_events(),
             vec![
@@ -3475,10 +3498,7 @@ mod tests {
                     target: ClipboardTarget::Standard
                 },
                 WorkspaceEvent::ShowFind { pane },
-                WorkspaceEvent::FontSizeChanged {
-                    window,
-                    points: size
-                },
+                WorkspaceEvent::PaneAppearanceChanged { pane },
                 WorkspaceEvent::Quit,
             ]
         );
@@ -4647,5 +4667,37 @@ mod tests {
         assert!(!info.enabled);
         assert_eq!(info.unavailable, Some(Unavailable::NoLastCommand));
         assert!(!ws.perform(Action::CopyLastCommand, pane).unwrap());
+    }
+
+    #[test]
+    fn font_size_actions_zoom_only_the_target_pane() {
+        let (mut ws, _) = workspace();
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        ws.perform(Action::Split(Direction::Right), first).unwrap();
+        let second = ws.focused_pane(window).unwrap();
+        assert_ne!(first, second);
+        let default = ws.config().font.size;
+
+        ws.poll_events();
+        assert!(ws.perform(Action::IncreaseFontSize, second).unwrap());
+        assert_eq!(ws.pane_font_config(second).size, default + 1.0);
+        assert_eq!(ws.pane_font_config(first).size, default);
+        assert_eq!(
+            ws.poll_events(),
+            vec![WorkspaceEvent::PaneAppearanceChanged { pane: second }]
+        );
+
+        assert!(ws.perform(Action::DecreaseFontSize, first).unwrap());
+        assert_eq!(ws.pane_font_config(first).size, default - 1.0);
+        assert_eq!(ws.pane_font_config(second).size, default + 1.0);
+
+        assert!(ws.perform(Action::ResetFontSize, second).unwrap());
+        assert_eq!(ws.pane_font_config(second).size, default);
+        assert_eq!(ws.pane_font_config(first).size, default - 1.0);
+        assert!(
+            !ws.perform(Action::ResetFontSize, second).unwrap(),
+            "already at default size"
+        );
     }
 }
