@@ -8,14 +8,15 @@ GUI runs happen in the Tart VM: `apps/macos/scripts/vm.sh bench` (results in
 `target/macos/vm/<time>-bench/`). VM numbers are relative only (paravirtualized GPU, no
 presented times): compare builds in the VM, measure absolute numbers on real hardware only
 with the user's OK ([macOS](macos.md#gui-runs-in-the-vm)).
-On Linux, `scripts/linux.sh bench` runs the same phases in Docker ([Linux](#linux)).
+On Linux, `just linux bench` (`scripts/linux.sh bench`) runs the same phases in Docker
+([Linux](#linux)), and also [vtebench](#vtebench).
 
 ## What it measures
 
 | Phase | How |
 |---|---|
 | Throughput | `/usr/bin/time -p cat` of a 100 MB file of shell-like lines with 256-colour and truecolour SGR (generated once, deterministic), then `seq 1 5000000`, typed into the shell. `cat` returns when the PTY has taken all output, i.e. the terminal has parsed all but the last PTY buffer. |
-| PTY floor | The same two commands under `script -q /dev/null ... > /dev/null`: a PTY with no terminal emulator. No terminal can beat it. |
+| PTY floor | The same two commands under `script -q /dev/null ... > /dev/null`: a PTY with no terminal emulator. It is the reference for the times of the terminal, not a strict lower bound (see [vtebench](#vtebench)). |
 | Render cost | `RenderStats` (automation builds only) times every display-link tick on the render thread: thread CPU time and wall time of `kukka_surface_draw` (fill frame + render + present). |
 | Thread load | `sample` of the whole process for 3 s during `seq`: share of main-thread and PTY-reader samples not waiting, and samples the render thread spent blocked in `-[CAMetalLayer nextDrawable]`. |
 | Memory | Physical footprint (Activity Monitor's "Memory") and resident size after `seq 1 1000000` in 1 pane, then in each of 4 panes; right after the output and 6 s later. |
@@ -209,10 +210,11 @@ Animation transaction ([rendering.md](rendering.md#latency-and-live-resize-measu
 
 ## Linux
 
-`scripts/linux.sh bench` builds the release app in the Docker image (Fedora 44) and runs
-`docker/bench.sh`: the same phases as on macOS through the Linux step scripts
-(`apps/linux/src/ui/debug.rs`), each phase in a fresh launch, results in
-`build/linux/bench/<time>/results.txt`. Differences from the macOS script:
+`just linux bench` (`scripts/linux.sh bench`) builds the release app in the Docker image
+(Fedora 44) and runs `docker/bench.sh`: the same phases as on macOS through the Linux step
+scripts (`apps/linux/src/ui/debug.rs`), and phase V ([vtebench](#vtebench)), each phase in a
+fresh launch, results in `build/linux/bench/<time>/results.txt`. Differences from the macOS
+script:
 
 - **Rendering is software**: lavapipe (Vulkan) for the panes and llvmpipe for GTK, on all
   CPU cores of the colima VM. Frame times and memory are CPU-bound and **not representative
@@ -267,4 +269,182 @@ build, default config (64 MB scrollback per pane). Headless weston, then Xvfb:
 The bench found one bug: starting the cursor blink timer panicked (`RefCell` borrowed in a
 `match` scrutinee while an arm replaced it), which the renderer's panic containment turned
 into a renderer restart on every blink. Fixed in `TerminalWidget::update_blink`.
+
+Until 2026-12-04 all launches of one run used the same state directory, so each phase
+reopened the panes that the phase before it had at quit (session restore, on by default):
+phase C ran with 7 panes (the 4 of phase B and its 3 splits) and phase D with 10 (the 7 of
+phase C and its 3 splits), not with the 4 panes that the table says. Each launch now has a
+new state directory. It is not known if the results above have this fault.
+
+## vtebench
+
+[vtebench](https://github.com/alacritty/vtebench) measures how fast a terminal reads from
+the PTY. It writes each workload to its output, the pane, and records how long the write
+blocks. It does not measure the frame rate or the latency (its README says so). Other
+terminals can run the same workloads, so its numbers compare terminals on one machine.
+
+`just linux bench-vtebench` runs it as phase V of `docker/bench.sh`, and `just linux bench`
+runs it after the other phases. The table is in `build/linux/bench/<time>/results.txt`, the
+samples are in `vtebench.dat` and `vtebench-floor.dat` of the same directory.
+
+- `scripts/vtebench.sh build` gets vtebench at the commit that the script pins, with git, and
+  builds it with cargo into the target volume (`/target/bench/vtebench`), before the first
+  phase. The first run needs the network: without it the build fails, and the bench stops
+  after the `cat` and `seq` floor and before phase A, with no `results.txt`. The source
+  does not go into the repository.
+- The 12 default workloads run with the default options of vtebench: one warmup, samples of
+  at least 1 MiB, one pass of 10 s for each workload. The phase takes about 2 minutes, and
+  the floor takes the same again. The table that Tecolot publishes is the median of three
+  passes of 3 s for each workload: another method, so compare the two tables with care.
+- One pane of 100 by 37 cells (`[window] columns` and `rows`), the size of the vtebench
+  table that Tecolot publishes. `results.txt` shows the size that the shell got
+  (`stty size`). The workloads read the size with `tput ... < $tty`, but
+  `scrolling_top_region` sets its scroll region with a plain `tput lines`. vtebench runs it
+  with no terminal, so `tput` gives 24, and the region is rows 2 to 24 of the 37, in kukka
+  and on the floor alike.
+- For each workload the table gives the mean time to write one sample in ms (lower is
+  better), the 90th percentile, the standard deviation and the number of samples, then the
+  sum of the means. vtebench records whole milliseconds.
+- The PTY floor is the same run under `script(1)`: a PTY with no terminal emulator, with the
+  `TERM` of a kukka pane (the workloads ask `tput` for the size of the terminal). It is not
+  a lower bound: `script(1)` reads the PTY and copies the output itself, and kukka was
+  faster than it in one run (run 1 on the AMD Ryzen machine below, in the five `y\n`
+  workloads).
+
+### Results
+
+There is one subsection for each machine. **The numbers are relative only**: compare them
+with other numbers of the same machine. The table of Tecolot (macOS on a Mac Studio M3
+Ultra) does not compare with them: other operating system, other PTY, other hardware.
+Compare terminals on the same machine at the same time.
+
+#### Linux on AMD Ryzen AI Max+ PRO 395
+
+2026-12-04, AMD Ryzen AI Max+ PRO 395 (16 cores, 32 CPUs), 125 GiB memory, a laptop,
+Linux 6.17.0-1033-oem, rootless podman 4.9.3, Fedora 44 container, headless weston,
+release build of `203a1aa`. Five runs of `just linux bench-vtebench`: runs 1 and 2 one
+directly after the other, runs 3 to 5 each after a pause of 3 minutes. Each run measured
+kukka first and then the floor. AC power and the ACPI platform profile `performance` are
+recorded for runs 3 to 5 only. Runs 1 and 2 have no such record, and in the kukka part of
+run 1 the battery supplied the power for 44 s (20:12:41 to 20:13:25, 57.7 W, in the
+battery history of upower). No other container ran: `docker ps` showed none before and
+after each run, and in runs 3 to 5 a sample each 5 s found no other container cgroup. The
+CPU time outside the bench container was at most 1.5 of the 32 CPUs (from `/proc/stat`
+and the cgroup of the container, each 15 s in runs 1 and 2, each 5 s in runs 3 to 5).
+The intervals in which a container started or stopped are not counted, because the CPU
+time of the container is not known for them. This time includes the other processes and
+the kernel threads, also the kernel work for the PTY of the bench.
+
+Sum of the means, in ms:
+
+| Run | Start | kukka | PTY floor |
+|---|---|---|---|
+| 1 | 20:11 | 868.96 | 905.82 |
+| 2 | 20:16 | 1292.65 | 904.50 |
+| 3 | 22:36 | 1166.95 | 897.77 |
+| 4 | 22:43 | 1275.53 | 894.56 |
+| 5 | 22:50 | 1263.47 | 892.24 |
+
+Mean time to write one sample, in ms: the median of the five runs, and the range from the
+lowest to the highest run:
+
+| Workload | kukka, median | kukka, range | PTY floor, median | PTY floor, range |
+|---|---|---|---|---|
+| `cursor_motion` | 9.93 | 5.78 to 10.88 | 1.17 | 1.14 to 1.29 |
+| `dense_cells` | 18.83 | 11.47 to 22.40 | 3.02 | 2.95 to 3.05 |
+| `light_cells` | 2.10 | 1.12 to 2.15 | 0.98 | 0.97 to 0.98 |
+| `medium_cells` | 8.89 | 5.26 to 9.36 | 2.01 | 2.00 to 2.02 |
+| `scrolling` | 211.75 | 162.75 to 255.52 | 175.44 | 171.22 to 179.04 |
+| `scrolling_bottom_region` | 223.80 | 165.92 to 280.58 | 176.28 | 174.59 to 181.11 |
+| `scrolling_bottom_small_region` | 229.55 | 169.10 to 245.73 | 176.67 | 174.86 to 180.66 |
+| `scrolling_fullscreen` | 20.28 | 11.71 to 21.51 | 4.85 | 4.83 to 4.94 |
+| `scrolling_top_region` | 229.64 | 162.06 to 263.03 | 177.07 | 176.02 to 179.16 |
+| `scrolling_top_small_region` | 255.50 | 165.11 to 258.62 | 175.58 | 172.24 to 180.96 |
+| `sync_medium_cells` | 4.77 | 4.65 to 4.96 | 2.01 | 2.00 to 2.01 |
+| `unicode` | 1.16 | 1.10 to 1.27 | 1.00 | 1.00 to 1.01 |
+
+- **The floor repeats, kukka does not.** The five floor sums are 892.24 to 905.82 ms.
+  The kukka sum is 868.96 ms in run 1 and 1166.95 to 1292.65 ms in runs 2 to 5. In runs 2
+  to 5 the workloads took 1.2 to 2.0 times as long as in run 1, but not
+  `sync_medium_cells` and `unicode` (1.0 to 1.15 times) and not `scrolling_fullscreen` in
+  run 4 (0.8 times). The cause is not known. One difference of run 1 is in the records:
+  for 44 s of its kukka part the battery supplied the power. This is a record, not a
+  cause: the workloads of run 1 before and after these 44 s were also fast (from the
+  time of each workload, an estimate).
+- **Clock and temperature (runs 3 to 5).** These runs also recorded the CPU clock, the
+  temperature and the power each 5 s. The sampler did not record which workload ran: the
+  samples were put to the workloads by time (about two samples of 5 s for each workload,
+  an estimate). The clock is the highest `scaling_cur_freq` of the 32 CPUs, not the
+  clock of the CPU that ran kukka. The slow workloads did not come with a lower clock or
+  a higher temperature: in them the highest clock was 4.6 to 5.0 GHz and Tctl 63 to
+  76 °C, in `sync_medium_cells` and `unicode` 4.5 to 4.8 GHz and 81 to 99 °C. These two
+  are the last workloads of the kukka part, so their higher temperature can be the heat
+  of the workloads before them. This compares records only and does not show a cause,
+  and run 1 has no such record. Compare kukka numbers over several runs, not from one
+  run.
+- **The five workloads that write only `y\n`** (`scrolling` and the four `*_region` ones:
+  524,288 line feeds in each sample) take 171 to 181 ms on the floor in all five runs.
+  kukka took 162 to 169 ms in run 1, less than the floor, and 201 to 281 ms in runs 2 to
+  5. So the floor is not a lower bound for these workloads. They are most of the sum, so
+  compare the other workloads one by one, not the sum.
+- **On the other seven workloads kukka takes more time than the floor in all five runs.**
+  `cursor_motion` has the highest ratio in each run (4.5 to 8.8 times: a cursor move
+  before each character), and `dense_cells` the second highest (3.9 to 7.3 times: two
+  colours, bold, italic and underline in each cell). `unicode` is the nearest to the
+  floor (1.1 to 1.3 times), and `sync_medium_cells` takes 2.3 to 2.5 times the floor in
+  each run.
+
+#### Linux in a colima VM on Apple M5 Pro
+
+2026-12-04, MacBook Pro (Mac17,8), Apple M5 Pro (18 cores: 6 Super, 12 Performance), 48 GB
+memory, macOS 27.2.1. The bench ran in a colima 0.10.3 VM (vz, 14 CPUs, 16 GiB, aarch64,
+Ubuntu 24.04, Linux 6.8.0), with the same Fedora 44 container, headless weston and app
+code (`203a1aa`) as on the machine above. One run of `just linux bench-vtebench`, phase V
+from 20:19 to 20:23 EET. No other build, test, VM run or bench ran on the Mac (a check each
+30 s): Docker Desktop was shut down, and the Tart VM was booted but idle (0.0 % CPU). The
+load average of the Mac was 4.2 to 7.7 on its 18 cores while phase V ran. Mean time to
+write one sample, in ms:
+
+| Workload | kukka | PTY floor |
+|---|---|---|
+| `cursor_motion` | 7.55 | 5.90 |
+| `dense_cells` | 12.56 | 9.12 |
+| `light_cells` | 4.75 | 3.71 |
+| `medium_cells` | 4.72 | 3.65 |
+| `scrolling` | 87.14 | 77.91 |
+| `scrolling_bottom_region` | 92.64 | 77.77 |
+| `scrolling_bottom_small_region` | 92.02 | 77.88 |
+| `scrolling_fullscreen` | 9.27 | 6.15 |
+| `scrolling_top_region` | 92.29 | 77.51 |
+| `scrolling_top_small_region` | 92.51 | 77.84 |
+| `sync_medium_cells` | 4.09 | 3.94 |
+| `unicode` | 3.88 | 3.92 |
+| Sum | 503.42 | 425.30 |
+
+- It is one run, so it does not show how much the numbers change from run to run. On the
+  machine above, the kukka numbers changed much between runs.
+- **kukka takes more time than the floor in 11 of the 12 workloads.** `unicode` is the
+  same as the floor (3.88 against 3.92 ms).
+- **The five workloads that write only `y\n`** take 77.5 to 77.9 ms on the floor and 87.1
+  to 92.6 ms in kukka (1.12 to 1.19 times the floor). So in this run kukka is slower than
+  the floor on them. In run 1 on the machine above, kukka was faster than the floor.
+- **On the other seven workloads kukka takes 0.99 to 1.51 times the floor**: the most on
+  `scrolling_fullscreen` (1.51 times) and `dense_cells` (1.38 times). `sync_medium_cells`
+  (1.04 times) and `unicode` (0.99 times) are near the floor.
+- The VM, the CPU architecture (aarch64) and the kernel are not the same as on the
+  machine above, so do not compare the times of the two machines.
+
+### Ghostty in the Docker image
+
+Not tried: the comparison with Ghostty is done by hand on real hardware. What the
+documentation and the packages say (2026-12-04):
+
+- The Fedora 44 repositories have no `ghostty` package (`dnf repoquery` in the image).
+  Ghostty documents the COPR repository `scottames/ghostty`, Terra, a Snap and an AppImage.
+- Ghostty 1.2 needs OpenGL 4.3, GTK 4.14 and libadwaita 1.5 (its release notes). The image
+  has GTK 4.22, libadwaita 1.9 and Mesa 26.2, and the llvmpipe driver of Mesa supports
+  OpenGL 4.3 to 4.6 (Mesa `docs/features.txt`). So Ghostty can probably run in the image,
+  from a repository outside Fedora, with software rendering.
+- In the container both terminals draw with the CPU, so a comparison there also measures
+  their software renderers. Its numbers are relative only, as the numbers above.
 
