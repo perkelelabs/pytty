@@ -254,9 +254,11 @@ Needs Xcode 26 (Swift 6.2+). Everything runs from the CLI; no Xcode project. Acc
 Xcode license once (`sudo xcodebuild -license accept`): until then every Xcode tool exits
 with status 69. The Command Line Tools alone cannot build the app (`xcodebuild
 -create-xcframework` and the SwiftUI macro plugin need Xcode), so when `xcode-select -p`
-shows them, `just build` and `just test` fail: select Xcode once (`sudo xcode-select -s
-/Applications/Xcode.app`) or set `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer`
-for the command.
+shows them, every recipe that builds the app fails: `just build`, `just test`, also
+`just macos bench` and `just macos bench-vtebench`, and `apps/macos/scripts/vm.sh` without
+`--no-build` (they run `apps/macos/scripts/bundle.sh`). Select Xcode once
+(`sudo xcode-select -s /Applications/Xcode.app`) or set
+`DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer` for the command.
 
 | Task | Command |
 |---|---|

@@ -313,11 +313,12 @@ samples are in `vtebench.dat` and `vtebench-floor.dat` of the same directory.
   workloads).
 
 On macOS, `just macos bench-vtebench` runs it as phase V of `apps/macos/scripts/bench.sh` in
-the Tart VM, and `just macos bench` runs it after the other phases. `vm.sh` builds vtebench
-on the host into `target/macos/vtebench` and copies it to the guest
-([macOS](macos.md#gui-runs-in-the-vm)). The table is in the `results.txt` of the run
-(`target/macos/vm/<time>-bench/bench/<time>/`). The rest is as on Linux, with two
-differences:
+the Tart VM, and `just macos bench` runs it after the other phases (`--no-build` reuses the
+last bench build of the app). `vm.sh` builds vtebench on the host into
+`target/macos/vtebench` and copies it to the guest ([macOS](macos.md#gui-runs-in-the-vm)).
+If that build fails, the bench stops before the first phase, with no `results.txt`. The
+table is in the `results.txt` of the run (`target/macos/vm/<time>-bench/bench/<time>/`).
+The rest is as on Linux, with two differences:
 
 - vtebench runs each workload with stdout a pipe. The `tput` of macOS (ncurses 6.0) then
   answers 80 by 24, also with stdin on the tty. So the bench runs vtebench and the floor
@@ -494,10 +495,10 @@ on its 18 cores. Mean time to write one sample, in ms:
 #### macOS in a Tart VM on Apple M5 Pro
 
 2026-12-04, the Tart VM `kukka-vm` (6 CPUs, 12 GiB, [macOS](macos.md#gui-runs-in-the-vm)) on
-the Mac above, with the same bench build. One run of `just macos bench-vtebench` at
-22:19 EET, just before the host run. As in that run, no other job ran, and Docker Desktop
-and colima were off. VM numbers are relative only: compare builds in the VM. Mean time to
-write one sample, in ms:
+the Mac above, with the same bench build. One run of
+`just macos bench-vtebench --no-build` at 22:19 EET, just before the host run. As in that
+run, no other job ran, and Docker Desktop and colima were off. VM numbers are relative
+only: compare builds in the VM. Mean time to write one sample, in ms:
 
 | Workload | kukka | PTY floor |
 |---|---|---|
@@ -519,10 +520,11 @@ write one sample, in ms:
   1.03 and 1.12 times the floor in the sum.
 - **kukka takes 1.01 to 1.07 times the floor in all 12 workloads**, and 1.05 times in the
   sum.
-- In the VM the floor itself is slow (241.01 ms, against 95.19 ms on the host of the same
-  Mac): there, the time to make the bytes decides the result more than the terminal does,
-  and the VM shows little of the difference between kukka and the floor. Compare kukka
-  with the floor on the host.
+- In the VM the floor itself is slow: 241.01 ms, against 95.19 ms on the host of the same
+  Mac. And kukka takes 11.2 ms more than the floor in the sum, against 27.9 ms on the
+  host. Probably the time to make the bytes decides the result in the VM more than the
+  terminal does, so the VM shows little of the difference between kukka and the floor.
+  Compare kukka with the floor on the host.
 
 ### Ghostty in the Docker image
 
