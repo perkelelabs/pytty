@@ -347,6 +347,8 @@ fn a_full_screen_program_shows_no_timestamps_after_an_attach() {
     drop(session);
 
     let session = attach(dir.connect(), id);
+    // The snapshot is newer than the reported modes, which would clear the screen.
+    assert!(session.text(false).unwrap().contains("full-screen"));
     assert_eq!(
         session.size().cols,
         100,
@@ -417,6 +419,126 @@ fn an_attach_with_a_snapshot_that_does_not_decode_asks_for_a_repaint() {
     let session = attach(daemon, id);
     wait_for_text(&session, "repaint");
     session.close();
+}
+
+/// What a full-screen program such as herdr sets one time, at its start, in short.
+const FULL_SCREEN_MODES: &[u8] = b"\x1b[?1049h\x1b[?1002h\x1b[?2004h";
+
+/// Leave as a crashed app does: no detach, the connection just closes. This process lives
+/// on, so end the reader first.
+fn crash(mut shell: Shell, daemon: Daemon) {
+    shell.child.stop_reading();
+    shell.output.wait_for_end();
+    drop(shell);
+    drop(daemon);
+}
+
+/// Connect as the next app does, once the daemon lists session `id` as free.
+fn reconnect(dir: &StateDir, id: SessionId) -> Daemon {
+    let daemon = dir.connect();
+    wait_until("the session was not released", || {
+        daemon.sessions().unwrap() == [(id, TAG)]
+    });
+    daemon
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+/// The core tells the daemon the modes of its program.
+#[test]
+fn the_core_reports_the_modes_of_a_program() {
+    let dir = StateDir::new();
+    let script = "printf '\\033[?1049h\\033[?2004h\\033[?1002hfull-screen'; exec cat";
+    let session = core_session(dir.connect(), script);
+    wait_for_text(&session, "full-screen");
+    let id = session.detach().expect("not left running");
+    drop(session);
+
+    let daemon = dir.connect();
+    let attached = daemon.attach(id).unwrap();
+    let modes = attached.modes.expect("no modes");
+    for mode in [&b"\x1b[?1049h"[..], b"\x1b[?2004h", b"\x1b[?1002h"] {
+        assert!(contains(&modes, mode), "{mode:?} is not in {modes:?}");
+    }
+    daemon.end_sessions().unwrap();
+}
+
+/// After a crash there is no snapshot. The modes that the app reported bring a full-screen
+/// program back on the alternate screen, with no timestamp column and with its mouse
+/// reporting.
+#[test]
+fn a_full_screen_program_keeps_its_screen_and_modes_after_a_crash() {
+    let dir = StateDir::new();
+    let daemon = dir.connect();
+    let shell = Shell::spawn(&daemon);
+    let id = shell.child.session().unwrap();
+    shell.child.report_modes(FULL_SCREEN_MODES.to_vec());
+    crash(shell, daemon);
+
+    let session = attach(reconnect(&dir, id), id);
+    assert!(drawn(&session).timestamps.is_none(), "the column shows");
+    assert_eq!(session.size().cols, session.pane_size().cols);
+    assert!(session.wheel_reported(), "no mouse reporting");
+    session.close();
+}
+
+/// What the program wrote while nobody was attached comes after the reported modes: a
+/// program that left the alternate screen meanwhile is on the primary screen, with
+/// timestamps.
+#[test]
+fn buffered_output_after_the_report_wins() {
+    let dir = StateDir::new();
+    let (go, done) = (dir.fifo("go"), dir.fifo("done"));
+    let daemon = dir.connect();
+    let mut shell = Shell::spawn(&daemon);
+    let id = shell.child.session().unwrap();
+    shell.child.report_modes(FULL_SCREEN_MODES.to_vec());
+    shell.run(&format!(
+        "read word < {}; printf '\\033[?1049lleft-%s\\r\\n' \"$word\"; echo x > {}",
+        go.display(),
+        done.display()
+    ));
+    shell.output.wait_for("done"); // the command line's echo: the shell has it
+    crash(shell, daemon);
+    std::fs::write(&go, "meanwhile\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&done).unwrap(), "x\n");
+
+    let session = attach(reconnect(&dir, id), id);
+    wait_for_text(&session, "left-meanwhile");
+    assert!(
+        drawn(&session).timestamps.is_some(),
+        "no column on the primary screen"
+    );
+    session.close();
+}
+
+/// The daemon keeps the modes for the life of the session, not for one attachment.
+#[test]
+fn the_modes_stay_through_a_detach_and_a_second_crash() {
+    let dir = StateDir::new();
+    let daemon = dir.connect();
+    let mut shell = Shell::spawn(&daemon);
+    let id = shell.child.session().unwrap();
+    shell.child.report_modes(FULL_SCREEN_MODES.to_vec());
+    shell.child.stop_reading();
+    shell.output.wait_for_end();
+    shell
+        .child
+        .detach(Some(b"not a snapshot".to_vec()))
+        .unwrap();
+    drop(shell);
+
+    let attached = daemon.attach(id).unwrap();
+    assert_eq!(attached.modes.as_deref(), Some(FULL_SCREEN_MODES));
+    crash(Shell::of(attached.pty), daemon);
+    let daemon = reconnect(&dir, id);
+    let attached = daemon.attach(id).unwrap();
+    assert_eq!(attached.modes.as_deref(), Some(FULL_SCREEN_MODES));
+    daemon.end_sessions().unwrap();
 }
 
 /// A session nobody shows can be ended without attaching to it.

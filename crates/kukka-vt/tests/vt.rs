@@ -356,6 +356,94 @@ fn rows_restored_under_a_full_screen_program_get_no_time() {
     assert_eq!(rows(&resumed), [3, 4, 5]);
 }
 
+/// What a click on the top left cell sends to the program.
+fn click_report(vt: &mut Vt) -> Vec<u8> {
+    vt.resize(GridSize {
+        cell_width: 8,
+        cell_height: 16,
+        ..vt.size()
+    })
+    .unwrap();
+    let click = MouseEvent {
+        action: MouseAction::Press,
+        button: Some(MouseButton::Left),
+        mods: Mods::empty(),
+        x: 1.0,
+        y: 1.0,
+    };
+    let mut out = Vec::new();
+    vt.encode_mouse(&click, true, &mut out).unwrap();
+    out
+}
+
+#[test]
+fn the_mode_sequences_give_a_new_terminal_the_same_modes() {
+    let starts: [&[u8]; 3] = [
+        // herdr: all mouse modes and two encodings; kitty flags on the alternate screen.
+        b"\x1b[?1049h\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1015h\x1b[?1006h\x1b[?2004h\
+          \x1b[?1004h\x1b[?2031h\x1b[?7l\x1b[>7u",
+        // nvim: one mouse mode and one encoding.
+        b"\x1b[?1049h\x1b[?1h\x1b=\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[>3u",
+        // No program: the defaults.
+        b"",
+    ];
+    for start in starts {
+        let mut vt = Vt::new(20, 4).unwrap();
+        vt.feed(start);
+        let mut new = Vt::new(20, 4).unwrap();
+        new.apply_modes(&vt.modes().to_sequences());
+        assert_eq!(new.modes(), vt.modes(), "{start:?}");
+        let program = !start.is_empty();
+        assert_eq!(
+            (
+                new.alt_screen(),
+                new.mouse_tracking(),
+                new.bracketed_paste()
+            ),
+            (program, program, program),
+            "{start:?}"
+        );
+        assert_eq!(click_report(&mut new), click_report(&mut vt), "{start:?}");
+        let ctrl_a = KeyEvent::text(KeyCode::KeyA, Mods::CTRL, "a");
+        let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+        new.encode_key(&ctrl_a, &mut ours).unwrap();
+        vt.encode_key(&ctrl_a, &mut theirs).unwrap();
+        assert_eq!(ours, theirs, "{start:?}");
+    }
+}
+
+#[test]
+fn modes_change_only_with_listed_modes() {
+    let mut vt = Vt::new(20, 4).unwrap();
+    let start = vt.modes();
+    for unlisted in [&b"\x1b[?2026h"[..], b"\x1b[?12h", b"plain text\r\n"] {
+        vt.feed(unlisted);
+        assert_eq!(vt.modes(), start, "{unlisted:?}");
+    }
+    for listed in [&b"\x1b[?2004h"[..], b"\x1b=", b"\x1b[?25l"] {
+        let before = vt.modes();
+        vt.feed(listed);
+        assert_ne!(vt.modes(), before, "{listed:?}");
+    }
+}
+
+#[test]
+fn applied_modes_make_no_line_times_or_events() {
+    let mut shell = Vt::new(20, 4).unwrap();
+    shell.feed(b"\x1b[?2004h\x1b[?1h$ ");
+    let mut vt = Vt::new(20, 4).unwrap();
+    vt.apply_modes(&shell.modes().to_sequences());
+    assert!(vt.bracketed_paste());
+    assert!(vt.row_times().is_empty());
+    assert!(vt.take_replies().is_empty());
+    assert!(vt.take_events().is_empty());
+    // In-band resize: the engine reports the size at once, as to the program that set it.
+    shell.feed(b"\x1b[?2048h");
+    let mut vt = Vt::new(20, 4).unwrap();
+    vt.apply_modes(&shell.modes().to_sequences());
+    assert_eq!(vt.take_replies(), b"\x1b[48;4;20;0;0t");
+}
+
 #[test]
 fn compresses_idle_scrollback_without_losing_it() {
     let mut vt = long_history(20_000);

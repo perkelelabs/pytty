@@ -643,6 +643,17 @@ impl Child {
         self.0.stop_reading();
     }
 
+    /// Tell the daemon the modes of a daemon session's terminal, as escape sequences that
+    /// give a new terminal the same modes. The daemon keeps the last report and gives it
+    /// back with the next [`Daemon::attach`] ([`Attached::modes`]). Not answered: a failure
+    /// is only logged. Does nothing for a child of this process.
+    pub fn report_modes(&self, modes: Vec<u8>) {
+        #[cfg(unix)]
+        self.0.report_modes(modes);
+        #[cfg(not(unix))]
+        let _ = modes;
+    }
+
     /// Leave a daemon session running and give it up: the daemon reads its terminal from
     /// now on and keeps `snapshot` (the terminal's contents as this side saw them, in
     /// memory only) for [`Daemon::attach`]. Call [`Child::stop_reading`] first and take the

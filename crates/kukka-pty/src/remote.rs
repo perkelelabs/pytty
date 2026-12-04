@@ -49,7 +49,8 @@ use crate::{
 /// not found.
 pub(crate) const PROTOCOL_MAJOR: u16 = 1;
 /// Bumped when messages are added. 1: [`Request::FindProgram`]. 2: [`Request::PathKind`].
-pub(crate) const PROTOCOL_MINOR: u16 = 2;
+/// 3: [`Request::Modes`] and the modes of [`Reply::Attached`].
+pub(crate) const PROTOCOL_MINOR: u16 = 3;
 
 /// How long to wait for the agent's answer to the hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(3);
@@ -163,6 +164,18 @@ impl AnyChild {
         }
     }
 
+    pub(crate) fn report_modes(&self, modes: Vec<u8>) {
+        if let Self::Remote(child) = self
+            && child.client.persistent
+            && let Err(err) = child.client.report_modes(child.id, modes)
+        {
+            log::debug!(
+                "the modes of session {} did not reach the daemon: {err}",
+                child.id
+            );
+        }
+    }
+
     pub(crate) fn detach(&self, snapshot: Option<Vec<u8>>) -> io::Result<()> {
         match self {
             Self::Remote(child) if child.client.persistent => child.detach(snapshot),
@@ -272,6 +285,7 @@ pub(crate) struct AttachedParts {
     pub(crate) snapshot: Option<Vec<u8>>,
     pub(crate) size: PtySize,
     pub(crate) truncated: bool,
+    pub(crate) modes: Option<Vec<u8>>,
 }
 
 // ---- protocol ----------------------------------------------------------------------------
@@ -349,6 +363,13 @@ pub(crate) enum Request {
         req: u64,
         path: Vec<u8>,
     },
+    /// The modes of a session's terminal as escape sequences, from the client attached to
+    /// it. The agent keeps the last report for whoever attaches after a crash. Not answered.
+    Modes {
+        req: u64,
+        id: u64,
+        modes: Vec<u8>,
+    },
     /// A request of a newer minor version.
     Unknown {
         req: u64,
@@ -395,13 +416,14 @@ pub(crate) enum Reply {
     },
     /// The PTY master descriptor travels with this message. `output` is what the program
     /// wrote while nobody was attached (`truncated`: only the end of it), to show after
-    /// `snapshot`.
+    /// `snapshot`. `modes` is the last [`Request::Modes`] of the session.
     Attached {
         req: u64,
         pid: u32,
         snapshot: Option<Vec<u8>>,
         output: Vec<u8>,
         truncated: bool,
+        modes: Option<Vec<u8>>,
     },
     Done {
         req: u64,
@@ -513,6 +535,9 @@ impl Encoder {
 struct Decoder<'a>(&'a [u8]);
 
 impl Decoder<'_> {
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
     fn take(&mut self, n: usize) -> io::Result<&[u8]> {
         if self.0.len() < n {
             return Err(invalid("truncated message"));
@@ -658,6 +683,11 @@ impl Request {
                 e.bytes(path);
                 e
             }
+            Request::Modes { req, id, modes } => {
+                let mut e = Encoder::message(13, *req);
+                e.u64(*id).bytes(modes);
+                e
+            }
             Request::Unknown { req } => Encoder::message(0, *req),
         };
         e.frame()
@@ -695,6 +725,11 @@ impl Request {
             12 => Request::PathKind {
                 req,
                 path: d.bytes()?,
+            },
+            13 => Request::Modes {
+                req,
+                id: d.u64()?,
+                modes: d.bytes()?,
             },
             _ => Request::Unknown { req },
         })
@@ -753,12 +788,14 @@ impl Reply {
                 snapshot,
                 output,
                 truncated,
+                modes,
             } => {
                 let mut e = Encoder::message(8, *req);
                 e.u32(*pid)
                     .opt_bytes(snapshot.as_deref())
                     .bytes(output)
-                    .u8((*truncated).into());
+                    .u8((*truncated).into())
+                    .opt_bytes(modes.as_deref());
                 e
             }
             Reply::Done { req } => Encoder::message(9, *req),
@@ -830,6 +867,8 @@ impl Reply {
                 snapshot: d.opt_bytes()?,
                 output: d.bytes()?,
                 truncated: d.u8()? != 0,
+                // An agent of minor version 2 ends the message here.
+                modes: if d.is_empty() { None } else { d.opt_bytes()? },
             },
             9 => Reply::Done { req },
             10 => Reply::Sessions {
@@ -1272,6 +1311,7 @@ impl Client {
                     snapshot,
                     output,
                     truncated,
+                    modes,
                     ..
                 },
                 Some(fd),
@@ -1283,6 +1323,7 @@ impl Client {
                     snapshot,
                     size,
                     truncated,
+                    modes,
                 })
             }
             (Reply::Failed { message, .. }, _) => Err(io::Error::other(message)),
@@ -1301,6 +1342,10 @@ impl Client {
 
     pub(crate) fn hangup(&self, id: u64) -> io::Result<()> {
         self.send(&Request::Hangup { req: 0, id }, None)
+    }
+
+    pub(crate) fn report_modes(&self, id: u64, modes: Vec<u8>) -> io::Result<()> {
+        self.send(&Request::Modes { req: 0, id, modes }, None)
     }
 
     pub(crate) fn end_all(&self) -> io::Result<()> {
@@ -1426,6 +1471,8 @@ struct Entry {
     file: File,
     child: Arc<crate::Child>,
     state: Mutex<EntryState>,
+    /// The last [`Request::Modes`], kept for the life of the session.
+    modes: Mutex<Option<Vec<u8>>>,
 }
 
 #[derive(Default)]
@@ -1708,6 +1755,7 @@ impl Server {
                     snapshot: state.snapshot.take(),
                     output,
                     truncated,
+                    modes: entry.modes.lock().clone(),
                 };
                 drop(state);
                 connection.reply(&reply, Some(entry.file.as_fd()))
@@ -1732,6 +1780,14 @@ impl Server {
                     }
                     Err(err) => connection.fail(req, err.to_string()),
                 }
+            }
+            Request::Modes { id, modes, .. } => {
+                if let Some(entry) = session(id)
+                    && owns(&entry.state.lock())
+                {
+                    *entry.modes.lock() = Some(modes);
+                }
+                Ok(())
             }
             Request::Sessions { req } => {
                 let mut sessions: Vec<(u64, u64)> = (self.sessions.lock().values())
@@ -1805,6 +1861,7 @@ impl Server {
                 owner: Some(connection.clone()),
                 ..Default::default()
             }),
+            modes: Mutex::default(),
         });
         self.sessions.lock().insert(id, entry.clone());
         let sent = connection.reply(&Reply::Spawned { req, id, pid }, Some(entry.file.as_fd()));
@@ -1978,6 +2035,11 @@ mod tests {
                 req: 10,
                 path: b"/home/u/a b".to_vec(),
             },
+            Request::Modes {
+                req: 0,
+                id: 7,
+                modes: b"\x1b[?1049h".to_vec(),
+            },
         ] {
             let frame = request.encode();
             assert_eq!(Request::decode(&frame[4..]).unwrap(), request);
@@ -2034,6 +2096,15 @@ mod tests {
                 snapshot: Some(b"screen".to_vec()),
                 output: b"more".to_vec(),
                 truncated: true,
+                modes: Some(b"\x1b[?1049h".to_vec()),
+            },
+            Reply::Attached {
+                req: 4,
+                pid: 5,
+                snapshot: None,
+                output: Vec::new(),
+                truncated: false,
+                modes: None,
             },
             Reply::Done { req: 5 },
             Reply::Sessions {
@@ -2081,6 +2152,24 @@ mod tests {
         assert_eq!(
             Request::decode(&longer).unwrap(),
             Request::Attach { req: 4, id: 7 }
+        );
+    }
+
+    /// An agent of minor version 2 sends an attach reply without the modes.
+    #[test]
+    fn an_attach_reply_without_modes_decodes() {
+        let mut older = Encoder::message(8, 4);
+        older.u32(5).opt_bytes(Some(b"screen")).bytes(b"more").u8(1);
+        assert_eq!(
+            Reply::decode(&older.0).unwrap(),
+            Reply::Attached {
+                req: 4,
+                pid: 5,
+                snapshot: Some(b"screen".to_vec()),
+                output: b"more".to_vec(),
+                truncated: true,
+                modes: None,
+            }
         );
     }
 
@@ -2314,6 +2403,68 @@ mod tests {
         });
         let error = client.path_kind(Path::new("/a"), SOON).unwrap_err();
         assert_eq!(error.to_string(), "unknown request");
+    }
+
+    /// An agent of a minor version before the modes report answers it with a failure,
+    /// which nobody waits for.
+    #[test]
+    fn an_agent_without_the_modes_report_goes_on() {
+        let client = client_of(|request| match request {
+            Request::Modes { req, .. } => Reply::Failed {
+                req,
+                message: "unknown request".into(),
+            },
+            Request::DefaultShell { req } => Reply::DefaultShell {
+                req,
+                program: b"/bin/sh".to_vec(),
+            },
+            request => panic!("{request:?}"),
+        });
+        client.report_modes(7, b"\x1b[?2004h".to_vec()).unwrap();
+        assert_eq!(client.default_shell().unwrap(), "/bin/sh");
+        assert!(client.state.lock().replies.is_empty());
+    }
+
+    /// Another client of the agent behind `server`.
+    fn another_client(server: &Arc<Server>) -> Arc<Client> {
+        let (theirs, ours) = UnixStream::pair().unwrap();
+        server.accept(theirs).unwrap();
+        let link = Link {
+            socket: ours,
+            local: true,
+            persistent: true,
+            process: None,
+        };
+        Client::connect(link).unwrap()
+    }
+
+    /// Only the client attached to a session tells its modes. The agent gives the last
+    /// report to the client that attaches after a crash.
+    #[test]
+    fn only_the_owner_reports_the_modes_of_a_session() {
+        let (server, owner) = pair(true);
+        let command = Command::new("/bin/sh").args(["-c", "echo ready; exec sleep 100"]);
+        let mut pty = owner.spawn(&command, PtySize::new(80, 24), 0).unwrap();
+        assert!(read_until(&mut pty, "ready").contains("ready"));
+        let id = pty.child.session().unwrap().0;
+        pty.child.report_modes(b"of the owner".to_vec());
+        let other = another_client(&server);
+        other
+            .report_modes(id, b"of another client".to_vec())
+            .unwrap();
+        // The owner goes away without a detach.
+        pty.child.stop_reading();
+        drop(pty);
+        drop(owner);
+        let deadline = Instant::now() + SOON;
+        while other.sessions().unwrap() != [(id, 0)] {
+            assert!(Instant::now() < deadline, "the session was not released");
+            std::thread::yield_now();
+        }
+        let attached = other.attach(id).unwrap();
+        assert_eq!(attached.modes.as_deref(), Some(&b"of the owner"[..]));
+        attached.pty.child.hangup().unwrap();
+        assert!(attached.pty.child.wait().is_ok());
     }
 
     /// A program started through a local agent gets the client's environment and the

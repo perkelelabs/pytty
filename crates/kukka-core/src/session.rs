@@ -22,7 +22,7 @@ use kukka_frame::{BackgroundImage, ImageData, TIMESTAMP_COLUMNS};
 use kukka_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, PtyWriter};
 use kukka_vt::{
     AccessibilityText, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize, KeyAction,
-    KeyCode, KeyEvent, MatchPreview, Mods, MouseAction, MouseButton, MouseEvent, MouseShape,
+    KeyCode, KeyEvent, MatchPreview, Modes, Mods, MouseAction, MouseButton, MouseEvent, MouseShape,
     OptionAsAlt, Progress, RenderView, ScreenPoint, Scroll, SearchCover, SearchQuery, SearchStatus,
     SemanticMark, Stop, TermColors, Vt, VtEvent,
 };
@@ -890,7 +890,7 @@ impl OutputSink {
         };
         shared.output_arrived();
         while !bytes.is_empty() {
-            let (used, _) = process_output(&shared, bytes, None);
+            let (used, _) = process_output(&shared, bytes, None, None);
             bytes = &bytes[used..];
         }
     }
@@ -936,8 +936,9 @@ impl Session {
     /// keeps the size the program has (`config.size` only gives the cell size), and the
     /// pane adds the timestamp column only when the program is not on the alternate screen.
     /// After a crash, or when the contents do not decode, there are no contents: the
-    /// program is asked to redraw. Fails when the daemon does not have the session (any
-    /// more) or it is attached elsewhere.
+    /// terminal gets the screen and the modes that the last app reported
+    /// ([`Child::report_modes`]), and the program is asked to redraw. Fails when the daemon
+    /// does not have the session (any more) or it is attached elsewhere.
     pub fn attach(
         mut config: SessionConfig,
         wakeup: Wakeup,
@@ -959,7 +960,12 @@ impl Session {
                 .ok()
         });
         let repaint = resumed.is_none();
-        let vt = configured_vt(&config, grid, resumed)?;
+        let mut vt = configured_vt(&config, grid, resumed)?;
+        // Not for a resumed terminal: its snapshot is as new as the report or newer, and
+        // the `ESC[?1049h` of the report would clear its alternate screen.
+        if repaint && let Some(modes) = &attached.modes {
+            vt.apply_modes(modes);
+        }
         // The pane around the grid: with the timestamp column when `fit` shows it.
         let times = config.timestamps
             && !vt.alt_screen()
@@ -991,7 +997,11 @@ impl Session {
         let shared = configured_shared(vt, wakeup, &config);
         let input = Input::pty(pty.writer)?;
         let child = Arc::new(pty.child);
-        let pipeline = Arc::new(Pipeline::new(shared.clone(), input.clone()));
+        let modes = child.session().is_some().then(|| ModeReporter {
+            child: child.clone(),
+            sent: None,
+        });
+        let pipeline = Arc::new(Pipeline::new(shared.clone(), input.clone(), modes));
         spawn_thread("kukka-pty-reader", move || pipeline.read_loop(pty.reader))?;
         spawn_thread("kukka-child-wait", {
             let shared = shared.clone();
@@ -2723,10 +2733,28 @@ struct Backlog {
 }
 
 /// What parsing carries from one piece of output to the next.
-#[derive(Default)]
 struct Parser {
     /// While tmux control mode runs on the PTY: its protocol, and the link to its client.
     control: Option<(tmux::protocol::Reader, Arc<Gateway>)>,
+    /// A session of the pty daemon tells the daemon its modes.
+    modes: Option<ModeReporter>,
+}
+
+/// Tells the pty daemon the modes of a session when they change, for an attach after a
+/// crash of the app.
+struct ModeReporter {
+    child: Arc<Child>,
+    /// The modes of the last report.
+    sent: Option<Modes>,
+}
+
+impl ModeReporter {
+    fn report(&mut self, modes: Modes) {
+        if self.sent != Some(modes) {
+            self.child.report_modes(modes.to_sequences());
+            self.sent = Some(modes);
+        }
+    }
 }
 
 impl Parser {
@@ -2746,7 +2774,7 @@ impl Parser {
                 }
                 continue;
             }
-            let (used, tmux) = process_output(shared, output, Some(replies));
+            let (used, tmux) = process_output(shared, output, Some(replies), self.modes.as_mut());
             output = &output[used..];
             if tmux {
                 let gateway = Arc::new(Gateway::new(replies.clone()));
@@ -2762,11 +2790,14 @@ impl Parser {
 }
 
 impl Pipeline {
-    fn new(shared: Arc<Shared>, replies: Input) -> Self {
+    fn new(shared: Arc<Shared>, replies: Input, modes: Option<ModeReporter>) -> Self {
         Self {
             shared,
             replies,
-            parser: Mutex::default(),
+            parser: Mutex::new(Parser {
+                control: None,
+                modes,
+            }),
             backlog: Mutex::default(),
             more: Condvar::new(),
             room: Condvar::new(),
@@ -2898,13 +2929,19 @@ const TMUX_BANNER: &[u8] =
     b"\x1b\\\r\n\x1b[2m[tmux control mode: its windows are open in a window of their own; Esc detaches]\x1b[0m\r\n";
 
 /// Parse output into the terminal: images are decoded without the lock, then placed.
-/// Replies (query answers) go to `replies`, or nowhere without it. Returns how many bytes
-/// were used, all of them unless tmux control mode started (`true`).
-fn process_output(shared: &Shared, mut output: &[u8], replies: Option<&Input>) -> (usize, bool) {
+/// Replies (query answers) go to `replies`, or nowhere without it, and changed modes to
+/// `reporter`. Returns how many bytes were used, all of them unless tmux control mode
+/// started (`true`).
+fn process_output(
+    shared: &Shared,
+    mut output: &[u8],
+    replies: Option<&Input>,
+    mut reporter: Option<&mut ModeReporter>,
+) -> (usize, bool) {
     let total = output.len();
     let mut prepared = None;
     loop {
-        let (used, reply, events, render, stop) = {
+        let (used, reply, events, render, stop, modes) = {
             let mut vt = shared.vt.lock();
             if let Some(prepared) = prepared.take() {
                 vt.place_image(prepared);
@@ -2914,13 +2951,24 @@ fn process_output(shared: &Shared, mut output: &[u8], replies: Option<&Input>) -
             shared.triggers.output(&output[..used]);
             // Also under it: a frame never sees a hold whose start is not recorded.
             let render = shared.update_hold(vt.render_held());
-            (used, vt.take_replies(), vt.take_events(), render, stop)
+            let modes = reporter.is_some().then(|| vt.modes());
+            (
+                used,
+                vt.take_replies(),
+                vt.take_events(),
+                render,
+                stop,
+                modes,
+            )
         };
         output = &output[used..];
         if let Some(replies) = replies
             && !reply.is_empty()
         {
             replies.send(reply);
+        }
+        if let (Some(reporter), Some(modes)) = (reporter.as_deref_mut(), modes) {
+            reporter.report(modes);
         }
         shared.vt_events(events);
         if render {
@@ -3349,18 +3397,18 @@ mod tests {
             shared.frame_held(true),
             "held before the start of the hold is recorded"
         );
-        process_output(&shared, b"\x1b[?2026h\x1b[2J\x1b[Hhalf", None);
+        process_output(&shared, b"\x1b[?2026h\x1b[2J\x1b[Hhalf", None, None);
         assert!(shared.frame_held(shared.vt.lock().render_held()));
         // As a frame that found the hold leaves it.
         shared.render_dirty.store(false, Ordering::SeqCst);
         shared.dirty_notified.store(false, Ordering::SeqCst);
-        process_output(&shared, b" done\x1b[?2026l", None);
+        process_output(&shared, b" done\x1b[?2026l", None, None);
         assert!(!shared.frame_held(shared.vt.lock().render_held()));
         assert!(
             shared.render_dirty.load(Ordering::SeqCst),
             "the finished repaint is drawn"
         );
-        process_output(&shared, b"\x1b[?2026h", None);
+        process_output(&shared, b"\x1b[?2026h", None, None);
         *shared.hold_since.lock() = Some(Instant::now() - RENDER_HOLD_TIMEOUT);
         assert!(
             !shared.frame_held(true),

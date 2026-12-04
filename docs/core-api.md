@@ -919,7 +919,9 @@ if let Some(program) = Workspace::find_process_daemon() {
   Other panes start a new shell as before. Sessions of the daemon that no saved pane names
   (the app crashed, or the saved session was lost) are shown as new tabs: nothing runs on
   unseen. After a crash there is no snapshot, and a snapshot from another engine version
-  does not decode. Then the program gets a size change and back (SIGWINCH) to repaint.
+  does not decode. Then the screen and the modes of the program come back from the last
+  report of the app to the daemon (`child.report_modes`), but not the contents: the
+  program gets a size change and back (SIGWINCH) to repaint.
 - With `processes` off (or `enabled` off), sessions a previous run left in the daemon are
   hung up at launch.
 - `quit` asks (`ConfirmClose`) only about the programs that quitting ends, so with every
@@ -1850,12 +1852,14 @@ the persistent daemon `kukka-ptyd` for a private state directory (starting it wh
 runs), and `daemon.spawn(&Command, PtySize)` returns the same `Pty`, whose master descriptor
 came over the daemon's socket. The program gets the caller's environment, not the
 daemon's. `child.session()` is its `SessionId`; `child.stop_reading()` and
-`child.detach(snapshot)` leave it running without a client, `daemon.attach(id)` returns
-`Attached { pty, snapshot, size, truncated }` with a reader that yields what was written
-meanwhile first, `daemon.sessions()` lists what nobody is attached to, `daemon.hangup(id)`
-ends such a session and `daemon.end_sessions()` hangs up everything this connection is
-attached to (a connection that just closes leaves its sessions running). The protocol
-(`remote.rs`) is shared with the Flatpak host agent; see
+`child.detach(snapshot)` leave it running without a client,
+`child.report_modes(sequences)` gives the daemon the modes of the terminal for an attach
+after a crash (the core sends them when they change), `daemon.attach(id)` returns
+`Attached { pty, snapshot, size, truncated, modes }` with a reader that yields what was
+written meanwhile first, `daemon.sessions()` lists what nobody is attached to,
+`daemon.hangup(id)` ends such a session and `daemon.end_sessions()` hangs up everything
+this connection is attached to (a connection that just closes leaves its sessions
+running). The protocol (`remote.rs`) is shared with the Flatpak host agent; see
 [architecture](architecture.md#the-pty-daemon). On Windows every `Daemon` call fails or
 returns nothing.
 

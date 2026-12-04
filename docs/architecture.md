@@ -116,8 +116,21 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
   screen and modes again, so the restored terminal keeps them (`Vt::resume`; a new program
   below old contents gets `Vt::restore`, which sets them back to the defaults). After a
   crash there is no snapshot, and a snapshot from another engine version does not decode:
-  the app attaches anyway, shows the buffered output and changes the terminal's size and
-  back, so full-screen programs repaint (SIGWINCH).
+  the app attaches anyway, gives the terminal the modes of the program (next item), shows
+  the buffered output and changes the terminal's size and back, so full-screen programs
+  repaint (SIGWINCH).
+- **Modes for a crash.** While the app is attached, it tells the daemon the modes of each
+  terminal when they change (`Modes`, not answered): the alternate screen, the DEC modes
+  of a fixed list (mouse reporting, bracketed paste, focus reports, cursor keys, autowrap
+  and others) and the kitty keyboard flags, as escape sequences (`Vt::modes`,
+  `Modes::to_sequences`). The core compares them after each piece of output that it parses
+  and sends a report only for a change, about two for each shell command. The daemon keeps
+  the last report for the life of the session and gives it back on attach. When no
+  snapshot decodes, the app gives the report to the new terminal before the buffered
+  output (`Vt::apply_modes`): a full-screen program comes back on the alternate screen,
+  with no timestamp column, and its mouse and keys work. Its contents come back only when
+  it repaints. The daemon does not parse the output itself: that needs a VT parser in the
+  daemon and reads every byte two times.
 - **What ends a program.** Closing its pane, tab or window (a hang-up, as always; on Linux
   the close button of the last window is a quit, as the app ends with it),
   `quit_and_end_programs`, a quit for the panes that are not saved (the hotkey window,
@@ -142,7 +155,10 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
   failure, an unknown reply dropped) and extra fields (1.1 added `FindProgram`, the
   Flatpak's check of a command on the host; a 1.0 agent fails it, and the check says that
   it did not run. 1.2 added `PathKind`, which tells the Flatpak if a path of the host is a
-  file, a folder or missing (ADR 0021); an older agent fails it, and paths are not links).
+  file, a folder or missing (ADR 0021); an older agent fails it, and paths are not links.
+  1.3 added `Modes` and the modes in the attach reply; an older daemon fails the report,
+  which nobody waits for, and its attach reply has no modes, so after a crash the app shows
+  a full-screen program on the primary screen, as before).
   An incompatible change bumps the
   major version, which is in the socket's name: the old daemon is then simply not found, a
   new one starts next to it, and the old one's programs keep running unseen until they end

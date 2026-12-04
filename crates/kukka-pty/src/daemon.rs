@@ -63,6 +63,9 @@ pub struct Attached {
     pub size: PtySize,
     /// More was written meanwhile than the daemon keeps: the oldest of it is missing.
     pub truncated: bool,
+    /// The last modes that a client reported ([`crate::Child::report_modes`]), for a
+    /// terminal without a snapshot. `None` from a daemon of an older version.
+    pub modes: Option<Vec<u8>>,
 }
 
 impl Daemon {
@@ -137,6 +140,7 @@ impl Daemon {
             snapshot: parts.snapshot,
             size: parts.size,
             truncated: parts.truncated,
+            modes: parts.modes,
         })
     }
 

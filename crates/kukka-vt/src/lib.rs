@@ -20,6 +20,7 @@ mod images;
 mod input;
 mod keycode;
 mod line_times;
+mod modes;
 mod osc;
 mod render;
 mod search;
@@ -52,6 +53,7 @@ pub use images::{DEFAULT_IMAGE_MEMORY, InlineImage, PreparedImage, decode_pictur
 pub use input::{KeyAction, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, OptionAsAlt};
 pub use keycode::KeyCode;
 pub use kukka_frame::Rgb;
+pub use modes::Modes;
 pub use render::{
     CellFlags, CursorState, Dirty, FrameImages, Highlight, PendingRender, RenderFrame, RenderView,
     RowPrompt, RowView, TriggerHighlight, VtCell, VtColor,
