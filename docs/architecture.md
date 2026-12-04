@@ -158,7 +158,9 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
   file, a folder or missing (ADR 0021); an older agent fails it, and paths are not links.
   1.3 added `Modes` and the modes in the attach reply; an older daemon fails the report,
   which nobody waits for, and its attach reply has no modes, so after a crash the app shows
-  a full-screen program on the primary screen, as before).
+  a full-screen program on the primary screen, as before. 1.4 added `ListDir`, which lists a
+  folder of the host for Insert Path in the Flatpak, on a thread of the agent as `PathKind`
+  is; an older agent fails it, and the list says that it needs a newer host agent).
   An incompatible change bumps the
   major version, which is in the socket's name: the old daemon is then simply not found, a
   new one starts next to it, and the old one's programs keep running unseen until they end

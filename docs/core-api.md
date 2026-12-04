@@ -1998,8 +1998,13 @@ Result<PathBuf, ProgramError>` gives the same answer without a spawn (Windows: a
 `CreateProcessW` looks, `.exe` added, `PATHEXT` for the file types; in Flatpak the host
 agent's `FindProgram` request). `path_kind(&Path) -> io::Result<PathKind>` tells what the
 programs in the terminals see at a path: `Missing`, `File` or `Folder` (in Flatpak the host
-agent's `PathKind` request, with a limit of 100 ms). `spawn_on_host(argv, failed)` starts a
-program outside the terminal: in Flatpak with `flatpak-spawn --host`, elsewhere as
+agent's `PathKind` request, with a limit of 100 ms). `list_dir(&Path) ->
+io::Result<Vec<(OsString, PathKind)>>` gives the names in a folder as those programs see
+it, each with its `PathKind` at the end of its links (`Missing` for a link to nothing), in
+the order of the file system and `MAX_LIST_ENTRIES` (100 000) at most; in Flatpak the host
+agent's `ListDir` request (`ErrorKind::Unsupported` from an agent before protocol 1.4). It
+waits for the disk and the agent with no limit: call it on a worker thread.
+`spawn_on_host(argv, failed)` starts a program outside the terminal: in Flatpak with `flatpak-spawn --host`, elsewhere as
 `spawn_detached` does. `failed` gets the reason, on another thread, when the program ends with an
 error in the first 3 s (not on Windows, where the exit status does not tell). The environment gets
 `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=kukka` and

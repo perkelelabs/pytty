@@ -87,6 +87,11 @@ pub(crate) fn path_kind(path: &Path) -> Option<io::Result<PathKind>> {
     Some(agent.as_ref()?.path_kind(path, PATH_TIMEOUT))
 }
 
+/// Starts the agent when it does not run: call it on a worker thread.
+pub(crate) fn list_dir(path: &Path) -> Option<io::Result<Vec<(OsString, PathKind)>>> {
+    agent().map(|client| client.list_dir(path))
+}
+
 /// Starts `argv` on the host. `flatpak-spawn` itself starts, and ends with an error when the
 /// program cannot: `failed` then gets the reason.
 pub(crate) fn spawn_on_host(

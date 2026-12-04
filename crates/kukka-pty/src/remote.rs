@@ -49,8 +49,11 @@ use crate::{
 /// not found.
 pub(crate) const PROTOCOL_MAJOR: u16 = 1;
 /// Bumped when messages are added. 1: [`Request::FindProgram`]. 2: [`Request::PathKind`].
-/// 3: [`Request::Modes`] and the modes of [`Reply::Attached`].
-pub(crate) const PROTOCOL_MINOR: u16 = 3;
+/// 3: [`Request::Modes`] and the modes of [`Reply::Attached`]. 4: [`Request::ListDir`].
+pub(crate) const PROTOCOL_MINOR: u16 = 4;
+
+/// What an agent answers to a request of a newer minor version ([`Reply::Failed`]).
+const UNKNOWN_REQUEST: &str = "unknown request";
 
 /// How long to wait for the agent's answer to the hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(3);
@@ -58,8 +61,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_FRAME: usize = 512 << 20;
 /// Output kept per session while no client is attached; older output is dropped.
 pub(crate) const DETACHED_OUTPUT: usize = 4 << 20;
-/// Path lookups of an agent that can run at one time. A lookup on a disk that hangs keeps
-/// its thread.
+/// Path lookups and folder lists of an agent that can run at one time. A lookup on a disk
+/// that hangs keeps its thread.
 const MAX_PATH_LOOKUPS: usize = 8;
 /// How often a client whose agent died looks whether a child is still there.
 const ORPHAN_POLL: Duration = Duration::from_millis(500);
@@ -370,6 +373,12 @@ pub(crate) enum Request {
         id: u64,
         modes: Vec<u8>,
     },
+    /// The entries of the folder at an absolute path (`crate::list_dir`). The answer can come
+    /// after the answers to later requests.
+    ListDir {
+        req: u64,
+        path: Vec<u8>,
+    },
     /// A request of a newer minor version.
     Unknown {
         req: u64,
@@ -441,6 +450,11 @@ pub(crate) enum Reply {
     PathKind {
         req: u64,
         kind: PathKind,
+    },
+    /// Each name in the folder and what it is.
+    ListDir {
+        req: u64,
+        entries: Vec<(Vec<u8>, PathKind)>,
     },
     /// A message of a newer minor version.
     Unknown,
@@ -688,6 +702,11 @@ impl Request {
                 e.u64(*id).bytes(modes);
                 e
             }
+            Request::ListDir { req, path } => {
+                let mut e = Encoder::message(14, *req);
+                e.bytes(path);
+                e
+            }
             Request::Unknown { req } => Encoder::message(0, *req),
         };
         e.frame()
@@ -730,6 +749,10 @@ impl Request {
                 req,
                 id: d.u64()?,
                 modes: d.bytes()?,
+            },
+            14 => Request::ListDir {
+                req,
+                path: d.bytes()?,
             },
             _ => Request::Unknown { req },
         })
@@ -817,6 +840,14 @@ impl Reply {
                 e.path_kind(*kind);
                 e
             }
+            Reply::ListDir { req, entries } => {
+                let mut e = Encoder::message(13, *req);
+                e.u32(entries.len() as u32);
+                for (name, kind) in entries {
+                    e.bytes(name).path_kind(*kind);
+                }
+                e
+            }
             Reply::Unknown => Encoder::message(0, 0),
         };
         e.frame()
@@ -885,6 +916,12 @@ impl Reply {
                 req,
                 kind: d.path_kind()?,
             },
+            13 => Reply::ListDir {
+                req,
+                entries: (0..d.u32()?)
+                    .map(|_| Ok((d.bytes()?, d.path_kind()?)))
+                    .collect::<io::Result<_>>()?,
+            },
             _ => Reply::Unknown,
         })
     }
@@ -903,7 +940,8 @@ impl Reply {
             | Reply::Done { req }
             | Reply::Sessions { req, .. }
             | Reply::Program { req, .. }
-            | Reply::PathKind { req, .. } => Some(*req),
+            | Reply::PathKind { req, .. }
+            | Reply::ListDir { req, .. } => Some(*req),
         }
     }
 
@@ -1269,6 +1307,25 @@ impl Client {
             // An agent of an older minor version does not know the request.
             (Reply::Failed { message, .. }, _) => Err(io::Error::other(message)),
             _ => Err(invalid("unexpected reply to path kind")),
+        }
+    }
+
+    /// The entries of the folder at `path` as the agent sees them ([`crate::list_dir`]).
+    /// Waits as long as the agent's disk takes.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn list_dir(&self, path: &Path) -> io::Result<Vec<(OsString, PathKind)>> {
+        let path = path.as_os_str().as_bytes().to_vec();
+        match self.call(|req| Request::ListDir { req, path })? {
+            (Reply::ListDir { entries, .. }, _) => Ok(entries
+                .into_iter()
+                .map(|(name, kind)| (OsString::from_vec(name), kind))
+                .collect()),
+            // An agent of an older minor version does not know the request.
+            (Reply::Failed { message, .. }, _) if message == UNKNOWN_REQUEST => Err(
+                io::Error::new(io::ErrorKind::Unsupported, "the agent cannot list folders"),
+            ),
+            (Reply::Failed { message, .. }, _) => Err(io::Error::other(message)),
+            _ => Err(invalid("unexpected reply to list dir")),
         }
     }
 
@@ -1710,7 +1767,25 @@ impl Server {
                     .map(|path| path.into_os_string().into_vec());
                 connection.reply(&Reply::Program { req, found }, None)
             }
-            Request::PathKind { req, path } => self.look_at_path(connection, req, path),
+            Request::PathKind { req, path } => self.look_at_path(connection, req, move |server| {
+                let kind = (server.path_kind)(Path::new(OsStr::from_bytes(&path)));
+                Reply::PathKind { req, kind }
+            }),
+            Request::ListDir { req, path } => self.look_at_path(connection, req, move |_| {
+                match crate::list_dir_local(Path::new(OsStr::from_bytes(&path))) {
+                    Ok(entries) => {
+                        let entries = entries
+                            .into_iter()
+                            .map(|(name, kind)| (name.into_vec(), kind))
+                            .collect();
+                        Reply::ListDir { req, entries }
+                    }
+                    Err(err) => Reply::Failed {
+                        req,
+                        message: err.to_string(),
+                    },
+                }
+            }),
             Request::Foreground { req, id } => {
                 let process = session(id)
                     .and_then(|e| e.master.foreground_process(&e.child))
@@ -1807,17 +1882,17 @@ impl Server {
                 }
                 connection.reply(&Reply::Done { req }, None)
             }
-            Request::Unknown { req } => connection.fail(req, "unknown request"),
+            Request::Unknown { req } => connection.fail(req, UNKNOWN_REQUEST),
         }
     }
 
-    /// Answers [`Request::PathKind`] on a thread: a slow disk must not delay the other
-    /// requests of the client.
+    /// Answers [`Request::PathKind`] or [`Request::ListDir`] with `answer` on a thread: a slow
+    /// disk must not delay the other requests of the client.
     fn look_at_path(
         self: &Arc<Self>,
         connection: &Arc<Connection>,
         req: u64,
-        path: Vec<u8>,
+        answer: impl FnOnce(&Server) -> Reply + Send + 'static,
     ) -> io::Result<()> {
         if self.path_lookups.fetch_add(1, Ordering::SeqCst) >= MAX_PATH_LOOKUPS {
             self.path_lookups.fetch_sub(1, Ordering::SeqCst);
@@ -1827,9 +1902,9 @@ impl Server {
         let spawned = std::thread::Builder::new()
             .name("kukka-pty-path".into())
             .spawn(move || {
-                let kind = (server.path_kind)(Path::new(OsStr::from_bytes(&path)));
+                let reply = answer(&server);
                 server.path_lookups.fetch_sub(1, Ordering::SeqCst);
-                let _ = client.reply(&Reply::PathKind { req, kind }, None);
+                let _ = client.reply(&reply, None);
             });
         match spawned {
             Ok(_) => Ok(()),
@@ -2040,6 +2115,10 @@ mod tests {
                 id: 7,
                 modes: b"\x1b[?1049h".to_vec(),
             },
+            Request::ListDir {
+                req: 11,
+                path: b"/home/u/a b".to_vec(),
+            },
         ] {
             let frame = request.encode();
             assert_eq!(Request::decode(&frame[4..]).unwrap(), request);
@@ -2129,7 +2208,21 @@ mod tests {
         .chain(
             [PathKind::Missing, PathKind::File, PathKind::Folder]
                 .map(|kind| Reply::PathKind { req: 10, kind }),
-        ) {
+        )
+        .chain([
+            Reply::ListDir {
+                req: 11,
+                entries: vec![
+                    (b"a file".to_vec(), PathKind::File),
+                    (b"src".to_vec(), PathKind::Folder),
+                    (b"\xff\x01".to_vec(), PathKind::Missing),
+                ],
+            },
+            Reply::ListDir {
+                req: 12,
+                entries: Vec::new(),
+            },
+        ]) {
             let frame = reply.encode();
             assert_eq!(Reply::decode(&frame[4..]).unwrap(), reply);
         }
@@ -2269,6 +2362,89 @@ mod tests {
         assert_eq!(kind("no such file"), PathKind::Missing);
         assert_eq!(kind("a file/below"), PathKind::Missing);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The agent lists a folder of its own file system: names that a shell must quote, links
+    /// to folders as folders, a link to nothing as missing.
+    #[test]
+    fn the_agent_lists_a_folder() {
+        let (_server, client) = pair(false);
+        let dir = std::env::temp_dir().join(format!("kukka-list-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a folder")).unwrap();
+        for name in ["it's $x", "line\nbreak", ".hidden"] {
+            std::fs::write(dir.join(name), "").unwrap();
+        }
+        std::os::unix::fs::symlink(dir.join("a folder"), dir.join("folder link")).unwrap();
+        std::os::unix::fs::symlink("gone", dir.join("dangling")).unwrap();
+        let mut entries = client.list_dir(&dir).unwrap();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        let names = |list: &[(&str, PathKind)]| -> Vec<(OsString, PathKind)> {
+            list.iter().map(|(n, k)| (OsString::from(n), *k)).collect()
+        };
+        assert_eq!(
+            entries,
+            names(&[
+                (".hidden", PathKind::File),
+                ("a folder", PathKind::Folder),
+                ("dangling", PathKind::Missing),
+                ("folder link", PathKind::Folder),
+                ("it's $x", PathKind::File),
+                ("line\nbreak", PathKind::File),
+            ])
+        );
+        assert_eq!(client.list_dir(&dir.join("a folder")).unwrap(), []);
+        let missing = client.list_dir(&dir.join("no such folder")).unwrap_err();
+        assert!(missing.to_string().contains("No such file"), "{missing}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An agent of a minor version before a request (here: a tag that no version knows)
+    /// answers it with a failure and serves the next request.
+    #[test]
+    fn an_agent_fails_a_request_of_a_newer_version_and_goes_on() {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let server = Server::new(false, None, || {});
+        server.accept(theirs).unwrap();
+        let mut receiver = Receiver::new(ours.try_clone().unwrap());
+        let mut ask = |frame: &[u8]| {
+            send_frame(&ours, frame, None).unwrap();
+            Reply::decode(&receiver.next().unwrap().unwrap()).unwrap()
+        };
+        let hello = Request::Hello {
+            req: 1,
+            major: PROTOCOL_MAJOR,
+            minor: PROTOCOL_MINOR,
+        };
+        assert!(matches!(ask(&hello.encode()), Reply::Hello { req: 1, .. }));
+        let mut newer = Encoder::message(255, 2);
+        newer.bytes(b"/home/u");
+        assert_eq!(
+            ask(&newer.frame()),
+            Reply::Failed {
+                req: 2,
+                message: "unknown request".into()
+            }
+        );
+        assert!(matches!(
+            ask(&Request::DefaultShell { req: 3 }.encode()),
+            Reply::DefaultShell { req: 3, .. }
+        ));
+    }
+
+    /// The client of an agent without [`Request::ListDir`] (minor version 3 or before) gets
+    /// its failure as an `Unsupported` error.
+    #[test]
+    fn an_agent_without_the_list_request_gives_an_error() {
+        let client = client_of(|request| match request {
+            Request::ListDir { req, .. } => Reply::Failed {
+                req,
+                message: "unknown request".into(),
+            },
+            request => panic!("{request:?}"),
+        });
+        let error = client.list_dir(Path::new("/home")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported, "{error}");
     }
 
     /// Like [`pair`], with an agent whose file system answers through `lookup`.

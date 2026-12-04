@@ -346,6 +346,38 @@ pub fn path_kind(path: &Path) -> io::Result<PathKind> {
     Ok(PathKind::local(path))
 }
 
+/// Entries that [`list_dir`] gives at most: a larger folder is cut, in the order of the
+/// file system.
+// ponytail: a cap, not paging; a folder with more entries lists only some of them.
+pub const MAX_LIST_ENTRIES: usize = 100_000;
+
+/// The names in the folder at `path` (absolute) and what each is at the end of its symbolic
+/// links ([`PathKind::Missing`] for a link to nothing), as the programs in the terminals see
+/// them: inside a Flatpak sandbox the host agent reads the folder. In the order of the file
+/// system, [`MAX_LIST_ENTRIES`] at most, without `.` and `..`. It waits for the disk (and the
+/// agent) as long as they take: call it on a worker thread.
+pub fn list_dir(path: &Path) -> io::Result<Vec<(OsString, PathKind)>> {
+    #[cfg(target_os = "linux")]
+    if let Some(list) = flatpak::list_dir(path) {
+        return list;
+    }
+    list_dir_local(path)
+}
+
+/// [`list_dir`] as this process sees the folder.
+pub(crate) fn list_dir_local(path: &Path) -> io::Result<Vec<(OsString, PathKind)>> {
+    let kind = |entry: &std::fs::DirEntry| match entry.file_type() {
+        Ok(kind) if kind.is_dir() => PathKind::Folder,
+        Ok(kind) if !kind.is_symlink() => PathKind::File,
+        _ => PathKind::local(&entry.path()),
+    };
+    Ok(std::fs::read_dir(path)?
+        .filter_map(Result::ok)
+        .take(MAX_LIST_ENTRIES)
+        .map(|entry| (entry.file_name(), kind(&entry)))
+        .collect())
+}
+
 /// Why a program cannot start. `Display` completes "the program ...".
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProgramError {
