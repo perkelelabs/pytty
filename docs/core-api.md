@@ -1438,7 +1438,8 @@ the values of the config. The order:
 
 1. The options that have each word of the query in the title (frizbee; space-separated
    words must all match; `'exact`, `^prefix`, `suffix$`, `!not`).
-2. The options that have each word in the title, the section title or the key.
+2. The options that have each word in the title, the section title, the key or a search
+   keyword.
 3. The options that have each word in one of these or in the help text.
 4. The options whose title matches as `palette_items` matches titles (fuzzy: the letters
    of each word in their order).
@@ -1455,9 +1456,14 @@ the end of the title, the key or the help text (the last text of the step). `!no
 removes options: it works only together with a positive word, and a query of only `!` words
 gives nothing. Case never matters, also not for the score: the query and the texts are
 matched in lower case, so "Scroll" finds what "scroll" finds and "link" ranks "Open Links"
-(a word start) above "Blinking cursor". Equal matches keep the schema order. `matched` holds
+(a word start) above "Blinking cursor". The search keywords (`KEYWORDS` in
+`crates/kukka-core/src/config/search.rs`) are words that users type for an option or a
+section and that its texts do not have: "transparency" and "transparent" find Opacity,
+"spacing" Line height, "margins" Padding, "quake" and "dropdown" the Hotkey Window options,
+"colors" and "colours" the Theme options. A word finds a keyword that contains it, so
+"color" finds "colors". Equal matches keep the schema order. `matched` holds
 the character indices of `title` to embolden; it is empty when only the section title, the
-key or the help text has the words. An empty query gives every
+key, a keyword or the help text has the words. An empty query gives every
 option that the search can find, in schema order. "scroll" finds `terminal.scrollback_mb`,
 then `restore.contents`, `restore.processes` and `restore.skip`, whose help texts have the
 word.

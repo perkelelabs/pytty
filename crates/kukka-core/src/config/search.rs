@@ -16,7 +16,7 @@ pub struct OptionMatch {
     pub section_title: &'static str,
     pub title: &'static str,
     /// Character indices of `title` that matched the query, ascending (to embolden). Empty
-    /// when the words are only in the section title, the key or the help text.
+    /// when the words are only in the section title, the key, a keyword or the help text.
     pub matched: Vec<u32>,
 }
 
@@ -25,7 +25,8 @@ impl Config {
     ///
     /// 1. The options that have each word of the query in the title (space-separated words
     ///    must all match; `'exact`, `^prefix`, `suffix$`, `!not`).
-    /// 2. The options that have each word in the title, the section title or the key.
+    /// 2. The options that have each word in the title, the section title, the key or a
+    ///    search keyword ([`KEYWORDS`]: "transparency" for Opacity).
     /// 3. The options that have each word in one of these or in the help text.
     /// 4. The options whose title matches as in the command palette (fuzzy: the letters of
     ///    each word in their order). They come after the others, because such a match is
@@ -48,9 +49,20 @@ impl Config {
     pub fn search_options(&self, query: &str) -> Vec<OptionMatch> {
         let options: Vec<ConfigOption> = self.options().into_iter().filter(is_searched).collect();
         let titles: Vec<&str> = options.iter().map(|o| o.title).collect();
+        // The key comes last, so that `$` anchors on its end.
         let names: Vec<String> = options
             .iter()
-            .map(|o| format!("{}\n{}", o.section_title, o.key))
+            .map(|o| {
+                let mut names = vec![o.section_title];
+                names.extend(
+                    KEYWORDS
+                        .iter()
+                        .filter(|(name, _)| *name == o.key || *name == o.section)
+                        .map(|(_, words)| *words),
+                );
+                names.push(&o.key);
+                names.join("\n")
+            })
             .collect();
         let texts: Vec<Vec<&str>> = options
             .iter()
@@ -72,6 +84,20 @@ impl Config {
             .collect()
     }
 }
+
+/// Search keywords: words that users type for an option, or for each option of a section,
+/// that its title, section title, key and help text do not have. The first field is the
+/// key or the section. They rank as the key. A word of a query finds a keyword that
+/// contains it: "color" finds "colors".
+const KEYWORDS: &[(&str, &str)] = &[
+    ("window.opacity", "transparency transparent"),
+    ("window.padding", "margins"),
+    ("font.line_height", "spacing"),
+    ("hotkey", "quake dropdown"),
+    // Appearance and the colour schemes: the colours of the terminal. The colour overrides
+    // have no row (`is_searched`).
+    ("theme", "colors colours"),
+];
 
 /// Whether a settings window has a row or a page for `option`.
 fn is_searched(option: &ConfigOption) -> bool {
@@ -103,7 +129,18 @@ mod tests {
             "[terminal]\nscrollback_mb = 512\n[font]\nsize = 18.0\n[restore]\ncontents = true\n",
         )
         .unwrap();
-        let expected: [(&str, &[&str]); 7] = [
+        let hotkey: &[&str] = &[
+            "hotkey.shortcut",
+            "hotkey.position",
+            "hotkey.screen",
+            "hotkey.height",
+            "hotkey.width",
+            "hotkey.animation_ms",
+            "hotkey.hide_on_focus_loss",
+            "hotkey.all_workspaces",
+            "hotkey.profile",
+        ];
+        let expected: [(&str, &[&str]); 14] = [
             (
                 "scroll",
                 &[
@@ -143,6 +180,24 @@ mod tests {
                     "links.editor_in_terminal",
                     "links.rules",
                     "terminal.close_on_exit",
+                ],
+            ),
+            // Search keywords rank as the key: before the help texts.
+            ("transparency", &["window.opacity"]),
+            ("transparent", &["window.opacity"]),
+            ("line spacing", &["font.line_height"]),
+            ("margin", &["window.padding"]),
+            // No typo-tolerant match ("Bell requests attention" before the keyword).
+            ("quake", hotkey),
+            ("dropdown", hotkey),
+            (
+                "color",
+                &[
+                    "theme.appearance",
+                    "theme.dark",
+                    "theme.light",
+                    "terminal.cursor_guide",
+                    "badge.opacity",
                 ],
             ),
         ];
@@ -189,6 +244,15 @@ mod tests {
         assert_eq!(keys(&config, "hotkey window height")[0], "hotkey.height");
         let found = config.search_options("font size");
         assert_eq!(found[0].matched, [0, 1, 2, 3], "bolds \"Size\"");
+    }
+
+    #[test]
+    fn each_keyword_is_for_an_option_that_the_search_finds() {
+        let all = Config::default().search_options("");
+        for (name, _) in super::KEYWORDS {
+            let found = all.iter().any(|o| o.key == *name || o.section == *name);
+            assert!(found, "{name} is no searched option or section");
+        }
     }
 
     #[test]
