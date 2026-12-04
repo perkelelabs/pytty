@@ -36,15 +36,16 @@ kukka set-config theme.dark dracula
 kukka set-config window.opacity --reset
 ```
 
-To find a setting on Linux and Windows, type in the search field of the settings window (on
-macOS not yet). Each word must match, and case does not matter. The settings come first:
+To find a setting, type in the search field of the settings window. Each word must match,
+and case does not matter. The settings come first:
 those whose name has your words, then those whose section, key in the file
 (`terminal.scrollback_mb`) or search keyword has them ("transparency" finds Opacity,
 "quake" the hotkey window settings), then those whose help text has them, last the names
 that have the letters of your words in their order. "scroll" gives Scrollback first, then
 three session restore settings whose help mentions the scrollback. After the settings come
-the pages whose name has each word: "appearance" gives the Appearance setting, then the
-Appearance page.
+the pages whose name has each word: "keyboard" gives the Keyboard Shortcuts page, and on
+Linux "appearance" gives the Appearance setting, then the Appearance page. The same words
+give the same settings in the same order on macOS, Windows and Linux.
 
 On Linux, the magnifying glass at the top of Preferences or Ctrl+F opens the search. Its
 list also has the keyboard shortcuts, after the settings and before the pages, by the name
@@ -55,8 +56,15 @@ Extension group. A click on a result shows its page with the focus on the row.
 On Windows, the search field "Find a setting" is above the list of pages. Enter shows the
 first result, Escape empties the field, and **Show setting** shows the page of the setting
 with the focus on its control. The Keyboard Shortcuts page has a search field of its own,
-"Find a shortcut", which lists the shortcuts in the same order as the Linux search. On
-macOS, the search field of the Keyboard Shortcuts page finds the shortcuts by name.
+"Find a shortcut", which lists the shortcuts in the same order as the Linux search.
+
+On macOS, the search field is at the top of the sidebar of Settings, as in System Settings:
+while it has text, the results take the place of the pages, and the matched letters of a
+setting's name are bold. A click on a result shows its page at the setting. Down arrow or
+Return goes to the first result, Up on the first result goes back to the field, and Escape
+empties the field. The Keyboard Shortcuts page
+has a search field of its own, which lists the shortcuts in the same order as the Linux
+search.
 
 New panes start your login shell. To start another program, set the command. On Linux, in
 Preferences > Terminal > Command, "Path to command" is the program, for example
