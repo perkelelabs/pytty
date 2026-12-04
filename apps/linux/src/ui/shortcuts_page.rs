@@ -141,18 +141,26 @@ impl ShortcutsPage {
         widget
     }
 
-    /// Rows for search: action title, group title, row.
-    pub fn search_rows(&self) -> Vec<(String, String, gtk::Widget)> {
+    /// Rows for search: action, action title, group title, row.
+    pub fn search_rows(&self) -> Vec<(Action, String, String, gtk::Widget)> {
         self.rows
             .iter()
-            .map(|r| {
+            .filter_map(|r| {
+                let Target::Action(action) = r.target else {
+                    return None;
+                };
                 let group = r
                     .row
                     .ancestor(adw::PreferencesGroup::static_type())
                     .and_downcast::<adw::PreferencesGroup>()
                     .map(|g| g.title().to_string())
                     .unwrap_or_default();
-                (r.row.title().to_string(), group, r.row.clone().upcast())
+                Some((
+                    action,
+                    r.row.title().to_string(),
+                    group,
+                    r.row.clone().upcast(),
+                ))
             })
             .collect()
     }

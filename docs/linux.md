@@ -172,7 +172,8 @@ AdwWindow "Preferences"                       one at a time; the action presents
         AdwToolbarView > GtkStack              the AdwViewStack, or the search results
           AdwPreferencesPage                   Problems (only while the config has problems),
                                                Appearance, Color Schemes, Terminal, Profiles,
-                                               Hotkey Window, Keyboard Shortcuts, Other
+                                               Triggers, Link Rules, Open Links, Hotkey Window,
+                                               Keyboard Shortcuts, Other
 ```
 
 Ctrl+F in Preferences opens the search, as the search button does, and puts the focus in
@@ -185,8 +186,23 @@ search gets text, a scheme or profile page that is open goes back to it. Escape 
 Preferences closes the search first (also when the focus is not in the search entry), then
 goes back from a scheme or profile page, then closes the window.
 
-Search in Preferences finds the option rows and the rows of the Keyboard Shortcuts page by
-title, page and section. A click on a result (`Prefs::reveal`) closes the search, shows the
+Search in Preferences (`search_results` in `preferences.rs`) lists three groups, in this
+order. First the option rows, in the order of the core search
+(`ws.config().search_options(query)`: title, then section title, key and search keywords,
+then help text, then fuzzy title; [core API](core-api.md#search-of-a-settings-window)),
+with the matched characters of the title in bold. Link Rules and Open Links are in this
+group: their rows are the options `links.rules` and `links.open`. Then the rows of the
+Keyboard Shortcuts page, in the order of `ws.search_shortcuts(query)` (title, then action
+id). Last, in sidebar order, the rows whose title has each word of the query that does not
+start with `!` (case ignored): a row for each page (subtitle "Page": "appearance" finds the
+Appearance page, "keyboard" Keyboard Shortcuts, "trigger" Triggers), New Profile, the
+fields of a profile, Automatic switching and the GNOME Shell Extension group. A core result
+that has no row in the window, or whose row is hidden, is left out; Import Settings has no
+row on Linux. The subtitle "Page › Section" of a result is not searched: the page row stands
+for the page. `just linux screenshot prefs-search` checks for the queries of the core test
+that the option rows come in the order of the core search.
+
+A click on a result (`Prefs::reveal`) closes the search, shows the
 page of the row and gives the focus to the row, and the page scrolls to the focus row. The
 scroll uses the position of the row, which the page gets in its layout: a page that was
 never shown in this window has no position yet, and a hidden page keeps its old positions
@@ -1832,6 +1848,9 @@ scripts/linux.sh screenshot scroll-glide     # a glide reaches the top and the b
                                              # scrollback; prints "scroll-glide-check <name>: ok|FAIL"
 scripts/linux.sh screenshot prefs "" light   # preferences window: Appearance, Color Schemes, Nord, narrow
                                              # (build/linux/prefs-*-preferences.png)
+scripts/linux.sh screenshot prefs-search     # search of the preferences: the option rows in
+                                             # the order of the core search, page rows; prints
+                                             # "prefs-search-check <name>: ok|FAIL"
 scripts/linux.sh screenshot config-error     # syntax error -> banner, old config stays
 COMPOSITOR=x11 scripts/linux.sh screenshot config-skip  # faulty entries skipped, the rest
                                              # applies; banner in each window and the quick

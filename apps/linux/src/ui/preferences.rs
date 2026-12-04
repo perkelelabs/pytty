@@ -19,7 +19,7 @@ use kukka_core::config::{
     load_color_schemes,
 };
 use kukka_core::frame_types::Rgb;
-use kukka_core::{Appearance, Config, ConfigError, Theme, Workspace};
+use kukka_core::{Action, Appearance, Config, ConfigError, Theme, Workspace};
 
 use super::app::{KukkaApplication, with_ws};
 use super::color_schemes::SchemesPage;
@@ -223,7 +223,8 @@ impl SchemeList {
     }
 }
 
-/// A row that search can find, and where it is.
+/// A row that search can find, and where it is: the row of an option, of a shortcut, a page
+/// or another row (`key` and `action` are `None`).
 struct SearchItem {
     title: String,
     subtitle: String,
@@ -231,6 +232,8 @@ struct SearchItem {
     row: gtk::Widget,
     /// The key of the option of the row, for a row of an option.
     key: Option<String>,
+    /// The action of a row of the Keyboard Shortcuts page.
+    action: Option<Action>,
 }
 
 pub struct Prefs {
@@ -258,6 +261,8 @@ pub struct Prefs {
     shortcuts: Rc<ShortcutsPage>,
     problems: ProblemsPage,
     search: Vec<SearchItem>,
+    /// The results that the search shows, by index into `search`.
+    found: Rc<RefCell<Vec<usize>>>,
     /// What the scheme lists show, to rebuild them only after a change.
     shown: RefCell<Option<Rc<SchemeList>>>,
     /// True while `set` applies an edit of the config: its refreshes keep the scheme files
@@ -298,7 +303,7 @@ impl Prefs {
             // Also while the Problems page, first in the sidebar, shows.
             stack.set_visible_child_name("appearance");
 
-            let (search_bar, search_entry, results) = search_widgets(weak.clone());
+            let (search_bar, search_entry, results, found) = search_widgets(weak.clone());
             let sidebar = adw::ViewSwitcherSidebar::builder().stack(&stack).build();
             let search_button = gtk::ToggleButton::builder()
                 .icon_name("system-search-symbolic")
@@ -517,6 +522,7 @@ impl Prefs {
                 shortcuts,
                 problems,
                 search,
+                found,
                 shown: RefCell::new(None),
                 config_only: Cell::new(false),
             }
@@ -890,7 +896,11 @@ fn add_pages(
                 page: name,
                 row,
                 key: Some(option.key.clone()),
+                action: None,
             });
+        }
+        if !groups.is_empty() {
+            add_page(stack, &mut search, &page, (name, title, icon));
         }
         // After the group "Window", which has the size of the windows.
         if name == "appearance" {
@@ -903,29 +913,31 @@ fn add_pages(
                     page: name,
                     row: group.clone().upcast(),
                     key: None,
+                    action: None,
                 });
             }
         }
         if name == "terminal" {
             page.add(&config_file_group());
         }
-        if !groups.is_empty() {
-            stack.add_titled_with_icon(&page, Some(name), title, icon);
-        }
         if name == "appearance" {
-            stack.add_titled_with_icon(
+            add_page(
+                stack,
+                &mut search,
                 &schemes_page.page,
-                Some("color-schemes"),
-                "Color Schemes",
-                "applications-graphics-symbolic",
+                (
+                    "color-schemes",
+                    "Color Schemes",
+                    "applications-graphics-symbolic",
+                ),
             );
         }
         if name == "terminal" {
-            stack.add_titled_with_icon(
+            add_page(
+                stack,
+                &mut search,
                 &profiles_page.page,
-                Some(PROFILES_PAGE),
-                "Profiles",
-                "system-users-symbolic",
+                (PROFILES_PAGE, "Profiles", "system-users-symbolic"),
             );
             for (title, subtitle, row) in profiles_page.search_rows() {
                 search.push(SearchItem {
@@ -934,21 +946,17 @@ fn add_pages(
                     page: PROFILES_PAGE,
                     row,
                     key: None,
+                    action: None,
                 });
             }
-            stack.add_titled_with_icon(
+            add_page(
+                stack,
+                &mut search,
                 &triggers.page(),
-                Some(TRIGGERS_PAGE),
-                "Triggers",
-                "system-run-symbolic",
+                (TRIGGERS_PAGE, "Triggers", "system-run-symbolic"),
             );
-            search.push(SearchItem {
-                title: "Triggers".to_owned(),
-                subtitle: "Triggers".to_owned(),
-                page: TRIGGERS_PAGE,
-                row: triggers.add.clone().upcast(),
-                key: None,
-            });
+            // Link Rules and Open Links are the rows of options (`links.rules`, `links.open`),
+            // which the core search finds.
             stack.add_titled_with_icon(
                 &link_rules.page(),
                 Some(LINK_RULES_PAGE),
@@ -961,6 +969,7 @@ fn add_pages(
                 page: LINK_RULES_PAGE,
                 row: link_rules.add.clone().upcast(),
                 key: Some("links.rules".to_owned()),
+                action: None,
             });
             stack.add_titled_with_icon(
                 &open_links.page(),
@@ -974,22 +983,28 @@ fn add_pages(
                 page: OPEN_LINKS_PAGE,
                 row: open_links.add.clone().upcast(),
                 key: Some("links.open".to_owned()),
+                action: None,
             });
         }
         if name == "hotkey" {
-            stack.add_titled_with_icon(
+            add_page(
+                stack,
+                &mut search,
                 &shortcuts.page,
-                Some(SHORTCUTS_PAGE),
-                "Keyboard Shortcuts",
-                "preferences-desktop-keyboard-shortcuts-symbolic",
+                (
+                    SHORTCUTS_PAGE,
+                    "Keyboard Shortcuts",
+                    "preferences-desktop-keyboard-shortcuts-symbolic",
+                ),
             );
-            for (title, group, row) in shortcuts.search_rows() {
+            for (action, title, group, row) in shortcuts.search_rows() {
                 search.push(SearchItem {
                     title,
                     subtitle: format!("Keyboard Shortcuts › {group}"),
                     page: SHORTCUTS_PAGE,
                     row,
                     key: None,
+                    action: Some(action),
                 });
             }
         }
@@ -1006,6 +1021,24 @@ fn add_pages(
     )
 }
 
+/// Adds `page` (stack name, title, icon) to the sidebar, and a search result that shows it.
+fn add_page(
+    stack: &adw::ViewStack,
+    search: &mut Vec<SearchItem>,
+    page: &impl IsA<gtk::Widget>,
+    (name, title, icon): (&'static str, &str, &str),
+) {
+    stack.add_titled_with_icon(page, Some(name), title, icon);
+    search.push(SearchItem {
+        title: title.to_owned(),
+        subtitle: "Page".to_owned(),
+        page: name,
+        row: page.clone().upcast(),
+        key: None,
+        action: None,
+    });
+}
+
 /// The open preferences window, for scripted checks (`ui/debug.rs`).
 pub fn debug_window() -> Option<adw::Window> {
     current().map(|prefs| prefs.window.clone())
@@ -1015,6 +1048,18 @@ pub fn debug_window() -> Option<adw::Window> {
 /// checks (see `ShortcutsPage::debug_click`).
 pub fn debug_shortcut_click(id: &str, what: &str) -> bool {
     current().is_some_and(|prefs| prefs.shortcuts.debug_click(id, what))
+}
+
+/// What the search of the open window shows, for scripted checks: the key of a row of an
+/// option, else the title.
+pub fn debug_results() -> Vec<String> {
+    current().map_or_else(Vec::new, |prefs| {
+        let items = prefs.found.borrow();
+        let items = items.iter().filter_map(|&i| prefs.search.get(i));
+        items
+            .map(|item| item.key.clone().unwrap_or_else(|| item.title.clone()))
+            .collect()
+    })
 }
 
 /// Shows a page or a scheme ([`Prefs::show`]) in the open window, for scripted checks.
@@ -1032,8 +1077,61 @@ pub fn show_profiles() {
     }
 }
 
-/// The search bar for the sidebar, its entry and the results page for the content side.
-fn search_widgets(prefs: Weak<Prefs>) -> (gtk::SearchBar, gtk::SearchEntry, gtk::Widget) {
+/// What the search of the window finds for `query`, by index into `items`, with the
+/// characters of the title to embolden. First the options in the order of the core
+/// (`Config::search_options`), then the shortcuts in its order (`Workspace::search_shortcuts`),
+/// then the pages and the other rows whose title has each word of the query that is not a
+/// `!not` word, in sidebar order. A hidden row is no result.
+fn search_results(items: &[SearchItem], query: &str) -> Vec<(usize, Vec<u32>)> {
+    if query.trim().is_empty() {
+        return Vec::new();
+    }
+    let (options, shortcuts) = with_ws(|ws| {
+        (
+            ws.config().search_options(query),
+            ws.search_shortcuts(query),
+        )
+    });
+    let options = options.into_iter().filter_map(|found| {
+        let index = items
+            .iter()
+            .position(|i| i.key.as_deref() == Some(&found.key))?;
+        Some((index, found.matched))
+    });
+    let shortcuts = shortcuts.into_iter().filter_map(|info| {
+        let index = items.iter().position(|i| i.action == Some(info.action))?;
+        Some((index, Vec::new()))
+    });
+    let query = query.to_lowercase();
+    let words: Vec<&str> = query
+        .split_whitespace()
+        .filter(|word| !word.starts_with('!'))
+        .collect();
+    let titles = items.iter().enumerate().filter_map(|(index, item)| {
+        let title = item.title.to_lowercase();
+        let found = item.key.is_none()
+            && item.action.is_none()
+            && !words.is_empty()
+            && words.iter().all(|word| title.contains(word));
+        found.then(|| (index, Vec::new()))
+    });
+    options
+        .chain(shortcuts)
+        .chain(titles)
+        .filter(|(index, _)| items[*index].row.is_visible())
+        .collect()
+}
+
+/// The search bar for the sidebar, its entry, the results page for the content side and the
+/// results that it shows (by index into `Prefs::search`).
+fn search_widgets(
+    prefs: Weak<Prefs>,
+) -> (
+    gtk::SearchBar,
+    gtk::SearchEntry,
+    gtk::Widget,
+    Rc<RefCell<Vec<usize>>>,
+) {
     let entry = gtk::SearchEntry::builder()
         .placeholder_text("Search Preferences")
         .hexpand(true)
@@ -1056,7 +1154,6 @@ fn search_widgets(prefs: Weak<Prefs>) -> (gtk::SearchBar, gtk::SearchEntry, gtk:
     let view = gtk::Stack::new();
     view.add_named(&page, Some("results"));
     view.add_named(&empty, Some("empty"));
-    // Results by index into `Prefs::search`.
     let shown: Rc<RefCell<Vec<usize>>> = Rc::default();
     entry.connect_search_changed(glib::clone!(
         #[strong]
@@ -1072,24 +1169,12 @@ fn search_widgets(prefs: Weak<Prefs>) -> (gtk::SearchBar, gtk::SearchEntry, gtk:
                 return;
             };
             list.remove_all();
-            let query = entry.text().to_lowercase();
             let items = &prefs.search;
-            let found: Vec<usize> = items
-                .iter()
-                .enumerate()
-                .filter(|(_, item)| {
-                    // A hidden row is no result.
-                    !query.is_empty()
-                        && item.row.is_visible()
-                        && (item.title.to_lowercase().contains(&query)
-                            || item.subtitle.to_lowercase().contains(&query))
-                })
-                .map(|(i, _)| i)
-                .collect();
-            for &i in &found {
-                let item = &items[i];
+            let found = search_results(items, &entry.text());
+            for (i, matched) in &found {
+                let item = &items[*i];
                 let row = adw::ActionRow::builder()
-                    .title(glib::markup_escape_text(&item.title))
+                    .title(super::palette::highlight(&item.title, matched))
                     .subtitle(glib::markup_escape_text(&item.subtitle))
                     .activatable(true)
                     .build();
@@ -1097,9 +1182,10 @@ fn search_widgets(prefs: Weak<Prefs>) -> (gtk::SearchBar, gtk::SearchEntry, gtk:
                 list.append(&row);
             }
             view.set_visible_child_name(if found.is_empty() { "empty" } else { "results" });
-            shown.replace(found);
+            shown.replace(found.into_iter().map(|(i, _)| i).collect());
         }
     ));
+    let results = shown.clone();
     list.connect_row_activated(move |_, row| {
         let Some(prefs) = prefs.upgrade() else {
             return;
@@ -1111,7 +1197,7 @@ fn search_widgets(prefs: Weak<Prefs>) -> (gtk::SearchBar, gtk::SearchEntry, gtk:
             prefs.reveal(item.page, &item.row);
         }
     });
-    (bar, entry, view.upcast())
+    (bar, entry, view.upcast(), results)
 }
 
 /// A picker of a `ColorScheme` option (`theme.dark`, `theme.light`, the `dark_theme` and

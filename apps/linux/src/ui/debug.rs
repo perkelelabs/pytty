@@ -75,6 +75,7 @@
 //! | `menu-open [<submenu>]` / `menu-close` | Open the main menu, or show its submenu titled `submenu` as a popover at the menu button (a screenshot of the output shows it); close it |
 //! | `prefs-close` | Close the open preferences window; the next `do preferences` builds a new one |
 //! | `prefs-search <what> open\|closed` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the preferences window is open and its search is open with the focus in the search entry (`open`), or closed (`closed`) |
+//! | `prefs-results <what> <query>` / `... <query> = <rows>` | Search the open preferences window for `query` and print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the first results are the options of the core search for `query` (`Config::search_options`) in its order, and with `=` when all results are `rows`, separated by `\|` (an option by its key, another row by its title; nothing after `=`: no results) |
 //! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png`, and the open preferences window as `<stem>-<name>-preferences.png` |
 //! | `keep-programs` | Anywhere in the script: quitting leaves the programs running in the pty daemon as for a user (`[restore] processes`). Without it a scripted run ends them when it quits |
 //!
@@ -803,6 +804,29 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             "prefs-search" => {
                 let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
                 let (ok, detail) = search_state(want == "open");
+                check(screenshot, what, ok, &detail);
+            }
+            "prefs-results" => {
+                let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (query, want) = match rest.split_once(" =") {
+                    Some((query, want)) => (query, Some(want.trim())),
+                    None => (rest, None),
+                };
+                let core: Vec<String> = with_ws(|ws| ws.config().search_options(query))
+                    .into_iter()
+                    .map(|found| found.key)
+                    .collect();
+                preferences::debug_show(&format!("search:{query}"));
+                // At once, not after the delay of the entry.
+                preferences::debug_window()
+                    .and_then(|w| find(w.upcast_ref(), &|w| w.is::<gtk::SearchBar>()))
+                    .and_downcast::<gtk::SearchBar>()
+                    .and_then(|bar| bar.child())
+                    .and_downcast::<gtk::SearchEntry>()
+                    .inspect(|entry| entry.emit_by_name::<()>("search-changed", &[]));
+                let shown = preferences::debug_results();
+                let ok = shown.starts_with(&core) && want.is_none_or(|w| shown.join("|") == w);
+                let detail = format!("shown {}; core {}", shown.join("|"), core.join("|"));
                 check(screenshot, what, ok, &detail);
             }
             "prefs-row" => match preferences_row(arg) {

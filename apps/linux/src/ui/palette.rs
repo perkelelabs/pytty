@@ -410,7 +410,7 @@ pub fn keycaps(label: &str) -> Vec<&str> {
 }
 
 /// Pango markup of `title` with the characters at `matched` in bold.
-fn highlight(title: &str, matched: &[u32]) -> String {
+pub(super) fn highlight(title: &str, matched: &[u32]) -> String {
     let mut out = String::new();
     for (i, c) in title.chars().enumerate() {
         let escaped = glib::markup_escape_text(&c.to_string());

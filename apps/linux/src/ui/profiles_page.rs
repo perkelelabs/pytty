@@ -86,17 +86,15 @@ impl ProfilesPage {
         }
     }
 
-    /// What search finds on the page: the page, "New Profile" and the fields of a profile.
+    /// What search finds on the page besides the page: "New Profile" and the fields of a
+    /// profile.
     pub fn search_rows(&self) -> Vec<(String, String, gtk::Widget)> {
         let group: gtk::Widget = self.group.clone().upcast();
-        let mut rows = vec![
-            ("Profiles".to_owned(), "Profiles".to_owned(), group.clone()),
-            (
-                "New Profile".to_owned(),
-                "Profiles".to_owned(),
-                self.new_button.clone().upcast(),
-            ),
-        ];
+        let mut rows = vec![(
+            "New Profile".to_owned(),
+            "Profiles".to_owned(),
+            self.new_button.clone().upcast(),
+        )];
         let fields = field_options()
             .into_iter()
             .filter(|option| !is_color_override_section(option.section))

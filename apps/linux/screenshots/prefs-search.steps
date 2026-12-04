@@ -1,0 +1,34 @@
+# The search of the preferences window (docs/linux.md, "Preferences"). Checks print
+# "prefs-search-check <name>: ok|FAIL". In each check the first rows are the options of the
+# core search (`Config::search_options`) for the same query, in its order: the queries of
+# its test `a_query_gives_the_same_options_in_the_same_order`. With `=` all rows are given:
+# the options (by key), the shortcuts, then the pages and other rows (by title).
+do preferences
+exec sleep 1
+prefs-results scroll scroll
+shot scroll
+prefs-results restore restore
+prefs-results font-size font size
+prefs-results key scrollback_mb
+prefs-results nothing zzzzqqq =
+prefs-results theme theme
+prefs-results link link
+prefs-results transparency transparency
+prefs-results transparent transparent
+prefs-results line-spacing line spacing
+prefs-results margin margin
+prefs-results quake quake
+prefs-results dropdown dropdown
+prefs-results color color
+# A page row after the options and the shortcuts, which the title of the page finds.
+prefs-results appearance appearance = theme.appearance|Appearance
+shot appearance
+# The shortcut Keyboard Shortcuts (show_shortcuts), then the page.
+prefs-results keyboard keyboard = Keyboard Shortcuts|Keyboard Shortcuts
+prefs-results profiles profiles
+prefs-results new-profile new profile
+prefs-results trigger trigger
+# A click on a page row shows the page.
+prefs-row Triggers
+exec sleep 0.5
+shot trigger-page
