@@ -765,4 +765,13 @@ mod tests {
         assert_eq!(char_index("Größe x", 4), Some(3));
         assert_eq!(char_index("Größe x", 3), None, "inside ö");
     }
+
+    /// "İ" is two characters in lower case ("i̇"); the matched indices are those of the title.
+    #[test]
+    fn a_settings_search_bolds_the_characters_of_a_non_ascii_title() {
+        let found = rank_with_texts(&["İnce Ayar"], &[vec![]], "ayar");
+        assert_eq!(found, [(0, vec![5, 6, 7, 8])]);
+        let found = rank_with_texts(&["İnce Ayar"], &[vec![]], "İNCE");
+        assert_eq!(found, [(0, vec![0, 1, 2, 3])]);
+    }
 }

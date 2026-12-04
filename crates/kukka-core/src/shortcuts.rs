@@ -61,10 +61,10 @@ impl Config {
     /// finds for `query`, best first: the actions that have each word of the query in the
     /// title, then in the title or the id (`toggle_zoom` is "Zoom Pane"), then the actions
     /// whose title matches as in the command palette (fuzzy: "Focus Pane Left" for "font").
-    /// Typo-tolerant title matches come only when no action matches otherwise. Equal matches keep the order of [`Action::all`]. An
-    /// empty query gives every action. The order does not depend on `platform`. The settings
-    /// windows of all platforms must call it, so that they show the same actions in the same
-    /// order.
+    /// Typo-tolerant title matches come only when no action matches otherwise. Equal matches
+    /// keep the order of [`Action::all`]. An empty query gives every action. The order does
+    /// not depend on `platform`. The settings windows of all platforms must call it, so that
+    /// they show the same actions in the same order.
     pub fn search_shortcuts(&self, platform: Platform, query: &str) -> Vec<ShortcutInfo> {
         let all = self.shortcuts(platform);
         let ranked = {
