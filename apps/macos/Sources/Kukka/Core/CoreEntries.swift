@@ -226,10 +226,19 @@ extension Core {
 
     // MARK: Shortcuts
 
-    func shortcuts() -> [ShortcutInfo] {
+    func shortcuts() -> [ShortcutInfo] { shortcutInfos { kukka_app_shortcuts(handle, $0, $1) } }
+
+    /// The actions that the search of the Keyboard Shortcuts page finds for `query`, best
+    /// first: the same actions in the same order as the core gives Linux and Windows.
+    func searchShortcuts(_ query: String) -> [ShortcutInfo] {
+        shortcutInfos { kukka_app_search_shortcuts(handle, query, $0, $1) }
+    }
+
+    /// The infos that `call` passes to the callback, in order.
+    private func shortcutInfos(_ call: (KukkaShortcutInfoCallback, UnsafeMutableRawPointer) -> Void) -> [ShortcutInfo] {
         var result: [ShortcutInfo] = []
         withUnsafeMutablePointer(to: &result) { sink in
-            kukka_app_shortcuts(handle, { userdata, info in
+            call({ userdata, info in
                 guard let userdata, let i = info?.pointee else { return }
                 userdata.assumingMemoryBound(to: [ShortcutInfo].self).pointee.append(
                     ShortcutInfo(

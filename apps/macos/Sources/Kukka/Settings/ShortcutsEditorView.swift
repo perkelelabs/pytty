@@ -1,7 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The Keyboard Shortcuts page: every action with all its shortcuts, searchable. Each
+/// The Keyboard Shortcuts page: every action with all its shortcuts, searchable (the core's
+/// search, so the order is that of Linux and Windows). Each
 /// shortcut has a Remove button, "Add Shortcut" records one more (an action can have several;
 /// the last one added is the one that menus show) and "Revert" gives the action its default
 /// shortcuts again. A shortcut that another action has moves to this one after a question.
@@ -11,10 +12,11 @@ struct ShortcutsEditorView: View {
     @State private var error: String?
 
     var body: some View {
-        let shortcuts = model.shortcuts.filter { filter.isEmpty || $0.title.localizedCaseInsensitiveContains(filter) }
+        let shortcuts = model.shortcuts(matching: filter)
         VStack(spacing: 0) {
             TextField("Search", text: $filter)
                 .textFieldStyle(.roundedBorder)
+                .accessibilityLabel("Search shortcuts")
                 .padding([.horizontal, .top], 12)
             if let error {
                 Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal, 12).padding(.top, 6)

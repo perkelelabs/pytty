@@ -170,6 +170,14 @@ final class SettingsModel {
     func addShortcut(_ action: String, _ chord: String) -> String? { entryEdit(core.addShortcut(action, chord)) }
     func removeShortcut(_ action: String, _ chord: String) -> String? { entryEdit(core.removeShortcut(action, chord)) }
     func revertShortcut(_ action: String) -> String? { entryEdit(core.revertShortcut(action)) }
+    /// The actions that the search of the Keyboard Shortcuts page finds for `query`, in the
+    /// core's order (the order of Linux and Windows); every action for an empty query.
+    func shortcuts(matching query: String) -> [ShortcutInfo] {
+        // Read for a query too, so that the page observes `shortcuts` and shows an edit.
+        let all = shortcuts
+        return query.isEmpty ? all : core.searchShortcuts(query)
+    }
+
     /// The title of the action that has `chord` now, nil when none.
     func shortcutOwner(_ chord: String) -> (action: String, title: String)? {
         guard let action = core.shortcutOwner(chord) else { return nil }
