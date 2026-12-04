@@ -72,11 +72,13 @@ final class CommandPaletteController: NSWindowController, NSWindowDelegate {
     }
 
     /// The activity list can have changed: an open list reads its rows again, and the
-    /// selected pane stays selected.
+    /// selected pane stays selected. Equal rows change nothing, as on Linux and Windows.
     func activityChanged() {
         guard model.activity, window?.isVisible == true else { return }
+        let items = core.activityItems(model.query)
+        guard items != model.items else { return }
         let selected = model.items[safe: model.selection]?.id
-        model.items = core.activityItems(model.query)
+        model.items = items
         model.selection = model.items.firstIndex { $0.id == selected } ?? 0
     }
 

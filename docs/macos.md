@@ -501,7 +501,8 @@ config. The Swift side mirrors it and does platform work only:
   goes to the pane; the row "No pane needs you" of an empty list is disabled. After each
   batch of events, `TerminalWindows.coreDidHandleEvents` compares
   `kukka_app_activity_revision` with the number of the last batch; when it changed, an open
-  list reads its rows again (`activityChanged`), and the selected pane stays selected.
+  list reads its rows again (`activityChanged`): rows equal to those it shows change
+  nothing, and the selected pane stays selected while it is in the list (else the first row).
   `AppDelegate` makes the panel on first use, so that a change of the list does not make it.
   Window > Activity also works when no terminal window is key: `AppDelegate` shows the list,
   as it shows Settings.
