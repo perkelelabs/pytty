@@ -49,6 +49,10 @@ import ScreenCaptureKit
 ///   findall:<pattern>   Find in All Panes
 ///   palette:<query>     the command palette with a query (snapshots capture it)
 ///   activity:<query>    the activity list with a query (snapshots capture it)
+///   paletterows:<path>  the rows of the palette or the activity list: "title | subtitle |
+///                       shortcut" per row ("-": none), "(disabled)" after a disabled row,
+///                       "* " before the selected row and "  " before the others
+///   paletteselect:<row> select that row of the palette (0 is the first), as the arrows do
 ///   findregex:<pattern> the same as a regular expression
 ///   settings:<section> open the Settings window at a section; snapshots then capture it
 ///                       (settings:close closes it and snapshots go back to the terminal)
@@ -68,8 +72,10 @@ import ScreenCaptureKit
 ///                       n tabs), log:<text> (a line of what notifications: writes contains
 ///                       the text), logs:<n>:<text> (n such lines or more), sheet:<text>
 ///                       (a sheet on a window has a text that contains it), nosheet (no
-///                       window has a sheet). A script that
-///                       starts with until: starts at once, not after the usual 1 s
+///                       window has a sheet), palette:<text> (a row of the palette or
+///                       the activity list has a title or subtitle that contains it). A
+///                       script that starts with until: starts at once, not after the
+///                       usual 1 s
 ///   snapshot:<path>     PNG of the key window with its sheet (the app captures its own
 ///                       windows, so no Screen Recording permission is needed)
 ///   appearance:<dark|light>  the app's appearance (empty: the system's)
@@ -271,6 +277,8 @@ enum DebugAutomation {
             return { windows.attention.smokeLog.filter { $0.contains(text) }.count >= n }
         case "nosheet":
             return { NSApp.windows.allSatisfy { $0.attachedSheet == nil } }
+        case "palette":
+            return { AppDelegate.shared.palette.model.items.contains { $0.title.contains(value) || $0.subtitle.contains(value) } }
         case "sheet":
             return {
                 NSApp.windows.lazy.compactMap(\.attachedSheet).contains { sheet in
@@ -497,6 +505,15 @@ enum DebugAutomation {
         case "paletterun":
             // Return in the palette: runs the selected row (the key goes to the pane in a smoke run).
             AppDelegate.shared.palette.run(nil)
+        case "paletterows":
+            let model = AppDelegate.shared.palette.model
+            let out = model.items.enumerated().map { index, item in
+                (index == model.selection ? "* " : "  ") + "\(item.title) | \(item.subtitle) | \(item.shortcut ?? "-")"
+                    + (item.enabled ? "" : " (disabled)") + "\n"
+            }.joined()
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
+        case "paletteselect":
+            AppDelegate.shared.palette.model.selection = Int(arg) ?? 0
         case "findall":
             let find = windows.globalFind
             find.show()
@@ -856,7 +873,7 @@ enum DebugAutomation {
     private static let observations: Set<String> = [
         "snapshot", "layout", "frames", "screens", "windows", "searches", "notifications", "ax", "findbar",
         "pbdump", "mark", "mem", "stats", "menu", "windowinfo", "options", "problem", "alert", "problems",
-        "chooser",
+        "chooser", "paletterows",
     ]
 
     /// What the next Open panel of the Settings returns instead of showing (`choose:`,

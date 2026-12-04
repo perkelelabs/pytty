@@ -704,7 +704,7 @@ focused pane drew its first text, `text:<text>` its screen contains the text, `p
 n panes that each drew their prompt, `windows:<n>` n core windows with the hotkey panel,
 `tabs:<n>` the focused pane's window has n tabs, `log:<text>` / `logs:<n>:<text>` one or n
 lines of what `notifications:` writes contain the text, `sheet:<text>` a sheet on a window
-has a text that contains it, `nosheet` no window has a sheet; a script that starts with `until:`
+has a text that contains it, `nosheet` no window has a sheet, `palette:<text>` a row of the palette or the activity list has it in its title or subtitle; a script that starts with `until:`
 starts at once instead of after 1 s), `snapshot:<png>`
 (the app captures its own window and its sheet with ScreenCaptureKit, which gives a process its own
 windows without the Screen Recording permission, macOS 14.4 or later; the next step waits
@@ -715,7 +715,7 @@ opened; smoke runs never post, nor open a URL or file in its default app; the re
 focused pane's accessibility attributes), `searches:<txt>` (every pane with a search and its
 match count),
 `find:<pattern>` / `findregex:<pattern>`, `findbar:<txt>` (the find bar of the focused pane: its size, opacity, shown controls, and whether the core says the match is under it), `findall:<pattern>` (Find in All Panes),
-`palette:<query>` (snapshots capture the palette), `activity:<query>` (the same for the activity list), `paletterun` (run the selected row of the palette), `key:<chord>` (a shortcut such as
+`palette:<query>` (snapshots capture the palette), `activity:<query>` (the same for the activity list), `paletterun` (run the selected row of the palette), `paletterows:<txt>` (its rows: `title | subtitle | shortcut`, `(disabled)`, `* ` before the selected one), `paletteselect:<row>` (select a row, as the arrows do), `key:<chord>` (a shortcut such as
 `cmd+shift+i` or `cmd+2` pressed and released: modifiers `cmd`, `shift`, `alt`, `ctrl` and
 a letter or digit; each event is dispatched as `NSApplication.sendEvent` dispatches a key
 equivalent: the focused pane's window (`performKeyEquivalent`), then the main menu's own

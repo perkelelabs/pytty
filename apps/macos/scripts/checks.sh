@@ -31,8 +31,8 @@ layout_windows() { grep -c '^window ' "$1" || true; }
 # The three lines of one option in an `options:` file.
 option() { grep -A2 "^option $2 " "$1"; }
 
-# The `windows:` line of a panel, by its window controller's class.
-panel() { grep "controller $1 " "$tmp/windows.txt" || true; }
+# The `windows:` line of a panel, by its window controller's class (in windows.txt or $2).
+panel() { grep "controller $1 " "${2:-$tmp/windows.txt}" || true; }
 
 # The Settings controls are SwiftUI views that only the accessibility tree reaches: ui-ax
 # (scripts/ui-ax.swift, which vm.sh builds) presses and types in them while the app waits for
@@ -936,6 +936,115 @@ STEPS
   panel CommandPaletteController | grep -q 'visible false' \
     || fail "escape did not close the command palette: $(panel CommandPaletteController)"
   echo "checks: escape closes the command palette ok"
+}
+
+# The activity list (issue 37) in the panel of the command palette. An empty list has one
+# disabled row, and Return keeps it open. The menu item, the core action, the row of the
+# command palette (with no shortcut) and the step `activity:` open it. Then four tabs report
+# with OSC 7501 (report.sh) and print a marker: the rows come in their groups; when Build
+# goes from Working to Finished while the list shows, Release stays selected; Return goes
+# to Release, and then to Tests through the query "Tests".
+check main activity
+check_activity() {
+  export KUKKA_STATE_DIR=$tmp/state-activity
+  # report.sh STATE TITLE [FILE NEXT]: an OSC 7501 report (the title in base64) and the
+  # marker reported-STATE; with FILE, the report NEXT (then-NEXT) once the file exists.
+  # The program keeps running, so that the state stays.
+  cat > "$tmp/report.sh" <<'SH'
+printf '\033]7501;state=%s:title=%s\033\\' "$1" "$2"
+echo "reported-$1"
+if [ -n "$3" ]; then
+  while [ ! -e "$3" ]; do sleep 0.1; done
+  printf '\033]7501;state=%s:title=%s\033\\' "$4" "$2"
+  echo "then-$4"
+fi
+exec sleep 600
+SH
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+activity:
+paletterows:$tmp/activity-empty.txt
+paletterun
+windows:$tmp/activity-empty-return.txt
+escape
+windows:$tmp/activity-shut-0.txt
+menuitem:Window>Activity
+windows:$tmp/activity-open-1.txt
+escape
+windows:$tmp/activity-shut-1.txt
+core:show_activity
+windows:$tmp/activity-open-2.txt
+escape
+windows:$tmp/activity-shut-2.txt
+palette:activity
+paletterows:$tmp/activity-palette.txt
+paletterun
+windows:$tmp/activity-open-3.txt
+paletterows:$tmp/activity-open-3-rows.txt
+escape
+windows:$tmp/activity-shut-3.txt
+activity:x
+windows:$tmp/activity-open-4.txt
+escape
+type:sh $tmp/report.sh working QnVpbGQ= $tmp/build-done done
+enter
+until:text:reported-working
+core:new_tab
+until:tabs:2
+type:sh $tmp/report.sh error VGVzdHM=
+enter
+until:text:reported-error
+core:new_tab
+until:tabs:3
+type:sh $tmp/report.sh done UmVsZWFzZQ==
+enter
+until:text:reported-done
+core:new_tab
+until:tabs:4
+type:sh $tmp/report.sh blocked RGVwbG95
+enter
+until:text:reported-blocked
+activity:
+paletterows:$tmp/activity-groups.txt
+paletteselect:2
+mark:$tmp/build-done
+until:palette:Finished · Tab 1
+paletterows:$tmp/activity-reloaded.txt
+paletterun
+ax:$tmp/activity-release.txt
+activity:Tests
+paletterun
+ax:$tmp/ax.txt
+quit
+STEPS
+  grep -qx '\* No pane needs you |  | - (disabled)' "$tmp/activity-empty.txt" \
+    || fail "activity: the empty list is not one disabled row: $(cat "$tmp/activity-empty.txt")"
+  panel CommandPaletteController "$tmp/activity-empty-return.txt" | grep -q 'visible true' \
+    || fail "activity: Return on the empty list closed it"
+  local i ways=(- 'menuitem:Window>Activity' core:show_activity 'palette:activity, paletterun' activity:x)
+  for i in 1 2 3 4; do
+    panel CommandPaletteController "$tmp/activity-shut-$((i - 1)).txt" | grep -q 'visible false' \
+      || fail "activity: escape did not close the list before ${ways[i]}"
+    panel CommandPaletteController "$tmp/activity-open-$i.txt" | grep -q 'visible true' \
+      || fail "activity: ${ways[i]} did not open the list"
+  done
+  grep -q '^\* Activity | [^|]* | -$' "$tmp/activity-palette.txt" \
+    || fail "activity: the palette row Activity is not first or has a shortcut: $(cat "$tmp/activity-palette.txt")"
+  grep -q 'No pane needs you' "$tmp/activity-open-3-rows.txt" \
+    || fail "activity: the palette row did not show the list: $(cat "$tmp/activity-open-3-rows.txt")"
+  # Each row up to its place: the directory after it is the shell's.
+  local rows
+  rows=$(sed -E 's/(Tab [0-9]+).*/\1/' "$tmp/activity-groups.txt")
+  [[ $rows == $'* Deploy | Needs you · Tab 4\n  Tests | Failed · Tab 2\n  Release | Finished · Tab 3\n  Build | Working · Tab 1' ]] \
+    || fail "activity: the rows are not in their groups: $(cat "$tmp/activity-groups.txt")"
+  rows=$(sed -E 's/(Tab [0-9]+).*/\1/' "$tmp/activity-reloaded.txt")
+  [[ $rows == $'  Deploy | Needs you · Tab 4\n  Tests | Failed · Tab 2\n  Build | Finished · Tab 1\n* Release | Finished · Tab 3' ]] \
+    || fail "activity: Release is not selected after Build finished: $(cat "$tmp/activity-reloaded.txt")"
+  sed -n '/^value:/,$p' "$tmp/activity-release.txt" | grep -qx 'reported-done *' \
+    || fail "activity: Return did not go to Release: $(sed -n '/^value:/,$p' "$tmp/activity-release.txt" | tr '\n' ' ')"
+  screen | grep -qx 'reported-error *' || fail "activity: Return on Tests did not go to its pane: $(screen | tr '\n' ' ')"
+  echo "checks: activity list ok"
+  export KUKKA_STATE_DIR=$tmp/state
 }
 
 # Escape in a pane still goes to the program (cat -v echoes ESC as ^[) and shows no panel.
