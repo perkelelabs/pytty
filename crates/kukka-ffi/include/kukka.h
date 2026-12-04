@@ -365,7 +365,7 @@ typedef enum {
    */
   KUKKA_PALETTE_KIND_COLOR_SCHEME,
   /**
-   * Goes to a pane of the activity list.
+   * Goes to a pane of the activity list (`kukka_app_activity_items`).
    */
   KUKKA_PALETTE_KIND_PANE,
 } KukkaPaletteKind;
@@ -492,6 +492,11 @@ typedef enum {
    * is held down); perform the pick on the pane.
    */
   KUKKA_UI_BROADCAST_CHOOSER,
+  /**
+   * The activity list: the palette popup over `kukka_app_activity_items`. While it shows,
+   * read it again when `kukka_app_activity_revision` changes.
+   */
+  KUKKA_UI_ACTIVITY,
   /**
    * Something newer than this library knows.
    */
@@ -2037,6 +2042,33 @@ void kukka_app_palette_items(KukkaApp *app,
                              const char *query,
                              KukkaPaletteCallback callback,
                              void *userdata);
+
+/**
+ * The activity list (`KUKKA_UI_ACTIVITY`): each pane that needs the user, failed, finished
+ * or works, or that has desktop notifications that are still on the desktop, as palette
+ * rows (kind `KUKKA_PALETTE_KIND_PANE`, id `pane:<id>` for `kukka_app_run_palette_item`,
+ * which goes to the pane). Ordered by group, then by window, tab and pane; `query` filters
+ * and ranks the titles as `kukka_app_palette_items` does. Without such panes: one disabled
+ * row "No pane needs you" with an empty id. Call it again when
+ * `kukka_app_activity_revision` changes.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `query` is a valid string; `callback` valid.
+ */
+void kukka_app_activity_items(KukkaApp *app,
+                              const char *query,
+                              KukkaPaletteCallback callback,
+                              void *userdata);
+
+/**
+ * A number that changes each time the activity list can change. While the list shows,
+ * compare it after `kukka_app_poll_events` and the handling of its events (which can
+ * register notifications), and call `kukka_app_activity_items` again when it is different.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint64_t kukka_app_activity_revision(KukkaApp *app);
 
 /**
  * Runs a palette item on the focused pane. False (logged) for an unknown id, and false

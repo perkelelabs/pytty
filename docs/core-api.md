@@ -548,6 +548,13 @@ ws.activity_revision() -> u64                  // changes when the list can chan
   `register_notification` adds a notification. A frontend that registers notifications
   while it handles the events sees that change in the same comparison.
 
+The C ABI (`crates/kukka-ffi/src/features.rs`) has the same contract: `SHOW_UI` with
+`KUKKA_UI_ACTIVITY` asks for the popup. `kukka_app_activity_items(app, query, callback,
+userdata)` gives the rows as `KukkaPaletteItem`s (kind `KUKKA_PALETTE_KIND_PANE`), and
+`kukka_app_run_palette_item` goes to the pane. While the popup shows, compare
+`kukka_app_activity_revision(app)` after `kukka_app_poll_events` and the handling of its
+events, and read the rows again when it is different.
+
 ## Quoting of dropped paths
 
 ```rust

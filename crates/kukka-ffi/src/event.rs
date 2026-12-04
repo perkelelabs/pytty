@@ -125,6 +125,9 @@ pub enum KukkaUi {
     /// A menu at `pane` of what `kukka_app_broadcast_choices` lists (the broadcast shortcut
     /// is held down); perform the pick on the pane.
     BroadcastChooser,
+    /// The activity list: the palette popup over `kukka_app_activity_items`. While it shows,
+    /// read it again when `kukka_app_activity_revision` changes.
+    Activity,
     /// Something newer than this library knows.
     Other,
 }
@@ -395,6 +398,7 @@ pub unsafe extern "C" fn kukka_app_poll_events(
                         e.pane = pane.get();
                         KukkaUi::BroadcastChooser
                     }
+                    AppUi::Activity => KukkaUi::Activity,
                     _ => KukkaUi::Other,
                 } as i32;
                 e
@@ -587,6 +591,75 @@ mod tests {
         };
         let reason = text.strip_prefix("/no/such/viewer: ");
         assert!(reason.is_some_and(|reason| !reason.is_empty()), "{text}");
+    }
+
+    unsafe extern "C" fn collect_codes(userdata: *mut c_void, event: *const KukkaEvent) {
+        let out = unsafe { &mut *userdata.cast::<Vec<(KukkaEventKind, i32)>>() };
+        let e = unsafe { &*event };
+        out.push((e.kind, e.code));
+    }
+
+    unsafe extern "C" fn collect_rows(userdata: *mut c_void, item: *const crate::KukkaPaletteItem) {
+        let out = unsafe { &mut *userdata.cast::<Vec<(String, crate::KukkaPaletteKind, bool)>>() };
+        let item = unsafe { &*item };
+        out.push((string(item.id), item.kind, item.enabled));
+    }
+
+    /// `show_activity` asks for `KUKKA_UI_ACTIVITY`, the rows go to the panes, and the
+    /// revision changes when the frontend registers a notification after a poll, as Swift
+    /// does when it handles the events.
+    #[test]
+    fn the_activity_list_has_its_ui_its_rows_and_its_revision() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-act-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n",
+        )
+        .unwrap();
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let window = unsafe { crate::kukka_app_open_window(app) };
+        let pane = unsafe { crate::kukka_app_focused_pane(app, window) };
+        unsafe { crate::kukka_app_set_window_focused(app, window, false) };
+        let poll = || {
+            let mut events: Vec<(KukkaEventKind, i32)> = Vec::new();
+            unsafe { kukka_app_poll_events(app, Some(collect_codes), (&raw mut events).cast()) };
+            events
+        };
+        let revision = || unsafe { crate::kukka_app_activity_revision(app) };
+        poll();
+        let before = revision();
+        poll();
+        assert_eq!(revision(), before, "nothing changed");
+        assert_ne!(
+            unsafe { crate::kukka_app_register_notification(app, pane) },
+            0
+        );
+        assert_ne!(
+            revision(),
+            before,
+            "a notification of the pane, with no poll"
+        );
+
+        let mut rows: Vec<(String, crate::KukkaPaletteKind, bool)> = Vec::new();
+        unsafe {
+            crate::kukka_app_activity_items(
+                app,
+                c"".as_ptr(),
+                Some(collect_rows),
+                (&raw mut rows).cast(),
+            )
+        };
+        assert_eq!(
+            rows,
+            [(format!("pane:{pane}"), crate::KukkaPaletteKind::Pane, true)]
+        );
+        assert!(unsafe { crate::kukka_app_perform(app, c"show_activity".as_ptr(), pane) });
+        assert!(poll().contains(&(KukkaEventKind::ShowUi, KukkaUi::Activity as i32)));
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

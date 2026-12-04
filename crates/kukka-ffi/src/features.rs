@@ -634,7 +634,7 @@ pub enum KukkaPaletteKind {
     Tab,
     /// Makes it the scheme for its appearance.
     ColorScheme,
-    /// Goes to a pane of the activity list.
+    /// Goes to a pane of the activity list (`kukka_app_activity_items`).
     Pane,
 }
 
@@ -675,7 +675,55 @@ pub unsafe extern "C" fn kukka_app_palette_items(
     let app = unsafe { self::app(app) };
     let Some(callback) = callback else { return };
     let query = unsafe { read_str(query) }.unwrap_or_default();
-    for item in app.ws.palette_items(query) {
+    // SAFETY: guaranteed by the caller.
+    unsafe { send_palette_items(app.ws.palette_items(query), callback, userdata) };
+}
+
+/// The activity list (`KUKKA_UI_ACTIVITY`): each pane that needs the user, failed, finished
+/// or works, or that has desktop notifications that are still on the desktop, as palette
+/// rows (kind `KUKKA_PALETTE_KIND_PANE`, id `pane:<id>` for `kukka_app_run_palette_item`,
+/// which goes to the pane). Ordered by group, then by window, tab and pane; `query` filters
+/// and ranks the titles as `kukka_app_palette_items` does. Without such panes: one disabled
+/// row "No pane needs you" with an empty id. Call it again when
+/// `kukka_app_activity_revision` changes.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `query` is a valid string; `callback` valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_activity_items(
+    app: *mut KukkaApp,
+    query: *const c_char,
+    callback: KukkaPaletteCallback,
+    userdata: *mut c_void,
+) {
+    let app = unsafe { self::app(app) };
+    let Some(callback) = callback else { return };
+    let query = unsafe { read_str(query) }.unwrap_or_default();
+    // SAFETY: guaranteed by the caller.
+    unsafe { send_palette_items(app.ws.activity_items(query), callback, userdata) };
+}
+
+/// A number that changes each time the activity list can change. While the list shows,
+/// compare it after `kukka_app_poll_events` and the handling of its events (which can
+/// register notifications), and call `kukka_app_activity_items` again when it is different.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_activity_revision(app: *mut KukkaApp) -> u64 {
+    unsafe { self::app(app) }.ws.activity_revision()
+}
+
+/// Calls `callback` with each of `items`.
+///
+/// # Safety
+/// `callback` is valid and accepts `userdata`.
+unsafe fn send_palette_items(
+    items: Vec<kukka_core::PaletteItem>,
+    callback: unsafe extern "C" fn(userdata: *mut c_void, item: *const KukkaPaletteItem),
+    userdata: *mut c_void,
+) {
+    for item in items {
         let strings = [
             c_string(&item.id),
             c_string(&item.title),
