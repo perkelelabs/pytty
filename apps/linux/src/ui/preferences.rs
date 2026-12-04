@@ -1096,7 +1096,9 @@ fn search_results(items: &[SearchItem], query: &str) -> Vec<(usize, Vec<u32>)> {
         let index = items
             .iter()
             .position(|i| i.key.as_deref() == Some(&found.key))?;
-        Some((index, found.matched))
+        // `matched` indexes the title of the core: "Rules" for the row "Link Rules".
+        let same = items[index].title == found.title;
+        Some((index, if same { found.matched } else { Vec::new() }))
     });
     let shortcuts = shortcuts.into_iter().filter_map(|info| {
         let index = items.iter().position(|i| i.action == Some(info.action))?;
