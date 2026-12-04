@@ -430,6 +430,31 @@ panel becomes translucent while the match is under it; and in a narrow pane the 
 narrower and shows fewer buttons. With splits, the panel stays
 on its pane when you click another pane; **Find** in the other pane searches that pane.
 
+## Activity list
+
+The activity list shows the panes of all windows that need you. To open it, select
+**Activity** in the main menu on Linux or in the window menu on Windows (Alt+Space, or a
+right-click on the tab strip). It is also in the command palette. It has no default
+shortcut: give it one in the keyboard shortcut settings, or bind `show_activity` in
+`[keybindings]`.
+
+The list has these groups, in this order:
+
+- **Needs you**: the program waits for you, for example for a permission or an answer.
+- **Failed**: the program reported an error, or its progress shows an error.
+- **Finished**: the program reported that it is done.
+- **Working**: the program reported that it works, or it shows progress.
+- **Notifications**: the pane sent desktop notifications that are still on the desktop.
+
+A pane is in the list only when its program reports its state (OSC 7501, or OSC 9;4
+progress) or sends a desktop notification. Each row shows the title, then the group, the
+tab, the window (when two or more windows are open) and the directory. Type to filter the
+rows. Enter goes to the pane: kukka selects its tab, brings its window to the front and
+gives the pane the focus. While the list shows, it changes when a pane changes. When no
+pane is in the list, it shows "No pane needs you".
+
+Scripts get the same list with `kukka activity` (see [scripting.md](scripting.md)).
+
 ## Hotkey window
 
 The hotkey window is off until you record a shortcut (for example `ctrl+grave`, the key
