@@ -4,7 +4,7 @@
 
 use std::fmt;
 
-use frizbee::{CaseMatching, Config as MatchConfig, Matcher, Matching, Pattern};
+use frizbee::{Config as MatchConfig, Matcher, Matching, Pattern};
 
 use crate::action::Action;
 use crate::config::{Appearance, ConfigError, color_schemes};
@@ -338,29 +338,30 @@ fn add_new(found: &mut Vec<(usize, Vec<u32>)>, more: Vec<(usize, Vec<u32>)>) {
 
 /// Items that match `query`, best first, for the search of a settings window: `(index,
 /// matched character indices of the title)`. `texts[i]` has the other texts of item `i`,
-/// the most important first. First the items whose title matches, ranked as
-/// [`filter_titles`] ranks them; then the items that have each word of the query in the
-/// title or the first text; then in the title or the first two texts; and so on. In the
-/// texts a word must be there as it is (`'word`): a long text has the letters of most short
-/// words in their order. Typo-tolerant title matches come only when nothing matches
-/// otherwise ([`crate::Config::search_options`] tells why). Case never matters, also for a
-/// word with a capital letter (the palette's smart case would make "Scroll" miss the help
-/// texts). Equal matches keep the order of `titles`; `matched` is empty when the title has
-/// none of the words; an empty query gives every item in order.
+/// the most important first. First the items that have each word of the query in the
+/// title; then in the title or the first text; then in the title or the first two texts;
+/// and so on. In these steps a word must be there as it is (`'word`): a long text has the
+/// letters of most short words in their order. Then the items whose title matches as
+/// [`filter_titles`] matches it (fuzzy: the letters of each word in their order), after the
+/// exact matches, because such a match is often noise ("Light scheme" for "theme").
+/// Typo-tolerant title matches come only when nothing matches otherwise
+/// ([`crate::Config::search_options`] tells why). `^` anchors on the start of the title, `$`
+/// on the end of the last text of each step. A negated word (`!word`) only removes items:
+/// it works only together with a positive word. Case never matters, also not for the score:
+/// the query and the texts are matched in lower case, so "Scroll" finds what "scroll"
+/// finds, and "link" ranks "Open Links" (a word start) above "Blinking". Equal matches keep
+/// the order of `titles`; `matched` is empty when the title has none of the words; an empty
+/// query gives every item in order.
 pub(crate) fn rank_with_texts(
     titles: &[&str],
     texts: &[Vec<&str>],
     query: &str,
 ) -> Vec<(usize, Vec<u32>)> {
-    let query = query.trim();
+    let query = lower(query.trim());
     if query.is_empty() {
         return (0..titles.len()).map(|i| (i, Vec::new())).collect();
     }
-    let patterns: Vec<Pattern> = Pattern::parse_query(query)
-        .into_iter()
-        .map(|pattern| pattern.casing(Some(CaseMatching::Ignore)))
-        .collect();
-    let mut found = match_titles(titles, patterns.iter().cloned());
+    let patterns = Pattern::parse_query(&query);
     let words: Vec<Pattern> = patterns
         .iter()
         .map(|pattern| match pattern.config.matching {
@@ -368,8 +369,11 @@ pub(crate) fn rank_with_texts(
             Some(_) => pattern.clone(),
         })
         .collect();
+    let titles: Vec<String> = titles.iter().map(|title| lower(title)).collect();
+    let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+    let mut found = Vec::new();
     let count = texts.iter().map(Vec::len).max().unwrap_or(0);
-    for used in 1..=count {
+    for used in 0..=count {
         // The title comes first, so the indices of its characters stay the same.
         let haystacks: Vec<String> = titles
             .iter()
@@ -378,7 +382,7 @@ pub(crate) fn rank_with_texts(
                 let parts: Vec<&str> = std::iter::once(*title)
                     .chain(texts.iter().take(used).copied())
                     .collect();
-                parts.join("\n")
+                lower(&parts.join("\n"))
             })
             .collect();
         let haystacks: Vec<&str> = haystacks.iter().map(String::as_str).collect();
@@ -392,10 +396,19 @@ pub(crate) fn rank_with_texts(
             .collect();
         add_new(&mut found, matches);
     }
+    add_new(&mut found, match_titles(&titles, patterns.iter().cloned()));
     if found.is_empty() {
-        found = match_titles(titles, typo_tolerant(patterns));
+        found = match_titles(&titles, typo_tolerant(patterns));
     }
     found
+}
+
+/// `text` in lower case, one character for each character, so that the indices of the
+/// matched characters are those of `text`.
+fn lower(text: &str) -> String {
+    text.chars()
+        .map(|c| c.to_lowercase().next().unwrap_or(c))
+        .collect()
 }
 
 /// Indices of `titles` that match `query`, best first, by the palette's ranking; an empty

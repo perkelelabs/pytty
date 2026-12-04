@@ -58,10 +58,10 @@ impl Config {
     }
 
     /// The actions of [`Config::shortcuts`] that the search of a Keyboard Shortcuts page
-    /// finds for `query`, best first: the actions whose title matches, ranked as the command
-    /// palette ranks its items, then the actions that have each word of the query in the
-    /// title or the id (`toggle_zoom` is "Zoom Pane"). Typo-tolerant title matches come only
-    /// when no action matches otherwise. Equal matches keep the order of [`Action::all`]. An
+    /// finds for `query`, best first: the actions that have each word of the query in the
+    /// title, then in the title or the id (`toggle_zoom` is "Zoom Pane"), then the actions
+    /// whose title matches as in the command palette (fuzzy: "Focus Pane Left" for "font").
+    /// Typo-tolerant title matches come only when no action matches otherwise. Equal matches keep the order of [`Action::all`]. An
     /// empty query gives every action. The order does not depend on `platform`. The settings
     /// windows of all platforms must call it, so that they show the same actions in the same
     /// order.
@@ -548,6 +548,19 @@ mod tests {
                 "increase_font_size",
                 "decrease_font_size",
                 "reset_font_size"
+            ]
+        );
+        // The words in the id come before a fuzzy title match ("Focus Pane Left").
+        let ids = search_ids(&Config::default(), LINUX, "font");
+        assert_eq!(
+            ids,
+            [
+                "increase_font_size",
+                "decrease_font_size",
+                "reset_font_size",
+                "focus_pane:left",
+                "focus_pane:right",
+                "import_settings"
             ]
         );
         // A title match comes before an id match: "Zoom Pane" is `toggle_zoom`.

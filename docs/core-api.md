@@ -234,9 +234,10 @@ chord.blocks_typing() -> bool           // a key that programs need (a letter, p
 
 `search_shortcuts(query)` (`Config::search_shortcuts(platform, query)`) gives the actions of
 `shortcuts()` that match `query`, ranked as `search_options` ranks the options (see
-[Search of a settings window](#search-of-a-settings-window)): first the actions whose title
-matches as in the palette, then the actions that have each word in the title or the id
-(`toggle_zoom` for "Zoom Pane", `increase_font_size` for "Make Text Bigger"). Equal matches
+[Search of a settings window](#search-of-a-settings-window)): first the actions that have
+each word in the title, then in the title or the id (`toggle_zoom` for "Zoom Pane",
+`increase_font_size` for "Make Text Bigger"), then the actions whose title matches as in
+the palette (fuzzy: "Focus Pane Left" for "font"). Equal matches
 keep the order of `Action::all`. The order does not depend on the platform, so that the
 Keyboard Shortcuts pages of all platforms can list the same actions in the same order. An
 empty query gives every action. A page that leaves out an action (Linux has no Import
@@ -1435,20 +1436,28 @@ Settings windows search their options with this function, so that the same query
 the same options in the same order on each platform. Nothing in it depends on the platform or on
 the values of the config. The order:
 
-1. The options whose title matches, ranked as `palette_items` ranks titles (frizbee;
-   space-separated words must all match; `'exact`, `^prefix`, `suffix$`, `!not`).
-2. The options that have each word of the query in the title, the section title or the key.
+1. The options that have each word of the query in the title (frizbee; space-separated
+   words must all match; `'exact`, `^prefix`, `suffix$`, `!not`).
+2. The options that have each word in the title, the section title or the key.
 3. The options that have each word in one of these or in the help text.
-4. Only when no option matches in 1 to 3: typo-tolerant title matches (one typo per four
+4. The options whose title matches as `palette_items` matches titles (fuzzy: the letters
+   of each word in their order).
+5. Only when no option matches in 1 to 4: typo-tolerant title matches (one typo per four
    characters, as the palette).
 
-In steps 2 and 3 a word must be in the text as it is (`'word`), because a fuzzy match in a
-long help text finds the letters of most short words. The palette adds typo-tolerant matches
-below three matches; the search does not, because that adds unrelated options to a short
-list of good results ("Skip foreground programs" for "font size"). Case never matters: the
-palette's smart case would make "Scroll" miss the help texts. Equal matches keep the
-schema order. `matched` holds the character indices of `title` to embolden; it is empty when
-only the section title, the key or the help text has the words. An empty query gives every
+In steps 1 to 3 a word must be in the text as it is (`'word`), because a fuzzy match in a
+long help text finds the letters of most short words. The fuzzy title matches come after
+them because they are often noise: "Light scheme" has the letters of "theme", "Focus Pane
+Left" those of "font". The palette adds typo-tolerant matches below three matches; the
+search does not, because that adds unrelated options to a short list of good results
+("Skip foreground programs" for "font size"). `^` anchors on the start of the title; `$` on
+the end of the title, the key or the help text (the last text of the step). `!not` only
+removes options: it works only together with a positive word, and a query of only `!` words
+gives nothing. Case never matters, also not for the score: the query and the texts are
+matched in lower case, so "Scroll" finds what "scroll" finds and "link" ranks "Open Links"
+(a word start) above "Blinking cursor". Equal matches keep the schema order. `matched` holds
+the character indices of `title` to embolden; it is empty when only the section title, the
+key or the help text has the words. An empty query gives every
 option that the search can find, in schema order. "scroll" finds `terminal.scrollback_mb`,
 then `restore.contents`, `restore.processes` and `restore.skip`, whose help texts have the
 word.

@@ -1,5 +1,5 @@
-//! The search of a settings window: the options that match a query, ranked as the command
-//! palette ranks its items. The settings windows of all platforms must call
+//! The search of a settings window: the options that match a query, ranked with the
+//! matcher of the command palette. The settings windows of all platforms must call
 //! [`Config::search_options`], so that they show the same options in the same order.
 
 use super::Config;
@@ -23,19 +23,23 @@ pub struct OptionMatch {
 impl Config {
     /// The options that the search of a settings window finds for `query`, best first:
     ///
-    /// 1. The options whose title matches, ranked as the command palette ranks its items
-    ///    (fuzzy; space-separated words must all match; `'exact`, `^prefix`, `suffix$`,
-    ///    `!not`).
+    /// 1. The options that have each word of the query in the title (space-separated words
+    ///    must all match; `'exact`, `^prefix`, `suffix$`, `!not`).
     /// 2. The options that have each word in the title, the section title or the key.
     /// 3. The options that have each word in one of these or in the help text.
-    /// 4. Typo-tolerant title matches, only when no option matches otherwise. The palette
+    /// 4. The options whose title matches as in the command palette (fuzzy: the letters of
+    ///    each word in their order). They come after the others, because such a match is
+    ///    often noise ("Light scheme" for "theme").
+    /// 5. Typo-tolerant title matches, only when no option matches otherwise. The palette
     ///    adds them below three matches, but here that adds noise to a short list of good
     ///    results ("Skip foreground programs" for "font size").
     ///
-    /// In 2 and 3 a word must be in the text as it is: a long help text has the letters of
-    /// most short words in their order. Case never matters (the palette uses smart case).
-    /// Equal matches keep the schema order. An empty query gives every option that the
-    /// search can find, in schema order.
+    /// In 1 to 3 a word must be in the text as it is: a long help text has the letters of
+    /// most short words in their order. `^` anchors on the start of the title; `$` on the
+    /// end of the title, the key or the help text (the last text of the step). `!not` only
+    /// removes options: it works only together with a positive word. Case never matters
+    /// (the palette uses smart case). Equal matches keep the schema order. An empty query
+    /// gives every option that the search can find, in schema order.
     ///
     /// The search leaves out the options that no settings window has a row for: the colour
     /// overrides ([`is_color_override_section`]) and the tables that only the file edits,
@@ -99,7 +103,7 @@ mod tests {
             "[terminal]\nscrollback_mb = 512\n[font]\nsize = 18.0\n[restore]\ncontents = true\n",
         )
         .unwrap();
-        let expected: [(&str, &[&str]); 5] = [
+        let expected: [(&str, &[&str]); 7] = [
             (
                 "scroll",
                 &[
@@ -127,6 +131,20 @@ mod tests {
             ("font size", &["font.size", "font.bold_family"]),
             ("scrollback_mb", &["terminal.scrollback_mb"]),
             ("zzzzqqq", &[]),
+            // A word in the section comes before a fuzzy title match ("Light scheme").
+            ("theme", &["theme.appearance", "theme.dark", "theme.light"]),
+            // A word start scores more than the middle of a word ("Blinking").
+            (
+                "link",
+                &[
+                    "links.open",
+                    "terminal.cursor_blink",
+                    "links.editor",
+                    "links.editor_in_terminal",
+                    "links.rules",
+                    "terminal.close_on_exit",
+                ],
+            ),
         ];
         for (query, order) in expected {
             assert_eq!(keys(&default, query), order, "{query}");
@@ -154,10 +172,12 @@ mod tests {
     fn title_matches_come_before_section_matches() {
         let config = Config::default();
         let found = keys(&config, "font");
-        let titles = ["font.features", "font.files", "font.variations"];
-        let mut first: Vec<&str> = found[..3].iter().map(String::as_str).collect();
-        first.sort_unstable();
-        assert_eq!(first, titles, "{found:?}");
+        // Equal scores keep the schema order: a change of the tie rule fails here.
+        assert_eq!(
+            found[..3],
+            ["font.features", "font.files", "font.variations"],
+            "{found:?}"
+        );
         let font = config
             .options()
             .iter()
