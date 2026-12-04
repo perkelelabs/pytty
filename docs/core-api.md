@@ -1476,12 +1476,12 @@ order of the others. It takes about 50 µs for the default config: search on eve
 keystroke. `search_options` and `search_shortcuts` use only the first 200 characters of the
 query (`palette::MAX_QUERY_CHARS`), so a long pasted text does not slow each key press.
 
-A settings window lists the results in this order: the options of `search_options`; on
-Linux the shortcuts of `search_shortcuts` (Windows and macOS search the shortcuts in a
-field of their Keyboard Shortcuts page, in the same order); then, in sidebar order, a row
-for each page of the window whose title has each word of the query that does not start
-with `!`, as a substring, case ignored. The frontends apply this page rule themselves,
-because the core does not know their pages. `'`, `^` and `$` stay in the words, so
+The settings windows of Linux and Windows list the results in this order (macOS will): the
+options of `search_options`; on Linux the shortcuts of `search_shortcuts` (Windows searches
+the shortcuts in a field of its Keyboard Shortcuts page, in the same order); then, in
+sidebar order, a row for each page of the window whose title has each word of the query
+that does not start with `!`, as a substring, case ignored. The frontends apply this page
+rule themselves, because the core does not know their pages. `'`, `^` and `$` stay in the words, so
 "'appearance" finds the option Appearance but not the page; a query of only `!` words gives
 no page row. Link Rules and Open Links get no page row, because the options `links.rules`
 and `links.open` are their rows, and the Problems page gets none, because it is there only
