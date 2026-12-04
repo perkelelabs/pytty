@@ -272,7 +272,8 @@ for the command.
 | macOS input latency, keypress to presented frame, idle and busy, wake draw off and on (bench build) | `apps/macos/scripts/vm.sh latency [samples]` |
 | macOS behaviour checks with assertions (Ctrl-C interrupts the foreground program, ...) | `apps/macos/scripts/vm.sh checks` |
 | Some of them: checks or groups by name (`--list` names them, without the VM) | `apps/macos/scripts/vm.sh checks ctrl-c problems` |
-| Performance benchmark (bench build, no focus; VM numbers are relative only) | `apps/macos/scripts/vm.sh bench`, see [performance.md](performance.md) |
+| Performance benchmark (bench build, no focus; VM numbers are relative only) | `just macos bench` (`apps/macos/scripts/vm.sh bench`), see [performance.md](performance.md) |
+| Only vtebench, phase V of the benchmark | `just macos bench-vtebench` |
 
 The GUI scripts (`smoke.sh`, `checks.sh`, `bench.sh`, `latency.sh`) refuse to run on the
 host: `vm.sh <name>` runs them in the headless VM and copies the results to

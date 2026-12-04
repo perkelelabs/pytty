@@ -4,10 +4,10 @@ Speed is the main reason people leave iTerm2, so it is measured, not assumed. Ru
 `apps/macos/scripts/bench.sh` (macOS; `--no-build` reuses the last bench build). It drives
 the release-optimized `bench` build of Kukka.app through `DebugAutomation` in no-focus smoke
 mode (it never takes the keyboard) and writes everything to `target/macos/bench/<time>/`.
-GUI runs happen in the Tart VM: `apps/macos/scripts/vm.sh bench` (results in
-`target/macos/vm/<time>-bench/`). VM numbers are relative only (paravirtualized GPU, no
-presented times): compare builds in the VM, measure absolute numbers on real hardware only
-with the user's OK ([macOS](macos.md#gui-runs-in-the-vm)).
+GUI runs happen in the Tart VM: `just macos bench` or `apps/macos/scripts/vm.sh bench`
+(results in `target/macos/vm/<time>-bench/`). VM numbers are relative only
+(paravirtualized GPU, no presented times): compare builds in the VM, measure absolute
+numbers on real hardware only with the user's OK ([macOS](macos.md#gui-runs-in-the-vm)).
 On Linux, `just linux bench` (`scripts/linux.sh bench`) runs the same phases in Docker
 ([Linux](#linux)), and also [vtebench](#vtebench).
 

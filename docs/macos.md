@@ -867,6 +867,8 @@ set only with the user's OK.
 apps/macos/scripts/vm.sh smoke steps.txt     # or: ... | apps/macos/scripts/vm.sh smoke -
 apps/macos/scripts/vm.sh checks
 apps/macos/scripts/vm.sh bench               # BENCH_PHASES=N ..., any KUKKA_* env is passed on
+just macos bench                             # the same
+just macos bench-vtebench                    # only phase V (vtebench)
 apps/macos/scripts/vm.sh latency [samples]
 apps/macos/scripts/vm.sh --no-build checks   # reuse the last bundle
 apps/macos/scripts/vm.sh paths steps.txt     # the files a smoke run copies back (no VM)
@@ -876,7 +878,11 @@ KUKKA_APP=/path/Kukka.app apps/macos/scripts/vm.sh bench   # another build, for 
 `vm.sh` builds Kukka.app on the host (`bundle.sh debug` for smoke and checks, `bench` for
 bench and latency; the guest has no Rust, Zig or Xcode), boots the VM if it is not running,
 and syncs the bundle, `apps/macos/scripts` and the core's test fixtures to the same path in
-the guest, so the scripts and absolute paths in step scripts work unchanged. It runs the
+the guest, so the scripts and absolute paths in step scripts work unchanged. For a bench
+with phase V, it also builds vtebench on the host with `scripts/vtebench.sh build` into
+`target/macos/vtebench` (git and cargo; the first run needs the network; the guest has
+neither), and copies the binary, its workloads and `scripts/vtebench.sh` to the same path in
+the guest. It runs the
 script over ssh in the Aqua session of `admin` (uid 501), the user the image logs in
 automatically: `sudo launchctl asuser 501 sudo -u admin env HOME=... <script>`, so the app
 gets that session's window server, pasteboard and System Events, as when started from the
