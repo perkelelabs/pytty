@@ -19,6 +19,16 @@ test:
 goldens:
     scripts/ci/macos.sh goldens
 
+# Measure the bench build in the Tart VM, all phases of docs/performance.md -> target/macos/vm/
+[macos]
+bench *args:
+    apps/macos/scripts/vm.sh bench "$@"
+
+# Run only vtebench, phase V of `bench`, in the Tart VM -> target/macos/vm/
+[macos]
+bench-vtebench *args:
+    BENCH_PHASES=V apps/macos/scripts/vm.sh bench "$@"
+
 # Build the release disk image -> dist/
 [macos]
 dmg:

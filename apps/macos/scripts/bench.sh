@@ -16,8 +16,10 @@
 #      and idle wakeups (`top`)
 #   D  4 panes with heavy output at once: per-tick cost and ticks per pane (does one busy
 #      pane delay another?)
+#   V  vtebench (scripts/vtebench.sh): its 12 default workloads in one pane of 100 x 37 cells,
+#      the mean time to write one sample to the PTY
 # Usage: apps/macos/scripts/bench.sh [--no-build]
-# BENCH_PHASES=AD runs a subset (default LNSABCD); extra env (e.g. KUKKA_SHARED_RENDER_THREAD=1)
+# BENCH_PHASES=AD runs a subset (default LNSABCDV); extra env (e.g. KUKKA_SHARED_RENDER_THREAD=1)
 # is passed to the app.
 # Output: target/macos/bench/<timestamp>/ (results.txt plus raw files).
 set -euo pipefail
@@ -83,8 +85,14 @@ printf '' >"$out/config.toml"
 # A shell that reads no startup files: what the terminal itself costs until the prompt.
 printf '[terminal]\ncommand = ["/bin/zsh", "-f"]\n' >"$out/config-sh.toml"
 
-phases=${BENCH_PHASES:-LNSABCD}
+phases=${BENCH_PHASES:-LNSABCDV}
 has() { [[ $phases == *$1* ]]; }
+
+# Phase V needs vtebench. Build it first: a failed build (no network) then loses no results.
+# The guest of vm.sh has no git and no cargo: vm.sh builds vtebench on the host and copies
+# it and scripts/vtebench.sh into the guest.
+vtebench=$repo/target/macos/vtebench
+has V && "$repo/scripts/vtebench.sh" build "$vtebench"
 
 # Median of the numbers on stdin.
 median() {
@@ -281,6 +289,25 @@ EOF
 )"
 finish
 fi
+
+# ---- V: vtebench, in a pane of the size that Tecolot measured ---------------------------
+if has V; then
+printf '[window]\ncolumns = 100\nrows = 37\n' >"$out/config-vtebench.toml"
+# vtebench runs for minutes, and one waitfile: step waits 300 s at most.
+launch "$out/config-vtebench.toml" "$(cat <<EOF
+wait:2
+type:clear; stty size >$out/vtebench-size.txt; $vtebench/vtebench --benchmarks $vtebench/benchmarks --dat $out/vtebench.dat; touch $out/vtebench.done
+enter
+waitfile:$out/vtebench.done
+waitfile:$out/vtebench.done
+quit
+EOF
+)"
+finish
+# The PTY floor: the same run with no terminal emulator. The workloads ask tput for the size,
+# so they need the TERM of a Kukka pane.
+TERM=xterm-256color script -q /dev/null sh -c "stty cols 100 rows 37; $vtebench/vtebench --benchmarks $vtebench/benchmarks --dat $out/vtebench-floor.dat" >/dev/null
+fi
 after=$(frontmost)
 
 # Share of `sample` ticks a thread spent outside its idle wait (run loop or blocking call).
@@ -349,6 +376,13 @@ newpane() { awk -v a="$1" -v m="$2" '$1 == a { for (i = 2; i <= NF; i++) { split
   echo "4 panes, seq 1 3000000 in each at once: $(cat "$out"/p?-time.txt | awk '/real/ {printf "%s s ", $2}')"
   sed 's/^/  /' "$out/stats-4panes.txt"
   echo "idle, 4 panes, 30 s: steady cursor $(cat "$out/idle-steady.txt"); blinking $(cat "$out/idle-blink.txt")"
+  if has V; then
+    echo "vtebench $(head -c 10 "$vtebench/commit"), pane rows and columns (stty size): $(cat "$out/vtebench-size.txt" 2>/dev/null)"
+    echo "mean time to write one sample of at least 1 MiB (lower is better):"
+    "$repo/scripts/vtebench.sh" table "$out/vtebench.dat"
+    echo "the same on the pty floor (script -q /dev/null ... > /dev/null):"
+    "$repo/scripts/vtebench.sh" table "$out/vtebench-floor.dat"
+  fi
   echo "frontmost app before/after: $before / $after"
 } | tee "$out/results.txt"
 # The user switching between their own apps during the minutes of runs is not a failure.

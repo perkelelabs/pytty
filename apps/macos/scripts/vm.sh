@@ -102,6 +102,12 @@ for tool in vm-display ui-ax; do
     swiftc -O -target arm64-apple-macos14 "$pkg/scripts/$tool.swift" -o "$repo/target/macos/vm/$tool"
   fi
 done
+# Phase V of the bench (a default phase) runs vtebench. Its build needs git and cargo, which
+# the guest does not have: build it here, and copy it to the guest below.
+if [[ $mode == bench && ${BENCH_PHASES:-V} == *V* ]]; then
+  vtebench=$repo/target/macos/vtebench
+  "$repo/scripts/vtebench.sh" build "$vtebench"
+fi
 display_tool=$repo/target/macos/vm/vm-display
 # --vnc only prints the guest's own Screen Sharing address (with --no-graphics it opens
 # nothing on the host).
@@ -129,6 +135,12 @@ rsync_vm --delete "$app/" "admin@$IP:$guest_app/"
 rsync_vm "$display_tool" "$repo/target/macos/vm/ui-ax" "admin@$IP:$repo/target/macos/vm/"
 rsync_vm --delete "$pkg/scripts" "admin@$IP:$repo/apps/macos/"
 rsync_vm --delete "$repo/crates/kukka-core/tests/fixtures" "admin@$IP:$repo/crates/kukka-core/tests/"
+# The built vtebench without its source, and the script that makes its table.
+if [[ -n ${vtebench:-} ]]; then
+  ssh_vm "mkdir -p '$repo/scripts' '$vtebench'"
+  rsync_vm "$repo/scripts/vtebench.sh" "admin@$IP:$repo/scripts/"
+  rsync_vm --delete --exclude /src --exclude /target "$vtebench/" "admin@$IP:$vtebench/"
+fi
 
 # Notification banners and windows restored at login (Terminal, System Settings), and system
 # dialogs (UserNotificationCenter, e.g. a screen-capture consent), must not sit over the test
