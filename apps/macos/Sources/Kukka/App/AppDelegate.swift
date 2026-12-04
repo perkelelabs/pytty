@@ -181,11 +181,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             settings.select(section: SettingsWindowController.shortcutsPage)
         case KUKKA_UI_FIND_GLOBALLY: windows.globalFind.show()
         case KUKKA_UI_IMPORT_SETTINGS: iTerm2Import.show()
-        case KUKKA_UI_COMMAND_PALETTE: palette.show(over: NSApp.keyWindow ?? NSApp.mainWindow)
-        case KUKKA_UI_ACTIVITY: palette.show(over: NSApp.keyWindow ?? NSApp.mainWindow, activity: true)
+        case KUKKA_UI_COMMAND_PALETTE: palette.show(over: paletteParent)
+        case KUKKA_UI_ACTIVITY: palette.show(over: paletteParent, activity: true)
         default:
             NSSound.beep()
         }
+    }
+
+    /// The window the palette opens over: not the open palette itself, or each open would
+    /// move it down.
+    private var paletteParent: NSWindow? {
+        [NSApp.keyWindow, NSApp.mainWindow].lazy.compactMap { $0 }.first { $0 !== self.paletteController?.window }
     }
 
     /// Opens the config file in the user's editor, creating it from the template if needed.
