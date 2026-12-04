@@ -18,7 +18,8 @@
 //! its unit ("%" or "rows"). The status line names a hotkey that does not work.
 //!
 //! The search field above the navigation list shows the options of `Config::search_options`
-//! in its order, then the pages whose title has the words.
+//! in its order, then the pages whose title has the words; the Keyboard Shortcuts page has a
+//! search field of its own (`Workspace::search_shortcuts`).
 //!
 //! The Profiles page (after Terminal) edits one profile: a drop-down of the profiles with
 //! "New profile", its name (an edit that renames it) with "Delete…", then its fields
@@ -100,6 +101,7 @@ const ID_LINK: u16 = 11;
 const ID_STATUS: u16 = 12;
 const ID_TITLE: u16 = 13;
 const ID_SEARCH: u16 = 14;
+const ID_FILTER: u16 = 15;
 /// Row controls: `ID_ROW + index * 4 + part`.
 const ID_ROW: u16 = 100;
 
@@ -232,6 +234,8 @@ pub struct Settings {
     /// The section that the page showed before the search; it shows again when the search
     /// field is empty again.
     search_from: Cell<&'static str>,
+    /// The search field of the Keyboard Shortcuts page, above its rows.
+    filter: Cell<HWND>,
     nav: Cell<HWND>,
     title: Cell<HWND>,
     page: Cell<HWND>,
@@ -318,6 +322,7 @@ impl Settings {
             hwnd: Cell::default(),
             search: Cell::default(),
             search_from: Cell::new(""),
+            filter: Cell::default(),
             nav: Cell::default(),
             title: Cell::default(),
             page: Cell::default(),
@@ -416,7 +421,7 @@ impl Settings {
         // SAFETY: children of our own window.
         unsafe {
             self.dpi.set(GetDpiForWindow(hwnd));
-            // The search field.
+            // A search field; `layout` shows the field of the Keyboard Shortcuts page only there.
             let field = |id: u16, cue: PCWSTR| {
                 let edit = CreateWindowExW(
                     WS_EX_CLIENTEDGE,
@@ -503,8 +508,12 @@ impl Settings {
             };
             let title = label(ID_TITLE)?;
             let status = label(ID_STATUS)?;
-            // An edit takes its name from the label before it; this one has none.
-            super::findbar::set_accessible_names(&[(self.search.get(), "Find a setting")]);
+            self.filter.set(field(ID_FILTER, w!("Find a shortcut"))?);
+            // An edit takes its name from the label before it; these have none.
+            super::findbar::set_accessible_names(&[
+                (self.search.get(), "Find a setting"),
+                (self.filter.get(), "Find a shortcut"),
+            ]);
             let page = CreateWindowExW(
                 WS_EX_CONTROLPARENT,
                 PAGE_CLASS,
@@ -607,9 +616,12 @@ impl Settings {
                 let _ = SetWindowTheme(h, explorer, PCWSTR::null());
             }
             let edit = if dark { w!("DarkMode_CFD") } else { explorer };
-            let _ = SetWindowTheme(self.search.get(), edit, PCWSTR::null());
+            for h in [self.search.get(), self.filter.get()] {
+                let _ = SetWindowTheme(h, edit, PCWSTR::null());
+            }
             for (h, f) in [
                 (self.search.get(), body),
+                (self.filter.get(), body),
                 (self.nav.get(), body),
                 (self.link.get(), body),
                 (self.status.get(), body),
@@ -678,7 +690,15 @@ impl Settings {
                 self.px(TITLE_H),
             );
             let status_h = self.px(STATUS_H);
-            let page_y = self.px(12.0 + TITLE_H);
+            let mut page_y = self.px(12.0 + TITLE_H);
+            // The search field of the Keyboard Shortcuts page is above its cards.
+            let filter = self.on_shortcuts_page();
+            if filter {
+                let field_w = self.px(CONTROL_W).min(w - right - 2 * pad);
+                place(self.filter.get(), right + pad, page_y, field_w, field_h);
+                page_y += field_h + self.px(12.0);
+            }
+            let _ = ShowWindow(self.filter.get(), if filter { SW_SHOWNA } else { SW_HIDE });
             place(
                 self.page.get(),
                 right,
@@ -745,6 +765,8 @@ impl Settings {
             // SAFETY: our own edit.
             let _ = unsafe { SetWindowTextW(self.search.get(), PCWSTR::null()) };
         }
+        // The search field of the Keyboard Shortcuts page.
+        self.layout();
     }
 
     /// The index of section `key`, else of the first page that is not the Problems page.
@@ -971,7 +993,8 @@ impl Settings {
         let Some(app) = self.app.upgrade() else {
             return (Vec::new(), Vec::new());
         };
-        let infos = app.ws().shortcuts();
+        let query = window_text(self.filter.get());
+        let infos = settings_model::search_shortcuts(app.ws().config(), &query);
         let page = (
             settings_model::shortcut_rows(&infos),
             settings_model::shortcut_titles(&infos),
@@ -1827,7 +1850,8 @@ impl Settings {
         let Some(app) = self.app.upgrade().filter(|_| self.on_shortcuts_page()) else {
             return false;
         };
-        let now = app.ws().shortcuts();
+        let query = window_text(self.filter.get());
+        let now = settings_model::search_shortcuts(app.ws().config(), &query);
         let shown = self.shortcut_infos.borrow();
         now.iter()
             .map(|i| &i.chords)
@@ -2759,12 +2783,16 @@ impl Settings {
                     self.search_changed();
                     return Some(LRESULT(0));
                 }
+                if code == EN_CHANGE && id == ID_FILTER {
+                    self.build_rows();
+                    return Some(LRESULT(0));
+                }
                 if u32::from(id) == IDCANCEL.0 as u32 {
-                    // Escape (IsDialogMessage turns it into IDCANCEL) empties the search field;
+                    // Escape (IsDialogMessage turns it into IDCANCEL) empties a search field;
                     // its EN_CHANGE does the rest.
                     // SAFETY: plain query.
                     let focus = unsafe { GetFocus() };
-                    if focus == self.search.get() {
+                    if focus == self.search.get() || focus == self.filter.get() {
                         // SAFETY: our own edit.
                         let _ = unsafe { SetWindowTextW(focus, PCWSTR::null()) };
                         return Some(LRESULT(0));

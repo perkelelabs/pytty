@@ -262,8 +262,8 @@ true and a finished command posts no desktop toast for the pane in front of the 
 (ADR 0002). Dark mode uses the `DarkMode_CFD` / `DarkMode_Explorer` control
 themes (as Explorer and the file dialog do) plus `WM_CTLCOLOR*`; Win11 small rounded corners;
 icon buttons get screen-reader names through MSAA dynamic annotation (`IAccPropServices`,
-`findbar::set_accessible_names`); the Settings window names its search field and its search
-result buttons the same way, and clears the names of the buttons before it destroys them.
+`findbar::set_accessible_names`); the Settings window names its two search fields and its
+search result buttons the same way, and clears the names of the buttons before it destroys them.
 Debug-script steps: `find <text>`, `findnext`, `findprev`, `findclose`; `shot` composites the
 bar into the capture.
 
@@ -377,17 +377,23 @@ the cards again. Another page (a click in the navigation list, a result, "Show P
 the banner) empties the field; when the user empties it (Escape empties it too), the page from
 before the search shows again. The characters of a title
 that matched are not bold: the title of a card is a static label with one font. The settings
-search finds no shortcuts.
+search finds no shortcuts: the Keyboard Shortcuts page has its own search field (below).
 
-The Keyboard Shortcuts page (`settings_model::shortcut_rows`) has a card for each action of
-`ws.shortcuts()` (its default in the help) with a button that shows all its shortcuts, or
-"Off". The button opens a menu (`shortcut_choices`): "Change <shortcut>…" and "Remove
-<shortcut>" for each shortcut, "Add another shortcut…" (or "Set a shortcut…" without one) and
-"Revert to the default" while the config changes the action. Change and Add record the next
-key press with the recorder of the hotkey (Escape cancels, Backspace removes the shortcut
-being changed; a key that types text without Ctrl, Alt or Win is refused). The first shortcut
-is changed with `ws.set_shortcut`, another with `remove_shortcut` and `add_shortcut`; a
-shortcut that another action had moves to this one, and the status line says so.
+The Keyboard Shortcuts page (`settings_model::shortcut_rows`) has a search field at the top
+("Find a shortcut") and a card for each action that `settings_model::search_shortcuts`
+(`Config::search_shortcuts`) finds, in its order: the words in the title, then in the title or
+the id ("font size" finds the three font size actions), the same order as on Linux and macOS;
+an empty field lists every action, and Escape empties the field. Each key press builds the
+cards again. The field is a child of the window, not of the page, so a new build of the cards
+keeps its text and the focus, and a change of a shortcut keeps the scroll position. Each card
+has the default in the help and a button that shows all its shortcuts, or "Off". The button
+opens a menu (`shortcut_choices`): "Change <shortcut>…" and "Remove <shortcut>" for each
+shortcut, "Add another shortcut…" (or "Set a shortcut…" without one) and "Revert to the
+default" while the config changes the action. Change and Add record the next key press with the
+recorder of the hotkey (Escape cancels, Backspace removes the shortcut being changed; a key
+that types text without Ctrl, Alt or Win is refused). The first shortcut is changed with
+`ws.set_shortcut`, another with `remove_shortcut` and `add_shortcut`; a shortcut that another
+action had moves to this one, and the status line says so.
 
 The sections `colors`, `dark_colors` and `light_colors` are no pages (`settings_model::sections`
 drops the options of `config::is_color_override_section`; the Profiles page drops the `colors` of
