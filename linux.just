@@ -29,6 +29,14 @@ screenshot name="tour":
 screenshot-gnome46 name:
     scripts/gnome46.sh "$1"
 
+# Measure the release build in Docker, all phases of docs/performance.md -> build/linux/bench/
+bench:
+    scripts/linux.sh bench
+
+# Run only vtebench, phase V of `bench` -> build/linux/bench/
+bench-vtebench:
+    BENCH_PHASES=V scripts/linux.sh bench
+
 # Build the .deb (Ubuntu 26.04, GTK 4.22) and install-test it -> dist/
 deb:
     scripts/ci/linux.sh package deb

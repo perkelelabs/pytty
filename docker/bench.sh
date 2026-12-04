@@ -8,6 +8,8 @@
 #   B  memory: RSS and PSS after 1M lines of scrollback in 1 pane, then 4 panes
 #   C  idle CPU: 4 idle panes with a blinking cursor, over 10 s
 #   D  4 panes with heavy output at once: frame time and per-pane frame interval
+#   V  vtebench (scripts/vtebench.sh): its 12 default workloads in one pane of 100 x 37 cells,
+#      the mean time to write one sample to the PTY
 # The PTY floor is the same commands under script(1) with no terminal emulator.
 #   bench.sh OUT_DIR    (BENCH_PHASES=AD runs a subset)
 set -euo pipefail
@@ -63,8 +65,12 @@ TIMEFORMAT=%R
 floor_cat=$( { time script -qc "cat $data" /dev/null >/dev/null; } 2>&1 )
 floor_seq=$( { time script -qc "seq 1 5000000" /dev/null >/dev/null; } 2>&1 )
 
-phases=${BENCH_PHASES:-ABCD}
+phases=${BENCH_PHASES:-ABCDV}
 has() { [[ $phases == *$1* ]]; }
+
+# Phase V needs vtebench. Build it first: a failed build (no network) then loses no results.
+vtebench="${CARGO_TARGET_DIR:-/target}/bench/vtebench"
+has V && scripts/vtebench.sh build "$vtebench"
 
 # ---- A: throughput, frame time ----------------------------------------------------------
 has A && launch "$out/config.toml" "$(cat <<EOF
@@ -126,6 +132,20 @@ do quit
 EOF
 )"
 
+# ---- V: vtebench, in a pane of the size that Tecolot measured ---------------------------
+if has V; then
+    printf '[window]\ncolumns = 100\nrows = 37\n' >"$out/config-vtebench.toml"
+    launch "$out/config-vtebench.toml" "$(cat <<EOF
+type clear; stty size >$out/vtebench-size.txt; $vtebench/vtebench --benchmarks $vtebench/benchmarks --dat $out/vtebench.dat; touch $out/vtebench.done\n
+exec $bin/waitfile $out/vtebench.done
+do quit
+EOF
+)"
+    # The PTY floor: the same run with no terminal emulator. The workloads ask tput for the
+    # size, so they need the TERM of a kukka pane.
+    TERM=xterm-256color script -qc "stty cols 100 rows 37; $vtebench/vtebench --benchmarks $vtebench/benchmarks --dat $out/vtebench-floor.dat" /dev/null >/dev/null
+fi
+
 # ---- results ----------------------------------------------------------------------------
 for f in cat-time seq-time stats-cat stats-seq mem idle-cpu stats-idle stats-4panes p1-time p2-time p3-time p4-time; do
     [[ -f $out/$f.txt ]] || echo "(not run)" >"$out/$f.txt"
@@ -143,4 +163,11 @@ indent() { sed 's/^/  /' "$1"; }
     indent "$out/stats-idle.txt"
     echo "4 panes, seq 1 3000000 in each at once: $(cat "$out"/p?-time.txt | tr '\n' ' ')s"
     indent "$out/stats-4panes.txt"
+    if has V; then
+        echo "vtebench $(head -c 10 "$vtebench/commit"), pane rows and columns (stty size): $(cat "$out/vtebench-size.txt" 2>/dev/null)"
+        echo "mean time to write one sample of at least 1 MiB (lower is better):"
+        scripts/vtebench.sh table "$out/vtebench.dat"
+        echo "the same on the pty floor (script -qc ... /dev/null > /dev/null):"
+        scripts/vtebench.sh table "$out/vtebench-floor.dat"
+    fi
 } | tee "$out/results.txt"
