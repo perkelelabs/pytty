@@ -689,6 +689,16 @@ ws.insert_path_end(pane)                                     // the list closed
   disk answers, and the list stays `Loading`; Escape closes it (`insert_path_end`), and
   another folder starts another read.
 
+The C ABI: `KUKKA_UI_INSERT_PATH` (with `pane`) asks for the list, and
+`KUKKA_EVENT_KIND_INSERT_PATH_READY` says that a folder is read.
+`kukka_app_insert_path_start(app, pane, &reason)` gives the folder (owned), or NULL and the
+reason (owned; `reason` can be NULL). `kukka_app_insert_path_end(app, pane)` when the list
+closes. `kukka_app_insert_path_items(app, pane, directory, query, callback,
+userdata, &failure)` gives `KUKKA_PATH_LIST_LOADING`, `_READY` (each `KukkaPathItem { name,
+folder, matched, matched_count }` went to the callback) or `_FAILED` (`failure`, owned; `failure` can be NULL).
+`kukka_app_insert_path_commit(app, pane, path)` gives NULL when it typed the path, else the
+quoted text to confirm (owned), as `kukka_app_paste_escaped` does.
+
 ## Search
 
 The find bar searches one pane's screen and its whole scrollback:
