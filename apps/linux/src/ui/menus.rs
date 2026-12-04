@@ -318,6 +318,7 @@ pub fn pane_bar_context() -> gio::Menu {
 pub fn tab_context() -> gio::Menu {
     use Entry::*;
     menu(&[
+        section(&[Ui("_Rename Tab…", "win.tab-rename")], "win.tab-do"),
         section(
             &[
                 Core("move_tab:-1"),

@@ -1260,6 +1260,56 @@ impl KukkaWindow {
         self.tab_view().transfer_page(page, target.tab_view(), 0);
     }
 
+    /// Asks for a title for the tab of `page` (tab context menu -> Rename Tab). Leaving the
+    /// field empty resets the tab to follow the focused pane's title again.
+    fn rename_tab(&self, page: &adw::TabPage) {
+        let Some(tab) = tab_of(page) else { return };
+        let custom = with_ws(|ws| ws.tab_custom_title(tab));
+        let current = page.title();
+        let dialog = adw::AlertDialog::builder()
+            .heading("Rename Tab")
+            .body("Leave empty to follow the terminal title again.")
+            .default_response("rename")
+            .close_response("cancel")
+            .build();
+        dialog.add_responses(&[("cancel", "_Cancel"), ("rename", "_Rename")]);
+        dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+        let entry = gtk::Entry::builder()
+            .activates_default(true)
+            .placeholder_text(current.as_str())
+            .build();
+        if let Some(title) = custom.as_deref() {
+            entry.set_text(title);
+        }
+        dialog.set_extra_child(Some(&entry));
+        dialog.connect_response(
+            None,
+            glib::clone!(
+                #[weak(rename_to = win)]
+                self,
+                #[weak]
+                entry,
+                move |_, response| {
+                    if response == "rename" {
+                        let text = entry.text();
+                        let trimmed = text.trim();
+                        let title = (!trimmed.is_empty()).then(|| trimmed.to_owned());
+                        with_ws(|ws| ws.set_tab_title(tab, title));
+                        if let Some(app) = KukkaApplication::get() {
+                            app.pump();
+                        }
+                    }
+                    win.focus_terminal();
+                }
+            ),
+        );
+        dialog.present(Some(self));
+        entry.grab_focus();
+        if custom.is_some() {
+            entry.select_region(0, -1);
+        }
+    }
+
     fn perform(&self, id: &str, pane: Option<PaneId>) {
         if let Some(app) = KukkaApplication::get() {
             app.perform(id, pane.or_else(|| self.focused_pane()));
@@ -1315,6 +1365,19 @@ impl KukkaWindow {
                         .and_then(|c| c.focused_pane());
                     if let Some(id) = param.and_then(|p| p.str()) {
                         win.perform(id, pane);
+                    }
+                })
+                .build(),
+            Entry::builder("tab-rename")
+                .activate(|win: &Self, _, _| {
+                    let page = win
+                        .imp()
+                        .menu_page
+                        .borrow()
+                        .clone()
+                        .or_else(|| win.tab_view().selected_page());
+                    if let Some(page) = page {
+                        win.rename_tab(&page);
                     }
                 })
                 .build(),

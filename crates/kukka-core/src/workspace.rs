@@ -1424,6 +1424,11 @@ impl Workspace {
         self.title_tab(tab, title)
     }
 
+    /// The user-set title of `tab`, or `None` when it follows the focused pane's title.
+    pub fn tab_custom_title(&self, tab: TabId) -> Option<String> {
+        self.find_tab(tab).and_then(|t| t.title.clone())
+    }
+
     fn title_tab(&mut self, tab: TabId, title: Option<String>) -> bool {
         let Some(window) = self.window_of_tab(tab) else {
             return false;
@@ -3738,7 +3743,9 @@ mod tests {
         assert!(ws.perform(Action::NewTab, second).unwrap());
         let third = ws.focused_pane(window).unwrap();
         let tabs = ws.snapshot(window).unwrap().tabs;
+        assert_eq!(ws.tab_custom_title(tabs[1].id), None);
         assert!(ws.set_tab_title(tabs[1].id, Some("named".into())));
+        assert_eq!(ws.tab_custom_title(tabs[1].id).as_deref(), Some("named"));
         let shows = |ws: &Workspace, pane: PaneId| {
             ws.session(pane)
                 .is_some_and(|s| s.accessibility_text().text.contains("restored-content"))

@@ -571,6 +571,7 @@ socket when an instance is running and falls back to GApplication activation oth
 | Close button / tab menu "Close" | `close_tab` (the page closes when the core says so) |
 | Drag to reorder | `move_tab_to(tab, Some(this window), index)` |
 | Drop on another window's tab bar | `page-attached` there: `move_tab_to(tab, Some(that window), index)` |
+| Tab menu "Rename Tab" | `set_tab_title(tab, Some(title))`, or `None` when left empty |
 | Drag out / "Move to New Window" | a pending `KukkaWindow` receives the page, calls `move_tab_to(tab, None, 0)` and adopts the window id the core returns |
 | Overview "New Tab" | `new_tab`, then the pump runs synchronously to return the new page |
 | Window close button | `close_windows`: `close_window`, or `quit` for the last window when programs are kept |
