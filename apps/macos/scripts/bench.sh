@@ -294,9 +294,13 @@ fi
 if has V; then
 printf '[window]\ncolumns = 100\nrows = 37\n' >"$out/config-vtebench.toml"
 # vtebench runs for minutes, and one waitfile: step waits 300 s at most.
+# The workloads ask tput for the size with stdout a pipe. The tput of macOS (ncurses 6.0)
+# then answers 80 x 24, so the workloads get the size from COLUMNS and LINES.
+# vtebench-tput.txt records what tput answers them without and with these. env, not export:
+# zsh sets COLUMNS and LINES to the size of the tty again after each command.
 launch "$out/config-vtebench.toml" "$(cat <<EOF
 wait:2
-type:clear; stty size >$out/vtebench-size.txt; $vtebench/vtebench --benchmarks $vtebench/benchmarks --dat $out/vtebench.dat; touch $out/vtebench.done
+type:clear; { tput cols; tput lines; } <\$(tty) 2>/dev/null | xargs >$out/vtebench-tput.txt; env COLUMNS=100 LINES=37 sh -c '{ tput cols; tput lines; } <\$(tty) 2>/dev/null | xargs' >>$out/vtebench-tput.txt; stty size >$out/vtebench-size.txt; env COLUMNS=100 LINES=37 $vtebench/vtebench --benchmarks $vtebench/benchmarks --dat $out/vtebench.dat; touch $out/vtebench.done
 enter
 waitfile:$out/vtebench.done
 waitfile:$out/vtebench.done
@@ -305,8 +309,8 @@ EOF
 )"
 finish
 # The PTY floor: the same run with no terminal emulator. The workloads ask tput for the size,
-# so they need the TERM of a Kukka pane.
-TERM=xterm-256color script -q /dev/null sh -c "stty cols 100 rows 37; $vtebench/vtebench --benchmarks $vtebench/benchmarks --dat $out/vtebench-floor.dat" >/dev/null
+# so they need the TERM of a Kukka pane, and COLUMNS and LINES.
+TERM=xterm-256color COLUMNS=100 LINES=37 script -q /dev/null sh -c "stty cols 100 rows 37; $vtebench/vtebench --benchmarks $vtebench/benchmarks --dat $out/vtebench-floor.dat" >/dev/null
 fi
 after=$(frontmost)
 
@@ -378,6 +382,7 @@ newpane() { awk -v a="$1" -v m="$2" '$1 == a { for (i = 2; i <= NF; i++) { split
   echo "idle, 4 panes, 30 s: steady cursor $(cat "$out/idle-steady.txt"); blinking $(cat "$out/idle-blink.txt")"
   if has V; then
     echo "vtebench $(head -c 10 "$vtebench/commit"), pane rows and columns (stty size): $(cat "$out/vtebench-size.txt" 2>/dev/null)"
+    echo "tput cols and lines as the workloads read them, without/with COLUMNS and LINES: $(paste -sd/ "$out/vtebench-tput.txt" 2>/dev/null)"
     echo "mean time to write one sample of at least 1 MiB (lower is better):"
     "$repo/scripts/vtebench.sh" table "$out/vtebench.dat"
     echo "the same on the pty floor (script -q /dev/null ... > /dev/null):"

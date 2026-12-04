@@ -23,6 +23,9 @@ build() {
   cargo build --release --locked --manifest-path "$dir/src/Cargo.toml" --target-dir "$dir/target"
   cp "$dir/target/release/vtebench" "$dir/vtebench"
   cp -R "$dir/src/benchmarks" "$dir/benchmarks"
+  # macOS ps pads the tty name with a space, and /bin/sh does not split a redirect word.
+  [[ $(uname) != Darwin ]] || grep -rl 'ps -o tty=' "$dir/benchmarks" |
+    xargs perl -pi -e 's/(ps -o tty= -p \$\$)/$1 | tr -d " "/'
   echo "$VTEBENCH_COMMIT" >"$dir/commit"
 }
 
