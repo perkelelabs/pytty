@@ -56,6 +56,28 @@ impl Config {
             })
             .collect()
     }
+
+    /// The actions of [`Config::shortcuts`] that the search of a Keyboard Shortcuts page
+    /// finds for `query`, best first: the actions whose title matches, ranked as the command
+    /// palette ranks its items, then the actions that have each word of the query in the
+    /// title or the id (`toggle_zoom` is "Zoom Pane"). Typo-tolerant title matches come only
+    /// when no action matches otherwise. Equal matches keep the order of [`Action::all`]. An
+    /// empty query gives every action. The order does not depend on `platform`. The settings
+    /// windows of all platforms must call it, so that they show the same actions in the same
+    /// order.
+    pub fn search_shortcuts(&self, platform: Platform, query: &str) -> Vec<ShortcutInfo> {
+        let all = self.shortcuts(platform);
+        let ranked = {
+            let titles: Vec<&str> = all.iter().map(|info| info.title.as_str()).collect();
+            let ids: Vec<Vec<&str>> = all.iter().map(|info| vec![info.id.as_str()]).collect();
+            crate::palette::rank_with_texts(&titles, &ids, query)
+        };
+        let mut slots: Vec<Option<ShortcutInfo>> = all.into_iter().map(Some).collect();
+        ranked
+            .into_iter()
+            .filter_map(|(index, _)| slots.get_mut(index)?.take())
+            .collect()
+    }
 }
 
 /// The changes of the config's `[keybindings]` that replace the shortcut that `action`
@@ -482,5 +504,56 @@ mod tests {
     fn revert_of_a_default_action_changes_nothing() {
         let e = entries(&[("f5", "paste")]);
         assert!(revert_shortcut_edits(&config(&e), LINUX, Action::NewTab).is_empty());
+    }
+
+    fn search_ids(config: &Config, platform: Platform, query: &str) -> Vec<String> {
+        config
+            .search_shortcuts(platform, query)
+            .into_iter()
+            .map(|info| info.id)
+            .collect()
+    }
+
+    /// The Keyboard Shortcuts pages of macOS, Windows and Linux show these actions in this
+    /// order: the shortcuts of the platforms are different, the order is not.
+    #[test]
+    fn a_shortcut_search_gives_the_same_order_on_each_platform() {
+        let changed = config(&entries(&[("ctrl+alt+9", "toggle_zoom")]));
+        for query in ["split", "tab", "copy", "zoom", "font size", ""] {
+            let linux = search_ids(&Config::default(), LINUX, query);
+            assert!(!linux.is_empty(), "{query}");
+            for platform in [Platform::MacOs, Platform::Windows] {
+                assert_eq!(
+                    search_ids(&Config::default(), platform, query),
+                    linux,
+                    "{query}"
+                );
+            }
+            assert_eq!(search_ids(&changed, LINUX, query), linux, "{query}");
+        }
+        let all: Vec<String> = Action::all().into_iter().map(Action::id).collect();
+        assert_eq!(search_ids(&Config::default(), LINUX, " "), all);
+    }
+
+    #[test]
+    fn a_shortcut_search_ranks_titles_then_ids() {
+        let found = Config::default().search_shortcuts(LINUX, "zoom");
+        assert_eq!(found[0].id, "toggle_zoom");
+        assert!(!found[0].chords.is_empty(), "the shortcuts in effect");
+        // "Make Text Bigger" has the old words in its id.
+        let ids = search_ids(&Config::default(), LINUX, "font size");
+        assert_eq!(
+            ids,
+            [
+                "increase_font_size",
+                "decrease_font_size",
+                "reset_font_size"
+            ]
+        );
+        // A title match comes before an id match: "Zoom Pane" is `toggle_zoom`.
+        let ids = search_ids(&Config::default(), LINUX, "toggle");
+        let at = |id: &str| ids.iter().position(|i| i == id).unwrap();
+        assert!(at("toggle_fullscreen") < at("toggle_zoom"), "{ids:?}");
+        assert!(search_ids(&Config::default(), LINUX, "zzzzqqq").is_empty());
     }
 }

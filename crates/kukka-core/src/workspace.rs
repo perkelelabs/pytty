@@ -770,6 +770,12 @@ impl Workspace {
         self.config.shortcuts(self.platform)
     }
 
+    /// The actions that the search of a Keyboard Shortcuts page finds for `query`, best
+    /// first ([`Config::search_shortcuts`]).
+    pub fn search_shortcuts(&self, query: &str) -> Vec<ShortcutInfo> {
+        self.config.search_shortcuts(self.platform, query)
+    }
+
     /// The action that has `chord` now, if any: a shortcut editor shows it as a conflict.
     pub fn shortcut_owner(&self, chord: &KeyChord) -> Option<Action> {
         self.bindings.action_for(chord)

@@ -222,6 +222,7 @@ Shortcut editors (`crate::shortcuts`) change `[keybindings]` through the workspa
 
 ```rust
 ws.shortcuts() -> Vec<ShortcutInfo { action, id, title, chords, defaults }>  // is_overridden()
+ws.search_shortcuts(query) -> Vec<ShortcutInfo>   // the search of a Keyboard Shortcuts page
 ws.set_shortcut(action, Some(chord))?   // replace the shown chord; None: remove it
 ws.revert_shortcut(action)?             // the defaults again
 ws.add_shortcut(action, chord)?         // one more chord; it is the one that menus show
@@ -230,6 +231,16 @@ ws.shortcut_owner(&chord) -> Option<Action>   // conflict check
 KeyChord::from_key_event(&event) -> Option<KeyChord>   // record a key press
 chord.blocks_typing() -> bool           // a key that programs need (a letter, plain Enter)
 ```
+
+`search_shortcuts(query)` (`Config::search_shortcuts(platform, query)`) gives the actions of
+`shortcuts()` that match `query`, ranked as `search_options` ranks the options (see
+[Search of a settings window](#search-of-a-settings-window)): first the actions whose title
+matches as in the palette, then the actions that have each word in the title or the id
+(`toggle_zoom` for "Zoom Pane", `increase_font_size` for "Make Text Bigger"). Equal matches
+keep the order of `Action::all`. The order does not depend on the platform, so that the
+Keyboard Shortcuts pages of all platforms can list the same actions in the same order. An
+empty query gives every action. A page that leaves out an action (Linux has no Import
+Settings) removes it from the result and keeps the order of the others.
 
 The shown chord is the first of `chords` (`KeyBindings::chord_for`, what menus show).
 `[keybindings]` applies in file order, and a chord from the config comes before the
@@ -488,7 +499,8 @@ run on the focused pane of the focused window; ids are `action:<id>`, `tab:<id>`
 
 For other lists (the Windows shortcut list) `palette::filter_titles(&titles, query)` gives the
 indices of the matching titles, best first, by the same ranking (all indices for an empty
-query).
+query). The search of a settings window uses `search_options` and `search_shortcuts`, which
+also search other texts ([Search of a settings window](#search-of-a-settings-window)).
 
 A `profile:<name>` item and the menus "New Tab with Profile" and "New Window with Profile"
 call the same `ws.open_with_profile(action, target, name)`: `Action::NewTab` opens a tab
