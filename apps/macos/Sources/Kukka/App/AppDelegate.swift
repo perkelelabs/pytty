@@ -212,6 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "open_config": openConfigFile()
         case "preferences": settings.show()
         case "show_shortcuts": show(KUKKA_UI_SHORTCUTS)
+        case "show_activity": show(KUKKA_UI_ACTIVITY)
         case "import_settings": iTerm2Import.show()
         case "quit": NSApp.terminate(nil)
         case "quit_and_end_programs":
@@ -356,7 +357,8 @@ extension AppDelegate: NSMenuItemValidation {
         case #selector(performCoreAction(_:)):
             let id = item.representedObject as? String ?? ""
             if id == "import_settings" { return Core.iTerm2Available }
-            return ["new_window", "new_tab", "open_config", "preferences", "show_shortcuts", "quit", "quit_and_end_programs"].contains(id)
+            return ["new_window", "new_tab", "open_config", "preferences", "show_shortcuts", "show_activity", "quit",
+                    "quit_and_end_programs"].contains(id)
         default:
             return true
         }

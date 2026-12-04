@@ -503,6 +503,8 @@ config. The Swift side mirrors it and does platform work only:
   `kukka_app_activity_revision` with the number of the last batch; when it changed, an open
   list reads its rows again (`activityChanged`), and the selected pane stays selected.
   `AppDelegate` makes the panel on first use, so that a change of the list does not make it.
+  Window > Activity also works when no terminal window is key: `AppDelegate` shows the list,
+  as it shows Settings.
 - **Find in All Panes** (`GlobalFindController.swift`, `find_globally`): a panel with a
   search field, regex and case toggles and a list of panes with their matching lines
   (`kukka_app_search_all`, refreshed on `SEARCH_UPDATED` via `kukka_app_search_results`);
