@@ -31,7 +31,7 @@ output_paths() {
     verb=${line%%:*} arg=${line#*:}
     case $verb in
       snapshot | layout | frames | screens | findbar | windows | texts | searches | notifications | ax | stats | problem | alert | problems \
-        | menu | windowinfo | options | pbdump | launch | mark | waitfile | chooser | paletterows) p=$arg ;;
+        | menu | windowinfo | options | pbdump | launch | mark | waitfile | chooser | paletterows | settingsrows) p=$arg ;;
       mem) p=${arg%% *} ;;              # mem:<path> <label>
       latency) p=${arg#*:} ;;           # latency:<n>:<path>
       scroll) p=${arg#*:*:} ;;          # scroll:<points>:<count>:<path>

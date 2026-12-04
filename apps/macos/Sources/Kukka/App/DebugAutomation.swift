@@ -1,5 +1,6 @@
 #if DEBUG || KUKKA_AUTOMATION
 import AppKit
+import Carbon.HIToolbox
 import KukkaModel
 import KukkaCore
 import ScreenCaptureKit
@@ -123,7 +124,8 @@ import ScreenCaptureKit
 ///   import:apply        click Import (writes into KUKKA_CONFIG)
 ///   options:<path>      what the Settings window shows: its tabs, the hotkey problem, the
 ///                       installed editors, and each option of the selected tab (value,
-///                       choices, note); `settings:` with no section selects General. On the
+///                       choices, note), and the option that a page last led to, with the
+///                       number of leads; `settings:` with no section selects General. On the
 ///                       Profiles tab (`settings:profiles`): the profiles, the selected one
 ///                       and its fields
 ///   problem:<path>      the config banner: its text, whether each terminal window and the
@@ -133,6 +135,12 @@ import ScreenCaptureKit
 ///                       that did not start): its texts and buttons
 ///   alertpress:<title>  press that button of the sheet
 ///   problems:<path>     the rows of the Problems page (title | fix label)
+///   settingssearch:<query>  type the query into the search field of the Settings sidebar
+///                       (empty: clear it)
+///   settingsrows:<path> the rows the Settings sidebar shows: "page <id> | <title>", or for a
+///                       result of the search "option <key> | <title> | <section>"
+///   settingsrow:<n>     click row n of the Settings sidebar
+///   settingskey:<escape|up>  press the key in the list of the Settings sidebar
 ///   problemfix:<n>      press the fix button of row n of the Problems page
 ///   record:<shortcut>   click the shortcut recorder of the Settings page shown and press the
 ///                       keys (record:alt+a; record:escape cancels, record:backspace clears)
@@ -706,6 +714,29 @@ enum DebugAutomation {
             let model = AppDelegate.shared.settingsWindow.model
             try? model.problems.map { "\($0.title) | \($0.fixLabel)\n" }.joined()
                 .write(toFile: arg, atomically: true, encoding: .utf8)
+        case "settingssearch":
+            // Through the field editor, as typing does: the field sends its action.
+            guard let window = AppDelegate.shared.settingsWindow.window,
+                  let field = subviews(of: NSSearchField.self, in: window).first else {
+                NSLog("kukka debug: no settings search field")
+                break
+            }
+            window.makeFirstResponder(field)
+            guard let editor = field.currentEditor() as? NSTextView else { break }
+            editor.selectAll(nil)
+            editor.insertText(arg, replacementRange: editor.selectedRange())
+        case "settingsrows":
+            let out = AppDelegate.shared.settingsWindow.sidebarRows.map { row in
+                switch row.target {
+                case let .page(id): "page \(id) | \(row.title)\n"
+                case let .option(key): "option \(key) | \(row.title) | \(row.subtitle ?? "")\n"
+                }
+            }.joined()
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
+        case "settingsrow":
+            if let n = Int(arg) { AppDelegate.shared.settingsWindow.chooseSidebarRow(n) }
+        case "settingskey":
+            AppDelegate.shared.settingsWindow.pressSidebarKey(arg == "up" ? kVK_UpArrow : kVK_Escape)
         case "problemfix":
             // The fix button of row <n> of the Problems page.
             let model = AppDelegate.shared.settingsWindow.model
@@ -767,6 +798,7 @@ enum DebugAutomation {
             let selected = settings.selectedPage
             var out = "tabs: \(settings.pageTitles.joined(separator: ", "))\n"
                 + "hotkey problem: \(model.hotkeyProblem ?? "nil")\n"
+                + "revealed: \(model.revealed ?? "nil") \(model.reveals)\n"
                 + "editors: \(Core.installedEditors().map { $0.name ?? $0.command }.joined(separator: ", "))\n"
             var options = model.sections.first { $0.id == (selected ?? "") }?.options ?? []
             if selected == "profiles" {
@@ -876,7 +908,7 @@ enum DebugAutomation {
     private static let observations: Set<String> = [
         "snapshot", "layout", "frames", "screens", "windows", "searches", "notifications", "ax", "findbar",
         "pbdump", "mark", "mem", "stats", "menu", "windowinfo", "options", "problem", "alert", "problems",
-        "chooser", "paletterows",
+        "chooser", "paletterows", "settingsrows",
     ]
 
     /// What the next Open panel of the Settings returns instead of showing (`choose:`,

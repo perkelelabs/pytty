@@ -1282,6 +1282,87 @@ check_settings_pages() {
   echo "checks: Settings pages reachable ok"
 }
 
+# The search field of the Settings sidebar lists the options in the order of the core, the order
+# that Linux and Windows show (the golden test `a_query_gives_the_same_options_in_the_same_order`
+# in crates/kukka-core/src/config/search.rs): "scroll" through titles and help texts, "quake"
+# through a search keyword, "link". Then the pages whose title has each word ("keyboard"), but
+# not Link Rules and Open Links: their options are results already. A click on a result shows
+# the page of its option, a second click leads there again. Escape in the list, a query of only
+# spaces (as on Linux and Windows), a page chosen from outside the sidebar and an empty field
+# show the pages again. The Keyboard
+# Shortcuts page orders its search as the core too ("font size" finds the ids
+# `increase_font_size`...).
+check main settings-search
+check_settings_search() {
+  : > "$KUKKA_CONFIG"
+  local blank='  '
+  drive sh -c "'$ui_tool' type 0 'font size' > /dev/null && '$ui_tool' dump > '$tmp/search-shortcuts.txt'"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+settings:
+settingssearch:scroll
+settingsrows:$tmp/search-scroll.txt
+settingssearch:quake
+settingsrows:$tmp/search-quake.txt
+settingssearch:keyboard
+settingsrows:$tmp/search-keyboard.txt
+settingssearch:link
+settingsrows:$tmp/search-link.txt
+settingssearch:scroll
+settingsrow:0
+settingsrow:0
+options:$tmp/search-open.txt
+settingskey:escape
+settingsrows:$tmp/search-escape.txt
+settingssearch:$blank
+settingsrows:$tmp/search-blank.txt
+settingssearch:scroll
+settings:font
+settingsrows:$tmp/search-outside.txt
+settingssearch:scroll
+settingssearch:
+settingsrows:$tmp/search-none.txt
+settings:shortcuts
+mark:$tmp/ui-ready
+waitfile:$tmp/ui-done
+quit
+STEPS
+  finish_drive
+  keys() { sed -n 's/^option \([^ ]*\) .*/\1/p' "$1" | paste -sd ' ' -; }
+  local want
+  want='terminal.scrollback_mb restore.contents restore.processes restore.skip'
+  [[ $(keys "$tmp/search-scroll.txt") == "$want" ]] \
+    || fail "settings-search: scroll is not $want: $(paste -sd ';' "$tmp/search-scroll.txt")"
+  grep -qx 'option terminal.scrollback_mb | Scrollback (MiB) | Terminal' "$tmp/search-scroll.txt" \
+    || fail "settings-search: the first row of scroll: $(head -1 "$tmp/search-scroll.txt")"
+  want='hotkey.shortcut hotkey.position hotkey.screen hotkey.height hotkey.width hotkey.animation_ms'
+  want+=' hotkey.hide_on_focus_loss hotkey.all_workspaces hotkey.profile'
+  [[ $(keys "$tmp/search-quake.txt") == "$want" ]] \
+    || fail "settings-search: quake is not $want: $(paste -sd ';' "$tmp/search-quake.txt")"
+  want='links.open terminal.cursor_blink links.editor links.editor_in_terminal links.rules terminal.close_on_exit'
+  [[ $(keys "$tmp/search-link.txt") == "$want" ]] \
+    || fail "settings-search: link is not $want: $(paste -sd ';' "$tmp/search-link.txt")"
+  [[ $(grep '^page ' "$tmp/search-link.txt") == 'page links | Links' ]] \
+    || fail "settings-search: the page rows of link are not only Links: $(grep '^page ' "$tmp/search-link.txt" | paste -sd ';' -)"
+  ! grep -q '^page ' "$tmp/search-scroll.txt" "$tmp/search-quake.txt" \
+    || fail "settings-search: a page row for scroll or quake"
+  [[ $(tail -1 "$tmp/search-keyboard.txt") == 'page shortcuts | Keyboard Shortcuts' ]] \
+    || fail "settings-search: keyboard does not end with the Keyboard Shortcuts page: $(paste -sd ';' "$tmp/search-keyboard.txt")"
+  option "$tmp/search-open.txt" terminal.scrollback_mb > /dev/null \
+    || fail "settings-search: the Scrollback result did not show the Terminal page: $(grep -m3 '^option' "$tmp/search-open.txt")"
+  grep -qx 'revealed: terminal.scrollback_mb 2' "$tmp/search-open.txt" \
+    || fail "settings-search: two clicks on the result did not lead twice: $(grep '^revealed' "$tmp/search-open.txt")"
+  local file
+  for file in escape blank outside none; do
+    grep -q '^page terminal | Terminal$' "$tmp/search-$file.txt" && ! grep -qv '^page ' "$tmp/search-$file.txt" \
+      || fail "settings-search: $file does not show the pages: $(paste -sd ';' "$tmp/search-$file.txt")"
+  done
+  want='Make Text Bigger;Make Text Smaller;Make Text Normal Size'
+  [[ $(sed -n 's/^text | \(Make Text .*\)/\1/p' "$tmp/search-shortcuts.txt" | paste -sd ';' -) == "$want" ]] \
+    || fail "settings-search: font size on the Keyboard Shortcuts page is not $want: $(grep '^text' "$tmp/search-shortcuts.txt" | paste -sd ';' -)"
+  echo "checks: Settings search ok"
+}
+
 # The About panel shows the version that `kukka --version`, `kukka status` and the app line of
 # `kukka doctor` show, without the build number of Info.plist (issue 32).
 check main about-version
