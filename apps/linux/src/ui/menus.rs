@@ -60,9 +60,11 @@ pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
         "Edit",
         &[
             "copy",
+            "copy_last_command",
             "paste",
             "paste_selection",
             "select_all",
+            "select_last_output",
             "open_link",
             "find",
             "find_next",
@@ -277,7 +279,15 @@ pub fn primary() -> gio::Menu {
 pub fn terminal_context() -> gio::Menu {
     use Entry::*;
     menu(&[
-        section(&[Core("copy"), Core("paste"), Core("select_all")], "win.do"),
+        section(
+            &[
+                Core("copy"),
+                Core("copy_last_command"),
+                Core("paste"),
+                Core("select_all"),
+            ],
+            "win.do",
+        ),
         section(
             &[
                 Core("split:right"),

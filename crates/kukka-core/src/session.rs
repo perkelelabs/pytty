@@ -2193,6 +2193,17 @@ impl Session {
         Ok(selected)
     }
 
+    /// Whether a previous command (OSC 133) is available to copy on the active screen.
+    pub fn has_last_command(&self) -> bool {
+        self.shared.vt.lock().has_last_command()
+    }
+
+    /// The last command's prompt, command line and output (OSC 133) as plain text, without
+    /// changing the selection.
+    pub fn last_command_text(&self) -> Result<Option<String>> {
+        Ok(self.shared.vt.lock().last_command_text()?)
+    }
+
     /// Replace the smart selection and link rules (config reload).
     pub fn set_link_rules(&self, rules: Arc<LinkRules>) {
         let mut input = self.pointer.lock();

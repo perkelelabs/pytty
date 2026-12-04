@@ -70,6 +70,8 @@ pub enum Action {
     /// Move the current tab left (negative) or right.
     MoveTab(i8),
     Copy,
+    /// Copy the last command and its output to the clipboard (OSC 133).
+    CopyLastCommand,
     Paste,
     /// Paste the primary selection (X11/Wayland).
     PasteSelection,
@@ -171,6 +173,11 @@ impl Action {
         ("next_tab", Action::NextTab, "Next Tab"),
         ("previous_tab", Action::PreviousTab, "Previous Tab"),
         ("copy", Action::Copy, "Copy"),
+        (
+            "copy_last_command",
+            Action::CopyLastCommand,
+            "Copy Last Command and Output",
+        ),
         ("paste", Action::Paste, "Paste"),
         ("paste_selection", Action::PasteSelection, "Paste Selection"),
         ("select_all", Action::SelectAll, "Select All"),
@@ -360,6 +367,7 @@ impl Action {
             Action::BroadcastSource,
             Action::BroadcastOff,
             Action::Copy,
+            Action::CopyLastCommand,
             Action::Paste,
             Action::PasteSelection,
             Action::SelectAll,
@@ -958,6 +966,7 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+shift+up", Action::ScrollToPrompt(-1)),
     ("cmd+shift+down", Action::ScrollToPrompt(1)),
     ("cmd+shift+a", Action::SelectLastOutput),
+    ("cmd+shift+l", Action::CopyLastCommand),
     ("cmd+shift+i", Action::BroadcastToggle),
     ("cmd+k", Action::ClearScrollback),
     ("cmd+plus", Action::IncreaseFontSize),
@@ -1026,6 +1035,7 @@ const PC_DEFAULTS: &[(&str, Action)] = &[
     ("alt+8", Action::SelectTab(8)),
     ("alt+9", Action::SelectTab(0)),
     ("ctrl+shift+c", Action::Copy),
+    ("ctrl+shift+l", Action::CopyLastCommand),
     ("ctrl+shift+v", Action::Paste),
     ("shift+insert", Action::PasteSelection),
     ("ctrl+shift+a", Action::SelectAll),

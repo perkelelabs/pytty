@@ -270,6 +270,8 @@ pub struct ActionInfo {
 pub enum Unavailable {
     /// Copy: nothing is selected.
     NoSelection,
+    /// Copy Last Command and Output: no previous command with shell integration.
+    NoLastCommand,
     /// Find Next and Find Previous: no search is active.
     NoSearch,
     /// Open Link: no link under the pointer, and the selection is no link.
@@ -302,6 +304,7 @@ impl fmt::Display for Unavailable {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
             Self::NoSelection => "Needs a selection",
+            Self::NoLastCommand => "Needs a previous command",
             Self::NoSearch => "Needs an active search",
             Self::NoLink => "Needs a hovered or selected link",
             Self::OnePane => "Needs two or more panes",
@@ -2121,6 +2124,13 @@ impl Workspace {
                 ),
                 false,
             ),
+            Action::CopyLastCommand => (
+                need(
+                    session.is_some_and(Session::has_last_command),
+                    Unavailable::NoLastCommand,
+                ),
+                false,
+            ),
             Action::FindNext | Action::FindPrevious => (
                 need(
                     session.is_some_and(Session::search_active),
@@ -2306,6 +2316,15 @@ impl Workspace {
             }
             Action::Copy => {
                 let Some(text) = session.selected_text().filter(|t| !t.is_empty()) else {
+                    return Ok(false);
+                };
+                self.push(WorkspaceEvent::CopyToClipboard {
+                    text,
+                    target: ClipboardTarget::Standard,
+                });
+            }
+            Action::CopyLastCommand => {
+                let Some(text) = session.last_command_text()?.filter(|t| !t.is_empty()) else {
                     return Ok(false);
                 };
                 self.push(WorkspaceEvent::CopyToClipboard {
@@ -4578,5 +4597,48 @@ mod tests {
             withdrawn(&ws.poll_events()).is_empty(),
             "taken notifications are forgotten"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_last_command_copies_command_and_output_to_clipboard() {
+        let (mut ws, _) = workspace();
+        let spawn = SpawnOptions {
+            command: Some(vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "printf '\\033]133;A\\007$ \\033]133;B\\007uptime\\r\\n\\033]133;C\\007up 1 day\\r\\n\\033]133;D;0\\007\\033]133;A\\007$ \\033]133;B\\007'; read x".into(),
+            ]),
+            ..SpawnOptions::default()
+        };
+        let window = ws.open_window_with(None, &spawn).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !ws.action_info(Action::CopyLastCommand, pane).enabled {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for OSC 133 marks"
+            );
+            ws.poll_events();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        ws.poll_events();
+        assert!(ws.perform(Action::CopyLastCommand, pane).unwrap());
+        assert!(ws.poll_events().contains(&WorkspaceEvent::CopyToClipboard {
+            text: "$ uptime\nup 1 day".into(),
+            target: ClipboardTarget::Standard,
+        }));
+    }
+
+    #[test]
+    fn copy_last_command_is_disabled_without_a_command() {
+        let (mut ws, _) = workspace();
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        let info = ws.action_info(Action::CopyLastCommand, pane);
+        assert!(!info.enabled);
+        assert_eq!(info.unavailable, Some(Unavailable::NoLastCommand));
+        assert!(!ws.perform(Action::CopyLastCommand, pane).unwrap());
     }
 }

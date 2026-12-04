@@ -276,6 +276,7 @@ for example "Needs two or more panes".
 | `resize_pane:left/right/up/down` `equalize_panes` `toggle_zoom` | Resize Pane Left... | `LayoutChanged` |
 | `pin_pane` | Show Pane in All Tabs | `LayoutChanged`; toggles (checked on each pinned member), see [Pinned pane](#pinned-pane); `cmd+alt+p` / `ctrl+shift+alt+p` |
 | `copy` | Copy | `CopyToClipboard` (disabled without a selection) |
+| `copy_last_command` | Copy Last Command and Output | `CopyToClipboard` of the last command's prompt, command line and output (OSC 133; disabled until a command has run); `cmd+shift+l` on macOS, `ctrl+shift+l` elsewhere |
 | `paste` `paste_selection` | Paste... | `PasteRequested`; reply with `paste(pane, text)` |
 | `select_all` | Select All | in the core |
 | `copy_mode` | Copy Mode | toggles [copy mode](#copy-mode); `cmd+shift+c` / `ctrl+shift+space` |
@@ -771,6 +772,9 @@ scripts send) the core knows where prompts, commands and their output are:
   own. `Session::set_command_notifications` changes it on reload.
 - `session.select_command_output(Some(cell))` selects the output of the command at a cell,
   `None` (and the `select_last_output` action) the last command's.
+- `session.has_last_command()` and `session.last_command_text()` (and the
+  `copy_last_command` action) read the last executed command's prompt, command line and
+  output together without changing the selection.
 
 Programs report their own state, the "which pane waits for me" of agent workflows:
 

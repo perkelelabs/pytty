@@ -186,10 +186,10 @@
 # Actions: new_window new_tab new_tab_at_start close_pane close_tab close_window split:right split:down
 #   split:left split:up focus_pane:left|right|up|down focus_next_pane focus_previous_pane
 #   resize_pane:left|right|up|down equalize_panes toggle_zoom pin_pane next_tab previous_tab
-#   select_tab:N (0 = last) move_tab:N copy paste paste_selection select_all find find_next
-#   find_previous scroll_line_up scroll_line_down scroll_page_up scroll_page_down
-#   scroll_to_top scroll_to_bottom scroll_to_prompt:-1|1 clear_scrollback reset_terminal
-#   increase_font_size decrease_font_size reset_font_size toggle_fullscreen open_config
-#   reload_config broadcast_toggle broadcast_all broadcast_window broadcast_tab
-#   broadcast_other_tabs broadcast_pinned broadcast_pane broadcast_source broadcast_off
-#   copy_mode toggle_timestamps quit unbind
+#   select_tab:N (0 = last) move_tab:N copy copy_last_command paste paste_selection select_all
+#   select_last_output find find_next find_previous scroll_line_up scroll_line_down
+#   scroll_page_up scroll_page_down scroll_to_top scroll_to_bottom scroll_to_prompt:-1|1
+#   clear_scrollback reset_terminal increase_font_size decrease_font_size reset_font_size
+#   toggle_fullscreen open_config reload_config broadcast_toggle broadcast_all broadcast_window
+#   broadcast_tab broadcast_other_tabs broadcast_pinned broadcast_pane
+#   broadcast_source broadcast_off copy_mode toggle_timestamps quit unbind

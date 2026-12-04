@@ -1253,3 +1253,101 @@ fn appends_many_mouse_reports_to_one_buffer() {
     }
     assert_eq!(out, b"\x1b[M`!!".repeat(5));
 }
+
+#[test]
+fn copies_last_command_and_output() {
+    let mut vt = Vt::new(40, 10).unwrap();
+    assert!(!vt.has_last_command());
+    assert_eq!(vt.last_command_text().unwrap(), None);
+
+    // Basic command with output, followed by the next prompt.
+    vt.feed(
+        b"\x1b]133;A\x07$ \x1b]133;B\x07uptime\r\n\x1b]133;C\x0713:46 up 3 days\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07",
+    );
+    assert!(vt.has_last_command());
+    assert_eq!(
+        vt.last_command_text().unwrap().as_deref(),
+        Some("$ uptime\n13:46 up 3 days")
+    );
+
+    // Does not disturb an existing selection.
+    vt.select_cells(ScreenPoint::new(0, 0), ScreenPoint::new(1, 0), false)
+        .unwrap();
+    assert_eq!(
+        vt.last_command_text().unwrap().as_deref(),
+        Some("$ uptime\n13:46 up 3 days")
+    );
+    assert_eq!(vt.selection_text().as_deref(), Some("$"));
+
+    // An empty Enter (as PowerShell sends 133;C on an empty prompt) keeps the previous command.
+    vt.feed(b"\r\n\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+    assert_eq!(
+        vt.last_command_text().unwrap().as_deref(),
+        Some("$ uptime\n13:46 up 3 days")
+    );
+
+    // A command with no output still returns the prompt and command line.
+    vt.feed(b"true\r\n\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+    assert_eq!(vt.last_command_text().unwrap().as_deref(), Some("$ true"));
+
+    // Multi-line output while the command is still running (before 133;D).
+    vt.feed(b"seq 2\r\n\x1b]133;C\x071\r\n2\r\n");
+    assert_eq!(
+        vt.last_command_text().unwrap().as_deref(),
+        Some("$ seq 2\n1\n2")
+    );
+
+    // Entering the alternate screen hides the primary-screen command until we return.
+    vt.feed(b"\x1b[?1049h");
+    assert!(!vt.has_last_command());
+    assert_eq!(vt.last_command_text().unwrap(), None);
+    vt.feed(b"\x1b[?1049l");
+    assert!(vt.has_last_command());
+    assert_eq!(
+        vt.last_command_text().unwrap().as_deref(),
+        Some("$ seq 2\n1\n2")
+    );
+
+    // Clear scrollback at a prompt clears the tracked command.
+    vt.feed(b"\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07");
+    assert!(vt.clear_scrollback());
+    assert!(!vt.has_last_command());
+    assert_eq!(vt.last_command_text().unwrap(), None);
+}
+
+#[test]
+fn copies_last_command_with_wrapped_command_multiline_prompt_and_right_prompt() {
+    let mut vt = Vt::new(30, 10).unwrap();
+
+    // Multi-line prompt with a leading blank line (Starship add_newline) and a right prompt.
+    vt.feed(
+        b"\x1b]133;A\x07\r\n~/proj\r\n$ \x1b]133;B\x07echo hi\x1b[3;24H\x1b]133;P;k=r\x07[12:00]\r\n\x1b]133;C\x07hi\r\n\x1b]133;D;0\x07",
+    );
+    assert_eq!(
+        vt.last_command_text().unwrap().as_deref(),
+        Some("~/proj\n$ echo hi\nhi")
+    );
+
+    // fish 4 reports cmdline_url= and draws an unmarked right prompt.
+    vt.feed(
+        b"\x1b]133;A\x07~> \x1b]133;B\x07echo ok\x1b[5;24H[12:01]\r\n\x1b]133;C;cmdline_url=echo%20ok\x07ok\r\n\x1b]133;D;0\x07",
+    );
+    assert_eq!(
+        vt.last_command_text().unwrap().as_deref(),
+        Some("~> echo ok\nok")
+    );
+
+    // Wrapped command line is unwrapped.
+    vt.feed(
+        b"\x1b]133;A\x07$ \x1b]133;B\x07printf '%s\\n' alpha beta gamma delta\r\n\x1b]133;C\x07out\r\n\x1b]133;D;0\x07",
+    );
+    assert_eq!(
+        vt.last_command_text().unwrap().as_deref(),
+        Some("$ printf '%s\\n' alpha beta gamma delta\nout")
+    );
+
+    // Full reset (RIS) drops the tracked command.
+    vt.reset();
+    assert!(!vt.has_last_command());
+    assert_eq!(vt.last_command_text().unwrap(), None);
+}

@@ -62,6 +62,7 @@ enum MainMenu {
             .separator(),
             item("Cut", #selector(NSText.cut(_:)), "x"),
             action("copy"),
+            action("copy_last_command"),
             action("paste"),
             action("select_all"),
             action("open_link"),

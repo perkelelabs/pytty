@@ -829,6 +829,11 @@ fn finished_commands_are_timed_and_announced() {
         title: "make all".into(),
         body: "Failed with exit status 2 after 0 s".into()
     }));
+    assert!(h.session.has_last_command());
+    assert_eq!(
+        h.session.last_command_text().unwrap().as_deref(),
+        Some("$ make all\nbuilt")
+    );
     assert!(h.session.select_command_output(None).unwrap());
     assert_eq!(h.session.selected_text().as_deref(), Some("built"));
     h.session.write(b"\n");

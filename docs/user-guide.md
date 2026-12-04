@@ -136,6 +136,7 @@ Cmd+9 and Alt+9 select the last tab.
 | Show Pane in All Tabs | `⌥⌘P` | `Ctrl+Alt+Shift+P` | `Ctrl+Alt+Shift+P` |
 | Broadcast Input | `⇧⌘I` | `Ctrl+Shift+I` | `Ctrl+Shift+I` |
 | Copy | `⌘C` | `Ctrl+Shift+C` | `Ctrl+Shift+C` |
+| Copy Last Command and Output | `⇧⌘L` | `Ctrl+Shift+L` | `Ctrl+Shift+L` |
 | Paste | `⌘V` | `Ctrl+Shift+V` | `Ctrl+Shift+V` |
 | Paste Selection | - | `Shift+Insert` | `Shift+Insert` |
 | Select All | `⌘A` | `Ctrl+Shift+A` | `Ctrl+Shift+A` |
@@ -283,7 +284,8 @@ PowerShell automatically when it starts them. Nothing to install, and your dotfi
 not changed. With it:
 
 - Previous and next prompt jump between commands; prompts are marked in the scrollback,
-  with each command's exit status.
+  with each command's exit status. Copy Last Command and Output (`⇧⌘L`, elsewhere
+  `Ctrl+Shift+L`) copies the last command's prompt, command line and output to the clipboard.
 - Long-running commands notify you when they finish (`notifications.long_command_seconds`,
   only while the pane is in the background by default). The notification goes away from
   the desktop when you look at its pane, and a click on it shows the pane.

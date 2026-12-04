@@ -133,7 +133,8 @@ extension TerminalView {
     /// actions on this pane, enabled and checked as the core says (`validateMenuItem`).
     func contextMenu() -> NSMenu {
         let menu = NSMenu()
-        for (title, id) in [("Copy", "copy"), ("Paste", "paste"), ("", ""), ("Split Right", "split:right"),
+        for (title, id) in [("Copy", "copy"), ("Copy Last Command and Output", "copy_last_command"),
+                            ("Paste", "paste"), ("", ""), ("Split Right", "split:right"),
                             ("Split Down", "split:down"),
                             ("Show Pane in All Tabs", "pin_pane"), ("", ""), ("Clear Scrollback", "clear_scrollback"),
                             ("Close Pane", "close_pane")] {

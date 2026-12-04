@@ -273,6 +273,18 @@ struct PromptMark {
     exit_code: Option<i32>,
 }
 
+/// The last command executed in this terminal (OSC 133), so its prompt, command line and
+/// output can be copied together.
+struct LastCommand {
+    /// The prompt and command line as shown when execution started (OSC 133 `A`..`C`),
+    /// without any right prompt. `None` when the shell only emitted `C`.
+    header: Option<String>,
+    /// Where the command's output starts (OSC 133 `C`).
+    output_start: TrackedGridRef,
+    /// Which screen the command ran on; `output_start` belongs to that screen.
+    alt_screen: bool,
+}
+
 /// Back to defaults for a new program, contents kept: soft reset (DECSTR), mouse reporting
 /// and focus events off, no bracketed paste or synchronized output, normal cursor keys and
 /// keypad, kitty keyboard flags cleared.
@@ -322,10 +334,14 @@ pub struct Vt {
     /// Bumped whenever the screen contents may have changed, so searches know to catch up.
     generation: u64,
     marks: Vec<PromptMark>,
+    /// Where the current prompt starts (OSC 133 `A`).
+    prompt_start: Option<TrackedGridRef>,
     /// Where the user started typing the current command (OSC 133 `B`).
     command_start: Option<TrackedGridRef>,
     /// Where the last command's output starts (OSC 133 `C`).
     last_output: Option<TrackedGridRef>,
+    /// The last executed command's header and output start (OSC 133).
+    last_command: Option<LastCommand>,
     /// Where the current prompt's right prompt starts (OSC 133 `P;k=r`).
     right_prompt: Option<TrackedGridRef>,
     /// Keyboard selection ([`Vt::enter_copy_mode`]).
@@ -440,8 +456,10 @@ impl Vt {
             content_counter: 0,
             generation: 0,
             marks: Vec::new(),
+            prompt_start: None,
             command_start: None,
             last_output: None,
+            last_command: None,
             right_prompt: None,
             copy_mode: None,
             line_times: line_times::LineTimes::default(),
@@ -628,6 +646,7 @@ impl Vt {
         match event {
             VtEvent::Semantic(SemanticMark::PromptStart { .. }) => {
                 self.right_prompt = None;
+                self.prompt_start = self.track_cursor();
                 self.add_prompt_mark();
             }
             VtEvent::Semantic(SemanticMark::CommandStart) => {
@@ -636,21 +655,43 @@ impl Vt {
             VtEvent::Semantic(SemanticMark::CommandExecuted) => {
                 // As the shell reports it, else read off the screen. fish 4 reports it, and
                 // draws its right prompt without the mark that would keep it out.
-                let command_line = self
+                let reported = self
                     .osc
                     .take_command_line()
                     .map(|line| line.trim().to_owned())
-                    .filter(|line| !line.is_empty())
-                    .or_else(|| self.command_line());
+                    .filter(|line| !line.is_empty());
+                let command_line = reported.clone().or_else(|| self.command_line());
+                let empty_input = self.command_start.is_some() && command_line.is_none();
+                let header = if empty_input {
+                    None
+                } else {
+                    self.prompt_and_command(reported.as_deref())
+                };
+                self.prompt_start = None;
                 self.command_start = None;
                 self.right_prompt = None;
-                self.last_output = self.track_cursor();
+                let output_start = self.track_cursor();
+                self.last_output = output_start;
+                if !empty_input && let Some(output_start) = self.track_cursor() {
+                    self.last_command = Some(LastCommand {
+                        header,
+                        output_start,
+                        alt_screen: self.alt_screen(),
+                    });
+                }
                 return command_line;
             }
             VtEvent::Semantic(SemanticMark::CommandFinished { exit_code, .. }) => {
                 if let Some(mark) = self.marks.last_mut() {
                     mark.exit_code = *exit_code;
                 }
+            }
+            VtEvent::FullReset => {
+                self.prompt_start = None;
+                self.command_start = None;
+                self.last_output = None;
+                self.last_command = None;
+                self.right_prompt = None;
             }
             _ => {}
         }
@@ -663,13 +704,10 @@ impl Vt {
         self.term.track_grid_ref(point).ok()
     }
 
-    /// The text from the end of the prompt to the cursor, where the output starts.
-    fn command_line(&self) -> Option<String> {
-        let start_ref = self.command_start.as_ref()?;
-        let start = start_ref.snapshot(&self.term).ok()??;
+    /// The cell right before the cursor (on the row above when the cursor is at column 0),
+    /// stopped before any right prompt on that row after `after`.
+    fn command_end(&self, after: &TrackedGridRef) -> Option<PointCoordinate> {
         let (x, y) = (self.term.cursor_x().ok()?, self.term.cursor_y().ok()?);
-        // The command ends before the cursor: on the row above when it is at the start of
-        // a row, as after the shell's newline.
         let mut end = match x.checked_sub(1) {
             Some(x) => PointCoordinate { x, y: y.into() },
             None => PointCoordinate {
@@ -679,19 +717,29 @@ impl Vt {
         };
         // A right prompt drawn after the input is not part of the command.
         let active = |r: &TrackedGridRef| r.point(PointSpace::Active).ok().flatten();
-        if let (Some(begin), Some(right)) = (
-            active(start_ref),
-            self.right_prompt.as_ref().and_then(active),
-        ) && (begin.y, begin.x) < (right.y, right.x)
-            && (right.y, right.x) <= (end.y, end.x)
-            && right.x > 0
-        {
-            end = PointCoordinate {
-                x: right.x - 1,
-                y: right.y,
+        if let Some(right) = self.right_prompt.as_ref().and_then(active) {
+            let after_before_right = match active(after) {
+                Some(begin) => (begin.y, begin.x) < (right.y, right.x),
+                None => after.has_value(),
             };
+            if after_before_right && right.y == end.y && right.x <= end.x && right.x > 0 {
+                end = PointCoordinate {
+                    x: right.x - 1,
+                    y: right.y,
+                };
+            }
         }
-        let end = self.term.grid_ref(Point::Active(end)).ok()?;
+        Some(end)
+    }
+
+    /// The text from the end of the prompt to the cursor, where the output starts.
+    fn command_line(&self) -> Option<String> {
+        let start_ref = self.command_start.as_ref()?;
+        let start = start_ref.snapshot(&self.term).ok()??;
+        let end = self
+            .term
+            .grid_ref(Point::Active(self.command_end(start_ref)?))
+            .ok()?;
         let selection = Selection::new(start, end, false);
         let options = FormatOptions::new()
             .with_unwrap(true)
@@ -700,6 +748,85 @@ impl Vt {
         let bytes = self.term.format_selection_alloc(None, options).ok()??;
         let text = String::from_utf8_lossy(&bytes).trim().to_owned();
         (!text.is_empty()).then_some(text)
+    }
+
+    /// The prompt text before `command_start` (OSC 133 `A`..`B`), keeping trailing spaces on
+    /// its last line so appending a reported command line matches what was on screen.
+    fn prompt_prefix(&self) -> Option<String> {
+        let start_ref = self.prompt_start.as_ref()?;
+        let cmd_ref = self.command_start.as_ref()?;
+        let start = start_ref.snapshot(&self.term).ok()??;
+        let start_pos = start_ref.point(PointSpace::Screen).ok()??;
+        let cmd_pos = cmd_ref.point(PointSpace::Screen).ok()??;
+        if (start_pos.y, start_pos.x) >= (cmd_pos.y, cmd_pos.x) {
+            return Some(String::new());
+        }
+        let (end_pos, ended_with_newline) = match cmd_pos.x.checked_sub(1) {
+            Some(x) => (PointCoordinate { x, y: cmd_pos.y }, false),
+            None => (
+                PointCoordinate {
+                    x: self.size.cols - 1,
+                    y: cmd_pos.y.checked_sub(1)?,
+                },
+                true,
+            ),
+        };
+        let end = self.term.grid_ref(Point::Screen(end_pos)).ok()?;
+        let selection = Selection::new(start, end, false);
+        let options = FormatOptions::new()
+            .with_unwrap(true)
+            .with_trim(ended_with_newline)
+            .with_selection(&selection);
+        let bytes = self.term.format_selection_alloc(None, options).ok()??;
+        let raw = String::from_utf8_lossy(&bytes);
+        let raw = raw.trim_start_matches('\n');
+        if ended_with_newline {
+            let trimmed = raw.trim_end();
+            return Some(if trimmed.is_empty() {
+                String::new()
+            } else {
+                format!("{trimmed}\n")
+            });
+        }
+        let mut out = String::with_capacity(raw.len());
+        let mut parts = raw.split('\n').peekable();
+        while let Some(part) = parts.next() {
+            if parts.peek().is_some() {
+                out.push_str(part.trim_end());
+                out.push('\n');
+            } else {
+                out.push_str(part);
+            }
+        }
+        Some(out)
+    }
+
+    /// The prompt and command line (OSC 133 `A`..`C`), without any right prompt.
+    fn prompt_and_command(&self, reported_cmdline: Option<&str>) -> Option<String> {
+        if let Some(cmd) = reported_cmdline {
+            if let Some(prefix) = self.prompt_prefix() {
+                return Some(format!("{prefix}{cmd}"));
+            }
+            if self.prompt_start.is_none() {
+                return Some(cmd.to_owned());
+            }
+        }
+        let start_ref = self.prompt_start.as_ref().or(self.command_start.as_ref())?;
+        let start = start_ref.snapshot(&self.term).ok()??;
+        let after = self.command_start.as_ref().unwrap_or(start_ref);
+        let end = self
+            .term
+            .grid_ref(Point::Active(self.command_end(after)?))
+            .ok()?;
+        let selection = Selection::new(start, end, false);
+        let options = FormatOptions::new()
+            .with_unwrap(true)
+            .with_trim(true)
+            .with_selection(&selection);
+        let bytes = self.term.format_selection_alloc(None, options).ok()??;
+        let text = String::from_utf8_lossy(&bytes);
+        let text = text.trim_start_matches('\n').trim_end();
+        (!text.trim().is_empty()).then(|| text.to_owned())
     }
 
     /// Select the output of the command at viewport cell `at` (OSC 133 marks), or with
@@ -717,6 +844,48 @@ impl Vt {
         };
         self.term.set_selection(Some(&selection))?;
         Ok(true)
+    }
+
+    /// Whether a previous command (OSC 133) is available to copy on the active screen.
+    pub fn has_last_command(&self) -> bool {
+        let Some(last) = self.last_command.as_ref() else {
+            return false;
+        };
+        last.alt_screen == self.alt_screen() && last.output_start.has_value()
+    }
+
+    /// The last command's prompt, command line and output (OSC 133) as plain text, without
+    /// changing the selection. `None` when no command has been run on the active screen or
+    /// its marks were cleared.
+    pub fn last_command_text(&self) -> Result<Option<String>> {
+        let Some(last) = self.last_command.as_ref() else {
+            return Ok(None);
+        };
+        if last.alt_screen != self.alt_screen() {
+            return Ok(None);
+        }
+        let Some(grid_ref) = last.output_start.snapshot(&self.term)? else {
+            return Ok(None);
+        };
+        let output = match self.term.select_output(grid_ref)? {
+            Some(selection) => {
+                let options = FormatOptions::new()
+                    .with_unwrap(true)
+                    .with_trim(true)
+                    .with_selection(&selection);
+                self.term
+                    .format_selection_alloc(None, options)?
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .filter(|s| !s.is_empty())
+            }
+            None => None,
+        };
+        Ok(match (last.header.as_deref(), output) {
+            (Some(header), Some(output)) => Some(format!("{header}\n{output}")),
+            (Some(header), None) => Some(header.to_owned()),
+            (None, Some(output)) => Some(output),
+            (None, None) => None,
+        })
     }
 
     fn add_prompt_mark(&mut self) {
@@ -799,6 +968,22 @@ impl Vt {
         }
         self.term.vt_write(b"\x1b[3J");
         self.marks.retain(|mark| mark.at.has_value());
+        if at_prompt
+            || self
+                .last_command
+                .as_ref()
+                .is_some_and(|last| !last.output_start.has_value())
+        {
+            self.last_command = None;
+        }
+        if at_prompt
+            || self
+                .last_output
+                .as_ref()
+                .is_some_and(|output| !output.has_value())
+        {
+            self.last_output = None;
+        }
         at_prompt
     }
 
@@ -856,6 +1041,11 @@ impl Vt {
     pub fn reset(&mut self) {
         self.term.reset();
         self.marks.clear();
+        self.prompt_start = None;
+        self.command_start = None;
+        self.last_output = None;
+        self.last_command = None;
+        self.right_prompt = None;
         self.triggers.clear_highlights();
         self.touch();
     }

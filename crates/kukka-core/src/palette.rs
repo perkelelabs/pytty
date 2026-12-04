@@ -361,7 +361,8 @@ fn action_category(id: &str) -> &'static str {
         "increase_font_size" | "decrease_font_size" | "reset_font_size" | "toggle_timestamps" => {
             "View"
         }
-        "copy" | "paste" | "paste_selection" | "select_all" | "copy_mode" | "open_link" => "Edit",
+        "copy" | "copy_last_command" | "paste" | "paste_selection" | "select_all"
+        | "select_last_output" | "copy_mode" | "open_link" => "Edit",
         "find" | "find_next" | "find_previous" | "find_globally" => "Find",
         "open_config" | "reload_config" | "preferences" | "import_settings" => "Configuration",
         "broadcast_toggle"

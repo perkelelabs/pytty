@@ -23,7 +23,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   a viewer for images: the Open Links page of the settings, with the installed programs to
   select from (`[[links.open]]` in the config file); folders open in the file manager
 - Shell integration: OSC 133 A/B/C/D (+ iTerm2 `aid=`, `k=`), jump to previous/next prompt,
-  select command output, exit status marks; OSC 7 and OSC 1337 CurrentDir/RemoteHost
+  select command output, copy last command and output, exit status marks; OSC 7 and
+  OSC 1337 CurrentDir/RemoteHost
 - Notifications: OSC 9, OSC 777, bell, "long command finished"; OSC 9;4 progress
 - Truecolor, ligatures, emoji, minimum contrast, light/dark dual-mode colours
 - Mouse reporting, Option/Alt-as-Meta, kitty keyboard protocol, bracketed paste, and a
