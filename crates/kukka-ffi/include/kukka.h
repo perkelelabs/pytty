@@ -364,6 +364,10 @@ typedef enum {
    * Makes it the scheme for its appearance.
    */
   KUKKA_PALETTE_KIND_COLOR_SCHEME,
+  /**
+   * Goes to a pane of the activity list.
+   */
+  KUKKA_PALETTE_KIND_PANE,
 } KukkaPaletteKind;
 
 /**

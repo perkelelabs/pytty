@@ -105,6 +105,8 @@ pub enum Action {
     CommandPalette,
     /// Find in every pane of every window.
     FindGlobally,
+    /// The panes that need the user, failed, finished or work, in all windows.
+    ShowActivity,
     /// Show or hide the hotkey window.
     ToggleHotkeyWindow,
     /// Import settings from another terminal: iTerm2's on macOS, Windows Terminal's on
@@ -246,6 +248,7 @@ impl Action {
         ),
         ("command_palette", Action::CommandPalette, "Command Palette"),
         ("find_globally", Action::FindGlobally, "Find in All Panes"),
+        ("show_activity", Action::ShowActivity, "Activity"),
         (
             "toggle_hotkey_window",
             Action::ToggleHotkeyWindow,
@@ -388,6 +391,7 @@ impl Action {
             Action::ShowShortcuts,
             Action::CommandPalette,
             Action::FindGlobally,
+            Action::ShowActivity,
             Action::ToggleHotkeyWindow,
             Action::Quit,
             Action::QuitAndEndPrograms,

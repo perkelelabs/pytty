@@ -299,6 +299,7 @@ for example "Needs two or more panes".
 | `show_shortcuts` | Keyboard Shortcuts | `Ui { .., ui: AppUi::Shortcuts }`: list `actions(pane)` (Linux: the editable Keyboard Shortcuts page of the preferences); `cmd+/` / `ctrl+shift+/` |
 | `command_palette` | Command Palette | `Ui { .., ui: AppUi::CommandPalette }`: list `palette_items(query)`, run with `run_palette_item` (see [Command palette](#command-palette)); `cmd+shift+p` / `ctrl+shift+p` |
 | `find_globally` | Find in All Panes | `Ui { .., ui: AppUi::FindGlobally }`: a find field over `search_all`; `cmd+shift+f` / `ctrl+shift+alt+f` |
+| `show_activity` | Activity | `Ui { .., ui: AppUi::Activity }`: the palette popup over `activity_items(query)` (see [Activity list](#activity-list)); no default shortcut |
 | `toggle_hotkey_window` | Hotkey Window | `Ui { .., ui: AppUi::ToggleHotkeyWindow }`: show or hide it (for menus; the global shortcut itself is registered natively from `[hotkey]`) |
 | `reload_config` | Reload Configuration | `ConfigReloaded` or `ConfigFailed` |
 | `quit` | Quit | `Quit` (the frontend exits); asks first (`AppUi::ConfirmClose`) when programs still run anywhere |
@@ -329,7 +330,7 @@ first (the `+` key, which needs no Shift on Nordic and German layouts), then `=`
 | `PasteRequested { pane, target }` | Read that clipboard, call `paste(pane, text)`. |
 | `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`, `status.complete`); for Find Globally re-read `search_results()`. |
 | `ActivateWindow(window)` | Bring the window to the front and focus it (`reveal_match` jumped there). |
-| `Ui { window, ui: AppUi }` | Show platform UI an action asked for (settings, shortcuts, command palette, global find; toggle the hotkey window; `ConfirmClose(id)`: ask before closing, see `confirm_close`; `BroadcastChooser(pane)`: a menu of `broadcast_choices(pane)` at the pane, see [Broadcast input](#broadcast-input)) for that window. `AppUi` is `#[non_exhaustive]`: keep a fallback arm. |
+| `Ui { window, ui: AppUi }` | Show platform UI an action asked for (settings, shortcuts, command palette, global find, the [activity list](#activity-list); toggle the hotkey window; `ConfirmClose(id)`: ask before closing, see `confirm_close`; `BroadcastChooser(pane)`: a menu of `broadcast_choices(pane)` at the pane, see [Broadcast input](#broadcast-input)) for that window. `AppUi` is `#[non_exhaustive]`: keep a fallback arm. |
 | `FontSizeChanged { window, points }` | Re-rasterize, recompute grids, `resize` the panes. |
 | `ToggleFullscreen(window)`, `OpenConfig(path)`, `Quit` | Platform actions. |
 | `ConfigReloaded { warnings }`, `ConfigFailed(diagnostic)` | Re-read `ws.config()` (font, padding, window options); show problems in a non-modal banner (`ConfigDiagnostic` has line and column); the old config stays on failure. `ConfigReloaded` also comes without a reload when the warnings change (a command that cannot start, see [Problems](#problems)). |
@@ -481,7 +482,8 @@ the enabled results are the same as without them. In every result, the enabled i
 first (in rank order) and the disabled ones after them (in rank order). `matched` holds the
 character indices of `title` to embolden and is never empty for a non-empty query. Actions
 run on the focused pane of the focused window; ids are `action:<id>`, `tab:<id>`,
-`profile:<name>`, `scheme:<name>`. Re-query on every keystroke; it takes microseconds.
+`profile:<name>`, `scheme:<name>`, and `pane:<id>` for the rows of the
+[activity list](#activity-list). Re-query on every keystroke; it takes microseconds.
 
 For other lists (the Windows shortcut list) `palette::filter_titles(&titles, query)` gives the
 indices of the matching titles, best first, by the same ranking (all indices for an empty
@@ -495,6 +497,56 @@ and opens nothing for a profile that the config does not have (a menu from befor
 rename or a delete) and for other actions. A menu lists `ws.config().profiles` again on
 each `ConfigReloaded`. The C ABI call is `kukka_app_open_with_profile(app, "new_tab" |
 "new_window", pane, name)` (pane 0: a window).
+
+## Activity list
+
+The activity list shows, in the palette popup, each pane of all windows that needs the user,
+failed, finished or works, or that has desktop notifications that the user did not see. The
+action `show_activity` (no default shortcut) asks for it with
+`Ui { window, ui: AppUi::Activity }`.
+
+```rust
+ws.activity() -> Vec<ActivityEntry { pane, window, tab, group, title, place, cwd }>
+ws.activity_items(query) -> Vec<PaletteItem>   // the rows of the popup, ids `pane:<id>`
+ws.run_palette_item("pane:12")                 // go to the pane
+ws.activity_revision() -> u64                  // changes when the list can change
+```
+
+- A pane is in the list when a program in it reports a state (OSC 7501), when it shows
+  progress (OSC 9;4), or when it has desktop notifications that are still on the desktop
+  (`register_notification`, ADR 0002). Each pane is in one group, the first that applies:
+  `NeedsYou` (`blocked`), `Failed` (`error`, or OSC 9;4 progress in the error state),
+  `Finished` (`done`), `Working` (`working`, or OSC 9;4 progress in another state, also
+  paused), `Notifications`. A program that reports only `idle` does not put its pane in the
+  list.
+- The groups `NeedsYou`, `Failed` and `Finished` come from the ranking of
+  `window.tab_order = "attention"`, with one difference: that ranking does not use OSC 9;4
+  progress, so a pane with progress in the error state and no `error` record is `Failed` in
+  the list, but the tab bar does not move its tab to the front. The list follows the tab
+  indicator, which shows such a pane as failed. In a group, the order is window by window,
+  the tabs in the order of the tab bar, the panes of a tab in layout order, and the pinned
+  panes of a window after its tabs.
+- `title` is the title of the record that needs the user most, else its message, else the
+  title of the pane. `place` is `Tab 3`, `Tab 3 in window 2` (with two or more windows) or
+  `Pinned`, the same text as the tab rows of the palette. `tab` is `None` for a pinned pane.
+  `ActivityEntry::subtitle()` gives the group, the place and the directory that the shell
+  reports (OSC 7), with `~` for the home folder: `Needs you · Tab 3 · ~/src`. `cwd` is the
+  full path. `ActivityGroup::id()` is `blocked`, `error`, `done`, `working` or
+  `notifications`, for scripts.
+- `activity_items(query)` gives the entries as palette rows: `PaletteKind::Pane`, the id
+  `pane:<id>`, the subtitle above. A query filters and ranks the titles as `palette_items`
+  does. When no pane is in the list, the result is one disabled row "No pane needs you" with
+  an empty id, for every query.
+- `run_palette_item("pane:<id>")` selects the tab of the pane, gives the pane the focus and
+  sends `ActivateWindow(window)`, as `reveal_match` does. It gives `Ok(false)` for a pane that
+  closed. When the window has the keyboard focus, the notifications of the pane go
+  (`WithdrawNotifications`), and the pane leaves the `Notifications` group.
+- While the popup shows, read the list again when `activity_revision()` is different after
+  `poll_events` and the handling of its events. The number changes when `poll_events` gives
+  an event that can change the list (`StatusChanged`, `TitleChanged` or `CwdChanged` of a
+  pane, `LayoutChanged`, `WindowOpened`, `WindowClosed`, `WithdrawNotifications`), and when
+  `register_notification` adds a notification. A frontend that registers notifications
+  while it handles the events sees that change in the same comparison.
 
 ## Quoting of dropped paths
 
@@ -730,7 +782,7 @@ latest is queued); `session.status()` reads it. `PaneStatus { records: Vec<Progr
 id, state, kind, progress, app, title, msg }>, label, label_color, indicator, detail,
 progress }`, root record first; a record without `app` takes its nearest ancestor's.
 `status.attention()` is the record that needs the user most (blocked, then error, done,
-working, idle): what a tab indicator or an inbox of panes shows. OSC 9 and OSC 777
+working, idle): what a tab indicator or the [activity list](#activity-list) shows. OSC 9 and OSC 777
 notifications stay `Event::Notification`.
 
 ## Session restore

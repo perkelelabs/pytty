@@ -21,13 +21,15 @@ pub enum PaletteKind {
     Tab,
     /// Makes it the scheme for its appearance (`theme.dark` or `theme.light`).
     ColorScheme,
+    /// Goes to a pane of the activity list ([`Workspace::activity_items`]).
+    Pane,
 }
 
 /// One row of the palette.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaletteItem {
     /// Pass to [`Workspace::run_palette_item`]: `action:<id>`, `tab:<id>`,
-    /// `profile:<name>` or `scheme:<name>`.
+    /// `profile:<name>`, `scheme:<name>` or `pane:<id>`.
     pub id: String,
     pub title: String,
     pub subtitle: String,
@@ -60,6 +62,7 @@ impl fmt::Display for PaletteKind {
             Self::Profile => "Profile",
             Self::Tab => "Tab",
             Self::ColorScheme => "Color Scheme",
+            Self::Pane => "Pane",
         })
     }
 }
@@ -72,26 +75,7 @@ impl Workspace {
     /// enabled items match. Disabled actions always come after the enabled items. `matched`
     /// marks the title's characters (never empty for a non-empty query).
     pub fn palette_items(&self, query: &str) -> Vec<PaletteItem> {
-        let items = self.all_palette_items();
-        let query = query.trim();
-        if query.is_empty() {
-            return items;
-        }
-        let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
-        // Disabled matches do not count towards the typo-tolerant fallback, so the enabled
-        // results are the same as when the palette did not list disabled actions.
-        let found = rank_titles(&titles, query, |i| items.get(i).is_some_and(|i| i.enabled));
-        let mut slots: Vec<Option<PaletteItem>> = items.into_iter().map(Some).collect();
-        let mut ranked: Vec<PaletteItem> = found
-            .into_iter()
-            .filter_map(|(index, matched)| {
-                let mut item = slots.get_mut(index)?.take()?;
-                item.matched = matched;
-                Some(item)
-            })
-            .collect();
-        disabled_last(&mut ranked);
-        ranked
+        filter_items(self.all_palette_items(), query)
     }
 
     /// Run a palette item by its id. Returns whether it did anything; a disabled action
@@ -139,6 +123,10 @@ impl Workspace {
                 };
                 self.set_config(key, scheme.name)?;
                 Ok(true)
+            }
+            "pane" => {
+                let pane = PaneId::from_raw(rest.parse().map_err(|_| unknown())?);
+                Ok(self.activate_pane(pane))
             }
             _ => Err(unknown()),
         }
@@ -191,16 +179,13 @@ impl Workspace {
             }
         }
         let windows = self.windows();
-        let several = windows.len() > 1;
+        let count = windows.len();
         for (w, window) in windows.into_iter().enumerate() {
             let Some(snapshot) = self.snapshot(window) else {
                 continue;
             };
             for (t, tab) in snapshot.tabs.iter().enumerate() {
-                let mut subtitle = format!("Tab {}", t + 1);
-                if several {
-                    subtitle.push_str(&format!(" in window {}", w + 1));
-                }
+                let mut subtitle = place(Some(t), w, count);
                 if let Some(cwd) = self.session(tab.focused).and_then(|s| s.cwd()) {
                     subtitle.push_str(&format!(" - {}", cwd.path.display()));
                 }
@@ -243,8 +228,48 @@ impl Workspace {
     }
 }
 
+/// Where the tab `tab` (an index) of the window `window` (an index of `windows`) is, for
+/// people: `Tab 3`, or `Pinned` for the pinned panes (`tab` is `None`), then ` in window 2`
+/// when two or more windows are open. The tab rows of the palette and the activity list
+/// use it, so the two texts stay equal.
+pub(crate) fn place(tab: Option<usize>, window: usize, windows: usize) -> String {
+    let mut place = match tab {
+        Some(tab) => format!("Tab {}", tab + 1),
+        None => "Pinned".to_owned(),
+    };
+    if windows > 1 {
+        place.push_str(&format!(" in window {}", window + 1));
+    }
+    place
+}
+
 /// Below this many exact matches of enabled items, typo-tolerant ones are added after them.
 const MIN_EXACT_MATCHES: usize = 3;
+
+/// The `items` whose titles match `query`, ranked as the palette ranks them, with their
+/// `matched` characters; an empty query keeps all of them in their order. Disabled items come
+/// after the enabled ones.
+pub(crate) fn filter_items(items: Vec<PaletteItem>, query: &str) -> Vec<PaletteItem> {
+    let query = query.trim();
+    if query.is_empty() {
+        return items;
+    }
+    let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+    // Disabled matches do not count towards the typo-tolerant fallback, so the enabled
+    // results are the same as when the palette did not list disabled actions.
+    let found = rank_titles(&titles, query, |i| items.get(i).is_some_and(|i| i.enabled));
+    let mut slots: Vec<Option<PaletteItem>> = items.into_iter().map(Some).collect();
+    let mut ranked: Vec<PaletteItem> = found
+        .into_iter()
+        .filter_map(|(index, matched)| {
+            let mut item = slots.get_mut(index)?.take()?;
+            item.matched = matched;
+            Some(item)
+        })
+        .collect();
+    disabled_last(&mut ranked);
+    ranked
+}
 
 /// Move the disabled items after the enabled ones; each part keeps its order.
 fn disabled_last(items: &mut [PaletteItem]) {
@@ -348,7 +373,7 @@ fn action_category(id: &str) -> &'static str {
         | "broadcast_all"
         | "broadcast_source"
         | "broadcast_off" => "Input",
-        "command_palette" | "shortcuts" => "View",
+        "command_palette" | "shortcuts" | "show_activity" => "View",
         "quit" => "Application",
         _ => "Terminal",
     }

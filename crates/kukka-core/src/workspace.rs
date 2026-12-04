@@ -9,6 +9,7 @@
 //! on the UI thread (then call [`Workspace::poll_events`] and redraw), never call back into
 //! the workspace directly.
 
+mod activity;
 mod broadcast;
 mod command_check;
 mod ended;
@@ -159,6 +160,7 @@ pub struct SpawnOptions {
     pub profile: Option<String>,
 }
 
+pub use activity::{ActivityEntry, ActivityGroup};
 pub use broadcast::Broadcast;
 pub use restore::{
     SavedNode, SavedPane, SavedPinned, SavedSession, SavedTab, SavedWindow, default_state_dir,
@@ -189,6 +191,9 @@ pub enum AppUi {
     /// A menu at this pane of what [`Workspace::broadcast_choices`] lists: the shortcut of
     /// `broadcast_toggle` is held down. Perform the pick on the pane.
     BroadcastChooser(PaneId),
+    /// The activity list: the palette popup over [`Workspace::activity_items`]
+    /// (`show_activity`). Read it again when [`Workspace::activity_revision`] changes.
+    Activity,
 }
 
 /// A close waiting for the user's answer ([`AppUi::ConfirmClose`]).
@@ -426,6 +431,8 @@ pub struct Workspace {
     /// The desktop notifications of each pane that are still on the desktop.
     notifications: HashMap<PaneId, Vec<NotificationId>>,
     next_notification: u64,
+    /// Counts the changes of what the activity list can show ([`Workspace::activity_revision`]).
+    activity_revision: u64,
     /// tmux clients in control mode (`tmux -CC`).
     tmux: Vec<tmux::TmuxClient>,
     /// Every pane of every window types together ([`Workspace::set_broadcast_all`]).
@@ -500,6 +507,7 @@ impl Workspace {
             next_close_request: 0,
             notifications: HashMap::new(),
             next_notification: 0,
+            activity_revision: 0,
             tmux: Vec::new(),
             broadcast_all: false,
             broadcast_source: None,
@@ -955,6 +963,7 @@ impl Workspace {
         self.next_notification += 1;
         let id = NotificationId(self.next_notification);
         self.notifications.entry(pane).or_default().push(id);
+        self.activity_revision += 1;
         Some(id)
     }
 
@@ -2410,6 +2419,10 @@ impl Workspace {
                 window,
                 ui: AppUi::FindGlobally,
             }),
+            Action::ShowActivity => self.push(WorkspaceEvent::Ui {
+                window,
+                ui: AppUi::Activity,
+            }),
             Action::ToggleHotkeyWindow => self.push(WorkspaceEvent::Ui {
                 window,
                 ui: AppUi::ToggleHotkeyWindow,
@@ -2514,6 +2527,9 @@ impl Workspace {
         self.poll_tmux();
         for window in regroup {
             self.refresh_tab_order(window);
+        }
+        if self.events.iter().any(activity::changes_list) {
+            self.activity_revision += 1;
         }
         std::mem::take(&mut self.events)
     }

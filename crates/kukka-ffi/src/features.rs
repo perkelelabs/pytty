@@ -634,6 +634,8 @@ pub enum KukkaPaletteKind {
     Tab,
     /// Makes it the scheme for its appearance.
     ColorScheme,
+    /// Goes to a pane of the activity list.
+    Pane,
 }
 
 /// One palette row. Strings and `matched` valid during the callback.
@@ -690,6 +692,7 @@ pub unsafe extern "C" fn kukka_app_palette_items(
                 kukka_core::palette::PaletteKind::Profile => KukkaPaletteKind::Profile,
                 kukka_core::palette::PaletteKind::Tab => KukkaPaletteKind::Tab,
                 kukka_core::palette::PaletteKind::ColorScheme => KukkaPaletteKind::ColorScheme,
+                kukka_core::palette::PaletteKind::Pane => KukkaPaletteKind::Pane,
             },
             matched: item.matched.as_ptr(),
             matched_count: item.matched.len(),

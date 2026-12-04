@@ -58,7 +58,8 @@ pub use shortcuts::ShortcutInfo;
 pub use status::{PaneStatus, ProgramRecord};
 pub use theme::Theme;
 pub use workspace::{
-    ActionInfo, AppUi, Broadcast, CloseRequest, CloseRequestId, NotificationId, Notifier, Notify,
-    PaneMatches, PaneScope, SavedSession, SpawnOptions, TmuxCells, Unavailable, WindowFrame,
-    WindowSnapshot, Workspace, WorkspaceEvent, default_state_dir,
+    ActionInfo, ActivityEntry, ActivityGroup, AppUi, Broadcast, CloseRequest, CloseRequestId,
+    NotificationId, Notifier, Notify, PaneMatches, PaneScope, SavedSession, SpawnOptions,
+    TmuxCells, Unavailable, WindowFrame, WindowSnapshot, Workspace, WorkspaceEvent,
+    default_state_dir,
 };
