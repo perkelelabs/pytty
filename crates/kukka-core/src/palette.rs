@@ -362,6 +362,7 @@ pub(crate) fn rank_with_texts(
     query: &str,
 ) -> Vec<(usize, Vec<u32>)> {
     // A long pasted text would make each key press slow.
+    let query = query.trim();
     let query = match query.char_indices().nth(MAX_QUERY_CHARS) {
         Some((end, _)) => &query[..end],
         None => query,

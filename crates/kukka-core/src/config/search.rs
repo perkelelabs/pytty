@@ -308,5 +308,8 @@ mod tests {
         // "zzzz" is after character 200; the cut is in a "€" run, not at a byte offset.
         let long = format!("scroll  !{} zzzz", "€".repeat(500));
         assert_eq!(keys(&config, &long), keys(&config, "scroll"));
+        // Leading spaces do not count: the cut must not leave an empty query.
+        let spaces = format!("{}scroll", " ".repeat(300));
+        assert_eq!(keys(&config, &spaces), keys(&config, "scroll"));
     }
 }
