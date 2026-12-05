@@ -111,6 +111,11 @@ impl TriggerState {
             .collect()
     }
 
+    /// Number of tracked highlights (for diagnostics).
+    pub(crate) fn highlight_count(&self) -> usize {
+        self.highlights.len()
+    }
+
     /// Forget highlights (reset).
     pub(crate) fn clear_highlights(&mut self) {
         self.highlights.clear();

@@ -23,6 +23,7 @@ mod line_times;
 mod modes;
 mod osc;
 mod render;
+mod row_tracker;
 mod search;
 mod status;
 mod text;
@@ -265,10 +266,23 @@ struct Effects {
     sixel: bool,
 }
 
+/// Lightweight resource counters for a [`Vt`] (for runtime diagnostics).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct VtStats {
+    pub scrollback_rows: u64,
+    pub total_rows: u64,
+    pub line_times_runs: usize,
+    pub prompt_marks: usize,
+    pub trigger_highlights: usize,
+    pub alt_screen: bool,
+}
+
 /// An OSC 133 prompt, tracked as the content scrolls.
 struct PromptMark {
-    at: TrackedGridRef,
-    /// Made on the alternate screen: `at` is a position on that screen.
+    /// Primary screen: virtual row index (`primary_rows.base() + screen_row`).
+    /// Alternate screen: active row `y`.
+    row: u64,
+    /// Made on the alternate screen: `row` is a position on that screen.
     alt_screen: bool,
     exit_code: Option<i32>,
 }
@@ -346,6 +360,8 @@ pub struct Vt {
     right_prompt: Option<TrackedGridRef>,
     /// Keyboard selection ([`Vt::enter_copy_mode`]).
     copy_mode: Option<copy_mode::CopyMode>,
+    /// Tracks primary-screen virtual row indices with a single anchor pin.
+    primary_rows: row_tracker::RowTracker,
     /// When rows were last written ([`Vt::row_times`]).
     line_times: line_times::LineTimes,
     images: InlineImages,
@@ -384,7 +400,7 @@ impl Vt {
         if vt.term.cursor_x().unwrap_or(0) > 0 {
             vt.term.vt_write(b"\r\n");
         }
-        vt.line_times.start_at_cursor(&vt.term);
+        vt.start_line_times_at_cursor();
         Ok(vt)
     }
 
@@ -398,7 +414,7 @@ impl Vt {
         if vt.alt_screen() {
             vt.line_times.start_at_next_record();
         } else {
-            vt.line_times.start_at_cursor(&vt.term);
+            vt.start_line_times_at_cursor();
         }
         Ok(vt)
     }
@@ -462,6 +478,7 @@ impl Vt {
             last_command: None,
             right_prompt: None,
             copy_mode: None,
+            primary_rows: row_tracker::RowTracker::default(),
             line_times: line_times::LineTimes::default(),
             images: InlineImages::new(0),
             triggers: triggers::TriggerState::default(),
@@ -505,17 +522,72 @@ impl Vt {
         fed
     }
 
+    /// Lightweight counters of scrollback and tracked metadata (for diagnostics).
+    pub fn stats(&self) -> VtStats {
+        let scrollback_rows = self
+            .term
+            .scrollback_rows()
+            .ok()
+            .and_then(|n| u64::try_from(n).ok())
+            .unwrap_or(0);
+        let total_rows = self
+            .term
+            .total_rows()
+            .ok()
+            .and_then(|n| u64::try_from(n).ok())
+            .unwrap_or(0);
+        VtStats {
+            scrollback_rows,
+            total_rows,
+            line_times_runs: self.line_times.run_count(),
+            prompt_marks: self.marks.len(),
+            trigger_highlights: self.triggers.highlight_count(),
+            alt_screen: self.alt_screen(),
+        }
+    }
+
+    /// Sync the primary-screen virtual row tracker with any scrollback pruning,
+    /// evicting line times and primary prompt marks above the new floor.
+    fn sync_primary_rows(&mut self) -> u64 {
+        let scrollback = self
+            .term
+            .scrollback_rows()
+            .ok()
+            .and_then(|n| u64::try_from(n).ok())
+            .unwrap_or(0);
+        match self
+            .primary_rows
+            .sync_with_scrollback(&mut self.term, scrollback)
+        {
+            row_tracker::SyncOutcome::EvictedTo(base) => {
+                self.line_times.evict_before(base);
+                self.marks.retain(|m| m.alt_screen || m.row >= base);
+            }
+            row_tracker::SyncOutcome::LostAll { .. } => {
+                self.line_times.clear();
+                self.marks.retain(|m| m.alt_screen);
+            }
+        }
+        scrollback
+    }
+
+    fn start_line_times_at_cursor(&mut self) {
+        let scrollback = self.sync_primary_rows();
+        let Ok(y) = self.term.cursor_y() else {
+            return;
+        };
+        let vrow = self.primary_rows.to_vrow(scrollback + u64::from(y));
+        self.line_times.start_at_row(vrow);
+    }
+
     /// Note when the rows the output went over were written. Not on the alternate screen,
     /// whose contents are a program's display rather than output.
     fn record_line_times(&mut self) {
         if self.alt_screen() {
             return;
         }
-        let scrollback = self.term.scrollback_rows().ok();
-        let (Some(scrollback), Ok(y)) = (
-            scrollback.and_then(|n| u64::try_from(n).ok()),
-            self.term.cursor_y(),
-        ) else {
+        let scrollback = self.sync_primary_rows();
+        let Ok(y) = self.term.cursor_y() else {
             return;
         };
         let now = std::time::SystemTime::now()
@@ -523,7 +595,8 @@ impl Vt {
             .map_or(0, |since| {
                 i64::try_from(since.as_secs()).unwrap_or(i64::MAX)
             });
-        self.line_times.record(&mut self.term, scrollback, y, now);
+        self.line_times
+            .record(self.primary_rows.base(), scrollback, y, now);
     }
 
     /// When the viewport's rows were last written, for timestamps (unix seconds): (viewport
@@ -532,8 +605,11 @@ impl Vt {
         if self.alt_screen() {
             return Vec::new();
         }
-        self.line_times
-            .visible(&self.term, self.viewport_top(), self.size.rows)
+        self.line_times.visible(
+            self.primary_rows.base(),
+            self.viewport_top(),
+            self.size.rows,
+        )
     }
 
     fn feed_sequences(&mut self, bytes: &[u8]) -> (usize, Option<Stop>) {
@@ -687,6 +763,9 @@ impl Vt {
                 }
             }
             VtEvent::FullReset => {
+                self.primary_rows.reset();
+                self.line_times.clear();
+                self.marks.clear();
                 self.prompt_start = None;
                 self.command_start = None;
                 self.last_output = None;
@@ -909,20 +988,26 @@ impl Vt {
     }
 
     fn add_prompt_mark(&mut self) {
-        let Some(at) = self.track_cursor() else {
+        let Ok(y) = self.term.cursor_y() else {
             return;
         };
-        self.push_mark(at);
+        let alt_screen = self.alt_screen();
+        let row = if alt_screen {
+            u64::from(y)
+        } else {
+            let scrollback = self.sync_primary_rows();
+            self.primary_rows.to_vrow(scrollback + u64::from(y))
+        };
+        self.push_mark(row, alt_screen);
     }
 
-    fn push_mark(&mut self, at: TrackedGridRef) {
-        self.marks.retain(|mark| mark.at.has_value());
+    fn push_mark(&mut self, row: u64, alt_screen: bool) {
         if self.marks.len() >= MAX_PROMPT_MARKS {
             self.marks.remove(0);
         }
         self.marks.push(PromptMark {
-            at,
-            alt_screen: self.alt_screen(),
+            row,
+            alt_screen,
             exit_code: None,
         });
     }
@@ -933,7 +1018,14 @@ impl Vt {
         self.marks
             .iter()
             .filter(move |mark| mark.alt_screen == alt_screen)
-            .filter_map(|mark| Some((mark.at.point(PointSpace::Screen).ok()??.y, mark)))
+            .filter_map(move |mark| {
+                let row = if alt_screen {
+                    mark.row
+                } else {
+                    self.primary_rows.to_screen(mark.row)?
+                };
+                Some((u32::try_from(row).ok()?, mark))
+            })
     }
 
     /// Bytes the terminal wants written back to the child (query responses, encoded
@@ -963,8 +1055,40 @@ impl Vt {
         if size == self.size {
             return Ok(());
         }
+        let alt = self.alt_screen();
+        let has_primary_meta =
+            self.line_times.run_count() > 0 || self.marks.iter().any(|mark| !mark.alt_screen);
+        let reflow = if !alt && size.cols != self.size.cols && has_primary_meta {
+            self.primary_rows
+                .begin_reflow(&mut self.term, self.size.cols)
+        } else {
+            if !alt {
+                self.sync_primary_rows();
+            }
+            None
+        };
         self.term
             .resize(size.cols, size.rows, size.cell_width, size.cell_height)?;
+        if let Some(before) = reflow {
+            let map = self
+                .primary_rows
+                .finish_reflow(&self.term, size.cols, before);
+            self.line_times.remap(&map);
+            self.marks.retain_mut(|mark| {
+                if mark.alt_screen {
+                    return true;
+                }
+                match map.map(mark.row, false) {
+                    Some(row) => {
+                        mark.row = row;
+                        true
+                    }
+                    None => false,
+                }
+            });
+        } else if !alt {
+            self.sync_primary_rows();
+        }
         self.size = size;
         self.touch();
         Ok(())
@@ -982,12 +1106,18 @@ impl Vt {
             return false;
         }
         self.touch();
-        let at_prompt = !self.alt_screen() && self.term.is_cursor_at_prompt().unwrap_or(false);
+        let alt = self.alt_screen();
+        if !alt {
+            self.sync_primary_rows();
+        }
+        let at_prompt = !alt && self.term.is_cursor_at_prompt().unwrap_or(false);
         if at_prompt {
             self.term.vt_write(b"\x1b[H\x1b[2J");
         }
         self.term.vt_write(b"\x1b[3J");
-        self.marks.retain(|mark| mark.at.has_value());
+        if !alt {
+            self.sync_primary_rows();
+        }
         if at_prompt
             || self
                 .last_command
@@ -1045,14 +1175,15 @@ impl Vt {
 
     /// Put a mark (like a prompt mark, without an exit status) on the first row of `line`.
     pub fn add_trigger_mark(&mut self, line: &ScreenLine) -> bool {
-        let Some(at) = line
-            .first_row()
-            .and_then(|row| text::point(&self.term, 0, row))
-            .and_then(|at| self.term.track_grid_ref(at).ok())
-        else {
+        if self.alt_screen() {
+            return false;
+        }
+        let Some(row) = line.first_row() else {
             return false;
         };
-        self.push_mark(at);
+        self.sync_primary_rows();
+        let vrow = self.primary_rows.to_vrow(row);
+        self.push_mark(vrow, false);
         self.touch();
         true
     }
@@ -1060,6 +1191,8 @@ impl Vt {
     /// Full reset (RIS).
     pub fn reset(&mut self) {
         self.term.reset();
+        self.primary_rows.reset();
+        self.line_times.clear();
         self.marks.clear();
         self.prompt_start = None;
         self.command_start = None;
