@@ -296,9 +296,17 @@ private struct InsertPathView: View {
                             .onTapGesture {
                                 model.selection = index
                                 focused = true
-                                if NSApp.currentEvent?.clickCount == 2 { commit() }
+                                // Not for VoiceOver's press: its current event may be a key,
+                                // and clickCount raises for any but a mouse event.
+                                if let event = NSApp.currentEvent, [.leftMouseDown, .leftMouseUp].contains(event.type),
+                                   event.clickCount == 2 { commit() }
                             }
                             .accessibilityElement(children: .ignore)
+                            // VoiceOver's press (the element drops the tap) selects the row.
+                            .accessibilityAction {
+                                model.selection = index
+                                focused = true
+                            }
                             .accessibilityLabel(row.folder ? "\(row.name), Folder" : row.name)
                             .accessibilityAddTraits(index == model.selection ? [.isButton, .isSelected] : .isButton)
                             .id(index)
