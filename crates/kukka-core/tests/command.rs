@@ -85,7 +85,12 @@ impl Harness {
             let session = self.ws.session(pane).unwrap();
             session.fill_frame(&mut Frame::default()).unwrap();
             let screen = session.text(false).unwrap();
-            if screen.lines().any(|line| line.trim() == "42") {
+            // dash prints the output on its prompt line ("$ 42") when the line is typed before
+            // the prompt.
+            if screen
+                .lines()
+                .any(|line| line.split_whitespace().last() == Some("42"))
+            {
                 return;
             }
             let left = deadline.saturating_duration_since(Instant::now());

@@ -5,7 +5,8 @@
 #![cfg(unix)]
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::process::{Command, Stdio};
+use std::sync::{Arc, LazyLock, mpsc};
 use std::time::{Duration, Instant};
 
 use kukka_core::{
@@ -16,8 +17,18 @@ use kukka_core::{
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The report of the user: `sh` takes "echo toinen" as the name of a script file, cannot
-/// open it and ends with status 127.
+/// open it and ends with an error: bash with status 127, dash with 2.
 const SCRIPT_AS_ARGUMENT: [&str; 2] = ["/bin/sh", "echo toinen"];
+
+/// "exit status <n>" of [`SCRIPT_AS_ARGUMENT`] on this system.
+static SCRIPT_STATUS: LazyLock<String> = LazyLock::new(|| {
+    let status = Command::new(SCRIPT_AS_ARGUMENT[0])
+        .arg(SCRIPT_AS_ARGUMENT[1])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    format!("exit status {}", status.code().unwrap())
+});
 
 struct Harness {
     ws: Workspace,
@@ -104,8 +115,12 @@ impl Harness {
     fn shell_answers(&mut self, window: WindowId) -> PaneId {
         let pane = self.wait_for_text(window, "[kukka]");
         self.ws.session(pane).unwrap().write(b"echo $((6*7))\n");
+        // dash prints the output on its prompt line ("$ 42") when the line is typed before
+        // the prompt.
         self.wait_until("a shell answers", |h, _| {
-            screen(&h.ws, pane).lines().any(|line| line.trim() == "42")
+            screen(&h.ws, pane)
+                .lines()
+                .any(|line| line.split_whitespace().last() == Some("42"))
         });
         pane
     }
@@ -146,7 +161,8 @@ fn ended_at_once(warnings: &[ConfigDiagnostic]) -> Option<&ConfigDiagnostic> {
     warnings.iter().find(|w| {
         w.message.contains("ended right after it started")
             && w.message.contains("\"echo toinen\"")
-            && w.message.contains("exit status 127")
+            && w.message
+                .contains(&format!("({}, last output", *SCRIPT_STATUS))
             && w.message.contains("panes start your login shell instead")
     })
 }
@@ -183,7 +199,7 @@ fn a_command_that_ends_at_once_leaves_the_window_open_with_the_login_shell() {
     let text = screen(&h.ws, pane);
     assert!(text.contains("echo toinen"), "the output stays: {text}");
     assert!(
-        text.contains("exit status 127")
+        text.contains(&format!("({}).", *SCRIPT_STATUS))
             && text.contains("This pane runs your login shell instead."),
         "the notice: {text}"
     );
