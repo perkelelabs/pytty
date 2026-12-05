@@ -1325,13 +1325,18 @@ STEPS
 # (apptype:, appkey:), and ui-ax reads what VoiceOver reads and clicks through the window
 # server. The list takes the keyboard and its field filters; Escape and Return give the
 # keyboard back to the pane; Shift+Tab keeps it in the field; VoiceOver names the list, the
-# field and the rows; a click selects a row and the field keeps the keyboard; a double click
-# types the row. The note of the reason takes no keyboard and Escape there only closes it. In
+# field and the rows, and its press (AXPress) selects a row; a click selects a row and the
+# field keeps the keyboard; a double click types the row. Elsewhere than in the VM it is
+# skipped (a host run with KUKKA_ALLOW_HOST_GUI). The note of the reason takes no keyboard and Escape there only closes it. In
 # the hotkey panel the list keeps the panel shown, Escape gives the keyboard to the panel's
 # pane, and the hotkey hides the panel with its list. Another app that becomes active closes
 # the list, and Kukka stays in the background.
 check main insert-path-keyboard
 check_insert_path_keyboard() {
+  if [[ $(sysctl -n kern.hv_vmm_present 2>/dev/null) != 1 ]]; then
+    echo "checks: insert-path-keyboard skipped: keyboard runs happen only in the VM"
+    return
+  fi
   ip_files
   cp "$KUKKA_CONFIG" "$tmp/config-before-kb.toml"
   printf '[hotkey]\nanimation_ms = 0\n' > "$KUKKA_CONFIG"
@@ -1340,17 +1345,20 @@ check_insert_path_keyboard() {
     await() { until [[ -e $tmp/kb-ready$1 ]]; do sleep 0.1; done; }
     await 1
     "$ui_tool" labels "Insert Path" > "$tmp/kb-labels.txt" 2>&1
-    "$ui_tool" click "Insert Path" "it's \$5.txt" >> "$tmp/kb-driver.txt" 2>&1
+    "$ui_tool" axpress "Insert Path" "it's \$5.txt" >> "$tmp/kb-driver.txt" 2>&1
     touch "$tmp/kb-done1"
     await 2
-    "$ui_tool" click "Insert Path" "my dir, Folder" 2 >> "$tmp/kb-driver.txt" 2>&1
+    "$ui_tool" click "Insert Path" "my dir, Folder" >> "$tmp/kb-driver.txt" 2>&1
     touch "$tmp/kb-done2"
     await 3
-    open -a Finder
+    "$ui_tool" click "Insert Path" "my dir, Folder" 2 >> "$tmp/kb-driver.txt" 2>&1
     touch "$tmp/kb-done3"
+    await 4
+    open -a Finder
+    touch "$tmp/kb-done4"
   ) &
-  local driver=$!
-  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
+  local driver=$! status
+  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || { status=$?; kill "$driver" 2>/dev/null; exit "$status"; }
 until:prompt
 until:key:TerminalWindow
 apptype:cd '$tmp/ip' && echo kb-\$((6*7))
@@ -1379,11 +1387,15 @@ until:path:my dir
 mark:$tmp/kb-ready1
 waitfile:$tmp/kb-done1
 wait:0.5
+pathrows:$tmp/kb-pressed.txt
+mark:$tmp/kb-ready2
+waitfile:$tmp/kb-done2
+wait:0.5
 pathrows:$tmp/kb-clicked.txt
 apptype:i
 pathrows:$tmp/kb-clicked-typed.txt
-mark:$tmp/kb-ready2
-waitfile:$tmp/kb-done2
+mark:$tmp/kb-ready3
+waitfile:$tmp/kb-done3
 until:text:'my dir'
 focus:$tmp/kb-double.txt
 appkey:enter
@@ -1421,8 +1433,8 @@ target:default
 until:key:TerminalWindow
 appkey:cmd+ctrl+i
 until:path:
-mark:$tmp/kb-ready3
-waitfile:$tmp/kb-done3
+mark:$tmp/kb-ready4
+waitfile:$tmp/kb-done4
 wait:1
 pathrows:$tmp/kb-away.txt
 focus:$tmp/kb-away-focus.txt
@@ -1445,8 +1457,9 @@ STEPS
   kb picked "Return did not give the keyboard back to the pane" 'key TerminalWindow' 'responder pane pane1'
   kb labels "VoiceOver does not name the list, its field or its rows" 'AXWindow | Insert Path' 'AXGroup | Insert Path' \
     'AXTextField | Filter files and folders in ip' 'AXButton | my dir, Folder' "AXButton | it's \$5.txt"
-  [[ $(grep -c '^ok$' "$tmp/kb-driver.txt") == 2 ]] || fail "insert-path-keyboard: ui-ax did not click: $(cat "$tmp/kb-driver.txt")"
-  kb clicked "a click did not select the row, or took the keyboard from the field" "* it's \$5.txt" "$field"
+  [[ $(grep -c '^ok$' "$tmp/kb-driver.txt") == 3 ]] || fail "insert-path-keyboard: ui-ax did not press or click: $(cat "$tmp/kb-driver.txt")"
+  kb pressed "VoiceOver's press of a row did not select it" "* it's \$5.txt" "$field"
+  kb clicked "a click did not select the row, or took the keyboard from the field" '* my dir/' "$field"
   kb clicked-typed "typing after a click did not filter" 'query i'
   kb double "the double click did not give the keyboard back to the pane" 'key TerminalWindow' 'responder pane pane1'
   kb note "ssh in front did not give the reason" 'reason Needs a shell on this machine'

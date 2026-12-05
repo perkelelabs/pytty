@@ -10,7 +10,8 @@
 #   apps/macos/scripts/smoke.sh steps.txt     or     ... | apps/macos/scripts/smoke.sh -
 set -euo pipefail
 source "$(dirname "$0")/host-gui-guard.sh" # GUI runs happen in the VM (scripts/vm.sh)
-keyboard=${KUKKA_SMOKE_KEYBOARD:-}
+keyboard=
+[[ ${KUKKA_SMOKE_KEYBOARD:-} != 1 ]] || keyboard=1
 if [[ -n $keyboard && $(sysctl -n kern.hv_vmm_present 2>/dev/null) != 1 ]]; then
   echo "smoke: refusing a keyboard run (KUKKA_SMOKE_KEYBOARD) outside the VM" >&2
   exit 2
