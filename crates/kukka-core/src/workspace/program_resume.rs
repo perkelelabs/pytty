@@ -130,14 +130,11 @@ impl Workspace {
             Ok(Choice::Ask) => {
                 let idle = PaneStart::Idle(snapshot);
                 let pane = self.spawn_pane_with(window, size, None, usual, idle)?;
-                self.notice(
-                    pane,
-                    &format!(
-                        "{} was open here.\nPress Enter to start it again, or another key for a shell.",
-                        display_command(&record.argv)
-                    ),
-                );
                 if let Some(p) = self.panes.get_mut(&pane) {
+                    p.session.ask(&format!(
+                        "[kukka] {} was open here.\nPress Enter to start it again, or another key for a shell.",
+                        display_command(&record.argv)
+                    ));
                     p.launch.clone_from(&launch);
                     p.waiting = Some(Waiting {
                         record,
@@ -167,6 +164,7 @@ impl Workspace {
         let Some(waiting) = p.waiting.take() else {
             return true;
         };
+        p.session.answered();
         let enter = matches!(event.code, KeyCode::Enter | KeyCode::NumpadEnter)
             && event.mods.binding_mods().is_empty();
         let started = if enter {

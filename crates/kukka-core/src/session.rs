@@ -947,6 +947,9 @@ pub struct Session {
     input_sent: AtomicBool,
     /// What its programs reported to start them again (OSC 7577).
     resume: Mutex<crate::resume::Records>,
+    /// The contents without the question that the pane shows while it waits for a key
+    /// ([`Session::ask`]).
+    unanswered: Mutex<Option<Vec<u8>>>,
 }
 
 /// Where a session's program runs.
@@ -1200,6 +1203,7 @@ impl Session {
             double_click: config.double_click,
             input_sent: AtomicBool::new(false),
             resume: Mutex::new(crate::resume::Records::new(config.resume_token)),
+            unanswered: Mutex::new(None),
         })
     }
 
@@ -1994,15 +1998,27 @@ impl Session {
     /// Drop the scrollback; at a shell prompt also clear the screen and have the shell
     /// redraw its prompt.
     pub fn clear_scrollback(&self) {
-        if self.shared.vt.lock().clear_scrollback() {
+        let screen = self.shared.vt.lock().clear_scrollback();
+        if screen {
             self.write(b"\x0c");
         }
+        // The contents without the question of [`Session::ask`] lose their scrollback too.
+        // A clear of the screen takes the question away: then the terminal is saved.
+        let mut unanswered = self.unanswered.lock();
+        *unanswered = unanswered.take().filter(|_| !screen).and_then(|contents| {
+            let mut vt = Vt::restore(&contents).ok()?;
+            vt.feed(b"\x1b[3J");
+            vt.snapshot().ok()
+        });
+        drop(unanswered);
         self.shared.mark_dirty();
     }
 
     /// Full terminal reset (RIS): modes, colours, screen and scrollback.
     pub fn reset(&self) {
         self.shared.vt.lock().reset();
+        // The question of [`Session::ask`] is gone too.
+        *self.unanswered.lock() = None;
         self.shared.update_status(StatusTracker::reset);
         self.shared.mark_dirty();
     }
@@ -2015,7 +2031,11 @@ impl Session {
 
     /// The terminal's contents (screen, scrollback) as an engine snapshot, for
     /// [`Session::spawn_restored`] after a restart. `None` if the engine cannot encode it.
+    /// Without a question that waits for its answer ([`Session::ask`]).
     pub fn snapshot(&self) -> Option<Vec<u8>> {
+        if let Some(contents) = &*self.unanswered.lock() {
+            return Some(contents.clone());
+        }
         self.shared.vt.lock().snapshot().ok()
     }
 
@@ -2584,6 +2604,20 @@ impl Session {
         }
         drop(vt);
         self.shared.mark_dirty();
+    }
+
+    /// Show `question` as [`Session::show_notice`] does, until [`Session::answered`]. A
+    /// snapshot meanwhile has the contents without it: a pane saved while it waits shows
+    /// the question once at the next launch, which asks it again.
+    pub(crate) fn ask(&self, question: &str) {
+        let contents = self.snapshot();
+        *self.unanswered.lock() = contents;
+        self.show_notice(question);
+    }
+
+    /// The question of [`Session::ask`] has its answer: from now on it is in a snapshot.
+    pub(crate) fn answered(&self) {
+        *self.unanswered.lock() = None;
     }
 
     /// Hang up the child, as when its window is closed. Dropping the session does this too.

@@ -449,3 +449,89 @@ fn a_record_whose_directory_is_gone_does_not_come_back() {
     next.wait_for(window, "fresh-42");
     assert!(!next.screen(window).contains("was open here."));
 }
+
+#[test]
+fn a_pane_that_waits_through_a_quit_shows_the_line_once() {
+    if skipped_as_root() {
+        return;
+    }
+    let dir = Dir::new("waits-twice");
+    let first = reported(&dir, |_| {});
+    let line = "was open here.";
+    let text = |launch: &Launch, window| {
+        let session = launch.ws.session(launch.pane(window)).unwrap();
+        session.text(true).unwrap()
+    };
+    let mut lines = Vec::new();
+    let mut launches = Vec::new();
+    for _ in 0..2 {
+        let mut next = Launch::new(|_| {});
+        let window = next.ws.restore_session(&dir.0).unwrap()[0];
+        next.wait_for(window, line);
+        lines.push(text(&next, window).matches(line).count());
+        // Saved with its contents while it still waits for a key.
+        next.ws.save_session(&dir.0, true).unwrap();
+        launches.push((next, window));
+    }
+    assert_eq!(lines, [1, 1]);
+    // A key answers it: the line stays above the shell.
+    let (mut last, window) = launches.pop().unwrap();
+    last.key(window, KeyCode::KeyX, Some("x"));
+    last.run(window, "echo shell-$((40 + 2))");
+    last.wait_for(window, "shell-42");
+    assert_eq!(text(&last, window).matches(line).count(), 1);
+    drop(first);
+}
+
+#[test]
+fn a_waiting_pane_saves_what_a_clear_or_a_reset_left() {
+    if skipped_as_root() {
+        return;
+    }
+    let dir = Dir::new("waits-cleared");
+    let mut first = Launch::new(|_| {});
+    let window = first.ws.open_window(None).unwrap();
+    first.run(window, &dir.load());
+    first.run(
+        window,
+        "seq 1 100 | sed 's/^/old-/'; report $$ \"argv=$(b64 vim)\"; echo reported-$((1 + 1))",
+    );
+    first.wait_for(window, "reported-2");
+    first.ws.save_session(&dir.0, true).unwrap();
+    let text = |launch: &Launch, window| {
+        let session = launch.ws.session(launch.pane(window)).unwrap();
+        session.text(true).unwrap()
+    };
+    let line = "was open here.";
+    // `old-30` is in the scrollback, the others on the screen. Each launch must show
+    // nothing that a clear or a reset of an earlier launch removed.
+    let steps = [
+        (Some(kukka_core::Action::ClearScrollback), &["old-30"][..]),
+        (
+            Some(kukka_core::Action::ResetTerminal),
+            &["old-99", "reported-2"],
+        ),
+        (None, &[]),
+    ];
+    let mut removed = Vec::new();
+    let mut launches = Vec::new();
+    for (action, removes) in steps {
+        let mut next = Launch::new(|_| {});
+        let window = next.ws.restore_session(&dir.0).unwrap()[0];
+        next.wait_for(window, line);
+        let shown = text(&next, window);
+        assert_eq!(shown.matches(line).count(), 1, "{shown}");
+        for old in &removed {
+            assert!(!shown.contains(old), "{old} came back:\n{shown}");
+        }
+        if let Some(action) = action {
+            next.ws.perform(action, next.pane(window)).unwrap();
+            let left = text(&next, window);
+            assert!(removes.iter().all(|old| !left.contains(old)), "{action:?}");
+            next.ws.save_session(&dir.0, true).unwrap();
+            removed.extend_from_slice(removes);
+        }
+        launches.push(next);
+    }
+    drop((first, launches));
+}

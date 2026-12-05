@@ -1162,10 +1162,12 @@ it all; a frontend has nothing to call or show.
   nothing when the user differs, kukka is elevated or the reported `cwd` is gone; a start
   at once when `restore.programs = "trusted"` lists `argv[0]` (text equality); else a pane
   without a process (`Session::idle`, `child_pid() == 0`) below the restored contents,
-  with the line. Its keys go through `Workspace::key` as always: a shortcut runs its
-  action, a fresh press of Enter starts the program, another key press starts the usual
-  shell; repeats and releases do nothing. A pane that attaches again keeps the record
-  while its owner runs.
+  with the line (`Session::ask`: until a key answers it, a snapshot has the contents
+  without the line, so a pane saved while it waits shows the line once at the next launch;
+  Clear Scrollback and Reset Terminal apply to these contents too). Its keys go through
+  `Workspace::key` as always: a shortcut runs its action, a fresh press of Enter starts
+  the program, another key press starts the usual shell; repeats and releases do nothing.
+  A pane that attaches again keeps the record while its owner runs.
 - **Start.** Through `launch` when that is zsh, bash, sh or dash with only `-l`/`-i`:
   `zsh [-l] -i -c 'exec command -- "$@"' zsh argv…`, the others `exec "$@"`; any other
   command: `argv` is the first process. The directory: the reported `cwd`, else the
