@@ -1,7 +1,9 @@
 # Linux build + headless test image for kukka (GTK 4.22, libadwaita 1.9).
 # Used through scripts/linux.sh; the repo is bind-mounted at /src, cargo registry and
 # target dir live in named volumes (never in the macOS bind mount).
-FROM fedora:44
+# KUKKA_EXTRA_CA_CERTS: docker_build (scripts/ci/lib.sh) sets BASE to a copy that trusts them.
+ARG BASE=docker.io/library/fedora:44
+FROM ${BASE}
 
 RUN dnf -y install --setopt=install_weak_deps=False \
         gcc gcc-c++ clang clang-devel llvm-devel make cmake pkgconf-pkg-config git curl xz tar \

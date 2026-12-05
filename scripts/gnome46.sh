@@ -10,14 +10,16 @@
 # GNOME Shell 46 runs in its own container (docker/linux-gnome46.Dockerfile); kukka, built
 # for GTK 4.22, runs in the GNOME image of the harness. The two share the Wayland socket, the
 # session bus and the log (a runtime directory), and the dconf database and the extension
-# directory of the user (bind mounts). KUKKA_GNOME_EXTENSION=on|off and KUKKA_MONITORS as for
-# COMPOSITOR=gnome. KUKKA_LAYOUT=physical: kukkaLayout of docker/gnome-shell-test.js keeps the
-# physical layout mode, which GNOME 46 has without scale-monitor-framebuffer.
+# directory of the user (bind mounts). KUKKA_GNOME_EXTENSION=on|off, KUKKA_MONITORS and
+# KUKKA_EXTRA_CA_CERTS as for COMPOSITOR=gnome. KUKKA_LAYOUT=physical: kukkaLayout of
+# docker/gnome-shell-test.js keeps the physical layout mode, which GNOME 46 has without
+# scale-monitor-framebuffer.
 # (timeout fails as PID 1 of a container: a shell runs it, and its last command is `exit`, as
 # bash runs the last command of `bash -c` in its own process.)
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+# shellcheck source=scripts/ci/lib.sh
+source "$(dirname "$0")/ci/lib.sh"
 name="$1"
 preset="$ROOT/apps/linux/screenshots/$name.steps"
 TARGET_VOLUME="${KUKKA_TARGET_VOLUME:-kukka-target}"
@@ -27,8 +29,7 @@ main() {
     # images as they are, as scripts/linux.sh does.
     COMPOSITOR=gnome "$ROOT/scripts/linux.sh" build > /dev/null
     [[ -n "${KUKKA_LINUX_PREBUILT:-}" ]] ||
-        docker build -q -f "$ROOT/docker/linux-gnome46.Dockerfile" -t kukka-linux-gnome46:dev \
-            "$ROOT/docker" > /dev/null
+        docker_build linux-gnome46.Dockerfile kukka-linux-gnome46:dev
     local lvp
     run="$(mktemp -d "${TMPDIR:-/tmp}/kukka-gnome46.XXXXXX")"
     mkdir -p "$run/home-dconf" "$run/home-gnome-shell"

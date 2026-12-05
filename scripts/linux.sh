@@ -22,6 +22,8 @@
 # The repo is bind-mounted at /src; cargo registry, target dir, zig cache and the built
 # libghostty-vt (third_party/libghostty-vt-sys, shared by every target volume) live in named
 # volumes (kukka-*) so rebuilds are incremental and nothing lands in the macOS bind mount.
+# KUKKA_EXTRA_CA_CERTS=<PEM file> adds certificates, for example the CA of a TLS-inspecting
+# proxy, to the trust store of the images and the package-test containers (docs/building.md).
 set -euo pipefail
 
 # shellcheck source=scripts/ci/lib.sh
@@ -31,7 +33,7 @@ IMAGE=kukka-linux:dev
 # Builds docker/<Dockerfile> as <tag> (cached when unchanged). KUKKA_LINUX_PREBUILT=1 uses the
 # images as they are: CI pulls them from GHCR instead (scripts/ci/linux.sh image).
 build_image() {
-    [[ -n "${KUKKA_LINUX_PREBUILT:-}" ]] || docker build -q -f "$ROOT/docker/$1" -t "$2" "$ROOT/docker" >/dev/null
+    [[ -n "${KUKKA_LINUX_PREBUILT:-}" ]] || docker_build "$1" "$2"
 }
 image() {
     build_image linux.Dockerfile "$IMAGE"
@@ -129,8 +131,9 @@ case "$cmd" in
                 *) echo "package: rpm, deb or flatpak" >&2; exit 2 ;;
             esac
             if [[ -z "${KUKKA_NO_PACKAGE_TEST:-}" ]]; then
-                local base=fedora:44
-                [[ "$kind" == deb ]] && base=ubuntu:26.04
+                local base=docker.io/library/fedora:44
+                [[ "$kind" == deb ]] && base=docker.io/library/ubuntu:26.04
+                base="$(base_image "$base")"
                 docker run --rm --ulimit core=0 ${DEVICES[@]+"${DEVICES[@]}"} \
                     -v "$ROOT":/src -w /src "$base" bash docker/package-test.sh "$kind"
             fi

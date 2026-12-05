@@ -323,6 +323,17 @@ at the same time, give each one its own volume, or cargo can use a binary of the
 worktree: `KUKKA_TARGET_VOLUME=kukka-target-mybranch just test`. The first build in a new
 volume is a full build. Remove the volume with `docker volume rm` when the branch is merged.
 
+Behind a TLS-inspecting proxy, the containers do not trust the certificate of the proxy, and
+dnf, apt and curl stop with a certificate error. Set `KUKKA_EXTRA_CA_CERTS` to a PEM file with
+the certificates to trust, for example
+`export KUKKA_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt` (the CA bundle of a Debian
+or Ubuntu host that trusts the proxy). The scripts then add these certificates to the
+system trust store of a copy of each base image (`docker/extra-ca.Dockerfile`, local tags
+`kukka-base:<name>-<tag>`), and build the images and run the package install tests on these
+copies. Without the variable, the scripts use the base images as they are. The Dockerfiles
+give the full names of the base images (`docker.io/library/fedora:44`), because Podman can
+resolve a short name such as `fedora:44` to a registry other than Docker Hub.
+
 | Task | Command |
 |---|---|
 | Build the Linux app | `scripts/linux.sh build` |

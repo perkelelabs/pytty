@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# Sourced by the scripts in scripts/ci (docs/ci.md), scripts/linux.sh and build-core.sh; not run
-# on its own.
+# Sourced by the scripts in scripts/ci (docs/ci.md), scripts/linux.sh, scripts/gnome46.sh and
+# build-core.sh; not run on its own.
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 
@@ -39,6 +39,36 @@ workspace_version() { sed -n 's/^version = "\(.*\)"/\1/p' "$ROOT/Cargo.toml" | h
 git_describe() {
   git -C "$ROOT" --git-dir=.git describe --tags --always --long --dirty --abbrev=10 \
     --match "v$(workspace_version)" 2>/dev/null || true
+}
+
+# Prints the name of <image> with the certificates of KUKKA_EXTRA_CA_CERTS (a PEM file on the
+# host, for example the CA of a TLS-inspecting proxy) in its trust store: kukka-base:<name>-<tag>,
+# built by docker/extra-ca.Dockerfile. Without the variable, <image> itself. A subshell, so
+# that the EXIT trap removes the build context also after an error.
+base_image() (
+  [[ -n ${KUKKA_EXTRA_CA_CERTS:-} ]] || { echo "$1"; return; }
+  [[ -f $KUKKA_EXTRA_CA_CERTS && -r $KUKKA_EXTRA_CA_CERTS ]] ||
+    die "KUKKA_EXTRA_CA_CERTS=$KUKKA_EXTRA_CA_CERTS: not a readable file"
+  local name=${1##*/} context
+  local tag=kukka-base:${name/:/-}
+  context=$(mktemp -d)
+  trap 'rm -rf "$context"' EXIT
+  cp "$KUKKA_EXTRA_CA_CERTS" "$context/extra-ca.pem"
+  docker build -q --build-arg "BASE=$1" -f "$ROOT/docker/extra-ca.Dockerfile" -t "$tag" \
+    "$context" >/dev/null || die "could not add KUKKA_EXTRA_CA_CERTS to $1"
+  echo "$tag"
+)
+
+# Builds docker/<Dockerfile> as <tag>, quietly (cached when unchanged). With
+# KUKKA_EXTRA_CA_CERTS, the Dockerfile's `ARG BASE=<image>` becomes base_image <image>.
+docker_build() {
+  local file=$ROOT/docker/$1 base args=()
+  base=$(sed -n 's/^ARG BASE=//p' "$file")
+  if [[ -n ${KUKKA_EXTRA_CA_CERTS:-} && -n $base ]]; then
+    base=$(base_image "$base") || exit
+    args=(--build-arg "BASE=$base")
+  fi
+  docker build -q ${args[@]+"${args[@]}"} -f "$file" -t "$2" "$ROOT/docker" >/dev/null
 }
 
 # Downloaded tools (outside the cached target dirs, which rust-cache prunes).

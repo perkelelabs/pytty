@@ -1,7 +1,9 @@
 # Debian/Ubuntu package builds for kukka (`scripts/linux.sh package`): built on Ubuntu 26.04
 # so the binary links against its GTK 4.22 / libadwaita 1.9 and dpkg-shlibdeps resolves the
 # runtime dependencies there. Same volumes as linux.Dockerfile, separate target dir.
-FROM ubuntu:26.04
+# KUKKA_EXTRA_CA_CERTS: docker_build (scripts/ci/lib.sh) sets BASE to a copy that trusts them.
+ARG BASE=docker.io/library/ubuntu:26.04
+FROM ${BASE}
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \

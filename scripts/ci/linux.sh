@@ -11,7 +11,8 @@
 #   scripts/ci/linux.sh finish               (CI) hands the cached directories back to the runner
 # On GitHub Actions `image` pulls the image from GHCR, tagged with its Dockerfile's hash (built
 # and pushed when that tag is missing), and binds scripts/linux.sh's volumes to directories
-# the workflow caches. Locally it builds the image, as scripts/linux.sh would.
+# the workflow caches. Locally it builds the image, as scripts/linux.sh would (with
+# KUKKA_EXTRA_CA_CERTS too).
 set -euo pipefail
 # shellcheck source=scripts/ci/lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -25,7 +26,7 @@ step_image() {
     *) usage ;;
   esac
   if ! on_ci; then
-    docker build -q -f "$ROOT/docker/$file" -t "$name:dev" "$ROOT/docker" >/dev/null
+    docker_build "$file" "$name:dev"
     return
   fi
   # The tag covers the Dockerfile only: the images COPY nothing (add any file they ever do).
