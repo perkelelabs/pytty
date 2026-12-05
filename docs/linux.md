@@ -484,7 +484,8 @@ of the core), also not on "Other" or in search.
   Shell. `kukka notify` is about no pane and stays until the user clears it.
 - **Tab status** (`StatusChanged`, `Progress`): each tab shows its most urgent pane status
   from `session.status()`: blocked (question icon), error or failed progress (error icon),
-  done (check mark), working or OSC 9;4 progress (spinner, percentage as tooltip); the
+  done (check mark), working or OSC 9;4 progress (static `content-loading-symbolic` icon,
+  percentage as tooltip, avoiding libadwaita's 60-120 Hz spinner repaint loop); the
   record's app, title and message are the tooltip. Blocked, error and done tabs ask for
   attention (`AdwTabPage:needs-attention`) until selected. The average determinate progress
   also goes to `com.canonical.Unity.LauncherEntry.Update` on the session bus

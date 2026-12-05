@@ -1156,8 +1156,9 @@ impl KukkaApplication {
         }
     }
 
-    /// OSC 9;4: the pane's tab shows a spinner (an error icon on failure), and the launcher
-    /// entry (Dash to Dock, KDE task manager) shows the average determinate progress.
+    /// OSC 9;4: the pane's tab shows a static working indicator (an error icon on failure),
+    /// and the launcher entry (Dash to Dock, KDE task manager) shows the average determinate
+    /// progress.
     fn set_progress(&self, pane: PaneId, progress: Progress) {
         {
             let mut map = self.imp().progress.borrow_mut();

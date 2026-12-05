@@ -213,6 +213,12 @@ mod imp {
             if let Some(source) = self.trim.take() {
                 source.remove();
             }
+            if let Some(source) = self.blink.take() {
+                source.remove();
+                if let Some(session) = self.session.get() {
+                    session.set_cursor_blink_on(true);
+                }
+            }
             // Drop the displayed texture so hidden tabs release their dmabuf buffers
             // immediately instead of holding tens of MiB per hidden tab.
             self.texture.replace(None);

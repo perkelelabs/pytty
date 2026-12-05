@@ -571,8 +571,12 @@ impl KukkaWindow {
                 .filter_map(|p| ws.session(*p).map(|s| s.status()))
                 .collect()
         });
-        // (rank, icon, spinner, tooltip): lower rank is more urgent.
-        let mut best: Option<(u8, Option<&str>, bool, String)> = None;
+        // (rank, icon, tooltip): lower rank is more urgent.
+        // Working and progress states use a static symbolic icon rather than
+        // `AdwTabPage::set_loading(true)`: libadwaita's `AdwSpinnerPaintable` ticks
+        // at the display refresh rate (60-120 Hz) for every busy tab, forcing full
+        // GSK repaints and Wayland commits even when terminals are idle.
+        let mut best: Option<(u8, &'static str, String)> = None;
         for status in &statuses {
             let describe = |r: &kukka_core::ProgramRecord, fallback: &str| {
                 let parts: Vec<&str> = [r.app.as_deref(), r.title.as_deref(), r.msg.as_deref()]
@@ -588,27 +592,27 @@ impl KukkaWindow {
             let candidate = match (status.attention(), status.progress) {
                 (Some(r), _) if r.state == ProgramState::Blocked => Some((
                     0,
-                    Some("dialog-question-symbolic"),
-                    false,
+                    "dialog-question-symbolic",
                     describe(r, "Waiting for you"),
                 )),
-                (Some(r), _) if r.state == ProgramState::Error => Some((
-                    1,
-                    Some("dialog-error-symbolic"),
-                    false,
-                    describe(r, "Failed"),
-                )),
+                (Some(r), _) if r.state == ProgramState::Error => {
+                    Some((1, "dialog-error-symbolic", describe(r, "Failed")))
+                }
                 (_, Some(Progress::Error(_))) => {
-                    Some((1, Some("dialog-error-symbolic"), false, "Failed".to_owned()))
+                    Some((1, "dialog-error-symbolic", "Failed".to_owned()))
                 }
                 (Some(r), _) if r.state == ProgramState::Done => {
-                    Some((2, Some("emblem-ok-symbolic"), false, describe(r, "Done")))
+                    Some((2, "emblem-ok-symbolic", describe(r, "Done")))
                 }
                 (Some(r), _) if r.state == ProgramState::Working => {
-                    Some((3, None, true, describe(r, "Working")))
+                    Some((3, "content-loading-symbolic", describe(r, "Working")))
                 }
-                (_, Some(Progress::Set(n))) => Some((3, None, true, format!("{n}%"))),
-                (_, Some(Progress::Indeterminate)) => Some((3, None, true, String::new())),
+                (_, Some(Progress::Set(n))) => {
+                    Some((3, "content-loading-symbolic", format!("{n}%")))
+                }
+                (_, Some(Progress::Indeterminate)) => {
+                    Some((3, "content-loading-symbolic", "Working".to_owned()))
+                }
                 _ => None,
             };
             if let Some(c) = candidate
@@ -617,8 +621,11 @@ impl KukkaWindow {
                 best = Some(c);
             }
         }
-        let (rank, icon, spinner, tooltip) = best.unwrap_or((u8::MAX, None, false, String::new()));
-        page.set_loading(spinner);
+        let (rank, icon, tooltip) = match best {
+            Some((rank, icon, tooltip)) => (rank, Some(icon), tooltip),
+            None => (u8::MAX, None, String::new()),
+        };
+        page.set_loading(false);
         page.set_indicator_icon(icon.map(gio::ThemedIcon::new).as_ref());
         page.set_indicator_tooltip(&tooltip);
         page.set_needs_attention(rank <= 2 && !page.is_selected());
