@@ -839,6 +839,39 @@ End Programs (`quit_and_end_programs`); to always end programs with the app, set
 on macOS. On Linux (the Flatpak included) they survive a logout when your user's systemd
 manager keeps running: run `loginctl enable-linger` once if you want that.
 
+### Programs that come back
+
+Some programs can tell kukka how to start them again: an editor with its file, an agent
+with its conversation (OSC 7577, the Program Resume Protocol). When such a program is
+gone at the next launch, for example after a restart of the computer, its pane shows:
+
+```
+[kukka] nvim notes.md was open here.
+Press Enter to start it again, or another key for a shell.
+```
+
+Enter starts the program in the directory where it was, through the shell that the pane
+had, so your startup files run first and set `PATH`. The arguments reach the program as
+they were; kukka never makes shell text of them. When the program ends, the pane starts its
+shell. Any other key starts the shell at once; a shortcut still does its action.
+
+- **Resume programs** in the Session Restore settings (`restore.programs`): **Ask in the
+  pane** is the default. **Start trusted programs** starts the programs in **Trusted
+  programs** (`restore.trusted_programs`, e.g. `["nvim"]`) without the question; a name
+  matches a program that told its bare name only, a path only that path. **Never** gives
+  programs no token, so none can report.
+- Only a program in the pane can report: kukka gives each pane a secret token
+  (`OSC7577_TOKEN`), and text that a program prints, a file that you `cat` or output over
+  `ssh` cannot make a record without it. The program must run as you in that pane.
+- kukka saves the command at quit, private to your user, and takes it out of the state
+  file when the next launch starts: after a crash nothing starts again by itself. A
+  program does not come back when you are another user, when kukka runs as root or
+  elevated, or when the directory that the program named is gone. Panes that
+  `restore.skip` leaves out bring back no program either.
+- A program that comes back is not a job of the shell: Ctrl+Z does not stop it to a
+  prompt. A shell other than zsh, bash, sh and dash (fish, nushell, PowerShell, cmd) is
+  not used to start it: the program then runs as the first process of the pane.
+
 Programs can read the clipboard through OSC 52 only after you allow it
 (`clipboard.osc52_read = "ask"`, or `"deny"`); writing to it is allowed by default
 (`clipboard.osc52_write`). kukka asks before it pastes text with line breaks into a
