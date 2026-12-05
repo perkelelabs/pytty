@@ -233,8 +233,9 @@ To show the bar all the time, select Menu Bar in the View menu or in the main me
 Settings > Appearance > "Menu bar" to "Always" (`window.menu_bar = "always"`). The bar then
 has its own row above the tabs, the terminal area is smaller by the height of that row,
 and F10 opens File. Full screen hides the bar as it hides the top row; a tap of Alt shows
-it over the terminal. The hotkey window has no menu bar. Only the Linux version has a menu
-bar.
+it over the terminal. To turn the menu bar and Alt taps off completely, set "Menu bar" to
+"Never" (`window.menu_bar = "never"`). The hotkey window has no menu bar. Only the Linux
+version has a menu bar.
 
 ## Profiles and automatic switching
 

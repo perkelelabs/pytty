@@ -1106,6 +1106,9 @@ impl KukkaWindow {
             None => menu_bar::Placement::Overlay,
         };
         if let Some(bar) = self.imp().menu_bar.get() {
+            if mode == MenuBarMode::Never && bar.engaged() {
+                self.dismiss_menu_bar();
+            }
             bar.place(placement);
         }
     }
@@ -1217,10 +1220,11 @@ impl KukkaWindow {
         }
     }
 
-    /// A tap does not open the bar over a dialog, the Insert Path list or the tab overview:
-    /// the keys and the focus stay theirs.
+    /// A tap does not open the bar when `window.menu_bar = "never"`, or over a dialog, the
+    /// Insert Path list or the tab overview: the keys and the focus stay theirs.
     fn menu_bar_can_open(&self) -> bool {
-        self.visible_dialog().is_none()
+        with_ws(|ws| ws.config().window.menu_bar) != MenuBarMode::Never
+            && self.visible_dialog().is_none()
             && !insert_path::is_open(self)
             && !self.imp().overview.get().is_some_and(|o| o.is_open())
     }

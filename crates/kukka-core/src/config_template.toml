@@ -32,7 +32,7 @@
 # confirm_close = true
 # tab_order = "manual"        # attention puts blocked, error and done tabs first, in that order
 # pane_title_bars = "split"   # a title bar on each pane (drag to move, pin): split | always | never
-# menu_bar = "alt"            # Linux: alt (a tap of Alt shows it) | always (its own row)
+# menu_bar = "alt"            # Linux: alt (a tap of Alt shows it) | always (its own row) | never
 
 [terminal]
 # command = []                # empty: your login shell; e.g. ["/bin/zsh", "-l"], ["~/bin/fish"]

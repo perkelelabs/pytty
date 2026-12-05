@@ -92,7 +92,7 @@ offers Open Configuration.
 | `confirm_close` | bool | `true` | Ask before closing a window with running programs. |
 | `tab_order` | `manual`, `attention` | `"manual"` | Keep tabs in manual order, or group them by their most urgent pane. Blocked tabs come first, followed by error, done, and the rest. Each group keeps its manual order. |
 | `pane_title_bars` | `split`, `always`, `never` | `"split"` | A title bar on each pane: drag it to move the pane, click its pin to show the pane in every tab. `split`: while a tab shows more than one pane. |
-| `menu_bar` | `alt`, `always` | `"alt"` | Linux: when the menu bar (File, Edit, View, Profiles, Window, Help) shows. `alt`: a tap of the Alt key shows it over the top row, and the terminal keeps its size; `always`: it has its own row above the tabs. |
+| `menu_bar` | `alt`, `always`, `never` | `"alt"` | Linux: when the menu bar (File, Edit, View, Profiles, Window, Help) shows. `alt`: a tap of the Alt key shows it over the top row, and the terminal keeps its size; `always`: it has its own row above the tabs; `never`: stays hidden and ignores Alt taps. |
 
 ## `[terminal]` Terminal
 

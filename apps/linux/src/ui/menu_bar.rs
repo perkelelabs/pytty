@@ -121,7 +121,7 @@ pub enum Placement {
 pub fn placement(mode: MenuBarMode, fullscreen: bool) -> Placement {
     match mode {
         MenuBarMode::Always if !fullscreen => Placement::Row,
-        MenuBarMode::Always | MenuBarMode::Alt => Placement::Overlay,
+        MenuBarMode::Always | MenuBarMode::Alt | MenuBarMode::Never => Placement::Overlay,
     }
 }
 
@@ -467,5 +467,7 @@ mod tests {
         assert_eq!(placement(MenuBarMode::Alt, true), Placement::Overlay);
         assert_eq!(placement(MenuBarMode::Always, false), Placement::Row);
         assert_eq!(placement(MenuBarMode::Always, true), Placement::Overlay);
+        assert_eq!(placement(MenuBarMode::Never, false), Placement::Overlay);
+        assert_eq!(placement(MenuBarMode::Never, true), Placement::Overlay);
     }
 }

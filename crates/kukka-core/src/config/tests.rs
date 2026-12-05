@@ -310,19 +310,21 @@ fn a_wrong_restored_windows_value_is_skipped() {
 }
 
 #[test]
-fn the_menu_bar_shows_with_alt_or_always() {
+fn the_menu_bar_shows_with_alt_always_or_never() {
     assert_eq!(Config::default().window.menu_bar, MenuBarMode::Alt);
     let always = Config::from_toml("[window]\nmenu_bar = \"always\"\n").unwrap();
     assert_eq!(always.window.menu_bar, MenuBarMode::Always);
+    let never = Config::from_toml("[window]\nmenu_bar = \"never\"\n").unwrap();
+    assert_eq!(never.window.menu_bar, MenuBarMode::Never);
     let config = Config::parse(
-        "[window]\nmenu_bar = \"never\"\n",
+        "[window]\nmenu_bar = \"bogus\"\n",
         Some(Path::new("c.toml")),
     )
     .unwrap();
     assert_eq!(
         skipped(&config),
         [
-            "c.toml:2:1: `menu_bar` in [window] must be one of \"alt\", \"always\", not \"never\": kukka uses the default"
+            "c.toml:2:1: `menu_bar` in [window] must be one of \"alt\", \"always\", \"never\", not \"bogus\": kukka uses the default"
         ]
     );
     assert_eq!(config.window.menu_bar, MenuBarMode::Alt);

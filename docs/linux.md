@@ -133,7 +133,7 @@ One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of 
 
 ### Menu bar
 
-`window.menu_bar` (`alt`, `always`; only Linux has a menu bar now) is the core's. The bar
+`window.menu_bar` (`alt`, `always`, `never`; only Linux has a menu bar now) is the core's. The bar
 (`menu_bar.rs`) is a `GtkPopoverMenuBar` that `menus::menu_bar` builds from the core's
 layout (`kukka_core::menu_bar::MENU_BAR`): File, Edit, View, Profiles, Window, Help. Each
 action of the command palette (`Action::all`) has one place in it, and a core test fails
