@@ -284,6 +284,10 @@ pub struct ProcessMetrics {
 
 impl ProcessMetrics {
     pub fn capture() -> Self {
+        #[cfg_attr(
+            not(target_os = "linux"),
+            allow(unused_mut, reason = "only Linux fills in more")
+        )]
         let mut metrics = Self {
             pid: std::process::id(),
             ..Self::default()
