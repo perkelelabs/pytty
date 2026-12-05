@@ -93,9 +93,9 @@ step_screenshots() {
     case $name in
       quick | quick-screens | download | new-tab-profile | hotkey-size-sway) vars=(COMPOSITOR=sway) ;;
       scale) vars=(COMPOSITOR=sway KUKKA_SCALE=1.25) ;;
-      x11 | lists | bad-command | command-args | profile-command | ended-quick | quick-x11 | timestamps-quick | find-quick | editor | shortcuts | palette | hotkey-size-x11 | hotkey-profile-times | config-skip | config-fix | top-row-mouse | pane-menu | open-links | open-links-program | processes-close) vars=(COMPOSITOR=x11) ;;
+      x11 | lists | bad-command | command-args | profile-command | ended-quick | quick-x11 | timestamps-quick | find-quick | editor | shortcuts | palette | hotkey-size-x11 | hotkey-profile-times | config-skip | config-fix | top-row-mouse | pane-menu | open-links | open-links-program | processes-close | activity | insert-path | insert-path-reason) vars=(COMPOSITOR=x11) ;;
       window-size | window-state | ended-state | timestamps-restore | file-manager) vars=(COMPOSITOR=mutter) ;;
-      quick-gnome | notifications) vars=(COMPOSITOR=gnome) ;;
+      quick-gnome | notifications | insert-path-gnome) vars=(COMPOSITOR=gnome) ;;
       quick-scale) vars=(COMPOSITOR=gnome KUKKA_MONITORS=1600x1000) ;;
       monitor-switch) vars=(COMPOSITOR=gnome "KUKKA_MONITORS=1600x1000 1280x800 1600x1200") ;;
       gnome-harness) vars=(COMPOSITOR=gnome "KUKKA_MONITORS=3200x2000 1500x900 800x1280") ;;
