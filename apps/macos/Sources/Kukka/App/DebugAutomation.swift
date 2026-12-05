@@ -59,10 +59,13 @@ import ScreenCaptureKit
 ///                       enter, escape, space (or any other key: x), with modifiers as in
 ///                       key: (shift+tab), as the panel gets it
 ///   pathrows:<path>     the Insert Path list: "shown true|false pane <pane, - when closed>",
-///                       "folder <directory>",
-///                       "query <query>", then "reason <text>", "loading", "failed <text>"
-///                       or a row per item ("* " before the selected one, a folder with "/"
-///                       after it, the matched characters in [brackets])
+///                       "folder <directory>", "query <query>", "size <w>x<h>" (the list's
+///                       or the note's panel), "responder <class>" (the first responder of
+///                       the list's panel; the field's
+///                       editor is a _SystemTextFieldFieldEditor), then "reason <text>",
+///                       "loading", "failed <text>" or a row per item ("* " before the
+///                       selected one, a folder with "/" after it, the matched characters
+///                       in [brackets])
 ///   apptype:<text>      like type:, through NSApp.sendEvent to the key window, as the window
 ///                       server delivers keys (a keyboard run, FocusPolicy.keyboard)
 ///   appkey:<key>        a key as pathkey: names it (escape, shift+tab, cmd+ctrl+i) through
@@ -582,9 +585,12 @@ enum DebugAutomation {
             if let event = keyEvent(.keyDown, arg, in: panel) { panel.sendEvent(event) }
         case "pathrows":
             let list = windows.insertPath
-            var out = "shown \(list?.panel.isVisible == true) pane \(list?.pane.map { "\($0)" } ?? "-")\n"
-            if let model = windows.insertPath?.model {
+            var out = "shown \(list?.shown?.isVisible == true) pane \(list?.pane.map { "\($0)" } ?? "-")\n"
+            if let model = windows.insertPath?.model, let panel = list?.panel {
+                let window = list?.shown ?? panel
                 out += "folder \(model.directory)\nquery \(model.query)\n"
+                out += "size \(Int(window.frame.width))x\(Int(window.frame.height))\n"
+                out += "responder \(panel.firstResponder.map { "\(Swift.type(of: $0))" } ?? "none")\n"
                 switch (model.reason, model.list) {
                 case let (reason?, _): out += "reason \(reason)\n"
                 case (nil, .loading): out += "loading\n"

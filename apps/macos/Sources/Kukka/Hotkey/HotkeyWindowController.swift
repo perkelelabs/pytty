@@ -62,8 +62,9 @@ final class HotkeyWindowController {
         }
     }
 
+    /// Hides a panel that has the keyboard, or whose Insert Path list (a child) has it.
     func toggle() {
-        if panel.isVisible, panel.isKeyWindow { hide() } else { show() }
+        if panel.isVisible, panel.isKeyWindow || NSApp.keyWindow?.parent === panel { hide() } else { show() }
     }
 
     func show() {

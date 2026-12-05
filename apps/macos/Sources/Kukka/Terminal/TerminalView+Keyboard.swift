@@ -58,7 +58,7 @@ private func modifierBit(keyCode: UInt16) -> UInt16? {
 
 extension TerminalView {
     override func keyDown(with event: NSEvent) {
-        // The note of Insert Path closes; Escape, Return and Space only close it.
+        // The note of Insert Path closes; Escape, Return and Space in its pane only close it.
         if AppDelegate.shared.windows.insertPath?.keyInPane(pane, event) == true, !hasMarkedText() { return }
         let action = event.isARepeat ? KUKKA_KEY_ACTION_REPEAT : KUKKA_KEY_ACTION_PRESS
         let markedBefore = hasMarkedText()

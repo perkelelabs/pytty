@@ -51,6 +51,7 @@ extension TerminalView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        AppDelegate.shared.windows.insertPath?.closeNote()
         takeFocus()
         // Cmd-click opens the link under the pointer instead of starting a selection.
         if event.modifierFlags.contains(.command), core.openLink(pane, at: pixelPosition(event)) { return }
