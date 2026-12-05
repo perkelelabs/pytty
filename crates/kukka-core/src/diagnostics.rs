@@ -147,16 +147,30 @@ fn update_max(slot: &AtomicU64, value: u64) {
     }
 }
 
-/// Lock-free tracker for whatever the UI thread is currently executing.
+/// Lock-free tracker for whatever the UI thread is currently executing. Only one thread
+/// at a time writes it: the thread that entered the outermost phase, until that phase
+/// ends. The phases that other threads enter in that time (quit workers that ask for the
+/// foreground process) do not show, so they cannot hide the phase of the UI thread or
+/// stay in the slot after they end.
 struct PhaseSlot {
+    /// The [`thread_token`] of the thread that writes the slot, 0 when there is none.
+    owner: AtomicU64,
     op: AtomicU8,
     pane: AtomicU64,
     started_us: AtomicU64,
 }
 
+/// A number of the calling thread: unique in the process and never 0.
+fn thread_token() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    thread_local!(static TOKEN: u64 = NEXT.fetch_add(1, Ordering::Relaxed));
+    TOKEN.with(|token| *token)
+}
+
 impl Default for PhaseSlot {
     fn default() -> Self {
         Self {
+            owner: AtomicU64::new(0),
             op: AtomicU8::new(NO_PHASE),
             pane: AtomicU64::new(0),
             started_us: AtomicU64::new(0),
@@ -377,39 +391,60 @@ pub struct DiagnosticsSnapshot {
 /// RAII guard that marks what the UI thread is doing while alive so the watchdog can
 /// pinpoint what stalled even before the operation returns.
 pub struct UiPhaseGuard {
-    prev_op: u8,
-    prev_pane: u64,
-    prev_started_us: u64,
+    /// What the drop puts back; `None` when another thread writes the slot.
+    prev: Option<PrevPhase>,
+}
+
+struct PrevPhase {
+    op: u8,
+    pane: u64,
+    started_us: u64,
+    /// The outermost phase of its thread: the drop also frees the slot.
+    outermost: bool,
 }
 
 impl Drop for UiPhaseGuard {
     fn drop(&mut self) {
+        let Some(prev) = &self.prev else {
+            return;
+        };
         let phase = &registry().phase;
-        phase.pane.store(self.prev_pane, Ordering::Relaxed);
-        phase
-            .started_us
-            .store(self.prev_started_us, Ordering::Relaxed);
-        phase.op.store(self.prev_op, Ordering::Release);
+        phase.pane.store(prev.pane, Ordering::Relaxed);
+        phase.started_us.store(prev.started_us, Ordering::Relaxed);
+        phase.op.store(prev.op, Ordering::Release);
+        if prev.outermost {
+            phase.owner.store(0, Ordering::Release);
+        }
     }
 }
 
 /// Mark the UI thread as executing `op` (optionally for `pane`) until the guard drops.
+/// While another thread owns the slot, this changes nothing (see [`PhaseSlot`]).
 pub fn enter_ui_phase(op: Op, pane: Option<PaneId>) -> UiPhaseGuard {
     let reg = registry();
-    let prev_op = reg.phase.op.load(Ordering::Relaxed);
-    let prev_pane = reg.phase.pane.load(Ordering::Relaxed);
-    let prev_started_us = reg.phase.started_us.load(Ordering::Relaxed);
+    let me = thread_token();
+    let claimed = reg
+        .phase
+        .owner
+        .compare_exchange(0, me, Ordering::Acquire, Ordering::Relaxed);
+    let outermost = match claimed {
+        Ok(_) => true,
+        Err(owner) if owner == me => false,
+        Err(_) => return UiPhaseGuard { prev: None },
+    };
+    let prev = PrevPhase {
+        op: reg.phase.op.load(Ordering::Relaxed),
+        pane: reg.phase.pane.load(Ordering::Relaxed),
+        started_us: reg.phase.started_us.load(Ordering::Relaxed),
+        outermost,
+    };
     let now_us = reg.uptime_us();
     reg.phase
         .pane
         .store(pane.map_or(0, PaneId::get), Ordering::Relaxed);
     reg.phase.started_us.store(now_us, Ordering::Relaxed);
     reg.phase.op.store(op as u8, Ordering::Release);
-    UiPhaseGuard {
-        prev_op,
-        prev_pane,
-        prev_started_us,
-    }
+    UiPhaseGuard { prev: Some(prev) }
 }
 
 /// Inspect what the UI thread is currently doing (safe and lock-free from any thread).
@@ -622,10 +657,61 @@ fn now_unix_ms() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::thread::Scope;
+
     use super::*;
+
+    /// The tests that enter phases, one at a time: the slot is global.
+    static PHASE_TESTS: Mutex<()> = Mutex::new(());
+
+    /// Enters the phase of a quit worker on a thread of its own. The returned function ends
+    /// the phase and waits for the thread.
+    fn phase_on_other_thread<'scope>(
+        scope: &'scope Scope<'scope, '_>,
+        pane: u64,
+    ) -> impl FnOnce() + 'scope {
+        let (entered, wait_entered) = mpsc::channel();
+        let (leave, wait_leave) = mpsc::channel::<()>();
+        let thread = scope.spawn(move || {
+            let _phase = enter_ui_phase(Op::PtyForeground, Some(PaneId::from_raw(pane)));
+            entered.send(()).unwrap();
+            let _ = wait_leave.recv();
+        });
+        wait_entered.recv().unwrap();
+        move || {
+            leave.send(()).unwrap();
+            thread.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn a_phase_of_another_thread_does_not_change_the_ui_phase() {
+        let _serial = PHASE_TESTS.lock();
+        let _ui = enter_ui_phase(Op::UiPump, None);
+        std::thread::scope(|scope| {
+            let worker = phase_on_other_thread(scope, 1);
+            assert_eq!(active_ui_phase().unwrap().op, "ui.pump");
+            worker();
+        });
+        assert_eq!(active_ui_phase().unwrap().op, "ui.pump");
+    }
+
+    #[test]
+    fn overlapping_phases_of_other_threads_leave_no_phase() {
+        let _serial = PHASE_TESTS.lock();
+        std::thread::scope(|scope| {
+            let first = phase_on_other_thread(scope, 1);
+            let second = phase_on_other_thread(scope, 2);
+            first();
+            second();
+        });
+        assert_eq!(active_ui_phase(), None);
+    }
 
     #[test]
     fn phase_guard_tracks_and_restores_nested_phases() {
+        let _serial = PHASE_TESTS.lock();
         assert!(active_ui_phase().is_none());
         {
             let _outer = enter_ui_phase(Op::UiRenderFrame, Some(PaneId::from_raw(7)));
