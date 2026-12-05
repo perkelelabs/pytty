@@ -365,6 +365,41 @@ fn only_a_valid_report_of_a_process_of_the_pane_is_saved() {
 }
 
 #[test]
+fn a_save_of_two_panes_keeps_the_record_of_each() {
+    if skipped_as_root() {
+        return;
+    }
+    let dir = Dir::new("two-panes");
+    let mut ws = Launch::new(|_| {});
+    let window = ws.ws.open_window(None).unwrap();
+    let sides = ["left", "right"];
+    let mut panes = Vec::new();
+    for side in sides {
+        if side == "right" {
+            let split = kukka_core::Action::Split(kukka_core::Direction::Right);
+            let left = ws.pane(window);
+            assert!(ws.ws.perform(split, left).unwrap());
+        }
+        ws.run(window, &dir.load());
+        let report = format!("report $$ \"argv=$(b64 vim),$(b64 {side})\"");
+        ws.run(window, &format!("{report}; echo {side}-$((1 + 1))"));
+        ws.wait_for(window, &format!("{side}-2"));
+        panes.push(ws.pane(window));
+    }
+    // With more than one pane, the save prepares the panes on worker threads.
+    ws.ws.save_session(&dir.0, false).unwrap();
+    let saved = dir.panes();
+    assert_eq!(saved.len(), 2);
+    for ((saved, pane), side) in saved.iter().zip(panes).zip(sides) {
+        assert_eq!(saved.launch, ["/bin/sh", "-i"], "{side}");
+        let record = saved.resume.as_ref();
+        let record = record.unwrap_or_else(|| panic!("no record of the {side} pane"));
+        assert_eq!(record.argv, ["vim", side]);
+        assert_eq!(record.pid, ws.ws.session(pane).unwrap().child_pid());
+    }
+}
+
+#[test]
 fn a_pane_gets_a_token_of_its_own_unless_off_or_as_root() {
     let token = |config: fn(&mut Config)| {
         let mut launch = Launch::new(config);
