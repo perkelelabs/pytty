@@ -193,6 +193,15 @@ fn place(anchor: gdk::Rectangle, size: (i32, i32), area: (i32, i32)) -> (i32, i3
     (fit(anchor.x(), size.0, area.0), fit(y, size.1, area.1))
 }
 
+/// The popup is open in `win`.
+pub fn is_open(win: &KukkaWindow) -> bool {
+    let layer = win.popup_layer().upcast_ref::<gtk::Widget>().clone();
+    OPEN.with_borrow(|open| {
+        open.as_ref()
+            .is_some_and(|popup| popup.root.parent() == Some(layer))
+    })
+}
+
 /// The open popup of `win`: its root and the cursor cell in the coordinates of the popup
 /// layer (debug scripts).
 pub fn debug_open(win: &KukkaWindow) -> Option<(gtk::Widget, gdk::Rectangle)> {

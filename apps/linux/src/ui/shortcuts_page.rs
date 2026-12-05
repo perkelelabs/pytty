@@ -18,14 +18,11 @@ use kukka_core::{Action, Config, KeyChord, Platform, ShortcutInfo};
 use super::app::{KukkaApplication, with_ws};
 use super::gnome_keys::{self, GnomeBinding, GnomeKeys};
 use super::keys;
-use super::menus::{SHORTCUT_SECTIONS, id_matches};
+use super::menus::{NOT_ON_LINUX, SHORTCUT_SECTIONS, id_matches};
 use super::preferences::Prefs;
 
 /// X11 keycode (evdev + 8) of the key above Tab, which GNOME calls `Above_Tab`.
 const ABOVE_TAB_KEYCODE: u32 = 49;
-
-/// Actions that the page leaves out: Linux has no settings to import.
-const HIDDEN: &[&str] = &["import_settings"];
 
 /// The option of the hotkey window's global shortcut.
 const HOTKEY_KEY: &str = "hotkey.shortcut";
@@ -108,7 +105,7 @@ impl ShortcutsPage {
                 for info in &shortcuts {
                     let other = ids.is_empty() && !placed.contains(&info.action);
                     let listed = ids.iter().any(|p| id_matches(&info.id, p));
-                    if HIDDEN.contains(&info.id.as_str()) || !(listed || other) {
+                    if NOT_ON_LINUX.contains(&info.id.as_str()) || !(listed || other) {
                         continue;
                     }
                     placed.push(info.action);

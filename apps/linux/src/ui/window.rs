@@ -14,13 +14,14 @@ use kukka_core::config::{ProblemBanner, ProblemFix};
 use kukka_core::window_placement::{PlaceReport, WindowPlace};
 use kukka_core::workspace::WindowState;
 use kukka_core::{
-    Action, KeyAction, LayoutNode, LayoutNodeKind, PaneId, SearchCase, SearchQuery, SearchStatus,
-    TabId, TabSnapshot, WindowId,
+    Action, Appearance, KeyAction, LayoutNode, LayoutNodeKind, MenuBarMode, PaneId, SearchCase,
+    SearchQuery, SearchStatus, TabId, TabSnapshot, WindowId,
 };
 
 use super::app::{KukkaApplication, with_ws};
 use super::config_banner::{BannerActions, ConfigBanner};
 use super::find_panel::FindPanel;
+use super::menu_bar::{self, MenuBar};
 use super::pinned::PinnedSplit;
 use super::tab::TabContent;
 use super::terminal::TerminalWidget;
@@ -41,6 +42,7 @@ mod imp {
         /// Over the panes, under the toasts: the Insert Path list (`insert_path.rs`).
         pub popup_layer: OnceCell<gtk::Overlay>,
         pub top_row: OnceCell<TopRow>,
+        pub menu_bar: OnceCell<MenuBar>,
         pub banner: OnceCell<Rc<ConfigBanner>>,
         pub find_panel: OnceCell<FindPanel>,
         pub find_entry: OnceCell<gtk::SearchEntry>,
@@ -146,6 +148,7 @@ impl KukkaWindow {
             .build();
         win.build_ui();
         win.setup_actions();
+        win.apply_menu_bar();
         // The close button goes to the core (`KukkaApplication::request_close`): it closes the
         // window (asking first, `AppUi::ConfirmClose`, when programs still run) and
         // `WindowClosed` destroys it. The last window with `[restore] processes` is a quit
@@ -194,12 +197,37 @@ impl KukkaWindow {
             // The hotkey window keeps its tabs: there full screen is a place (`position`).
             if !win.hides_on_close() {
                 win.top_row().root.set_visible(!win.is_fullscreen());
+                win.apply_menu_bar();
+            }
+        });
+        // A dialog that an item of the bar opened (Command Palette) gives the focus back to
+        // the bar when it closes.
+        win.connect_focus_widget_notify(|win| {
+            if win.focus_in_closed_menu_bar() {
+                glib::idle_add_local_once(glib::clone!(
+                    #[weak]
+                    win,
+                    move || {
+                        if win.focus_in_closed_menu_bar() {
+                            win.focus_after_menu_bar();
+                        }
+                    }
+                ));
             }
         });
         win.connect_is_active_notify(|win| {
             let active = win.is_active();
             if let Some(id) = win.imp().id.get() {
                 with_ws(|ws| ws.set_window_focused(id, active));
+            }
+            if !active {
+                win.alt_input(menu_bar::Input::FocusLost);
+                if win
+                    .menu_bar()
+                    .is_some_and(|bar| bar.engaged() && !bar.menu_open())
+                {
+                    win.dismiss_menu_bar();
+                }
             }
             if active {
                 for term in win.terminals() {
@@ -673,6 +701,10 @@ impl KukkaWindow {
         self.top_row()
             .menu_button
             .set_menu_model(Some(&menus::primary()));
+        if self.menu_bar().is_some() {
+            self.set_menu_bar_model();
+        }
+        self.apply_menu_bar();
         self.tab_view().set_menu_model(Some(&menus::tab_context()));
         self.terminals()
             .iter()
@@ -827,13 +859,23 @@ impl KukkaWindow {
         let toolbar = adw::ToolbarView::builder()
             .css_classes(["kukka-bars"])
             .build();
+        // The row of the menu bar with `window.menu_bar = "always"`.
+        let menu_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        toolbar.add_top_bar(&menu_slot);
         toolbar.add_top_bar(&top_row.root);
         toolbar.add_top_bar(&banner.root);
         toolbar.set_content(Some(&toasts));
+        let content = gtk::Overlay::builder().child(&toolbar).build();
+        let menu_bar = MenuBar::new(&content, &menu_slot, top_row.root.upcast_ref());
+        top_row.menu_button.set_create_popup_func(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| win.sync_toggles()
+        ));
 
         let overview = adw::TabOverview::builder()
             .view(&tab_view)
-            .child(&toolbar)
+            .child(&content)
             .enable_new_tab(true)
             .build();
         overview.connect_create_tab(glib::clone!(
@@ -967,16 +1009,275 @@ impl KukkaWindow {
             }
         ));
         self.add_controller(keys);
+        self.watch_alt_taps(self);
+        self.handle_f10();
 
         imp.tab_view.set(tab_view).expect("once");
         imp.pinned.set(pinned).expect("once");
         imp.overview.set(overview).expect("once");
         imp.toasts.set(toasts).expect("once");
         imp.popup_layer.set(popup_layer).expect("once");
-        if imp.top_row.set(top_row).is_err() || imp.banner.set(banner).is_err() {
+        if imp.top_row.set(top_row).is_err()
+            || imp.banner.set(banner).is_err()
+            || imp.menu_bar.set(menu_bar).is_err()
+        {
             unreachable!("the window builds its bars once");
         }
+        self.set_menu_bar_model();
         self.apply_opacity();
+    }
+
+    /// The menu bar; the hotkey window has none. It has no window controls, title or main
+    /// menu either: only its tabs.
+    fn menu_bar(&self) -> Option<&MenuBar> {
+        if self.hides_on_close() {
+            return None;
+        }
+        self.imp().menu_bar.get()
+    }
+
+    /// Builds the menus of the bar from the config. Each menu sets the check marks when it
+    /// opens, and when the last one closes the bar is done (`menu_bar_closed`).
+    fn set_menu_bar_model(&self) {
+        let Some(bar) = self.imp().menu_bar.get() else {
+            return;
+        };
+        bar.bar.set_menu_model(Some(&menus::menu_bar()));
+        for submenu in bar.submenus() {
+            self.watch_alt_taps(&submenu);
+        }
+        for menu in bar.menus() {
+            self.watch_alt_taps(&menu);
+            menu.connect_show(glib::clone!(
+                #[weak(rename_to = win)]
+                self,
+                move |_| {
+                    // A click on a title of the bar in its own row.
+                    if let Some(bar) = win.menu_bar() {
+                        bar.remember_focus(gtk::prelude::GtkWindowExt::focus(&win));
+                    }
+                    win.sync_toggles();
+                }
+            ));
+            menu.connect_closed(glib::clone!(
+                #[weak(rename_to = win)]
+                self,
+                move |_| {
+                    // A move to the next menu closes one menu, then opens the other.
+                    glib::idle_add_local_once(glib::clone!(
+                        #[weak]
+                        win,
+                        move || win.menu_bar_closed()
+                    ));
+                }
+            ));
+        }
+    }
+
+    /// The config or full screen changed: the state of the Menu Bar and colour scheme items,
+    /// and the place of the bar.
+    pub fn apply_menu_bar(&self) {
+        let (mode, dark, light) = with_ws(|ws| {
+            let config = ws.config();
+            (
+                config.window.menu_bar,
+                config.theme.dark.clone(),
+                config.theme.light.clone(),
+            )
+        });
+        let set_state = |name: &str, state: glib::Variant| {
+            if let Some(action) = self.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+                action.set_state(&state);
+            }
+        };
+        set_state(
+            menus::MENU_BAR_ACTION,
+            (mode == MenuBarMode::Always).to_variant(),
+        );
+        for (appearance, name, _) in menus::SCHEME_ACTIONS {
+            let scheme = match appearance {
+                Appearance::Dark => &dark,
+                Appearance::Light => &light,
+            };
+            set_state(name, scheme.to_variant());
+        }
+        let placement = match self.menu_bar() {
+            Some(_) => menu_bar::placement(mode, self.is_fullscreen()),
+            None => menu_bar::Placement::Overlay,
+        };
+        if let Some(bar) = self.imp().menu_bar.get() {
+            bar.place(placement);
+        }
+    }
+
+    /// A tap of Alt shows the bar and opens its first menu, or closes it again. The
+    /// controllers only watch: every key and click still goes where it went (Alt+f to
+    /// readline, Alt+click to the terminal). `widget` is the window, or a menu of the bar: an
+    /// open menu grabs the input (`gtk_grab_add`), so the window gets none of it.
+    fn watch_alt_taps(&self, widget: &impl IsA<gtk::Widget>) {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, state| {
+                win.alt_input(menu_bar::key_pressed(key, state));
+                glib::Propagation::Proceed
+            }
+        ));
+        keys.connect_key_released(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_, key, _, _| {
+                if let Some(input) = menu_bar::key_released(key) {
+                    win.alt_input(input);
+                }
+            }
+        ));
+        widget.add_controller(keys);
+        let pointer = gtk::EventControllerLegacy::new();
+        pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
+        pointer.connect_event(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, event| {
+                if matches!(
+                    event.event_type(),
+                    gdk::EventType::ButtonPress
+                        | gdk::EventType::TouchBegin
+                        | gdk::EventType::Scroll
+                ) {
+                    win.alt_input(menu_bar::Input::Pointer);
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        widget.add_controller(pointer);
+        // A window manager that moves windows on Alt+drag takes the click: the window only
+        // sees the pointer leave.
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_leave(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| win.alt_input(menu_bar::Input::Pointer)
+        ));
+        widget.add_controller(motion);
+    }
+
+    /// F10 opens the menu bar when it has its own row, else the main menu; with neither on
+    /// screen (full screen, the hotkey window) the key goes to the terminal. GTK's own F10
+    /// (`handle-menubar-accel`) is off: it opens the one of the two that its focus sort puts
+    /// first, and that sort compares the two in the coordinates of their parents.
+    fn handle_f10(&self) {
+        self.set_handle_menubar_accel(false);
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, state| {
+                if !menu_bar::is_f10(key, state) {
+                    return glib::Propagation::Proceed;
+                }
+                let button = win.menu_button();
+                let focus = gtk::prelude::GtkWindowExt::focus(&win);
+                if win.menu_bar().is_some_and(|bar| {
+                    bar.remember_focus(focus);
+                    bar.open_in_row()
+                }) {
+                    glib::Propagation::Stop
+                } else if button.is_mapped() {
+                    button.popup();
+                    glib::Propagation::Stop
+                } else {
+                    glib::Propagation::Proceed
+                }
+            }
+        ));
+        self.add_controller(keys);
+    }
+
+    fn alt_input(&self, input: menu_bar::Input) {
+        let Some(bar) = self.menu_bar() else {
+            return;
+        };
+        if bar.feed(input) {
+            if bar.engaged() {
+                self.dismiss_menu_bar();
+            } else if self.menu_bar_can_open() {
+                bar.remember_focus(gtk::prelude::GtkWindowExt::focus(self));
+                bar.engage();
+            }
+        }
+    }
+
+    /// A tap does not open the bar over a dialog, the Insert Path list or the tab overview:
+    /// the keys and the focus stay theirs.
+    fn menu_bar_can_open(&self) -> bool {
+        self.visible_dialog().is_none()
+            && !insert_path::is_open(self)
+            && !self.imp().overview.get().is_some_and(|o| o.is_open())
+    }
+
+    /// Closes the menu bar: its open menu closes, a bar over the top row hides, and the focus
+    /// goes back unless the chosen item gave it to something else (the find panel, a dialog).
+    fn dismiss_menu_bar(&self) {
+        let Some(bar) = self.menu_bar() else {
+            return;
+        };
+        let in_bar = gtk::prelude::GtkWindowExt::focus(self).is_none_or(|f| bar.contains(&f));
+        bar.disengage();
+        if in_bar {
+            self.focus_after_menu_bar();
+        }
+    }
+
+    /// The focus goes back to where it was before the bar opened (the find field), else to
+    /// the pane. A terminal gets it through the core, which an item can move (Next Pane).
+    fn focus_after_menu_bar(&self) {
+        let back = self.menu_bar().and_then(MenuBar::take_return_focus);
+        match back.filter(|w| !w.is::<TerminalWidget>()) {
+            Some(widget) => {
+                widget.grab_focus();
+            }
+            None => self.focus_terminal(),
+        }
+    }
+
+    /// The focus is on the bar with no menu open: no key goes to the pane.
+    fn focus_in_closed_menu_bar(&self) -> bool {
+        self.menu_bar().is_some_and(|bar| {
+            !bar.menu_open()
+                && gtk::prelude::GtkWindowExt::focus(self).is_some_and(|f| bar.contains(&f))
+        })
+    }
+
+    fn menu_bar_closed(&self) {
+        if self.menu_bar().is_some_and(|bar| !bar.menu_open()) {
+            self.dismiss_menu_bar();
+        }
+    }
+
+    /// The menu bar (debug scripts).
+    pub fn debug_menu_bar(&self) -> Option<&MenuBar> {
+        self.imp().menu_bar.get()
+    }
+
+    /// Writes one option through the core (ADR 0008); a problem shows as a toast.
+    fn set_option(&self, key: &str, value: &str) {
+        let result = with_ws(|ws| ws.set_config(key, value.to_owned()));
+        if let Some(app) = KukkaApplication::get() {
+            app.pump();
+        }
+        if let Err(err) = result {
+            self.toast(&err.to_string());
+        }
     }
 
     /// The config problem banner; its buttons act for this window.
@@ -1357,6 +1658,18 @@ impl KukkaWindow {
     fn setup_actions(&self) {
         type Entry = gio::ActionEntry<KukkaWindow>;
         let string = Some(glib::VariantTy::STRING);
+        // The items of View > Color Scheme.
+        self.add_action_entries(menus::SCHEME_ACTIONS.iter().map(|&(_, name, key)| {
+            Entry::builder(name)
+                .parameter_type(string)
+                .state("".to_variant())
+                .activate(move |win: &Self, _, param| {
+                    if let Some(scheme) = param.and_then(|p| p.str()) {
+                        win.set_option(key, scheme);
+                    }
+                })
+                .build()
+        }));
         // Stateful twins of `win.do` for toggles, so their menu items show a check mark.
         self.add_action_entries(menus::TOGGLES.iter().map(|id| {
             Entry::builder(&menus::toggle_action(id))
@@ -1439,6 +1752,19 @@ impl KukkaWindow {
                         preferences::present(&app, Some(win));
                         preferences::show_profiles();
                     }
+                })
+                .build(),
+            // View > Menu Bar and the item of the main menu.
+            Entry::builder(menus::MENU_BAR_ACTION)
+                .state(false.to_variant())
+                .activate(|win: &Self, action, _| {
+                    let always = action.state().and_then(|s| s.get::<bool>()) == Some(true);
+                    let mode = if always {
+                        MenuBarMode::Alt
+                    } else {
+                        MenuBarMode::Always
+                    };
+                    win.set_option("window.menu_bar", mode.as_str());
                 })
                 .build(),
             Entry::builder("tab-overview")

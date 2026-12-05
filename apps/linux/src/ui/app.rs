@@ -355,6 +355,8 @@ impl KukkaApplication {
             ".kukka-top-row > windowcontrols > button { min-height: 24px; min-width: 24px; padding: 0; }\n",
             ".kukka-top-row > windowcontrols > button > image { padding: 2px; }\n",
             ".kukka-top-row > windowcontrols > .icon { margin: 4px; }\n",
+            // The menu bar (ui/menu_bar.rs): over the top row it hides the row under it.
+            ".kukka-menu-row { background: var(--headerbar-bg-color); color: var(--headerbar-fg-color); }\n",
             // Pane title bars: quiet, in the header bar's colours; the bar is the drag handle.
             ".kukka-pane-title { background: var(--headerbar-bg-color); color: var(--headerbar-fg-color); ",
             "min-height: 24px; padding: 0 3px; border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent); }\n",

@@ -2,11 +2,14 @@
 //! for the tab context menu) and show the core's shortcut as a display-only `accel` attribute,
 //! so titles and shortcuts always match the core's tables and the user's config. The main
 //! menu also lists the profiles of the config ("New Window with Profile", "New Tab with
-//! Profile"); the window builds it again on each config reload.
+//! Profile"), and the menu bar (`menu_bar`) the profiles and the colour schemes; the window
+//! builds them again on each config reload.
 
 use gtk::gio;
 use gtk::prelude::*;
-use kukka_core::{Action, KeyChord, PaneId};
+use kukka_core::config::{Config, color_schemes};
+use kukka_core::menu_bar::{Item, MENU_BAR, Menu, Slot};
+use kukka_core::{Action, Appearance, KeyChord, PaneId};
 
 use super::app::with_ws;
 use super::keys;
@@ -108,8 +111,37 @@ pub fn id_matches(id: &str, pattern: &str) -> bool {
 }
 
 /// Core toggles whose menu items show a check mark: the window keeps a stateful action per
-/// id (`toggle_action`) in line with the core's state for the focused pane.
-pub const TOGGLES: &[&str] = &["toggle_zoom", "pin_pane"];
+/// id (`toggle_action`) in line with the core's state for the focused pane. The window sets
+/// the states at each sync and when a menu opens.
+pub const TOGGLES: &[&str] = &[
+    "toggle_zoom",
+    "pin_pane",
+    "copy_mode",
+    "toggle_timestamps",
+    "broadcast_toggle",
+    "broadcast_tab",
+    "broadcast_other_tabs",
+    "broadcast_pinned",
+    "broadcast_window",
+    "broadcast_all",
+    "broadcast_pane",
+    "broadcast_source",
+];
+
+/// Core actions that the menu bar, the command palette and the Keyboard Shortcuts page leave
+/// out: Linux has no settings of another terminal to import.
+pub const NOT_ON_LINUX: &[&str] = &["import_settings"];
+
+/// The stateful window action of the Menu Bar item: checked with `window.menu_bar =
+/// "always"`.
+pub const MENU_BAR_ACTION: &str = "menu-bar";
+
+/// The window actions of the colour schemes of View > Color Scheme: their state is
+/// `theme.dark` or `theme.light`, and an item's target is the name of its scheme.
+pub const SCHEME_ACTIONS: [(Appearance, &str, &str); 2] = [
+    (Appearance::Dark, "dark-scheme", "theme.dark"),
+    (Appearance::Light, "light-scheme", "theme.light"),
+];
 
 /// The window action behind a toggle (GAction names have no `_`).
 pub fn toggle_action(id: &str) -> String {
@@ -122,6 +154,13 @@ enum Entry {
     Core(&'static str),
     Toggle(&'static str),
     Ui(&'static str, &'static str),
+}
+
+/// Shows `chord` as the shortcut of `item`, display only.
+fn set_accel(item: &gio::MenuItem, chord: Option<&KeyChord>) {
+    if let Some(accel) = chord.and_then(keys::accel) {
+        item.set_attribute_value("accel", Some(&accel.to_variant()));
+    }
 }
 
 fn section(entries: &[Entry], gaction: &str) -> gio::Menu {
@@ -151,9 +190,7 @@ fn section(entries: &[Entry], gaction: &str) -> gio::Menu {
             }
             Entry::Ui(_, action) => gio::MenuItem::new(Some(&title), Some(action)),
         };
-        if let Some(accel) = chord.as_ref().and_then(keys::accel) {
-            item.set_attribute_value("accel", Some(&accel.to_variant()));
-        }
+        set_accel(&item, chord.as_ref());
         menu.append_item(&item);
     }
     menu
@@ -246,6 +283,18 @@ pub fn primary() -> gio::Menu {
         Some("New Tab with Profile"),
         &profiles_menu("win.new-tab-profile"),
     );
+    let view = section(
+        &[
+            Core("find"),
+            Core("find_globally"),
+            Core("show_activity"),
+            Core("command_palette"),
+            Core("toggle_fullscreen"),
+        ],
+        "win.do",
+    );
+    // The way to the menu bar for those who do not know the Alt key.
+    view.append_item(&menu_bar_item());
     menu(&[
         new,
         section(
@@ -257,16 +306,7 @@ pub fn primary() -> gio::Menu {
             ],
             "win.do",
         ),
-        section(
-            &[
-                Core("find"),
-                Core("find_globally"),
-                Core("show_activity"),
-                Core("command_palette"),
-                Core("toggle_fullscreen"),
-            ],
-            "win.do",
-        ),
+        view,
         section(
             &[
                 Core("preferences"),
@@ -275,7 +315,111 @@ pub fn primary() -> gio::Menu {
             ],
             "win.do",
         ),
+        section(&[Core("quit"), Core("quit_and_end_programs")], "win.do"),
     ])
+}
+
+/// The check item of `window.menu_bar`, with "Alt" as its shortcut: the key that shows the
+/// bar. GTK writes `<Alt>`, an accelerator with no key, as "Alt"; no key event matches it.
+fn menu_bar_item() -> gio::MenuItem {
+    let title = Slot::MenuBar.title().unwrap_or_default();
+    let item = gio::MenuItem::new(Some(title), Some(&format!("win.{MENU_BAR_ACTION}")));
+    item.set_attribute_value("accel", Some(&"<Alt>".to_variant()));
+    item
+}
+
+/// The menu bar from the core's layout (`kukka_core::menu_bar::MENU_BAR`). The profiles
+/// and the colour schemes are those of the config when it is built.
+pub fn menu_bar() -> gio::Menu {
+    let bar = gio::Menu::new();
+    for menu in MENU_BAR {
+        bar.append_submenu(Some(menu.title), &bar_menu(menu));
+    }
+    bar
+}
+
+fn bar_menu(menu: &Menu) -> gio::Menu {
+    let out = gio::Menu::new();
+    for items in menu.sections {
+        let section = gio::Menu::new();
+        for item in *items {
+            append_bar_item(&section, item);
+        }
+        if section.n_items() > 0 {
+            out.append_section(None, &section);
+        }
+    }
+    out
+}
+
+fn append_bar_item(section: &gio::Menu, item: &Item) {
+    match item {
+        Item::Action { id, .. } if NOT_ON_LINUX.contains(id) => {}
+        Item::Action { id, title } => {
+            let action: Action = id.parse().expect("the core tests the ids of the menu bar");
+            let chord = with_ws(|ws| ws.keybindings().chord_for(action));
+            let title = title.map_or_else(|| action.title(), str::to_owned);
+            let item = if TOGGLES.contains(id) {
+                gio::MenuItem::new(Some(&title), Some(&format!("win.{}", toggle_action(id))))
+            } else {
+                let item = gio::MenuItem::new(Some(&title), None);
+                item.set_action_and_target_value(Some("win.do"), Some(&id.to_variant()));
+                item
+            };
+            set_accel(&item, chord.as_ref());
+            section.append_item(&item);
+        }
+        Item::Submenu(menu) => {
+            let submenu = bar_menu(menu);
+            // New Window with Profile without a profile.
+            if submenu.n_items() > 0 {
+                section.append_submenu(Some(menu.title), &submenu);
+            }
+        }
+        Item::Slot(Slot::NewTabProfiles) => append_profiles(section, "win.new-tab-profile"),
+        Item::Slot(Slot::NewWindowProfiles) => {
+            append_profiles(section, "win.new-window-profile");
+        }
+        Item::Slot(Slot::ColorSchemes) => append_schemes(section),
+        Item::Slot(Slot::MenuBar) => section.append_item(&menu_bar_item()),
+        Item::Slot(slot @ Slot::ManageProfiles) => {
+            section.append(slot.title(), Some("win.manage-profiles"));
+        }
+        Item::Slot(slot @ Slot::About) => section.append(slot.title(), Some("app.about")),
+    }
+}
+
+fn append_profiles(section: &gio::Menu, gaction: &str) {
+    let names: Vec<String> = with_ws(|ws| ws.config().profiles.keys().cloned().collect());
+    for name in &names {
+        let item = gio::MenuItem::new(Some(&menu_label(name)), None);
+        item.set_action_and_target_value(Some(gaction), Some(&name.to_variant()));
+        section.append_item(&item);
+    }
+}
+
+/// The colour schemes, as the command palette lists them, in a "Dark" and a "Light"
+/// section. An item is a radio item of its appearance's action (`SCHEME_ACTIONS`), so the
+/// scheme in use has the mark.
+fn append_schemes(section: &gio::Menu) {
+    let themes = with_ws(|ws| ws.config_path().map(Config::themes_dir));
+    let schemes = color_schemes(themes.as_deref());
+    for (appearance, gaction, _) in SCHEME_ACTIONS {
+        let list = gio::Menu::new();
+        for scheme in schemes.iter().filter(|s| s.appearance == appearance) {
+            let item = gio::MenuItem::new(Some(&menu_label(&scheme.title)), None);
+            item.set_action_and_target_value(
+                Some(&format!("win.{gaction}")),
+                Some(&scheme.name.to_variant()),
+            );
+            list.append_item(&item);
+        }
+        let title = match appearance {
+            Appearance::Dark => "Dark",
+            Appearance::Light => "Light",
+        };
+        section.append_section(Some(title), &list);
+    }
 }
 
 pub fn terminal_context() -> gio::Menu {
@@ -376,8 +520,10 @@ mod tests {
             "show_activity",
             "paste_escaped",
             "insert_path",
+            "quit",
+            "quit_and_end_programs",
         ];
-        for id in ids.iter().chain(TOGGLES) {
+        for id in ids.iter().chain(TOGGLES).chain(NOT_ON_LINUX) {
             assert!(id.parse::<Action>().is_ok(), "{id}");
         }
     }

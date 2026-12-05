@@ -427,6 +427,8 @@ pub fn setup(win: &KukkaWindow) {
     win.set_hide_on_close(true);
     win.set_decorated(false);
     win.top_row().show_only_tabs();
+    // No menu bar: the window is the hotkey window now (`hides_on_close`).
+    win.apply_menu_bar();
     let desktop = Desktop::current();
     glib::g_info!("kukka", "quick terminal: {:?}", desktop);
     match desktop {

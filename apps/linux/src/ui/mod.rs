@@ -18,6 +18,7 @@ mod hotkey;
 mod insert_path;
 mod keys;
 mod list_editor;
+mod menu_bar;
 mod menus;
 mod palette;
 mod pane;

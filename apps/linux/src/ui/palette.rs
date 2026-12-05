@@ -15,6 +15,7 @@ use gtk::{gdk, gio, glib};
 use kukka_core::palette::PaletteItem;
 
 use super::app::{KukkaApplication, with_ws};
+use super::menus::NOT_ON_LINUX;
 use super::window::KukkaWindow;
 
 /// What the popup lists.
@@ -26,10 +27,18 @@ enum Source {
 
 impl Source {
     fn items(self, query: &str) -> Vec<PaletteItem> {
-        with_ws(|ws| match self {
+        let mut items = with_ws(|ws| match self {
             Self::Commands => ws.palette_items(query),
             Self::Activity => ws.activity_items(query),
-        })
+        });
+        // So that each action of the palette is also in the menu bar.
+        items.retain(|item| {
+            !item
+                .id
+                .strip_prefix("action:")
+                .is_some_and(|id| NOT_ON_LINUX.contains(&id))
+        });
+        items
     }
 }
 

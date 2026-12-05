@@ -21,7 +21,7 @@
 //! | `sigterm` | Save the final screenshot, then send SIGTERM to the app, as the end of the desktop session does. Later steps are lost |
 //! | `window-state maximize\|unmaximize\|fullscreen\|unfullscreen` | Ask the window manager to change the state of this window |
 //! | `check-size <what> <w>x<h> <state>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when this window's normal size (its size when not maximized or full screen) is `w` x `h` and its state is `normal`, `maximized` or `fullscreen` |
-//! | `top-bars <what> <height>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the top bars of this window, without the config problem banner, are `height` logical pixels high |
+//! | `top-bars <what> <height>` / `top-bars <what> ><height>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the top bars of this window, without the config problem banner, are `height` logical pixels high (with `>`: higher) |
 //! | `selected-tab <what> in-view\|out-of-view` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when all of the selected tab is in the visible part of the tab bar of this window (`in-view`), or not (`out-of-view`) |
 //! | `gtk-setting <name> <value>` | Set a GTK setting of the app, as the desktop does (`gtk-decoration-layout`, `gtk-xft-dpi`: the text scale times 98304) |
 //! | `check-grid <what> <cols>x<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane of the newest window has `cols` columns and `rows` rows |
@@ -74,6 +74,12 @@
 //! | `prefs-value <what> <title> = <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the text field of the row titled `title` (a spin or entry row) shows `text` |
 //! | `prefs-cut <what>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when no shown label of the open preferences window is cut short with "..." (a drop-down value that has no space) |
 //! | `menu-items <what> <submenu> = <items>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the submenu titled `submenu` of the main menu has the item labels `items` (as written in the menu model), separated by `\|`, with `-` between sections |
+//! | `main-menu-items <what> = <items>` | The same check for the main menu itself |
+//! | `main-menu <what> open\|closed` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the main menu is open (F10 opens it) or closed |
+//! | `menu-bar <what> <state>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the menu bar of this window is in `state`: `hidden`, `overlay` (over the top row) or `row` (a row of its own), then the title of its open menu (`overlay File`) |
+//! | `focus <what> pane\|find\|menu-bar\|other\|none` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the keyboard focus of this window is in a terminal, the find panel, the menu bar, elsewhere, or nowhere |
+//! | `menu-bar-items <what> <menu>[ > <submenu>...] = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok when that menu of the menu bar has the item labels `items`, as `menu-items` writes them |
+//! | `action-state <what> <action> = <state>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the window action `action` (`menu-bar`, `dark-scheme`) has the state `state`, in GVariant text (`true`, `'Kukka Dark'`) |
 //! | `menu-activate [<submenu> > ]<item>` | Activate the item labelled `item` of the main menu, or of its submenu titled `submenu` |
 //! | `menu-open [<submenu>]` / `menu-close` | Open the main menu, or show its submenu titled `submenu` as a popover at the menu button (a screenshot of the output shows it); close it |
 //! | `prefs-close` | Close the open preferences window; the next `do preferences` builds a new one |
@@ -95,6 +101,7 @@ use kukka_core::{ClipboardTarget, MouseAction, MouseButton, PaneId};
 
 use super::app::{KukkaApplication, with_ws};
 use super::pane;
+use super::terminal::TerminalWidget;
 use super::window::KukkaWindow;
 use super::{insert_path, preferences, quick};
 
@@ -392,12 +399,15 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             }
             "top-bars" => {
                 let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));
-                let actual = || top_bars_height(win).to_string();
+                let ok = || match expected.strip_prefix('>') {
+                    Some(min) => min.parse().is_ok_and(|min: i32| top_bars_height(win) > min),
+                    None => top_bars_height(win).to_string() == expected,
+                };
                 let start = Instant::now();
-                while actual() != expected && start.elapsed() < EXPECT_TIMEOUT {
+                while !ok() && start.elapsed() < EXPECT_TIMEOUT {
                     glib::timeout_future(POLL).await;
                 }
-                check(screenshot, what, actual() == expected, &actual());
+                check(screenshot, what, ok(), &top_bars_height(win).to_string());
             }
             "selected-tab" => {
                 let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
@@ -768,6 +778,73 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     |m| menu_labels(&m).join("|"),
                 );
                 check(screenshot, what, shown == expected, &shown);
+            }
+            "main-menu-items" => {
+                let (what, expected) = arg.split_once(" = ").unwrap_or((arg, ""));
+                let shown = win
+                    .menu_button()
+                    .menu_model()
+                    .map(|m| menu_labels(&m).join("|"))
+                    .unwrap_or_default();
+                check(screenshot, what, shown == expected, &shown);
+            }
+            "main-menu" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let actual = || {
+                    let open = win.menu_button().popover().is_some_and(|p| p.is_visible());
+                    if open { "open" } else { "closed" }
+                };
+                let start = Instant::now();
+                while actual() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, actual() == want, actual());
+            }
+            "menu-bar" => {
+                let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));
+                let actual = || {
+                    win.debug_menu_bar()
+                        .map_or_else(|| "none".to_owned(), |bar| bar.debug_state())
+                };
+                let start = Instant::now();
+                while actual() != expected && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, actual() == expected, &actual());
+            }
+            "focus" => {
+                let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));
+                let actual = || match gtk::prelude::GtkWindowExt::focus(win) {
+                    None => "none",
+                    Some(f) if f.is::<TerminalWidget>() => "pane",
+                    Some(f) if win.find_panel().is_some_and(|(_, p)| f.is_ancestor(&p)) => "find",
+                    Some(f) if win.debug_menu_bar().is_some_and(|b| b.contains(&f)) => "menu-bar",
+                    Some(_) => "other",
+                };
+                let start = Instant::now();
+                while actual() != expected && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, actual() == expected, actual());
+            }
+            "menu-bar-items" => {
+                let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (path, expected) = rest.split_once(" = ").unwrap_or((rest, ""));
+                let shown = win
+                    .debug_menu_bar()
+                    .and_then(|bar| bar.bar.menu_model())
+                    .and_then(|bar| path.split(" > ").try_fold(bar, |m, t| submenu(&m, t)))
+                    .map_or_else(|| "no such menu".to_owned(), |m| menu_labels(&m).join("|"));
+                check(screenshot, what, shown == expected, &shown);
+            }
+            "action-state" => {
+                let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
+                let (name, expected) = rest.split_once(" = ").unwrap_or((rest, ""));
+                let state = win
+                    .lookup_action(name)
+                    .and_then(|a| a.state())
+                    .map_or_else(|| "none".to_owned(), |v| v.print(false).to_string());
+                check(screenshot, what, state == expected, &state);
             }
             "menu-activate" => {
                 let (menu, label) = match arg.split_once(" > ") {
@@ -1148,16 +1225,18 @@ fn menu_label(model: &gio::MenuModel, index: i32) -> Option<String> {
 
 /// The submenu titled `title` of the main menu of `win`, also inside a section.
 fn main_submenu(win: &KukkaWindow, title: &str) -> Option<gio::MenuModel> {
-    fn find(model: &gio::MenuModel, title: &str) -> Option<gio::MenuModel> {
-        (0..model.n_items()).find_map(|i| {
-            if let Some(section) = model.item_link(i, "section") {
-                return find(&section, title);
-            }
-            let submenu = model.item_link(i, "submenu")?;
-            (menu_label(model, i).as_deref() == Some(title)).then_some(submenu)
-        })
-    }
-    find(&win.menu_button().menu_model()?, title)
+    submenu(&win.menu_button().menu_model()?, title)
+}
+
+/// The submenu titled `title` of `model`, also inside a section.
+fn submenu(model: &gio::MenuModel, title: &str) -> Option<gio::MenuModel> {
+    (0..model.n_items()).find_map(|i| {
+        if let Some(section) = model.item_link(i, "section") {
+            return submenu(&section, title);
+        }
+        let submenu = model.item_link(i, "submenu")?;
+        (menu_label(model, i).as_deref() == Some(title)).then_some(submenu)
+    })
 }
 
 /// The labels of the items of `model`, with `-` between its sections.
