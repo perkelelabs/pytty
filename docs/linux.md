@@ -33,6 +33,7 @@ config; GTK mirrors it:
 | `src/ui/insert_path.rs` | Insert Path: the list of the shell's folder at the text cursor of a pane, or why there is none |
 | `src/ui/tab.rs` | `TabContent`: one split tree (a core tab, or the pinned group); places its panes and dividers at `Workspace::tab_rects`, and the find panel over the searched pane |
 | `src/ui/tab_swipe.rs` | `TabSwipe`: pure state machine for two-finger horizontal touchpad swipes (`next_tab` / `previous_tab`) |
+| `src/ui/touch_scroll.rs` | `TouchScroll`: pure state machine for direct touchscreen scrolling, kinetic flick glide, tap, and horizontal tab swipes |
 | `src/ui/pinned.rs` | `PinnedSplit`: the window's content area; places the shared group at `Workspace::pinned_rects`, the tab view in the rest |
 | `src/ui/pane.rs` | `PaneView`: one pane's view (title bar with pin button and drag handle, terminal in a `GtkGraphicsOffload`), drop target for dragged panes |
 | `src/ui/split.rs` | `Divider` (line + grip, drags set split ratios) and the allocation maths, shared by the two |

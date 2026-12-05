@@ -39,6 +39,7 @@ mod tab;
 mod tab_swipe;
 mod terminal;
 mod top_row;
+mod touch_scroll;
 mod watchdog;
 mod window;
 

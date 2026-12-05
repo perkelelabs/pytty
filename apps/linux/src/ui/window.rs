@@ -1698,7 +1698,7 @@ impl KukkaWindow {
         }
     }
 
-    fn perform(&self, id: &str, pane: Option<PaneId>) {
+    pub(crate) fn perform(&self, id: &str, pane: Option<PaneId>) {
         if let Some(app) = KukkaApplication::get() {
             app.perform(id, pane.or_else(|| self.focused_pane()));
         }

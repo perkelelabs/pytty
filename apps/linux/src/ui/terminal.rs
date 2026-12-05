@@ -22,6 +22,8 @@ use kukka_core::{
 
 use super::app::{KukkaApplication, with_ws};
 use super::render::PaneRenderer;
+use super::tab_swipe;
+use super::touch_scroll::{TouchEnd, TouchScroll, TouchUpdate};
 use super::{keys, menus};
 use crate::a11y_text::{self, Granularity};
 
@@ -103,6 +105,10 @@ mod imp {
         pub button: Cell<Option<MouseButton>>,
         /// Last pointer position in widget coordinates (wheel events need one).
         pub pointer: Cell<(f64, f64)>,
+        /// Primary finger sequence currently dragging on a touchscreen.
+        pub touch_seq: RefCell<Option<gdk::EventSequence>>,
+        /// Direct touchscreen scrolling / tap / horizontal swipe state machine.
+        pub touch_scroll: Cell<TouchScroll>,
         pub context_menu: RefCell<Option<gtk::PopoverMenu>>,
         pub scale_handler: RefCell<Option<(gdk::Surface, glib::SignalHandlerId)>>,
         /// Screen text, caret and selection as last reported to assistive technologies
@@ -219,6 +225,8 @@ mod imp {
                     session.set_cursor_blink_on(true);
                 }
             }
+            self.touch_seq.borrow_mut().take();
+            self.touch_scroll.set(TouchScroll::default());
             // Drop the displayed texture so hidden tabs release their dmabuf buffers
             // immediately instead of holding tens of MiB per hidden tab.
             self.texture.replace(None);
@@ -1239,6 +1247,15 @@ impl TerminalWidget {
     }
 
     fn on_pointer(&self, event: &gdk::Event) -> glib::Propagation {
+        if matches!(
+            event.event_type(),
+            gdk::EventType::TouchBegin
+                | gdk::EventType::TouchUpdate
+                | gdk::EventType::TouchEnd
+                | gdk::EventType::TouchCancel
+        ) {
+            return self.on_touch(event);
+        }
         let imp = self.imp();
         let button = || {
             event
@@ -1299,6 +1316,106 @@ impl TerminalWidget {
         match action {
             MouseAction::Motion => glib::Propagation::Proceed,
             _ => glib::Propagation::Stop,
+        }
+    }
+
+    /// Direct touchscreen handling: vertical 1:1 drag + kinetic flick glide, tap to focus/click,
+    /// and horizontal single-finger swipe to switch tabs. Returning `Stop` prevents GTK from
+    /// turning touch drags into emulated mouse text selections.
+    fn on_touch(&self, event: &gdk::Event) -> glib::Propagation {
+        let Some(pane) = self.pane() else {
+            return glib::Propagation::Proceed;
+        };
+        let imp = self.imp();
+        let seq = Some(event.event_sequence());
+        let time_ms = event.time();
+        match event.event_type() {
+            gdk::EventType::TouchBegin => {
+                if imp.touch_seq.borrow().is_some() {
+                    // Multi-touch: cancel single-finger drag so a second finger does not jump.
+                    let mut touch = imp.touch_scroll.get();
+                    touch.cancel();
+                    imp.touch_scroll.set(touch);
+                    return glib::Propagation::Stop;
+                }
+                let Some((x, y)) = self.event_point(event) else {
+                    return glib::Propagation::Proceed;
+                };
+                self.stop_glide();
+                with_ws(|ws| ws.scroll_glide_stop(pane));
+                imp.pointer.set((x, y));
+                imp.touch_seq.replace(seq);
+                let mut touch = imp.touch_scroll.get();
+                touch.begin(x, y, time_ms);
+                imp.touch_scroll.set(touch);
+                glib::Propagation::Stop
+            }
+            gdk::EventType::TouchUpdate => {
+                if *imp.touch_seq.borrow() != seq {
+                    return glib::Propagation::Stop;
+                }
+                let Some((x, y)) = self.event_point(event) else {
+                    return glib::Propagation::Stop;
+                };
+                imp.pointer.set((x, y));
+                let mut touch = imp.touch_scroll.get();
+                let outcome = touch.update(x, y, time_ms);
+                imp.touch_scroll.set(touch);
+                match outcome {
+                    TouchUpdate::None => {}
+                    TouchUpdate::ScrollPx(px) => {
+                        let lines = px / self.cell_size_logical().1;
+                        if let Err(err) = with_ws(|ws| ws.scroll(pane, lines)) {
+                            glib::g_warning!("kukka", "touch scroll: {err}");
+                        }
+                    }
+                    TouchUpdate::SwitchTab(dir) => {
+                        if let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
+                        {
+                            let action = match dir {
+                                tab_swipe::Direction::Next => "next_tab",
+                                tab_swipe::Direction::Previous => "previous_tab",
+                            };
+                            win.perform(action, Some(pane));
+                        }
+                    }
+                }
+                glib::Propagation::Stop
+            }
+            gdk::EventType::TouchEnd => {
+                if *imp.touch_seq.borrow() != seq {
+                    return glib::Propagation::Stop;
+                }
+                imp.touch_seq.borrow_mut().take();
+                let (x, y) = self.event_point(event).unwrap_or_else(|| imp.pointer.get());
+                imp.pointer.set((x, y));
+                let mut touch = imp.touch_scroll.get();
+                let outcome = touch.end(x, y, time_ms);
+                imp.touch_scroll.set(touch);
+                match outcome {
+                    TouchEnd::None => {}
+                    TouchEnd::Tap { x, y } => {
+                        self.grab_focus();
+                        let state = event.modifier_state();
+                        self.send_mouse(MouseAction::Press, Some(MouseButton::Left), x, y, state);
+                        self.send_mouse(MouseAction::Release, Some(MouseButton::Left), x, y, state);
+                    }
+                    TouchEnd::GlidePxPerSec(vel_px) => {
+                        self.start_glide(vel_px / self.cell_size_logical().1);
+                    }
+                }
+                glib::Propagation::Stop
+            }
+            gdk::EventType::TouchCancel => {
+                if *imp.touch_seq.borrow() == seq {
+                    imp.touch_seq.borrow_mut().take();
+                    let mut touch = imp.touch_scroll.get();
+                    touch.cancel();
+                    imp.touch_scroll.set(touch);
+                }
+                glib::Propagation::Stop
+            }
+            _ => glib::Propagation::Proceed,
         }
     }
 
