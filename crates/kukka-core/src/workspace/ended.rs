@@ -19,6 +19,9 @@
 //! A command that the caller gave ([`SpawnOptions::command`], scripting) is the caller's choice;
 //! its pane closes as before.
 //!
+//! A program that started again at launch (program resume, ADR 0023) gives its place to the
+//! usual program of its pane whenever it ends, with a notice when it ended at once.
+//!
 //! Input decides before time: a shell that the user ends with Ctrl+D one second after the
 //! tab opened closes as before. For a shell and a command of the config the exit status does
 //! not decide: `exit` returns the status of the last command, and `["true"]` ends with status 0
@@ -51,6 +54,17 @@ pub(super) struct Start {
     link: bool,
     /// It ended and its pane stays: Enter starts it again, Ctrl+D closes the pane.
     ended: bool,
+    /// It is a program that started again at launch.
+    resumed: Option<Resumed>,
+}
+
+/// A program that started again at launch (OSC 7577).
+#[derive(Clone, Debug)]
+struct Resumed {
+    /// What starts in its pane when it ends.
+    usual: SpawnOptions,
+    /// The program and its arguments, as the notices name it.
+    name: String,
 }
 
 /// What runs in a pane.
@@ -64,6 +78,8 @@ enum Program {
     Link,
     /// A command that the caller gave.
     Given,
+    /// A program that started again at launch.
+    Resumed,
 }
 
 /// What happens to a pane whose program ended.
@@ -74,6 +90,8 @@ enum Outcome {
     Stay,
     /// The login shell starts in the place of the command, below its output.
     LoginShell,
+    /// The usual program of the pane starts in the place of a resumed one.
+    Usual,
 }
 
 impl Start {
@@ -86,11 +104,14 @@ impl Start {
             command: config.command.clone(),
             link: false,
             ended: false,
+            resumed: None,
         }
     }
 
     fn program(&self) -> Program {
-        if self.command.is_empty() {
+        if self.resumed.is_some() {
+            Program::Resumed
+        } else if self.command.is_empty() {
             Program::LoginShell
         } else if self.spawn.command.is_none() {
             Program::Config
@@ -122,6 +143,10 @@ impl Start {
     fn name(&self) -> String {
         match self.program() {
             Program::LoginShell => "Your login shell".to_owned(),
+            Program::Resumed => self
+                .resumed
+                .as_ref()
+                .map_or_else(String::new, |r| r.name.clone()),
             Program::Config | Program::Link | Program::Given => display_command(&self.command),
         }
     }
@@ -135,6 +160,7 @@ fn ended_at_once(lifetime: Option<Duration>, had_input: bool, limit: Duration) -
 
 fn outcome(program: Program, at_once: bool, status: ExitStatus, close_on_exit: bool) -> Outcome {
     match program {
+        Program::Resumed => Outcome::Usual,
         Program::Config if at_once => Outcome::LoginShell,
         Program::LoginShell if at_once => Outcome::Stay,
         Program::Link if at_once && !status.success() => Outcome::Stay,
@@ -161,15 +187,17 @@ fn held_key(event: &KeyEvent) -> Option<bool> {
 }
 
 /// The program and its arguments, as the user can read them: an argument with a space or
-/// a quote, or an empty one, in double quotes.
+/// a quote, or an empty one, in double quotes, and one with a character that would not
+/// show as itself (a control or a direction mark) in double quotes with escapes.
 pub(super) fn display_command(command: &[String]) -> String {
     let words: Vec<String> = command
         .iter()
         .map(|word| {
+            let hidden = |c: char| c != '\\' && c.escape_debug().len() > 1;
             let quoted = word.is_empty()
                 || word
                     .chars()
-                    .any(|c| c.is_whitespace() || c == '"' || c == '\'');
+                    .any(|c| c.is_whitespace() || c == '"' || c == '\'' || hidden(c));
             if quoted {
                 format!("{word:?}")
             } else {
@@ -242,6 +270,42 @@ impl Workspace {
                 );
             }
             Outcome::LoginShell => self.login_shell_instead(pane, &start, status),
+            Outcome::Usual => self.usual_instead(pane, &start, at_once, status),
+        }
+    }
+
+    /// `pane` runs a program that started again at launch (`argv`): when it ends, `usual`
+    /// starts in its place.
+    pub(super) fn mark_resumed(&mut self, pane: PaneId, usual: SpawnOptions, argv: &[String]) {
+        if let Some(start) = self.panes.get_mut(&pane).and_then(|p| p.start.as_mut()) {
+            start.resumed = Some(Resumed {
+                usual,
+                name: display_command(argv),
+            });
+        }
+    }
+
+    /// The resumed program of `pane` ended: its usual program starts in its place, below a
+    /// notice when it ended at once (it may not start at all).
+    fn usual_instead(&mut self, pane: PaneId, start: &Start, at_once: bool, status: ExitStatus) {
+        let Some(resumed) = &start.resumed else {
+            return;
+        };
+        if at_once {
+            self.notice(
+                pane,
+                &format!(
+                    "{} ended right after it started ({}).",
+                    resumed.name,
+                    describe(status)
+                ),
+            );
+        }
+        if let Err(err) = self.replace_pane(pane, &resumed.usual) {
+            self.notice(
+                pane,
+                &format!("The shell of this pane cannot start: {err}."),
+            );
         }
     }
 
@@ -309,7 +373,7 @@ impl Workspace {
     }
 
     /// `text` under the output of `pane`; the first line marked as kukka's.
-    fn notice(&self, pane: PaneId, text: &str) {
+    pub(super) fn notice(&self, pane: PaneId, text: &str) {
         if let Some(session) = self.session(pane) {
             session.show_notice(&format!("[kukka] {text}"));
         }
@@ -317,7 +381,7 @@ impl Workspace {
 
     /// A new pane that `spawn` starts, in the place of `pane`, below its contents. The
     /// window, the tab and the focus stay.
-    fn replace_pane(&mut self, pane: PaneId, spawn: &SpawnOptions) -> Result<PaneId> {
+    pub(super) fn replace_pane(&mut self, pane: PaneId, spawn: &SpawnOptions) -> Result<PaneId> {
         let Some(p) = self.panes.get(&pane) else {
             return Ok(pane);
         };
@@ -469,6 +533,7 @@ mod tests {
             command: command.iter().map(|s| (*s).to_owned()).collect(),
             link: false,
             ended: false,
+            resumed: None,
         };
 
         assert_eq!(start(&["zsh"], None).program(), Program::Config);
@@ -525,6 +590,11 @@ mod tests {
         );
         assert_eq!(display_command(&command(&["zsh", "-l"])), "zsh -l");
         assert_eq!(display_command(&command(&["sh", ""])), r#"sh """#);
+        // What would not show as itself is escaped; a Windows path stays readable.
+        assert_eq!(
+            display_command(&command(&["vim", "a\u{202e}txt.exe", "C:\\x"])),
+            r#"vim "a\u{202e}txt.exe" C:\x"#
+        );
     }
 
     /// The time is not measured here: a limit of zero makes every end a late one.

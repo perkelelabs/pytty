@@ -17,6 +17,7 @@ pub mod link_programs;
 pub mod links;
 pub mod palette;
 mod path_kinds;
+mod resume;
 mod scroll_glide;
 pub mod session;
 pub mod shell_integration;

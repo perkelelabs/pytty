@@ -154,6 +154,8 @@
 # contents = false            # with each terminal's screen and scrollback (state dir)
 # skip = ["top"]              # foreground program names to omit when saving panes
 # processes = true            # programs keep running across quit, crash and update (macOS, Linux)
+# programs = "ask"           # programs that report how to start again (OSC 7577): ask, trusted, off
+# trusted_programs = []       # with programs = "trusted": start these without asking, e.g. ["nvim"]
 
 # [profiles.work]
 # command = ["/bin/bash", "-l"]

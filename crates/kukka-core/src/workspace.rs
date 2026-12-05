@@ -16,6 +16,7 @@ mod ended;
 mod insert_path;
 mod link_opening;
 mod processes;
+mod program_resume;
 mod restore;
 mod tmux;
 
@@ -172,6 +173,7 @@ pub struct SpawnOptions {
     pub profile: Option<String>,
 }
 
+pub use crate::resume::ResumeRecord;
 pub use activity::{ActivityEntry, ActivityGroup};
 pub use broadcast::Broadcast;
 pub use insert_path::{InsertPath, MAX_PATH_ITEMS, PathItem, PathItemKind, PathList};
@@ -368,6 +370,11 @@ struct Pane {
     tmux: Option<tmux::TmuxPane>,
     /// How its program started; `None` for a tmux pane, which has no program here.
     start: Option<ended::Start>,
+    /// The command it started with (empty: the login shell), for program resume. A pane
+    /// that runs a resumed program keeps the command of the pane before it.
+    launch: Vec<String>,
+    /// It waits for a key to start its saved program again or its shell.
+    waiting: Option<program_resume::Waiting>,
 }
 
 struct Window {
@@ -497,6 +504,9 @@ enum PaneStart<'a> {
     /// The program of a daemon session, carrying on (restoring), in a pane with the id
     /// the program knows it by when that is free.
     Attach(kukka_pty::SessionId, PaneId),
+    /// No program yet, below the contents of a snapshot when there are any: the pane
+    /// waits for a key ([`program_resume`]).
+    Idle(Option<&'a [u8]>),
 }
 
 impl<'a> PaneStart<'a> {
@@ -1664,7 +1674,7 @@ impl Workspace {
             self.perform(action, pane)?;
             return Ok(true);
         }
-        if self.ended_pane_key(pane, event) {
+        if self.ended_pane_key(pane, event) || self.waiting_pane_key(pane, event) {
             self.consumed_keys.insert(event.code);
             return Ok(true);
         }
@@ -2853,6 +2863,13 @@ impl Workspace {
         config.daemon = self.process_daemon();
         config.daemon_tag = pane.get();
         let attach = matches!(start, PaneStart::Attach(..));
+        let idle = matches!(start, PaneStart::Idle(_));
+        // Its own token for program resume: none when programs may not report.
+        if self.config.restore.programs != crate::config::ResumePrograms::Off
+            && !kukka_pty::elevated()
+        {
+            config.resume_token = crate::resume::new_token();
+        }
         let session = match self.start_session(config.clone(), wakeup.clone(), start) {
             // A command of the config that cannot start: the login shell instead, and the
             // reason in the config problem banner.
@@ -2870,7 +2887,7 @@ impl Workspace {
         session.focus(false);
         let session = Arc::new(session);
         // How the program started, unless it is one that started before this app did.
-        let origin = (!attach).then(|| ended::Start::new(spawn, &config));
+        let origin = (!attach && !idle).then(|| ended::Start::new(spawn, &config));
         self.panes.insert(
             pane,
             Pane {
@@ -2883,6 +2900,8 @@ impl Workspace {
                 font_size: None,
                 tmux: None,
                 start: origin,
+                launch: config.command.clone(),
+                waiting: None,
             },
         );
         self.refresh_badge(pane);
@@ -2902,6 +2921,7 @@ impl Workspace {
             PaneStart::Fresh => Session::spawn(config, wakeup),
             PaneStart::Below(contents) => Session::spawn_restored(config, wakeup, contents),
             PaneStart::Attach(id, _) => Session::attach(config, wakeup, id),
+            PaneStart::Idle(contents) => Session::idle(config, wakeup, contents),
         }
     }
 

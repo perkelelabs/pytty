@@ -1,7 +1,8 @@
 //! The workspace between launches: windows, tabs, splits and each pane's directory and
 //! profile in `session.toml` in the state directory (apart from the config, so it is not
 //! versioned with it), and optionally each terminal's screen and scrollback as an engine
-//! snapshot next to it.
+//! snapshot next to it, and the program that told how to start it again (OSC 7577,
+//! [`super::program_resume`]).
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,7 @@ use super::{PaneStart, SpawnOptions, Window, WindowFrame, WindowState, Workspace
 use crate::action::{Action, Direction, Platform};
 use crate::config::RestoredFrame;
 use crate::layout::{Axis, Node, PaneId, Pinned, SplitId, Tab, WindowId, WindowLayout};
+use crate::resume::ResumeRecord;
 use crate::session::Result;
 use crate::window_placement::{WindowPlace, WindowPlaces, WindowScreen, is_normal};
 use kukka_vt::GridSize;
@@ -82,6 +84,14 @@ pub struct SavedPane {
     /// Per-pane font zoom in points (`None` when at the default size).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f32>,
+    /// The command the pane started with, for `resume` (`restore.programs`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch: Vec<String>,
+    /// The program that told how to start it again (OSC 7577). Removed from the file at
+    /// launch, before anything starts: a program that came back once and made kukka
+    /// crash does not come back again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<Box<ResumeRecord>>,
 }
 
 /// What a save takes along.
@@ -233,15 +243,8 @@ impl Workspace {
             if saving.contents {
                 snapshots.clone_from(&closed.snapshots);
             } else {
-                let pinned = window.pinned.as_mut().map(|pinned| {
-                    pinned.pane.contents = None;
-                    &mut pinned.nodes
-                });
-                let tabs = window.tabs.iter_mut().map(|tab| &mut tab.nodes);
-                for node in tabs.chain(pinned).flatten() {
-                    if let SavedNode::Pane { pane, .. } = node {
-                        pane.contents = None;
-                    }
+                for pane in saved_panes(&mut window) {
+                    pane.contents = None;
                 }
             }
             windows.push(window);
@@ -253,10 +256,7 @@ impl Workspace {
         for (name, bytes) in &snapshots {
             crate::config::write_private(&dir.join(name), bytes)?;
         }
-        let text = toml::to_string(&saved).map_err(io::Error::other)?;
-        let temporary = dir.join(format!("{STATE_FILE}.tmp"));
-        crate::config::write_private(&temporary, text.as_bytes())?;
-        std::fs::rename(&temporary, dir.join(STATE_FILE))?;
+        write_state(dir, &saved)?;
         // Snapshots of panes that are gone.
         remove_snapshots(dir, |name| snapshots.iter().any(|(saved, _)| saved == name))
     }
@@ -456,8 +456,12 @@ impl Workspace {
     ) -> SavedPane {
         let state = self.panes.get(&pane);
         let session = state.map(|p| &p.session);
-        // Before the program is let go: its directory is asked of the terminal.
-        let cwd = session.and_then(|s| s.working_directory());
+        // Before the program is let go: its directory is asked of the terminal, and the
+        // owners of program resume records whether they run.
+        let cwd = session
+            .and_then(|s| s.working_directory())
+            .or_else(|| self.waiting_cwd(pane).map(Path::to_path_buf));
+        let (launch, resume) = self.saved_program(pane);
         let process = saving
             .processes
             .then(|| session?.detach())
@@ -479,11 +483,14 @@ impl Workspace {
             contents,
             process,
             font_size: state.and_then(|p| p.font_size),
+            launch,
+            resume,
         }
     }
 
     /// Bring a saved pane back: attached to its program when that was left running in the
-    /// daemon and still is, else its profile's shell in its directory, below its contents.
+    /// daemon and still is, else its profile's shell in its directory, below its contents,
+    /// or the program that told how to start it again ([`super::program_resume`]).
     fn restore_pane(
         &mut self,
         window: WindowId,
@@ -516,15 +523,36 @@ impl Workspace {
             }
             None
         };
-        let pane = match pane {
-            Some(pane) => pane,
-            None => {
+        let pane = match (pane, saved.resume) {
+            (Some(pane), resume) => {
+                // The program runs on: its record too, while its owner runs.
+                if let Some(state) = self.panes.get_mut(&pane) {
+                    state.launch = saved.launch;
+                    if let Some(record) = resume {
+                        state.session.adopt_resume_record(*record);
+                    }
+                }
+                pane
+            }
+            (None, resume) => {
                 let snapshot = saved
                     .contents
                     .filter(|name| is_snapshot_name(name))
                     .and_then(|name| std::fs::read(dir.join(name)).ok());
-                let start = PaneStart::below(snapshot.as_deref());
-                self.spawn_pane_with(window, size, None, &spawn, start)?
+                match resume {
+                    Some(record) => self.restore_program(
+                        window,
+                        size,
+                        &spawn,
+                        snapshot.as_deref(),
+                        *record,
+                        saved.launch,
+                    )?,
+                    None => {
+                        let start = PaneStart::below(snapshot.as_deref());
+                        self.spawn_pane_with(window, size, None, &spawn, start)?
+                    }
+                }
             }
         };
         if let Some(state) = self.panes.get_mut(&pane) {
@@ -547,6 +575,7 @@ impl Workspace {
         if saved.version != VERSION {
             return Ok(Vec::new());
         }
+        forget_programs(dir, &saved);
         let size = GridSize::new(self.config.window.columns, self.config.window.rows);
         let mut opened = Vec::new();
         for window in saved.windows {
@@ -646,6 +675,48 @@ impl Workspace {
                 })
             }
         })
+    }
+}
+
+/// Write `saved` as the state file in `dir`, private, in one step.
+fn write_state(dir: &Path, saved: &SavedSession) -> io::Result<()> {
+    let text = toml::to_string(saved).map_err(io::Error::other)?;
+    let temporary = dir.join(format!("{STATE_FILE}.tmp"));
+    crate::config::write_private(&temporary, text.as_bytes())?;
+    std::fs::rename(&temporary, dir.join(STATE_FILE))
+}
+
+/// Every pane of `window`: of its tabs and its pinned group.
+fn saved_panes(window: &mut SavedWindow) -> impl Iterator<Item = &mut SavedPane> {
+    let pinned = window.pinned.as_mut().map(|pinned| {
+        let SavedPinned { nodes, pane, .. } = pinned;
+        (pane, nodes)
+    });
+    let (pinned_pane, pinned_nodes) = pinned.unzip();
+    let tabs = window.tabs.iter_mut().map(|tab| &mut tab.nodes);
+    let nodes = tabs
+        .chain(pinned_nodes)
+        .flatten()
+        .filter_map(|node| match node {
+            SavedNode::Pane { pane, .. } => Some(pane),
+            SavedNode::Split { .. } => None,
+        });
+    nodes.chain(pinned_pane)
+}
+
+/// Remove the program resume records from the state file in `dir` before any of them
+/// starts: one that makes kukka crash does not start again at the next launch. The
+/// panes save them again at quit.
+fn forget_programs(dir: &Path, saved: &SavedSession) {
+    let mut forgotten = saved.clone();
+    let mut changed = false;
+    for window in &mut forgotten.windows {
+        for pane in saved_panes(window) {
+            changed |= pane.resume.take().is_some();
+        }
+    }
+    if changed && let Err(err) = write_state(dir, &forgotten) {
+        log::warn!("the programs to resume could not be removed from the state file: {err}");
     }
 }
 

@@ -497,6 +497,15 @@ choice! {
     }
 }
 
+choice! {
+    /// What happens to a program that told kukka how to start it again (`restore.programs`).
+    pub enum ResumePrograms {
+        Ask => "ask", "Ask in the pane";
+        Trusted => "trusted", "Start trusted programs";
+        Off => "off", "Never";
+    }
+}
+
 section! {
     /// `[restore]`: windows, tabs and splits come back at the next launch.
     pub struct RestoreConfig {
@@ -510,6 +519,10 @@ section! {
         processes: bool = true, "Keep programs running";
         /// Omit panes running these foreground program names at save time, including their scrollback. Names match exactly (on Windows, case and a final `.exe` are optional). An unknown foreground program is kept.
         skip: Vec<String> = Vec::new(), "Skip foreground programs";
+        /// Programs that tell kukka how to start them again (OSC 7577, such as an editor or an agent) come back in their pane when they are gone at the next launch. `ask`: the pane shows the command, and Enter starts it (another key starts a shell). `trusted`: as `ask`, but the programs of `trusted_programs` start without the question. `off`: programs get no token, so none can tell. A program starts through the shell that the pane had, with its arguments as data, never as shell text.
+        programs: ResumePrograms = ResumePrograms::Ask, "Resume programs";
+        /// With `programs = "trusted"`: programs that start again without the question. A bare name matches a program that told its bare name only; a path matches that path only.
+        trusted_programs: Vec<String> = Vec::new(), "Trusted programs";
     }
 }
 
@@ -1384,6 +1397,7 @@ impl Config {
             // The workspace decides where the program runs.
             daemon: None,
             daemon_tag: 0,
+            resume_token: None,
             downloads: self.images.downloads,
             visual_bell: matches!(self.notifications.bell, BellStyle::Visual | BellStyle::Both),
             timestamps: self.timestamps(profile),

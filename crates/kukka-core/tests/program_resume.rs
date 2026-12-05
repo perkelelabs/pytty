@@ -1,0 +1,361 @@
+//! Program resume (OSC 7577) with real shells: a program in a pane reports how to start it
+//! again with the token of the pane, the session saves the report at quit, and the next
+//! launch starts the program through the shell of the pane after a key, or at once when it
+//! is trusted.
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use kukka_core::config::ResumePrograms;
+use kukka_core::workspace::{SavedNode, SavedPane, SavedSession};
+use kukka_core::{Config, Frame, KeyCode, KeyEvent, Mods, Notify, PaneId, WindowId, Workspace};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Functions for the shell of a pane: `b64 TEXT`, and `report PID REST` that sends a
+/// report signed with the token of the pane.
+const REPORTER: &str = r#"
+b64() { printf %s "$1" | base64 | tr -d '\n'; }
+if command -v sha256sum >/dev/null 2>&1; then sum() { sha256sum; }; else sum() { shasum -a 256; }; fi
+report() {
+  signed="pid=$1:time=$(date +%s):$2"
+  mac=$(printf '%s:%s' "$signed" "$OSC7577_TOKEN" | sum | cut -d' ' -f1)
+  printf '\033]7577;%s:mac=%s\033\\' "$signed" "$mac"
+}
+"#;
+
+/// The program that comes back: it shows its arguments, which must arrive as data.
+const PROGRAM: &str = r#"echo "resumed:$0:$1"; read x"#;
+
+struct Launch {
+    ws: Workspace,
+    woken: mpsc::Receiver<()>,
+}
+
+impl Launch {
+    /// A workspace whose panes run an interactive `sh` (no shell integration).
+    fn new(config: impl FnOnce(&mut Config)) -> Self {
+        let mut cfg = Config::default();
+        cfg.terminal.command = vec!["/bin/sh".into(), "-i".into()];
+        config(&mut cfg);
+        let (wake, woken) = mpsc::channel();
+        let (ws, problems) = Workspace::new(
+            cfg,
+            Arc::new(move |_: Notify| {
+                let _ = wake.send(());
+            }),
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        Self { ws, woken }
+    }
+
+    fn pane(&self, window: WindowId) -> PaneId {
+        self.ws.focused_pane(window).unwrap()
+    }
+
+    fn screen(&self, window: WindowId) -> String {
+        let session = self.ws.session(self.pane(window)).unwrap();
+        session.text(false).unwrap()
+    }
+
+    /// Wait until the pane of `window` shows `text`, taking events as a frontend does.
+    fn wait_for(&mut self, window: WindowId, text: &str) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            self.ws.poll_events();
+            let pane = self.pane(window);
+            let mut frame = Frame::default();
+            let _ = self.ws.session(pane).unwrap().fill_frame(&mut frame);
+            if self.screen(window).contains(text) {
+                // The report before the text is checked at the next poll.
+                self.ws.poll_events();
+                return;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "no {text:?} in:\n{}", self.screen(window));
+            let _ = self.woken.recv_timeout(left);
+        }
+    }
+
+    /// Type `line` and Enter into the pane of `window`.
+    fn run(&self, window: WindowId, line: &str) {
+        let session = self.ws.session(self.pane(window)).unwrap();
+        session.write(format!("{line}\n").as_bytes());
+    }
+
+    /// Wait until another pane than `old` is the pane of `window`.
+    fn wait_new_pane(&mut self, window: WindowId, old: PaneId) {
+        let deadline = Instant::now() + TIMEOUT;
+        while self.pane(window) == old {
+            self.ws.poll_events();
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "the pane was not replaced");
+            let _ = self.woken.recv_timeout(left);
+        }
+    }
+
+    fn key(&mut self, window: WindowId, code: KeyCode, text: Option<&str>) {
+        let event = match text {
+            Some(text) => KeyEvent::text(code, Mods::empty(), text),
+            None => KeyEvent::press(code, Mods::empty()),
+        };
+        assert!(self.ws.key(self.pane(window), &event).unwrap());
+    }
+}
+
+/// A temporary state directory with the reporter script.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("kukka-resume-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("reporter.sh"), REPORTER).unwrap();
+        Self(dir)
+    }
+
+    /// The line that loads the reporter into the shell.
+    fn load(&self) -> String {
+        format!(". '{}'", self.0.join("reporter.sh").display())
+    }
+
+    fn panes(&self) -> Vec<SavedPane> {
+        let text = std::fs::read_to_string(self.0.join("session.toml")).unwrap();
+        let saved: SavedSession = toml::from_str(&text).unwrap();
+        let tabs = saved.windows.into_iter().flat_map(|w| w.tabs);
+        let nodes = tabs.flat_map(|tab| tab.nodes);
+        nodes
+            .filter_map(|node| match node {
+                SavedNode::Pane { pane, .. } => Some(pane),
+                SavedNode::Split { .. } => None,
+            })
+            .collect()
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A window whose shell reported [`PROGRAM`] with the arguments `a b` and `$(echo no)`,
+/// saved to `dir`.
+fn reported(dir: &Dir, config: fn(&mut Config)) -> Launch {
+    let mut first = Launch::new(config);
+    let window = first.ws.open_window(None).unwrap();
+    first.run(window, &dir.load());
+    let argv =
+        format!("$(b64 /bin/sh),$(b64 -c),$(b64 '{PROGRAM}'),$(b64 'a b'),$(b64 '$(echo no)')");
+    first.run(
+        window,
+        &format!("report $$ \"argv={argv}\"; echo reported-$((1 + 1))"),
+    );
+    first.wait_for(window, "reported-2");
+    first.ws.save_session(&dir.0, true).unwrap();
+    first
+}
+
+fn resumed_text() -> &'static str {
+    "resumed:a b:$(echo no)"
+}
+
+#[test]
+fn a_reported_program_comes_back_after_enter_with_its_arguments_as_data() {
+    let dir = Dir::new("enter");
+    let first = reported(&dir, |_| {});
+    let saved = dir.panes();
+    let record = saved[0].resume.as_ref().expect("a saved record");
+    assert_eq!(record.argv, ["/bin/sh", "-c", PROGRAM, "a b", "$(echo no)"]);
+    assert_eq!(saved[0].launch, ["/bin/sh", "-i"]);
+    #[cfg(not(target_os = "macos"))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(dir.0.join("session.toml"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "only the user reads the records");
+    }
+
+    let mut next = Launch::new(|_| {});
+    let windows = next.ws.restore_session(&dir.0).unwrap();
+    let window = windows[0];
+    // The launch takes the records out of the file before anything starts.
+    assert!(dir.panes().iter().all(|pane| pane.resume.is_none()));
+    next.wait_for(window, "was open here.");
+    let waiting = next.pane(window);
+    assert!(
+        next.screen(window).contains("reported-2"),
+        "below the contents"
+    );
+    assert!(next.screen(window).contains(
+        r#"/bin/sh -c "echo \"resumed:$0:$1\"; read x" "a b" "$(echo no)" was open here."#
+    ));
+    assert_eq!(
+        next.ws.session(waiting).unwrap().child_pid(),
+        0,
+        "no process waits"
+    );
+    next.key(window, KeyCode::Enter, None);
+    next.wait_for(window, resumed_text());
+    let resumed = next.pane(window);
+    assert_ne!(resumed, waiting);
+
+    // Saved again while it runs: it was the first process of its pane, it reports nothing
+    // itself, so nothing comes back after it.
+    next.ws.save_session(&dir.0, true).unwrap();
+    assert!(dir.panes()[0].resume.is_none());
+
+    // When it ends, the usual shell of the pane starts in its place.
+    next.run(window, "");
+    next.wait_new_pane(window, resumed);
+    next.run(window, "echo usual-$((40 + 2))");
+    next.wait_for(window, "usual-42");
+    drop(first);
+}
+
+#[test]
+fn a_program_that_cannot_start_again_gives_its_place_to_the_shell() {
+    let dir = Dir::new("missing");
+    let mut first = Launch::new(|_| {});
+    let window = first.ws.open_window(None).unwrap();
+    first.run(window, &dir.load());
+    let line = "report $$ \"argv=$(b64 /no/such/kukka-program)\"; echo reported-$((1 + 1))";
+    first.run(window, line);
+    first.wait_for(window, "reported-2");
+    first.ws.save_session(&dir.0, false).unwrap();
+    let mut next = Launch::new(|config| {
+        config.restore.programs = ResumePrograms::Trusted;
+        config.restore.trusted_programs = vec!["/no/such/kukka-program".into()];
+    });
+    let window = next.ws.restore_session(&dir.0).unwrap()[0];
+    next.wait_for(
+        window,
+        "/no/such/kukka-program ended right after it started",
+    );
+    next.run(window, "echo shell-$((40 + 2))");
+    next.wait_for(window, "shell-42");
+}
+
+#[test]
+fn another_key_starts_the_shell_and_a_trusted_program_starts_at_once() {
+    let dir = Dir::new("other-key");
+    let first = reported(&dir, |_| {});
+    let mut next = Launch::new(|_| {});
+    let window = next.ws.restore_session(&dir.0).unwrap()[0];
+    next.wait_for(window, "was open here.");
+    next.key(window, KeyCode::KeyX, Some("x"));
+    next.run(window, "echo shell-$((40 + 2))");
+    next.wait_for(window, "shell-42");
+    assert!(!next.screen(window).contains(resumed_text()));
+
+    first.ws.save_session(&dir.0, true).unwrap();
+    let mut trusted = Launch::new(|config| {
+        config.restore.programs = ResumePrograms::Trusted;
+        config.restore.trusted_programs = vec!["/bin/sh".into()];
+    });
+    let window = trusted.ws.restore_session(&dir.0).unwrap()[0];
+    trusted.wait_for(window, resumed_text());
+    assert!(!trusted.screen(window).contains("was open here."));
+
+    // A name in the list does not trust a path.
+    first.ws.save_session(&dir.0, true).unwrap();
+    let mut by_name = Launch::new(|config| {
+        config.restore.programs = ResumePrograms::Trusted;
+        config.restore.trusted_programs = vec!["sh".into()];
+    });
+    let window = by_name.ws.restore_session(&dir.0).unwrap()[0];
+    by_name.wait_for(window, "was open here.");
+
+    // Off: no line and no program.
+    first.ws.save_session(&dir.0, true).unwrap();
+    let mut off = Launch::new(|config| config.restore.programs = ResumePrograms::Off);
+    let window = off.ws.restore_session(&dir.0).unwrap()[0];
+    off.run(window, "echo off-$((40 + 2))");
+    off.wait_for(window, "off-42");
+    assert!(!off.screen(window).contains("was open here."));
+}
+
+#[test]
+fn only_a_valid_report_of_a_process_of_the_pane_is_saved() {
+    let dir = Dir::new("invalid");
+    let mut ws = Launch::new(|_| {});
+    let window = ws.ws.open_window(None).unwrap();
+    ws.run(window, &dir.load());
+    let argv = "argv=$(b64 vim)";
+    let mut saved_after = |line: &str, marker: &str| {
+        ws.run(window, &format!("{line}; echo {marker}-$((1 + 1))"));
+        ws.wait_for(window, &format!("{marker}-2"));
+        ws.ws.save_session(&dir.0, false).unwrap();
+        dir.panes()[0].resume.is_some()
+    };
+    // Another token (in a subshell: `$$` stays the shell), then the process 1, which is
+    // not in the pane.
+    let forged = format!("(OSC7577_TOKEN=wrong-token-0123456789abcdef; report $$ \"{argv}\")");
+    assert!(!saved_after(&forged, "forged"));
+    assert!(!saved_after(&format!("report 1 \"{argv}\""), "elsewhere"));
+    assert!(saved_after(&format!("report $$ \"{argv}\""), "valid"));
+    assert!(!saved_after("report $$ clear=1", "cleared"));
+    // Settings off: programs get no token.
+    let mut off = Launch::new(|config| config.restore.programs = ResumePrograms::Off);
+    let window = off.ws.open_window(None).unwrap();
+    off.run(window, r#"echo "token=[${OSC7577_TOKEN-none}]""#);
+    off.wait_for(window, "token=[none]");
+}
+
+#[test]
+fn a_record_goes_when_its_owner_ended_before_a_prompt_mark() {
+    let dir = Dir::new("ended");
+    let mut ws = Launch::new(|_| {});
+    let window = ws.ws.open_window(None).unwrap();
+    ws.run(window, &dir.load());
+    // A child reports for itself, is checked while it runs, and ends; prompt marks make
+    // kukka look.
+    let load = dir.load().replace('\'', "'\\''");
+    let child =
+        format!("sh -c '{load}; report $$ argv=$(b64 vim); echo child-$((1 + 1)); sleep 1'");
+    ws.run(
+        window,
+        &format!("{child}; printf '\\033]133;A\\007'; echo first-$((1 + 1))"),
+    );
+    ws.wait_for(window, "child-2");
+    ws.wait_for(window, "first-2");
+    ws.ws.save_session(&dir.0, false).unwrap();
+    assert!(dir.panes()[0].resume.is_some(), "ended within the grace");
+    std::thread::sleep(Duration::from_millis(2100));
+    ws.run(window, "printf '\\033]133;A\\007'; echo second-$((1 + 1))");
+    ws.wait_for(window, "second-2");
+    ws.ws.save_session(&dir.0, false).unwrap();
+    assert!(dir.panes()[0].resume.is_none());
+}
+
+#[test]
+fn a_record_whose_directory_is_gone_does_not_come_back() {
+    let dir = Dir::new("cwd");
+    let gone = dir.0.join("gone");
+    std::fs::create_dir(&gone).unwrap();
+    let mut first = Launch::new(|_| {});
+    let window = first.ws.open_window(None).unwrap();
+    first.run(window, &dir.load());
+    let cwd = gone.display().to_string();
+    first.run(
+        window,
+        &format!("report $$ \"argv=$(b64 vim):cwd=$(b64 '{cwd}')\"; echo reported-$((1 + 1))"),
+    );
+    first.wait_for(window, "reported-2");
+    first.ws.save_session(&dir.0, true).unwrap();
+    assert_eq!(
+        dir.panes()[0].resume.as_ref().unwrap().cwd.as_deref(),
+        Some(Path::new(&cwd))
+    );
+    std::fs::remove_dir(&gone).unwrap();
+    let mut next = Launch::new(|_| {});
+    let window = next.ws.restore_session(&dir.0).unwrap()[0];
+    next.run(window, "echo fresh-$((40 + 2))");
+    next.wait_for(window, "fresh-42");
+    assert!(!next.screen(window).contains("was open here."));
+}

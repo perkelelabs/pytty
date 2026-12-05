@@ -135,6 +135,12 @@ pub struct SessionConfig {
     /// What the daemon keeps with the session for the app that shows it next
     /// ([`kukka_pty::Daemon::sessions`]): the pane id the program was told (`KUKKA_PANE`).
     pub daemon_tag: u64,
+    /// The token of program resume reports (OSC 7577): the program gets it as
+    /// `OSC7577_TOKEN`, and the session takes the reports that it proves
+    /// ([`Session::resume_record`]). `None` takes none. A session that attaches again
+    /// ([`Session::attach`]) takes the token of its program from the daemon instead, when
+    /// this is set.
+    pub resume_token: Option<String>,
 }
 
 impl Default for SessionConfig {
@@ -164,6 +170,7 @@ impl Default for SessionConfig {
             triggers: Arc::from(Vec::new()),
             daemon: None,
             daemon_tag: 0,
+            resume_token: None,
         }
     }
 }
@@ -483,6 +490,9 @@ struct Shared {
     triggers: Arc<crate::triggers::Triggers>,
     /// The configured background image, and its pixels once decoded.
     background: Mutex<Option<(BackgroundImageConfig, Option<Arc<ImageData>>)>>,
+    /// Program resume reports (OSC 7577) and when they arrived, for the owner check in
+    /// [`Session::poll_events`].
+    resume_reports: Mutex<Vec<(Vec<u8>, i64)>>,
 }
 
 /// What programs may do with the clipboard (OSC 52), and reads waiting for the frontend.
@@ -547,6 +557,7 @@ impl Shared {
             user_vars: Mutex::new(std::collections::BTreeMap::new()),
             triggers: Arc::default(),
             background: Mutex::new(None),
+            resume_reports: Mutex::new(Vec::new()),
         }
     }
 
@@ -607,6 +618,14 @@ impl Shared {
         for event in events {
             status_changed |= self.status.lock().apply(&event);
             match &event {
+                VtEvent::ProgramResume(body) => {
+                    let mut reports = self.resume_reports.lock();
+                    if reports.len() < crate::resume::MAX_QUEUED {
+                        reports.push((body.clone(), crate::resume::unix_now()));
+                    }
+                    drop(reports);
+                    self.notify();
+                }
                 VtEvent::Semantic(SemanticMark::CommandExecuted) => {
                     commands.running = Some((Instant::now(), None));
                 }
@@ -864,6 +883,8 @@ pub struct Session {
     double_click: Duration,
     /// Input went to the program (typing, a paste, [`Session::write`]).
     input_sent: AtomicBool,
+    /// What its programs reported to start them again (OSC 7577).
+    resume: Mutex<crate::resume::Records>,
 }
 
 /// Where a session's program runs.
@@ -875,6 +896,8 @@ enum Program {
     },
     /// A tmux pane, reached through the session running `tmux -CC` ([`crate::tmux`]).
     Tmux,
+    /// None: the pane waits for the user to choose what starts in it ([`Session::idle`]).
+    None,
 }
 
 /// Feeds output into a session's terminal from another thread: a tmux pane's output,
@@ -949,6 +972,8 @@ impl Session {
             return Err(std::io::Error::other("no pty daemon to attach to").into());
         };
         let attached = daemon.attach(id)?;
+        // The token that the program has: a new one would prove none of its reports.
+        config.resume_token = config.resume_token.and(attached.token.clone());
         let size = attached.size;
         let grid = GridSize {
             cols: size.cols.max(1),
@@ -1048,6 +1073,24 @@ impl Session {
         Self::assemble(config, shared, input, Program::Tmux)
     }
 
+    /// A session without a program, below the contents of `snapshot` when there are any:
+    /// a pane that waits for the user to choose what starts in it, with kukka's notices
+    /// ([`Session::show_notice`]). Input goes nowhere.
+    pub(crate) fn idle(
+        mut config: SessionConfig,
+        wakeup: Wakeup,
+        snapshot: Option<&[u8]>,
+    ) -> Result<Self> {
+        config.resume_token = None;
+        let (size, _) = grid_in_pane(grid_size(&config), config.timestamps);
+        let restored = snapshot.and_then(|snapshot| Vt::restore(snapshot).ok());
+        let vt = configured_vt(&config, size, restored)?;
+        let shared = configured_shared(vt, wakeup, &config);
+        shared.finish_reading();
+        let (input, _nowhere) = Input::queued();
+        Self::assemble(config, shared, input, Program::None)
+    }
+
     fn assemble(
         config: SessionConfig,
         shared: Arc<Shared>,
@@ -1094,6 +1137,7 @@ impl Session {
             epoch: Instant::now(),
             double_click: config.double_click,
             input_sent: AtomicBool::new(false),
+            resume: Mutex::new(crate::resume::Records::new(config.resume_token)),
         })
     }
 
@@ -1631,7 +1675,7 @@ impl Session {
             ..size
         };
         match &self.program {
-            Program::Pty { .. } => {
+            Program::Pty { .. } | Program::None => {
                 let mut vt = self.shared.vt.lock();
                 *self.pane.lock() = size;
                 let (_, resized) = self.fit(&mut vt)?;
@@ -2241,7 +2285,7 @@ impl Session {
     pub fn foreground_process(&self) -> Option<ProcessInfo> {
         match &self.program {
             Program::Pty { master, child } => master.foreground_process(child),
-            Program::Tmux => None,
+            Program::Tmux | Program::None => None,
         }
     }
 
@@ -2249,7 +2293,7 @@ impl Session {
     pub fn descendants(&self) -> Vec<ProcessInfo> {
         match &self.program {
             Program::Pty { master, child } => master.descendants(child),
-            Program::Tmux => Vec::new(),
+            Program::Tmux | Program::None => Vec::new(),
         }
     }
 
@@ -2267,6 +2311,7 @@ impl Session {
                         .is_some_and(|process| process.pid != child.pid())
             }
             Program::Tmux => running,
+            Program::None => false,
         }
     }
 
@@ -2289,18 +2334,72 @@ impl Session {
         })
     }
 
-    /// The child's process id; 0 for a tmux pane, which has none here.
+    /// The child's process id; 0 for a tmux pane, which has none here, and for a pane
+    /// without a program.
     pub fn child_pid(&self) -> u32 {
         match &self.program {
             Program::Pty { child, .. } => child.pid(),
-            Program::Tmux => 0,
+            Program::Tmux | Program::None => 0,
         }
     }
 
     pub fn exit_status(&self) -> Option<ExitStatus> {
         match &self.program {
             Program::Pty { child, .. } => child.exit_status(),
-            Program::Tmux => None,
+            Program::Tmux | Program::None => None,
+        }
+    }
+
+    /// The record of program resume to save for this pane: of the programs that reported
+    /// how to start them again (OSC 7577) and still run, or ended less than
+    /// [`crate::resume::GRACE`] ago, the one nearest to the pane's first process.
+    pub(crate) fn resume_record(&self) -> Option<crate::resume::ResumeRecord> {
+        let mut records = self.resume.lock();
+        if records.is_empty() {
+            return None;
+        }
+        match &self.program {
+            Program::Pty { master, child } => {
+                records.choose(Instant::now(), |pid| master.process_facts(child, pid))
+            }
+            Program::Tmux | Program::None => None,
+        }
+    }
+
+    /// Keep `record` of the program that this session attached to again, when it still
+    /// runs.
+    pub(crate) fn adopt_resume_record(&self, record: crate::resume::ResumeRecord) {
+        if let Program::Pty { master, child } = &self.program {
+            let facts = |pid| master.process_facts(child, pid);
+            self.resume.lock().adopt(record, facts);
+        }
+    }
+
+    /// Check the program resume reports that arrived. When `events` say that what runs in
+    /// the pane may have changed (a prompt mark, a title or a directory), first look
+    /// whether the owners of the records still run. Never on a thread of its own, never
+    /// for each process.
+    fn take_resume_reports(&self, events: &[Event]) {
+        let reports = std::mem::take(&mut *self.shared.resume_reports.lock());
+        let moved = events.iter().any(|event| {
+            matches!(
+                event,
+                Event::Semantic(_) | Event::TitleChanged(_) | Event::CwdChanged(_)
+            )
+        });
+        if reports.is_empty() && !moved {
+            return;
+        }
+        let Program::Pty { master, child } = &self.program else {
+            return;
+        };
+        let facts = |pid| master.process_facts(child, pid);
+        let mut records = self.resume.lock();
+        if moved && !records.is_empty() {
+            records.check_owners(Instant::now(), facts);
+        }
+        for (body, arrived) in reports {
+            records.report(&body, arrived, facts, kukka_pty::process_cwd);
         }
     }
 
@@ -2421,10 +2520,12 @@ impl Session {
         self.shared.render_dirty.load(Ordering::Acquire)
     }
 
-    /// Drain pending events.
+    /// Drain pending events. Program resume reports (OSC 7577) are checked here.
     pub fn poll_events(&self) -> Vec<Event> {
         self.shared.wakeup_pending.store(false, Ordering::Release);
-        std::mem::take(&mut *self.shared.events.lock())
+        let events = std::mem::take(&mut *self.shared.events.lock());
+        self.take_resume_reports(&events);
+        events
     }
 
     /// Bring `frame` up to date: changed rows are rewritten and flagged dirty, the rest are
@@ -3186,6 +3287,9 @@ pub(crate) fn pty_command(config: &SessionConfig) -> kukka_pty::Command {
     }
     for (key, value) in &config.env {
         command = command.env(key, value);
+    }
+    if let Some(token) = &config.resume_token {
+        command = command.env(kukka_pty::RESUME_TOKEN, token);
     }
     command
 }
