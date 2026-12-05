@@ -419,18 +419,31 @@ impl Workspace {
             let handles: Vec<_> = panes
                 .chunks(chunk_size)
                 .map(|chunk| {
-                    scope.spawn(move || {
+                    let handle = scope.spawn(move || {
                         chunk
                             .iter()
                             .map(|&pane| (pane, self.prepare_one_pane(pane, saving)))
                             .collect::<Vec<_>>()
-                    })
+                    });
+                    (chunk.len(), handle)
                 })
                 .collect();
             let mut out = HashMap::with_capacity(panes.len());
-            for handle in handles {
-                if let Ok(results) = handle.join() {
-                    out.extend(results);
+            for (count, handle) in handles {
+                match handle.join() {
+                    Ok(results) => out.extend(results),
+                    Err(panic) => {
+                        let reason = panic
+                            .downcast_ref::<&str>()
+                            .copied()
+                            .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+                            .unwrap_or("no message");
+                        let panes_are = if count == 1 { "pane is" } else { "panes are" };
+                        log::warn!(
+                            "preparing panes for the save panicked ({reason}): \
+                             {count} {panes_are} saved empty"
+                        );
+                    }
                 }
             }
             out
