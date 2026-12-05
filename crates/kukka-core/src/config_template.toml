@@ -31,6 +31,8 @@
 # dim_inactive_panes = 0.75   # dim unfocused split panes; 0.0 is off
 # confirm_close = true
 # tab_order = "manual"        # attention puts blocked, error and done tabs first, in that order
+# new_tab_split = "off"       # split each new tab into two panes: off | right | down
+# new_tab_split_ratio = 0.6   # first pane's share when new_tab_split is enabled (0.1 to 0.9)
 # pane_title_bars = "split"   # a title bar on each pane (drag to move, pin): split | always | never
 # menu_bar = "alt"            # Linux: alt (a tap of Alt shows it) | always (its own row) | never
 

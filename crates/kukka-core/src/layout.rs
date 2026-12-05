@@ -595,6 +595,18 @@ impl Tab {
         }
     }
 
+    /// A tab starting with two panes split along `axis` at `ratio`, focusing `first`.
+    pub fn split_pair(first: PaneId, second: PaneId, axis: Axis, ratio: f32) -> Self {
+        let root = Node::Split {
+            id: SplitId::new(),
+            axis,
+            ratio: clamp_ratio(ratio),
+            first: Box::new(Node::Pane(first)),
+            second: Box::new(Node::Pane(second)),
+        };
+        Self::from_root(root, Some(first), false)
+    }
+
     /// A tab with a whole split tree (a restored session). Focus falls back to the first
     /// pane when `focused` is not in the tree.
     pub fn from_root(root: Node, focused: Option<PaneId>, zoomed: bool) -> Self {

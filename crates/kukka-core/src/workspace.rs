@@ -35,11 +35,11 @@ use parking_lot::Mutex;
 use crate::action::{Action, Direction, KeyBindings, KeyChord, Platform};
 use crate::config::{
     Appearance, AutoProfiles, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigProblem,
-    ConfigValue, ConfigWatcher, EntryKind, PaneContext, PaneTitleBars, ProblemFix, ProfileRule,
-    TabOrder,
+    ConfigValue, ConfigWatcher, EntryKind, NewTabSplit, PaneContext, PaneTitleBars, ProblemFix,
+    ProfileRule, TabOrder,
 };
 use crate::layout::{
-    LayoutRects, PaneId, PinnedRects, Rect, SplitId, Tab, TabId, TabSnapshot, WindowId,
+    Axis, LayoutRects, PaneId, PinnedRects, Rect, SplitId, Tab, TabId, TabSnapshot, WindowId,
     WindowLayout,
 };
 use crate::links::{self, Hit};
@@ -1123,13 +1123,34 @@ impl Workspace {
             return Ok(None);
         };
         let size = session.pane_size();
-        let opened = self.spawn_pane(window, size, Some(pane), spawn)?;
-        self.change_layout(window, |layout| {
-            if at_start {
-                layout.insert_tab(0, Tab::new(opened));
-            } else {
-                layout.add_tab(opened);
+        let split_axis = if spawn.command.is_some() {
+            None
+        } else {
+            match self.config.window.new_tab_split {
+                NewTabSplit::Off => None,
+                NewTabSplit::Right => Some(Axis::Horizontal),
+                NewTabSplit::Down => Some(Axis::Vertical),
             }
+        };
+        let ratio = self.config.window.new_tab_split_ratio;
+        let (first_size, second_size) = match split_axis {
+            Some(axis) => split_grid(size, axis, ratio),
+            None => (size, size),
+        };
+        let opened = self.spawn_pane(window, first_size, Some(pane), spawn)?;
+        let tab = match split_axis {
+            Some(axis) => match self.spawn_pane(window, second_size, Some(pane), spawn) {
+                Ok(second) => Tab::split_pair(opened, second, axis, ratio),
+                Err(err) => {
+                    self.drop_pane(opened);
+                    return Err(err);
+                }
+            },
+            None => Tab::new(opened),
+        };
+        self.change_layout(window, |layout| {
+            let index = if at_start { 0 } else { layout.tabs().len() };
+            layout.insert_tab(index, tab);
             true
         });
         Ok(Some(opened))
@@ -3266,6 +3287,42 @@ fn half(size: GridSize, dir: Direction) -> GridSize {
     }
 }
 
+fn split_grid(size: GridSize, axis: Axis, ratio: f32) -> (GridSize, GridSize) {
+    let ratio = ratio.clamp(0.1, 0.9);
+    match axis {
+        Axis::Horizontal => {
+            let first = ((f32::from(size.cols) * ratio).round() as u16)
+                .clamp(1, size.cols.saturating_sub(1).max(1));
+            let second = size.cols.saturating_sub(first).max(1);
+            (
+                GridSize {
+                    cols: first,
+                    ..size
+                },
+                GridSize {
+                    cols: second,
+                    ..size
+                },
+            )
+        }
+        Axis::Vertical => {
+            let first = ((f32::from(size.rows) * ratio).round() as u16)
+                .clamp(1, size.rows.saturating_sub(1).max(1));
+            let second = size.rows.saturating_sub(first).max(1);
+            (
+                GridSize {
+                    rows: first,
+                    ..size
+                },
+                GridSize {
+                    rows: second,
+                    ..size
+                },
+            )
+        }
+    }
+}
+
 /// The value of a badge interpolation for `session` (see [`crate::badge::interpolate`]).
 fn badge_value(session: &Session, name: &str) -> Option<String> {
     if let Some(variable) = name.strip_prefix("user.") {
@@ -4976,5 +5033,57 @@ mod tests {
             format_tab_title(Some(Path::new("/")), Some(home), "ls"),
             "/: ls"
         );
+    }
+
+    #[test]
+    fn new_tab_splits_with_configured_ratio_and_focuses_first_pane() {
+        let (mut ws, _) = workspace();
+        ws.config.window.new_tab_split = NewTabSplit::Right;
+        ws.config.window.new_tab_split_ratio = 0.6;
+        let window = ws.open_window(None).unwrap();
+        let initial = ws.focused_pane(window).unwrap();
+
+        assert!(ws.perform(Action::NewTab, initial).unwrap());
+
+        let snapshot = ws.snapshot(window).unwrap();
+        assert_eq!(snapshot.tabs.len(), 2);
+        let tab = &snapshot.tabs[1];
+        let bounds = Rect::new(0.0, 0.0, 1000.0, 600.0);
+        let rects = ws.tab_rects(tab.id, bounds, 0.0).unwrap();
+        assert_eq!(rects.panes.len(), 2);
+        assert_eq!(
+            tab.focused, rects.panes[0].pane,
+            "focus starts in the first pane"
+        );
+        assert!(
+            (rects.panes[0].rect.width - 600.0).abs() < 1.0,
+            "left width {}",
+            rects.panes[0].rect.width
+        );
+        assert!(
+            (rects.panes[1].rect.width - 400.0).abs() < 1.0,
+            "right width {}",
+            rects.panes[1].rect.width
+        );
+    }
+
+    #[test]
+    fn new_tab_with_explicit_command_does_not_auto_split() {
+        let (mut ws, _) = workspace();
+        ws.config.window.new_tab_split = NewTabSplit::Right;
+        let window = ws.open_window(None).unwrap();
+        let initial = ws.focused_pane(window).unwrap();
+
+        let spawn = SpawnOptions {
+            command: Some(vec!["/bin/sh".into(), "-c".into(), "read x".into()]),
+            ..SpawnOptions::default()
+        };
+        assert!(ws.perform_with(Action::NewTab, initial, &spawn).unwrap());
+
+        let snapshot = ws.snapshot(window).unwrap();
+        let rects = ws
+            .tab_rects(snapshot.tabs[1].id, Rect::new(0.0, 0.0, 1000.0, 600.0), 0.0)
+            .unwrap();
+        assert_eq!(rects.panes.len(), 1);
     }
 }

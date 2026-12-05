@@ -167,6 +167,15 @@ choice! {
     }
 }
 
+choice! {
+    /// Whether each new tab starts split into two panes.
+    pub enum NewTabSplit {
+        Off => "off", "Off";
+        Right => "right", "Side by side";
+        Down => "down", "Stacked";
+    }
+}
+
 section! {
     /// `[window]`.
     pub struct WindowConfig {
@@ -186,6 +195,10 @@ section! {
         confirm_close: bool = true, "Confirm close";
         /// Keep tabs in manual order, or group them by their most urgent pane. Blocked tabs come first, followed by error, done, and the rest. Each group keeps its manual order.
         tab_order: TabOrder = TabOrder::Manual, "Tab order";
+        /// Start each new tab split into two panes, focusing the first pane. `off`: a single pane; `right`: two panes side by side; `down`: two panes stacked.
+        new_tab_split: NewTabSplit = NewTabSplit::Off, "Split new tabs";
+        /// Share of the tab given to the first pane when `new_tab_split` is enabled (0.6 is 60/40).
+        new_tab_split_ratio: f32 = 0.6, "New tab split ratio", float(0.1, 0.9);
         /// A title bar on each pane: drag it to move the pane, click its pin to show the pane in every tab. `split`: while a tab shows more than one pane.
         pane_title_bars: PaneTitleBars = PaneTitleBars::Split, "Pane title bars";
         /// Linux: when the menu bar (File, Edit, View, Profiles, Window, Help) shows. `alt`: a tap of the Alt key shows it over the top row, and the terminal keeps its size; `always`: it has its own row above the tabs; `never`: stays hidden and ignores Alt taps.
