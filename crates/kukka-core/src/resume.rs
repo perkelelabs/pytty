@@ -452,7 +452,6 @@ mod tests {
 
     #[test]
     fn a_shell_starts_the_program_with_its_arguments_as_data() {
-        let words = |w: &[&str]| -> Vec<String> { w.iter().map(|w| (*w).to_owned()).collect() };
         let argv = words(&["nvim", "$(reboot)", "a; b"]);
         assert_eq!(
             resume_command(&words(&["/bin/zsh", "-l"]), &argv),
@@ -487,5 +486,59 @@ mod tests {
         for launch in launches {
             assert_eq!(resume_command(&words(launch), &argv), argv, "{launch:?}");
         }
+    }
+
+    /// The real zsh and bash, as login shells of the pane, give the program its arguments
+    /// as they were. The user's startup files stay out: `HOME` and `ZDOTDIR` are an empty
+    /// directory. A shell that is not installed is skipped.
+    #[cfg(unix)]
+    #[test]
+    fn real_shells_start_the_program_with_its_arguments_as_data() {
+        let hostile = [
+            "$(echo no)",
+            "a; echo no",
+            "`echo no`",
+            "a b",
+            "'\"",
+            "*",
+            "-n",
+            "",
+        ];
+        let home = std::env::temp_dir().join(format!("kukka-resume-shells-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        // Without startup files an interactive zsh can offer its new-user menu.
+        std::fs::write(home.join(".zshrc"), "").unwrap();
+        let mut argv = words(&["printf", "[%s]"]);
+        argv.extend(words(&hostile));
+        let expected: String = hostile.iter().map(|word| format!("[{word}]")).collect();
+        for name in ["zsh", "bash"] {
+            let found = ["/bin", "/usr/bin"].map(|dir| format!("{dir}/{name}"));
+            let Some(shell) = found
+                .into_iter()
+                .find(|path| std::path::Path::new(path).exists())
+            else {
+                eprintln!("skipped: no {name}");
+                continue;
+            };
+            let command = resume_command(&[shell.clone(), "-l".into()], &argv);
+            let output = std::process::Command::new(&command[0])
+                .args(&command[1..])
+                .env("HOME", &home)
+                .env("ZDOTDIR", &home)
+                .stdin(std::process::Stdio::null())
+                .output()
+                .unwrap();
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                expected,
+                "{shell}: {stderr}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    fn words(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| (*word).to_owned()).collect()
     }
 }
