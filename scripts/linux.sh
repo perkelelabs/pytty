@@ -87,12 +87,13 @@ case "$cmd" in
     cargo) run cargo "$@" ;;
     test-as-user)
         # Tests that skip as root (the program resume reports): built as root, run as a
-        # user of their own. By default the program resume tests of kukka-core.
+        # user of their own; only test executables, never a binary that they need. By
+        # default the program resume tests of kukka-core.
         [[ $# -gt 0 ]] || set -- -p kukka-core --test program_resume
         run bash -c 'set -euo pipefail
             id kukka-test >/dev/null 2>&1 || useradd -m kukka-test
             cargo test --no-run --message-format=json "$@" \
-                | sed -n "s/.*\"executable\":\"\([^\"]*\)\".*/\1/p" \
+                | sed -n "/\"profile\":{[^}]*\"test\":true/s/.*\"executable\":\"\([^\"]*\)\".*/\1/p" \
                 | while read -r test; do
                     runuser -u kukka-test -- env HOME=/home/kukka-test "$test" </dev/null
                 done' _ "$@" ;;
