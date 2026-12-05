@@ -622,6 +622,13 @@ impl PtyMaster {
         self.0.process_facts(shell.pid(), pid)
     }
 
+    /// When process `pid` started, as in [`PtyMaster::process_facts`]; `Ok(None)` when it
+    /// does not run. Cheaper than the facts, for a check whether an owner still runs: no
+    /// parents are looked up (on Windows: no snapshot of every process).
+    pub fn process_start(&self, pid: u32) -> io::Result<Option<u64>> {
+        self.0.process_start(pid)
+    }
+
     /// Every process started under `shell` (Windows: the whole tree, including the pseudo
     /// console's host); elsewhere the foreground process only.
     pub fn descendants(&self, shell: &Child) -> Vec<ProcessInfo> {

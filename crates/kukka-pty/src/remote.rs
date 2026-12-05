@@ -109,6 +109,15 @@ impl AnyMaster {
             Self::Remote(master) => master.client.process_facts(shell, pid),
         }
     }
+
+    pub(crate) fn process_start(&self, pid: u32) -> io::Result<Option<u64>> {
+        match self {
+            Self::Native(master) => master.process_start(pid),
+            Self::Remote(master) if master.client.local => Ok(unix::process_start(pid)),
+            // The facts hold the start; whose child it is does not matter here.
+            Self::Remote(master) => Ok(master.client.process_facts(0, pid)?.map(|f| f.start)),
+        }
+    }
 }
 
 /// A child process: native, or one an agent runs.
@@ -2617,6 +2626,10 @@ mod tests {
         let of_sleep = facts(sleep).unwrap();
         assert_eq!(of_sleep.depth, Some(1));
         assert!(of_sleep.start >= of_shell.start);
+        assert_eq!(
+            pty.master.process_start(sleep).unwrap(),
+            Some(of_sleep.start)
+        );
         assert_eq!(facts(std::process::id()).unwrap().depth, None);
         pty.child.hangup().unwrap();
         let _ = pty.child.wait();

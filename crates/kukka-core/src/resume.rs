@@ -182,18 +182,20 @@ impl Records {
     }
 
     /// Forget the records whose owner ended more than [`GRACE`] before `now`; one that
-    /// ends now is noted. A record whose owner was not checked stays until `clear`.
+    /// ends now is noted. `start_of` tells when a process started
+    /// ([`kukka_pty::PtyMaster::process_start`]). A record whose owner was not checked
+    /// stays until `clear`.
     pub(crate) fn check_owners(
         &mut self,
         now: Instant,
-        facts: impl Fn(u32) -> io::Result<Option<ProcessFacts>>,
+        start_of: impl Fn(u32) -> io::Result<Option<u64>>,
     ) {
         self.records.retain_mut(|record| {
             let Some(start) = record.start else {
                 return true;
             };
-            let gone = match facts(record.pid) {
-                Ok(Some(owner)) => owner.start != start,
+            let gone = match start_of(record.pid) {
+                Ok(Some(owner)) => owner != start,
                 Ok(None) => true,
                 Err(_) => false,
             };
@@ -212,9 +214,9 @@ impl Records {
     pub(crate) fn choose(
         &mut self,
         now: Instant,
-        facts: impl Fn(u32) -> io::Result<Option<ProcessFacts>>,
+        start_of: impl Fn(u32) -> io::Result<Option<u64>>,
     ) -> Option<ResumeRecord> {
-        self.check_owners(now, facts);
+        self.check_owners(now, start_of);
         let key = |r: &&ResumeRecord| (r.depth.unwrap_or(u32::MAX), std::cmp::Reverse(r.time));
         self.records.iter().min_by_key(key).cloned()
     }
@@ -400,10 +402,10 @@ mod tests {
         records.report(&argv(8, NOW, &["less"]), NOW, |_| owner(6, 2), no_cwd);
         let start = Instant::now();
         // 8 ended; 7's pid went to a new process.
-        let facts = |pid| if pid == 7 { owner(99, 1) } else { Ok(None) };
-        records.check_owners(start, facts);
+        let start_of = |pid| Ok((pid == 7).then_some(99));
+        records.check_owners(start, start_of);
         assert_eq!(pids(&records), [7, 8], "within the grace");
-        records.check_owners(start + GRACE + Duration::from_millis(1), facts);
+        records.check_owners(start + GRACE + Duration::from_millis(1), start_of);
         assert!(records.is_empty());
     }
 
@@ -413,7 +415,7 @@ mod tests {
         records.report(&argv(8, NOW, &["less"]), NOW, |_| owner(1, 2), no_cwd);
         records.report(&argv(7, NOW - 5, &["vim"]), NOW, |_| owner(1, 1), no_cwd);
         records.report(&argv(9, NOW - 1, &["top"]), NOW, |_| owner(1, 1), no_cwd);
-        let chosen = records.choose(Instant::now(), |_| owner(1, 0)).unwrap();
+        let chosen = records.choose(Instant::now(), |_| Ok(Some(1))).unwrap();
         assert_eq!(chosen.argv, ["top"]);
     }
 

@@ -1127,8 +1127,9 @@ it all; a frontend has nothing to call or show.
   alone to decide). A rejected report removes the records of its owner. A pane keeps 16
   records in memory, one for each process.
 - **Owners that end.** A prompt mark, a title or a directory change makes the session look
-  whether the owners run (a pid with another start time is gone); so does a save. An owner
-  that ended counts for 2 s more. No thread and no watch of a process.
+  whether the owners run (`PtyMaster::process_start`: a pid with another start time is
+  gone; no parents are read, on Windows no snapshot of every process); so does a save. An
+  owner that ended counts for 2 s more. No thread and no watch of a process.
 - **Save.** `save_session` and `save_on_quit` write, for each saved pane, the record whose
   owner is nearest to the first process of the pane (then the newest) as `resume`, and the
   command the pane started with as `launch` (for the login shell: the shell with `-l` on
@@ -2105,7 +2106,8 @@ its own thread. `master.foreground_process(&child)` names the program in front
 `process_cwd(pid)` reads a process's directory (macOS `proc_pidinfo`, Linux `/proc`),
 `master.process_facts(&child, pid)` tells the owner check of a program resume report
 whether a process runs, as this user, how far below the shell and since when (ToolHelp and
-the process token on Windows; the host agent in the Flatpak), `elevated()` and `user_id()`
+the process token on Windows; the host agent in the Flatpak), `master.process_start(pid)`
+only since when (on Windows from the opened process, without a snapshot), `elevated()` and `user_id()`
 tell what kukka runs as, and
 `hostname()` tells local OSC 7 directories from remote ones. Unix: `posix_openpt` with `IUTF8` (retried when macOS's PTY number
 allocation races with other processes), and the child is started with

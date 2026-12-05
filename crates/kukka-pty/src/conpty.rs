@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, FILETIME, HANDLE, HMODULE, WAIT_FAILED};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, FILETIME, HANDLE, HMODULE, STILL_ACTIVE, WAIT_FAILED,
+};
 use windows::Win32::Security::{
     GetLengthSid, GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation,
     TokenUser,
@@ -666,39 +668,62 @@ impl Master {
 
     #[expect(clippy::unused_self, reason = "the API of every system")]
     pub(crate) fn process_facts(&self, shell: u32, pid: u32) -> io::Result<Option<ProcessFacts>> {
-        let Some(processes) = processes() else {
-            return Err(io::Error::last_os_error());
-        };
-        let parent_of = |pid: u32| processes.iter().find(|p| p.0 == pid).map(|p| p.1);
-        if parent_of(pid).is_none() {
-            return Ok(None);
-        }
-        let mut depth = None;
-        let mut current = pid;
-        // Bounded: recycled pids can make the parent links loop. ponytail: a parent that
-        // ended can have its pid reused by an unrelated process; compare start times if
-        // that ever matters (the mac is the real proof).
-        for steps in 0..64 {
-            if current == shell {
-                depth = Some(steps);
-                break;
-            }
-            match parent_of(current) {
-                Some(parent) if parent != current && parent != 0 => current = parent,
-                _ => break,
-            }
-        }
-        // A process this user cannot open is not this user's.
-        let (start, user) = open_process(pid).map_or((0, None), |process| {
-            (start_time(&process), token_user(raw(&process)))
-        });
-        Ok(Some(ProcessFacts {
-            start,
-            // SAFETY: the pseudo handle of this process needs no closing.
-            same_user: user.is_some() && user == token_user(unsafe { GetCurrentProcess() }),
-            depth,
-        }))
+        process_facts(shell, pid)
     }
+
+    #[expect(clippy::unused_self, reason = "the API of every system")]
+    #[expect(clippy::unnecessary_wraps, reason = "the API of every system")]
+    pub(crate) fn process_start(&self, pid: u32) -> io::Result<Option<u64>> {
+        Ok(process_start(pid))
+    }
+}
+
+/// [`crate::PtyMaster::process_facts`]: the parents from a snapshot of every process.
+fn process_facts(shell: u32, pid: u32) -> io::Result<Option<ProcessFacts>> {
+    let Some(processes) = processes() else {
+        return Err(io::Error::last_os_error());
+    };
+    let parent_of = |pid: u32| processes.iter().find(|p| p.0 == pid).map(|p| p.1);
+    if parent_of(pid).is_none() {
+        return Ok(None);
+    }
+    let mut depth = None;
+    let mut current = pid;
+    // Bounded: recycled pids can make the parent links loop. ponytail: a parent that
+    // ended can have its pid reused by an unrelated process; compare start times if
+    // that ever matters (the mac is the real proof).
+    for steps in 0..64 {
+        if current == shell {
+            depth = Some(steps);
+            break;
+        }
+        match parent_of(current) {
+            Some(parent) if parent != current && parent != 0 => current = parent,
+            _ => break,
+        }
+    }
+    // A process this user cannot open is not this user's.
+    let (start, user) = open_process(pid).map_or((0, None), |process| {
+        (start_time(&process), token_user(raw(&process)))
+    });
+    Ok(Some(ProcessFacts {
+        start,
+        // SAFETY: the pseudo handle of this process needs no closing.
+        same_user: user.is_some() && user == token_user(unsafe { GetCurrentProcess() }),
+        depth,
+    }))
+}
+
+/// [`crate::PtyMaster::process_start`] without a snapshot: the process opened by its pid.
+/// One that this user cannot open does not run as far as an owner check goes: an owner
+/// was this user's.
+fn process_start(pid: u32) -> Option<u64> {
+    let process = open_process(pid)?;
+    let mut code = 0u32;
+    // SAFETY: an open process handle.
+    unsafe { GetExitCodeProcess(raw(&process), &mut code) }.ok()?;
+    // An ended process stays open while someone holds a handle to it.
+    (code == STILL_ACTIVE.0.cast_unsigned()).then(|| start_time(&process))
 }
 
 fn open_process(pid: u32) -> Option<OwnedHandle> {

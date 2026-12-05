@@ -709,6 +709,16 @@ impl Master {
     pub(crate) fn process_facts(&self, shell: u32, pid: u32) -> io::Result<Option<ProcessFacts>> {
         Ok(process_facts(shell, pid))
     }
+
+    #[expect(clippy::unnecessary_wraps, reason = "the remote form can fail")]
+    pub(crate) fn process_start(&self, pid: u32) -> io::Result<Option<u64>> {
+        Ok(process_start(pid))
+    }
+}
+
+/// [`crate::PtyMaster::process_start`] as this machine sees it.
+pub(crate) fn process_start(pid: u32) -> Option<u64> {
+    process_entry(pid).map(|entry| entry.start)
 }
 
 /// [`crate::PtyMaster::process_facts`] as this machine sees it.
@@ -991,8 +1001,10 @@ mod tests {
         assert_eq!(process_facts(parent, me).unwrap().depth, Some(1));
         assert_eq!(process_facts(me, parent).unwrap().depth, None);
         assert_eq!(process_facts(me, me).unwrap().start, facts.start);
+        assert_eq!(process_start(me), Some(facts.start));
         // Pids stay below 2^22 on Linux and 99999 on macOS.
         assert_eq!(process_facts(me, 0x7fff_fff0), None);
+        assert_eq!(process_start(0x7fff_fff0), None);
     }
 
     #[test]

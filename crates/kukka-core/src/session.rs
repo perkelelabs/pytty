@@ -2359,8 +2359,8 @@ impl Session {
             return None;
         }
         match &self.program {
-            Program::Pty { master, child } => {
-                records.choose(Instant::now(), |pid| master.process_facts(child, pid))
+            Program::Pty { master, .. } => {
+                records.choose(Instant::now(), |pid| master.process_start(pid))
             }
             Program::Tmux | Program::None => None,
         }
@@ -2407,7 +2407,7 @@ impl Session {
         let facts = |pid| master.process_facts(child, pid);
         let mut records = self.resume.lock();
         if moved && !records.is_empty() {
-            records.check_owners(Instant::now(), facts);
+            records.check_owners(Instant::now(), |pid| master.process_start(pid));
         }
         for (body, arrived) in reports {
             records.report(&body, arrived, facts, kukka_pty::process_cwd);
