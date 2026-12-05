@@ -61,6 +61,13 @@ extension TerminalView {
         return true
     }
 
+    /// Paste Escaped: the text of `pb` as one argument, quoted for the shell by the core;
+    /// text that the core flags asks first, in the dialog of dropped files.
+    func pasteEscaped(_ pb: NSPasteboard) {
+        guard let text = pb.terminalText(), let quoted = core.pasteEscaped(text, pane: pane) else { return }
+        paste(text: quoted, dropped: true)
+    }
+
     /// A program asks to read the clipboard (OSC 52): with `confirm`, ask first.
     func answerClipboardRead(primary: Bool, confirm: Bool) {
         let text = NSPasteboard.general.string(forType: .string)

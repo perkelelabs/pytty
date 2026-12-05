@@ -64,6 +64,8 @@ enum MainMenu {
             action("copy"),
             action("copy_last_command"),
             action("paste"),
+            action("paste_escaped"),
+            action("insert_path"),
             action("select_all"),
             action("open_link"),
             .separator(),

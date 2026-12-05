@@ -90,8 +90,21 @@ private final class PalettePanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
-private extension Array {
+extension Array {
     subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
+}
+
+/// `title` with the characters at the `matched` offsets (Unicode scalars, as the core counts)
+/// in bold: the rows of the palette, the activity list and Insert Path.
+func bolded(_ title: String, _ matched: [Int]) -> AttributedString {
+    var s = AttributedString()
+    let set = Set(matched)
+    for (i, ch) in title.unicodeScalars.enumerated() {
+        var part = AttributedString(String(ch))
+        if set.contains(i) { part.inlinePresentationIntent = .stronglyEmphasized }
+        s += part
+    }
+    return s
 }
 
 private struct PaletteView: View {
@@ -170,17 +183,5 @@ private struct PaletteView: View {
         case KUKKA_PALETTE_KIND_PANE: "terminal"
         default: "command"
         }
-    }
-
-    /// The characters the query matched, in bold.
-    private func bolded(_ title: String, _ matched: [Int]) -> AttributedString {
-        var s = AttributedString()
-        let set = Set(matched)
-        for (i, ch) in title.unicodeScalars.enumerated() {
-            var part = AttributedString(String(ch))
-            if set.contains(i) { part.inlinePresentationIntent = .stronglyEmphasized }
-            s += part
-        }
-        return s
     }
 }
