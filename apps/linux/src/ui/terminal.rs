@@ -104,9 +104,9 @@ mod imp {
         pub button: Cell<Option<MouseButton>>,
         /// Last pointer position in widget coordinates (wheel events need one).
         pub pointer: Cell<(f64, f64)>,
-        /// Primary finger sequence currently dragging on a touchscreen.
-        pub touch_seq: RefCell<Option<gdk::EventSequence>>,
-        /// Direct touchscreen scrolling / tap / horizontal swipe state machine.
+        /// Active fingers touching this pane on a touchscreen (`(sequence, (x, y))`).
+        pub touch_points: RefCell<Vec<(gdk::EventSequence, (f64, f64))>>,
+        /// Direct touchscreen scrolling / tap / horizontal swipe / pinch-zoom state machine.
         pub touch_scroll: Cell<TouchScroll>,
         pub context_menu: RefCell<Option<gtk::PopoverMenu>>,
         pub scale_handler: RefCell<Option<(gdk::Surface, glib::SignalHandlerId)>>,
@@ -224,7 +224,7 @@ mod imp {
                     session.set_cursor_blink_on(true);
                 }
             }
-            self.touch_seq.borrow_mut().take();
+            self.touch_points.borrow_mut().clear();
             self.touch_scroll.set(TouchScroll::default());
             // Drop the displayed texture so hidden tabs release their dmabuf buffers
             // immediately instead of holding tens of MiB per hidden tab.
@@ -1403,50 +1403,89 @@ impl TerminalWidget {
     }
 
     /// Direct touchscreen handling: vertical 1:1 drag + kinetic flick glide, tap to focus/click,
-    /// and horizontal single-finger swipe to switch tabs. Returning `Stop` prevents GTK from
-    /// turning touch drags into emulated mouse text selections.
+    /// horizontal single-finger swipe to switch tabs, and two-finger pinch to zoom font size.
+    /// Returning `Stop` prevents GTK from turning touch drags into emulated mouse selections.
     fn on_touch(&self, event: &gdk::Event) -> glib::Propagation {
         let Some(pane) = self.pane() else {
             return glib::Propagation::Proceed;
         };
         let imp = self.imp();
-        let seq = Some(event.event_sequence());
+        let seq = event.event_sequence();
         let time_ms = event.time();
         match event.event_type() {
             gdk::EventType::TouchBegin => {
-                if imp.touch_seq.borrow().is_some() {
-                    // Multi-touch: cancel single-finger drag so a second finger does not jump.
-                    let mut touch = imp.touch_scroll.get();
-                    let was_swipe = touch.cancel();
-                    imp.touch_scroll.set(touch);
-                    if was_swipe
-                        && let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
-                    {
-                        win.touch_swipe_end();
-                    }
-                    return glib::Propagation::Stop;
-                }
                 let Some((x, y)) = self.event_point(event) else {
                     return glib::Propagation::Proceed;
                 };
                 self.stop_glide();
                 with_ws(|ws| ws.scroll_glide_stop(pane));
                 imp.pointer.set((x, y));
-                imp.touch_seq.replace(seq);
-                let mut touch = imp.touch_scroll.get();
-                touch.begin(x, y, time_ms);
-                imp.touch_scroll.set(touch);
+                let mut points = imp.touch_points.borrow_mut();
+                if let Some(existing) = points.iter_mut().find(|(s, _)| *s == seq) {
+                    existing.1 = (x, y);
+                } else {
+                    points.push((seq, (x, y)));
+                }
+                let count = points.len();
+                if count == 1 {
+                    drop(points);
+                    let mut touch = imp.touch_scroll.get();
+                    touch.begin(x, y, time_ms);
+                    imp.touch_scroll.set(touch);
+                } else if count == 2 {
+                    let dist = touch_distance(points[0].1, points[1].1);
+                    drop(points);
+                    let mut touch = imp.touch_scroll.get();
+                    let was_swipe = touch.begin_pinch(dist);
+                    imp.touch_scroll.set(touch);
+                    if was_swipe
+                        && let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
+                    {
+                        win.touch_swipe_end();
+                    }
+                } else {
+                    // 3+ fingers: stop pinch/drag cleanly until fingers lift.
+                    drop(points);
+                    let mut touch = imp.touch_scroll.get();
+                    touch.end_pinch();
+                    imp.touch_scroll.set(touch);
+                }
                 glib::Propagation::Stop
             }
             gdk::EventType::TouchUpdate => {
-                if *imp.touch_seq.borrow() != seq {
-                    return glib::Propagation::Stop;
-                }
                 let Some((x, y)) = self.event_point(event) else {
                     return glib::Propagation::Stop;
                 };
-                imp.pointer.set((x, y));
+                let mut points = imp.touch_points.borrow_mut();
+                let Some(entry) = points.iter_mut().find(|(s, _)| *s == seq) else {
+                    return glib::Propagation::Stop;
+                };
+                entry.1 = (x, y);
                 let mut touch = imp.touch_scroll.get();
+                if touch.is_pinching() && points.len() == 2 {
+                    let dist = touch_distance(points[0].1, points[1].1);
+                    drop(points);
+                    let steps = touch.update_pinch(dist);
+                    imp.touch_scroll.set(touch);
+                    if steps != 0
+                        && let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
+                    {
+                        let action = if steps > 0 {
+                            "increase_font_size"
+                        } else {
+                            "decrease_font_size"
+                        };
+                        for _ in 0..steps.unsigned_abs() {
+                            win.perform(action, Some(pane));
+                        }
+                    }
+                    return glib::Propagation::Stop;
+                }
+                if touch.is_multi_touch() || points.len() != 1 {
+                    return glib::Propagation::Stop;
+                }
+                drop(points);
+                imp.pointer.set((x, y));
                 let outcome = touch.update(x, y, time_ms);
                 imp.touch_scroll.set(touch);
                 match outcome {
@@ -1473,13 +1512,21 @@ impl TerminalWidget {
                 glib::Propagation::Stop
             }
             gdk::EventType::TouchEnd => {
-                if *imp.touch_seq.borrow() != seq {
+                let mut points = imp.touch_points.borrow_mut();
+                let Some(idx) = points.iter().position(|(s, _)| *s == seq) else {
                     return glib::Propagation::Stop;
-                }
-                imp.touch_seq.borrow_mut().take();
-                let (x, y) = self.event_point(event).unwrap_or_else(|| imp.pointer.get());
+                };
+                let (_, last_pt) = points.remove(idx);
+                let remaining = points.len();
+                drop(points);
+                let (x, y) = self.event_point(event).unwrap_or(last_pt);
                 imp.pointer.set((x, y));
                 let mut touch = imp.touch_scroll.get();
+                if remaining > 0 {
+                    touch.end_pinch();
+                    imp.touch_scroll.set(touch);
+                    return glib::Propagation::Stop;
+                }
                 let outcome = touch.end(x, y, time_ms);
                 imp.touch_scroll.set(touch);
                 match outcome {
@@ -1503,9 +1550,12 @@ impl TerminalWidget {
                 glib::Propagation::Stop
             }
             gdk::EventType::TouchCancel => {
-                if *imp.touch_seq.borrow() == seq {
-                    imp.touch_seq.borrow_mut().take();
-                    let mut touch = imp.touch_scroll.get();
+                let mut points = imp.touch_points.borrow_mut();
+                points.retain(|(s, _)| *s != seq);
+                let empty = points.is_empty();
+                drop(points);
+                let mut touch = imp.touch_scroll.get();
+                if empty {
                     let was_swipe = touch.cancel();
                     imp.touch_scroll.set(touch);
                     if was_swipe
@@ -1513,6 +1563,9 @@ impl TerminalWidget {
                     {
                         win.touch_swipe_end();
                     }
+                } else {
+                    touch.end_pinch();
+                    imp.touch_scroll.set(touch);
                 }
                 glib::Propagation::Stop
             }
@@ -1805,4 +1858,8 @@ impl TerminalWidget {
         });
         popover.popup();
     }
+}
+
+fn touch_distance(a: (f64, f64), b: (f64, f64)) -> f64 {
+    (a.0 - b.0).hypot(a.1 - b.1)
 }
