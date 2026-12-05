@@ -15,10 +15,10 @@ const MIN_GLIDE_PX_PER_SEC: f64 = 120.0;
 const MAX_GLIDE_PX_PER_SEC: f64 = 8000.0;
 /// Number of recent `(time_ms, y)` samples retained for velocity estimation.
 const MAX_SAMPLES: usize = 8;
-/// Minimum anchor distance (logical px) for two-finger pinch so very close touches stay stable.
-const MIN_PINCH_DIST: f64 = 24.0;
-/// Multiplicative scale factor per +/-1 pt font zoom step (~10% spread/pinch per point).
-const PINCH_STEP_RATIO: f64 = 1.10;
+/// Multiplicative scale factor per +/-1 pt font zoom step (~20% spread/pinch per point).
+const PINCH_STEP_RATIO: f64 = 1.20;
+/// Minimum finger separation change (logical px) per step so close fingers stay calm.
+const MIN_PINCH_STEP_PX: f64 = 22.0;
 /// Maximum steps emitted from a single noisy event.
 const MAX_PINCH_STEPS_PER_EVENT: i32 = 6;
 
@@ -156,11 +156,7 @@ impl TouchScroll {
     /// Returns `true` if an interactive horizontal tab swipe was active and should be ended.
     pub fn begin_pinch(&mut self, dist: f64) -> bool {
         let was_horizontal = matches!(self.0, State::Horizontal { .. });
-        let anchor_dist = if dist.is_finite() {
-            dist.max(MIN_PINCH_DIST)
-        } else {
-            MIN_PINCH_DIST
-        };
+        let anchor_dist = if dist.is_finite() { dist.max(0.0) } else { 0.0 };
         self.0 = State::Pinch { anchor_dist };
         was_horizontal
     }
@@ -174,15 +170,25 @@ impl TouchScroll {
         let State::Pinch { mut anchor_dist } = self.0 else {
             return 0;
         };
-        let dist = dist.max(MIN_PINCH_DIST);
+        let dist = dist.max(0.0);
         let mut steps = 0;
-        while dist >= anchor_dist * PINCH_STEP_RATIO && steps < MAX_PINCH_STEPS_PER_EVENT {
-            anchor_dist *= PINCH_STEP_RATIO;
-            steps += 1;
+        while steps < MAX_PINCH_STEPS_PER_EVENT {
+            let next_up = (anchor_dist * PINCH_STEP_RATIO).max(anchor_dist + MIN_PINCH_STEP_PX);
+            if dist >= next_up {
+                anchor_dist = next_up;
+                steps += 1;
+            } else {
+                break;
+            }
         }
-        while dist <= anchor_dist / PINCH_STEP_RATIO && steps > -MAX_PINCH_STEPS_PER_EVENT {
-            anchor_dist /= PINCH_STEP_RATIO;
-            steps -= 1;
+        while steps > -MAX_PINCH_STEPS_PER_EVENT {
+            let next_down = (anchor_dist / PINCH_STEP_RATIO).min(anchor_dist - MIN_PINCH_STEP_PX);
+            if next_down >= 0.0 && dist <= next_down {
+                anchor_dist = next_down;
+                steps -= 1;
+            } else {
+                break;
+            }
         }
         self.0 = State::Pinch { anchor_dist };
         steps
@@ -339,22 +345,33 @@ mod tests {
         t.begin(100.0, 100.0, 0);
         assert!(!t.begin_pinch(200.0));
         assert!(t.is_pinching());
-        // Small noise (< 10%) does nothing.
-        assert_eq!(t.update_pinch(215.0), 0);
-        // Spread past 220 (+10%) -> +1 step, anchor moves to 220.
-        assert_eq!(t.update_pinch(222.0), 1);
-        // Moving back slightly (218) does NOT immediately step down (hysteresis!).
-        assert_eq!(t.update_pinch(218.0), 0);
-        // Spread further to 270 (~+22.7% above 220) -> +2 steps.
-        assert_eq!(t.update_pinch(270.0), 2);
-        // Pinch tightly back to 210 -> negative steps.
-        assert!(t.update_pinch(210.0) <= -2);
+        // Small noise (< 20%) does nothing.
+        assert_eq!(t.update_pinch(230.0), 0);
+        // Spread past 240 (+20%) -> +1 step, anchor moves to 240.
+        assert_eq!(t.update_pinch(245.0), 1);
+        // Moving back slightly (230) does NOT immediately step down (hysteresis!).
+        assert_eq!(t.update_pinch(230.0), 0);
+        // Spread further to 350 (240 -> 288 -> 345.6) -> +2 steps.
+        assert_eq!(t.update_pinch(350.0), 2);
+        // Pinch tightly back to 235 (345.6 -> 288 -> 240) -> -2 steps.
+        assert_eq!(t.update_pinch(235.0), -2);
         // Lifting one finger enters cooldown: no stray scroll or tap until all lift.
         t.end_pinch();
         assert!(!t.is_pinching());
         assert!(t.is_multi_touch());
         assert_eq!(t.update(150.0, 250.0, 50), TouchUpdate::None);
         assert_eq!(t.end(150.0, 250.0, 60), TouchEnd::None);
+    }
+
+    #[test]
+    fn pinch_from_close_fingers_uses_minimum_pixel_step() {
+        let mut t = TouchScroll::default();
+        assert!(!t.begin_pinch(40.0));
+        // 15 px spread is > 20% of 40 px, yet stays below the 22 px floor -> 0 steps.
+        assert_eq!(t.update_pinch(55.0), 0);
+        // Reaching 62 px (+22 px) emits +1 step, and returning to 40 px emits -1 step.
+        assert_eq!(t.update_pinch(62.0), 1);
+        assert_eq!(t.update_pinch(40.0), -1);
     }
 
     #[test]
