@@ -78,8 +78,12 @@ impl Launch {
             let mut frame = Frame::default();
             let _ = self.ws.session(pane).unwrap().fill_frame(&mut frame);
             if self.screen(window).contains(text) {
-                // The report before the text is checked at the next poll.
+                // The reader shows the text before it hands over the report that came with
+                // it: take events until the panes are quiet.
                 self.ws.poll_events();
+                while self.woken.recv_timeout(Duration::from_millis(100)).is_ok() {
+                    self.ws.poll_events();
+                }
                 return;
             }
             let left = deadline.saturating_duration_since(Instant::now());
