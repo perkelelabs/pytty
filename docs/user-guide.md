@@ -609,13 +609,15 @@ The shell of the pane always ends at logout, as in every terminal.
 
 **Insert Path** (`⌃⌘I`, elsewhere `Ctrl+Shift+Alt+I`) opens a small list of the files and
 folders of the shell's folder at the cursor. Type to filter the list, and Up and Down select
-a row. Tab or Right goes into the selected folder, and Left goes up to the folder above it.
-Enter types the path of the selected row at the cursor, quoted for the shell, so that a
-name with a space, a quote or a `$` reaches the program as one argument. The path is
-relative to the shell's folder when it is in that folder, and full otherwise; a name that
-starts with `-` gets `./` first, so that a program does not read it as an option. Insert
-Path only types: the text at the cursor stays. Escape closes the list. Names that start
-with a dot show when the filter starts with a dot.
+a row. Tab or Right goes into the selected folder, and Left goes up to the folder above it:
+in the filter, Left and Right never move the text cursor. On macOS and Windows, with a
+modifier key held (such as Shift), they edit the filter as in any text field. Enter, or a
+double click on a row, types the path of the row at the cursor (a click only selects it),
+quoted for the shell, so that a name with a space, a quote or a `$` reaches the program as
+one argument. The path is relative to the shell's folder when it is in that folder, and
+full otherwise; a name that starts with `-` gets `./` first, so that a program does not
+read it as an option. Insert Path only types: the text at the cursor stays. Escape closes
+the list. Names that start with a dot show when the filter starts with a dot.
 
 The list needs the folder of the shell, on this machine. When the shell runs on another
 machine (in `ssh`, or a shell that reports another host), it says "Needs a shell on this
@@ -624,14 +626,20 @@ shell does not report it. On Windows only the shell can report its folder, with 
 integration](#shell-integration) (OSC 7): in a shell that reports none, such as plain
 `cmd.exe`, the list says "Needs the folder of the shell".
 
+When there is no list, a note at the cursor says why. Escape, Enter or Space closes it, and
+any other key closes it and goes on to the pane, so that nothing you type is lost. On
+Windows the note is a menu, which Escape or a click closes.
+
 **Paste Escaped** (`⌃⌘V`, elsewhere `Ctrl+Shift+Alt+V`) pastes the text of the clipboard
 as one argument, quoted for the shell. One line ending at the end of the text, which a copy
-often takes with it, is left out.
+often takes with it, is left out. On macOS, files copied in Finder are their names on the
+clipboard, so Paste Escaped types their names; Paste (`⌘V`) and drag and drop type their
+paths, quoted.
 
 When the quoted text has a character that a shell may run as a command, such as a line
 break, a tab or another control character, both type nothing and ask first, in the same
 dialog as for dropped files, which shows the quoted text. Both are in the command palette,
-and on Linux in the right-click menu of a pane.
+on macOS in the Edit menu, and on Linux in the right-click menu of a pane.
 
 ## Copy mode
 
