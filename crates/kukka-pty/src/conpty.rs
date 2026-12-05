@@ -1225,4 +1225,31 @@ mod tests {
         );
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
+
+    /// The owner check sees this process and its parent, its user and when it started,
+    /// and nothing for a pid that is not in use.
+    #[test]
+    fn process_facts_follow_the_parents() {
+        let me = std::process::id();
+        let parent = processes().unwrap().iter().find(|p| p.0 == me).unwrap().1;
+        let facts = process_facts(me, me).unwrap().unwrap();
+        assert_eq!((facts.same_user, facts.depth), (true, Some(0)));
+        assert_ne!(facts.start, 0);
+        assert_eq!(process_facts(me, me).unwrap().unwrap().start, facts.start);
+        assert_eq!(process_start(me), Some(facts.start));
+        assert_eq!(process_facts(parent, me).unwrap().unwrap().depth, Some(1));
+        let above = process_facts(me, parent).unwrap();
+        assert!(above.is_none_or(|facts| facts.depth.is_none()), "{above:?}");
+        // Pids are multiples of 4 far below this one.
+        assert_eq!(process_facts(me, u32::MAX - 3).unwrap(), None);
+        assert_eq!(process_start(u32::MAX - 3), None);
+        // A SID: revision 1, then the rest.
+        assert!(
+            user_id().starts_with("01") && user_id().len() >= 24,
+            "{}",
+            user_id()
+        );
+        // Elevated or not as the runner is; the token must be readable either way.
+        let _ = elevated();
+    }
 }
