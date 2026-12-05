@@ -569,13 +569,13 @@ impl Workspace {
         let saved = std::fs::read_to_string(dir.join(STATE_FILE))
             .ok()
             .and_then(|text| toml::from_str::<SavedSession>(&text).ok());
-        let Some(saved) = saved else {
+        let Some(mut saved) = saved else {
             return Ok(Vec::new());
         };
         if saved.version != VERSION {
             return Ok(Vec::new());
         }
-        forget_programs(dir, &saved);
+        forget_programs(dir, &mut saved);
         let size = GridSize::new(self.config.window.columns, self.config.window.rows);
         let mut opened = Vec::new();
         for window in saved.windows {
@@ -706,8 +706,9 @@ fn saved_panes(window: &mut SavedWindow) -> impl Iterator<Item = &mut SavedPane>
 
 /// Remove the program resume records from the state file in `dir` before any of them
 /// starts: one that makes kukka crash does not start again at the next launch. The
-/// panes save them again at quit.
-fn forget_programs(dir: &Path, saved: &SavedSession) {
+/// panes save them again at quit. When the file cannot be written, none of them starts
+/// at this launch either: they are removed from `saved` too.
+fn forget_programs(dir: &Path, saved: &mut SavedSession) {
     let mut forgotten = saved.clone();
     let mut changed = false;
     for window in &mut forgotten.windows {
@@ -716,7 +717,8 @@ fn forget_programs(dir: &Path, saved: &SavedSession) {
         }
     }
     if changed && let Err(err) = write_state(dir, &forgotten) {
-        log::warn!("the programs to resume could not be removed from the state file: {err}");
+        log::warn!("no program starts again: the state file cannot be written ({err})");
+        *saved = forgotten;
     }
 }
 

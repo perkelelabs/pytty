@@ -307,6 +307,26 @@ fn another_key_starts_the_shell_and_a_trusted_program_starts_at_once() {
     off.run(window, "echo off-$((40 + 2))");
     off.wait_for(window, "off-42");
     assert!(!off.screen(window).contains("was open here."));
+
+    // A state file that cannot lose the records: none starts at this launch either.
+    first.ws.save_session(&dir.0, true).unwrap();
+    set_mode(&dir.0, 0o500);
+    let mut locked = Launch::new(|config| {
+        config.restore.programs = ResumePrograms::Trusted;
+        config.restore.trusted_programs = vec!["/bin/sh".into()];
+    });
+    let window = locked.ws.restore_session(&dir.0).unwrap()[0];
+    set_mode(&dir.0, 0o700);
+    assert!(dir.panes()[0].resume.is_some(), "the file was written");
+    locked.run(window, "echo locked-$((40 + 2))");
+    locked.wait_for(window, "locked-42");
+    let screen = locked.screen(window);
+    assert!(!screen.contains(resumed_text()) && !screen.contains("was open here."));
+}
+
+fn set_mode(dir: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
 #[test]
