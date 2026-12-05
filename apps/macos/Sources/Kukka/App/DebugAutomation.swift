@@ -54,6 +54,14 @@ import ScreenCaptureKit
 ///                       shortcut" per row ("-": none), "(disabled)" after a disabled row,
 ///                       "* " before the selected row and "  " before the others
 ///   paletteselect:<row> select that row of the palette (0 is the first), as the arrows do
+///   pathquery:<text>    put the query in the field of the Insert Path list, as typing does
+///   pathkey:<key>       press a key of the Insert Path list: tab, right, left, up, down,
+///                       enter, escape (or any other key: x), as the panel gets it
+///   pathrows:<path>     the Insert Path list: "shown true|false pane <pane, - when closed>",
+///                       "folder <directory>",
+///                       "query <query>", then "reason <text>", "loading", "failed <text>"
+///                       or a row per item ("* " before the selected one, a folder with "/"
+///                       after it, the matched characters in [brackets])
 ///   findregex:<pattern> the same as a regular expression
 ///   settings:<section> open the Settings window at a section; snapshots then capture it
 ///                       (settings:close closes it and snapshots go back to the terminal)
@@ -75,7 +83,9 @@ import ScreenCaptureKit
 ///                       (a sheet on a window has a text that contains it), nosheet (no
 ///                       window has a sheet), palette:<text> (a row of the palette or
 ///                       the activity list has a title or subtitle that contains it),
-///                       nopalette:<text> (no row has). A script that starts with until:
+///                       nopalette:<text> (no row has), path:<text> (a row of the Insert
+///                       Path list has a name that contains it; path: any row). A script that
+///                       starts with until:
 ///                       starts at once, not after the usual 1 s
 ///   snapshot:<path>     PNG of the key window with its sheet (the app captures its own
 ///                       windows, so no Screen Recording permission is needed)
@@ -289,6 +299,11 @@ enum DebugAutomation {
             return {
                 AppDelegate.shared.palette.model.items.contains { $0.title.contains(value) || $0.subtitle.contains(value) }
                     == (kind == "palette")
+            }
+        case "path":
+            return {
+                guard case let .ready(rows) = windows.insertPath?.model.list else { return false }
+                return rows.contains { value.isEmpty || $0.name.contains(value) }
             }
         case "sheet":
             return {
@@ -525,6 +540,45 @@ enum DebugAutomation {
             try? out.write(toFile: arg, atomically: true, encoding: .utf8)
         case "paletteselect":
             AppDelegate.shared.palette.model.selection = Int(arg) ?? 0
+        case "pathquery":
+            windows.insertPath?.filter(arg)
+        case "pathkey":
+            // As a keyboard sends the key; the panel takes the keys of the list before the field.
+            let keys: [String: (UInt16, String)] = [
+                "tab": (UInt16(kVK_Tab), "\t"), "enter": (UInt16(kVK_Return), "\r"), "escape": (UInt16(kVK_Escape), "\u{1b}"),
+                "left": (UInt16(kVK_LeftArrow), "\u{F702}"), "right": (UInt16(kVK_RightArrow), "\u{F703}"),
+                "up": (UInt16(kVK_UpArrow), "\u{F700}"), "down": (UInt16(kVK_DownArrow), "\u{F701}"),
+            ]
+            guard let panel = windows.insertPath?.panel, panel.isVisible else {
+                windows.smokeLog("pathkey: no Insert Path list")
+                break
+            }
+            let (code, chars) = keys[arg] ?? (keyCodes[arg.first ?? " "] ?? 0, arg)
+            if let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: panel.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars,
+                isARepeat: false, keyCode: code) {
+                panel.sendEvent(event)
+            }
+        case "pathrows":
+            let list = windows.insertPath
+            var out = "shown \(list?.panel.isVisible == true) pane \(list?.pane.map { "\($0)" } ?? "-")\n"
+            if let model = windows.insertPath?.model {
+                out += "folder \(model.directory)\nquery \(model.query)\n"
+                switch (model.reason, model.list) {
+                case let (reason?, _): out += "reason \(reason)\n"
+                case (nil, .loading): out += "loading\n"
+                case let (nil, .failed(text)): out += "failed \(text)\n"
+                case let (nil, .ready(rows)):
+                    for (index, row) in rows.enumerated() {
+                        let name = row.name.unicodeScalars.enumerated().map { i, ch in
+                            row.matched.contains(i) ? "[\(ch)]" : "\(ch)"
+                        }.joined()
+                        out += (index == model.selection ? "* " : "  ") + name + (row.folder ? "/" : "") + "\n"
+                    }
+                }
+            }
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
         case "findall":
             let find = windows.globalFind
             find.show()
@@ -908,7 +962,7 @@ enum DebugAutomation {
     private static let observations: Set<String> = [
         "snapshot", "layout", "frames", "screens", "windows", "searches", "notifications", "ax", "findbar",
         "pbdump", "mark", "mem", "stats", "menu", "windowinfo", "options", "problem", "alert", "problems",
-        "chooser", "paletterows", "settingsrows",
+        "chooser", "paletterows", "settingsrows", "pathrows",
     ]
 
     /// What the next Open panel of the Settings returns instead of showing (`choose:`,

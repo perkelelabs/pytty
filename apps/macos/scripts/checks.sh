@@ -1102,6 +1102,188 @@ STEPS
   export KUKKA_STATE_DIR=$tmp/state
 }
 
+# Insert Path and Paste Escaped (Edit menu, cmd+ctrl+i and cmd+ctrl+v). The shell's folder
+# (OSC 7 of the shell integration) has a folder and files whose names need quotes (a space,
+# `'`, `$`, a control character). The list opens at the cursor through the shortcut, filters,
+# goes into a folder (Tab and Right) and up (Left), and Return types the path relative to
+# the shell's folder, quoted: printf shows it as one argument with `$v` not expanded. Escape
+# closes it. A name with a control character and clipboard text with a newline ask first
+# (the sheet of dropped files) and type nothing on Cancel. With `ssh` in front (a copy of
+# sed by that name) a note says why there is no list: Escape, Space and Return in the pane
+# only close it, another key closes it and reaches the program. A remote folder in OSC 7
+# disables the menu item. A pane in a background tab (`kukka perform` from it) opens no
+# list; a list closes when its pane goes to another window (a drag of its title bar onto a
+# pane there) and when its pane closes. Not
+# checked: the position at the cursor and the keyboard focus (no window is key in a smoke
+# run). The wait: after `kukka perform` lets its event come; a list that does not open shows
+# nothing to wait for.
+check main insert-path
+check_insert_path() {
+  local cli=${KUKKA_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/Kukka.app}/Contents/Resources/bin/kukka
+  rm -rf "$KUKKA_STATE_DIR" # pane1 the first pane, not the windows of the check before
+  rm -rf "$tmp/ip" "$tmp/ip-go" "$tmp/ip-done"
+  mkdir -p "$tmp/ip/my dir"
+  touch "$tmp/ip/my dir/inner 'q' \$v.txt" "$tmp/ip/it's \$5.txt" "$tmp/ip/ctl"$'\001'"x"
+  cp /usr/bin/sed "$tmp/ssh"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+type:cd '$tmp/ip' && echo ready-\$((6*7))
+enter
+until:text:ready-42
+menu:$tmp/ip-menu.txt
+type:printf '<%s>\\n' 
+key:cmd+ctrl+i
+until:path:my dir
+pathrows:$tmp/ip-top.txt
+pathquery:it
+pathrows:$tmp/ip-it.txt
+pathquery:
+pathkey:tab
+until:path:inner
+pathrows:$tmp/ip-in.txt
+pathkey:left
+until:path:my dir
+pathrows:$tmp/ip-up.txt
+pathkey:right
+until:path:inner
+pathkey:enter
+pathrows:$tmp/ip-picked.txt
+enter
+until:text:<my dir/inner 'q' \$v.txt>
+type:printf '<%s>\\n' 
+key:cmd+ctrl+i
+until:path:it's
+pathkey:down
+pathkey:down
+pathkey:enter
+enter
+until:text:<it's \$5.txt>
+ax:$tmp/ip-ax-pick.txt
+key:cmd+ctrl+i
+until:path:my dir
+pathkey:escape
+pathrows:$tmp/ip-escaped.txt
+key:cmd+ctrl+i
+until:path:my dir
+pathquery:ctl
+pathkey:enter
+until:sheet:a shell may run
+alert:$tmp/ip-ctl-alert.txt
+alertpress:Cancel
+until:nosheet
+type:printf '<%s>\\n' 
+clip:it's \$5 & more
+key:cmd+ctrl+v
+enter
+until:text:<it's \$5 & more>
+type:printf '<%s>\\n' 
+clip:a\\nb
+key:cmd+ctrl+v
+until:sheet:a shell may run
+alert:$tmp/ip-paste-alert.txt
+alertpress:Cancel
+until:nosheet
+type:x
+enter
+until:text:<x>
+ax:$tmp/ip-ax-paste.txt
+type:sh -c 'echo ssh-\$((6*7)); exec "\$0" s/^/out:/' '$tmp/ssh'
+enter
+until:text:ssh-42
+key:cmd+ctrl+i
+pathrows:$tmp/ip-reason.txt
+escape
+pathrows:$tmp/ip-reason-escape.txt
+key:cmd+ctrl+i
+type: 
+key:cmd+ctrl+i
+enter
+key:cmd+ctrl+i
+type:q
+pathrows:$tmp/ip-reason-closed.txt
+type:z
+enter
+until:text:out:qz
+ax:$tmp/ip-ax-reason.txt
+ctrl:c
+type:printf '\\033]7;file://elsewhere.example/tmp\\007'; echo remote-\$((6*7)); sleep 600
+enter
+until:text:remote-42
+key:cmd+ctrl+i
+pathrows:$tmp/ip-remote.txt
+notifications:$tmp/ip-log.txt
+ctrl:c
+type:(while [ ! -e '$tmp/ip-go' ]; do sleep 0.1; done; '$cli' perform insert_path; touch '$tmp/ip-done') &
+enter
+core:new_tab
+until:tabs:2
+mark:$tmp/ip-go
+waitfile:$tmp/ip-done
+wait:0.5
+pathrows:$tmp/ip-background.txt
+core:new_window
+until:windows:2
+core:insert_path
+until:path:
+bar:drop:2:0.5,0.9
+until:windows:1
+pathrows:$tmp/ip-moved.txt
+core:insert_path
+until:path:
+core:close_pane
+until:panes:2
+pathrows:$tmp/ip-pane-closed.txt
+quit
+STEPS
+  local f
+  for f in 'Paste Escaped \[20:"v"\]' 'Insert Path \[20:"i"\]'; do
+    grep -A2 '^  Paste \[' "$tmp/ip-menu.txt" | grep -q "^  $f$" \
+      || fail "insert-path: the Edit menu has no $f after Paste: $(grep -A3 '^  Paste \[' "$tmp/ip-menu.txt")"
+  done
+  # rows FILE WHY ROW...: the rows of the list in FILE (after shown, folder and query).
+  rows() {
+    [[ $(sed -n '4,$p' "$tmp/ip-$1.txt") == "$(printf '%s\n' "${@:3}")" ]] || fail "insert-path: $2: $(cat "$tmp/ip-$1.txt")"
+  }
+  rows top "the folder of the shell is not listed, folders first" '* my dir/' "  ctl"$'\001'"x" "  it's \$5.txt"
+  rows it "the query does not filter" "* [i][t]'s \$5.txt"
+  rows in "Tab did not go into the folder" "* inner 'q' \$v.txt"
+  grep -qx "folder $tmp/ip/my dir" "$tmp/ip-in.txt" || fail "insert-path: the folder after Tab: $(cat "$tmp/ip-in.txt")"
+  rows up "Left did not go up" '* my dir/' "  ctl"$'\001'"x" "  it's \$5.txt"
+  grep -qx "folder $tmp/ip" "$tmp/ip-up.txt" || fail "insert-path: the folder after Left: $(cat "$tmp/ip-up.txt")"
+  grep -qx 'shown false pane -' "$tmp/ip-picked.txt" || fail "insert-path: Return did not close the list"
+  grep -qx 'shown false pane -' "$tmp/ip-escaped.txt" || fail "insert-path: Escape did not close the list"
+  local pick
+  pick=$(sed -n '/^value:/,$p' "$tmp/ip-ax-pick.txt")
+  grep -qF "'my dir/inner '\''q'\'' \$v.txt'" <<<"$pick" && grep -qx "<my dir/inner 'q' \$v.txt> *" <<<"$pick" \
+    || fail "insert-path: Return did not type the quoted path of the subfolder: $pick"
+  grep -qF "'it'\''s \$5.txt'" <<<"$pick" && grep -qx "<it's \$5.txt> *" <<<"$pick" \
+    || fail "insert-path: Return did not type the quoted path of the file: $pick"
+  grep -q 'a shell may run' "$tmp/ip-ctl-alert.txt" && grep -qF "'ctl^Ax'" "$tmp/ip-ctl-alert.txt" \
+    || fail "insert-path: a name with a control character did not ask first: $(cat "$tmp/ip-ctl-alert.txt")"
+  grep -q 'a shell may run' "$tmp/ip-paste-alert.txt" && grep -qF "'a\nb'" "$tmp/ip-paste-alert.txt" \
+    || fail "insert-path: Paste Escaped of a newline did not ask first: $(cat "$tmp/ip-paste-alert.txt")"
+  local paste
+  paste=$(sed -n '/^value:/,$p' "$tmp/ip-ax-paste.txt")
+  grep -qF "'it'\''s \$5 & more'" <<<"$paste" && grep -qx "<it's \$5 & more> *" <<<"$paste" \
+    || fail "insert-path: Paste Escaped did not type the text as one quoted argument: $paste"
+  grep -qx '<x> *' <<<"$paste" && ! grep -q 'ctl' <<<"$paste" \
+    || fail "insert-path: Cancel typed something: $paste"
+  grep -qx 'reason Needs a shell on this machine' "$tmp/ip-reason.txt" && grep -q '^shown true pane ' "$tmp/ip-reason.txt" \
+    || fail "insert-path: ssh in front does not give the reason: $(cat "$tmp/ip-reason.txt")"
+  grep -qx 'shown false pane -' "$tmp/ip-reason-escape.txt" || fail "insert-path: Escape did not close the reason"
+  grep -qx 'shown false pane -' "$tmp/ip-reason-closed.txt" || fail "insert-path: a letter did not close the reason"
+  local reason
+  reason=$(sed -n '/^value:/,$p' "$tmp/ip-ax-reason.txt")
+  grep -qx 'out:qz *' <<<"$reason" && ! grep -qx 'out: *' <<<"$reason" && ! grep -qF '^[' <<<"$reason" \
+    || fail "insert-path: Escape, Space or Return reached the program, or the letter did not: $reason"
+  grep -q 'key cmd+ctrl+i press: menu (no action)' "$tmp/ip-log.txt" && grep -qx 'shown false pane -' "$tmp/ip-remote.txt" \
+    || fail "insert-path: a remote folder in OSC 7 did not disable Insert Path: $(cat "$tmp/ip-log.txt" "$tmp/ip-remote.txt")"
+  grep -qx 'shown false pane -' "$tmp/ip-background.txt" || fail "insert-path: a pane in a background tab opened the list"
+  grep -qx 'shown false pane -' "$tmp/ip-moved.txt" || fail "insert-path: the list stayed when its pane went to another window"
+  grep -qx 'shown false pane -' "$tmp/ip-pane-closed.txt" || fail "insert-path: the list stayed when its pane closed"
+  echo "checks: insert path and paste escaped ok"
+}
+
 # Escape in a pane still goes to the program (cat -v echoes ESC as ^[) and shows no panel.
 check main escape-pane
 check_escape_pane() {
