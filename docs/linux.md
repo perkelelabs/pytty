@@ -38,7 +38,8 @@ config; GTK mirrors it:
 | `src/ui/terminal.rs` | `TerminalWidget`: one pane; keys through the IME, mouse, scroll, drop, frame-clock rendering, pre-edit |
 | `src/ui/render.rs` | `PaneRenderer`: `kukka-render` dmabuf target into `GdkDmabufTexture`, offscreen + `GdkMemoryTexture` fallback |
 | `src/ui/keys.rs` | GDK key event to core `KeyEvent`; core `KeyChord` to GTK accelerator strings (display only) |
-| `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts; the profile submenus of the primary menu |
+| `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts; the profile submenus of the primary menu; the menu bar from the core's `menu_bar::MENU_BAR` |
+| `src/ui/menu_bar.rs` | The menu bar widget: the tap of Alt that shows it (`AltTap`), its place over the top row or in a row of its own |
 | `src/ui/preferences.rs` | Preferences window generated from the config schema: sidebar of pages, search, scheme pickers |
 | `src/ui/problems_page.rs` | Problems page of the preferences: each config problem with the button of its fix (`ConfigProblem`); the question before a fix that removes settings without a fault |
 | `src/ui/config_banner.rs` | The config problem banner of each window: the first problem, the button of its fix and "Open Configuration" or "Show Problems" (`ProblemBanner`), with the CSS nodes and layout of `AdwBanner` |
@@ -69,25 +70,29 @@ config; GTK mirrors it:
 ```
 KukkaWindow (AdwApplicationWindow)            one per core WindowId
   AdwTabOverview                               live thumbnails, "New Tab" -> core new_tab
-    AdwToolbarView
-      GtkBox .kukka-top-row (TopRow)           window controls (start) | new tab | GtkStack | drag gap |
+    GtkOverlay                                 its overlay child: the menu bar over the top row
+      AdwToolbarView
+        GtkBox                                 the row of the menu bar with `menu_bar = "always"`
+          GtkWindowHandle .kukka-menu-row      (MenuBar) in this box or over the top row
+            GtkPopoverMenuBar                  File, Edit, View, Profiles, Window, Help
+        GtkBox .kukka-top-row (TopRow)         window controls (start) | new tab | GtkStack | drag gap |
                                                AdwTabButton | primary menu | window controls (end)
-        GtkStack                               one of:
-          AdwWindowTitle                       one tab: the active tab title
-          AdwTabBar                            two tabs or more; drag to reorder, between windows, or out
-      ConfigBanner                             while the config has problems
-      AdwToastOverlay
-        GtkOverlay (popup_layer)               the Insert Path popup over the panes, at the cursor
-          PinnedSplit                          tab view + the window's pinned pane, at pinned_rects
-            AdwTabView                         pages mirror core tabs; its own shortcuts are disabled
-              TabContent                       one per core TabId
-                PaneView                         one per core PaneId of the tab, at tab_rects
-                GtkSeparator + grip              one per split, drag -> set_split_ratio
-                FindPanel                        over the searched pane's terminal: entry, "n of m",
+          GtkStack                             one of:
+            AdwWindowTitle                     one tab: the active tab title
+            AdwTabBar                          two tabs or more; drag to reorder, between windows, or out
+        ConfigBanner                           while the config has problems
+        AdwToastOverlay
+          GtkOverlay (popup_layer)             the Insert Path popup over the panes, at the cursor
+            PinnedSplit                        tab view + the window's pinned pane, at pinned_rects
+              AdwTabView                       pages mirror core tabs; its own shortcuts are disabled
+                TabContent                     one per core TabId
+                  PaneView                       one per core PaneId of the tab, at tab_rects
+                  GtkSeparator + grip            one per split, drag -> set_split_ratio
+                  FindPanel                      over the searched pane's terminal: entry, "n of m",
                                                  regex and case toggles, previous/next, close (ADR 0003)
-            TabContent                         the pinned group and its internal dividers (and the
+              TabContent                       the pinned group and its internal dividers (and the
                                                find panel while it searches a pinned pane)
-            GtkSeparator + grip                between it and the tabs, drag -> set_split_ratio
+              GtkSeparator + grip              between it and the tabs, drag -> set_split_ratio
 
 PaneView (GtkOverlay; the overlay is the drop highlight)
   GtkBox (vertical)
@@ -117,13 +122,80 @@ One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of 
   title, the new tab, overview and menu buttons, and the drag gap of 46 px, which is always
   empty. A drag on a tab moves the tab.
 - **Full screen** hides the row (`fullscreened`); the config problem banner, which is also a
-  top bar, stays, as on Windows. F10 then goes to the program in the terminal. With the
-  mouse, Toggle Full Screen in the right-click menu of a pane (`terminal_context`) ends full
-  screen. The hotkey window keeps its tabs: there full screen is a `position`.
+  top bar, stays, as on Windows. F10 then goes to the program in the terminal (see "Menu
+  bar" for F10 in a window). With the mouse, Toggle Full Screen in the right-click menu of
+  a pane (`terminal_context`) ends full screen. The hotkey window keeps its tabs: there
+  full screen is a `position`.
 - **Height**: the CSS in `KukkaApplication::load_css` replaces the larger heights of
   libadwaita with minimum heights, so a larger text scale makes the row higher. It uses
   nodes and classes of libadwaita itself (`tabbox`, `tab`, `.collapse-spacing`). If a later
   version renames one, the row becomes higher and still works.
+
+### Menu bar
+
+`window.menu_bar` (`alt`, `always`; only Linux has a menu bar now) is the core's. The bar
+(`menu_bar.rs`) is a `GtkPopoverMenuBar` that `menus::menu_bar` builds from the core's
+layout (`kukka_core::menu_bar::MENU_BAR`): File, Edit, View, Profiles, Window, Help. Each
+action of the command palette (`Action::all`) has one place in it, and a core test fails
+when a new action has none. The items show the core's title and shortcut, as the other
+menus do (see "Actions, keyboard and menus"). The window builds the bar again on each
+`ConfigReloaded`.
+
+- **The tap of Alt.** A press and a release of Alt_L or Alt_R, with no other key, mouse
+  button, touch or scroll between them, and no other modifier or mouse button held at the
+  press (a drag that becomes a block selection), is a tap (`AltTap`, a pure state machine
+  with unit tests). A long hold is a tap too: modifier keys do not repeat. Alt's own masks
+  in the state of the press do not count: GNOME 46 gives an open menu the press of Alt
+  with Alt in the state. With Shift down the Alt key gives `Meta_L` in most layouts, so a
+  release of Meta also ends the press; a press of Meta is another key, because some
+  layouts give Meta to the Windows key. AltGr (`ISO_Level3_Shift`) is another key.
+  Controllers in the capture phase of the window watch the keys and the pointer and return
+  `Proceed`, so Alt+letter, Alt+click and Alt+drag still go to the terminal. An open menu
+  grabs the input (`gtk_grab_add` of `GtkPopover`), so each menu and each submenu of the
+  bar (`GtkPopoverMenuBar` makes a popover for each submenu) has the same controllers. A
+  window manager that moves windows on Alt+drag (openbox, Xfce) takes the click, and the
+  window sees only the pointer leave: a leave also stops a tap. A tap does not open the
+  bar while a dialog of the window (`visible_dialog`), the Insert Path list or the tab
+  overview is open: the keys and the focus stay theirs.
+- **Over the top row.** With `alt`, a tap shows the row of the bar (`.kukka-menu-row`, a
+  `GtkWindowHandle`) as an overlay child of the `GtkOverlay` around the toolbar view, as
+  high as the top row and over it, and opens File (`activate` of the first item, one frame
+  after the row shows, as F10 does in GTK). The terminal keeps its grid, so a program gets
+  no `SIGWINCH`. Escape, a second tap, a click outside the menu and a chosen item close the
+  menu; when the last menu of the bar closes (`closed`, then an idle callback, because a
+  move to the next menu closes one menu first), the row hides. The focus goes back to the
+  widget that had it before the bar opened (the find field), else to the pane, except when
+  the item gave it to something else (a dialog). A dialog that an item opened (Command
+  Palette) gives the focus back to the bar when it closes; the window moves it on from
+  there (`focus-widget`), so that the keys go to the pane again. A menu counts as
+  open only when it is mapped: GNOME 46 in the test container does not show the next menu
+  after an arrow key (a plain libadwaita window does the same), and then the bar closes. A
+  loss of the window focus with the bar shown and no menu open also hides it.
+- **A row of its own.** With `always`, the row is the first top bar of the toolbar view, and
+  the terminal has that much less height. Full screen hides it, as it hides the top row;
+  there a tap shows it over the terminal.
+- **F10.** GTK's own F10 (`handle-menubar-accel`) is off in the terminal windows: it opens
+  the menu bar or the primary menu that its focus sort puts first, and that sort compares
+  the two in the coordinates of their parents. A capture controller does it instead: F10
+  opens File when the bar has its own row, else the main menu (as before the bar). With
+  neither on screen (full screen, the hotkey window) F10 goes to the terminal.
+- **The hotkey window** has no bar: it shows only its tabs, and Alt goes to the terminal.
+- **Items.** The toggles of `menus::TOGGLES` (also Copy Mode, Show Timestamps and the
+  Broadcast Input choices) have check marks; the window sets them at each sync and when a
+  menu opens. View > Menu Bar (`win.menu-bar`, also in the main menu after Toggle Full
+  Screen) is checked with `always`, and its shortcut column shows "Alt" (the accel `<Alt>`,
+  which no key matches). View > Color Scheme lists the schemes of `color_schemes` in a Dark
+  and a Light section as radio items of `win.dark-scheme` and `win.light-scheme`, so the
+  scheme in use has the mark; Profiles lists the profiles (`win.new-tab-profile`), "New
+  Window with Profile" (`win.new-window-profile`) and "Manage Profiles…". The two settings
+  items write through `ws.set_config` (ADR 0008). The bar leaves out the actions of
+  `menus::NOT_ON_LINUX` (Import Settings: Linux has no settings of another terminal to
+  import), as the command palette and the Keyboard Shortcuts page do, so each action of the
+  Linux palette is in the bar.
+- Debug steps `menu-bar`, `menu-bar-items`, `main-menu`, `main-menu-items`, `action-state`,
+  `focus`;
+  preset `menu-bar` (COMPOSITOR=x11 or gnome, also on GNOME 46: `docker/input.sh` sends
+  real keys and clicks).
 
 ### Pane title bars
 
@@ -556,7 +628,8 @@ of the core), also not on "Other" or in search.
   systemd manager to outlive the session: `loginctl enable-linger` (kukka does not turn it
   on; see "The pty daemon and systemd"). The daemon's socket, lock and log are in the state
   directory (`~/.local/state/kukka/ptyd-v1.sock`, `ptyd-v1.lock`, `ptyd.log`).
-  `quit_and_end_programs` is in the command palette and can be bound. Without the daemon
+  Quit and End Programs (`quit_and_end_programs`) is in the main menu, in File of the menu
+  bar and in the command palette, and can be bound. Without the daemon
   binary (a bare `cargo build -p kukka-linux`) programs end with the app. Scripted runs
   (`KUKKA_DEBUG_SCRIPT`) end the programs when they quit unless the script has a
   `keep-programs` step. In the Flatpak the daemon is the host agent's `--ptyd` mode on the
@@ -616,7 +689,7 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   action of a group of its own, so it shows the core's check mark and enabled state; the
   pick performs that core action on the pane.
 - **Insert Path** (`insert_path.rs`, `insert_path`, Ctrl+Shift+Alt+I; in the right-click
-  menu of a pane after Paste Escaped). `AppUi::InsertPath(pane)` opens a popup under the
+  menu of a pane and in Edit of the menu bar, after Paste Escaped). `AppUi::InsertPath(pane)` opens a popup under the
   text cursor of the pane (`TerminalWidget::cursor_rect`, the rectangle that the input
   method gets), or over it when there is no room under it; nothing for a pane that is not
   in view. The popup has the folder, a filter field and the rows (folder or file icon, the
@@ -737,10 +810,13 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   on `ConfigReloaded`. Preferences (`ctrl+,`), Keyboard Shortcuts, Command Palette, Find in
   All Panes, Activity and Toggle Hotkey Window are core actions that come back as
   `WorkspaceEvent::Ui`; the frontend only shows the UI. Toggles (`menus::TOGGLES`:
-  `toggle_zoom`, `pin_pane`) are stateful window actions (`win.toggle-zoom`, `win.pin-pane`)
-  that perform the core action; every sync sets their check mark and sensitivity from
-  `action_info` for the focused pane. Frontend-only items: About, Move to
-  New Window, the tab overview button.
+  `toggle_zoom`, `pin_pane`, `copy_mode`, `toggle_timestamps` and the broadcast choices) are
+  stateful window actions (`win.toggle-zoom`, `win.pin-pane`...) that perform the core
+  action; every sync, and the open of the main menu or a menu of the menu bar, sets their
+  check mark and sensitivity from `action_info` for the focused pane. Frontend-only items:
+  About, Move to New Window, the tab overview button, Menu Bar. The last section of the
+  main menu has Quit and Quit and End Programs: the close button of the last window is a
+  quit that keeps the programs in the pty daemon. The menu bar: see "Menu bar".
   The primary menu has "New Window with Profile" and "New Tab with Profile" after New Window
   and New Tab: a submenu with an item per profile of the config (`win.new-tab-profile` /
   `win.new-window-profile` with the name as target, which call
@@ -758,7 +834,8 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   the selection from the search field, Enter or a click runs `run_palette_item`. A disabled
   action (`enabled` false, last in the list) has its title and keycaps in `dim-label` and
   the reason in its subtitle; it is not insensitive, so the selection can move onto it,
-  and Enter or a click on it does nothing and keeps the dialog open. Escape
+  and Enter or a click on it does nothing and keeps the dialog open. The actions of
+  `menus::NOT_ON_LINUX` (Import Settings) are left out, as in the menu bar. Escape
   closes it: the search field takes Escape as `stop-search`, so `search_dialog` closes the
   dialog on that signal (Find in All Panes too).
 - **Activity list** (`palette.rs`, `show_activity`, no default shortcut; "Activity" in the
@@ -888,9 +965,9 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
 - **Clipboard.** `CopyToClipboard` / OSC 52 writes set the clipboard or primary
   selection; `PasteRequested` reads it and calls `paste`; `NeedsConfirmation` shows an
   `AdwAlertDialog` before `paste_unchecked`. Dropped files are shell-quoted and pasted.
-  Paste Escaped (`paste_escaped`, Ctrl+Shift+Alt+V; in the right-click menu after Paste):
-  `PasteEscapedRequested` reads the clipboard as `PasteRequested` does and calls
-  `paste_escaped(pane, text)`. A `QuotedPaste::NeedsConfirmation(quoted)` of it or of
+  Paste Escaped (`paste_escaped`, Ctrl+Shift+Alt+V; after Paste in the right-click menu
+  and in Edit of the menu bar): `PasteEscapedRequested` reads the clipboard as
+  `PasteRequested` does and calls `paste_escaped(pane, text)`. A `QuotedPaste::NeedsConfirmation(quoted)` of it or of
   `insert_path_commit` shows the dialog of dropped files (`shell_quote::WARNING` and
   `preview(quoted)`; `paste_unchecked(pane, quoted)` on Paste). Debug step `clipboard`;
   preset `paste-escaped`.
@@ -1888,6 +1965,12 @@ COMPOSITOR=x11 scripts/linux.sh screenshot pane-menu  # the right-click menu of 
                                              # mouse: full screen and back, the keys reach the
                                              # shell, a program with mouse reporting gets the
                                              # click; prints "pane-menu-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot menu-bar  # the menu bar with real keys and clicks
+                                             # (also COMPOSITOR=gnome and screenshot-gnome46):
+                                             # a tap of Alt, no resize, Escape, a second tap, a
+                                             # click, Alt+click, Alt+b, F10, View > Menu Bar,
+                                             # the colour schemes (menu-bar-*.png); prints
+                                             # "menu-bar-check <name>: ok|FAIL"
 scripts/linux.sh screenshot find             # find panel: no grid change, a match scrolled clear
                                              # of it, translucent on a first screen, a split, a
                                              # narrow window, timestamps, light (find-*.png)

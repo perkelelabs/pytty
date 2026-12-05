@@ -517,6 +517,25 @@ rename or a delete) and for other actions. A menu lists `ws.config().profiles` a
 each `ConfigReloaded`. The C ABI call is `kukka_app_open_with_profile(app, "new_tab" |
 "new_window", pane, name)` (pane 0: a window).
 
+## Menu bar layout
+
+```rust
+kukka_core::menu_bar::MENU_BAR: &[Menu { title, sections: &[&[Item]] }]
+Item::Action { id, title: Option<&str> } | Item::Submenu(Menu) | Item::Slot(Slot)
+```
+
+The menu bar as plain data, for a frontend that builds a native menu bar (Linux:
+`menus::menu_bar`): File, Edit, View, Profiles, Window, Help, in the order of the macOS
+menu bar, with the items of the macOS app menu where GNOME apps have them (Settings, Open
+Configuration and Reload Configuration in Edit, Quit in File, About in Help). An item is
+a core action id (`split:right`; `title` replaces the action's title where the submenu
+already names the subject: "On" in Broadcast Input), a submenu, or a slot that the
+frontend fills (`NewTabProfiles`, `NewWindowProfiles`, `ManageProfiles`, `ColorSchemes`,
+`MenuBar`, `About`). Each action of `Action::all` is in it once: a core test fails for a
+new action without a place and for an id that does not parse. A frontend can leave out
+an action that has no effect there, from the bar and from its palette (Linux:
+`import_settings`).
+
 ## Activity list
 
 The activity list shows, in the palette popup, each pane of all windows that needs the user,

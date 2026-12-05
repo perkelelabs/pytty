@@ -216,6 +216,26 @@ the right-click menu of a pane still work. To end full screen and show the row a
 the shortcut of Toggle Full Screen (`F11`), or right-click in a pane and select Toggle Full
 Screen.
 
+## The menu bar on Linux
+
+Tap the Alt key (press it and release it, with no other key between) to show the menu bar:
+File, Edit, View, Profiles, Window and Help. It shows over the top row with File open. Each
+action of the command palette is in it, with its shortcut. Use the arrow keys and Enter, or
+the mouse. Escape, another tap of Alt, a click outside the menu or a selected item closes
+the bar, and the keys go where they went before the tap: to the pane, or to the find field.
+The terminal keeps its size, so the programs in it see no change.
+
+Alt with another key (for example Alt+B in the shell), Alt with a click, and AltGr still go
+to the program in the pane. F10 opens the main menu, as before. A tap of Alt does not show
+the bar while a dialog, the Insert Path list or the tab overview is open.
+
+To show the bar all the time, select Menu Bar in the View menu or in the main menu, or set
+Settings > Appearance > "Menu bar" to "Always" (`window.menu_bar = "always"`). The bar then
+has its own row above the tabs, the terminal area is smaller by the height of that row,
+and F10 opens File. Full screen hides the bar as it hides the top row; a tap of Alt shows
+it over the terminal. The hotkey window has no menu bar. Only the Linux version has a menu
+bar.
+
 ## Profiles and automatic switching
 
 A profile is a named set of settings, such as a command, a directory, environment
@@ -256,7 +276,8 @@ A profile is used in these places:
   the hotkey window that used the old one (their programs keep running).
 - The menu: "New Window with Profile" and "New Tab with Profile" list the profiles, and
   "Manage Profiles" opens the Profiles page. On macOS they are in the Shell menu; on Linux
-  in the main menu (the button with three lines); on Windows in the window menu
+  in the main menu (the button with three lines) and in the Profiles menu of the menu bar,
+  which lists the profiles for a new tab; on Windows in the window menu
   (Alt+Space, or a right-click on the tab strip), and a right-click on the new-tab button
   (+) lists the profiles for a new tab.
 - The command palette lists each profile: select one to open a new tab with it.
@@ -639,7 +660,8 @@ paths, quoted.
 When the quoted text has a character that a shell may run as a command, such as a line
 break, a tab or another control character, both type nothing and ask first, in the same
 dialog as for dropped files, which shows the quoted text. Both are in the command palette,
-on macOS in the Edit menu, and on Linux in the right-click menu of a pane.
+in the Edit menu on macOS and in the Edit menu of the menu bar on Linux, and on Linux also
+in the right-click menu of a pane.
 
 ## Copy mode
 
@@ -834,7 +856,8 @@ print in memory, never on disk, and exits when the last program has ended. Closi
 pane, tab or window ends its programs as always; on Linux, where kukka ends with its last
 window, the close button of that window is a quit and keeps them (Close Window, its
 shortcut and `exit` still end them). To quit and end everything, use Quit and
-End Programs (`quit_and_end_programs`); to always end programs with the app, set
+End Programs (`quit_and_end_programs`; on Linux in the main menu and in File of the menu
+bar, everywhere in the command palette); to always end programs with the app, set
 `restore.processes = false`. Restarting the computer ends them, and so does logging out
 on macOS. On Linux (the Flatpak included) they survive a logout when your user's systemd
 manager keeps running: run `loginctl enable-linger` once if you want that.
