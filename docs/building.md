@@ -18,7 +18,9 @@ The `justfile` gives short names to the common commands: `just` lists them. For 
 `just build` and `just test` build and test for the current host, `just linux deb`,
 `just linux rpm` and `just linux flatpak` build an install-tested package into `dist/`
 (`scripts/ci/linux.sh package`), and `just install` installs the app for daily use (macOS:
-`apps/macos/scripts/install.sh`; Linux: the Flatpak, per user). On Linux, `just uninstall`
+`apps/macos/scripts/install.sh`; Linux: the Flatpak, per user). `just install-fast` (Linux)
+installs the Flatpak as `just install` does, but without the Flatpak lint and the install
+test, thus it is faster. On Linux, `just uninstall`
 removes kukka (the Flatpak of the user and the `.deb`) and prints what it keeps: the config,
 the state, the GNOME Shell extension and the GNOME custom shortcut. While kukka runs, or in a
 pane of kukka, it stops with a warning, and `just uninstall force` goes on.
@@ -62,7 +64,7 @@ commands on the core crates.
    | `build-essential` | The C compiler and the linker that cargo uses. |
    | `curl`, `perl`, `xz-utils` | `scripts/ci/lib.sh` downloads tools with `curl` and checks them with `shasum`, which is in `perl`. The Zig archive is a `.tar.xz` file. |
    | `shellcheck` | `just lint workflows`. |
-   | `flatpak` | `just install`, which installs the Flatpak for the current user. |
+   | `flatpak` | `just install` and `just install-fast`, which install the Flatpak for the current user. |
    | `podman-docker` | The `docker` command that `scripts/linux.sh` calls. Docker Engine (`docker.io`) is an alternative. |
 
 2. Install just with [Homebrew](https://brew.sh) (install Homebrew first if it is not there):
@@ -354,7 +356,9 @@ SVG by the package step, plus scalable and symbolic SVGs), `LICENSE` (rpm:
 `/usr/share/licenses/kukka/`, deb: `/usr/share/doc/kukka/copyright`) and the third-party
 notices in `docs/licenses.md`. Shell-integration scripts are compiled into the binary. The
 desktop file and metainfo are validated (`desktop-file-validate`, `appstreamcli validate`)
-on every package build. `KUKKA_NO_PACKAGE_TEST=1` skips the install tests. Packaging
+on every package build. `KUKKA_NO_PACKAGE_TEST=1` skips the install tests.
+`KUKKA_NO_FLATPAK_LINT=1` skips the `flatpak-builder-lint` runs of the Flatpak build.
+`just install-fast` sets the two variables. Packaging
 metadata lives in `apps/linux/Cargo.toml`, the Flatpak manifest and its generated
 `cargo-sources.json` / `zig-packages.json` in `apps/linux/flatpak/`.
 

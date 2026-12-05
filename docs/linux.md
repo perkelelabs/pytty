@@ -1821,6 +1821,7 @@ Open items for a Flathub (or other public) release. Deferred while the repositor
 private. `flatpak-builder-lint` finds three of them; the check names are in parentheses.
 `apps/linux/flatpak/lint-exceptions.json` excepts these checks, thus the build shows
 only new findings. When you fix an item, remove its checks from that file.
+`just install-fast` does not run the lint, so use `just linux flatpak` to see the findings.
 
 - **App id domain** (`appid-url-not-reachable`): `dev.kukka.Kukka` implies `kukka.dev`,
   which must be reachable and verifiable by Flathub; otherwise the id becomes

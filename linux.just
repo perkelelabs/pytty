@@ -60,6 +60,11 @@ packages: deb rpm flatpak
 [linux]
 install: flatpak install-flatpak
 
+# Install for daily use like `install`, without the Flatpak lint and install test
+[linux]
+install-fast: && install-flatpak
+    KUKKA_NO_PACKAGE_TEST=1 KUKKA_NO_FLATPAK_LINT=1 scripts/ci/linux.sh package flatpak
+
 # Install dist/'s Flatpak bundle for this user, runtime from Flathub
 [linux]
 install-flatpak:

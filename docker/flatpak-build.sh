@@ -4,7 +4,7 @@
 # build/linux/packages/kukka.flatpak and lints the manifest and repo with flatpak-builder-lint.
 # The lint shows only new findings: apps/linux/flatpak/lint-exceptions.json excepts the known
 # ones (docs/linux.md#before-publishing). Findings do not stop the build, because Flathub can
-# add a check at any time.
+# add a check at any time. KUKKA_NO_FLATPAK_LINT=1 skips the lint (`just install-fast`).
 # Runtimes, build state and the repo live in /flatpak (a named volume), never in the repo.
 set -euo pipefail
 
@@ -29,8 +29,10 @@ lint() {
         --command=flatpak-builder-lint org.flatpak.Builder \
         --exceptions --user-exceptions "$exceptions" "$@" || true
 }
-echo "== flatpak-builder-lint manifest"
-lint manifest "$manifest"
-echo "== flatpak-builder-lint repo"
-lint repo "$state/repo"
+if [[ -z "${KUKKA_NO_FLATPAK_LINT:-}" ]]; then
+    echo "== flatpak-builder-lint manifest"
+    lint manifest "$manifest"
+    echo "== flatpak-builder-lint repo"
+    lint repo "$state/repo"
+fi
 ls -la "$out/kukka.flatpak"

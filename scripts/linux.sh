@@ -103,6 +103,7 @@ case "$cmd" in
     package)
         # Native packages into build/linux/packages, then install each into a clean
         # container and screenshot the installed app (KUKKA_NO_PACKAGE_TEST=1 skips that).
+        # KUKKA_NO_FLATPAK_LINT=1 skips the flatpak-builder-lint runs of the Flatpak build.
         # Only a package needs a version: other runs show `dev`, and a commit builds nothing again.
         export KUKKA_GIT_DESCRIBE="${KUKKA_GIT_DESCRIBE-$(git_describe)}"
         for kind in ${1:-rpm deb}; do
@@ -116,7 +117,7 @@ case "$cmd" in
                     # Offline sources follow Cargo.lock, which changes often: refresh first.
                     run docker/flatpak-sources.sh
                     docker run --rm --ulimit core=0 --privileged -v "$ROOT":/src -v kukka-flatpak:/flatpak \
-                        -v kukka-flatpak-system:/var/lib/flatpak -e KUKKA_GIT_DESCRIBE \
+                        -v kukka-flatpak-system:/var/lib/flatpak -e KUKKA_GIT_DESCRIBE -e KUKKA_NO_FLATPAK_LINT \
                         -w /src "$IMAGE" docker/flatpak-build.sh
                     if [[ -z "${KUKKA_NO_PACKAGE_TEST:-}" ]]; then
                         docker run --rm --ulimit core=0 --privileged ${DEVICES[@]+"${DEVICES[@]}"} \

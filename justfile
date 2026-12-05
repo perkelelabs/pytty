@@ -66,6 +66,10 @@ install: macos::install
 [linux]
 install: linux::install
 
+# Install the Flatpak like `install`, without the Flatpak lint and install test (Linux)
+[linux]
+install-fast: linux::install-fast
+
 # Remove kukka from this machine (the Flatpak and the .deb); `force`: also while kukka runs
 [linux]
 uninstall mode="": (linux::uninstall mode)
