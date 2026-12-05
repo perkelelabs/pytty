@@ -215,8 +215,9 @@ impl Workspace {
         self.mark_resumed(pane, usual, &argv);
     }
 
-    /// What `pane` saves for program resume: the record of its program and the command it
-    /// started with, or nothing when `restore.programs` is off.
+    /// What `pane` saves for program resume: the command it started with, also without a
+    /// record (a program left running in the daemon reports after the next launch), and
+    /// the record of its program; nothing when `restore.programs` is off.
     pub(super) fn saved_program(&self, pane: PaneId) -> (Vec<String>, Option<Box<ResumeRecord>>) {
         let Some(p) = self.panes.get(&pane) else {
             return (Vec::new(), None);
@@ -228,10 +229,7 @@ impl Workspace {
             Some(waiting) => Some(waiting.record.clone()),
             None => p.session.resume_record(),
         };
-        match record {
-            Some(record) => (launch_command(&p.launch), Some(Box::new(record))),
-            None => (Vec::new(), None),
-        }
+        (launch_command(&p.launch), record.map(Box::new))
     }
 
     /// The directory where a waiting pane would start its shell.

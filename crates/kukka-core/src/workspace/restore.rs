@@ -84,7 +84,8 @@ pub struct SavedPane {
     /// Per-pane font zoom in points (`None` when at the default size).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f32>,
-    /// The command the pane started with, for `resume` (`restore.programs`).
+    /// The command the pane started with: a program of the pane that reports after the
+    /// next launch starts again through it (`restore.programs`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launch: Vec<String>,
     /// The program that told how to start it again (OSC 7577). Removed from the file at
@@ -525,9 +526,13 @@ impl Workspace {
         };
         let pane = match (pane, saved.resume) {
             (Some(pane), resume) => {
-                // The program runs on: its record too, while its owner runs.
+                // The program runs on: its record too, while its owner runs. The command
+                // it started with is the saved one, whatever the config says now; a file
+                // without one (an older kukka) keeps what the config says.
                 if let Some(state) = self.panes.get_mut(&pane) {
-                    state.launch = saved.launch;
+                    if !saved.launch.is_empty() {
+                        state.launch = saved.launch;
+                    }
                     if let Some(record) = resume {
                         state.session.adopt_resume_record(*record);
                     }

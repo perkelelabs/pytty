@@ -1132,9 +1132,11 @@ it all; a frontend has nothing to call or show.
 - **Save.** `save_session` and `save_on_quit` write, for each saved pane, the record whose
   owner is nearest to the first process of the pane (then the newest) as `resume`, and the
   command the pane started with as `launch` (for the login shell: the shell with `-l` on
-  Unix). `restore.skip` and `restore.programs = "off"` save none.
+  Unix), also without a record: a pane that attaches again keeps it, whatever the config
+  says by then. `restore.skip` and `restore.programs = "off"` save none.
 - **Restore.** `restore_session` first writes `session.toml` again without the records
-  (`forget_programs`), then for each pane whose program does not run on in the daemon:
+  (`forget_programs`; when it cannot, no program starts at this launch), then for each
+  pane whose program does not run on in the daemon:
   nothing when the user differs, kukka is elevated or the reported `cwd` is gone; a start
   at once when `restore.programs = "trusted"` lists `argv[0]` (text equality); else a pane
   without a process (`Session::idle`, `child_pid() == 0`) below the restored contents,
