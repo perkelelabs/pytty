@@ -128,13 +128,13 @@ pub fn open(win: &KukkaWindow, terminal: &TerminalWidget, pane: PaneId) {
     root.add_controller(focus);
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-    keys.connect_key_pressed(move |keys, key, _, _| {
+    keys.connect_key_pressed(move |keys, key, _, state| {
         let modifier = keys
             .current_event()
             .and_then(|event| event.downcast::<gdk::KeyEvent>().ok())
             .is_some_and(|event| event.is_modifier());
         match weak.upgrade() {
-            Some(popup) => popup.key(keys, key, modifier),
+            Some(popup) => popup.key(keys, key, state, modifier),
             None => glib::Propagation::Proceed,
         }
     });
@@ -265,16 +265,17 @@ impl Popup {
         ))
     }
 
-    /// A key pressed in the popup (`keys` has its event); `modifier`: a key such as Shift
-    /// alone.
+    /// A key pressed in the popup (`keys` has its event) with the modifiers `state`;
+    /// `modifier`: a key such as Shift alone.
     fn key(
         self: &Rc<Self>,
         keys: &gtk::EventControllerKey,
         key: gdk::Key,
+        state: gdk::ModifierType,
         modifier: bool,
     ) -> glib::Propagation {
         let composing = self.list.as_ref().is_some_and(|list| list.composing.get());
-        match key_use(key, self.list.is_some(), composing, modifier) {
+        match key_use(key, state, self.list.is_some(), composing, modifier) {
             KeyUse::Pass => return glib::Propagation::Proceed,
             KeyUse::Keep => {}
             KeyUse::Close => close(self),
@@ -382,10 +383,16 @@ enum KeyUse {
     Commit,
 }
 
-/// What `key` does in the list (`list`) or in the popup that says why there is none.
-/// `composing`: the input method of the filter has a pre-edit, and it gets every key (Enter
-/// accepts the text, not the row). `modifier`: a key such as Shift alone.
-fn key_use(key: gdk::Key, list: bool, composing: bool, modifier: bool) -> KeyUse {
+/// What `key` with the modifiers `state` does in the list (`list`) or in the popup that says
+/// why there is none. `composing`: the input method of the filter has a pre-edit, and it gets
+/// every key (Enter accepts the text, not the row). `modifier`: a key such as Shift alone.
+fn key_use(
+    key: gdk::Key,
+    state: gdk::ModifierType,
+    list: bool,
+    composing: bool,
+    modifier: bool,
+) -> KeyUse {
     use gdk::Key;
     if !list {
         return match key {
@@ -399,10 +406,21 @@ fn key_use(key: gdk::Key, list: bool, composing: bool, modifier: bool) -> KeyUse
     if composing {
         return KeyUse::Pass;
     }
+    // With Shift, Ctrl, Alt or Super, Left and Right edit the filter (Shift+Left selects,
+    // Ctrl+Left goes back a word), as on macOS and Windows, and Tab does nothing: it would
+    // take the focus out of the list.
+    let held = state.intersects(
+        gdk::ModifierType::SHIFT_MASK
+            | gdk::ModifierType::CONTROL_MASK
+            | gdk::ModifierType::ALT_MASK
+            | gdk::ModifierType::SUPER_MASK,
+    );
     match key {
         Key::Escape => KeyUse::Close,
         Key::Up | Key::KP_Up => KeyUse::Select(-1),
         Key::Down | Key::KP_Down => KeyUse::Select(1),
+        Key::Left | Key::KP_Left | Key::Right | Key::KP_Right if held => KeyUse::Pass,
+        Key::Tab if held => KeyUse::Keep,
         Key::Tab | Key::Right | Key::KP_Right => KeyUse::Into,
         Key::Left | Key::KP_Left => KeyUse::Up,
         Key::Return | Key::KP_Enter | Key::ISO_Enter => KeyUse::Commit,
@@ -575,7 +593,8 @@ mod tests {
 
     #[test]
     fn keys_of_the_list() {
-        let list = |key| key_use(key, true, false, false);
+        let none = gdk::ModifierType::empty();
+        let list = |key| key_use(key, none, true, false, false);
         assert_eq!(list(gdk::Key::Return), KeyUse::Commit);
         assert_eq!(list(gdk::Key::Escape), KeyUse::Close);
         assert_eq!(list(gdk::Key::Tab), KeyUse::Into);
@@ -586,7 +605,25 @@ mod tests {
     }
 
     #[test]
+    fn with_a_modifier_left_and_right_edit_the_filter() {
+        use gdk::ModifierType as M;
+        let list = |key, state| key_use(key, state, true, false, false);
+        for state in [M::SHIFT_MASK, M::CONTROL_MASK, M::ALT_MASK, M::SUPER_MASK] {
+            for key in [gdk::Key::Left, gdk::Key::Right, gdk::Key::KP_Left] {
+                assert_eq!(list(key, state), KeyUse::Pass, "{key:?} {state:?}");
+            }
+            // Tab would move the focus out of the list.
+            assert_eq!(list(gdk::Key::Tab, state), KeyUse::Keep, "{state:?}");
+        }
+        // Shift+Tab is a key of its own.
+        assert_eq!(list(gdk::Key::ISO_Left_Tab, M::SHIFT_MASK), KeyUse::Keep);
+        // Caps Lock is no modifier.
+        assert_eq!(list(gdk::Key::Left, M::LOCK_MASK), KeyUse::Up);
+    }
+
+    #[test]
     fn the_input_method_gets_every_key_while_it_composes() {
+        let none = gdk::ModifierType::empty();
         for key in [
             gdk::Key::Return,
             gdk::Key::Escape,
@@ -596,13 +633,18 @@ mod tests {
             gdk::Key::Up,
             gdk::Key::Down,
         ] {
-            assert_eq!(key_use(key, true, true, false), KeyUse::Pass, "{key:?}");
+            assert_eq!(
+                key_use(key, none, true, true, false),
+                KeyUse::Pass,
+                "{key:?}"
+            );
         }
     }
 
     #[test]
     fn keys_of_the_reason() {
-        let reason = |key| key_use(key, false, false, false);
+        let none = gdk::ModifierType::empty();
+        let reason = |key| key_use(key, none, false, false, false);
         assert_eq!(reason(gdk::Key::Escape), KeyUse::Close);
         assert_eq!(reason(gdk::Key::Return), KeyUse::Close);
         assert_eq!(reason(gdk::Key::space), KeyUse::Close);
@@ -610,6 +652,10 @@ mod tests {
         assert_eq!(reason(gdk::Key::l), KeyUse::CloseAndPass);
         assert_eq!(reason(gdk::Key::T), KeyUse::CloseAndPass);
         // Shift alone, before a capital letter, keeps the popup.
-        assert_eq!(key_use(gdk::Key::Shift_L, false, false, true), KeyUse::Pass);
+        let shift = gdk::ModifierType::SHIFT_MASK;
+        assert_eq!(
+            key_use(gdk::Key::Shift_L, shift, false, false, true),
+            KeyUse::Pass
+        );
     }
 }

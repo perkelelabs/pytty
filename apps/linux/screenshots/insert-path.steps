@@ -1,14 +1,15 @@
 # Insert Path (`insert_path`) in a pane whose shell reports /tmp/ip (OSC 7): names with a
 # space, a ' and a $, a folder with a space and a name with a tab. The list filters, Right
-# and Tab go into a folder, Left goes up, Enter types the path and Escape closes. The list
-# opens from the right-click menu and the command palette, and a click in a pane closes it
-# and gives that pane the keys. Then the same list in the hotkey window, which must stay
-# (issue 30), and an input method in the filter. Run with COMPOSITOR=x11: xdotool sends
-# real keys. The steps trim the end of a line, so `''` stands before the typed path (an
-# empty word, joined with it). Checks print "insert-path-check <name>: ok|FAIL".
+# and Tab go into a folder, Left goes up (with Shift it edits the filter), Enter types the
+# path and Escape closes. The list opens from the right-click menu and the command palette,
+# and a click in a pane closes it and gives that pane the keys. Then the same list in the
+# hotkey window, which must stay (issue 30), and an input method in the filter. Run with
+# COMPOSITOR=x11: xdotool sends real keys. The steps trim the end of a line, so `''` stands
+# before the typed path (an empty word, joined with it). Checks print
+# "insert-path-check <name>: ok|FAIL".
 exec mkdir -p ~/.config/kukka && printf '[hotkey]\nanimation_ms = 0\nposition = "center"\n' > ~/.config/kukka/config.toml
 do reload_config
-exec mkdir -p '/tmp/ip/sub dir' && cd /tmp/ip && touch "it's" '$HOME' 'a b' 'sub dir/inner file' "$(printf 'tab\there')"
+exec mkdir -p '/tmp/ip/sub dir' && cd /tmp/ip && touch "it's" '$HOME' 'a b' ax 'sub dir/inner file' "$(printf 'tab\there')"
 type PS1='$ '; cd /tmp/ip; printf '\\033]7;file:///tmp/ip\\007'; clear; echo re''ady\n
 expect ready
 #
@@ -41,6 +42,18 @@ dialog-text HOME
 exec xdotool key Return && sleep 0.5
 type \n
 check-text dollar <$HOME>
+#
+# With a modifier, Left and Right edit the filter: Shift+Left selects the b of "ab", and x
+# replaces it. The folder stays.
+type printf '<%s>\\n' ''
+do insert_path
+insert-path modifier-open open
+exec xdotool type --delay 20 ab && sleep 0.3 && xdotool key shift+Left && sleep 0.3 && xdotool type x && sleep 0.5
+expect-insert-path modifier-folder = /tmp/ip
+expect-insert-path modifier-query = ax
+exec xdotool key Return && sleep 0.5
+type \n
+check-text modifier <ax>
 #
 # Tab into the folder, and a path relative to the folder of the shell.
 type printf '<%s>\\n' ''

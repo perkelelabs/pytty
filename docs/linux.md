@@ -630,7 +630,9 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   capture-phase controller on the popup): Up and Down select, Tab or Right go into the
   selected folder and Left goes up (the filter empties), Enter or a double click calls
   `insert_path_commit(pane, directory.join(name))`, Escape closes; Shift+Tab does nothing,
-  so the focus stays. While the input method of the filter has a pre-edit
+  so the focus stays. With Shift, Ctrl, Alt or Super held (the `state` of the key), Left and
+  Right go to the field (Shift+Left selects, Ctrl+Left goes back a word) and Tab does
+  nothing, as on macOS and Windows (`key_use`, unit-tested). While the input method of the filter has a pre-edit
   (`GtkText::preedit-changed` of the field), the popup takes no key: Enter then accepts the
   composition, not a row. Typing on a row goes to the filter. The popup (a group named
   "Insert Path"; the field is named "Filter files and folders") closes, calls
@@ -1987,7 +1989,8 @@ scripts/linux.sh screenshot global-find      # Find in All Panes across two tabs
 COMPOSITOR=x11 scripts/linux.sh screenshot insert-path  # Insert Path in a folder that the
                                              # shell reports (OSC 7): names with a space, a ',
                                              # a $ and a tab; filter, Right and Tab into a
-                                             # folder, Left up, Enter types the quoted path
+                                             # folder, Left up, Shift+Left edits the
+                                             # filter, Enter types the quoted path
                                              # (printf shows one argument), the tab asks
                                              # first, Escape; the right-click menu and the
                                              # command palette open it; a click in this pane

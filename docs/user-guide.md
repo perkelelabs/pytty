@@ -610,14 +610,14 @@ The shell of the pane always ends at logout, as in every terminal.
 **Insert Path** (`⌃⌘I`, elsewhere `Ctrl+Shift+Alt+I`) opens a small list of the files and
 folders of the shell's folder at the cursor. Type to filter the list, and Up and Down select
 a row. Tab or Right goes into the selected folder, and Left goes up to the folder above it:
-in the filter, Left and Right never move the text cursor. On macOS and Windows, with a
-modifier key held (such as Shift), they edit the filter as in any text field. Enter, or a
-double click on a row, types the path of the row at the cursor (a click only selects it),
-quoted for the shell, so that a name with a space, a quote or a `$` reaches the program as
-one argument. The path is relative to the shell's folder when it is in that folder, and
-full otherwise; a name that starts with `-` gets `./` first, so that a program does not
-read it as an option. Insert Path only types: the text at the cursor stays. Escape closes
-the list. Names that start with a dot show when the filter starts with a dot.
+in the filter, Left and Right never move the text cursor. With a modifier key held (such
+as Shift), they edit the filter as in any text field. Enter, or a double click on a row,
+types the path of the row at the cursor (a click only selects it), quoted for the shell,
+so that a name with a space, a quote or a `$` reaches the program as one argument. The
+path is relative to the shell's folder when it is in that folder, and full otherwise; a
+name that starts with `-` gets `./` first, so that a program does not read it as an
+option. Insert Path only types: the text at the cursor stays. Escape closes the list.
+Names that start with a dot show when the filter starts with a dot.
 
 The list needs the folder of the shell, on this machine. When the shell runs on another
 machine (in `ssh`, or a shell that reports another host), it says "Needs a shell on this
