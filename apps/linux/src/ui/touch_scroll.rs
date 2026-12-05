@@ -409,6 +409,48 @@ impl TouchScroll {
     }
 }
 
+/// Pure state machine for two-finger touchpad pinch-to-zoom (`TouchpadPinch` scale events).
+/// Uses the same multiplicative `PINCH_STEP_RATIO` anchor hysteresis as touchscreen pinch so
+/// font-size steps feel consistent across both input devices with zero boundary chatter.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TouchpadPinch {
+    anchor_scale: Option<f64>,
+}
+
+impl TouchpadPinch {
+    pub fn begin(&mut self, scale: f64) {
+        self.anchor_scale = Some(if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        });
+    }
+
+    pub fn update(&mut self, scale: f64) -> i32 {
+        if !scale.is_finite() || scale <= 0.0 {
+            return 0;
+        }
+        let Some(mut anchor) = self.anchor_scale else {
+            return 0;
+        };
+        let mut steps = 0;
+        while steps < MAX_PINCH_STEPS_PER_EVENT && scale >= anchor * PINCH_STEP_RATIO {
+            anchor *= PINCH_STEP_RATIO;
+            steps += 1;
+        }
+        while steps > -MAX_PINCH_STEPS_PER_EVENT && scale <= anchor / PINCH_STEP_RATIO {
+            anchor /= PINCH_STEP_RATIO;
+            steps -= 1;
+        }
+        self.anchor_scale = Some(anchor);
+        steps
+    }
+
+    pub fn end(&mut self) {
+        self.anchor_scale = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,5 +602,23 @@ mod tests {
             TwoFingerUpdate::SwipeDeltaPx(-50.0)
         );
         assert!(t.end_two_finger());
+    }
+
+    #[test]
+    fn touchpad_pinch_emits_font_size_steps_with_hysteresis() {
+        let mut p = TouchpadPinch::default();
+        p.begin(1.0);
+        // Below +20% emits nothing.
+        assert_eq!(p.update(1.15), 0);
+        // Past 1.20 -> +1 step, anchor advances to 1.20.
+        assert_eq!(p.update(1.22), 1);
+        // Pulling back slightly to 1.15 stays silent (hysteresis).
+        assert_eq!(p.update(1.15), 0);
+        // Continuing out to 1.75 (1.20 -> 1.44 -> 1.728) -> +2 steps.
+        assert_eq!(p.update(1.75), 2);
+        // Pinching back to 1.18 (1.728 -> 1.44 -> 1.20) -> -2 steps.
+        assert_eq!(p.update(1.18), -2);
+        p.end();
+        assert_eq!(p.update(2.0), 0);
     }
 }

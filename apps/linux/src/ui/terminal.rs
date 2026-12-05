@@ -22,7 +22,7 @@ use kukka_core::{
 
 use super::app::{KukkaApplication, with_ws};
 use super::render::PaneRenderer;
-use super::touch_scroll::{TouchEnd, TouchScroll, TouchUpdate, TwoFingerUpdate};
+use super::touch_scroll::{TouchEnd, TouchScroll, TouchUpdate, TouchpadPinch, TwoFingerUpdate};
 use super::{keys, menus};
 use crate::a11y_text::{self, Granularity};
 
@@ -108,6 +108,8 @@ mod imp {
         pub touch_points: RefCell<Vec<(gdk::EventSequence, (f64, f64))>>,
         /// Direct touchscreen scrolling / tap / horizontal swipe / pinch-zoom state machine.
         pub touch_scroll: Cell<TouchScroll>,
+        /// Two-finger touchpad pinch-to-zoom state machine.
+        pub touchpad_pinch: Cell<TouchpadPinch>,
         pub context_menu: RefCell<Option<gtk::PopoverMenu>>,
         pub scale_handler: RefCell<Option<(gdk::Surface, glib::SignalHandlerId)>>,
         /// Screen text, caret and selection as last reported to assistive technologies
@@ -226,6 +228,7 @@ mod imp {
             }
             self.touch_points.borrow_mut().clear();
             self.touch_scroll.set(TouchScroll::default());
+            self.touchpad_pinch.set(TouchpadPinch::default());
             // Drop the displayed texture so hidden tabs release their dmabuf buffers
             // immediately instead of holding tens of MiB per hidden tab.
             self.texture.replace(None);
@@ -1339,6 +1342,9 @@ impl TerminalWidget {
         ) {
             return self.on_touch(event);
         }
+        if event.event_type() == gdk::EventType::TouchpadPinch {
+            return self.on_touchpad_pinch(event);
+        }
         let imp = self.imp();
         let button = || {
             event
@@ -1470,18 +1476,7 @@ impl TerminalWidget {
                     match outcome {
                         TwoFingerUpdate::None => {}
                         TwoFingerUpdate::PinchSteps(steps) => {
-                            if let Some(win) =
-                                self.root().and_downcast::<super::window::KukkaWindow>()
-                            {
-                                let action = if steps > 0 {
-                                    "increase_font_size"
-                                } else {
-                                    "decrease_font_size"
-                                };
-                                for _ in 0..steps.unsigned_abs() {
-                                    win.perform(action, Some(pane));
-                                }
-                            }
+                            self.apply_font_zoom_steps(pane, steps);
                         }
                         TwoFingerUpdate::SwipeStartPx(offset_px) => {
                             if let Some(win) =
@@ -1593,6 +1588,56 @@ impl TerminalWidget {
                 glib::Propagation::Stop
             }
             _ => glib::Propagation::Proceed,
+        }
+    }
+
+    /// Two-finger touchpad pinch-to-zoom font sizing (`zwp_pointer_gesture_pinch_v1`).
+    /// Leaves 3+ finger compositor gestures untouched.
+    fn on_touchpad_pinch(&self, event: &gdk::Event) -> glib::Propagation {
+        let (Some(pane), Some(pinch_event)) =
+            (self.pane(), event.downcast_ref::<gdk::TouchpadEvent>())
+        else {
+            return glib::Propagation::Proceed;
+        };
+        if pinch_event.n_fingers() != 2 {
+            return glib::Propagation::Proceed;
+        }
+        let imp = self.imp();
+        let mut pinch = imp.touchpad_pinch.get();
+        match pinch_event.gesture_phase() {
+            gdk::TouchpadGesturePhase::Begin => {
+                pinch.begin(pinch_event.pinch_scale());
+                imp.touchpad_pinch.set(pinch);
+            }
+            gdk::TouchpadGesturePhase::Update => {
+                let steps = pinch.update(pinch_event.pinch_scale());
+                imp.touchpad_pinch.set(pinch);
+                if steps != 0 {
+                    self.apply_font_zoom_steps(pane, steps);
+                }
+            }
+            gdk::TouchpadGesturePhase::End | gdk::TouchpadGesturePhase::Cancel => {
+                pinch.end();
+                imp.touchpad_pinch.set(pinch);
+            }
+            _ => return glib::Propagation::Proceed,
+        }
+        glib::Propagation::Stop
+    }
+
+    fn apply_font_zoom_steps(&self, pane: PaneId, steps: i32) {
+        if steps == 0 {
+            return;
+        }
+        if let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>() {
+            let action = if steps > 0 {
+                "increase_font_size"
+            } else {
+                "decrease_font_size"
+            };
+            for _ in 0..steps.unsigned_abs() {
+                win.perform(action, Some(pane));
+            }
         }
     }
 
