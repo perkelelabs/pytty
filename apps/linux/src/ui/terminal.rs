@@ -899,6 +899,9 @@ impl TerminalWidget {
             }
         }
         self.update_blink(&session);
+        if changed && session.needs_render() && self.is_mapped() {
+            self.queue_frame();
+        }
     }
 
     /// Resizes if needed, fills the frame and renders it; returns whether content changed

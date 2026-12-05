@@ -777,22 +777,30 @@ impl Shared {
         }
     }
 
-    fn notify(&self) {
-        if !self.wakeup_pending.swap(true, Ordering::AcqRel)
-            && let Some(wakeup) = &*self.wakeup.read()
-        {
+    fn fire_wakeup(&self) {
+        if let Some(wakeup) = &*self.wakeup.read() {
             self.wakeups.fetch_add(1, Ordering::Relaxed);
             wakeup();
         }
     }
 
+    /// Wake the frontend for queued events, coalesced until [`Session::poll_events`].
+    fn notify(&self) {
+        if !self.wakeup_pending.swap(true, Ordering::AcqRel) {
+            self.fire_wakeup();
+        }
+    }
+
     /// Something visible changed: render again, and tell the frontend unless it was told
-    /// since its last frame. (`fill_frame` clears the flags in the same order before it
-    /// looks: a change either makes that frame or wakes the frontend again.)
+    /// since its last frame. Uses its own coalescing flag (`dirty_notified`) independent of
+    /// `wakeup_pending`, so an event wakeup whose render pass already saw `render_dirty == false`
+    /// cannot swallow the wakeup for subsequent output and leave `dirty_notified` stuck true.
+    /// (`fill_frame` clears the flags in the same order before it looks: a change either makes
+    /// that frame or wakes the frontend again.)
     fn mark_dirty(&self) {
         self.render_dirty.store(true, Ordering::SeqCst);
         if !self.dirty_notified.swap(true, Ordering::SeqCst) {
-            self.notify();
+            self.fire_wakeup();
         }
     }
 
@@ -2675,8 +2683,8 @@ impl Session {
         let pane = self.shared.pane_id();
         let _phase = diagnostics::enter_ui_phase(Op::SessionFillFrame, pane);
         let frame_start = Instant::now();
-        self.shared.wakeup_pending.store(false, Ordering::Release);
-        // In this order, the reverse of `mark_dirty`'s (see there).
+        // In this order, the same as `mark_dirty`'s (see there). `wakeup_pending` belongs to
+        // queued events (`poll_events`), not frame rendering.
         self.shared.render_dirty.store(false, Ordering::SeqCst);
         self.shared.dirty_notified.store(false, Ordering::SeqCst);
         let (focused, cursor_blink_on, hover, preedit) = {
@@ -3510,6 +3518,35 @@ mod tests {
         *shared.wakeup.write() = None;
         shared.notify();
         assert_eq!(count.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn dirty_wakeup_is_not_swallowed_by_a_pending_event_wakeup() {
+        let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let wakeup: Wakeup = Arc::new({
+            let count = count.clone();
+            move || {
+                count.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        let shared = Shared::new(Vt::new(10, 2).unwrap(), Some(wakeup));
+        // An event (e.g. OSC status/title) wakes the frontend before render_dirty is set.
+        shared.push_events([Event::Bell]);
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+        // Output marks the frame dirty before poll_events clears wakeup_pending: must still wake
+        // the frontend so dirty_notified cannot get stuck true with no pending render.
+        shared.mark_dirty();
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        // Subsequent dirty marks stay coalesced until fill_frame clears dirty_notified.
+        shared.mark_dirty();
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        // Clearing wakeup_pending (poll_events) does not clear dirty_notified, and clearing
+        // render_dirty + dirty_notified (fill_frame) re-arms render wakeups.
+        shared.wakeup_pending.store(false, Ordering::Release);
+        shared.render_dirty.store(false, Ordering::SeqCst);
+        shared.dirty_notified.store(false, Ordering::SeqCst);
+        shared.mark_dirty();
+        assert_eq!(count.load(Ordering::SeqCst), 3);
     }
 
     #[test]
