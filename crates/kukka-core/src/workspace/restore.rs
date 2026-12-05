@@ -3,6 +3,7 @@
 //! versioned with it), and optionally each terminal's screen and scrollback as an engine
 //! snapshot next to it.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -21,6 +22,25 @@ const STATE_FILE: &str = "session.toml";
 const VERSION: u32 = 1;
 const SNAPSHOT_PREFIX: &str = "pane-";
 const SNAPSHOT_SUFFIX: &str = ".snapshot";
+
+/// Pre-collected per-pane data produced in parallel before writing `session.toml`.
+#[derive(Default)]
+struct PreparedPane {
+    skipped: bool,
+    cwd: Option<PathBuf>,
+    process: Option<String>,
+    snapshot: Option<Vec<u8>>,
+}
+
+fn collect_node_panes(node: &Node, out: &mut Vec<PaneId>) {
+    match node {
+        Node::Pane(pane) => out.push(*pane),
+        Node::Split { first, second, .. } => {
+            collect_node_panes(first, out);
+            collect_node_panes(second, out);
+        }
+    }
+}
 
 /// The saved workspace, as `session.toml` holds it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -219,12 +239,20 @@ impl Workspace {
     fn save(&self, dir: &Path, saving: Saving) -> io::Result<()> {
         // Private: the snapshots hold scrollback, which can contain secrets.
         crate::config::create_private_dir(dir)?;
-        let mut snapshots = Vec::new();
-        let mut windows: Vec<SavedWindow> = self
+        let saved_windows: Vec<&Window> = self
             .windows
             .iter()
             .filter(|window| self.is_saved(window))
-            .filter_map(|window| self.save_window(window, saving, &mut snapshots))
+            .collect();
+        let panes: Vec<PaneId> = saved_windows
+            .iter()
+            .flat_map(|window| self.collect_window_panes(window))
+            .collect();
+        let mut prepared = self.prepare_panes(&panes, saving);
+        let mut snapshots = Vec::new();
+        let mut windows: Vec<SavedWindow> = saved_windows
+            .into_iter()
+            .filter_map(|window| self.save_window(window, &mut prepared, &mut snapshots))
             .collect();
         if windows.is_empty()
             && let Some(closed) = &self.closed_window
@@ -307,8 +335,10 @@ impl Workspace {
         };
         let closed = (restore.enabled && self.platform != Platform::MacOs)
             .then(|| {
+                let panes = self.collect_window_panes(closing);
+                let mut prepared = self.prepare_panes(&panes, saving);
                 let mut snapshots = Vec::new();
-                let window = self.save_window(closing, saving, &mut snapshots)?;
+                let window = self.save_window(closing, &mut prepared, &mut snapshots)?;
                 Some(ClosedWindow { window, snapshots })
             })
             .flatten();
@@ -354,13 +384,90 @@ impl Workspace {
         Ok(())
     }
 
+    fn collect_window_panes(&self, window: &Window) -> Vec<PaneId> {
+        let mut panes = Vec::new();
+        for tab in window.layout.manual_tabs() {
+            if self.is_tmux_tab(tab.id()) {
+                continue;
+            }
+            collect_node_panes(tab.root(), &mut panes);
+        }
+        if let Some(pin) = window.layout.pinned() {
+            collect_node_panes(&pin.root, &mut panes);
+        }
+        panes
+    }
+
+    /// Collect working directories, daemon detaches, and terminal snapshots across `panes`
+    /// in parallel so quitting a workspace with many panes does not serialize per-pane
+    /// snapshots and daemon RPCs.
+    fn prepare_panes(&self, panes: &[PaneId], saving: Saving) -> HashMap<PaneId, PreparedPane> {
+        const MAX_WORKERS: usize = 8;
+        if panes.len() <= 1 {
+            return panes
+                .iter()
+                .map(|&pane| (pane, self.prepare_one_pane(pane, saving)))
+                .collect();
+        }
+        let workers = panes.len().min(MAX_WORKERS);
+        let chunk_size = panes.len().div_ceil(workers);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = panes
+                .chunks(chunk_size)
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|&pane| (pane, self.prepare_one_pane(pane, saving)))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            let mut out = HashMap::with_capacity(panes.len());
+            for handle in handles {
+                if let Ok(results) = handle.join() {
+                    out.extend(results);
+                }
+            }
+            out
+        })
+    }
+
+    fn prepare_one_pane(&self, pane: PaneId, saving: Saving) -> PreparedPane {
+        if self.skipped_on_save(pane) {
+            return PreparedPane {
+                skipped: true,
+                cwd: None,
+                process: None,
+                snapshot: None,
+            };
+        }
+        let Some(session) = self.panes.get(&pane).map(|p| &p.session) else {
+            return PreparedPane::default();
+        };
+        // Before the program is let go: its directory is asked of the terminal.
+        let cwd = session.working_directory();
+        let (process, snapshot) = if saving.processes {
+            let (id, snap) = session.detach_with_snapshot(saving.contents);
+            (id.map(|id| id.to_string()), snap)
+        } else {
+            let snap = saving.contents.then(|| session.snapshot()).flatten();
+            (None, snap)
+        };
+        PreparedPane {
+            skipped: false,
+            cwd,
+            process,
+            snapshot,
+        }
+    }
+
     fn save_window(
         &self,
         window: &Window,
-        saving: Saving,
+        prepared: &mut HashMap<PaneId, PreparedPane>,
         snapshots: &mut Vec<(String, Vec<u8>)>,
     ) -> Option<SavedWindow> {
-        let keep = |pane| !self.skipped_on_save(pane);
         let active = window.layout.tabs().get(window.layout.active_index())?.id();
         let mut tabs = Vec::new();
         let mut active_tab = 0;
@@ -372,12 +479,16 @@ impl Workspace {
             if self.is_tmux_tab(tab.id()) {
                 continue;
             }
-            let Some(root) = tab.root().clone().retain_panes(&keep) else {
+            let Some(root) = tab
+                .root()
+                .clone()
+                .retain_panes(&|pane| prepared.get(&pane).is_none_or(|p| !p.skipped))
+            else {
                 continue;
             };
             let mut nodes = Vec::new();
             save_tree(&root, &mut nodes, &mut |pane| {
-                self.save_pane(pane, tab.focused() == pane, saving, snapshots)
+                self.save_pane(pane, tab.focused() == pane, prepared, snapshots)
             });
             tabs.push(SavedTab {
                 title: tab.title.clone(),
@@ -387,11 +498,14 @@ impl Workspace {
         }
         let mut pinned = None;
         if let Some(pin) = window.layout.pinned()
-            && let Some(root) = pin.root.clone().retain_panes(&keep)
+            && let Some(root) = pin
+                .root
+                .clone()
+                .retain_panes(&|pane| prepared.get(&pane).is_none_or(|p| !p.skipped))
         {
             let mut nodes = Vec::new();
             let mut save_pane =
-                |pane| self.save_pane(pane, pin.selected == pane, saving, snapshots);
+                |pane| self.save_pane(pane, pin.selected == pane, prepared, snapshots);
             if tabs.is_empty() {
                 // As when closing the last tab, the surviving pinned group becomes a tab.
                 save_tree(&root, &mut nodes, &mut save_pane);
@@ -402,7 +516,7 @@ impl Workspace {
                 });
             } else {
                 let pane = match &root {
-                    Node::Pane(pane) => self.save_pane_state(*pane, saving, snapshots),
+                    Node::Pane(pane) => self.save_pane_state(*pane, prepared, snapshots),
                     Node::Split { .. } => {
                         save_tree(&root, &mut nodes, &mut save_pane);
                         SavedPane::default()
@@ -436,48 +550,35 @@ impl Workspace {
         &self,
         pane: PaneId,
         focused: bool,
-        saving: Saving,
+        prepared: &mut HashMap<PaneId, PreparedPane>,
         snapshots: &mut Vec<(String, Vec<u8>)>,
     ) -> SavedNode {
         SavedNode::Pane {
             focused,
-            pane: self.save_pane_state(pane, saving, snapshots),
+            pane: self.save_pane_state(pane, prepared, snapshots),
         }
     }
 
-    /// A pane's directory and profile, with `saving.contents` the name of its snapshot,
-    /// which is added to `snapshots`, and with `saving.processes` the daemon session its
-    /// program is left running in from here on.
+    /// A pane's directory and profile, with its pre-collected snapshot and detached daemon
+    /// session id from [`Workspace::prepare_panes`].
     fn save_pane_state(
         &self,
         pane: PaneId,
-        saving: Saving,
+        prepared: &mut HashMap<PaneId, PreparedPane>,
         snapshots: &mut Vec<(String, Vec<u8>)>,
     ) -> SavedPane {
         let state = self.panes.get(&pane);
-        let session = state.map(|p| &p.session);
-        // Before the program is let go: its directory is asked of the terminal.
-        let cwd = session.and_then(|s| s.working_directory());
-        let process = saving
-            .processes
-            .then(|| session?.detach())
-            .flatten()
-            .map(|id| id.to_string());
-        // After it: with everything the program wrote up to there.
-        let contents = saving
-            .contents
-            .then(|| session?.snapshot())
-            .flatten()
-            .map(|bytes| {
-                let name = format!("{SNAPSHOT_PREFIX}{}{SNAPSHOT_SUFFIX}", snapshots.len());
-                snapshots.push((name.clone(), bytes));
-                name
-            });
+        let ready = prepared.remove(&pane).unwrap_or_default();
+        let contents = ready.snapshot.map(|bytes| {
+            let name = format!("{SNAPSHOT_PREFIX}{}{SNAPSHOT_SUFFIX}", snapshots.len());
+            snapshots.push((name.clone(), bytes));
+            name
+        });
         SavedPane {
-            cwd,
+            cwd: ready.cwd,
             profile: state.and_then(|p| p.profile.clone()),
             contents,
-            process,
+            process: ready.process,
             font_size: state.and_then(|p| p.font_size),
         }
     }

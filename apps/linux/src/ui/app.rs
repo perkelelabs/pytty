@@ -153,6 +153,14 @@ mod imp {
 
         fn shutdown(&self) {
             crate::ui::watchdog::stop();
+            // Hide windows and flush the display before saving/detaching sessions so
+            // closing the app feels instantaneous even with many panes.
+            for win in self.obj().kukka_windows() {
+                win.set_visible(false);
+            }
+            if let Some(display) = gdk::Display::default() {
+                display.flush();
+            }
             // A quit while the first windows wait for the extension keeps the saved session.
             if !gnome_extension::waiting() {
                 self.obj().save_session();
@@ -431,6 +439,7 @@ impl KukkaApplication {
     fn notified(&self, what: Notify) {
         if let Notify::Pane(pane) = what
             && let Some(term) = self.terminal(pane)
+            && term.is_mapped()
         {
             term.queue_frame();
         }

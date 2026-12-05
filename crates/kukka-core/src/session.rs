@@ -2497,9 +2497,20 @@ impl Session {
     /// `None` when the program does not run in one or the daemon did not take it (it is
     /// then hung up as usual).
     pub fn detach(&self) -> Option<kukka_pty::SessionId> {
-        let id = self.daemon_session()?;
+        self.detach_with_snapshot(false).0
+    }
+
+    /// Like [`Session::detach`], and when `keep_snapshot` is true also returns the terminal
+    /// snapshot that was sent to the daemon so session saving does not encode it a second time.
+    pub(crate) fn detach_with_snapshot(
+        &self,
+        keep_snapshot: bool,
+    ) -> (Option<kukka_pty::SessionId>, Option<Vec<u8>>) {
+        let Some(id) = self.daemon_session() else {
+            return (None, keep_snapshot.then(|| self.snapshot()).flatten());
+        };
         let Program::Pty { child, .. } = &self.program else {
-            return None;
+            return (None, keep_snapshot.then(|| self.snapshot()).flatten());
         };
         // The reader parses what it has read and stops; what the program writes from here
         // on stays in the terminal for the daemon.
@@ -2507,11 +2518,13 @@ impl Session {
         self.shared.wait_reader_done(DETACH_READ_TIMEOUT);
         *self.shared.wakeup.write() = None;
         self.shared.triggers.stop();
-        match child.detach(self.snapshot()) {
-            Ok(()) => Some(id),
+        let snapshot = self.snapshot();
+        let kept = keep_snapshot.then(|| snapshot.clone()).flatten();
+        match child.detach(snapshot) {
+            Ok(()) => (Some(id), kept),
             Err(err) => {
                 log::warn!("session {id} could not be left running ({err}); it ends with the app");
-                None
+                (None, kept)
             }
         }
     }
