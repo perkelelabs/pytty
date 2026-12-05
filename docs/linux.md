@@ -1946,7 +1946,8 @@ flatpak override --user --unset-env=KUKKA_LOG dev.kukka.Kukka
 
 ```
 scripts/linux.sh test                        # unit tests (workspace) + desktop-file-validate
-just linux test-as-user                      # program resume tests as a user (they skip as root)
+just linux test-as-user                      # program resume tests as a user (they skip as root);
+                                             # a test that skips shows its `skipped:` line
 scripts/linux.sh screenshot tour             # acceptance tour -> build/linux/tour-*.png
 scripts/linux.sh screenshot splits           # second tab split three ways, left pane focused
 scripts/linux.sh screenshot pinned           # pin_pane through tabs, focus, zoom, swap, unpin; `panes` prints each step

@@ -88,14 +88,15 @@ case "$cmd" in
     test-as-user)
         # Tests that skip as root (the program resume reports): built as root, run as a
         # user of their own; only test executables, never a binary that they need. By
-        # default the program resume tests of kukka-core.
+        # default the program resume tests of kukka-core. A test that skips passes, so
+        # --show-output shows its "skipped:" line below the name of the test.
         [[ $# -gt 0 ]] || set -- -p kukka-core --test program_resume
         run bash -c 'set -euo pipefail
             id kukka-test >/dev/null 2>&1 || useradd -m kukka-test
             cargo test --no-run --message-format=json "$@" \
                 | sed -n "/\"profile\":{[^}]*\"test\":true/s/.*\"executable\":\"\([^\"]*\)\".*/\1/p" \
                 | while read -r test; do
-                    runuser -u kukka-test -- env HOME=/home/kukka-test "$test" </dev/null
+                    runuser -u kukka-test -- env HOME=/home/kukka-test "$test" --show-output </dev/null
                 done' _ "$@" ;;
     shell) run bash ;;
     flatpak-sources) run docker/flatpak-sources.sh ;;
