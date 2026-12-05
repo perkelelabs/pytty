@@ -182,7 +182,8 @@ impl Records {
     }
 
     /// Forget the records whose owner ended more than [`GRACE`] before `now`; one that
-    /// ends now is noted. `start_of` tells when a process started
+    /// ends now is noted, and forgiven when its owner is seen again (a lookup that
+    /// failed for a moment). `start_of` tells when a process started
     /// ([`kukka_pty::PtyMaster::process_start`]). A record whose owner was not checked
     /// stays until `clear`.
     pub(crate) fn check_owners(
@@ -200,6 +201,7 @@ impl Records {
                 Err(_) => false,
             };
             if !gone {
+                record.gone_at = None;
                 return true;
             }
             let since = *record.gone_at.get_or_insert(now);
@@ -406,6 +408,21 @@ mod tests {
         records.check_owners(start, start_of);
         assert_eq!(pids(&records), [7, 8], "within the grace");
         records.check_owners(start + GRACE + Duration::from_millis(1), start_of);
+        assert!(records.is_empty());
+    }
+
+    #[test]
+    fn an_owner_seen_again_is_not_gone() {
+        let mut records = Records::new(Some(TOKEN.into()));
+        records.report(&argv(7, NOW, &["vim"]), NOW, |_| owner(5, 1), no_cwd);
+        let start = Instant::now();
+        // Two lookups that fail for a moment, more than the grace apart.
+        let later = start + GRACE * 2;
+        records.check_owners(start, |_| Ok(None));
+        records.check_owners(start + Duration::from_millis(1), |_| Ok(Some(5)));
+        records.check_owners(later, |_| Ok(None));
+        assert_eq!(pids(&records), [7]);
+        records.check_owners(later + GRACE + Duration::from_millis(1), |_| Ok(None));
         assert!(records.is_empty());
     }
 
