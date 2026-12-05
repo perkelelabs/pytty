@@ -1,0 +1,162 @@
+# The menu bar (`window.menu_bar`, ui/menu_bar.rs). A tap of Alt shows it over the top row
+# with its first menu open, and the terminal keeps its size: a program gets no SIGWINCH.
+# Escape, a second tap and a click on the terminal hide it again, and the pane gets the
+# keys. Alt+b, Alt+click and F10 do what they did before the bar. View > Menu Bar gives the
+# bar a row of its own (`always`); F10 then opens File. Run with COMPOSITOR=x11,
+# COMPOSITOR=gnome or `just linux screenshot-gnome46 menu-bar`: docker/input.sh sends real
+# keys and clicks. Checks print "menu-bar-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[profiles.home]\n\n[profiles.my_work]\n' > ~/.config/kukka/config.toml
+do reload_config
+type PS1='$ '; clear; echo re''ady\n
+expect ready
+exec /src/docker/quick-frame.sh --activate
+menu-bar start hidden
+top-bars start 30
+action-state setting-alt menu-bar = false
+action-state scheme-in-use dark-scheme = 'kukka-dark'
+# Import Settings is not on Linux: there is nothing to import.
+menu-bar-items file File = New Window|New Tab|New Tab at Start|-|Split Right|Split Down|Split Left|Split Up|-|Close Pane|Close Tab|Close Window|-|Reset Terminal|-|Quit|Quit and End Programs
+menu-bar-items edit Edit = Copy|Copy Last Command and Output|Paste|Paste Escaped|Insert Path|Paste Selection|Select All|Select Output of Last Command|Open Link|-|Find|-|Broadcast Input|-|Clear Scrollback|-|Settings|Open Configuration|Reload Configuration
+menu-bar-items broadcast Edit > Broadcast Input = On|-|All Panes in Tab|Also Other Tabs of Window|Also Pinned Panes|All Panes in Window|All Panes in All Windows|-|This Pane|Only From This Pane|-|Off
+menu-bar-items view View = Menu Bar|-|Copy Mode|Show Timestamps|-|Zoom Pane|Show Pane in All Tabs|Equalize Panes|Resize Pane|-|Make Text Bigger|Make Text Smaller|Make Text Normal Size|Color Scheme|-|Scroll|-|Toggle Full Screen
+menu-bar-items profiles Profiles = home|my__work|-|New Window with Profile|-|Manage Profiles…
+menu-bar-items new-window-profiles Profiles > New Window with Profile = home|my__work
+menu-bar-items window Window = Previous Tab|Next Tab|Move Tab Left|Move Tab Right|Select Tab|Activity|-|Previous Pane|Next Pane|Focus Pane Up|Focus Pane Down|Focus Pane Left|Focus Pane Right|-|Hotkey Window
+menu-bar-items help Help = Keyboard Shortcuts|Command Palette|-|About kukka
+main-menu-items main-menu = New Window|New Tab|New Window with Profile|New Tab with Profile|-|Split Right|Split Down|Zoom Pane|Show Pane in All Tabs|-|Find|Find in All Panes|Activity|Command Palette|Toggle Full Screen|Menu Bar|-|Settings|Keyboard Shortcuts|_About kukka|-|Quit|Quit and End Programs
+# A program in the pane notes each resize while the bar shows and hides.
+type sh -c 'trap "echo resize >> /tmp/resizes" WINCH; while [ ! -e /tmp/stop ]; do sleep 0.1; done'\n
+exec sleep 0.5
+exec /src/docker/input.sh key Alt_L
+menu-bar tap overlay File
+top-bars tap-no-row 30
+exec sleep 0.5; /src/docker/quick-frame.sh --shot "$XDG_RUNTIME_DIR/shot.png" && cp "$XDG_RUNTIME_DIR/shot.png" /src/build/linux/menu-bar-file.png
+exec /src/docker/input.sh key Right
+menu-bar right overlay Edit
+exec /src/docker/input.sh key Escape
+menu-bar escape hidden
+exec /src/docker/input.sh key Alt_L
+menu-bar tap-again overlay File
+exec /src/docker/input.sh key Alt_L
+menu-bar second-tap hidden
+exec /src/docker/input.sh key Alt_L
+menu-bar tap-before-click overlay File
+exec /src/docker/input.sh click 300 300
+menu-bar click hidden
+# Alt+click (on X11 openbox takes it to move the window: the pointer leaves the window).
+exec /src/docker/input.sh down Alt_L; /src/docker/input.sh click 300 300; /src/docker/input.sh up Alt_L
+menu-bar alt-click hidden
+# The pointer away from the window: over an open menu it would select the item under it.
+exec /src/docker/quick-frame.sh --pointer 1590 990
+exec touch /tmp/stop; sleep 0.5; if [ -e /tmp/resizes ]; then echo "menu-bar-check no-resize: FAIL ($(wc -l < /tmp/resizes) resizes)"; else echo "menu-bar-check no-resize: ok"; fi
+# Alt+b goes to the shell: the cursor goes back one word.
+type clear\n
+type echo abc def
+exec /src/docker/input.sh key Alt_L+b
+type X\n
+check-text alt-b abc Xdef
+menu-bar alt-b-no-bar hidden
+# F10 opens the main menu while the bar is hidden.
+exec /src/docker/input.sh key F10
+main-menu f10 open
+menu-bar f10-no-bar hidden
+exec sleep 0.5; /src/docker/quick-frame.sh --shot "$XDG_RUNTIME_DIR/shot.png" && cp "$XDG_RUNTIME_DIR/shot.png" /src/build/linux/menu-bar-main-menu.png
+exec /src/docker/input.sh key Escape
+main-menu f10-closed closed
+# The bar gives the focus back to where it was: the find field.
+find abc
+focus find-before find
+exec /src/docker/input.sh key Alt_L
+menu-bar find-tap overlay File
+exec /src/docker/input.sh key Escape
+menu-bar find-escape hidden
+focus find-after find
+find-close
+focus find-closed pane
+# Help > Command Palette, then Escape: the keys go to the pane again.
+exec /src/docker/input.sh key Alt_L
+menu-bar palette-tap overlay File
+exec /src/docker/input.sh key Left
+menu-bar palette-help overlay Help
+exec /src/docker/input.sh key Down
+exec /src/docker/input.sh key Return
+expect-dialog palette-open = Split Right
+menu-bar palette-no-bar hidden
+# No bar over a dialog.
+exec /src/docker/input.sh key Alt_L
+menu-bar palette-tap-no-bar hidden
+exec /src/docker/input.sh key Escape
+expect-dialog palette-closed != Split Right
+focus palette-closed-focus pane
+exec /src/docker/input.sh key x y z
+check-text palette-keys-to-pane xyz
+exec /src/docker/input.sh key Control_L+u
+# A second tap closes the bar also from a submenu: View > Scroll.
+exec /src/docker/input.sh key Alt_L
+menu-bar submenu-tap overlay File
+exec /src/docker/input.sh key Right
+menu-bar submenu-edit overlay Edit
+exec /src/docker/input.sh key Right
+menu-bar submenu-view overlay View
+exec /src/docker/input.sh key Up
+exec /src/docker/input.sh key Up
+exec /src/docker/input.sh key Right
+menu-bar submenu-open overlay View > Scroll
+exec /src/docker/input.sh key Alt_L
+menu-bar submenu-second-tap hidden
+focus submenu-closed pane
+# No bar over the tab overview.
+gaction win.tab-overview
+exec sleep 1; /src/docker/input.sh key Alt_L
+menu-bar overview-tap hidden
+exec /src/docker/input.sh key Escape; sleep 1
+# View > Menu Bar with the keys: the first item of View.
+exec /src/docker/input.sh key Alt_L
+menu-bar tap-view overlay File
+exec /src/docker/input.sh key Right
+menu-bar edit overlay Edit
+exec /src/docker/input.sh key Right
+menu-bar view overlay View
+exec /src/docker/input.sh key Return
+menu-bar always row
+action-state setting-always menu-bar = true
+exec grep -q '^menu_bar = "always"' ~/.config/kukka/config.toml && echo "menu-bar-check written: ok" || echo "menu-bar-check written: FAIL"
+top-bars always-row >30
+type clear; echo typed''-after-item\n
+check-text keys-after-item typed-after-item
+exec sleep 0.5; /src/docker/quick-frame.sh --shot "$XDG_RUNTIME_DIR/shot.png" && cp "$XDG_RUNTIME_DIR/shot.png" /src/build/linux/menu-bar-always.png
+exec /src/docker/input.sh key F10
+menu-bar f10-always row File
+main-menu f10-always-no-main-menu closed
+exec /src/docker/input.sh key Escape
+menu-bar escape-always row
+exec /src/docker/input.sh key Alt_L
+menu-bar tap-always row File
+exec /src/docker/input.sh key Alt_L
+menu-bar second-tap-always row
+# View > Color Scheme: the scheme in use has the mark. Up goes round to the last items.
+# Each key waits for its menu: a key that comes before the compositor shows the menu is lost,
+# and a second Right at once after the first closed the bar in one GNOME 50 run.
+exec /src/docker/input.sh key Alt_L
+menu-bar tap-schemes row File
+exec /src/docker/input.sh key Right
+menu-bar schemes-edit row Edit
+exec /src/docker/input.sh key Right
+menu-bar schemes-view row View
+exec /src/docker/input.sh key Up Up Up Return
+menu-bar schemes row View > Color Scheme
+exec sleep 0.5; /src/docker/quick-frame.sh --shot "$XDG_RUNTIME_DIR/shot.png" && cp "$XDG_RUNTIME_DIR/shot.png" /src/build/linux/menu-bar-schemes.png
+exec /src/docker/input.sh key Escape
+menu-bar schemes-closed row
+# Back to `alt` with the item of the main menu.
+menu-activate Menu Bar
+menu-bar alt-again hidden
+top-bars alt-again 30
+action-state setting-alt-again menu-bar = false
+# The row of the Settings window shows the setting and writes it.
+do preferences
+prefs appearance
+prefs-combo settings-row Menu bar=[With the Alt key]|Always
+prefs-choose Menu bar=Always
+menu-bar settings-always row
+prefs-close

@@ -100,6 +100,10 @@ step_screenshots() {
       monitor-switch) vars=(COMPOSITOR=gnome "KUKKA_MONITORS=1600x1000 1280x800 1600x1200") ;;
       gnome-harness) vars=(COMPOSITOR=gnome "KUKKA_MONITORS=3200x2000 1500x900 800x1280") ;;
       hotkey) vars=(COMPOSITOR=x11 KUKKA_DESKTOP=GNOME) ;;
+      # docker/input.sh has real keys and clicks on these two.
+      menu-bar)
+        vars=(COMPOSITOR=gnome)
+        again=(COMPOSITOR=x11) ;;
       extension-gnome | extension-animation | extension-screen | hotkey-size-gnome | hotkey-size-screens) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on) ;;
       # It needs the files of an older extension (its header says how to run it).
       extension-two) continue ;;
