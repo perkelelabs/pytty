@@ -75,7 +75,9 @@ final class SettingsWindowController: NSWindowController {
     /// click on one (debug steps).
     var sidebarRows: [SidebarRow] { split.sidebarRows }
     func chooseSidebarRow(_ index: Int) { split.chooseSidebarRow(index) }
+    #if DEBUG || KUKKA_AUTOMATION
     func pressSidebarKey(_ keyCode: Int) { split.pressSidebarKey(keyCode) }
+    #endif
 
     /// The rows of a search: the options that the core finds, in its order (the order of Linux
     /// and Windows) without those that no page has, then the pages whose title has each word
@@ -237,14 +239,17 @@ private final class SettingsSplitController: NSSplitViewController, NSToolbarDel
 
     /// Empties the search field: the sidebar shows the pages again.
     func endSearch() {
-        guard sidebar.results != nil else { return }
+        // Also a query of only spaces, which shows no results.
         sidebar.clearField()
+        guard sidebar.results != nil else { return }
         searched("")
     }
 
     var sidebarRows: [SidebarRow] { sidebar.shown }
     func chooseSidebarRow(_ index: Int) { sidebar.choose(row: index) }
+    #if DEBUG || KUKKA_AUTOMATION
     func pressSidebarKey(_ keyCode: Int) { sidebar.press(keyCode) }
+    #endif
 
     /// A query shows its results in the sidebar; an empty one (or only spaces, as on Linux and
     /// Windows) the pages again, the shown one selected.
@@ -395,6 +400,7 @@ private final class SettingsSidebar: NSViewController, NSTableViewDataSource, NS
 
     func clearField() { searchField.stringValue = "" }
 
+    #if DEBUG || KUKKA_AUTOMATION
     /// A key pressed in the list (debug steps).
     func press(_ keyCode: Int) {
         if let event = NSEvent.keyEvent(
@@ -404,6 +410,7 @@ private final class SettingsSidebar: NSViewController, NSTableViewDataSource, NS
             table.keyDown(with: event)
         }
     }
+    #endif
 
     /// A key in the list of results: Escape ends the search, Up on the first result goes back
     /// to the field (both give the field the focus). False for any other key.
