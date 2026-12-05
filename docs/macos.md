@@ -559,7 +559,8 @@ config. The Swift side mirrors it and does platform work only:
   close calls `kukka_app_insert_path_end`. With Shift, Option, Command or Control these keys
   edit the query instead; Tab with them does nothing (it would move the keyboard out of the
   field). A click on a row selects it and a double click types it; the field keeps the
-  keyboard (the click gives it to the field again). A path that the core flags (a control character)
+  keyboard (the click gives it to the field again). VoiceOver's press of a row selects it
+  (its current event may be a key: only a mouse event's click count is read). A path that the core flags (a control character)
   asks first in the sheet of dropped files. The list is a borderless `.nonactivatingPanel`,
   a child window of the pane's window (it moves with it): it takes the keyboard while it
   shows and gives it back to the pane on Escape and Return (not after a click elsewhere,
@@ -753,7 +754,8 @@ code path that shows a window or activates goes through `FocusPolicy`; never lau
 runs with `open`.
 
 **Keyboard runs** test what only a key window shows (the Insert Path list taking the
-keyboard, its field, focus going back): with `KUKKA_SMOKE_KEYBOARD=1` a smoke run in the VM
+keyboard, its field, focus going back): with `KUKKA_SMOKE_KEYBOARD=1` (only the value 1,
+for the app and `smoke.sh`) a smoke run in the VM
 is an ordinary `.regular` app whose windows become key and which activates
 (`FocusPolicy.keyboard`, `takesFocus`), and the focus guard is off. Only inside a virtual
 machine, where nobody types: the app checks `kern.hv_vmm_present` itself and ignores the
@@ -896,11 +898,11 @@ list closes when its pane goes to another window (a drag of its title bar) and w
 closes; `pathrows:`), and the same with the keyboard (`insert-path-keyboard`, a keyboard
 run: the list takes the keyboard into its field and filters, Escape and Return give it back
 to the pane, Shift+Tab keeps it in the field; `ui-ax labels` reads "Insert Path", the
-field's and the rows' names; a click selects a row and the field keeps the keyboard, a
-double click types it; the note takes no keyboard and Escape there reaches no program; in
+field's and the rows' names, and `ui-ax axpress` of a row selects it; a click selects a
+row and the field keeps the keyboard, a double click types it; the note takes no keyboard and Escape there reaches no program; in
 the hotkey panel the list keeps the panel shown and gets the field focused, Escape gives
 the keyboard to the panel's pane, the hotkey hides the panel with its list; `open -a
-Finder` closes the list and Kukka stays inactive). Not checked: the place at the cursor
+Finder` closes the list and Kukka stays inactive; skipped outside the VM). Not checked: the place at the cursor
 and what VoiceOver says when; `windowinfo:` and `snapshot:` after `window:Insert Path`
 show the place in a smoke run. The
 check `programs-outlive-app` quits with `quit:keep` while a program waits for input, starts the app again with the same state directory and
@@ -920,7 +922,7 @@ menu after the first press; with the window's check for held shortcuts removed e
 sends Select Tab 2 again.
 
 Each check is a function `check_<name>`, registered with `check <group> <name> [<needs>]` in
-the order of the full run. `vm.sh checks` runs all of them (77 checks; all passed in 454 s on 2026-12-05; 76 in 436 s, 75 in 413 s and 74 in 410 s earlier that day, 73 in 398 s on 2026-12-01, earlier that day
+the order of the full run. `vm.sh checks` runs all of them (77 checks; all passed in 453 s on 2026-12-05, 454 s earlier that day; 76 in 436 s, 75 in 413 s and 74 in 410 s earlier that day, 73 in 398 s on 2026-12-01, earlier that day
 the 67 other than `close-under-output`, which failed on `main` too, passed in 360 s, the group
 `links` in 30 s; 66 checks in 374 s on 2026-11-30, 633 s the day before: the `editors` and `round2` groups took 2 min together,
 7 min while System Events walked the accessibility tree);
@@ -971,9 +973,10 @@ whether it lies inside the window and the visible part of its scroll view, for `
 (no hit test: the windows of smoke runs ignore the mouse); it finds the window by its
 accessibility identifier `kukka-settings`); AXPress and AXConfirm do not take the keyboard focus.
 `labels <window title>` lists the role and the name (AXDescription, else AXTitle) of each
-element of another window that has one, as VoiceOver names it, and `click <window title>
-<name> [2]` clicks (or double-clicks) its middle through the window server, for keyboard
-runs (`insert-path-keyboard`). It fetches a page's tree in
+element of another window that has one, as VoiceOver names it, `axpress <window title>
+<name>` presses it as VoiceOver's VO-Space does, and `click <window title> <name> [2]`
+clicks (or double-clicks) its middle through the window server, for keyboard runs
+(`insert-path-keyboard`); `click` refuses to run outside a virtual machine. It fetches a page's tree in
 one pass (each element's attributes in one request, a page in about 0.2 s, where System Events
 took 2 to 9 s), waits (10 s at most) for the Settings window and for its tree to hold still,
 and returns from an action once the window shows its effect: the tree changed and held still
