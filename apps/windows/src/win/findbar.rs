@@ -475,7 +475,7 @@ impl FindBar {
             }
             WM_ACTIVATE => {
                 if let Some(owner) = owner {
-                    owner.refresh_active();
+                    owner.refresh_active(u32::from(loword(wp.0)) == WA_INACTIVE);
                 }
                 None
             }

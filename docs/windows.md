@@ -185,7 +185,9 @@ code; revisit only if users hit gaps.
   slide-out ends in a `SW_HIDE` timer. It has no Mica, so the part the content has not reached
   yet is transparent. `animation_ms = 0`, centred/full-screen positions, or "Show animations in
   Windows" off (`SPI_GETCLIENTAREAANIMATION`) just show and hide. `hide_on_focus_loss` hides it
-  on deactivation (not when focus moves into its own find bar). `WS_THICKFRAME` with an empty
+  on deactivation (not when focus moves into its own find bar or palette), and when its find
+  bar or palette loses the activation to another window (`refresh_active(true)` from the
+  popup's `WA_INACTIVE`; `dropdown::hides_after_popup`). `WS_THICKFRAME` with an empty
   frame (`WM_NCCALCSIZE` returns the whole window) makes only the edge facing the screen centre
   a resize handle; the new size is written with `set_config` to `hotkey.height` (top, bottom)
   or `hotkey.width` (left, right), in the unit that the option has (`dropdown::resized`: a

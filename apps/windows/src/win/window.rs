@@ -55,6 +55,7 @@ use super::uia;
 use super::util::{hiword, log, loword, lparam_point, pcwstr, wide, wparam_hiword_signed};
 use super::{clipboard, dialogs, frame};
 use crate::chrome::{BannerButtons, CaptionButton, ChromeHit, ChromeLayout, ChromeParams};
+use crate::dropdown::{self, Foreground};
 use crate::geometry::{Rect, Scale};
 use crate::insert_path_model::{self, Nav, Row};
 use crate::pane_bar::{self, BarHit, PaneBars, PaneDrag};
@@ -1752,10 +1753,12 @@ impl Window {
         }
     }
 
-    /// The window keeps its active look while its own find bar has the focus.
-    pub fn refresh_active(&self) {
+    /// The window keeps its active look while its own find bar has the focus. `popup_lost`:
+    /// its find bar or palette lost the activation, after which the hotkey window can hide.
+    pub fn refresh_active(&self, popup_lost: bool) {
+        let wp = WPARAM(usize::from(popup_lost));
         // SAFETY: posting to our own window; evaluated once activation has settled.
-        let _ = unsafe { PostMessageW(Some(self.hwnd()), WM_APP_ACTIVE, WPARAM(0), LPARAM(0)) };
+        let _ = unsafe { PostMessageW(Some(self.hwnd()), WM_APP_ACTIVE, wp, LPARAM(0)) };
     }
 
     fn is_own_popup(&self, hwnd: HWND) -> bool {
@@ -3336,7 +3339,7 @@ impl Window {
                 self.state.borrow_mut().active = wp.0 != 0;
                 if wp.0 == 0 && self.find.borrow().is_some() {
                     // Maybe our find bar took the focus: decide once the switch is done.
-                    self.refresh_active();
+                    self.refresh_active(false);
                 }
                 self.invalidate();
                 // lParam -1 keeps DefWindowProc from repainting a classic non-client frame.
@@ -3380,6 +3383,24 @@ impl Window {
                 // the window's own focus changes come with WM_SETFOCUS / WM_KILLFOCUS.
                 if foreground != hwnd {
                     self.report_focus(active);
+                }
+                // The hotkey window's own deactivation went to its popup; when the popup then
+                // loses the activation to another window, hide it now. Only then: the window's
+                // own activation posts this too, also when a script shows it in the background.
+                if wp.0 == 1 && self.kind == WindowKind::Quake {
+                    let foreground = if foreground.is_invalid() {
+                        Foreground::Nobody
+                    } else if active {
+                        Foreground::Ours
+                    } else {
+                        Foreground::Other
+                    };
+                    let hide_on_blur = self.app.ws().config().hotkey.hide_on_focus_loss;
+                    // SAFETY: plain query.
+                    let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+                    if dropdown::hides_after_popup(hide_on_blur, visible, foreground) {
+                        self.hide_dropdown();
+                    }
                 }
                 Some(LRESULT(0))
             }

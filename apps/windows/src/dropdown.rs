@@ -1,6 +1,6 @@
 //! Where the hotkey (dropdown) window goes for `[hotkey] position`, `height` and `width`,
-//! where its content slides in from, which edge resizes it, and what a resize writes. Pure
-//! geometry, unit-tested.
+//! where its content slides in from, which edge resizes it, what a resize writes, and when it
+//! hides after its own popup lost the activation. Pure logic, unit-tested.
 
 use kukka_core::config::schema::{COUNTS, PERCENTS};
 use kukka_core::config::{HotkeyConfig, HotkeyPosition, PercentOrCount};
@@ -103,6 +103,24 @@ pub fn resized(
     Some((key, value))
 }
 
+/// The window that has the activation, as the hotkey window sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Foreground {
+    /// None, for a moment during a switch.
+    Nobody,
+    /// The hotkey window or one of its popups (find bar, palette).
+    Ours,
+    /// Another window, of kukka too.
+    Other,
+}
+
+/// Whether the hotkey window hides after its popup lost the activation: with
+/// `hide_on_focus_loss`, while it shows, when another window took it. The window's own
+/// deactivation went to the popup before, so it hid nothing then.
+pub fn hides_after_popup(hide_on_focus_loss: bool, visible: bool, foreground: Foreground) -> bool {
+    hide_on_focus_loss && visible && foreground == Foreground::Other
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +191,17 @@ mod tests {
             MONITOR,
         );
         assert_eq!(center.rect, Rect::new(480.0, 260.0, 960.0, 520.0));
+    }
+
+    #[test]
+    fn hides_after_its_popup_only_for_another_window() {
+        assert!(hides_after_popup(true, true, Foreground::Other));
+        // Back to the window (Esc, Enter), or no window for a moment.
+        assert!(!hides_after_popup(true, true, Foreground::Ours));
+        assert!(!hides_after_popup(true, true, Foreground::Nobody));
+        // The option is off, or the window is hidden already.
+        assert!(!hides_after_popup(false, true, Foreground::Other));
+        assert!(!hides_after_popup(true, false, Foreground::Other));
     }
 
     /// A resize writes the side that it changes, in the unit that the option has now.

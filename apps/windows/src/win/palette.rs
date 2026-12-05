@@ -775,11 +775,12 @@ impl Palette {
             }
             WM_ACTIVATE => {
                 // Clicking elsewhere closes it, like Windows Terminal's palette.
-                if u32::from(loword(wp.0)) == WA_INACTIVE {
+                let inactive = u32::from(loword(wp.0)) == WA_INACTIVE;
+                if inactive {
                     self.dismiss(false);
                 }
                 if let Some(owner) = owner {
-                    owner.refresh_active();
+                    owner.refresh_active(inactive);
                 }
                 None
             }
