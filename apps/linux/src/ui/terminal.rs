@@ -40,6 +40,13 @@ const TRIM_DELAY_MS: u64 = 1000;
 /// a buffer again: about 1 ms more for a 4010x3236 pane on radv.
 const DROP_SPARE_DELAY_MS: u64 = 30_000;
 
+/// Minimum frame interval for non-focused panes in an active window (~10 FPS), keeping
+/// side-pane spinners from driving continuous GPU and compositor wakeups.
+const INACTIVE_PANE_FRAME_MS: u64 = 100;
+
+/// Minimum frame interval while the window itself is unfocused (~4 FPS).
+const UNFOCUSED_WINDOW_FRAME_MS: u64 = 250;
+
 const MAX_RENDERER_FAILURES: u32 = 2;
 
 /// Touchpad pixels and the glide velocity are multiplied by this for the scrollback, as GTK
@@ -70,6 +77,10 @@ mod imp {
         pub needs_resize: Cell<bool>,
         pub needs_render: Cell<bool>,
         pub tick: RefCell<Option<gtk::TickCallbackId>>,
+        /// Delayed frame timer for throttled inactive panes / unfocused windows.
+        pub throttle: RefCell<Option<glib::SourceId>>,
+        /// Monotonic time of the last rendered frame (for throttling and trim coalescing).
+        pub last_render: Cell<Option<std::time::Instant>>,
         /// Ticks the core's glide after the fingers lifted from the touchpad.
         pub glide: RefCell<Option<gtk::TickCallbackId>>,
         pub blink: RefCell<Option<glib::SourceId>>,
@@ -146,6 +157,12 @@ mod imp {
             if let Some(source) = self.trim.take() {
                 source.remove();
             }
+            if let Some(source) = self.throttle.take() {
+                source.remove();
+            }
+            if let Some(id) = self.tick.take() {
+                id.remove();
+            }
             if let (Some(pane), Some(app)) = (self.pane.get(), KukkaApplication::get()) {
                 app.unregister_terminal(pane, &self.obj());
             }
@@ -172,6 +189,38 @@ mod imp {
                 surface.disconnect(handler);
             }
             self.parent_unrealize();
+        }
+
+        fn map(&self) {
+            self.parent_map();
+            let obj = self.obj();
+            if self.texture.borrow().is_none()
+                || self.needs_render.get()
+                || self.session.get().is_some_and(|s| s.needs_render())
+            {
+                obj.queue_frame();
+            }
+        }
+
+        fn unmap(&self) {
+            self.parent_unmap();
+            if let Some(id) = self.tick.take() {
+                id.remove();
+            }
+            if let Some(source) = self.throttle.take() {
+                source.remove();
+            }
+            if let Some(source) = self.trim.take() {
+                source.remove();
+            }
+            // Drop the displayed texture so hidden tabs release their dmabuf buffers
+            // immediately instead of holding tens of MiB per hidden tab.
+            self.texture.replace(None);
+            if let Some(renderer) = self.renderer.borrow_mut().as_mut() {
+                renderer.trim();
+                renderer.drop_spare();
+            }
+            self.needs_render.set(true);
         }
 
         fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
@@ -280,6 +329,9 @@ mod imp {
     impl TerminalWidget {
         fn set_active(&self, active: bool) {
             if self.active.replace(active) != active {
+                if active {
+                    self.obj().flush_throttled_frame();
+                }
                 self.obj().queue_draw();
             }
         }
@@ -354,8 +406,74 @@ impl TerminalWidget {
         self.imp().session.get().cloned()
     }
 
-    /// Schedules a render on the next frame clock tick. Cheap to call repeatedly.
+    /// Minimum interval between frames for this pane: zero when focused, throttled for
+    /// non-focused panes or unfocused windows to save battery and compositor wakeups.
+    fn frame_interval(&self) -> Option<std::time::Duration> {
+        let win_active = self
+            .root()
+            .and_downcast::<gtk::Window>()
+            .is_some_and(|w| w.is_active());
+        if !win_active {
+            // Keep scripted headless runs snappy while throttling real background windows.
+            if std::env::var_os("KUKKA_DEBUG_SCRIPT").is_some() {
+                return None;
+            }
+            return Some(std::time::Duration::from_millis(UNFOCUSED_WINDOW_FRAME_MS));
+        }
+        if !self.imp().active.get() {
+            return Some(std::time::Duration::from_millis(INACTIVE_PANE_FRAME_MS));
+        }
+        None
+    }
+
+    /// Cancels any throttle delay and renders on the next frame clock tick (e.g. when a
+    /// window or pane regains focus).
+    pub fn flush_throttled_frame(&self) {
+        if let Some(source) = self.imp().throttle.take() {
+            source.remove();
+            if self.is_mapped() {
+                self.install_tick();
+            }
+        }
+    }
+
+    /// Schedules a render on the next frame clock tick (or after the inactive throttle
+    /// interval). Cheap to call repeatedly.
     pub fn queue_frame(&self) {
+        let imp = self.imp();
+        if imp.tick.borrow().is_some() || imp.throttle.borrow().is_some() {
+            return;
+        }
+        if !self.is_mapped() && imp.texture.borrow().is_some() {
+            return;
+        }
+        if let Some(interval) = self.frame_interval()
+            && let Some(last) = imp.last_render.get()
+        {
+            let elapsed = last.elapsed();
+            if elapsed < interval {
+                let delay = interval - elapsed;
+                let source = glib::timeout_add_local_once(
+                    delay,
+                    glib::clone!(
+                        #[weak(rename_to = term)]
+                        self,
+                        move || {
+                            term.imp().throttle.take();
+                            if term.is_mapped() {
+                                term.install_tick();
+                            }
+                        }
+                    ),
+                );
+                imp.throttle.replace(Some(source));
+                return;
+            }
+        }
+        self.install_tick();
+    }
+
+    fn install_tick(&self) {
         let imp = self.imp();
         if imp.tick.borrow().is_some() {
             return;
@@ -389,7 +507,8 @@ impl TerminalWidget {
 
     /// A render is scheduled for the next frame.
     pub fn frame_pending(&self) -> bool {
-        self.imp().tick.borrow().is_some()
+        let imp = self.imp();
+        imp.tick.borrow().is_some() || imp.throttle.borrow().is_some()
     }
 
     /// The selected text, as it would be copied (tests).
@@ -836,6 +955,7 @@ impl TerminalWidget {
             rendered_gpu = Some((gpu_elapsed, dmabuf, gpu_bytes));
             match result {
                 Ok(texture) => {
+                    imp.last_render.set(Some(std::time::Instant::now()));
                     imp.texture.replace(Some(texture));
                     self.queue_draw();
                     self.schedule_trim();
@@ -846,17 +966,44 @@ impl TerminalWidget {
         (changed, rendered_gpu)
     }
 
-    /// Restarts the one-shot timers that let go of renderer memory once the pane stops
-    /// rendering: the trim, then the spare dmabuf.
+    /// Ensures the idle cleanup timers (trim, then drop spare) will run once the pane stops
+    /// rendering, without removing and recreating a GLib timer on every single frame.
     fn schedule_trim(&self) {
+        if self.imp().trim.borrow().is_some() {
+            return;
+        }
         self.after_idle(TRIM_DELAY_MS, "trim", |term, renderer| {
+            if let Some(last) = term.imp().last_render.get() {
+                let elapsed = last.elapsed();
+                let wait = std::time::Duration::from_millis(TRIM_DELAY_MS);
+                if elapsed < wait {
+                    let remaining = (wait - elapsed).as_millis().max(1) as u64;
+                    term.after_idle(remaining, "trim", |term, renderer| {
+                        renderer.trim();
+                        term.schedule_drop_spare();
+                    });
+                    return;
+                }
+            }
             renderer.trim();
-            term.after_idle(
-                DROP_SPARE_DELAY_MS - TRIM_DELAY_MS,
-                "drop spare",
-                |_, renderer| renderer.drop_spare(),
-            );
+            term.schedule_drop_spare();
         });
+    }
+
+    fn schedule_drop_spare(&self) {
+        self.after_idle(
+            DROP_SPARE_DELAY_MS - TRIM_DELAY_MS,
+            "drop spare",
+            |term, renderer| {
+                if let Some(last) = term.imp().last_render.get()
+                    && last.elapsed() < std::time::Duration::from_millis(DROP_SPARE_DELAY_MS)
+                {
+                    term.schedule_trim();
+                    return;
+                }
+                renderer.drop_spare();
+            },
+        );
     }
 
     /// Runs `step` on the renderer `delay_ms` from now, in place of the step that is pending.
@@ -1353,6 +1500,11 @@ impl TerminalWidget {
     /// origin snaps down to the device grid and the size is the texture's, in logical units.
     fn device_aligned_rect(&self, texture: &gdk::Texture) -> graphene::Rect {
         let scale = self.imp().scale.get();
+        let w = (f64::from(texture.width()) / scale) as f32;
+        let h = (f64::from(texture.height()) / scale) as f32;
+        if scale <= 1.0 {
+            return graphene::Rect::new(0.0, 0.0, w, h);
+        }
         let origin = self
             .native()
             .and_then(|native| {
@@ -1361,14 +1513,23 @@ impl TerminalWidget {
                 Some((f64::from(p.x()) + sx, f64::from(p.y()) + sy))
             })
             .unwrap_or((0.0, 0.0));
-        // Offset (logical) from our origin to the device pixel at or before it.
-        let snap = |v: f64| ((v * scale).floor() / scale - v) as f32;
-        graphene::Rect::new(
-            snap(origin.0),
-            snap(origin.1),
-            (f64::from(texture.width()) / scale) as f32,
-            (f64::from(texture.height()) / scale) as f32,
-        )
+        // Snap forward (>= 0.0) to the nearest device pixel so the texture rectangle never
+        // starts at negative widget coordinates, which can fail GTK's subsurface source-rect
+        // containment check under fractional scaling and abort graphics offload.
+        let snap = |v: f64| {
+            let scaled = v * scale;
+            let frac = scaled - scaled.floor();
+            if frac < 1e-4 || (1.0 - frac) < 1e-4 {
+                0.0
+            } else {
+                ((scaled.ceil() / scale) - v) as f32
+            }
+        };
+        let x = snap(origin.0);
+        let y = snap(origin.1);
+        let max_w = (self.width() as f32 - x).max(0.0);
+        let max_h = (self.height() as f32 - y).max(0.0);
+        graphene::Rect::new(x, y, w.min(max_w), h.min(max_h))
     }
 
     /// Tells the input method where the cursor (or the pre-edit the renderer draws) is, for

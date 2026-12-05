@@ -195,9 +195,14 @@ impl KukkaWindow {
             }
         });
         win.connect_is_active_notify(|win| {
+            let active = win.is_active();
             if let Some(id) = win.imp().id.get() {
-                let active = win.is_active();
                 with_ws(|ws| ws.set_window_focused(id, active));
+            }
+            if active {
+                for term in win.terminals() {
+                    term.flush_throttled_frame();
+                }
             }
         });
         win.connect_map(Self::log_placement);

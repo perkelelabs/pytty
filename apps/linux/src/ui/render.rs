@@ -11,9 +11,17 @@ use gtk::{gdk, glib};
 use kukka_core::Frame;
 use kukka_render::{FontConfig, Padding, RenderError, Renderer, SurfaceTarget};
 
+/// DRM_FORMAT_XBGR8888: same 32-bit R8G8B8X8 layout as AB24 but opaque, allowing GTK's
+/// `GtkGraphicsOffload` and the compositor to skip alpha blending on opaque terminals.
+const FOURCC_XBGR8888: u32 = u32::from_le_bytes(*b"XB24");
+
 enum Output {
     /// Ids of dmabufs GTK released, returned to the renderer before the next frame.
-    Dmabuf(Arc<Mutex<Vec<u64>>>),
+    Dmabuf {
+        released: Arc<Mutex<Vec<u64>>>,
+        /// False once the driver/GDK rejects `FOURCC_XBGR8888`, falling back to `AB24`.
+        opaque_supported: bool,
+    },
     Offscreen,
 }
 
@@ -30,7 +38,10 @@ impl PaneRenderer {
                 Ok(renderer) => {
                     return Ok(Self {
                         renderer,
-                        output: Output::Dmabuf(Arc::default()),
+                        output: Output::Dmabuf {
+                            released: Arc::default(),
+                            opaque_supported: true,
+                        },
                     });
                 }
                 Err(err) => {
@@ -50,7 +61,7 @@ impl PaneRenderer {
     }
 
     pub fn is_dmabuf(&self) -> bool {
-        matches!(self.output, Output::Dmabuf(_))
+        matches!(self.output, Output::Dmabuf { .. })
     }
 
     /// Pane GPU memory in bytes (exported frames, upload and row buffers).
@@ -84,7 +95,7 @@ impl PaneRenderer {
 
     /// Returns the dmabufs GTK released to the renderer.
     fn apply_releases(&mut self) {
-        if let Output::Dmabuf(released) = &self.output {
+        if let Output::Dmabuf { released, .. } = &self.output {
             for id in released.lock().expect("not poisoned").drain(..) {
                 self.renderer.release_dmabuf(id);
             }
@@ -109,39 +120,53 @@ impl PaneRenderer {
     pub fn render(&mut self, frame: &Frame) -> Result<gdk::Texture, String> {
         self.apply_releases();
         self.renderer.render(frame).map_err(|e| e.to_string())?;
-        match &self.output {
-            Output::Dmabuf(released) => {
+        match &mut self.output {
+            Output::Dmabuf {
+                released,
+                opaque_supported,
+            } => {
                 let dmabuf = self
                     .renderer
                     .dmabuf()
                     .ok_or("renderer produced no dmabuf")?;
                 let display = gdk::Display::default().ok_or("no display")?;
-                let released = released.clone();
-                // SAFETY: the renderer keeps the fd open and the buffer untouched until
-                // `release_dmabuf(id)`, which only happens after GTK's release callback.
-                unsafe {
-                    gdk::DmabufTextureBuilder::new()
-                        .set_display(&display)
-                        .set_width(dmabuf.width)
-                        .set_height(dmabuf.height)
-                        .set_fourcc(dmabuf.fourcc)
-                        .set_modifier(dmabuf.modifier)
-                        .set_premultiplied(true)
-                        .set_n_planes(1)
-                        .set_fd(0, dmabuf.fd)
-                        .set_stride(0, dmabuf.stride)
-                        .set_offset(0, dmabuf.offset)
-                        .build_with_release_func(move || {
-                            log::trace!(
-                                "GTK releases dmabuf {} ({}x{})",
-                                dmabuf.id,
-                                dmabuf.width,
-                                dmabuf.height
-                            );
-                            released.lock().expect("not poisoned").push(dmabuf.id)
-                        })
+                let build = |fourcc: u32, premultiplied: bool| {
+                    let released = released.clone();
+                    // SAFETY: the renderer keeps the fd open and the buffer untouched until
+                    // `release_dmabuf(id)`, which only happens after GTK's release callback.
+                    unsafe {
+                        gdk::DmabufTextureBuilder::new()
+                            .set_display(&display)
+                            .set_width(dmabuf.width)
+                            .set_height(dmabuf.height)
+                            .set_fourcc(fourcc)
+                            .set_modifier(dmabuf.modifier)
+                            .set_premultiplied(premultiplied)
+                            .set_n_planes(1)
+                            .set_fd(0, dmabuf.fd)
+                            .set_stride(0, dmabuf.stride)
+                            .set_offset(0, dmabuf.offset)
+                            .build_with_release_func(move || {
+                                log::trace!(
+                                    "GTK releases dmabuf {} ({}x{})",
+                                    dmabuf.id,
+                                    dmabuf.width,
+                                    dmabuf.height
+                                );
+                                released.lock().expect("not poisoned").push(dmabuf.id)
+                            })
+                    }
+                };
+                if *opaque_supported && frame.background_opacity >= 1.0 {
+                    match build(FOURCC_XBGR8888, false) {
+                        Ok(texture) => return Ok(texture),
+                        Err(err) => {
+                            log::debug!("opaque XB24 dmabuf rejected ({err}); using AB24");
+                            *opaque_supported = false;
+                        }
+                    }
                 }
-                .map_err(|e| {
+                build(dmabuf.fourcc, true).map_err(|e| {
                     self.renderer.release_dmabuf(dmabuf.id);
                     e.to_string()
                 })
