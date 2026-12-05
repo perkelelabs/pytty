@@ -173,8 +173,9 @@ impl Command {
             ("TERM_PROGRAM", "kukka"),
             ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
         ];
-        // The parent's size variables would override the PTY size for some programs.
-        let removed = ["COLUMNS", "LINES"];
+        // The parent's size variables would override the PTY size for some programs. A token
+        // of program resume belongs to the terminal that set it, never to a child of ours.
+        let removed = ["COLUMNS", "LINES", RESUME_TOKEN];
         removed
             .into_iter()
             .map(|key| (OsStr::new(key), None))
@@ -196,6 +197,35 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os(var)
         .map(PathBuf::from)
         .filter(|dir| dir.is_dir())
+}
+
+/// The variable that gives a program the token of its terminal for program resume reports
+/// (OSC 7577). A child of this crate never inherits it: the caller sets its own.
+pub const RESUME_TOKEN: &str = "OSC7577_TOKEN";
+
+/// What the owner check of a program resume report needs to know of a process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessFacts {
+    /// When it started, as a number of the system: a later process with the same pid has
+    /// another one.
+    pub start: u64,
+    /// It runs as the (effective) user of this process.
+    pub same_user: bool,
+    /// How many steps below the first process of the terminal it is (0: that process);
+    /// `None` when it is not below it.
+    pub depth: Option<u32>,
+}
+
+/// This process runs as root (Unix) or elevated (Windows): it does not take or resume
+/// programs that report how to start them again.
+pub fn elevated() -> bool {
+    sys::elevated()
+}
+
+/// The user this process runs as, as text to compare later: the uid on Unix, the SID in
+/// hex on Windows. Empty when it cannot be read.
+pub fn user_id() -> String {
+    sys::user_id()
 }
 
 /// How the child process ended.
@@ -581,6 +611,15 @@ impl PtyMaster {
     /// be read.
     pub fn foreground_process(&self, shell: &Child) -> Option<ProcessInfo> {
         self.0.foreground_process(shell.pid())
+    }
+
+    /// What the owner check of a program resume report needs to know of process `pid`,
+    /// relative to `shell`, the first process of the terminal. `Ok(None)`: there is no
+    /// such process (or it ended). An error when it cannot be told: inside a Flatpak an
+    /// agent of an older version gives [`io::ErrorKind::Unsupported`]. Inside a Flatpak it
+    /// waits for the agent: call it where a short wait is fine.
+    pub fn process_facts(&self, shell: &Child, pid: u32) -> io::Result<Option<ProcessFacts>> {
+        self.0.process_facts(shell.pid(), pid)
     }
 
     /// Every process started under `shell` (Windows: the whole tree, including the pseudo

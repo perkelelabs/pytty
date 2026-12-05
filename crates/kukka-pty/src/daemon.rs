@@ -66,6 +66,9 @@ pub struct Attached {
     /// The last modes that a client reported ([`crate::Child::report_modes`]), for a
     /// terminal without a snapshot. `None` from a daemon of an older version.
     pub modes: Option<Vec<u8>>,
+    /// The [`crate::RESUME_TOKEN`] the program was started with. `None` when it had none
+    /// or the daemon is of an older version.
+    pub token: Option<String>,
 }
 
 impl Daemon {
@@ -141,6 +144,7 @@ impl Daemon {
             size: parts.size,
             truncated: parts.truncated,
             modes: parts.modes,
+            token: parts.token.and_then(|token| String::from_utf8(token).ok()),
         })
     }
 

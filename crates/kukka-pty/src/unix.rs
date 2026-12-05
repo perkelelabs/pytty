@@ -31,7 +31,8 @@ use rustix::pty::OpenptFlags;
 use rustix::termios::{self, InputModes, OptionalActions, Winsize};
 
 use crate::{
-    Command, ExitStatus, ProcessInfo, ProgramError, Pty, PtyMaster, PtyReader, PtySize, PtyWriter,
+    Command, ExitStatus, ProcessFacts, ProcessInfo, ProgramError, Pty, PtyMaster, PtyReader,
+    PtySize, PtyWriter,
 };
 
 /// What a spawned process gets as stdin, stdout and stderr.
@@ -703,6 +704,93 @@ impl Master {
     pub(crate) fn foreground_process(&self, _shell: u32) -> Option<ProcessInfo> {
         foreground_process(&self.0)
     }
+
+    #[expect(clippy::unnecessary_wraps, reason = "the remote form can fail")]
+    pub(crate) fn process_facts(&self, shell: u32, pid: u32) -> io::Result<Option<ProcessFacts>> {
+        Ok(process_facts(shell, pid))
+    }
+}
+
+/// [`crate::PtyMaster::process_facts`] as this machine sees it.
+pub(crate) fn process_facts(shell: u32, pid: u32) -> Option<ProcessFacts> {
+    let entry = process_entry(pid)?;
+    let (mut current, mut parent, mut depth) = (pid, entry.parent, None);
+    // Bounded: recycled pids can make the parent links loop.
+    for steps in 0..64 {
+        if current == shell {
+            depth = Some(steps);
+            break;
+        }
+        if current <= 1 {
+            break;
+        }
+        current = parent;
+        parent = process_entry(current).map_or(0, |entry| entry.parent);
+    }
+    Some(ProcessFacts {
+        start: entry.start,
+        same_user: entry.uid == rustix::process::geteuid().as_raw(),
+        depth,
+    })
+}
+
+/// A running process: its parent, its effective user and when it started.
+struct ProcessEntry {
+    parent: u32,
+    uid: u32,
+    start: u64,
+}
+
+#[cfg(target_vendor = "apple")]
+fn process_entry(pid: u32) -> Option<ProcessEntry> {
+    let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = i32::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+    // SAFETY: `info` is a writable `proc_bsdinfo` of the size passed.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            i32::try_from(pid).ok()?,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        return None;
+    }
+    // SAFETY: the kernel filled the whole struct.
+    let info = unsafe { info.assume_init() };
+    (info.pbi_status != libc::SZOMB).then_some(ProcessEntry {
+        parent: info.pbi_ppid,
+        uid: info.pbi_uid,
+        start: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+    })
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn process_entry(pid: u32) -> Option<ProcessEntry> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    // The name in parentheses can hold anything: the fields come after the last `)`, from
+    // the state (field 3) on.
+    let fields: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
+    if matches!(fields.first(), Some(&("Z" | "X"))) {
+        return None;
+    }
+    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+    let uids = status.lines().find_map(|line| line.strip_prefix("Uid:"))?;
+    Some(ProcessEntry {
+        parent: fields.get(1)?.parse().ok()?,
+        uid: uids.split_whitespace().nth(1)?.parse().ok()?,
+        start: fields.get(19)?.parse().ok()?,
+    })
+}
+
+pub(crate) fn elevated() -> bool {
+    rustix::process::geteuid().is_root()
+}
+
+pub(crate) fn user_id() -> String {
+    rustix::process::getuid().as_raw().to_string()
 }
 
 /// The leader of the foreground process group of the terminal behind `master`.
@@ -874,6 +962,38 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    /// A child never inherits the resume token of the terminal kukka runs in; it gets the
+    /// one its caller sets.
+    #[test]
+    fn a_child_gets_only_the_resume_token_it_is_given() {
+        let token = |command: Command| {
+            let inherited = vec![(crate::RESUME_TOKEN.into(), "outer".into())];
+            let vars = environment(inherited, command.env_changes());
+            let mut found = vars
+                .into_iter()
+                .filter(|(key, _)| key == crate::RESUME_TOKEN);
+            found.next().map(|(_, value)| value)
+        };
+        assert_eq!(token(Command::new("sh")), None);
+        let given = Command::new("sh").env(crate::RESUME_TOKEN, "inner");
+        assert_eq!(token(given), Some("inner".into()));
+    }
+
+    /// The owner check sees this process and its parents, and nothing for a pid that is not
+    /// in use.
+    #[test]
+    fn process_facts_follow_the_parents() {
+        let me = std::process::id();
+        let parent = rustix::process::getppid().map_or(0, |pid| pid.as_raw_nonzero().get() as u32);
+        let facts = process_facts(me, me).unwrap();
+        assert_eq!((facts.same_user, facts.depth), (true, Some(0)));
+        assert_eq!(process_facts(parent, me).unwrap().depth, Some(1));
+        assert_eq!(process_facts(me, parent).unwrap().depth, None);
+        assert_eq!(process_facts(me, me).unwrap().start, facts.start);
+        // Pids stay below 2^22 on Linux and 99999 on macOS.
+        assert_eq!(process_facts(me, 0x7fff_fff0), None);
+    }
 
     #[test]
     fn login_shell_argv0() {
