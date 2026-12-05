@@ -36,6 +36,7 @@ mod scheme_preview;
 mod shortcuts_page;
 mod split;
 mod tab;
+mod tab_swipe;
 mod terminal;
 mod top_row;
 mod watchdog;

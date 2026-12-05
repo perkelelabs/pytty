@@ -24,6 +24,7 @@ use super::find_panel::FindPanel;
 use super::menu_bar::{self, MenuBar};
 use super::pinned::PinnedSplit;
 use super::tab::TabContent;
+use super::tab_swipe;
 use super::terminal::TerminalWidget;
 use super::top_row::TopRow;
 use super::{gnome_extension, insert_path, keys, menus, preferences, problems_page, quick};
@@ -852,6 +853,7 @@ impl KukkaWindow {
         self.build_find_panel();
         let toasts = adw::ToastOverlay::new();
         let pinned = PinnedSplit::new(&tab_view);
+        self.watch_tab_swipes(&pinned);
         let popup_layer = gtk::Overlay::builder().child(&pinned).build();
         popup_layer.connect_get_child_position(insert_path::position);
         toasts.set_child(Some(&popup_layer));
@@ -1111,6 +1113,65 @@ impl KukkaWindow {
             }
             bar.place(placement);
         }
+    }
+
+    /// Switches tabs on a two-finger horizontal touchpad swipe over the terminal area.
+    /// Attached to `PinnedSplit` in the capture phase so the controller stays mapped across
+    /// tab switches and keeps the gesture locked until the fingers lift.
+    fn watch_tab_swipes(&self, target: &impl IsA<gtk::Widget>) {
+        let state = Rc::new(Cell::new(tab_swipe::TabSwipe::default()));
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
+        scroll.connect_scroll_begin({
+            let state = state.clone();
+            move |_| {
+                let mut swipe = state.get();
+                swipe.begin();
+                state.set(swipe);
+            }
+        });
+        scroll.connect_scroll_end({
+            let state = state.clone();
+            move |_| {
+                let mut swipe = state.get();
+                swipe.end();
+                state.set(swipe);
+            }
+        });
+        scroll.connect_scroll(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |ctl, dx, dy| {
+                // Only continuous touchpad gestures (two-finger swipe), never mouse wheels.
+                if ctl.unit() != gdk::ScrollUnit::Surface {
+                    return glib::Propagation::Proceed;
+                }
+                if win.visible_dialog().is_some()
+                    || insert_path::is_open(&win)
+                    || win.imp().overview.get().is_some_and(|o| o.is_open())
+                {
+                    return glib::Propagation::Proceed;
+                }
+                let mut swipe = state.get();
+                let outcome = swipe.scroll(dx, dy);
+                state.set(swipe);
+                match outcome {
+                    tab_swipe::Outcome::Pass => glib::Propagation::Proceed,
+                    tab_swipe::Outcome::Consume => glib::Propagation::Stop,
+                    tab_swipe::Outcome::Switch(dir) => {
+                        let action = match dir {
+                            tab_swipe::Direction::Next => "next_tab",
+                            tab_swipe::Direction::Previous => "previous_tab",
+                        };
+                        win.perform(action, win.focused_pane());
+                        glib::Propagation::Stop
+                    }
+                }
+            }
+        ));
+        target.add_controller(scroll);
     }
 
     /// A tap of Alt shows the bar and opens its first menu, or closes it again. The
