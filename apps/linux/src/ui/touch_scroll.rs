@@ -1,16 +1,12 @@
 //! Pure state machine for direct touchscreen scrolling, kinetic flick glide, tap, and
-//! single-finger horizontal tab swipes.
-
-use super::tab_swipe::Direction;
+//! finger-following horizontal tab swipes.
 
 /// Minimum finger movement (logical pixels) before a touch becomes a drag rather than a tap.
 const DRAG_THRESHOLD: f64 = 8.0;
 /// Minimum horizontal movement (logical pixels) to lock into a horizontal tab swipe.
-const HORIZONTAL_LOCK: f64 = 24.0;
+const HORIZONTAL_LOCK: f64 = 20.0;
 /// Horizontal motion must exceed vertical motion by this factor to lock horizontally.
 const HORIZONTAL_RATIO: f64 = 1.6;
-/// Minimum horizontal displacement (logical pixels) to switch tabs on a touchscreen.
-const SWIPE_THRESHOLD: f64 = 80.0;
 /// Maximum age (ms) of velocity samples used on finger lift.
 const VELOCITY_WINDOW_MS: u32 = 100;
 /// Minimum release velocity (logical px/s) to start a kinetic glide.
@@ -26,8 +22,10 @@ pub enum TouchUpdate {
     /// Scroll the terminal by this many logical pixels (negative = up into history,
     /// positive = down toward newer lines).
     ScrollPx(f64),
-    /// Horizontal swipe crossed threshold once for this touch gesture.
-    SwitchTab(Direction),
+    /// Horizontal drag locked on the touchscreen: begin interactive tab swipe at `offset_px`.
+    SwipeStartPx(f64),
+    /// Continued horizontal drag delta on the touchscreen (logical px, positive = right).
+    SwipeDeltaPx(f64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,6 +39,8 @@ pub enum TouchEnd {
     /// Finger flicked vertically: start a kinetic glide in logical pixels per second
     /// (negative = up into history, positive = down).
     GlidePxPerSec(f64),
+    /// Finger lifted from an interactive horizontal tab swipe: settle or snap back.
+    SwipeEnd,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -79,7 +79,6 @@ impl SampleWindow {
         if end_time_ms.wrapping_sub(last_t) > VELOCITY_WINDOW_MS {
             return 0.0;
         }
-        // Pick the oldest sample within VELOCITY_WINDOW_MS of the last movement.
         let mut oldest = None;
         for &(t, y) in &self.entries[..self.len - 1] {
             if last_t.wrapping_sub(t) <= VELOCITY_WINDOW_MS {
@@ -119,9 +118,8 @@ enum State {
         samples: SampleWindow,
     },
     Horizontal {
-        start_x: f64,
+        last_x: f64,
     },
-    Swiped,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -145,7 +143,7 @@ impl TouchScroll {
             return TouchUpdate::None;
         }
         match self.0 {
-            State::Idle | State::Swiped => TouchUpdate::None,
+            State::Idle => TouchUpdate::None,
             State::Pending {
                 start_x,
                 start_y,
@@ -157,8 +155,8 @@ impl TouchScroll {
                 let ax = dx.abs();
                 let ay = dy.abs();
                 if ax >= HORIZONTAL_LOCK && ax > ay * HORIZONTAL_RATIO {
-                    self.0 = State::Horizontal { start_x };
-                    self.check_horizontal(start_x, x)
+                    self.0 = State::Horizontal { last_x: x };
+                    TouchUpdate::SwipeStartPx(dx)
                 } else if ay >= DRAG_THRESHOLD && ay >= ax {
                     self.0 = State::Vertical { last_y: y, samples };
                     TouchUpdate::ScrollPx(-dy)
@@ -184,7 +182,15 @@ impl TouchScroll {
                     TouchUpdate::None
                 }
             }
-            State::Horizontal { start_x } => self.check_horizontal(start_x, x),
+            State::Horizontal { last_x } => {
+                let dx = x - last_x;
+                self.0 = State::Horizontal { last_x: x };
+                if dx.abs() > 0.0 {
+                    TouchUpdate::SwipeDeltaPx(dx)
+                } else {
+                    TouchUpdate::None
+                }
+            }
         }
     }
 
@@ -203,26 +209,15 @@ impl TouchScroll {
                     TouchEnd::None
                 }
             }
+            State::Horizontal { .. } => TouchEnd::SwipeEnd,
             _ => TouchEnd::None,
         }
     }
 
-    pub fn cancel(&mut self) {
+    pub fn cancel(&mut self) -> bool {
+        let was_horizontal = matches!(self.0, State::Horizontal { .. });
         self.0 = State::Idle;
-    }
-
-    fn check_horizontal(&mut self, start_x: f64, x: f64) -> TouchUpdate {
-        let dx = x - start_x;
-        // Content follows finger: swiping left (-dx) pulls the next tab in from the right.
-        if dx <= -SWIPE_THRESHOLD {
-            self.0 = State::Swiped;
-            TouchUpdate::SwitchTab(Direction::Next)
-        } else if dx >= SWIPE_THRESHOLD {
-            self.0 = State::Swiped;
-            TouchUpdate::SwitchTab(Direction::Previous)
-        } else {
-            TouchUpdate::None
-        }
+        was_horizontal
     }
 }
 
@@ -245,9 +240,7 @@ mod tests {
     fn dragging_finger_down_scrolls_up_into_history_and_glides() {
         let mut t = TouchScroll::default();
         t.begin(100.0, 100.0, 100);
-        // Finger moves down 20 px -> scroll up (-20 px).
         assert_eq!(t.update(101.0, 120.0, 116), TouchUpdate::ScrollPx(-20.0));
-        // Finger moves down another 40 px -> scroll up (-40 px).
         assert_eq!(t.update(101.0, 160.0, 132), TouchUpdate::ScrollPx(-40.0));
         match t.end(101.0, 160.0, 136) {
             TouchEnd::GlidePxPerSec(v) => {
@@ -262,20 +255,15 @@ mod tests {
         let mut t = TouchScroll::default();
         t.begin(100.0, 300.0, 100);
         assert_eq!(t.update(100.0, 240.0, 120), TouchUpdate::ScrollPx(60.0));
-        // Finger held still for 200 ms before lifting.
         assert_eq!(t.end(100.0, 240.0, 320), TouchEnd::None);
     }
 
     #[test]
-    fn horizontal_touch_swipe_switches_tab_once() {
+    fn horizontal_touch_drag_emits_continuous_deltas_and_swipe_end() {
         let mut t = TouchScroll::default();
         t.begin(300.0, 200.0, 10);
-        assert_eq!(t.update(260.0, 204.0, 25), TouchUpdate::None);
-        assert_eq!(
-            t.update(210.0, 205.0, 40),
-            TouchUpdate::SwitchTab(Direction::Next)
-        );
-        assert_eq!(t.update(120.0, 205.0, 55), TouchUpdate::None);
-        assert_eq!(t.end(120.0, 205.0, 70), TouchEnd::None);
+        assert_eq!(t.update(270.0, 202.0, 25), TouchUpdate::SwipeStartPx(-30.0));
+        assert_eq!(t.update(210.0, 205.0, 40), TouchUpdate::SwipeDeltaPx(-60.0));
+        assert_eq!(t.end(210.0, 205.0, 55), TouchEnd::SwipeEnd);
     }
 }

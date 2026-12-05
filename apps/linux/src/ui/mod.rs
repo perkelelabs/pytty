@@ -35,6 +35,7 @@ mod render;
 mod scheme_preview;
 mod shortcuts_page;
 mod split;
+mod swipe_overlay;
 mod tab;
 mod tab_swipe;
 mod terminal;

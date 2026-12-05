@@ -23,6 +23,8 @@ use super::config_banner::{BannerActions, ConfigBanner};
 use super::find_panel::FindPanel;
 use super::menu_bar::{self, MenuBar};
 use super::pinned::PinnedSplit;
+use super::split::{GAP, allocation};
+use super::swipe_overlay::{PaneVisual, SwipeOverlay, TabVisual};
 use super::tab::TabContent;
 use super::tab_swipe;
 use super::terminal::TerminalWidget;
@@ -61,6 +63,12 @@ mod imp {
         pub menu_page: RefCell<Option<adw::TabPage>>,
         /// The size of the session when the window was made, for the log at the map.
         pub saved_size: Cell<Option<(f64, f64)>>,
+        /// GPU-composited overlay sliding current and neighbor tabs 1:1 with finger swipes.
+        pub swipe_overlay: OnceCell<SwipeOverlay>,
+        /// Interactive tab-swipe physics and settle state machine.
+        pub tab_swipe: Cell<tab_swipe::TabSwipe>,
+        /// Active settle animation tick callback, if any.
+        pub swipe_tick: RefCell<Option<gtk::TickCallbackId>>,
     }
 
     #[glib::object_subclass]
@@ -852,7 +860,10 @@ impl KukkaWindow {
         // Not a bar: the tab of the searched pane shows it over that pane (ADR 0003).
         self.build_find_panel();
         let toasts = adw::ToastOverlay::new();
-        let pinned = PinnedSplit::new(&tab_view);
+        let tab_overlay = gtk::Overlay::builder().child(&tab_view).build();
+        let swipe_overlay = SwipeOverlay::new();
+        tab_overlay.add_overlay(&swipe_overlay);
+        let pinned = PinnedSplit::new(&tab_overlay);
         self.watch_tab_swipes(&pinned);
         let popup_layer = gtk::Overlay::builder().child(&pinned).build();
         popup_layer.connect_get_child_position(insert_path::position);
@@ -899,6 +910,9 @@ impl KukkaWindow {
             #[weak(rename_to = win)]
             self,
             move |view| {
+                if win.imp().tab_swipe.get().is_active() {
+                    win.cancel_interactive_swipe();
+                }
                 if let Some(page) = view.selected_page() {
                     page.set_needs_attention(false);
                 }
@@ -1015,6 +1029,7 @@ impl KukkaWindow {
         self.handle_f10();
 
         imp.tab_view.set(tab_view).expect("once");
+        imp.swipe_overlay.set(swipe_overlay).expect("once");
         imp.pinned.set(pinned).expect("once");
         imp.overview.set(overview).expect("once");
         imp.toasts.set(toasts).expect("once");
@@ -1115,29 +1130,26 @@ impl KukkaWindow {
         }
     }
 
-    /// Switches tabs on a two-finger horizontal touchpad swipe over the terminal area.
-    /// Attached to `PinnedSplit` in the capture phase so the controller stays mapped across
-    /// tab switches and keeps the gesture locked until the fingers lift.
+    /// Switches tabs with a 1:1 finger-following slide on a two-finger horizontal touchpad
+    /// swipe over the terminal area. Attached to `PinnedSplit` in the capture phase so the
+    /// controller stays mapped across tab switches.
     fn watch_tab_swipes(&self, target: &impl IsA<gtk::Widget>) {
-        let state = Rc::new(Cell::new(tab_swipe::TabSwipe::default()));
         let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
         scroll.set_propagation_phase(gtk::PropagationPhase::Capture);
-        scroll.connect_scroll_begin({
-            let state = state.clone();
+        scroll.connect_scroll_begin(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
             move |_| {
-                let mut swipe = state.get();
-                swipe.begin();
-                state.set(swipe);
+                win.begin_touchpad_swipe();
             }
-        });
-        scroll.connect_scroll_end({
-            let state = state.clone();
+        ));
+        scroll.connect_scroll_end(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
             move |_| {
-                let mut swipe = state.get();
-                swipe.end();
-                state.set(swipe);
+                win.end_interactive_swipe();
             }
-        });
+        ));
         scroll.connect_scroll(glib::clone!(
             #[weak(rename_to = win)]
             self,
@@ -1148,30 +1160,283 @@ impl KukkaWindow {
                 if ctl.unit() != gdk::ScrollUnit::Surface {
                     return glib::Propagation::Proceed;
                 }
-                if win.visible_dialog().is_some()
-                    || insert_path::is_open(&win)
-                    || win.imp().overview.get().is_some_and(|o| o.is_open())
-                {
+                if !win.tab_swipe_allowed() {
                     return glib::Propagation::Proceed;
                 }
-                let mut swipe = state.get();
-                let outcome = swipe.scroll(dx, dy);
-                state.set(swipe);
+                let width = f64::from(win.tab_view().width()).max(1.0);
+                let can_switch = win.tab_view().n_pages() > 1;
+                let now_us = glib::monotonic_time();
+                let mut swipe = win.imp().tab_swipe.get();
+                let outcome = swipe.scroll_touchpad(dx, dy, now_us, width, can_switch);
+                win.imp().tab_swipe.set(swipe);
                 match outcome {
-                    tab_swipe::Outcome::Pass => glib::Propagation::Proceed,
-                    tab_swipe::Outcome::Consume => glib::Propagation::Stop,
-                    tab_swipe::Outcome::Switch(dir) => {
-                        let action = match dir {
-                            tab_swipe::Direction::Next => "next_tab",
-                            tab_swipe::Direction::Previous => "previous_tab",
-                        };
-                        win.perform(action, win.focused_pane());
+                    tab_swipe::DragOutcome::Pass => glib::Propagation::Proceed,
+                    tab_swipe::DragOutcome::Drag { offset_px } => {
+                        win.apply_swipe_offset(offset_px);
                         glib::Propagation::Stop
                     }
                 }
             }
         ));
         target.add_controller(scroll);
+    }
+
+    fn tab_swipe_allowed(&self) -> bool {
+        self.visible_dialog().is_none()
+            && !insert_path::is_open(self)
+            && !self.imp().overview.get().is_some_and(|o| o.is_open())
+    }
+
+    fn begin_touchpad_swipe(&self) {
+        self.stop_swipe_tick();
+        let mut swipe = self.imp().tab_swipe.get();
+        let pending_commit = swipe.begin();
+        self.imp().tab_swipe.set(swipe);
+        if let Some(dir) = pending_commit {
+            self.finish_swipe_overlay(Some(dir));
+        } else if self
+            .imp()
+            .swipe_overlay
+            .get()
+            .is_some_and(SwipeOverlay::has_current)
+        {
+            self.finish_swipe_overlay(None);
+        }
+    }
+
+    /// Starts a finger-following horizontal tab swipe from direct touchscreen input.
+    pub(crate) fn touch_swipe_start(&self, initial_offset_px: f64) {
+        if !self.tab_swipe_allowed() {
+            return;
+        }
+        self.stop_swipe_tick();
+        let width = f64::from(self.tab_view().width()).max(1.0);
+        let can_switch = self.tab_view().n_pages() > 1;
+        let now_us = glib::monotonic_time();
+        let mut swipe = self.imp().tab_swipe.get();
+        let (pending_commit, offset_px) =
+            swipe.begin_direct_drag(initial_offset_px, now_us, width, can_switch);
+        self.imp().tab_swipe.set(swipe);
+        if let Some(dir) = pending_commit {
+            self.finish_swipe_overlay(Some(dir));
+        }
+        self.apply_swipe_offset(offset_px);
+    }
+
+    /// Updates an active direct touchscreen horizontal tab swipe.
+    pub(crate) fn touch_swipe_update(&self, delta_px: f64) {
+        let width = f64::from(self.tab_view().width()).max(1.0);
+        let can_switch = self.tab_view().n_pages() > 1;
+        let now_us = glib::monotonic_time();
+        let mut swipe = self.imp().tab_swipe.get();
+        let offset = swipe.update_direct_drag(delta_px, now_us, width, can_switch);
+        self.imp().tab_swipe.set(swipe);
+        if let Some(offset_px) = offset {
+            self.apply_swipe_offset(offset_px);
+        }
+    }
+
+    /// Ends a touchscreen or touchpad horizontal swipe and settles to neighbor or snaps back.
+    pub(crate) fn touch_swipe_end(&self) {
+        self.end_interactive_swipe();
+    }
+
+    fn end_interactive_swipe(&self) {
+        let width = f64::from(self.tab_view().width()).max(1.0);
+        let can_switch = self.tab_view().n_pages() > 1;
+        let now_us = glib::monotonic_time();
+        let mut swipe = self.imp().tab_swipe.get();
+        let should_settle = swipe.end(now_us, width, can_switch);
+        self.imp().tab_swipe.set(swipe);
+        if !should_settle {
+            return;
+        }
+        self.start_swipe_settle();
+    }
+
+    fn apply_swipe_offset(&self, offset_px: f64) {
+        let Some(overlay) = self.imp().swipe_overlay.get() else {
+            return;
+        };
+        if !overlay.has_current()
+            && let Some(page) = self.tab_view().selected_page()
+            && let Some(visual) = self.capture_tab_visual(&page)
+        {
+            overlay.set_current(visual);
+        }
+        if self.tab_view().n_pages() > 1 {
+            let dir = if offset_px < 0.0 {
+                Some(tab_swipe::Direction::Next)
+            } else if offset_px > 0.0 {
+                Some(tab_swipe::Direction::Previous)
+            } else {
+                None
+            };
+            if let Some(dir) = dir
+                && !overlay.has_neighbor(dir)
+                && let Some(neighbor) = self.neighbor_page(dir)
+                && let Some(visual) = self.capture_tab_visual(&neighbor)
+            {
+                overlay.set_neighbor(dir, visual);
+            }
+        }
+        overlay.set_offset(offset_px);
+    }
+
+    fn start_swipe_settle(&self) {
+        self.stop_swipe_tick();
+        let Some(overlay) = self.imp().swipe_overlay.get() else {
+            return;
+        };
+        let id = overlay.add_tick_callback(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            glib::ControlFlow::Break,
+            move |overlay, _clock| {
+                let mut swipe = win.imp().tab_swipe.get();
+                let outcome = swipe.tick(glib::monotonic_time());
+                win.imp().tab_swipe.set(swipe);
+                match outcome {
+                    tab_swipe::TickOutcome::Running { offset_px } => {
+                        overlay.set_offset(offset_px);
+                        glib::ControlFlow::Continue
+                    }
+                    tab_swipe::TickOutcome::Finished { commit } => {
+                        win.imp().swipe_tick.borrow_mut().take();
+                        win.finish_swipe_overlay(commit);
+                        glib::ControlFlow::Break
+                    }
+                }
+            }
+        ));
+        self.imp().swipe_tick.replace(Some(id));
+    }
+
+    fn stop_swipe_tick(&self) {
+        if let Some(id) = self.imp().swipe_tick.borrow_mut().take() {
+            id.remove();
+        }
+    }
+
+    fn cancel_interactive_swipe(&self) {
+        self.stop_swipe_tick();
+        let mut swipe = self.imp().tab_swipe.get();
+        swipe.cancel();
+        self.imp().tab_swipe.set(swipe);
+        self.finish_swipe_overlay(None);
+    }
+
+    fn finish_swipe_overlay(&self, commit: Option<tab_swipe::Direction>) {
+        let Some(overlay) = self.imp().swipe_overlay.get() else {
+            return;
+        };
+        let (committed_visual, unused) = overlay.finish(commit);
+        if let Some(dir) = commit {
+            // Pre-warm the destination tab's panes with the exact rendered textures so the
+            // switch lands on frame 0 with zero flicker.
+            if let Some(visual) = committed_visual
+                && visual.rendered_on_demand
+                && let Some(page) = self.neighbor_page(dir)
+                && let Ok(content) = page.child().downcast::<TabContent>()
+            {
+                for pane in visual.panes {
+                    if let Some(term) = content.terminal(pane.pane) {
+                        term.install_swipe_texture(pane.texture);
+                    }
+                }
+            }
+            let action = match dir {
+                tab_swipe::Direction::Next => "next_tab",
+                tab_swipe::Direction::Previous => "previous_tab",
+            };
+            self.perform(action, self.focused_pane());
+        }
+        // Drop unused preview textures first so GTK queues their dmabuf release callbacks,
+        // then reclaim spare buffers on any unmapped neighbor panes we previewed.
+        let reclaim_panes: Vec<kukka_core::PaneId> = unused
+            .iter()
+            .filter(|v| v.rendered_on_demand)
+            .flat_map(|v| v.panes.iter().map(|p| p.pane))
+            .collect();
+        drop(unused);
+        if !reclaim_panes.is_empty() {
+            for term in self.terminals() {
+                if let Some(id) = term.pane()
+                    && reclaim_panes.contains(&id)
+                {
+                    term.release_swipe_preview();
+                }
+            }
+        }
+    }
+
+    fn neighbor_page(&self, dir: tab_swipe::Direction) -> Option<adw::TabPage> {
+        let view = self.tab_view();
+        let n = view.n_pages();
+        if n <= 1 {
+            return None;
+        }
+        let selected = view.selected_page()?;
+        let pos = view.page_position(&selected);
+        let target = match dir {
+            tab_swipe::Direction::Next => (pos + 1) % n,
+            tab_swipe::Direction::Previous => (pos + n - 1) % n,
+        };
+        Some(view.nth_page(target))
+    }
+
+    fn capture_tab_visual(&self, page: &adw::TabPage) -> Option<TabVisual> {
+        let content = page.child().downcast::<TabContent>().ok()?;
+        let tab_id = content.tab()?;
+        let view = self.tab_view();
+        let width = view.width();
+        let height = view.height();
+        if width <= 1 || height <= 1 {
+            return None;
+        }
+        let scale = self
+            .native()
+            .and_then(|n| n.surface())
+            .map_or(1.0, |s| s.scale());
+        let area = kukka_core::Rect::new(0.0, 0.0, width as f32, height as f32);
+        let rects = with_ws(|ws| ws.tab_rects(tab_id, area, GAP))?;
+        let mut panes = Vec::with_capacity(rects.panes.len());
+        let mut background = gdk::RGBA::new(0.0, 0.0, 0.0, 1.0);
+        let mut rendered_on_demand = false;
+        for pane_rect in rects.panes {
+            let Some(term) = content.terminal(pane_rect.pane) else {
+                continue;
+            };
+            let alloc = allocation(pane_rect.rect, 0.0);
+            let bar_h = content
+                .pane_bar_height(pane_rect.pane)
+                .min(alloc.height() - 1);
+            let term_x = alloc.x() as f32;
+            let term_y = (alloc.y() + bar_h) as f32;
+            let term_w = (alloc.width()).max(1);
+            let term_h = (alloc.height() - bar_h).max(1);
+            let w_px = (f64::from(term_w) * scale).round().max(1.0) as u32;
+            let h_px = (f64::from(term_h) * scale).round().max(1.0) as u32;
+            if let Some((texture, bg, dim, on_demand)) = term.swipe_preview(w_px, h_px, scale) {
+                background = bg;
+                rendered_on_demand |= on_demand;
+                panes.push(PaneVisual {
+                    pane: pane_rect.pane,
+                    rect: gtk::graphene::Rect::new(term_x, term_y, term_w as f32, term_h as f32),
+                    texture,
+                    dim,
+                });
+            }
+        }
+        if panes.is_empty() {
+            return None;
+        }
+        Some(TabVisual {
+            background,
+            panes,
+            rendered_on_demand,
+        })
     }
 
     /// A tap of Alt shows the bar and opens its first menu, or closes it again. The

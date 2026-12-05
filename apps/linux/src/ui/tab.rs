@@ -164,6 +164,15 @@ impl TabContent {
             .map(|p| p.terminal().clone())
     }
 
+    /// Title bar height (logical px) above `pane`'s terminal widget.
+    pub fn pane_bar_height(&self, pane: PaneId) -> i32 {
+        self.imp()
+            .panes
+            .borrow()
+            .get(&pane)
+            .map_or(0, PaneView::bar_height)
+    }
+
     /// A pane's program changed its title: the title bars show it.
     pub fn refresh_titles(&self) {
         self.imp()

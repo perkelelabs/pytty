@@ -22,7 +22,6 @@ use kukka_core::{
 
 use super::app::{KukkaApplication, with_ws};
 use super::render::PaneRenderer;
-use super::tab_swipe;
 use super::touch_scroll::{TouchEnd, TouchScroll, TouchUpdate};
 use super::{keys, menus};
 use crate::a11y_text::{self, Granularity};
@@ -517,6 +516,90 @@ impl TerminalWidget {
     /// The pane has drawn at least one frame.
     pub fn has_texture(&self) -> bool {
         self.imp().texture.borrow().is_some()
+    }
+
+    /// Returns `(texture, background, inactive_dim_veil, rendered_on_demand)` for an
+    /// interactive tab-swipe preview. For mapped panes this clones the existing GPU texture
+    /// at zero cost; for unmapped neighbor tabs it renders one fresh frame on demand.
+    pub fn swipe_preview(
+        &self,
+        width_px: u32,
+        height_px: u32,
+        scale: f64,
+    ) -> Option<(gdk::Texture, gdk::RGBA, Option<gdk::RGBA>, bool)> {
+        if width_px <= 1 || height_px <= 1 {
+            return None;
+        }
+        let imp = self.imp();
+        let dim_veil = |bg: gdk::RGBA| {
+            let dim = imp.dim.get();
+            (!imp.active.get() && dim > 0.0)
+                .then(|| gdk::RGBA::new(bg.red(), bg.green(), bg.blue(), dim))
+        };
+        if let Some(tex) = imp.texture.borrow().as_ref()
+            && imp.size_px.get() == (width_px, height_px)
+        {
+            let bg = rgba(imp.frame.borrow().background, 1.0);
+            return Some((tex.clone(), bg, dim_veil(bg), false));
+        }
+        let session = self.session()?;
+        if (imp.scale.get() - scale).abs() > 1e-4 {
+            imp.scale.set(scale);
+            self.rescale_renderer();
+        }
+        let mut renderer_guard = imp.renderer.borrow_mut();
+        let renderer = renderer_guard.as_mut()?;
+        let scale_f32 = scale as f32;
+        if imp.size_px.get() != (width_px, height_px) || imp.needs_resize.take() {
+            let padding = self.padding_logical() as f32;
+            if let Err(err) = renderer.resize((width_px, height_px), scale_f32, padding) {
+                glib::g_warning!("kukka", "swipe preview resize: {err}");
+            }
+            let (cols, rows) = renderer.grid_size_for((width_px, height_px));
+            let (cell_width, cell_height) = renderer.cell_size();
+            let pad = (padding * scale_f32).round() as u32;
+            let grid = GridSize {
+                cols,
+                rows,
+                cell_width,
+                cell_height,
+                padding_x: pad,
+                padding_y: pad,
+            };
+            if let Err(err) = session.resize(grid) {
+                glib::g_warning!("kukka", "swipe preview session resize: {err}");
+            }
+            imp.size_px.set((width_px, height_px));
+        }
+        let mut frame = imp.frame.borrow_mut();
+        if session.needs_render() || frame.rows.is_empty() {
+            let _ = session.fill_frame(&mut frame);
+        }
+        let tex = renderer.render(&frame).ok()?;
+        let bg = rgba(frame.background, 1.0);
+        Some((tex, bg, dim_veil(bg), true))
+    }
+
+    /// Hands a pre-rendered swipe-preview texture to this pane on commit so switching tabs
+    /// displays the exact frame on tick 0 with zero flicker.
+    pub fn install_swipe_texture(&self, texture: gdk::Texture) {
+        let imp = self.imp();
+        imp.texture.replace(Some(texture));
+        imp.needs_render.set(false);
+        imp.last_render.set(Some(std::time::Instant::now()));
+        self.queue_draw();
+        self.schedule_trim();
+    }
+
+    /// Reclaims dmabufs rendered for a cancelled neighbor-tab swipe preview.
+    pub fn release_swipe_preview(&self) {
+        if self.is_mapped() {
+            return;
+        }
+        if let Some(renderer) = self.imp().renderer.borrow_mut().as_mut() {
+            renderer.trim();
+            renderer.drop_spare();
+        }
     }
 
     /// A render is scheduled for the next frame.
@@ -1334,8 +1417,13 @@ impl TerminalWidget {
                 if imp.touch_seq.borrow().is_some() {
                     // Multi-touch: cancel single-finger drag so a second finger does not jump.
                     let mut touch = imp.touch_scroll.get();
-                    touch.cancel();
+                    let was_swipe = touch.cancel();
                     imp.touch_scroll.set(touch);
+                    if was_swipe
+                        && let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
+                    {
+                        win.touch_swipe_end();
+                    }
                     return glib::Propagation::Stop;
                 }
                 let Some((x, y)) = self.event_point(event) else {
@@ -1369,14 +1457,16 @@ impl TerminalWidget {
                             glib::g_warning!("kukka", "touch scroll: {err}");
                         }
                     }
-                    TouchUpdate::SwitchTab(dir) => {
+                    TouchUpdate::SwipeStartPx(offset_px) => {
                         if let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
                         {
-                            let action = match dir {
-                                tab_swipe::Direction::Next => "next_tab",
-                                tab_swipe::Direction::Previous => "previous_tab",
-                            };
-                            win.perform(action, Some(pane));
+                            win.touch_swipe_start(offset_px);
+                        }
+                    }
+                    TouchUpdate::SwipeDeltaPx(delta_px) => {
+                        if let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
+                        {
+                            win.touch_swipe_update(delta_px);
                         }
                     }
                 }
@@ -1403,6 +1493,12 @@ impl TerminalWidget {
                     TouchEnd::GlidePxPerSec(vel_px) => {
                         self.start_glide(vel_px / self.cell_size_logical().1);
                     }
+                    TouchEnd::SwipeEnd => {
+                        if let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
+                        {
+                            win.touch_swipe_end();
+                        }
+                    }
                 }
                 glib::Propagation::Stop
             }
@@ -1410,8 +1506,13 @@ impl TerminalWidget {
                 if *imp.touch_seq.borrow() == seq {
                     imp.touch_seq.borrow_mut().take();
                     let mut touch = imp.touch_scroll.get();
-                    touch.cancel();
+                    let was_swipe = touch.cancel();
                     imp.touch_scroll.set(touch);
+                    if was_swipe
+                        && let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
+                    {
+                        win.touch_swipe_end();
+                    }
                 }
                 glib::Propagation::Stop
             }
