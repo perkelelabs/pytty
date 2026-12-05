@@ -19,7 +19,8 @@ apps/macos/
     Window/               TerminalWindows (core events -> AppKit), WindowGroup (one core
                           window), TabWindowController (one core tab = one NSWindow),
                           PaneContainerView + PaneSplitView, PaneView (a pane's terminal
-                          under its title bar)
+                          under its title bar), CommandPaletteController (also the activity
+                          list), InsertPathController (the list at the cursor)
     Terminal/             TerminalView (+Keyboard, +Mouse, +Pasteboard)
     Hotkey/               GlobalHotKey (Carbon), HotkeyWindowController
   Tests/KukkaModelTests/  swift-testing
@@ -228,7 +229,13 @@ config. The Swift side mirrors it and does platform work only:
   `kukka_app_paste`; `NEEDS_CONFIRMATION` shows a sheet, then `paste_unchecked`. Dropped
   files become paths quoted by the core (`kukka_app_dropped_paths`: POSIX, single quotes,
   the same text as on Linux) plus a trailing space, with a confirmation sheet when the
-  core asks for one.
+  core asks for one. Edit > Paste Escaped (`paste_escaped`, cmd+ctrl+v; the core sends
+  `PASTE_ESCAPED_REQUESTED`) reads the pasteboard's text as Paste reads text (files that
+  Finder copied are their names there, not paths) and gives it to
+  `kukka_app_paste_escaped`, which types it as one argument quoted for the shell. Text it
+  flags (a newline or another control character, not one line ending at the end) comes
+  back quoted and typed nothing: the sheet of dropped files (the core's warning and
+  `kukka_text_preview`) asks first, then `paste_unchecked`.
 - **Inline images** (imgcat / OSC 1337, kitty graphics, sixel) arrive in the core's frames
   and the renderer draws them; nothing in the frontend. **Downloads** (OSC 1337 File with
   `inline=0`, `it2dl`) arrive as `DOWNLOAD` with the name and bytes: a save panel opens as a
@@ -487,7 +494,9 @@ config. The Swift side mirrors it and does platform work only:
   not set shows the default of the position. `animation_ms` the
   slide, `all_workspaces` whether it joins every Space and full-screen apps,
   `hide_on_focus_loss` whether it hides when another window gets focus, returning focus to
-  the previous app.
+  the previous app. It looks at the window that has the keyboard once AppKit chose it:
+  the Insert Path list, a child panel that takes the keyboard from it, does not hide it,
+  and when the list loses the keyboard to another app the panel hides.
 - **Appearance.** The system appearance (from `AppleInterfaceStyle`, also while the app's is
   forced) goes to the core, which picks `theme.dark` / `theme.light`; `theme.appearance`
   `dark` or `light` also forces the window chrome (`NSApp.appearance`).
@@ -527,6 +536,38 @@ config. The Swift side mirrors it and does platform work only:
   `AppDelegate` makes the panel on first use, so that a change of the list does not make it.
   Window > Activity also works when no terminal window is key: `AppDelegate` shows the list,
   as it shows Settings.
+- **Insert Path** (`InsertPathController.swift`, `insert_path`, cmd+ctrl+i; Edit > Insert
+  Path): on `SHOW_UI` `KUKKA_UI_INSERT_PATH` a small list (420x300 pt) opens under the text
+  cursor of the pane (the rectangle of `firstRect`, the one the input method uses; over the
+  line when the screen has no room below). `kukka_app_insert_path_start` gives the folder of
+  the shell, or the reason why there is none ("Needs a shell on this machine": a host in
+  OSC 7, or `ssh` in front). The reason shows alone, as a note that does not take the
+  keyboard or the mouse (VoiceOver announces it, and it is the window's title): the next
+  key in the pane closes it (`TerminalView.keyDown`, and `performKeyEquivalent` for a
+  shortcut, which then runs); Escape, Return and Space only close it, any other key goes
+  on to the pane. The list shows
+  the folder, a filter field and the rows of `kukka_app_insert_path_items` (folders first,
+  an icon each, the matched characters bold), "Loading…" until
+  `INSERT_PATH_READY` for the pane, or the text of a folder that cannot be read. Typed text
+  filters (each keystroke asks the core again), Up and Down select, Tab or Right goes into
+  the selected folder, Left goes up (the core reads the folder again), Return types the
+  path with `kukka_app_insert_path_commit` (relative to the shell's folder, quoted for the
+  shell; at the cursor, the word there stays), Escape or a click elsewhere closes it; each
+  close calls `kukka_app_insert_path_end`. With Shift, Option, Command or Control these keys
+  edit the query instead. A path that the core flags (a control character)
+  asks first in the sheet of dropped files. The list is a borderless `.nonactivatingPanel`,
+  a child window of the pane's window (it moves with it): it takes the keyboard while it
+  shows and gives it back to the pane on Escape and Return (not after a click elsewhere,
+  which took it), and it never activates the app (with the app in the background, an
+  action from a script opens nothing; nor does a pane that is not on screen, in a
+  background tab, a hidden or minimized window). Its window
+  takes the keys of the list before the field (`InsertPathPanel.sendEvent`), except while
+  an input method composes in the field (Return then ends the composition). After each
+  batch of core events the list closes when its pane closed or went to another window
+  (`paneMayHaveMoved`). `INSERT_PATH_READY` for another pane or a closed list is ignored.
+  For VoiceOver the list is "Insert Path", the field "Filter files and folders in
+  <folder>", a row "<name>, Folder" or "<name>". The menu item is
+  disabled when the terminal reported another machine; the start decides the rest.
 - **Find in All Panes** (`GlobalFindController.swift`, `find_globally`): a panel with a
   search field, regex and case toggles and a list of panes with their matching lines
   (`kukka_app_search_all`, refreshed on `SEARCH_UPDATED` via `kukka_app_search_results`);
@@ -727,7 +768,9 @@ n panes that each drew their prompt, `windows:<n>` n core windows with the hotke
 lines of what `notifications:` writes contain the text, `sheet:<text>` a sheet on a window
 has a text that contains it, `nosheet` no window has a sheet, `palette:<text>` a row of the
 palette or the activity list has it in its title or subtitle, `nopalette:<text>` no row has
-it; a script that starts with `until:` starts at once instead of after 1 s), `snapshot:<png>`
+it, `path:<text>` a row of the Insert Path list has a name that contains it (`path:` any
+row); a script that
+starts with `until:` starts at once instead of after 1 s), `snapshot:<png>`
 (the app captures its own window and its sheet with ScreenCaptureKit, which gives a process its own
 windows without the Screen Recording permission, macOS 14.4 or later; the next step waits
 for the file; in a busy VM the capture can show a frame older than the pane's last), `layout:<txt>` (core windows and
@@ -740,7 +783,14 @@ match count),
 `palette:<query>` (snapshots capture the palette), `activity:<query>` (the same for the
 activity list), `paletterun` (run the selected row of the palette), `paletterows:<txt>` (its
 rows: `title | subtitle | shortcut`, `(disabled)`, `* ` before the selected one),
-`paletteselect:<row>` (select a row, as the arrows do), `key:<chord>` (a shortcut such as
+`paletteselect:<row>` (select a row, as the arrows do), `pathquery:<text>` (the query of
+the Insert Path list, as typing sets it), `pathkey:<tab|right|left|up|down|enter|escape|x>`
+(a key down sent to the list's panel, as AppKit sends it while the panel is key; the note
+takes no keys, `type:`, `enter` and `escape` reach it in the pane),
+`pathrows:<txt>` (the list: `shown true|false pane <pane>` (`-` when it is closed),
+`folder <directory>`, `query <query>`, then
+`reason <text>`, `loading`, `failed <text>` or a row per item, `* ` before the selected
+one, `/` after a folder, the matched characters in `[brackets]`), `key:<chord>` (a shortcut such as
 `cmd+shift+i` or `cmd+2` pressed and released: modifiers `cmd`, `shift`, `alt`, `ctrl` and
 a letter or digit; each event is dispatched as `NSApplication.sendEvent` dispatches a key
 equivalent: the focused pane's window (`performKeyEquivalent`), then the main menu's own
@@ -775,7 +825,7 @@ Open panel skipped), `openpanel:<path>` (the next Open panel is skipped and retu
 `quit:keep` (quits as the user does: with `[restore] processes` the programs keep running
 for the next run with the same `KUKKA_STATE_DIR`). After a step that changes something the
 next one comes 0.3 s later; after one that only writes down state (`layout:`, `ax:`,
-`options:`, `problem:`, `menu:`, `chooser:`, `settingsrows:` ...) at once.
+`options:`, `problem:`, `menu:`, `chooser:`, `settingsrows:`, `pathrows:` ...) at once.
 `KUKKA_TRACE_EVENTS=1` logs every core event.
 `KUKKA_CONFIG=<file>` points the app at a test config
 instead of `~/.config/kukka/config.toml` (never edit the user's config in tests). `scripts/smoke.sh`
@@ -806,7 +856,20 @@ rows move or leave and when the list becomes empty, Return to a pane and to a no
 core's golden test for "scroll", "quake" and "link", the page rows for "keyboard" and "link",
 two clicks on a result, Escape in the list, a query of only spaces, a page chosen from
 outside the sidebar, an empty field, and "font size" on the Keyboard Shortcuts page through
-`ui-ax`). The
+`ui-ax`), and Insert Path and Paste Escaped (`insert-path`: the two Edit menu items after
+Paste with cmd+ctrl+v and cmd+ctrl+i; in a folder of names with a space, `'`, `$` and a
+control character, the list through the shortcut, a query, Tab and Right into a folder,
+Left up, Return types the quoted path relative to the shell's folder, which `printf` shows
+as one argument; Escape closes; a control character in a name or a newline in the
+clipboard asks first and Cancel types nothing; Paste Escaped of `it's $5 & more`; with
+`ssh` in front (a copy of sed) the note gives the reason, Escape, Space and Return only
+close it and a letter closes it and reaches sed; a remote folder in OSC 7 disables the
+item; `kukka perform insert_path` from a pane in a background tab opens nothing; the list
+closes when its pane goes to another window (a drag of its title bar) and when it closes;
+`pathrows:`). Not
+checked there: the place at the cursor, the keyboard focus (no window is key in a smoke
+run) and what VoiceOver reads; `windowinfo:` and `snapshot:` after
+`window:Insert Path` show the place in a smoke run. The
 check `programs-outlive-app` quits with `quit:keep` while a program waits for input, starts the app again with the same state directory and
 requires the same shell pid, the screen as it was and the program still answering; then
 that closing a pane ends its program, and that no shell and no pty daemon is left after
@@ -824,7 +887,7 @@ menu after the first press; with the window's check for held shortcuts removed e
 sends Select Tab 2 again.
 
 Each check is a function `check_<name>`, registered with `check <group> <name> [<needs>]` in
-the order of the full run. `vm.sh checks` runs all of them (75 checks; all passed in 413 s on 2026-12-05; 74 in 410 s earlier that day, 73 in 398 s on 2026-12-01, earlier that day
+the order of the full run. `vm.sh checks` runs all of them (76 checks; all passed in 436 s on 2026-12-05; 75 in 413 s and 74 in 410 s earlier that day, 73 in 398 s on 2026-12-01, earlier that day
 the 67 other than `close-under-output`, which failed on `main` too, passed in 360 s, the group
 `links` in 30 s; 66 checks in 374 s on 2026-11-30, 633 s the day before: the `editors` and `round2` groups took 2 min together,
 7 min while System Events walked the accessibility tree);
