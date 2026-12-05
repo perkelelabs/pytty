@@ -249,6 +249,29 @@ fn reports_program_status() {
     );
 }
 
+/// libghostty-vt never has to pass an OSC 7577 report on: the wrapper reads the bytes
+/// before the engine. A report of 8192 bytes arrives whole, also in small reads, and
+/// leaves no text on the screen.
+#[test]
+fn reports_long_program_resume_sequences_whole() {
+    let mut vt = Vt::new(20, 4).unwrap();
+    let mut view = RenderView::new().unwrap();
+    let head = b"\x1b]7577;pid=1:time=1:argv=bnZpbQ==:pad=";
+    let mut sequence = head.to_vec();
+    sequence.resize(8192 - 2, b'x');
+    sequence.extend_from_slice(b"\x1b\\after");
+    for chunk in sequence.chunks(1000) {
+        vt.feed(chunk);
+    }
+    let events = vt.take_events();
+    let [VtEvent::ProgramResume(body)] = &events[..] else {
+        panic!("{events:?}");
+    };
+    assert_eq!(body.len(), 8192 - b"\x1b]7577;\x1b\\".len());
+    assert!(body.starts_with(b"pid=1:") && body.ends_with(b"xxx"));
+    assert_eq!(screen(&mut vt, &mut view)[0], "after");
+}
+
 #[test]
 fn reports_clipboard_reads_for_the_embedder_to_answer() {
     let mut vt = Vt::new(20, 4).unwrap();

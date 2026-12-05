@@ -1,6 +1,7 @@
 //! Watches the output stream for sequences that libghostty-vt handles silently or not at
-//! all (OSC 133 shell integration, OSC 1337 iTerm2 extensions and files, sixel graphics)
-//! and reports them. It mirrors the string-state transitions of Ghostty's parser so it
+//! all (OSC 133 shell integration, OSC 1337 iTerm2 extensions and files, OSC 7501 and
+//! OSC 7577 reports of programs, sixel graphics) and reports them. The engine never needs
+//! to pass them on: this sees the bytes before it does. It mirrors the string-state transitions of Ghostty's parser so it
 //! never sees a sequence that the terminal does not: ESC, CAN and SUB end strings, other
 //! DCS/SOS/PM/APC payloads are skipped, and 8-bit C1 bytes are plain data (the stream is
 //! UTF-8).
@@ -286,7 +287,7 @@ impl OscSniffer {
             self.payload.extend_from_slice(&run[..end]);
             if !matches!(
                 &self.payload[..],
-                b"52" | b"133" | b"1337" | b"7501" | b"21337"
+                b"52" | b"133" | b"1337" | b"7501" | b"7577" | b"21337"
             ) {
                 self.capturing = false;
                 return;
@@ -352,6 +353,10 @@ impl OscSniffer {
             && (key.starts_with(b"File") || key.starts_with(b"MultipartFile="))
         {
             return self.file().map(Sniffed::Image);
+        }
+        // Raw: the mac is a hash of the bytes as sent.
+        if let Some(body) = self.payload.strip_prefix(b"7577;") {
+            return Some(Sniffed::Event(VtEvent::ProgramResume(body.to_vec())));
         }
         let payload = String::from_utf8_lossy(&self.payload);
         if let Some(rest) = payload.strip_prefix("133;") {
@@ -718,6 +723,24 @@ mod tests {
         big.resize(MAX_PAYLOAD + 100, b'A');
         big.push(BEL);
         assert!(events(&[&big]).is_empty());
+    }
+
+    #[test]
+    fn passes_program_resume_reports_on_as_raw_bytes() {
+        // Bytes that are not UTF-8 stay as they are, split anywhere, with either ST.
+        let got = events(&[b"\x1b]75", b"77;pid=1:\xff\x1b", b"\\x\x1b]7577;b\x07"]);
+        assert_eq!(
+            got,
+            [
+                VtEvent::ProgramResume(b"pid=1:\xff".to_vec()),
+                VtEvent::ProgramResume(b"b".to_vec())
+            ]
+        );
+        // Cancelled, or longer than a payload may be: nothing.
+        let mut big = b"\x1b]7577;".to_vec();
+        big.resize(MAX_PAYLOAD + 10, b'x');
+        big.push(BEL);
+        assert!(events(&[b"\x1b]7577;pid=1\x18", &big]).is_empty());
     }
 
     #[test]

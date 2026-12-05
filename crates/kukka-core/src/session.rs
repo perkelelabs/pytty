@@ -381,6 +381,7 @@ impl Event {
             VtEvent::CommandLine(_)
             | VtEvent::ClipboardRead { .. }
             | VtEvent::ProgramStatus(_)
+            | VtEvent::ProgramResume(_)
             | VtEvent::SessionStatus(_)
             | VtEvent::FullReset => return None,
             VtEvent::ITerm2 { key, value } => Self::ITerm2 { key, value },
