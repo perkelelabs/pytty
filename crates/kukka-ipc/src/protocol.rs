@@ -107,6 +107,11 @@ pub enum Command {
         title: String,
         body: String,
     },
+    /// Runtime diagnostics: process memory/CPU, slow operations, recent stalls, and per-pane stats.
+    Diagnostics {
+        #[serde(default)]
+        reset: bool,
+    },
 }
 
 /// How to start a new pane's program.

@@ -21,6 +21,7 @@ kukka focus --pane 12
 kukka toggle-hotkey-window                  # also `kukka --toggle-quick-terminal`
 kukka notify --title Build "finished"
 kukka status                                # version and protocol of the running app
+kukka diagnostics                           # memory, CPU, slow ops, stalls, per-pane stats (--json, --reset, --log)
 kukka --version                             # version of this program, also without the app
 kukka import iterm2 --dry-run               # iTerm2 settings into config.toml (config.md)
 kukka import windows-terminal --dry-run     # Windows Terminal settings.json, the same way
@@ -120,6 +121,7 @@ numbers `list` returns; a missing `pane` means the focused pane of the focused w
 | `perform` | `pane?`, `action` (an action id) | `{performed}` |
 | `toggle-hotkey-window` | | `null` |
 | `notify` | `title?`, `body` | `null` |
+| `diagnostics` | `reset?` | `{uptime_ms, process, window_count, tab_count, pane_count, active_ui_phase?, ops, recent_stalls, panes, log_path?}` |
 
 Requests run on the app's UI thread between frames; a request waits at most 30 seconds for
 it (e.g. while a modal dialog is open) before failing.

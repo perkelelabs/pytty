@@ -1,0 +1,128 @@
+//! Lightweight background watchdog that detects GTK main-thread stalls.
+//!
+//! Every [`PING_INTERVAL`] it posts a no-op callback to the default GLib main context.
+//! If the UI thread fails to execute it within [`STALL_THRESHOLD`], the watchdog records
+//! a [`kukka_core::Op::UiWatchdog`] stall with whatever lock-free phase the UI thread is
+//! currently inside, so even total hangs are captured in `diagnostics.log`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use gtk::glib;
+
+/// Interval between idle health checks (low frequency to avoid unnecessary wakeups).
+const PING_INTERVAL: Duration = Duration::from_secs(2);
+/// Main-loop responsiveness budget before reporting a stall.
+const STALL_THRESHOLD: Duration = Duration::from_millis(500);
+/// While continuously stalled, log progress at most this often.
+const ONGOING_REPORT_INTERVAL: Duration = Duration::from_secs(2);
+
+struct State {
+    stop: AtomicBool,
+    lock: Mutex<u64>,
+    cv: Condvar,
+}
+
+static WATCHDOG: OnceLock<Arc<State>> = OnceLock::new();
+
+/// Start the UI-thread watchdog once for the process.
+pub fn start() {
+    let mut started = false;
+    let state = WATCHDOG.get_or_init(|| {
+        started = true;
+        Arc::new(State {
+            stop: AtomicBool::new(false),
+            lock: Mutex::new(0),
+            cv: Condvar::new(),
+        })
+    });
+    if !started {
+        return;
+    }
+    let state = Arc::clone(state);
+    let _ = std::thread::Builder::new()
+        .name("kukka-watchdog".into())
+        .spawn(move || run(state));
+}
+
+/// Signal the watchdog thread to exit on application shutdown.
+pub fn stop() {
+    if let Some(state) = WATCHDOG.get() {
+        state.stop.store(true, Ordering::Release);
+        let _guard = state.lock.lock();
+        state.cv.notify_all();
+    }
+}
+
+fn run(state: Arc<State>) {
+    let context = glib::MainContext::default();
+    let mut seq: u64 = 0;
+    loop {
+        {
+            let guard = state.lock.lock().unwrap_or_else(|e| e.into_inner());
+            if state.stop.load(Ordering::Acquire) {
+                return;
+            }
+            let _ = state.cv.wait_timeout(guard, PING_INTERVAL);
+            if state.stop.load(Ordering::Acquire) {
+                return;
+            }
+        }
+
+        seq = seq.wrapping_add(1);
+        let target = seq;
+        let reply_state = Arc::clone(&state);
+        let sent = Instant::now();
+        context.invoke(move || {
+            let mut ack = reply_state.lock.lock().unwrap_or_else(|e| e.into_inner());
+            *ack = target;
+            reply_state.cv.notify_all();
+        });
+
+        let mut reported_ongoing = false;
+        let mut last_report = sent;
+        loop {
+            let mut guard = state.lock.lock().unwrap_or_else(|e| e.into_inner());
+            if *guard == target {
+                if reported_ongoing {
+                    kukka_core::diagnostics::record_watchdog_stall(sent.elapsed());
+                }
+                break;
+            }
+            if state.stop.load(Ordering::Acquire) {
+                return;
+            }
+            let wait = if reported_ongoing {
+                ONGOING_REPORT_INTERVAL
+            } else {
+                STALL_THRESHOLD.saturating_sub(sent.elapsed())
+            };
+            let (g, _) = state
+                .cv
+                .wait_timeout(guard, wait.max(Duration::from_millis(10)))
+                .unwrap_or_else(|e| e.into_inner());
+            guard = g;
+            let done = *guard == target;
+            drop(guard);
+
+            let elapsed = sent.elapsed();
+            if done {
+                if elapsed >= STALL_THRESHOLD {
+                    kukka_core::diagnostics::record_watchdog_stall(elapsed);
+                }
+                break;
+            }
+            if state.stop.load(Ordering::Acquire) {
+                return;
+            }
+            if (!reported_ongoing && elapsed >= STALL_THRESHOLD)
+                || (reported_ongoing && last_report.elapsed() >= ONGOING_REPORT_INTERVAL)
+            {
+                reported_ongoing = true;
+                last_report = Instant::now();
+                kukka_core::diagnostics::record_watchdog_stall(elapsed);
+            }
+        }
+    }
+}

@@ -53,6 +53,11 @@ impl PaneRenderer {
         matches!(self.output, Output::Dmabuf(_))
     }
 
+    /// Pane GPU memory in bytes (exported frames, upload and row buffers).
+    pub fn gpu_memory_bytes(&self) -> u64 {
+        self.renderer.gpu_memory().pane
+    }
+
     pub fn resize(
         &mut self,
         size_px: (u32, u32),

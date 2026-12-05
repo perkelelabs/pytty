@@ -426,10 +426,14 @@ impl TerminalWidget {
         let Some(session) = self.session() else {
             return;
         };
+        let pane = self.pane();
+        let _phase = kukka_core::diagnostics::enter_ui_phase(kukka_core::Op::UiA11yUpdate, pane);
+        let start = std::time::Instant::now();
         let a11y = session.accessibility_text();
         let (text, caret) = (a11y.text, a11y.cursor.map(|c| c as u32));
         let selection = a11y.selection.map(|r| (r.start as u32, r.end as u32));
         let change = a11y_text::diff(&imp.a11y_text.borrow(), &text);
+        let text_len = text.len();
         imp.a11y_text.replace(text);
         if let Some((start, old_end, new_end)) = change {
             if old_end > start {
@@ -447,6 +451,12 @@ impl TerminalWidget {
         if imp.a11y_selection.replace(selection) != selection {
             self.update_selection_bound();
         }
+        kukka_core::diagnostics::record_op(
+            kukka_core::Op::UiA11yUpdate,
+            start.elapsed(),
+            pane,
+            || format!("text_bytes={text_len}"),
+        );
     }
 
     /// Font family/size or padding changed (config reload, zoom): re-rasterize and relayout.
@@ -724,33 +734,60 @@ impl TerminalWidget {
         let Some(session) = self.session() else {
             return;
         };
+        let pane = self.pane();
+        let _phase = kukka_core::diagnostics::enter_ui_phase(kukka_core::Op::UiRenderFrame, pane);
         let start = std::time::Instant::now();
-        let changed = self.render(&session);
+        let (changed, rendered_gpu) = self.render(&session);
         if changed {
             self.schedule_a11y_update();
             self.update_im_cursor();
             self.update_pointer_shape(&session);
-            if let Some(pane) = self.pane() {
+            if let Some(pane) = pane {
                 if let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>() {
                     win.pane_rendered(pane, &session);
                 }
                 super::debug::record_frame(pane, start);
             }
         }
+        let elapsed = start.elapsed();
+        if let Some((gpu_elapsed, dmabuf, gpu_bytes)) = rendered_gpu {
+            kukka_core::diagnostics::record_op(
+                kukka_core::Op::UiRenderFrame,
+                elapsed,
+                pane,
+                || {
+                    let (w, h) = self.imp().size_px.get();
+                    format!(
+                        "{w}x{h} gpu={:.1}ms dmabuf={dmabuf}",
+                        gpu_elapsed.as_secs_f64() * 1000.0
+                    )
+                },
+            );
+            if let Some(pane) = pane {
+                kukka_core::diagnostics::record_pane_render(
+                    pane,
+                    elapsed,
+                    gpu_elapsed,
+                    dmabuf,
+                    gpu_bytes,
+                );
+            }
+        }
         self.update_blink(&session);
     }
 
-    /// Resizes if needed, fills the frame and renders it; returns whether content changed.
+    /// Resizes if needed, fills the frame and renders it; returns whether content changed
+    /// and, when a frame was rendered, `(gpu_duration, dmabuf, gpu_bytes)`.
     /// Holds the renderer borrowed throughout, so it calls nothing that reads it.
-    fn render(&self, session: &Session) -> bool {
+    fn render(&self, session: &Session) -> (bool, Option<(std::time::Duration, bool, u64)>) {
         let imp = self.imp();
         let (width, height) = imp.size_px.get();
         if width <= 1 || height <= 1 {
-            return false;
+            return (false, None);
         }
         let mut renderer = imp.renderer.borrow_mut();
         let Some(renderer) = renderer.as_mut() else {
-            return false;
+            return (false, None);
         };
         let scale = imp.scale.get() as f32;
         if imp.needs_resize.take() {
@@ -780,8 +817,24 @@ impl TerminalWidget {
                 glib::g_warning!("kukka", "frame: {err}");
                 false
             });
+        let mut rendered_gpu = None;
         if changed || imp.needs_render.take() {
-            match renderer.render(&frame) {
+            let pane = self.pane();
+            let _gpu_phase =
+                kukka_core::diagnostics::enter_ui_phase(kukka_core::Op::UiGpuRender, pane);
+            let gpu_start = std::time::Instant::now();
+            let result = renderer.render(&frame);
+            let gpu_elapsed = gpu_start.elapsed();
+            let dmabuf = renderer.is_dmabuf();
+            let gpu_bytes = renderer.gpu_memory_bytes();
+            kukka_core::diagnostics::record_op(
+                kukka_core::Op::UiGpuRender,
+                gpu_elapsed,
+                pane,
+                || format!("{width}x{height} dmabuf={dmabuf}"),
+            );
+            rendered_gpu = Some((gpu_elapsed, dmabuf, gpu_bytes));
+            match result {
                 Ok(texture) => {
                     imp.texture.replace(Some(texture));
                     self.queue_draw();
@@ -790,7 +843,7 @@ impl TerminalWidget {
                 Err(err) => glib::g_warning!("kukka", "render: {err}"),
             }
         }
-        changed
+        (changed, rendered_gpu)
     }
 
     /// Restarts the one-shot timers that let go of renderer memory once the pane stops

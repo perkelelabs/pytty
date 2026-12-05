@@ -8,6 +8,7 @@ pub mod action;
 mod background;
 mod badge;
 pub mod config;
+pub mod diagnostics;
 pub mod editors;
 mod frame;
 pub mod hotkey_frame;
@@ -34,6 +35,9 @@ pub use action::{Action, Direction, KeyBindings, KeyChord, Platform};
 pub use config::{
     Appearance, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigOption, ConfigValue,
     ConfigWatcher, OptionKind, PaneContext, PaneTitleBars, TabOrder,
+};
+pub use diagnostics::{
+    ActivePhase, DiagnosticsSnapshot, Op, OpSnapshot, PaneDiagnostics, ProcessMetrics, StallEvent,
 };
 pub use kukka_frame as frame_types;
 pub use kukka_frame::Frame;

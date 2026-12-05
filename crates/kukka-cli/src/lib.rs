@@ -146,6 +146,19 @@ enum Cmd {
     },
     /// Print the running kukka's version and protocol
     Status,
+    /// Print live runtime diagnostics: memory, CPU, slow operations, stalls and per-pane stats
+    #[command(visible_alias = "diag")]
+    Diagnostics {
+        /// Print JSON
+        #[arg(long)]
+        json: bool,
+        /// Reset counters and in-memory stalls after reporting
+        #[arg(long)]
+        reset: bool,
+        /// Print the persistent stall log directly without querying the running app
+        #[arg(long)]
+        log: bool,
+    },
     /// Check the setup: config, fonts, shell integration, the app, terminfo
     Doctor {
         /// The kukka config file [default: the platform location]
@@ -212,7 +225,7 @@ where
     }
     let known = Cli::command()
         .get_subcommands()
-        .any(|c| c.get_name() == first)
+        .any(|c| c.get_name() == first || c.get_all_aliases().any(|alias| alias == first))
         || ["help", "--help", "-h", "--version", "-V"].contains(&first);
     if !known {
         return None;
@@ -382,6 +395,9 @@ fn execute(cmd: Cmd) -> Result<(), ClientError> {
         Cmd::ToggleHotkeyWindow => Command::ToggleHotkeyWindow,
         Cmd::Notify { title, body } => Command::Notify { title, body },
         Cmd::Status => Command::Hello,
+        Cmd::Diagnostics { json, reset, log } => {
+            return run_diagnostics(json, reset, log);
+        }
     };
     let value = Client::connect()?.call(request)?;
     if !value.is_null() {
@@ -537,6 +553,200 @@ fn describe(pane: &PaneInfo) -> String {
         out.push_str(" pinned");
     }
     out
+}
+
+fn run_diagnostics(json: bool, reset: bool, log_only: bool) -> Result<(), ClientError> {
+    if log_only {
+        print_stall_log();
+        return Ok(());
+    }
+    let value = match Client::connect().and_then(|mut c| c.call(Command::Diagnostics { reset })) {
+        Ok(value) => value,
+        Err(err) => {
+            if let Some(recent) = kukka_core::diagnostics::read_recent_log(40)
+                && !recent.is_empty()
+            {
+                eprintln!("kukka: {err}");
+                if let Some(path) = kukka_core::diagnostics::log_path() {
+                    eprintln!("Recent stalls from {}:", path.display());
+                }
+                eprintln!("{recent}");
+            }
+            return Err(err);
+        }
+    };
+    if json {
+        print_json(&value);
+        return Ok(());
+    }
+    let snapshot: kukka_core::DiagnosticsSnapshot =
+        serde_json::from_value(value).map_err(|e| ClientError::Protocol(e.to_string()))?;
+    print_diagnostics(&snapshot);
+    Ok(())
+}
+
+fn print_stall_log() {
+    let Some(path) = kukka_core::diagnostics::log_path() else {
+        println!("no state directory available");
+        return;
+    };
+    match kukka_core::diagnostics::read_recent_log(100) {
+        Some(text) if !text.is_empty() => {
+            println!("# {}", path.display());
+            println!("{text}");
+        }
+        _ => println!("no stalls logged in {}", path.display()),
+    }
+}
+
+fn print_diagnostics(d: &kukka_core::DiagnosticsSnapshot) {
+    let p = &d.process;
+    let uptime_s = d.uptime_ms as f64 / 1000.0;
+    println!(
+        "process: pid={} uptime={:.1}s windows={} tabs={} panes={}",
+        p.pid, uptime_s, d.window_count, d.tab_count, d.pane_count
+    );
+    let mut proc_line = Vec::new();
+    if let Some(rss) = p.rss_bytes {
+        proc_line.push(format!("rss={}", format_bytes(rss)));
+    }
+    if let Some(vm) = p.vm_bytes {
+        proc_line.push(format!("vm={}", format_bytes(vm)));
+    }
+    if let Some(threads) = p.threads {
+        proc_line.push(format!("threads={threads}"));
+    }
+    if let (Some(u), Some(s)) = (p.cpu_user_secs, p.cpu_sys_secs) {
+        let pct = if uptime_s > 0.0 {
+            (u + s) / uptime_s * 100.0
+        } else {
+            0.0
+        };
+        proc_line.push(format!(
+            "cpu={:.1}s (user={u:.1}s sys={s:.1}s avg={pct:.1}%)",
+            u + s
+        ));
+    }
+    if let (Some(v), Some(nv)) = (p.voluntary_ctx_switches, p.involuntary_ctx_switches) {
+        proc_line.push(format!("ctx={v}/{nv}"));
+    }
+    if !proc_line.is_empty() {
+        println!("  {}", proc_line.join("  "));
+    }
+    if let Some(phase) = &d.active_ui_phase {
+        println!(
+            "  active_ui_phase: {} pane={:?} elapsed={}ms",
+            phase.op, phase.pane, phase.elapsed_ms
+        );
+    }
+
+    let used_ops: Vec<_> = d.ops.iter().filter(|o| o.count > 0).collect();
+    if !used_ops.is_empty() {
+        println!("\noperations:");
+        println!(
+            "  {:<24} {:>8} {:>8} {:>8} {:>7} {:>7} {:>7} {:>10}",
+            "op", "count", "avg_ms", "max_ms", ">=16ms", ">=50ms", ">=200ms", "total_ms"
+        );
+        for op in used_ops {
+            println!(
+                "  {:<24} {:>8} {:>8.2} {:>8.2} {:>7} {:>7} {:>7} {:>10.1}",
+                op.name,
+                op.count,
+                op.avg_ms,
+                op.max_ms,
+                op.over_16ms,
+                op.over_50ms,
+                op.over_200ms,
+                op.total_ms,
+            );
+        }
+    }
+
+    if !d.panes.is_empty() {
+        println!("\npanes:");
+        println!(
+            "  {:>4} {:<9} {:>7} {:>6} {:>5} {:>8} {:>7} {:>7} {:>11} {:>11} {:>8} {:<4} title",
+            "id",
+            "grid",
+            "rows",
+            "runs",
+            "marks",
+            "output",
+            "wakes",
+            "frames",
+            "frame(a/m)",
+            "gpu(a/m)",
+            "gpu_mem",
+            "mode",
+        );
+        for pane in &d.panes {
+            let mode = if pane.dmabuf { "dma" } else { "cpu" };
+            let grid = format!("{}x{}", pane.cols, pane.rows);
+            let frame_s = format!("{:.1}/{:.1}", pane.avg_frame_ms, pane.max_frame_ms);
+            let gpu_s = format!("{:.1}/{:.1}", pane.avg_gpu_ms, pane.max_gpu_ms);
+            println!(
+                "  {:>4} {:<9} {:>7} {:>6} {:>5} {:>8} {:>7} {:>7} {:>11} {:>11} {:>8} {:<4} {}",
+                pane.id,
+                grid,
+                pane.total_rows,
+                pane.line_times_runs,
+                pane.prompt_marks,
+                format_bytes(pane.output_bytes),
+                pane.wakeups,
+                pane.frames,
+                frame_s,
+                gpu_s,
+                format_bytes(pane.gpu_bytes),
+                mode,
+                pane.title,
+            );
+        }
+    }
+
+    if !d.recent_stalls.is_empty() {
+        println!(
+            "\nrecent stalls (>= {}ms):",
+            kukka_core::diagnostics::STALL_THRESHOLD_MS
+        );
+        for s in &d.recent_stalls {
+            let pane = s.pane.map_or_else(String::new, |id| format!(" pane={id}"));
+            let detail = if s.detail.is_empty() {
+                String::new()
+            } else {
+                format!(" {}", s.detail)
+            };
+            println!(
+                "  +{:.1}s  {}  {}ms{}{}",
+                s.uptime_ms as f64 / 1000.0,
+                s.op,
+                s.duration_ms,
+                pane,
+                detail
+            );
+        }
+    } else {
+        println!("\nrecent stalls: none");
+    }
+
+    if let Some(path) = &d.log_path {
+        println!("\nstall log: {path}");
+    }
+}
+
+fn format_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = 1024.0 * 1024.0;
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GIB {
+        format!("{:.1}GiB", b / GIB)
+    } else if b >= MIB {
+        format!("{:.1}MiB", b / MIB)
+    } else if b >= KIB {
+        format!("{:.1}KiB", b / KIB)
+    } else {
+        format!("{bytes}B")
+    }
 }
 
 #[cfg(test)]

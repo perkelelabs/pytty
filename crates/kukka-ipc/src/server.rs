@@ -334,6 +334,9 @@ fn execute(
             app.push(AppRequest::Notify { title, body });
             Ok(Value::Null)
         }
+        Command::Diagnostics { reset } => {
+            serde_json::to_value(ws.diagnostics(reset)).map_err(|e| e.to_string())
+        }
     }
 }
 

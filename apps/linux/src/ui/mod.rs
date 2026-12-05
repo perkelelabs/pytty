@@ -36,6 +36,7 @@ mod split;
 mod tab;
 mod terminal;
 mod top_row;
+mod watchdog;
 mod window;
 
 use adw::prelude::*;

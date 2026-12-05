@@ -2800,6 +2800,7 @@ impl Workspace {
         // Without keyboard focus until the layout gives it (sync_focus): a pane split off in
         // a window that is not key draws the hollow cursor.
         session.focus(false);
+        session.set_diagnostics_pane(pane);
         let session = Arc::new(session);
         // How the program started, unless it is one that started before this app did.
         let origin = (!attach).then(|| ended::Start::new(spawn, &config));
@@ -2842,9 +2843,82 @@ impl Workspace {
         self.auto_profiles.forget(pane);
         self.prompt_panes.remove(&pane);
         self.withdraw_notifications(pane);
+        crate::diagnostics::forget_pane(pane);
         if let Some(p) = self.panes.remove(&pane) {
             p.session.close();
         }
+    }
+
+    /// Snapshot runtime diagnostics: process memory/CPU, slow operations, recent stalls,
+    /// and per-pane scrollback, wakeup, and renderer stats. When `reset` is true, counters
+    /// and the in-memory stall buffer are cleared after taking the snapshot.
+    pub fn diagnostics(&self, reset: bool) -> crate::diagnostics::DiagnosticsSnapshot {
+        let (uptime_ms, process, active_ui_phase, ops, recent_stalls, log_path) =
+            crate::diagnostics::global_snapshot();
+        let tab_count = self.windows.iter().map(|w| w.layout.tabs().len()).sum();
+        let mut panes: Vec<crate::diagnostics::PaneDiagnostics> = self
+            .panes
+            .iter()
+            .map(|(&pane_id, state)| {
+                let stats = state.session.diagnostics_stats();
+                let render = crate::diagnostics::pane_render_metrics(pane_id).unwrap_or_default();
+                let avg_frame_ms = if render.frames > 0 {
+                    (render.total_frame_us as f64 / render.frames as f64) / 1000.0
+                } else {
+                    0.0
+                };
+                let avg_gpu_ms = if render.frames > 0 {
+                    (render.total_gpu_us as f64 / render.frames as f64) / 1000.0
+                } else {
+                    0.0
+                };
+                let last_frame_ago_ms = (render.frames > 0)
+                    .then(|| uptime_ms.saturating_sub(render.last_frame_uptime_ms));
+                crate::diagnostics::PaneDiagnostics {
+                    id: pane_id.get(),
+                    title: self.pane_title(pane_id),
+                    cols: stats.cols,
+                    rows: stats.rows,
+                    alt_screen: stats.vt.alt_screen,
+                    timestamps: stats.timestamps,
+                    scrollback_rows: stats.vt.scrollback_rows,
+                    total_rows: stats.vt.total_rows,
+                    line_times_runs: stats.vt.line_times_runs,
+                    prompt_marks: stats.vt.prompt_marks,
+                    trigger_highlights: stats.vt.trigger_highlights,
+                    output_bytes: stats.output_bytes,
+                    output_chunks: stats.output_chunks,
+                    wakeups: stats.wakeups,
+                    last_resize_ms: stats.last_resize_us as f64 / 1000.0,
+                    max_resize_ms: stats.max_resize_us as f64 / 1000.0,
+                    frames: render.frames,
+                    avg_frame_ms,
+                    max_frame_ms: render.max_frame_us as f64 / 1000.0,
+                    avg_gpu_ms,
+                    max_gpu_ms: render.max_gpu_us as f64 / 1000.0,
+                    dmabuf: render.dmabuf,
+                    gpu_bytes: render.gpu_bytes,
+                    last_frame_ago_ms,
+                }
+            })
+            .collect();
+        panes.sort_by_key(|p| p.id);
+        let snapshot = crate::diagnostics::DiagnosticsSnapshot {
+            uptime_ms,
+            process,
+            window_count: self.windows.len(),
+            tab_count,
+            pane_count: self.panes.len(),
+            active_ui_phase,
+            ops,
+            recent_stalls,
+            panes,
+            log_path,
+        };
+        if reset {
+            crate::diagnostics::reset();
+        }
+        snapshot
     }
 
     fn apply_theme(&mut self) {
@@ -2864,6 +2938,11 @@ impl Workspace {
         let cwd = session.cwd();
         // OSC 1337 RemoteHost names the user too; an OSC 7 host is the fallback.
         let remote = session.remote_host();
+        let command = self
+            .config
+            .auto_profile_uses_command()
+            .then(|| session.foreground_process().map(|p| p.name))
+            .flatten();
         Some(
             PaneContext {
                 host: remote
@@ -2872,7 +2951,7 @@ impl Workspace {
                     .or_else(|| cwd.as_ref().and_then(|c| c.host.clone())),
                 user: remote.and_then(|r| r.user),
                 cwd: cwd.map(|c| c.path),
-                command: session.foreground_process().map(|p| p.name),
+                command,
             }
             .with_local_defaults(),
         )
@@ -2880,6 +2959,9 @@ impl Workspace {
 
     /// Re-evaluate the profile rules for a pane and apply a change.
     fn update_auto_profile(&mut self, pane: PaneId) {
+        if !self.config.has_auto_profile_rules() && self.auto_profiles.profile(pane).is_none() {
+            return;
+        }
         let Some(ctx) = self.pane_context(pane) else {
             return;
         };

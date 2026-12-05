@@ -258,6 +258,20 @@ impl Config {
         self.source.rules(self).best(ctx)
     }
 
+    /// Whether any profile has an automatic switching (`when`) rule.
+    pub fn has_auto_profile_rules(&self) -> bool {
+        !self.source.rules(self).rules.is_empty()
+    }
+
+    /// Whether any automatic switching rule matches on the foreground command.
+    pub fn auto_profile_uses_command(&self) -> bool {
+        self.source
+            .rules(self)
+            .rules
+            .iter()
+            .any(|rule| rule.command.is_some())
+    }
+
     /// Invalid or empty `when` rules.
     pub(crate) fn rule_diagnostics(&self) -> Vec<ConfigDiagnostic> {
         self.source

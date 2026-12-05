@@ -16,6 +16,8 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use crate::config::{BackgroundImage as BackgroundImageConfig, DownloadPolicy};
+use crate::diagnostics::{self, Op};
+use crate::layout::PaneId;
 use crate::tmux::{self, Gateway};
 use kukka_frame::Frame;
 use kukka_frame::{BackgroundImage, ImageData, TIMESTAMP_COLUMNS};
@@ -429,6 +431,20 @@ pub enum Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Lightweight resource counters for a [`Session`] (for runtime diagnostics).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SessionStats {
+    pub(crate) cols: u16,
+    pub(crate) rows: u16,
+    pub(crate) timestamps: bool,
+    pub(crate) vt: kukka_vt::VtStats,
+    pub(crate) output_bytes: u64,
+    pub(crate) output_chunks: u64,
+    pub(crate) wakeups: u64,
+    pub(crate) last_resize_us: u64,
+    pub(crate) max_resize_us: u64,
+}
+
 /// State shared with the session threads.
 struct Shared {
     vt: Mutex<Vt>,
@@ -458,6 +474,15 @@ struct Shared {
     remote: Mutex<HostTracker>,
     /// Reads of output so far, for telling idle sessions ([`Compressor`]).
     output_count: AtomicU64,
+    /// Total output bytes read from the child (for diagnostics).
+    output_bytes: AtomicU64,
+    /// Total frontend wakeups triggered by this session (for diagnostics).
+    wakeups: AtomicU64,
+    /// Duration of the last and slowest `vt.resize` in microseconds (for diagnostics).
+    last_resize_us: AtomicU64,
+    max_resize_us: AtomicU64,
+    /// Pane id for diagnostics attribution (0 when unset).
+    pane_id: AtomicU64,
     /// When the child process ended.
     ended_at: Mutex<Option<Instant>>,
     /// Output arrived since the scrollback was last compressed.
@@ -531,6 +556,11 @@ impl Shared {
                 pending: Vec::new(),
             }),
             output_count: AtomicU64::new(0),
+            output_bytes: AtomicU64::new(0),
+            wakeups: AtomicU64::new(0),
+            last_resize_us: AtomicU64::new(0),
+            max_resize_us: AtomicU64::new(0),
+            pane_id: AtomicU64::new(0),
             ended_at: Mutex::new(None),
             // A new session's first pass finds what a restored snapshot brought.
             compress_due: AtomicBool::new(true),
@@ -585,13 +615,30 @@ impl Shared {
 
     /// Output arrived: counted, and the compressor told the first time since it last
     /// looked. A couple of atomics: this runs for every read.
-    fn output_arrived(&self) {
+    fn output_arrived(&self, bytes: usize) {
         self.output_count.fetch_add(1, Ordering::AcqRel);
+        self.output_bytes.fetch_add(bytes as u64, Ordering::Relaxed);
         if !self.compress_due.load(Ordering::Acquire)
             && !self.compress_due.swap(true, Ordering::AcqRel)
         {
             Compressor::wake();
         }
+    }
+
+    fn pane_id(&self) -> Option<PaneId> {
+        let raw = self.pane_id.load(Ordering::Relaxed);
+        (raw != 0).then(|| PaneId::from_raw(raw))
+    }
+
+    /// Lock `vt` on the UI thread while measuring contention for diagnostics.
+    fn lock_vt_timed(&self) -> MutexGuard<'_, Vt> {
+        let start = Instant::now();
+        let guard = self.vt.lock();
+        let waited = start.elapsed();
+        diagnostics::record_op(Op::VtLockWait, waited, self.pane_id(), || {
+            "contended terminal mutex".to_owned()
+        });
+        guard
     }
 
     /// Turn the engine's events into session events: command timing, long-command
@@ -714,6 +761,7 @@ impl Shared {
         if !self.wakeup_pending.swap(true, Ordering::AcqRel)
             && let Some(wakeup) = &*self.wakeup.read()
         {
+            self.wakeups.fetch_add(1, Ordering::Relaxed);
             wakeup();
         }
     }
@@ -888,7 +936,7 @@ impl OutputSink {
         let Some(shared) = self.0.upgrade() else {
             return;
         };
-        shared.output_arrived();
+        shared.output_arrived(bytes.len());
         while !bytes.is_empty() {
             let (used, _) = process_output(&shared, bytes, None, None);
             bytes = &bytes[used..];
@@ -1620,6 +1668,30 @@ impl Session {
         self.cursor_blinking.load(Ordering::Acquire)
     }
 
+    /// Associate this session with its [`PaneId`] for diagnostics attribution.
+    pub(crate) fn set_diagnostics_pane(&self, pane: PaneId) {
+        self.shared.pane_id.store(pane.get(), Ordering::Relaxed);
+    }
+
+    /// Snapshot of terminal and session resource counters for diagnostics.
+    pub(crate) fn diagnostics_stats(&self) -> SessionStats {
+        let (grid, vt) = {
+            let vt = self.shared.vt.lock();
+            (vt.size(), vt.stats())
+        };
+        SessionStats {
+            cols: grid.cols,
+            rows: grid.rows,
+            timestamps: self.timestamps(),
+            vt,
+            output_bytes: self.shared.output_bytes.load(Ordering::Relaxed),
+            output_chunks: self.shared.output_count.load(Ordering::Relaxed),
+            wakeups: self.shared.wakeups.load(Ordering::Relaxed),
+            last_resize_us: self.shared.last_resize_us.load(Ordering::Relaxed),
+            max_resize_us: self.shared.max_resize_us.load(Ordering::Relaxed),
+        }
+    }
+
     /// The pane is `size` large: resize the grid (the primary screen reflows) and the PTY.
     /// While the pane shows timestamps, the grid has [`TIMESTAMP_COLUMNS`] fewer columns
     /// for their column. The size it has already changes nothing.
@@ -1631,7 +1703,7 @@ impl Session {
         };
         match &self.program {
             Program::Pty { .. } => {
-                let mut vt = self.shared.vt.lock();
+                let mut vt = self.shared.lock_vt_timed();
                 *self.pane.lock() = size;
                 let (_, resized) = self.fit(&mut vt)?;
                 drop(vt);
@@ -1645,7 +1717,7 @@ impl Session {
             Program::Tmux => {
                 *self.pane.lock() = size;
                 *self.tmux_view.lock() = Some((size.cols, size.rows));
-                let mut vt = self.shared.vt.lock();
+                let mut vt = self.shared.lock_vt_timed();
                 let grid = vt.size();
                 vt.resize(GridSize {
                     cols: grid.cols,
@@ -1680,10 +1752,42 @@ impl Session {
         }
         let times = self.timestamps() && !vt.alt_screen();
         let (grid, times) = grid_in_pane(*self.pane.lock(), times);
-        if vt.size() == grid {
+        let old = vt.size();
+        if old == grid {
             return Ok((times, None));
         }
+        let pane = self.shared.pane_id();
+        let _phase = diagnostics::enter_ui_phase(Op::VtResize, pane);
+        let start = Instant::now();
         vt.resize(grid)?;
+        let elapsed = start.elapsed();
+        let us = u64::try_from(elapsed.as_micros()).unwrap_or(u64::MAX);
+        self.shared.last_resize_us.store(us, Ordering::Relaxed);
+        let mut cur = self.shared.max_resize_us.load(Ordering::Relaxed);
+        while us > cur {
+            match self.shared.max_resize_us.compare_exchange_weak(
+                cur,
+                us,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => break,
+                Err(actual) => cur = actual,
+            }
+        }
+        diagnostics::record_op(Op::VtResize, elapsed, pane, || {
+            let stats = vt.stats();
+            format!(
+                "{}x{}->{}x{} rows={} runs={} marks={}",
+                old.cols,
+                old.rows,
+                grid.cols,
+                grid.rows,
+                stats.total_rows,
+                stats.line_times_runs,
+                stats.prompt_marks,
+            )
+        });
         Ok((times, Some(grid)))
     }
 
@@ -2238,10 +2342,17 @@ impl Session {
     /// The program in the foreground: the shell itself when nothing else runs. `None`
     /// when it cannot be told.
     pub fn foreground_process(&self) -> Option<ProcessInfo> {
-        match &self.program {
+        let pane = self.shared.pane_id();
+        let _phase = diagnostics::enter_ui_phase(Op::PtyForeground, pane);
+        let start = Instant::now();
+        let result = match &self.program {
             Program::Pty { master, child } => master.foreground_process(child),
             Program::Tmux => None,
-        }
+        };
+        diagnostics::record_op(Op::PtyForeground, start.elapsed(), pane, || {
+            "foreground_process query".to_owned()
+        });
+        result
     }
 
     /// Every program started under the pane's shell (Windows), or only the foreground one.
@@ -2435,6 +2546,9 @@ impl Session {
     /// one `Frame` per session at a time. The terminal lock is held only while changes are
     /// captured; building the frame happens without it, and input calls do not wait for it.
     pub fn fill_frame(&self, frame: &mut Frame) -> Result<bool> {
+        let pane = self.shared.pane_id();
+        let _phase = diagnostics::enter_ui_phase(Op::SessionFillFrame, pane);
+        let frame_start = Instant::now();
         self.shared.wakeup_pending.store(false, Ordering::Release);
         // In this order, the reverse of `mark_dirty`'s (see there).
         self.shared.render_dirty.store(false, Ordering::SeqCst);
@@ -2452,7 +2566,7 @@ impl Session {
             side.background_sent = None;
         }
         let (pending, search, hover, times, resized) = {
-            let mut vt = self.shared.vt.lock();
+            let mut vt = self.shared.lock_vt_timed();
             if self.shared.frame_held(vt.render_held()) {
                 // Try again next refresh; the hold times out.
                 self.shared.render_dirty.store(true, Ordering::Release);
@@ -2500,6 +2614,9 @@ impl Session {
         self.cursor_blinking
             .store(render.cursor().blinking, Ordering::Release);
         side.theme_dirty = false;
+        diagnostics::record_op(Op::SessionFillFrame, frame_start.elapsed(), pane, || {
+            format!("{}x{}", frame.cols, frame.rows.len())
+        });
         Ok(changed)
     }
 }
@@ -2825,7 +2942,7 @@ impl Pipeline {
                 Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
-            self.shared.output_arrived();
+            self.shared.output_arrived(n);
             self.take(&buf[..n]);
         }
         let mut backlog = self.backlog.lock();

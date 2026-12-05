@@ -295,6 +295,7 @@ impl Workspace {
         let session = Session::spawn_tmux_pane(config, wakeup, gateway.clone(), tmux_pane)?;
         // Focus comes with the layout, as for other panes.
         session.focus(false);
+        session.set_diagnostics_pane(pane);
         gateway.open_pane(tmux_pane, session.output_sink());
         self.panes.insert(
             pane,

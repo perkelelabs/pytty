@@ -117,6 +117,7 @@ mod imp {
             }
             obj.load_css();
             obj.start_workspace();
+            crate::ui::watchdog::start();
             gnome_extension::start();
         }
 
@@ -151,6 +152,7 @@ mod imp {
         }
 
         fn shutdown(&self) {
+            crate::ui::watchdog::stop();
             // A quit while the first windows wait for the extension keeps the saved session.
             if !gnome_extension::waiting() {
                 self.obj().save_session();
@@ -444,6 +446,8 @@ impl KukkaApplication {
 
     /// Drains workspace events and applies them to the native UI.
     pub fn pump(&self) {
+        let _phase = kukka_core::diagnostics::enter_ui_phase(kukka_core::Op::UiPump, None);
+        let start = std::time::Instant::now();
         self.imp().pump_scheduled.set(false);
         // Scripting requests first: they run against the workspace and queue its events.
         if let Some(ipc) = self.imp().ipc.get() {
@@ -456,11 +460,13 @@ impl KukkaApplication {
                 }
             }
         }
+        let mut handled_events = 0usize;
         loop {
             let events = with_ws(|ws| ws.poll_events());
             if events.is_empty() {
                 break;
             }
+            handled_events += events.len();
             for event in events {
                 self.handle(event);
             }
@@ -468,6 +474,9 @@ impl KukkaApplication {
         super::palette::refresh_activity();
         // The windows of this turn and their targets go to the extension in one list.
         gnome_extension::flush();
+        kukka_core::diagnostics::record_op(kukka_core::Op::UiPump, start.elapsed(), None, || {
+            format!("events={handled_events}")
+        });
     }
 
     /// Performs a core action on `pane` (or the focused pane of the active window).
