@@ -192,7 +192,7 @@ final class TerminalWindows: CoreDelegate {
             groups[event.window] = WindowGroup(id: event.window, windows: self, presentation: presentation)
         case KUKKA_EVENT_KIND_WINDOW_CLOSED:
             groups.removeValue(forKey: event.window)?.close()
-        case KUKKA_EVENT_KIND_LAYOUT_CHANGED, KUKKA_EVENT_KIND_TITLE_CHANGED:
+        case KUKKA_EVENT_KIND_LAYOUT_CHANGED, KUKKA_EVENT_KIND_TITLE_CHANGED, KUKKA_EVENT_KIND_CWD_CHANGED:
             if event.kind == KUKKA_EVENT_KIND_TITLE_CHANGED, event.pane.raw != 0 { paneTitles[event.pane] = event.text }
             guard let group = groups[event.window], let layout = core.snapshot(event.window) else { return }
             group.apply(layout)

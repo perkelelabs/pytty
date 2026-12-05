@@ -731,7 +731,7 @@ impl App {
     fn pane_event(&self, pane: PaneId, event: Event) {
         let window = self.window_of_pane(pane);
         match event {
-            Event::TitleChanged(_) => {
+            Event::TitleChanged(_) | Event::CwdChanged(_) => {
                 if let Some(window) = window {
                     window.layout_changed();
                 }

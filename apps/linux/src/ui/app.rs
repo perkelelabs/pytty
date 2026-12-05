@@ -747,7 +747,7 @@ impl KukkaApplication {
 
     fn pane_event(&self, pane: PaneId, event: Event) {
         match event {
-            Event::TitleChanged(_) => {
+            Event::TitleChanged(_) | Event::CwdChanged(_) => {
                 if let Some(win) = self.window_of(pane) {
                     win.sync_titles();
                 }
