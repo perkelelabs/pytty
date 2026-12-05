@@ -18,6 +18,7 @@ pub mod link_programs;
 pub mod links;
 pub mod palette;
 mod path_kinds;
+mod resume;
 mod scroll_glide;
 pub mod session;
 pub mod shell_integration;
@@ -63,7 +64,7 @@ pub use status::{PaneStatus, ProgramRecord};
 pub use theme::Theme;
 pub use workspace::{
     ActionInfo, ActivityEntry, ActivityGroup, AppUi, Broadcast, CloseRequest, CloseRequestId,
-    NotificationId, Notifier, Notify, PaneMatches, PaneScope, SavedSession, SpawnOptions,
-    TmuxCells, Unavailable, WindowFrame, WindowSnapshot, Workspace, WorkspaceEvent,
-    default_state_dir,
+    InsertPath, NotificationId, Notifier, Notify, PaneMatches, PaneScope, PathItem, PathItemKind,
+    PathList, SavedSession, SpawnOptions, TmuxCells, Unavailable, WindowFrame, WindowSnapshot,
+    Workspace, WorkspaceEvent, default_state_dir,
 };

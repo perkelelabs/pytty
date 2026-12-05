@@ -159,6 +159,8 @@ mod tests {
                     "restore.contents",
                     "restore.processes",
                     "restore.skip",
+                    "restore.programs",
+                    "restore.trusted_programs",
                     "window.columns",
                     "window.rows",
                     "startup.run",

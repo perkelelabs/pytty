@@ -22,6 +22,7 @@ mod keycode;
 mod line_times;
 mod modes;
 mod osc;
+mod program_resume;
 mod render;
 mod row_tracker;
 mod search;
@@ -55,6 +56,7 @@ pub use input::{KeyAction, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent,
 pub use keycode::KeyCode;
 pub use kukka_frame::Rgb;
 pub use modes::Modes;
+pub use program_resume::{ResumeReport, TIME_WINDOW, Verdict, check_report};
 pub use render::{
     CellFlags, CursorState, Dirty, FrameImages, Highlight, PendingRender, RenderFrame, RenderView,
     RowPrompt, RowView, TriggerHighlight, VtCell, VtColor,

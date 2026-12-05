@@ -250,7 +250,7 @@ impl crate::config::Config {
 
 /// `(program, login)` when `command` is a shell started interactively: no arguments but
 /// login and interactive flags.
-fn interactive_shell(command: &[String]) -> Option<(OsString, bool)> {
+pub(crate) fn interactive_shell(command: &[String]) -> Option<(OsString, bool)> {
     let (program, args) = command.split_first()?;
     let mut login = false;
     for arg in args {

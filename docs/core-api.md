@@ -291,6 +291,8 @@ for example "Needs two or more panes".
 | `copy` | Copy | `CopyToClipboard` (disabled without a selection) |
 | `copy_last_command` | Copy Last Command and Output | `CopyToClipboard` of the last command's prompt, command line and output (OSC 133; disabled until a command has run); `cmd+shift+l` on macOS, `ctrl+shift+l` elsewhere |
 | `paste` `paste_selection` | Paste... | `PasteRequested`; reply with `paste(pane, text)` |
+| `insert_path` | Insert Path | `Ui { .., ui: AppUi::InsertPath(pane) }`: the list at the cursor (see [Insert Path](#insert-path)), also when it says why there is none; `cmd+ctrl+i` / `ctrl+shift+alt+i` |
+| `paste_escaped` | Paste Escaped | `PasteEscapedRequested`; reply with `paste_escaped(pane, text)`: the clipboard as one argument, quoted for the shell (see [Quoting of dropped paths](#quoting-of-dropped-paths)); `cmd+ctrl+v` / `ctrl+shift+alt+v` |
 | `select_all` | Select All | in the core |
 | `copy_mode` | Copy Mode | toggles [copy mode](#copy-mode); `cmd+shift+c` / `ctrl+shift+space` |
 | `find` | Find | `ShowFind`; the find bar calls `search_query` |
@@ -342,13 +344,15 @@ first (the `+` key, which needs no Shift on Nordic and German layouts), then `=`
 | `Pane { pane, event }` | Session events: `OpenUrl(url)` and `OpenFile { path, line, column, directory }` (open them with the default application of the system), `ShowInFileManager { path, directory }` (see [Links](#links-and-smart-selection)), `ProgramFailed { program, error }` (a program for this pane did not start: tell the user), `CommandFinished { exit_code, duration, command_line }`, `StatusChanged(PaneStatus)` (see [Shell integration](#shell-integration-and-program-status)), `TitleChanged`, `CwdChanged(Cwd { path, host })`, `Bell`, `Notification { title, body }` (OSC 9/777), `Progress` (OSC 9;4), `ClipboardWrite { target, text }` (OSC 52 write), `ClipboardReadRequest { target, confirm }` (OSC 52 read, see the Sessions table), `BadgeFormat(format)` (OSC 1337 SetBadgeFormat, decoded; empty removes the badge), `RemoteHostChanged(Option<RemoteHost { user, host }>)` (the machine the shell runs on changed), `Semantic(SemanticMark)` (OSC 133 A/B/C/D), `ITerm2 { key, value }` (OSC 1337 pass-through), `Download { name, data }` (a file the program sent with OSC 1337 File `inline=0`; ask before saving; none with `[images] downloads = "deny"`), `ChildExited(ExitStatus)`. |
 | `CopyToClipboard { text, target }` | Write the clipboard (`Standard`) or primary selection (`Primary`). |
 | `PasteRequested { pane, target }` | Read that clipboard, call `paste(pane, text)`. |
+| `PasteEscapedRequested { pane }` | Read the clipboard (`Standard`), call `paste_escaped(pane, text)` (see [Quoting of dropped paths](#quoting-of-dropped-paths)). |
 | `ShowFind { pane }`, `SearchUpdated { pane, status }` | Show / update the find bar (`status.total_matches`, `status.selected`, `status.complete`); for Find Globally re-read `search_results()`. |
 | `ActivateWindow(window)` | Bring the window to the front and focus it (`reveal_match` jumped there). |
-| `Ui { window, ui: AppUi }` | Show platform UI an action asked for (settings, shortcuts, command palette, global find, the [activity list](#activity-list); toggle the hotkey window; `ConfirmClose(id)`: ask before closing, see `confirm_close`; `BroadcastChooser(pane)`: a menu of `broadcast_choices(pane)` at the pane, see [Broadcast input](#broadcast-input)) for that window. `AppUi` is `#[non_exhaustive]`: keep a fallback arm. |
+| `Ui { window, ui: AppUi }` | Show platform UI an action asked for (settings, shortcuts, command palette, global find, the [activity list](#activity-list); toggle the hotkey window; `ConfirmClose(id)`: ask before closing, see `confirm_close`; `BroadcastChooser(pane)`: a menu of `broadcast_choices(pane)` at the pane, see [Broadcast input](#broadcast-input); `InsertPath(pane)`: the list at the cursor of the pane, see [Insert Path](#insert-path)) for that window. `AppUi` is `#[non_exhaustive]`: keep a fallback arm. |
 | `FontSizeChanged { window, points }` | Re-rasterize, recompute grids, `resize` the panes. |
 | `ToggleFullscreen(window)`, `OpenConfig(path)`, `Quit` | Platform actions. |
 | `ConfigReloaded { warnings }`, `ConfigFailed(diagnostic)` | Re-read `ws.config()` (font, padding, window options); show problems in a non-modal banner (`ConfigDiagnostic` has line and column); the old config stays on failure. `ConfigReloaded` also comes without a reload when the warnings change (a command that cannot start, see [Problems](#problems)). |
 | `PaneAppearanceChanged { pane }` | A pane's font zoom, profile or badge changed: re-read `pane_font_config(pane)` (re-rasterize if it differs) and `pane_badge(pane)`. Colours update by themselves. |
+| `InsertPathReady { pane }` | The folder that the Insert Path list of the pane asked for is read: call `insert_path_items` again (see [Insert Path](#insert-path)). |
 | `WithdrawNotifications(ids)` | Remove these desktop notifications (`register_notification`) from the desktop: their pane came into view or closed. An id that the user cleared already must be harmless. |
 
 With `close_on_exit` (default on) a pane whose program exits is closed right after its
@@ -586,8 +590,26 @@ shows `shell_quote::preview(text)` (`kukka_text_preview`: control characters as 
 `\n`, a long text cut in the middle); on yes call `paste_unchecked`, otherwise `paste`. The
 same `preview` belongs in the dialog of every other `NeedsConfirmation`. `confirm` is set
 when a path has a control character (in any mode: Ctrl-A, Ctrl-K and CR in a file name edit
-a shell line). On Windows it is also set for `$`, a backtick, `%`, `!`, `&`, `^`, `'` and
-U+2018 to U+201F in a path, whatever shell was detected: the detection can be wrong.
+a shell line). On Windows it is also set for `$`, a backtick, `%`, `!`, `&`, `^`, `'`, `"`,
+`|`, `<`, `>` and U+2018 to U+201F in a path, whatever shell was detected: the detection
+can be wrong, and cmd reads `|`, `<` and `>` in the single quotes of the other shells.
+
+```rust
+ws.paste_escaped(pane, text) -> Result<QuotedPaste>   // Pasted | NeedsConfirmation(quoted)
+```
+
+Paste Escaped (`paste_escaped`, `PasteEscapedRequested`) types the clipboard as one argument:
+`text` quoted as one dropped path (`dropped_paths(pane, [text])`), the same rules for each
+shell. When no confirmation is needed the core pastes it (`paste`) and gives `Pasted`.
+Otherwise nothing is typed and `NeedsConfirmation` has the quoted text: show
+`shell_quote::WARNING` and `preview(quoted)`, and on yes call `paste_unchecked(pane, quoted)`.
+One line ending at the end of the text (`\n` or `\r\n`, which a copy often takes with the
+text) is dropped first; any other control character asks first. Empty text types nothing.
+The C ABI is `kukka_app_paste_escaped(app, pane, text, len)`:
+NULL when it pasted, else the quoted text to confirm (free with `kukka_string_free`); the
+event is `KUKKA_EVENT_KIND_PASTE_ESCAPED_REQUESTED`. Clipboard text can hold what a path
+cannot: a `"` ends the quotes of cmd, and cmd reads `<`, `>` and `|` (on Windows they ask
+first, see above; the cmd quoting puts them in double quotes).
 
 - macOS and Linux: POSIX (sh, bash, zsh, fish). Safe words stay as they are, anything else
   goes in single quotes. Nothing that fish reads as an escape stays inside the quotes: `'`
@@ -596,13 +618,86 @@ U+2018 to U+201F in a path, whatever shell was detected: the detection can be wr
   foreground group, so `foreground_process` follows the newest child of each process, and
   `descendants` lists the whole tree: `wsl` or `ssh` anywhere in it means POSIX, else the
   foreground program decides. `cmd.exe`: double quotes around a path
-  with white space or a special character. `powershell.exe`,
+  with white space or a special character (`<`, `>` and `|` too). `powershell.exe`,
   `pwsh.exe`: single quotes, where nothing expands; `'` and the curly quotes U+2018 to
   U+201B are doubled. `wsl.exe`, `ssh.exe`, `bash.exe` and other POSIX shells: the POSIX
   rule (the path is not translated: `C:\x` stays a Windows path inside WSL). Any other
   program: double quotes.
 - Without bracketed paste a control character other than tab needs confirmation in
   `paste` too (`paste_is_safe`).
+
+## Insert Path
+
+The action `insert_path` asks for a list at the cursor of a pane
+(`Ui { window, ui: AppUi::InsertPath(pane) }`), also when the pane has no folder for it. The
+user picks a file or a folder of the shell's folder with the keyboard, and the core types its
+path at the cursor, quoted for the shell. It replaces nothing: the word at the cursor stays.
+
+```rust
+ws.insert_path_start(pane) -> Result<InsertPath { directory }, Unavailable>
+ws.insert_path_items(pane, &directory, query) -> PathList   // Loading | Ready(items) | Failed(text)
+ws.insert_path_commit(pane, &path) -> Result<QuotedPaste>    // see Quoting of dropped paths
+ws.insert_path_end(pane)                                     // the list closed
+// items: Vec<PathItem { name, kind: Folder | File, matched }>
+```
+
+- `insert_path_start` gives the folder of the shell: the folder that it reports (OSC 7), else
+  the folder of the program in front or of the shell (macOS, Linux). `Err` tells why there is
+  no list; show its `to_string()` at the cursor: `RemoteFolder` ("Needs a shell on this
+  machine") or `NoFolder` ("Needs the folder of the shell"). `RemoteFolder` comes for a host
+  that is not this machine in OSC 7 or OSC 1337 RemoteHost, and from a guess by the names of
+  the programs: `ssh` or `mosh-client` in front, or `wsl` anywhere under the shell on
+  Windows (as `Shell::detect` looks). Their remote shell often reports nothing, so the folder
+  that the local shell reported is old. The guess misses other forms, such as `sudo ssh`,
+  `autossh` or `gcloud compute ssh`. The start asks for the program in front once, which in
+  the Flatpak is a short request to the host agent, as for the profile rules. Each start
+  forgets the folders read before.
+- The action state (`ActionInfo::unavailable`, for menus and the palette) uses only what
+  the terminal reported, with no process queries, because the palette asks it on each key
+  press: `RemoteFolder` for a host in OSC 7 or OSC 1337 RemoteHost, else enabled. In a pane
+  with `ssh` but no shell integration the action is enabled, and the list shows the reason
+  from `insert_path_start`.
+- `insert_path_items` gives the items of `directory` that match `query`: folders first (a link
+  to a folder is a folder), then the files, each by name with no difference for case; a
+  query ranks the names as `palette_items` ranks titles, and equal matches keep that order.
+  Names that start with a dot only when the query starts with a dot. `MAX_PATH_ITEMS` (500)
+  at most; a name that is not valid Unicode is left out (another name would reach the shell).
+  `matched` holds the character indices of `name` to embolden. The first call for a folder
+  gives `Loading` and starts to read it on a worker thread (`kukka_pty::list_dir`; in the
+  Flatpak the host agent reads the folder of the host, protocol 1.4 `ListDir`). When the read
+  is done, `poll_events` gives `InsertPathReady { pane }`: call `insert_path_items` again.
+  After that the call only filters, so call it on every keystroke. `Failed` has a text to
+  show: "The list is not available: " and the system's error for a folder that cannot be
+  read, or "The list needs a newer host agent (kukka-host-agent)." from a host agent older
+  than protocol 1.4. The core keeps one folder, the last one asked for: a late result of
+  another folder is dropped.
+- `insert_path_end(pane)`: call it when the list of the pane closes. It forgets the folder,
+  so the next list reads it again.
+- Keys of the list (frontend): typed text is the query, Tab or Right goes into a folder
+  (`directory.join(name)`), Left goes up (`directory.parent()`), Enter inserts
+  (`insert_path_commit(pane, directory.join(name))`), Escape closes.
+- `insert_path_commit` types the path relative to the folder of the shell when it is in that
+  folder (`.` for the folder itself, `./` first for a name that starts with `-`, which a
+  program reads as an option), else in full, quoted as `dropped_paths` quotes one path
+  (see [Quoting of dropped paths](#quoting-of-dropped-paths)): `Pasted`, or
+  `NeedsConfirmation(quoted)` with nothing typed (a control character in the name; on Windows
+  also the characters that a shell can expand in quotes): show `shell_quote::WARNING` and
+  `preview(quoted)`, and on yes call `paste_unchecked(pane, quoted)`. A path that is not
+  valid Unicode types nothing.
+- Threading: the UI thread never waits for a disk or the agent for the list. Each read of a
+  folder has a thread (`kukka-insert-path`). On a disk that hangs the thread stays until the
+  disk answers, and the list stays `Loading`; Escape closes it (`insert_path_end`), and
+  another folder starts another read.
+
+The C ABI: `KUKKA_UI_INSERT_PATH` (with `pane`) asks for the list, and
+`KUKKA_EVENT_KIND_INSERT_PATH_READY` says that a folder is read.
+`kukka_app_insert_path_start(app, pane, &reason)` gives the folder (owned), or NULL and the
+reason (owned; `reason` can be NULL). `kukka_app_insert_path_end(app, pane)` when the list
+closes. `kukka_app_insert_path_items(app, pane, directory, query, callback,
+userdata, &failure)` gives `KUKKA_PATH_LIST_LOADING`, `_READY` (each `KukkaPathItem { name,
+folder, matched, matched_count }` went to the callback) or `_FAILED` (`failure`, owned; `failure` can be NULL).
+`kukka_app_insert_path_commit(app, pane, path)` gives NULL when it typed the path, else the
+quoted text to confirm (owned), as `kukka_app_paste_escaped` does.
 
 ## Search
 
@@ -870,8 +965,9 @@ Which windows are saved:
 - `session.toml` holds the windows (the home place: normal frame, state and screen; the
   temporary place; font size, active tab; see "Window places"), their
   tabs (title, zoom) and each tab's split tree in pre-order with every pane's directory
-  (`working_directory()`), profile and focus. Restored panes start their profile's shell
-  in that directory.
+  (`working_directory()`), profile and focus, and for program resume the pane's `launch`
+  command and `resume` record (see "Program resume"). Restored panes start their
+  profile's shell in that directory.
 - With contents, each pane's terminal is saved as an engine snapshot (`pane-N.snapshot`)
   and restored above the new shell: screen and scrollback as they were, the modes the old
   program set back to defaults (alternate screen left, no mouse reporting or bracketed
@@ -1009,6 +1105,53 @@ if let Some(program) = Workspace::find_process_daemon() {
   (`Action::QuitAndEndPrograms`) quits and ends them all, and asks about every busy pane;
   `end_programs_on_quit()` makes the next quit do that without asking (scripted test runs).
 - `session.daemon_session()` tells whether a pane's program would be left running.
+
+### Program resume
+
+A program can tell how to start it again (OSC 7577, the Program Resume Protocol, revision
+0.6), and the next launch starts it in its pane when it is gone (ADR 0023). The core does
+it all; a frontend has nothing to call or show.
+
+- **Token.** Each pane that `spawn_pane_with` starts gets 32 random bytes as base64url in
+  `OSC7577_TOKEN` (`SessionConfig::resume_token`), unless `restore.programs = "off"` or
+  kukka runs as root or elevated (`kukka_pty::elevated()`). A tmux pane and a waiting pane
+  get none, and no child inherits the token of the terminal that kukka runs in
+  (`kukka-pty` removes it). A pane that attaches to its daemon session again takes the
+  token from the daemon (protocol 1.5); an older daemon gives none.
+- **Reports.** `kukka-vt` hands the body over raw (`VtEvent::ProgramResume`), up to 8192
+  bytes and 256 arguments; `kukka_vt::check_report` checks the mac (SHA-256 of the signed
+  text and the token), the time (60 s, not earlier than the last accepted report of the
+  pid) and the strict syntax. `Session::poll_events` then checks the owner
+  (`PtyMaster::process_facts`: it runs, as this user, below the first process of the
+  pane; in the Flatpak the host agent answers, and an agent older than 1.5 leaves the mac
+  alone to decide). A rejected report removes the records of its owner. A pane keeps 16
+  records in memory, one for each process.
+- **Owners that end.** A prompt mark, a title or a directory change makes the session look
+  whether the owners run (`PtyMaster::process_start`: a pid with another start time is
+  gone; no parents are read, on Windows no snapshot of every process); so does a save. An
+  owner that ended counts for 2 s more. No thread and no watch of a process.
+- **Save.** `save_session` and `save_on_quit` write, for each saved pane, the record whose
+  owner is nearest to the first process of the pane (then the newest) as `resume`, and the
+  command the pane started with as `launch` (for the login shell: the shell with `-l` on
+  Unix), also without a record: a pane that attaches again keeps it, whatever the config
+  says by then. `restore.skip` and `restore.programs = "off"` save none.
+- **Restore.** `restore_session` first writes `session.toml` again without the records
+  (`forget_programs`; when it cannot, no program starts at this launch), then for each
+  pane whose program does not run on in the daemon:
+  nothing when the user differs, kukka is elevated or the reported `cwd` is gone; a start
+  at once when `restore.programs = "trusted"` lists `argv[0]` (text equality); else a pane
+  without a process (`Session::idle`, `child_pid() == 0`) below the restored contents,
+  with the line. Its keys go through `Workspace::key` as always: a shortcut runs its
+  action, a fresh press of Enter starts the program, another key press starts the usual
+  shell; repeats and releases do nothing. A pane that attaches again keeps the record
+  while its owner runs.
+- **Start.** Through `launch` when that is zsh, bash, sh or dash with only `-l`/`-i`:
+  `zsh [-l] -i -c 'exec command -- "$@"' zsh argv…`, the others `exec "$@"`; any other
+  command: `argv` is the first process. The directory: the reported `cwd`, else the
+  owner's directory at acceptance, else the pane's. The new pane has a new id, and the
+  record belongs to its process until that reports, sends `clear` or ends. When the
+  program ends, the usual program of the pane starts in its place (a notice when it ended
+  at once).
 
 ## Inline images
 
@@ -1951,7 +2094,8 @@ focus reports, paste encoding and safety, OSC 8 hyperlinks, synchronized output,
 to DA1/2/3, DSR, XTVERSION, XTWINOPS size reports, colour-scheme reports, and events for
 title, working directory, bell, OSC 9/777 notifications, OSC 9;4 progress, OSC 52 and
 OSC 1337 Copy writes, OSC 133 marks with the command line read off the screen, OSC 7501
-and OSC 21337 status reports and OSC 1337 pass-through. `default_palette()` and
+and OSC 21337 status reports, OSC 7577 program resume reports (raw, with
+`check_report` to verify them) and OSC 1337 pass-through. `default_palette()` and
 `parse_color()` expose Ghostty's palette and colour syntax.
 
 ## PTY (`kukka-pty`)
@@ -1959,7 +2103,12 @@ and OSC 21337 status reports and OSC 1337 pass-through. `default_palette()` and
 `spawn(&Command, PtySize) -> Pty { reader, writer, master, child }`; each part can live on
 its own thread. `master.foreground_process(&child)` names the program in front
 (`tcgetpgrp` on the master; on Windows a ToolHelp walk of the processes under the shell),
-`process_cwd(pid)` reads a process's directory (macOS `proc_pidinfo`, Linux `/proc`) and
+`process_cwd(pid)` reads a process's directory (macOS `proc_pidinfo`, Linux `/proc`),
+`master.process_facts(&child, pid)` tells the owner check of a program resume report
+whether a process runs, as this user, how far below the shell and since when (ToolHelp and
+the process token on Windows; the host agent in the Flatpak), `master.process_start(pid)`
+only since when (on Windows from the opened process, without a snapshot), `elevated()` and `user_id()`
+tell what kukka runs as, and
 `hostname()` tells local OSC 7 directories from remote ones. Unix: `posix_openpt` with `IUTF8` (retried when macOS's PTY number
 allocation races with other processes), and the child is started with
 `posix_spawn` (`POSIX_SPAWN_SETSID`, signal dispositions and mask reset, only the PTY
@@ -1978,8 +2127,13 @@ Result<PathBuf, ProgramError>` gives the same answer without a spawn (Windows: a
 `CreateProcessW` looks, `.exe` added, `PATHEXT` for the file types; in Flatpak the host
 agent's `FindProgram` request). `path_kind(&Path) -> io::Result<PathKind>` tells what the
 programs in the terminals see at a path: `Missing`, `File` or `Folder` (in Flatpak the host
-agent's `PathKind` request, with a limit of 100 ms). `spawn_on_host(argv, failed)` starts a
-program outside the terminal: in Flatpak with `flatpak-spawn --host`, elsewhere as
+agent's `PathKind` request, with a limit of 100 ms). `list_dir(&Path) ->
+io::Result<Vec<(OsString, PathKind)>>` gives the names in a folder as those programs see
+it, each with its `PathKind` at the end of its links (`Missing` for a link to nothing), in
+the order of the file system and `MAX_LIST_ENTRIES` (100 000) at most; in Flatpak the host
+agent's `ListDir` request (`ErrorKind::Unsupported` from an agent before protocol 1.4). It
+waits for the disk and the agent with no limit: call it on a worker thread.
+`spawn_on_host(argv, failed)` starts a program outside the terminal: in Flatpak with `flatpak-spawn --host`, elsewhere as
 `spawn_detached` does. `failed` gets the reason, on another thread, when the program ends with an
 error in the first 3 s (not on Windows, where the exit status does not tell). The environment gets
 `TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=kukka` and

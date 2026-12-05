@@ -90,6 +90,11 @@ pub enum KukkaEventKind {
     /// A program for `pane` (for a link, the editor) did not start: tell the user. `title` is
     /// the program, `text` the reason.
     ProgramFailed,
+    /// Paste Escaped: read the clipboard and call `kukka_app_paste_escaped` for `pane`.
+    PasteEscapedRequested,
+    /// The folder that the Insert Path list of `pane` asked for is read: call
+    /// `kukka_app_insert_path_items` again.
+    InsertPathReady,
 }
 
 /// The state a tab indicator shows (`StatusChanged`).
@@ -128,6 +133,9 @@ pub enum KukkaUi {
     /// The activity list: the palette popup over `kukka_app_activity_items`. While it shows,
     /// read it again when `kukka_app_activity_revision` changes.
     Activity,
+    /// The Insert Path list at the cursor of `pane`: start it with
+    /// `kukka_app_insert_path_start`, which can give the reason why there is no list.
+    InsertPath,
     /// Something newer than this library knows.
     Other,
 }
@@ -335,6 +343,11 @@ pub unsafe extern "C" fn kukka_app_poll_events(
                 e.primary = target == ClipboardTarget::Primary;
                 e
             }
+            WorkspaceEvent::PasteEscapedRequested { pane } => {
+                let mut e = Builder::new(KukkaEventKind::PasteEscapedRequested);
+                e.pane = pane.get();
+                e
+            }
             WorkspaceEvent::ShowFind { pane } => {
                 let mut e = Builder::new(KukkaEventKind::ShowFind);
                 e.pane = pane.get();
@@ -399,6 +412,10 @@ pub unsafe extern "C" fn kukka_app_poll_events(
                         KukkaUi::BroadcastChooser
                     }
                     AppUi::Activity => KukkaUi::Activity,
+                    AppUi::InsertPath(pane) => {
+                        e.pane = pane.get();
+                        KukkaUi::InsertPath
+                    }
                     _ => KukkaUi::Other,
                 } as i32;
                 e
@@ -409,6 +426,11 @@ pub unsafe extern "C" fn kukka_app_poll_events(
             WorkspaceEvent::WithdrawNotifications(ids) => {
                 ids.into_iter().for_each(|id| emit(&withdraw(id)));
                 continue;
+            }
+            WorkspaceEvent::InsertPathReady { pane } => {
+                let mut e = Builder::new(KukkaEventKind::InsertPathReady);
+                e.pane = pane.get();
+                e
             }
         };
         emit(&builder);
@@ -658,6 +680,219 @@ mod tests {
         );
         assert!(unsafe { crate::kukka_app_perform(app, c"show_activity".as_ptr(), pane) });
         assert!(poll().contains(&(KukkaEventKind::ShowUi, KukkaUi::Activity as i32)));
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    unsafe extern "C" fn collect_paths(userdata: *mut c_void, item: *const crate::KukkaPathItem) {
+        let out = unsafe { &mut *userdata.cast::<Vec<(String, bool, usize)>>() };
+        let item = unsafe { &*item };
+        out.push((string(item.name), item.folder, item.matched_count));
+    }
+
+    /// `insert_path` asks for the list; the folder of the shell is read on a worker thread,
+    /// an event says when; the pick is typed, or comes back to be confirmed.
+    #[test]
+    fn insert_path_lists_the_folder_of_the_shell() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-insert-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("a folder")).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
+        std::fs::write(dir.join("it's $x"), "").unwrap();
+        std::fs::write(dir.join(".hidden"), "").unwrap();
+        let path = dir.join("config.toml");
+        let script = format!(
+            "printf '\\033]7;file://localhost{}\\007'; read x",
+            dir.display()
+        );
+        let config = format!("[terminal]\ncommand = [\"/bin/sh\", \"-c\", {script:?}]\n");
+        std::fs::write(&path, config).unwrap();
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let window = unsafe { crate::kukka_app_open_window(app) };
+        let pane = unsafe { crate::kukka_app_focused_pane(app, window) };
+        let mut events: Vec<(KukkaEventKind, i32)> = Vec::new();
+        let poll = |events: &mut Vec<(KukkaEventKind, i32)>| unsafe {
+            kukka_app_poll_events(app, Some(collect_codes), (&raw mut *events).cast())
+        };
+        assert!(unsafe { crate::kukka_app_perform(app, c"insert_path".as_ptr(), pane) });
+        poll(&mut events);
+        assert!(events.contains(&(KukkaEventKind::ShowUi, KukkaUi::InsertPath as i32)));
+
+        // The folder that the shell reports (OSC 7), once the pane read it.
+        let start = || {
+            let mut reason = std::ptr::null_mut();
+            let folder = unsafe { crate::kukka_app_insert_path_start(app, pane, &mut reason) };
+            let found = (!folder.is_null()).then(|| string(folder));
+            for owned in [folder, reason].into_iter().filter(|p| !p.is_null()) {
+                unsafe { crate::kukka_string_free(owned) };
+            }
+            found
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let folder = loop {
+            poll(&mut events);
+            match start() {
+                Some(folder) if folder == dir.to_str().unwrap() => break folder,
+                _ if std::time::Instant::now() > deadline => panic!("no folder: {:?}", start()),
+                _ => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        };
+        let c_folder = std::ffi::CString::new(folder).unwrap();
+        let items = |query: &std::ffi::CStr| {
+            let mut rows: Vec<(String, bool, usize)> = Vec::new();
+            let mut failure = std::ptr::null_mut();
+            let state = unsafe {
+                crate::kukka_app_insert_path_items(
+                    app,
+                    pane,
+                    c_folder.as_ptr(),
+                    query.as_ptr(),
+                    Some(collect_paths),
+                    (&raw mut rows).cast(),
+                    &mut failure,
+                )
+            };
+            assert!(failure.is_null());
+            (state, rows)
+        };
+        assert_eq!(items(c"").0, crate::KukkaPathList::Loading);
+        events.clear();
+        while items(c"").0 == crate::KukkaPathList::Loading {
+            assert!(std::time::Instant::now() < deadline, "not read");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        poll(&mut events);
+        assert!(events.contains(&(KukkaEventKind::InsertPathReady, 0)));
+        let all = items(c"").1;
+        let names: Vec<(&str, bool)> = all.iter().map(|(n, f, _)| (n.as_str(), *f)).collect();
+        assert_eq!(
+            names,
+            [
+                ("a folder", true),
+                ("config.toml", false),
+                ("it's $x", false)
+            ]
+        );
+        assert_eq!(items(c".hid").1, [(".hidden".into(), false, 4)]);
+
+        let commit = |name: &str| {
+            let path = std::ffi::CString::new(dir.join(name).to_str().unwrap()).unwrap();
+            let quoted = unsafe { crate::kukka_app_insert_path_commit(app, pane, path.as_ptr()) };
+            (!quoted.is_null()).then(|| {
+                let owned = string(quoted);
+                unsafe { crate::kukka_string_free(quoted) };
+                owned
+            })
+        };
+        assert_eq!(commit("it's $x"), None, "typed at once");
+        assert_eq!(commit("a\nb").as_deref(), Some("'a\nb'"), "to confirm");
+        // The list closed: the next one reads the folder again.
+        unsafe { crate::kukka_app_insert_path_end(app, pane) };
+        assert_eq!(items(c"").0, crate::KukkaPathList::Loading);
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Why there is no list comes in `reason`, why a folder cannot be listed in `failure`;
+    /// NULL for either is permitted.
+    #[test]
+    fn insert_path_gives_its_reasons() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-reason-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let script = r"printf '\033]7;file://elsewhere.example/srv\007'; read x";
+        let config = format!("[terminal]\ncommand = [\"/bin/sh\", \"-c\", {script:?}]\n");
+        std::fs::write(&path, config).unwrap();
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let window = unsafe { crate::kukka_app_open_window(app) };
+        let pane = unsafe { crate::kukka_app_focused_pane(app, window) };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let reason = loop {
+            let mut events: Vec<(KukkaEventKind, i32)> = Vec::new();
+            unsafe { kukka_app_poll_events(app, Some(collect_codes), (&raw mut events).cast()) };
+            let mut reason = std::ptr::null_mut();
+            let folder = unsafe { crate::kukka_app_insert_path_start(app, pane, &mut reason) };
+            if !folder.is_null() {
+                unsafe { crate::kukka_string_free(folder) };
+            }
+            let text = (!reason.is_null()).then(|| string(reason));
+            if !reason.is_null() {
+                unsafe { crate::kukka_string_free(reason) };
+            }
+            match text {
+                Some(text) if text != "Needs the folder of the shell" => break text,
+                _ if std::time::Instant::now() > deadline => panic!("no reason: {text:?}"),
+                _ => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        };
+        assert_eq!(reason, "Needs a shell on this machine");
+        let folder = unsafe { crate::kukka_app_insert_path_start(app, pane, std::ptr::null_mut()) };
+        assert!(folder.is_null());
+
+        let missing = std::ffi::CString::new(dir.join("gone").to_str().unwrap()).unwrap();
+        let list = |failure: *mut *mut c_char| unsafe {
+            crate::kukka_app_insert_path_items(
+                app,
+                pane,
+                missing.as_ptr(),
+                c"".as_ptr(),
+                None,
+                std::ptr::null_mut(),
+                failure,
+            )
+        };
+        while list(std::ptr::null_mut()) == crate::KukkaPathList::Loading {
+            assert!(std::time::Instant::now() < deadline, "not read");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let mut failure = std::ptr::null_mut();
+        assert_eq!(list(&mut failure), crate::KukkaPathList::Failed);
+        let text = string(failure);
+        unsafe { crate::kukka_string_free(failure) };
+        assert!(text.starts_with("The list is not available: "), "{text}");
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `paste_escaped` asks for the clipboard; the quoted text goes to the pane, or comes back
+    /// to be confirmed.
+    #[test]
+    fn paste_escaped_asks_for_the_clipboard_and_quotes_it() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-esc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n",
+        )
+        .unwrap();
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let window = unsafe { crate::kukka_app_open_window(app) };
+        let pane = unsafe { crate::kukka_app_focused_pane(app, window) };
+        let mut events: Vec<(KukkaEventKind, i32)> = Vec::new();
+        unsafe { kukka_app_poll_events(app, Some(collect_codes), (&raw mut events).cast()) };
+        assert!(unsafe { crate::kukka_app_perform(app, c"paste_escaped".as_ptr(), pane) });
+        events.clear();
+        unsafe { kukka_app_poll_events(app, Some(collect_codes), (&raw mut events).cast()) };
+        assert!(events.contains(&(KukkaEventKind::PasteEscapedRequested, 0)));
+
+        let paste = |text: &str| {
+            let quoted = unsafe {
+                crate::kukka_app_paste_escaped(app, pane, text.as_ptr().cast(), text.len())
+            };
+            if quoted.is_null() {
+                return None;
+            }
+            let owned = string(quoted);
+            unsafe { crate::kukka_string_free(quoted) };
+            Some(owned)
+        };
+        assert_eq!(paste("a b"), None, "pasted at once");
+        assert_eq!(paste(""), None);
+        assert_eq!(paste("a\nb").as_deref(), Some("'a\nb'"), "to confirm");
         unsafe { crate::kukka_app_free(app) };
         let _ = std::fs::remove_dir_all(&dir);
     }

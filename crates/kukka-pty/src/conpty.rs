@@ -13,7 +13,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use parking_lot::Mutex;
-use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HANDLE, HMODULE, WAIT_FAILED};
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, FILETIME, HANDLE, HMODULE, STILL_ACTIVE, WAIT_FAILED,
+};
+use windows::Win32::Security::{
+    GetLengthSid, GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation,
+    TokenUser,
+};
 use windows::Win32::System::Console::{COORD, HPCON};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -24,14 +30,16 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
-    LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION,
+    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, INFINITE,
+    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenProcessToken,
+    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
     STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::core::{HRESULT, HSTRING, PCSTR, PCWSTR, PWSTR, s, w};
 
 use crate::{
-    Command, ExitStatus, ProcessInfo, ProgramError, Pty, PtyMaster, PtyReader, PtySize, PtyWriter,
+    Command, ExitStatus, ProcessFacts, ProcessInfo, ProgramError, Pty, PtyMaster, PtyReader,
+    PtySize, PtyWriter,
 };
 
 /// `CreatePseudoConsole` flag from microsoft/terminal `src/inc/conpty-static.h`. Older
@@ -657,6 +665,144 @@ impl Master {
         }
         Some(current)
     }
+
+    #[expect(clippy::unused_self, reason = "the API of every system")]
+    pub(crate) fn process_facts(&self, shell: u32, pid: u32) -> io::Result<Option<ProcessFacts>> {
+        process_facts(shell, pid)
+    }
+
+    #[expect(clippy::unused_self, reason = "the API of every system")]
+    #[expect(clippy::unnecessary_wraps, reason = "the API of every system")]
+    pub(crate) fn process_start(&self, pid: u32) -> io::Result<Option<u64>> {
+        Ok(process_start(pid))
+    }
+}
+
+/// [`crate::PtyMaster::process_facts`]: the parents from a snapshot of every process.
+fn process_facts(shell: u32, pid: u32) -> io::Result<Option<ProcessFacts>> {
+    let Some(processes) = processes() else {
+        return Err(io::Error::last_os_error());
+    };
+    let parent_of = |pid: u32| processes.iter().find(|p| p.0 == pid).map(|p| p.1);
+    if parent_of(pid).is_none() {
+        return Ok(None);
+    }
+    let mut depth = None;
+    let mut current = pid;
+    // Bounded: recycled pids can make the parent links loop. ponytail: a parent that
+    // ended can have its pid reused by an unrelated process; compare start times if
+    // that ever matters (the mac is the real proof).
+    for steps in 0..64 {
+        if current == shell {
+            depth = Some(steps);
+            break;
+        }
+        match parent_of(current) {
+            Some(parent) if parent != current && parent != 0 => current = parent,
+            _ => break,
+        }
+    }
+    // A process this user cannot open is not this user's.
+    let (start, user) = open_process(pid).map_or((0, None), |process| {
+        (start_time(&process), token_user(raw(&process)))
+    });
+    Ok(Some(ProcessFacts {
+        start,
+        // SAFETY: the pseudo handle of this process needs no closing.
+        same_user: user.is_some() && user == token_user(unsafe { GetCurrentProcess() }),
+        depth,
+    }))
+}
+
+/// [`crate::PtyMaster::process_start`] without a snapshot: the process opened by its pid.
+/// One that this user cannot open does not run as far as an owner check goes: an owner
+/// was this user's.
+fn process_start(pid: u32) -> Option<u64> {
+    let process = open_process(pid)?;
+    let mut code = 0u32;
+    // SAFETY: an open process handle.
+    unsafe { GetExitCodeProcess(raw(&process), &mut code) }.ok()?;
+    // An ended process stays open while someone holds a handle to it.
+    (code == STILL_ACTIVE.0.cast_unsigned()).then(|| start_time(&process))
+}
+
+fn open_process(pid: u32) -> Option<OwnedHandle> {
+    // SAFETY: the handle is owned from here on.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    // SAFETY: as above.
+    Some(unsafe { OwnedHandle::from_raw_handle(process.0) })
+}
+
+/// When the process started, in 100 ns steps since 1601 (0: unknown).
+fn start_time(process: &OwnedHandle) -> u64 {
+    let mut times = [FILETIME::default(); 4];
+    let [created, exited, kernel, user] = &mut times;
+    // SAFETY: four writable FILETIMEs and an open process handle.
+    if unsafe { GetProcessTimes(raw(process), created, exited, kernel, user) }.is_err() {
+        return 0;
+    }
+    (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)
+}
+
+/// The bytes of the SID of the user `process` runs as.
+fn token_user(process: HANDLE) -> Option<Vec<u8>> {
+    let mut token = HANDLE::default();
+    // SAFETY: `token` is written on success and owned from then on.
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.ok()?;
+    // SAFETY: as above.
+    let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
+    // Aligned for TOKEN_USER; 256 bytes hold it and the longest SID (68 bytes).
+    let mut buffer = [0u64; 32];
+    let mut len = 0u32;
+    // SAFETY: the buffer is writable for the size passed.
+    unsafe {
+        GetTokenInformation(
+            raw(&token),
+            TokenUser,
+            Some(buffer.as_mut_ptr().cast()),
+            256,
+            &mut len,
+        )
+    }
+    .ok()?;
+    // SAFETY: the call filled a TOKEN_USER at the start of the buffer.
+    let sid = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() }.User.Sid;
+    // SAFETY: the SID lies in the buffer, which lives until the copy.
+    let bytes =
+        unsafe { std::slice::from_raw_parts(sid.0.cast::<u8>(), GetLengthSid(sid) as usize) };
+    Some(bytes.to_vec())
+}
+
+pub(crate) fn elevated() -> bool {
+    let mut token = HANDLE::default();
+    // SAFETY: the pseudo handle of this process; `token` is owned from then on.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
+        return false;
+    }
+    // SAFETY: as above.
+    let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
+    let mut elevation = TOKEN_ELEVATION::default();
+    let mut len = 0u32;
+    // SAFETY: `elevation` is writable for the size passed.
+    let read = unsafe {
+        GetTokenInformation(
+            raw(&token),
+            TokenElevation,
+            Some((&raw mut elevation).cast()),
+            u32::try_from(std::mem::size_of::<TOKEN_ELEVATION>()).unwrap_or(0),
+            &mut len,
+        )
+    };
+    read.is_ok() && elevation.TokenIsElevated != 0
+}
+
+pub(crate) fn user_id() -> String {
+    // SAFETY: the pseudo handle of this process.
+    token_user(unsafe { GetCurrentProcess() })
+        .unwrap_or_default()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// (pid, parent pid, executable name) of every process, in the order the system lists
@@ -1078,5 +1224,32 @@ mod tests {
             &["https://example.com/?a=1&b=2", "plain"],
         );
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The owner check sees this process and its parent, its user and when it started,
+    /// and nothing for a pid that is not in use.
+    #[test]
+    fn process_facts_follow_the_parents() {
+        let me = std::process::id();
+        let parent = processes().unwrap().iter().find(|p| p.0 == me).unwrap().1;
+        let facts = process_facts(me, me).unwrap().unwrap();
+        assert_eq!((facts.same_user, facts.depth), (true, Some(0)));
+        assert_ne!(facts.start, 0);
+        assert_eq!(process_facts(me, me).unwrap().unwrap().start, facts.start);
+        assert_eq!(process_start(me), Some(facts.start));
+        assert_eq!(process_facts(parent, me).unwrap().unwrap().depth, Some(1));
+        let above = process_facts(me, parent).unwrap();
+        assert!(above.is_none_or(|facts| facts.depth.is_none()), "{above:?}");
+        // Pids are multiples of 4 far below this one.
+        assert_eq!(process_facts(me, u32::MAX - 3).unwrap(), None);
+        assert_eq!(process_start(u32::MAX - 3), None);
+        // A SID: revision 1, then the rest.
+        assert!(
+            user_id().starts_with("01") && user_id().len() >= 24,
+            "{}",
+            user_id()
+        );
+        // Elevated or not as the runner is; the token must be readable either way.
+        let _ = elevated();
     }
 }

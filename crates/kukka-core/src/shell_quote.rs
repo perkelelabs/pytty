@@ -1,9 +1,10 @@
-//! Quoting of the paths a frontend types on the user's behalf (files dropped on a pane), so
-//! that every frontend writes the same text. The rule depends on the shell that reads the
-//! text: POSIX shells, cmd or PowerShell. A path that no rule can make safe, or that holds a
-//! control character, must be confirmed by the user before it is typed.
+//! Quoting of the text a frontend types on the user's behalf (files dropped on a pane, the
+//! clipboard of Paste Escaped), so that every frontend writes the same text. The rule
+//! depends on the shell that reads the text: POSIX shells, cmd or PowerShell. Text that no
+//! rule can make safe, or that holds a control character, must be confirmed by the user
+//! before it is typed.
 
-/// The shell that reads a dropped path.
+/// The shell that reads a dropped path or an escaped paste.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shell {
     /// sh, bash, zsh, fish: also what runs behind wsl.exe and ssh.
@@ -47,16 +48,30 @@ pub struct DroppedPaths {
     pub text: String,
     /// Show [`WARNING`] and a [`preview`] of `text` and ask before typing it: a path has a
     /// control character, or (on Windows, whatever the detected shell) a character that
-    /// cmd, PowerShell or a POSIX shell may expand even inside the quotes.
+    /// cmd, PowerShell or a POSIX shell may expand even inside the quotes, a `"`, which
+    /// ends the quotes of cmd, or `|`, `<` or `>`, which cmd reads in the single quotes of
+    /// the other shells.
     pub confirm: bool,
 }
 
-/// What a dialog says when [`DroppedPaths::confirm`] is set.
-pub const WARNING: &str = "This file name contains characters that a shell may run as a command.";
+/// What a dialog says when [`DroppedPaths::confirm`] is set or a [`QuotedPaste`] needs
+/// confirmation.
+pub const WARNING: &str = "This text contains characters that a shell may run as a command.";
+
+/// What [`crate::Workspace::paste_escaped`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuotedPaste {
+    /// The quoted text went to the pane (or there was nothing to paste).
+    Pasted,
+    /// Nothing was typed. Show [`WARNING`] and a [`preview`] of this quoted text, and when
+    /// the user says yes, give it to [`crate::Workspace::paste_unchecked`].
+    NeedsConfirmation(String),
+}
 
 /// Each path quoted for `shell`, joined with spaces. `windows`: the host is Windows, where
 /// the detection of the shell can be wrong (a lingering child process), so a path with any
-/// character that some shell expands in quotes is always confirmed.
+/// character that some shell expands in quotes is always confirmed. A path can be any text
+/// (Paste Escaped quotes the clipboard as one path).
 pub fn quote_dropped<'a>(
     shell: Shell,
     windows: bool,
@@ -65,7 +80,8 @@ pub fn quote_dropped<'a>(
     let risky = |c: char| {
         matches!(
             c,
-            '$' | '`' | '%' | '!' | '&' | '^' | '\'' | '\u{2018}'..='\u{201f}'
+            '$' | '`' | '%' | '!' | '&' | '^' | '\'' | '"' | '|' | '<' | '>' | '\u{2018}'
+                ..='\u{201f}'
         )
     };
     let mut text = Vec::new();
@@ -160,10 +176,11 @@ fn quote_powershell(s: &str) -> String {
 }
 
 /// Double quotes for cmd, and for an unknown Windows shell, when `s` has white space or a
-/// character that a shell treats specially. A Windows path cannot contain `"`.
+/// character that a shell treats specially. A Windows path cannot contain `"`, `<`, `>` or
+/// `|`; other text can, and [`quote_dropped`] confirms a `"`, which ends the quotes.
 fn quote_double(s: &str) -> String {
     if s.chars()
-        .any(|c| c.is_whitespace() || "&()[]{}^=;!'+,`~@#$%".contains(c))
+        .any(|c| c.is_whitespace() || "&()[]{}^=;!'+,`~@#$%<>|\"".contains(c))
     {
         format!("\"{s}\"")
     } else {
@@ -254,6 +271,46 @@ mod tests {
             dropped(Shell::PowerShell, "a\u{2019};calc;\u{2018}.txt").0,
             "'a\u{2019}\u{2019};calc;\u{2018}\u{2018}.txt'"
         );
+    }
+
+    /// Paste Escaped quotes any text as one argument: what each shell reads back is the
+    /// text, and nothing can end the quotes without a question.
+    #[test]
+    fn an_escaped_paste_is_one_argument_for_each_shell() {
+        let text = r#"it's $HOME "x" a|b>c"#;
+        let quoted = |shell, windows| quote_dropped(shell, windows, [text]);
+        assert_eq!(
+            quoted(Shell::Posix, false),
+            DroppedPaths {
+                text: r#"'it'\''s $HOME "x" a|b>c'"#.into(),
+                confirm: false,
+            }
+        );
+        assert_eq!(
+            quoted(Shell::PowerShell, true).text,
+            r#"'it''s $HOME "x" a|b>c'"#
+        );
+        // cmd has no escape for `"` in quotes: the `"` asks first.
+        assert_eq!(quoted(Shell::Cmd, true).text, format!("\"{text}\""));
+        for shell in [Shell::Posix, Shell::Cmd, Shell::PowerShell, Shell::Unknown] {
+            assert!(quoted(shell, true).confirm, "{shell:?}");
+            assert!(dropped(shell, r#"x" | calc"#).1, "{shell:?}");
+        }
+        // cmd and an unknown program read a pipe or a redirection outside quotes.
+        for shell in [Shell::Cmd, Shell::Unknown] {
+            assert_eq!(dropped(shell, "a|b").0, r#""a|b""#);
+            assert_eq!(dropped(shell, "a<b>c").0, r#""a<b>c""#);
+        }
+        // A cmd pane taken for another shell (a lingering wsl.exe) types `'a|calc|b'`, and
+        // cmd runs calc: on Windows a pipe or a redirection always asks first.
+        for shell in [Shell::Posix, Shell::Cmd, Shell::PowerShell, Shell::Unknown] {
+            assert!(dropped(shell, "a|calc|b").1, "{shell:?}");
+            assert!(dropped(shell, "a>b").1, "{shell:?}");
+            assert!(
+                !quote_dropped(shell, false, ["a|calc|b"]).confirm,
+                "{shell:?}"
+            );
+        }
     }
 
     #[test]

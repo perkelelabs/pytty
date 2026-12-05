@@ -319,6 +319,15 @@ typedef enum {
    * the program, `text` the reason.
    */
   KUKKA_EVENT_KIND_PROGRAM_FAILED,
+  /**
+   * Paste Escaped: read the clipboard and call `kukka_app_paste_escaped` for `pane`.
+   */
+  KUKKA_EVENT_KIND_PASTE_ESCAPED_REQUESTED,
+  /**
+   * The folder that the Insert Path list of `pane` asked for is read: call
+   * `kukka_app_insert_path_items` again.
+   */
+  KUKKA_EVENT_KIND_INSERT_PATH_READY,
 } KukkaEventKind;
 
 /**
@@ -349,6 +358,24 @@ typedef enum {
   KUKKA_SEARCH_CASE_SENSITIVE,
   KUKKA_SEARCH_CASE_INSENSITIVE,
 } KukkaSearchCase;
+
+/**
+ * What `kukka_app_insert_path_items` has for a folder.
+ */
+typedef enum {
+  /**
+   * The folder is being read: call again after `KUKKA_EVENT_KIND_INSERT_PATH_READY`.
+   */
+  KUKKA_PATH_LIST_LOADING,
+  /**
+   * The items went to the callback; none when nothing matches or the folder is empty.
+   */
+  KUKKA_PATH_LIST_READY,
+  /**
+   * The folder cannot be listed: `*failure` has the text to show.
+   */
+  KUKKA_PATH_LIST_FAILED,
+} KukkaPathList;
 
 typedef enum {
   KUKKA_PALETTE_KIND_ACTION,
@@ -497,6 +524,11 @@ typedef enum {
    * read it again when `kukka_app_activity_revision` changes.
    */
   KUKKA_UI_ACTIVITY,
+  /**
+   * The Insert Path list at the cursor of `pane`: start it with
+   * `kukka_app_insert_path_start`, which can give the reason why there is no list.
+   */
+  KUKKA_UI_INSERT_PATH,
   /**
    * Something newer than this library knows.
    */
@@ -837,6 +869,24 @@ typedef struct {
 } KukkaPaneMatches;
 
 typedef void (*KukkaPaneMatchesCallback)(void *userdata, const KukkaPaneMatches *matches);
+
+/**
+ * One row of the Insert Path list. `name` and `matched` valid during the callback.
+ */
+typedef struct {
+  const char *name;
+  /**
+   * Tab or Right goes into it (a link to a folder is a folder).
+   */
+  bool folder;
+  /**
+   * Character (Unicode scalar) indices of `name` that matched, ascending.
+   */
+  const uint32_t *matched;
+  size_t matched_count;
+} KukkaPathItem;
+
+typedef void (*KukkaPathItemCallback)(void *userdata, const KukkaPathItem *item);
 
 /**
  * One palette row. Strings and `matched` valid during the callback.
@@ -2053,6 +2103,75 @@ char *kukka_app_dropped_paths(KukkaApp *app,
                               bool *confirm);
 
 /**
+ * Paste Escaped (`KUKKA_EVENT_KIND_PASTE_ESCAPED_REQUESTED`): pastes `len` bytes of
+ * clipboard text into `pane` as one argument, quoted for the shell as dropped paths are
+ * (`Workspace::paste_escaped`). NULL when it pasted, or when the text is empty. Otherwise
+ * nothing was typed: the result is the quoted text, owned (free with `kukka_string_free`).
+ * Show `kukka_dropped_paths_warning` and `kukka_text_preview` of it, and when the user says
+ * yes, give it to `kukka_app_paste_unchecked`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `text` points to `len` bytes.
+ */
+char *kukka_app_paste_escaped(KukkaApp *app, uint64_t pane, const char *text, size_t len);
+
+/**
+ * Insert Path (`KUKKA_UI_INSERT_PATH` for `pane`): the folder of the shell in `pane`, to
+ * give to `kukka_app_insert_path_items`, owned (free with `kukka_string_free`). NULL when
+ * there is no list: then `*reason` is the text to show at the cursor, owned (for example
+ * "Needs a shell on this machine"), unless `reason` is NULL. Each start reads the folders
+ * again. Call `kukka_app_insert_path_end` when the list closes.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `reason` is NULL or a valid pointer.
+ */
+char *kukka_app_insert_path_start(KukkaApp *app, uint64_t pane, char **reason);
+
+/**
+ * The Insert Path list of `pane` closed: the core forgets its folder
+ * (`Workspace::insert_path_end`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_insert_path_end(KukkaApp *app, uint64_t pane);
+
+/**
+ * The items of `directory` that match `query` for the Insert Path list of `pane`, best
+ * first, to `callback` (`Workspace::insert_path_items`: folders first, names with a dot
+ * only for a query with a dot, 500 at most). The first call for a folder starts to read it
+ * on a worker thread and gives `KUKKA_PATH_LIST_LOADING`; call again after
+ * `KUKKA_EVENT_KIND_INSERT_PATH_READY`. After that it only filters: call it on every
+ * keystroke. For `KUKKA_PATH_LIST_FAILED`, `*failure` (when `failure` is not NULL) is the
+ * text to show, owned. Tab or Right goes into a folder (the folder of the list joined
+ * with the name), Left goes up (its parent).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `directory` and `query` are NULL or
+ * NUL-terminated strings; `callback` valid; `failure` NULL or a valid pointer.
+ */
+KukkaPathList kukka_app_insert_path_items(KukkaApp *app,
+                                          uint64_t pane,
+                                          const char *directory,
+                                          const char *query,
+                                          KukkaPathItemCallback callback,
+                                          void *userdata,
+                                          char **failure);
+
+/**
+ * Types `path`, which the user picked in the Insert Path list (Enter), at the cursor of
+ * `pane`: relative to the folder of the shell when it is in it, quoted for the shell
+ * (`Workspace::insert_path_commit`). NULL when it typed the path. Otherwise nothing was
+ * typed: the result is the quoted text, owned (free with `kukka_string_free`). Show
+ * `kukka_dropped_paths_warning` and `kukka_text_preview` of it, and when the user says
+ * yes, give it to `kukka_app_paste_unchecked`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `path` is NULL or a NUL-terminated string.
+ */
+char *kukka_app_insert_path_commit(KukkaApp *app, uint64_t pane, const char *path);
+
+/**
  * `text` for a confirmation dialog (`kukka_core::shell_quote::preview`): control characters
  * visible, a long text cut in the middle. Owned (free with `kukka_string_free`); NULL when
  * `text` is NULL or not UTF-8.
@@ -2063,8 +2182,8 @@ char *kukka_app_dropped_paths(KukkaApp *app,
 char *kukka_text_preview(const char *text);
 
 /**
- * What a dialog says when `kukka_app_dropped_paths` set `*confirm`. Owned (free with
- * `kukka_string_free`).
+ * What a dialog says when `kukka_app_dropped_paths` set `*confirm` or
+ * `kukka_app_paste_escaped` gave text to confirm. Owned (free with `kukka_string_free`).
  */
 char *kukka_dropped_paths_warning(void);
 

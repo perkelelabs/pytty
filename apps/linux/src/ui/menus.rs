@@ -63,6 +63,8 @@ pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
             "copy_last_command",
             "paste",
             "paste_selection",
+            "paste_escaped",
+            "insert_path",
             "select_all",
             "select_last_output",
             "open_link",
@@ -284,6 +286,8 @@ pub fn terminal_context() -> gio::Menu {
                 Core("copy"),
                 Core("copy_last_command"),
                 Core("paste"),
+                Core("paste_escaped"),
+                Core("insert_path"),
                 Core("select_all"),
             ],
             "win.do",
@@ -370,6 +374,8 @@ mod tests {
             "command_palette",
             "find_globally",
             "show_activity",
+            "paste_escaped",
+            "insert_path",
         ];
         for id in ids.iter().chain(TOGGLES) {
             assert!(id.parse::<Action>().is_ok(), "{id}");

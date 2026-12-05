@@ -1,0 +1,30 @@
+# Insert Path where the shell runs on another machine: the popup at the cursor says why
+# there is no list. First `ssh` in front (here a copy of `sleep` named ssh; Escape closes
+# the popup), then a folder that the shell reports with another host (OSC 7; a typed key
+# closes it and reaches the program). On Linux kukka reads the folder of a local shell from
+# the system, so "Needs the folder of the shell" does not come. Run with COMPOSITOR=x11:
+# xdotool sends real keys. Checks print "insert-path-reason-check <name>: ok|FAIL".
+exec cp /bin/sleep /tmp/ssh
+type PS1='$ '; clear; echo re''ady\n
+expect ready
+type /tmp/ssh 600\n
+exec sleep 0.5
+do insert_path
+insert-path ssh-open open
+expect-insert-path ssh = Needs a shell on this machine
+shot ssh
+exec xdotool key Escape && sleep 0.5
+insert-path ssh-closed closed
+#
+do new_tab
+type PS1='$ '; clear; echo re''ady\n
+expect ready
+type printf '\\033]7;file://elsewhere.example/tmp\\007'; echo reported; read x; echo "<$x>"\n
+expect reported
+do insert_path
+insert-path host-open open
+expect-insert-path host = Needs a shell on this machine
+# A key other than Escape, Enter and Space closes it and goes to the pane, once.
+exec xdotool key z && sleep 0.3 && xdotool key q && sleep 0.5 && xdotool key Return
+insert-path host-closed closed
+check-text host-typed <zq>

@@ -3,8 +3,10 @@
 
 use std::ffi::{CString, c_char, c_void};
 
+use kukka_core::shell_quote::QuotedPaste;
 use kukka_core::workspace::{WindowFrame, WindowState};
 use kukka_core::{Action, ClipboardTarget, MouseShape, SearchCase, SearchQuery, TabId, WindowId};
+use kukka_core::{PathItemKind, PathList};
 
 use crate::app::{KukkaApp, app, pane};
 use crate::search::KukkaSearchCase;
@@ -602,6 +604,184 @@ pub unsafe extern "C" fn kukka_app_dropped_paths(
     crate::owned_string(&dropped.text)
 }
 
+/// Paste Escaped (`KUKKA_EVENT_KIND_PASTE_ESCAPED_REQUESTED`): pastes `len` bytes of
+/// clipboard text into `pane` as one argument, quoted for the shell as dropped paths are
+/// (`Workspace::paste_escaped`). NULL when it pasted, or when the text is empty. Otherwise
+/// nothing was typed: the result is the quoted text, owned (free with `kukka_string_free`).
+/// Show `kukka_dropped_paths_warning` and `kukka_text_preview` of it, and when the user says
+/// yes, give it to `kukka_app_paste_unchecked`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `text` points to `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_paste_escaped(
+    app: *mut KukkaApp,
+    pane: u64,
+    text: *const c_char,
+    len: usize,
+) -> *mut c_char {
+    let app = unsafe { self::app(app) };
+    let text = unsafe { read_bytes(text, len) };
+    match log_err("paste", app.ws.paste_escaped(self::pane(pane), &text)) {
+        Some(QuotedPaste::NeedsConfirmation(quoted)) => crate::owned_string(&quoted),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+// ---- insert path --------------------------------------------------------------------
+
+/// What `kukka_app_insert_path_items` has for a folder.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaPathList {
+    /// The folder is being read: call again after `KUKKA_EVENT_KIND_INSERT_PATH_READY`.
+    Loading,
+    /// The items went to the callback; none when nothing matches or the folder is empty.
+    Ready,
+    /// The folder cannot be listed: `*failure` has the text to show.
+    Failed,
+}
+
+/// One row of the Insert Path list. `name` and `matched` valid during the callback.
+#[repr(C)]
+pub struct KukkaPathItem {
+    pub name: *const c_char,
+    /// Tab or Right goes into it (a link to a folder is a folder).
+    pub folder: bool,
+    /// Character (Unicode scalar) indices of `name` that matched, ascending.
+    pub matched: *const u32,
+    pub matched_count: usize,
+}
+
+pub type KukkaPathItemCallback =
+    Option<unsafe extern "C" fn(userdata: *mut c_void, item: *const KukkaPathItem)>;
+
+/// Insert Path (`KUKKA_UI_INSERT_PATH` for `pane`): the folder of the shell in `pane`, to
+/// give to `kukka_app_insert_path_items`, owned (free with `kukka_string_free`). NULL when
+/// there is no list: then `*reason` is the text to show at the cursor, owned (for example
+/// "Needs a shell on this machine"), unless `reason` is NULL. Each start reads the folders
+/// again. Call `kukka_app_insert_path_end` when the list closes.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `reason` is NULL or a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_insert_path_start(
+    app: *mut KukkaApp,
+    pane: u64,
+    reason: *mut *mut c_char,
+) -> *mut c_char {
+    if !reason.is_null() {
+        unsafe { *reason = std::ptr::null_mut() };
+    }
+    let app = unsafe { self::app(app) };
+    match app.ws.insert_path_start(self::pane(pane)) {
+        // ponytail: lossy; a folder name that is not UTF-8 then fails to list.
+        Ok(start) => crate::owned_string(&start.directory.to_string_lossy()),
+        Err(why) => {
+            if !reason.is_null() {
+                unsafe { *reason = crate::owned_string(&why.to_string()) };
+            }
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// The Insert Path list of `pane` closed: the core forgets its folder
+/// (`Workspace::insert_path_end`).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_insert_path_end(app: *mut KukkaApp, pane: u64) {
+    unsafe { self::app(app) }
+        .ws
+        .insert_path_end(self::pane(pane));
+}
+
+/// The items of `directory` that match `query` for the Insert Path list of `pane`, best
+/// first, to `callback` (`Workspace::insert_path_items`: folders first, names with a dot
+/// only for a query with a dot, 500 at most). The first call for a folder starts to read it
+/// on a worker thread and gives `KUKKA_PATH_LIST_LOADING`; call again after
+/// `KUKKA_EVENT_KIND_INSERT_PATH_READY`. After that it only filters: call it on every
+/// keystroke. For `KUKKA_PATH_LIST_FAILED`, `*failure` (when `failure` is not NULL) is the
+/// text to show, owned. Tab or Right goes into a folder (the folder of the list joined
+/// with the name), Left goes up (its parent).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `directory` and `query` are NULL or
+/// NUL-terminated strings; `callback` valid; `failure` NULL or a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_insert_path_items(
+    app: *mut KukkaApp,
+    pane: u64,
+    directory: *const c_char,
+    query: *const c_char,
+    callback: KukkaPathItemCallback,
+    userdata: *mut c_void,
+    failure: *mut *mut c_char,
+) -> KukkaPathList {
+    if !failure.is_null() {
+        unsafe { *failure = std::ptr::null_mut() };
+    }
+    let app = unsafe { self::app(app) };
+    let directory = std::path::Path::new(unsafe { read_str(directory) }.unwrap_or_default());
+    let query = unsafe { read_str(query) }.unwrap_or_default();
+    match app.ws.insert_path_items(self::pane(pane), directory, query) {
+        PathList::Loading => KukkaPathList::Loading,
+        PathList::Failed(reason) => {
+            if !failure.is_null() {
+                unsafe { *failure = crate::owned_string(&reason) };
+            }
+            KukkaPathList::Failed
+        }
+        PathList::Ready(items) => {
+            if let Some(callback) = callback {
+                for item in items {
+                    let name = c_string(&item.name);
+                    let c = KukkaPathItem {
+                        name: name.as_ptr(),
+                        folder: item.kind == PathItemKind::Folder,
+                        matched: item.matched.as_ptr(),
+                        matched_count: item.matched.len(),
+                    };
+                    // SAFETY: guaranteed by the caller.
+                    unsafe { callback(userdata, &c) };
+                }
+            }
+            KukkaPathList::Ready
+        }
+    }
+}
+
+/// Types `path`, which the user picked in the Insert Path list (Enter), at the cursor of
+/// `pane`: relative to the folder of the shell when it is in it, quoted for the shell
+/// (`Workspace::insert_path_commit`). NULL when it typed the path. Otherwise nothing was
+/// typed: the result is the quoted text, owned (free with `kukka_string_free`). Show
+/// `kukka_dropped_paths_warning` and `kukka_text_preview` of it, and when the user says
+/// yes, give it to `kukka_app_paste_unchecked`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `path` is NULL or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_insert_path_commit(
+    app: *mut KukkaApp,
+    pane: u64,
+    path: *const c_char,
+) -> *mut c_char {
+    let app = unsafe { self::app(app) };
+    let Some(path) = (unsafe { read_str(path) }) else {
+        return std::ptr::null_mut();
+    };
+    let path = std::path::Path::new(path);
+    match log_err(
+        "insert path",
+        app.ws.insert_path_commit(self::pane(pane), path),
+    ) {
+        Some(QuotedPaste::NeedsConfirmation(quoted)) => crate::owned_string(&quoted),
+        _ => std::ptr::null_mut(),
+    }
+}
+
 /// `text` for a confirmation dialog (`kukka_core::shell_quote::preview`): control characters
 /// visible, a long text cut in the middle. Owned (free with `kukka_string_free`); NULL when
 /// `text` is NULL or not UTF-8.
@@ -615,8 +795,8 @@ pub unsafe extern "C" fn kukka_text_preview(text: *const c_char) -> *mut c_char 
     })
 }
 
-/// What a dialog says when `kukka_app_dropped_paths` set `*confirm`. Owned (free with
-/// `kukka_string_free`).
+/// What a dialog says when `kukka_app_dropped_paths` set `*confirm` or
+/// `kukka_app_paste_escaped` gave text to confirm. Owned (free with `kukka_string_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn kukka_dropped_paths_warning() -> *mut c_char {
     crate::owned_string(kukka_core::shell_quote::WARNING)

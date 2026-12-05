@@ -5,9 +5,17 @@
 # is using the machine. Fails if the frontmost app changed or the app reported a focus leak.
 # Long runs (benchmarks) set KUKKA_SMOKE_USER_SWITCHES=1: the user switching between their
 # own apps meanwhile is then only a warning; Kukka itself frontmost still fails.
+# KUKKA_SMOKE_KEYBOARD=1 is a keyboard run (FocusPolicy.keyboard): the app activates and takes
+# the keyboard. Only in the VM, also with KUKKA_ALLOW_HOST_GUI; the frontmost app is not compared.
 #   apps/macos/scripts/smoke.sh steps.txt     or     ... | apps/macos/scripts/smoke.sh -
 set -euo pipefail
 source "$(dirname "$0")/host-gui-guard.sh" # GUI runs happen in the VM (scripts/vm.sh)
+keyboard=
+[[ ${KUKKA_SMOKE_KEYBOARD:-} != 1 ]] || keyboard=1
+if [[ -n $keyboard && $(sysctl -n kern.hv_vmm_present 2>/dev/null) != 1 ]]; then
+  echo "smoke: refusing a keyboard run (KUKKA_SMOKE_KEYBOARD) outside the VM" >&2
+  exit 2
+fi
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
 app=${KUKKA_APP:-$repo/target/macos/app/debug/Kukka.app}
 script=$(cat "${1:--}")
@@ -42,7 +50,20 @@ if [[ -z $before || $before == com.apple.loginwindow ]]; then
     || { echo "smoke: FAIL, no app is active and Finder did not become active: Kukka would take the focus" >&2; exit 4; }
 fi
 status=0
-KUKKA_DEBUG_SCRIPT="$script" "$app/Contents/MacOS/Kukka" || status=$?
+if [[ -n $keyboard ]]; then
+  # macOS turns down the activation of an app started in the background: Launch Services
+  # activates it, as for a click in the Dock, once it has checked in (else `open` would
+  # start a second one). The script waits for it with until:key:<window class>.
+  KUKKA_DEBUG_SCRIPT="$script" "$app/Contents/MacOS/Kukka" &
+  pid=$!
+  for _ in $(seq 100); do
+    [[ -z $(lsappinfo find pid=$pid) ]] || { open -a "$app"; break; }
+    sleep 0.1
+  done
+  wait "$pid" || status=$?
+else
+  KUKKA_DEBUG_SCRIPT="$script" "$app/Contents/MacOS/Kukka" || status=$?
+fi
 after=$(frontmost)
 
 if [[ $status -eq 3 ]]; then
@@ -53,6 +74,7 @@ if [[ $status -eq 5 ]]; then
   echo "smoke: FAIL, an until: step's condition did not hold in time (the app's log above says which)" >&2
   exit 5
 fi
+[[ -z $keyboard ]] || exit "$status"
 if [[ $after == dev.kukka.Kukka ]]; then
   echo "smoke: FAIL, Kukka is the frontmost app" >&2
   exit 4

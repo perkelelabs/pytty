@@ -173,8 +173,9 @@ impl Command {
             ("TERM_PROGRAM", "kukka"),
             ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
         ];
-        // The parent's size variables would override the PTY size for some programs.
-        let removed = ["COLUMNS", "LINES"];
+        // The parent's size variables would override the PTY size for some programs. A token
+        // of program resume belongs to the terminal that set it, never to a child of ours.
+        let removed = ["COLUMNS", "LINES", RESUME_TOKEN];
         removed
             .into_iter()
             .map(|key| (OsStr::new(key), None))
@@ -196,6 +197,35 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os(var)
         .map(PathBuf::from)
         .filter(|dir| dir.is_dir())
+}
+
+/// The variable that gives a program the token of its terminal for program resume reports
+/// (OSC 7577). A child of this crate never inherits it: the caller sets its own.
+pub const RESUME_TOKEN: &str = "OSC7577_TOKEN";
+
+/// What the owner check of a program resume report needs to know of a process.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessFacts {
+    /// When it started, as a number of the system: a later process with the same pid has
+    /// another one.
+    pub start: u64,
+    /// It runs as the (effective) user of this process.
+    pub same_user: bool,
+    /// How many steps below the first process of the terminal it is (0: that process);
+    /// `None` when it is not below it.
+    pub depth: Option<u32>,
+}
+
+/// This process runs as root (Unix) or elevated (Windows): it does not take or resume
+/// programs that report how to start them again.
+pub fn elevated() -> bool {
+    sys::elevated()
+}
+
+/// The user this process runs as, as text to compare later: the uid on Unix, the SID in
+/// hex on Windows. Empty when it cannot be read.
+pub fn user_id() -> String {
+    sys::user_id()
 }
 
 /// How the child process ended.
@@ -344,6 +374,38 @@ pub fn path_kind(path: &Path) -> io::Result<PathKind> {
         return kind;
     }
     Ok(PathKind::local(path))
+}
+
+/// Entries that [`list_dir`] gives at most: a larger folder is cut, in the order of the
+/// file system.
+// ponytail: a cap, not paging; a folder with more entries lists only some of them.
+pub const MAX_LIST_ENTRIES: usize = 100_000;
+
+/// The names in the folder at `path` (absolute) and what each is at the end of its symbolic
+/// links ([`PathKind::Missing`] for a link to nothing), as the programs in the terminals see
+/// them: inside a Flatpak sandbox the host agent reads the folder. In the order of the file
+/// system, [`MAX_LIST_ENTRIES`] at most, without `.` and `..`. It waits for the disk (and the
+/// agent) as long as they take: call it on a worker thread.
+pub fn list_dir(path: &Path) -> io::Result<Vec<(OsString, PathKind)>> {
+    #[cfg(target_os = "linux")]
+    if let Some(list) = flatpak::list_dir(path) {
+        return list;
+    }
+    list_dir_local(path)
+}
+
+/// [`list_dir`] as this process sees the folder.
+pub(crate) fn list_dir_local(path: &Path) -> io::Result<Vec<(OsString, PathKind)>> {
+    let kind = |entry: &std::fs::DirEntry| match entry.file_type() {
+        Ok(kind) if kind.is_dir() => PathKind::Folder,
+        Ok(kind) if !kind.is_symlink() => PathKind::File,
+        _ => PathKind::local(&entry.path()),
+    };
+    Ok(std::fs::read_dir(path)?
+        .filter_map(Result::ok)
+        .take(MAX_LIST_ENTRIES)
+        .map(|entry| (entry.file_name(), kind(&entry)))
+        .collect())
 }
 
 /// Why a program cannot start. `Display` completes "the program ...".
@@ -549,6 +611,22 @@ impl PtyMaster {
     /// be read.
     pub fn foreground_process(&self, shell: &Child) -> Option<ProcessInfo> {
         self.0.foreground_process(shell.pid())
+    }
+
+    /// What the owner check of a program resume report needs to know of process `pid`,
+    /// relative to `shell`, the first process of the terminal. `Ok(None)`: there is no
+    /// such process (or it ended). An error when it cannot be told: inside a Flatpak an
+    /// agent of an older version gives [`io::ErrorKind::Unsupported`]. Inside a Flatpak it
+    /// waits for the agent: call it where a short wait is fine.
+    pub fn process_facts(&self, shell: &Child, pid: u32) -> io::Result<Option<ProcessFacts>> {
+        self.0.process_facts(shell.pid(), pid)
+    }
+
+    /// When process `pid` started, as in [`PtyMaster::process_facts`]; `Ok(None)` when it
+    /// does not run. Cheaper than the facts, for a check whether an owner still runs: no
+    /// parents are looked up (on Windows: no snapshot of every process).
+    pub fn process_start(&self, pid: u32) -> io::Result<Option<u64>> {
+        self.0.process_start(pid)
     }
 
     /// Every process started under `shell` (Windows: the whole tree, including the pseudo

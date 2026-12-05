@@ -312,6 +312,8 @@ impl Workspace {
                     pane: tmux_pane,
                 }),
                 start: None,
+                launch: Vec::new(),
+                waiting: None,
             },
         );
         Ok(pane)

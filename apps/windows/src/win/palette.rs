@@ -1,18 +1,20 @@
-//! The command palette, the keyboard-shortcut list, Find in All Panes and the activity list:
-//! one popup with a search field over a list (Windows Terminal / VS Code style), opened from
-//! the core's `Ui` event. Real Win32 controls (Edit + owner-drawn list box) in an owned
-//! popup, for the same reason as the find bar (`findbar.rs`): terminal windows have no GDI
-//! surface.
+//! The command palette, the keyboard-shortcut list, Find in All Panes, the activity list and
+//! the Insert Path list: one popup with a search field over a list (Windows Terminal / VS
+//! Code style), opened from the core's `Ui` event. Real Win32 controls (Edit + owner-drawn
+//! list box) in an owned popup, for the same reason as the find bar (`findbar.rs`): terminal
+//! windows have no GDI surface.
 //!
 //! The window supplies the entries ([`Entry`]) and runs the chosen one; the popup filters
 //! (commands, shortcuts) or asks the window to search again (global find) on every edit.
 //! The activity list also reads its rows again when the core's `activity_revision` changes
-//! ([`Palette::reload`]).
+//! ([`Palette::reload`]). The Insert Path list opens at the text cursor ([`Anchor::Cursor`]);
+//! Tab, Right and Left in its field go to the window ([`Window::insert_path_nav`]).
 
 use std::cell::{Cell, RefCell};
+use std::path::Path;
 use std::rc::{Rc, Weak};
 
-use kukka_core::PaneId;
+use kukka_core::{PaneId, PathItem};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -21,22 +23,26 @@ use windows::Win32::Graphics::Dwm::{
 use windows::Win32::Graphics::Gdi::{
     CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, ClientToScreen, CreateFontW, CreateSolidBrush,
     DEFAULT_CHARSET, DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
-    DT_VCENTER, DeleteObject, DrawTextW, FW_NORMAL, FW_SEMIBOLD, FillRect, GetStockObject, HBRUSH,
-    HDC, HFONT, NULL_PEN, OUT_DEFAULT_PRECIS, RoundRect, SelectObject, SetBkColor, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    DT_VCENTER, DeleteObject, DrawTextW, FW_NORMAL, FW_SEMIBOLD, FillRect, GetMonitorInfoW,
+    GetStockObject, HBRUSH, HDC, HFONT, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    NULL_PEN, OUT_DEFAULT_PRECIS, RoundRect, SelectObject, SetBkColor, SetBkMode, SetTextColor,
+    TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
     DRAWITEMSTRUCT, EM_SETCUEBANNER, MEASUREITEMSTRUCT, ODS_SELECTED, SetWindowTheme,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SetFocus, VK_DOWN, VK_ESCAPE, VK_NEXT, VK_PRIOR, VK_RETURN, VK_UP,
+    GetKeyState, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
+use super::findbar::set_accessible_names;
 use super::util::{hiword, loword, wide};
 use super::window::Window;
+use crate::insert_path_model::{self, Key, Nav};
 
 pub const CLASS_NAME: PCWSTR = w!("KukkaPalette");
 /// DIPs.
@@ -46,12 +52,18 @@ const ROW: f32 = 32.0;
 const ROW_TWO_LINES: f32 = 48.0;
 const FIELD_H: f32 = 32.0;
 const PAD: f32 = 8.0;
+/// The popup at the text cursor (Insert Path): DIPs and rows.
+const CURSOR_WIDTH: f32 = 420.0;
+const CURSOR_ROWS: usize = 8;
 
 const ID_EDIT: u16 = 1;
 const ID_LIST: u16 = 2;
 const WM_APP_CHOOSE: u32 = WM_APP + 20;
 const WM_APP_CLOSE: u32 = WM_APP + 21;
 const WM_APP_MOVE: u32 = WM_APP + 22;
+/// Tab, Left or Right in the field (wParam: 1 for up, 0 for into a folder): 1 when the
+/// mode takes it.
+const WM_APP_NAV: u32 = WM_APP + 23;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -60,6 +72,8 @@ pub enum Mode {
     FindGlobally,
     /// The activity list: the panes that need the user.
     Activity,
+    /// The files and folders of the folder of a pane, at its text cursor.
+    InsertPath,
 }
 
 impl Mode {
@@ -69,6 +83,26 @@ impl Mode {
             Mode::Shortcuts => "Search keyboard shortcuts",
             Mode::FindGlobally => "Find in all panes",
             Mode::Activity => "Go to a pane",
+            Mode::InsertPath => "Filter files and folders",
+        }
+    }
+
+    /// The accessible name of the list (the field's is its cue).
+    fn list_name(self) -> &'static str {
+        match self {
+            Mode::Commands => "Commands",
+            Mode::Shortcuts => "Keyboard shortcuts",
+            Mode::FindGlobally => "Panes with matches",
+            Mode::Activity => "Panes",
+            Mode::InsertPath => "Files and folders",
+        }
+    }
+
+    /// The rows that the list shows at a time.
+    fn rows(self) -> usize {
+        match self {
+            Mode::InsertPath => CURSOR_ROWS,
+            _ => MAX_ROWS,
         }
     }
 
@@ -100,6 +134,19 @@ pub enum EntryAction {
     PaletteItem(String),
     /// Jump to a pane's newest match (global find).
     Reveal(PaneId),
+    /// Type the path of this item of the Insert Path list.
+    Path(PathItem),
+    /// A row that only tells something (Insert Path: loading, a failure, no match).
+    Nothing,
+}
+
+/// Where the popup opens.
+#[derive(Clone, Copy, Debug)]
+pub enum Anchor {
+    /// Centred under the tab strip: this client y of the owner.
+    Top(i32),
+    /// At the text cursor: this client rectangle of the owner.
+    Cursor(RECT),
 }
 
 struct Gdi {
@@ -185,7 +232,10 @@ impl Palette {
                 WS_CHILD
                     | WS_VISIBLE
                     | WS_VSCROLL
-                    | WINDOW_STYLE((LBS_OWNERDRAWFIXED | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT) as u32),
+                    | WINDOW_STYLE(
+                        (LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT)
+                            as u32,
+                    ),
                 0,
                 0,
                 0,
@@ -245,27 +295,22 @@ impl Palette {
         })
     }
 
-    /// Open in `mode` over `owner` (the top of its terminal area), with `entries`.
+    /// Open in `mode` over `owner` at `at`, with `entries`.
     pub fn open(
         &self,
         mode: Mode,
         entries: Vec<Entry>,
         owner: HWND,
-        top: i32,
+        at: Anchor,
         dark: bool,
         dpi: u32,
     ) {
         self.mode.set(mode);
         self.style(dark, dpi);
-        let cue = wide(mode.cue());
+        self.set_cue(mode.cue());
+        set_accessible_names(&[(self.edit, mode.cue()), (self.list, mode.list_name())]);
         // SAFETY: our own controls and window.
         unsafe {
-            SendMessageW(
-                self.edit,
-                EM_SETCUEBANNER,
-                Some(WPARAM(1)),
-                Some(LPARAM(cue.as_ptr() as isize)),
-            );
             let _ = SetWindowTextW(self.edit, PCWSTR::null());
             SendMessageW(
                 self.list,
@@ -276,16 +321,51 @@ impl Palette {
         }
         self.set_entries(entries);
         let mut client = RECT::default();
-        // SAFETY: geometry of the owner; positioning and focusing our popup.
+        // SAFETY: geometry of the owner and its monitor; positioning and focusing our popup.
         unsafe {
             let _ = GetClientRect(owner, &mut client);
-            let w = self.px(WIDTH).min(client.right - self.px(32.0));
-            let h = self.px(FIELD_H) + self.px(PAD) * 3 + self.row_height() * MAX_ROWS as i32;
-            let mut origin = POINT {
-                x: (client.right - w) / 2,
-                y: top + self.px(PAD),
+            let h = self.px(FIELD_H) + self.px(PAD) * 3 + self.row_height() * mode.rows() as i32;
+            let (w, origin) = match at {
+                Anchor::Top(top) => {
+                    let w = self.px(WIDTH).min(client.right - self.px(32.0));
+                    let mut origin = POINT {
+                        x: (client.right - w) / 2,
+                        y: top + self.px(PAD),
+                    };
+                    let _ = ClientToScreen(owner, &mut origin);
+                    (w, origin)
+                }
+                Anchor::Cursor(cursor) => {
+                    let w = self.px(CURSOR_WIDTH);
+                    let mut corners = [
+                        POINT {
+                            x: cursor.left,
+                            y: cursor.top,
+                        },
+                        POINT {
+                            x: cursor.right,
+                            y: cursor.bottom,
+                        },
+                    ];
+                    for corner in &mut corners {
+                        let _ = ClientToScreen(owner, corner);
+                    }
+                    let monitor = MonitorFromPoint(corners[0], MONITOR_DEFAULTTONEAREST);
+                    let mut info = MONITORINFO {
+                        cbSize: size_of::<MONITORINFO>() as u32,
+                        ..Default::default()
+                    };
+                    let work = if GetMonitorInfoW(monitor, &mut info).as_bool() {
+                        let r = info.rcWork;
+                        [r.left, r.top, r.right, r.bottom]
+                    } else {
+                        [i32::MIN / 2, i32::MIN / 2, i32::MAX / 2, i32::MAX / 2]
+                    };
+                    let [a, b] = corners;
+                    let (x, y) = insert_path_model::place([a.x, a.y, b.x, b.y], (w, h), work);
+                    (w, POINT { x, y })
+                }
             };
-            let _ = ClientToScreen(owner, &mut origin);
             let _ = SetWindowPos(
                 self.hwnd,
                 Some(HWND_TOP),
@@ -314,6 +394,33 @@ impl Palette {
     pub fn close(&self) {
         // SAFETY: hiding our own window.
         let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+    }
+
+    /// Insert Path: the folder that the list shows, as the grey text of the empty field and
+    /// in the field's accessible name.
+    pub fn set_folder(&self, directory: &Path) {
+        self.set_cue(&directory.display().to_string());
+        set_accessible_names(&[(self.edit, &insert_path_model::field_name(directory))]);
+    }
+
+    /// The grey text of the empty field.
+    fn set_cue(&self, cue: &str) {
+        let cue = wide(cue);
+        // SAFETY: our own control; it copies the text.
+        unsafe {
+            SendMessageW(
+                self.edit,
+                EM_SETCUEBANNER,
+                Some(WPARAM(1)),
+                Some(LPARAM(cue.as_ptr() as isize)),
+            );
+        }
+    }
+
+    /// Empty the field (it notifies `EN_CHANGE` as typing does).
+    pub fn clear_query(&self) {
+        // SAFETY: our own control.
+        let _ = unsafe { SetWindowTextW(self.edit, PCWSTR::null()) };
     }
 
     /// Replace the entries (global find results arrive over time) and re-filter.
@@ -368,11 +475,24 @@ impl Palette {
             let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
             kukka_core::palette::filter_titles(&texts, &query)
         };
-        // SAFETY: refilling our own list box (owner-drawn, no strings).
+        // SAFETY: refilling our own list box. It is owner-drawn; its strings are the text
+        // that a screen reader reads for each row.
         unsafe {
             SendMessageW(self.list, LB_RESETCONTENT, None, None);
-            for i in 0..shown.len() {
-                SendMessageW(self.list, LB_ADDSTRING, None, Some(LPARAM(i as isize)));
+            let entries = self.entries.borrow();
+            for &i in &shown {
+                let entry = &entries[i];
+                let text = if entry.detail.is_empty() {
+                    wide(&entry.title)
+                } else {
+                    wide(&format!("{}, {}", entry.title, entry.detail))
+                };
+                SendMessageW(
+                    self.list,
+                    LB_ADDSTRING,
+                    None,
+                    Some(LPARAM(text.as_ptr() as isize)),
+                );
             }
             SendMessageW(self.list, LB_SETCURSEL, Some(WPARAM(0)), None);
         }
@@ -624,11 +744,11 @@ impl Palette {
                 Some(LRESULT(0))
             }
             WM_APP_CLOSE => {
-                self.dismiss();
+                self.dismiss(true);
                 Some(LRESULT(0))
             }
             WM_APP_MOVE => {
-                let page = MAX_ROWS as isize - 1;
+                let page = self.mode.get().rows() as isize - 1;
                 let delta = match wp.0 as u16 {
                     v if v == VK_UP.0 => -1,
                     v if v == VK_DOWN.0 => 1,
@@ -639,13 +759,28 @@ impl Palette {
                 self.move_selection(delta);
                 Some(LRESULT(0))
             }
+            WM_APP_NAV => {
+                if self.mode.get() != Mode::InsertPath {
+                    return Some(LRESULT(0));
+                }
+                let nav = if wp.0 == 1 { Nav::Up } else { Nav::Into };
+                let selected = match self.selected_entry().map(|entry| entry.action) {
+                    Some(EntryAction::Path(item)) => Some(item),
+                    _ => None,
+                };
+                if let Some(owner) = owner {
+                    owner.insert_path_nav(nav, selected.as_ref());
+                }
+                Some(LRESULT(1))
+            }
             WM_ACTIVATE => {
                 // Clicking elsewhere closes it, like Windows Terminal's palette.
-                if u32::from(loword(wp.0)) == WA_INACTIVE {
-                    self.dismiss();
+                let inactive = u32::from(loword(wp.0)) == WA_INACTIVE;
+                if inactive {
+                    self.dismiss(false);
                 }
                 if let Some(owner) = owner {
-                    owner.refresh_active();
+                    owner.refresh_active(inactive);
                 }
                 None
             }
@@ -713,14 +848,14 @@ impl Palette {
         }
     }
 
-    /// Esc or focus elsewhere: close; a global find ends its searches.
-    fn dismiss(&self) {
+    /// Esc (`focus_back`) or focus elsewhere: close; a global find ends its searches.
+    fn dismiss(&self, focus_back: bool) {
         if !self.is_open() {
             return;
         }
         self.close();
         if let Some(owner) = self.owner.upgrade() {
-            owner.palette_dismissed(self.mode.get());
+            owner.palette_dismissed(self.mode.get(), focus_back);
         }
     }
 }
@@ -815,7 +950,25 @@ unsafe extern "system" fn edit_subclass(
                 let _ = PostMessageW(Some(popup), WM_APP_MOVE, wp, LPARAM(0));
                 return LRESULT(0);
             }
-            WM_CHAR if wp.0 == 0x0D || wp.0 == 0x1B => return LRESULT(0),
+            // Insert Path: Tab or Right goes into a folder, Left up; with Shift, Ctrl or Alt
+            // held, and in the other modes, they stay the field's keys.
+            WM_KEYDOWN if [VK_TAB.0, VK_LEFT.0, VK_RIGHT.0].contains(&vk) => {
+                let key = match vk {
+                    v if v == VK_LEFT.0 => Key::Left,
+                    v if v == VK_RIGHT.0 => Key::Right,
+                    _ => Key::Tab,
+                };
+                let held = [VK_SHIFT, VK_CONTROL, VK_MENU]
+                    .iter()
+                    .any(|modifier| GetKeyState(i32::from(modifier.0)) < 0);
+                if let Some(nav) = insert_path_model::nav(key, held) {
+                    let up = WPARAM(usize::from(nav == Nav::Up));
+                    if SendMessageW(popup, WM_APP_NAV, Some(up), None).0 != 0 {
+                        return LRESULT(0);
+                    }
+                }
+            }
+            WM_CHAR if [0x09, 0x0D, 0x1B].contains(&wp.0) => return LRESULT(0),
             _ => {}
         }
         DefSubclassProc(hwnd, msg, wp, lp)

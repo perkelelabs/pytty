@@ -322,6 +322,22 @@ final class Core {
         text.withUTF8 { kukka_app_paste_unchecked(handle, pane.raw, UnsafeRawPointer($0.baseAddress)?.assumingMemoryBound(to: CChar.self), $0.count) }
     }
 
+    /// Paste Escaped: types `text` as one argument, quoted for the shell. Nil when it typed
+    /// (or the text is empty); else nothing was typed and this is the quoted text to confirm.
+    func pasteEscaped(_ text: String, pane: PaneID) -> String? {
+        var text = text
+        return Self.owned(text.withUTF8 {
+            kukka_app_paste_escaped(handle, pane.raw, UnsafeRawPointer($0.baseAddress)?.assumingMemoryBound(to: CChar.self), $0.count)
+        })
+    }
+
+    /// A string the core gave away, freed; nil for NULL.
+    static func owned(_ raw: UnsafeMutablePointer<CChar>?) -> String? {
+        guard let raw else { return nil }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
+
     func hasSelection(_ pane: PaneID) -> Bool { kukka_app_has_selection(handle, pane.raw) }
 
     func selectionText(_ pane: PaneID) -> String? {
@@ -962,6 +978,64 @@ extension Core {
         }
         return items
     }
+}
+
+// MARK: - Insert Path
+
+/// A row of the Insert Path list.
+struct PathRow: Equatable {
+    var name: String
+    var folder: Bool
+    /// Character offsets of `name` to embolden.
+    var matched: [Int]
+}
+
+/// What the Insert Path list shows for a folder.
+enum PathList: Equatable {
+    /// The core reads the folder: `INSERT_PATH_READY` comes when it is done.
+    case loading
+    case failed(String)
+    case ready([PathRow])
+}
+
+extension Core {
+    /// The folder of the shell in `pane`, where the list starts; or why there is no list
+    /// ("Needs a shell on this machine"), to show at the cursor.
+    func insertPathStart(_ pane: PaneID) -> Result<String, SearchError> {
+        var reason: UnsafeMutablePointer<CChar>?
+        let directory = Self.owned(kukka_app_insert_path_start(handle, pane.raw, &reason))
+        let why = Self.owned(reason)
+        return directory.map { .success($0) } ?? .failure(SearchError(message: why ?? ""))
+    }
+
+    /// The items of `directory` that match `query`, best first. Call it on each keystroke.
+    func insertPathItems(_ pane: PaneID, directory: String, query: String) -> PathList {
+        var rows: [PathRow] = []
+        var failure: UnsafeMutablePointer<CChar>?
+        let list = withUnsafeMutablePointer(to: &rows) { sink in
+            kukka_app_insert_path_items(handle, pane.raw, directory, query, { userdata, item in
+                guard let userdata, let i = item?.pointee else { return }
+                userdata.assumingMemoryBound(to: [PathRow].self).pointee.append(PathRow(
+                    name: String(cString: i.name), folder: i.folder,
+                    matched: UnsafeBufferPointer(start: i.matched, count: i.matched_count).map { Int($0) }))
+            }, sink, &failure)
+        }
+        let text = Self.owned(failure)
+        switch list {
+        case KUKKA_PATH_LIST_READY: return .ready(rows)
+        case KUKKA_PATH_LIST_FAILED: return .failed(text ?? "")
+        default: return .loading
+        }
+    }
+
+    /// Types `path` at the cursor of `pane`, quoted for the shell. Nil when it typed; else
+    /// nothing was typed and this is the quoted text to confirm.
+    func insertPathCommit(_ pane: PaneID, path: String) -> String? {
+        Self.owned(kukka_app_insert_path_commit(handle, pane.raw, path))
+    }
+
+    /// The list of `pane` closed: the core forgets its folder.
+    func insertPathEnd(_ pane: PaneID) { kukka_app_insert_path_end(handle, pane.raw) }
 }
 
 // MARK: - Import from iTerm2

@@ -27,6 +27,8 @@ final class TerminalWindows: CoreDelegate {
     var onShowHotkeyWindow: (() -> Void)?
     /// Find in All Panes, created on first use.
     private(set) lazy var globalFind = GlobalFindController(windows: self)
+    /// The Insert Path list, created on first use.
+    private(set) var insertPath: InsertPathController?
     private var globalFindNeedsRefresh = false
     /// App UI the core asks for (Settings, the shortcut list).
     var onShowUi: ((KukkaUi) -> Void)?
@@ -216,6 +218,10 @@ final class TerminalWindows: CoreDelegate {
         case KUKKA_EVENT_KIND_PASTE_REQUESTED:
             guard !event.primary else { return }
             _ = paneViews[event.pane]?.insert(NSPasteboard.general)
+        case KUKKA_EVENT_KIND_PASTE_ESCAPED_REQUESTED:
+            paneViews[event.pane]?.pasteEscaped(NSPasteboard.general)
+        case KUKKA_EVENT_KIND_INSERT_PATH_READY:
+            insertPath?.ready(event.pane)
         case KUKKA_EVENT_KIND_FONT_SIZE_CHANGED:
             for pane in groups[event.window]?.layout?.panes ?? [] { paneViews[pane]?.fontSize = event.number }
             onHotkeyFrameInputsChanged?(event.window)
@@ -265,6 +271,10 @@ final class TerminalWindows: CoreDelegate {
             switch ui {
             case KUKKA_UI_TOGGLE_HOTKEY_WINDOW: onToggleHotkeyWindow?()
             case KUKKA_UI_BROADCAST_CHOOSER: showBroadcastChooser(at: event.pane)
+            case KUKKA_UI_INSERT_PATH:
+                guard let view = paneViews[event.pane] else { return }
+                if insertPath == nil { insertPath = InsertPathController(core: core) }
+                insertPath?.show(at: view)
             case KUKKA_UI_CONFIRM_CLOSE:
                 let window = core.closeRequest(event.count).flatMap { paneViews[$0.pane]?.window }
                 CloseGuard.ask(core, request: event.count, in: window) { attention.smokeLog.append($0) }
@@ -340,6 +350,7 @@ final class TerminalWindows: CoreDelegate {
             }
             setConfigBanner(core.configBanner())
         }
+        insertPath?.paneMayHaveMoved()
         collectGarbage()
         updateDimming()
         observeTabGroups()

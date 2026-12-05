@@ -169,6 +169,8 @@ Cmd+9 and Alt+9 select the last tab.
 | Copy Last Command and Output | `⇧⌘L` | `Ctrl+Shift+L` | `Ctrl+Shift+L` |
 | Paste | `⌘V` | `Ctrl+Shift+V` | `Ctrl+Shift+V` |
 | Paste Selection | - | `Shift+Insert` | `Shift+Insert` |
+| Paste Escaped | `⌃⌘V` | `Ctrl+Alt+Shift+V` | `Ctrl+Alt+Shift+V` |
+| Insert Path | `⌃⌘I` | `Ctrl+Alt+Shift+I` | `Ctrl+Alt+Shift+I` |
 | Select All | `⌘A` | `Ctrl+Shift+A` | `Ctrl+Shift+A` |
 | Copy Mode | `⇧⌘C` | `Ctrl+Shift+Space` | `Ctrl+Shift+Space` |
 | Find | `⌘F` | `Ctrl+Shift+F` | `Ctrl+Shift+F` |
@@ -603,6 +605,42 @@ close the pane, for example a tmux server, a herdr server or a `nohup` daemon. I
 running after you log out, but only when linger is on: run `loginctl enable-linger` once.
 The shell of the pane always ends at logout, as in every terminal.
 
+## Insert Path and Paste Escaped
+
+**Insert Path** (`⌃⌘I`, elsewhere `Ctrl+Shift+Alt+I`) opens a small list of the files and
+folders of the shell's folder at the cursor. Type to filter the list, and Up and Down select
+a row. Tab or Right goes into the selected folder, and Left goes up to the folder above it:
+in the filter, Left and Right never move the text cursor. With a modifier key held (such
+as Shift), they edit the filter as in any text field. Enter, or a double click on a row,
+types the path of the row at the cursor (a click only selects it), quoted for the shell,
+so that a name with a space, a quote or a `$` reaches the program as one argument. The
+path is relative to the shell's folder when it is in that folder, and full otherwise; a
+name that starts with `-` gets `./` first, so that a program does not read it as an
+option. Insert Path only types: the text at the cursor stays. Escape closes the list.
+Names that start with a dot show when the filter starts with a dot.
+
+The list needs the folder of the shell, on this machine. When the shell runs on another
+machine (in `ssh`, or a shell that reports another host), it says "Needs a shell on this
+machine". On macOS and Linux kukka asks the system for the folder of a local shell when the
+shell does not report it. On Windows only the shell can report its folder, with [shell
+integration](#shell-integration) (OSC 7): in a shell that reports none, such as plain
+`cmd.exe`, the list says "Needs the folder of the shell".
+
+When there is no list, a note at the cursor says why. Escape, Enter or Space closes it, and
+any other key closes it and goes on to the pane, so that nothing you type is lost. On
+Windows the note is a menu, which Escape or a click closes.
+
+**Paste Escaped** (`⌃⌘V`, elsewhere `Ctrl+Shift+Alt+V`) pastes the text of the clipboard
+as one argument, quoted for the shell. One line ending at the end of the text, which a copy
+often takes with it, is left out. On macOS, files copied in Finder are their names on the
+clipboard, so Paste Escaped types their names; Paste (`⌘V`) and drag and drop type their
+paths, quoted.
+
+When the quoted text has a character that a shell may run as a command, such as a line
+break, a tab or another control character, both type nothing and ask first, in the same
+dialog as for dropped files, which shows the quoted text. Both are in the command palette,
+on macOS in the Edit menu, and on Linux in the right-click menu of a pane.
+
 ## Copy mode
 
 Select and copy with the keyboard: Copy Mode (`⇧⌘C`, elsewhere `Ctrl+Shift+Space`) puts a
@@ -800,6 +838,43 @@ End Programs (`quit_and_end_programs`); to always end programs with the app, set
 `restore.processes = false`. Restarting the computer ends them, and so does logging out
 on macOS. On Linux (the Flatpak included) they survive a logout when your user's systemd
 manager keeps running: run `loginctl enable-linger` once if you want that.
+
+### Programs that come back
+
+Some programs can tell kukka how to start them again: an editor with its file, an agent
+with its conversation (OSC 7577, the Program Resume Protocol). When such a program is
+gone at the next launch, for example after a restart of the computer, its pane shows:
+
+```
+[kukka] nvim notes.md was open here.
+Press Enter to start it again, or another key for a shell.
+```
+
+Enter starts the program in the directory where it was, through the shell that the pane
+had, so your startup files run first and set `PATH`. The arguments reach the program as
+they were; kukka never makes shell text of them. While it runs, it comes back again after
+the next quit. When the program ends, the pane starts its shell. Any other key starts the
+shell at once; a shortcut still does its action.
+
+- **Resume programs** in the Session Restore settings (`restore.programs`): **Ask in the
+  pane** is the default. **Start trusted programs** starts the programs in **Trusted
+  programs** (`restore.trusted_programs`) without the question; a name matches a program
+  that told its bare name only, a path only that path. **Never** gives programs no token,
+  so none can report.
+- Only a program in the pane can report: kukka gives each pane a secret token
+  (`OSC7577_TOKEN`), and text that a program prints, a file that you `cat` or output over
+  `ssh` cannot make a record without it. The program must run as you in that pane. Every
+  process that holds the token can make a record, also one that gets it along (`su`
+  without `-`, `docker run -e`): list in **Trusted programs** only programs whose
+  arguments cannot run commands (an editor's usually can, such as `nvim -c`).
+- kukka saves the command at quit, private to your user, and takes it out of the state
+  file when the next launch starts: after a crash nothing starts again by itself. A
+  program does not come back when you are another user, when kukka runs as root or
+  elevated, or when the directory that the program named is gone. Panes that
+  `restore.skip` leaves out bring back no program either.
+- A program that comes back is not a job of the shell: Ctrl+Z does not stop it to a
+  prompt. A shell other than zsh, bash, sh and dash (fish, nushell, PowerShell, cmd) is
+  not used to start it: the program then runs as the first process of the pane.
 
 Programs can read the clipboard through OSC 52 only after you allow it
 (`clipboard.osc52_read = "ask"`, or `"deny"`); writing to it is allowed by default

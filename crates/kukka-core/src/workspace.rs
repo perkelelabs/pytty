@@ -13,8 +13,10 @@ mod activity;
 mod broadcast;
 mod command_check;
 mod ended;
+mod insert_path;
 mod link_opening;
 mod processes;
+mod program_resume;
 mod restore;
 mod tmux;
 
@@ -42,6 +44,7 @@ use crate::layout::{
 };
 use crate::links::{self, Hit};
 use crate::session::{Error, Event, MouseOutcome, PasteOutcome, Result, Session};
+use crate::shell_quote::QuotedPaste;
 use crate::shortcuts::{self, ShortcutInfo};
 use crate::status::AttentionGroup;
 use crate::window_placement::{PlaceReport, WindowPlace, WindowPlaces, WindowScreen};
@@ -81,6 +84,11 @@ pub enum WorkspaceEvent {
     PasteRequested {
         pane: PaneId,
         target: ClipboardTarget,
+    },
+    /// Read the clipboard (as for [`WorkspaceEvent::PasteRequested`] with
+    /// [`ClipboardTarget::Standard`]) and pass the text to [`Workspace::paste_escaped`].
+    PasteEscapedRequested {
+        pane: PaneId,
     },
     /// Show the find bar for a pane; it calls [`Workspace::search_query`].
     ShowFind {
@@ -136,6 +144,11 @@ pub enum WorkspaceEvent {
     /// Remove these desktop notifications from the desktop
     /// ([`Workspace::register_notification`]): their pane came into view or closed.
     WithdrawNotifications(Vec<NotificationId>),
+    /// The folder that the Insert Path list of `pane` asked for is read: call
+    /// [`Workspace::insert_path_items`] again.
+    InsertPathReady {
+        pane: PaneId,
+    },
 }
 
 /// Names a desktop notification of a pane ([`Workspace::register_notification`]). Ids
@@ -160,8 +173,10 @@ pub struct SpawnOptions {
     pub profile: Option<String>,
 }
 
+pub use crate::resume::ResumeRecord;
 pub use activity::{ActivityEntry, ActivityGroup};
 pub use broadcast::Broadcast;
+pub use insert_path::{InsertPath, MAX_PATH_ITEMS, PathItem, PathItemKind, PathList};
 pub use restore::{
     SavedNode, SavedPane, SavedPinned, SavedSession, SavedTab, SavedWindow, default_state_dir,
 };
@@ -194,6 +209,9 @@ pub enum AppUi {
     /// The activity list: the palette popup over [`Workspace::activity_items`]
     /// (`show_activity`). Read it again when [`Workspace::activity_revision`] changes.
     Activity,
+    /// The Insert Path list at the cursor of this pane (`insert_path`): start it with
+    /// [`Workspace::insert_path_start`], which can say why there is no list.
+    InsertPath(PaneId),
 }
 
 /// A close waiting for the user's answer ([`AppUi::ConfirmClose`]).
@@ -296,6 +314,10 @@ pub enum Unavailable {
     NoPinnedPane,
     /// Pin Pane: tmux lays out its own panes.
     TmuxPane,
+    /// Insert Path: the shell reports no folder, and the folder of its process is not known.
+    NoFolder,
+    /// Insert Path: the shell runs on another machine.
+    RemoteFolder,
     /// The pane has no terminal, or the action never runs (`unbind`).
     NotNow,
 }
@@ -323,6 +345,8 @@ impl fmt::Display for Unavailable {
             Self::PinnedPane => "Not for a pinned pane",
             Self::NoPinnedPane => "Needs a pinned pane",
             Self::TmuxPane => "Not for a tmux pane",
+            Self::NoFolder => "Needs the folder of the shell",
+            Self::RemoteFolder => "Needs a shell on this machine",
             Self::NotNow => "Not available now",
         };
         f.write_str(text)
@@ -346,6 +370,11 @@ struct Pane {
     tmux: Option<tmux::TmuxPane>,
     /// How its program started; `None` for a tmux pane, which has no program here.
     start: Option<ended::Start>,
+    /// The command it started with (empty: the login shell), for program resume. A pane
+    /// that runs a resumed program keeps the command of the pane before it.
+    launch: Vec<String>,
+    /// It waits for a key to start its saved program again or its shell.
+    waiting: Option<program_resume::Waiting>,
 }
 
 struct Window {
@@ -448,6 +477,8 @@ pub struct Workspace {
     /// The last `broadcast_toggle`, while its key may still repeat.
     broadcast_press: Option<broadcast::BroadcastPress>,
     command_problems: command_check::CommandProblems,
+    /// The folder that Insert Path reads.
+    insert_path: insert_path::Listing,
     /// Why the last load of the config file failed, until a load succeeds: the first line
     /// of the config warnings.
     config_failure: Option<ConfigDiagnostic>,
@@ -473,6 +504,9 @@ enum PaneStart<'a> {
     /// The program of a daemon session, carrying on (restoring), in a pane with the id
     /// the program knows it by when that is free.
     Attach(kukka_pty::SessionId, PaneId),
+    /// No program yet, below the contents of a snapshot when there are any: the pane
+    /// waits for a key ([`program_resume`]).
+    Idle(Option<&'a [u8]>),
 }
 
 impl<'a> PaneStart<'a> {
@@ -520,6 +554,7 @@ impl Workspace {
             broadcast_press: None,
             processes: processes::Processes::default(),
             command_problems: Default::default(),
+            insert_path: Default::default(),
             config_failure: None,
             watch_failure: None,
             quick_exit: ended::QUICK_EXIT,
@@ -1639,7 +1674,7 @@ impl Workspace {
             self.perform(action, pane)?;
             return Ok(true);
         }
-        if self.ended_pane_key(pane, event) {
+        if self.ended_pane_key(pane, event) || self.waiting_pane_key(pane, event) {
             self.consumed_keys.insert(event.code);
             return Ok(true);
         }
@@ -1788,6 +1823,37 @@ impl Workspace {
             Shell::Posix
         };
         crate::shell_quote::quote_dropped(shell, cfg!(windows), paths)
+    }
+
+    /// Paste Escaped: paste `text` (the clipboard) as one argument, quoted for the shell that
+    /// reads it as [`Workspace::dropped_paths`] quotes a path. One line ending at the end
+    /// (`\n` or `\r\n`, which a copy often takes with the text) is dropped. When the quoting
+    /// asks first, nothing is typed and [`QuotedPaste::NeedsConfirmation`] has the quoted
+    /// text. Empty text pastes nothing.
+    pub fn paste_escaped(&mut self, pane: PaneId, text: &str) -> Result<QuotedPaste> {
+        let text = text
+            .strip_suffix('\n')
+            .map_or(text, |text| text.strip_suffix('\r').unwrap_or(text));
+        if text.is_empty() {
+            return Ok(QuotedPaste::Pasted);
+        }
+        let quoted = self.dropped_paths(pane, [text]);
+        self.paste_quoted(pane, quoted)
+    }
+
+    /// Pastes `quoted`, unless its quoting or `paste` asks first.
+    fn paste_quoted(
+        &mut self,
+        pane: PaneId,
+        quoted: crate::shell_quote::DroppedPaths,
+    ) -> Result<QuotedPaste> {
+        if quoted.confirm {
+            return Ok(QuotedPaste::NeedsConfirmation(quoted.text));
+        }
+        Ok(match self.paste(pane, &quoted.text)? {
+            PasteOutcome::Pasted => QuotedPaste::Pasted,
+            PasteOutcome::NeedsConfirmation => QuotedPaste::NeedsConfirmation(quoted.text),
+        })
     }
 
     pub fn paste_unchecked(&mut self, pane: PaneId, text: &str) -> Result<()> {
@@ -2228,6 +2294,14 @@ impl Workspace {
                 false,
             ),
             Action::CopyMode => (has_session, session.is_some_and(Session::copy_mode)),
+            // Only what the terminal reported: the start checks the programs.
+            Action::InsertPath => (
+                has_session.or(need(
+                    !session.is_some_and(insert_path::reports_another_machine),
+                    Unavailable::RemoteFolder,
+                )),
+                false,
+            ),
             Action::ToggleTimestamps => (has_session, session.is_some_and(Session::timestamps)),
             Action::BroadcastToggle
             | Action::BroadcastAll
@@ -2368,6 +2442,14 @@ impl Workspace {
                     target: target_clipboard,
                 });
             }
+            Action::PasteEscaped => {
+                self.push(WorkspaceEvent::PasteEscapedRequested { pane: target })
+            }
+            // Also without a folder: the frontend shows why at the cursor.
+            Action::InsertPath => self.push(WorkspaceEvent::Ui {
+                window,
+                ui: AppUi::InsertPath(target),
+            }),
             Action::SelectAll => session.select_all()?,
             Action::ToggleTimestamps => {
                 let on = !session.timestamps();
@@ -2514,6 +2596,7 @@ impl Workspace {
             self.apply_config(result);
         }
         self.take_command_check();
+        self.take_insert_path_ready();
         let mut exited = Vec::new();
         let mut links = Vec::new();
         let mut moved = Vec::new();
@@ -2785,6 +2868,13 @@ impl Workspace {
         config.daemon = self.process_daemon();
         config.daemon_tag = pane.get();
         let attach = matches!(start, PaneStart::Attach(..));
+        let idle = matches!(start, PaneStart::Idle(_));
+        // Its own token for program resume: none when programs may not report.
+        if self.config.restore.programs != crate::config::ResumePrograms::Off
+            && !kukka_pty::elevated()
+        {
+            config.resume_token = crate::resume::new_token();
+        }
         let session = match self.start_session(config.clone(), wakeup.clone(), start) {
             // A command of the config that cannot start: the login shell instead, and the
             // reason in the config problem banner.
@@ -2803,7 +2893,7 @@ impl Workspace {
         session.set_diagnostics_pane(pane);
         let session = Arc::new(session);
         // How the program started, unless it is one that started before this app did.
-        let origin = (!attach).then(|| ended::Start::new(spawn, &config));
+        let origin = (!attach && !idle).then(|| ended::Start::new(spawn, &config));
         self.panes.insert(
             pane,
             Pane {
@@ -2816,6 +2906,8 @@ impl Workspace {
                 font_size: None,
                 tmux: None,
                 start: origin,
+                launch: config.command.clone(),
+                waiting: None,
             },
         );
         self.refresh_badge(pane);
@@ -2835,6 +2927,7 @@ impl Workspace {
             PaneStart::Fresh => Session::spawn(config, wakeup),
             PaneStart::Below(contents) => Session::spawn_restored(config, wakeup, contents),
             PaneStart::Attach(id, _) => Session::attach(config, wakeup, id),
+            PaneStart::Idle(contents) => Session::idle(config, wakeup, contents),
         }
     }
 

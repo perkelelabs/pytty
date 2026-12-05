@@ -12,6 +12,7 @@ mod dropdown;
 mod find_layout;
 mod geometry;
 mod import_model;
+mod insert_path_model;
 mod keymap;
 mod labels;
 mod launch;

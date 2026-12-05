@@ -25,7 +25,7 @@ use super::pinned::PinnedSplit;
 use super::tab::TabContent;
 use super::terminal::TerminalWidget;
 use super::top_row::TopRow;
-use super::{gnome_extension, keys, menus, preferences, problems_page, quick};
+use super::{gnome_extension, insert_path, keys, menus, preferences, problems_page, quick};
 
 mod imp {
     use super::*;
@@ -38,6 +38,8 @@ mod imp {
         pub pinned: OnceCell<PinnedSplit>,
         pub overview: OnceCell<adw::TabOverview>,
         pub toasts: OnceCell<adw::ToastOverlay>,
+        /// Over the panes, under the toasts: the Insert Path list (`insert_path.rs`).
+        pub popup_layer: OnceCell<gtk::Overlay>,
         pub top_row: OnceCell<TopRow>,
         pub banner: OnceCell<Rc<ConfigBanner>>,
         pub find_panel: OnceCell<FindPanel>,
@@ -347,6 +349,11 @@ impl KukkaWindow {
                     .into_iter()
                     .find(|t| t.terminal(pane).is_some())
             })
+    }
+
+    /// The layer over the panes that shows the Insert Path list.
+    pub fn popup_layer(&self) -> &gtk::Overlay {
+        self.imp().popup_layer.get().expect("built")
     }
 
     fn pinned_split(&self) -> &PinnedSplit {
@@ -813,7 +820,9 @@ impl KukkaWindow {
         self.build_find_panel();
         let toasts = adw::ToastOverlay::new();
         let pinned = PinnedSplit::new(&tab_view);
-        toasts.set_child(Some(&pinned));
+        let popup_layer = gtk::Overlay::builder().child(&pinned).build();
+        popup_layer.connect_get_child_position(insert_path::position);
+        toasts.set_child(Some(&popup_layer));
 
         let toolbar = adw::ToolbarView::builder()
             .css_classes(["kukka-bars"])
@@ -963,6 +972,7 @@ impl KukkaWindow {
         imp.pinned.set(pinned).expect("once");
         imp.overview.set(overview).expect("once");
         imp.toasts.set(toasts).expect("once");
+        imp.popup_layer.set(popup_layer).expect("once");
         if imp.top_row.set(top_row).is_err() || imp.banner.set(banner).is_err() {
             unreachable!("the window builds its bars once");
         }

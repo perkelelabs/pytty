@@ -16,6 +16,9 @@ use kukka_core::{
 mod support;
 use support::{PTYD, alive, eventually, wait_until};
 
+/// The command [`open_shell`] starts, as `session.toml` saves it.
+const LAUNCH: &str = r#"launch = ["/bin/sh"]"#;
+
 /// A workspace as the app makes it at launch, with the daemon enabled.
 fn launch(state: &Path, change: impl FnOnce(&mut Config)) -> Workspace {
     let mut config = Config::default();
@@ -107,13 +110,18 @@ fn programs_outlive_the_app_until_their_pane_closes() {
     assert!(alive(shell), "the program ended with the app");
     let saved = std::fs::read_to_string(state.join("session.toml")).unwrap();
     assert!(saved.contains("process = \""), "{saved}");
+    // How the program started, for one that reports how to start it again (OSC 7577).
+    assert!(saved.contains(LAUNCH), "{saved}");
     assert!(
         !state.join("pane-0.snapshot").exists(),
         "the screen went to disk"
     );
 
-    // The next launch shows the same program with its screen.
-    let mut ws = launch(&state, |_| {});
+    // The next launch shows the same program with its screen, and keeps how it started
+    // whatever the config says now.
+    let mut ws = launch(&state, |config| {
+        config.terminal.command = vec!["/kukka/not/this/shell".into()];
+    });
     let windows = ws.restore_on_launch().unwrap();
     assert_eq!(windows.len(), 1);
     let known_as = pane;
@@ -133,6 +141,8 @@ fn programs_outlive_the_app_until_their_pane_closes() {
     // Lost its saved workspace (as after a crash): the program comes back in a tab anyway.
     ws.save_on_quit().unwrap();
     drop(ws);
+    let saved = std::fs::read_to_string(state.join("session.toml")).unwrap();
+    assert!(saved.contains(LAUNCH), "{saved}");
     std::fs::remove_file(state.join("session.toml")).unwrap();
     let mut ws = launch(&state, |_| {});
     let windows = ws.restore_on_launch().unwrap();

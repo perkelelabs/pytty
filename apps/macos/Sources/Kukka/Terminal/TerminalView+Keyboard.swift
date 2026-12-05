@@ -58,6 +58,8 @@ private func modifierBit(keyCode: UInt16) -> UInt16? {
 
 extension TerminalView {
     override func keyDown(with event: NSEvent) {
+        // The note of Insert Path closes; Escape, Return and Space in its pane only close it.
+        if AppDelegate.shared.windows.insertPath?.keyInPane(pane, event) == true, !hasMarkedText() { return }
         let action = event.isARepeat ? KUKKA_KEY_ACTION_REPEAT : KUKKA_KEY_ACTION_PRESS
         let markedBefore = hasMarkedText()
         let layoutBefore = markedBefore ? nil : KeyboardLayout.id
@@ -103,6 +105,8 @@ extension TerminalView {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.type == .keyDown, window?.firstResponder === self else { return false }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // A shortcut closes the note of Insert Path, and runs (keyDown has the other keys).
+        if !flags.isDisjoint(with: [.command, .control]) { _ = AppDelegate.shared.windows.insertPath?.keyInPane(pane, event) }
         switch event.charactersIgnoringModifiers {
         case "\r" where flags.contains(.control):
             // AppKit would otherwise turn ctrl+return into a context menu shortcut.

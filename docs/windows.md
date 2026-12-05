@@ -113,6 +113,8 @@ tab.
 | Mouse | Pane title bars first ([below](#pane-title-bars)), then `Workspace::mouse(pane, MouseEvent)` in pane surface pixels; `Ignored` right click copies a selection or pastes (Windows console convention), middle click pastes |
 | `CopyToClipboard`, OSC 52 `ClipboardWrite` | `CF_UNICODETEXT` |
 | `PasteRequested`, drag and drop | `Workspace::paste`; `NeedsConfirmation` asks with a warning message box, then `paste_unchecked` |
+| `PasteEscapedRequested` (Paste Escaped, Ctrl+Alt+Shift+V) | The clipboard (`CF_UNICODETEXT`, as for `PasteRequested`) to `paste_escaped(pane, text)`; `NeedsConfirmation(quoted)` asks in the message box of dropped files (`shell_quote::WARNING` and `preview(quoted)`), then `paste_unchecked(pane, quoted)` (`App::paste_quoted`) |
+| `InsertPathReady` | An open Insert Path list of that pane reads its rows again ([below](#command-palette-shortcuts-find-in-all-panes-activity-list-insert-path)); ignored when the list is closed, shows another pane or the pane is gone |
 | `FontSizeChanged`, `ConfigReloaded` | rebuild renderer fonts (`[font]` family, size, ligatures as `-calt -liga`, line height) and padding, re-grid |
 | Config problems (`Workspace::load` diagnostics, `ConfigReloaded` warnings, `ConfigFailed`) | A banner in each window, the dropdown too, below the tab strip (also in fullscreen), from `ProblemBanner::of(ws.config_problems())` as on Linux: a warning icon, the first problem (`path:line:column: message`, cut with "...") and "(and N more)" for the others, the button of the fix of the first problem ("Remove", "Reset to the Default"; `ChromeHit::BannerFix`), and "Open Configuration" (`open_config`) for one problem or "Show Problems" (the Problems page of the settings) for more. A fix that removes settings without a fault asks first in a task dialog (`dialogs::confirm_fix`, Cancel is the default); a fix that finds the file changed shows the reason in a task dialog and writes nothing. It takes its 40 DIP from the panes, so the window keeps its size, as the Linux banner does; a new normal window adds it to the rows of `[window]`. Each problem also goes to the debug log. A load without problems removes it; after a `ConfigFailed` the problem of the file stays, because the core keeps it first in later warnings until a load succeeds |
 | `ToggleFullscreen`, `OpenConfig`, `Quit` | fullscreen toggle; `ShellExecute open` (Notepad if `.toml` has no association; with `links.editor` set the core starts the editor instead); destroy all windows |
@@ -127,7 +129,7 @@ tab.
 | `StatusChanged(PaneStatus)` | A dot on the tab icon for the pane that needs the user most (`attention()`): the program's OSC 21337 indicator colour, else blocked orange, error red, done green, working accent. A pinned pane counts for the selected tab's dot only, not for every tab (it is in view whichever tab is selected, as the core's `tab_showing` says; `tab_model::status_panes`); OSC 9;4 / OSC 7501 progress on the taskbar button |
 | `CommandFinished` | Nothing of its own: long commands arrive as `Notification` (the core times them) |
 | `Download { name, data }` (OSC 1337 File `inline=0`, `it2dl`) | Never saved silently: the system Save dialog (`IFileSaveDialog`) opens in Downloads with the sent name reduced to a plain file name; cancel discards it |
-| `Ui { window, ui }` | `Preferences`: Settings window; `CommandPalette`, `Shortcuts`, `FindGlobally`, `Activity`: the palette (below); `ToggleHotkeyWindow`: the dropdown; `ConfirmClose(id)`: the close question (below); `BroadcastChooser(pane)`: the core's `broadcast_choices(pane)` as a popup menu (`TrackPopupMenu`) under the text cursor, check marks and grayed rows as the core says, the pick performed on the pane (the broadcast shortcut, Ctrl+Shift+I, held down); anything newer is logged |
+| `Ui { window, ui }` | `Preferences`: Settings window; `CommandPalette`, `Shortcuts`, `FindGlobally`, `Activity`: the palette (below); `ToggleHotkeyWindow`: the dropdown; `ConfirmClose(id)`: the close question (below); `BroadcastChooser(pane)`: the core's `broadcast_choices(pane)` as a popup menu (`TrackPopupMenu`) under the text cursor, check marks and grayed rows as the core says, the pick performed on the pane (the broadcast shortcut, Ctrl+Shift+I, held down); `InsertPath(pane)`: the Insert Path list at the text cursor ([below](#command-palette-shortcuts-find-in-all-panes-activity-list-insert-path)); anything newer is logged |
 | `ActivateWindow` | Restore and `SetForegroundWindow` (shows the dropdown if hidden) |
 | `PaneAppearanceChanged` | Re-read `pane_font_config(pane)` (renderers are re-fonted only when the font differs; every pane's renderer always gets its own profile's font) |
 | Scripting (`kukka-ipc`) | `kukka_ipc::Server::start` after `Workspace::load` (named pipe `\\.\pipe\kukka-<user>`, owner + SYSTEM DACL); every pump first runs `server.process(ws)`, then `poll_events`; app requests: toggle the hotkey window, show a toast. `kukka.exe <subcommand>` is the CLI (`kukka_cli::run`, docs/scripting.md) |
@@ -183,7 +185,9 @@ code; revisit only if users hit gaps.
   slide-out ends in a `SW_HIDE` timer. It has no Mica, so the part the content has not reached
   yet is transparent. `animation_ms = 0`, centred/full-screen positions, or "Show animations in
   Windows" off (`SPI_GETCLIENTAREAANIMATION`) just show and hide. `hide_on_focus_loss` hides it
-  on deactivation (not when focus moves into its own find bar). `WS_THICKFRAME` with an empty
+  on deactivation (not when focus moves into its own find bar or palette), and when its find
+  bar or palette loses the activation to another window (`refresh_active(true)` from the
+  popup's `WA_INACTIVE`; `dropdown::hides_after_popup`). `WS_THICKFRAME` with an empty
   frame (`WM_NCCALCSIZE` returns the whole window) makes only the edge facing the screen centre
   a resize handle; the new size is written with `set_config` to `hotkey.height` (top, bottom)
   or `hotkey.width` (left, right), in the unit that the option has (`dropdown::resized`: a
@@ -454,11 +458,17 @@ The command ids (`profile_menu.rs`, unit-tested) are multiples of 16 below 0xF00
 `WM_SYSCOMMAND` needs; a name has its `&` doubled (an access key otherwise) and is cut with
 "…" after 40 characters. The window fills the submenus again on each `ConfigReloaded`.
 
-## Command palette, shortcuts, Find in All Panes, activity list
+## Command palette, shortcuts, Find in All Panes, activity list, Insert Path
 
 One popup (`src/win/palette.rs`): a search
-field over an owner-drawn list, centred under the tab strip, closed by Esc or by clicking
-elsewhere; Up/Down/PgUp/PgDn move the selection, Enter or a double-click runs it.
+field over an owner-drawn list, centred under the tab strip (Insert Path: at the text
+cursor), closed by Esc or by clicking elsewhere; Up/Down move the selection, PgUp/PgDn by
+the visible rows less one, Enter or a double-click runs it. Esc and Enter give the focus
+back to the window; a click elsewhere does not take it back (that would undo a click on
+another window, of kukka too). For screen readers the field is named by its grey text (Insert
+Path: "Filter files and folders in <folder name>") and the list by what it lists ("Commands", "Keyboard shortcuts", "Panes with matches", "Panes",
+"Files and folders"); the list box keeps each row's text (`LBS_HASSTRINGS`: the title, then
+", " and the detail).
 
 - **Command palette** (`command_palette`, Ctrl+Shift+P): the core's `palette_items(query)`,
   re-queried on every keystroke (actions with their shortcut labels, open tabs, profiles,
@@ -482,6 +492,32 @@ elsewhere; Up/Down/PgUp/PgDn move the selection, Enter or a double-click runs it
   the app compares `activity_revision()` with the number of the last `pump`; when it
   changed, an open list reads its rows again (`Palette::reload`), and the selected pane
   stays selected.
+- **Insert Path** (`insert_path`, Ctrl+Alt+Shift+I; `Ui { ui: InsertPath(pane) }`): the
+  files and folders of the folder of the pane's shell, to type one path at the cursor
+  (`src/insert_path_model.rs`, unit-tested: the rows, the keys, the place). The window calls
+  `insert_path_start(pane)`. An `Err` shows its text (`to_string()`) at the text cursor as a
+  popup menu of one grayed row, which Esc or a click closes; while the window is in the
+  background (a script asked) the text only goes to the log. Otherwise the popup opens under
+  the text cursor of the pane (at the top-left corner of the pane while the cursor is
+  hidden; 420 DIP wide, 8 rows; over the cursor when the work area of the monitor has no
+  room under it), with the folder as the grey text of the empty field.
+  The rows are `insert_path_items(pane, folder, query)`, asked again on every keystroke and
+  on `InsertPathReady`: one disabled row "Loading…", the text of `Failed`, "No files or
+  folders" or "No match", or the items (the matched characters bold, "Folder" at the right
+  of a folder). Keys in the field: typed text filters; Tab or Right goes into the selected
+  folder and Left goes up to the parent folder (both empty the field and rename it; with
+  Shift, Ctrl or Alt held, Tab, Left and Right stay keys of the field, so Shift+Left
+  selects and Ctrl+Left goes back a word); Enter calls `insert_path_commit(pane, folder\name)`, which
+  types the path at the cursor and replaces nothing; `NeedsConfirmation(quoted)` asks in the
+  message box of dropped files, then `paste_unchecked`. Esc, a click elsewhere, Enter, a
+  command palette that opens in its place, and the end of the pane or its move to another
+  window close the list with `insert_path_end(pane)`. Windows only: the folder
+  is known only when the shell reports it with OSC 7 (PowerShell with the shell
+  integration; ConPTY gives no folder of a process), so plain cmd.exe shows "Needs the
+  folder of the shell"; `wsl` or `ssh` anywhere under the shell shows "Needs a shell on this
+  machine", as does a host of another machine in OSC 7 or OSC 1337 RemoteHost. Insert Path
+  and Paste Escaped are in the command palette and the shortcut list; the window menu has
+  no Paste and lists neither.
 
 ## Accessibility (UI Automation)
 
@@ -745,7 +781,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 | `src/launch.rs`, `src/console.rs` | App arguments (`--cwd`, `--toggle-quick-terminal`); `bin\kukka.exe` console CLI |
 | `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`kukka.res`, `/MANIFEST:NO`) |
 | `resources/kukka.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |
-| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/find_layout.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/a11y_model.rs`, `src/import_model.rs`, `src/tab_model.rs`, `src/pane_bar.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
+| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/find_layout.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/a11y_model.rs`, `src/import_model.rs`, `src/insert_path_model.rs`, `src/tab_model.rs`, `src/pane_bar.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
 | `src/win/app.rs` | Workspace, notifier, event routing, classes, shared GPU, hotkey, message loop |
 | `src/win/render.rs` | Render thread: shared pane state, compositor-clock pacing |
 | `src/win/window/debug.rs`, `src/win/capture.rs` | `KUKKA_DEBUG_SCRIPT` self-test, window capture to PNG |
@@ -756,7 +792,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 | `src/win/settings.rs`, `fonts.rs` | Settings window, monospaced font list |
 | `src/win/findbar.rs`, `notify.rs`, `hotkey.rs` | Find bar, toasts, global hotkey chord |
 | `src/win/dialogs.rs`, `import.rs` | Task dialogs (close confirmation, import offer, notices); Windows Terminal import |
-| `src/win/palette.rs`, `uia.rs` | Command palette / shortcuts / Find in All Panes / activity list; UI Automation text provider |
+| `src/win/palette.rs`, `uia.rs` | Command palette / shortcuts / Find in All Panes / activity list / Insert Path; UI Automation text provider |
 | `src/win/input.rs`, `ime.rs`, `clipboard.rs`, `dragdrop.rs`, `theme.rs` | As named |
 
 ## Scripted self-test and CI

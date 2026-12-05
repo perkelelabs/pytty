@@ -19,12 +19,20 @@ final class HotkeyWindowController {
 
     init(windows: TerminalWindows) {
         self.windows = windows
+        // Also when the Insert Path list, a child panel that takes the keyboard from it, loses it.
         resignObserver = NotificationCenter.default.addObserver(
-            forName: NSWindow.didResignKeyNotification, object: panel, queue: .main
-        ) { [weak self] _ in
+            forName: NSWindow.didResignKeyNotification, object: nil, queue: .main
+        ) { [weak self] note in
+            nonisolated(unsafe) let window = note.object
             MainActor.assumeIsolated {
-                guard let self, self.core.configBool("hotkey.hide_on_focus_loss") != false else { return }
-                self.hide()
+                guard let self, window as? NSWindow === self.panel || window is InsertPathPanel else { return }
+                // Once AppKit gave the keyboard to the next window: the panel stays while it or
+                // its list has it.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.core.configBool("hotkey.hide_on_focus_loss") != false,
+                          NSApp.keyWindow.map({ $0 !== self.panel && $0.parent !== self.panel }) ?? true else { return }
+                    self.hide()
+                }
             }
         }
         // Another screen layout, resolution or Dock: the frame changes with the work area.
@@ -54,8 +62,9 @@ final class HotkeyWindowController {
         }
     }
 
+    /// Hides a panel that has the keyboard, or whose Insert Path list (a child) has it.
     func toggle() {
-        if panel.isVisible, panel.isKeyWindow { hide() } else { show() }
+        if panel.isVisible, panel.isKeyWindow || NSApp.keyWindow?.parent === panel { hide() } else { show() }
     }
 
     func show() {

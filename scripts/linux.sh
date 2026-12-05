@@ -9,6 +9,8 @@
 #                                             mutter and gnome run in the image
 #                                             kukka-linux-gnome:dev)
 #                                             presets: apps/linux/screenshots/*.steps (tour ...)
+#   scripts/linux.sh test-as-user [cargo args] tests as a user that is not root (default: the
+#                                             program resume tests of kukka-core)
 #   scripts/linux.sh cargo <args>             any cargo command
 #   scripts/linux.sh shell                    interactive shell in the container
 #   scripts/linux.sh package [rpm|deb|flatpak] .rpm (Fedora 44), .deb (Ubuntu 26.04), .flatpak
@@ -83,6 +85,18 @@ case "$cmd" in
     build) run cargo build -p kukka-linux -p kukka-ptyd "$@" ;;
     test) run bash -c 'cargo test --workspace "$@" && desktop-file-validate apps/linux/data/*.desktop' _ "$@" ;;
     cargo) run cargo "$@" ;;
+    test-as-user)
+        # Tests that skip as root (the program resume reports): built as root, run as a
+        # user of their own; only test executables, never a binary that they need. By
+        # default the program resume tests of kukka-core.
+        [[ $# -gt 0 ]] || set -- -p kukka-core --test program_resume
+        run bash -c 'set -euo pipefail
+            id kukka-test >/dev/null 2>&1 || useradd -m kukka-test
+            cargo test --no-run --message-format=json "$@" \
+                | sed -n "/\"profile\":{[^}]*\"test\":true/s/.*\"executable\":\"\([^\"]*\)\".*/\1/p" \
+                | while read -r test; do
+                    runuser -u kukka-test -- env HOME=/home/kukka-test "$test" </dev/null
+                done' _ "$@" ;;
     shell) run bash ;;
     flatpak-sources) run docker/flatpak-sources.sh ;;
     package)

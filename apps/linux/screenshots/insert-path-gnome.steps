@@ -1,0 +1,16 @@
+# Insert Path in the hotkey window on GNOME: COMPOSITOR=gnome (headless GNOME Shell on
+# Wayland). With the default `hide_on_focus_loss` the window keeps its list, which has the
+# focus, and stays; a popover there hides it (issue 30). The container's GNOME gets no keys,
+# so the steps only open the list. Checks print "insert-path-gnome-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nanimation_ms = 0\n' > ~/.config/kukka/config.toml
+do reload_config
+gaction app.toggle-quick-terminal
+expect-windows 2
+exec sleep 0.5; /src/docker/quick-frame.sh --activate
+expect-quick shown shown
+in-quick do insert_path
+in-quick insert-path open open
+exec sleep 1
+expect-quick stays shown
+in-quick insert-path still-open open
+exec /src/docker/quick-frame.sh insert-path-gnome frame '*,* 1600x400'

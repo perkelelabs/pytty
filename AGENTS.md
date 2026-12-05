@@ -14,7 +14,7 @@
 - Never send the user's email/identity to external services (User-Agent: `kukka-dev (https://github.com/matti/kukka)`)
 - Every installer/package ships `docs/licenses.md` (bundled Symbols Nerd Font: MIT/OFL/Apache/CC BY attribution)
 - GUI runs happen in the Tart VM (`apps/macos/scripts/vm.sh`); host GUI runs only with `KUKKA_ALLOW_HOST_GUI=1` and the user's OK
-- GUI test runs must never activate/steal focus: accessory activation policy, no `activate()`, scripted input only
+- GUI test runs must never take focus on the host: accessory activation policy, no `activate()`, scripted input only. Exception: keyboard runs (`KUKKA_SMOKE_KEYBOARD=1`) may activate the app and click through the window server, because they run only inside the Tart VM. The app and `smoke.sh` check `kern.hv_vmm_present`; never weaken that check
 - Verify every platform before calling work done: macOS native, Windows via `just windows`, Linux via Docker `fedora:44`
 - Pin libghostty-vt (Ghostty commit) and wrap it in `kukka-vt`; nothing else touches it. Its -sys crate is vendored in `third_party/` (pin + MSVC cross-build patch, see its README)
 - Keep docs/ accurate when behaviour or commands change

@@ -9,6 +9,7 @@ rust-version.workspace = true
 base64 = "0.23.1"
 etcetera = "0.11.0"
 frizbee = "0.13.0"
+getrandom = "0.4.3"
 globset = "0.4.20"
 jiff = "0.2.38"
 kukka-frame = { version = "0.1.0", path = "../kukka-frame" }
@@ -34,6 +35,8 @@ winsplit = "0.1.0"
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }
+# Tests sign program resume reports.
+sha2 = "0.11.1"
 
 [target."cfg(unix)".dev-dependencies]
 # examples/core_bench reads the process's memory and CPU counters.
