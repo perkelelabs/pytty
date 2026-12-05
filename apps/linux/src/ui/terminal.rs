@@ -1327,7 +1327,7 @@ impl TerminalWidget {
     }
 
     /// The cell of the cursor (or of the pre-edit the renderer draws), in widget coordinates.
-    fn cursor_rect(&self) -> Option<gdk::Rectangle> {
+    pub fn cursor_rect(&self) -> Option<gdk::Rectangle> {
         let frame = self.imp().frame.borrow();
         let (col, row) = frame
             .preedit

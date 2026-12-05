@@ -3,6 +3,8 @@
 Usage (from a KUKKA_DEBUG_SCRIPT `exec` step, app started with GTK_A11Y=atspi):
     python3 -I /src/docker/a11y-check.py EXPECTED_TEXT
 Exits 0 when a ROLE_TERMINAL object's text contains EXPECTED_TEXT.
+    python3 -I /src/docker/a11y-check.py --named NAME ROLE
+Exits 0 when an object of the role ROLE (its AT-SPI role name) is named NAME.
 """
 import sys
 
@@ -16,6 +18,19 @@ def walk(accessible):
         child = accessible.getChildAtIndex(index)
         if child is not None:
             yield from walk(child)
+
+
+def kukka_apps():
+    for app in pyatspi.Registry.getDesktop(0):
+        if app is not None and "kukka" in (app.name or "").lower():
+            yield app
+
+
+def named(name, role):
+    roles = [a.getRoleName() for app in kukka_apps() for a in walk(app) if a.name == name]
+    ok = role in roles
+    print(f"a11y: {'PASS' if ok else 'FAIL'}, {name!r} as {role}: found as {roles}")
+    return 0 if ok else 1
 
 
 def main(expected):
@@ -40,4 +55,6 @@ def main(expected):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--named":
+        sys.exit(named(sys.argv[2], sys.argv[3]))
     sys.exit(main(sys.argv[1]))

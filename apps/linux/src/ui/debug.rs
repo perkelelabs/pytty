@@ -43,6 +43,9 @@
 //! | `dialog-shows <what> = <text>` / `... != <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the open alert dialog (of a window or the preferences) shows `text` in a mapped label (or does not) |
 //! | `expect-dialog <what> = <text>` / `... != <text>` | The same as `dialog-shows`, but it waits up to 15 s until the check is ok (the result of a reload or of a key) |
 //! | `dialog-response <id>` | Answer the open alert dialog (`close`, `cancel`...), also in the preferences |
+//! | `clipboard <text>` | Put `text` on the clipboard (`\n` and `\t`: a line ending and a tab) |
+//! | `insert-path <what> open\|closed` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the Insert Path popup of this window is open, has the focus and is next to the cursor cell (its left edge at the cell or moved in from the right edge, its top under the row of the cell or its bottom over it), or when it is closed and the focused pane has the focus |
+//! | `expect-insert-path <what> = <text>` / `... != <text>` | The same as `expect-dialog` for the Insert Path popup of this window: its folder, rows, status or reason |
 //! | `preedit <text>` / `commit <text>` | Simulate input method pre-edit / commit |
 //! | `resize <w> <h>` | Resize the window (logical pixels) |
 //! | `find <text>` / `find-regex <pattern>` | Search with the find panel (it opens on the focused pane when closed) |
@@ -88,12 +91,12 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use kukka_core::frame_types::{RowTimestamp, TIMESTAMP_COLUMNS};
-use kukka_core::{MouseAction, MouseButton, PaneId};
+use kukka_core::{ClipboardTarget, MouseAction, MouseButton, PaneId};
 
 use super::app::{KukkaApplication, with_ws};
 use super::pane;
 use super::window::KukkaWindow;
-use super::{preferences, quick};
+use super::{insert_path, preferences, quick};
 
 const EXPECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// A new size takes a round trip to the compositor.
@@ -839,17 +842,39 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 None => eprintln!("KUKKA_DEBUG_SCRIPT: no preferences row {arg:?}"),
             },
-            "dialog-shows" | "expect-dialog" => {
+            "clipboard" => {
+                let text = arg.replace("\\n", "\n").replace("\\t", "\t");
+                if let Some(clipboard) = KukkaApplication::clipboard(ClipboardTarget::Standard) {
+                    clipboard.set_text(&text);
+                }
+            }
+            "insert-path" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let start = Instant::now();
+                let (ok, detail) = loop {
+                    let (ok, detail) = insert_path_state(win, want == "open");
+                    if ok || start.elapsed() > EXPECT_TIMEOUT {
+                        break (ok, detail);
+                    }
+                    glib::timeout_future(POLL).await;
+                };
+                check(screenshot, what, ok, &detail);
+            }
+            "dialog-shows" | "expect-dialog" | "expect-insert-path" => {
                 let (what, rest) = arg.split_once(' ').unwrap_or((arg, ""));
                 let (text, wanted) = match (rest.strip_prefix("!= "), rest.strip_prefix("= ")) {
                     (Some(text), _) => (text, false),
                     (None, Some(text)) => (text, true),
                     _ => (rest, true),
                 };
-                let shown = || {
-                    win.visible_dialog()
+                let shown = || match step {
+                    "expect-insert-path" => {
+                        insert_path::debug_open(win).map(|(popup, _)| shown_text(&popup))
+                    }
+                    _ => win
+                        .visible_dialog()
                         .or_else(|| preferences::debug_window().and_then(|p| p.visible_dialog()))
-                        .map(|dialog| shown_text(dialog.upcast_ref()))
+                        .map(|dialog| shown_text(dialog.upcast_ref())),
                 };
                 let ok = |shown: &Option<String>| {
                     shown
@@ -857,7 +882,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                         .map_or(!wanted, |shown| shown.contains(text) == wanted)
                 };
                 let start = Instant::now();
-                while step == "expect-dialog" && !ok(&shown()) && start.elapsed() < EXPECT_TIMEOUT {
+                while step != "dialog-shows" && !ok(&shown()) && start.elapsed() < EXPECT_TIMEOUT {
                     glib::timeout_future(POLL).await;
                 }
                 let shown = shown();
@@ -1292,6 +1317,41 @@ fn window_state(win: &KukkaWindow) -> &'static str {
     } else {
         "normal"
     }
+}
+
+/// `insert-path`: whether the Insert Path popup of `win` is open, has the focus and is next
+/// to the cursor cell (`open`), or is closed with the focus in the focused pane; and what
+/// it found.
+fn insert_path_state(win: &KukkaWindow, open: bool) -> (bool, String) {
+    let focus = gtk::prelude::RootExt::focus(win);
+    let Some((popup, cell)) = insert_path::debug_open(win) else {
+        let focused = win.focused_terminal().is_some_and(|t| t.has_focus());
+        return (!open && focused, format!("closed, pane focused={focused}"));
+    };
+    let focused = focus.is_some_and(|f| f == popup || f.is_ancestor(&popup));
+    let layer = win.popup_layer();
+    let Some(at) = popup.compute_bounds(layer) else {
+        return (false, "open, not placed".into());
+    };
+    let (x, y, w, h) = (
+        at.x().round() as i32,
+        at.y().round() as i32,
+        at.width().round() as i32,
+        at.height().round() as i32,
+    );
+    let left = x == cell.x() || (x < cell.x() && x + w == layer.width() - insert_path::MARGIN);
+    let under = y == cell.y() + cell.height() || y + h == cell.y();
+    let ok = open && popup.is_mapped() && focused && left && under;
+    let detail = format!(
+        "open at {x},{y} {w}x{h}, cell {},{} {}x{}, layer {}x{}, focused={focused}",
+        cell.x(),
+        cell.y(),
+        cell.width(),
+        cell.height(),
+        layer.width(),
+        layer.height(),
+    );
+    (ok, detail)
 }
 
 /// Prints `<KUKKA_SCREENSHOT stem>-check <what>: ok|FAIL (<detail>)`.

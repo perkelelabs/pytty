@@ -15,6 +15,7 @@ use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
 use kukka_core::config::{AppearanceMode, BellStyle, ProblemBanner};
 use kukka_core::session::Event;
+use kukka_core::shell_quote::QuotedPaste;
 use kukka_core::workspace::AppUi;
 use kukka_core::{
     Appearance, ClipboardTarget, NotificationId, Notify, PaneId, PasteOutcome, Progress, WindowId,
@@ -360,9 +361,10 @@ impl KukkaApplication {
             ".kukka-scheme-card { border-radius: 12px; padding: 12px 14px; }\n",
             ".kukka-scheme-tag { border-radius: 99px; padding: 1px 8px; font-weight: bold; ",
             "font-size: smaller; background: alpha(currentColor, 0.15); }\n",
-            // The find panel over a pane (ui/find_panel.rs): an edge against any terminal
-            // colours; translucent while the selected match is under it.
-            ".kukka-find-panel { background-color: var(--popover-bg-color); ",
+            // The find panel over a pane (ui/find_panel.rs) and the Insert Path list
+            // (ui/insert_path.rs): an edge against any terminal colours; the find panel is
+            // translucent while the selected match is under it.
+            ".kukka-find-panel, .kukka-insert-path { background-color: var(--popover-bg-color); ",
             "color: var(--popover-fg-color); border-radius: 12px; padding: 6px; ",
             "box-shadow: 0 0 0 1px var(--border-color), 0 2px 8px 1px rgb(0 0 0 / 0.3); }\n",
             ".kukka-find-panel.see-through { opacity: 0.35; }\n",
@@ -631,9 +633,12 @@ impl KukkaApplication {
                 }
             }
             WorkspaceEvent::PasteRequested { pane, target } => self.paste_from(pane, target),
-            // Paste Escaped and Insert Path are not on Linux yet.
-            WorkspaceEvent::PasteEscapedRequested { .. }
-            | WorkspaceEvent::InsertPathReady { .. } => {}
+            WorkspaceEvent::PasteEscapedRequested { pane } => {
+                self.read_clipboard(ClipboardTarget::Standard, move |app, text| {
+                    app.paste_quoted(pane, with_ws(|ws| ws.paste_escaped(pane, text)));
+                });
+            }
+            WorkspaceEvent::InsertPathReady { pane } => super::insert_path::ready(pane),
             WorkspaceEvent::ShowFind { pane } => {
                 if let Some(win) = self.window_of(pane) {
                     win.show_find(pane);
@@ -826,6 +831,13 @@ impl KukkaApplication {
             AppUi::BroadcastChooser(pane) => {
                 if let Some(terminal) = self.terminal(pane) {
                     terminal.show_broadcast_chooser();
+                }
+            }
+            AppUi::InsertPath(pane) => {
+                if let Some(terminal) = self.terminal(pane)
+                    && let Some(win) = terminal.root().and_downcast::<KukkaWindow>()
+                {
+                    super::insert_path::open(&win, &terminal, pane);
                 }
             }
             _ => {}
@@ -1197,6 +1209,11 @@ impl KukkaApplication {
 
     /// Reads a clipboard and pastes it, asking first when the core says the text is risky.
     pub fn paste_from(&self, pane: PaneId, target: ClipboardTarget) {
+        self.read_clipboard(target, move |app, text| app.paste_text(pane, text));
+    }
+
+    /// Reads the text of a clipboard and gives it to `then`.
+    fn read_clipboard(&self, target: ClipboardTarget, then: impl FnOnce(&Self, &str) + 'static) {
         let Some(clipboard) = Self::clipboard(target) else {
             return;
         };
@@ -1205,10 +1222,20 @@ impl KukkaApplication {
             self,
             async move {
                 if let Ok(Some(text)) = clipboard.read_text_future().await {
-                    app.paste_text(pane, &text);
+                    then(&app, &text);
                 }
             }
         ));
+    }
+
+    /// What `paste_escaped` and `insert_path_commit` did: when nothing was typed, the dialog
+    /// of dropped files asks first.
+    pub fn paste_quoted(&self, pane: PaneId, typed: kukka_core::session::Result<QuotedPaste>) {
+        match typed {
+            Ok(QuotedPaste::Pasted) => {}
+            Ok(QuotedPaste::NeedsConfirmation(quoted)) => self.confirm_paste(pane, quoted, true),
+            Err(err) => glib::g_warning!("kukka", "paste: {err}"),
+        }
     }
 
     pub fn paste_text(&self, pane: PaneId, text: &str) {

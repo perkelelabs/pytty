@@ -1,0 +1,22 @@
+# Paste Escaped (`paste_escaped`): the clipboard as one argument, quoted for the shell. A
+# control character asks first, in the dialog of dropped files. The steps trim the end of a
+# line, so `''` stands before the pasted text (an empty word, joined with it). Checks print
+# "paste-escaped-check <name>: ok|FAIL".
+type PS1='$ '; clear; echo re''ady\n
+expect ready
+# A space, a ' and a $; the line ending at the end goes.
+clipboard it's $HOME a b\n
+type printf '<%s>\\n' ''
+do paste_escaped
+type \n
+check-text one-argument <it's $HOME a b>
+# A tab asks first: the warning and the quoted text.
+clipboard one\ttwo
+type printf '<%s>\\n' ''
+do paste_escaped
+expect-dialog warning = This text contains characters that a shell may run as a command.
+dialog-shows preview = 'one\ttwo'
+shot confirm
+dialog-response paste
+type \n
+check-text confirmed two>

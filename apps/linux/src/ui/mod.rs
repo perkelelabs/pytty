@@ -15,6 +15,7 @@ mod gnome_extension;
 mod gnome_keys;
 mod host;
 mod hotkey;
+mod insert_path;
 mod keys;
 mod list_editor;
 mod menus;
