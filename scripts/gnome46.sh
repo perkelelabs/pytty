@@ -23,10 +23,12 @@ preset="$ROOT/apps/linux/screenshots/$name.steps"
 TARGET_VOLUME="${KUKKA_TARGET_VOLUME:-kukka-target}"
 
 main() {
-    # The kukka build and the GNOME image of the harness.
+    # The kukka build and the GNOME image of the harness. KUKKA_LINUX_PREBUILT=1 uses the
+    # images as they are, as scripts/linux.sh does.
     COMPOSITOR=gnome "$ROOT/scripts/linux.sh" build > /dev/null
-    docker build -q -f "$ROOT/docker/linux-gnome46.Dockerfile" -t kukka-linux-gnome46:dev \
-        "$ROOT/docker" > /dev/null
+    [[ -n "${KUKKA_LINUX_PREBUILT:-}" ]] ||
+        docker build -q -f "$ROOT/docker/linux-gnome46.Dockerfile" -t kukka-linux-gnome46:dev \
+            "$ROOT/docker" > /dev/null
     local lvp
     run="$(mktemp -d "${TMPDIR:-/tmp}/kukka-gnome46.XXXXXX")"
     mkdir -p "$run/home-dconf" "$run/home-gnome-shell"

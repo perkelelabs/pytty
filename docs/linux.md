@@ -2304,7 +2304,9 @@ dconf database and the extension directory. kukka starts when the shell is ready
 minutes at its start and then keeps the extension off: after 30 s the script prints "GNOME
 Shell not ready in 30 s" and starts a second shell. A `<preset>.steps2` runs in a second
 launch of kukka against the same shell, n times with `# relaunches: <n>`, as with `just
-linux screenshot`.
+linux screenshot`. With `KUKKA_LINUX_PREBUILT=1` the script builds no image: it uses
+`kukka-linux-gnome:dev` and `kukka-linux-gnome46:dev` as they are, as `scripts/linux.sh`
+does with its images.
 
 The `tour` preset covers the phase 2 acceptance criteria: a real login shell, `printf
 '\e[1;31mred\e[0m 你好 🙂\n'` (bold red, CJK, colour emoji), a split, `seq 1 200` scrolled

@@ -308,6 +308,8 @@ gives the container `/dev/dri` of a Linux host, and the headless session then ke
 Vulkan driver of that GPU instead of lavapipe. Use it to examine the dmabuf path on a real
 GPU; the screenshots can differ from the lavapipe ones. Containers run with
 `--ulimit core=0`, so a crash never drops a core file into the repo.
+With `KUKKA_LINUX_PREBUILT=1`, `scripts/linux.sh` and `scripts/gnome46.sh` build no image:
+they use the images that are there (CI pulls the build image from GHCR).
 
 Every git worktree mounts at `/src` and uses the same target volume. When two worktrees build
 at the same time, give each one its own volume, or cargo can use a binary of the other
