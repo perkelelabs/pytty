@@ -26,6 +26,15 @@ report() {
 }
 "#;
 
+/// kukka takes no reports as root (the Linux test container): the programs get no token.
+fn skipped_as_root() -> bool {
+    let root = kukka_pty::elevated();
+    if root {
+        eprintln!("skipped: as root, kukka gives programs no token");
+    }
+    root
+}
+
 /// The program that comes back: it shows its arguments, which must arrive as data.
 const PROGRAM: &str = r#"echo "resumed:$0:$1"; read x"#;
 
@@ -165,6 +174,9 @@ fn resumed_text() -> &'static str {
 
 #[test]
 fn a_reported_program_comes_back_after_enter_with_its_arguments_as_data() {
+    if skipped_as_root() {
+        return;
+    }
     let dir = Dir::new("enter");
     let first = reported(&dir, |_| {});
     let saved = dir.panes();
@@ -220,6 +232,9 @@ fn a_reported_program_comes_back_after_enter_with_its_arguments_as_data() {
 
 #[test]
 fn a_program_that_cannot_start_again_gives_its_place_to_the_shell() {
+    if skipped_as_root() {
+        return;
+    }
     let dir = Dir::new("missing");
     let mut first = Launch::new(|_| {});
     let window = first.ws.open_window(None).unwrap();
@@ -243,6 +258,9 @@ fn a_program_that_cannot_start_again_gives_its_place_to_the_shell() {
 
 #[test]
 fn another_key_starts_the_shell_and_a_trusted_program_starts_at_once() {
+    if skipped_as_root() {
+        return;
+    }
     let dir = Dir::new("other-key");
     let first = reported(&dir, |_| {});
     let mut next = Launch::new(|_| {});
@@ -282,6 +300,9 @@ fn another_key_starts_the_shell_and_a_trusted_program_starts_at_once() {
 
 #[test]
 fn only_a_valid_report_of_a_process_of_the_pane_is_saved() {
+    if skipped_as_root() {
+        return;
+    }
     let dir = Dir::new("invalid");
     let mut ws = Launch::new(|_| {});
     let window = ws.ws.open_window(None).unwrap();
@@ -300,15 +321,41 @@ fn only_a_valid_report_of_a_process_of_the_pane_is_saved() {
     assert!(!saved_after(&format!("report 1 \"{argv}\""), "elsewhere"));
     assert!(saved_after(&format!("report $$ \"{argv}\""), "valid"));
     assert!(!saved_after("report $$ clear=1", "cleared"));
-    // Settings off: programs get no token.
-    let mut off = Launch::new(|config| config.restore.programs = ResumePrograms::Off);
-    let window = off.ws.open_window(None).unwrap();
-    off.run(window, r#"echo "token=[${OSC7577_TOKEN-none}]""#);
-    off.wait_for(window, "token=[none]");
+}
+
+#[test]
+fn a_pane_gets_a_token_of_its_own_unless_off_or_as_root() {
+    let token = |config: fn(&mut Config)| {
+        let mut launch = Launch::new(config);
+        let window = launch.ws.open_window(None).unwrap();
+        // Quoted apart, so that the typed line does not show what the output shows.
+        launch.run(window, r#"echo "tok""en=[${OSC7577_TOKEN-none}]""#);
+        launch.wait_for(window, "token=[");
+        let screen = launch.screen(window);
+        let line = screen
+            .lines()
+            .rfind(|line| line.starts_with("token=["))
+            .unwrap();
+        line["token=[".len()..line.len() - 1].to_owned()
+    };
+    let (first, second) = (token(|_| {}), token(|_| {}));
+    if kukka_pty::elevated() {
+        assert_eq!(first, "none");
+    } else {
+        assert_eq!(first.len(), 43, "{first}");
+        assert_ne!(first, second);
+    }
+    assert_eq!(
+        token(|config| config.restore.programs = ResumePrograms::Off),
+        "none"
+    );
 }
 
 #[test]
 fn a_record_goes_when_its_owner_ended_before_a_prompt_mark() {
+    if skipped_as_root() {
+        return;
+    }
     let dir = Dir::new("ended");
     let mut ws = Launch::new(|_| {});
     let window = ws.ws.open_window(None).unwrap();
@@ -335,6 +382,9 @@ fn a_record_goes_when_its_owner_ended_before_a_prompt_mark() {
 
 #[test]
 fn a_record_whose_directory_is_gone_does_not_come_back() {
+    if skipped_as_root() {
+        return;
+    }
     let dir = Dir::new("cwd");
     let gone = dir.0.join("gone");
     std::fs::create_dir(&gone).unwrap();
