@@ -118,7 +118,7 @@ impl Workspace {
                 let spawn = resumed_spawn(&record, &launch, usual);
                 match self.spawn_pane_with(window, size, None, &spawn, start) {
                     Ok(pane) => {
-                        self.resumed(pane, usual.clone(), launch, &record.argv);
+                        self.resumed(pane, usual.clone(), launch, record);
                         Ok(pane)
                     }
                     Err(err) => {
@@ -176,7 +176,7 @@ impl Workspace {
                         launch,
                         usual,
                     } = waiting;
-                    self.resumed(new, usual, launch, &record.argv);
+                    self.resumed(new, usual, launch, record);
                     return true;
                 }
                 Err(err) => {
@@ -197,13 +197,22 @@ impl Workspace {
         true
     }
 
-    /// `pane` runs the program of `argv` again: `usual` starts when it ends, and the pane
-    /// keeps `launch` for the next resume.
-    fn resumed(&mut self, pane: PaneId, usual: SpawnOptions, launch: Vec<String>, argv: &[String]) {
+    /// `pane` runs the program of `record` again: `usual` starts when it ends, and the
+    /// pane keeps `launch` for the next resume. The record belongs to the new process
+    /// until it reports, sends `clear` or ends.
+    fn resumed(
+        &mut self,
+        pane: PaneId,
+        usual: SpawnOptions,
+        launch: Vec<String>,
+        record: ResumeRecord,
+    ) {
+        let argv = record.argv.clone();
         if let Some(p) = self.panes.get_mut(&pane) {
             p.launch = launch;
+            p.session.adopt_started_record(record);
         }
-        self.mark_resumed(pane, usual, argv);
+        self.mark_resumed(pane, usual, &argv);
     }
 
     /// What `pane` saves for program resume: the record of its program and the command it

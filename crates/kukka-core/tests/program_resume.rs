@@ -181,7 +181,8 @@ fn a_reported_program_comes_back_after_enter_with_its_arguments_as_data() {
     let first = reported(&dir, |_| {});
     let saved = dir.panes();
     let record = saved[0].resume.as_ref().expect("a saved record");
-    assert_eq!(record.argv, ["/bin/sh", "-c", PROGRAM, "a b", "$(echo no)"]);
+    let record_argv = ["/bin/sh", "-c", PROGRAM, "a b", "$(echo no)"];
+    assert_eq!(record.argv, record_argv);
     assert_eq!(saved[0].launch, ["/bin/sh", "-i"]);
     #[cfg(not(target_os = "macos"))]
     {
@@ -217,16 +218,22 @@ fn a_reported_program_comes_back_after_enter_with_its_arguments_as_data() {
     let resumed = next.pane(window);
     assert_ne!(resumed, waiting);
 
-    // Saved again while it runs: it was the first process of its pane, it reports nothing
-    // itself, so nothing comes back after it.
+    // Saved again while it runs: the record belongs to the new process.
     next.ws.save_session(&dir.0, true).unwrap();
-    assert!(dir.panes()[0].resume.is_none());
+    let again = dir.panes()[0]
+        .resume
+        .clone()
+        .expect("the record of the new process");
+    assert_eq!(again.argv, record_argv);
+    assert_eq!(again.pid, next.ws.session(resumed).unwrap().child_pid());
 
-    // When it ends, the usual shell of the pane starts in its place.
+    // When it ends, the usual shell of the pane starts in its place, with no record.
     next.run(window, "");
     next.wait_new_pane(window, resumed);
     next.run(window, "echo usual-$((40 + 2))");
     next.wait_for(window, "usual-42");
+    next.ws.save_session(&dir.0, true).unwrap();
+    assert!(dir.panes()[0].resume.is_none());
     drop(first);
 }
 

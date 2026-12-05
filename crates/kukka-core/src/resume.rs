@@ -76,6 +76,21 @@ pub struct ResumeRecord {
     gone_at: Option<Instant>,
 }
 
+impl ResumeRecord {
+    /// The same record, of process `pid` that started at `start`: the one that kukka
+    /// started from it, which owns it from now on.
+    pub(crate) fn owned_by(self, pid: u32, start: Option<u64>) -> Self {
+        Self {
+            pid,
+            start,
+            time: unix_now(),
+            depth: None,
+            gone_at: None,
+            ..self
+        }
+    }
+}
+
 /// The records of a pane and the token that proves its reports.
 #[derive(Default)]
 pub(crate) struct Records {

@@ -1144,7 +1144,8 @@ it all; a frontend has nothing to call or show.
 - **Start.** Through `launch` when that is zsh, bash, sh or dash with only `-l`/`-i`:
   `zsh [-l] -i -c 'exec command -- "$@"' zsh argv…`, the others `exec "$@"`; any other
   command: `argv` is the first process. The directory: the reported `cwd`, else the
-  owner's directory at acceptance, else the pane's. The new pane has a new id; when the
+  owner's directory at acceptance, else the pane's. The new pane has a new id, and the
+  record belongs to its process until that reports, sends `clear` or ends. When the
   program ends, the usual program of the pane starts in its place (a notice when it ended
   at once).
 

@@ -2366,6 +2366,17 @@ impl Session {
         }
     }
 
+    /// Keep `record` for the program that this session started (a resumed program), until
+    /// it reports, sends `clear` or ends.
+    pub(crate) fn adopt_started_record(&self, record: crate::resume::ResumeRecord) {
+        if let Program::Pty { master, child } = &self.program {
+            let facts = |pid| master.process_facts(child, pid);
+            let start = facts(child.pid()).ok().flatten().map(|owner| owner.start);
+            let record = record.owned_by(child.pid(), start);
+            self.resume.lock().adopt(record, facts);
+        }
+    }
+
     /// Keep `record` of the program that this session attached to again, when it still
     /// runs.
     pub(crate) fn adopt_resume_record(&self, record: crate::resume::ResumeRecord) {

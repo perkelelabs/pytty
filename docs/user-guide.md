@@ -852,8 +852,9 @@ Press Enter to start it again, or another key for a shell.
 
 Enter starts the program in the directory where it was, through the shell that the pane
 had, so your startup files run first and set `PATH`. The arguments reach the program as
-they were; kukka never makes shell text of them. When the program ends, the pane starts its
-shell. Any other key starts the shell at once; a shortcut still does its action.
+they were; kukka never makes shell text of them. While it runs, it comes back again after
+the next quit. When the program ends, the pane starts its shell. Any other key starts the
+shell at once; a shortcut still does its action.
 
 - **Resume programs** in the Session Restore settings (`restore.programs`): **Ask in the
   pane** is the default. **Start trusted programs** starts the programs in **Trusted
