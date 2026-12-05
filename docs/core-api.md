@@ -1141,8 +1141,9 @@ it all; a frontend has nothing to call or show.
   at once when `restore.programs = "trusted"` lists `argv[0]` (text equality); else a pane
   without a process (`Session::idle`, `child_pid() == 0`) below the restored contents,
   with the line. Its keys go through `Workspace::key` as always: a shortcut runs its
-  action, Enter starts the program, another key press starts the usual shell. A pane that
-  attaches again keeps the record while its owner runs.
+  action, a fresh press of Enter starts the program, another key press starts the usual
+  shell; repeats and releases do nothing. A pane that attaches again keeps the record
+  while its owner runs.
 - **Start.** Through `launch` when that is zsh, bash, sh or dash with only `-l`/`-i`:
   `zsh [-l] -i -c 'exec command -- "$@"' zsh argv…`, the others `exec "$@"`; any other
   command: `argv` is the first process. The directory: the reported `cwd`, else the

@@ -151,7 +151,8 @@ impl Workspace {
     }
 
     /// A key for `pane`; true when the pane waits ([`Workspace::restore_program`]): Enter
-    /// starts the program again, another key the usual shell. Neither gets the key.
+    /// starts the program again, another key the usual shell, a repeat or a release
+    /// nothing. Neither gets the key.
     pub(super) fn waiting_pane_key(&mut self, pane: PaneId, event: &KeyEvent) -> bool {
         let Some(p) = self.panes.get_mut(&pane) else {
             return false;
@@ -159,7 +160,8 @@ impl Workspace {
         if p.waiting.is_none() {
             return false;
         }
-        if event.action == KeyAction::Release || event.code.is_modifier() || event.composing {
+        // A fresh press only: a held Enter does not start the program.
+        if event.action != KeyAction::Press || event.code.is_modifier() || event.composing {
             return true;
         }
         let Some(waiting) = p.waiting.take() else {

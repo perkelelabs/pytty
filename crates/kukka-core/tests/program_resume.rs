@@ -10,7 +10,9 @@ use std::time::{Duration, Instant};
 
 use kukka_core::config::ResumePrograms;
 use kukka_core::workspace::{SavedNode, SavedPane, SavedSession};
-use kukka_core::{Config, Frame, KeyCode, KeyEvent, Mods, Notify, PaneId, WindowId, Workspace};
+use kukka_core::{
+    Config, Frame, KeyAction, KeyCode, KeyEvent, Mods, Notify, PaneId, WindowId, Workspace,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -217,6 +219,14 @@ fn a_reported_program_comes_back_after_enter_with_its_arguments_as_data() {
         0,
         "no process waits"
     );
+    // A held Enter (its repeats) starts nothing; a fresh press does.
+    let held = KeyEvent {
+        action: KeyAction::Repeat,
+        ..KeyEvent::press(KeyCode::Enter, Mods::empty())
+    };
+    assert!(next.ws.key(waiting, &held).unwrap());
+    next.ws.poll_events();
+    assert_eq!(next.pane(window), waiting, "a repeat started the program");
     next.key(window, KeyCode::Enter, None);
     next.wait_for(window, resumed_text());
     let resumed = next.pane(window);
