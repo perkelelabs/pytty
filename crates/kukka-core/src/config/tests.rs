@@ -310,6 +310,25 @@ fn a_wrong_restored_windows_value_is_skipped() {
 }
 
 #[test]
+fn the_menu_bar_shows_with_alt_or_always() {
+    assert_eq!(Config::default().window.menu_bar, MenuBarMode::Alt);
+    let always = Config::from_toml("[window]\nmenu_bar = \"always\"\n").unwrap();
+    assert_eq!(always.window.menu_bar, MenuBarMode::Always);
+    let config = Config::parse(
+        "[window]\nmenu_bar = \"never\"\n",
+        Some(Path::new("c.toml")),
+    )
+    .unwrap();
+    assert_eq!(
+        skipped(&config),
+        [
+            "c.toml:2:1: `menu_bar` in [window] must be one of \"alt\", \"always\", not \"never\": kukka uses the default"
+        ]
+    );
+    assert_eq!(config.window.menu_bar, MenuBarMode::Alt);
+}
+
+#[test]
 fn profile_options_name_a_profile() {
     let config = Config::from_toml("default_profile = \"Petrus\"\n").unwrap();
     for key in ["default_profile", "hotkey.profile"] {

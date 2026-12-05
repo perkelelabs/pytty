@@ -36,7 +36,7 @@ pub mod workspace;
 pub use action::{Action, Direction, KeyBindings, KeyChord, Platform};
 pub use config::{
     Appearance, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigOption, ConfigValue,
-    ConfigWatcher, OptionKind, PaneContext, PaneTitleBars, TabOrder,
+    ConfigWatcher, MenuBarMode, OptionKind, PaneContext, PaneTitleBars, TabOrder,
 };
 pub use diagnostics::{
     ActivePhase, DiagnosticsSnapshot, Op, OpSnapshot, PaneDiagnostics, ProcessMetrics, StallEvent,
