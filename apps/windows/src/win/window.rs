@@ -8,6 +8,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 
@@ -17,8 +18,8 @@ use kukka_core::hotkey_frame::{Cells, hotkey_lengths};
 use kukka_core::workspace::WindowState;
 use kukka_core::{
     CellPoint, DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton,
-    MouseEvent, MouseOutcome, PaneId, PaneRect, SearchCase, SearchCover, SearchQuery, Session,
-    TabId, WindowId, WindowSnapshot,
+    MouseEvent, MouseOutcome, PaneId, PaneRect, PathItem, PathItemKind, SearchCase, SearchCover,
+    SearchQuery, Session, TabId, WindowId, WindowSnapshot,
 };
 use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget, WindowsTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -47,7 +48,7 @@ use super::ime::{self, Composition, Preedit};
 use super::input::{self, CharAssembler, KeyDown, WheelAccumulator};
 use super::notify;
 use super::paint::{self, BarView, ButtonState, ChromeView, ContentView, Fonts};
-use super::palette::{Entry as PaletteEntry, EntryAction, Mode as PaletteMode, Palette};
+use super::palette::{Anchor, Entry as PaletteEntry, EntryAction, Mode as PaletteMode, Palette};
 use super::render::{self, PaneRender, SharedPane, WM_APP_PANE_STATE};
 use super::theme::{Color, Theme};
 use super::uia;
@@ -55,6 +56,7 @@ use super::util::{hiword, log, loword, lparam_point, pcwstr, wide, wparam_hiword
 use super::{clipboard, dialogs, frame};
 use crate::chrome::{BannerButtons, CaptionButton, ChromeHit, ChromeLayout, ChromeParams};
 use crate::geometry::{Rect, Scale};
+use crate::insert_path_model::{self, Nav, Row};
 use crate::pane_bar::{self, BarHit, PaneBars, PaneDrag};
 use crate::profile_menu::{self, Opens};
 use crate::tab_model;
@@ -264,7 +266,33 @@ impl State {
 
     /// Client-pixel rect of the focused pane's text cursor.
     fn cursor_rect(&self) -> Option<RECT> {
-        let pane = self.panes.get(&self.focused_pane()?)?;
+        self.pane_cursor_rect(self.focused_pane()?)
+    }
+
+    /// Where a popup of `pane` goes, in client pixels: its text cursor, else (a hidden
+    /// cursor) the top-left corner of the pane, else (not on screen) the window's.
+    fn pane_anchor(&self, pane: PaneId) -> RECT {
+        if let Some(cursor) = self.pane_cursor_rect(pane) {
+            return cursor;
+        }
+        let Some(view) = self.panes.get(&pane) else {
+            return RECT::default();
+        };
+        let (x, y) = (
+            view.rect.x as i32,
+            (self.chrome.height() + view.rect.y) as i32,
+        );
+        RECT {
+            left: x,
+            top: y,
+            right: x,
+            bottom: y,
+        }
+    }
+
+    /// Client-pixel rect of the text cursor of `pane`, while the pane is on screen.
+    fn pane_cursor_rect(&self, pane: PaneId) -> Option<RECT> {
+        let pane = self.panes.get(&pane)?;
         let c = render::lock(&pane.shared).cursor?;
         let top = self.chrome.height();
         Some(RECT {
@@ -290,6 +318,8 @@ pub struct Window {
     find_pane: Cell<Option<PaneId>>,
     /// Command palette / shortcut list / Find in All Panes (created on first use).
     palette: RefCell<Option<Rc<Palette>>>,
+    /// The Insert Path list in the palette: its pane and the folder that it shows.
+    insert_path: RefCell<Option<(PaneId, PathBuf)>>,
     /// UI Automation root (created when a screen reader first asks) and the focused pane's
     /// content generation it last announced.
     uia: RefCell<Option<IRawElementProviderSimple>>,
@@ -359,6 +389,7 @@ impl Window {
             find: RefCell::new(None),
             find_pane: Cell::new(None),
             palette: RefCell::new(None),
+            insert_path: RefCell::new(None),
             uia: RefCell::new(None),
             uia_generation: Cell::new(0),
             profile_menus: Cell::new(None),
@@ -597,6 +628,7 @@ impl Window {
         self.sync_panes();
         self.update_title();
         self.invalidate();
+        self.close_insert_path_without_pane();
     }
 
     /// Font size or font config changed: renderers whose font differs are re-fonted, re-grid.
@@ -1795,29 +1827,33 @@ impl Window {
     // ---- command palette, shortcuts, Find in All Panes ---------------------------------------
 
     pub fn show_palette(self: &Rc<Self>, mode: PaletteMode) {
-        if self.palette.borrow().is_none() {
-            match Palette::create(self.app.hinstance(), self) {
-                Ok(palette) => *self.palette.borrow_mut() = Some(palette),
-                Err(err) => {
-                    log!("palette failed: {err}");
-                    return;
-                }
-            }
-        }
+        self.end_insert_path();
+        let Some(palette) = self.palette_popup() else {
+            return;
+        };
         let entries = match mode {
             PaletteMode::FindGlobally => Vec::new(),
             PaletteMode::Commands => self.palette_entries(""),
             PaletteMode::Activity => self.activity_entries(""),
             PaletteMode::Shortcuts => self.action_entries(true),
+            PaletteMode::InsertPath => return,
         };
         let (top, dark, dpi) = {
             let st = self.state.borrow();
             (st.chrome.height() as i32, st.theme.dark, st.dpi)
         };
-        let palette = self.palette.borrow().clone();
-        if let Some(palette) = palette {
-            palette.open(mode, entries, self.hwnd(), top, dark, dpi);
+        palette.open(mode, entries, self.hwnd(), Anchor::Top(top), dark, dpi);
+    }
+
+    /// The palette popup, created on first use.
+    fn palette_popup(self: &Rc<Self>) -> Option<Rc<Palette>> {
+        if self.palette.borrow().is_none() {
+            match Palette::create(self.app.hinstance(), self) {
+                Ok(palette) => *self.palette.borrow_mut() = Some(palette),
+                Err(err) => log!("palette failed: {err}"),
+            }
         }
+        self.palette.borrow().clone()
     }
 
     /// The core's actions for the focused pane: every enabled one with its shortcut, or
@@ -1925,6 +1961,12 @@ impl Window {
                 }
             }
             PaletteMode::FindGlobally => self.palette_search(text),
+            PaletteMode::InsertPath => {
+                let entries = self.insert_path_entries(text);
+                if let Some(palette) = self.palette.borrow().clone() {
+                    palette.set_entries(entries);
+                }
+            }
             PaletteMode::Shortcuts => {}
         }
     }
@@ -1995,20 +2037,205 @@ impl Window {
                 self.app.wake_renderer();
                 self.app.pump();
             }
+            EntryAction::Path(item) => self.insert_path_commit(&item.name),
+            EntryAction::Nothing => {}
         }
     }
 
-    /// Esc: a global find ends every pane's search (and its highlights).
-    pub fn palette_dismissed(&self, mode: PaletteMode) {
-        if mode == PaletteMode::FindGlobally {
-            let _ = self.app.ws().search_all(&SearchQuery::default());
-            self.app.wake_renderer();
+    /// Esc (`focus_back`) or focus elsewhere: a global find ends every pane's search (and its
+    /// highlights), the Insert Path list forgets its folder. Only Esc takes the focus back:
+    /// after a click on another window (of kukka too) that would undo the click.
+    pub fn palette_dismissed(&self, mode: PaletteMode, focus_back: bool) {
+        match mode {
+            PaletteMode::FindGlobally => {
+                let _ = self.app.ws().search_all(&SearchQuery::default());
+                self.app.wake_renderer();
+            }
+            PaletteMode::InsertPath => self.end_insert_path(),
+            _ => {}
         }
+        if focus_back {
+            self.take_focus();
+        }
+    }
+
+    /// Focus back to this window, and so to its focused pane.
+    fn take_focus(&self) {
         // SAFETY: focus back to our own window.
         unsafe {
             let _ = SetForegroundWindow(self.hwnd());
             let _ = SetFocus(Some(self.hwnd()));
         }
+    }
+
+    // ---- Insert Path ---------------------------------------------------------------------------
+
+    /// `AppUi::InsertPath`: the files and folders of the folder of `pane` in the palette popup
+    /// at its text cursor, or why there is no list.
+    pub fn show_insert_path(self: &Rc<Self>, pane: PaneId) {
+        self.end_insert_path();
+        let start = self.app.ws().insert_path_start(pane);
+        let (cursor, dark, dpi) = {
+            let st = self.state.borrow();
+            (st.pane_anchor(pane), st.theme.dark, st.dpi)
+        };
+        let directory = match start {
+            Ok(start) => start.directory,
+            Err(why) => return self.show_cursor_note(cursor, &why.to_string()),
+        };
+        let Some(palette) = self.palette_popup() else {
+            return;
+        };
+        *self.insert_path.borrow_mut() = Some((pane, directory.clone()));
+        let entries = self.insert_path_entries("");
+        palette.open(
+            PaletteMode::InsertPath,
+            entries,
+            self.hwnd(),
+            Anchor::Cursor(cursor),
+            dark,
+            dpi,
+        );
+        palette.set_folder(&directory);
+    }
+
+    /// Why Insert Path has no list, at the text cursor: a popup menu of one grayed row, which
+    /// Esc or a click closes. Only logged while the window is in the background (a script
+    /// asked): a menu there would stay open after a click elsewhere.
+    fn show_cursor_note(&self, cursor: RECT, text: &str) {
+        // SAFETY: plain query.
+        if unsafe { GetForegroundWindow() } != self.hwnd() {
+            log!("insert path: {text}");
+            return;
+        }
+        let mut at = POINT {
+            x: cursor.left,
+            y: cursor.bottom,
+        };
+        // SAFETY: a menu of our own, for our own window, on the UI thread.
+        unsafe {
+            let _ = ClientToScreen(self.hwnd(), &mut at);
+            let Ok(menu) = CreatePopupMenu() else {
+                return;
+            };
+            let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 1, pcwstr(&wide(text)));
+            let _ = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                at.x,
+                at.y,
+                None,
+                self.hwnd(),
+                None,
+            );
+            let _ = DestroyMenu(menu);
+        }
+    }
+
+    /// The rows of the Insert Path list for `query`.
+    fn insert_path_entries(&self, query: &str) -> Vec<PaletteEntry> {
+        let Some((pane, directory)) = self.insert_path.borrow().clone() else {
+            return Vec::new();
+        };
+        let list = self.app.ws().insert_path_items(pane, &directory, query);
+        insert_path_model::rows(list, query)
+            .into_iter()
+            .map(|row| match row {
+                Row::Item(item) => PaletteEntry {
+                    title: item.name.clone(),
+                    matched: item.matched.clone(),
+                    detail: match item.kind {
+                        PathItemKind::Folder => "Folder".into(),
+                        PathItemKind::File => String::new(),
+                    },
+                    action: EntryAction::Path(item),
+                    enabled: true,
+                },
+                Row::Text(text) => PaletteEntry {
+                    title: text,
+                    matched: Vec::new(),
+                    detail: String::new(),
+                    action: EntryAction::Nothing,
+                    enabled: false,
+                },
+            })
+            .collect()
+    }
+
+    /// Tab, Right or Left in the Insert Path list: show the folder that it opens, with an
+    /// empty query.
+    pub fn insert_path_nav(&self, nav: Nav, selected: Option<&PathItem>) {
+        let target = {
+            let mut list = self.insert_path.borrow_mut();
+            let Some((_, directory)) = list.as_mut() else {
+                return;
+            };
+            let Some(target) = insert_path_model::target(directory, nav, selected) else {
+                return;
+            };
+            *directory = target.clone();
+            target
+        };
+        let Some(palette) = self.palette.borrow().clone() else {
+            return;
+        };
+        palette.set_folder(&target);
+        // Its EN_CHANGE (also for a field that was empty) reads the rows of the new folder.
+        palette.clear_query();
+    }
+
+    /// `InsertPathReady`: the folder of the list of `pane` is read. Ignored when the list is
+    /// closed or shows another pane.
+    pub fn insert_path_ready(&self, pane: PaneId) {
+        let shows = self
+            .insert_path
+            .borrow()
+            .as_ref()
+            .is_some_and(|(list_pane, _)| *list_pane == pane);
+        let palette = self.palette.borrow().clone();
+        if let Some(palette) = palette.filter(|p| shows && p.is_open()) {
+            palette.set_entries(self.insert_path_entries(&palette.query()));
+        }
+    }
+
+    /// Enter on an item of the Insert Path list (the popup is closed): type its path at the
+    /// cursor of the pane, after a confirmation when the core asks for one.
+    fn insert_path_commit(&self, name: &str) {
+        let Some((pane, directory)) = self.insert_path.borrow().clone() else {
+            return;
+        };
+        let outcome = self
+            .app
+            .ws()
+            .insert_path_commit(pane, &directory.join(name));
+        self.end_insert_path();
+        self.take_focus();
+        self.app.paste_quoted(pane, outcome);
+    }
+
+    /// The Insert Path list closed: the core forgets its folder.
+    fn end_insert_path(&self) {
+        let ended = self.insert_path.borrow_mut().take();
+        if let Some((pane, _)) = ended {
+            self.app.ws().insert_path_end(pane);
+        }
+    }
+
+    /// Close the Insert Path list when its pane is gone or in another window. Hiding the
+    /// popup gives the activation back to this window when the popup had it.
+    fn close_insert_path_without_pane(&self) {
+        let away = self
+            .insert_path
+            .borrow()
+            .as_ref()
+            .is_some_and(|(pane, _)| self.app.ws().window_of(*pane) != Some(self.core));
+        if !away {
+            return;
+        }
+        if let Some(palette) = self.palette.borrow().clone() {
+            palette.close();
+        }
+        self.end_insert_path();
     }
 
     /// A toast was clicked: bring its pane forward (`ActivateWindow` raises the window).

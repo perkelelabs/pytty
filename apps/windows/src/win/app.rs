@@ -12,6 +12,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
 use kukka_core::config::{ProblemBanner, ProblemFix};
+use kukka_core::shell_quote::QuotedPaste;
 use kukka_core::{
     ClipboardTarget, ConfigError, Event, NotificationId, Notify, PaneId, PasteOutcome, WindowId,
     Workspace, WorkspaceEvent,
@@ -572,6 +573,12 @@ impl App {
                 }
                 return;
             }
+            AppUi::InsertPath(pane) => {
+                if let Some(window) = self.window(window) {
+                    window.show_insert_path(pane);
+                }
+                return;
+            }
             AppUi::CommandPalette => Mode::Commands,
             AppUi::Shortcuts => Mode::Shortcuts,
             AppUi::FindGlobally => Mode::FindGlobally,
@@ -638,9 +645,17 @@ impl App {
             }
             // Windows has no primary selection.
             WorkspaceEvent::CopyToClipboard { .. } | WorkspaceEvent::PasteRequested { .. } => {}
-            // Paste Escaped and Insert Path are not on Windows yet.
-            WorkspaceEvent::PasteEscapedRequested { .. }
-            | WorkspaceEvent::InsertPathReady { .. } => {}
+            WorkspaceEvent::PasteEscapedRequested { pane } => {
+                if let Some(text) = clipboard::get_text(self.message_hwnd.get()) {
+                    let outcome = self.ws().paste_escaped(pane, &text);
+                    self.paste_quoted(pane, outcome);
+                }
+            }
+            WorkspaceEvent::InsertPathReady { pane } => {
+                if let Some(window) = self.window_of_pane(pane) {
+                    window.insert_path_ready(pane);
+                }
+            }
             WorkspaceEvent::ShowFind { pane } => {
                 if let Some(window) = self.window_of_pane(pane) {
                     window.show_find(pane);
@@ -904,6 +919,16 @@ impl App {
                     log!("paste failed: {err}");
                 }
             }
+            Err(err) => log!("paste failed: {err}"),
+        }
+    }
+
+    /// What `paste_escaped` or `insert_path_commit` did: a quoted text that needs a
+    /// confirmation asks as dropped paths do, then goes to `paste_unchecked`.
+    pub fn paste_quoted(&self, pane: PaneId, outcome: kukka_core::session::Result<QuotedPaste>) {
+        match outcome {
+            Ok(QuotedPaste::Pasted) => {}
+            Ok(QuotedPaste::NeedsConfirmation(quoted)) => self.paste_confirmed(pane, &quoted, true),
             Err(err) => log!("paste failed: {err}"),
         }
     }
