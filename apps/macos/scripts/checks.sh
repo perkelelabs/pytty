@@ -1109,22 +1109,28 @@ STEPS
 # the shell's folder, quoted: printf shows it as one argument with `$v` not expanded. Escape
 # closes it. A name with a control character and clipboard text with a newline ask first
 # (the sheet of dropped files) and type nothing on Cancel. With `ssh` in front (a copy of
-# sed by that name) a note says why there is no list: Escape, Space and Return in the pane
-# only close it, another key closes it and reaches the program. A remote folder in OSC 7
-# disables the menu item. A pane in a background tab (`kukka perform` from it) opens no
-# list; a list closes when its pane goes to another window (a drag of its title bar onto a
-# pane there) and when its pane closes. Not
-# checked: the position at the cursor and the keyboard focus (no window is key in a smoke
-# run). The wait: after `kukka perform` lets its event come; a list that does not open shows
+# sed by that name) a note says why there is no list, in a window named by its text and the
+# size of it (after a list). A click in the pane, a split (another first responder) and a
+# key in the other pane close it, and that key reaches its pane; Escape, Space and Return in
+# its own pane only close it, another key closes it and reaches the program. A remote
+# folder in OSC 7 disables the menu item. A pane in a background tab (`kukka perform` from
+# it) opens no list; a list closes when its pane goes to another window (a drag of its
+# title bar onto a pane there) and when its pane closes. Not checked: the position at the
+# cursor; insert-path-keyboard checks the keyboard (no window is key in a smoke run). The
+# wait: after `kukka perform` lets its event come; a list or note that does not open shows
 # nothing to wait for.
 check main insert-path
-check_insert_path() {
-  local cli=${KUKKA_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/Kukka.app}/Contents/Resources/bin/kukka
-  rm -rf "$KUKKA_STATE_DIR" # pane1 the first pane, not the windows of the check before
-  rm -rf "$tmp/ip" "$tmp/ip-go" "$tmp/ip-done"
+# The folder of the Insert Path checks; `ssh` is a copy of sed. pane1 is the first pane (not
+# the windows of the check before).
+ip_files() {
+  rm -rf "$KUKKA_STATE_DIR" "$tmp/ip" "$tmp"/ip-* "$tmp"/kb-*
   mkdir -p "$tmp/ip/my dir"
   touch "$tmp/ip/my dir/inner 'q' \$v.txt" "$tmp/ip/it's \$5.txt" "$tmp/ip/ctl"$'\001'"x"
   cp /usr/bin/sed "$tmp/ssh"
+}
+check_insert_path() {
+  local cli=${KUKKA_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/Kukka.app}/Contents/Resources/bin/kukka
+  ip_files
   "$here/smoke.sh" - <<STEPS
 until:prompt
 type:cd '$tmp/ip' && echo ready-\$((6*7))
@@ -1187,11 +1193,31 @@ type:x
 enter
 until:text:<x>
 ax:$tmp/ip-ax-paste.txt
+type:(while [ ! -e '$tmp/ip-go2' ]; do sleep 0.1; done; '$cli' perform insert_path; touch '$tmp/ip-done2') &
+enter
 type:sh -c 'echo ssh-\$((6*7)); exec "\$0" s/^/out:/' '$tmp/ssh'
 enter
 until:text:ssh-42
 key:cmd+ctrl+i
 pathrows:$tmp/ip-reason.txt
+windows:$tmp/ip-reason-windows.txt
+click:1:0.5,0.5
+pathrows:$tmp/ip-reason-click.txt
+key:cmd+ctrl+i
+core:split:right
+until:panes:2
+pathrows:$tmp/ip-reason-focus.txt
+mark:$tmp/ip-go2
+waitfile:$tmp/ip-done2
+wait:0.5
+pathrows:$tmp/ip-reason-other.txt
+type:echo other-\$((6*7))
+enter
+until:text:other-42
+pathrows:$tmp/ip-reason-other-key.txt
+core:close_pane
+until:panes:1
+key:cmd+ctrl+i
 escape
 pathrows:$tmp/ip-reason-escape.txt
 key:cmd+ctrl+i
@@ -1225,7 +1251,7 @@ core:new_window
 until:windows:2
 core:insert_path
 until:path:
-bar:drop:2:0.5,0.9
+bar:drop:3:0.5,0.9
 until:windows:1
 pathrows:$tmp/ip-moved.txt
 core:insert_path
@@ -1240,9 +1266,9 @@ STEPS
     grep -A2 '^  Paste \[' "$tmp/ip-menu.txt" | grep -q "^  $f$" \
       || fail "insert-path: the Edit menu has no $f after Paste: $(grep -A3 '^  Paste \[' "$tmp/ip-menu.txt")"
   done
-  # rows FILE WHY ROW...: the rows of the list in FILE (after shown, folder and query).
+  # rows FILE WHY ROW...: the rows of the list in FILE.
   rows() {
-    [[ $(sed -n '4,$p' "$tmp/ip-$1.txt") == "$(printf '%s\n' "${@:3}")" ]] || fail "insert-path: $2: $(cat "$tmp/ip-$1.txt")"
+    [[ $(grep -E '^(\* |  )' "$tmp/ip-$1.txt") == "$(printf '%s\n' "${@:3}")" ]] || fail "insert-path: $2: $(cat "$tmp/ip-$1.txt")"
   }
   rows top "the folder of the shell is not listed, folders first" '* my dir/' "  ctl"$'\001'"x" "  it's \$5.txt"
   rows it "the query does not filter" "* [i][t]'s \$5.txt"
@@ -1270,6 +1296,16 @@ STEPS
     || fail "insert-path: Cancel typed something: $paste"
   grep -qx 'reason Needs a shell on this machine' "$tmp/ip-reason.txt" && grep -q '^shown true pane ' "$tmp/ip-reason.txt" \
     || fail "insert-path: ssh in front does not give the reason: $(cat "$tmp/ip-reason.txt")"
+  local size
+  size=$(sed -n 's/^size \([0-9]*\)x\([0-9]*\)$/\1 \2/p' "$tmp/ip-reason.txt")
+  ((${size% *} < 400 && ${size#* } < 60)) || fail "insert-path: the note after a list is not the size of its text: $size"
+  grep -q '^0x[0-9a-f]* NSPanel visible true controller - title "Needs a shell on this machine"$' "$tmp/ip-reason-windows.txt" \
+    || fail "insert-path: the window of the note is not named by its text: $(cat "$tmp/ip-reason-windows.txt")"
+  grep -qx 'shown false pane -' "$tmp/ip-reason-click.txt" || fail "insert-path: a click in the pane did not close the reason"
+  grep -qx 'shown false pane -' "$tmp/ip-reason-focus.txt" || fail "insert-path: the reason stayed when its pane lost the keyboard"
+  grep -q '^shown true pane pane1$' "$tmp/ip-reason-other.txt" && grep -qx 'reason Needs a shell on this machine' "$tmp/ip-reason-other.txt" \
+    || fail "insert-path: the reason did not open in the pane behind: $(cat "$tmp/ip-reason-other.txt")"
+  grep -qx 'shown false pane -' "$tmp/ip-reason-other-key.txt" || fail "insert-path: a key in another pane did not close the reason"
   grep -qx 'shown false pane -' "$tmp/ip-reason-escape.txt" || fail "insert-path: Escape did not close the reason"
   grep -qx 'shown false pane -' "$tmp/ip-reason-closed.txt" || fail "insert-path: a letter did not close the reason"
   local reason
@@ -1282,6 +1318,153 @@ STEPS
   grep -qx 'shown false pane -' "$tmp/ip-moved.txt" || fail "insert-path: the list stayed when its pane went to another window"
   grep -qx 'shown false pane -' "$tmp/ip-pane-closed.txt" || fail "insert-path: the list stayed when its pane closed"
   echo "checks: insert path and paste escaped ok"
+}
+
+# Insert Path with the keyboard for real: a keyboard run (KUKKA_SMOKE_KEYBOARD, only in the
+# VM; smoke.sh activates the app). Its keys go through NSApp.sendEvent to the key window
+# (apptype:, appkey:), and ui-ax reads what VoiceOver reads and clicks through the window
+# server. The list takes the keyboard and its field filters; Escape and Return give the
+# keyboard back to the pane; Shift+Tab keeps it in the field; VoiceOver names the list, the
+# field and the rows; a click selects a row and the field keeps the keyboard; a double click
+# types the row. The note of the reason takes no keyboard and Escape there only closes it. In
+# the hotkey panel the list keeps the panel shown, Escape gives the keyboard to the panel's
+# pane, and the hotkey hides the panel with its list. Another app that becomes active closes
+# the list, and Kukka stays in the background.
+check main insert-path-keyboard
+check_insert_path_keyboard() {
+  ip_files
+  cp "$KUKKA_CONFIG" "$tmp/config-before-kb.toml"
+  printf '[hotkey]\nanimation_ms = 0\n' > "$KUKKA_CONFIG"
+  # The driver: AX and the window server, at the marks of the steps.
+  (
+    await() { until [[ -e $tmp/kb-ready$1 ]]; do sleep 0.1; done; }
+    await 1
+    "$ui_tool" labels "Insert Path" > "$tmp/kb-labels.txt" 2>&1
+    "$ui_tool" click "Insert Path" "it's \$5.txt" >> "$tmp/kb-driver.txt" 2>&1
+    touch "$tmp/kb-done1"
+    await 2
+    "$ui_tool" click "Insert Path" "my dir, Folder" 2 >> "$tmp/kb-driver.txt" 2>&1
+    touch "$tmp/kb-done2"
+    await 3
+    open -a Finder
+    touch "$tmp/kb-done3"
+  ) &
+  local driver=$!
+  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
+until:prompt
+until:key:TerminalWindow
+apptype:cd '$tmp/ip' && echo kb-\$((6*7))
+appkey:enter
+until:text:kb-42
+apptype:printf '<%s>\\n' 
+appkey:cmd+ctrl+i
+until:path:my dir
+focus:$tmp/kb-open.txt
+apptype:it
+pathrows:$tmp/kb-typed.txt
+appkey:escape
+focus:$tmp/kb-escaped.txt
+appkey:cmd+ctrl+i
+until:path:my dir
+appkey:shift+tab
+apptype:it
+pathrows:$tmp/kb-shift-tab.txt
+appkey:enter
+focus:$tmp/kb-picked.txt
+appkey:enter
+until:text:<it's \$5.txt>
+apptype:printf '<%s>\\n' 
+appkey:cmd+ctrl+i
+until:path:my dir
+mark:$tmp/kb-ready1
+waitfile:$tmp/kb-done1
+wait:0.5
+pathrows:$tmp/kb-clicked.txt
+apptype:i
+pathrows:$tmp/kb-clicked-typed.txt
+mark:$tmp/kb-ready2
+waitfile:$tmp/kb-done2
+until:text:'my dir'
+focus:$tmp/kb-double.txt
+appkey:enter
+until:text:<my dir>
+apptype:sh -c 'echo ssh-\$((6*7)); exec "\$0" "s/^/out:/;q"' '$tmp/ssh'
+appkey:enter
+until:text:ssh-42
+appkey:cmd+ctrl+i
+pathrows:$tmp/kb-note.txt
+focus:$tmp/kb-note-focus.txt
+appkey:escape
+pathrows:$tmp/kb-note-closed.txt
+apptype:kbnote
+appkey:enter
+until:text:out:kbnote
+ax:$tmp/kb-ax-note.txt
+hotkey
+until:key:HotkeyPanel
+target:hotkey
+until:prompt
+appkey:cmd+ctrl+i
+until:path:
+wait:0.5
+focus:$tmp/kb-hk-open.txt
+windows:$tmp/kb-hk-windows.txt
+appkey:escape
+focus:$tmp/kb-hk-escaped.txt
+appkey:cmd+ctrl+i
+until:path:
+hotkey
+wait:0.5
+windows:$tmp/kb-hk-hidden.txt
+pathrows:$tmp/kb-hk-rows.txt
+target:default
+until:key:TerminalWindow
+appkey:cmd+ctrl+i
+until:path:
+mark:$tmp/kb-ready3
+waitfile:$tmp/kb-done3
+wait:1
+pathrows:$tmp/kb-away.txt
+focus:$tmp/kb-away-focus.txt
+quit
+STEPS
+  wait "$driver" || true
+  cp "$tmp/config-before-kb.toml" "$KUKKA_CONFIG"
+  # kb FILE WHY LINE...: each line is a line of kb-FILE.txt.
+  kb() {
+    local line
+    for line in "${@:3}"; do
+      grep -qxF "$line" "$tmp/kb-$1.txt" || fail "insert-path-keyboard: $2: $(cat "$tmp/kb-$1.txt")"
+    done
+  }
+  local field=responder\ _SystemTextFieldFieldEditor
+  kb open "the list did not take the keyboard into its field" 'active true' 'key InsertPathPanel' "$field"
+  kb typed "typing in the list did not filter" 'query it' "* [i][t]'s \$5.txt"
+  kb escaped "Escape did not give the keyboard back to the pane" 'key TerminalWindow' 'responder pane pane1'
+  kb shift-tab "Shift+Tab took the keyboard from the field" 'query it' "$field"
+  kb picked "Return did not give the keyboard back to the pane" 'key TerminalWindow' 'responder pane pane1'
+  kb labels "VoiceOver does not name the list, its field or its rows" 'AXWindow | Insert Path' 'AXGroup | Insert Path' \
+    'AXTextField | Filter files and folders in ip' 'AXButton | my dir, Folder' "AXButton | it's \$5.txt"
+  [[ $(grep -c '^ok$' "$tmp/kb-driver.txt") == 2 ]] || fail "insert-path-keyboard: ui-ax did not click: $(cat "$tmp/kb-driver.txt")"
+  kb clicked "a click did not select the row, or took the keyboard from the field" "* it's \$5.txt" "$field"
+  kb clicked-typed "typing after a click did not filter" 'query i'
+  kb double "the double click did not give the keyboard back to the pane" 'key TerminalWindow' 'responder pane pane1'
+  kb note "ssh in front did not give the reason" 'reason Needs a shell on this machine'
+  local size
+  size=$(sed -n 's/^size \([0-9]*\)x\([0-9]*\)$/\1 \2/p' "$tmp/kb-note.txt")
+  ((${size% *} < 400 && ${size#* } < 60)) || fail "insert-path-keyboard: the note after a list is not the size of its text: $size"
+  kb note-focus "the note took the keyboard" 'active true' 'key TerminalWindow' 'responder pane pane1'
+  kb note-closed "Escape did not close the note" 'shown false pane -'
+  ! grep -qF '^[' "$tmp/kb-ax-note.txt" || fail "insert-path-keyboard: Escape reached the program after the note"
+  kb hk-open "the list in the hotkey panel did not take the keyboard into its field" 'key InsertPathPanel' "$field"
+  grep 'HotkeyPanel' "$tmp/kb-hk-windows.txt" | grep -q 'visible true' \
+    || fail "insert-path-keyboard: the hotkey panel hid when its list took the keyboard: $(cat "$tmp/kb-hk-windows.txt")"
+  kb hk-escaped "Escape did not give the keyboard back to the hotkey panel's pane" 'key HotkeyPanel'
+  grep 'HotkeyPanel' "$tmp/kb-hk-hidden.txt" | grep -q 'visible false' && grep -qx 'shown false pane -' "$tmp/kb-hk-rows.txt" \
+    || fail "insert-path-keyboard: the hotkey did not hide the panel with its list: $(cat "$tmp/kb-hk-hidden.txt" "$tmp/kb-hk-rows.txt")"
+  kb away "another app did not close the list" 'shown false pane -'
+  kb away-focus "the list took the keyboard back from another app" 'active false'
+  echo "checks: insert path with the keyboard ok"
 }
 
 # Escape in a pane still goes to the program (cat -v echoes ESC as ^[) and shows no panel.
