@@ -9,6 +9,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 #[cfg(unix)]
 mod unix;
@@ -616,17 +617,28 @@ impl PtyMaster {
     /// What the owner check of a program resume report needs to know of process `pid`,
     /// relative to `shell`, the first process of the terminal. `Ok(None)`: there is no
     /// such process (or it ended). An error when it cannot be told: inside a Flatpak an
-    /// agent of an older version gives [`io::ErrorKind::Unsupported`]. Inside a Flatpak it
-    /// waits for the agent: call it where a short wait is fine.
-    pub fn process_facts(&self, shell: &Child, pid: u32) -> io::Result<Option<ProcessFacts>> {
-        self.0.process_facts(shell.pid(), pid)
+    /// agent of an older version gives [`io::ErrorKind::Unsupported`], and an agent that
+    /// has not answered at `deadline` [`io::ErrorKind::TimedOut`].
+    pub fn process_facts(
+        &self,
+        shell: &Child,
+        pid: u32,
+        deadline: Instant,
+    ) -> io::Result<Option<ProcessFacts>> {
+        self.0.process_facts(shell.pid(), pid, deadline)
     }
 
     /// When process `pid` started, as in [`PtyMaster::process_facts`]; `Ok(None)` when it
     /// does not run. Cheaper than the facts, for a check whether an owner still runs: no
     /// parents are looked up (on Windows: no snapshot of every process).
-    pub fn process_start(&self, pid: u32) -> io::Result<Option<u64>> {
-        self.0.process_start(pid)
+    pub fn process_start(&self, pid: u32, deadline: Instant) -> io::Result<Option<u64>> {
+        self.0.process_start(pid, deadline)
+    }
+
+    /// [`process_cwd`] of a process of this terminal. Inside a Flatpak `None` also when
+    /// the agent has not answered at `deadline`.
+    pub fn process_cwd(&self, pid: u32, deadline: Instant) -> Option<PathBuf> {
+        self.0.process_cwd(pid, deadline)
     }
 
     /// Every process started under `shell` (Windows: the whole tree, including the pseudo

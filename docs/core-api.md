@@ -1143,8 +1143,10 @@ it all; a frontend has nothing to call or show.
   pid) and the strict syntax. `Session::poll_events` then checks the owner
   (`PtyMaster::process_facts`: it runs, as this user, below the first process of the
   pane; in the Flatpak the host agent answers, and an agent older than 1.5 leaves the mac
-  alone to decide). A rejected report removes the records of its owner. A pane keeps 16
-  records in memory, one for each process.
+  alone to decide). The checks of all panes in one `Workspace::poll_events` wait at most
+  250 ms together for the agent: a report that it has not checked by then is rejected. A
+  rejected report removes the records of its owner. A pane keeps 16 records in memory, one
+  for each process.
 - **Owners that end.** A prompt mark, a title or a directory change makes the session look
   whether the owners run (`PtyMaster::process_start`: a pid with another start time is
   gone; no parents are read, on Windows no snapshot of every process); so does a save. An
@@ -2123,10 +2125,12 @@ and OSC 21337 status reports, OSC 7577 program resume reports (raw, with
 its own thread. `master.foreground_process(&child)` names the program in front
 (`tcgetpgrp` on the master; on Windows a ToolHelp walk of the processes under the shell),
 `process_cwd(pid)` reads a process's directory (macOS `proc_pidinfo`, Linux `/proc`),
-`master.process_facts(&child, pid)` tells the owner check of a program resume report
-whether a process runs, as this user, how far below the shell and since when (ToolHelp and
-the process token on Windows; the host agent in the Flatpak), `master.process_start(pid)`
-only since when (on Windows from the opened process, without a snapshot), `elevated()` and `user_id()`
+`master.process_facts(&child, pid, deadline)` tells the owner check of a program resume
+report whether a process runs, as this user, how far below the shell and since when
+(ToolHelp and the process token on Windows; the host agent in the Flatpak, which gives a
+`TimedOut` error when it has not answered at `deadline`), `master.process_start(pid,
+deadline)` only since when (on Windows from the opened process, without a snapshot),
+`master.process_cwd(pid, deadline)` the directory with the same deadline, `elevated()` and `user_id()`
 tell what kukka runs as, and
 `hostname()` tells local OSC 7 directories from remote ones. Unix: `posix_openpt` with `IUTF8` (retried when macOS's PTY number
 allocation races with other processes), and the child is started with

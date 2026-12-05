@@ -2602,8 +2602,10 @@ impl Workspace {
         let mut moved = Vec::new();
         let mut badges = Vec::new();
         let mut regroup = HashSet::new();
+        // One deadline for the owner checks of program resume reports of all panes.
+        let owner_checks = std::cell::OnceCell::new();
         for (&pane, state) in &mut self.panes {
-            for event in state.session.poll_events() {
+            for event in state.session.poll_events_until(&owner_checks) {
                 if let Event::SearchUpdated(status) = event {
                     self.events
                         .push(WorkspaceEvent::SearchUpdated { pane, status });

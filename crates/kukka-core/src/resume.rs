@@ -115,8 +115,9 @@ impl Records {
     /// Check a report that arrived at `now` (Unix seconds): the mac and the time, then
     /// the owner with `facts` ([`kukka_pty::PtyMaster::process_facts`]). An owner that
     /// ended, runs as another user or not in the pane fails, and the report is rejected.
-    /// When `facts` cannot tell (a Flatpak host agent of an older version), the mac
-    /// alone decides. A rejected report removes the records of its owner.
+    /// When `facts` cannot check processes at all (a Flatpak host agent of an older
+    /// version), the mac alone decides; any other error (an agent that does not answer
+    /// in time) rejects the report. A rejected report removes the records of its owner.
     pub(crate) fn report(
         &mut self,
         body: &[u8],
@@ -148,9 +149,14 @@ impl Records {
                 self.remove(pid);
                 return;
             }
-            Err(err) => {
+            Err(err) if err.kind() == io::ErrorKind::Unsupported => {
                 log::debug!("process {pid} cannot be checked ({err}): its mac decides");
                 None
+            }
+            Err(err) => {
+                log::warn!("a program resume report of process {pid} is rejected: {err}");
+                self.remove(pid);
+                return;
             }
         };
         self.last_time.insert(pid, report.time);
@@ -395,6 +401,17 @@ mod tests {
         assert_eq!(records.records[0].owner_cwd.as_deref(), Some("/w".as_ref()));
         records.check_owners(Instant::now(), |_| Ok(None));
         assert_eq!(pids(&records), [7]);
+    }
+
+    #[test]
+    fn a_report_that_the_agent_does_not_check_in_time_is_rejected() {
+        let mut records = Records::new(Some(TOKEN.into()));
+        records.report(&argv(7, NOW, &["vim"]), NOW, |_| owner(5, 1), no_cwd);
+        let late = |_| Err(io::Error::from(io::ErrorKind::TimedOut));
+        records.report(&argv(8, NOW, &["sh"]), NOW, late, no_cwd);
+        assert_eq!(pids(&records), [7], "not taken");
+        records.report(&argv(7, NOW + 1, &["vim", "a"]), NOW + 1, late, no_cwd);
+        assert!(records.is_empty(), "as a failed owner check");
     }
 
     #[test]

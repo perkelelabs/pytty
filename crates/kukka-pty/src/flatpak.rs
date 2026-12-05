@@ -63,7 +63,7 @@ pub(crate) fn spawn(command: &Command, size: PtySize) -> Option<io::Result<Pty>>
 }
 
 pub(crate) fn process_cwd(pid: u32) -> Option<Option<PathBuf>> {
-    agent().map(|client| client.process_cwd(pid))
+    agent().map(|client| client.process_cwd(pid, None))
 }
 
 pub(crate) fn default_shell_program() -> Option<OsString> {

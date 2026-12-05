@@ -8,6 +8,7 @@
 //! through, a search worker. The UI thread only takes the terminal lock briefly: to encode
 //! input and to capture render state in [`Session::fill_frame`].
 
+use std::cell::OnceCell;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -77,6 +78,11 @@ const EXIT_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 const DETACH_READ_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long a tmux client that was asked to detach has before it is hung up.
 const DETACH_GRACE: Duration = Duration::from_secs(3);
+/// How long the owner checks of program resume reports wait, together, for the Flatpak
+/// host agent: those of all panes in one poll of the UI thread
+/// ([`Session::poll_events_until`]), else those of one pane. A report that the agent has
+/// not checked in time is rejected.
+const OWNER_CHECK_TIMEOUT: Duration = Duration::from_millis(250);
 
 /// How long the visual bell's flash takes to fade.
 const FLASH_DURATION: Duration = Duration::from_millis(200);
@@ -2479,7 +2485,9 @@ impl Session {
         }
         match &self.program {
             Program::Pty { master, .. } => {
-                records.choose(Instant::now(), |pid| master.process_start(pid))
+                let now = Instant::now();
+                let deadline = now + OWNER_CHECK_TIMEOUT;
+                records.choose(now, |pid| master.process_start(pid, deadline))
             }
             Program::Tmux | Program::None => None,
         }
@@ -2489,7 +2497,8 @@ impl Session {
     /// it reports, sends `clear` or ends.
     pub(crate) fn adopt_started_record(&self, record: crate::resume::ResumeRecord) {
         if let Program::Pty { master, child } = &self.program {
-            let facts = |pid| master.process_facts(child, pid);
+            let deadline = Instant::now() + OWNER_CHECK_TIMEOUT;
+            let facts = |pid| master.process_facts(child, pid, deadline);
             let start = facts(child.pid()).ok().flatten().map(|owner| owner.start);
             let record = record.owned_by(child.pid(), start);
             self.resume.lock().adopt(record, facts);
@@ -2500,7 +2509,8 @@ impl Session {
     /// runs.
     pub(crate) fn adopt_resume_record(&self, record: crate::resume::ResumeRecord) {
         if let Program::Pty { master, child } = &self.program {
-            let facts = |pid| master.process_facts(child, pid);
+            let deadline = Instant::now() + OWNER_CHECK_TIMEOUT;
+            let facts = |pid| master.process_facts(child, pid, deadline);
             self.resume.lock().adopt(record, facts);
         }
     }
@@ -2508,8 +2518,8 @@ impl Session {
     /// Check the program resume reports that arrived. When `events` say that what runs in
     /// the pane may have changed (a prompt mark, a title or a directory), first look
     /// whether the owners of the records still run. Never on a thread of its own, never
-    /// for each process.
-    fn take_resume_reports(&self, events: &[Event]) {
+    /// for each process. The first check sets `deadline`.
+    fn take_resume_reports(&self, events: &[Event], deadline: &OnceCell<Instant>) {
         let reports = std::mem::take(&mut *self.shared.resume_reports.lock());
         let moved = events.iter().any(|event| {
             matches!(
@@ -2523,13 +2533,15 @@ impl Session {
         let Program::Pty { master, child } = &self.program else {
             return;
         };
-        let facts = |pid| master.process_facts(child, pid);
+        let deadline = *deadline.get_or_init(|| Instant::now() + OWNER_CHECK_TIMEOUT);
+        let facts = |pid| master.process_facts(child, pid, deadline);
+        let cwd_of = |pid| master.process_cwd(pid, deadline);
         let mut records = self.resume.lock();
         if moved && !records.is_empty() {
-            records.check_owners(Instant::now(), |pid| master.process_start(pid));
+            records.check_owners(Instant::now(), |pid| master.process_start(pid, deadline));
         }
         for (body, arrived) in reports {
-            records.report(&body, arrived, facts, kukka_pty::process_cwd);
+            records.report(&body, arrived, facts, cwd_of);
         }
     }
 
@@ -2665,9 +2677,15 @@ impl Session {
 
     /// Drain pending events. Program resume reports (OSC 7577) are checked here.
     pub fn poll_events(&self) -> Vec<Event> {
+        self.poll_events_until(&OnceCell::new())
+    }
+
+    /// [`Session::poll_events`], with one deadline for the owner checks of every session
+    /// that a poll of the UI thread drains: the first check sets it.
+    pub(crate) fn poll_events_until(&self, deadline: &OnceCell<Instant>) -> Vec<Event> {
         self.shared.wakeup_pending.store(false, Ordering::Release);
         let events = std::mem::take(&mut *self.shared.events.lock());
-        self.take_resume_reports(&events);
+        self.take_resume_reports(&events, deadline);
         events
     }
 

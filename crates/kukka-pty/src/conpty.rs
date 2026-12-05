@@ -11,6 +11,7 @@ use std::os::windows::fs::FileTypeExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use parking_lot::Mutex;
 use windows::Win32::Foundation::{
@@ -667,14 +668,24 @@ impl Master {
     }
 
     #[expect(clippy::unused_self, reason = "the API of every system")]
-    pub(crate) fn process_facts(&self, shell: u32, pid: u32) -> io::Result<Option<ProcessFacts>> {
+    pub(crate) fn process_facts(
+        &self,
+        shell: u32,
+        pid: u32,
+        _deadline: Instant,
+    ) -> io::Result<Option<ProcessFacts>> {
         process_facts(shell, pid)
     }
 
     #[expect(clippy::unused_self, reason = "the API of every system")]
     #[expect(clippy::unnecessary_wraps, reason = "the API of every system")]
-    pub(crate) fn process_start(&self, pid: u32) -> io::Result<Option<u64>> {
+    pub(crate) fn process_start(&self, pid: u32, _deadline: Instant) -> io::Result<Option<u64>> {
         Ok(process_start(pid))
+    }
+
+    #[expect(clippy::unused_self, reason = "the API of every system")]
+    pub(crate) fn process_cwd(&self, pid: u32, _deadline: Instant) -> Option<PathBuf> {
+        process_cwd(pid)
     }
 }
 

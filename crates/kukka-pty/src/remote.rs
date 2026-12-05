@@ -102,20 +102,37 @@ impl AnyMaster {
         }
     }
 
-    pub(crate) fn process_facts(&self, shell: u32, pid: u32) -> io::Result<Option<ProcessFacts>> {
+    pub(crate) fn process_facts(
+        &self,
+        shell: u32,
+        pid: u32,
+        deadline: Instant,
+    ) -> io::Result<Option<ProcessFacts>> {
         match self {
             Self::Native(master) => master.process_facts(shell, pid),
             Self::Remote(master) if master.client.local => Ok(unix::process_facts(shell, pid)),
-            Self::Remote(master) => master.client.process_facts(shell, pid),
+            Self::Remote(master) => master.client.process_facts(shell, pid, deadline),
         }
     }
 
-    pub(crate) fn process_start(&self, pid: u32) -> io::Result<Option<u64>> {
+    pub(crate) fn process_start(&self, pid: u32, deadline: Instant) -> io::Result<Option<u64>> {
         match self {
             Self::Native(master) => master.process_start(pid),
             Self::Remote(master) if master.client.local => Ok(unix::process_start(pid)),
             // The facts hold the start; whose child it is does not matter here.
-            Self::Remote(master) => Ok(master.client.process_facts(0, pid)?.map(|f| f.start)),
+            Self::Remote(master) => {
+                let facts = master.client.process_facts(0, pid, deadline)?;
+                Ok(facts.map(|facts| facts.start))
+            }
+        }
+    }
+
+    pub(crate) fn process_cwd(&self, pid: u32, deadline: Instant) -> Option<PathBuf> {
+        match self {
+            Self::Remote(master) if !master.client.local => {
+                master.client.process_cwd(pid, Some(deadline))
+            }
+            _ => crate::process_cwd(pid),
         }
     }
 }
@@ -1503,10 +1520,16 @@ impl Client {
         }
     }
 
-    /// [`crate::PtyMaster::process_facts`] as the agent sees it. An agent of an older minor
-    /// version gives [`io::ErrorKind::Unsupported`].
-    fn process_facts(&self, shell: u32, pid: u32) -> io::Result<Option<ProcessFacts>> {
-        match self.call(|req| Request::ProcessFacts { req, shell, pid })? {
+    /// [`crate::PtyMaster::process_facts`] as the agent sees it, when it answers by
+    /// `deadline`. An agent of an older minor version gives [`io::ErrorKind::Unsupported`].
+    fn process_facts(
+        &self,
+        shell: u32,
+        pid: u32,
+        deadline: Instant,
+    ) -> io::Result<Option<ProcessFacts>> {
+        let request = |req| Request::ProcessFacts { req, shell, pid };
+        match self.call_until(request, Some(deadline))? {
             (Reply::ProcessFacts { facts, .. }, _) => Ok(facts),
             (Reply::Failed { message, .. }, _) if message == UNKNOWN_REQUEST => {
                 Err(io::Error::new(
@@ -1520,9 +1543,10 @@ impl Client {
     }
 
     /// For an agent elsewhere (the Flatpak host): here the process can be asked itself.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub(crate) fn process_cwd(&self, pid: u32) -> Option<PathBuf> {
-        match self.call(|req| Request::ProcessCwd { req, pid }).ok()? {
+    /// `None` also when the agent has not answered at `deadline`.
+    pub(crate) fn process_cwd(&self, pid: u32, deadline: Option<Instant>) -> Option<PathBuf> {
+        let request = |req| Request::ProcessCwd { req, pid };
+        match self.call_until(request, deadline).ok()? {
             (
                 Reply::ProcessCwd {
                     path: Some(path), ..
@@ -2600,8 +2624,43 @@ mod tests {
             },
             request => panic!("{request:?}"),
         });
-        let error = client.process_facts(1, 2).unwrap_err();
+        let error = client
+            .process_facts(1, 2, Instant::now() + SOON)
+            .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Unsupported, "{error}");
+    }
+
+    /// The owner check of a program resume report asks on the UI thread: an agent that
+    /// does not answer keeps it until the deadline, and a later question of the same
+    /// check does not wait again.
+    #[test]
+    fn an_owner_check_that_the_agent_does_not_answer_ends_at_the_deadline() {
+        const WAIT: Duration = Duration::from_millis(500);
+        static MAY_ANSWER: AtomicBool = AtomicBool::new(false);
+        let client = client_of(|request| {
+            while !MAY_ANSWER.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            match request {
+                Request::ProcessFacts { req, .. } => Reply::ProcessFacts { req, facts: None },
+                Request::ProcessCwd { req, .. } => Reply::ProcessCwd { req, path: None },
+                request => panic!("{request:?}"),
+            }
+        });
+        let (done, answers) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + WAIT;
+            let facts = client.process_facts(1, 2, deadline);
+            let late = Instant::now();
+            let cwd = client.process_cwd(2, Some(deadline));
+            let _ = done.send((facts.map_err(|err| err.kind()), cwd, late.elapsed()));
+        });
+        let answer = answers.recv_timeout(SOON);
+        MAY_ANSWER.store(true, Ordering::SeqCst);
+        let (facts, cwd, late) = answer.expect("the owner check did not end");
+        assert_eq!((facts, cwd), (Err(io::ErrorKind::TimedOut), None));
+        // A question that waited would take another WAIT.
+        assert!(late < WAIT / 2, "{late:?}");
     }
 
     /// An agent elsewhere (the Flatpak host) tells what the owner check needs.
@@ -2620,14 +2679,15 @@ mod tests {
         let mut pty = client.spawn(&command, PtySize::new(80, 24), 0).unwrap();
         let shell = pty.child.pid();
         let sleep: u32 = read_until(&mut pty, "\n").trim().parse().unwrap();
-        let facts = |pid| pty.master.process_facts(&pty.child, pid).unwrap();
+        let deadline = Instant::now() + SOON;
+        let facts = |pid| pty.master.process_facts(&pty.child, pid, deadline).unwrap();
         let of_shell = facts(shell).unwrap();
         assert_eq!((of_shell.same_user, of_shell.depth), (true, Some(0)));
         let of_sleep = facts(sleep).unwrap();
         assert_eq!(of_sleep.depth, Some(1));
         assert!(of_sleep.start >= of_shell.start);
         assert_eq!(
-            pty.master.process_start(sleep).unwrap(),
+            pty.master.process_start(sleep, deadline).unwrap(),
             Some(of_sleep.start)
         );
         assert_eq!(facts(std::process::id()).unwrap().depth, None);

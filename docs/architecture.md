@@ -164,8 +164,9 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
   1.5 added `ProcessFacts`, the owner check of a program resume report in the Flatpak:
   whether a process of the host runs, as this user, below the first process of a pane,
   and when it started. An older host agent fails it, and the mac of the report decides
-  alone. 1.5 also added the resume token (`OSC7577_TOKEN`) of the program to the attach
-  reply; an older daemon sends none, and a pane that attaches to it takes no reports).
+  alone; an agent that does not answer within 250 ms makes the app reject the report.
+  1.5 also added the resume token (`OSC7577_TOKEN`) of the program to the attach reply;
+  an older daemon sends none, and a pane that attaches to it takes no reports).
   An incompatible change bumps the
   major version, which is in the socket's name: the old daemon is then simply not found, a
   new one starts next to it, and the old one's programs keep running unseen until they end
