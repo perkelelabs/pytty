@@ -858,12 +858,15 @@ shell at once; a shortcut still does its action.
 
 - **Resume programs** in the Session Restore settings (`restore.programs`): **Ask in the
   pane** is the default. **Start trusted programs** starts the programs in **Trusted
-  programs** (`restore.trusted_programs`, e.g. `["nvim"]`) without the question; a name
-  matches a program that told its bare name only, a path only that path. **Never** gives
-  programs no token, so none can report.
+  programs** (`restore.trusted_programs`) without the question; a name matches a program
+  that told its bare name only, a path only that path. **Never** gives programs no token,
+  so none can report.
 - Only a program in the pane can report: kukka gives each pane a secret token
   (`OSC7577_TOKEN`), and text that a program prints, a file that you `cat` or output over
-  `ssh` cannot make a record without it. The program must run as you in that pane.
+  `ssh` cannot make a record without it. The program must run as you in that pane. Every
+  process that holds the token can make a record, also one that gets it along (`su`
+  without `-`, `docker run -e`): list in **Trusted programs** only programs whose
+  arguments cannot run commands (an editor's usually can, such as `nvim -c`).
 - kukka saves the command at quit, private to your user, and takes it out of the state
   file when the next launch starts: after a crash nothing starts again by itself. A
   program does not come back when you are another user, when kukka runs as root or
