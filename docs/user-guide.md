@@ -605,6 +605,34 @@ close the pane, for example a tmux server, a herdr server or a `nohup` daemon. I
 running after you log out, but only when linger is on: run `loginctl enable-linger` once.
 The shell of the pane always ends at logout, as in every terminal.
 
+## Insert Path and Paste Escaped
+
+**Insert Path** (`⌃⌘I`, elsewhere `Ctrl+Shift+Alt+I`) opens a small list of the files and
+folders of the shell's folder at the cursor. Type to filter the list, and Up and Down select
+a row. Tab or Right goes into the selected folder, and Left goes up to the folder above it.
+Enter types the path of the selected row at the cursor, quoted for the shell, so that a
+name with a space, a quote or a `$` reaches the program as one argument. The path is
+relative to the shell's folder when it is in that folder, and full otherwise; a name that
+starts with `-` gets `./` first, so that a program does not read it as an option. Insert
+Path only types: the text at the cursor stays. Escape closes the list. Names that start
+with a dot show when the filter starts with a dot.
+
+The list needs the folder of the shell, on this machine. When the shell runs on another
+machine (in `ssh`, or a shell that reports another host), it says "Needs a shell on this
+machine". On macOS and Linux kukka asks the system for the folder of a local shell when the
+shell does not report it. On Windows only the shell can report its folder, with [shell
+integration](#shell-integration) (OSC 7): in a shell that reports none, such as plain
+`cmd.exe`, the list says "Needs the folder of the shell".
+
+**Paste Escaped** (`⌃⌘V`, elsewhere `Ctrl+Shift+Alt+V`) pastes the text of the clipboard
+as one argument, quoted for the shell. One line ending at the end of the text, which a copy
+often takes with it, is left out.
+
+When the quoted text has a character that a shell may run as a command, such as a line
+break, a tab or another control character, both type nothing and ask first, in the same
+dialog as for dropped files, which shows the quoted text. Both are in the command palette,
+and on Linux in the right-click menu of a pane.
+
 ## Copy mode
 
 Select and copy with the keyboard: Copy Mode (`⇧⌘C`, elsewhere `Ctrl+Shift+Space`) puts a

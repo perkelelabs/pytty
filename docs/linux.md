@@ -30,6 +30,7 @@ config; GTK mirrors it:
 | `src/ui/window.rs` | `KukkaWindow`: `AdwTabView`/`AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
 | `src/ui/top_row.rs` | `TopRow`: the row at the top of a window: window controls, buttons, and the title or the `AdwTabBar` |
 | `src/ui/find_panel.rs` | `FindPanel`: the find field and its controls in one row; drops controls in a narrow pane |
+| `src/ui/insert_path.rs` | Insert Path: the list of the shell's folder at the text cursor of a pane, or why there is none |
 | `src/ui/tab.rs` | `TabContent`: one split tree (a core tab, or the pinned group); places its panes and dividers at `Workspace::tab_rects`, and the find panel over the searched pane |
 | `src/ui/pinned.rs` | `PinnedSplit`: the window's content area; places the shared group at `Workspace::pinned_rects`, the tab view in the rest |
 | `src/ui/pane.rs` | `PaneView`: one pane's view (title bar with pin button and drag handle, terminal in a `GtkGraphicsOffload`), drop target for dragged panes |
@@ -76,16 +77,17 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
           AdwTabBar                            two tabs or more; drag to reorder, between windows, or out
       ConfigBanner                             while the config has problems
       AdwToastOverlay
-        PinnedSplit                            tab view + the window's pinned pane, at pinned_rects
-          AdwTabView                           pages mirror core tabs; its own shortcuts are disabled
-            TabContent                         one per core TabId
-              PaneView                           one per core PaneId of the tab, at tab_rects
-              GtkSeparator + grip                one per split, drag -> set_split_ratio
-              FindPanel                          over the searched pane's terminal: entry, "n of m",
+        GtkOverlay (popup_layer)               the Insert Path popup over the panes, at the cursor
+          PinnedSplit                          tab view + the window's pinned pane, at pinned_rects
+            AdwTabView                         pages mirror core tabs; its own shortcuts are disabled
+              TabContent                       one per core TabId
+                PaneView                         one per core PaneId of the tab, at tab_rects
+                GtkSeparator + grip              one per split, drag -> set_split_ratio
+                FindPanel                        over the searched pane's terminal: entry, "n of m",
                                                  regex and case toggles, previous/next, close (ADR 0003)
-          TabContent                           the pinned group and its internal dividers (and the
+            TabContent                         the pinned group and its internal dividers (and the
                                                find panel while it searches a pinned pane)
-          GtkSeparator + grip                  between it and the tabs, drag -> set_split_ratio
+            GtkSeparator + grip                between it and the tabs, drag -> set_split_ratio
 
 PaneView (GtkOverlay; the overlay is the drop highlight)
   GtkBox (vertical)
@@ -612,6 +614,40 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   `GtkPopoverMenu` at the text cursor (`menus::broadcast_chooser`). Each row is a stateful
   action of a group of its own, so it shows the core's check mark and enabled state; the
   pick performs that core action on the pane.
+- **Insert Path** (`insert_path.rs`, `insert_path`, Ctrl+Shift+Alt+I; in the right-click
+  menu of a pane after Paste Escaped). `AppUi::InsertPath(pane)` opens a popup under the
+  text cursor of the pane (`TerminalWidget::cursor_rect`, the rectangle that the input
+  method gets), or over it when there is no room under it; nothing for a pane that is not
+  in view. The popup has the folder, a filter field and the rows (folder or file icon, the
+  matched characters of the name in bold, `palette::highlight`); 360 px wide where the
+  window permits, the rows scroll above 260 px. It calls `insert_path_start`: an `Err`
+  shows its text in the popup (accessible role `Alert`, named by the text). Escape, Enter
+  and Space close it; any other key but a modifier closes it and goes to the pane
+  (`GtkEventControllerKey::forward`), so typed text and shortcuts are not lost. Else
+  `insert_path_items` on the opening, on each edit of the filter and on `InsertPathReady`
+  of that pane (ignored for another pane or when it is closed); `Loading` shows
+  "Loading…", `Failed` its text, an empty `Ready` "No files" or "No match". Keys (a
+  capture-phase controller on the popup): Up and Down select, Tab or Right go into the
+  selected folder and Left goes up (the filter empties), Enter or a double click calls
+  `insert_path_commit(pane, directory.join(name))`, Escape closes; Shift+Tab does nothing,
+  so the focus stays. While the input method of the filter has a pre-edit
+  (`GtkText::preedit-changed` of the field), the popup takes no key: Enter then accepts the
+  composition, not a row. Typing on a row goes to the filter. The popup (a group named
+  "Insert Path"; the field is named "Filter files and folders") closes, calls
+  `insert_path_end` and gives the focus back to the pane on Escape, Enter, when the focus
+  leaves it (a click in a pane, the window loses the focus; a click in another pane leaves
+  the focus there), and when the terminal unmaps (pane closed, tab switched, hotkey window
+  hidden). One popup is open at a time, as the core reads one folder. A
+  `NeedsConfirmation` of the commit shows the dialog of dropped files (see Clipboard). The
+  popup is a child of the window (`KukkaWindow::popup_layer`, a `GtkOverlay` over the
+  panes, under the toasts), not a `GtkPopover`: a popover is a surface of its own, and when
+  it takes the keyboard the window becomes inactive, which hides the hotkey window with
+  `hide_on_focus_loss` (issue 30). In the window the popup takes the keyboard as the find
+  panel does, on X11, Wayland and in the hotkey window, and screenshots of the window show
+  it. It never goes outside the window, except in a window smaller than its minimum size:
+  in a small window its list is shorter. Debug steps `insert-path`, `expect-insert-path`;
+  presets `insert-path` and `insert-path-reason` (COMPOSITOR=x11), `insert-path-gnome`
+  (COMPOSITOR=gnome), and `a11y` for the names.
 - **Super shortcuts.** Only on Linux, Super+D splits right and Super+Shift+D splits down,
   as Cmd+D and Cmd+Shift+D do on macOS (Super is the Cmd key on an Apple keyboard).
   Super+Alt+Right and Super+Alt+Left select the next and previous tab. Ctrl+Super+arrows
@@ -849,6 +885,12 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
 - **Clipboard.** `CopyToClipboard` / OSC 52 writes set the clipboard or primary
   selection; `PasteRequested` reads it and calls `paste`; `NeedsConfirmation` shows an
   `AdwAlertDialog` before `paste_unchecked`. Dropped files are shell-quoted and pasted.
+  Paste Escaped (`paste_escaped`, Ctrl+Shift+Alt+V; in the right-click menu after Paste):
+  `PasteEscapedRequested` reads the clipboard as `PasteRequested` does and calls
+  `paste_escaped(pane, text)`. A `QuotedPaste::NeedsConfirmation(quoted)` of it or of
+  `insert_path_commit` shows the dialog of dropped files (`shell_quote::WARNING` and
+  `preview(quoted)`; `paste_unchecked(pane, quoted)` on Paste). Debug step `clipboard`;
+  preset `paste-escaped`.
 - **Dim inactive panes.** Panes other than the focused one (the pinned pane included) get
   a background veil of `window.dim_inactive_panes` opacity (0 turns it off).
 - **Per-pane appearance.** `PaneAppearanceChanged` (automatic profile switching, `kukka
@@ -1864,7 +1906,8 @@ scripts/linux.sh screenshot config-file      # config file row: Copy Path (paste
                                              # terminal), Open in Text Editor (no editor in the
                                              # container: the toast gives the error), Shortcuts page
 scripts/linux.sh screenshot progress         # OSC 9;4 tab spinner + build/linux/progress-dbus.txt
-GTK_A11Y=atspi scripts/linux.sh screenshot a11y      # pyatspi reads the terminal (docker/a11y-check.py)
+GTK_A11Y=atspi scripts/linux.sh screenshot a11y      # pyatspi reads the terminal and finds the
+                                             # Insert Path popups by name (docker/a11y-check.py)
 COMPOSITOR=sway scripts/linux.sh screenshot quick    # layer-shell quick terminal: slide, sizes per
                                              # position, notes (build/linux/quick-output*.png)
 COMPOSITOR=sway scripts/linux.sh screenshot quick-screens  # two outputs: no slide from the edge
@@ -1941,6 +1984,31 @@ COMPOSITOR=x11 scripts/linux.sh screenshot palette  # command palette: "split", 
                                              # "pane" (disabled actions dimmed, last), the
                                              # end of the full list, Enter on a disabled row
 scripts/linux.sh screenshot global-find      # Find in All Panes across two tabs
+COMPOSITOR=x11 scripts/linux.sh screenshot insert-path  # Insert Path in a folder that the
+                                             # shell reports (OSC 7): names with a space, a ',
+                                             # a $ and a tab; filter, Right and Tab into a
+                                             # folder, Left up, Enter types the quoted path
+                                             # (printf shows one argument), the tab asks
+                                             # first, Escape; the right-click menu and the
+                                             # command palette open it; a click in this pane
+                                             # or another closes it, and the keys go to the
+                                             # clicked pane; then the hotkey window keeps its
+                                             # list and stays; "insert-path-check <name>:
+                                             # ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot insert-path-reason  # the reason at the cursor
+                                             # with `ssh` in front and with a folder of another
+                                             # host (OSC 7); Escape closes it, a typed key
+                                             # closes it and reaches the program;
+                                             # "insert-path-reason-check <name>: ok|FAIL"
+COMPOSITOR=gnome scripts/linux.sh screenshot insert-path-gnome  # the list in the hotkey
+                                             # window on headless GNOME Shell (Wayland), with
+                                             # the default hide_on_focus_loss: the window
+                                             # stays and the list keeps the focus (the main
+                                             # menu popover hides it there);
+                                             # "insert-path-gnome-check <name>: ok|FAIL"
+scripts/linux.sh screenshot paste-escaped    # Paste Escaped: one argument with a space, a ',
+                                             # a $ and a final line ending; a tab asks first;
+                                             # "paste-escaped-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot activity  # the activity list: empty, all groups
                                              # in two windows, the reload while it shows,
                                              # Enter to another window and tab, a click
@@ -2108,6 +2176,9 @@ the top bars), `gtk-setting <name> <value>` (text scale, place of the window con
 `resize w h`, `exec <shell command>`, `save-texture <path>` (the
 focused pane's texture as PNG), `expect-windows <n>`,
 `windows`, `hover c r` / `ctrl-click c r`, `dialog-text <text>`, `dialog-response <id>`,
+`clipboard <text>` (`\n` and `\t` are a line ending and a tab), `insert-path <what>
+open|closed` (the Insert Path popup at the cursor with the focus, or closed with the focus
+in the pane), `expect-insert-path <what> = <text>` (what the popup shows),
 `close-window` (the close button; saves the final screenshot first), `close-all` (every
 window asked to close at once, as the GNOME dock's "Quit" does), `window-state
 maximize|unmaximize|fullscreen|unfullscreen`, `check-window` / `check-text` /
@@ -2150,6 +2221,12 @@ tab, and a window resize with reflow.
 
 ## Known gaps
 
+- Insert Path and Paste Escaped are tested in the container only (X11, weston, and the
+  hotkey window on headless GNOME Shell without keys). The Flatpak, where the host agent
+  reads the folder of the host, the keys in the popup of the hotkey window on GNOME on
+  Wayland, and an input method in the filter field wait for a check on a real desktop. The
+  popup never goes outside the window, except in a window smaller than its minimum size: in
+  a small window its list is shorter.
 - Rendering runs on the UI thread's frame clock; `session_handle` + `needs_render` allow a
   render thread later if profiling asks for it.
 - Session restore places windows on their screens only on GNOME on Wayland with the
