@@ -2553,16 +2553,25 @@ impl Session {
         let Program::Pty { master, child } = &self.program else {
             return;
         };
+        let mut records = self.resume.lock();
+        if reports.is_empty() && records.is_empty() {
+            return;
+        }
+        let pane = self.shared.pane_id();
+        let _phase = diagnostics::enter_ui_phase(Op::ResumeCheck, pane);
+        let start = Instant::now();
         let deadline = *deadline.get_or_init(|| Instant::now() + OWNER_CHECK_TIMEOUT);
         let facts = |pid| master.process_facts(child, pid, deadline);
         let cwd_of = |pid| master.process_cwd(pid, deadline);
-        let mut records = self.resume.lock();
         if moved && !records.is_empty() {
             records.check_owners(Instant::now(), |pid| master.process_start(pid, deadline));
         }
         for (body, arrived) in reports {
             records.report(&body, arrived, facts, cwd_of);
         }
+        diagnostics::record_op(Op::ResumeCheck, start.elapsed(), pane, || {
+            "resume owner check".to_owned()
+        });
     }
 
     /// How long the program ran, once it ended.
