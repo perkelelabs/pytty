@@ -22,7 +22,7 @@ use kukka_core::{
 
 use super::app::{KukkaApplication, with_ws};
 use super::render::PaneRenderer;
-use super::touch_scroll::{TouchEnd, TouchScroll, TouchUpdate};
+use super::touch_scroll::{TouchEnd, TouchScroll, TouchUpdate, TwoFingerUpdate};
 use super::{keys, menus};
 use crate::a11y_text::{self, Granularity};
 
@@ -1403,7 +1403,7 @@ impl TerminalWidget {
     }
 
     /// Direct touchscreen handling: vertical 1:1 drag + kinetic flick glide, tap to focus/click,
-    /// horizontal single-finger swipe to switch tabs, and two-finger pinch to zoom font size.
+    /// one- or two-finger horizontal swipe to switch tabs, and two-finger pinch to zoom font size.
     /// Returning `Stop` prevents GTK from turning touch drags into emulated mouse selections.
     fn on_touch(&self, event: &gdk::Event) -> glib::Propagation {
         let Some(pane) = self.pane() else {
@@ -1433,22 +1433,22 @@ impl TerminalWidget {
                     touch.begin(x, y, time_ms);
                     imp.touch_scroll.set(touch);
                 } else if count == 2 {
-                    let dist = touch_distance(points[0].1, points[1].1);
+                    let (dist, cx, cy) = touch_pair_metrics(points[0].1, points[1].1);
                     drop(points);
                     let mut touch = imp.touch_scroll.get();
-                    let was_swipe = touch.begin_pinch(dist);
+                    touch.begin_two_finger(dist, cx, cy);
+                    imp.touch_scroll.set(touch);
+                } else {
+                    // 3+ fingers: end any active swipe/pinch cleanly until fingers lift.
+                    drop(points);
+                    let mut touch = imp.touch_scroll.get();
+                    let was_swipe = touch.end_two_finger();
                     imp.touch_scroll.set(touch);
                     if was_swipe
                         && let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
                     {
                         win.touch_swipe_end();
                     }
-                } else {
-                    // 3+ fingers: stop pinch/drag cleanly until fingers lift.
-                    drop(points);
-                    let mut touch = imp.touch_scroll.get();
-                    touch.end_pinch();
-                    imp.touch_scroll.set(touch);
                 }
                 glib::Propagation::Stop
             }
@@ -1462,21 +1462,40 @@ impl TerminalWidget {
                 };
                 entry.1 = (x, y);
                 let mut touch = imp.touch_scroll.get();
-                if touch.is_pinching() && points.len() == 2 {
-                    let dist = touch_distance(points[0].1, points[1].1);
+                if touch.is_two_finger() && points.len() == 2 {
+                    let (dist, cx, cy) = touch_pair_metrics(points[0].1, points[1].1);
                     drop(points);
-                    let steps = touch.update_pinch(dist);
+                    let outcome = touch.update_two_finger(dist, cx, cy);
                     imp.touch_scroll.set(touch);
-                    if steps != 0
-                        && let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
-                    {
-                        let action = if steps > 0 {
-                            "increase_font_size"
-                        } else {
-                            "decrease_font_size"
-                        };
-                        for _ in 0..steps.unsigned_abs() {
-                            win.perform(action, Some(pane));
+                    match outcome {
+                        TwoFingerUpdate::None => {}
+                        TwoFingerUpdate::PinchSteps(steps) => {
+                            if let Some(win) =
+                                self.root().and_downcast::<super::window::KukkaWindow>()
+                            {
+                                let action = if steps > 0 {
+                                    "increase_font_size"
+                                } else {
+                                    "decrease_font_size"
+                                };
+                                for _ in 0..steps.unsigned_abs() {
+                                    win.perform(action, Some(pane));
+                                }
+                            }
+                        }
+                        TwoFingerUpdate::SwipeStartPx(offset_px) => {
+                            if let Some(win) =
+                                self.root().and_downcast::<super::window::KukkaWindow>()
+                            {
+                                win.touch_swipe_start(offset_px);
+                            }
+                        }
+                        TwoFingerUpdate::SwipeDeltaPx(delta_px) => {
+                            if let Some(win) =
+                                self.root().and_downcast::<super::window::KukkaWindow>()
+                            {
+                                win.touch_swipe_update(delta_px);
+                            }
                         }
                     }
                     return glib::Propagation::Stop;
@@ -1523,8 +1542,13 @@ impl TerminalWidget {
                 imp.pointer.set((x, y));
                 let mut touch = imp.touch_scroll.get();
                 if remaining > 0 {
-                    touch.end_pinch();
+                    let was_swipe = touch.end_two_finger();
                     imp.touch_scroll.set(touch);
+                    if was_swipe
+                        && let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
+                    {
+                        win.touch_swipe_end();
+                    }
                     return glib::Propagation::Stop;
                 }
                 let outcome = touch.end(x, y, time_ms);
@@ -1555,17 +1579,16 @@ impl TerminalWidget {
                 let empty = points.is_empty();
                 drop(points);
                 let mut touch = imp.touch_scroll.get();
-                if empty {
-                    let was_swipe = touch.cancel();
-                    imp.touch_scroll.set(touch);
-                    if was_swipe
-                        && let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
-                    {
-                        win.touch_swipe_end();
-                    }
+                let was_swipe = if empty {
+                    touch.cancel()
                 } else {
-                    touch.end_pinch();
-                    imp.touch_scroll.set(touch);
+                    touch.end_two_finger()
+                };
+                imp.touch_scroll.set(touch);
+                if was_swipe
+                    && let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
+                {
+                    win.touch_swipe_end();
                 }
                 glib::Propagation::Stop
             }
@@ -1860,6 +1883,9 @@ impl TerminalWidget {
     }
 }
 
-fn touch_distance(a: (f64, f64), b: (f64, f64)) -> f64 {
-    (a.0 - b.0).hypot(a.1 - b.1)
+fn touch_pair_metrics(a: (f64, f64), b: (f64, f64)) -> (f64, f64, f64) {
+    let dist = (a.0 - b.0).hypot(a.1 - b.1);
+    let cx = (a.0 + b.0) * 0.5;
+    let cy = (a.1 + b.1) * 0.5;
+    (dist, cx, cy)
 }

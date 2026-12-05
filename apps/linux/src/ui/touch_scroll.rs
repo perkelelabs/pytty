@@ -1,12 +1,19 @@
 //! Pure state machine for direct touchscreen scrolling, kinetic flick glide, tap,
-//! finger-following horizontal tab swipes, and two-finger pinch-to-zoom font sizing.
+//! one- or two-finger finger-following horizontal tab swipes, and two-finger pinch font zoom.
 
 /// Minimum finger movement (logical pixels) before a touch becomes a drag rather than a tap.
 const DRAG_THRESHOLD: f64 = 8.0;
-/// Minimum horizontal movement (logical pixels) to lock into a horizontal tab swipe.
+/// Minimum horizontal movement (logical pixels) to lock into a single-finger horizontal tab swipe.
 const HORIZONTAL_LOCK: f64 = 20.0;
+/// Minimum parallel horizontal movement (logical pixels) to lock into a two-finger tab swipe.
+const TWO_FINGER_SWIPE_LOCK: f64 = 16.0;
 /// Horizontal motion must exceed vertical motion by this factor to lock horizontally.
 const HORIZONTAL_RATIO: f64 = 1.6;
+/// Two-finger centroid horizontal travel must exceed separation change by this factor to lock
+/// into a tab swipe instead of a pinch (an anchored one-finger pinch has ratio <= 0.5).
+const TWO_FINGER_SWIPE_VS_PINCH: f64 = 1.3;
+/// Minimum separation change (logical px) to lock a two-finger touch into pinch-to-zoom.
+const PINCH_LOCK_PX: f64 = 16.0;
 /// Maximum age (ms) of velocity samples used on finger lift.
 const VELOCITY_WINDOW_MS: u32 = 100;
 /// Minimum release velocity (logical px/s) to start a kinetic glide.
@@ -31,6 +38,17 @@ pub enum TouchUpdate {
     /// Horizontal drag locked on the touchscreen: begin interactive tab swipe at `offset_px`.
     SwipeStartPx(f64),
     /// Continued horizontal drag delta on the touchscreen (logical px, positive = right).
+    SwipeDeltaPx(f64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TwoFingerUpdate {
+    None,
+    /// Two-finger pinch emitted signed font-size steps (`> 0` increase, `< 0` decrease).
+    PinchSteps(i32),
+    /// Two-finger parallel horizontal drag locked: begin interactive tab swipe at `offset_px`.
+    SwipeStartPx(f64),
+    /// Continued two-finger horizontal drag delta (logical px, positive = right).
     SwipeDeltaPx(f64),
 }
 
@@ -126,12 +144,22 @@ enum State {
     Horizontal {
         last_x: f64,
     },
-    /// Two-finger pinch-to-zoom active; `anchor_dist` updates multiplicatively on each step
-    /// for built-in hysteresis without chatter.
+    /// Two fingers down; waiting to disambiguate parallel horizontal tab swipe vs pinch zoom.
+    TwoFingerPending {
+        start_dist: f64,
+        start_cx: f64,
+        start_cy: f64,
+    },
+    /// Two-finger parallel horizontal tab swipe active.
+    TwoFingerHorizontal {
+        last_cx: f64,
+    },
+    /// Two-finger pinch-to-zoom active; `anchor_dist` updates multiplicatively (with a pixel
+    /// floor) on each step for built-in hysteresis without chatter.
     Pinch {
         anchor_dist: f64,
     },
-    /// Waiting for all fingers to lift after a multi-touch pinch so lifting one finger first
+    /// Waiting for all fingers to lift after a multi-touch gesture so lifting one finger first
     /// never triggers a stray scroll, tap, or tab swipe.
     Cooldown,
 }
@@ -152,25 +180,89 @@ impl TouchScroll {
         };
     }
 
-    /// Transitions into two-finger pinch-to-zoom with initial finger separation `dist`.
-    /// Returns `true` if an interactive horizontal tab swipe was active and should be ended.
-    pub fn begin_pinch(&mut self, dist: f64) -> bool {
-        let was_horizontal = matches!(self.0, State::Horizontal { .. });
-        let anchor_dist = if dist.is_finite() { dist.max(0.0) } else { 0.0 };
-        self.0 = State::Pinch { anchor_dist };
-        was_horizontal
+    /// Transitions into two-finger tracking with initial finger separation `dist` and
+    /// centroid `(cx, cy)`. If a single-finger horizontal swipe is already active (e.g. when
+    /// the second finger of a fast two-finger swipe lands slightly late), it hands off
+    /// seamlessly into `TwoFingerHorizontal` without interrupting the active swipe overlay.
+    pub fn begin_two_finger(&mut self, dist: f64, cx: f64, cy: f64) {
+        if !dist.is_finite() || !cx.is_finite() || !cy.is_finite() {
+            self.0 = State::Cooldown;
+            return;
+        }
+        if matches!(self.0, State::Horizontal { .. }) {
+            self.0 = State::TwoFingerHorizontal { last_cx: cx };
+        } else {
+            self.0 = State::TwoFingerPending {
+                start_dist: dist.max(0.0),
+                start_cx: cx,
+                start_cy: cy,
+            };
+        }
     }
 
-    /// Updates two-finger pinch distance and returns the signed number of font-size steps
-    /// (`> 0` increase, `< 0` decrease, `0` unchanged).
-    pub fn update_pinch(&mut self, dist: f64) -> i32 {
-        if !dist.is_finite() {
-            return 0;
+    /// Updates two-finger separation `dist` and centroid `(cx, cy)`. Disambiguates between a
+    /// parallel horizontal tab swipe and pinch-to-zoom font sizing.
+    pub fn update_two_finger(&mut self, dist: f64, cx: f64, cy: f64) -> TwoFingerUpdate {
+        if !dist.is_finite() || !cx.is_finite() || !cy.is_finite() {
+            return TwoFingerUpdate::None;
         }
+        let dist = dist.max(0.0);
+        match self.0 {
+            State::TwoFingerPending {
+                start_dist,
+                start_cx,
+                start_cy,
+            } => {
+                let delta_dist = (dist - start_dist).abs();
+                let dx = cx - start_cx;
+                let dy = cy - start_cy;
+                let ax = dx.abs();
+                let ay = dy.abs();
+                if ax >= TWO_FINGER_SWIPE_LOCK
+                    && ax > ay * HORIZONTAL_RATIO
+                    && ax > delta_dist * TWO_FINGER_SWIPE_VS_PINCH
+                {
+                    self.0 = State::TwoFingerHorizontal { last_cx: cx };
+                    TwoFingerUpdate::SwipeStartPx(dx)
+                } else if delta_dist >= PINCH_LOCK_PX && delta_dist >= ax * 0.8 {
+                    self.0 = State::Pinch {
+                        anchor_dist: start_dist,
+                    };
+                    let steps = self.step_pinch(dist);
+                    if steps != 0 {
+                        TwoFingerUpdate::PinchSteps(steps)
+                    } else {
+                        TwoFingerUpdate::None
+                    }
+                } else {
+                    TwoFingerUpdate::None
+                }
+            }
+            State::TwoFingerHorizontal { last_cx } => {
+                let dx = cx - last_cx;
+                self.0 = State::TwoFingerHorizontal { last_cx: cx };
+                if dx.abs() > 0.0 {
+                    TwoFingerUpdate::SwipeDeltaPx(dx)
+                } else {
+                    TwoFingerUpdate::None
+                }
+            }
+            State::Pinch { .. } => {
+                let steps = self.step_pinch(dist);
+                if steps != 0 {
+                    TwoFingerUpdate::PinchSteps(steps)
+                } else {
+                    TwoFingerUpdate::None
+                }
+            }
+            _ => TwoFingerUpdate::None,
+        }
+    }
+
+    fn step_pinch(&mut self, dist: f64) -> i32 {
         let State::Pinch { mut anchor_dist } = self.0 else {
             return 0;
         };
-        let dist = dist.max(0.0);
         let mut steps = 0;
         while steps < MAX_PINCH_STEPS_PER_EVENT {
             let next_up = (anchor_dist * PINCH_STEP_RATIO).max(anchor_dist + MIN_PINCH_STEP_PX);
@@ -194,20 +286,37 @@ impl TouchScroll {
         steps
     }
 
-    /// Ends a two-finger pinch while one or more fingers are still touching: enters cooldown
-    /// until all fingers lift.
-    pub fn end_pinch(&mut self) {
-        if matches!(self.0, State::Pinch { .. }) {
+    /// Ends a two-finger gesture while one or more fingers are still touching: enters cooldown
+    /// until all fingers lift. Returns `true` if a horizontal tab swipe was active and should
+    /// settle now.
+    pub fn end_two_finger(&mut self) -> bool {
+        let was_swipe = matches!(
+            self.0,
+            State::Horizontal { .. } | State::TwoFingerHorizontal { .. }
+        );
+        if !matches!(self.0, State::Idle) {
             self.0 = State::Cooldown;
         }
+        was_swipe
     }
 
-    pub fn is_pinching(&self) -> bool {
-        matches!(self.0, State::Pinch { .. })
+    pub fn is_two_finger(&self) -> bool {
+        matches!(
+            self.0,
+            State::TwoFingerPending { .. }
+                | State::TwoFingerHorizontal { .. }
+                | State::Pinch { .. }
+        )
     }
 
     pub fn is_multi_touch(&self) -> bool {
-        matches!(self.0, State::Pinch { .. } | State::Cooldown)
+        matches!(
+            self.0,
+            State::TwoFingerPending { .. }
+                | State::TwoFingerHorizontal { .. }
+                | State::Pinch { .. }
+                | State::Cooldown
+        )
     }
 
     pub fn update(&mut self, x: f64, y: f64, time_ms: u32) -> TouchUpdate {
@@ -215,7 +324,11 @@ impl TouchScroll {
             return TouchUpdate::None;
         }
         match self.0 {
-            State::Idle | State::Pinch { .. } | State::Cooldown => TouchUpdate::None,
+            State::Idle
+            | State::TwoFingerPending { .. }
+            | State::TwoFingerHorizontal { .. }
+            | State::Pinch { .. }
+            | State::Cooldown => TouchUpdate::None,
             State::Pending {
                 start_x,
                 start_y,
@@ -281,13 +394,16 @@ impl TouchScroll {
                     TouchEnd::None
                 }
             }
-            State::Horizontal { .. } => TouchEnd::SwipeEnd,
+            State::Horizontal { .. } | State::TwoFingerHorizontal { .. } => TouchEnd::SwipeEnd,
             _ => TouchEnd::None,
         }
     }
 
     pub fn cancel(&mut self) -> bool {
-        let was_horizontal = matches!(self.0, State::Horizontal { .. });
+        let was_horizontal = matches!(
+            self.0,
+            State::Horizontal { .. } | State::TwoFingerHorizontal { .. }
+        );
         self.0 = State::Idle;
         was_horizontal
     }
@@ -343,21 +459,36 @@ mod tests {
     fn pinch_spread_and_shrink_emit_font_size_steps_with_hysteresis() {
         let mut t = TouchScroll::default();
         t.begin(100.0, 100.0, 0);
-        assert!(!t.begin_pinch(200.0));
-        assert!(t.is_pinching());
-        // Small noise (< 20%) does nothing.
-        assert_eq!(t.update_pinch(230.0), 0);
-        // Spread past 240 (+20%) -> +1 step, anchor moves to 240.
-        assert_eq!(t.update_pinch(245.0), 1);
+        t.begin_two_finger(200.0, 200.0, 100.0);
+        assert!(t.is_two_finger());
+        // Small spread (10 px) stays undecided and emits nothing.
+        assert_eq!(
+            t.update_two_finger(210.0, 200.0, 100.0),
+            TwoFingerUpdate::None
+        );
+        // Spread past 240 (+20%) locks pinch and emits +1 step, anchor moves to 240.
+        assert_eq!(
+            t.update_two_finger(245.0, 200.0, 100.0),
+            TwoFingerUpdate::PinchSteps(1)
+        );
         // Moving back slightly (230) does NOT immediately step down (hysteresis!).
-        assert_eq!(t.update_pinch(230.0), 0);
+        assert_eq!(
+            t.update_two_finger(230.0, 200.0, 100.0),
+            TwoFingerUpdate::None
+        );
         // Spread further to 350 (240 -> 288 -> 345.6) -> +2 steps.
-        assert_eq!(t.update_pinch(350.0), 2);
+        assert_eq!(
+            t.update_two_finger(350.0, 200.0, 100.0),
+            TwoFingerUpdate::PinchSteps(2)
+        );
         // Pinch tightly back to 235 (345.6 -> 288 -> 240) -> -2 steps.
-        assert_eq!(t.update_pinch(235.0), -2);
+        assert_eq!(
+            t.update_two_finger(235.0, 200.0, 100.0),
+            TwoFingerUpdate::PinchSteps(-2)
+        );
         // Lifting one finger enters cooldown: no stray scroll or tap until all lift.
-        t.end_pinch();
-        assert!(!t.is_pinching());
+        assert!(!t.end_two_finger());
+        assert!(!t.is_two_finger());
         assert!(t.is_multi_touch());
         assert_eq!(t.update(150.0, 250.0, 50), TouchUpdate::None);
         assert_eq!(t.end(150.0, 250.0, 60), TouchEnd::None);
@@ -366,19 +497,68 @@ mod tests {
     #[test]
     fn pinch_from_close_fingers_uses_minimum_pixel_step() {
         let mut t = TouchScroll::default();
-        assert!(!t.begin_pinch(40.0));
+        t.begin_two_finger(40.0, 100.0, 100.0);
         // 15 px spread is > 20% of 40 px, yet stays below the 22 px floor -> 0 steps.
-        assert_eq!(t.update_pinch(55.0), 0);
+        assert_eq!(
+            t.update_two_finger(55.0, 100.0, 100.0),
+            TwoFingerUpdate::None
+        );
         // Reaching 62 px (+22 px) emits +1 step, and returning to 40 px emits -1 step.
-        assert_eq!(t.update_pinch(62.0), 1);
-        assert_eq!(t.update_pinch(40.0), -1);
+        assert_eq!(
+            t.update_two_finger(62.0, 100.0, 100.0),
+            TwoFingerUpdate::PinchSteps(1)
+        );
+        assert_eq!(
+            t.update_two_finger(40.0, 100.0, 100.0),
+            TwoFingerUpdate::PinchSteps(-1)
+        );
     }
 
     #[test]
-    fn second_finger_during_horizontal_swipe_signals_swipe_cleanup() {
+    fn two_finger_parallel_horizontal_swipe_drives_tab_swipe_and_settles_on_first_lift() {
+        let mut t = TouchScroll::default();
+        t.begin(200.0, 200.0, 0);
+        t.begin_two_finger(80.0, 240.0, 200.0);
+        // Both fingers move left by 24 px with minor 3 px separation wobble -> swipe starts.
+        assert_eq!(
+            t.update_two_finger(83.0, 216.0, 202.0),
+            TwoFingerUpdate::SwipeStartPx(-24.0)
+        );
+        // Further parallel drag streams continuous deltas and ignores separation drift.
+        assert_eq!(
+            t.update_two_finger(110.0, 160.0, 204.0),
+            TwoFingerUpdate::SwipeDeltaPx(-56.0)
+        );
+        // Lifting the first finger settles the swipe immediately and enters cooldown.
+        assert!(t.end_two_finger());
+        assert!(t.is_multi_touch());
+        assert_eq!(t.update(160.0, 250.0, 40), TouchUpdate::None);
+        assert_eq!(t.end(160.0, 250.0, 50), TouchEnd::None);
+    }
+
+    #[test]
+    fn anchored_one_finger_pinch_never_triggers_horizontal_swipe() {
+        let mut t = TouchScroll::default();
+        // Finger 0 fixed at x=100, finger 1 moves from x=200 to x=240:
+        // dist grows 100 -> 140 (+40), centroid shifts 150 -> 170 (+20).
+        t.begin_two_finger(100.0, 150.0, 200.0);
+        assert_eq!(
+            t.update_two_finger(140.0, 170.0, 200.0),
+            TwoFingerUpdate::PinchSteps(1)
+        );
+    }
+
+    #[test]
+    fn late_second_finger_hands_off_active_horizontal_swipe_smoothly() {
         let mut t = TouchScroll::default();
         t.begin(300.0, 200.0, 0);
         assert_eq!(t.update(260.0, 200.0, 16), TouchUpdate::SwipeStartPx(-40.0));
-        assert!(t.begin_pinch(180.0));
+        // Second finger lands late during a fast two-finger swipe: keeps swiping cleanly.
+        t.begin_two_finger(70.0, 295.0, 200.0);
+        assert_eq!(
+            t.update_two_finger(72.0, 245.0, 201.0),
+            TwoFingerUpdate::SwipeDeltaPx(-50.0)
+        );
+        assert!(t.end_two_finger());
     }
 }
