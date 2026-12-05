@@ -13,6 +13,10 @@ build:
 test:
     scripts/ci/linux.sh test
 
+# Run tests in Docker as a user that is not root (default: the program resume tests, which skip as root)
+test-as-user *args:
+    scripts/linux.sh test-as-user "$@"
+
 # Run a cargo command in Docker, such as `just linux cargo test -p kukka-linux gate`
 cargo *args:
     scripts/linux.sh cargo "$@"

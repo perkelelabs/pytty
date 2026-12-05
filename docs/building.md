@@ -318,6 +318,7 @@ volume is a full build. Remove the volume with `docker volume rm` when the branc
 |---|---|
 | Build the Linux app | `scripts/linux.sh build` |
 | Tests (whole workspace on Linux) + desktop file check | `scripts/linux.sh test` |
+| Tests as a user that is not root (the container runs as root; the program resume tests with reports skip there) | `just linux test-as-user [cargo args]`; without arguments `-p kukka-core --test program_resume` |
 | Headless screenshots | `scripts/linux.sh screenshot [name] [script] [light\|dark]` -> `build/linux/<name>*.png`; presets in `apps/linux/screenshots/` (`tour` is the acceptance run) |
 | Debug log of the app (stderr, [linux.md](linux.md#debug-log)) | `KUKKA_LOG=debug scripts/linux.sh screenshot tour` |
 | Headless screenshots on the GPU of a Linux host | `KUKKA_GPU=1 scripts/linux.sh screenshot tour` |
