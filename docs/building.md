@@ -18,12 +18,13 @@ The `justfile` gives short names to the common commands: `just` lists them. For 
 `just build` and `just test` build and test for the current host, `just linux deb`,
 `just linux rpm` and `just linux flatpak` build an install-tested package into `dist/`
 (`scripts/ci/linux.sh package`), and `just install` installs the app for daily use (macOS:
-`apps/macos/scripts/install.sh`; Linux: the Flatpak, per user). `just install-fast` (Linux)
-installs the Flatpak as `just install` does, but without the Flatpak lint and the install
-test, thus it is faster. On Linux, `just uninstall`
-removes kukka (the Flatpak of the user and the `.deb`) and prints what it keeps: the config,
-the state, the GNOME Shell extension and the GNOME custom shortcut. While kukka runs, or in a
-pane of kukka, it stops with a warning, and `just uninstall force` goes on.
+`apps/macos/scripts/install.sh`; Linux: the Flatpak, per user, then the check
+`just linux flatpak-check`, below). `just install-fast` (Linux) installs the Flatpak as
+`just install` does, but without the Flatpak lint and the install test, thus it is faster.
+It also runs the check. On Linux, `just uninstall` removes kukka (the Flatpak of
+the user and the `.deb`) and prints what it keeps: the config, the state, the GNOME Shell
+extension and the GNOME custom shortcut. While kukka runs, or in a pane of kukka, it stops
+with a warning, and `just uninstall force` goes on.
 `just ext-uninstall [uuid]` removes the GNOME Shell extension of kukka for the user
 (`scripts/gnome-extension-uninstall.sh`): its UUID from `enabled-extensions` and
 `disabled-extensions` of `org.gnome.shell`, then its directory. A run with nothing to remove
@@ -39,7 +40,11 @@ A module without a recipe name runs its `build` recipe: `just windows` is `just 
 To give it an argument, write the recipe name: `just windows build aarch64-pc-windows-msvc`.
 `just --list linux` lists one module. On Linux, `just linux flatpak-status` shows the version
 of the running kukka, and `just linux flatpak-info` shows the version, the Flatpak commit and
-the date of the installed package. The modules need just 1.42.0 or later.
+the date of the installed package. `just linux flatpak-check` compares the running app and
+the pty daemon of the Flatpak with the installed commit. An older app needs a quit and a new
+start. A normal quit keeps an older daemon: only Quit and End Programs replaces it, and that
+ends the programs of all panes. Most changes need only the new start of the app. The check
+always exits with 0 when kukka is installed. The modules need just 1.42.0 or later.
 
 Sections below are filled in as each part lands.
 
