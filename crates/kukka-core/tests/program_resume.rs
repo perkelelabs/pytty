@@ -373,11 +373,10 @@ fn a_pane_gets_a_token_of_its_own_unless_off_or_as_root() {
         launch.run(window, r#"echo "tok""en=[${OSC7577_TOKEN-none}]""#);
         launch.wait_for(window, "token=[");
         let screen = launch.screen(window);
-        let line = screen
-            .lines()
-            .rfind(|line| line.starts_with("token=["))
-            .unwrap();
-        line["token=[".len()..line.len() - 1].to_owned()
+        // dash prints the output on its prompt line when the line is typed before the prompt.
+        let (_, output) = screen.rsplit_once("token=[").unwrap();
+        let (token, _) = output.split_once(']').unwrap();
+        token.to_owned()
     };
     let (first, second) = (token(|_| {}), token(|_| {}));
     if kukka_pty::elevated() {
