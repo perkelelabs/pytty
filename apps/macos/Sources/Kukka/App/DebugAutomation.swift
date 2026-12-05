@@ -56,12 +56,19 @@ import ScreenCaptureKit
 ///   paletteselect:<row> select that row of the palette (0 is the first), as the arrows do
 ///   pathquery:<text>    put the query in the field of the Insert Path list, as typing does
 ///   pathkey:<key>       press a key of the Insert Path list: tab, right, left, up, down,
-///                       enter, escape (or any other key: x), as the panel gets it
+///                       enter, escape, space (or any other key: x), with modifiers as in
+///                       key: (shift+tab), as the panel gets it
 ///   pathrows:<path>     the Insert Path list: "shown true|false pane <pane, - when closed>",
 ///                       "folder <directory>",
 ///                       "query <query>", then "reason <text>", "loading", "failed <text>"
 ///                       or a row per item ("* " before the selected one, a folder with "/"
 ///                       after it, the matched characters in [brackets])
+///   apptype:<text>      like type:, through NSApp.sendEvent to the key window, as the window
+///                       server delivers keys (a keyboard run, FocusPolicy.keyboard)
+///   appkey:<key>        a key as pathkey: names it (escape, shift+tab, cmd+ctrl+i) through
+///                       NSApp.sendEvent: key equivalents and the main menu, then the key window
+///   focus:<path>        "active true|false", "key <class of the key window, none>",
+///                       "responder pane <pane> | <class> | none" (its first responder)
 ///   findregex:<pattern> the same as a regular expression
 ///   settings:<section> open the Settings window at a section; snapshots then capture it
 ///                       (settings:close closes it and snapshots go back to the terminal)
@@ -84,7 +91,9 @@ import ScreenCaptureKit
 ///                       window has a sheet), palette:<text> (a row of the palette or
 ///                       the activity list has a title or subtitle that contains it),
 ///                       nopalette:<text> (no row has), path:<text> (a row of the Insert
-///                       Path list has a name that contains it; path: any row). A script that
+///                       Path list has a name that contains it; path: any row), key:<class>
+///                       (the app is active and its key window is of that class: a keyboard
+///                       run, after smoke.sh activated it). A script that
 ///                       starts with until:
 ///                       starts at once, not after the usual 1 s
 ///   snapshot:<path>     PNG of the key window with its sheet (the app captures its own
@@ -295,6 +304,9 @@ enum DebugAutomation {
             return { windows.attention.smokeLog.filter { $0.contains(text) }.count >= n }
         case "nosheet":
             return { NSApp.windows.allSatisfy { $0.attachedSheet == nil } }
+        case "key":
+            // The window that has the keyboard, by its class (a keyboard run).
+            return { NSApp.isActive && NSApp.keyWindow.map { "\(Swift.type(of: $0))" == value } == true }
         case "palette", "nopalette":
             return {
                 AppDelegate.shared.palette.model.items.contains { $0.title.contains(value) || $0.subtitle.contains(value) }
@@ -425,6 +437,25 @@ enum DebugAutomation {
             }
         case "type":
             type(arg)
+        case "apptype":
+            type(arg, app: true)
+        case "appkey":
+            // As the window server delivers a key to the app: key equivalents (the key window,
+            // the main menu), then the key window.
+            guard let window = NSApp.keyWindow, let down = keyEvent(.keyDown, arg, in: window) else {
+                windows.smokeLog("appkey: \(arg) not sent (no key window or no such key)")
+                break
+            }
+            NSApp.sendEvent(down)
+            // AppKit delivers no key-up while Command is down.
+            if !down.modifierFlags.contains(.command), let up = keyEvent(.keyUp, arg, in: window) { NSApp.sendEvent(up) }
+        case "focus":
+            // Who has the keyboard: the app active or not, the key window, its first responder.
+            let key = NSApp.keyWindow
+            let responder = (key?.firstResponder as? TerminalView).map { "pane \($0.pane)" }
+                ?? key?.firstResponder.map { "\(Swift.type(of: $0))" } ?? "none"
+            let out = "active \(NSApp.isActive)\nkey \(key.map { "\(Swift.type(of: $0))" } ?? "none")\nresponder \(responder)\n"
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
         case "enter":
             type("\n")
         case "escape":
@@ -544,22 +575,11 @@ enum DebugAutomation {
             windows.insertPath?.filter(arg)
         case "pathkey":
             // As a keyboard sends the key; the panel takes the keys of the list before the field.
-            let keys: [String: (UInt16, String)] = [
-                "tab": (UInt16(kVK_Tab), "\t"), "enter": (UInt16(kVK_Return), "\r"), "escape": (UInt16(kVK_Escape), "\u{1b}"),
-                "left": (UInt16(kVK_LeftArrow), "\u{F702}"), "right": (UInt16(kVK_RightArrow), "\u{F703}"),
-                "up": (UInt16(kVK_UpArrow), "\u{F700}"), "down": (UInt16(kVK_DownArrow), "\u{F701}"),
-            ]
             guard let panel = windows.insertPath?.panel, panel.isVisible else {
                 windows.smokeLog("pathkey: no Insert Path list")
                 break
             }
-            let (code, chars) = keys[arg] ?? (keyCodes[arg.first ?? " "] ?? 0, arg)
-            if let event = NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: panel.windowNumber, context: nil, characters: chars, charactersIgnoringModifiers: chars,
-                isARepeat: false, keyCode: code) {
-                panel.sendEvent(event)
-            }
+            if let event = keyEvent(.keyDown, arg, in: panel) { panel.sendEvent(event) }
         case "pathrows":
             let list = windows.insertPath
             var out = "shown \(list?.panel.isVisible == true) pane \(list?.pane.map { "\($0)" } ?? "-")\n"
@@ -962,7 +982,7 @@ enum DebugAutomation {
     private static let observations: Set<String> = [
         "snapshot", "layout", "frames", "screens", "windows", "searches", "notifications", "ax", "findbar",
         "pbdump", "mark", "mem", "stats", "menu", "windowinfo", "options", "problem", "alert", "problems",
-        "chooser", "paletterows", "settingsrows", "pathrows",
+        "chooser", "paletterows", "settingsrows", "pathrows", "focus",
     ]
 
     /// What the next Open panel of the Settings returns instead of showing (`choose:`,
@@ -1020,8 +1040,11 @@ enum DebugAutomation {
         return Int(count)
     }
 
-    private static func type(_ text: String, in panel: NSWindow? = nil) {
-        guard let window = panel ?? targetWindow else { return }
+    /// `app`: through `NSApp.sendEvent` to the key window, as the window server delivers keys.
+    private static func type(_ text: String, in panel: NSWindow? = nil, app: Bool = false) {
+        guard let window = app ? NSApp.keyWindow : panel ?? targetWindow else {
+            return windows.smokeLog("type: no window for \(text)")
+        }
         for ch in text {
             let isReturn = ch == "\n"
             let s = isReturn ? "\r" : String(ch)
@@ -1033,9 +1056,32 @@ enum DebugAutomation {
                     windowNumber: window.windowNumber, context: nil, characters: s,
                     charactersIgnoringModifiers: s, isARepeat: false,
                     keyCode: keyCode) else { continue }
-                window.sendEvent(event)
+                if app { NSApp.sendEvent(event) } else { window.sendEvent(event) }
             }
         }
+    }
+
+    /// Keys by name for `pathkey:` and `appkey:`.
+    private static let namedKeys: [String: (UInt16, String)] = [
+        "tab": (UInt16(kVK_Tab), "\t"), "enter": (UInt16(kVK_Return), "\r"), "escape": (UInt16(kVK_Escape), "\u{1b}"),
+        "space": (UInt16(kVK_Space), " "), "left": (UInt16(kVK_LeftArrow), "\u{F702}"),
+        "right": (UInt16(kVK_RightArrow), "\u{F703}"), "up": (UInt16(kVK_UpArrow), "\u{F700}"),
+        "down": (UInt16(kVK_DownArrow), "\u{F701}"),
+    ]
+
+    /// A key event of a chord (`escape`, `shift+tab`, `cmd+ctrl+i`, `x`) for `window`, as a
+    /// keyboard has it: the characters typed with Shift, and without the modifiers.
+    private static func keyEvent(_ type: NSEvent.EventType, _ chord: String, in window: NSWindow) -> NSEvent? {
+        let parts = chord.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
+        guard let key = parts.last, let named = namedKeys[key]
+            ?? (key.count == 1 ? (key.lowercased().first.flatMap { keyCodes[$0] } ?? 0xFFFF, key) : nil) else { return nil }
+        let (code, chars) = named
+        let names: [String: NSEvent.ModifierFlags] = ["cmd": .command, "shift": .shift, "alt": .option, "ctrl": .control]
+        let flags = parts.dropLast().reduce(into: NSEvent.ModifierFlags()) { $0.formUnion(names[$1] ?? []) }
+        return NSEvent.keyEvent(
+            with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: flags.contains(.shift) ? chars.uppercased() : chars,
+            charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)
     }
 
     private static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }

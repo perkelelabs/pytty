@@ -11,6 +11,13 @@
 //   ui-ax items <popup index>      the items of a pop-up button, separated by commas
 //   ui-ax pick <popup index> <item>    choose an item of a pop-up button
 //   ui-ax toggle <switch index>    AXPress of a switch
+//   ui-ax labels <window title>    another window, by its title (the Insert Path list): role |
+//                                  label for each element that has a label, as VoiceOver names
+//                                  it (AXDescription, else AXTitle), depth first, the window first
+//   ui-ax click <window title> <label> [2]   a click (2: a double click) of the mouse through the
+//                                  window server, in the middle of the first element with that
+//                                  label in that window (a keyboard run: smoke runs' windows
+//                                  ignore the mouse)
 //   ui-ax pages                    one line for each page the window navigates to (a sidebar row
 //                                  or a toolbar item): page | name | reachable, or
 //                                  page | name | hidden | why. Reachable: the item has an
@@ -194,8 +201,51 @@ func pages() -> String {
 }
 
 let argv = CommandLine.arguments.dropFirst().map { $0 }
-guard let verb = argv.first else { fail("usage: ui-ax dump | pages | press|toggle|items <index> | type|set|pick <index> <text>") }
+guard let verb = argv.first else {
+    fail("usage: ui-ax dump | pages | press|toggle|items <index> | type|set|pick <index> <text> | labels <window> | click <window> <label> [2]")
+}
 guard AXIsProcessTrusted() else { fail("not trusted for accessibility (System Settings > Privacy & Security > Accessibility)") }
+
+/// The elements of a window (with the window) that have a label: role | label lines, once they
+/// held still for three fetches in a row (SwiftUI makes its tree when asked first), 10 s max.
+func labels(ofWindow title: String) -> [(element: AXUIElement, line: String)] {
+    func walk(_ element: AXUIElement) -> [(element: AXUIElement, line: String)] {
+        let label = [kAXDescriptionAttribute, kAXTitleAttribute].lazy.map { text(attribute(element, $0)) }.first { !$0.isEmpty }
+        return (label.map { [(element, "\(role(element)) | \($0)")] } ?? []) + children(element).flatMap(walk)
+    }
+    let limit = Date().addingTimeInterval(10)
+    var last: [String] = []
+    var same = 0
+    while Date() < limit {
+        let windows = application().flatMap { attribute($0, kAXWindowsAttribute) as? [AXUIElement] } ?? []
+        let now = windows.first { text(attribute($0, kAXTitleAttribute)) == title }.map(walk) ?? []
+        same = now.map(\.line) == last ? same + 1 : 0
+        last = now.map(\.line)
+        if now.count > 1, same >= 2 { return now }
+        pause(0.05)
+    }
+    fail("no window \(title), or it never held still")
+}
+if verb == "labels", argv.count == 2 {
+    print(labels(ofWindow: argv[1]).map { $0.line + "\n" }.joined(), terminator: "")
+    exit(0)
+}
+if verb == "click", argv.count >= 3 {
+    guard let element = labels(ofWindow: argv[1]).first(where: { $0.line.hasSuffix(" | \(argv[2])") })?.element,
+          let box = frame(element) else { fail("no element \(argv[2]) in \(argv[1])") }
+    let at = CGPoint(x: box.midX, y: box.midY)
+    CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
+    for count in 1...(argv.count > 3 ? 2 : 1) {
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            let event = CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left)
+            event?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
+            event?.post(tap: .cghidEventTap)
+            pause(0.03)
+        }
+    }
+    print("ok")
+    exit(0)
+}
 guard let (page, nodes) = settled(timeout: 10) else { fail("no Settings window, or it never held still") }
 if verb == "dump" {
     print(dump(nodes), terminator: "")

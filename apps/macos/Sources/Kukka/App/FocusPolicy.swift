@@ -13,16 +13,34 @@ enum FocusPolicy {
         #endif
     }()
 
-    /// `.accessory` for smoke runs: no Dock icon, no menu bar, never activated by launch.
+    /// A keyboard run (`KUKKA_SMOKE_KEYBOARD=1`, the check `insert-path-keyboard`): a smoke run
+    /// whose app activates and whose windows take the keyboard as outside smoke runs, so that
+    /// keys go the way the window server sends them. macOS turns down the activation of an app
+    /// started in the background; smoke.sh activates it with `open`. Only in a virtual machine
+    /// (`kern.hv_vmm_present`, as host-gui-guard.sh), where nobody types; elsewhere the
+    /// variable does nothing.
+    static let keyboard: Bool = {
+        guard isSmokeTest, ProcessInfo.processInfo.environment["KUKKA_SMOKE_KEYBOARD"] == "1" else { return false }
+        var present: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        return sysctlbyname("kern.hv_vmm_present", &present, &size, nil, 0) == 0 && present == 1
+    }()
+
+    /// Whether the app activates and its windows take the keyboard: outside smoke runs, and
+    /// in a keyboard run.
+    static var takesFocus: Bool { !isSmokeTest || keyboard }
+
+    /// `.accessory` for smoke runs other than keyboard runs: no Dock icon, no menu bar, never
+    /// activated by launch.
     static var activationPolicy: NSApplication.ActivationPolicy {
-        isSmokeTest ? .accessory : .regular
+        takesFocus ? .regular : .accessory
     }
 
     /// Shows a window; makes it key only outside smoke runs. There the app is never
     /// active, so panels must not hide on deactivation or they would never be seen.
     static func show(_ window: NSWindow) {
         LaunchTrace.mark("window_shown")
-        guard isSmokeTest else { return window.makeKeyAndOrderFront(nil) }
+        guard !takesFocus else { return window.makeKeyAndOrderFront(nil) }
         (window as? NSPanel)?.hidesOnDeactivate = false
         shield(window)
         window.orderFrontRegardless()
@@ -34,13 +52,13 @@ enum FocusPolicy {
     /// popped up over the user's work would activate the app. (Scripted events are sent to
     /// the window directly.)
     static func shield(_ window: NSWindow) {
-        guard isSmokeTest else { return }
+        guard !takesFocus else { return }
         window.level = .floating
         window.ignoresMouseEvents = true
     }
 
     static func activate(_ app: NSRunningApplication? = nil) {
-        guard !isSmokeTest else { return }
+        guard takesFocus else { return }
         if let app { app.activate() } else { NSApp.activate() }
     }
 
@@ -49,7 +67,7 @@ enum FocusPolicy {
     /// that becomes key takes the keyboard (and `NSApp.isActive` turns true) without any
     /// activation notification, so the state is also looked at ten times a second.
     static func guardSmokeTest() {
-        guard isSmokeTest else { return }
+        guard !takesFocus else { return }
         let center = NotificationCenter.default
         center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
             stolen("the app became active")

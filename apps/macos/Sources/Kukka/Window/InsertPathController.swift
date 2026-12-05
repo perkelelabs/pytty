@@ -52,7 +52,7 @@ final class InsertPathController: NSObject, NSWindowDelegate {
     /// Opens at the text cursor of `view`'s pane (`KUKKA_UI_INSERT_PATH`).
     func show(at view: TerminalView) {
         close()
-        guard let parent = view.window, NSApp.isActive || FocusPolicy.isSmokeTest, parent.isVisible,
+        guard let parent = view.window, NSApp.isActive || !FocusPolicy.takesFocus, parent.isVisible,
               !parent.isMiniaturized, !view.isHiddenOrHasHiddenAncestor,
               parent.tabGroup?.selectedWindow.map({ $0 === parent }) ?? true else { return }
         self.view = view
@@ -76,7 +76,7 @@ final class InsertPathController: NSObject, NSWindowDelegate {
         panel.setFrameTopLeftPoint(NSPoint(x: max(screen.minX, min(cursor.minX, screen.maxX - size.width)), y: top))
         // The note lets clicks through to the pane, and VoiceOver reads it as an alert.
         panel.ignoresMouseEvents = model.reason != nil
-        panel.takesKeyboard = model.reason == nil && !FocusPolicy.isSmokeTest
+        panel.takesKeyboard = model.reason == nil && FocusPolicy.takesFocus
         panel.title = model.reason ?? "Insert Path"
         parent.addChildWindow(panel, ordered: .above)
         guard let reason = model.reason else { return FocusPolicy.show(panel) }
