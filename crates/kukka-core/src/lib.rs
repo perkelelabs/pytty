@@ -16,6 +16,7 @@ pub mod import;
 pub mod layout;
 pub mod link_programs;
 pub mod links;
+pub mod menu_bar;
 pub mod palette;
 mod path_kinds;
 mod resume;
