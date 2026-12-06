@@ -193,6 +193,8 @@ section! {
         dim_inactive_panes: f32 = 0.75, "Dim inactive panes", float(0.0, 1.0);
         /// Ask before closing a window with running programs.
         confirm_close: bool = true, "Confirm close";
+        /// Seconds to keep a closed pane, tab or window running so Undo Close can bring it back; 0 turns undo off.
+        undo_close_seconds: u32 = 10, "Undo close timeout (s)", int(0, 3600);
         /// Keep tabs in manual order, or group them by their most urgent pane. Blocked tabs come first, followed by error, done, and the rest. Each group keeps its manual order.
         tab_order: TabOrder = TabOrder::Manual, "Tab order";
         /// Start each new tab split into two panes, focusing the first pane. `off`: a single pane; `right`: two panes side by side; `down`: two panes stacked.

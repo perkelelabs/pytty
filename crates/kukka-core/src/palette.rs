@@ -447,7 +447,7 @@ fn action_category(id: &str) -> &'static str {
         | "pin_pane" => "Pane",
         "new_tab" | "new_tab_at_start" | "close_tab" | "next_tab" | "previous_tab"
         | "select_tab" | "move_tab" => "Tab",
-        "new_window" | "close_window" | "toggle_fullscreen" => "Window",
+        "new_window" | "close_window" | "undo_close" | "toggle_fullscreen" => "Window",
         "increase_font_size" | "decrease_font_size" | "reset_font_size" | "toggle_timestamps" => {
             "View"
         }

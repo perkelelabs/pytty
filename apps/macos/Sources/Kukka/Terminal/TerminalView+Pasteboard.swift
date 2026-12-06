@@ -27,6 +27,7 @@ extension TerminalView {
     @IBAction func copy(_ sender: Any?) { core.perform("copy", pane: pane) }
     @IBAction func paste(_ sender: Any?) { core.perform("paste", pane: pane) }
     @IBAction override func selectAll(_ sender: Any?) { core.perform("select_all", pane: pane) }
+    @IBAction func undo(_ sender: Any?) { core.perform("undo_close", pane: pane) }
 
     /// Pastes untrusted text (clipboard, drop, Services), asking first when the core says
     /// it could run commands.
@@ -138,6 +139,7 @@ extension TerminalView: NSMenuItemValidation {
         case #selector(copy(_:)): id = "copy"
         case #selector(paste(_:)): id = "paste"
         case #selector(selectAll(_:)): id = "select_all"
+        case #selector(undo(_:)): id = "undo_close"
         case #selector(useSelectionForFind(_:)): return core.hasSelection(pane)
         default: return true
         }

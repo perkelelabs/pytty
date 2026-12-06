@@ -689,6 +689,7 @@ STEPS
 check main programs-outlive-app
 check_programs_outlive_app() {
   rm -rf "$KUKKA_STATE_DIR"
+  printf '[window]\nundo_close_seconds = 0\n' > "$KUKKA_CONFIG"
   daemons() { pgrep -f "kukka-ptyd --ptyd --socket $KUKKA_STATE_DIR/" || true; }
   # The waits after typed lines: their output holds no text that the typed line does not
   # (the pids aside), or there is none (sleep), so nothing on the screen marks the moment.
@@ -750,6 +751,7 @@ STEPS
   done
   if kill -0 "$shell" 2>/dev/null; then fail "processes: the shell ($shell) outlived quit"; fi
   [[ -z $(daemons) ]] || fail "processes: a pty daemon was left behind: $(daemons | tr '\n' ' ')"
+  : > "$KUKKA_CONFIG"
   echo "checks: programs outlive the app ok (shell $shell)"
 }
 

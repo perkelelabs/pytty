@@ -90,6 +90,7 @@ offers Open Configuration.
 | `blur` | bool | `false` | Blur what shows through a translucent background (where the platform can). |
 | `dim_inactive_panes` | number, 0 to 1 | `0.75` | Dim split panes other than the tab's focused one: a veil of the background colour at this opacity; 0.0 is off. |
 | `confirm_close` | bool | `true` | Ask before closing a window with running programs. |
+| `undo_close_seconds` | integer, 0 to 3600 | `10` | Seconds to keep a closed pane, tab or window running so Undo Close can bring it back; 0 turns undo off. |
 | `tab_order` | `manual`, `attention` | `"manual"` | Keep tabs in manual order, or group them by their most urgent pane. Blocked tabs come first, followed by error, done, and the rest. Each group keeps its manual order. |
 | `new_tab_split` | `off`, `right`, `down` | `"off"` | Start each new tab split into two panes, focusing the first pane. `off`: a single pane; `right`: two panes side by side; `down`: two panes stacked. |
 | `new_tab_split_ratio` | number, 0.1 to 0.9 | `0.6` | Share of the tab given to the first pane when `new_tab_split` is enabled (0.6 is 60/40). |

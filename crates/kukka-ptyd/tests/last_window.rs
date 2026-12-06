@@ -20,7 +20,10 @@ use support::{PTYD, alive, wait_until};
 const ENDS_WITH_LAST_WINDOW: bool = !cfg!(target_os = "macos");
 
 fn launch(state: &Path) -> Workspace {
-    let (mut ws, _) = Workspace::new(Config::default(), Arc::new(|_| {}));
+    let mut config = Config::default();
+    // This test verifies immediate close with a no-op notifier (does not drive undo expiry).
+    config.window.undo_close_seconds = 0;
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_| {}));
     ws.enable_process_daemon_in(PTYD, state.to_owned());
     ws
 }

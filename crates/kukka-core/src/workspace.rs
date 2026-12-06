@@ -19,6 +19,7 @@ mod processes;
 mod program_resume;
 mod restore;
 mod tmux;
+mod undo;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -318,6 +319,8 @@ pub enum Unavailable {
     NoFolder,
     /// Insert Path: the shell runs on another machine.
     RemoteFolder,
+    /// Undo Close: no recently closed pane, tab or window is waiting.
+    NothingToUndo,
     /// The pane has no terminal, or the action never runs (`unbind`).
     NotNow,
 }
@@ -347,6 +350,7 @@ impl fmt::Display for Unavailable {
             Self::TmuxPane => "Not for a tmux pane",
             Self::NoFolder => "Needs the folder of the shell",
             Self::RemoteFolder => "Needs a shell on this machine",
+            Self::NothingToUndo => "Nothing recently closed",
             Self::NotNow => "Not available now",
         };
         f.write_str(text)
@@ -500,6 +504,10 @@ pub struct Workspace {
     /// Set whenever saved session state changes; drained once at the end of `poll_events`
     /// so bursts and mid-mutation states never trigger redundant layout walks.
     checkpoint_dirty: bool,
+    /// Recently closed panes, tabs and windows kept alive until `[window] undo_close_seconds`.
+    undo: undo::UndoClose,
+    #[cfg(test)]
+    undo_timeout_override: Option<std::time::Duration>,
 }
 
 /// How a new pane's terminal starts.
@@ -569,6 +577,9 @@ impl Workspace {
             screens: Vec::new(),
             checkpoint: restore::Checkpointer::default(),
             checkpoint_dirty: false,
+            undo: undo::UndoClose::default(),
+            #[cfg(test)]
+            undo_timeout_override: None,
         };
         workspace.set_reported_warnings(&warnings);
         workspace.check_commands();
@@ -2185,24 +2196,34 @@ impl Workspace {
         if self.close_tmux(action, target) {
             return;
         }
+        let undo_timeout = self.undo_timeout();
         let window = self.window_of(target);
         match action {
-            Action::ClosePane => self.close_pane(target),
-            Action::CloseTab => {
-                let panes = window
-                    .and_then(|window| self.window(window))
-                    .and_then(|w| {
-                        let index = w.layout.tab_showing(target)?;
-                        Some(w.layout.tabs()[index].panes())
-                    })
-                    .unwrap_or_default();
-                for pane in panes {
-                    self.close_pane(pane);
+            Action::ClosePane => match undo_timeout {
+                Some(timeout) => self.close_pane_undoable(target, timeout),
+                None => self.close_pane(target),
+            },
+            Action::CloseTab => match undo_timeout {
+                Some(timeout) => self.close_tab_undoable(target, timeout),
+                None => {
+                    let panes = window
+                        .and_then(|window| self.window(window))
+                        .and_then(|w| {
+                            let index = w.layout.tab_showing(target)?;
+                            Some(w.layout.tabs()[index].panes())
+                        })
+                        .unwrap_or_default();
+                    for pane in panes {
+                        self.close_pane(pane);
+                    }
                 }
-            }
+            },
             Action::CloseWindow => {
                 if let Some(window) = window {
-                    self.close_window(window);
+                    match undo_timeout {
+                        Some(timeout) => self.close_window_undoable(window, timeout),
+                        None => self.close_window(window),
+                    }
                 }
             }
             Action::Quit | Action::QuitAndEndPrograms => {
@@ -2360,6 +2381,10 @@ impl Workspace {
             | Action::BroadcastPane
             | Action::BroadcastSource
             | Action::BroadcastOff => self.broadcast_action_state(action, target),
+            Action::UndoClose => (
+                need(self.can_undo_close(), Unavailable::NothingToUndo),
+                false,
+            ),
             Action::Unbind => (Some(Unavailable::NotNow), false),
             _ => (has_session, false),
         }
@@ -2387,6 +2412,9 @@ impl Workspace {
         target: PaneId,
         spawn: &SpawnOptions,
     ) -> Result<bool> {
+        if action == Action::UndoClose {
+            return Ok(self.undo_close());
+        }
         let Some(window) = self.window_of(target) else {
             return Ok(false);
         };
@@ -2425,6 +2453,7 @@ impl Workspace {
                     self.close(action, target);
                 }
             }
+            Action::UndoClose => unreachable!("handled before target lookup"),
             Action::FocusPane(dir) => {
                 return Ok(self.change_tab(target, |layout, tab| layout.focus_direction(tab, dir)));
             }
@@ -2640,6 +2669,7 @@ impl Workspace {
     /// notification.
     pub fn poll_events(&mut self) -> Vec<WorkspaceEvent> {
         self.notify_pending.store(false, Ordering::Release);
+        self.reap_expired_undo();
         let reloaded = self.reloaded.lock().take();
         if let Some(result) = reloaded {
             self.apply_config(result);
@@ -3205,6 +3235,7 @@ impl Workspace {
                 }
                 self.follow_hotkey_profile(old.hotkey.profile.as_deref());
                 self.bindings = self.config.keybindings(self.platform).0;
+                self.clamp_undo_timeout();
                 self.check_commands();
                 let warnings = self.config_warnings();
                 self.auto_profiles.retain_existing(&self.config);
@@ -3342,6 +3373,7 @@ impl Drop for Workspace {
     fn drop(&mut self) {
         // Hang up every child and stop notifications, even for sessions a render thread
         // still holds.
+        self.undo.close_all();
         for pane in self.panes.values() {
             pane.session.close();
         }

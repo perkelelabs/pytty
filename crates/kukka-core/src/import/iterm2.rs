@@ -511,6 +511,9 @@ impl Import {
             // iTerm2 asks when quitting; kukka asks when closing windows with programs running.
             self.set(None, "window.confirm_close", prompt);
         }
+        if let Some(seconds) = integer(globals, "UndoTimeout").filter(|&n| n >= 0) {
+            self.set(None, "window.undo_close_seconds", seconds.min(3600));
+        }
         if boolean(globals, "Hotkey") == Some(true) {
             self.skip(
                 None,

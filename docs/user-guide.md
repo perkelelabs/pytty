@@ -138,6 +138,7 @@ Cmd+9 and Alt+9 select the last tab.
 | Close Pane | `⌘W` | `Ctrl+Shift+W` | `Ctrl+Shift+W` |
 | Close Tab | `⇧⌘W` | - | - |
 | Close Window | `⌥⌘W` | `Ctrl+Shift+Q` | `Ctrl+Shift+Q` |
+| Undo Close | `⌘Z` | `Ctrl+Alt+Shift+Z` | `Ctrl+Alt+Shift+Z` |
 | Next Tab | `⇧⌘]`, `⌘→` | `Ctrl+Page Down`, `Ctrl+Tab` | `Alt+Super+Right`, `Ctrl+Page Down`, `Ctrl+Tab` |
 | Previous Tab | `⇧⌘[`, `⌘←` | `Ctrl+Page Up`, `Ctrl+Shift+Tab` | `Alt+Super+Left`, `Ctrl+Page Up`, `Ctrl+Shift+Tab` |
 | Move Tab Left | - | `Ctrl+Shift+Page Up` | `Ctrl+Shift+Page Up` |

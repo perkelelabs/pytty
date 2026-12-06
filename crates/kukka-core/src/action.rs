@@ -52,6 +52,8 @@ pub enum Action {
     ClosePane,
     CloseTab,
     CloseWindow,
+    /// Reopen the most recently closed pane, tab or window while its undo timeout lasts.
+    UndoClose,
     /// Split the focused pane; the new pane goes in this direction.
     Split(Direction),
     FocusPane(Direction),
@@ -165,6 +167,7 @@ impl Action {
         ("close_pane", Action::ClosePane, "Close Pane"),
         ("close_tab", Action::CloseTab, "Close Tab"),
         ("close_window", Action::CloseWindow, "Close Window"),
+        ("undo_close", Action::UndoClose, "Undo Close"),
         ("focus_next_pane", Action::FocusNextPane, "Next Pane"),
         (
             "focus_previous_pane",
@@ -342,6 +345,7 @@ impl Action {
             Action::ClosePane,
             Action::CloseTab,
             Action::CloseWindow,
+            Action::UndoClose,
             Action::NextTab,
             Action::PreviousTab,
             Action::MoveTab(-1),
@@ -928,6 +932,7 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+w", Action::ClosePane),
     ("cmd+shift+w", Action::CloseTab),
     ("cmd+alt+w", Action::CloseWindow),
+    ("cmd+z", Action::UndoClose),
     ("cmd+d", Action::Split(Direction::Right)),
     ("cmd+shift+d", Action::Split(Direction::Down)),
     ("cmd+alt+left", Action::FocusPane(Direction::Left)),
@@ -1014,6 +1019,7 @@ const PC_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+shift+t", Action::NewTab),
     ("ctrl+shift+w", Action::ClosePane),
     ("ctrl+shift+q", Action::CloseWindow),
+    ("ctrl+shift+alt+z", Action::UndoClose),
     ("ctrl+shift+o", Action::Split(Direction::Right)),
     ("ctrl+shift+e", Action::Split(Direction::Down)),
     ("ctrl+alt+left", Action::FocusPane(Direction::Left)),

@@ -52,6 +52,7 @@ enum MainMenu {
             action("close_pane"),
             action("close_tab"),
             action("close_window"),
+            action("undo_close"),
             .separator(),
             action("reset_terminal"),
         ]))

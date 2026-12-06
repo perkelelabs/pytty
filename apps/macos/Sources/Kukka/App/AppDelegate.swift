@@ -215,6 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @IBAction func performCoreAction(_ sender: Any?) {
         switch (sender as? NSMenuItem)?.representedObject as? String {
         case "new_window", "new_tab": newWindow()
+        case "undo_close": core.perform("undo_close", pane: nil)
         case "open_config": openConfigFile()
         case "preferences": settings.show()
         case "show_shortcuts": show(KUKKA_UI_SHORTCUTS)
@@ -349,6 +350,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.orderFrontStandardAboutPanel(options: [.applicationVersion: Core.version, .version: ""])
     }
 
+    @IBAction func undo(_ sender: Any?) {
+        core.perform("undo_close", pane: nil)
+    }
+
     @IBAction func toggleSecureKeyboardEntry(_ sender: Any?) {
         SecureInput.shared.isRequested.toggle()
     }
@@ -360,9 +365,12 @@ extension AppDelegate: NSMenuItemValidation {
         case #selector(toggleSecureKeyboardEntry(_:)):
             item.state = SecureInput.shared.isRequested ? .on : .off
             return true
+        case #selector(undo(_:)):
+            return core.actionState("undo_close", pane: nil).enabled
         case #selector(performCoreAction(_:)):
             let id = item.representedObject as? String ?? ""
             if id == "import_settings" { return Core.iTerm2Available }
+            if id == "undo_close" { return core.actionState("undo_close", pane: nil).enabled }
             return ["new_window", "new_tab", "open_config", "preferences", "show_shortcuts", "show_activity", "quit",
                     "quit_and_end_programs"].contains(id)
         default:

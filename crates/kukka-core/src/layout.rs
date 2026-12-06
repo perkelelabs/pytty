@@ -85,6 +85,36 @@ impl Axis {
     }
 }
 
+/// Where a closed pane sat inside a split tree, so Undo Close can put it back in the same
+/// split with the same ratio.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SplitAnchor {
+    pub split_id: SplitId,
+    pub axis: Axis,
+    pub ratio: f32,
+    pub was_first: bool,
+    pub sibling_split: Option<SplitId>,
+    pub sibling_panes: Vec<PaneId>,
+}
+
+/// Saved dock metadata when closing the last tab promoted the pinned group into a tab.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PromotedPinned {
+    pub tab: TabId,
+    pub split: SplitId,
+    pub edge: Direction,
+    pub share: f32,
+}
+
+/// What closing a pinned pane removed from the window's dock.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ClosedPinned {
+    /// One member of a split dock; the rest stay pinned.
+    Split(SplitAnchor),
+    /// The only pinned pane; the dock disappeared.
+    WholeDock(Pinned),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Node {
     Pane(PaneId),
@@ -414,6 +444,143 @@ impl Node {
         Some(Closed::Pane { focus: *focused })
     }
 
+    /// Where `target` sits in this tree: its parent split and sibling, for Undo Close.
+    pub(crate) fn split_anchor(&self, target: PaneId) -> Option<SplitAnchor> {
+        let Node::Split {
+            id,
+            axis,
+            ratio,
+            first,
+            second,
+        } = self
+        else {
+            return None;
+        };
+        let make = |was_first: bool, sibling: &Node| {
+            let sibling_split = match sibling {
+                Node::Split { id, .. } => Some(*id),
+                Node::Pane(_) => None,
+            };
+            let mut sibling_panes = Vec::new();
+            sibling.panes(&mut sibling_panes);
+            SplitAnchor {
+                split_id: *id,
+                axis: *axis,
+                ratio: *ratio,
+                was_first,
+                sibling_split,
+                sibling_panes,
+            }
+        };
+        if matches!(&**first, Node::Pane(p) if *p == target) {
+            return Some(make(true, second));
+        }
+        if matches!(&**second, Node::Pane(p) if *p == target) {
+            return Some(make(false, first));
+        }
+        first
+            .split_anchor(target)
+            .or_else(|| second.split_anchor(target))
+    }
+
+    /// Re-insert `pane` using a previously recorded [`SplitAnchor`]: next to its original
+    /// sibling split when it still exists, else next to the lowest common ancestor of its
+    /// surviving sibling panes, else beside the root.
+    pub(crate) fn restore_pane(&mut self, pane: PaneId, anchor: &SplitAnchor) {
+        let split_id = if self.has_split(anchor.split_id) {
+            SplitId::new()
+        } else {
+            anchor.split_id
+        };
+        let wrap = |node: Node| {
+            let (first, second) = if anchor.was_first {
+                (Node::Pane(pane), node)
+            } else {
+                (node, Node::Pane(pane))
+            };
+            Node::Split {
+                id: split_id,
+                axis: anchor.axis,
+                ratio: clamp_ratio(anchor.ratio),
+                first: Box::new(first),
+                second: Box::new(second),
+            }
+        };
+        if let Some(sid) = anchor.sibling_split
+            && self.replace_split(sid, &mut |node| wrap(node))
+        {
+            return;
+        }
+        let surviving = self.count_in(&anchor.sibling_panes);
+        if surviving > 0 && self.wrap_lca(&anchor.sibling_panes, surviving, &mut |node| wrap(node))
+        {
+            return;
+        }
+        let root = std::mem::replace(self, Node::Pane(pane));
+        *self = wrap(root);
+    }
+
+    /// Replace the split with `target` id with `make(split)`.
+    fn replace_split(&mut self, target: SplitId, make: &mut dyn FnMut(Node) -> Node) -> bool {
+        match self {
+            Node::Pane(_) => false,
+            Node::Split { id, .. } if *id == target => {
+                let node = std::mem::replace(self, Node::Pane(PaneId::from_raw(0)));
+                *self = make(node);
+                true
+            }
+            Node::Split { first, second, .. } => {
+                first.replace_split(target, make) || second.replace_split(target, make)
+            }
+        }
+    }
+
+    /// How many panes from `targets` appear in this subtree.
+    fn count_in(&self, targets: &[PaneId]) -> usize {
+        match self {
+            Node::Pane(id) => usize::from(targets.contains(id)),
+            Node::Split { first, second, .. } => first.count_in(targets) + second.count_in(targets),
+        }
+    }
+
+    /// Wrap the lowest common ancestor containing all `total` surviving panes of `targets`.
+    fn wrap_lca(
+        &mut self,
+        targets: &[PaneId],
+        total: usize,
+        make: &mut dyn FnMut(Node) -> Node,
+    ) -> bool {
+        match self {
+            Node::Pane(id) => {
+                let id = *id;
+                if total == 1 && targets.contains(&id) {
+                    let leaf = std::mem::replace(self, Node::Pane(id));
+                    *self = make(leaf);
+                    true
+                } else {
+                    false
+                }
+            }
+            Node::Split { first, second, .. } => {
+                let left = first.count_in(targets);
+                if left == total {
+                    return first.wrap_lca(targets, total, make);
+                }
+                let right = second.count_in(targets);
+                if right == total {
+                    return second.wrap_lca(targets, total, make);
+                }
+                if left + right == total {
+                    let node = std::mem::replace(self, Node::Pane(PaneId::from_raw(0)));
+                    *self = make(node);
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+    }
+
     /// Replace the leaf `target` with `make(leaf)`. Returns whether it was found.
     fn replace_leaf(&mut self, target: PaneId, make: &mut dyn FnMut(Node) -> Node) -> bool {
         match self {
@@ -724,6 +891,27 @@ impl Tab {
         let closed = self.root.close(pane, &mut self.focused)?;
         self.zoomed = false;
         Some(closed)
+    }
+
+    /// Like [`Tab::close`], also recording the split anchor and zoom state for Undo Close.
+    pub(crate) fn close_with_anchor(
+        &mut self,
+        pane: PaneId,
+    ) -> Option<(Closed, Option<SplitAnchor>, bool)> {
+        if !self.contains(pane) {
+            return None;
+        }
+        let anchor = self.root.split_anchor(pane);
+        let was_zoomed = self.zoomed && self.focused == pane;
+        let closed = self.close(pane)?;
+        Some((closed, anchor, was_zoomed))
+    }
+
+    /// Restore a previously closed split pane into this tab and focus it.
+    pub(crate) fn restore_pane(&mut self, pane: PaneId, anchor: &SplitAnchor, was_zoomed: bool) {
+        self.root.restore_pane(pane, anchor);
+        self.focused = pane;
+        self.zoomed = was_zoomed && self.is_split();
     }
 
     pub fn focus(&mut self, pane: PaneId) -> bool {
@@ -1432,6 +1620,15 @@ impl WindowLayout {
     /// last tab, the pinned pane (if any) becomes the window's tab instead of closing with
     /// it.
     pub fn take_tab(&mut self, index: usize) -> Option<Tab> {
+        self.take_tab_for_undo(index).map(|(tab, _)| tab)
+    }
+
+    /// Like [`WindowLayout::take_tab`], also returning dock metadata if taking the last tab
+    /// promoted the pinned group into a regular tab.
+    pub(crate) fn take_tab_for_undo(
+        &mut self,
+        index: usize,
+    ) -> Option<(Tab, Option<PromotedPinned>)> {
         if index >= self.tabs.len() {
             return None;
         }
@@ -1439,13 +1636,86 @@ impl WindowLayout {
         if self.active > index || self.active == self.tabs.len() {
             self.active = self.active.saturating_sub(1);
         }
+        let mut promoted = None;
         if self.tabs.is_empty()
             && let Some(pinned) = self.pinned.take()
         {
-            self.tabs
-                .push(Tab::from_root(pinned.root, Some(pinned.selected), false));
+            let promoted_tab = Tab::from_root(pinned.root, Some(pinned.selected), false);
+            promoted = Some(PromotedPinned {
+                tab: promoted_tab.id(),
+                split: pinned.split,
+                edge: pinned.edge,
+                share: pinned.share,
+            });
+            self.tabs.push(promoted_tab);
         }
-        Some(tab)
+        Some((tab, promoted))
+    }
+
+    /// Re-insert a tab taken with [`WindowLayout::take_tab_for_undo`], demoting a promoted
+    /// pinned group back to the dock if it is still the window's only tab.
+    pub(crate) fn restore_tab_with_pinned(
+        &mut self,
+        index: usize,
+        tab: Tab,
+        promoted: Option<PromotedPinned>,
+    ) -> usize {
+        if let Some(meta) = promoted
+            && self.pinned.is_none()
+            && self.tabs.len() == 1
+            && self.tabs[0].id() == meta.tab
+        {
+            let dock_tab = self.tabs.remove(0);
+            self.pinned = Some(Pinned {
+                root: dock_tab.root,
+                selected: dock_tab.focused,
+                split: meta.split,
+                edge: meta.edge,
+                share: meta.share,
+                focused: false,
+            });
+        }
+        self.insert_tab(index, tab)
+    }
+
+    /// Close a pane inside the pinned dock, returning what was removed for Undo Close.
+    pub(crate) fn close_pinned_pane_with_anchor(&mut self, pane: PaneId) -> Option<ClosedPinned> {
+        let group = self.pinned.as_mut()?;
+        if !group.root.contains(pane) {
+            return None;
+        }
+        if let Some(anchor) = group.root.split_anchor(pane) {
+            group.root.close(pane, &mut group.selected)?;
+            Some(ClosedPinned::Split(anchor))
+        } else {
+            let dock = self.pinned.take()?;
+            Some(ClosedPinned::WholeDock(dock))
+        }
+    }
+
+    /// Restore a pinned pane closed with [`WindowLayout::close_pinned_pane_with_anchor`].
+    /// Returns `false` if the dock state changed incompatibly (e.g. another dock was pinned).
+    pub(crate) fn restore_pinned_pane(&mut self, pane: PaneId, closed: ClosedPinned) -> bool {
+        match closed {
+            ClosedPinned::WholeDock(mut dock) => {
+                if self.pinned.is_some() {
+                    return false;
+                }
+                dock.selected = pane;
+                dock.focused = true;
+                self.pinned = Some(dock);
+                true
+            }
+            ClosedPinned::Split(anchor) => {
+                let Some(group) = &mut self.pinned else {
+                    return false;
+                };
+                group.root.restore_pane(pane, &anchor);
+                group.selected = pane;
+                group.focused = true;
+                true
+            }
+        }
     }
 
     /// Insert a tab at `index` (clamped to the end) and select it.
@@ -2061,5 +2331,88 @@ mod tests {
         // Closing the pinned pane just closes it.
         assert_eq!(layout.close_pane(a), Some(layout.active_tab().focused()));
         assert!(layout.pinned().is_none());
+    }
+
+    #[test]
+    fn split_anchor_restores_nested_splits_and_ratios() {
+        let [a, b, c] = [PaneId::new(), PaneId::new(), PaneId::new()];
+        let mut tab = Tab::new(a);
+        assert!(tab.split(a, Direction::Right, c));
+        assert!(tab.split(a, Direction::Down, b));
+        // Root: Split(H, Split(V, A, B), C). Adjust ratios so we verify exact restoration.
+        let root_split = match tab.root() {
+            Node::Split { id, .. } => *id,
+            _ => panic!("expected split"),
+        };
+        assert!(tab.set_ratio(root_split, 0.35));
+        let original = tab.root().clone();
+
+        // Close C, then close B, leaving only A.
+        let (Closed::Pane { .. }, Some(anchor_c), false) = tab.close_with_anchor(c).unwrap() else {
+            panic!("expected split pane close for c");
+        };
+        let (Closed::Pane { .. }, Some(anchor_b), false) = tab.close_with_anchor(b).unwrap() else {
+            panic!("expected split pane close for b");
+        };
+        assert_eq!(tab.panes(), vec![a]);
+
+        // Undo in LIFO order: B then C restores the exact original tree!
+        tab.restore_pane(b, &anchor_b, false);
+        tab.restore_pane(c, &anchor_c, false);
+        assert_eq!(tab.root(), &original);
+        assert_eq!(tab.focused(), c);
+
+        // Also works if B was gone before C is undone (C falls back to surviving sibling A).
+        let (_, anchor_c2, _) = tab.close_with_anchor(c).unwrap();
+        let anchor_c2 = anchor_c2.unwrap();
+        tab.close(b).unwrap();
+        assert_eq!(tab.panes(), vec![a]);
+        tab.restore_pane(c, &anchor_c2, false);
+        assert_eq!(tab.panes(), vec![a, c]);
+        assert_eq!(tab.focused(), c);
+    }
+
+    #[test]
+    fn take_and_restore_tab_with_promoted_pinned_dock() {
+        let [a, b] = [PaneId::new(), PaneId::new()];
+        let mut layout = WindowLayout::new(a);
+        assert!(layout.pin(a, Some(b)));
+        let orig_edge = layout.pinned().unwrap().edge;
+        let orig_share = layout.pinned().unwrap().share;
+
+        // Taking the only tab promotes the pinned pane to a regular tab.
+        let (tab, promoted) = layout.take_tab_for_undo(0).unwrap();
+        assert!(promoted.is_some());
+        assert!(layout.pinned().is_none());
+        assert_eq!(layout.tabs().len(), 1);
+        assert_eq!(layout.tabs()[0].panes(), vec![a]);
+
+        // Restoring the tab demotes the promoted tab back into the dock.
+        layout.restore_tab_with_pinned(0, tab, promoted);
+        assert_eq!(layout.tabs().len(), 1);
+        assert_eq!(layout.tabs()[0].panes(), vec![b]);
+        let pinned = layout.pinned().expect("dock restored");
+        assert_eq!(pinned.panes(), vec![a]);
+        assert_eq!(pinned.edge, orig_edge);
+        assert_eq!(pinned.share, orig_share);
+    }
+
+    #[test]
+    fn close_and_restore_pinned_panes() {
+        let [a, b, c] = [PaneId::new(), PaneId::new(), PaneId::new()];
+        let mut layout = WindowLayout::new(a);
+        assert!(layout.pin(a, Some(b)));
+        assert!(layout.split(a, Direction::Right, c));
+        assert_eq!(layout.pinned().unwrap().panes(), vec![a, c]);
+
+        let closed_c = layout.close_pinned_pane_with_anchor(c).unwrap();
+        assert_eq!(layout.pinned().unwrap().panes(), vec![a]);
+        let closed_a = layout.close_pinned_pane_with_anchor(a).unwrap();
+        assert!(layout.pinned().is_none());
+
+        assert!(layout.restore_pinned_pane(a, closed_a));
+        assert!(layout.restore_pinned_pane(c, closed_c));
+        assert_eq!(layout.pinned().unwrap().panes(), vec![a, c]);
+        assert_eq!(layout.focused(), c);
     }
 }

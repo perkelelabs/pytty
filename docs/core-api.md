@@ -70,6 +70,7 @@ Rules:
 | `set_split_ratio(split, ratio)` | Divider drag. `DividerRect::ratio_at(x, y)` converts a pointer position. Clamped to 0.05..0.95. |
 | `set_window_focused(window, focused)` | Forward native window focus (focus reports, hollow cursor). |
 | `close_pane(pane)`, `close_window(window)` | Close and hang up; emptied tabs and windows close too (`WindowClosed`). These never ask; the `close_*` actions and `quit` do (below). |
+| `undo_close() -> bool`, `can_undo_close() -> bool` | Reopen the most recently closed pane, tab or window from `close_pane`, `close_tab` or `close_window` while `[window] undo_close_seconds` (default 10 s, 0 disables) has not elapsed, keeping its live session, scrollback and split position. Expired entries are reaped in `poll_events` (woken by a background timer thread, ADR 0019). |
 | `close_request(id) -> Option<&CloseRequest { action, pane, busy }>`, `confirm_close(id, proceed)` | With `window.confirm_close` (default on), `close_pane`, `close_tab`, `close_window` and `quit` on panes where programs still run (`busy_panes`) emit `Ui { window, ui: AppUi::ConfirmClose(id) }` instead of closing. Ask ("2 programs are still running": name them with each busy pane's `foreground_process()`), then answer once with `confirm_close(id, true)` to close (a confirmed `quit` emits `Quit`, which needs no more asking) or `false` to keep everything. Unanswered requests beyond 16 are forgotten. |
 | `busy_panes(PaneScope::All / Window(id) / Tab(id)) -> Vec<PaneId>` | Panes where a program other than the shell runs ("2 programs are still running" before closing a window, a tab or quitting). |
 | `set_appearance(Appearance::Light/Dark)` | Report the system appearance (at start and on change); panes switch between `theme.dark` and `theme.light` live. |
@@ -283,6 +284,7 @@ for example "Needs two or more panes".
 | `new_tab_at_start` | New Tab at Start | Like `new_tab`, but the tab goes first (macOS `cmd+shift+t`; tmux: `new-window -b -t :^`) |
 | `split:right` `split:down` `split:left` `split:up` | Split Right... | `LayoutChanged`; new pane gets focus |
 | `close_pane` `close_tab` `close_window` | Close Pane... | `LayoutChanged` / `WindowClosed`; asks first (`Ui { ui: AppUi::ConfirmClose(id) }`) when programs would end |
+| `undo_close` | Undo Close | Reopen the last closed pane, tab or window within `window.undo_close_seconds` (`LayoutChanged` / `WindowOpened` + `ActivateWindow`); works even with no open pane (`PaneId(0)`). `cmd+z` on macOS, `ctrl+shift+alt+z` elsewhere |
 | `next_tab` `previous_tab` `move_tab:-1` `move_tab:1` | Next Tab... | `LayoutChanged` |
 | `select_tab:1`...`select_tab:9`, `select_tab:0` (last) | Select Tab N | `LayoutChanged` |
 | `focus_pane:left/right/up/down` `focus_next_pane` `focus_previous_pane` | Focus Pane Left... | `LayoutChanged` |

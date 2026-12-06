@@ -30,6 +30,7 @@
 # blur = false                # blur behind a translucent background
 # dim_inactive_panes = 0.75   # dim unfocused split panes; 0.0 is off
 # confirm_close = true
+# undo_close_seconds = 10     # seconds to keep a closed pane, tab or window for Undo Close; 0 is off
 # tab_order = "manual"        # attention puts blocked, error and done tabs first, in that order
 # new_tab_split = "off"       # split each new tab into two panes: off | right | down
 # new_tab_split_ratio = 0.6   # first pane's share when new_tab_split is enabled (0.1 to 0.9)
@@ -188,7 +189,7 @@
 # Layered over the platform defaults (Cmd on macOS, Ctrl+Shift elsewhere).
 # "cmd+alt+t" = "new_tab"
 # "cmd+k" = "unbind"
-# Actions: new_window new_tab new_tab_at_start close_pane close_tab close_window split:right split:down
+# Actions: new_window new_tab new_tab_at_start close_pane close_tab close_window undo_close split:right split:down
 #   split:left split:up focus_pane:left|right|up|down focus_next_pane focus_previous_pane
 #   resize_pane:left|right|up|down equalize_panes toggle_zoom pin_pane next_tab previous_tab
 #   select_tab:N (0 = last) move_tab:N copy copy_last_command paste paste_selection select_all

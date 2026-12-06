@@ -95,6 +95,7 @@ pub const MENU_BAR: &[Menu] = &[
                 action("close_pane"),
                 action("close_tab"),
                 action("close_window"),
+                action("undo_close"),
             ],
             &[action("reset_terminal")],
             &[action("import_settings")],

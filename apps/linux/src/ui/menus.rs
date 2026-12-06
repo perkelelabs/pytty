@@ -39,6 +39,7 @@ pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
             "new_tab",
             "new_tab_at_start",
             "close_tab",
+            "undo_close",
             "next_tab",
             "previous_tab",
             "move_tab:",
@@ -475,7 +476,7 @@ pub fn tab_context() -> gio::Menu {
             ],
             "win.tab-do",
         ),
-        section(&[Core("close_tab")], "win.tab-do"),
+        section(&[Core("close_tab"), Core("undo_close")], "win.tab-do"),
     ])
 }
 
@@ -520,6 +521,7 @@ mod tests {
             "show_activity",
             "paste_escaped",
             "insert_path",
+            "undo_close",
             "quit",
             "quit_and_end_programs",
         ];
