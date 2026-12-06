@@ -7,8 +7,12 @@ use kukka_text::CellMetrics;
 use crate::backend::{ImageDraw, ImageLayer, Quad, quad_kind};
 use crate::grid::{solid, unit_to_u8};
 
-/// Stripes over a pane getting broadcast input (iTerm2 stripes those red).
-const BROADCAST: (Rgb, u8) = (Rgb::new(0xff, 0x30, 0x30), 0x18);
+/// Stripes over a pane getting broadcast input (iTerm2 stripes those red). Fills blend in
+/// linear light, so dark backgrounds need a much smaller alpha than light ones to stay a
+/// subtle tint that leaves dim text readable.
+const BROADCAST_COLOR: Rgb = Rgb::new(0xe0, 0x38, 0x38);
+const BROADCAST_DARK_ALPHA: u8 = 0x05;
+const BROADCAST_LIGHT_ALPHA: u8 = 0x16;
 
 /// Peak opacity of the visual bell's flash. Fills blend in linear light, so this is about
 /// what a quarter of white blended in sRGB (Core Animation, GTK) looks like on a dark
@@ -25,10 +29,22 @@ pub(crate) fn overlay_quads(
     over: &mut Vec<Quad>,
 ) {
     if frame.broadcast {
-        let (color, alpha) = BROADCAST;
+        let dark = Rgb::WHITE.contrast(frame.background) >= Rgb::BLACK.contrast(frame.background);
+        let alpha = if dark {
+            BROADCAST_DARK_ALPHA
+        } else {
+            BROADCAST_LIGHT_ALPHA
+        };
         under.push(Quad {
             kind: quad_kind::STRIPES,
-            ..solid(surface[0], surface[1], surface[2], surface[3], color, alpha)
+            ..solid(
+                surface[0],
+                surface[1],
+                surface[2],
+                surface[3],
+                BROADCAST_COLOR,
+                alpha,
+            )
         });
     }
     let (cw, ch) = (m.cell_width as i32, m.cell_height as i32);
