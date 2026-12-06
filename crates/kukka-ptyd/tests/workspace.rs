@@ -17,9 +17,6 @@ use kukka_core::{
 mod support;
 use support::{PTYD, alive, eventually, wait_until};
 
-/// The command [`open_shell`] starts, as `session.toml` saves it.
-const LAUNCH: &str = r#"launch = ["/bin/sh"]"#;
-
 /// A workspace as the app makes it at launch, with the daemon enabled.
 fn launch(state: &Path, change: impl FnOnce(&mut Config)) -> Workspace {
     let mut config = Config::default();
@@ -111,8 +108,11 @@ fn programs_outlive_the_app_until_their_pane_closes() {
     assert!(alive(shell), "the program ended with the app");
     let saved = std::fs::read_to_string(state.join("session.toml")).unwrap();
     assert!(saved.contains("process = \""), "{saved}");
-    // How the program started, for one that reports how to start it again (OSC 7577).
-    assert!(saved.contains(LAUNCH), "{saved}");
+    assert!(saved.contains("foreground = true"), "{saved}");
+    assert!(
+        !saved.contains("foreground_root = true"),
+        "a shell running a foreground child is not a root-resumed command: {saved}"
+    );
     assert!(
         !state.join("pane-0.snapshot").exists(),
         "the screen went to disk"
@@ -139,11 +139,35 @@ fn programs_outlive_the_app_until_their_pane_closes() {
     );
     assert_eq!(foreground(&ws, pane).as_deref(), Some("sleep"));
 
+    // Stopping the foreground child inside the re-attached shell returns it to an idle
+    // shell (must NOT save the shell itself as a resumed foreground command), and starting
+    // a new foreground child with its own env is still captured.
+    ws.session(pane).unwrap().write(b"\x03");
+    wait_until("sleep did not stop", || {
+        foreground(&ws, pane).as_deref() != Some("sleep")
+    });
+    ws.save_session(&state, false).unwrap();
+    let idle_saved = std::fs::read_to_string(state.join("session.toml")).unwrap();
+    assert!(
+        !idle_saved.contains("foreground = true"),
+        "idle re-attached shell was misclassified as foreground: {idle_saved}"
+    );
+    run(&ws, pane, "CLAUDE_CONFIG_DIR=/tmp/reattach-cfg sleep 300");
+    wait_until("second sleep did not start", || {
+        foreground(&ws, pane).as_deref() == Some("sleep")
+    });
+    ws.save_session(&state, false).unwrap();
+    let second_saved = std::fs::read_to_string(state.join("session.toml")).unwrap();
+    assert!(
+        second_saved.contains("CLAUDE_CONFIG_DIR = \"/tmp/reattach-cfg\"")
+            && second_saved.contains("foreground = true")
+            && !second_saved.contains("foreground_root = true"),
+        "re-attached shell did not capture new foreground child: {second_saved}"
+    );
+
     // Lost its saved workspace (as after a crash): the program comes back in a tab anyway.
     ws.save_on_quit().unwrap();
     drop(ws);
-    let saved = std::fs::read_to_string(state.join("session.toml")).unwrap();
-    assert!(saved.contains(LAUNCH), "{saved}");
     std::fs::remove_file(state.join("session.toml")).unwrap();
     let mut ws = launch(&state, |_| {});
     let windows = ws.restore_on_launch().unwrap();

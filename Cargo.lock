@@ -1729,7 +1729,6 @@ dependencies = [
  "base64",
  "etcetera",
  "frizbee",
- "getrandom",
  "globset",
  "image",
  "jiff",
@@ -1748,7 +1747,6 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
- "sha2",
  "shlex",
  "similar",
  "thiserror",
@@ -1931,7 +1929,6 @@ dependencies = [
  "memchr",
  "percent-encoding",
  "regex",
- "sha2",
  "thiserror",
 ]
 

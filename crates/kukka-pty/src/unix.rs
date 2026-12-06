@@ -31,8 +31,8 @@ use rustix::pty::OpenptFlags;
 use rustix::termios::{self, InputModes, OptionalActions, Winsize};
 
 use crate::{
-    Command, ExitStatus, ProcessFacts, ProcessInfo, ProgramError, Pty, PtyMaster, PtyReader,
-    PtySize, PtyWriter,
+    Command, ExitStatus, ProcessCommand, ProcessInfo, ProgramError, Pty, PtyMaster, PtyReader,
+    PtySize, PtyWriter, process_env,
 };
 
 /// What a spawned process gets as stdin, stdout and stderr.
@@ -705,102 +705,110 @@ impl Master {
         foreground_process(&self.0)
     }
 
-    #[expect(clippy::unnecessary_wraps, reason = "the remote form can fail")]
-    pub(crate) fn process_facts(&self, shell: u32, pid: u32) -> io::Result<Option<ProcessFacts>> {
-        Ok(process_facts(shell, pid))
-    }
-
-    #[expect(clippy::unnecessary_wraps, reason = "the remote form can fail")]
-    pub(crate) fn process_start(&self, pid: u32) -> io::Result<Option<u64>> {
-        Ok(process_start(pid))
+    pub(crate) fn process_command(&self, pid: u32) -> Option<ProcessCommand> {
+        process_command(pid)
     }
 }
 
-/// [`crate::PtyMaster::process_start`] as this machine sees it.
-pub(crate) fn process_start(pid: u32) -> Option<u64> {
-    process_entry(pid).map(|entry| entry.start)
-}
-
-/// [`crate::PtyMaster::process_facts`] as this machine sees it.
-pub(crate) fn process_facts(shell: u32, pid: u32) -> Option<ProcessFacts> {
-    let entry = process_entry(pid)?;
-    let (mut current, mut parent, mut depth) = (pid, entry.parent, None);
-    // Bounded: recycled pids can make the parent links loop.
-    for steps in 0..64 {
-        if current == shell {
-            depth = Some(steps);
-            break;
-        }
-        if current <= 1 {
-            break;
-        }
-        current = parent;
-        parent = process_entry(current).map_or(0, |entry| entry.parent);
-    }
-    Some(ProcessFacts {
-        start: entry.start,
-        same_user: entry.uid == rustix::process::geteuid().as_raw(),
-        depth,
-    })
-}
-
-/// A running process: its parent, its effective user and when it started.
-struct ProcessEntry {
-    parent: u32,
-    uid: u32,
-    start: u64,
-}
-
+/// How process `pid` was started on this machine, with its environment diffed against
+/// this process's baseline environment (which is the host environment in the Flatpak
+/// host agent and persistent daemon).
 #[cfg(target_vendor = "apple")]
-fn process_entry(pid: u32) -> Option<ProcessEntry> {
-    let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
-    let size = i32::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
-    // SAFETY: `info` is a writable `proc_bsdinfo` of the size passed.
-    let written = unsafe {
-        libc::proc_pidinfo(
-            i32::try_from(pid).ok()?,
-            libc::PROC_PIDTBSDINFO,
+pub(crate) fn process_command(pid: u32) -> Option<ProcessCommand> {
+    let pid = libc::c_int::try_from(pid).ok()?;
+    let mut argmax: libc::c_int = 0;
+    let mut argmax_size = std::mem::size_of::<libc::c_int>();
+    let mut argmax_mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: valid MIB and writable output buffer.
+    let initial = if unsafe {
+        libc::sysctl(
+            argmax_mib.as_mut_ptr(),
+            2,
+            (&raw mut argmax).cast(),
+            &raw mut argmax_size,
+            std::ptr::null_mut(),
             0,
-            info.as_mut_ptr().cast(),
-            size,
         )
+    } == 0
+        && argmax > 0
+    {
+        usize::try_from(argmax)
+            .unwrap_or(262_144)
+            .clamp(4096, 1 << 20)
+    } else {
+        262_144
     };
-    if written != size {
+
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut cap = initial;
+    let mut buf = vec![0u8; cap];
+    let len = loop {
+        let mut size = cap;
+        // SAFETY: valid MIB and writable buffer of `size` bytes.
+        let rc = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                3,
+                buf.as_mut_ptr().cast(),
+                &raw mut size,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc == 0 {
+            break size.min(buf.len());
+        }
+        let err = io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::ENOMEM) && cap < (1 << 20) {
+            cap = (cap * 2).min(1 << 20);
+            buf.resize(cap, 0);
+            continue;
+        }
         return None;
+    };
+
+    let parsed = process_env::parse_procargs2(&buf[..len])?;
+    let baseline = process_env::current_env_baseline();
+    let (env, mut env_remove) = process_env::diff_env(&parsed.env, &baseline, false);
+    // If the 1 MiB sysctl buffer truncated the environment block, missing keys may have
+    // fallen past the cutoff rather than being explicitly unset.
+    if !parsed.env_terminated && len >= (1 << 20) {
+        env_remove.clear();
     }
-    // SAFETY: the kernel filled the whole struct.
-    let info = unsafe { info.assume_init() };
-    (info.pbi_status != libc::SZOMB).then_some(ProcessEntry {
-        parent: info.pbi_ppid,
-        uid: info.pbi_uid,
-        start: info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec,
+    Some(ProcessCommand {
+        argv: parsed.argv,
+        exe: parsed.exe,
+        env,
+        env_remove,
     })
 }
 
+/// How process `pid` was started on this machine, with its environment diffed against
+/// this process's baseline environment (which is the host environment in the Flatpak
+/// host agent and persistent daemon).
 #[cfg(not(target_vendor = "apple"))]
-fn process_entry(pid: u32) -> Option<ProcessEntry> {
-    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-    // The name in parentheses can hold anything: the fields come after the last `)`, from
-    // the state (field 3) on.
-    let fields: Vec<&str> = stat[stat.rfind(')')? + 1..].split_whitespace().collect();
-    if matches!(fields.first(), Some(&("Z" | "X"))) {
+pub(crate) fn process_command(pid: u32) -> Option<ProcessCommand> {
+    let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let argv = process_env::parse_proc_cmdline(&cmdline)?;
+    // Requiring `/proc/<pid>/environ` to be readable also prevents capturing processes
+    // owned by another user or setuid binaries. A 0-byte environ indicates a mid-execve
+    // or exiting process: skip it rather than emitting every baseline variable as removed.
+    let environ = std::fs::read(format!("/proc/{pid}/environ")).ok()?;
+    if environ.is_empty() {
         return None;
     }
-    let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-    let uids = status.lines().find_map(|line| line.strip_prefix("Uid:"))?;
-    Some(ProcessEntry {
-        parent: fields.get(1)?.parse().ok()?,
-        uid: uids.split_whitespace().nth(1)?.parse().ok()?,
-        start: fields.get(19)?.parse().ok()?,
+    let raw_env = process_env::parse_proc_environ(&environ);
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .filter(|path| !path.to_string_lossy().ends_with(" (deleted)"));
+    let baseline = process_env::current_env_baseline();
+    let (env, env_remove) = process_env::diff_env(&raw_env, &baseline, false);
+    Some(ProcessCommand {
+        argv,
+        exe,
+        env,
+        env_remove,
     })
-}
-
-pub(crate) fn elevated() -> bool {
-    rustix::process::geteuid().is_root()
-}
-
-pub(crate) fn user_id() -> String {
-    rustix::process::getuid().as_raw().to_string()
 }
 
 /// The leader of the foreground process group of the terminal behind `master`.
@@ -973,44 +981,46 @@ mod tests {
 
     use super::*;
 
-    /// A child never inherits the resume token of the terminal kukka runs in; it gets the
-    /// one its caller sets.
-    #[test]
-    fn a_child_gets_only_the_resume_token_it_is_given() {
-        let token = |command: Command| {
-            let inherited = vec![(crate::RESUME_TOKEN.into(), "outer".into())];
-            let vars = environment(inherited, command.env_changes());
-            let mut found = vars
-                .into_iter()
-                .filter(|(key, _)| key == crate::RESUME_TOKEN);
-            found.next().map(|(_, value)| value)
-        };
-        assert_eq!(token(Command::new("sh")), None);
-        let given = Command::new("sh").env(crate::RESUME_TOKEN, "inner");
-        assert_eq!(token(given), Some("inner".into()));
-    }
-
-    /// The owner check sees this process and its parents, and nothing for a pid that is not
-    /// in use.
-    #[test]
-    fn process_facts_follow_the_parents() {
-        let me = std::process::id();
-        let parent = rustix::process::getppid().map_or(0, |pid| pid.as_raw_nonzero().get() as u32);
-        let facts = process_facts(me, me).unwrap();
-        assert_eq!((facts.same_user, facts.depth), (true, Some(0)));
-        assert_eq!(process_facts(parent, me).unwrap().depth, Some(1));
-        assert_eq!(process_facts(me, parent).unwrap().depth, None);
-        assert_eq!(process_facts(me, me).unwrap().start, facts.start);
-        assert_eq!(process_start(me), Some(facts.start));
-        // Pids stay below 2^22 on Linux and 99999 on macOS.
-        assert_eq!(process_facts(me, 0x7fff_fff0), None);
-        assert_eq!(process_start(0x7fff_fff0), None);
-    }
-
     #[test]
     fn login_shell_argv0() {
         assert_eq!(login_argv0(OsStr::new("/bin/zsh")), "-zsh");
         assert_eq!(login_argv0(OsStr::new("fish")), "-fish");
+    }
+
+    #[test]
+    fn reads_child_process_command_and_env_diff() {
+        use std::io::BufRead as _;
+
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "echo ready; sleep 30; true"])
+            .env("CLAUDE_CONFIG_DIR", "/tmp/cfg-alpha")
+            .env("KUKKA_PANE", "999")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line.trim(), "ready");
+        let captured = process_command(child.id()).unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            captured.argv,
+            vec!["/bin/sh", "-c", "echo ready; sleep 30; true"]
+        );
+        assert!(
+            captured
+                .env
+                .contains(&("CLAUDE_CONFIG_DIR".to_owned(), "/tmp/cfg-alpha".to_owned())),
+            "{captured:?}"
+        );
+        assert!(
+            !captured.env.iter().any(|(k, _)| k == "KUKKA_PANE"),
+            "{captured:?}"
+        );
+        assert!(captured.exe.is_some());
     }
 
     /// `echo` as the launcher prints the arguments that the launcher gets.

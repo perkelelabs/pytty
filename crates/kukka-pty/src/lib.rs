@@ -11,6 +11,9 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+mod process_env;
+pub use process_env::{ProcessCommand, diff_env, is_ephemeral_env_key};
+
 #[cfg(unix)]
 mod unix;
 #[cfg(unix)]
@@ -174,9 +177,8 @@ impl Command {
             ("TERM_PROGRAM", "kukka"),
             ("TERM_PROGRAM_VERSION", env!("CARGO_PKG_VERSION")),
         ];
-        // The parent's size variables would override the PTY size for some programs. A token
-        // of program resume belongs to the terminal that set it, never to a child of ours.
-        let removed = ["COLUMNS", "LINES", RESUME_TOKEN];
+        // The parent's size variables would override the PTY size for some programs.
+        let removed = ["COLUMNS", "LINES"];
         removed
             .into_iter()
             .map(|key| (OsStr::new(key), None))
@@ -198,35 +200,6 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os(var)
         .map(PathBuf::from)
         .filter(|dir| dir.is_dir())
-}
-
-/// The variable that gives a program the token of its terminal for program resume reports
-/// (OSC 7577). A child of this crate never inherits it: the caller sets its own.
-pub const RESUME_TOKEN: &str = "OSC7577_TOKEN";
-
-/// What the owner check of a program resume report needs to know of a process.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ProcessFacts {
-    /// When it started, as a number of the system: a later process with the same pid has
-    /// another one.
-    pub start: u64,
-    /// It runs as the (effective) user of this process.
-    pub same_user: bool,
-    /// How many steps below the first process of the terminal it is (0: that process);
-    /// `None` when it is not below it.
-    pub depth: Option<u32>,
-}
-
-/// This process runs as root (Unix) or elevated (Windows): it does not take or resume
-/// programs that report how to start them again.
-pub fn elevated() -> bool {
-    sys::elevated()
-}
-
-/// The user this process runs as, as text to compare later: the uid on Unix, the SID in
-/// hex on Windows. Empty when it cannot be read.
-pub fn user_id() -> String {
-    sys::user_id()
 }
 
 /// How the child process ended.
@@ -614,31 +587,33 @@ impl PtyMaster {
         self.0.foreground_process(shell.pid())
     }
 
-    /// What the owner check of a program resume report needs to know of process `pid`,
-    /// relative to `shell`, the first process of the terminal. `Ok(None)`: there is no
-    /// such process (or it ended). An error when it cannot be told: inside a Flatpak an
-    /// agent of an older version gives [`io::ErrorKind::Unsupported`], and an agent that
-    /// has not answered at `deadline` [`io::ErrorKind::TimedOut`].
-    pub fn process_facts(
-        &self,
-        shell: &Child,
-        pid: u32,
-        deadline: Instant,
-    ) -> io::Result<Option<ProcessFacts>> {
-        self.0.process_facts(shell.pid(), pid, deadline)
-    }
-
-    /// When process `pid` started, as in [`PtyMaster::process_facts`]; `Ok(None)` when it
-    /// does not run. Cheaper than the facts, for a check whether an owner still runs: no
-    /// parents are looked up (on Windows: no snapshot of every process).
-    pub fn process_start(&self, pid: u32, deadline: Instant) -> io::Result<Option<u64>> {
-        self.0.process_start(pid, deadline)
+    /// The top-level foreground command started under `shell`: identical to
+    /// [`Self::foreground_process`] on Unix (the foreground process group leader), and
+    /// `shell`'s direct non-host child on Windows so grandchildren (such as search tools or
+    /// helper servers spawned by an interactive CLI) are not captured in place of the
+    /// command the user ran.
+    pub fn foreground_command_process(&self, shell: &Child) -> Option<ProcessInfo> {
+        #[cfg(windows)]
+        {
+            self.0.foreground_command_process(shell.pid())
+        }
+        #[cfg(not(windows))]
+        {
+            self.0.foreground_process(shell.pid())
+        }
     }
 
     /// [`process_cwd`] of a process of this terminal. Inside a Flatpak `None` also when
     /// the agent has not answered at `deadline`.
     pub fn process_cwd(&self, pid: u32, deadline: Instant) -> Option<PathBuf> {
         self.0.process_cwd(pid, deadline)
+    }
+
+    /// How process `pid` of this terminal was started: its command line, executable path,
+    /// and environment diff against the host baseline. Inside a Flatpak `None` also when
+    /// the agent is older than protocol 1.6 or has not answered by `deadline`.
+    pub fn process_command(&self, pid: u32, deadline: Instant) -> Option<ProcessCommand> {
+        self.0.process_command(pid, deadline)
     }
 
     /// Every process started under `shell` (Windows: the whole tree, including the pseudo

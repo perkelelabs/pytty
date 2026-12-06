@@ -161,12 +161,12 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
   a full-screen program on the primary screen, as before. 1.4 added `ListDir`, which lists a
   folder of the host for Insert Path in the Flatpak, on a thread of the agent as `PathKind`
   is; an older agent fails it, and the list says that it needs a newer host agent.
-  1.5 added `ProcessFacts`, the owner check of a program resume report in the Flatpak:
-  whether a process of the host runs, as this user, below the first process of a pane,
-  and when it started. An older host agent fails it, and the mac of the report decides
-  alone; an agent that does not answer within 250 ms makes the app reject the report.
-  1.5 also added the resume token (`OSC7577_TOKEN`) of the program to the attach reply;
-  an older daemon sends none, and a pane that attaches to it takes no reports).
+  1.5 was retired (its request tag 15 and reply tag 14 stay reserved; an attach reply from
+  a 1.5 daemon ignores trailing bytes after `modes`).
+  1.6 added `ProcessCommand` (request tag 16, reply tag 15), which reads a host process's
+  `argv`, executable path, and non-ephemeral environment diff against the host baseline so
+  session restore preserves commands and environments without Flatpak sandbox contamination;
+  an older agent fails it and kukka falls back to explicit launch metadata).
   An incompatible change bumps the
   major version, which is in the socket's name: the old daemon is then simply not found, a
   new one starts next to it, and the old one's programs keep running unseen until they end

@@ -46,11 +46,10 @@ pub enum Op {
     UiGpuRender = 6,
     UiA11yUpdate = 7,
     UiWatchdog = 8,
-    ResumeCheck = 9,
 }
 
 impl Op {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 9] = [
         Self::VtResize,
         Self::VtLockWait,
         Self::SessionFillFrame,
@@ -60,7 +59,6 @@ impl Op {
         Self::UiGpuRender,
         Self::UiA11yUpdate,
         Self::UiWatchdog,
-        Self::ResumeCheck,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -74,7 +72,6 @@ impl Op {
             Self::UiGpuRender => "ui.gpu_render",
             Self::UiA11yUpdate => "ui.a11y_update",
             Self::UiWatchdog => "ui.watchdog",
-            Self::ResumeCheck => "session.resume_check",
         }
     }
 

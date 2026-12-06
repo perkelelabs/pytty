@@ -339,7 +339,7 @@ resolve a short name such as `fedora:44` to a registry other than Docker Hub.
 |---|---|
 | Build the Linux app | `scripts/linux.sh build` |
 | Tests (whole workspace on Linux) + desktop file check | `scripts/linux.sh test` |
-| Tests as a user that is not root (the container runs as root; the program resume tests with reports skip there) | `just linux test-as-user [cargo args]`; without arguments `-p kukka-core --test program_resume`. It shows the output of each test (`--show-output`): a test that skips passes, and its `skipped:` line is below its name |
+| Tests as a user that is not root (the container runs as root) | `just linux test-as-user [cargo args]`; without arguments `-p kukka-core --test restore`. Shows each test's output (`--show-output`) |
 | Headless screenshots | `scripts/linux.sh screenshot [name] [script] [light\|dark]` -> `build/linux/<name>*.png`; presets in `apps/linux/screenshots/` (`tour` is the acceptance run) |
 | Debug log of the app (stderr, [linux.md](linux.md#debug-log)) | `KUKKA_LOG=debug scripts/linux.sh screenshot tour` |
 | Headless screenshots on the GPU of a Linux host | `KUKKA_GPU=1 scripts/linux.sh screenshot tour` |

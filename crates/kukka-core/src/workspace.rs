@@ -16,7 +16,6 @@ mod ended;
 mod insert_path;
 mod link_opening;
 mod processes;
-mod program_resume;
 mod restore;
 mod tmux;
 mod undo;
@@ -163,7 +162,7 @@ impl NotificationId {
     }
 }
 
-/// How to start a new pane's program (scripting, IPC). Unset fields use the config.
+/// How to start a new pane's program (scripting, IPC, session restore). Unset fields use the config.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SpawnOptions {
     /// Starting directory; wins over the source pane's directory.
@@ -172,9 +171,12 @@ pub struct SpawnOptions {
     pub command: Option<Vec<String>>,
     /// Profile for the session instead of `default_profile`.
     pub profile: Option<String>,
+    /// Extra environment variables applied on top of the profile/config environment.
+    pub env: Vec<(String, String)>,
+    /// Environment variables to unset for this pane (applied before `env`).
+    pub env_remove: Vec<String>,
 }
 
-pub use crate::resume::ResumeRecord;
 pub use activity::{ActivityEntry, ActivityGroup};
 pub use broadcast::Broadcast;
 pub use insert_path::{InsertPath, MAX_PATH_ITEMS, PathItem, PathItemKind, PathList};
@@ -377,11 +379,17 @@ struct Pane {
     tmux: Option<tmux::TmuxPane>,
     /// How its program started; `None` for a tmux pane, which has no program here.
     start: Option<ended::Start>,
-    /// The command it started with (empty: the login shell), for program resume. A pane
-    /// that runs a resumed program keeps the command of the pane before it.
-    launch: Vec<String>,
-    /// It waits for a key to start its saved program again or its shell.
-    waiting: Option<program_resume::Waiting>,
+    /// Explicit per-pane command it was launched with (`None` for profile/default shell).
+    /// When running a restored foreground command, holds the underlying usual command.
+    launch_command: Option<Vec<String>>,
+    /// Explicit per-pane environment overrides it was launched with (before shell integration).
+    launch_env: Vec<(String, String)>,
+    /// Explicit per-pane environment variables unset on launch.
+    launch_env_remove: Vec<String>,
+    /// Saved foreground command currently running as this pane's root process after restore.
+    restored_foreground: Option<restore::RestoredCommand>,
+    /// True when this pane was adopted from an orphaned daemon session without saved launch metadata.
+    adopted: bool,
 }
 
 struct Window {
@@ -520,9 +528,6 @@ enum PaneStart<'a> {
     /// The program of a daemon session, carrying on (restoring), in a pane with the id
     /// the program knows it by when that is free.
     Attach(kukka_pty::SessionId, PaneId),
-    /// No program yet, below the contents of a snapshot when there are any: the pane
-    /// waits for a key ([`program_resume`]).
-    Idle(Option<&'a [u8]>),
 }
 
 impl<'a> PaneStart<'a> {
@@ -1751,7 +1756,7 @@ impl Workspace {
             self.perform(action, pane)?;
             return Ok(true);
         }
-        if self.ended_pane_key(pane, event) || self.waiting_pane_key(pane, event) {
+        if self.ended_pane_key(pane, event) {
             self.consumed_keys.insert(event.code);
             return Ok(true);
         }
@@ -1774,6 +1779,13 @@ impl Workspace {
         // Each encodes it for its own program; one that can't take it stops no other.
         for peer in self.broadcast_peers(pane) {
             let _ = peer.key(event);
+        }
+        if used
+            && self.config.restore.commands
+            && event.action == KeyAction::Press
+            && matches!(event.code, KeyCode::Enter | KeyCode::NumpadEnter)
+        {
+            self.mark_checkpoint_dirty();
         }
         Ok(used)
     }
@@ -1871,6 +1883,9 @@ impl Workspace {
             for peer in peers {
                 let _ = peer.paste(text);
             }
+            if self.config.restore.commands && text.contains(['\n', '\r']) {
+                self.mark_checkpoint_dirty();
+            }
         }
         Ok(outcome)
     }
@@ -1941,6 +1956,9 @@ impl Workspace {
         session.paste_unchecked(text)?;
         for peer in self.broadcast_peers(pane) {
             let _ = peer.paste_unchecked(text);
+        }
+        if self.config.restore.commands && text.contains(['\n', '\r']) {
+            self.mark_checkpoint_dirty();
         }
         Ok(())
     }
@@ -2700,10 +2718,9 @@ impl Workspace {
         let mut badges = Vec::new();
         let mut regroup = HashSet::new();
         let mut cwd_changed = false;
-        // One deadline for the owner checks of program resume reports of all panes.
-        let owner_checks = std::cell::OnceCell::new();
+        let mut command_activity = false;
         for (&pane, state) in &mut self.panes {
-            for event in state.session.poll_events_until(&owner_checks) {
+            for event in state.session.poll_events() {
                 if let Event::SearchUpdated(status) = event {
                     self.events
                         .push(WorkspaceEvent::SearchUpdated { pane, status });
@@ -2727,6 +2744,7 @@ impl Workspace {
                     Event::Semantic(_) => {
                         self.prompt_panes.insert(pane);
                         moved.push(pane);
+                        command_activity = true;
                     }
                     Event::CwdChanged(cwd) => {
                         if cwd.is_local() && state.cwd.as_deref() != Some(cwd.path.as_path()) {
@@ -2735,9 +2753,11 @@ impl Workspace {
                         }
                         moved.push(pane);
                     }
-                    Event::RemoteHostChanged(_) | Event::TitleChanged(_) | Event::ITerm2 { .. } => {
-                        moved.push(pane)
+                    Event::TitleChanged(_) => {
+                        moved.push(pane);
+                        command_activity = true;
                     }
+                    Event::RemoteHostChanged(_) | Event::ITerm2 { .. } => moved.push(pane),
                     Event::BadgeFormat(format) => {
                         badges.push((pane, (!format.is_empty()).then(|| format.clone())));
                     }
@@ -2746,7 +2766,7 @@ impl Workspace {
                 self.events.push(WorkspaceEvent::Pane { pane, event });
             }
         }
-        if cwd_changed {
+        if cwd_changed || (command_activity && self.config.restore.commands) {
             self.checkpoint_dirty = true;
         }
         moved.dedup();
@@ -2990,7 +3010,14 @@ impl Workspace {
         if let Some(command) = &spawn.command {
             config.command.clone_from(command);
         }
-        // Lets `kukka` (the CLI) run in a pane act on that pane.
+        if !spawn.env_remove.is_empty() {
+            config.env_remove.extend(spawn.env_remove.iter().cloned());
+        }
+        if !spawn.env.is_empty() {
+            config.env.extend(spawn.env.iter().cloned());
+        }
+        // Lets `kukka` (the CLI) run in a pane act on that pane. Always applied last so
+        // restored/custom environments can never clobber the live pane id or socket.
         config
             .env
             .push(("KUKKA_PANE".to_owned(), pane.get().to_string()));
@@ -3000,13 +3027,6 @@ impl Workspace {
         config.daemon = self.process_daemon();
         config.daemon_tag = pane.get();
         let attach = matches!(start, PaneStart::Attach(..));
-        let idle = matches!(start, PaneStart::Idle(_));
-        // Its own token for program resume: none when programs may not report.
-        if self.config.restore.programs != crate::config::ResumePrograms::Off
-            && !kukka_pty::elevated()
-        {
-            config.resume_token = crate::resume::new_token();
-        }
         let session = match self.start_session(config.clone(), wakeup.clone(), start) {
             // A command of the config that cannot start: the login shell instead, and the
             // reason in the config problem banner.
@@ -3025,11 +3045,16 @@ impl Workspace {
         session.set_diagnostics_pane(pane);
         let session = Arc::new(session);
         // How the program started, unless it is one that started before this app did.
-        let origin = (!attach && !idle).then(|| ended::Start::new(spawn, &config));
+        let origin = (!attach).then(|| ended::Start::new(spawn, &config));
         let cwd = config
             .cwd
             .clone()
             .or_else(|| session.cwd().filter(Cwd::is_local).map(|c| c.path));
+        let launch_command = spawn
+            .command
+            .as_ref()
+            .filter(|cmd| !cmd.is_empty())
+            .cloned();
         self.panes.insert(
             pane,
             Pane {
@@ -3043,8 +3068,11 @@ impl Workspace {
                 font_size: None,
                 tmux: None,
                 start: origin,
-                launch: config.command.clone(),
-                waiting: None,
+                launch_command,
+                launch_env: spawn.env.clone(),
+                launch_env_remove: spawn.env_remove.clone(),
+                restored_foreground: None,
+                adopted: false,
             },
         );
         self.refresh_badge(pane);
@@ -3064,7 +3092,6 @@ impl Workspace {
             PaneStart::Fresh => Session::spawn(config, wakeup),
             PaneStart::Below(contents) => Session::spawn_restored(config, wakeup, contents),
             PaneStart::Attach(id, _) => Session::attach(config, wakeup, id),
-            PaneStart::Idle(contents) => Session::idle(config, wakeup, contents),
         }
     }
 
@@ -3318,7 +3345,8 @@ impl Workspace {
                     self.checkpoint.cancel_and_wait();
                 } else if old.restore.enabled != self.config.restore.enabled
                     || old.restore.processes != self.config.restore.processes
-                    || old.restore.programs != self.config.restore.programs
+                    || old.restore.commands != self.config.restore.commands
+                    || old.restore.skip_commands != self.config.restore.skip_commands
                 {
                     self.mark_checkpoint_dirty();
                 }

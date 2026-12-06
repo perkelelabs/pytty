@@ -340,8 +340,7 @@ impl Workspace {
     /// notifications/bells that occurred while hidden and refreshing its settings.
     fn unpark_pane(&mut self, pane: PaneId, mut closed: ClosedPane, window: WindowId) {
         closed.pane.window = window;
-        let owner_checks = std::cell::OnceCell::new();
-        for event in closed.pane.session.poll_events_until(&owner_checks) {
+        for event in closed.pane.session.poll_events() {
             match event {
                 Event::StatusChanged(status) => {
                     closed.pane.attention = status.group();

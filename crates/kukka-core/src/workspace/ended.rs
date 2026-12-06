@@ -19,8 +19,8 @@
 //! A command that the caller gave ([`SpawnOptions::command`], scripting) is the caller's choice;
 //! its pane closes as before.
 //!
-//! A program that started again at launch (program resume, ADR 0023) gives its place to the
-//! usual program of its pane whenever it ends, with a notice when it ended at once.
+//! A program that started again at launch gives its place to the usual program of its
+//! pane whenever it ends, with a notice when it ended at once.
 //!
 //! Input decides before time: a shell that the user ends with Ctrl+D one second after the
 //! tab opened closes as before. For a shell and a command of the config the exit status does
@@ -58,7 +58,7 @@ pub(super) struct Start {
     resumed: Option<Resumed>,
 }
 
-/// A program that started again at launch (OSC 7577).
+/// A program that started again at launch.
 #[derive(Clone, Debug)]
 struct Resumed {
     /// What starts in its pane when it ends.
@@ -105,6 +105,21 @@ impl Start {
             link: false,
             ended: false,
             resumed: None,
+        }
+    }
+
+    /// Minimal start record for a re-attached daemon session whose root process is a
+    /// restored foreground command, so exiting it still falls back to the usual shell.
+    fn resumed_only(usual: SpawnOptions, argv: &[String]) -> Self {
+        Self {
+            spawn: usual.clone(),
+            command: argv.to_vec(),
+            link: false,
+            ended: false,
+            resumed: Some(Resumed {
+                usual,
+                name: display_command(argv),
+            }),
         }
     }
 
@@ -277,11 +292,15 @@ impl Workspace {
     /// `pane` runs a program that started again at launch (`argv`): when it ends, `usual`
     /// starts in its place.
     pub(super) fn mark_resumed(&mut self, pane: PaneId, usual: SpawnOptions, argv: &[String]) {
-        if let Some(start) = self.panes.get_mut(&pane).and_then(|p| p.start.as_mut()) {
-            start.resumed = Some(Resumed {
-                usual,
-                name: display_command(argv),
-            });
+        if let Some(p) = self.panes.get_mut(&pane) {
+            if let Some(start) = p.start.as_mut() {
+                start.resumed = Some(Resumed {
+                    usual,
+                    name: display_command(argv),
+                });
+            } else {
+                p.start = Some(Start::resumed_only(usual, argv));
+            }
         }
     }
 

@@ -10,7 +10,7 @@
 #                                             kukka-linux-gnome:dev)
 #                                             presets: apps/linux/screenshots/*.steps (tour ...)
 #   scripts/linux.sh test-as-user [cargo args] tests as a user that is not root (default: the
-#                                             program resume tests of kukka-core)
+#                                             restore tests of kukka-core)
 #   scripts/linux.sh cargo <args>             any cargo command
 #   scripts/linux.sh shell                    interactive shell in the container
 #   scripts/linux.sh package [rpm|deb|flatpak] .rpm (Fedora 44), .deb (Ubuntu 26.04), .flatpak
@@ -70,7 +70,7 @@ run() {
         -v kukka-zig-cache:/root/.cache/zig \
         -v kukka-ghostty-cache:/root/.cache/kukka \
         -e CARGO_TERM_COLOR=always -e CARGO_INCREMENTAL -e KUKKA_GIT_DESCRIBE="${KUKKA_GIT_DESCRIBE:-}" \
-        -e KUKKA_DEBUG_SCRIPT -e KUKKA_DEBUG_SCRIPT2 -e KUKKA_RELAUNCHES -e KUKKA_MONITORS -e KUKKA_GNOME_EXTENSION -e KUKKA_GNOME_EXTENSION_FROM -e KUKKA_LOG -e KUKKA_RENDER -e KUKKA_GPU -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e BENCH_PHASES -e KUKKA_SCALE -e KUKKA_LAYOUT -e G_MESSAGES_DEBUG -e GSK_RENDERER -e GDK_DEBUG -e WAYLAND_DEBUG -e MALLOC_ARENA_MAX -e LP_NUM_THREADS \
+        -e KUKKA_DEBUG_SCRIPT -e KUKKA_DEBUG_SCRIPT2 -e KUKKA_RELAUNCHES -e KUKKA_MONITORS -e KUKKA_GNOME_EXTENSION -e KUKKA_GNOME_EXTENSION_FROM -e KUKKA_LOG -e KUKKA_RENDER -e KUKKA_GPU -e KUKKA_BLESS -e KUKKA_UPDATE_GOLDENS -e ADW_DEBUG_COLOR_SCHEME -e GTK_A11Y -e COMPOSITOR -e BENCH_PHASES -e KUKKA_SCALE -e KUKKA_LAYOUT -e G_MESSAGES_DEBUG -e GSK_RENDERER -e GDK_DEBUG -e WAYLAND_DEBUG -e MALLOC_ARENA_MAX -e LP_NUM_THREADS \
         -e XDG_CURRENT_DESKTOP="${KUKKA_DESKTOP:-}" \
         -w /src "$IMAGE" "$@"
 }
@@ -88,11 +88,10 @@ case "$cmd" in
     test) run bash -c 'cargo test --workspace "$@" && desktop-file-validate apps/linux/data/*.desktop' _ "$@" ;;
     cargo) run cargo "$@" ;;
     test-as-user)
-        # Tests that skip as root (the program resume reports): built as root, run as a
-        # user of their own; only test executables, never a binary that they need. By
-        # default the program resume tests of kukka-core. A test that skips passes, so
-        # --show-output shows its "skipped:" line below the name of the test.
-        [[ $# -gt 0 ]] || set -- -p kukka-core --test program_resume
+        # Tests run as a non-root user: built as root, run as a user of their own; only
+        # test executables, never a binary that they need. By default the restore tests
+        # of kukka-core.
+        [[ $# -gt 0 ]] || set -- -p kukka-core --test restore
         run bash -c 'set -euo pipefail
             id kukka-test >/dev/null 2>&1 || useradd -m kukka-test
             cargo test --no-run --message-format=json "$@" \

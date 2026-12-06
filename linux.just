@@ -13,7 +13,7 @@ build:
 test:
     scripts/ci/linux.sh test
 
-# Run tests in Docker as a user that is not root (default: the program resume tests, which skip as root)
+# Run tests in Docker as a user that is not root (default: the restore tests of kukka-core)
 test-as-user *args:
     scripts/linux.sh test-as-user "$@"
 

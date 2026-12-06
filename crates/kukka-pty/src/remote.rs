@@ -40,7 +40,7 @@ use rustix::net::{
 };
 
 use crate::{
-    Command, ExitStatus, PathKind, ProcessFacts, ProcessInfo, ProgramError, Pty, PtyReader,
+    Command, ExitStatus, PathKind, ProcessCommand, ProcessInfo, ProgramError, Pty, PtyReader,
     PtySize, PtyWriter, unix,
 };
 
@@ -50,8 +50,8 @@ use crate::{
 pub(crate) const PROTOCOL_MAJOR: u16 = 1;
 /// Bumped when messages are added. 1: [`Request::FindProgram`]. 2: [`Request::PathKind`].
 /// 3: [`Request::Modes`] and the modes of [`Reply::Attached`]. 4: [`Request::ListDir`].
-/// 5: [`Request::ProcessFacts`] and the resume token of [`Reply::Attached`].
-pub(crate) const PROTOCOL_MINOR: u16 = 5;
+/// 5: retired (tag 15 request / tag 14 reply reserved). 6: [`Request::ProcessCommand`].
+pub(crate) const PROTOCOL_MINOR: u16 = 6;
 
 /// What an agent answers to a request of a newer minor version ([`Reply::Failed`]).
 const UNKNOWN_REQUEST: &str = "unknown request";
@@ -102,37 +102,20 @@ impl AnyMaster {
         }
     }
 
-    pub(crate) fn process_facts(
-        &self,
-        shell: u32,
-        pid: u32,
-        deadline: Instant,
-    ) -> io::Result<Option<ProcessFacts>> {
-        match self {
-            Self::Native(master) => master.process_facts(shell, pid),
-            Self::Remote(master) if master.client.local => Ok(unix::process_facts(shell, pid)),
-            Self::Remote(master) => master.client.process_facts(shell, pid, deadline),
-        }
-    }
-
-    pub(crate) fn process_start(&self, pid: u32, deadline: Instant) -> io::Result<Option<u64>> {
-        match self {
-            Self::Native(master) => master.process_start(pid),
-            Self::Remote(master) if master.client.local => Ok(unix::process_start(pid)),
-            // The facts hold the start; whose child it is does not matter here.
-            Self::Remote(master) => {
-                let facts = master.client.process_facts(0, pid, deadline)?;
-                Ok(facts.map(|facts| facts.start))
-            }
-        }
-    }
-
     pub(crate) fn process_cwd(&self, pid: u32, deadline: Instant) -> Option<PathBuf> {
         match self {
             Self::Remote(master) if !master.client.local => {
                 master.client.process_cwd(pid, Some(deadline))
             }
             _ => crate::process_cwd(pid),
+        }
+    }
+
+    pub(crate) fn process_command(&self, pid: u32, deadline: Instant) -> Option<ProcessCommand> {
+        match self {
+            Self::Native(master) => master.process_command(pid),
+            Self::Remote(master) if master.client.local => unix::process_command(pid),
+            Self::Remote(master) => master.client.process_command(pid, deadline),
         }
     }
 }
@@ -324,7 +307,6 @@ pub(crate) struct AttachedParts {
     pub(crate) size: PtySize,
     pub(crate) truncated: bool,
     pub(crate) modes: Option<Vec<u8>>,
-    pub(crate) token: Option<Vec<u8>>,
 }
 
 // ---- protocol ----------------------------------------------------------------------------
@@ -415,11 +397,10 @@ pub(crate) enum Request {
         req: u64,
         path: Vec<u8>,
     },
-    /// What the owner check of a program resume report needs to know of process `pid`,
-    /// relative to `shell` ([`crate::PtyMaster::process_facts`]).
-    ProcessFacts {
+    /// How process `pid` was started on the host (`argv`, `exe`, and env diff against the
+    /// host baseline). Wire tag 16 (tag 15 retired from minor 5).
+    ProcessCommand {
         req: u64,
-        shell: u32,
         pid: u32,
     },
     /// A request of a newer minor version.
@@ -468,8 +449,7 @@ pub(crate) enum Reply {
     },
     /// The PTY master descriptor travels with this message. `output` is what the program
     /// wrote while nobody was attached (`truncated`: only the end of it), to show after
-    /// `snapshot`. `modes` is the last [`Request::Modes`] of the session. `token` is the
-    /// [`crate::RESUME_TOKEN`] the program was started with.
+    /// `snapshot`. `modes` is the last [`Request::Modes`] of the session.
     Attached {
         req: u64,
         pid: u32,
@@ -477,7 +457,6 @@ pub(crate) enum Reply {
         output: Vec<u8>,
         truncated: bool,
         modes: Option<Vec<u8>>,
-        token: Option<Vec<u8>>,
     },
     Done {
         req: u64,
@@ -501,10 +480,10 @@ pub(crate) enum Reply {
         req: u64,
         entries: Vec<(Vec<u8>, PathKind)>,
     },
-    /// `None`: there is no such process.
-    ProcessFacts {
+    /// Answer to [`Request::ProcessCommand`]. Wire tag 15 (tag 14 retired from minor 5).
+    ProcessCommand {
         req: u64,
-        facts: Option<ProcessFacts>,
+        command: Option<ProcessCommand>,
     },
     /// A message of a newer minor version.
     Unknown,
@@ -757,9 +736,9 @@ impl Request {
                 e.bytes(path);
                 e
             }
-            Request::ProcessFacts { req, shell, pid } => {
-                let mut e = Encoder::message(15, *req);
-                e.u32(*shell).u32(*pid);
+            Request::ProcessCommand { req, pid } => {
+                let mut e = Encoder::message(16, *req);
+                e.u32(*pid);
                 e
             }
             Request::Unknown { req } => Encoder::message(0, *req),
@@ -809,11 +788,8 @@ impl Request {
                 req,
                 path: d.bytes()?,
             },
-            15 => Request::ProcessFacts {
-                req,
-                shell: d.u32()?,
-                pid: d.u32()?,
-            },
+            // Tag 15 retired (was minor 5 ProcessFacts).
+            16 => Request::ProcessCommand { req, pid: d.u32()? },
             _ => Request::Unknown { req },
         })
     }
@@ -872,15 +848,13 @@ impl Reply {
                 output,
                 truncated,
                 modes,
-                token,
             } => {
                 let mut e = Encoder::message(8, *req);
                 e.u32(*pid)
                     .opt_bytes(snapshot.as_deref())
                     .bytes(output)
                     .u8((*truncated).into())
-                    .opt_bytes(modes.as_deref())
-                    .opt_bytes(token.as_deref());
+                    .opt_bytes(modes.as_deref());
                 e
             }
             Reply::Done { req } => Encoder::message(9, *req),
@@ -910,17 +884,30 @@ impl Reply {
                 }
                 e
             }
-            Reply::ProcessFacts { req, facts } => {
-                let mut e = Encoder::message(14, *req);
-                match facts {
-                    Some(facts) => e
-                        .u8(1)
-                        .u64(facts.start)
-                        .u8(facts.same_user.into())
-                        .u8(facts.depth.is_some().into())
-                        .u32(facts.depth.unwrap_or(0)),
-                    None => e.u8(0),
-                };
+            Reply::ProcessCommand { req, command } => {
+                let mut e = Encoder::message(15, *req);
+                match command {
+                    Some(cmd) => {
+                        e.u8(1);
+                        e.u32(cmd.argv.len() as u32);
+                        for arg in &cmd.argv {
+                            e.bytes(arg.as_bytes());
+                        }
+                        let exe = cmd.exe.as_ref().map(|p| p.as_os_str().as_bytes());
+                        e.opt_bytes(exe);
+                        e.u32(cmd.env.len() as u32);
+                        for (k, v) in &cmd.env {
+                            e.bytes(k.as_bytes()).bytes(v.as_bytes());
+                        }
+                        e.u32(cmd.env_remove.len() as u32);
+                        for k in &cmd.env_remove {
+                            e.bytes(k.as_bytes());
+                        }
+                    }
+                    None => {
+                        e.u8(0);
+                    }
+                }
                 e
             }
             Reply::Unknown => Encoder::message(0, 0),
@@ -973,10 +960,9 @@ impl Reply {
                 snapshot: d.opt_bytes()?,
                 output: d.bytes()?,
                 truncated: d.u8()? != 0,
-                // An agent of minor version 2 ends the message here, one of 3 or 4 after
-                // the modes.
+                // An agent of minor version 2 ends the message here; minor 5 may append
+                // retired fields after `modes`, which are ignored.
                 modes: if d.is_empty() { None } else { d.opt_bytes()? },
-                token: if d.is_empty() { None } else { d.opt_bytes()? },
             },
             9 => Reply::Done { req },
             10 => Reply::Sessions {
@@ -999,20 +985,31 @@ impl Reply {
                     .map(|_| Ok((d.bytes()?, d.path_kind()?)))
                     .collect::<io::Result<_>>()?,
             },
-            14 => Reply::ProcessFacts {
-                req,
-                facts: match d.u8()? {
+            // Tag 14 retired (was minor 5 ProcessFacts).
+            15 => {
+                let command = match d.u8()? {
                     0 => None,
-                    _ => Some(ProcessFacts {
-                        start: d.u64()?,
-                        same_user: d.u8()? != 0,
-                        depth: match (d.u8()?, d.u32()?) {
-                            (0, _) => None,
-                            (_, depth) => Some(depth),
-                        },
-                    }),
-                },
-            },
+                    _ => {
+                        let argv = (0..d.u32()?)
+                            .map(|_| d.string())
+                            .collect::<io::Result<Vec<_>>>()?;
+                        let exe = d.opt_bytes()?.map(|b| PathBuf::from(OsString::from_vec(b)));
+                        let env = (0..d.u32()?)
+                            .map(|_| Ok((d.string()?, d.string()?)))
+                            .collect::<io::Result<Vec<_>>>()?;
+                        let env_remove = (0..d.u32()?)
+                            .map(|_| d.string())
+                            .collect::<io::Result<Vec<_>>>()?;
+                        Some(ProcessCommand {
+                            argv,
+                            exe,
+                            env,
+                            env_remove,
+                        })
+                    }
+                };
+                Reply::ProcessCommand { req, command }
+            }
             _ => Reply::Unknown,
         })
     }
@@ -1033,7 +1030,7 @@ impl Reply {
             | Reply::Program { req, .. }
             | Reply::PathKind { req, .. }
             | Reply::ListDir { req, .. }
-            | Reply::ProcessFacts { req, .. } => Some(*req),
+            | Reply::ProcessCommand { req, .. } => Some(*req),
         }
     }
 
@@ -1461,7 +1458,6 @@ impl Client {
                     output,
                     truncated,
                     modes,
-                    token,
                     ..
                 },
                 Some(fd),
@@ -1474,7 +1470,6 @@ impl Client {
                     size,
                     truncated,
                     modes,
-                    token,
                 })
             }
             (Reply::Failed { message, .. }, _) => Err(io::Error::other(message)),
@@ -1520,28 +1515,6 @@ impl Client {
         }
     }
 
-    /// [`crate::PtyMaster::process_facts`] as the agent sees it, when it answers by
-    /// `deadline`. An agent of an older minor version gives [`io::ErrorKind::Unsupported`].
-    fn process_facts(
-        &self,
-        shell: u32,
-        pid: u32,
-        deadline: Instant,
-    ) -> io::Result<Option<ProcessFacts>> {
-        let request = |req| Request::ProcessFacts { req, shell, pid };
-        match self.call_until(request, Some(deadline))? {
-            (Reply::ProcessFacts { facts, .. }, _) => Ok(facts),
-            (Reply::Failed { message, .. }, _) if message == UNKNOWN_REQUEST => {
-                Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "the agent cannot check processes",
-                ))
-            }
-            (Reply::Failed { message, .. }, _) => Err(io::Error::other(message)),
-            _ => Err(invalid("unexpected reply to process facts")),
-        }
-    }
-
     /// For an agent elsewhere (the Flatpak host): here the process can be asked itself.
     /// `None` also when the agent has not answered at `deadline`.
     pub(crate) fn process_cwd(&self, pid: u32, deadline: Option<Instant>) -> Option<PathBuf> {
@@ -1553,6 +1526,14 @@ impl Client {
                 },
                 _,
             ) => Some(PathBuf::from(OsString::from_vec(path))),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn process_command(&self, pid: u32, deadline: Instant) -> Option<ProcessCommand> {
+        let request = |req| Request::ProcessCommand { req, pid };
+        match self.call_until(request, Some(deadline)).ok()? {
+            (Reply::ProcessCommand { command, .. }, _) => command,
             _ => None,
         }
     }
@@ -1647,8 +1628,6 @@ struct Entry {
     state: Mutex<EntryState>,
     /// The last [`Request::Modes`], kept for the life of the session.
     modes: Mutex<Option<Vec<u8>>>,
-    /// The [`crate::RESUME_TOKEN`] of the program, for whoever attaches.
-    token: Option<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -1905,10 +1884,6 @@ impl Server {
                     },
                 }
             }),
-            Request::ProcessFacts { req, shell, pid } => {
-                let facts = unix::process_facts(shell, pid);
-                connection.reply(&Reply::ProcessFacts { req, facts }, None)
-            }
             Request::Foreground { req, id } => {
                 let process = session(id)
                     .and_then(|e| e.master.foreground_process(&e.child))
@@ -1918,6 +1893,10 @@ impl Server {
             Request::ProcessCwd { req, pid } => {
                 let path = unix::process_cwd(pid).map(|p| p.into_os_string().into_vec());
                 connection.reply(&Reply::ProcessCwd { req, path }, None)
+            }
+            Request::ProcessCommand { req, pid } => {
+                let command = unix::process_command(pid);
+                connection.reply(&Reply::ProcessCommand { req, command }, None)
             }
             Request::DefaultShell { req } => {
                 let program = unix::default_shell_program().into_vec();
@@ -1954,7 +1933,6 @@ impl Server {
                     output,
                     truncated,
                     modes: entry.modes.lock().clone(),
-                    token: entry.token.clone(),
                 };
                 drop(state);
                 connection.reply(&reply, Some(entry.file.as_fd()))
@@ -2050,10 +2028,6 @@ impl Server {
         let id = self.new_id();
         let pid = pty.child.pid();
         let child = Arc::new(pty.child);
-        let token = spec
-            .env
-            .iter()
-            .find(|(key, _)| key == crate::RESUME_TOKEN.as_bytes());
         let entry = Arc::new(Entry {
             id,
             tag: spec.tag,
@@ -2065,7 +2039,6 @@ impl Server {
                 ..Default::default()
             }),
             modes: Mutex::default(),
-            token: token.and_then(|(_, value)| value.clone()),
         });
         self.sessions.lock().insert(id, entry.clone());
         let sent = connection.reply(&Reply::Spawned { req, id, pid }, Some(entry.file.as_fd()));
@@ -2248,11 +2221,7 @@ mod tests {
                 req: 11,
                 path: b"/home/u/a b".to_vec(),
             },
-            Request::ProcessFacts {
-                req: 12,
-                shell: 100,
-                pid: u32::MAX,
-            },
+            Request::ProcessCommand { req: 12, pid: 4242 },
         ] {
             let frame = request.encode();
             assert_eq!(Request::decode(&frame[4..]).unwrap(), request);
@@ -2310,7 +2279,6 @@ mod tests {
                 output: b"more".to_vec(),
                 truncated: true,
                 modes: Some(b"\x1b[?1049h".to_vec()),
-                token: Some(b"abc_-".to_vec()),
             },
             Reply::Attached {
                 req: 4,
@@ -2319,7 +2287,6 @@ mod tests {
                 output: Vec::new(),
                 truncated: false,
                 modes: None,
-                token: None,
             },
             Reply::Done { req: 5 },
             Reply::Sessions {
@@ -2358,25 +2325,18 @@ mod tests {
                 req: 12,
                 entries: Vec::new(),
             },
-            Reply::ProcessFacts {
+            Reply::ProcessCommand {
                 req: 13,
-                facts: Some(ProcessFacts {
-                    start: u64::MAX,
-                    same_user: true,
-                    depth: Some(0),
+                command: Some(ProcessCommand {
+                    argv: vec!["claude".into(), "--resume".into(), "id-1".into()],
+                    exe: Some(PathBuf::from("/usr/local/bin/claude")),
+                    env: vec![("CLAUDE_CONFIG_DIR".into(), "/home/u/.claude-work".into())],
+                    env_remove: vec!["OLD_VAR".into()],
                 }),
             },
-            Reply::ProcessFacts {
-                req: 13,
-                facts: Some(ProcessFacts {
-                    start: 1,
-                    same_user: false,
-                    depth: None,
-                }),
-            },
-            Reply::ProcessFacts {
+            Reply::ProcessCommand {
                 req: 14,
-                facts: None,
+                command: None,
             },
         ]) {
             let frame = reply.encode();
@@ -2418,18 +2378,18 @@ mod tests {
                 output: b"more".to_vec(),
                 truncated: true,
                 modes: None,
-                token: None,
             }
         );
-        // Minor version 3 and 4: the modes, no token.
+        // Minor version 3 and 4: the modes; minor 5 may append retired fields after them.
         older.opt_bytes(Some(b"\x1b[?1049h"));
         assert!(matches!(
             Reply::decode(&older.0).unwrap(),
-            Reply::Attached {
-                modes: Some(_),
-                token: None,
-                ..
-            }
+            Reply::Attached { modes: Some(_), .. }
+        ));
+        older.opt_bytes(Some(b"retired-token"));
+        assert!(matches!(
+            Reply::decode(&older.0).unwrap(),
+            Reply::Attached { modes: Some(_), .. }
         ));
     }
 
@@ -2614,58 +2574,8 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::Unsupported, "{error}");
     }
 
-    /// The same for [`Request::ProcessFacts`] (minor version 4 or before).
     #[test]
-    fn an_agent_without_the_process_request_gives_an_error() {
-        let client = client_of(|request| match request {
-            Request::ProcessFacts { req, .. } => Reply::Failed {
-                req,
-                message: "unknown request".into(),
-            },
-            request => panic!("{request:?}"),
-        });
-        let error = client
-            .process_facts(1, 2, Instant::now() + SOON)
-            .unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::Unsupported, "{error}");
-    }
-
-    /// The owner check of a program resume report asks on the UI thread: an agent that
-    /// does not answer keeps it until the deadline, and a later question of the same
-    /// check does not wait again.
-    #[test]
-    fn an_owner_check_that_the_agent_does_not_answer_ends_at_the_deadline() {
-        const WAIT: Duration = Duration::from_millis(500);
-        static MAY_ANSWER: AtomicBool = AtomicBool::new(false);
-        let client = client_of(|request| {
-            while !MAY_ANSWER.load(Ordering::SeqCst) {
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            match request {
-                Request::ProcessFacts { req, .. } => Reply::ProcessFacts { req, facts: None },
-                Request::ProcessCwd { req, .. } => Reply::ProcessCwd { req, path: None },
-                request => panic!("{request:?}"),
-            }
-        });
-        let (done, answers) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let deadline = Instant::now() + WAIT;
-            let facts = client.process_facts(1, 2, deadline);
-            let late = Instant::now();
-            let cwd = client.process_cwd(2, Some(deadline));
-            let _ = done.send((facts.map_err(|err| err.kind()), cwd, late.elapsed()));
-        });
-        let answer = answers.recv_timeout(SOON);
-        MAY_ANSWER.store(true, Ordering::SeqCst);
-        let (facts, cwd, late) = answer.expect("the owner check did not end");
-        assert_eq!((facts, cwd), (Err(io::ErrorKind::TimedOut), None));
-        // A question that waited would take another WAIT.
-        assert!(late < WAIT / 2, "{late:?}");
-    }
-
-    /// An agent elsewhere (the Flatpak host) tells what the owner check needs.
-    #[test]
-    fn the_agent_tells_the_facts_of_a_process() {
+    fn the_agent_tells_the_command_and_env_of_a_process() {
         let (ours, theirs) = UnixStream::pair().unwrap();
         Server::new(false, None, || {}).accept(theirs).unwrap();
         let link = Link {
@@ -2675,22 +2585,27 @@ mod tests {
             process: None,
         };
         let client = Client::connect(link).unwrap();
-        let command = Command::new("/bin/sh").args(["-c", "sleep 30 & echo $!; wait"]);
+        let command = Command::new("/bin/sh")
+            .args(["-c", "echo ready; sleep 30; true"])
+            .env("CLAUDE_CONFIG_DIR", "/tmp/claude-agent-test");
         let mut pty = client.spawn(&command, PtySize::new(80, 24), 0).unwrap();
-        let shell = pty.child.pid();
-        let sleep: u32 = read_until(&mut pty, "\n").trim().parse().unwrap();
+        assert!(read_until(&mut pty, "ready").contains("ready"));
         let deadline = Instant::now() + SOON;
-        let facts = |pid| pty.master.process_facts(&pty.child, pid, deadline).unwrap();
-        let of_shell = facts(shell).unwrap();
-        assert_eq!((of_shell.same_user, of_shell.depth), (true, Some(0)));
-        let of_sleep = facts(sleep).unwrap();
-        assert_eq!(of_sleep.depth, Some(1));
-        assert!(of_sleep.start >= of_shell.start);
+        let captured = pty
+            .master
+            .process_command(pty.child.pid(), deadline)
+            .unwrap();
         assert_eq!(
-            pty.master.process_start(sleep, deadline).unwrap(),
-            Some(of_sleep.start)
+            captured.argv,
+            vec!["/bin/sh", "-c", "echo ready; sleep 30; true"]
         );
-        assert_eq!(facts(std::process::id()).unwrap().depth, None);
+        assert!(
+            captured.env.contains(&(
+                "CLAUDE_CONFIG_DIR".to_owned(),
+                "/tmp/claude-agent-test".to_owned()
+            )),
+            "{captured:?}"
+        );
         pty.child.hangup().unwrap();
         let _ = pty.child.wait();
     }
@@ -2930,8 +2845,7 @@ mod tests {
     fn a_session_outlives_its_client() {
         let (server, client) = pair(true);
         let command = Command::new("/bin/sh")
-            .args(["-c", "echo started; read line; echo got-$line; read end"])
-            .env(crate::RESUME_TOKEN, "the-token");
+            .args(["-c", "echo started; read line; echo got-$line; read end"]);
         let mut pty = client.spawn(&command, PtySize::new(72, 20), 41).unwrap();
         assert!(read_until(&mut pty, "started").contains("started"));
         let (id, pid) = (pty.child.session().unwrap().0, pty.child.pid());
@@ -2966,7 +2880,6 @@ mod tests {
         assert_eq!(attached.snapshot.as_deref(), Some(&b"the screen"[..]));
         assert_eq!((attached.size.cols, attached.size.rows), (72, 20));
         assert!(!attached.truncated);
-        assert_eq!(attached.token.as_deref(), Some(&b"the-token"[..]));
         assert!(client.attach(id).is_err(), "attached twice");
         assert!(read_until(&mut attached.pty, "got-while-away").contains("got-while-away"));
         attached.pty.child.hangup().unwrap();

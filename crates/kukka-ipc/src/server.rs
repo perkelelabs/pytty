@@ -440,6 +440,8 @@ fn spawn_options(spawn: Spawn) -> SpawnOptions {
         cwd: spawn.cwd.map(PathBuf::from),
         command: spawn.command,
         profile: spawn.profile,
+        env: spawn.env.into_iter().collect(),
+        env_remove: spawn.env_remove,
     }
 }
 

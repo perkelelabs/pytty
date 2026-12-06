@@ -8,6 +8,7 @@ write a line of JSON can drive it.
 kukka list                                  # windows, tabs, panes (--json for scripts)
 kukka activity                              # panes that need you, as JSON lines
 kukka new-tab --cwd ~/src/kukka -- nvim     # program after `--`
+kukka new-tab --env FOO=bar --unset BAZ -- cmd  # per-pane environment overrides
 kukka split --direction down -- htop
 kukka send-text 'make test\n'               # typed into this pane (or the focused one)
 kukka send-text --paste < notes.txt         # pasted (bracketed), from stdin

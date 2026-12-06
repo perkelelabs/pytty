@@ -1,10 +1,9 @@
 //! The workspace between launches: windows, tabs, splits and each pane's directory and
 //! profile in `session.toml` in the state directory (apart from the config, so it is not
 //! versioned with it), and optionally each terminal's screen and scrollback as an engine
-//! snapshot next to it, and the program that told how to start it again (OSC 7577,
-//! [`super::program_resume`]).
+//! snapshot next to it.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,11 +16,11 @@ use serde::{Deserialize, Serialize};
 
 use super::{PaneStart, SpawnOptions, Window, WindowFrame, WindowState, Workspace, WorkspaceEvent};
 use crate::action::{Action, Direction, Platform};
-use crate::config::{RestoredFrame, ResumePrograms};
+use crate::config::RestoredFrame;
 use crate::layout::{Axis, Node, PaneId, Pinned, SplitId, Tab, WindowId, WindowLayout};
-use crate::resume::ResumeRecord;
-use crate::session::Result;
+use crate::session::{Result, Session};
 use crate::window_placement::{WindowPlace, WindowPlaces, WindowScreen, is_normal};
+use kukka_pty::ProcessCommand;
 use kukka_vt::GridSize;
 
 const STATE_FILE: &str = "session.toml";
@@ -34,11 +33,90 @@ const SNAPSHOT_SUFFIX: &str = ".snapshot";
 const CHECKPOINT_DEBOUNCE: Duration = Duration::from_secs(2);
 /// Flush a live checkpoint at least this often during continuous changes.
 const CHECKPOINT_MAX_WAIT: Duration = Duration::from_secs(10);
+/// Upper bound for querying a single live process on the background checkpoint thread or at quit.
+const PROCESS_QUERY_TIMEOUT: Duration = Duration::from_millis(500);
+/// Upper bound across all panes in a single background checkpoint pass.
+const CHECKPOINT_QUERY_BUDGET: Duration = Duration::from_secs(2);
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
+/// A saved foreground command currently running as a pane's root process after restore.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct RestoredCommand {
+    pub(super) command: Vec<String>,
+    pub(super) exe: Option<PathBuf>,
+    pub(super) env: BTreeMap<String, String>,
+    pub(super) env_remove: Vec<String>,
+}
+
+/// Static pane launch metadata copied on the UI thread for saving or checkpointing.
+#[derive(Clone, Debug, Default)]
+struct PaneCommandMeta {
+    config_command: Vec<String>,
+    config_env: BTreeMap<String, String>,
+    launch_command: Option<Vec<String>>,
+    launch_env: BTreeMap<String, String>,
+    launch_env_remove: Vec<String>,
+    restored_foreground: Option<RestoredCommand>,
+    adopted: bool,
+}
+
+/// Command and environment fields produced by [`decide_saved_command`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SavedCommand {
+    command: Vec<String>,
+    exe: Option<PathBuf>,
+    env: BTreeMap<String, String>,
+    env_remove: Vec<String>,
+    foreground: bool,
+    foreground_root: bool,
+    launch_command: Vec<String>,
+    launch_env: BTreeMap<String, String>,
+    launch_env_remove: Vec<String>,
+}
+
+struct CheckpointTab {
+    title: Option<String>,
+    focused: PaneId,
+    zoomed: bool,
+    root: Node,
+}
+
+struct CheckpointPinned {
+    edge: String,
+    share: f32,
+    selected: PaneId,
+    root: Node,
+}
+
+struct CheckpointWindow {
+    active_tab: usize,
+    font_size: f32,
+    places: WindowPlaces,
+    tabs: Vec<CheckpointTab>,
+    pinned: Option<CheckpointPinned>,
+}
+
+struct CheckpointPane {
+    pane: PaneId,
+    session: Arc<Session>,
+    cached_cwd: Option<PathBuf>,
+    profile: Option<String>,
+    font_size: Option<f32>,
+    process: Option<String>,
+    meta: PaneCommandMeta,
+}
+
+struct CheckpointJob {
+    windows: Vec<CheckpointWindow>,
+    panes: Vec<CheckpointPane>,
+    restore_commands: bool,
+    skip: Vec<String>,
+    skip_commands: Vec<String>,
+}
+
 struct CheckpointShared {
-    pending: Option<(PathBuf, SavedSession)>,
+    pending: Option<(PathBuf, CheckpointJob)>,
     deadline: Option<Instant>,
     first_dirty: Option<Instant>,
     generation: u64,
@@ -106,12 +184,12 @@ impl Checkpointer {
         self.shared.0.lock().writes
     }
 
-    pub(super) fn schedule(&self, saved: SavedSession) {
+    fn schedule(&self, job: CheckpointJob) {
         let Some(dir) = self.dir.clone() else {
             return;
         };
         let (lock, cvar) = &*self.shared;
-        {
+        let dropped = {
             let mut state = lock.lock();
             if state.stopped {
                 return;
@@ -120,12 +198,14 @@ impl Checkpointer {
             let first = *state.first_dirty.get_or_insert(now);
             let deadline = (now + self.debounce).min(first + self.max_wait);
             let had_pending = state.deadline.is_some();
-            state.pending = Some((dir, saved));
+            let prev = state.pending.replace((dir, job));
             state.deadline = Some(deadline);
             if !had_pending {
                 cvar.notify_all();
             }
-        }
+            prev
+        };
+        drop(dropped);
         let mut worker = self.worker.lock();
         if worker.as_ref().is_some_and(JoinHandle::is_finished) {
             *worker = None;
@@ -145,11 +225,14 @@ impl Checkpointer {
     /// Discard any pending checkpoint that has not been written yet.
     pub(super) fn cancel_pending(&self) {
         let (lock, _) = &*self.shared;
-        let mut state = lock.lock();
-        state.generation = state.generation.wrapping_add(1);
-        state.pending = None;
-        state.deadline = None;
-        state.first_dirty = None;
+        let dropped = {
+            let mut state = lock.lock();
+            state.generation = state.generation.wrapping_add(1);
+            state.deadline = None;
+            state.first_dirty = None;
+            state.pending.take()
+        };
+        drop(dropped);
     }
 
     /// Discard any pending checkpoint and wait for any in-flight write to finish without
@@ -158,10 +241,15 @@ impl Checkpointer {
         let (lock, cvar) = &*self.shared;
         let mut state = lock.lock();
         state.generation = state.generation.wrapping_add(1);
-        state.pending = None;
+        let dropped = state.pending.take();
         state.deadline = None;
         state.first_dirty = None;
         state.last_written = None;
+        if dropped.is_some() {
+            drop(state);
+            drop(dropped);
+            state = lock.lock();
+        }
         while state.writing {
             cvar.wait(&mut state);
         }
@@ -170,15 +258,17 @@ impl Checkpointer {
     /// Stop the worker thread permanently and wait for it to exit (called on `Drop`).
     pub(super) fn stop_and_wait(&self) {
         let (lock, cvar) = &*self.shared;
-        {
+        let dropped = {
             let mut state = lock.lock();
             state.stopped = true;
             state.generation = state.generation.wrapping_add(1);
-            state.pending = None;
+            let prev = state.pending.take();
             state.deadline = None;
             state.first_dirty = None;
             cvar.notify_all();
-        }
+            prev
+        };
+        drop(dropped);
         if let Some(handle) = self.worker.lock().take() {
             let _ = handle.join();
         }
@@ -205,8 +295,9 @@ impl Drop for WritingGuard<'_> {
 
 fn checkpoint_worker(shared: Arc<(Mutex<CheckpointShared>, Condvar)>) {
     let (lock, cvar) = &*shared;
+    let mut last_pane_cmds: HashMap<PaneId, SavedCommand> = HashMap::new();
     loop {
-        let (dir, saved, last_written, generation) = {
+        let (dir, job, last_written, generation) = {
             let mut state = lock.lock();
             loop {
                 if state.stopped {
@@ -223,25 +314,31 @@ fn checkpoint_worker(shared: Arc<(Mutex<CheckpointShared>, Condvar)>) {
                 }
                 state.deadline = None;
                 state.first_dirty = None;
-                let Some((dir, saved)) = state.pending.take() else {
+                let Some((dir, job)) = state.pending.take() else {
                     continue;
                 };
                 state.writing = true;
-                break (dir, saved, state.last_written.clone(), state.generation);
+                break (dir, job, state.last_written.clone(), state.generation);
             }
         };
         let _guard = WritingGuard { lock, cvar };
+        let cancelled = || {
+            let state = lock.lock();
+            state.stopped || state.generation != generation
+        };
+        // Query live processes off the UI thread, then drop all cloned `Arc<Session>`
+        // handles before writing to disk.
+        let Some(saved) = resolve_checkpoint_job(job, &mut last_pane_cmds, &cancelled) else {
+            continue;
+        };
         let Ok(text) = toml::to_string(&saved) else {
             continue;
         };
         if last_written.as_deref() == Some(text.as_str()) {
             continue;
         }
-        {
-            let state = lock.lock();
-            if state.stopped || state.generation != generation {
-                continue;
-            }
+        if cancelled() {
+            continue;
         }
         match write_state_text(&dir, &text) {
             Ok(()) => {
@@ -261,6 +358,153 @@ fn checkpoint_worker(shared: Arc<(Mutex<CheckpointShared>, Condvar)>) {
     }
 }
 
+fn resolve_checkpoint_job(
+    job: CheckpointJob,
+    last_pane_cmds: &mut HashMap<PaneId, SavedCommand>,
+    cancelled: &impl Fn() -> bool,
+) -> Option<SavedSession> {
+    let total_deadline = Instant::now() + CHECKPOINT_QUERY_BUDGET;
+    let CheckpointJob {
+        windows,
+        panes,
+        restore_commands,
+        skip,
+        skip_commands,
+    } = job;
+    let mut prepared: HashMap<PaneId, (Option<String>, Option<f32>, PreparedPane)> =
+        HashMap::with_capacity(panes.len());
+    for entry in panes {
+        if cancelled() {
+            return None;
+        }
+        let skipped = !skip.is_empty()
+            && entry.session.foreground_process().is_some_and(|process| {
+                skip.iter().any(|name| program_matches(name, &process.name))
+            });
+        let ready = if skipped {
+            PreparedPane {
+                skipped: true,
+                ..PreparedPane::default()
+            }
+        } else {
+            let deadline = (Instant::now() + PROCESS_QUERY_TIMEOUT).min(total_deadline);
+            let (cwd, mut cmd, query_failed) = capture_live_pane(
+                &entry.session,
+                entry.cached_cwd,
+                &entry.meta,
+                restore_commands,
+                &skip_commands,
+                deadline,
+            );
+            // If an agent RPC timed out or failed transiently, preserve the last known
+            // command for this pane rather than erasing it from session.toml.
+            if query_failed && let Some(prev) = last_pane_cmds.get(&entry.pane) {
+                cmd = prev.clone();
+            } else if restore_commands {
+                last_pane_cmds.insert(entry.pane, cmd.clone());
+            } else {
+                last_pane_cmds.remove(&entry.pane);
+            }
+            PreparedPane {
+                skipped: false,
+                cwd,
+                process: entry.process,
+                snapshot: None,
+                cmd,
+            }
+        };
+        prepared.insert(entry.pane, (entry.profile, entry.font_size, ready));
+    }
+    last_pane_cmds.retain(|pane, _| prepared.contains_key(pane));
+
+    let mut saved_windows = Vec::new();
+    for window in windows {
+        let mut tabs = Vec::new();
+        for tab in window.tabs {
+            let Some(root) = tab
+                .root
+                .retain_panes(&|pane| prepared.get(&pane).is_none_or(|(_, _, p)| !p.skipped))
+            else {
+                continue;
+            };
+            let mut nodes = Vec::new();
+            save_tree(&root, &mut nodes, &mut |pane| {
+                let (profile, font_size, ready) = prepared.remove(&pane).unwrap_or_default();
+                SavedNode::Pane {
+                    focused: tab.focused == pane,
+                    pane: Box::new(saved_pane_from_prepared(profile, font_size, None, ready)),
+                }
+            });
+            tabs.push(SavedTab {
+                title: tab.title,
+                zoomed: tab.zoomed && root.contains(tab.focused),
+                nodes,
+            });
+        }
+        let mut pinned = None;
+        if let Some(pin) = window.pinned
+            && let Some(root) = pin
+                .root
+                .retain_panes(&|pane| prepared.get(&pane).is_none_or(|(_, _, p)| !p.skipped))
+        {
+            let mut nodes = Vec::new();
+            let mut save_pane = |pane| {
+                let (profile, font_size, ready) = prepared.remove(&pane).unwrap_or_default();
+                SavedNode::Pane {
+                    focused: pin.selected == pane,
+                    pane: Box::new(saved_pane_from_prepared(profile, font_size, None, ready)),
+                }
+            };
+            if tabs.is_empty() {
+                save_tree(&root, &mut nodes, &mut save_pane);
+                tabs.push(SavedTab {
+                    title: None,
+                    zoomed: false,
+                    nodes,
+                });
+            } else {
+                let pane = match &root {
+                    Node::Pane(pane) => {
+                        let (profile, font_size, ready) = prepared.remove(pane).unwrap_or_default();
+                        saved_pane_from_prepared(profile, font_size, None, ready)
+                    }
+                    Node::Split { .. } => {
+                        save_tree(&root, &mut nodes, &mut save_pane);
+                        SavedPane::default()
+                    }
+                };
+                pinned = Some(SavedPinned {
+                    edge: pin.edge,
+                    share: pin.share,
+                    nodes,
+                    pane,
+                });
+            }
+        }
+        if tabs.is_empty() {
+            continue;
+        }
+        let places = window.places;
+        saved_windows.push(SavedWindow {
+            active_tab: window.active_tab.min(tabs.len() - 1),
+            font_size: window.font_size,
+            state: places.home.state,
+            frame: places.home.frame,
+            screen: places.home.screen,
+            away: places.away,
+            pinned,
+            tabs,
+        });
+    }
+    if saved_windows.is_empty() {
+        return None;
+    }
+    Some(SavedSession {
+        version: VERSION,
+        windows: saved_windows,
+    })
+}
+
 /// Pre-collected per-pane data produced in parallel before writing `session.toml`.
 #[derive(Default)]
 struct PreparedPane {
@@ -268,9 +512,7 @@ struct PreparedPane {
     cwd: Option<PathBuf>,
     process: Option<String>,
     snapshot: Option<Vec<u8>>,
-    /// Program resume ([`Workspace::saved_program`]), taken before the detach.
-    launch: Vec<String>,
-    resume: Option<Box<ResumeRecord>>,
+    cmd: SavedCommand,
 }
 
 fn collect_node_panes(node: &Node, out: &mut Vec<PaneId>) {
@@ -343,15 +585,37 @@ pub struct SavedPane {
     /// Per-pane font zoom in points (`None` when at the default size).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f32>,
-    /// The command the pane started with: a program of the pane that reports after the
-    /// next launch starts again through it (`restore.programs`).
+    /// Command and arguments to run when `process` is gone (empty: profile/default shell).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub launch: Vec<String>,
-    /// The program that told how to start it again (OSC 7577). Removed from the file at
-    /// launch, before anything starts: a program that came back once and made kukka
-    /// crash does not come back again.
+    pub command: Vec<String>,
+    /// Executable path captured alongside `command` as a fallback if `command[0]` is a bare
+    /// name or login-shell `-name`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resume: Option<Box<ResumeRecord>>,
+    pub exe: Option<PathBuf>,
+    /// Non-ephemeral environment variables added or changed for this pane / command.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
+    /// Host baseline environment variables explicitly unset for this pane / command.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub env_remove: Vec<String>,
+    /// True when `command` was a foreground program running inside a shell (so exiting it
+    /// after restore returns to the pane's usual shell).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub foreground: bool,
+    /// True when `command` is already running directly as the pane's root process (e.g. a
+    /// foreground command respawned after reboot and now running inside `kukka-ptyd`), as
+    /// opposed to a foreground child still running under a root shell.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub foreground_root: bool,
+    /// The pane's own explicit root command when `foreground` is true.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch_command: Vec<String>,
+    /// The pane's own explicit root environment when `foreground` is true.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub launch_env: BTreeMap<String, String>,
+    /// The pane's own explicit root unset environment variables when `foreground` is true.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch_env_remove: Vec<String>,
 }
 
 /// What a save takes along.
@@ -381,7 +645,7 @@ pub enum SavedNode {
         #[serde(default)]
         focused: bool,
         #[serde(flatten)]
-        pane: SavedPane,
+        pane: Box<SavedPane>,
     },
     Split {
         /// Side by side (`true`) or stacked.
@@ -464,20 +728,41 @@ impl Workspace {
     }
 
     /// Schedule a debounced, non-blocking write of the current workspace layout, manual tab
-    /// titles, cached CWDs, and live daemon session ids to `session.toml`. Never detaches
-    /// sessions, never queries PTYs or the host agent, and never overwrites `session.toml`
-    /// with an empty window list.
+    /// titles, live daemon session ids, and (on the background worker thread) each pane's
+    /// live working directory, command, and environment diff to `session.toml`. Never
+    /// detaches sessions, never blocks the UI thread on PTY/agent RPCs, and never
+    /// overwrites `session.toml` with an empty window list.
     pub(super) fn schedule_checkpoint(&self) {
         if !self.checkpoint.has_dir() || !self.config.restore.enabled {
             return;
         }
-        match self.build_checkpoint() {
-            Some(saved) => self.checkpoint.schedule(saved),
+        match self.build_checkpoint_job() {
+            Some(job) => self.checkpoint.schedule(job),
             None => self.checkpoint.cancel_pending(),
         }
     }
 
-    fn build_checkpoint(&self) -> Option<SavedSession> {
+    fn pane_command_meta(&self, pane: &super::Pane) -> PaneCommandMeta {
+        let profile = self.config.profile(pane.profile.as_deref());
+        let config_command = profile
+            .and_then(|p| p.command.clone())
+            .unwrap_or_else(|| self.config.terminal.command.clone());
+        let mut config_env = self.config.terminal.env.clone();
+        if let Some(p) = profile {
+            config_env.extend(p.env.clone());
+        }
+        PaneCommandMeta {
+            config_command,
+            config_env,
+            launch_command: pane.launch_command.clone(),
+            launch_env: pane.launch_env.iter().cloned().collect(),
+            launch_env_remove: pane.launch_env_remove.clone(),
+            restored_foreground: pane.restored_foreground.clone(),
+            adopted: pane.adopted,
+        }
+    }
+
+    fn build_checkpoint_job(&self) -> Option<CheckpointJob> {
         let saved_windows: Vec<&Window> = self
             .windows
             .iter()
@@ -486,54 +771,82 @@ impl Workspace {
         if saved_windows.is_empty() {
             return None;
         }
-        let panes: Vec<PaneId> = saved_windows
-            .iter()
-            .flat_map(|window| self.collect_window_panes(window))
-            .collect();
-        let mut prepared = self.prepare_checkpoint_panes(&panes);
-        let mut snapshots = Vec::new();
-        let windows: Vec<SavedWindow> = saved_windows
-            .into_iter()
-            .filter_map(|window| self.save_window(window, &mut prepared, &mut snapshots))
-            .collect();
+        let keep_processes = self.quit_keeps_programs();
+        let mut windows = Vec::with_capacity(saved_windows.len());
+        let mut pane_ids = Vec::new();
+        for window in saved_windows {
+            let Some(active) = window
+                .layout
+                .tabs()
+                .get(window.layout.active_index())
+                .map(Tab::id)
+            else {
+                continue;
+            };
+            let mut tabs = Vec::new();
+            let mut active_tab = 0;
+            for tab in window.layout.manual_tabs() {
+                if tab.id() == active {
+                    active_tab = tabs.len();
+                }
+                if self.is_tmux_tab(tab.id()) {
+                    continue;
+                }
+                collect_node_panes(tab.root(), &mut pane_ids);
+                tabs.push(CheckpointTab {
+                    title: tab.title.clone(),
+                    focused: tab.focused(),
+                    zoomed: tab.is_zoomed(),
+                    root: tab.root().clone(),
+                });
+            }
+            let pinned = window.layout.pinned().map(|pin| {
+                collect_node_panes(&pin.root, &mut pane_ids);
+                CheckpointPinned {
+                    edge: pin.edge.name().to_owned(),
+                    share: pin.share,
+                    selected: pin.selected,
+                    root: pin.root.clone(),
+                }
+            });
+            if tabs.is_empty() && pinned.is_none() {
+                continue;
+            }
+            windows.push(CheckpointWindow {
+                active_tab,
+                font_size: window.font_size,
+                places: window.places.clone(),
+                tabs,
+                pinned,
+            });
+        }
         if windows.is_empty() {
             return None;
         }
-        Some(SavedSession {
-            version: VERSION,
-            windows,
-        })
-    }
-
-    fn prepare_checkpoint_panes(&self, panes: &[PaneId]) -> HashMap<PaneId, PreparedPane> {
-        let keep_processes = self.quit_keeps_programs();
-        let keep_launch = self.config.restore.programs != ResumePrograms::Off;
-        panes
-            .iter()
-            .map(|&pane| {
-                let prepared = match self.panes.get(&pane) {
-                    Some(state) => PreparedPane {
-                        skipped: false,
-                        cwd: state
-                            .cwd
-                            .clone()
-                            .or_else(|| self.waiting_cwd(pane).map(Path::to_path_buf)),
-                        process: keep_processes
-                            .then(|| state.session.daemon_session().map(|id| id.to_string()))
-                            .flatten(),
-                        snapshot: None,
-                        launch: if keep_launch {
-                            state.launch.clone()
-                        } else {
-                            Vec::new()
-                        },
-                        resume: None,
-                    },
-                    None => PreparedPane::default(),
-                };
-                (pane, prepared)
+        let panes = pane_ids
+            .into_iter()
+            .filter_map(|pane| {
+                let state = self.panes.get(&pane)?;
+                Some(CheckpointPane {
+                    pane,
+                    session: state.session.clone(),
+                    cached_cwd: state.cwd.clone(),
+                    profile: state.profile.clone(),
+                    font_size: state.font_size,
+                    process: keep_processes
+                        .then(|| state.session.daemon_session().map(|id| id.to_string()))
+                        .flatten(),
+                    meta: self.pane_command_meta(state),
+                })
             })
-            .collect()
+            .collect();
+        Some(CheckpointJob {
+            windows,
+            panes,
+            restore_commands: self.config.restore.commands,
+            skip: self.config.restore.skip.clone(),
+            skip_commands: self.config.restore.skip_commands.clone(),
+        })
     }
 
     pub(crate) fn save_to(&self, dir: Option<&Path>) -> io::Result<()> {
@@ -778,16 +1091,22 @@ impl Workspace {
                 ..PreparedPane::default()
             };
         }
-        let Some(session) = self.panes.get(&pane).map(|p| &p.session) else {
+        let Some(state) = self.panes.get(&pane) else {
             return PreparedPane::default();
         };
-        // Before the program is let go: its directory is asked of the terminal, and the
-        // owners of program resume records whether they run.
-        let cwd = session
-            .working_directory()
-            .or_else(|| self.panes.get(&pane).and_then(|p| p.cwd.clone()))
-            .or_else(|| self.waiting_cwd(pane).map(Path::to_path_buf));
-        let (launch, resume) = self.saved_program(pane);
+        let session = &state.session;
+        let meta = self.pane_command_meta(state);
+        let deadline = Instant::now() + PROCESS_QUERY_TIMEOUT;
+        // Before the program is let go: capture its working directory, command, and
+        // environment diff.
+        let (cwd, cmd, _) = capture_live_pane(
+            session,
+            state.cwd.clone(),
+            &meta,
+            self.config.restore.commands,
+            &self.config.restore.skip_commands,
+            deadline,
+        );
         let (process, snapshot) = if saving.processes {
             let (id, snap) = session.detach_with_snapshot(saving.contents);
             (id.map(|id| id.to_string()), snap)
@@ -800,8 +1119,7 @@ impl Workspace {
             cwd,
             process,
             snapshot,
-            launch,
-            resume,
+            cmd,
         }
     }
 
@@ -898,12 +1216,12 @@ impl Workspace {
     ) -> SavedNode {
         SavedNode::Pane {
             focused,
-            pane: self.save_pane_state(pane, prepared, snapshots),
+            pane: Box::new(self.save_pane_state(pane, prepared, snapshots)),
         }
     }
 
-    /// A pane's directory and profile, with its pre-collected snapshot, detached daemon
-    /// session id and program resume record from [`Workspace::prepare_panes`].
+    /// A pane's directory, profile, command and environment, with its pre-collected
+    /// snapshot and detached daemon session id from [`Workspace::prepare_panes`].
     fn save_pane_state(
         &self,
         pane: PaneId,
@@ -912,25 +1230,23 @@ impl Workspace {
     ) -> SavedPane {
         let state = self.panes.get(&pane);
         let ready = prepared.remove(&pane).unwrap_or_default();
-        let contents = ready.snapshot.map(|bytes| {
+        let contents = ready.snapshot.as_ref().map(|bytes| {
             let name = format!("{SNAPSHOT_PREFIX}{}{SNAPSHOT_SUFFIX}", snapshots.len());
-            snapshots.push((name.clone(), bytes));
+            snapshots.push((name.clone(), bytes.clone()));
             name
         });
-        SavedPane {
-            cwd: ready.cwd,
-            profile: state.and_then(|p| p.profile.clone()),
+        saved_pane_from_prepared(
+            state.and_then(|p| p.profile.clone()),
+            state.and_then(|p| p.font_size),
             contents,
-            process: ready.process,
-            font_size: state.and_then(|p| p.font_size),
-            launch: ready.launch,
-            resume: ready.resume,
-        }
+            ready,
+        )
     }
 
     /// Bring a saved pane back: attached to its program when that was left running in the
-    /// daemon and still is, else its profile's shell in its directory, below its contents,
-    /// or the program that told how to start it again ([`super::program_resume`]).
+    /// daemon and still is, else its saved command and environment (when
+    /// `[restore] commands` is enabled), else its profile's shell in its directory, below
+    /// its contents.
     fn restore_pane(
         &mut self,
         window: WindowId,
@@ -938,20 +1254,90 @@ impl Workspace {
         dir: &Path,
         saved: SavedPane,
     ) -> Result<PaneId> {
-        let spawn = SpawnOptions {
-            cwd: saved.cwd.filter(|cwd| cwd.is_dir()),
-            command: None,
-            profile: saved.profile,
-        };
+        let cwd = saved.cwd.filter(|cwd| cwd.is_dir());
         let font_size = saved
             .font_size
             .map(|s| s.clamp(super::FONT_SIZE_RANGE.0, super::FONT_SIZE_RANGE.1));
+        let restore_commands = self.config.restore.commands;
+
+        let usual_command =
+            if restore_commands && saved.foreground && !saved.launch_command.is_empty() {
+                Some(saved.launch_command.clone())
+            } else {
+                None
+            };
+        let (usual_env, usual_env_remove) = if !restore_commands {
+            (Vec::new(), Vec::new())
+        } else if saved.foreground {
+            (
+                saved
+                    .launch_env
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+                saved.launch_env_remove.clone(),
+            )
+        } else {
+            (
+                saved
+                    .env
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+                saved.env_remove.clone(),
+            )
+        };
+        let usual = SpawnOptions {
+            cwd: cwd.clone(),
+            command: usual_command,
+            profile: saved.profile.clone(),
+            env: usual_env,
+            env_remove: usual_env_remove,
+        };
+
         let session = saved.process.and_then(|id| id.parse().ok());
         let waiting = session.and_then(|id| Some((id, self.claim_detached(id)?)));
-        let pane = if let Some((id, known_as)) = waiting {
+        let attached = if let Some((id, known_as)) = waiting {
             let start = PaneStart::Attach(id, known_as);
-            match self.spawn_pane_with(window, size, None, &spawn, start) {
-                Ok(pane) => Some(pane),
+            match self.spawn_pane_with(window, size, None, &usual, start) {
+                Ok(pane) => {
+                    if let Some(state) = self.panes.get_mut(&pane) {
+                        if saved.foreground {
+                            state.launch_command = (!saved.launch_command.is_empty())
+                                .then_some(saved.launch_command.clone());
+                            state.launch_env = saved
+                                .launch_env
+                                .iter()
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect();
+                            state.launch_env_remove.clone_from(&saved.launch_env_remove);
+                            // Only treat the re-attached daemon session as a root-resumed
+                            // foreground program when the daemon session itself has that
+                            // program as its root process (not a shell running a child).
+                            if saved.foreground_root && !saved.command.is_empty() {
+                                state.restored_foreground = Some(RestoredCommand {
+                                    command: saved.command.clone(),
+                                    exe: saved.exe.clone(),
+                                    env: saved.env.clone(),
+                                    env_remove: saved.env_remove.clone(),
+                                });
+                            }
+                        } else {
+                            state.launch_command =
+                                (!saved.command.is_empty()).then_some(saved.command.clone());
+                            state.launch_env = saved
+                                .env
+                                .iter()
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect();
+                            state.launch_env_remove.clone_from(&saved.env_remove);
+                        }
+                    }
+                    if saved.foreground && saved.foreground_root && !saved.command.is_empty() {
+                        self.mark_resumed(pane, usual.clone(), &saved.command);
+                    }
+                    Some(pane)
+                }
                 Err(err) => {
                     log::warn!("session {id} could not be shown again: {err}");
                     None
@@ -959,43 +1345,84 @@ impl Workspace {
             }
         } else {
             if let Some(id) = session {
-                log::info!("session {id} is gone: its pane starts a new shell");
+                log::info!("session {id} is gone: its pane restarts from saved state");
             }
             None
         };
-        let pane = match (pane, saved.resume) {
-            (Some(pane), resume) => {
-                // The program runs on: its record too, while its owner runs. The command
-                // it started with is the saved one, whatever the config says now; a file
-                // without one (an older kukka) keeps what the config says.
-                if let Some(state) = self.panes.get_mut(&pane) {
-                    if !saved.launch.is_empty() {
-                        state.launch = saved.launch;
-                    }
-                    if let Some(record) = resume {
-                        state.session.adopt_resume_record(*record);
-                    }
-                }
-                pane
-            }
-            (None, resume) => {
+
+        let pane = match attached {
+            Some(pane) => pane,
+            None => {
                 let snapshot = saved
                     .contents
                     .filter(|name| is_snapshot_name(name))
                     .and_then(|name| std::fs::read(dir.join(name)).ok());
-                match resume {
-                    Some(record) => self.restore_program(
-                        window,
-                        size,
-                        &spawn,
-                        snapshot.as_deref(),
-                        *record,
-                        saved.launch,
-                    )?,
-                    None => {
-                        let start = PaneStart::below(snapshot.as_deref());
-                        self.spawn_pane_with(window, size, None, &spawn, start)?
+                let start = PaneStart::below(snapshot.as_deref());
+                if restore_commands && !saved.command.is_empty() {
+                    let argv = restore_argv(&saved.command, saved.exe.as_deref());
+                    let cmd_env: Vec<(String, String)> = saved
+                        .env
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
+                    let cmd_spawn = SpawnOptions {
+                        cwd,
+                        command: Some(argv.clone()),
+                        profile: saved.profile,
+                        env: cmd_env.clone(),
+                        env_remove: saved.env_remove.clone(),
+                    };
+                    let spawned = match self.spawn_pane_with(window, size, None, &cmd_spawn, start)
+                    {
+                        Ok(pane) => Ok(pane),
+                        Err(err) => {
+                            if let Some(exe) = saved.exe.as_deref()
+                                && let Some(exe_str) = exe.to_str()
+                                && argv.first().map(String::as_str) != Some(exe_str)
+                                && exe.is_file()
+                            {
+                                let mut retry = cmd_spawn.clone();
+                                let mut fallback_argv = argv.clone();
+                                fallback_argv[0] = exe_str.to_owned();
+                                retry.command = Some(fallback_argv);
+                                self.spawn_pane_with(window, size, None, &retry, start)
+                            } else {
+                                Err(err)
+                            }
+                        }
+                    };
+                    match spawned {
+                        Ok(pane) => {
+                            if saved.foreground {
+                                self.mark_resumed(pane, usual.clone(), &saved.command);
+                                if let Some(state) = self.panes.get_mut(&pane) {
+                                    state.launch_command = usual.command;
+                                    state.launch_env = usual.env;
+                                    state.launch_env_remove = usual.env_remove;
+                                    state.restored_foreground = Some(RestoredCommand {
+                                        command: saved.command,
+                                        exe: saved.exe,
+                                        env: saved.env,
+                                        env_remove: saved.env_remove,
+                                    });
+                                }
+                            } else if let Some(state) = self.panes.get_mut(&pane) {
+                                state.launch_command = Some(saved.command);
+                                state.launch_env = cmd_env;
+                                state.launch_env_remove = saved.env_remove;
+                            }
+                            pane
+                        }
+                        Err(err) => {
+                            log::warn!(
+                                "saved command {:?} cannot start ({err}); starting usual shell",
+                                saved.command.first().map(String::as_str).unwrap_or("")
+                            );
+                            self.spawn_pane_with(window, size, None, &usual, start)?
+                        }
                     }
+                } else {
+                    self.spawn_pane_with(window, size, None, &usual, start)?
                 }
             }
         };
@@ -1013,13 +1440,12 @@ impl Workspace {
         let saved = std::fs::read_to_string(dir.join(STATE_FILE))
             .ok()
             .and_then(|text| toml::from_str::<SavedSession>(&text).ok());
-        let Some(mut saved) = saved else {
+        let Some(saved) = saved else {
             return Ok(Vec::new());
         };
         if saved.version != VERSION {
             return Ok(Vec::new());
         }
-        forget_programs(dir, &mut saved);
         let size = GridSize::new(self.config.window.columns, self.config.window.rows);
         let mut opened = Vec::new();
         for window in saved.windows {
@@ -1045,7 +1471,7 @@ impl Workspace {
                 if nodes.is_empty() {
                     nodes.push(SavedNode::Pane {
                         focused: true,
-                        pane: saved.pane,
+                        pane: Box::new(saved.pane),
                     });
                 }
                 let mut focused = None;
@@ -1093,7 +1519,7 @@ impl Workspace {
                 focused: is_focused,
                 pane,
             }) => {
-                let pane = self.restore_pane(window, size, dir, pane)?;
+                let pane = self.restore_pane(window, size, dir, *pane)?;
                 if is_focused {
                     *focused = Some(pane);
                 }
@@ -1159,28 +1585,10 @@ fn saved_panes(window: &mut SavedWindow) -> impl Iterator<Item = &mut SavedPane>
         .chain(pinned_nodes)
         .flatten()
         .filter_map(|node| match node {
-            SavedNode::Pane { pane, .. } => Some(pane),
+            SavedNode::Pane { pane, .. } => Some(&mut **pane),
             SavedNode::Split { .. } => None,
         });
     nodes.chain(pinned_pane)
-}
-
-/// Remove the program resume records from the state file in `dir` before any of them
-/// starts: one that makes kukka crash does not start again at the next launch. The
-/// panes save them again at quit. When the file cannot be written, none of them starts
-/// at this launch either: they are removed from `saved` too.
-fn forget_programs(dir: &Path, saved: &mut SavedSession) {
-    let mut forgotten = saved.clone();
-    let mut changed = false;
-    for window in &mut forgotten.windows {
-        for pane in saved_panes(window) {
-            changed |= pane.resume.take().is_some();
-        }
-    }
-    if changed && let Err(err) = write_state(dir, &forgotten) {
-        log::warn!("no program starts again: the state file cannot be written ({err})");
-        *saved = forgotten;
-    }
 }
 
 /// Match the foreground executable name reported by the PTY.
@@ -1199,6 +1607,447 @@ fn program_matches(configured: &str, foreground: &str) -> bool {
     {
         configured == foreground
     }
+}
+
+fn saved_pane_from_prepared(
+    profile: Option<String>,
+    font_size: Option<f32>,
+    contents: Option<String>,
+    ready: PreparedPane,
+) -> SavedPane {
+    SavedPane {
+        cwd: ready.cwd,
+        profile,
+        contents,
+        process: ready.process,
+        font_size,
+        command: ready.cmd.command,
+        exe: ready.cmd.exe,
+        env: ready.cmd.env,
+        env_remove: ready.cmd.env_remove,
+        foreground: ready.cmd.foreground,
+        foreground_root: ready.cmd.foreground_root,
+        launch_command: ready.cmd.launch_command,
+        launch_env: ready.cmd.launch_env,
+        launch_env_remove: ready.cmd.launch_env_remove,
+    }
+}
+
+/// Basename of a command path (handles both POSIX `/` and Windows `\`).
+fn command_basename(program: &str) -> &str {
+    program.rsplit(['/', '\\']).next().unwrap_or(program)
+}
+
+/// Normalized shell name (path, leading `-`, `.exe` stripped, lowercased).
+fn shell_stem(program: &str) -> String {
+    let base = command_basename(program);
+    let base = base.strip_prefix('-').unwrap_or(base);
+    let stem = base
+        .strip_suffix(".exe")
+        .or_else(|| base.strip_suffix(".EXE"))
+        .unwrap_or(base);
+    stem.to_ascii_lowercase()
+}
+
+fn is_shell_name(program: &str) -> bool {
+    matches!(
+        shell_stem(program).as_str(),
+        "sh" | "bash"
+            | "zsh"
+            | "dash"
+            | "fish"
+            | "nu"
+            | "nushell"
+            | "ksh"
+            | "mksh"
+            | "ash"
+            | "tcsh"
+            | "csh"
+            | "pwsh"
+            | "powershell"
+            | "cmd"
+    )
+}
+
+fn is_skipped_command(program: &str, skip_commands: &[String]) -> bool {
+    let base = command_basename(program);
+    let base = base.strip_prefix('-').unwrap_or(base);
+    skip_commands
+        .iter()
+        .any(|configured| program_matches(configured, base))
+}
+
+fn is_interactive_shell_flag(arg: &str) -> bool {
+    matches!(
+        arg,
+        "-l" | "--login"
+            | "-Login"
+            | "-login"
+            | "-i"
+            | "--interactive"
+            | "-il"
+            | "-li"
+            | "--posix"
+            | "-NoLogo"
+            | "-nologo"
+    )
+}
+
+fn is_default_shell_args(args: &[String]) -> bool {
+    if args.is_empty() {
+        return true;
+    }
+    // Strip leading interactive/login flags (`bash --posix`, `zsh -l`, `pwsh -Login`).
+    let mut rest = args;
+    while let Some((first, tail)) = rest.split_first() {
+        if is_interactive_shell_flag(first) {
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    if rest.is_empty() {
+        return true;
+    }
+    // Recognise kukka's own shell-integration invocations for nushell and PowerShell
+    // without misclassifying arbitrary `pwsh -Command ...` or `nu --execute ...` commands.
+    if let [flag, script] = rest
+        && flag == "--execute"
+        && script.contains("kukka.nu")
+    {
+        return true;
+    }
+    if let [no_exit, cmd_flag, script] = rest
+        && no_exit.eq_ignore_ascii_case("-NoExit")
+        && cmd_flag.eq_ignore_ascii_case("-Command")
+        && script.contains("kukka.ps1")
+    {
+        return true;
+    }
+    false
+}
+
+fn is_default_shell_process(argv: &[String], config_command: &[String]) -> bool {
+    let Some(first) = argv.first() else {
+        return true;
+    };
+    if !config_command.is_empty() {
+        if argv == config_command {
+            return true;
+        }
+        // When the configured command is an interactive shell (e.g. `["bash"]` or
+        // `["pwsh"]`), shell integration or Windows path resolution rewrites its argv
+        // (`["/bin/bash", "--posix"]`, `["C:\...\pwsh.exe", "-NoExit", "-Command", ...]`).
+        if is_shell_name(&config_command[0]) && is_default_shell_args(&config_command[1..]) {
+            return shell_stem(first) == shell_stem(&config_command[0])
+                && is_default_shell_args(&argv[1..]);
+        }
+        return false;
+    }
+    (first.starts_with('-') && argv.len() == 1)
+        || (is_shell_name(first) && is_default_shell_args(&argv[1..]))
+}
+
+/// Whether the pane's root process is an interactive shell (whose foreground child is the
+/// user's running program) rather than a dedicated command or script.
+fn root_process_is_shell(meta: &PaneCommandMeta) -> bool {
+    if meta.restored_foreground.is_some() {
+        return false;
+    }
+    if let Some(cmd) = &meta.launch_command {
+        return cmd.first().is_some_and(|p| is_shell_name(p))
+            && is_default_shell_args(cmd.get(1..).unwrap_or(&[]));
+    }
+    if !meta.config_command.is_empty() {
+        return meta
+            .config_command
+            .first()
+            .is_some_and(|p| is_shell_name(p))
+            && is_default_shell_args(meta.config_command.get(1..).unwrap_or(&[]));
+    }
+    true
+}
+
+fn is_shell_integration_value(value: &str) -> bool {
+    value.contains("/shell-integration/") || value.contains("\\shell-integration\\")
+}
+
+/// Remove kukka's own shell-integration variables and entries already provided by the
+/// pane's `[terminal.env]` / profile `env` config so saved sessions never leak transient
+/// integration paths or pin stale config values.
+fn clean_captured_env(
+    raw_env: &[(String, String)],
+    raw_env_remove: &[String],
+    meta: &PaneCommandMeta,
+    is_root_shell: bool,
+) -> (BTreeMap<String, String>, Vec<String>) {
+    let mut env: BTreeMap<String, String> = raw_env.iter().cloned().collect();
+    let mut env_remove = raw_env_remove.to_vec();
+
+    // Never persist kukka's hashed shell-integration directory paths from any process.
+    env.retain(|k, v| {
+        if (k.eq_ignore_ascii_case("ZDOTDIR")
+            || k.eq_ignore_ascii_case("ENV")
+            || k.eq_ignore_ascii_case("XDG_DATA_DIRS"))
+            && is_shell_integration_value(v)
+        {
+            return false;
+        }
+        if is_root_shell
+            && (k.eq_ignore_ascii_case("ZDOTDIR")
+                || k.eq_ignore_ascii_case("ENV")
+                || k.eq_ignore_ascii_case("XDG_DATA_DIRS")
+                || k.eq_ignore_ascii_case("HISTFILE"))
+        {
+            return false;
+        }
+        true
+    });
+    if is_root_shell {
+        env_remove.retain(|k| {
+            !k.eq_ignore_ascii_case("ZDOTDIR")
+                && !k.eq_ignore_ascii_case("ENV")
+                && !k.eq_ignore_ascii_case("XDG_DATA_DIRS")
+                && !k.eq_ignore_ascii_case("HISTFILE")
+        });
+    }
+
+    // Drop variables that merely repeat `[terminal.env]` / profile `env` (unless also
+    // explicitly given as a per-pane launch override) so editing config.toml takes effect
+    // on restore.
+    if !meta.config_env.is_empty() {
+        env.retain(|k, v| meta.launch_env.contains_key(k) || meta.config_env.get(k) != Some(v));
+    }
+
+    (env, env_remove)
+}
+
+/// Prepare saved `command` for spawning: if `argv[0]` is a login-shell `-name` (e.g.
+/// `-zsh`), replace it with `exe` when known or strip the leading `-`.
+fn restore_argv(command: &[String], exe: Option<&Path>) -> Vec<String> {
+    let mut argv = command.to_vec();
+    if let Some(first) = argv.first_mut()
+        && let Some(stripped) = first.strip_prefix('-')
+    {
+        if let Some(exe_str) = exe.and_then(Path::to_str).filter(|s| !s.is_empty()) {
+            *first = exe_str.to_owned();
+        } else if !stripped.is_empty() {
+            *first = stripped.to_owned();
+        }
+    }
+    argv
+}
+
+/// Pure decision function for what command and environment fields to write to `session.toml`.
+fn decide_saved_command(
+    restore_commands: bool,
+    skip_commands: &[String],
+    meta: &PaneCommandMeta,
+    live_fg_is_child: bool,
+    live_process: Option<ProcessCommand>,
+) -> SavedCommand {
+    if !restore_commands {
+        return SavedCommand::default();
+    }
+    let root_is_shell = root_process_is_shell(meta);
+
+    // 1. Interactive shell running a foreground child process.
+    if root_is_shell
+        && live_fg_is_child
+        && let Some(ref cmd) = live_process
+        && !cmd.argv.is_empty()
+        && !is_skipped_command(&cmd.argv[0], skip_commands)
+    {
+        let (env, env_remove) = clean_captured_env(&cmd.env, &cmd.env_remove, meta, false);
+        return SavedCommand {
+            command: cmd.argv.clone(),
+            exe: cmd.exe.clone(),
+            env,
+            env_remove,
+            foreground: true,
+            foreground_root: false,
+            launch_command: meta.launch_command.clone().unwrap_or_default(),
+            launch_env: meta.launch_env.clone(),
+            launch_env_remove: meta.launch_env_remove.clone(),
+        };
+    }
+
+    // 2. Pane still running a previously restored foreground program as its root process.
+    if let Some(restored) = &meta.restored_foreground {
+        if let Some(ref live) = live_process
+            && !live.argv.is_empty()
+            && !is_skipped_command(&live.argv[0], skip_commands)
+        {
+            let (env, env_remove) = clean_captured_env(&live.env, &live.env_remove, meta, false);
+            return SavedCommand {
+                command: live.argv.clone(),
+                exe: live.exe.clone().or_else(|| restored.exe.clone()),
+                env,
+                env_remove,
+                foreground: true,
+                foreground_root: true,
+                launch_command: meta.launch_command.clone().unwrap_or_default(),
+                launch_env: meta.launch_env.clone(),
+                launch_env_remove: meta.launch_env_remove.clone(),
+            };
+        }
+        return SavedCommand {
+            command: restored.command.clone(),
+            exe: restored.exe.clone(),
+            env: restored.env.clone(),
+            env_remove: restored.env_remove.clone(),
+            foreground: true,
+            foreground_root: true,
+            launch_command: meta.launch_command.clone().unwrap_or_default(),
+            launch_env: meta.launch_env.clone(),
+            launch_env_remove: meta.launch_env_remove.clone(),
+        };
+    }
+
+    // 3. Pane explicitly launched with a custom command (`SpawnOptions::command`).
+    if let Some(launch_cmd) = &meta.launch_command {
+        if !root_is_shell
+            && let Some(ref live) = live_process
+            && !live.argv.is_empty()
+            && !is_skipped_command(&live.argv[0], skip_commands)
+        {
+            let (env, env_remove) = clean_captured_env(&live.env, &live.env_remove, meta, false);
+            return SavedCommand {
+                command: live.argv.clone(),
+                exe: live.exe.clone(),
+                env,
+                env_remove,
+                foreground: false,
+                foreground_root: false,
+                ..SavedCommand::default()
+            };
+        }
+        return SavedCommand {
+            command: launch_cmd.clone(),
+            exe: None,
+            env: meta.launch_env.clone(),
+            env_remove: meta.launch_env_remove.clone(),
+            foreground: false,
+            foreground_root: false,
+            ..SavedCommand::default()
+        };
+    }
+
+    // 4. Configured non-shell command/script (profile/terminal `command`): the profile
+    // already owns the command; keep only explicit per-pane env overrides if any.
+    if !root_is_shell {
+        return SavedCommand {
+            env: meta.launch_env.clone(),
+            env_remove: meta.launch_env_remove.clone(),
+            ..SavedCommand::default()
+        };
+    }
+
+    // 5. Default/profile interactive shell with no eligible foreground child:
+    // check if it `exec`'d a non-shell program (or was an adopted daemon pane), else
+    // preserve any custom launch env.
+    if !live_fg_is_child
+        && let Some(ref live) = live_process
+        && !live.argv.is_empty()
+    {
+        if !is_default_shell_process(&live.argv, &meta.config_command)
+            && !is_skipped_command(&live.argv[0], skip_commands)
+        {
+            let (env, env_remove) = clean_captured_env(&live.env, &live.env_remove, meta, false);
+            return SavedCommand {
+                command: live.argv.clone(),
+                exe: live.exe.clone(),
+                env,
+                env_remove,
+                foreground: !meta.adopted,
+                foreground_root: !meta.adopted,
+                launch_command: Vec::new(),
+                launch_env: meta.launch_env.clone(),
+                launch_env_remove: meta.launch_env_remove.clone(),
+            };
+        }
+        if meta.adopted && meta.launch_env.is_empty() && meta.launch_env_remove.is_empty() {
+            let (env, env_remove) = clean_captured_env(&live.env, &live.env_remove, meta, true);
+            return SavedCommand {
+                env,
+                env_remove,
+                ..SavedCommand::default()
+            };
+        }
+    }
+
+    SavedCommand {
+        env: meta.launch_env.clone(),
+        env_remove: meta.launch_env_remove.clone(),
+        ..SavedCommand::default()
+    }
+}
+
+/// Query a live session for its working directory, command, and environment diff.
+/// The returned `bool` is `true` when a process-command query was attempted for a live
+/// target PID and failed (e.g. host-agent timeout or protocol < 1.6).
+fn capture_live_pane(
+    session: &Session,
+    cached_cwd: Option<PathBuf>,
+    meta: &PaneCommandMeta,
+    restore_commands: bool,
+    skip_commands: &[String],
+    deadline: Instant,
+) -> (Option<PathBuf>, SavedCommand, bool) {
+    let child_pid = session.child_pid();
+    let fg = (child_pid != 0 && session.exit_status().is_none())
+        .then(|| session.foreground_command_process())
+        .flatten();
+    let root_is_shell = root_process_is_shell(meta);
+    let fg_is_child = fg.as_ref().is_some_and(|p| p.pid != child_pid);
+
+    let target_pid = if root_is_shell && fg_is_child {
+        fg.as_ref().map(|p| p.pid)
+    } else if child_pid != 0 && session.exit_status().is_none() {
+        Some(child_pid)
+    } else {
+        None
+    };
+
+    let live_process = if restore_commands {
+        target_pid.and_then(|pid| session.process_command(pid, deadline))
+    } else {
+        None
+    };
+    let query_failed = restore_commands && target_pid.is_some() && live_process.is_none();
+
+    let cmd = decide_saved_command(
+        restore_commands,
+        skip_commands,
+        meta,
+        fg_is_child,
+        live_process,
+    );
+
+    // Prefer the foreground child's directory when saving a foreground command; otherwise
+    // prefer OSC 7 local CWD, then the process's OS cwd, then the cached CWD.
+    let osc7_cwd = session
+        .cwd()
+        .filter(crate::session::Cwd::is_local)
+        .map(|cwd| cwd.path)
+        .filter(|path| path.is_dir());
+    let cwd = if root_is_shell && fg_is_child {
+        fg.as_ref()
+            .and_then(|p| session.process_cwd(p.pid, deadline))
+            .or(osc7_cwd)
+            .or_else(|| {
+                (child_pid != 0)
+                    .then(|| session.process_cwd(child_pid, deadline))
+                    .flatten()
+            })
+            .or(cached_cwd)
+    } else {
+        osc7_cwd
+            .or_else(|| target_pid.and_then(|pid| session.process_cwd(pid, deadline)))
+            .or(cached_cwd)
+    };
+
+    (cwd, cmd, query_failed)
 }
 
 /// `node` in pre-order into `out`, panes described by `save_pane`.
@@ -1346,19 +2195,19 @@ mod tests {
                         },
                         SavedNode::Pane {
                             focused: true,
-                            pane: SavedPane {
+                            pane: Box::new(SavedPane {
                                 cwd: Some("/tmp".into()),
                                 contents: Some("pane-0.snapshot".into()),
                                 process: Some("00c0ffee00c0ffee".into()),
                                 ..SavedPane::default()
-                            },
+                            }),
                         },
                         SavedNode::Pane {
                             focused: false,
-                            pane: SavedPane {
+                            pane: Box::new(SavedPane {
                                 profile: Some("work".into()),
                                 ..SavedPane::default()
-                            },
+                            }),
                         },
                     ],
                 }],
@@ -1469,5 +2318,158 @@ mod tests {
 
         drop(ws);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decide_saved_command_captures_foreground_and_skips_denylisted() {
+        let skip = crate::config::default_skip_commands();
+        let shell_meta = PaneCommandMeta::default();
+
+        // Foreground child with custom env is captured as foreground = true.
+        let claude = ProcessCommand {
+            argv: vec!["claude".into(), "--resume".into(), "sess-1".into()],
+            exe: Some(PathBuf::from("/usr/local/bin/claude")),
+            env: vec![("CLAUDE_CONFIG_DIR".into(), "/home/u/.claude-work".into())],
+            env_remove: vec!["OLD_FLAG".into()],
+        };
+        let saved = decide_saved_command(true, &skip, &shell_meta, true, Some(claude));
+        assert!(saved.foreground);
+        assert!(!saved.foreground_root);
+        assert_eq!(saved.command, vec!["claude", "--resume", "sess-1"]);
+        assert_eq!(
+            saved.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+            Some("/home/u/.claude-work")
+        );
+        assert_eq!(saved.env_remove, vec!["OLD_FLAG"]);
+
+        // Restored foreground command running as root sets foreground_root = true and
+        // strips shell-integration paths and redundant config [env] entries.
+        let mut root_resumed = PaneCommandMeta::default();
+        root_resumed
+            .config_env
+            .insert("EDITOR".into(), "nvim".into());
+        root_resumed.restored_foreground = Some(RestoredCommand {
+            command: vec!["claude".into()],
+            exe: None,
+            env: BTreeMap::new(),
+            env_remove: Vec::new(),
+        });
+        let live_root = ProcessCommand {
+            argv: vec!["claude".into()],
+            exe: None,
+            env: vec![
+                ("CLAUDE_CONFIG_DIR".into(), "/home/u/.claude-b".into()),
+                ("EDITOR".into(), "nvim".into()),
+                (
+                    "ZDOTDIR".into(),
+                    "/home/u/.local/state/kukka/shell-integration/abcd/zsh".into(),
+                ),
+            ],
+            env_remove: vec![],
+        };
+        let saved = decide_saved_command(true, &skip, &root_resumed, false, Some(live_root));
+        assert!(saved.foreground);
+        assert!(saved.foreground_root);
+        assert_eq!(
+            saved.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+            Some("/home/u/.claude-b")
+        );
+        assert!(!saved.env.contains_key("EDITOR"));
+        assert!(!saved.env.contains_key("ZDOTDIR"));
+
+        // Destructive foreground child in skip_commands is NOT captured, while pane's own
+        // launch env is still preserved.
+        let mut env_shell_meta = PaneCommandMeta::default();
+        env_shell_meta
+            .launch_env
+            .insert("CLAUDE_CONFIG_DIR".into(), "/home/u/.claude-a".into());
+        let rm = ProcessCommand {
+            argv: vec!["/bin/rm".into(), "-rf".into(), "/tmp/x".into()],
+            exe: Some(PathBuf::from("/bin/rm")),
+            env: vec![],
+            env_remove: vec![],
+        };
+        let saved = decide_saved_command(true, &skip, &env_shell_meta, true, Some(rm));
+        assert!(saved.command.is_empty());
+        assert!(!saved.foreground);
+        assert_eq!(
+            saved.env.get("CLAUDE_CONFIG_DIR").map(String::as_str),
+            Some("/home/u/.claude-a")
+        );
+
+        // Idle login shell produces empty SavedCommand (no clutter in session.toml).
+        let zsh = ProcessCommand {
+            argv: vec!["-zsh".into()],
+            exe: Some(PathBuf::from("/usr/bin/zsh")),
+            env: vec![("ZDOTDIR".into(), "/tmp/kukka-si".into())],
+            env_remove: vec![],
+        };
+        let saved = decide_saved_command(true, &skip, &shell_meta, false, Some(zsh));
+        assert_eq!(saved, SavedCommand::default());
+
+        // `restore.commands = false` saves nothing.
+        let nvim = ProcessCommand {
+            argv: vec!["nvim".into(), "README.md".into()],
+            ..ProcessCommand::default()
+        };
+        let saved = decide_saved_command(false, &skip, &shell_meta, true, Some(nvim));
+        assert_eq!(saved, SavedCommand::default());
+    }
+
+    #[test]
+    fn restore_argv_normalizes_login_shell_argv0() {
+        assert_eq!(
+            restore_argv(&["-zsh".into()], Some(Path::new("/usr/bin/zsh"))),
+            vec!["/usr/bin/zsh"]
+        );
+        assert_eq!(restore_argv(&["-zsh".into()], None), vec!["zsh"]);
+        assert_eq!(
+            restore_argv(&["claude".into(), "--continue".into()], None),
+            vec!["claude", "--continue"]
+        );
+    }
+
+    #[test]
+    fn default_shell_detection_handles_integration_rewrites_and_windows_paths() {
+        let s = |items: &[&str]| items.iter().map(|v| (*v).to_owned()).collect::<Vec<_>>();
+
+        // Configured `["bash"]` rewritten to `["/bin/bash", "--posix"]` by shell integration.
+        assert!(is_default_shell_process(
+            &s(&["/bin/bash", "--posix"]),
+            &s(&["bash"])
+        ));
+        assert!(is_default_shell_process(
+            &s(&["/usr/bin/bash", "--posix"]),
+            &s(&["/usr/bin/bash", "-l"])
+        ));
+        // Windows resolved full path + PowerShell shell integration.
+        assert!(is_default_shell_process(
+            &s(&[
+                r"C:\Program Files\PowerShell\7\pwsh.exe",
+                "-NoExit",
+                "-Command",
+                r". 'C:\Users\u\AppData\Local\kukka\shell-integration\abc\powershell\kukka.ps1'",
+            ]),
+            &s(&["pwsh"])
+        ));
+        // Nushell shell integration.
+        assert!(is_default_shell_process(
+            &s(&[
+                "nu",
+                "--login",
+                "--execute",
+                "source r#'/tmp/shell-integration/abc/nushell/kukka.nu'#"
+            ]),
+            &s(&[])
+        ));
+        // Arbitrary PowerShell / bash commands are NOT idle default shells.
+        assert!(!is_default_shell_process(
+            &s(&["pwsh", "-Command", "Get-Process"]),
+            &s(&["pwsh"])
+        ));
+        assert!(!is_default_shell_process(
+            &s(&["/bin/bash", "-c", "sleep 30"]),
+            &s(&["bash"])
+        ));
     }
 }

@@ -30,9 +30,6 @@ pub enum VtEvent {
     CommandLine(String),
     /// OSC 7501 program status report (Program Status Protocol), validated.
     ProgramStatus(crate::ProgramStatusReport),
-    /// OSC 7577 program resume report (Program Resume Protocol): the body after `7577;`,
-    /// as sent and not checked. Check it with [`crate::check_report`] and the pane's token.
-    ProgramResume(Vec<u8>),
     /// OSC 21337 iTerm2 session status.
     SessionStatus(crate::SessionStatusReport),
     /// The program reset the terminal (RIS, `ESC c`).

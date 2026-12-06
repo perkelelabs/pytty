@@ -16,7 +16,6 @@ libghostty-vt = { git = "https://github.com/uzaaft/libghostty-rs", rev = "d2036b
 memchr = "2.8.3"
 percent-encoding = "2.3.2"
 regex = "1.13.1"
-sha2 = "0.11.1"
 thiserror = "2.0.21"
 
 [lints]

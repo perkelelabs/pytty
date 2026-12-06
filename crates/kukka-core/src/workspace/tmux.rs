@@ -313,8 +313,11 @@ impl Workspace {
                     pane: tmux_pane,
                 }),
                 start: None,
-                launch: Vec::new(),
-                waiting: None,
+                launch_command: None,
+                launch_env: Vec::new(),
+                launch_env_remove: Vec::new(),
+                restored_foreground: None,
+                adopted: false,
             },
         );
         Ok(pane)

@@ -49,6 +49,12 @@ struct SpawnArgs {
     /// Profile for the new session
     #[arg(long)]
     profile: Option<String>,
+    /// Extra environment variable (KEY=VALUE); repeatable
+    #[arg(long, value_name = "KEY=VALUE")]
+    env: Vec<String>,
+    /// Environment variable to unset for the new session; repeatable
+    #[arg(long, value_name = "KEY")]
+    unset: Vec<String>,
     /// Program and arguments instead of your shell (after `--`)
     #[arg(last = true)]
     command: Vec<String>,
@@ -467,10 +473,26 @@ fn spawn_of(args: SpawnArgs) -> Result<Spawn, ClientError> {
         Some(dir) => Some(std::path::absolute(&dir)?.to_string_lossy().into_owned()),
         None => None,
     };
+    let mut env = std::collections::BTreeMap::new();
+    for entry in args.env {
+        let Some((key, value)) = entry.split_once('=') else {
+            return Err(ClientError::Failed(format!(
+                "invalid --env {entry:?}: expected KEY=VALUE"
+            )));
+        };
+        if key.is_empty() {
+            return Err(ClientError::Failed(format!(
+                "invalid --env {entry:?}: empty variable name"
+            )));
+        }
+        env.insert(key.to_owned(), value.to_owned());
+    }
     Ok(Spawn {
         cwd,
         command: (!args.command.is_empty()).then_some(args.command),
         profile: args.profile,
+        env,
+        env_remove: args.unset,
     })
 }
 

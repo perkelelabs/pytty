@@ -17,7 +17,6 @@ pub struct Attached {
     pub size: PtySize,
     pub truncated: bool,
     pub modes: Option<Vec<u8>>,
-    pub token: Option<String>,
 }
 
 fn unsupported<T>() -> io::Result<T> {

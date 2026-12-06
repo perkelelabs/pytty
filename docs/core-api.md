@@ -993,9 +993,10 @@ Which windows are saved:
 - `session.toml` holds the windows (the home place: normal frame, state and screen; the
   temporary place; font size, active tab; see "Window places"), their
   tabs (title, zoom) and each tab's split tree in pre-order with every pane's directory
-  (`working_directory()`), profile and focus, and for program resume the pane's `launch`
-  command and `resume` record (see "Program resume"). Restored panes start their
-  profile's shell in that directory.
+  (`working_directory()`), profile, focus, and (when `restore.commands` is on) its saved
+  command, executable fallback, and non-ephemeral environment diff (see "Command and
+  environment restore"). Restored panes restart their saved command and environment when
+  their daemon process is gone, or their profile's shell in that directory.
 - With contents, each pane's terminal is saved as an engine snapshot (`pane-N.snapshot`)
   and restored above the new shell: screen and scrollback as they were, the modes the old
   program set back to defaults (alternate screen left, no mouse reporting or bracketed
@@ -1134,56 +1135,34 @@ if let Some(program) = Workspace::find_process_daemon() {
   `end_programs_on_quit()` makes the next quit do that without asking (scripted test runs).
 - `session.daemon_session()` tells whether a pane's program would be left running.
 
-### Program resume
+### Command and environment restore
 
-A program can tell how to start it again (OSC 7577, the Program Resume Protocol, revision
-0.6), and the next launch starts it in its pane when it is gone (ADR 0023). The core does
-it all; a frontend has nothing to call or show.
+When `restore.commands` is enabled (the default), kukka saves how each pane and its running
+foreground program were started (`argv`, executable path, and environment changes relative
+to the host baseline) in the private `session.toml` state file, both on quit and in debounced
+background checkpoints while running. Frontends need nothing extra.
 
-- **Token.** Each pane that `spawn_pane_with` starts gets 32 random bytes as base64url in
-  `OSC7577_TOKEN` (`SessionConfig::resume_token`), unless `restore.programs = "off"` or
-  kukka runs as root or elevated (`kukka_pty::elevated()`). A tmux pane and a waiting pane
-  get none, and no child inherits the token of the terminal that kukka runs in
-  (`kukka-pty` removes it). A pane that attaches to its daemon session again takes the
-  token from the daemon (protocol 1.5); an older daemon gives none.
-- **Reports.** `kukka-vt` hands the body over raw (`VtEvent::ProgramResume`), up to 8192
-  bytes and 256 arguments; `kukka_vt::check_report` checks the mac (SHA-256 of the signed
-  text and the token), the time (60 s, not earlier than the last accepted report of the
-  pid) and the strict syntax. `Session::poll_events` then checks the owner
-  (`PtyMaster::process_facts`: it runs, as this user, below the first process of the
-  pane; in the Flatpak the host agent answers, and an agent older than 1.5 leaves the mac
-  alone to decide). The checks of all panes in one `Workspace::poll_events` wait at most
-  250 ms together for the agent: a report that it has not checked by then is rejected. A
-  rejected report removes the records of its owner. A pane keeps 16 records in memory, one
-  for each process.
-- **Owners that end.** A prompt mark, a title or a directory change makes the session look
-  whether the owners run (`PtyMaster::process_start`: a pid with another start time is
-  gone; no parents are read, on Windows no snapshot of every process); so does a save. An
-  owner that ended counts for 2 s more. No thread and no watch of a process.
-- **Save.** `save_session` and `save_on_quit` write, for each saved pane, the record whose
-  owner is nearest to the first process of the pane (then the newest) as `resume`, and the
-  command the pane started with as `launch` (for the login shell: the shell with `-l` on
-  Unix), also without a record: a pane that attaches again keeps it, whatever the config
-  says by then. `restore.skip` and `restore.programs = "off"` save none.
-- **Restore.** `restore_session` first writes `session.toml` again without the records
-  (`forget_programs`; when it cannot, no program starts at this launch), then for each
-  pane whose program does not run on in the daemon:
-  nothing when the user differs, kukka is elevated or the reported `cwd` is gone; a start
-  at once when `restore.programs = "trusted"` lists `argv[0]` (text equality); else a pane
-  without a process (`Session::idle`, `child_pid() == 0`) below the restored contents,
-  with the line (`Session::ask`: until a key answers it, a snapshot has the contents
-  without the line, so a pane saved while it waits shows the line once at the next launch;
-  Clear Scrollback and Reset Terminal apply to these contents too). Its keys go through
-  `Workspace::key` as always: a shortcut runs its action, a fresh press of Enter starts
-  the program, another key press starts the usual shell; repeats and releases do nothing.
-  A pane that attaches again keeps the record while its owner runs.
-- **Start.** Through `launch` when that is zsh, bash, sh or dash with only `-l`/`-i`:
-  `zsh [-l] -i -c 'exec command -- "$@"' zsh argv…`, the others `exec "$@"`; any other
-  command: `argv` is the first process. The directory: the reported `cwd`, else the
-  owner's directory at acceptance, else the pane's. The new pane has a new id, and the
-  record belongs to its process until that reports, sends `clear` or ends. When the
-  program ends, the usual program of the pane starts in its place (a notice when it ended
-  at once).
+- **Explicit launch specs.** `SpawnOptions` carries `command`, `env`, and `env_remove`
+  (also exposed via IPC `Spawn` and CLI `--env KEY=VALUE` / `--unset KEY`). Panes started
+  with a custom command or custom environment remember those pre-shell-integration launch
+  values so restoring never drops them back to a bare login shell with default environment.
+- **Live process inspection.** For interactive shell panes with a foreground child running,
+  kukka reads the foreground process's `argv`, executable path, and environment from the OS
+  (`PtyMaster::process_command`: Linux `/proc/<pid>/{cmdline,environ,exe}`, via
+  `kukka-host-agent` / `kukka-ptyd` protocol 1.6 in Flatpak; macOS `sysctl KERN_PROCARGS2`;
+  Windows PEB `RTL_USER_PROCESS_PARAMETERS`). Ephemeral boot/session/terminal variables
+  (`WAYLAND_DISPLAY`, `DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`,
+  `XDG_RUNTIME_DIR`, `KUKKA_*`, `SHLVL`, `PWD`, etc.) are omitted so restored panes inherit
+  fresh desktop session sockets while keeping per-pane variables like `CLAUDE_CONFIG_DIR`,
+  `XDG_CONFIG_HOME`, `HOME`, `PATH`, and `VIRTUAL_ENV`.
+- **Background live checkpoints.** Live checkpointing snapshots layout metadata and clones
+  each pane's `Arc<Session>` on the UI thread, then queries live processes off the UI thread
+  on the `session-checkpoint` worker with a 500 ms deadline.
+- **Safety and fallback.** Foreground commands whose basename matches `restore.skip_commands`
+  (destructive, one-shot, or privilege-escalation tools) are not restarted; panes explicitly
+  launched with a custom command still come back. When a restored foreground command cannot
+  start or later exits, the pane falls back to its usual shell (with its saved launch
+  environment and directory).
 
 ## Inline images
 
@@ -2128,8 +2107,7 @@ focus reports, paste encoding and safety, OSC 8 hyperlinks, synchronized output,
 to DA1/2/3, DSR, XTVERSION, XTWINOPS size reports, colour-scheme reports, and events for
 title, working directory, bell, OSC 9/777 notifications, OSC 9;4 progress, OSC 52 and
 OSC 1337 Copy writes, OSC 133 marks with the command line read off the screen, OSC 7501
-and OSC 21337 status reports, OSC 7577 program resume reports (raw, with
-`check_report` to verify them) and OSC 1337 pass-through. `default_palette()` and
+and OSC 21337 status reports and OSC 1337 pass-through. `default_palette()` and
 `parse_color()` expose Ghostty's palette and colour syntax.
 
 ## PTY (`kukka-pty`)
@@ -2137,14 +2115,11 @@ and OSC 21337 status reports, OSC 7577 program resume reports (raw, with
 `spawn(&Command, PtySize) -> Pty { reader, writer, master, child }`; each part can live on
 its own thread. `master.foreground_process(&child)` names the program in front
 (`tcgetpgrp` on the master; on Windows a ToolHelp walk of the processes under the shell),
-`process_cwd(pid)` reads a process's directory (macOS `proc_pidinfo`, Linux `/proc`),
-`master.process_facts(&child, pid, deadline)` tells the owner check of a program resume
-report whether a process runs, as this user, how far below the shell and since when
-(ToolHelp and the process token on Windows; the host agent in the Flatpak, which gives a
-`TimedOut` error when it has not answered at `deadline`), `master.process_start(pid,
-deadline)` only since when (on Windows from the opened process, without a snapshot),
-`master.process_cwd(pid, deadline)` the directory with the same deadline, `elevated()` and `user_id()`
-tell what kukka runs as, and
+`process_cwd(pid)` reads a process's directory (macOS `proc_pidinfo`, Linux `/proc`,
+Windows PEB), `master.process_cwd(pid, deadline)` reads it with a deadline in Flatpak,
+`master.process_command(pid, deadline)` reads a process's `argv`, executable path, and
+non-ephemeral environment diff against the host baseline (Linux `/proc`, via host agent /
+daemon protocol 1.6 in Flatpak; macOS `KERN_PROCARGS2`; Windows PEB), and
 `hostname()` tells local OSC 7 directories from remote ones. Unix: `posix_openpt` with `IUTF8` (retried when macOS's PTY number
 allocation races with other processes), and the child is started with
 `posix_spawn` (`POSIX_SPAWN_SETSID`, signal dispositions and mask reset, only the PTY

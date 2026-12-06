@@ -14,33 +14,31 @@ use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use parking_lot::Mutex;
-use windows::Win32::Foundation::{
-    ERROR_FILE_NOT_FOUND, FILETIME, HANDLE, HMODULE, STILL_ACTIVE, WAIT_FAILED,
-};
-use windows::Win32::Security::{
-    GetLengthSid, GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation,
-    TokenUser,
-};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, HANDLE, HMODULE, WAIT_FAILED};
 use windows::Win32::System::Console::{COORD, HPCON};
+use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LOAD_WITH_ALTERED_SEARCH_PATH, LoadLibraryExW,
 };
+use windows::Win32::System::Memory::{
+    MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQueryEx,
+};
 use windows::Win32::System::Pipes::CreatePipe;
 use windows::Win32::System::Threading::{
     CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, INFINITE,
-    InitializeProcThreadAttributeList, LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, OpenProcessToken,
-    PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE, PROCESS_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
-    STARTF_USESTDHANDLES, STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
+    EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
+    LPPROC_THREAD_ATTRIBUTE_LIST, OpenProcess, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+    PROCESS_INFORMATION, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ, STARTF_USESTDHANDLES,
+    STARTUPINFOEXW, UpdateProcThreadAttribute, WaitForSingleObject,
 };
 use windows::core::{HRESULT, HSTRING, PCSTR, PCWSTR, PWSTR, s, w};
 
 use crate::{
-    Command, ExitStatus, ProcessFacts, ProcessInfo, ProgramError, Pty, PtyMaster, PtyReader,
-    PtySize, PtyWriter,
+    Command, ExitStatus, ProcessCommand, ProcessInfo, ProgramError, Pty, PtyMaster, PtyReader,
+    PtySize, PtyWriter, process_env,
 };
 
 /// `CreatePseudoConsole` flag from microsoft/terminal `src/inc/conpty-static.h`. Older
@@ -238,12 +236,14 @@ fn raw(handle: &OwnedHandle) -> HANDLE {
 }
 
 fn start_process(command: &Command, hpcon: HPCON) -> io::Result<(OwnedHandle, u32)> {
+    let vars = child_env_map(command);
+    let child_path = vars.get("PATH").map(|(_, value)| value.as_os_str());
     let (program, args) = match command.program() {
         Some(program) => (program.to_owned(), command.args.clone()),
         None => (default_shell(), Vec::new()),
     };
-    let (application, mut command_line) = start_line(&program, &args)?;
-    let environment = environment_block(command);
+    let (application, mut command_line) = start_line(&program, &args, child_path)?;
+    let environment = encode_environment_block(&vars);
     let cwd = command.working_dir().map(|dir| wide(dir.as_os_str()));
 
     let mut attr_size = 0;
@@ -333,11 +333,13 @@ pub(crate) fn find_program(command: &Command) -> Result<PathBuf, ProgramError> {
     if has_directory(program) {
         return runnable(&name).map(|()| name);
     }
-    search_directories()
+    let vars = child_env_map(command);
+    let child_path = vars.get("PATH").map(|(_, value)| value.as_os_str());
+    search_directories(child_path)
         .map(|dir| dir.join(&name))
         .find(|candidate| runnable(candidate).is_ok())
         .ok_or_else(|| {
-            let path = std::env::var_os("PATH").unwrap_or_default();
+            let path = child_path.map(OsStr::to_os_string).unwrap_or_default();
             ProgramError::NotInPath(path.to_string_lossy().into_owned())
         })
 }
@@ -357,8 +359,11 @@ fn has_directory(program: &Path) -> bool {
 }
 
 /// The directories where `CreateProcessW` (without an application name) looks for a bare name.
-fn search_directories() -> impl Iterator<Item = PathBuf> {
-    let path = std::env::var_os("PATH").unwrap_or_default();
+fn search_directories(child_path: Option<&OsStr>) -> impl Iterator<Item = PathBuf> {
+    let path = child_path
+        .map(OsStr::to_os_string)
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default();
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
@@ -401,11 +406,15 @@ fn runnable(path: &Path) -> Result<(), ProgramError> {
 /// The application and the command line (NUL-terminated) that start `program` with `args`.
 /// `CreateProcessW` gets the application, because it would otherwise look for the program
 /// itself: the quotes are right only for the file that they were made for.
-fn start_line(program: &OsStr, args: &[OsString]) -> io::Result<(Vec<u16>, Vec<u16>)> {
+fn start_line(
+    program: &OsStr,
+    args: &[OsString],
+    child_path: Option<&OsStr>,
+) -> io::Result<(Vec<u16>, Vec<u16>)> {
     if args.iter().any(|arg| has_byte(arg, b"\0")) {
         return Err(invalid_argument("an argument has a NUL character"));
     }
-    let file = program_file(Path::new(program))?;
+    let file = program_file(Path::new(program), child_path)?;
     if is_batch_file(&file) {
         let line = batch_command_line(&file, args)?;
         Ok((wide(cmd_exe()?.as_os_str()), line))
@@ -416,12 +425,12 @@ fn start_line(program: &OsStr, args: &[OsString]) -> io::Result<(Vec<u16>, Vec<u
 
 /// The full path of the file that `CreateProcessW` starts for `program`, as Windows reads it:
 /// without `..`, and without dots and spaces at the end.
-fn program_file(program: &Path) -> io::Result<PathBuf> {
+fn program_file(program: &Path, child_path: Option<&OsStr>) -> io::Result<PathBuf> {
     let name = with_exe(program);
     let mut candidates: Box<dyn Iterator<Item = PathBuf>> = if has_directory(program) {
         Box::new([name, program.to_owned()].into_iter())
     } else {
-        Box::new(search_directories().map(move |dir| dir.join(&name)))
+        Box::new(search_directories(child_path).map(move |dir| dir.join(&name)))
     };
     candidates
         .find_map(|path| {
@@ -576,9 +585,8 @@ fn append_quoted(line: &mut Vec<u16>, arg: &OsStr) {
     line.push(quote);
 }
 
-/// The inherited environment with the command's changes, as a sorted, double-NUL
-/// terminated UTF-16 block. Keys compare case-insensitively.
-fn environment_block(command: &Command) -> Vec<u16> {
+/// The inherited environment with the command's changes, keyed case-insensitively.
+fn child_env_map(command: &Command) -> BTreeMap<String, (OsString, OsString)> {
     let mut vars: BTreeMap<String, (OsString, OsString)> = std::env::vars_os()
         .map(|(key, value)| (env_key(&key), (key, value)))
         .collect();
@@ -588,6 +596,11 @@ fn environment_block(command: &Command) -> Vec<u16> {
             None => vars.remove(&env_key(key)),
         };
     }
+    vars
+}
+
+/// Encode `vars` as a sorted, double-NUL-terminated UTF-16 environment block.
+fn encode_environment_block(vars: &BTreeMap<String, (OsString, OsString)>) -> Vec<u16> {
     let mut block = Vec::new();
     for (key, value) in vars.values() {
         block.extend(key.encode_wide());
@@ -667,153 +680,41 @@ impl Master {
         Some(current)
     }
 
-    #[expect(clippy::unused_self, reason = "the API of every system")]
-    pub(crate) fn process_facts(
-        &self,
-        shell: u32,
-        pid: u32,
-        _deadline: Instant,
-    ) -> io::Result<Option<ProcessFacts>> {
-        process_facts(shell, pid)
-    }
-
-    #[expect(clippy::unused_self, reason = "the API of every system")]
-    #[expect(clippy::unnecessary_wraps, reason = "the API of every system")]
-    pub(crate) fn process_start(&self, pid: u32, _deadline: Instant) -> io::Result<Option<u64>> {
-        Ok(process_start(pid))
+    /// Direct non-host child of `shell` (newest first), or `shell` itself when idle.
+    /// Used when capturing the running command so grandchildren (e.g. `rg.exe` or an
+    /// MCP server spawned by `claude`) are not captured in place of the top-level
+    /// foreground command.
+    pub(crate) fn foreground_command_process(&self, shell: u32) -> Option<ProcessInfo> {
+        let processes = processes()?;
+        let name_of = |pid: u32| processes.iter().find(|p| p.0 == pid).map(|p| p.2.clone());
+        let host = |name: &str| {
+            name.eq_ignore_ascii_case("conhost.exe") || name.eq_ignore_ascii_case("OpenConsole.exe")
+        };
+        if let Some((pid, _, name)) = processes
+            .iter()
+            .rev()
+            .find(|&&(pid, parent, ref name)| parent == shell && pid != shell && !host(name))
+        {
+            return Some(ProcessInfo {
+                pid: *pid,
+                name: name.clone(),
+            });
+        }
+        Some(ProcessInfo {
+            pid: shell,
+            name: name_of(shell)?,
+        })
     }
 
     #[expect(clippy::unused_self, reason = "the API of every system")]
     pub(crate) fn process_cwd(&self, pid: u32, _deadline: Instant) -> Option<PathBuf> {
         process_cwd(pid)
     }
-}
 
-/// [`crate::PtyMaster::process_facts`]: the parents from a snapshot of every process.
-fn process_facts(shell: u32, pid: u32) -> io::Result<Option<ProcessFacts>> {
-    let Some(processes) = processes() else {
-        return Err(io::Error::last_os_error());
-    };
-    let parent_of = |pid: u32| processes.iter().find(|p| p.0 == pid).map(|p| p.1);
-    if parent_of(pid).is_none() {
-        return Ok(None);
+    #[expect(clippy::unused_self, reason = "the API of every system")]
+    pub(crate) fn process_command(&self, pid: u32, _deadline: Instant) -> Option<ProcessCommand> {
+        process_command(pid)
     }
-    let mut depth = None;
-    let mut current = pid;
-    // Bounded: recycled pids can make the parent links loop. ponytail: a parent that
-    // ended can have its pid reused by an unrelated process; compare start times if
-    // that ever matters (the mac is the real proof).
-    for steps in 0..64 {
-        if current == shell {
-            depth = Some(steps);
-            break;
-        }
-        match parent_of(current) {
-            Some(parent) if parent != current && parent != 0 => current = parent,
-            _ => break,
-        }
-    }
-    // A process this user cannot open is not this user's.
-    let (start, user) = open_process(pid).map_or((0, None), |process| {
-        (start_time(&process), token_user(raw(&process)))
-    });
-    Ok(Some(ProcessFacts {
-        start,
-        // SAFETY: the pseudo handle of this process needs no closing.
-        same_user: user.is_some() && user == token_user(unsafe { GetCurrentProcess() }),
-        depth,
-    }))
-}
-
-/// [`crate::PtyMaster::process_start`] without a snapshot: the process opened by its pid.
-/// One that this user cannot open does not run as far as an owner check goes: an owner
-/// was this user's.
-fn process_start(pid: u32) -> Option<u64> {
-    let process = open_process(pid)?;
-    let mut code = 0u32;
-    // SAFETY: an open process handle.
-    unsafe { GetExitCodeProcess(raw(&process), &mut code) }.ok()?;
-    // An ended process stays open while someone holds a handle to it.
-    (code == STILL_ACTIVE.0.cast_unsigned()).then(|| start_time(&process))
-}
-
-fn open_process(pid: u32) -> Option<OwnedHandle> {
-    // SAFETY: the handle is owned from here on.
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
-    // SAFETY: as above.
-    Some(unsafe { OwnedHandle::from_raw_handle(process.0) })
-}
-
-/// When the process started, in 100 ns steps since 1601 (0: unknown).
-fn start_time(process: &OwnedHandle) -> u64 {
-    let mut times = [FILETIME::default(); 4];
-    let [created, exited, kernel, user] = &mut times;
-    // SAFETY: four writable FILETIMEs and an open process handle.
-    if unsafe { GetProcessTimes(raw(process), created, exited, kernel, user) }.is_err() {
-        return 0;
-    }
-    (u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)
-}
-
-/// The bytes of the SID of the user `process` runs as.
-fn token_user(process: HANDLE) -> Option<Vec<u8>> {
-    let mut token = HANDLE::default();
-    // SAFETY: `token` is written on success and owned from then on.
-    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }.ok()?;
-    // SAFETY: as above.
-    let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
-    // Aligned for TOKEN_USER; 256 bytes hold it and the longest SID (68 bytes).
-    let mut buffer = [0u64; 32];
-    let mut len = 0u32;
-    // SAFETY: the buffer is writable for the size passed.
-    unsafe {
-        GetTokenInformation(
-            raw(&token),
-            TokenUser,
-            Some(buffer.as_mut_ptr().cast()),
-            256,
-            &mut len,
-        )
-    }
-    .ok()?;
-    // SAFETY: the call filled a TOKEN_USER at the start of the buffer.
-    let sid = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() }.User.Sid;
-    // SAFETY: the SID lies in the buffer, which lives until the copy.
-    let bytes =
-        unsafe { std::slice::from_raw_parts(sid.0.cast::<u8>(), GetLengthSid(sid) as usize) };
-    Some(bytes.to_vec())
-}
-
-pub(crate) fn elevated() -> bool {
-    let mut token = HANDLE::default();
-    // SAFETY: the pseudo handle of this process; `token` is owned from then on.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) }.is_err() {
-        return false;
-    }
-    // SAFETY: as above.
-    let token = unsafe { OwnedHandle::from_raw_handle(token.0) };
-    let mut elevation = TOKEN_ELEVATION::default();
-    let mut len = 0u32;
-    // SAFETY: `elevation` is writable for the size passed.
-    let read = unsafe {
-        GetTokenInformation(
-            raw(&token),
-            TokenElevation,
-            Some((&raw mut elevation).cast()),
-            u32::try_from(std::mem::size_of::<TOKEN_ELEVATION>()).unwrap_or(0),
-            &mut len,
-        )
-    };
-    read.is_ok() && elevation.TokenIsElevated != 0
-}
-
-pub(crate) fn user_id() -> String {
-    // SAFETY: the pseudo handle of this process.
-    token_user(unsafe { GetCurrentProcess() })
-        .unwrap_or_default()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 /// (pid, parent pid, executable name) of every process, in the order the system lists
@@ -847,9 +748,230 @@ fn processes() -> Option<Vec<(u32, u32, String)>> {
     Some(out)
 }
 
-/// Another process's directory lives in its memory; not read on Windows.
-pub(crate) fn process_cwd(_pid: u32) -> Option<PathBuf> {
+/// Working directory of process `pid`, read from its PEB `RTL_USER_PROCESS_PARAMETERS`.
+pub(crate) fn process_cwd(pid: u32) -> Option<PathBuf> {
+    let (process, params) = read_process_params(pid)?;
+    let text = read_unicode_string(&process, params.current_dir)?;
+    (!text.is_empty()).then(|| PathBuf::from(text))
+}
+
+/// How process `pid` was started on Windows, read from its PEB `RTL_USER_PROCESS_PARAMETERS`.
+pub(crate) fn process_command(pid: u32) -> Option<ProcessCommand> {
+    let (process, params) = read_process_params(pid)?;
+    let cmd_line = read_unicode_string(&process, params.command_line)?;
+    let argv = process_env::parse_windows_command_line(&cmd_line);
+    if argv.is_empty() {
+        return None;
+    }
+    let exe = read_unicode_string(&process, params.image_path)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let (raw_env, env_terminated) =
+        read_env_block(&process, params.environment).unwrap_or_else(|| (Vec::new(), false));
+    let baseline = process_env::current_env_baseline();
+    let (env, mut env_remove) = process_env::diff_env(&raw_env, &baseline, true);
+    if !env_terminated {
+        env_remove.clear();
+    }
+    Some(ProcessCommand {
+        argv,
+        exe,
+        env,
+        env_remove,
+    })
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ProcessBasicInformation {
+    exit_status: usize,
+    peb_base_address: usize,
+    affinity_mask: usize,
+    base_priority: usize,
+    unique_process_id: usize,
+    inherited_from_unique_process_id: usize,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct UnicodeString {
+    length: u16,
+    maximum_length: u16,
+    buffer: usize,
+}
+
+/// Leading fields of 64-bit `RTL_USER_PROCESS_PARAMETERS` (offsets verified at compile time).
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ProcessParamsHead {
+    maximum_length: u32,
+    length: u32,
+    flags: u32,
+    debug_flags: u32,
+    console_handle: usize,
+    console_flags: u32,
+    _pad0: u32,
+    std_input: usize,
+    std_output: usize,
+    std_error: usize,
+    current_dir: UnicodeString,
+    current_dir_handle: usize,
+    dll_path: UnicodeString,
+    image_path: UnicodeString,
+    command_line: UnicodeString,
+    environment: usize,
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    assert!(std::mem::offset_of!(ProcessParamsHead, current_dir) == 0x38);
+    assert!(std::mem::offset_of!(ProcessParamsHead, image_path) == 0x60);
+    assert!(std::mem::offset_of!(ProcessParamsHead, command_line) == 0x70);
+    assert!(std::mem::offset_of!(ProcessParamsHead, environment) == 0x80);
+};
+
+type NtQueryInfoFn = unsafe extern "system" fn(HANDLE, u32, *mut c_void, u32, *mut u32) -> i32;
+
+fn nt_query_information_process() -> Option<NtQueryInfoFn> {
+    static FN: OnceLock<Option<NtQueryInfoFn>> = OnceLock::new();
+    *FN.get_or_init(|| {
+        // SAFETY: `ntdll.dll` is always loaded in every Windows process.
+        unsafe {
+            let ntdll = GetModuleHandleW(w!("ntdll.dll")).ok()?;
+            let sym = GetProcAddress(ntdll, s!("NtQueryInformationProcess"))?;
+            Some(std::mem::transmute::<RawProc, NtQueryInfoFn>(sym))
+        }
+    })
+}
+
+#[cfg(target_pointer_width = "64")]
+fn read_process_params(pid: u32) -> Option<(OwnedHandle, ProcessParamsHead)> {
+    const PEB_PROCESS_PARAMETERS_OFFSET: usize = 0x20;
+    let query = nt_query_information_process()?;
+    // SAFETY: handle is closed via OwnedHandle on drop.
+    let handle =
+        unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, false, pid) }.ok()?;
+    // SAFETY: `handle` was just returned by `OpenProcess`.
+    let process = unsafe { OwnedHandle::from_raw_handle(handle.0) };
+
+    let mut pbi = ProcessBasicInformation::default();
+    let mut returned = 0u32;
+    // SAFETY: `pbi` is writable for `size_of::<ProcessBasicInformation>()` bytes, `returned`
+    // is a valid out-pointer, and `process` is a live `PROCESS_QUERY_INFORMATION` handle.
+    let status = unsafe {
+        query(
+            raw(&process),
+            0, // ProcessBasicInformation
+            (&raw mut pbi).cast(),
+            u32::try_from(size_of::<ProcessBasicInformation>()).ok()?,
+            &raw mut returned,
+        )
+    };
+    if status < 0 || pbi.peb_base_address == 0 {
+        return None;
+    }
+
+    let params_ptr: usize = read_remote_value(
+        &process,
+        pbi.peb_base_address
+            .checked_add(PEB_PROCESS_PARAMETERS_OFFSET)?,
+    )?;
+    if params_ptr == 0 {
+        return None;
+    }
+    let params: ProcessParamsHead = read_remote_value(&process, params_ptr)?;
+    Some((process, params))
+}
+
+#[cfg(not(target_pointer_width = "64"))]
+fn read_process_params(_pid: u32) -> Option<(OwnedHandle, ProcessParamsHead)> {
     None
+}
+
+fn read_remote_value<T: Copy + Default>(process: &OwnedHandle, addr: usize) -> Option<T> {
+    let mut value = T::default();
+    let mut read = 0usize;
+    // SAFETY: `value` is plain-old-data and valid for `size_of::<T>()` bytes.
+    unsafe {
+        ReadProcessMemory(
+            raw(process),
+            addr as *const c_void,
+            (&raw mut value).cast(),
+            size_of::<T>(),
+            Some(&raw mut read),
+        )
+    }
+    .ok()?;
+    (read == size_of::<T>()).then_some(value)
+}
+
+fn read_unicode_string(process: &OwnedHandle, s: UnicodeString) -> Option<String> {
+    const MAX_BYTES: usize = 64 * 1024;
+    let bytes = usize::from(s.length);
+    if bytes == 0 || bytes > MAX_BYTES || bytes % 2 != 0 || s.buffer == 0 {
+        return None;
+    }
+    let mut units = vec![0u16; bytes / 2];
+    let mut read = 0usize;
+    // SAFETY: `units` has `bytes` writable bytes.
+    unsafe {
+        ReadProcessMemory(
+            raw(process),
+            s.buffer as *const c_void,
+            units.as_mut_ptr().cast(),
+            bytes,
+            Some(&raw mut read),
+        )
+    }
+    .ok()?;
+    if read != bytes {
+        return None;
+    }
+    Some(String::from_utf16_lossy(&units))
+}
+
+fn read_env_block(process: &OwnedHandle, env_addr: usize) -> Option<(Vec<(String, String)>, bool)> {
+    const MAX_ENV_BYTES: usize = 512 * 1024;
+    if env_addr == 0 {
+        return None;
+    }
+    let mut mbi = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: `mbi` is writable for its full size.
+    let queried = unsafe {
+        VirtualQueryEx(
+            raw(process),
+            Some(env_addr as *const c_void),
+            &raw mut mbi,
+            size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    if queried == 0 || mbi.State != MEM_COMMIT {
+        return None;
+    }
+    if mbi.Protect.0 == 0 || (mbi.Protect.0 & (PAGE_NOACCESS.0 | PAGE_GUARD.0)) != 0 {
+        return None;
+    }
+    let base = mbi.BaseAddress as usize;
+    let region_end = base.checked_add(mbi.RegionSize)?;
+    let avail = region_end.checked_sub(env_addr)?.min(MAX_ENV_BYTES);
+    let even_bytes = avail & !1;
+    if even_bytes < 4 {
+        return None;
+    }
+    let mut units = vec![0u16; even_bytes / 2];
+    let mut read = 0usize;
+    // SAFETY: `units` has `even_bytes` writable bytes.
+    let _ = unsafe {
+        ReadProcessMemory(
+            raw(process),
+            env_addr as *const c_void,
+            units.as_mut_ptr().cast(),
+            even_bytes,
+            Some(&raw mut read),
+        )
+    };
+    let units_read = (read / 2).min(units.len());
+    (units_read >= 2).then(|| process_env::parse_windows_env_block(&units[..units_read]))
 }
 
 pub(crate) fn hostname() -> Option<String> {
@@ -1067,7 +1189,7 @@ mod tests {
     /// The application and the command line for `program`.
     fn start(program: &Path, args: &[&str]) -> io::Result<(String, String)> {
         let args: Vec<OsString> = args.iter().map(OsString::from).collect();
-        let (application, line) = start_line(program.as_os_str(), &args)?;
+        let (application, line) = start_line(program.as_os_str(), &args, None)?;
         Ok((text(&application), text(&line)))
     }
 
@@ -1235,32 +1357,5 @@ mod tests {
             &["https://example.com/?a=1&b=2", "plain"],
         );
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    }
-
-    /// The owner check sees this process and its parent, its user and when it started,
-    /// and nothing for a pid that is not in use.
-    #[test]
-    fn process_facts_follow_the_parents() {
-        let me = std::process::id();
-        let parent = processes().unwrap().iter().find(|p| p.0 == me).unwrap().1;
-        let facts = process_facts(me, me).unwrap().unwrap();
-        assert_eq!((facts.same_user, facts.depth), (true, Some(0)));
-        assert_ne!(facts.start, 0);
-        assert_eq!(process_facts(me, me).unwrap().unwrap().start, facts.start);
-        assert_eq!(process_start(me), Some(facts.start));
-        assert_eq!(process_facts(parent, me).unwrap().unwrap().depth, Some(1));
-        let above = process_facts(me, parent).unwrap();
-        assert!(above.is_none_or(|facts| facts.depth.is_none()), "{above:?}");
-        // Pids are multiples of 4 far below this one.
-        assert_eq!(process_facts(me, u32::MAX - 3).unwrap(), None);
-        assert_eq!(process_start(u32::MAX - 3), None);
-        // A SID: revision 1, then the rest.
-        assert!(
-            user_id().starts_with("01") && user_id().len() >= 24,
-            "{}",
-            user_id()
-        );
-        // Elevated or not as the runner is; the token must be readable either way.
-        let _ = elevated();
     }
 }

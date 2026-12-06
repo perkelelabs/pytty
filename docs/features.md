@@ -50,12 +50,14 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   button of the last window quits, so they run on); `quit_and_end_programs` quits and ends them all. On
   Linux, also in the Flatpak, the daemon and each program run in systemd scopes of their
   own. Windows ends programs with the app.
-- Program resume (OSC 7577, the Program Resume Protocol 0.6): a program such as an editor
-  or an agent tells kukka how to start it again, with a token that only its pane gave it.
-  When it is gone at the next launch (a restart of the computer), its pane shows the
-  command, and Enter starts it again through the shell of the pane, its arguments as
-  data (ADR 0023). `restore.programs`: `ask` (default), `trusted` (the programs of
-  `restore.trusted_programs` start without the question), `off`
+- Command and environment restore (`restore.commands`, on by default): when a pane's
+  daemon process is gone (for example after a reboot), kukka restarts panes with their
+  saved command (`argv`), working directory, and non-ephemeral environment changes
+  (captured from explicit launch options or the live OS process: Linux `/proc`, macOS
+  `KERN_PROCARGS2`, Windows PEB), so multiple sessions in the same directory keep separate
+  environments and configs. Destructive/one-shot foreground commands in
+  `restore.skip_commands` are skipped, and exiting a restored foreground program drops
+  back to the pane's usual shell
 - Large scrollback with bounded memory (compressed and/or spilled to disk), never unbounded RAM
 
 ## P1: beloved, differentiating
@@ -117,5 +119,5 @@ password manager, background image, cursor guide, session archives, OSC 1337 Set
 OSC 1337 File / MultipartFile / CurrentDir / Copy / SetUserVar / SetBadgeFormat (parse all
 keys, implement these), OSC 9 and 9;4 (disambiguate from ConEmu OSC 9;n), OSC 133 with
 iTerm2 extensions, OSC 7, OSC 8, OSC 52, OSC 777, kitty keyboard and graphics, sixel,
-DECSET 2026 synchronized output, mode 2027 grapheme clustering, OSC 7577 program resume
-(revision 0.6). Watch: OSC 1337 Capabilities, OSC 21337, OSC 7501.
+DECSET 2026 synchronized output, mode 2027 grapheme clustering.
+Watch: OSC 1337 Capabilities, OSC 21337, OSC 7501.

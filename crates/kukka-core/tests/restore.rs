@@ -707,3 +707,186 @@ fn each_terminal_window_waits_for_its_target() {
     assert_eq!(h.ws.window_home(window).unwrap().screen, None);
     assert_eq!(h.ws.window_home(window).unwrap().frame, Some(home));
 }
+
+#[test]
+fn restores_distinct_commands_and_environments_in_the_same_directory() {
+    use kukka_core::SpawnOptions;
+
+    let dir = std::env::temp_dir().join(format!(
+        "kukka-restore-cmd-env-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let work = dir.join("shared-home");
+    std::fs::create_dir_all(&work).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.terminal.command = vec!["/bin/sh".into()];
+    let (mut ws, _) = Workspace::new(cfg, Arc::new(|_| {}));
+
+    // Two panes in the exact same directory, each launched with a custom command and a
+    // distinct CLAUDE_CONFIG_DIR environment variable.
+    let spawn_a = SpawnOptions {
+        cwd: Some(work.clone()),
+        command: Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "echo \"CFG=$CLAUDE_CONFIG_DIR\"; read x".into(),
+        ]),
+        env: vec![("CLAUDE_CONFIG_DIR".into(), "/tmp/cfg-alpha".into())],
+        ..SpawnOptions::default()
+    };
+    let spawn_b = SpawnOptions {
+        cwd: Some(work.clone()),
+        command: Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "echo \"CFG=$CLAUDE_CONFIG_DIR\"; read x".into(),
+        ]),
+        env: vec![("CLAUDE_CONFIG_DIR".into(), "/tmp/cfg-beta".into())],
+        ..SpawnOptions::default()
+    };
+
+    let window = ws.open_window_with(None, &spawn_a).unwrap();
+    let pane_a = ws.focused_pane(window).unwrap();
+    assert!(
+        ws.perform_with(Action::Split(Direction::Right), pane_a, &spawn_b)
+            .unwrap()
+    );
+    let pane_b = ws.focused_pane(window).unwrap();
+
+    let wait_text = |ws: &Workspace, pane: PaneId, needle: &str| {
+        let deadline = Instant::now() + TIMEOUT;
+        while !screen(ws, pane).contains(needle) {
+            assert!(
+                Instant::now() < deadline,
+                "pane did not print {needle:?}: {:?}",
+                screen(ws, pane)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    wait_text(&ws, pane_a, "CFG=/tmp/cfg-alpha");
+    wait_text(&ws, pane_b, "CFG=/tmp/cfg-beta");
+
+    ws.save_session(&dir, false).unwrap();
+    drop(ws);
+
+    let saved_text = std::fs::read_to_string(dir.join("session.toml")).unwrap();
+    assert!(saved_text.contains("/tmp/cfg-alpha"), "{saved_text}");
+    assert!(saved_text.contains("/tmp/cfg-beta"), "{saved_text}");
+
+    // Restore into a fresh workspace whose default shell does NOT echo CFG.
+    let mut cfg = Config::default();
+    cfg.terminal.command = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "echo WRONG_DEFAULT; read x".into(),
+    ];
+    let (mut next, _) = Workspace::new(cfg, Arc::new(|_| {}));
+    let windows = next.restore_session(&dir).unwrap();
+    assert_eq!(windows.len(), 1);
+    let panes: Vec<PaneId> = next.snapshot(windows[0]).unwrap().tabs[0]
+        .nodes
+        .iter()
+        .filter_map(|n| match n.kind {
+            LayoutNodeKind::Pane(p) => Some(p),
+            LayoutNodeKind::Split { .. } => None,
+        })
+        .collect();
+    assert_eq!(panes.len(), 2);
+    wait_text(&next, panes[0], "CFG=/tmp/cfg-alpha");
+    wait_text(&next, panes[1], "CFG=/tmp/cfg-beta");
+
+    drop(next);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn restores_foreground_child_with_its_env_and_falls_back_to_shell_on_exit() {
+    let dir = std::env::temp_dir().join(format!(
+        "kukka-restore-fg-env-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Interactive shell pane where the user exports a per-pane env var and starts a
+    // foreground child process.
+    let mut cfg = Config::default();
+    cfg.terminal.command = vec!["/bin/sh".into()];
+    let (mut ws, _) = Workspace::new(cfg, Arc::new(|_| {}));
+    let window = ws.open_window(None).unwrap();
+    let pane = ws.focused_pane(window).unwrap();
+
+    let wait_text = |ws: &Workspace, pane: PaneId, needle: &str| {
+        let deadline = Instant::now() + TIMEOUT;
+        while !screen(ws, pane).contains(needle) {
+            assert!(
+                Instant::now() < deadline,
+                "pane did not print {needle:?}: {:?}",
+                screen(ws, pane)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    // Start a foreground child (`sh -c ...`) with a custom env var inside the shell.
+    ws.session(pane).unwrap().write(
+        b"CLAUDE_CONFIG_DIR=/tmp/fg-profile /bin/sh -c 'echo FG=$CLAUDE_CONFIG_DIR; read x'\n",
+    );
+    wait_text(&ws, pane, "FG=/tmp/fg-profile");
+    let root_pid = ws.session(pane).unwrap().child_pid();
+    let deadline = Instant::now() + TIMEOUT;
+    while !ws
+        .session(pane)
+        .unwrap()
+        .foreground_process()
+        .is_some_and(|p| p.pid != root_pid)
+    {
+        assert!(Instant::now() < deadline, "foreground child did not appear");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    ws.save_session(&dir, false).unwrap();
+    drop(ws);
+
+    // Restore in a fresh workspace: the foreground command restarts directly with its env.
+    let mut cfg = Config::default();
+    cfg.terminal.command = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "echo USUAL_SHELL_BACK; read y".into(),
+    ];
+    let (mut next, _) = Workspace::new(cfg, Arc::new(|_| {}));
+    let windows = next.restore_session(&dir).unwrap();
+    assert_eq!(windows.len(), 1);
+    let restored = next.focused_pane(windows[0]).unwrap();
+    wait_text(&next, restored, "FG=/tmp/fg-profile");
+
+    // Ending the restored foreground command drops cleanly into the pane's usual shell.
+    next.session(restored).unwrap().write(b"\n");
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        next.poll_events();
+        if let Some(pane) = next.focused_pane(windows[0])
+            && screen(&next, pane).contains("USUAL_SHELL_BACK")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "pane did not fall back to usual shell after restored command exited"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    drop(next);
+    let _ = std::fs::remove_dir_all(&dir);
+}

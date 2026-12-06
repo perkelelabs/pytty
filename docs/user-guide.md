@@ -870,42 +870,31 @@ bar, everywhere in the command palette); to always end programs with the app, se
 on macOS. On Linux (the Flatpak included) they survive a logout when your user's systemd
 manager keeps running: run `loginctl enable-linger` once if you want that.
 
-### Programs that come back
+### Commands and environments that come back
 
-Some programs can tell kukka how to start them again: an editor with its file, an agent
-with its conversation (OSC 7577, the Program Resume Protocol). When such a program is
-gone at the next launch, for example after a restart of the computer, its pane shows:
+When a pane's process is no longer running at the next launch (for example after a
+restart of the computer), kukka does not blindly open a bare login shell with the default
+environment. With **Restore running commands** (`restore.commands`, on by default):
 
-```
-[kukka] nvim notes.md was open here.
-Press Enter to start it again, or another key for a shell.
-```
-
-Enter starts the program in the directory where it was, through the shell that the pane
-had, so your startup files run first and set `PATH`. The arguments reach the program as
-they were; kukka never makes shell text of them. While it runs, it comes back again after
-the next quit. When the program ends, the pane starts its shell. Any other key starts the
-shell at once; a shortcut still does its action.
-
-- **Resume programs** in the Session Restore settings (`restore.programs`): **Ask in the
-  pane** is the default. **Start trusted programs** starts the programs in **Trusted
-  programs** (`restore.trusted_programs`) without the question; a name matches a program
-  that told its bare name only, a path only that path. **Never** gives programs no token,
-  so none can report.
-- Only a program in the pane can report: kukka gives each pane a secret token
-  (`OSC7577_TOKEN`), and text that a program prints, a file that you `cat` or output over
-  `ssh` cannot make a record without it. The program must run as you in that pane. Every
-  process that holds the token can make a record, also one that gets it along (`su`
-  without `-`, `docker run -e`): list in **Trusted programs** only programs whose
-  arguments cannot run commands (an editor's usually can, such as `nvim -c`).
-- kukka saves the command at quit, private to your user, and takes it out of the state
-  file when the next launch starts: after a crash nothing starts again by itself. A
-  program does not come back when you are another user, when kukka runs as root or
-  elevated, or when the directory that the program named is gone. Panes that
-  `restore.skip` leaves out bring back no program either.
-- A program that comes back is not a job of the shell: Ctrl+Z does not stop it to a
-  prompt. A shell other than zsh, bash, sh and dash (fish, nushell, PowerShell, cmd) is
-  not used to start it: the program then runs as the first process of the pane.
+- Panes launched with a custom command or custom environment (via a profile, `kukka
+  new-tab --env KEY=VALUE -- ...`, or `kukka split`) come back with that same command and
+  environment.
+- Interactive shell panes running a foreground program (such as an editor, `ssh`, or a
+  CLI tool started with custom environment variables) restart that command in its working
+  directory with its non-ephemeral environment changes intact, so separate sessions in
+  the same directory keep their own configuration variables. When the restored foreground
+  program ends, the pane starts its usual shell.
+- Ephemeral boot and desktop variables (`WAYLAND_DISPLAY`, `DISPLAY`,
+  `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `XDG_RUNTIME_DIR`, `KUKKA_*`, `SHLVL`,
+  `PWD`, etc.) are never saved, so restored programs pick up the new desktop session.
+- Destructive and one-shot foreground commands listed in **Skip commands on restore**
+  (`restore.skip_commands`, such as `rm`, `sudo`, `reboot`, `git`, `cargo`) are not
+  restarted automatically; panes explicitly launched with a custom command still come
+  back.
+- Saved commands and environments are stored only in `session.toml` inside kukka's
+  private per-user state directory (0700 directory, 0600 file on macOS and Linux), never
+  in `config.toml`, and are checkpointed in the background while kukka runs so they
+  survive crashes too. Panes omitted by `restore.skip` are not saved.
 
 Programs can read the clipboard through OSC 52 only after you allow it
 (`clipboard.osc52_read = "ask"`, or `"deny"`); writing to it is allowed by default

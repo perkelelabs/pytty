@@ -523,13 +523,71 @@ choice! {
     }
 }
 
-choice! {
-    /// What happens to a program that told kukka how to start it again (`restore.programs`).
-    pub enum ResumePrograms {
-        Ask => "ask", "Ask in the pane";
-        Trusted => "trusted", "Start trusted programs";
-        Off => "off", "Never";
-    }
+/// Default foreground commands skipped when restoring running commands after a reboot.
+/// Destructive, one-shot, privilege-escalation, build/package, and bare-shell helper
+/// commands are excluded so they never re-run blindly.
+pub fn default_skip_commands() -> Vec<String> {
+    [
+        "rm",
+        "rmdir",
+        "mv",
+        "cp",
+        "dd",
+        "mkfs",
+        "shred",
+        "wipefs",
+        "fdisk",
+        "parted",
+        "kill",
+        "killall",
+        "pkill",
+        "reboot",
+        "poweroff",
+        "shutdown",
+        "halt",
+        "sudo",
+        "su",
+        "doas",
+        "passwd",
+        "chmod",
+        "chown",
+        "git",
+        "cargo",
+        "rustc",
+        "just",
+        "make",
+        "cmake",
+        "ninja",
+        "npm",
+        "pnpm",
+        "yarn",
+        "pip",
+        "pip3",
+        "uv",
+        "dnf",
+        "apt",
+        "apt-get",
+        "pacman",
+        "rpm",
+        "flatpak",
+        "podman",
+        "docker",
+        "systemctl",
+        "time",
+        "nice",
+        "nohup",
+        "timeout",
+        "xargs",
+        "watch",
+        "strace",
+        "ltrace",
+        "clear",
+        "exit",
+        "logout",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
 }
 
 section! {
@@ -545,10 +603,10 @@ section! {
         processes: bool = true, "Keep programs running";
         /// Omit panes running these foreground program names at save time, including their scrollback. Names match exactly (on Windows, case and a final `.exe` are optional). An unknown foreground program is kept.
         skip: Vec<String> = Vec::new(), "Skip foreground programs";
-        /// Programs that tell kukka how to start them again (OSC 7577, such as an editor or an agent) come back in their pane when they are gone at the next launch. `ask`: the pane shows the command, and Enter starts it (another key starts a shell). `trusted`: as `ask`, but the programs of `trusted_programs` start without the question. `off`: programs get no token, so none can tell. A program starts through the shell that the pane had, with its arguments as data, never as shell text.
-        programs: ResumePrograms = ResumePrograms::Ask, "Resume programs";
-        /// With `programs = "trusted"`: programs that start again without the question. A bare name matches a program that told its bare name only; a path matches that path only.
-        trusted_programs: Vec<String> = Vec::new(), "Trusted programs";
+        /// Restart each pane's command and environment when its process is no longer running (for example after a restart of the computer). Both panes started with a custom command or environment and foreground programs running inside a shell are saved unencrypted in the private state directory (0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows) with their non-ephemeral environment changes. Turn this off if you do not want command lines or per-pane environment variables saved to disk. Commands listed in `skip_commands` are not restarted.
+        commands: bool = true, "Restore running commands";
+        /// Foreground command names that are not restarted by `commands` (destructive, one-shot, or privilege-escalation tools). Names match the command basename (on Windows, case and `.exe` are optional). Panes explicitly launched with a custom command still come back.
+        skip_commands: Vec<String> = default_skip_commands(), "Skip commands on restore";
     }
 }
 
@@ -1395,6 +1453,7 @@ impl Config {
                 .unwrap_or_else(|| terminal.command.clone()),
             cwd,
             env: env.into_iter().collect(),
+            env_remove: Vec::new(),
             size,
             theme: self.theme(appearance, profile).0,
             scrollback_bytes: Some(
@@ -1423,7 +1482,6 @@ impl Config {
             // The workspace decides where the program runs.
             daemon: None,
             daemon_tag: 0,
-            resume_token: None,
             downloads: self.images.downloads,
             visual_bell: matches!(self.notifications.bell, BellStyle::Visual | BellStyle::Both),
             timestamps: self.timestamps(profile),

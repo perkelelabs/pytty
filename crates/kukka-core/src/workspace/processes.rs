@@ -210,6 +210,9 @@ impl Workspace {
                     continue;
                 }
             };
+            if let Some(state) = self.panes.get_mut(&pane) {
+                state.adopted = true;
+            }
             log::info!("session {id} was not in the saved workspace: shown in a new tab");
             if opened.contains(&window) {
                 self.change_layout(window, |layout| {
