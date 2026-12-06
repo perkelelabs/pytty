@@ -43,7 +43,7 @@ use crate::layout::{
     WindowLayout,
 };
 use crate::links::{self, Hit};
-use crate::session::{Error, Event, MouseOutcome, PasteOutcome, Result, Session};
+use crate::session::{Cwd, Error, Event, MouseOutcome, PasteOutcome, Result, Session};
 use crate::shell_quote::QuotedPaste;
 use crate::shortcuts::{self, ShortcutInfo};
 use crate::status::AttentionGroup;
@@ -359,6 +359,9 @@ struct Pane {
     window: WindowId,
     /// The profile it was started with (`None`: the default profile).
     profile: Option<String>,
+    /// Last known local working directory (spawn directory or OSC 7), cached so live
+    /// session checkpoints never lock the VT or query the host agent.
+    cwd: Option<PathBuf>,
     /// Set by scripting; wins over the profile's badge.
     badge: Option<String>,
     /// Set by `toggle_timestamps`; wins over [`Config::timestamps`].
@@ -492,6 +495,11 @@ pub struct Workspace {
     processes: processes::Processes,
     /// The connected screens ([`Workspace::set_screens`]).
     screens: Vec<WindowScreen>,
+    /// Debounced background writer that keeps `session.toml` current while running.
+    checkpoint: restore::Checkpointer,
+    /// Set whenever saved session state changes; drained once at the end of `poll_events`
+    /// so bursts and mid-mutation states never trigger redundant layout walks.
+    checkpoint_dirty: bool,
 }
 
 /// How a new pane's terminal starts.
@@ -559,6 +567,8 @@ impl Workspace {
             watch_failure: None,
             quick_exit: ended::QUICK_EXIT,
             screens: Vec::new(),
+            checkpoint: restore::Checkpointer::default(),
+            checkpoint_dirty: false,
         };
         workspace.set_reported_warnings(&warnings);
         workspace.check_commands();
@@ -788,14 +798,19 @@ impl Workspace {
     ) -> std::result::Result<(), ConfigError> {
         let file = self.config_file.as_ref().ok_or(ConfigError::NoFile)?;
         let config = edit(file)?;
+        let mut profile_changed = false;
         if let Some(old) = old {
             for pane in self.panes.values_mut() {
                 if pane.profile.as_deref() == Some(old) {
                     pane.profile = new.map(str::to_owned);
+                    profile_changed = true;
                 }
             }
         }
         self.apply_config(Ok(config));
+        if profile_changed {
+            self.mark_checkpoint_dirty();
+        }
         Ok(())
     }
 
@@ -1159,8 +1174,13 @@ impl Workspace {
     /// Remember where a window is (call when it moves or resizes); saved with the session as
     /// the frame of its home place.
     pub fn set_window_frame(&mut self, window: WindowId, frame: WindowFrame) {
-        if let Some(w) = self.window_mut(window) {
+        let changed = self.window_mut(window).is_some_and(|w| {
+            let changed = w.places.home.frame != Some(frame);
             w.places.home.frame = Some(frame);
+            changed
+        });
+        if changed {
+            self.mark_checkpoint_dirty();
         }
     }
 
@@ -1173,8 +1193,13 @@ impl Workspace {
     /// Remember how a window is shown (call when it is maximized, made full screen or
     /// shown normally again); saved with the session. Its frame keeps the normal size.
     pub fn set_window_state(&mut self, window: WindowId, state: WindowState) {
-        if let Some(w) = self.window_mut(window) {
+        let changed = self.window_mut(window).is_some_and(|w| {
+            let changed = w.places.home.state != state;
             w.places.home.state = state;
+            changed
+        });
+        if changed {
+            self.mark_checkpoint_dirty();
         }
     }
 
@@ -1218,6 +1243,7 @@ impl Workspace {
         for w in &mut self.windows {
             w.places.forget_screens();
         }
+        self.mark_checkpoint_dirty();
     }
 
     /// Where `window` opens on the connected screens: a place with a screen (its present
@@ -1255,6 +1281,7 @@ impl Workspace {
         let screens = &self.screens;
         if let Some(w) = self.windows.iter_mut().find(|w| w.id == window) {
             w.places.report(&report, screens);
+            self.mark_checkpoint_dirty();
         }
     }
 
@@ -2536,6 +2563,7 @@ impl Workspace {
                     Some(points)
                 };
                 self.push(WorkspaceEvent::PaneAppearanceChanged { pane: target });
+                self.mark_checkpoint_dirty();
             }
             Action::ToggleFullscreen => self.push(WorkspaceEvent::ToggleFullscreen(window)),
             Action::OpenConfig => {
@@ -2623,6 +2651,7 @@ impl Workspace {
         let mut moved = Vec::new();
         let mut badges = Vec::new();
         let mut regroup = HashSet::new();
+        let mut cwd_changed = false;
         // One deadline for the owner checks of program resume reports of all panes.
         let owner_checks = std::cell::OnceCell::new();
         for (&pane, state) in &mut self.panes {
@@ -2651,10 +2680,16 @@ impl Workspace {
                         self.prompt_panes.insert(pane);
                         moved.push(pane);
                     }
-                    Event::CwdChanged(_)
-                    | Event::RemoteHostChanged(_)
-                    | Event::TitleChanged(_)
-                    | Event::ITerm2 { .. } => moved.push(pane),
+                    Event::CwdChanged(cwd) => {
+                        if cwd.is_local() && state.cwd.as_deref() != Some(cwd.path.as_path()) {
+                            state.cwd = Some(cwd.path.clone());
+                            cwd_changed = true;
+                        }
+                        moved.push(pane);
+                    }
+                    Event::RemoteHostChanged(_) | Event::TitleChanged(_) | Event::ITerm2 { .. } => {
+                        moved.push(pane)
+                    }
                     Event::BadgeFormat(format) => {
                         badges.push((pane, (!format.is_empty()).then(|| format.clone())));
                     }
@@ -2662,6 +2697,9 @@ impl Workspace {
                 }
                 self.events.push(WorkspaceEvent::Pane { pane, event });
             }
+        }
+        if cwd_changed {
+            self.checkpoint_dirty = true;
         }
         moved.dedup();
         for &pane in &moved {
@@ -2686,6 +2724,9 @@ impl Workspace {
         }
         if self.events.iter().any(activity::changes_list) {
             self.activity_revision += 1;
+        }
+        if std::mem::take(&mut self.checkpoint_dirty) {
+            self.schedule_checkpoint();
         }
         std::mem::take(&mut self.events)
     }
@@ -2731,8 +2772,28 @@ impl Workspace {
         }
     }
 
+    pub(super) fn mark_checkpoint_dirty(&mut self) {
+        if !self.checkpoint.has_dir() || !self.config.restore.enabled {
+            return;
+        }
+        self.checkpoint_dirty = true;
+        if !self.notify_pending.swap(true, Ordering::AcqRel) {
+            (self.notifier)(Notify::Workspace);
+        }
+    }
+
     fn push(&mut self, event: WorkspaceEvent) {
+        let checkpoint = matches!(
+            &event,
+            WorkspaceEvent::WindowOpened(_)
+                | WorkspaceEvent::WindowClosed(_)
+                | WorkspaceEvent::LayoutChanged(_)
+                | WorkspaceEvent::FontSizeChanged { .. }
+        );
         self.events.push(event);
+        if checkpoint && self.checkpoint.has_dir() && self.config.restore.enabled {
+            self.checkpoint_dirty = true;
+        }
         if !self.notify_pending.swap(true, Ordering::AcqRel) {
             (self.notifier)(Notify::Workspace);
         }
@@ -2917,6 +2978,10 @@ impl Workspace {
         let session = Arc::new(session);
         // How the program started, unless it is one that started before this app did.
         let origin = (!attach && !idle).then(|| ended::Start::new(spawn, &config));
+        let cwd = config
+            .cwd
+            .clone()
+            .or_else(|| session.cwd().filter(Cwd::is_local).map(|c| c.path));
         self.panes.insert(
             pane,
             Pane {
@@ -2924,6 +2989,7 @@ impl Workspace {
                 session,
                 window,
                 profile: spawn.profile.clone(),
+                cwd,
                 badge: None,
                 timestamps: None,
                 font_size: None,
@@ -3197,6 +3263,15 @@ impl Workspace {
                             points: new_size,
                         });
                     }
+                }
+                if !self.config.restore.enabled {
+                    self.checkpoint_dirty = false;
+                    self.checkpoint.cancel_and_wait();
+                } else if old.restore.enabled != self.config.restore.enabled
+                    || old.restore.processes != self.config.restore.processes
+                    || old.restore.programs != self.config.restore.programs
+                {
+                    self.mark_checkpoint_dirty();
                 }
                 self.push_config_warnings(warnings);
             }

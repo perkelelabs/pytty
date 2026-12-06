@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use kukka_core::{
-    Action, AppUi, Config, PaneId, PaneScope, SpawnOptions, Workspace, WorkspaceEvent,
+    Action, AppUi, Config, Direction, LayoutNodeKind, PaneId, PaneScope, SpawnOptions, Workspace,
+    WorkspaceEvent,
 };
 
 mod support;
@@ -153,6 +154,102 @@ fn programs_outlive_the_app_until_their_pane_closes() {
     // Closing the pane ends its program.
     ws.close_pane(pane);
     wait_until("the program survived its pane", || !alive(shell));
+    drop(ws);
+
+    // Live checkpointing: after a crash (no save_on_quit), the next launch reattaches
+    // surviving daemon sessions into their exact tabs, splits, and manual tab titles
+    // instead of falling back to an old session.toml plus unnamed adopted tabs.
+    let mut ws = launch(&state, |config| {
+        config.terminal.command = vec!["/bin/sh".into()];
+    });
+    let _ = ws.restore_on_launch().unwrap();
+    let p1 = open_shell(&mut ws);
+    let win = ws.window_of(p1).unwrap();
+    let tab1 = ws.snapshot(win).unwrap().tabs[0].id;
+    assert!(ws.set_tab_title(tab1, Some("Main".into())));
+    assert!(ws.perform(Action::Split(Direction::Right), p1).unwrap());
+    let p2 = ws.focused_pane(win).unwrap();
+    assert!(ws.perform(Action::NewTab, p2).unwrap());
+    let p3 = ws.focused_pane(win).unwrap();
+    let tab2 = ws.snapshot(win).unwrap().tabs[1].id;
+    assert!(ws.set_tab_title(tab2, Some("Side".into())));
+    let _ = ws.poll_events();
+    let pid1 = ws.session(p1).unwrap().child_pid();
+    let pid2 = ws.session(p2).unwrap().child_pid();
+    let pid3 = ws.session(p3).unwrap().child_pid();
+    let sid1 = ws
+        .session(p1)
+        .unwrap()
+        .daemon_session()
+        .unwrap()
+        .to_string();
+    let sid2 = ws
+        .session(p2)
+        .unwrap()
+        .daemon_session()
+        .unwrap()
+        .to_string();
+    let sid3 = ws
+        .session(p3)
+        .unwrap()
+        .daemon_session()
+        .unwrap()
+        .to_string();
+    wait_until("live checkpoint did not write session.toml", || {
+        std::fs::read_to_string(state.join("session.toml")).is_ok_and(|text| {
+            text.contains("Main")
+                && text.contains("Side")
+                && text.contains(&sid1)
+                && text.contains(&sid2)
+                && text.contains(&sid3)
+        })
+    });
+    // Leave programs running in the daemon without calling save_on_quit (simulating a crash).
+    assert!(ws.session(p1).unwrap().detach().is_some());
+    assert!(ws.session(p2).unwrap().detach().is_some());
+    assert!(ws.session(p3).unwrap().detach().is_some());
+    drop(ws);
+    let mut ws = launch(&state, |_| {});
+    let windows = ws.restore_on_launch().unwrap();
+    assert_eq!(windows.len(), 1);
+    let snap = ws.snapshot(windows[0]).unwrap();
+    assert_eq!(snap.tabs.len(), 2, "unexpected tabs: {:?}", snap.tabs);
+    assert_eq!(
+        ws.tab_custom_title(snap.tabs[0].id).as_deref(),
+        Some("Main")
+    );
+    assert_eq!(
+        ws.tab_custom_title(snap.tabs[1].id).as_deref(),
+        Some("Side")
+    );
+    let tab_panes = |tab: usize| -> Vec<PaneId> {
+        snap.tabs[tab]
+            .nodes
+            .iter()
+            .filter_map(|n| match n.kind {
+                LayoutNodeKind::Pane(id) => Some(id),
+                LayoutNodeKind::Split { .. } => None,
+            })
+            .collect()
+    };
+    let panes0 = tab_panes(0);
+    let panes1 = tab_panes(1);
+    assert_eq!(panes0.len(), 2);
+    assert_eq!(panes1.len(), 1);
+    let restored_panes: Vec<PaneId> = panes0.into_iter().chain(panes1).collect();
+    let restored_pids: Vec<u32> = restored_panes
+        .iter()
+        .map(|&p| ws.session(p).unwrap().child_pid())
+        .collect();
+    assert!(restored_pids.contains(&pid1), "{restored_pids:?}");
+    assert!(restored_pids.contains(&pid2), "{restored_pids:?}");
+    assert!(restored_pids.contains(&pid3), "{restored_pids:?}");
+    for pane in restored_panes {
+        ws.close_pane(pane);
+    }
+    wait_until("restored checkpointed programs survived close", || {
+        !alive(pid1) && !alive(pid2) && !alive(pid3)
+    });
 
     // The hotkey window is not saved, so quitting ends its program and asks about it;
     // the program of the other window is kept and comes back alone.

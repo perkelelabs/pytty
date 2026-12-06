@@ -304,6 +304,7 @@ impl Workspace {
                 session: Arc::new(session),
                 window,
                 profile,
+                cwd: None,
                 badge: None,
                 timestamps: None,
                 font_size: None,

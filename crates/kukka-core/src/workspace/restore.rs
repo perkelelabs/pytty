@@ -7,12 +7,17 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
+use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
 use super::{PaneStart, SpawnOptions, Window, WindowFrame, WindowState, Workspace, WorkspaceEvent};
 use crate::action::{Action, Direction, Platform};
-use crate::config::RestoredFrame;
+use crate::config::{RestoredFrame, ResumePrograms};
 use crate::layout::{Axis, Node, PaneId, Pinned, SplitId, Tab, WindowId, WindowLayout};
 use crate::resume::ResumeRecord;
 use crate::session::Result;
@@ -24,6 +29,237 @@ const STATE_FILE: &str = "session.toml";
 const VERSION: u32 = 1;
 const SNAPSHOT_PREFIX: &str = "pane-";
 const SNAPSHOT_SUFFIX: &str = ".snapshot";
+/// Wait this long after the last workspace change before writing a live `session.toml`
+/// checkpoint, so bursts of tab, split, or window updates coalesce into one atomic write.
+const CHECKPOINT_DEBOUNCE: Duration = Duration::from_secs(2);
+/// Flush a live checkpoint at least this often during continuous changes.
+const CHECKPOINT_MAX_WAIT: Duration = Duration::from_secs(10);
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct CheckpointShared {
+    pending: Option<(PathBuf, SavedSession)>,
+    deadline: Option<Instant>,
+    first_dirty: Option<Instant>,
+    generation: u64,
+    writing: bool,
+    stopped: bool,
+    last_written: Option<String>,
+    #[cfg(test)]
+    writes: u64,
+}
+
+/// Debounced background writer that keeps `session.toml` up to date while the workspace
+/// runs, so a crash does not lose tabs, splits, manual tab titles, or live daemon session
+/// ids. Inactive until [`Checkpointer::set_dir`] is called (tests without a state directory
+/// never spawn a thread or touch disk).
+pub(super) struct Checkpointer {
+    dir: Option<PathBuf>,
+    debounce: Duration,
+    max_wait: Duration,
+    shared: Arc<(Mutex<CheckpointShared>, Condvar)>,
+    worker: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Default for Checkpointer {
+    fn default() -> Self {
+        Self {
+            dir: None,
+            debounce: CHECKPOINT_DEBOUNCE,
+            max_wait: CHECKPOINT_MAX_WAIT,
+            shared: Arc::new((
+                Mutex::new(CheckpointShared {
+                    pending: None,
+                    deadline: None,
+                    first_dirty: None,
+                    generation: 0,
+                    writing: false,
+                    stopped: false,
+                    last_written: None,
+                    #[cfg(test)]
+                    writes: 0,
+                }),
+                Condvar::new(),
+            )),
+            worker: Mutex::new(None),
+        }
+    }
+}
+
+impl Checkpointer {
+    pub(super) fn set_dir(&mut self, dir: PathBuf) {
+        self.dir = Some(dir);
+    }
+
+    pub(super) fn has_dir(&self) -> bool {
+        self.dir.is_some()
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_debounce(&mut self, debounce: Duration, max_wait: Duration) {
+        self.debounce = debounce;
+        self.max_wait = max_wait;
+    }
+
+    #[cfg(test)]
+    pub(super) fn writes(&self) -> u64 {
+        self.shared.0.lock().writes
+    }
+
+    pub(super) fn schedule(&self, saved: SavedSession) {
+        let Some(dir) = self.dir.clone() else {
+            return;
+        };
+        let (lock, cvar) = &*self.shared;
+        {
+            let mut state = lock.lock();
+            if state.stopped {
+                return;
+            }
+            let now = Instant::now();
+            let first = *state.first_dirty.get_or_insert(now);
+            let deadline = (now + self.debounce).min(first + self.max_wait);
+            let had_pending = state.deadline.is_some();
+            state.pending = Some((dir, saved));
+            state.deadline = Some(deadline);
+            if !had_pending {
+                cvar.notify_all();
+            }
+        }
+        let mut worker = self.worker.lock();
+        if worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            *worker = None;
+        }
+        if worker.is_none() {
+            let shared = self.shared.clone();
+            match std::thread::Builder::new()
+                .name("session-checkpoint".into())
+                .spawn(move || checkpoint_worker(shared))
+            {
+                Ok(handle) => *worker = Some(handle),
+                Err(err) => log::warn!("session checkpoint thread did not start: {err}"),
+            }
+        }
+    }
+
+    /// Discard any pending checkpoint that has not been written yet.
+    pub(super) fn cancel_pending(&self) {
+        let (lock, _) = &*self.shared;
+        let mut state = lock.lock();
+        state.generation = state.generation.wrapping_add(1);
+        state.pending = None;
+        state.deadline = None;
+        state.first_dirty = None;
+    }
+
+    /// Discard any pending checkpoint and wait for any in-flight write to finish without
+    /// permanently stopping the worker (used by `save_to` and config disable).
+    pub(super) fn cancel_and_wait(&self) {
+        let (lock, cvar) = &*self.shared;
+        let mut state = lock.lock();
+        state.generation = state.generation.wrapping_add(1);
+        state.pending = None;
+        state.deadline = None;
+        state.first_dirty = None;
+        state.last_written = None;
+        while state.writing {
+            cvar.wait(&mut state);
+        }
+    }
+
+    /// Stop the worker thread permanently and wait for it to exit (called on `Drop`).
+    pub(super) fn stop_and_wait(&self) {
+        let (lock, cvar) = &*self.shared;
+        {
+            let mut state = lock.lock();
+            state.stopped = true;
+            state.generation = state.generation.wrapping_add(1);
+            state.pending = None;
+            state.deadline = None;
+            state.first_dirty = None;
+            cvar.notify_all();
+        }
+        if let Some(handle) = self.worker.lock().take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for Checkpointer {
+    fn drop(&mut self) {
+        self.stop_and_wait();
+    }
+}
+
+struct WritingGuard<'a> {
+    lock: &'a Mutex<CheckpointShared>,
+    cvar: &'a Condvar,
+}
+
+impl Drop for WritingGuard<'_> {
+    fn drop(&mut self) {
+        self.lock.lock().writing = false;
+        self.cvar.notify_all();
+    }
+}
+
+fn checkpoint_worker(shared: Arc<(Mutex<CheckpointShared>, Condvar)>) {
+    let (lock, cvar) = &*shared;
+    loop {
+        let (dir, saved, last_written, generation) = {
+            let mut state = lock.lock();
+            loop {
+                if state.stopped {
+                    return;
+                }
+                let Some(deadline) = state.deadline else {
+                    cvar.wait(&mut state);
+                    continue;
+                };
+                let now = Instant::now();
+                if now < deadline {
+                    cvar.wait_for(&mut state, deadline - now);
+                    continue;
+                }
+                state.deadline = None;
+                state.first_dirty = None;
+                let Some((dir, saved)) = state.pending.take() else {
+                    continue;
+                };
+                state.writing = true;
+                break (dir, saved, state.last_written.clone(), state.generation);
+            }
+        };
+        let _guard = WritingGuard { lock, cvar };
+        let Ok(text) = toml::to_string(&saved) else {
+            continue;
+        };
+        if last_written.as_deref() == Some(text.as_str()) {
+            continue;
+        }
+        {
+            let state = lock.lock();
+            if state.stopped || state.generation != generation {
+                continue;
+            }
+        }
+        match write_state_text(&dir, &text) {
+            Ok(()) => {
+                let mut state = lock.lock();
+                if state.generation == generation && !state.stopped {
+                    state.last_written = Some(text);
+                    #[cfg(test)]
+                    {
+                        state.writes += 1;
+                    }
+                }
+            }
+            Err(err) => {
+                log::warn!("session checkpoint: {err}");
+            }
+        }
+    }
+}
 
 /// Pre-collected per-pane data produced in parallel before writing `session.toml`.
 #[derive(Default)]
@@ -173,6 +409,7 @@ impl Workspace {
     /// saved with the session: the hotkey opens a new one.
     pub fn set_hotkey_window(&mut self, window: WindowId) {
         self.hotkey_window = Some(window);
+        self.mark_checkpoint_dirty();
     }
 
     /// At launch: the last session's windows from the state directory when
@@ -208,15 +445,99 @@ impl Workspace {
 
     pub(crate) fn restore_from(&mut self, dir: Option<&Path>) -> Result<Vec<WindowId>> {
         self.find_detached_sessions();
+        let incompatible = dir.is_some_and(has_incompatible_session_version);
         let mut opened = match dir {
             Some(dir) if self.config().restore.enabled => self.restore_session(dir)?,
             _ => Vec::new(),
         };
         self.adopt_detached_sessions(&mut opened);
+        // Enable live checkpointing only after restore finishes (never mid-restore and
+        // never clobbering a session file written by an incompatible newer version).
+        if let Some(dir) = dir
+            && !incompatible
+        {
+            self.checkpoint.set_dir(dir.to_path_buf());
+            self.checkpoint_dirty = false;
+            self.schedule_checkpoint();
+        }
         Ok(opened)
     }
 
+    /// Schedule a debounced, non-blocking write of the current workspace layout, manual tab
+    /// titles, cached CWDs, and live daemon session ids to `session.toml`. Never detaches
+    /// sessions, never queries PTYs or the host agent, and never overwrites `session.toml`
+    /// with an empty window list.
+    pub(super) fn schedule_checkpoint(&self) {
+        if !self.checkpoint.has_dir() || !self.config.restore.enabled {
+            return;
+        }
+        match self.build_checkpoint() {
+            Some(saved) => self.checkpoint.schedule(saved),
+            None => self.checkpoint.cancel_pending(),
+        }
+    }
+
+    fn build_checkpoint(&self) -> Option<SavedSession> {
+        let saved_windows: Vec<&Window> = self
+            .windows
+            .iter()
+            .filter(|window| self.is_saved(window))
+            .collect();
+        if saved_windows.is_empty() {
+            return None;
+        }
+        let panes: Vec<PaneId> = saved_windows
+            .iter()
+            .flat_map(|window| self.collect_window_panes(window))
+            .collect();
+        let mut prepared = self.prepare_checkpoint_panes(&panes);
+        let mut snapshots = Vec::new();
+        let windows: Vec<SavedWindow> = saved_windows
+            .into_iter()
+            .filter_map(|window| self.save_window(window, &mut prepared, &mut snapshots))
+            .collect();
+        if windows.is_empty() {
+            return None;
+        }
+        Some(SavedSession {
+            version: VERSION,
+            windows,
+        })
+    }
+
+    fn prepare_checkpoint_panes(&self, panes: &[PaneId]) -> HashMap<PaneId, PreparedPane> {
+        let keep_processes = self.quit_keeps_programs();
+        let keep_launch = self.config.restore.programs != ResumePrograms::Off;
+        panes
+            .iter()
+            .map(|&pane| {
+                let prepared = match self.panes.get(&pane) {
+                    Some(state) => PreparedPane {
+                        skipped: false,
+                        cwd: state
+                            .cwd
+                            .clone()
+                            .or_else(|| self.waiting_cwd(pane).map(Path::to_path_buf)),
+                        process: keep_processes
+                            .then(|| state.session.daemon_session().map(|id| id.to_string()))
+                            .flatten(),
+                        snapshot: None,
+                        launch: if keep_launch {
+                            state.launch.clone()
+                        } else {
+                            Vec::new()
+                        },
+                        resume: None,
+                    },
+                    None => PreparedPane::default(),
+                };
+                (pane, prepared)
+            })
+            .collect()
+    }
+
     pub(crate) fn save_to(&self, dir: Option<&Path>) -> io::Result<()> {
+        self.checkpoint.cancel_and_wait();
         let saved = dir.map_or(Ok(()), |dir| self.save_or_forget(dir));
         self.end_attached_sessions();
         saved
@@ -464,6 +785,7 @@ impl Workspace {
         // owners of program resume records whether they run.
         let cwd = session
             .working_directory()
+            .or_else(|| self.panes.get(&pane).and_then(|p| p.cwd.clone()))
             .or_else(|| self.waiting_cwd(pane).map(Path::to_path_buf));
         let (launch, resume) = self.saved_program(pane);
         let (process, snapshot) = if saving.processes {
@@ -800,12 +1122,29 @@ impl Workspace {
     }
 }
 
+fn has_incompatible_session_version(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join(STATE_FILE))
+        .ok()
+        .and_then(|text| toml::from_str::<SavedSession>(&text).ok())
+        .is_some_and(|saved| saved.version != VERSION)
+}
+
 /// Write `saved` as the state file in `dir`, private, in one step.
 fn write_state(dir: &Path, saved: &SavedSession) -> io::Result<()> {
     let text = toml::to_string(saved).map_err(io::Error::other)?;
-    let temporary = dir.join(format!("{STATE_FILE}.tmp"));
+    write_state_text(dir, &text)
+}
+
+fn write_state_text(dir: &Path, text: &str) -> io::Result<()> {
+    crate::config::create_private_dir(dir)?;
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temporary = dir.join(format!("{STATE_FILE}.{}.{seq}.tmp", std::process::id()));
     crate::config::write_private(&temporary, text.as_bytes())?;
-    std::fs::rename(&temporary, dir.join(STATE_FILE))
+    if let Err(err) = std::fs::rename(&temporary, dir.join(STATE_FILE)) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// Every pane of `window`: of its tabs and its pinned group.
@@ -1039,5 +1378,96 @@ mod tests {
         assert!(!is_snapshot_name("pane-../../secret.snapshot"));
         assert!(!is_snapshot_name("/etc/pane-1.snapshot"));
         assert!(!is_snapshot_name("notes.txt"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn live_checkpoint_writes_tabs_splits_and_manual_titles_without_quit() {
+        let dir = std::env::temp_dir().join(format!(
+            "kukka-checkpoint-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut config = crate::Config::default();
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()];
+        let (mut ws, _) = Workspace::new(config, Arc::new(|_| {}));
+        ws.checkpoint
+            .set_debounce(Duration::from_millis(25), Duration::from_millis(100));
+        assert!(ws.restore_from(Some(&dir)).unwrap().is_empty());
+
+        let window = ws.open_window(None).unwrap();
+        let first_pane = ws.focused_pane(window).unwrap();
+        let first_tab = ws.snapshot(window).unwrap().tabs[0].id;
+        assert!(ws.set_tab_title(first_tab, Some("Primary".into())));
+        assert!(
+            ws.perform(Action::Split(Direction::Right), first_pane)
+                .unwrap()
+        );
+        assert!(ws.perform(Action::NewTab, first_pane).unwrap());
+        let second_tab = ws.snapshot(window).unwrap().tabs[1].id;
+        assert!(ws.set_tab_title(second_tab, Some("Logs".into())));
+        let _ = ws.poll_events();
+
+        let state_file = dir.join(STATE_FILE);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let saved = loop {
+            if let Ok(text) = std::fs::read_to_string(&state_file)
+                && let Ok(parsed) = toml::from_str::<SavedSession>(&text)
+                && parsed.windows.first().is_some_and(|w| {
+                    w.tabs.len() == 2 && w.tabs[1].title.as_deref() == Some("Logs")
+                })
+            {
+                break parsed;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "live checkpoint did not write updated session.toml"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        };
+
+        assert_eq!(saved.windows.len(), 1);
+        let win = &saved.windows[0];
+        assert_eq!(win.active_tab, 1);
+        assert_eq!(win.tabs.len(), 2);
+        assert_eq!(win.tabs[0].title.as_deref(), Some("Primary"));
+        assert_eq!(win.tabs[0].nodes.len(), 3); // split + 2 panes
+        assert_eq!(win.tabs[1].title.as_deref(), Some("Logs"));
+        let writes_before = ws.checkpoint.writes();
+
+        // Opening a hotkey window must not leak it into the checkpoint or trigger a write.
+        let hotkey = ws.open_window(None).unwrap();
+        ws.set_hotkey_window(hotkey);
+        let _ = ws.poll_events();
+        std::thread::sleep(Duration::from_millis(120));
+        assert_eq!(ws.checkpoint.writes(), writes_before);
+        let after =
+            toml::from_str::<SavedSession>(&std::fs::read_to_string(&state_file).unwrap()).unwrap();
+        assert_eq!(after.windows.len(), 1);
+
+        // cancel_and_wait (used by save_to) must not permanently stop future checkpoints.
+        ws.checkpoint.cancel_and_wait();
+        assert!(ws.set_tab_title(second_tab, Some("Logs2".into())));
+        let _ = ws.poll_events();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(text) = std::fs::read_to_string(&state_file)
+                && text.contains("Logs2")
+            {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "checkpoint did not resume after cancel_and_wait"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
