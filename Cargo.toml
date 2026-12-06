@@ -16,7 +16,9 @@ unsafe_op_in_unsafe_fn = "deny"
 all = { level = "warn", priority = -1 }
 
 [profile.dev]
-opt-level = 1
+# Keep workspace crates unoptimized for fast incremental dev/test rebuilds;
+# dependencies (including libghostty-vt-sys, wgpu, harfrust) stay at opt-level = 3 below.
+opt-level = 0
 # Line tables keep file:line backtraces; full DWARF made each agent's target dir 10-30 GB.
 debug = "line-tables-only"
 

@@ -294,11 +294,16 @@ fn match_titles(
         .filter_map(|m| {
             let index = usize::try_from(m.index).ok()?;
             let title = titles.get(index)?;
-            let mut matched: Vec<u32> = m
-                .indices
-                .iter()
-                .filter_map(|&byte| char_index(title, byte))
-                .collect();
+            let mut matched = if title.is_ascii() {
+                let mut indices = m.indices;
+                indices.retain(|&byte| usize::try_from(byte).is_ok_and(|b| b < title.len()));
+                indices
+            } else {
+                m.indices
+                    .into_iter()
+                    .filter_map(|byte| char_index(title, byte))
+                    .collect()
+            };
             matched.sort_unstable();
             matched.dedup();
             (!matched.is_empty()).then_some((index, matched))
@@ -330,10 +335,26 @@ fn typo_tolerant(patterns: Vec<Pattern>) -> impl Iterator<Item = Pattern> {
     })
 }
 
-/// Adds the matches of `more` whose items are not in `found`, after them.
+/// Adds the matches of `more` (unique indices from one matcher pass) whose items are not
+/// already in `found`, after them.
 fn add_new(found: &mut Vec<(usize, Vec<u32>)>, more: Vec<(usize, Vec<u32>)>) {
-    let mut seen: std::collections::HashSet<usize> = found.iter().map(|(i, _)| *i).collect();
-    found.extend(more.into_iter().filter(|(index, _)| seen.insert(*index)));
+    if more.is_empty() {
+        return;
+    }
+    if found.is_empty() {
+        *found = more;
+        return;
+    }
+    if found.len() <= 8 {
+        let existing: Vec<usize> = found.iter().map(|(i, _)| *i).collect();
+        found.extend(
+            more.into_iter()
+                .filter(|(index, _)| !existing.contains(index)),
+        );
+        return;
+    }
+    let seen: std::collections::HashSet<usize> = found.iter().map(|(i, _)| *i).collect();
+    found.extend(more.into_iter().filter(|(index, _)| !seen.contains(index)));
 }
 
 /// Items that match `query`, best first, for the search of a settings window: `(index,
@@ -472,11 +493,17 @@ fn action_category(id: &str) -> &'static str {
 
 /// The character index of byte offset `byte` in `text`, if it starts a character.
 fn char_index(text: &str, byte: u32) -> Option<u32> {
-    let byte = usize::try_from(byte).ok()?;
-    if !text.is_char_boundary(byte) || byte >= text.len() {
+    let byte_usize = usize::try_from(byte).ok()?;
+    if byte_usize >= text.len() {
         return None;
     }
-    u32::try_from(text[..byte].chars().count()).ok()
+    if text.is_ascii() {
+        return Some(byte);
+    }
+    if !text.is_char_boundary(byte_usize) {
+        return None;
+    }
+    u32::try_from(text[..byte_usize].chars().count()).ok()
 }
 
 #[cfg(test)]
@@ -577,16 +604,21 @@ mod tests {
     }
 
     /// Typo matches are added in linear time: 100 000 file names (an Insert Path folder)
-    /// with no exact match took over a second when each one searched the list.
+    /// with fewer than `MIN_EXACT_MATCHES` exact matches took minutes when each typo match
+    /// searched the list linearly (`O(n^2)`).
     #[test]
     fn many_typo_matches_rank_quickly() {
-        let names: Vec<String> = (0..100_000).map(|i| format!("IMG_{i:06}.jpg")).collect();
+        let mut names: Vec<String> = (0..100_000).map(|i| format!("IMG_{i:06}.jpg")).collect();
+        // One exact match keeps `found` non-empty while still triggering the typo fallback,
+        // exercising deduplication in `add_new`.
+        names[0] = "imgx_exact.jpg".into();
         let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let start = std::time::Instant::now();
         let found = rank_titles(&names, "imgx", |_| true);
         let took = start.elapsed();
         assert!(found.len() > 1000, "{}", found.len());
-        assert!(took < std::time::Duration::from_millis(500), "{took:?}");
+        assert_eq!(found[0].0, 0);
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     }
 
     #[cfg(unix)]
