@@ -1791,7 +1791,7 @@ What then happens to a pane's program:
 | Quit (`quit`), the close button of the last window | keeps running in its scope; the next launch attaches to it |
 | `quit_and_end_programs`, closing its pane or tab, Close Window, the close button of a window that is not the last | is hung up |
 | The app crashes or is killed, its unit is stopped | keeps running; the next launch shows it |
-| The app is updated (package or Flatpak) | keeps running under the old daemon, which serves the new app while the protocol's major version is the same. `just linux flatpak-check` (also the last step of `just install`) shows if the daemon of the Flatpak is older than the installed build |
+| The app is updated (package or Flatpak) | keeps running under the old daemon, which serves the new app while the protocol's major version is the same. `just linux flatpak-check` (also the last step of `just install`) shows the commit of the daemon of the Flatpak below the installed commit |
 | Logout | keeps running if the user's systemd manager does: with `loginctl enable-linger`, or while another session of the user is open. Otherwise the manager stops after the last session ends and takes every scope with it, the shells too |
 | Host without systemd | daemon and programs stay in the session they started in; logout does to them what it does to any background process (`KillUserProcesses`) |
 

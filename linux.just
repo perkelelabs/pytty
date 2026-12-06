@@ -86,54 +86,39 @@ flatpak-status:
 flatpak-info:
     flatpak info --user dev.kukka.Kukka
 
-# Compare the running kukka and its pty daemon with the installed Flatpak
+# Show the Flatpak commit of the installed kukka, the running app and its pty daemon
 [linux]
 flatpak-check:
     #!/usr/bin/env bash
     set -euo pipefail
     app=dev.kukka.Kukka
-    if ! info=$(flatpak info --user "$app" 2> /dev/null); then
-        echo "installed: none (just install installs it)"
+    if ! commit=$(flatpak info --user --show-commit "$app" 2> /dev/null); then
+        echo "installed: none"
         exit 1
     fi
-    commit=$(flatpak info --user --show-commit "$app")
-    started() { date -d "$(LC_ALL=C ps -o lstart= -p "$1")" '+%F %H:%M'; }
-    echo "installed: $(awk '$1 == "Version:" {print $2}' <<< "$info") (commit ${commit:0:12})"
+    echo "installed: ${commit:0:12}"
 
-    if status=$(flatpak run "$app" status 2> /dev/null); then
+    if flatpak run "$app" status > /dev/null 2>&1; then
         # The app is the oldest instance: an instance of a `kukka <command>` ends at once.
         pids=$(flatpak ps --columns=pid,application | awk -v app="$app" '$2 == app {print $1}' | paste -sd,)
         pid=$(ps -o etimes=,pid= -p "$pids" | sort -rn | awk 'NR == 1 {print $2}')
         app_commit=$(flatpak ps --columns=pid,commit | awk -v pid="$pid" '$1 == pid {print $2}')
-        printf 'app:       %s (commit %s), started %s -> ' "$(jq -r .version <<< "$status")" "$app_commit" "$(started "$pid")"
-        if [[ $commit == "$app_commit"* ]]; then
-            echo "same as installed"
-        else
-            echo "older than installed: quit kukka and start it again"
-        fi
+        echo "app:       ${app_commit:0:12}"
     else
-        echo "app:       not running -> the next start uses the installed build"
+        echo "app:       not running"
     fi
 
     # Only the daemon of the Flatpak's state directory, not the daemons of build trees or tests.
-    # The host runs it from the deployment directory, which has the commit in its name.
-    daemons=$(pgrep -f -- "--ptyd --socket $HOME/\.var/app/$app/\.local/state/kukka/ptyd-v[0-9]+\.sock$" || true)
+    # The host runs it from the deployment directory, which has the commit in its name. The
+    # anchor skips the flatpak-spawn process in the sandbox, which has the same arguments.
+    daemons=$(pgrep -f -- "^[^ ]*/kukka-host-agent --ptyd --socket $HOME/\.var/app/$app/\.local/state/kukka/ptyd-v[0-9]+\.sock$" || true)
     if [[ -z $daemons ]]; then
-        echo "daemon:    not running -> the next start of kukka starts it from the installed build"
+        echo "daemon:    not running"
     fi
     for pid in $daemons; do
         exe=$(tr '\0' '\n' < "/proc/$pid/cmdline" | head -1)
         daemon_commit=$(sed -n 's|.*/\([0-9a-f]\{64\}\)/files/libexec/kukka-host-agent$|\1|p' <<< "$exe")
-        removed=""
-        if [[ $(readlink "/proc/$pid/exe") == *" (deleted)" ]]; then removed=" (deployment removed)"; fi
-        printf 'daemon:    commit %s%s, started %s -> ' "${daemon_commit:0:12}" "$removed" "$(started "$pid")"
-        if [[ $daemon_commit == "$commit" ]]; then
-            echo "same as installed"
-        else
-            echo "older than installed"
-            echo "           A normal Quit keeps it. Only \"Quit and End Programs\" replaces it, and that"
-            echo "           ends the programs in all panes. Most changes need only a restart of the app."
-        fi
+        echo "daemon:    ${daemon_commit:0:12}"
     done
 
 # Remove kukka from this machine (the Flatpak and the .deb); `force`: also while kukka runs
