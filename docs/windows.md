@@ -103,12 +103,12 @@ tab.
 | Notifier (any thread) | `PostMessage` to the message-only window: `WM_APP+1` (wParam 0 workspace, 1 pane + id) |
 | Every notification | `poll_events()`; events are applied in `App::apply` |
 | `WindowOpened` / `WindowClosed` | create / destroy the native window (the next `WindowOpened` after the hotkey becomes the dropdown) |
-| `LayoutChanged`, `TitleChanged` | `snapshot(window)` drives the tab strip and title; `layout_rects(tab, content, 2 DIP)` places pane visuals; changed pane sizes call `renderer.resize` then `session.resize(GridSize)` from `grid_size_for` and `cell_size` |
+| `LayoutChanged`, `TitleChanged` | `snapshot(window)` drives the tab strip and title; `layout_rects(tab, content, 2 DIP, 24 DIP)` places pane visuals (collapsed zoomed siblings detach their visual so their PTY size stays intact); changed pane sizes call `renderer.resize` then `session.resize(GridSize)` from `grid_size_for` and `cell_size` |
 | Pinned panes (`pin_pane`, Show Pane in All Tabs) | The core includes the pinned subtree and all its dividers in each tab's snapshot and `layout_rects`, including during zoom. Each member has one live view. Divider drags call `set_split_ratio`. The selected tab supplies the focus for dimming, the find bar and UIA. `WindowSnapshot.pinned` identifies members for pin buttons, drop targets and the selected tab's status dot. |
 | Tab click / `+` / tab close / middle click | `select_tab`, `perform_id("new_tab")`, `perform_id("close_tab", tab.focused)` |
 | Tab drag | past `SM_CXDRAG`/`SM_CYDRAG`: live reorder with `move_tab_to(tab, Some(this), slot)` while the pointer stays near the strip; released over another kukka window (`WindowFromPoint`) it joins that window at the drop position; released outside every kukka window it gets a new window under the pointer (`move_tab_to(tab, None, 0)`; not for a window's only tab) |
 | Wheel / touchpad | `Workspace::scroll(pane, lines)` with `-delta / 120 * SPI_GETWHEELSCROLLLINES` (a page for `WHEEL_PAGESCROLL`); the core accumulates touchpad fractions and routes them |
-| Divider drag | `DividerRect::ratio_at` -> `set_split_ratio` (size cursors over the 2 DIP gap +-4 DIP) |
+| Divider drag | `DividerRect::ratio_at` -> `set_split_ratio` (size cursors over draggable 2 DIP gaps +-4 DIP; internal dividers of a zoomed tab draw as lines and are not draggable) |
 | Keys | `Workspace::key(focused pane, KeyEvent)`: shortcuts (the core's `PC_DEFAULTS` plus `[keybindings]`) run actions, everything else is encoded for the terminal |
 | Mouse | Pane title bars first ([below](#pane-title-bars)), then `Workspace::mouse(pane, MouseEvent)` in pane surface pixels; `Ignored` right click copies a selection or pastes (Windows console convention), middle click pastes |
 | `CopyToClipboard`, OSC 52 `ClipboardWrite` | `CF_UNICODETEXT` |
@@ -219,10 +219,10 @@ and UIA rectangles, overlays) uses the shrunken rectangle; a new window sized to
 
 | Part | How |
 |---|---|
-| Drawing | In the content layer under the pane visuals (`paint::content`), with the tab strip's text format, icon font and palette on the terminal background: a tint, a 1 px line below, the title in the focused / unfocused / inactive-window text colour. Redrawn with the chrome, so per-monitor DPI changes follow |
+| Drawing | In the content layer under the pane visuals (`paint::content`), with the tab strip's text format, icon font and palette on the terminal background: a tint, a 1 px line below (omitted on collapsed bars), the title in the focused / unfocused / inactive-window text colour (rotated -90 degrees on vertical collapsed strips). Redrawn with the chrome, so per-monitor DPI changes follow |
 | Title | `Workspace::pane_title(pane)`, read on every chrome redraw; `TitleChanged` already invalidates the window |
-| Pin button | Segoe Fluent Icons Pin (E718), or Pinned (E840) in the accent colour when `WindowSnapshot.pinned` contains the pane; hover and pressed backgrounds like the tab close button. A click (press and release on it) performs `pin_pane` on that pane. Not shown when `action_info(PinPane, pane)` is disabled (tmux panes) or the bar is too narrow |
-| Click on the bar | Focuses the pane (`focus_pane`); right and middle clicks do nothing (the bar is chrome, not terminal; there is no context menu, as on the tab strip) |
+| Pin button | Segoe Fluent Icons Pin (E718), or Pinned (E840) in the accent colour when `WindowSnapshot.pinned` contains the pane; hover and pressed backgrounds like the tab close button. A click (press and release on it) performs `pin_pane` on that pane. Not shown when `action_info(PinPane, pane)` is disabled (tmux panes), on vertical collapsed strips, or when the bar is too narrow |
+| Click on the bar | Focuses the pane (`focus_pane`), or expands a collapsed strip into zoom on release (`BarClickTracker`); double-clicking a non-collapsed bar performs `toggle_zoom`. Right and middle clicks do nothing (the bar is chrome, not terminal; there is no context menu, as on the tab strip) |
 | Drag | With mouse capture, after `SM_CXDRAG`/`SM_CYDRAG` of slop: the pane under the pointer shows the half the dragged pane would take (`PaneRect::drop_side`) in the accent colour at 35% (drawn in the content layer for the bar and in each pane's overlay for the terminal), the pointer is the move cursor over a target and the "no" cursor elsewhere. Release calls `move_pane(pane, target, side)`. No target on the pane itself or on any pinned member. Dragging a member out moves only that pane. Same window only |
 | Cancel | Escape (not typed into the terminal), the window losing keyboard focus, or the dragged pane leaving the screen. A layout change under a resting pointer finds the target again |
 

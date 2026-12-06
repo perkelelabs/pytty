@@ -1,14 +1,19 @@
 //! Per-pane title bars (`TabSnapshot::title_bars`): a strip at the top of each pane's
-//! rectangle with the pane's title and a pin button, and the handle to drag the pane by.
-//! Pure geometry, hit testing and the drag's state; drawing is in `win::paint`, the mouse
-//! plumbing in `win::window`. Everything is in content-area pixels (below the tab strip),
-//! like the core's `layout_rects`.
+//! rectangle with the pane's title and a pin button, double-click to toggle zoom, and the
+//! handle to drag the pane by. Collapsed sibling panes in a zoomed tab fill their thin
+//! strip as a horizontal bar (`Axis::Vertical`) or a vertical side strip
+//! (`Axis::Horizontal`), and clicking them expands them into zoom.
+//! Pure geometry, hit testing, click tracking and drag state; drawing is in `win::paint`,
+//! the mouse plumbing in `win::window`. Everything is in content-area pixels (below the
+//! tab strip), like the core's `layout_rects`.
 
-use kukka_core::{Direction, PaneId, PaneRect};
+use std::time::{Duration, Instant};
+
+use kukka_core::{Axis, Direction, PaneId, PaneRect};
 
 use crate::geometry::{Rect, Scale};
 
-/// Title bar height in DIPs.
+/// Title bar height (and collapsed strip thickness) in DIPs.
 pub const BAR_HEIGHT: f32 = 24.0;
 const PIN_SIZE: f32 = 20.0;
 const PIN_RIGHT: f32 = 4.0;
@@ -32,14 +37,19 @@ pub fn split(pane: Rect, scale: Scale, shown: bool) -> (Option<Rect>, Rect) {
 pub struct PaneBar {
     pub pane: PaneId,
     pub rect: Rect,
-    /// The pin button; `None` when `pin_pane` is disabled for the pane or it does not fit.
+    /// The pin button; `None` when `pin_pane` is disabled for the pane, it does not fit, or
+    /// the bar is a vertical collapsed strip.
     pub pin: Option<Rect>,
     /// Where the title is drawn.
     pub title: Rect,
+    /// True when this pane is collapsed to a thin strip because another pane is zoomed.
+    pub collapsed: bool,
+    /// True when collapsed along `Axis::Horizontal` (narrow vertical strip; title rotated).
+    pub vertical: bool,
 }
 
 impl PaneBar {
-    fn new(pane: PaneId, rect: Rect, scale: Scale, can_pin: bool) -> Self {
+    fn horizontal(pane: PaneId, rect: Rect, scale: Scale, can_pin: bool, collapsed: bool) -> Self {
         let size = scale.px(PIN_SIZE).min(rect.h);
         let pin_x = rect.right() - scale.px(PIN_RIGHT) - size;
         let left = rect.x + scale.px(TITLE_LEFT);
@@ -53,6 +63,19 @@ impl PaneBar {
             rect,
             pin,
             title: Rect::new(left, rect.y, (right - left).max(0.0), rect.h),
+            collapsed,
+            vertical: false,
+        }
+    }
+
+    fn vertical_strip(pane: PaneId, rect: Rect) -> Self {
+        Self {
+            pane,
+            rect,
+            pin: None,
+            title: rect,
+            collapsed: true,
+            vertical: true,
         }
     }
 }
@@ -62,7 +85,7 @@ impl PaneBar {
 pub enum BarHit {
     #[default]
     None,
-    /// The bar itself: focuses the pane, and drags it.
+    /// The bar itself: focuses/expands the pane, double-clicks to zoom, and drags it.
     Bar(PaneId),
     Pin(PaneId),
 }
@@ -76,7 +99,7 @@ impl BarHit {
     }
 }
 
-/// The title bars of the panes on screen.
+/// The title bars (and collapsed strips) of the panes on screen.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PaneBars {
     pub bars: Vec<PaneBar>,
@@ -84,26 +107,34 @@ pub struct PaneBars {
 
 impl PaneBars {
     /// Bars for `panes` (pane, its whole rectangle snapped to pixels, whether it can be
-    /// pinned); none unless `shown`.
+    /// pinned, and whether zoom collapsed it); full-size panes get bars only when `shown`,
+    /// collapsed panes always get a bar or vertical strip.
     pub fn compute(
-        panes: impl IntoIterator<Item = (PaneId, Rect, bool)>,
+        panes: impl IntoIterator<Item = (PaneId, Rect, bool, Option<Axis>)>,
         scale: Scale,
         shown: bool,
     ) -> Self {
         let bars = panes
             .into_iter()
-            .filter_map(|(pane, rect, can_pin)| {
-                let (bar, _) = split(rect, scale, shown);
-                bar.map(|bar| PaneBar::new(pane, bar, scale, can_pin))
+            .filter_map(|(pane, rect, can_pin, collapsed)| match collapsed {
+                Some(Axis::Horizontal) => Some(PaneBar::vertical_strip(pane, rect)),
+                Some(Axis::Vertical) => Some(PaneBar::horizontal(pane, rect, scale, can_pin, true)),
+                None => {
+                    let (bar, _) = split(rect, scale, shown);
+                    bar.map(|bar| PaneBar::horizontal(pane, bar, scale, can_pin, false))
+                }
             })
             .collect();
         Self { bars }
     }
 
-    /// The height the bars take from each pane (0 without bars), for sizing a window to a
-    /// grid.
+    /// The height the horizontal bars take from each pane (0 without bars), for sizing a
+    /// window to a grid.
     pub fn height(&self) -> f32 {
-        self.bars.first().map_or(0.0, |bar| bar.rect.h)
+        self.bars
+            .iter()
+            .find(|bar| !bar.vertical)
+            .map_or(0.0, |bar| bar.rect.h)
     }
 
     pub fn hit(&self, x: f32, y: f32) -> BarHit {
@@ -121,6 +152,78 @@ impl PaneBars {
 
     pub fn get(&self, pane: PaneId) -> Option<&PaneBar> {
         self.bars.iter().find(|bar| bar.pane == pane)
+    }
+}
+
+/// Outcome of a left-button press on a pane bar (not its pin button).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarPress {
+    /// Focus the pane now and arm a drag.
+    Focus,
+    /// Double-click on a non-collapsed bar: toggle zoom on this pane.
+    ToggleZoom,
+    /// Collapsed bar: arm a drag; expand on release if it was a click rather than a drag.
+    ArmCollapsed,
+}
+
+/// Tracks double-clicks on pane title bars without enabling `CS_DBLCLKS` on the window
+/// class (which would intercept rapid clicks meant for the terminal), and suppresses an
+/// accidental toggle-off when click 1 expanded a collapsed bar right under the pointer.
+#[derive(Clone, Debug, Default)]
+pub struct BarClickTracker {
+    last_click: Option<(PaneId, (f32, f32), Instant)>,
+    expanded: Option<(PaneId, Instant)>,
+}
+
+impl BarClickTracker {
+    pub fn on_press(
+        &mut self,
+        pane: PaneId,
+        collapsed: bool,
+        at: (f32, f32),
+        now: Instant,
+        interval: Duration,
+        slop: (f32, f32),
+    ) -> BarPress {
+        if collapsed {
+            self.last_click = None;
+            return BarPress::ArmCollapsed;
+        }
+        // If click 1 just expanded this pane from collapsed, absorb the follow-up click
+        // of a double-click so it stays zoomed instead of immediately unzooming.
+        if let Some((exp_pane, exp_at)) = self.expanded.take()
+            && exp_pane == pane
+            && now.saturating_duration_since(exp_at) <= interval
+        {
+            self.last_click = None;
+            return BarPress::Focus;
+        }
+        let is_double = self
+            .last_click
+            .is_some_and(|(prev_pane, prev_at, prev_time)| {
+                prev_pane == pane
+                    && now.saturating_duration_since(prev_time) <= interval
+                    && (at.0 - prev_at.0).abs() <= slop.0
+                    && (at.1 - prev_at.1).abs() <= slop.1
+            });
+        if is_double {
+            self.last_click = None;
+            BarPress::ToggleZoom
+        } else {
+            self.last_click = Some((pane, at, now));
+            BarPress::Focus
+        }
+    }
+
+    /// Record that a collapsed bar click just expanded `pane` into zoom.
+    pub fn record_expanded(&mut self, pane: PaneId, now: Instant) {
+        self.last_click = None;
+        self.expanded = Some((pane, now));
+    }
+
+    pub fn reset(&mut self) {
+        self.last_click = None;
+        self.expanded = None;
     }
 }
 
@@ -182,6 +285,8 @@ pub fn drop_target(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaneDrag {
     pub pane: PaneId,
+    /// True if the bar was collapsed when pressed (click expands on release).
+    pub was_collapsed: bool,
     start: (f32, f32),
     /// Where the pointer was last seen.
     at: (f32, f32),
@@ -190,9 +295,10 @@ pub struct PaneDrag {
 }
 
 impl PaneDrag {
-    pub fn new(pane: PaneId, x: f32, y: f32) -> Self {
+    pub fn new(pane: PaneId, x: f32, y: f32, was_collapsed: bool) -> Self {
         Self {
             pane,
+            was_collapsed,
             start: (x, y),
             at: (x, y),
             dragging: false,
@@ -259,17 +365,21 @@ mod tests {
             PaneRect {
                 pane: a,
                 rect: kukka_core::Rect::new(0.0, 0.0, 200.0, 100.0),
+                collapsed: None,
             },
             PaneRect {
                 pane: b,
                 rect: kukka_core::Rect::new(202.0, 0.0, 200.0, 100.0),
+                collapsed: None,
             },
         ]
     }
 
     fn bars(panes: &[PaneRect], scale: Scale, can_pin: bool) -> PaneBars {
         PaneBars::compute(
-            panes.iter().map(|p| (p.pane, Rect::from(p.rect), can_pin)),
+            panes
+                .iter()
+                .map(|p| (p.pane, Rect::from(p.rect), can_pin, p.collapsed)),
             scale,
             true,
         )
@@ -316,6 +426,116 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_panes_always_get_strips_even_when_bars_hidden() {
+        let [a, b, c] = ids();
+        let computed = PaneBars::compute(
+            [
+                (
+                    a,
+                    Rect::new(0.0, 0.0, 24.0, 300.0),
+                    true,
+                    Some(Axis::Horizontal),
+                ),
+                (b, Rect::new(25.0, 0.0, 400.0, 275.0), true, None),
+                (
+                    c,
+                    Rect::new(25.0, 276.0, 400.0, 24.0),
+                    true,
+                    Some(Axis::Vertical),
+                ),
+            ],
+            Scale(1.0),
+            false,
+        );
+        // Full-size pane b has no bar (`shown = false`); collapsed panes a and c do.
+        assert_eq!(computed.bars.len(), 2);
+        let strip = computed.get(a).unwrap();
+        assert!(strip.collapsed && strip.vertical);
+        assert_eq!(strip.pin, None);
+        assert_eq!(computed.hit(12.0, 150.0), BarHit::Bar(a));
+
+        let bar = computed.get(c).unwrap();
+        assert!(bar.collapsed && !bar.vertical);
+        assert!(bar.pin.is_some());
+        assert_eq!(computed.hit(100.0, 288.0), BarHit::Bar(c));
+    }
+
+    #[test]
+    fn bar_click_tracker_handles_double_click_and_collapsed_expand_guard() {
+        let [a, b] = ids();
+        let mut tracker = BarClickTracker::default();
+        let t0 = Instant::now();
+        let interval = Duration::from_millis(500);
+
+        // Normal single click then double click toggles zoom.
+        assert_eq!(
+            tracker.on_press(a, false, (50.0, 10.0), t0, interval, SLOP),
+            BarPress::Focus
+        );
+        assert_eq!(
+            tracker.on_press(
+                a,
+                false,
+                (52.0, 11.0),
+                t0 + Duration::from_millis(120),
+                interval,
+                SLOP,
+            ),
+            BarPress::ToggleZoom
+        );
+        // A third click starts a fresh single click.
+        assert_eq!(
+            tracker.on_press(
+                a,
+                false,
+                (52.0, 11.0),
+                t0 + Duration::from_millis(200),
+                interval,
+                SLOP,
+            ),
+            BarPress::Focus
+        );
+
+        // Pressing a collapsed bar arms it; releasing expands it and suppresses the 2nd click
+        // of a double-click on that bar so it stays zoomed.
+        let t1 = t0 + Duration::from_secs(2);
+        assert_eq!(
+            tracker.on_press(b, true, (50.0, 10.0), t1, interval, SLOP),
+            BarPress::ArmCollapsed
+        );
+        tracker.record_expanded(b, t1 + Duration::from_millis(20));
+        assert_eq!(
+            tracker.on_press(
+                b,
+                false,
+                (50.0, 10.0),
+                t1 + Duration::from_millis(150),
+                interval,
+                SLOP,
+            ),
+            BarPress::Focus,
+            "second click after expanding from collapsed must not immediately unzoom"
+        );
+        // A later deliberate double click on b toggles zoom off.
+        let t2 = t1 + Duration::from_secs(1);
+        assert_eq!(
+            tracker.on_press(b, false, (50.0, 10.0), t2, interval, SLOP),
+            BarPress::Focus
+        );
+        assert_eq!(
+            tracker.on_press(
+                b,
+                false,
+                (50.0, 10.0),
+                t2 + Duration::from_millis(100),
+                interval,
+                SLOP,
+            ),
+            BarPress::ToggleZoom
+        );
+    }
+
+    #[test]
     fn no_pin_when_disabled_or_too_narrow() {
         let [a, b] = ids();
         let panes = side_by_side(a, b);
@@ -325,14 +545,14 @@ mod tests {
         assert_eq!(without.get(a).unwrap().title.right(), 192.0);
 
         let narrow = PaneBars::compute(
-            [(a, Rect::new(0.0, 0.0, 20.0, 100.0), true)],
+            [(a, Rect::new(0.0, 0.0, 20.0, 100.0), true, None)],
             Scale(1.0),
             true,
         );
         assert_eq!(narrow.bars[0].pin, None);
 
         let hidden = PaneBars::compute(
-            [(a, Rect::new(0.0, 0.0, 200.0, 100.0), true)],
+            [(a, Rect::new(0.0, 0.0, 200.0, 100.0), true, None)],
             Scale(1.0),
             false,
         );
@@ -352,6 +572,7 @@ mod tests {
         let pane = PaneRect {
             pane: PaneId::new(),
             rect: r.to_core(),
+            collapsed: None,
         };
         for side in [
             Direction::Left,
@@ -390,7 +611,7 @@ mod tests {
     fn a_drag_starts_after_the_slop() {
         let [a, b] = ids();
         let panes = side_by_side(a, b);
-        let mut drag = PaneDrag::new(a, 50.0, 10.0);
+        let mut drag = PaneDrag::new(a, 50.0, 10.0, false);
         assert!(!drag.move_to(52.0, 11.0, SLOP, &panes, &[]));
         assert!(!drag.is_dragging());
         assert_eq!(drag.finish(), None, "a click moves nothing");

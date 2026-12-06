@@ -360,6 +360,13 @@ impl KukkaApplication {
             // Pane title bars: quiet, in the header bar's colours; the bar is the drag handle.
             ".kukka-pane-title { background: var(--headerbar-bg-color); color: var(--headerbar-fg-color); ",
             "min-height: 24px; padding: 0 3px; border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent); }\n",
+            ".kukka-pane-title.collapsed, .kukka-pane-strip { ",
+            "background: color-mix(in srgb, var(--headerbar-bg-color) 65%, var(--window-bg-color) 35%); ",
+            "color: var(--headerbar-fg-color); }\n",
+            ".kukka-pane-title.collapsed { border-bottom: none; }\n",
+            ".kukka-pane-title.collapsed > button:not(:checked) { opacity: 0.5; }\n",
+            ".kukka-pane-title.collapsed:hover, .kukka-pane-strip:hover { ",
+            "background: color-mix(in srgb, var(--headerbar-bg-color) 88%, currentColor 12%); }\n",
             ".kukka-pane-title > button { min-width: 20px; min-height: 20px; padding: 0; margin: 2px 0; }\n",
             ".kukka-pane-title > button image { -gtk-icon-size: 12px; }\n",
             // Where a dragged pane would land.

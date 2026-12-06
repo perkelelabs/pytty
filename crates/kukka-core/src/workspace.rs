@@ -1325,11 +1325,18 @@ impl Workspace {
         })
     }
 
-    /// Pane and divider rectangles of a tab inside `area`, with `gap` between panes. The
-    /// window's pinned pane is part of every tab.
-    pub fn layout_rects(&self, tab: TabId, area: Rect, gap: f32) -> Option<LayoutRects> {
+    /// Pane and divider rectangles of a tab inside `area`, with `gap` between panes and
+    /// `strip` units for sibling panes collapsed by zoom. The window's pinned pane is part of
+    /// every tab.
+    pub fn layout_rects(
+        &self,
+        tab: TabId,
+        area: Rect,
+        gap: f32,
+        strip: f32,
+    ) -> Option<LayoutRects> {
         let layout = &self.window(self.window_of_tab(tab)?)?.layout;
-        layout.rects(layout.tab_index(tab)?, area, gap)
+        layout.rects(layout.tab_index(tab)?, area, gap, strip)
     }
 
     /// Allocations of the pinned group, its outer divider and the tabs. Frontends with
@@ -1340,9 +1347,20 @@ impl Workspace {
     }
 
     /// Pane and divider rectangles of a tab's own panes inside `area`: without the window's
-    /// pinned pane (lay the tab out in [`PinnedRects::tabs`]).
-    pub fn tab_rects(&self, tab: TabId, area: Rect, gap: f32) -> Option<LayoutRects> {
-        Some(self.find_tab(tab)?.rects(area, gap))
+    /// pinned pane (lay the tab out in [`PinnedRects::tabs`]). `strip` is the thickness of
+    /// sibling panes collapsed by zoom.
+    pub fn tab_rects(&self, tab: TabId, area: Rect, gap: f32, strip: f32) -> Option<LayoutRects> {
+        Some(self.find_tab(tab)?.rects(area, gap, strip))
+    }
+
+    /// If `pane` is currently collapsed to a thin strip because another pane in its tab is
+    /// zoomed, returns the axis along which it is collapsed (`Axis::Vertical` = horizontal
+    /// bar, `Axis::Horizontal` = vertical strip).
+    pub fn pane_collapsed(&self, pane: PaneId) -> Option<Axis> {
+        let window = self.window_of(pane)?;
+        let layout = &self.window(window)?.layout;
+        let tab = &layout.tabs()[layout.tab_of(pane)?];
+        tab.collapsed_axis(pane)
     }
 
     /// Members of the window's pinned group, in visual order.
@@ -2311,7 +2329,7 @@ impl Workspace {
                 } else {
                     need(tab.is_some_and(Tab::is_split), Unavailable::OnePane)
                 },
-                tab.is_some_and(Tab::is_zoomed),
+                tab.is_some_and(|t| t.is_zoomed() && t.focused() == target),
             ),
             Action::PinPane => (need(self.can_pin(target), Unavailable::TmuxPane), pinned),
             Action::FocusPane(dir) => {
@@ -2470,9 +2488,9 @@ impl Workspace {
                 return Ok(self.change_tab(target, |layout, tab| layout.equalize(tab, target)));
             }
             Action::ToggleZoom => {
-                return Ok(self.change_tab(target, |layout, tab| {
-                    !layout.is_pinned(target) && layout.toggle_zoom(tab)
-                }));
+                return Ok(
+                    self.change_tab(target, |layout, tab| layout.toggle_zoom_pane(tab, target))
+                );
             }
             Action::NextTab | Action::PreviousTab => {
                 let forward = action == Action::NextTab;
@@ -3609,7 +3627,7 @@ mod tests {
         // Divider drags.
         let tab = ws.snapshot(window).unwrap().tabs[0].id;
         let rects = ws
-            .layout_rects(tab, Rect::new(0.0, 0.0, 800.0, 600.0), 4.0)
+            .layout_rects(tab, Rect::new(0.0, 0.0, 800.0, 600.0), 4.0, 24.0)
             .unwrap();
         let divider = rects.dividers[0];
         assert!(ws.set_split_ratio(divider.split, divider.ratio_at(200.0, 10.0)));
@@ -3719,13 +3737,13 @@ mod tests {
         assert_eq!(snap.pinned, [a, c, b]);
         let area = Rect::new(0.0, 0.0, 800.0, 600.0);
         let inner = ws
-            .layout_rects(snap.tabs[0].id, area, 0.0)
+            .layout_rects(snap.tabs[0].id, area, 0.0, 24.0)
             .unwrap()
             .dividers[1]
             .split;
         assert!(ws.set_split_ratio(inner, 0.25));
         for tab in &snap.tabs {
-            let rects = ws.layout_rects(tab.id, area, 0.0).unwrap();
+            let rects = ws.layout_rects(tab.id, area, 0.0, 24.0).unwrap();
             assert_eq!(rects.panes[1].pane, a);
             assert_eq!(rects.panes[1].rect, Rect::new(0.0, 420.0, 200.0, 180.0));
             assert_eq!(rects.panes[2].pane, c);
@@ -3752,7 +3770,7 @@ mod tests {
         assert!(ws.perform(Action::PinPane, b).unwrap());
         assert!(ws.pinned_panes(window).is_empty());
         assert_eq!(ws.focused_pane(window), Some(c));
-        let rects = ws.layout_rects(snap.tabs[1].id, area, 0.0).unwrap();
+        let rects = ws.layout_rects(snap.tabs[1].id, area, 0.0, 24.0).unwrap();
         assert!(rects.dividers.iter().any(|d| d.split == inner));
         assert_eq!(rects.panes.last().unwrap().rect.width, 600.0);
     }
@@ -3781,7 +3799,7 @@ mod tests {
         assert_eq!(panes(&snapshot.tabs[1]), vec![second, first]);
         for tab in &snapshot.tabs {
             let rects = ws
-                .layout_rects(tab.id, Rect::new(0.0, 0.0, 800.0, 600.0), 0.0)
+                .layout_rects(tab.id, Rect::new(0.0, 0.0, 800.0, 600.0), 0.0, 24.0)
                 .unwrap();
             let pinned = rects.panes.iter().find(|p| p.pane == first).unwrap();
             assert_eq!(pinned.rect, Rect::new(0.0, 420.0, 800.0, 180.0));
@@ -3792,7 +3810,7 @@ mod tests {
             assert_eq!(split.group, pinned.rect);
             assert_eq!(split.divider, rects.dividers[0]);
             assert_eq!(split.tabs, Rect::new(0.0, 0.0, 800.0, 420.0));
-            let own = ws.tab_rects(tab.id, split.tabs, 0.0).unwrap();
+            let own = ws.tab_rects(tab.id, split.tabs, 0.0, 24.0).unwrap();
             assert_eq!(own.panes, rects.panes[..rects.panes.len() - 1]);
             assert_eq!(own.dividers, rects.dividers[1..]);
         }
@@ -3854,8 +3872,14 @@ mod tests {
         let second = ws.focused_pane(a).unwrap();
         assert!(ws.snapshot(a).unwrap().tabs[0].title_bars);
         ws.perform(Action::ToggleZoom, second).unwrap();
-        assert!(!ws.snapshot(a).unwrap().tabs[0].title_bars, "zoomed");
+        assert!(
+            ws.snapshot(a).unwrap().tabs[0].title_bars,
+            "zoomed split tab keeps title bars so collapsed panes remain visible"
+        );
+        assert_eq!(ws.pane_collapsed(first), Some(Axis::Horizontal));
+        assert_eq!(ws.pane_collapsed(second), None);
         ws.perform(Action::ToggleZoom, second).unwrap();
+        assert_eq!(ws.pane_collapsed(first), None);
 
         // Within the tab: second goes above first.
         assert!(ws.move_pane(second, first, Direction::Up));
@@ -4228,9 +4252,13 @@ mod tests {
         ws.perform_id("split:down", first).unwrap();
         let new_member = ws.focused_pane(window).unwrap();
         let area = Rect::new(0.0, 0.0, 800.0, 600.0);
-        let split = ws.layout_rects(tabs[0].id, area, 0.0).unwrap().dividers[1].split;
+        let split = ws
+            .layout_rects(tabs[0].id, area, 0.0, 24.0)
+            .unwrap()
+            .dividers[1]
+            .split;
         assert!(ws.set_split_ratio(split, 0.3));
-        let expected = ws.layout_rects(tabs[0].id, area, 0.0).unwrap();
+        let expected = ws.layout_rects(tabs[0].id, area, 0.0, 24.0).unwrap();
         let rect_of =
             |rects: &LayoutRects, pane| rects.panes.iter().find(|p| p.pane == pane).unwrap().rect;
         ws.save_session(&dir, true).unwrap();
@@ -4240,7 +4268,7 @@ mod tests {
         assert_eq!(snapshot.pinned.len(), 2);
         assert!(shows(&next, snapshot.pinned[0]));
         for tab in snapshot.tabs {
-            let actual = next.layout_rects(tab.id, area, 0.0).unwrap();
+            let actual = next.layout_rects(tab.id, area, 0.0, 24.0).unwrap();
             assert_eq!(
                 rect_of(&actual, snapshot.pinned[0]),
                 rect_of(&expected, first)
@@ -5156,7 +5184,7 @@ mod tests {
         assert_eq!(snapshot.tabs.len(), 2);
         let tab = &snapshot.tabs[1];
         let bounds = Rect::new(0.0, 0.0, 1000.0, 600.0);
-        let rects = ws.tab_rects(tab.id, bounds, 0.0).unwrap();
+        let rects = ws.tab_rects(tab.id, bounds, 0.0, 24.0).unwrap();
         assert_eq!(rects.panes.len(), 2);
         assert_eq!(
             tab.focused, rects.panes[0].pane,
@@ -5189,7 +5217,12 @@ mod tests {
 
         let snapshot = ws.snapshot(window).unwrap();
         let rects = ws
-            .tab_rects(snapshot.tabs[1].id, Rect::new(0.0, 0.0, 1000.0, 600.0), 0.0)
+            .tab_rects(
+                snapshot.tabs[1].id,
+                Rect::new(0.0, 0.0, 1000.0, 600.0),
+                0.0,
+                24.0,
+            )
             .unwrap();
         assert_eq!(rects.panes.len(), 1);
     }

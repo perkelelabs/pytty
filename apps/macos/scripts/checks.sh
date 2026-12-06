@@ -653,9 +653,9 @@ STEPS
   [[ $(pane 7 pane1 3) == "0,0" && $(pane 7 pane3 3) == "0,"* && $(pane 7 pane3 3) != "0,0" ]] || fail "drop below: $(block "$tmp/bars.txt" 7)"
   grep -q '^bar: pane3 on pane3 rejected' "$tmp/log.txt" || fail "a pane can be dropped on itself: $(cat "$tmp/log.txt")"
   grep -q '^bar: pane3 on pane2 rejected' "$tmp/log.txt" || fail "a pane can be dropped on the pinned pane: $(cat "$tmp/log.txt")"
-  # Zoomed next to the pinned pane the bars stay; zoomed alone (unpinned) they go.
-  [[ $(bars 8) == "pane3:22:off pane2:22:on " ]] || fail "zoom next to a pinned pane: $(block "$tmp/bars.txt" 8)"
-  [[ $(bars 9) == "pane2:0:none " ]] || fail "a zoomed pane has a title bar: $(block "$tmp/bars.txt" 9)"
+  # Zoomed next to the pinned pane, and zoomed without one: collapsed siblings keep thin bars.
+  [[ $(bars 8) == "pane1:22:off pane3:22:off pane2:22:on " ]] || fail "zoom next to a pinned pane: $(block "$tmp/bars.txt" 8)"
+  [[ $(bars 9) == "pane1:22:none pane3:22:none pane2:22:off " ]] || fail "zoomed pane without collapsed bars: $(block "$tmp/bars.txt" 9)"
   # The new window's pane went above pane1, and its window closed.
   [[ $(block "$tmp/bars.txt" 10 | grep -c '^window') -eq 1 && $(pane 10 pane4 3) == "0,0" && $(pane 10 pane1 3) == "0,"* ]] \
     || fail "drop from another window: $(block "$tmp/bars.txt" 10)"

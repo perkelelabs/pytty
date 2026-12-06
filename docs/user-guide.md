@@ -712,12 +712,18 @@ A new window has the configured size (Columns and Rows in the preferences, `wind
 and `window.rows`) whether or not it shows times; the times then take their 10 columns from
 the configured columns.
 
-## Moving panes
+## Moving and zooming panes
 
 With more than one pane in a tab, each has a title bar. Drag a pane by its bar onto
 another pane, in this tab, another tab or another window: the half of the pane you drop on
-lights up, and the dragged pane takes that half. The pin in the bar shows the pane in every
-tab (below). `window.pane_title_bars` shows the bars always or never.
+lights up, and the dragged pane takes that half. Double-click a pane's title bar (or use
+Zoom Pane, `⇧⌘↩` on macOS, `Ctrl+Shift+Enter` elsewhere) to maximize it while leaving the
+other panes of the tab visible as thin strips (their title bars for stacked splits, or
+narrow side strips for side-by-side splits) without resizing their programs down to a
+sliver. Click a thin strip or move focus to another pane to zoom that pane instead;
+double-click the zoomed pane's title bar or trigger Zoom Pane again to restore all split
+sizes. The pin in the bar shows the pane in every tab (below). `window.pane_title_bars`
+shows the bars always or never.
 
 ## A pane in every tab
 

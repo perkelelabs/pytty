@@ -76,9 +76,11 @@ config. The Swift side mirrors it and does platform work only:
   `NSWindowTabGroup.windows` (plus window-became-key) schedules a reconcile pass that finds
   the first difference (a tab alone in a new bar, a tab in another window's bar, a reordered
   bar) and calls `kukka_app_move_tab`; the resulting layout change brings everything in line.
-- **Splits.** `PaneContainerView` builds nested `PaneSplitView`s from the tab's tree (only the
-  tab's `zoomed_pane` while zoomed) and reuses the terminal views; a ratio-only change
-  relayouts without rebuilding. Divider drags call `kukka_app_set_split_ratio`.
+- **Splits.** `PaneContainerView` builds nested `PaneSplitView`s from the tab's tree and
+  reuses the terminal views; a ratio-only change relayouts without rebuilding. While zoomed
+  on a native tab, `ZoomedTabView` places the zoomed pane alongside thin collapsed sibling
+  strips (`PaneNode.zoomedLayout`) separated by non-draggable hairlines; tmux tabs keep
+  tmux's own zoomed cell grid. Divider drags call `kukka_app_set_split_ratio`.
 - **Pinned pane** (`pin_pane`, "Show Pane in All Tabs" in the View and pane context menus).
   The FFI snapshot lists the pinned leaves in visual order. `TabLayout.visible(pinned:)`
   identifies their subtree on one side of each tab's outer split. Each native tab window
@@ -105,8 +107,12 @@ config. The Swift side mirrors it and does platform work only:
   (light text on a dark theme whatever the system's), dimmed when the pane is not its tab's
   focused one. At the trailing end a pin button (SF Symbol `pin`, `pin.fill` in the accent
   colour on the pinned pane) performs `pin_pane` on that pane; it is hidden when the action
-  is disabled (tmux panes). Right click on the bar opens the pane's context menu. A tmux
-  tab laid out on tmux's cells shows no bars (its views have exactly tmux's sizes).
+  is disabled (tmux panes). Double-clicking the bar performs `toggle_zoom`; while zoomed,
+  collapsed sibling panes hide their `TerminalView` (preserving its frame and PTY size) and
+  fill their thin strip with `PaneTitleBar` (rotated bottom-to-top for horizontal splits),
+  expanding into zoom on click release. Right click on the bar opens the pane's context
+  menu. A tmux tab laid out on tmux's cells shows no bars (its views have exactly tmux's
+  sizes).
 - **Dragging a pane** by its title bar is an AppKit drag session (`NSDraggingSource`, the
   private pasteboard type `dev.kukka.pane` carrying the pane id, this app only), so it
   works onto panes of other tabs' windows and other kukka windows, and Escape cancels it.
@@ -509,9 +515,10 @@ config. The Swift side mirrors it and does platform work only:
 - **Dim inactive panes** (`window.dim_inactive_panes`, the frontend's job by design): a
   veil layer of the pane's own background colour (`KukkaSurfaceMetrics.background`) at that
   opacity over every pane that is not its tab's focused pane (`WindowLayout.unfocusedPanes`);
-  a pane alone on screen (a tab with one pane, a zoomed tab without a pinned pane next to
-  it) never dims, and window focus does not matter. Recomputed after every event batch, so
-  layout changes and config reloads apply at once, without redrawing frames.
+  a pane alone on screen (a tab with one pane without a pinned pane next to it) never dims,
+  and window focus does not matter. Zoomed split tabs keep collapsed siblings visible, so
+  the unfocused ones dim. Recomputed after every event batch, so layout changes and config
+  reloads apply at once, without redrawing frames.
 - **App UI actions.** `SHOW_UI` (core `WorkspaceEvent::Ui`) opens Settings
   (`preferences`, cmd+,; `open_config` is cmd+alt+,), the Keyboard Shortcuts tab of Settings
   (`show_shortcuts`: every action with all its shortcuts, searchable, editable), Find in All

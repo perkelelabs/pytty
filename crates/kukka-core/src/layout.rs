@@ -158,10 +158,22 @@ impl Rect {
     /// Split along `axis` into two parts with `gap` between them; returns the parts and
     /// the gap.
     fn split(&self, axis: Axis, ratio: f32, gap: f32) -> (Rect, Rect, Rect) {
+        let len = match axis {
+            Axis::Horizontal => self.width,
+            Axis::Vertical => self.height,
+        };
+        let first = ((len - gap) * ratio).max(0.0);
+        self.split_at(axis, first, gap)
+    }
+
+    /// Split along `axis`, giving `first_len` units to the first part and the rest after
+    /// `gap` to the second; returns `(first, second, divider)`.
+    fn split_at(&self, axis: Axis, first_len: f32, gap: f32) -> (Rect, Rect, Rect) {
         match axis {
             Axis::Horizontal => {
-                let first = ((self.width - gap) * ratio).max(0.0);
-                let second = (self.width - gap - first).max(0.0);
+                let usable = (self.width - gap).max(0.0);
+                let first = first_len.clamp(0.0, usable);
+                let second = (usable - first).max(0.0);
                 (
                     Rect::new(self.x, self.y, first, self.height),
                     Rect::new(self.right() - second, self.y, second, self.height),
@@ -169,14 +181,22 @@ impl Rect {
                 )
             }
             Axis::Vertical => {
-                let first = ((self.height - gap) * ratio).max(0.0);
-                let second = (self.height - gap - first).max(0.0);
+                let usable = (self.height - gap).max(0.0);
+                let first = first_len.clamp(0.0, usable);
+                let second = (usable - first).max(0.0);
                 (
                     Rect::new(self.x, self.y, self.width, first),
                     Rect::new(self.x, self.bottom() - second, self.width, second),
                     Rect::new(self.x, self.y + first, self.width, gap),
                 )
             }
+        }
+    }
+
+    fn len(&self, axis: Axis) -> f32 {
+        match axis {
+            Axis::Horizontal => self.width,
+            Axis::Vertical => self.height,
         }
     }
 }
@@ -192,6 +212,16 @@ fn clamp_ratio(ratio: f32) -> f32 {
     }
 }
 
+/// Thickness of each collapsed pane layer along an axis of `total` units: `wanted`, capped
+/// so the zoomed pane keeps at least 55% of the tab even with many splits.
+fn effective_strip(total: f32, layers: f32, gap: f32, wanted: f32) -> f32 {
+    if layers <= 0.0 || wanted <= 0.0 {
+        return 0.0;
+    }
+    let budget = (total * 0.45 - layers * gap).max(0.0);
+    wanted.min(budget / layers).max(0.0)
+}
+
 /// Where panes and dividers go inside an area.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayoutRects {
@@ -203,6 +233,10 @@ pub struct LayoutRects {
 pub struct PaneRect {
     pub pane: PaneId,
     pub rect: Rect,
+    /// When another pane in this tab is zoomed, the axis along which this pane is
+    /// collapsed to a thin strip (`Axis::Vertical` = horizontal bar, `Axis::Horizontal` =
+    /// vertical side strip); `None` for a full-size pane.
+    pub collapsed: Option<Axis>,
 }
 
 /// Where a window's pinned pane goes inside an area ([`WindowLayout::pinned_rects`]).
@@ -225,6 +259,9 @@ pub struct DividerRect {
     /// The whole split, for turning a drag position into a ratio
     /// ([`DividerRect::ratio_at`]).
     pub split_rect: Rect,
+    /// False for dividers inside a zoomed tab: drawn as separators, not draggable so
+    /// drags do not steal clicks from collapsed strips or alter saved ratios.
+    pub draggable: bool,
 }
 
 impl PaneRect {
@@ -352,6 +389,7 @@ impl Node {
             Node::Pane(pane) => out.panes.push(PaneRect {
                 pane: *pane,
                 rect: area,
+                collapsed: None,
             }),
             Node::Split {
                 id,
@@ -366,9 +404,172 @@ impl Node {
                     axis: *axis,
                     rect: divider,
                     split_rect: area,
+                    draggable: true,
                 });
                 first.rects(a, gap, out);
                 second.rects(b, gap, out);
+            }
+        }
+    }
+
+    /// The axis along which `target` is collapsed when `zoomed` is zoomed in this tree:
+    /// `Axis::Vertical` for a horizontal bar (stacked splits), `Axis::Horizontal` for a
+    /// vertical strip (side-by-side splits), or `None` for `zoomed` itself.
+    pub(crate) fn collapsed_axis(&self, zoomed: PaneId, target: PaneId) -> Option<Axis> {
+        if zoomed == target {
+            return None;
+        }
+        let Node::Split {
+            axis,
+            first,
+            second,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        if first.contains(zoomed) {
+            if second.contains(target) {
+                Some(*axis)
+            } else {
+                first.collapsed_axis(zoomed, target)
+            }
+        } else if second.contains(zoomed) {
+            if first.contains(target) {
+                Some(*axis)
+            } else {
+                second.collapsed_axis(zoomed, target)
+            }
+        } else {
+            None
+        }
+    }
+
+    /// How many collapsed pane layers sit outside `zoomed` along `axis`.
+    fn collapsed_weight(&self, zoomed: PaneId, axis: Axis) -> f32 {
+        let Node::Split {
+            axis: split_axis,
+            first,
+            second,
+            ..
+        } = self
+        else {
+            return 0.0;
+        };
+        if first.contains(zoomed) {
+            let own = if *split_axis == axis {
+                second.weight(axis)
+            } else {
+                0.0
+            };
+            own + first.collapsed_weight(zoomed, axis)
+        } else if second.contains(zoomed) {
+            let own = if *split_axis == axis {
+                first.weight(axis)
+            } else {
+                0.0
+            };
+            own + second.collapsed_weight(zoomed, axis)
+        } else {
+            0.0
+        }
+    }
+
+    /// Lay out this tree with `zoomed` maximized and sibling subtrees collapsed to thin
+    /// strips (`strip_h` wide for horizontal splits, `strip_v` tall for vertical splits).
+    fn rects_zoomed(
+        &self,
+        area: Rect,
+        gap: f32,
+        strip_h: f32,
+        strip_v: f32,
+        zoomed: PaneId,
+        out: &mut LayoutRects,
+    ) {
+        match self {
+            Node::Pane(pane) => out.panes.push(PaneRect {
+                pane: *pane,
+                rect: area,
+                collapsed: None,
+            }),
+            Node::Split {
+                id,
+                axis,
+                first,
+                second,
+                ..
+            } => {
+                let strip = match axis {
+                    Axis::Horizontal => strip_h,
+                    Axis::Vertical => strip_v,
+                };
+                let usable = (area.len(*axis) - gap).max(0.0);
+                let first_has_zoomed = first.contains(zoomed);
+                let collapsed_node = if first_has_zoomed { second } else { first };
+                let layers = collapsed_node.weight(*axis);
+                let collapsed_len =
+                    (layers * strip + (layers - 1.0).max(0.0) * gap).clamp(0.0, usable);
+                let first_len = if first_has_zoomed {
+                    (usable - collapsed_len).max(0.0)
+                } else {
+                    collapsed_len
+                };
+                let (a, b, divider) = area.split_at(*axis, first_len, gap);
+                out.dividers.push(DividerRect {
+                    split: *id,
+                    axis: *axis,
+                    rect: divider,
+                    split_rect: area,
+                    draggable: false,
+                });
+                if first_has_zoomed {
+                    first.rects_zoomed(a, gap, strip_h, strip_v, zoomed, out);
+                    second.rects_collapsed(b, gap, *axis, out);
+                } else {
+                    first.rects_collapsed(a, gap, *axis, out);
+                    second.rects_zoomed(b, gap, strip_h, strip_v, zoomed, out);
+                }
+            }
+        }
+    }
+
+    /// Lay out a collapsed sibling subtree inside `area`: splits along `collapsed_axis`
+    /// divide space evenly by layer count so every strip gets the same thickness; splits
+    /// along the other axis keep their saved ratio.
+    fn rects_collapsed(&self, area: Rect, gap: f32, collapsed_axis: Axis, out: &mut LayoutRects) {
+        match self {
+            Node::Pane(pane) => out.panes.push(PaneRect {
+                pane: *pane,
+                rect: area,
+                collapsed: Some(collapsed_axis),
+            }),
+            Node::Split {
+                id,
+                axis,
+                ratio,
+                first,
+                second,
+            } => {
+                let (a, b, divider) = if *axis == collapsed_axis {
+                    let wf = first.weight(*axis);
+                    let ws = second.weight(*axis);
+                    let total_len = area.len(*axis);
+                    let total_gaps = (wf + ws - 1.0).max(0.0) * gap;
+                    let per_layer = (total_len - total_gaps).max(0.0) / (wf + ws);
+                    let first_len = wf * per_layer + (wf - 1.0).max(0.0) * gap;
+                    area.split_at(*axis, first_len, gap)
+                } else {
+                    area.split(*axis, *ratio, gap)
+                };
+                out.dividers.push(DividerRect {
+                    split: *id,
+                    axis: *axis,
+                    rect: divider,
+                    split_rect: area,
+                    draggable: false,
+                });
+                first.rects_collapsed(a, gap, collapsed_axis, out);
+                second.rects_collapsed(b, gap, collapsed_axis, out);
             }
         }
     }
@@ -853,18 +1054,48 @@ impl Tab {
     }
 
     /// Pane and divider rectangles inside `area`, with `gap` units between neighbours.
-    /// While zoomed only the focused pane is laid out, filling the area.
-    pub fn rects(&self, area: Rect, gap: f32) -> LayoutRects {
+    /// While zoomed the focused pane takes most of the area and sibling panes collapse to
+    /// thin strips of `strip` units along their split axis (capped so the zoomed pane keeps
+    /// at least 55% of each dimension). With `strip <= 0.0`, only the zoomed pane is laid
+    /// out.
+    pub fn rects(&self, area: Rect, gap: f32, strip: f32) -> LayoutRects {
         let mut out = LayoutRects::default();
-        if self.zoomed {
-            out.panes.push(PaneRect {
-                pane: self.focused,
-                rect: area,
-            });
+        if self.zoomed && self.is_split() {
+            if strip <= 0.0 {
+                out.panes.push(PaneRect {
+                    pane: self.focused,
+                    rect: area,
+                    collapsed: None,
+                });
+            } else {
+                let strip_h = effective_strip(
+                    area.width,
+                    self.root.collapsed_weight(self.focused, Axis::Horizontal),
+                    gap,
+                    strip,
+                );
+                let strip_v = effective_strip(
+                    area.height,
+                    self.root.collapsed_weight(self.focused, Axis::Vertical),
+                    gap,
+                    strip,
+                );
+                self.root
+                    .rects_zoomed(area, gap, strip_h, strip_v, self.focused, &mut out);
+            }
         } else {
             self.root.rects(area, gap, &mut out);
         }
         out
+    }
+
+    /// If `pane` is currently collapsed to a thin strip because another pane in this tab is
+    /// zoomed, returns the axis along which it is collapsed.
+    pub fn collapsed_axis(&self, pane: PaneId) -> Option<Axis> {
+        if !self.zoomed || !self.is_split() {
+            return None;
+        }
+        self.root.collapsed_axis(self.focused, pane)
     }
 
     /// Split `target`, putting `new` on the `dir` side with half the space, and focus it.
@@ -917,9 +1148,6 @@ impl Tab {
     pub fn focus(&mut self, pane: PaneId) -> bool {
         if !self.contains(pane) {
             return false;
-        }
-        if pane != self.focused {
-            self.zoomed = false;
         }
         self.focused = pane;
         true
@@ -986,13 +1214,17 @@ impl Tab {
     }
 
     /// Move the divider nearest the focused pane in `dir` by `amount` (a fraction of the
-    /// split's size).
+    /// split's size). Unzooms if a split was moved so the change is visible.
     pub fn resize(&mut self, dir: Direction, amount: f32) -> bool {
         let delta = match dir {
             Direction::Left | Direction::Up => -amount,
             Direction::Right | Direction::Down => amount,
         };
-        self.root.resize(self.focused, Axis::of(dir), delta)
+        let moved = self.root.resize(self.focused, Axis::of(dir), delta);
+        if moved {
+            self.zoomed = false;
+        }
+        moved
     }
 
     /// Set a split's ratio (a divider drag). Clamped away from the edges.
@@ -1000,8 +1232,10 @@ impl Tab {
         self.root.set_ratio(split, ratio)
     }
 
-    /// Give every pane an equal share along each axis.
+    /// Give every pane an equal share along each axis, unzooming so the equalized layout
+    /// shows.
     pub fn equalize(&mut self) {
+        self.zoomed = false;
         self.root.equalize();
     }
 
@@ -1335,19 +1569,21 @@ impl WindowLayout {
                 axis: pinned.axis(),
                 rect: divider,
                 split_rect: area,
+                draggable: true,
             },
             tabs,
         })
     }
 
     /// Pane and divider rectangles of tab `index` inside `area` ([`Tab::rects`]), the
-    /// pinned pane at its edge. A zoomed pane fills the tab's part; the pinned pane stays.
-    pub fn rects(&self, index: usize, area: Rect, gap: f32) -> Option<LayoutRects> {
+    /// pinned pane at its edge. While zoomed, the tab's sibling panes collapse to thin
+    /// strips of `strip` units; the pinned pane stays full-size.
+    pub fn rects(&self, index: usize, area: Rect, gap: f32, strip: f32) -> Option<LayoutRects> {
         let tab = self.tabs.get(index)?;
         let Some(pinned) = self.pinned_rects(area, gap) else {
-            return Some(tab.rects(area, gap));
+            return Some(tab.rects(area, gap, strip));
         };
-        let mut out = tab.rects(pinned.tabs, gap);
+        let mut out = tab.rects(pinned.tabs, gap, strip);
         out.dividers.insert(0, pinned.divider);
         let group = self.pinned.as_ref()?;
         let inside = group.rects(pinned.group, gap);
@@ -1367,14 +1603,10 @@ impl WindowLayout {
         self.pinned.is_some() || self.tabs.get(index).is_some_and(Tab::is_split)
     }
 
-    /// Whether tab `index` has more than one pane on screen: a zoomed pane is alone unless
-    /// one is pinned.
+    /// Whether tab `index` has more than one pane on screen: split tabs show their other
+    /// panes as thin strips even while zoomed.
     pub fn shows_panes_together(&self, index: usize) -> bool {
-        self.pinned.is_some()
-            || self
-                .tabs
-                .get(index)
-                .is_some_and(|tab| tab.is_split() && !tab.is_zoomed())
+        self.is_split(index)
     }
 
     /// Take `pane` out of the layout to put it elsewhere ([`WindowLayout::insert_pane`]):
@@ -1524,6 +1756,32 @@ impl WindowLayout {
             tab.toggle_zoom();
             tab.is_split()
         })
+    }
+
+    /// Toggle zoom for a specific pane in tab `index`: zooming it if unzoomed (or zoomed on
+    /// another pane), unzooming if already zoomed on `target`. The pinned pane does not zoom.
+    pub fn toggle_zoom_pane(&mut self, index: usize, target: PaneId) -> bool {
+        if self.is_pinned(target) {
+            return false;
+        }
+        let changed = self.tabs.get_mut(index).is_some_and(|tab| {
+            if !tab.is_split() || !tab.contains(target) {
+                return false;
+            }
+            if tab.is_zoomed() && tab.focused() == target {
+                tab.toggle_zoom();
+            } else {
+                tab.focus(target);
+                if !tab.is_zoomed() {
+                    tab.toggle_zoom();
+                }
+            }
+            true
+        });
+        if changed && index == self.active {
+            self.focus_tabs();
+        }
+        changed
     }
 
     /// Whether pinning `pane` would leave the window without a tab: it is the only pane of
@@ -1857,8 +2115,10 @@ mod tests {
         Rect::new(0.0, 0.0, 100.0, 50.0)
     }
 
+    const STRIP: f32 = 10.0;
+
     fn pane_rects(tab: &Tab) -> Vec<(PaneId, Rect)> {
-        tab.rects(full(), 0.0)
+        tab.rects(full(), 0.0, STRIP)
             .panes
             .iter()
             .map(|p| (p.pane, p.rect))
@@ -1866,7 +2126,7 @@ mod tests {
     }
 
     fn split_ids(tab: &Tab) -> Vec<SplitId> {
-        tab.rects(full(), 0.0)
+        tab.rects(full(), 0.0, STRIP)
             .dividers
             .iter()
             .map(|d| d.split)
@@ -1912,19 +2172,20 @@ mod tests {
         let (a, b) = (PaneId::new(), PaneId::new());
         let mut tab = Tab::new(a);
         tab.split(a, Direction::Right, b);
-        let rects = tab.rects(full(), 2.0);
+        let rects = tab.rects(full(), 2.0, STRIP);
         assert_eq!(rects.panes[0].rect, Rect::new(0.0, 0.0, 49.0, 50.0));
         assert_eq!(rects.panes[1].rect, Rect::new(51.0, 0.0, 49.0, 50.0));
         let divider = rects.dividers[0];
+        assert!(divider.draggable);
         assert_eq!(divider.rect, Rect::new(49.0, 0.0, 2.0, 50.0));
         // Dragging the divider to x = 25 puts it a quarter of the way across.
         let ratio = divider.ratio_at(25.0, 10.0);
         assert!((ratio - 24.0 / 98.0).abs() < 1e-5);
         assert!(tab.set_ratio(divider.split, ratio));
-        assert!(tab.rects(full(), 2.0).panes[0].rect.width < 25.0);
+        assert!(tab.rects(full(), 2.0, STRIP).panes[0].rect.width < 25.0);
         // Drags past the edge are clamped.
         tab.set_ratio(divider.split, -3.0);
-        assert!(tab.rects(full(), 0.0).panes[0].rect.width >= 5.0 - 1e-4);
+        assert!(tab.rects(full(), 0.0, STRIP).panes[0].rect.width >= 5.0 - 1e-4);
         assert!(!tab.set_ratio(SplitId::new(), 0.3));
     }
 
@@ -2008,10 +2269,40 @@ mod tests {
             assert!((rect.width - 100.0 / 3.0).abs() < 0.01);
         }
         tab.toggle_zoom();
-        assert_eq!(pane_rects(&tab), vec![(c, full())]);
-        assert!(tab.rects(full(), 0.0).dividers.is_empty());
+        // Sibling panes stay visible as thin strips; dividers are non-draggable.
+        let zoomed = tab.rects(full(), 0.0, STRIP);
+        assert_eq!(
+            zoomed.panes,
+            vec![
+                PaneRect {
+                    pane: a,
+                    rect: Rect::new(0.0, 0.0, 10.0, 50.0),
+                    collapsed: Some(Axis::Horizontal),
+                },
+                PaneRect {
+                    pane: b,
+                    rect: Rect::new(10.0, 0.0, 10.0, 50.0),
+                    collapsed: Some(Axis::Horizontal),
+                },
+                PaneRect {
+                    pane: c,
+                    rect: Rect::new(20.0, 0.0, 80.0, 50.0),
+                    collapsed: None,
+                },
+            ]
+        );
+        assert!(zoomed.dividers.iter().all(|d| !d.draggable));
+        // Focusing another pane while zoomed moves the zoom to it; toggling off restores sizes.
         tab.focus(a);
-        assert!(!tab.is_zoomed(), "focusing another pane unzooms");
+        assert!(tab.is_zoomed(), "focusing another pane moves the zoom");
+        assert_eq!(tab.collapsed_axis(a), None);
+        assert_eq!(tab.collapsed_axis(b), Some(Axis::Horizontal));
+        assert_eq!(tab.collapsed_axis(c), Some(Axis::Horizontal));
+        tab.toggle_zoom();
+        assert!(!tab.is_zoomed());
+        for (_, rect) in pane_rects(&tab) {
+            assert!((rect.width - 100.0 / 3.0).abs() < 0.01);
+        }
     }
 
     #[test]
@@ -2099,7 +2390,7 @@ mod tests {
     }
 
     fn window_rects(layout: &WindowLayout, tab: usize) -> Vec<(PaneId, Rect)> {
-        let rects = layout.rects(tab, full(), 0.0).unwrap();
+        let rects = layout.rects(tab, full(), 0.0, STRIP).unwrap();
         rects.panes.iter().map(|p| (p.pane, p.rect)).collect()
     }
 
@@ -2125,7 +2416,7 @@ mod tests {
         }
 
         // Its divider drags and resizes like any other.
-        let divider = layout.rects(1, full(), 0.0).unwrap().dividers[0];
+        let divider = layout.rects(1, full(), 0.0, STRIP).unwrap().dividers[0];
         assert!(layout.has_split(divider.split));
         assert!(layout.set_ratio(divider.split, 0.8));
         assert_eq!(
@@ -2225,6 +2516,7 @@ mod tests {
         let rect = PaneRect {
             pane: a,
             rect: Rect::new(100.0, 0.0, 200.0, 100.0),
+            collapsed: None,
         };
         assert_eq!(rect.drop_side(110.0, 50.0), Direction::Left);
         assert_eq!(rect.drop_side(290.0, 50.0), Direction::Right);
@@ -2242,9 +2534,134 @@ mod tests {
         assert_eq!(layout.tabs()[0].placement(a), Some((Direction::Left, 0.5)));
         assert!(layout.pin(a, None));
         assert!(layout.toggle_zoom(0));
-        let left = Rect::new(0.0, 0.0, 50.0, 50.0);
-        let rest = Rect::new(50.0, 0.0, 50.0, 50.0);
-        assert_eq!(window_rects(&layout, 0), vec![(a, left), (c, rest)]);
+        let rects = layout.rects(0, full(), 0.0, STRIP).unwrap();
+        assert_eq!(
+            rects.panes,
+            vec![
+                PaneRect {
+                    pane: a,
+                    rect: Rect::new(0.0, 0.0, 50.0, 50.0),
+                    collapsed: None,
+                },
+                PaneRect {
+                    pane: b,
+                    rect: Rect::new(50.0, 0.0, 50.0, 10.0),
+                    collapsed: Some(Axis::Vertical),
+                },
+                PaneRect {
+                    pane: c,
+                    rect: Rect::new(50.0, 10.0, 50.0, 40.0),
+                    collapsed: None,
+                },
+            ]
+        );
+        // The pinned dock's divider stays draggable; the tab's internal zoomed divider does not.
+        assert!(rects.dividers[0].draggable);
+        assert!(!rects.dividers[1].draggable);
+    }
+
+    #[test]
+    fn zoom_collapses_stacked_grid_and_crowded_layouts() {
+        // 3 stacked panes: zooming the middle leaves top and bottom as thin horizontal bars.
+        let [a, b, c] = std::array::from_fn(|_| PaneId::new());
+        let mut tab = Tab::new(a);
+        tab.split(a, Direction::Down, b);
+        tab.split(b, Direction::Down, c);
+        tab.focus(b);
+        tab.toggle_zoom();
+        let area = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let rects = tab.rects(area, 1.0, 25.0);
+        assert_eq!(
+            rects.panes,
+            vec![
+                PaneRect {
+                    pane: a,
+                    rect: Rect::new(0.0, 0.0, 800.0, 25.0),
+                    collapsed: Some(Axis::Vertical),
+                },
+                PaneRect {
+                    pane: b,
+                    rect: Rect::new(0.0, 26.0, 800.0, 548.0),
+                    collapsed: None,
+                },
+                PaneRect {
+                    pane: c,
+                    rect: Rect::new(0.0, 575.0, 800.0, 25.0),
+                    collapsed: Some(Axis::Vertical),
+                },
+            ]
+        );
+        // Zooming the top collapses both lower panes evenly even if their saved ratio was skewed.
+        tab.toggle_zoom();
+        let inner = tab.rects(area, 1.0, 25.0).dividers[1].split;
+        tab.set_ratio(inner, 0.85);
+        tab.focus(a);
+        tab.toggle_zoom();
+        let top_zoom = tab.rects(area, 1.0, 25.0);
+        assert_eq!(top_zoom.panes[0].rect.height, 548.0);
+        assert_eq!(top_zoom.panes[1].rect.height, 25.0);
+        assert_eq!(top_zoom.panes[2].rect.height, 25.0);
+
+        // 2x2 grid: zooming top-left collapses bottom-left vertically and right column horizontally.
+        let [tl, bl, tr, br] = std::array::from_fn(|_| PaneId::new());
+        let mut grid = Tab::new(tl);
+        grid.split(tl, Direction::Right, tr);
+        grid.split(tl, Direction::Down, bl);
+        grid.split(tr, Direction::Down, br);
+        grid.focus(tl);
+        grid.toggle_zoom();
+        let g = grid.rects(Rect::new(0.0, 0.0, 800.0, 600.0), 1.0, 25.0);
+        assert_eq!(
+            g.panes,
+            vec![
+                PaneRect {
+                    pane: tl,
+                    rect: Rect::new(0.0, 0.0, 774.0, 574.0),
+                    collapsed: None,
+                },
+                PaneRect {
+                    pane: bl,
+                    rect: Rect::new(0.0, 575.0, 774.0, 25.0),
+                    collapsed: Some(Axis::Vertical),
+                },
+                PaneRect {
+                    pane: tr,
+                    rect: Rect::new(775.0, 0.0, 25.0, 299.5),
+                    collapsed: Some(Axis::Horizontal),
+                },
+                PaneRect {
+                    pane: br,
+                    rect: Rect::new(775.0, 300.5, 25.0, 299.5),
+                    collapsed: Some(Axis::Horizontal),
+                },
+            ]
+        );
+
+        // Many stacked panes in a small window: zoomed pane keeps at least 55% of height.
+        let mut many = Tab::new(PaneId::new());
+        let mut last = many.focused();
+        for _ in 0..19 {
+            let next = PaneId::new();
+            many.split(last, Direction::Down, next);
+            last = next;
+        }
+        many.toggle_zoom();
+        let crowded = many.rects(Rect::new(0.0, 0.0, 400.0, 200.0), 1.0, 25.0);
+        let zoomed_rect = crowded.panes.iter().find(|p| p.pane == last).unwrap();
+        assert!(zoomed_rect.collapsed.is_none());
+        assert!(
+            zoomed_rect.rect.height >= 110.0 - 0.1,
+            "zoomed pane height {} should be >= 55% of 200",
+            zoomed_rect.rect.height
+        );
+
+        // Resizing or equalizing unzooms so the adjusted layout is shown.
+        assert!(grid.resize(Direction::Right, 0.1));
+        assert!(!grid.is_zoomed());
+        grid.toggle_zoom();
+        assert!(grid.is_zoomed());
+        grid.equalize();
+        assert!(!grid.is_zoomed());
     }
 
     #[test]

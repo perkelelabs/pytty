@@ -1,19 +1,105 @@
 //! `PaneView`: the view of one pane. Its terminal (in a `GtkGraphicsOffload`) and, when the
 //! core says so (`TabSnapshot::title_bars`), a title bar above it: the pane's title, a pin
-//! button (`pin_pane`), and the handle to drag the pane by. Dropping a dragged pane on
-//! another one moves it to the side the pointer is nearest to (`Workspace::move_pane`).
+//! button (`pin_pane`), double-click to zoom/unzoom, and the handle to drag the pane by.
+//! While another pane in the same tab is zoomed, this pane collapses to a thin strip (its
+//! title bar for stacked panes, or a rotated vertical strip for side-by-side panes) and
+//! hides its terminal so its program is not resized down to a sliver.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gtk::prelude::*;
-use gtk::{gdk, glib};
-use kukka_core::{Action, Direction, PaneId, PaneRect, Rect};
+use gtk::subclass::prelude::*;
+use gtk::{gdk, glib, graphene};
+use kukka_core::{Action, Axis, Direction, PaneId, PaneRect, Rect};
 
 use super::app::{KukkaApplication, with_ws};
 use super::menus;
 use super::split::allocation;
 use super::terminal::TerminalWidget;
+
+/// Fallback thickness (logical px) for collapsed pane strips when no bar has measured yet.
+pub const DEFAULT_STRIP: f32 = 25.0;
+
+mod strip_imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct VerticalStrip {
+        pub title: RefCell<String>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for VerticalStrip {
+        const NAME: &'static str = "KukkaPaneStrip";
+        type Type = super::VerticalStrip;
+        type ParentType = gtk::Widget;
+    }
+
+    impl ObjectImpl for VerticalStrip {}
+
+    impl WidgetImpl for VerticalStrip {
+        fn snapshot(&self, snapshot: &gtk::Snapshot) {
+            let obj = self.obj();
+            let title = self.title.borrow();
+            let (w, h) = (obj.width() as f32, obj.height() as f32);
+            if title.is_empty() || w <= 0.0 || h <= 0.0 {
+                return;
+            }
+            let layout = obj.create_pango_layout(Some(&title));
+            layout.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            let pad = 8.0_f32;
+            let avail = (h - 2.0 * pad).max(1.0);
+            layout.set_width((avail * gtk::pango::SCALE as f32).round() as i32);
+            layout.set_alignment(gtk::pango::Alignment::Center);
+            let (_, text_h) = layout.pixel_size();
+            let color = obj.color();
+            let dim = gdk::RGBA::new(
+                color.red(),
+                color.green(),
+                color.blue(),
+                color.alpha() * 0.55,
+            );
+            snapshot.save();
+            snapshot.translate(&graphene::Point::new(
+                ((w - text_h as f32) / 2.0).round(),
+                (h - pad).round(),
+            ));
+            snapshot.rotate(-90.0);
+            snapshot.append_layout(&layout, &dim);
+            snapshot.restore();
+        }
+    }
+}
+
+glib::wrapper! {
+    /// Collapsed vertical strip for side-by-side panes when another pane in the tab is
+    /// zoomed: draws the pane's title rotated bottom-to-top in the title bar's colours.
+    pub struct VerticalStrip(ObjectSubclass<strip_imp::VerticalStrip>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl VerticalStrip {
+    fn new() -> Self {
+        let strip: Self = glib::Object::new();
+        strip.set_css_classes(&["kukka-pane-strip", "caption"]);
+        strip.set_vexpand(true);
+        strip.set_hexpand(true);
+        strip.set_visible(false);
+        strip
+    }
+
+    fn set_title(&self, title: &str) {
+        let mut current = self.imp().title.borrow_mut();
+        if *current != title {
+            current.clear();
+            current.push_str(title);
+            self.set_tooltip_text((!title.is_empty()).then_some(title));
+            self.queue_draw();
+        }
+    }
+}
 
 /// What a dragged title bar carries: the pane's id. A boxed type of our own, so only kukka's
 /// panes (of any window of this process) take the drop.
@@ -31,6 +117,7 @@ fn drop_side(target: PaneId, x: f32, y: f32) -> Direction {
     PaneRect {
         pane: target,
         rect: Rect::new(0.0, 0.0, 1.0, 1.0),
+        collapsed: None,
     }
     .drop_side(x, y)
 }
@@ -57,6 +144,20 @@ pub fn pin_button(terminal: &TerminalWidget) -> Option<gtk::ToggleButton> {
     bar.end_widget().and_downcast()
 }
 
+/// The pane view's outer widget (`gtk::Overlay`) around `terminal`, for debug bounds when
+/// the terminal itself is hidden in a collapsed strip.
+pub fn pane_bounds(
+    terminal: &TerminalWidget,
+    relative_to: &impl IsA<gtk::Widget>,
+) -> graphene::Rect {
+    terminal
+        .parent()
+        .and_then(|offload| offload.parent())
+        .and_then(|column| column.parent())
+        .and_then(|root| root.compute_bounds(relative_to))
+        .unwrap_or_else(graphene::Rect::zero)
+}
+
 /// The pane view's title bar as shown: `None` without one, else whether its pin button is
 /// shown and lit (debug scripts).
 pub fn bar_state(terminal: &TerminalWidget) -> Option<(bool, bool)> {
@@ -80,6 +181,25 @@ fn focus(pane: PaneId) {
     }
 }
 
+fn popup_bar_menu(parent: &impl IsA<gtk::Widget>, pane: PaneId, x: f64, y: f64) {
+    let (model, actions) = menus::pane_bar_context(pane);
+    let menu = gtk::PopoverMenu::from_model(Some(&model));
+    menu.insert_action_group(menus::PANE_BAR_GROUP, Some(&actions));
+    menu.set_parent(parent);
+    menu.set_has_arrow(false);
+    menu.set_halign(gtk::Align::Start);
+    menu.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    menu.connect_closed(|menu| {
+        // After the item's action ran.
+        glib::idle_add_local_once(glib::clone!(
+            #[strong]
+            menu,
+            move || menu.unparent()
+        ));
+    });
+    menu.popup();
+}
+
 /// It moves between containers whole (pinning, unpinning), keeping the renderer, frame and
 /// input state.
 pub struct PaneView {
@@ -88,6 +208,10 @@ pub struct PaneView {
     bar: gtk::CenterBox,
     title: gtk::Label,
     pin: gtk::ToggleButton,
+    offload: gtk::GraphicsOffload,
+    strip: VerticalStrip,
+    collapsed: Rc<Cell<Option<Axis>>>,
+    ignore_double: Rc<Cell<bool>>,
     terminal: TerminalWidget,
 }
 
@@ -115,9 +239,12 @@ impl PaneView {
         bar.set_center_widget(Some(&title));
         bar.set_end_widget(Some(&pin));
 
+        let strip = VerticalStrip::new();
+
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         column.append(&bar);
         column.append(&offload);
+        column.append(&strip);
         // Over the half of the pane a dragged pane would take.
         let highlight = gtk::Box::builder()
             .css_classes(["kukka-pane-drop"])
@@ -133,14 +260,20 @@ impl PaneView {
             bar,
             title,
             pin,
+            offload,
+            strip,
+            collapsed: Rc::new(Cell::new(None)),
+            ignore_double: Rc::new(Cell::new(false)),
             terminal,
         };
         view.setup_bar();
+        view.setup_strip();
         view.setup_drop(&highlight);
         view
     }
 
-    /// The bar's own gestures: the pin, click to focus, right click for the menu, drag to move.
+    /// The bar's own gestures: the pin, click to focus (or expand when collapsed), double
+    /// click to toggle zoom, right click for the menu, drag to move.
     fn setup_bar(&self) {
         let id = self.id;
         // `clicked`, not `toggled`: the core decides; the button shows what it says.
@@ -151,33 +284,136 @@ impl PaneView {
             refresh_pin(pin, id);
         });
 
+        let pressed_collapsed = Rc::new(Cell::new(false));
         let click = gtk::GestureClick::builder().button(0).build();
         click.connect_pressed(glib::clone!(
             #[weak(rename_to = bar)]
             self.bar,
-            move |gesture, _, x, y| {
-                focus(id);
-                if gesture.current_button() == gdk::BUTTON_SECONDARY {
-                    // The window's toggles follow the focused pane, which is this one now.
-                    let menu = gtk::PopoverMenu::from_model(Some(&menus::pane_bar_context()));
-                    menu.set_parent(&bar);
-                    menu.set_has_arrow(false);
-                    menu.set_halign(gtk::Align::Start);
-                    menu.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-                    menu.connect_closed(|menu| {
-                        // After the item's action ran.
-                        glib::idle_add_local_once(glib::clone!(
-                            #[strong]
-                            menu,
-                            move || menu.unparent()
-                        ));
-                    });
-                    menu.popup();
+            #[weak(rename_to = pin)]
+            self.pin,
+            #[strong(rename_to = collapsed)]
+            self.collapsed,
+            #[strong(rename_to = ignore_double)]
+            self.ignore_double,
+            #[strong]
+            pressed_collapsed,
+            move |gesture, n_press, x, y| {
+                if bar
+                    .pick(x, y, gtk::PickFlags::DEFAULT)
+                    .is_some_and(|w| w == pin || w.is_ancestor(&pin))
+                {
+                    return;
+                }
+                let button = gesture.current_button();
+                if button == gdk::BUTTON_SECONDARY {
+                    pressed_collapsed.set(false);
+                    if collapsed.get().is_none() {
+                        focus(id);
+                    }
+                    popup_bar_menu(&bar, id, x, y);
+                    return;
+                }
+                if button != gdk::BUTTON_PRIMARY {
+                    return;
+                }
+                if collapsed.get().is_some() {
+                    // Wait for release so a drag from a collapsed bar still works.
+                    pressed_collapsed.set(true);
+                    return;
+                }
+                pressed_collapsed.set(false);
+                if n_press == 2 {
+                    if ignore_double.replace(false) {
+                        return;
+                    }
+                    if let Some(app) = KukkaApplication::get() {
+                        app.perform(&Action::ToggleZoom.id(), Some(id));
+                    }
+                } else {
+                    ignore_double.set(false);
+                    focus(id);
                 }
             }
         ));
+        click.connect_released(glib::clone!(
+            #[weak(rename_to = bar)]
+            self.bar,
+            #[strong(rename_to = ignore_double)]
+            self.ignore_double,
+            #[strong]
+            pressed_collapsed,
+            move |gesture, _, x, y| {
+                if gesture.current_button() != gdk::BUTTON_PRIMARY
+                    || !pressed_collapsed.replace(false)
+                {
+                    return;
+                }
+                if x >= 0.0 && y >= 0.0 && x <= bar.width() as f64 && y <= bar.height() as f64 {
+                    // Suppress click 2 if the user double-clicked a collapsed bar to expand it.
+                    ignore_double.set(true);
+                    focus(id);
+                }
+            }
+        ));
+        click.connect_cancel(glib::clone!(
+            #[strong]
+            pressed_collapsed,
+            move |_, _| pressed_collapsed.set(false)
+        ));
         self.bar.add_controller(click);
 
+        self.attach_drag(self.bar.upcast_ref());
+    }
+
+    /// Collapsed vertical strip gestures: click to expand into zoom, right click for menu,
+    /// drag to move.
+    fn setup_strip(&self) {
+        let id = self.id;
+        let pressed = Rc::new(Cell::new(false));
+        let click = gtk::GestureClick::builder().button(0).build();
+        click.connect_pressed(glib::clone!(
+            #[weak(rename_to = strip)]
+            self.strip,
+            #[strong]
+            pressed,
+            move |gesture, _, x, y| {
+                let button = gesture.current_button();
+                if button == gdk::BUTTON_SECONDARY {
+                    pressed.set(false);
+                    popup_bar_menu(&strip, id, x, y);
+                } else if button == gdk::BUTTON_PRIMARY {
+                    pressed.set(true);
+                }
+            }
+        ));
+        click.connect_released(glib::clone!(
+            #[weak(rename_to = strip)]
+            self.strip,
+            #[strong(rename_to = ignore_double)]
+            self.ignore_double,
+            #[strong]
+            pressed,
+            move |gesture, _, x, y| {
+                if gesture.current_button() != gdk::BUTTON_PRIMARY || !pressed.replace(false) {
+                    return;
+                }
+                if x >= 0.0 && y >= 0.0 && x <= strip.width() as f64 && y <= strip.height() as f64 {
+                    ignore_double.set(true);
+                    focus(id);
+                }
+            }
+        ));
+        click.connect_cancel(glib::clone!(
+            #[strong]
+            pressed,
+            move |_, _| pressed.set(false)
+        ));
+        self.strip.add_controller(click);
+        self.attach_drag(self.strip.upcast_ref());
+    }
+
+    fn attach_drag(&self, widget: &gtk::Widget) {
+        let id = self.id;
         let drag = gtk::DragSource::builder()
             .actions(gdk::DragAction::MOVE)
             .build();
@@ -187,15 +423,15 @@ impl PaneView {
             ))
         });
         drag.connect_drag_begin(glib::clone!(
-            #[weak(rename_to = bar)]
-            self.bar,
+            #[weak]
+            widget,
             move |source, _| {
                 DRAGGED.set(Some(id));
-                source.set_icon(Some(&gtk::WidgetPaintable::new(Some(&bar))), 0, 0);
+                source.set_icon(Some(&gtk::WidgetPaintable::new(Some(&widget))), 0, 0);
             }
         ));
         drag.connect_drag_end(|_, _, _| DRAGGED.set(None));
-        self.bar.add_controller(drag);
+        widget.add_controller(drag);
     }
 
     /// Panes take other panes: the half nearest the pointer lights up, the drop moves the pane.
@@ -291,19 +527,56 @@ impl PaneView {
         &self.terminal
     }
 
-    /// Mirrors the core: whether the pane shows its title bar, its title and its pin.
-    pub fn sync(&self, title_bar: bool) {
-        self.bar.set_visible(title_bar);
-        if title_bar {
+    /// Mirrors the core: whether the pane shows its title bar, whether another pane's zoom
+    /// collapsed it, its title and its pin.
+    pub fn sync(&self, title_bar: bool, collapsed: Option<Axis>) {
+        self.collapsed.set(collapsed);
+        match collapsed {
+            None => {
+                self.bar.remove_css_class("collapsed");
+                self.bar.set_vexpand(false);
+                self.bar.set_visible(title_bar);
+                self.bar.set_tooltip_text(None);
+                self.offload.set_visible(true);
+                self.strip.set_visible(false);
+            }
+            Some(Axis::Vertical) => {
+                self.bar.add_css_class("collapsed");
+                self.bar.set_vexpand(true);
+                self.bar.set_visible(true);
+                self.offload.set_visible(false);
+                self.strip.set_visible(false);
+            }
+            Some(Axis::Horizontal) => {
+                self.bar.remove_css_class("collapsed");
+                self.bar.set_vexpand(false);
+                self.bar.set_visible(false);
+                self.offload.set_visible(false);
+                self.strip.set_visible(true);
+            }
+        }
+        if self.bar.is_visible() || self.strip.is_visible() {
             self.refresh_title();
+        }
+        if self.bar.is_visible() {
             refresh_pin(&self.pin, self.id);
         }
     }
 
     /// The pane's program changed its title.
     pub fn refresh_title(&self) {
-        if self.bar.is_visible() {
-            self.title.set_label(&with_ws(|ws| ws.pane_title(self.id)));
+        if self.bar.is_visible() || self.strip.is_visible() {
+            let title = with_ws(|ws| ws.pane_title(self.id));
+            if self.bar.is_visible() {
+                self.title.set_label(&title);
+                if self.collapsed.get().is_some() {
+                    self.bar
+                        .set_tooltip_text((!title.is_empty()).then_some(title.as_str()));
+                }
+            }
+            if self.strip.is_visible() {
+                self.strip.set_title(&title);
+            }
         }
     }
 
@@ -329,7 +602,7 @@ impl PaneView {
         self.root.unparent();
     }
 
-    /// Allocates the pane at `rect` (container coordinates); `None` hides it (zoom).
+    /// Allocates the pane at `rect` (container coordinates); `None` hides it.
     pub fn place(&self, rect: Option<Rect>) {
         self.root.set_child_visible(rect.is_some());
         if let Some(rect) = rect {
@@ -337,13 +610,24 @@ impl PaneView {
         }
     }
 
-    /// The height of the title bar as allocated; 0 without one.
+    /// The height of the title bar above the terminal as allocated; 0 when hidden or
+    /// collapsed (no terminal is shown below it).
     pub fn bar_height(&self) -> i32 {
-        if self.bar.is_visible() {
+        if self.bar.is_visible() && self.collapsed.get().is_none() {
             self.bar.height()
         } else {
             0
         }
+    }
+
+    /// Minimum/natural vertical height of a visible title bar, for sizing collapsed strips
+    /// cleanly at any GNOME text scale.
+    pub fn bar_strip_height(&self) -> Option<f32> {
+        if !self.bar.is_visible() {
+            return None;
+        }
+        let (min, nat, ..) = self.bar.measure(gtk::Orientation::Vertical, -1);
+        Some(min.max(nat) as f32)
     }
 
     /// Minimum and natural size.

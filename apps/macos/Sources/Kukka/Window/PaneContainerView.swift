@@ -20,8 +20,10 @@ final class PaneContainerView: NSView {
     override var isFlipped: Bool { true }
 
     /// Shows the tab's own panes (`own`) and, with `dock`, the slot of the window's pinned
-    /// pane next to them. With `tmux`, the own panes sit on tmux's cells (a tmux tab).
-    func show(_ own: PaneNode, dock: PinnedDock? = nil, views: [PaneID: NSView], tmux: (TmuxGrid, CellMetrics)? = nil) {
+    /// pane next to them. With `tmux`, the own panes sit on tmux's cells (a tmux tab). With
+    /// `zoomed`, the zoomed pane expands and sibling panes collapse to thin strips.
+    func show(_ own: PaneNode, zoomed: PaneID? = nil, dock: PinnedDock? = nil, views: [PaneID: NSView],
+              tmux: (TmuxGrid, CellMetrics)? = nil) {
         show(dock)
         if let (grid, metrics) = tmux {
             shown = nil
@@ -32,6 +34,16 @@ final class PaneContainerView: NSView {
                 return view
             }()
             content.show(own, views: views, grid: grid, metrics: metrics)
+            return
+        }
+        if let zoomed {
+            shown = nil
+            let content = tabArea.subviews.first as? ZoomedTabView ?? {
+                let view = ZoomedTabView()
+                fill(tabArea, with: view)
+                return view
+            }()
+            content.show(own, zoomed: zoomed, views: views)
             return
         }
         if let shown, shown.sameShape(as: own), let content = tabArea.subviews.first {
@@ -131,6 +143,61 @@ private final class PinnedSlotView: NSView {
     required init?(coder: NSCoder) { fatalError("not supported") }
 
     override var isFlipped: Bool { true }
+}
+
+/// A zoomed tab: the zoomed pane takes most of the area while sibling panes stay visible as
+/// thin strips (`PaneNode.zoomedLayout`) separated by non-draggable hairlines.
+private final class ZoomedTabView: NSView {
+    private var root: PaneNode?
+    private var zoomed: PaneID?
+    private var views: [PaneID: NSView] = [:]
+    private var dividers: [CGRect] = []
+
+    override var isFlipped: Bool { true }
+
+    func show(_ root: PaneNode, zoomed: PaneID, views: [PaneID: NSView]) {
+        let panes = Set(root.panes)
+        let wanted = views.filter { panes.contains($0.key) }
+        for view in subviews where !wanted.values.contains(view) { view.removeFromSuperview() }
+        for view in wanted.values where view.superview !== self {
+            view.removeFromSuperview()
+            addSubview(view)
+        }
+        self.root = root
+        self.zoomed = zoomed
+        self.views = wanted
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        guard let root, let zoomed else { return }
+        let scale = window?.backingScaleFactor ?? 2
+        func align(_ v: CGFloat) -> CGFloat { (v * scale).rounded() / scale }
+        let laid = root.zoomedLayout(in: bounds, gap: PaneSplitView.thickness,
+                                     strip: PaneView.barHeight, zoomed: zoomed)
+        for placed in laid.panes {
+            let x0 = align(placed.rect.minX), y0 = align(placed.rect.minY)
+            let x1 = align(placed.rect.maxX), y1 = align(placed.rect.maxY)
+            views[placed.pane]?.frame = CGRect(x: x0, y: y0, width: max(0, x1 - x0), height: max(0, y1 - y0))
+        }
+        dividers = laid.dividers.map { r in
+            let x0 = align(r.minX), y0 = align(r.minY)
+            let x1 = align(r.maxX), y1 = align(r.maxY)
+            return CGRect(x: x0, y: y0, width: max(PaneSplitView.thickness, x1 - x0),
+                          height: max(PaneSplitView.thickness, y1 - y0))
+        }
+        needsDisplay = true
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        needsLayout = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.separatorColor.setFill()
+        for line in dividers { line.fill() }
+    }
 }
 
 /// A tmux tab: every pane's view placed on its tmux cells (`TmuxGrid`), the dividers in

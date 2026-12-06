@@ -62,7 +62,10 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     func show(_ tab: TabLayout, pinned: [PaneID], views: [PaneID: TerminalView], tmux: (TmuxGrid, CellMetrics)? = nil) {
         tabID = tab.id
         let (own, dock) = tab.visible(pinned: pinned)
-        container.show(own, dock: dock, views: views.compactMapValues(\.paneView), tmux: tmux)
+        // tmux tabs show only tmux's own zoomed cell grid; native tabs keep collapsed sibling strips.
+        let shownOwn = tmux != nil ? (tab.zoomedPane.map(PaneNode.leaf) ?? own) : own
+        container.show(shownOwn, zoomed: tmux == nil ? tab.zoomedPane : nil, dock: dock,
+                       views: views.compactMapValues(\.paneView), tmux: tmux)
         container.pinnedBackground = pinned.first.flatMap { views[$0]?.layer?.backgroundColor }
         window?.title = tab.title
     }

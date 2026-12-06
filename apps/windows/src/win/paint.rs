@@ -20,7 +20,7 @@ use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory, IDWriteTextFormat,
 };
 use windows::core::{BOOL, Result, w};
-use windows_numerics::Vector2;
+use windows_numerics::{Matrix3x2, Vector2};
 
 use super::theme::{Color, Palette};
 use crate::chrome::{CaptionButton, ChromeHit, ChromeLayout};
@@ -490,6 +490,8 @@ pub struct BarView<'a> {
     pub focused: bool,
     /// The pane is the window's pinned pane: the pin is lit.
     pub pinned: bool,
+    /// Pointer is hovering this collapsed bar/strip.
+    pub hovered: bool,
     pub pin: ButtonState,
 }
 
@@ -517,16 +519,54 @@ pub fn content(dc: &ID2D1DeviceContext, fonts: &Fonts, v: &ContentView<'_>) -> R
     }
     for b in v.bars {
         let r = b.bar.rect;
-        p.fill(r, pal.tab_hover);
-        p.fill(
-            Rect::new(r.x, r.bottom() - 1.0, r.w, 1.0),
-            pal.tab_separator,
-        );
+        let bg = if b.bar.collapsed && b.hovered {
+            pal.button_hover
+        } else {
+            pal.tab_hover
+        };
+        p.fill(r, bg);
         let text = match (v.active, b.focused) {
             (true, true) => pal.text,
             (true, false) => pal.text_secondary,
             (false, _) => pal.text_inactive,
         };
+        if b.bar.vertical {
+            let pad = s.px(8.0);
+            let avail = (r.h - 2.0 * pad).max(0.0);
+            if !b.title.is_empty() && avail > 0.0 {
+                // Rotate -90 deg (reads bottom-to-top) centered inside `r`, preserving the
+                // compositor surface's BeginDraw offset transform.
+                let mut prev = Matrix3x2::identity();
+                // SAFETY: live device context in BeginDraw.
+                unsafe { dc.GetTransform(&mut prev) };
+                let rot = Matrix3x2 {
+                    M11: 0.0,
+                    M12: -1.0,
+                    M21: 1.0,
+                    M22: 0.0,
+                    M31: r.x,
+                    M32: r.bottom() - pad,
+                };
+                let combined = rot * prev;
+                // SAFETY: live device context in BeginDraw.
+                unsafe { dc.SetTransform(&combined) };
+                p.text(
+                    b.title,
+                    &fonts.button,
+                    Rect::new(0.0, 0.0, avail, r.w),
+                    text,
+                );
+                // SAFETY: restore prior transform.
+                unsafe { dc.SetTransform(&prev) };
+            }
+            continue;
+        }
+        if !b.bar.collapsed {
+            p.fill(
+                Rect::new(r.x, r.bottom() - 1.0, r.w, 1.0),
+                pal.tab_separator,
+            );
+        }
         p.text(b.title, &fonts.tab, b.bar.title, text);
         if let Some(pin) = b.bar.pin {
             let bg = match b.pin {

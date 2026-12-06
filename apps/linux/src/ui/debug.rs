@@ -590,11 +590,17 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 let mut terminals = win.terminals();
                 terminals.sort_by_key(super::terminal::TerminalWidget::pane);
                 for term in terminals {
-                    let bounds = term
-                        .compute_bounds(win)
-                        .unwrap_or_else(gtk::graphene::Rect::zero);
+                    let collapsed = term
+                        .pane()
+                        .and_then(|id| with_ws(|ws| ws.pane_collapsed(id)));
+                    let bounds = if collapsed.is_some() {
+                        pane::pane_bounds(&term, win)
+                    } else {
+                        term.compute_bounds(win)
+                            .unwrap_or_else(gtk::graphene::Rect::zero)
+                    };
                     eprintln!(
-                        "  {:?}{}: {}x{} at {},{} shown={} drawn={} focus={} dimmed={} bar={}",
+                        "  {:?}{}: {}x{} at {},{} shown={} drawn={} focus={} dimmed={} bar={}{}",
                         term.pane(),
                         if term.pane().is_some_and(|pane| pinned.contains(&pane)) {
                             " pinned"
@@ -614,6 +620,11 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                             Some((false, _)) => "no-pin",
                             Some((true, false)) => "pin-off",
                             Some((true, true)) => "pin-on",
+                        },
+                        match collapsed {
+                            None => "",
+                            Some(kukka_core::Axis::Vertical) => " collapsed=bar",
+                            Some(kukka_core::Axis::Horizontal) => " collapsed=strip",
                         }
                     );
                 }

@@ -29,6 +29,7 @@ final class PaneView: NSView {
     private var dropHighlight: NSView?
     private(set) var title = ""
     private(set) var pin = PinState.unavailable
+    private(set) var collapsed: SplitAxis?
     private var isFocused = true
 
     init(terminal: TerminalView) {
@@ -46,22 +47,33 @@ final class PaneView: NSView {
 
     var showsTitleBar: Bool { titleBar != nil }
     var pinButton: NSButton? { titleBar?.pinButton }
+    /// Thickness of the title bar (height for horizontal bars, width for vertical strips).
+    var barDisplayHeight: CGFloat {
+        guard let titleBar else { return 0 }
+        return collapsed == .horizontal ? titleBar.frame.width : titleBar.frame.height
+    }
 
-    /// What the core says about the pane: whether it has a title bar, its title, its pin
-    /// state.
-    func update(titleBar shows: Bool, title: String, pin: PinState) {
+    /// What the core says about the pane: whether it has a title bar, whether zoom collapsed
+    /// it to a thin strip, its title, its pin state.
+    func update(titleBar shows: Bool, collapsed: SplitAxis? = nil, title: String, pin: PinState) {
         self.title = title
         self.pin = pin
-        if shows, titleBar == nil {
+        let changedCollapse = self.collapsed != collapsed
+        self.collapsed = collapsed
+        let wantBar = shows || collapsed != nil
+        if wantBar, titleBar == nil {
             let bar = PaneTitleBar(terminal: terminal)
             addSubview(bar)
             titleBar = bar
             tile()
-        } else if !shows, let bar = titleBar {
+        } else if !wantBar, let bar = titleBar {
             bar.removeFromSuperview()
             titleBar = nil
             tile()
+        } else if changedCollapse {
+            tile()
         }
+        terminal.isHidden = collapsed != nil
         show()
     }
 
@@ -78,8 +90,8 @@ final class PaneView: NSView {
     }
 
     private func show() {
-        titleBar?.show(title: title, pin: pin, focused: isFocused, background: terminal.backgroundRGB,
-                       opacity: min(terminal.core.windowOpacity, 1))
+        titleBar?.show(title: title, pin: pin, focused: isFocused, collapsed: collapsed,
+                       background: terminal.backgroundRGB, opacity: min(terminal.core.windowOpacity, 1))
     }
 
     override func setFrameSize(_ newSize: NSSize) {
@@ -91,6 +103,12 @@ final class PaneView: NSView {
     override func resizeSubviews(withOldSize oldSize: NSSize) {}
 
     private func tile() {
+        if collapsed != nil {
+            // Keep the terminal hidden at its pre-collapse frame so its PTY is not resized
+            // down to a 1-row / 1-column sliver while collapsed.
+            titleBar?.frame = bounds
+            return
+        }
         let bar = titleBar == nil ? 0 : min(Self.barHeight, bounds.height)
         titleBar?.frame = NSRect(x: 0, y: 0, width: bounds.width, height: bar)
         terminal.frame = NSRect(x: 0, y: bar, width: bounds.width, height: bounds.height - bar)
@@ -194,10 +212,16 @@ final class PaneTitleBar: NSView, NSDraggingSource {
     private unowned let terminal: TerminalView
     let pinButton = NSButton()
     private var title = ""
+    private var pin = PinState.unavailable
     private var isFocused = true
+    private var collapsed: SplitAxis?
     private var background: UInt32 = 0
     private var opacity = 1.0
     private var mouseDownAt: NSPoint?
+    private var pressedCollapsed = false
+    private var ignoreNextDoubleClick = false
+    private var hovered = false
+    private var hoverArea: NSTrackingArea?
 
     init(terminal: TerminalView) {
         self.terminal = terminal
@@ -219,19 +243,47 @@ final class PaneTitleBar: NSView, NSDraggingSource {
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    func show(title: String, pin: PinState, focused: Bool, background: UInt32, opacity: Double) {
+    func show(title: String, pin: PinState, focused: Bool, collapsed: SplitAxis? = nil,
+              background: UInt32, opacity: Double) {
         self.title = title
+        self.pin = pin
         self.isFocused = focused
+        self.collapsed = collapsed
         self.background = background
         self.opacity = opacity
         appearance = NSAppearance(named: Self.isDark(background) ? .darkAqua : .aqua)
-        pinButton.isHidden = pin == .unavailable
+        updatePinVisibility()
         let symbol = NSImage(systemSymbolName: pin == .on ? "pin.fill" : "pin", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 10, weight: .regular))
         pinButton.image = symbol
         pinButton.contentTintColor = pin == .on ? .controlAccentColor : (focused ? .secondaryLabelColor : .tertiaryLabelColor)
         pinButton.setAccessibilityValue(pin == .on ? "on" : "off")
+        toolTip = collapsed != nil && !title.isEmpty ? title : nil
         needsDisplay = true
+    }
+
+    private func updatePinVisibility() {
+        let side = min(bounds.height, PaneView.barHeight)
+        pinButton.isHidden = pin == .unavailable || collapsed == .horizontal || bounds.width < side + 24
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        if collapsed != nil { needsDisplay = true }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        if collapsed != nil { needsDisplay = true }
     }
 
     private static func isDark(_ rgb: UInt32) -> Bool {
@@ -241,8 +293,10 @@ final class PaneTitleBar: NSView, NSDraggingSource {
 
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
-        let side = bounds.height
-        pinButton.frame = NSRect(x: bounds.maxX - side - 2, y: 0, width: side, height: side)
+        let side = min(bounds.height, PaneView.barHeight)
+        pinButton.frame = NSRect(x: bounds.maxX - side - 2, y: ((bounds.height - side) / 2).rounded(),
+                                 width: side, height: side)
+        updatePinVisibility()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -250,10 +304,13 @@ final class PaneTitleBar: NSView, NSDraggingSource {
         let dark = Self.isDark(background)
         let base = NSColor(srgbRed: CGFloat(background >> 16 & 0xff) / 255, green: CGFloat(background >> 8 & 0xff) / 255,
                            blue: CGFloat(background & 0xff) / 255, alpha: 1)
-        (base.blended(withFraction: 0.07, of: dark ? .white : .black) ?? base).withAlphaComponent(opacity).setFill()
+        let fraction: CGFloat = collapsed != nil ? (hovered ? 0.12 : 0.04) : 0.07
+        (base.blended(withFraction: fraction, of: dark ? .white : .black) ?? base).withAlphaComponent(opacity).setFill()
         bounds.fill()
-        NSColor.separatorColor.setFill()
-        NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
+        if collapsed == nil {
+            NSColor.separatorColor.setFill()
+            NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
+        }
 
         let style = NSMutableParagraphStyle()
         style.alignment = .center
@@ -263,10 +320,26 @@ final class PaneTitleBar: NSView, NSDraggingSource {
             .foregroundColor: isFocused ? NSColor.labelColor : NSColor.tertiaryLabelColor,
             .paragraphStyle: style,
         ])
-        // Centred in the bar, clear of the pin button on both sides.
-        let inset = bounds.height + 6
+        if collapsed == .horizontal {
+            // Vertical collapsed strip: draw title rotated -90 deg (reads bottom-to-top).
+            let pad: CGFloat = 8
+            let avail = max(0, bounds.height - 2 * pad)
+            guard avail > 0, let ctx = NSGraphicsContext.current?.cgContext else { return }
+            let height = text.size().height
+            ctx.saveGState()
+            ctx.translateBy(x: ((bounds.width - height) / 2).rounded(), y: bounds.height - pad)
+            ctx.rotate(by: -.pi / 2)
+            text.draw(with: NSRect(x: 0, y: 0, width: avail, height: height),
+                      options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+            ctx.restoreGState()
+            return
+        }
+        // Centred in the bar, clear of the pin button on both sides when shown.
+        let inset: CGFloat = pinButton.isHidden ? 6 : min(bounds.height, PaneView.barHeight) + 6
         let height = text.size().height
-        text.draw(with: NSRect(x: inset, y: ((bounds.height - 1 - height) / 2).rounded(), width: max(0, bounds.width - 2 * inset), height: height),
+        let barBottom = collapsed == nil ? bounds.height - 1 : bounds.height
+        text.draw(with: NSRect(x: inset, y: ((barBottom - height) / 2).rounded(),
+                               width: max(0, bounds.width - 2 * inset), height: height),
                   options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
     }
 
@@ -277,22 +350,47 @@ final class PaneTitleBar: NSView, NSDraggingSource {
     /// The pane's context menu, as on the terminal.
     override func menu(for event: NSEvent) -> NSMenu? { terminal.contextMenu() }
 
-    // MARK: Dragging the pane
+    // MARK: Clicking, zooming, and dragging the pane
 
     override func mouseDown(with event: NSEvent) {
+        if collapsed != nil {
+            // Wait for release so dragging a collapsed strip still works.
+            pressedCollapsed = true
+            mouseDownAt = event.locationInWindow
+            return
+        }
+        pressedCollapsed = false
+        if event.clickCount == 2 {
+            mouseDownAt = nil
+            if ignoreNextDoubleClick {
+                ignoreNextDoubleClick = false
+                return
+            }
+            terminal.core.perform("toggle_zoom", pane: terminal.pane)
+            return
+        }
+        ignoreNextDoubleClick = false
         terminal.takeFocus()
         mouseDownAt = event.locationInWindow
     }
 
     override func mouseUp(with event: NSEvent) {
-        mouseDownAt = nil
+        defer {
+            mouseDownAt = nil
+            pressedCollapsed = false
+        }
+        if pressedCollapsed, mouseDownAt != nil, bounds.contains(convert(event.locationInWindow, from: nil)) {
+            ignoreNextDoubleClick = true
+            terminal.takeFocus()
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
         // A pane that cannot be pinned cannot be moved either (tmux lays out its own).
-        guard let from = mouseDownAt, !pinButton.isHidden,
+        guard let from = mouseDownAt, pin != .unavailable,
               hypot(event.locationInWindow.x - from.x, event.locationInWindow.y - from.y) > 3 else { return }
         mouseDownAt = nil
+        pressedCollapsed = false
         let item = NSPasteboardItem()
         item.setString("\(terminal.pane.raw)", forType: .kukkaPane)
         let dragged = NSDraggingItem(pasteboardWriter: item)

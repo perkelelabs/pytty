@@ -210,8 +210,12 @@ and the session resizes with it.
 - **Title**: `pane_title`, refreshed on `TitleChanged`; dimmed with the pane.
 - **Pin button** (`view-pin-symbolic`, flat toggle): performs `pin_pane` on its pane. It is
   lit and shown as `action_info(PinPane, pane)` says (`checked`, `enabled`).
-- **Click** focuses the pane (`focus_pane`); **right click** focuses it and opens a menu
-  (Zoom, Show Pane in All Tabs with their check marks, Close Pane).
+- **Click** focuses the pane (`focus_pane`); **double click** toggles zoom (`toggle_zoom`).
+  While zoomed, sibling panes hide their terminal widget (so their PTY size is preserved)
+  and collapse to a thin horizontal title bar (stacked splits) or a rotated `VerticalStrip`
+  (side-by-side splits); clicking a collapsed bar or strip moves zoom to that pane on
+  release (while still allowing drags). **Right click** opens a menu targeting that pane
+  directly (Zoom, Show Pane in All Tabs with their check marks, Close Pane).
 - **Drag** moves the pane: a `GtkDragSource` on the bar carries the pane id as a private
   boxed type (`KukkaPaneDrag`, so only panes of this process take it, in any window), and
   every `PaneView` is a `GtkDropTarget`. While hovering, the half nearest the pointer

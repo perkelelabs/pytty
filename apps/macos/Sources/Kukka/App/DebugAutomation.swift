@@ -383,7 +383,7 @@ enum DebugAutomation {
             guard let view = windows.view(for: pane), let frame = view.paneView else { return nil }
             let pin = frame.pinButton.map { $0.isHidden ? "none" : $0.accessibilityValue() as? String ?? "?" } ?? "none"
             let grid = view.metrics.map { "\($0.cols)x\($0.rows)" } ?? "-"
-            return "  \(pane) frame \(describeFrame(frame)) bar \(Int(frame.bounds.height - view.frame.height)) pin \(pin) "
+            return "  \(pane) frame \(describeFrame(frame)) bar \(Int(frame.barDisplayHeight)) pin \(pin) "
                 + "terminal \(describeFrame(view)) grid \(grid) title \(frame.title.debugDescription)\n"
         }.joined()
     }

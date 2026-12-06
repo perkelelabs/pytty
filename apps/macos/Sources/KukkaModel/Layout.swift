@@ -32,6 +32,53 @@ public indirect enum PaneNode: Equatable, Sendable {
         }
     }
 
+    public func contains(_ pane: PaneID) -> Bool {
+        switch self {
+        case .leaf(let id): id == pane
+        case .split(_, _, _, let first, let second): first.contains(pane) || second.contains(pane)
+        }
+    }
+
+    /// Panes this node spans along `axis` when stacked/divided along it (mirrors `Node::weight`).
+    public func weight(along axis: SplitAxis) -> CGFloat {
+        switch self {
+        case .leaf: 1
+        case .split(_, let splitAxis, _, let first, let second) where splitAxis == axis:
+            first.weight(along: axis) + second.weight(along: axis)
+        case .split(_, _, _, let first, let second):
+            max(first.weight(along: axis), second.weight(along: axis))
+        }
+    }
+
+    /// The axis along which `target` is collapsed when `zoomed` is zoomed in this tree
+    /// (`.vertical` = horizontal bar, `.horizontal` = vertical strip), or nil for `zoomed`
+    /// itself or when nothing is zoomed. Mirrors `Node::collapsed_axis`.
+    public func collapsedAxis(of target: PaneID, zoomed: PaneID?) -> SplitAxis? {
+        guard let zoomed, zoomed != target,
+              case .split(_, let axis, _, let first, let second) = self else { return nil }
+        if first.contains(zoomed) {
+            return second.contains(target) ? axis : first.collapsedAxis(of: target, zoomed: zoomed)
+        }
+        if second.contains(zoomed) {
+            return first.contains(target) ? axis : second.collapsedAxis(of: target, zoomed: zoomed)
+        }
+        return nil
+    }
+
+    /// How many collapsed pane layers sit outside `zoomed` along `axis`.
+    public func collapsedWeight(zoomed: PaneID, along axis: SplitAxis) -> CGFloat {
+        guard case .split(_, let splitAxis, _, let first, let second) = self else { return 0 }
+        if first.contains(zoomed) {
+            let own: CGFloat = splitAxis == axis ? second.weight(along: axis) : 0
+            return own + first.collapsedWeight(zoomed: zoomed, along: axis)
+        }
+        if second.contains(zoomed) {
+            let own: CGFloat = splitAxis == axis ? first.weight(along: axis) : 0
+            return own + second.collapsedWeight(zoomed: zoomed, along: axis)
+        }
+        return 0
+    }
+
     /// Splits `rect` at `ratio`; the first part is the left / top one (top-left origin).
     public static func divide(_ rect: CGRect, axis: SplitAxis, ratio: Double) -> (CGRect, CGRect) {
         switch axis {
@@ -44,6 +91,103 @@ public indirect enum PaneNode: Equatable, Sendable {
             return (CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: h),
                     CGRect(x: rect.minX, y: rect.minY + h, width: rect.width, height: rect.height - h))
         }
+    }
+
+    /// One pane placed by `zoomedLayout`.
+    public struct PlacedPane: Equatable, Sendable {
+        public let pane: PaneID
+        public let rect: CGRect
+        public let collapsed: SplitAxis?
+
+        public init(pane: PaneID, rect: CGRect, collapsed: SplitAxis?) {
+            self.pane = pane
+            self.rect = rect
+            self.collapsed = collapsed
+        }
+    }
+
+    /// Lay out this split tree with `zoomed` maximized and sibling subtrees collapsed to
+    /// thin strips of `strip` points (capped so the zoomed pane keeps at least 55% of each
+    /// dimension). Mirrors `Tab::rects` in `kukka-core`.
+    public func zoomedLayout(in area: CGRect, gap: CGFloat, strip: CGFloat, zoomed: PaneID) -> (panes: [PlacedPane], dividers: [CGRect]) {
+        func effectiveStrip(total: CGFloat, layers: CGFloat) -> CGFloat {
+            guard layers > 0, strip > 0 else { return 0 }
+            let budget = max(0, total * 0.45 - layers * gap)
+            return max(0, min(strip, budget / layers))
+        }
+        func splitAt(_ rect: CGRect, axis: SplitAxis, firstLen: CGFloat) -> (CGRect, CGRect, CGRect) {
+            switch axis {
+            case .horizontal:
+                let usable = max(0, rect.width - gap)
+                let a = min(max(0, firstLen), usable)
+                let b = max(0, usable - a)
+                return (CGRect(x: rect.minX, y: rect.minY, width: a, height: rect.height),
+                        CGRect(x: rect.maxX - b, y: rect.minY, width: b, height: rect.height),
+                        CGRect(x: rect.minX + a, y: rect.minY, width: gap, height: rect.height))
+            case .vertical:
+                let usable = max(0, rect.height - gap)
+                let a = min(max(0, firstLen), usable)
+                let b = max(0, usable - a)
+                return (CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: a),
+                        CGRect(x: rect.minX, y: rect.maxY - b, width: rect.width, height: b),
+                        CGRect(x: rect.minX, y: rect.minY + a, width: rect.width, height: gap))
+            }
+        }
+        let stripH = effectiveStrip(total: area.width, layers: collapsedWeight(zoomed: zoomed, along: .horizontal))
+        let stripV = effectiveStrip(total: area.height, layers: collapsedWeight(zoomed: zoomed, along: .vertical))
+        var panes: [PlacedPane] = []
+        var dividers: [CGRect] = []
+
+        func placeCollapsed(_ node: PaneNode, in rect: CGRect, axis collapsedAxis: SplitAxis) {
+            switch node {
+            case .leaf(let id):
+                panes.append(PlacedPane(pane: id, rect: rect, collapsed: collapsedAxis))
+            case .split(_, let axis, let ratio, let first, let second):
+                let len = axis == .horizontal ? rect.width : rect.height
+                let firstLen: CGFloat
+                if axis == collapsedAxis {
+                    let wf = first.weight(along: axis)
+                    let ws = second.weight(along: axis)
+                    let totalGaps = max(0, wf + ws - 1) * gap
+                    let perLayer = max(0, len - totalGaps) / (wf + ws)
+                    firstLen = wf * perLayer + max(0, wf - 1) * gap
+                } else {
+                    firstLen = max(0, (len - gap) * ratio)
+                }
+                let (a, b, div) = splitAt(rect, axis: axis, firstLen: firstLen)
+                dividers.append(div)
+                placeCollapsed(first, in: a, axis: collapsedAxis)
+                placeCollapsed(second, in: b, axis: collapsedAxis)
+            }
+        }
+
+        func placeZoomed(_ node: PaneNode, in rect: CGRect) {
+            switch node {
+            case .leaf(let id):
+                panes.append(PlacedPane(pane: id, rect: rect, collapsed: nil))
+            case .split(_, let axis, _, let first, let second):
+                let s = axis == .horizontal ? stripH : stripV
+                let len = axis == .horizontal ? rect.width : rect.height
+                let usable = max(0, len - gap)
+                let firstHas = first.contains(zoomed)
+                let collapsedNode = firstHas ? second : first
+                let layers = collapsedNode.weight(along: axis)
+                let collapsedLen = min(usable, max(0, layers * s + max(0, layers - 1) * gap))
+                let firstLen = firstHas ? max(0, usable - collapsedLen) : collapsedLen
+                let (a, b, div) = splitAt(rect, axis: axis, firstLen: firstLen)
+                dividers.append(div)
+                if firstHas {
+                    placeZoomed(first, in: a)
+                    placeCollapsed(second, in: b, axis: axis)
+                } else {
+                    placeCollapsed(first, in: a, axis: axis)
+                    placeZoomed(second, in: b)
+                }
+            }
+        }
+
+        placeZoomed(self, in: area)
+        return (panes, dividers)
     }
 }
 
@@ -143,11 +287,12 @@ public struct TabLayout: Sendable, Equatable {
 
     public var zoomed: Bool { zoomedPane != nil }
 
-    /// What is on screen: the tab's own panes (only the zoomed one while zoomed) and how the
-    /// window's pinned pane is docked next to them. Zoom never hides the pinned pane.
+    /// What is on screen: the tab's own panes (sibling panes stay visible as thin strips
+    /// while zoomed) and how the window's pinned pane is docked next to them. Zoom never
+    /// hides the pinned pane.
     public func visible(pinned: [PaneID]) -> (own: PaneNode, dock: PinnedDock?) {
         let parts = pinned.isEmpty ? nil : root.undocking(pinned)
-        return (zoomedPane.map(PaneNode.leaf) ?? parts?.own ?? root, parts?.dock)
+        return (parts?.own ?? root, parts?.dock)
     }
 }
 
@@ -184,8 +329,8 @@ public struct WindowLayout: Sendable, Equatable {
     }
 
     /// Panes shown next to the pane their tab's focus is in (`window.dim_inactive_panes`).
-    /// A pane alone on screen is never one: a tab with one pane, or a zoomed one, unless
-    /// the pinned pane is next to it.
+    /// A single-pane tab never dims unless a pinned pane is next to it; zoomed split tabs
+    /// keep their collapsed siblings visible, so the unfocused ones dim.
     public var unfocusedPanes: Set<PaneID> {
         var result = Set<PaneID>()
         for tab in tabs {

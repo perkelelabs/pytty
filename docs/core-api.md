@@ -58,7 +58,7 @@ Rules:
 | `open_window(size)` | Window with one tab running the default profile. `size: Option<GridSize>`; `None` uses `[window] columns/rows`. Emits `WindowOpened` and `LayoutChanged`. |
 | `windows()` | Open window ids. |
 | `snapshot(window) -> WindowSnapshot` | The window as plain data (below). |
-| `layout_rects(tab, area, gap) -> LayoutRects` | Pane and divider rectangles for a tab inside `area` (any unit), `gap` between panes. Zoomed tabs return only the zoomed pane. The window's pinned subtree and all its dividers are part of every tab, zoomed or not. |
+| `layout_rects(tab, area, gap, strip) -> LayoutRects` | Pane and divider rectangles for a tab inside `area` (any unit), `gap` between panes and `strip` units for sibling panes collapsed by zoom. Zoomed tabs keep sibling panes as thin strips (`PaneRect::collapsed = Some(axis)`) with non-draggable dividers (`DividerRect::draggable = false`). The window's pinned subtree and all its dividers are part of every tab, zoomed or not. |
 | `pinned_panes(window)`, `set_pane_pinned(pane, Some(true/false) or None)` | Members of the pinned group in visual order, and pinning, unpinning or toggling a pane (the `pin_pane` action). See [Pinned pane](#pinned-pane). |
 | `focused_pane(window)`, `window_of(pane)`, `pane_title(pane)` | Lookups. |
 | `focus_pane(pane)` | Focus a pane (selects its tab). Clicks do this automatically through `mouse`. |
@@ -101,20 +101,27 @@ its first subtree, then its second; `first`/`second`/`parent` are indices into `
 stacks them. `ratio` is the first child's share. The tab title is the user-set title or
 the focused pane's terminal title.
 
-`LayoutRects { panes: Vec<PaneRect { pane, rect }>, dividers: Vec<DividerRect { split, axis,
-rect, split_rect }> }`: `rect` of a divider is the gap (hit testing, drawing),
-`split_rect` the whole split (for `ratio_at`). Frontends either lay out native split views
-from the snapshot's ratios or position pane views from `layout_rects`; both agree.
+`LayoutRects { panes: Vec<PaneRect { pane, rect, collapsed }>, dividers: Vec<DividerRect {
+split, axis, rect, split_rect, draggable }> }`: `rect` of a divider is the gap (hit
+testing, drawing), `split_rect` the whole split (for `ratio_at`), and `draggable` is
+`false` for internal dividers of a zoomed tab. `collapsed` is `Some(Axis::Vertical)` for a
+collapsed horizontal bar, `Some(Axis::Horizontal)` for a collapsed vertical strip, or
+`None` for a full-size pane (queried directly via `pane_collapsed(pane)`). Frontends
+either lay out native split views from the snapshot's ratios (and collapsed layout while
+zoomed) or position pane views from `layout_rects`; both agree.
 
 ### Pane title bars
 
 `TabSnapshot::title_bars` says whether each pane of the tab shows a title bar
 (`window.pane_title_bars`: `split`, the default, while the tab has more than one pane on
-screen, the pinned one included; `always`; `never`). The frontend draws the bar natively
-above the terminal, inside the pane's rectangle: the pane's title (`pane_title`), a pin
-button that performs `pin_pane` (lit for each member of `WindowSnapshot::pinned`, hidden
-when the action is disabled), and the whole bar as the handle to drag the pane by. While
-dragging, the pane under the pointer highlights the half the pane would take
+screen, including zoomed split tabs and tabs next to a pinned pane; `always`; `never`).
+The frontend draws the bar natively above the terminal, inside the pane's rectangle: the
+pane's title (`pane_title`), a pin button that performs `pin_pane` (lit for each member of
+`WindowSnapshot::pinned`, hidden when the action is disabled), double-click to perform
+`toggle_zoom`, and the whole bar as the handle to drag the pane by. While zoomed, collapsed
+sibling panes hide their terminals (keeping their PTY sizes unchanged) and show a thin
+strip (a horizontal bar or a rotated vertical strip) that expands into zoom when clicked.
+While dragging, the pane under the pointer highlights the half the pane would take
 (`PaneRect::drop_side`); the drop calls `move_pane`. A change of the option emits
 `LayoutChanged`.
 
@@ -2094,15 +2101,17 @@ yet. ADR 0001 has the reasons.
 `layout::Tab` and `layout::WindowLayout` are the data structures behind the workspace and
 usable on their own: `split(target, dir, new)`, `close(pane)`, `focus`, `neighbor(dir)`,
 `focus_direction(dir)`, `focus_next(forward)`, `resize(dir, amount)`, `set_ratio(split,
-ratio)`, `equalize()`, `toggle_zoom()`, `rects(area, gap)`, `snapshot(title)`; and per
-window `add_tab`, `close_tab`, `close_pane`, `select_tab_number`, `cycle_tab`, `move_tab`.
-The pinned subtree (`layout::Pinned`) lives in `WindowLayout`. It supports `pin(pane, replacement)`,
-`unpin()`, `pinned()`, and window-level `focus(pane)`, `focused()`, `rects(tab, area,
-gap)`, `snapshot(tab, title)`, `neighbor`, `focus_direction`, `focus_next`, `resize`,
-`set_ratio` and `toggle_zoom` that take it into account. `tab_of(pane)` is the tab whose
-tree holds a pane (none for pinned members), `tab_showing(pane)` the tab it is seen in.
+ratio)`, `equalize()`, `toggle_zoom()`, `rects(area, gap, strip)`, `collapsed_axis(pane)`,
+`snapshot(title)`; and per window `add_tab`, `close_tab`, `close_pane`,
+`select_tab_number`, `cycle_tab`, `move_tab`. The pinned subtree (`layout::Pinned`) lives
+in `WindowLayout`. It supports `pin(pane, replacement)`, `unpin()`, `pinned()`, and
+window-level `focus(pane)`, `focused()`, `rects(tab, area, gap, strip)`, `snapshot(tab,
+title)`, `neighbor`, `focus_direction`, `focus_next`, `resize`, `set_ratio`, `toggle_zoom`
+and `toggle_zoom_pane` that take it into account. `tab_of(pane)` is the tab whose tree
+holds a pane (none for pinned members), `tab_showing(pane)` the tab it is seen in.
 Directional focus picks, among panes on that side that overlap the focused one, the
-closest, then the one sharing the longest edge. Focusing another pane unzooms.
+closest, then the one sharing the longest edge. Focusing another pane while zoomed moves
+the zoom to that pane; resizing or equalizing unzooms.
 
 ## Engine (`kukka-vt`)
 

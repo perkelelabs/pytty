@@ -455,13 +455,43 @@ pub fn terminal_context() -> gio::Menu {
     ])
 }
 
-/// The menu of a pane's title bar (the pane is focused before it opens).
-pub fn pane_bar_context() -> gio::Menu {
-    use Entry::*;
-    menu(&[
-        section(&[Toggle("toggle_zoom"), Toggle("pin_pane")], "win.do"),
-        section(&[Core("close_pane")], "win.do"),
-    ])
+/// The action group prefix of a pane title bar's context menu.
+pub const PANE_BAR_GROUP: &str = "pane";
+
+/// The menu of `pane`'s title bar (or collapsed strip), targeting `pane` directly so
+/// right-clicking a collapsed pane does not move the layout before the menu opens.
+pub fn pane_bar_context(pane: PaneId) -> (gio::Menu, gio::SimpleActionGroup) {
+    let actions = gio::SimpleActionGroup::new();
+    let add = |section: &gio::Menu, id: &str, toggle: bool| {
+        let Ok(core) = id.parse::<Action>() else {
+            return;
+        };
+        let (info, chord) =
+            with_ws(|ws| (ws.action_info(core, pane), ws.keybindings().chord_for(core)));
+        let name = toggle_action(id);
+        let action = if toggle {
+            gio::SimpleAction::new_stateful(&name, None, &info.checked.to_variant())
+        } else {
+            gio::SimpleAction::new(&name, None)
+        };
+        action.set_enabled(info.enabled);
+        let action_id = id.to_owned();
+        action.connect_activate(move |_, _| {
+            if let Some(app) = super::app::KukkaApplication::get() {
+                app.perform(&action_id, Some(pane));
+            }
+        });
+        actions.add_action(&action);
+        let item = gio::MenuItem::new(Some(&info.title), Some(&format!("{PANE_BAR_GROUP}.{name}")));
+        set_accel(&item, chord.as_ref());
+        section.append_item(&item);
+    };
+    let s1 = gio::Menu::new();
+    add(&s1, "toggle_zoom", true);
+    add(&s1, "pin_pane", true);
+    let s2 = gio::Menu::new();
+    add(&s2, "close_pane", false);
+    (menu(&[s1, s2]), actions)
 }
 
 pub fn tab_context() -> gio::Menu {

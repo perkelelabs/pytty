@@ -1,0 +1,28 @@
+# Zooming a pane keeps sibling panes visible as thin collapsed strips: horizontal title bars
+# for stacked panes and narrow vertical strips (with rotated titles) for side-by-side panes.
+type PROMPT_COMMAND=; printf '\033]0;Gemini agent\007' && echo top-pane\n
+expect top-pane
+do split:down
+type PROMPT_COMMAND=; printf '\033]0;Huomisen luennon kalvot\007' && echo middle-pane\n
+expect middle-pane
+do split:down
+type PROMPT_COMMAND=; printf '\033]0;Codex agent\007' && echo bottom-pane\n
+expect bottom-pane
+do focus_pane:up
+do equalize_panes
+do toggle_zoom
+panes
+shot stacked
+# Focusing another pane while zoomed moves the zoom to it.
+do focus_pane:up
+panes
+shot switched
+# Unzooming restores the split layout; splitting right gives a mixed 2D grid to zoom.
+do toggle_zoom
+do split:right
+type PROMPT_COMMAND=; printf '\033]0;Right column\007' && echo right-pane\n
+expect right-pane
+do focus_pane:left
+do toggle_zoom
+panes
+shot grid

@@ -152,10 +152,15 @@ final class TerminalWindows: CoreDelegate {
     private func showTitleBars(_ layout: WindowLayout) {
         for tab in layout.tabs {
             // A tmux tab's views sit exactly on tmux's cells: no room for bars.
-            let bars = tab.titleBars && core.tmuxCells(tab.id) == nil
+            let isTmux = core.tmuxCells(tab.id) != nil
+            let bars = tab.titleBars && !isTmux
+            let own = tab.visible(pinned: layout.pinned).own
             for pane in layout.panes(of: tab) {
                 let state = core.actionState("pin_pane", pane: pane)
-                paneFrames[pane]?.update(titleBar: bars, title: title(ofPane: pane),
+                let collapsed = (isTmux || layout.pinned.contains(pane))
+                    ? nil
+                    : own.collapsedAxis(of: pane, zoomed: tab.zoomedPane)
+                paneFrames[pane]?.update(titleBar: bars, collapsed: collapsed, title: title(ofPane: pane),
                                          pin: !state.enabled ? .unavailable : state.checked ? .on : .off)
             }
         }

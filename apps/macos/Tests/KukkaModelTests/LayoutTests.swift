@@ -28,13 +28,25 @@ private let flat: [FlatLayoutNode] = [
     #expect(PaneNode(flat: [FlatLayoutNode(split: 1, first: 0, second: 0)]) == nil)
 }
 
-@Test func zoomShowsOnlyTheZoomedPane() {
+@Test func zoomKeepsSiblingPanesCollapsed() {
     var tab = TabLayout(id: 1, title: "t", focused: PaneID(2), root: PaneNode(flat: flat)!)
     #expect(tab.visible(pinned: []).own == tab.root)
     tab.zoomedPane = PaneID(2)
     #expect(tab.zoomed)
-    #expect(tab.visible(pinned: []).own == .leaf(PaneID(2)))
+    // Sibling panes remain in the visible tree as thin collapsed strips.
+    #expect(tab.visible(pinned: []).own == tab.root)
     #expect(tab.visible(pinned: []).dock == nil)
+    #expect(tab.root.collapsedAxis(of: PaneID(1), zoomed: PaneID(2)) == .horizontal)
+    #expect(tab.root.collapsedAxis(of: PaneID(2), zoomed: PaneID(2)) == nil)
+    #expect(tab.root.collapsedAxis(of: PaneID(3), zoomed: PaneID(2)) == .vertical)
+
+    let laid = tab.root.zoomedLayout(in: CGRect(x: 0, y: 0, width: 800, height: 600),
+                                     gap: 1, strip: 22, zoomed: PaneID(2))
+    #expect(laid.panes == [
+        PaneNode.PlacedPane(pane: PaneID(1), rect: CGRect(x: 0, y: 0, width: 22, height: 600), collapsed: .horizontal),
+        PaneNode.PlacedPane(pane: PaneID(2), rect: CGRect(x: 23, y: 0, width: 777, height: 577), collapsed: nil),
+        PaneNode.PlacedPane(pane: PaneID(3), rect: CGRect(x: 23, y: 578, width: 777, height: 22), collapsed: .vertical),
+    ])
 }
 
 /// The tree above with pane 9 pinned at the bottom (or the top) of the window, as the core
@@ -67,7 +79,7 @@ private func pinnedTab(id: UInt64 = 1, focused: UInt64 = 2, own: PaneNode = Pane
     var tab = pinnedTab(focused: 9)
     tab.zoomedPane = PaneID(3)
     let visible = tab.visible(pinned: [PaneID(9)])
-    #expect(visible.own == .leaf(PaneID(3)))
+    #expect(visible.own == PaneNode(flat: flat)!)
     #expect(visible.dock?.root == .leaf(PaneID(9)))
     #expect(visible.dock?.split == SplitID(99))
 }
@@ -96,9 +108,9 @@ private func pinnedTab(id: UInt64 = 1, focused: UInt64 = 2, own: PaneNode = Pane
     active.zoomedPane = PaneID(3)
     let window = WindowLayout(id: 1, activeTab: 0, fontSize: 13, pinned: group.panes, tabs: [active, other])
     let visible = active.visible(pinned: group.panes)
-    #expect(visible.own == .leaf(PaneID(3)))
+    #expect(visible.own == PaneNode(flat: flat)!)
     #expect(visible.dock?.root == group)
-    #expect(window.unfocusedPanes == [PaneID(3), PaneID(9)])
+    #expect(window.unfocusedPanes == [PaneID(1), PaneID(2), PaneID(3), PaneID(9)])
     #expect(window.panes(of: other) == [PaneID(4)])
     #expect(window.tab(of: PaneID(10))?.id == active.id)
 }
@@ -109,9 +121,9 @@ private func pinnedTab(id: UInt64 = 1, focused: UInt64 = 2, own: PaneNode = Pane
     let single = TabLayout(id: 2, title: "t", focused: PaneID(4), root: .leaf(PaneID(4)))
     var window = WindowLayout(id: 1, activeTab: 0, fontSize: 13, tabs: [split, single])
     #expect(window.unfocusedPanes == ids(1, 3))
-    // A pane alone on screen never dims.
+    // Zoomed split tabs keep collapsed siblings visible: unfocused panes dim, focused does not.
     window.tabs[0].zoomedPane = PaneID(2)
-    #expect(window.unfocusedPanes.isEmpty)
+    #expect(window.unfocusedPanes == ids(1, 3))
 
     // With a pinned pane: it is unfocused unless the active tab's focus is in it, and other
     // tabs do not decide about it.
@@ -121,12 +133,12 @@ private func pinnedTab(id: UInt64 = 1, focused: UInt64 = 2, own: PaneNode = Pane
     #expect(window.unfocusedPanes == ids(1, 3, 4))
     window.tabs[1].focused = PaneID(4)
     #expect(window.unfocusedPanes == ids(1, 3, 9))
-    // Zoomed next to the pinned pane: two panes are on screen, the hidden ones do not dim.
+    // Zoomed next to the pinned pane: collapsed siblings and the unfocused side dim.
     window.activeTab = 0
     window.tabs[0].zoomedPane = PaneID(2)
-    #expect(window.unfocusedPanes == ids(9))
+    #expect(window.unfocusedPanes == ids(1, 3, 9))
     window.tabs[0].focused = PaneID(9)
-    #expect(window.unfocusedPanes == ids(2))
+    #expect(window.unfocusedPanes == ids(1, 2, 3))
 }
 
 @Test func divideSplitsAtRatio() {

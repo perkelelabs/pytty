@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use kukka_core::config::{BannerMore, ProblemBanner};
 use kukka_core::frame_types::Rgb;
@@ -58,7 +59,7 @@ use crate::chrome::{BannerButtons, CaptionButton, ChromeHit, ChromeLayout, Chrom
 use crate::dropdown::{self, Foreground};
 use crate::geometry::{Rect, Scale};
 use crate::insert_path_model::{self, Nav, Row};
-use crate::pane_bar::{self, BarHit, PaneBars, PaneDrag};
+use crate::pane_bar::{self, BarClickTracker, BarHit, BarPress, PaneBars, PaneDrag};
 use crate::profile_menu::{self, Opens};
 use crate::tab_model;
 use windows::Win32::UI::Accessibility::{
@@ -163,6 +164,7 @@ struct State {
     bars: PaneBars,
     bar_hover: BarHit,
     bar_pressed: BarHit,
+    bar_clicks: BarClickTracker,
     /// A press on a title bar: moves the pane once it leaves the slop.
     pane_drag: Option<PaneDrag>,
     /// Font size (points) the renderers were built with.
@@ -260,6 +262,9 @@ impl State {
         let cy = y - self.chrome.height();
         let grab = self.scale().px(DIVIDER_GRAB_DIP);
         self.dividers.iter().copied().find(|d| {
+            if !d.draggable {
+                return false;
+            }
             let r = Rect::from(d.rect);
             Rect::new(r.x - grab, r.y - grab, r.w + 2.0 * grab, r.h + 2.0 * grab).contains(x, cy)
         })
@@ -361,6 +366,7 @@ impl Window {
                 bars: PaneBars::default(),
                 bar_hover: BarHit::None,
                 bar_pressed: BarHit::None,
+                bar_clicks: BarClickTracker::default(),
                 pane_drag: None,
                 font_points: 0.0,
                 terminal_bg: None,
@@ -695,14 +701,15 @@ impl Window {
         };
         let (rects, bars, live, fonts, points, padding) = {
             let ws = self.app.ws();
-            let Some(rects) = ws.layout_rects(tab, area.to_core(), gap) else {
+            let strip = scale.px(pane_bar::BAR_HEIGHT);
+            let Some(rects) = ws.layout_rects(tab, area.to_core(), gap, strip) else {
                 return;
             };
             // The pin button is there for panes `pin_pane` applies to.
             let bars = PaneBars::compute(
                 rects.panes.iter().map(|p| {
                     let can_pin = ws.action_info(kukka_core::Action::PinPane, p.pane).enabled;
-                    (p.pane, Rect::from(p.rect).snapped(), can_pin)
+                    (p.pane, Rect::from(p.rect).snapped(), can_pin, p.collapsed)
                 }),
                 scale,
                 title_bars,
@@ -771,8 +778,14 @@ impl Window {
                     }
                 }
             }
-            // Detach panes of other tabs (their renderers and swap chains stay alive).
-            let visible: HashSet<PaneId> = rects.panes.iter().map(|p| p.pane).collect();
+            // Detach panes of other tabs and panes collapsed to thin strips by zoom (their
+            // renderers, swap chains and PTY sizes stay intact until expanded again).
+            let visible: HashSet<PaneId> = rects
+                .panes
+                .iter()
+                .filter(|p| p.collapsed.is_none())
+                .map(|p| p.pane)
+                .collect();
             for (id, view) in st.panes.iter_mut() {
                 if view.attached && !visible.contains(id) {
                     view.attached = false;
@@ -784,6 +797,9 @@ impl Window {
             }
 
             for placed in &rects.panes {
+                if placed.collapsed.is_some() {
+                    continue;
+                }
                 let Some(session) = live.get(&placed.pane) else {
                     continue;
                 };
@@ -1296,6 +1312,7 @@ impl Window {
                 title,
                 focused: focused == Some(bar.pane),
                 pinned: pinned.contains(&bar.pane),
+                hovered: st.bar_hover == BarHit::Bar(bar.pane),
                 pin: match (st.bar_pressed, st.bar_hover) {
                     (BarHit::Pin(p), BarHit::Pin(h)) if p == bar.pane && h == p => {
                         ButtonState::Pressed
@@ -2562,12 +2579,18 @@ impl Window {
     // ---- pane title bars (crate::pane_bar) -----------------------------------------------------
 
     /// A button went down at client point (x, y): on a title bar the left button presses
-    /// the pin or focuses the pane and arms a drag. Returns whether the bar took the press.
+    /// the pin, double-clicks to toggle zoom, focuses/expands the pane or arms a drag.
+    /// Returns whether the bar took the press.
     fn bar_press(&self, button: MouseButton, x: f32, y: f32) -> bool {
-        let (hit, cy) = {
+        let (hit, collapsed, cy) = {
             let st = self.state.borrow();
             let cy = y - st.chrome.height();
-            (st.bars.hit(x, cy), cy)
+            let hit = st.bars.hit(x, cy);
+            let collapsed = hit
+                .pane()
+                .and_then(|p| st.bars.get(p))
+                .is_some_and(|b| b.collapsed);
+            (hit, collapsed, cy)
         };
         let Some(pane) = hit.pane() else {
             return false;
@@ -2577,11 +2600,47 @@ impl Window {
             return true;
         }
         match hit {
-            BarHit::Pin(_) => self.state.borrow_mut().bar_pressed = hit,
+            BarHit::Pin(_) => {
+                let mut st = self.state.borrow_mut();
+                st.bar_clicks.reset();
+                st.bar_pressed = hit;
+            }
             _ => {
-                self.app.ws().focus_pane(pane);
-                self.app.pump();
-                self.state.borrow_mut().pane_drag = Some(PaneDrag::new(pane, x, cy));
+                let now = Instant::now();
+                let interval = Duration::from_millis(u64::from(
+                    self.app.ws().config().terminal.double_click_ms,
+                ));
+                // SAFETY: plain metric queries.
+                let slop = unsafe {
+                    (
+                        GetSystemMetrics(SM_CXDOUBLECLK) as f32 / 2.0,
+                        GetSystemMetrics(SM_CYDOUBLECLK) as f32 / 2.0,
+                    )
+                };
+                let outcome = self.state.borrow_mut().bar_clicks.on_press(
+                    pane,
+                    collapsed,
+                    (x, cy),
+                    now,
+                    interval,
+                    slop,
+                );
+                match outcome {
+                    BarPress::ToggleZoom => {
+                        self.perform("toggle_zoom", Some(pane));
+                        self.invalidate();
+                        return true;
+                    }
+                    BarPress::Focus => {
+                        self.app.ws().focus_pane(pane);
+                        self.app.pump();
+                        self.state.borrow_mut().pane_drag = Some(PaneDrag::new(pane, x, cy, false));
+                    }
+                    BarPress::ArmCollapsed => {
+                        // Wait for release so a drag from a collapsed bar still works.
+                        self.state.borrow_mut().pane_drag = Some(PaneDrag::new(pane, x, cy, true));
+                    }
+                }
             }
         }
         // SAFETY: capture for our own window so the drag keeps reporting outside it.
@@ -2638,6 +2697,7 @@ impl Window {
             )
         };
         if let Some((pane, target, side)) = drag.and_then(PaneDrag::finish) {
+            self.state.borrow_mut().bar_clicks.reset();
             let moved = self.app.ws().move_pane(pane, target, side);
             log!(
                 "pane drop {}: pane {} {} of pane {}",
@@ -2646,6 +2706,17 @@ impl Window {
                 side.name(),
                 target.get()
             );
+            self.app.pump();
+        } else if let Some(d) = drag
+            && d.was_collapsed
+            && !d.is_dragging()
+            && hit == BarHit::Bar(d.pane)
+        {
+            self.state
+                .borrow_mut()
+                .bar_clicks
+                .record_expanded(d.pane, Instant::now());
+            self.app.ws().focus_pane(d.pane);
             self.app.pump();
         } else if let BarHit::Pin(pane) = pressed
             && hit == pressed
@@ -2666,6 +2737,7 @@ impl Window {
         let cancelled = {
             let mut st = self.state.borrow_mut();
             st.bar_pressed = BarHit::None;
+            st.bar_clicks.reset();
             st.pane_drag.take().is_some()
         };
         if cancelled {

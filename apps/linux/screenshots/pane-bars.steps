@@ -26,6 +26,7 @@ move-pane 3 0.5 0.5
 panes
 do focus_pane:left
 do pin_pane
-# A zoomed pane is alone in view: no bars.
+# Zoomed split tab: the zoomed pane keeps its bar and the other panes collapse to thin strips.
 do toggle_zoom
 panes
+shot zoomed

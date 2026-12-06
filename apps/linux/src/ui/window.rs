@@ -1400,11 +1400,14 @@ impl KukkaWindow {
             .and_then(|n| n.surface())
             .map_or(1.0, |s| s.scale());
         let area = kukka_core::Rect::new(0.0, 0.0, width as f32, height as f32);
-        let rects = with_ws(|ws| ws.tab_rects(tab_id, area, GAP))?;
+        let rects = with_ws(|ws| ws.tab_rects(tab_id, area, GAP, super::pane::DEFAULT_STRIP))?;
         let mut panes = Vec::with_capacity(rects.panes.len());
         let mut background = gdk::RGBA::new(0.0, 0.0, 0.0, 1.0);
         let mut rendered_on_demand = false;
         for pane_rect in rects.panes {
+            if pane_rect.collapsed.is_some() {
+                continue;
+            }
             let Some(term) = content.terminal(pane_rect.pane) else {
                 continue;
             };

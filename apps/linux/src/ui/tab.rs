@@ -16,7 +16,7 @@ use kukka_core::{
 };
 
 use super::app::with_ws;
-use super::pane::PaneView;
+use super::pane::{DEFAULT_STRIP, PaneView};
 use super::split::{Divider, GAP, allocation};
 use super::terminal::TerminalWidget;
 
@@ -68,9 +68,16 @@ mod imp {
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             let area = Rect::new(0.0, 0.0, width as f32, height as f32);
+            let strip = self
+                .panes
+                .borrow()
+                .values()
+                .filter_map(PaneView::bar_strip_height)
+                .fold(0.0_f32, f32::max)
+                .max(DEFAULT_STRIP);
             let Some(rects) = with_ws(|ws| match self.pinned_window.get() {
                 Some(window) => ws.pinned_group_rects(window, area, GAP),
-                None => ws.tab_rects(self.tab.get()?, area, GAP),
+                None => ws.tab_rects(self.tab.get()?, area, GAP, strip),
             }) else {
                 return;
             };
@@ -81,7 +88,10 @@ mod imp {
                 divider.place(rects.dividers.iter().find(|d| d.split == divider.split()));
             }
             if let Some((pane, panel)) = self.find.borrow().as_ref() {
-                let area = rects.panes.iter().find(|r| r.pane == *pane);
+                let area = rects
+                    .panes
+                    .iter()
+                    .find(|r| r.pane == *pane && r.collapsed.is_none());
                 panel.set_child_visible(area.is_some());
                 if let (Some(area), Some(searched)) = (area, self.panes.borrow().get(pane)) {
                     // The terminal's area: the pane without its title bar.
@@ -290,10 +300,16 @@ impl TabContent {
         }
 
         imp.focused.set(Some(tab.focused));
-        let multi = multi || (ids.len() > 1 && !tab.zoomed);
+        let multi = multi || ids.len() > 1;
+        let is_pinned = imp.pinned_window.get().is_some();
         for (id, pane) in imp.panes.borrow().iter() {
+            let collapsed = if is_pinned {
+                None
+            } else {
+                with_ws(|ws| ws.pane_collapsed(*id))
+            };
             pane.set_active(!multi || *id == tab.focused);
-            pane.sync(tab.title_bars);
+            pane.sync(tab.title_bars, collapsed);
         }
         self.queue_allocate();
         changed
