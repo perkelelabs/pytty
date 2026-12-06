@@ -147,24 +147,35 @@ impl Shell {
             .unwrap();
     }
 
-    /// The process id the shell itself reports.
+    /// The process id the shell itself reports, after it returns to its `$ ` prompt.
+    /// Waiting for the prompt ensures bash 5.3 has entered readline before a test sends
+    /// `SIGHUP` (a `SIGHUP` arriving between a command's output and prompt setup can be
+    /// lost by bash).
     fn reported_pid(&mut self) -> u32 {
+        let start = self.output.seen.len();
         self.run("echo pid=$$.");
         let deadline = Instant::now() + TIMEOUT;
         loop {
             let text = self.output.wait_for("pid=");
             // Not the echo of the command line, which has `$$` there.
-            let pid = text
+            let found = text
+                .get(start..)
+                .unwrap_or(&text)
                 .split("pid=")
-                .find_map(|rest| rest.split_once('.')?.0.parse().ok());
-            if let Some(pid) = pid {
+                .find_map(|rest| {
+                    let (num, after) = rest.split_once('.')?;
+                    let pid = num.parse().ok()?;
+                    after.contains("$ ").then_some(pid)
+                });
+            if let Some(pid) = found {
                 return pid;
             }
             assert!(
                 Instant::now() < deadline,
                 "the shell did not report its pid: {text:?}"
             );
-            let chunk = self.output.chunks.recv_timeout(TIMEOUT).unwrap();
+            let left = deadline.saturating_duration_since(Instant::now());
+            let chunk = self.output.chunks.recv_timeout(left).unwrap();
             self.output.seen.extend(chunk);
         }
     }
