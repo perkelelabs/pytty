@@ -48,6 +48,10 @@ const INACTIVE_PANE_FRAME_MS: u64 = 100;
 /// Minimum frame interval while the window itself is unfocused (~4 FPS).
 const UNFOCUSED_WINDOW_FRAME_MS: u64 = 250;
 
+/// Retry interval while `Session::fill_frame` holds a frame (DECSET 2026 synchronized output)
+/// so a program that forgets to end sync still paints once the core's hold timeout expires.
+const RENDER_HOLD_RETRY_MS: u64 = 50;
+
 const MAX_RENDERER_FAILURES: u32 = 2;
 
 /// Touchpad pixels and the glide velocity are multiplied by this for the scrollback, as GTK
@@ -80,6 +84,8 @@ mod imp {
         pub tick: RefCell<Option<gtk::TickCallbackId>>,
         /// Delayed frame timer for throttled inactive panes / unfocused windows.
         pub throttle: RefCell<Option<glib::SourceId>>,
+        /// Short retry timer when `fill_frame` holds back a frame (DECSET 2026).
+        pub hold_retry: RefCell<Option<glib::SourceId>>,
         /// Monotonic time of the last rendered frame (for throttling and trim coalescing).
         pub last_render: Cell<Option<std::time::Instant>>,
         /// Ticks the core's glide after the fingers lifted from the touchpad.
@@ -167,6 +173,9 @@ mod imp {
             if let Some(source) = self.throttle.take() {
                 source.remove();
             }
+            if let Some(source) = self.hold_retry.take() {
+                source.remove();
+            }
             if let Some(id) = self.tick.take() {
                 id.remove();
             }
@@ -201,6 +210,9 @@ mod imp {
         fn map(&self) {
             self.parent_map();
             let obj = self.obj();
+            if let (Some(pane), Some(app)) = (self.pane.get(), KukkaApplication::get()) {
+                app.register_terminal(pane, &obj);
+            }
             if self.texture.borrow().is_none()
                 || self.needs_render.get()
                 || self.session.get().is_some_and(|s| s.needs_render())
@@ -215,6 +227,9 @@ mod imp {
                 id.remove();
             }
             if let Some(source) = self.throttle.take() {
+                source.remove();
+            }
+            if let Some(source) = self.hold_retry.take() {
                 source.remove();
             }
             if let Some(source) = self.trim.take() {
@@ -491,6 +506,9 @@ impl TerminalWidget {
 
     fn install_tick(&self) {
         let imp = self.imp();
+        if let Some(source) = imp.hold_retry.take() {
+            source.remove();
+        }
         if imp.tick.borrow().is_some() {
             return;
         }
@@ -506,6 +524,30 @@ impl TerminalWidget {
             glib::ControlFlow::Break
         });
         imp.tick.replace(Some(id));
+    }
+
+    fn schedule_hold_retry(&self) {
+        let imp = self.imp();
+        if imp.tick.borrow().is_some()
+            || imp.throttle.borrow().is_some()
+            || imp.hold_retry.borrow().is_some()
+        {
+            return;
+        }
+        let source = glib::timeout_add_local_once(
+            std::time::Duration::from_millis(RENDER_HOLD_RETRY_MS),
+            glib::clone!(
+                #[weak(rename_to = term)]
+                self,
+                move || {
+                    term.imp().hold_retry.take();
+                    if term.is_mapped() {
+                        term.queue_frame();
+                    }
+                }
+            ),
+        );
+        imp.hold_retry.replace(Some(source));
     }
 
     /// Saves the renderer's last frame as rendered, before GTK draws it (debug scripts).
@@ -608,7 +650,9 @@ impl TerminalWidget {
     /// A render is scheduled for the next frame.
     pub fn frame_pending(&self) -> bool {
         let imp = self.imp();
-        imp.tick.borrow().is_some() || imp.throttle.borrow().is_some()
+        imp.tick.borrow().is_some()
+            || imp.throttle.borrow().is_some()
+            || imp.hold_retry.borrow().is_some()
     }
 
     /// The selected text, as it would be copied (tests).
@@ -993,8 +1037,16 @@ impl TerminalWidget {
             }
         }
         self.update_blink(&session);
-        if changed && session.needs_render() && self.is_mapped() {
-            self.queue_frame();
+        if self.is_mapped() && session.needs_render() {
+            if changed {
+                self.queue_frame();
+            } else if rendered_gpu.is_none()
+                && self.imp().size_px.get().0 > 1
+                && self.imp().size_px.get().1 > 1
+                && self.imp().renderer.borrow().is_some()
+            {
+                self.schedule_hold_retry();
+            }
         }
     }
 

@@ -55,6 +55,9 @@ mod imp {
         pub find_pane: Cell<Option<PaneId>>,
         /// Set while applying a snapshot, so view signals are not sent back to the core.
         pub syncing: Cell<bool>,
+        /// A core layout sync arrived while `AdwTabView` had a tab detached mid-drag; run it
+        /// once the transfer ends so we never create ghost views for the in-flight tab.
+        pub sync_deferred: Cell<bool>,
         /// The tab strip or overview is tracking a press or transferring a page.
         pub tab_dragging: Cell<bool>,
         /// The core already closed this window (or was told to).
@@ -230,6 +233,9 @@ impl KukkaWindow {
                 with_ws(|ws| ws.set_window_focused(id, active));
             }
             if !active {
+                if win.imp().tab_swipe.get().is_active() {
+                    win.cancel_interactive_swipe();
+                }
                 win.alt_input(menu_bar::Input::FocusLost);
                 if win
                     .menu_bar()
@@ -356,14 +362,17 @@ impl KukkaWindow {
             .collect()
     }
 
-    /// The terminal of the core's focused pane.
-    pub fn focused_terminal(&self) -> Option<TerminalWidget> {
-        let pane = self.focused_pane()?;
-        let pinned = self.pinned_split();
-        pinned
+    /// The terminal view of `pane` inside this window (pinned group or any tab), if present.
+    pub fn terminal(&self, pane: PaneId) -> Option<TerminalWidget> {
+        self.pinned_split()
             .group()
             .and_then(|group| group.terminal(pane))
             .or_else(|| self.tab_contents().iter().find_map(|t| t.terminal(pane)))
+    }
+
+    /// The terminal of the core's focused pane.
+    pub fn focused_terminal(&self) -> Option<TerminalWidget> {
+        self.terminal(self.focused_pane()?)
     }
 
     /// Moves keyboard focus to the core's focused pane.
@@ -434,6 +443,16 @@ impl KukkaWindow {
 
     /// Mirrors the core snapshot: tabs, their order, titles, panes and the selection.
     pub fn sync(&self) {
+        let view = self.tab_view();
+        if view.is_transferring_page() {
+            // `AdwTabView` temporarily detaches a dragged tab from its source view before
+            // `page-attached` updates the core. Syncing mid-transfer would create ghost
+            // `TabContent`/`TerminalWidget` views for the in-flight tab, overwriting and then
+            // unregistering the live terminals in `KukkaApplication::panes`.
+            self.imp().sync_deferred.set(true);
+            return;
+        }
+        self.imp().sync_deferred.set(false);
         let Some(snapshot) = self.id().and_then(|id| with_ws(|ws| ws.snapshot(id))) else {
             return;
         };
@@ -441,7 +460,6 @@ impl KukkaWindow {
             return;
         };
         let imp = self.imp();
-        let view = self.tab_view();
         imp.syncing.set(true);
         let (_, nodes) = subtrees(active, &snapshot.pinned);
         let outer = match active.nodes[0].kind {
@@ -924,6 +942,7 @@ impl KukkaWindow {
                     return;
                 };
                 if !win.imp().syncing.get()
+                    && !view.is_transferring_page()
                     && let Some(tab_id) = tab.tab()
                 {
                     with_ws(|ws| ws.select_tab(id, tab_id));
@@ -1818,8 +1837,24 @@ impl KukkaWindow {
             move |view| {
                 if view.is_transferring_page() {
                     win.set_tab_dragging(true);
+                    // Reconcile selection and any layout updates once the transfer ends,
+                    // including a cancelled drag that leaves no core LayoutChanged event.
+                    win.imp().sync_deferred.set(true);
                 } else {
                     win.finish_tab_gesture();
+                    if win.imp().sync_deferred.get() {
+                        glib::idle_add_local_once(glib::clone!(
+                            #[weak]
+                            win,
+                            move || {
+                                if win.imp().sync_deferred.get()
+                                    && !win.tab_view().is_transferring_page()
+                                {
+                                    win.sync();
+                                }
+                            }
+                        ));
+                    }
                 }
             }
         ));
@@ -1900,6 +1935,15 @@ impl KukkaWindow {
                 if let Some(id) = with_ws(|ws| ws.move_tab_to(tab, None, 0)) {
                     self.imp().id.set(Some(id));
                     app.adopt_window(id, self);
+                    let active = self.is_active();
+                    with_ws(|ws| ws.set_window_focused(id, active));
+                }
+            }
+        }
+        if let Ok(content) = page.child().downcast::<TabContent>() {
+            for term in content.terminals() {
+                if let Some(pane) = term.pane() {
+                    app.register_terminal(pane, &term);
                 }
             }
         }

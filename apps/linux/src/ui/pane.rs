@@ -144,6 +144,10 @@ pub fn pin_button(terminal: &TerminalWidget) -> Option<gtk::ToggleButton> {
     bar.end_widget().and_downcast()
 }
 
+fn graphics_offload_enabled() -> bool {
+    std::env::var_os("KUKKA_GRAPHICS_OFFLOAD").is_some_and(|v| v == "1")
+}
+
 /// The pane view's outer widget (`gtk::Overlay`) around `terminal`, for debug bounds when
 /// the terminal itself is hidden in a collapsed strip.
 pub fn pane_bounds(
@@ -220,6 +224,14 @@ impl PaneView {
         let terminal = TerminalWidget::new(id);
         let offload = gtk::GraphicsOffload::new(Some(&terminal));
         offload.set_vexpand(true);
+        // GTK 4.24 Wayland subsurface bugs: `gdk_wayland_subsurface_attach` overwrites
+        // `parent->has_pending_subsurface_commits` (`=` instead of `|=`) so multi-pane
+        // windows drop parent commits when a later pane is unchanged, and GTK <= 4.24.2
+        // requests `wl_surface.frame` on bufferless subsurfaces (GTK #6993). Keep zero-copy
+        // `GdkDmabufTexture` compositing through GSK unless opted in explicitly.
+        if !graphics_offload_enabled() {
+            offload.set_enabled(gtk::GraphicsOffloadEnabled::Disabled);
+        }
 
         let title = gtk::Label::builder()
             .ellipsize(gtk::pango::EllipsizeMode::End)

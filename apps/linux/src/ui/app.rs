@@ -548,7 +548,23 @@ impl KukkaApplication {
     }
 
     pub fn terminal(&self, pane: PaneId) -> Option<TerminalWidget> {
-        self.imp().panes.borrow().get(&pane)?.upgrade()
+        if let Some(term) = self
+            .imp()
+            .panes
+            .borrow()
+            .get(&pane)
+            .and_then(glib::WeakRef::upgrade)
+        {
+            return Some(term);
+        }
+        let found = self
+            .kukka_windows()
+            .into_iter()
+            .find_map(|win| win.terminal(pane));
+        if let Some(ref term) = found {
+            self.register_terminal(pane, term);
+        }
+        found
     }
 
     pub fn window(&self, id: WindowId) -> Option<KukkaWindow> {

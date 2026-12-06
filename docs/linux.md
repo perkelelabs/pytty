@@ -678,6 +678,9 @@ socket when an instance is running and falls back to GApplication activation oth
 | Window close button | `close_windows`: `close_window`, or `quit` for the last window when programs are kept |
 
 Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME state).
+While `AdwTabView:is-transferring-page` is true (a tab is detached mid-drag), `KukkaWindow::sync`
+and `notify::selected-page` defer until the transfer finishes so the source window never creates
+ghost views for the in-flight tab.
 
 ## Actions, keyboard and menus
 
@@ -898,7 +901,10 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
 - **Rendering.** Each pane has a `Session` handle (`session_handle`) and its own
   `PaneRenderer`. `Notify::Pane` calls `queue_frame()`, which installs a one-shot frame
   clock tick; the tick resizes if needed, calls `fill_frame` only when `needs_render()`,
-  renders, and swaps the texture. Idle panes cost nothing.
+  renders, and swaps the texture. When `fill_frame` holds a frame back (DECSET 2026
+  synchronized output), a short one-shot retry (`RENDER_HOLD_RETRY_MS`, 50 ms) retries
+  until the hold ends or times out, and is cancelled immediately by any new wakeup. Idle
+  panes cost nothing.
 - **Trim.** Each render restarts a one-shot timer (`TRIM_DELAY_MS`, 1 s). When a pane has
   not rendered for that long, the timer returns the released dmabufs to the renderer and
   calls `Renderer::trim`: the pane keeps the frame GTK shows and one spare. GTK releases
@@ -911,9 +917,13 @@ Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME s
   second timer, no timer runs until the next render. `KUKKA_LOG=debug` shows each step and
   what GTK holds at that time (see "Debug log").
 - **Textures.** Preferred: the renderer's dmabuf target, wrapped in a `GdkDmabufTexture`
-  (AB24, LINEAR, premultiplied) whose release callback returns the buffer through a queue
-  drained before the next render or trim; the pane sits in `GtkGraphicsOffload`. Fallback
-  (`KUKKA_RENDER=offscreen`, or the driver cannot export, for example lavapipe without
+  (XB24 for opaque panes with premultiplied AB24 fallback, LINEAR) whose release callback returns the buffer
+  through a queue drained before the next render or trim. The pane sits in a
+  `GtkGraphicsOffload` widget with offload disabled by default (opt in with
+  `KUKKA_GRAPHICS_OFFLOAD=1`), because GTK 4.24's Wayland subsurface path overwrites
+  `has_pending_subsurface_commits` across split panes and leaks `wl_surface.frame` callbacks
+  on bufferless subsurfaces (GTK #6993); `GdkDmabufTexture` still composites zero-copy in GSK.
+  Fallback (`KUKKA_RENDER=offscreen`, or the driver cannot export, for example lavapipe without
   `/dev/udmabuf`): offscreen render + `read_pixels` into a `GdkMemoryTexture`. `KUKKA_LOG=warn`
   shows the reason, `KUKKA_LOG=debug` shows the export path (see "Debug log").
 - **Size and scale.** Device pixels = allocation x `GdkSurface::scale()` (fractional,
