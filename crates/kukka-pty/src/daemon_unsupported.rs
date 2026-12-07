@@ -74,6 +74,10 @@ impl Daemon {
         (0, 0)
     }
 
+    pub fn can_upgrade(&self) -> bool {
+        false
+    }
+
     pub fn upgrade(&self, _dir: &Path, _program: &Path) -> io::Result<Upgrade> {
         unsupported()
     }

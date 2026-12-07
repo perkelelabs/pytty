@@ -16,6 +16,7 @@ path = "src/main.rs"
 clap = { version = "4.6.7", features = ["derive", "env"] }
 kukka-core = { version = "0.1.0", path = "../kukka-core" }
 kukka-ipc = { version = "0.1.0", path = "../kukka-ipc" }
+kukka-pty = { version = "0.1.0", path = "../kukka-pty" }
 kukka-render = { version = "0.1.0", path = "../kukka-render" }
 kukka-text = { version = "0.1.0", path = "../kukka-text" }
 kukka-version = { version = "0.1.0", path = "../kukka-version" }

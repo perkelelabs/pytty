@@ -1715,6 +1715,7 @@ dependencies = [
  "clap",
  "kukka-core",
  "kukka-ipc",
+ "kukka-pty",
  "kukka-render",
  "kukka-text",
  "kukka-version",

@@ -1134,6 +1134,10 @@ if let Some(program) = Workspace::find_process_daemon() {
   (`Action::QuitAndEndPrograms`) quits and ends them all, and asks about every busy pane;
   `end_programs_on_quit()` makes the next quit do that without asking (scripted test runs).
 - `session.daemon_session()` tells whether a pane's program would be left running.
+- `restore_on_launch()` first asks the daemon to replace itself with the daemon file of
+  this build (`Daemon::upgrade`, ADR 0023), before the first attach, and logs the result:
+  `current`, replaced (same pid, connected again), or why not (an older daemon, another
+  client).
 
 ### Command and environment restore
 

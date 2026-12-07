@@ -1808,7 +1808,7 @@ What then happens to a pane's program:
 | Quit (`quit`), the close button of the last window | keeps running in its scope; the next launch attaches to it |
 | `quit_and_end_programs`, closing its pane or tab, Close Window, the close button of a window that is not the last | is hung up |
 | The app crashes or is killed, its unit is stopped | keeps running; the next launch shows it |
-| The app is updated (package or Flatpak) | keeps running under the old daemon, which serves the new app while the protocol's major version is the same. `just linux flatpak-check` (also the last step of `just install`) shows the commit of the daemon of the Flatpak below the installed commit |
+| The app is updated (package or Flatpak) | keeps running. The next launch of the app asks the daemon to replace itself with the daemon file of the new build (ADR 0023); the daemon keeps its process id, its scope and its programs. A daemon older than protocol 1.7 cannot, and serves the new app until its last program ends (the log and `kukka doctor` say so). `just linux flatpak-check` (also the last step of `just install`) shows the commit of the daemon of the Flatpak below the installed commit |
 | Logout | keeps running if the user's systemd manager does: with `loginctl enable-linger`, or while another session of the user is open. Otherwise the manager stops after the last session ends and takes every scope with it, the shells too |
 | Host without systemd | daemon and programs stay in the session they started in; logout does to them what it does to any background process (`KillUserProcesses`) |
 
@@ -1824,7 +1824,7 @@ manager and, where one answers, the scope it lands in
 daemon end to end without systemd (`crates/kukka-ptyd/tests`, in the container).
 `docker/flatpak-test.sh` runs the installed Flatpak twice: the second launch must show the
 first one's shell. The replacement of the daemon is tested with a copy of the daemon
-binary as the new build (`crates/kukka-ptyd/tests/daemon.rs`). Not tested: the scopes under a real user manager, and a logout.
+binary as the new build (`crates/kukka-ptyd/tests/daemon.rs` and `upgrade.rs`). Not tested: the scopes under a real user manager, and a logout.
 
 Build notes: Flathub's `rust-stable` extension (rustc 1.98.0) ships no musl standard
 library, so the manifest adds the matching official `rust-std` musl archive (sha256-pinned,

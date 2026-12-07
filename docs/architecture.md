@@ -185,7 +185,8 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
   the children, the lock and the scope stay; a client that connects meanwhile waits in
   the queue of the socket. On success the connection closes at the `exec` and the app
   connects again; on a failure the daemon goes on as before and answers with the reason.
-  Linux only for now: the macOS daemon refuses the request.
+  Linux only for now: the macOS daemon refuses the request. `kukka doctor` shows the
+  daemon's pid, its protocol version and (Linux) its file.
 - **Environment.** A program gets the environment of the app that asked for it, sent with
   the request, not the daemon's (which may be days older). Its login shell is that
   environment's `SHELL`.

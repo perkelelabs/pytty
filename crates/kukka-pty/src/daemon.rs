@@ -187,6 +187,11 @@ impl Daemon {
         self.0.agent_version()
     }
 
+    /// The daemon knows [`Daemon::upgrade`]: it is not older than that request.
+    pub fn can_upgrade(&self) -> bool {
+        self.0.can_upgrade()
+    }
+
     /// Ask the daemon of the state directory `dir` to replace itself with `program`, the
     /// daemon of this build, and keep its sessions (ADR 0023). It does so only while this
     /// is its one client and no session is attached. Call it before the first attach. An
