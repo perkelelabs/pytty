@@ -411,18 +411,15 @@ section! {
 
 impl HotkeyPosition {
     /// The height and the width of the hotkey window at this position when `[hotkey]` sets
-    /// neither: at the top and bottom 40 % high and as wide as the screen, at the left and
-    /// right the reverse, in the centre 40 % both ways.
+    /// neither: 80 % of the screen both ways, and the whole screen at `fullscreen`.
     pub fn default_size(self) -> (PercentOrCount, PercentOrCount) {
-        let (height, width) = match self {
-            Self::Top | Self::Bottom => (40, 100),
-            Self::Left | Self::Right => (100, 40),
-            Self::Center => (40, 40),
-            Self::Fullscreen => (100, 100),
+        let share = match self {
+            Self::Fullscreen => 100,
+            _ => 80,
         };
         (
-            PercentOrCount::Percent(height),
-            PercentOrCount::Percent(width),
+            PercentOrCount::Percent(share),
+            PercentOrCount::Percent(share),
         )
     }
 }

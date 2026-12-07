@@ -213,7 +213,7 @@ private struct NumberRow<Label: View>: View {
 /// `PERCENT_OR_COUNT` (`hotkey.height`, `hotkey.width`): a number and a unit, "%" or the
 /// option's unit ("rows", "columns"). A percentage is written as a TOML string (`"40%"`,
 /// 10 to 100), a count as a bare integer (1 to 1000). A row that is not set shows the
-/// default, which follows Position; Reset writes the empty value.
+/// default of the core (80 %, 100 % at Full Screen); Reset writes the empty value.
 private struct ExtentRow<Label: View>: View {
     let model: SettingsModel
     let option: ConfigOption
@@ -221,7 +221,7 @@ private struct ExtentRow<Label: View>: View {
 
     /// What the row shows: the value, or the default when it is not set.
     private var shown: Extent {
-        Extent(literal: option.effective) ?? Extent(number: 40, isPercent: true)
+        Extent(literal: option.effective) ?? Extent(number: 80, isPercent: true)
     }
 
     var body: some View {

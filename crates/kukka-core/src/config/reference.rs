@@ -8,14 +8,8 @@ use super::{Config, color_schemes};
 /// Defaults that differ per platform or follow another option, as the reference states them.
 const PLATFORM_DEFAULTS: &[(&str, &str)] = &[
     ("font.size", "`13` on macOS, `11` on Windows and Linux"),
-    (
-        "hotkey.height",
-        "by `position`: `\"40%\"` at the top, bottom and center, `\"100%\"` at the left and right",
-    ),
-    (
-        "hotkey.width",
-        "by `position`: `\"100%\"` at the top and bottom, `\"40%\"` at the left, right and center",
-    ),
+    ("hotkey.height", "`\"80%\"`; `\"100%\"` at `fullscreen`"),
+    ("hotkey.width", "`\"80%\"`; `\"100%\"` at `fullscreen`"),
 ];
 
 /// Notes under the table of a section: what a platform does not support.

@@ -12,10 +12,10 @@ do reload_config
 gaction app.toggle-quick-terminal
 expect-windows 2
 expect-quick shown shown
-exec /src/docker/quick-frame.sh hotkey-size-gnome wide-screen '74,32 1452x387'
-check-grid wide-grid 160x20
+exec /src/docker/quick-frame.sh hotkey-size-gnome wide-screen '74,32 1452x774'
+check-grid wide-grid 160x42
 in-quick type PS1='$ '; clear; echo "tput=$(tput cols)x$(tput lines)"\n
-in-quick check-text wide-tput tput=160x20
+in-quick check-text wide-tput tput=160x42
 exec /src/docker/quick-frame.sh --shot /src/build/linux/hotkey-size-gnome-wide.png
 # The narrow screen: as wide as the screen.
 exec /src/docker/quick-frame.sh --activate
@@ -25,8 +25,8 @@ gaction app.toggle-quick-terminal
 expect-quick hide hidden
 gaction app.toggle-quick-terminal
 expect-quick narrow-shown shown
-exec /src/docker/quick-frame.sh hotkey-size-gnome narrow-screen '1600,0 1280x320'
-check-grid narrow-grid 140x17
+exec /src/docker/quick-frame.sh hotkey-size-gnome narrow-screen '1600,0 1280x640'
+check-grid narrow-grid 140x34
 exec /src/docker/quick-frame.sh --shot /src/build/linux/hotkey-size-gnome-narrow.png
 # Back on the wide screen, with 20 rows: each position.
 exec /src/docker/quick-frame.sh --pointer 800 500

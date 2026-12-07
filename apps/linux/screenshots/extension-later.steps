@@ -7,7 +7,7 @@ exec /src/docker/quick-frame.sh --pointer 800 500
 do reload_config
 gaction app.toggle-quick-terminal
 expect-windows 2
-exec sleep 0.5; /src/docker/quick-frame.sh extension-later gnome-places '*,* 1600x400'
+exec sleep 0.5; /src/docker/quick-frame.sh extension-later gnome-places '*,* 1280x800'
 exec gnome-extensions enable terminal-extensions@kukka.dev
-exec /src/docker/quick-frame.sh extension-later extension-places '0,613 1600x387'
+exec /src/docker/quick-frame.sh extension-later extension-places '160,226 1280x774'
 exec /src/docker/quick-frame.sh --shell-log extension-later

@@ -1315,7 +1315,7 @@ mod tests {
             title: "Height",
             help: String::new(),
             kind: OptionKind::PercentOrCount { unit: "rows" },
-            default: "40%".into(),
+            default: "80%".into(),
             value,
         };
         assert_eq!(
@@ -1324,7 +1324,7 @@ mod tests {
         );
         assert_eq!(extent_shown(&option(30.into())), ("30".into(), 1));
         assert_eq!(extent_shown(&option("60%".into())), ("60".into(), 0));
-        assert_eq!(default_hint(&option(ConfigValue::Unset)), "Default: 40%");
+        assert_eq!(default_hint(&option(ConfigValue::Unset)), "Default: 80%");
         assert_eq!(extent_units(&option(ConfigValue::Unset)), ["%", "rows"]);
         let kind = OptionKind::PercentOrCount { unit: "rows" };
         let parse = |number, unit| parse_text(kind, &extent_text(number, unit), &NONE);

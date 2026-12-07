@@ -163,3 +163,8 @@ ext-install:
 [linux]
 ext-uninstall *uuid:
     scripts/gnome-extension-uninstall.sh "$@"
+
+# Check the frame rules of the GNOME Shell extension against the tables of the core tests (gjs)
+[linux]
+ext-test:
+    gjs -m apps/linux/gnome-shell-extension/test-frame.js

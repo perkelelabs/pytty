@@ -15,7 +15,7 @@ exec sleep 0.5; /src/docker/quick-frame.sh --activate
 expect-quick shown shown
 # kukka has no slide of its own on GNOME, also with the default 150 ms.
 quick-slide no-slide none
-exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome top '*,* 1600x400'
+exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome top '*,* 1280x800'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-gnome-top.png
 do preferences
 prefs hotkey
@@ -29,19 +29,19 @@ prefs-shows focus-works Hide on focus loss != No effect
 prefs-combo position-value Position=[Top]|Bottom|Left|Right|Center|Full Screen
 shot notes
 prefs-choose Position=Left
-exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome left '*,* 640x968'
+exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome left '*,* 1280x800'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-gnome-left.png
 prefs-choose Position=Center
-exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome center '*,* 640x400'
+exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome center '*,* 1280x800'
 prefs-choose Position=Full Screen
 exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome fullscreen '0,0 1600x1000 fullscreen'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-gnome-fullscreen.png
 prefs-choose Position=Bottom
-exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome bottom '*,* 1600x400'
+exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome bottom '*,* 1280x800'
 # The file changes too: a height of 50 %.
 exec sed -i 's/^hide_on_focus_loss.*/&\nheight = "50%"/' ~/.config/kukka/config.toml
 do reload_config
-exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome size '*,* 1600x500'
+exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome size '*,* 1280x500'
 # Hidden and shown again: a new window for GNOME, the same size.
 prefs-close
 exec /src/docker/quick-frame.sh --activate
@@ -50,7 +50,7 @@ gaction app.toggle-quick-terminal
 expect-quick hide hidden
 gaction app.toggle-quick-terminal
 expect-quick show-again visible
-exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome again-size '*,* 1600x500'
+exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome again-size '*,* 1280x500'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-gnome-again.png
 # GNOME opens a new window on the screen with the pointer: kukka sizes it for that screen.
 exec /src/docker/quick-frame.sh --pointer 2200 400; sleep 0.5; /src/docker/quick-frame.sh --activate
@@ -59,5 +59,5 @@ gaction app.toggle-quick-terminal
 expect-quick hide-again hidden
 gaction app.toggle-quick-terminal
 expect-quick show-second visible
-exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome second-screen '1600,* 1280x400'
+exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome second-screen '1[6-8][0-9][0-9],* 1024x400'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-gnome-second.png

@@ -970,15 +970,17 @@ fn problems_of_items_after_a_skipped_item_point_at_their_own_lines() {
     assert_eq!(at("triggers.1.regex"), Some(7));
 }
 
-/// Not set, the height and the width are the default of the position, for each frontend.
+/// Not set, the height and the width are 80 % at each position but `fullscreen`, which
+/// fills the screen, for each frontend.
 #[test]
-fn hotkey_size_defaults_follow_the_position() {
+fn hotkey_size_defaults_are_eighty_percent() {
     for (position, height, width) in [
-        ("top", "40%", "100%"),
-        ("bottom", "40%", "100%"),
-        ("left", "100%", "40%"),
-        ("right", "100%", "40%"),
-        ("center", "40%", "40%"),
+        ("top", "80%", "80%"),
+        ("bottom", "80%", "80%"),
+        ("left", "80%", "80%"),
+        ("right", "80%", "80%"),
+        ("center", "80%", "80%"),
+        ("fullscreen", "100%", "100%"),
     ] {
         let config = Config::from_toml(&format!("[hotkey]\nposition = \"{position}\"\n")).unwrap();
         let option = |key| config.option(key).unwrap();
@@ -992,5 +994,5 @@ fn hotkey_size_defaults_follow_the_position() {
     }
     let set = Config::from_toml("[hotkey]\nposition = \"left\"\nwidth = 120\n").unwrap();
     assert_eq!(set.hotkey.width_in_effect(), PercentOrCount::Count(120));
-    assert_eq!(set.hotkey.height_in_effect(), PercentOrCount::Percent(100));
+    assert_eq!(set.hotkey.height_in_effect(), PercentOrCount::Percent(80));
 }

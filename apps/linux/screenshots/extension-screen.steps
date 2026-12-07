@@ -20,7 +20,7 @@ gaction app.toggle-quick-terminal
 expect-windows 2
 expect-quick off-first-shown shown
 exec /src/docker/quick-frame.sh --frames extension-screen off-first 0 '*animated=no'
-exec /src/docker/quick-frame.sh extension-screen off-first-frame '0,32 *'
+exec /src/docker/quick-frame.sh extension-screen off-first-frame '160,32 *'
 gaction app.toggle-quick-terminal
 expect-quick off-hidden hidden
 exec /src/docker/quick-frame.sh --pointer 2300 500
@@ -42,11 +42,11 @@ exec /src/docker/quick-frame.sh --pointer 2300 500
 gaction app.toggle-quick-terminal
 expect-quick on-again-shown shown
 exec /src/docker/quick-frame.sh --frames extension-screen on-again 0 '*animated=yes'
-exec /src/docker/quick-frame.sh extension-screen on-again-frame '0,32 *'
+exec /src/docker/quick-frame.sh extension-screen on-again-frame '160,32 *'
 gaction app.toggle-quick-terminal
 expect-quick on-again-hidden hidden
-# Right, next to screen 1.
-exec sed -i 's/^screen = .*/&\nposition = "right"/' ~/.config/kukka/config.toml
+# Right, next to screen 1, as high as screen 0: higher than screen 1 (see below).
+exec sed -i 's/^screen = .*/&\nposition = "right"\nheight = "100%"\nwidth = "40%"/' ~/.config/kukka/config.toml
 do reload_config
 gaction app.toggle-quick-terminal
 expect-quick right-shown shown
@@ -69,7 +69,7 @@ exec /src/docker/quick-frame.sh --frames extension-screen full-on 0 '*animated=y
 exec /src/docker/quick-frame.sh extension-screen full-on-frame '0,0 1600x1000 fullscreen'
 gaction app.toggle-quick-terminal
 expect-quick full-on-hidden hidden
-exec sed -i '/^position = /d' ~/.config/kukka/config.toml
+exec sed -i '/^position = /d; /^height = /d; /^width = /d' ~/.config/kukka/config.toml
 # Screen with the focused window: the main window on screen 1 has the focus, the pointer is
 # on screen 0. Then the reverse. 150, then Off. After full screen the window opens with its
 # size from before (640x968, Right on screen 0), which is higher than screen 1: the extension

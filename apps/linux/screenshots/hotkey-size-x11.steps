@@ -16,7 +16,7 @@ config-problem old-key unknown setting `size` in [hotkey]
 exec xdotool key ctrl+grave
 expect-windows 2
 expect-quick old-key-shown shown
-exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 old-key-defaults '0,0 1600x400*'
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 old-key-defaults '160,0 1280x800*'
 exec xdotool key ctrl+grave
 expect-quick old-key-hidden hidden
 exec printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\nheight = 20\nwidth = 100\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
@@ -65,18 +65,18 @@ prefs-choose Width=columns
 prefs-text Width = 80
 exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 height-percent '429,0 742x300*'
 check-grid height-percent-grid 80x15
-# Reset: the default of the position, with no reset button.
+# Reset: the default, 80 % both ways, with no reset button.
 prefs-click Height > Reset to the Default
 prefs-click Width > Reset to the Default
-exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 reset '0,0 1600x400*'
-prefs-value height-default Height = 40
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 reset '160,0 1280x800*'
+prefs-value height-default Height = 80
 prefs-shows height-default-unit Height = %
-prefs-value width-default Width = 100
+prefs-value width-default Width = 80
 prefs-shows height-no-reset Height != Reset to the Default
 prefs-choose Position=Left
-prefs-value left-height-default Height = 100
-prefs-value left-width-default Width = 40
-exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 left-default '0,0 640x1000*'
+prefs-value left-height-default Height = 80
+prefs-value left-width-default Width = 80
+exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 left-default '0,100 1280x800*'
 shot prefs-left
 prefs-choose Position=Top
 prefs-text Height = 20

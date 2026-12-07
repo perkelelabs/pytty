@@ -1511,8 +1511,8 @@ and placement, with different support on each desktop.
    show on such a monitor the size is right one round trip after the window maps. Preset
    `hotkey-size-scale`: the logical and the physical layout at scale 2.
    `frame.js` is a copy for the extension, also of the core's `fit` and `centred`
-   (`kukka_core::window_placement`) for the terminal windows: `gjs -m
-   apps/linux/gnome-shell-extension/test-frame.js` checks it against
+   (`kukka_core::window_placement`) for the terminal windows: `just linux ext-test` (gjs,
+   `apps/linux/gnome-shell-extension/test-frame.js`) checks it against
    `crates/kukka-core/src/hotkey_frame/cases.json` and
    `crates/kukka-core/src/window_placement/cases.json`, the tables of the core tests. The macOS
    frontend (`HotkeyGeometry`) still has the rule of one share in Swift: it does not read
@@ -1620,7 +1620,7 @@ and placement, with different support on each desktop.
    presets of the terminal windows (`window-place-*`, below) on the new release too.
 
    **Tests**: unit tests (decision, notes, row states, `a{sv}`, the versions of both
-   sides, the frame table); `test-frame.js` with gjs; presets on headless GNOME Shell 50
+   sides, the frame table); `just linux ext-test` with gjs; presets on headless GNOME Shell 50
    (`extension-gnome` with `KUKKA_GNOME_EXTENSION=on`, `extension-later` with `off`,
    `extension-install`, `extension-rows` with `on` (the Appearance page with the row in
    each state, the row of the Hotkey Window page that leads there, the note of Restored

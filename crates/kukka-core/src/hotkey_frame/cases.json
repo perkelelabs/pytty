@@ -1,11 +1,11 @@
 {
   "about": "Frames of the hotkey window for [hotkey] position, height and width. The core tests (hotkey_frame.rs) and the GNOME Shell extension test (apps/linux/gnome-shell-extension/test-frame.js) read this table, so both give the same frames. work: the part of the screen without panels and docks; screen: the whole screen; frame: [x, y, width, height]. height and width: {\"share\": s}, a share of the work area (above 0, at most 1), or {\"pixels\": p}, a size in the units of the frame (kukka turns rows and columns into pixels first). A height or width is never more than the work area. A window that is smaller than the work area along its edge is at the centre of that edge (top and bottom: horizontally; left and right: vertically); center is at the centre both ways; fullscreen is the screen. Sizes and the offsets from the work area are rounded half away from zero; an offset is never negative, so the rule is the same in every language. defaults: the height and the width of each position when [hotkey] sets neither.",
   "defaults": {
-    "top": {"height": {"share": 0.4}, "width": {"share": 1}},
-    "bottom": {"height": {"share": 0.4}, "width": {"share": 1}},
-    "left": {"height": {"share": 1}, "width": {"share": 0.4}},
-    "right": {"height": {"share": 1}, "width": {"share": 0.4}},
-    "center": {"height": {"share": 0.4}, "width": {"share": 0.4}},
+    "top": {"height": {"share": 0.8}, "width": {"share": 0.8}},
+    "bottom": {"height": {"share": 0.8}, "width": {"share": 0.8}},
+    "left": {"height": {"share": 0.8}, "width": {"share": 0.8}},
+    "right": {"height": {"share": 0.8}, "width": {"share": 0.8}},
+    "center": {"height": {"share": 0.8}, "width": {"share": 0.8}},
     "fullscreen": {"height": {"share": 1}, "width": {"share": 1}}
   },
   "cases": [
@@ -20,6 +20,11 @@
     {"position": "left", "height": {"share": 1}, "width": {"share": 0.4}, "work": [1920, 32, 1600, 968], "screen": [1920, 0, 1600, 1000], "frame": [1920, 32, 640, 968]},
     {"position": "right", "height": {"share": 1}, "width": {"share": 0.4}, "work": [1920, 32, 1600, 968], "screen": [1920, 0, 1600, 1000], "frame": [2880, 32, 640, 968]},
     {"position": "center", "height": {"share": 0.4}, "width": {"share": 0.4}, "work": [1920, 32, 1600, 968], "screen": [1920, 0, 1600, 1000], "frame": [2400, 323, 640, 387]},
+    {"position": "top", "height": {"share": 0.8}, "width": {"share": 0.8}, "work": [1920, 32, 1600, 968], "screen": [1920, 0, 1600, 1000], "frame": [2080, 32, 1280, 774]},
+    {"position": "bottom", "height": {"share": 0.8}, "width": {"share": 0.8}, "work": [1920, 32, 1600, 968], "screen": [1920, 0, 1600, 1000], "frame": [2080, 226, 1280, 774]},
+    {"position": "left", "height": {"share": 0.8}, "width": {"share": 0.8}, "work": [1920, 32, 1600, 968], "screen": [1920, 0, 1600, 1000], "frame": [1920, 129, 1280, 774]},
+    {"position": "right", "height": {"share": 0.8}, "width": {"share": 0.8}, "work": [1920, 32, 1600, 968], "screen": [1920, 0, 1600, 1000], "frame": [2240, 129, 1280, 774]},
+    {"position": "center", "height": {"share": 0.8}, "width": {"share": 0.8}, "work": [1920, 32, 1600, 968], "screen": [1920, 0, 1600, 1000], "frame": [2080, 129, 1280, 774]},
     {"position": "bottom", "height": {"share": 1}, "width": {"share": 1}, "work": [1920, 32, 1600, 968], "screen": [1920, 0, 1600, 1000], "frame": [1920, 32, 1600, 968]},
     {"position": "top", "height": {"share": 0.1}, "width": {"share": 1}, "work": [0, 0, 1000, 1000], "screen": [0, 0, 1000, 1000], "frame": [0, 0, 1000, 100]},
     {"position": "center", "height": {"share": 0.45}, "width": {"share": 0.45}, "work": [0, 0, 1001, 1001], "screen": [0, 0, 1001, 1001], "frame": [276, 276, 450, 450]},

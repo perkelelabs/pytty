@@ -535,14 +535,12 @@ Height and Width are each a share of the screen in percent, or a number of rows 
 or columns (Width): select the unit next to the number. A width in columns keeps the length
 of a line the same on each screen; on a screen that is too narrow for it, the window is as
 wide as the screen. A window that is narrower than the screen is at the centre of its edge.
-When you do not set them (the reset arrow on Linux, an empty field on Windows), they follow
-the position: at the top and bottom 40 % high and as wide as the screen, at the left and
-right as high as the screen and 40 % wide, in the centre 40 % in both directions. The number
-is the size of the whole window: with timestamps on, the times take 10 of the columns, and
-on Linux a second tab adds the tab bar, which takes rows from the terminal. In the config
-file the keys are `height` and `width` under `[hotkey]`: `height = "40%"` or `height = 30`,
-`width = "100%"` or `width = 160`. macOS does not use them yet: there the window has the
-size of its position.
+When you do not set them (the reset arrow on Linux, Reset on macOS, an empty field on
+Windows), the window is 80 % of the screen in both directions; at Full Screen it fills the
+screen. The number is the size of the whole window: with timestamps on, the times take 10
+of the columns, and on Linux a second tab adds the tab bar, which takes rows from the
+terminal. In the config file the keys are `height` and `width` under `[hotkey]`:
+`height = "50%"` or `height = 30`, `width = "80%"` or `width = 160`.
 
 To keep timestamps out of the hotkey window while the other windows show them, make a
 profile on the Profiles page, set its Timestamps to off, and select that profile in Hotkey
