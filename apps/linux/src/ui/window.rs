@@ -2309,6 +2309,7 @@ mod tests {
             state,
             frame: Some(frame(width, 670.0)),
             screen: screen.cloned(),
+            ..WindowPlace::default()
         }
     }
 

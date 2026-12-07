@@ -1315,8 +1315,9 @@ and placement, with different support on each desktop.
    | Signal `HotkeyChanged` | kukka to extension | the same `a{sv}`, when it changes; kukka sends it once when it serves the object |
    | Method `GetWindows` | extension to kukka | `(u aa{sv})`: the serial of the list, and for each terminal window `window` (`s`, its GTK window object path) and, while it waits for a place, `target` (`a{sv}`, below) |
    | Signal `WindowsChanged` | kukka to extension | `u`, the new serial: a target came, changed or went |
+   | Signal `Restarting` | kukka to extension | none: kukka restarts (an update), its windows close and the new kukka opens them again. The extension (`VERSION` 5) keeps each workspace with a terminal window for 10 s (`Main.wm.keepWorkspaceAlive`), so that GNOME does not remove a workspace that is empty for a moment |
    | Method `Applied` | extension to kukka | `u`: the serial of the list that the extension has now |
-   | Method `WindowFrame` | extension to kukka | `a{sv}`: `window` (`s`), `screen` (`s`, a connector), `state` (`s`: `normal`, `maximized`, `fullscreen`, or `other` for a window that GNOME tiled), with `normal` also `x`, `y`, `width`, `height` (`d`, logical pixels from the corner of the screen), and `placed` (`b`: the confirmation of a target) |
+   | Method `WindowFrame` | extension to kukka | `a{sv}`: `window` (`s`), `screen` (`s`, a connector), `state` (`s`: `normal`, `maximized`, `fullscreen`, or `other` for a window that GNOME tiled), with `normal` also `x`, `y`, `width`, `height` (`d`, logical pixels from the corner of the screen), `placed` (`b`: the confirmation of a target), and from `VERSION` 5 `workspace` (`u`, the index; absent on all workspaces), `all_workspaces` and `minimized` (`b`) |
 
    A `target` has `state` (`normal`, `maximized` or `fullscreen`), and `screen` (a
    connector of the last `Screens`; absent: the screen with the pointer), `x` and `y`
@@ -1325,7 +1326,11 @@ and placement, with different support on each desktop.
    there), `width` and `height` (logical pixels; absent: the size that the window has).
    The extension does not read the frame of a target that is not `normal`; a full screen
    target at the opening has only `state`, as kukka asks GTK for full screen on its
-   monitor.
+   monitor. A target of a window that has not shown can also have `workspace` (`u`, an
+   index), `all_workspaces` and `minimized` (`b`, sent only when true), and a restored
+   window has `order` (`u`, its place in the session file, which kukka writes in the order
+   of the last focus) and `focus` (`b`, the window that had the focus last). An extension
+   older than `VERSION` 5 ignores these keys (ADR 0026).
 
    The extension watches the name (never with auto start), reads `Version`, says `Hello`,
    sends `Screens` and reads `GetHotkey` and `GetWindows`. kukka serves the object in
@@ -1491,9 +1496,31 @@ and placement, with different support on each desktop.
    GNOME moved it back (at most 3 times: GNOME 46 moves a window back when GTK takes a
    configure of before the move), and confirms at the latest 500 ms after the target.
 
+   **Workspaces, the minimized state and the order** (`VERSION` 5, ADR 0026; spike S6 of
+   issue #43). At the opening target the extension puts the window on its workspace
+   (`change_workspace_by_index` with the append flag: Mutter adds one workspace at the end
+   when the index is not there), on all workspaces (`stick`), and minimizes it, before the
+   first buffer. A window that is then minimized or on another workspace does not map: the
+   extension places it at its first size as a window that shows, and confirms it with no
+   map. kukka shows a restored window (a target with `order`) with `set_visible`, not
+   `present`, when the extension has `VERSION` 5: the XDG activation of `present` takes
+   GNOME to the workspace of the window, unminimizes it and raises it. At each map of a
+   restored window, less than 2 s after its target, the extension raises it and then the
+   restored windows of its workspace with a larger `order`, so they are in their order;
+   from an idle source of low priority it activates the `focus` window when that window
+   shows on the workspace in use (GNOME 46 gives the focus to the window that mapped last,
+   after the map). A target of a window that shows has none of these keys: kukka does not
+   move a window to another workspace. With `workspaces-only-on-primary` (the GNOME
+   default) a window on another screen is on all workspaces, and the extension reports
+   `all_workspaces` false for it. Preset `window-place-desk` (GNOME 50.6 and 46.0): four
+   windows on two workspaces, one minimized, come back on their workspaces, minimized, in
+   their order and with the focus; with `Restarting` the workspaces stay while the windows
+   close.
+
    **Reports.** The extension sends the `WindowFrame` of a terminal window from an idle
-   source after a change of its position, size or state, never in the handler of the
-   change, and at once at the end of a grab. While a target is in work it sends only the
+   source after a change of its position, size, state, workspace or minimized state, and
+   after a workspace comes, goes or moves (the numbers change), never in the handler of
+   the change, and at once at the end of a grab. While a target is in work it sends only the
    confirmation, and it sends no report that is equal to the last one of that window. At
    `monitors-changed` and `workareas-changed` it holds the reports, reads
    `GetCurrentState` (asynchronous, a timeout of 1 s, asked again at most 3 times: a busy
@@ -1589,8 +1616,10 @@ and placement, with different support on each desktop.
    extension for GNOME Shell, a window comes back where it was, and the hotkey window
    opens at the screen edge.", Install), installed but not loaded ("Log out and log in
    again to start the extension.", Remove), turned off (Turn On), active ("The extension
-   places the windows of kukka.", Remove), older files or an older running extension
-   (Update), a GNOME version that is not in `metadata.json`, or GNOME with all extensions
+   places the windows of kukka.", Remove), older files (Update), an older running
+   extension with the files of this kukka on disk ("The new version of the extension
+   starts at the next login. Log out and log in again.", Remove: Update would write the
+   same files again), a GNOME version that is not in `metadata.json`, or GNOME with all extensions
    turned off (no button), an error of GNOME or of the check (Install). While the hotkey
    window is enabled and the extension is not active, the Hotkey Window page has a row
    "GNOME Shell Extension" ("It puts this window at the screen edge. Find it on the
@@ -2132,6 +2161,10 @@ COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS="3200x2000 1500x900 800
                                              # Shell 46 also with KUKKA_LAYOUT=physical, and
                                              # extension-two (the extension of an older kukka
                                              # next to it; its header says how; not in CI)
+COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1000 scripts/linux.sh screenshot window-place-desk
+                                             # restored windows on their workspaces,
+                                             # minimized, in their order, with the focus;
+                                             # Restarting keeps the workspaces
 COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot ext-uninstall
                                              # just ext-uninstall: the UUID out of the two
                                              # lists, the directory gone, the shell turns the
@@ -2377,7 +2410,8 @@ focused pane's texture as PNG), `expect-windows <n>`,
 open|closed` (the Insert Path popup at the cursor with the focus, or closed with the focus
 in the pane), `expect-insert-path <what> = <text>` (what the popup shows),
 `close-window` (the close button; saves the final screenshot first), `close-all` (every
-window asked to close at once, as the GNOME dock's "Quit" does), `window-state
+window asked to close at once, as the GNOME dock's "Quit" does), `extension-restarting`
+(the signal `Restarting` to the GNOME Shell extension), `window-state
 maximize|unmaximize|fullscreen|unfullscreen`, `check-window` / `check-text` /
 `check-size` / `check-grid` (print `<name>-check <what>: ok|FAIL`), `shot <name>`,
 `keep-programs` (quitting leaves the programs running in the pty daemon; without it a

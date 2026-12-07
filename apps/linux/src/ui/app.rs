@@ -793,10 +793,17 @@ impl KukkaApplication {
         debug::install(self, &win);
         // With the GNOME Shell extension the window shows when the extension has its target,
         // and the core ignores its reports until the extension confirms it.
-        let target = opening.map(|opening| gnome_extension::target_of(&opening, true));
-        if target.is_some_and(|target| gnome_extension::hold(&win, target)) {
-            with_ws(|ws| ws.wait_for_target(id));
-        } else {
+        let target = opening
+            .is_some()
+            .then(|| with_ws(|ws| ws.wait_for_target(id)))
+            .flatten();
+        let held = target.as_ref().is_some_and(|target| {
+            gnome_extension::hold(&win, gnome_extension::target_of(target, true))
+        });
+        if !held {
+            if target.is_some() {
+                with_ws(|ws| ws.cancel_window_target(id));
+            }
             win.present();
         }
     }

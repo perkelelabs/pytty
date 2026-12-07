@@ -48,7 +48,7 @@ use crate::session::{Cwd, Error, Event, MouseOutcome, PasteOutcome, Result, Sess
 use crate::shell_quote::QuotedPaste;
 use crate::shortcuts::{self, ShortcutInfo};
 use crate::status::AttentionGroup;
-use crate::window_placement::{PlaceReport, WindowPlace, WindowPlaces, WindowScreen};
+use crate::window_placement::{PlaceReport, WindowPlace, WindowPlaces, WindowScreen, WindowTarget};
 
 /// What a notification is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -423,6 +423,9 @@ struct Window {
     layout: WindowLayout,
     font_size: f32,
     focused: bool,
+    /// When it last got the focus ([`Workspace::set_window_focused`]); 0: never. A save
+    /// writes the windows in this order.
+    focused_at: u64,
     /// Where it belongs and where it was, for restoring, and the target it waits for.
     places: WindowPlaces,
     /// Panes that type together ([`Workspace::set_broadcast`]).
@@ -438,6 +441,7 @@ impl Window {
             layout,
             font_size,
             focused: false,
+            focused_at: 0,
             places: WindowPlaces::default(),
             broadcast: None,
         }
@@ -532,6 +536,8 @@ pub struct Workspace {
     processes: processes::Processes,
     /// The connected screens ([`Workspace::set_screens`]).
     screens: Vec<WindowScreen>,
+    /// The last value of `Window::focused_at`.
+    focus_count: u64,
     /// Debounced background writer that keeps `session.toml` current while running.
     checkpoint: restore::Checkpointer,
     /// Set whenever saved session state changes; drained once at the end of `poll_events`
@@ -609,6 +615,7 @@ impl Workspace {
             watch_failure: None,
             quick_exit: ended::QUICK_EXIT,
             screens: Vec::new(),
+            focus_count: 0,
             checkpoint: restore::Checkpointer::default(),
             checkpoint_dirty: false,
             undo: undo::UndoClose::default(),
@@ -1278,13 +1285,17 @@ impl Workspace {
     /// when it is there), a window that opens gets its opening on these screens, and every
     /// other target is cancelled. A frontend that no extension places windows for ignores
     /// the targets.
-    pub fn set_screens(&mut self, screens: Vec<WindowScreen>) -> Vec<(WindowId, WindowPlace)> {
+    pub fn set_screens(&mut self, screens: Vec<WindowScreen>) -> Vec<(WindowId, WindowTarget)> {
         self.screens = screens;
         let hotkey = self.hotkey_window;
         self.windows
             .iter_mut()
             .filter(|w| Some(w.id) != hotkey)
-            .filter_map(|w| Some((w.id, w.places.go_home(&self.screens)?.clone())))
+            .filter_map(|w| {
+                let place = w.places.go_home(&self.screens)?.clone();
+                let stack = w.places.stack();
+                Some((w.id, WindowTarget { place, stack }))
+            })
             .collect()
     }
 
@@ -1309,10 +1320,14 @@ impl Workspace {
     /// As [`Workspace::window_opening`], and the extension places `window` as it opens: the
     /// window waits for its opening as its target until the extension confirms it,
     /// [`Workspace::cancel_window_target`], or [`Workspace::set_screens`].
-    pub fn wait_for_target(&mut self, window: WindowId) -> Option<WindowPlace> {
+    pub fn wait_for_target(&mut self, window: WindowId) -> Option<WindowTarget> {
         let screens = &self.screens;
         let w = self.windows.iter_mut().find(|w| w.id == window)?;
-        Some(w.places.wait_for_opening(screens))
+        let place = w.places.wait_for_opening(screens);
+        Some(WindowTarget {
+            place,
+            stack: w.places.stack(),
+        })
     }
 
     /// `window` no longer waits for its target: it showed before the extension had it.
@@ -1323,8 +1338,12 @@ impl Workspace {
     }
 
     /// The target that `window` waits for: what the extension has to do with it.
-    pub fn window_target(&self, window: WindowId) -> Option<WindowPlace> {
-        self.window(window)?.places.target().cloned()
+    pub fn window_target(&self, window: WindowId) -> Option<WindowTarget> {
+        let places = &self.window(window)?.places;
+        Some(WindowTarget {
+            place: places.target()?.clone(),
+            stack: places.stack(),
+        })
     }
 
     /// File a change of `window`: into its home place or its temporary place, or nowhere
@@ -1513,10 +1532,17 @@ impl Workspace {
     /// Tell the workspace whether a window has keyboard focus (forwarded to its focused
     /// pane, which reports it to programs and draws a hollow cursor when unfocused).
     pub fn set_window_focused(&mut self, window: WindowId, focused: bool) {
+        let last = self.focus_count;
         let Some(w) = self.window_mut(window) else {
             return;
         };
         w.focused = focused;
+        // The save writes the windows in the order of their focus.
+        if focused && (w.focused_at == 0 || w.focused_at != last) {
+            w.focused_at = last + 1;
+            self.focus_count = last + 1;
+            self.mark_checkpoint_dirty();
+        }
         if let Some(pane) = self.focused_pane(window) {
             self.with_session(pane, |s| s.focus(focused));
             if focused {

@@ -1,0 +1,11 @@
+# Before the relaunch of window-place-desk: the windows of the first run closed, and the
+# workspaces of the windows are still there (Restarting), with the session file in the
+# order of the focus and with the workspace and the minimized state.
+q=/src/docker/quick-frame.sh
+$q --check window-place-desk-restart workspaces 'kukkaWorkspaces()' 3
+f=~/.local/state/kukka/session.toml
+keys=$(grep -E '^(workspace|minimized|all_workspaces) = ' "$f" | tr '\n' ' ')
+[[ "$keys" == "workspace = 0 workspace = 1 workspace = 0 minimized = true workspace = 0 " ]] &&
+    echo "window-place-desk-restart-check file: ok" ||
+    echo "window-place-desk-restart-check file: FAIL ($keys)"
+cp "$f" /tmp/window-place-desk.session

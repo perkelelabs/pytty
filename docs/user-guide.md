@@ -840,6 +840,11 @@ The size and the place of a window:
   centre of the display under the pointer, each next one a step lower and to the right,
   and that display is its home. A window is never larger than the free area of its
   display, and a window that kukka makes smaller to fit keeps its larger home size.
+- With the extension, a window also comes back on its workspace, minimized if it was
+  minimized, and the windows of a workspace come back in the order of their last focus:
+  the window that you used last is on top and gets the focus again. A workspace that is not there any
+  more (after a logout) is a new one at the end. The extension of an older kukka gives the
+  places only.
 - While kukka runs, a window jumps to its home place when its home display connects, also
   when you put it on another display meanwhile. It also goes back there when another
   display or a panel changes, so what GNOME changes then is not kept. A window that you

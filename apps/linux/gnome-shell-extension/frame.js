@@ -1,6 +1,7 @@
 // The frames of kukka's windows: the same rules as kukka's core
 // (crates/kukka-core/src/hotkey_frame.rs and window_placement.rs). test-frame.js checks both
-// against the tables of the core. autoMaximizes is Mutter's rule, with a table of its own.
+// against the tables of the core. autoMaximizes is Mutter's rule, and the target keys and
+// raiseOrder are rules of windows.js; each has a table of its own in test-frame.js.
 
 /**
  * @param {string} position - top, bottom, left, right, center or fullscreen
@@ -101,4 +102,29 @@ export function centred(size, work, taken) {
         y += CASCADE_STEP;
     }
     return {x, y, width, height};
+}
+
+// The keys of a target of a terminal window (windows.js, docs/linux.md "D-Bus contract 3").
+export const TARGET_KEYS = ['state', 'screen', 'x', 'y', 'width', 'height', 'workspace',
+    'all_workspaces', 'minimized', 'order', 'focus'];
+
+/** Whether two targets are the same: then a new list keeps the work on the target. */
+export function sameTarget(a, b) {
+    return a === b || (!!a && !!b && TARGET_KEYS.every(k => a[k] === b[k]));
+}
+
+/**
+ * The windows to raise when the restored window `shown` shows, from the first: `shown`, then
+ * each restored window that shows on its workspace with a larger order, from the smallest.
+ * Mutter has no call that puts one window just above another, so after the raises the
+ * windows of that workspace are in their order.
+ *
+ * @param {{order: number, workspace: *, shown: boolean}} shown
+ * @param {Array<{order: number, workspace: *, shown: boolean}>} windows - each restored window
+ * @returns {Array<{order: number, workspace: *, shown: boolean}>}
+ */
+export function raiseOrder(shown, windows) {
+    const above = windows.filter(w => w !== shown && w.shown &&
+        w.workspace === shown.workspace && w.order > shown.order);
+    return [shown, ...above.sort((a, b) => a.order - b.order)];
 }

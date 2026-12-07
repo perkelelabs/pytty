@@ -992,8 +992,12 @@ Which windows are saved:
   daemon, not after `end_programs_on_quit()`): its programs run on and come back, and
   `quit` asks only about the ones it ends.
 
-- `session.toml` holds the windows (the home place: normal frame, state and screen; the
-  temporary place; font size, active tab; see "Window places"), their
+- `session.toml` holds the windows in the order of their focus (`set_window_focused`: the
+  window that had the focus last is the last one, windows that never had it come first; a
+  restore opens them in this order, so the stack order comes back on each desktop), each
+  with its home place (normal frame, state and screen, and the workspace, `all_workspaces`
+  and `minimized` where the desktop gives them), the temporary place, font size, active
+  tab (see "Window places"), their
   tabs (title, zoom) and each tab's split tree in pre-order with every pane's directory
   (`working_directory()`), profile, focus, and (when `restore.commands` is on) its saved
   command, executable fallback, and non-ephemeral environment diff (see "Command and
@@ -1013,7 +1017,8 @@ Which windows are saved:
 
 Where kukka can place its windows (GNOME on Wayland with kukka's GNOME Shell extension), a
 terminal window has two saved places, each a `window_placement::WindowPlace` (a screen or
-none, the frame of the normal state, a state): its home place, where it belongs, and its
+none, the frame of the normal state, a state; and from the extension the index of its
+`workspace`, `all_workspaces` and `minimized`, which are absent elsewhere): its home place, where it belongs, and its
 temporary place, where it was while its home screen was not connected. With a screen
 (`WindowScreen`: connector, EDID vendor, product and serial, origin and size in the
 arrangement in logical pixels, scale), the position of the frame is from the top left
@@ -1027,20 +1032,23 @@ workspace keeps the places, the connected screens and the targets. No C ABI func
 // the connected screens: from the extension after its greeting, after each change of the
 // monitors and after each change of a work area, also when the list is the same; without
 // it, the toolkit's monitors. Returns each window that waits for a target, with it.
-let targets: Vec<(WindowId, WindowPlace)> = ws.set_screens(screens);
+let targets: Vec<(WindowId, WindowTarget)> = ws.set_screens(screens);
 // at launch, before the windows open: when the extension was not there in the run before,
 // and at each launch on a desktop where no extension can place windows
 ws.forget_screens();
 // a window opens: where (size and state; screen and position for the extension)
 let place = ws.window_opening(window).unwrap();
 // ... or the extension places it: the same place, and the window waits for it as its target
-let place = ws.wait_for_target(window).unwrap();
+let target: WindowTarget = ws.wait_for_target(window).unwrap(); // target.place, target.stack
 ws.cancel_window_target(window); // shown before the extension had the target
 let target = ws.window_target(window); // what the extension has to do with the window
 // a change of a window, from the extension or the toolkit
-ws.report_window_place(window, PlaceReport::Shell { connector, state, frame, placed });
+ws.report_window_place(window, PlaceReport::Shell {
+    connector, state, frame, placed, workspace, all_workspaces, minimized,
+});
 ws.report_window_place(window, PlaceReport::Size { width, height });
 ws.report_window_place(window, PlaceReport::State(state));
+ws.report_window_place(window, PlaceReport::Minimized(minimized)); // a toolkit that knows
 let (home, away) = (ws.window_home(window), ws.window_away(window));
 ```
 
@@ -1053,6 +1061,13 @@ let (home, away) = (ws.window_home(window), ws.window_away(window));
   screen with the pointer, centred with a cascade, with the size of its frame, or with
   `window.columns` x `window.rows` when it has no frame. Each frame is fitted into the
   work area of its screen.
+- A `WindowTarget` is a place and, for a restored window that opens, its `Stack`: its
+  `order` in the file (from 0) and `focus` for the last window, which had the focus last.
+  The extension raises the restored windows of a workspace from the smallest order and
+  activates the `focus` window. Only the target of an opening has the workspace,
+  `all_workspaces` and `minimized` of the place; a target of a window that shows (its home
+  place at a list of screens) has none of them, so the window keeps its workspace and its
+  minimized state.
 - Targets live in the core, one at most for each window; a frontend reads them with
   `window_target` and does not keep its own. `wait_for_target` adds one (the opening of a
   window that the extension places), `set_screens` replaces or cancels each one, and a
@@ -1063,14 +1078,18 @@ let (home, away) = (ws.window_home(window), ws.window_away(window));
   when it is not. The hotkey window never gets one. A frontend that has no extension
   ignores the targets that `set_screens` returns: only reports of the extension look at
   them.
-- `report_window_place` files a report. A report of the toolkit (`Size`, `State`) changes
-  only a home place without a screen, and a size keeps the position. A report of the
-  extension (`Shell`: the connector of the window's screen, its state, the frame in the
+- `report_window_place` files a report. A report of the toolkit (`Size`, `State`,
+  `Minimized`) changes only a home place without a screen, and a size keeps the position.
+  A report of the extension sets the workspace, `all_workspaces` and `minimized` of the
+  place that it changes (none and false from an extension older than these keys). A report
+  of the extension (`Shell`: the connector of the window's screen, its state, the frame in the
   normal state from the top left corner of that screen; a window that GNOME tiled is
   `Normal` with no frame) follows the first rule that applies:
   1. The window waits for a target and the report is not its confirmation: nothing.
-  2. A confirmation, and the home screen is connected: nothing. A frame that the extension
-     made smaller to fit a work area never becomes the home place.
+  2. A confirmation, and the home screen is connected: only the workspace,
+     `all_workspaces` and `minimized` of the home place (the user can change them while
+     the target is in work; GNOME 46 sends the screens again when a workspace comes). A
+     frame that the extension made smaller to fit a work area never becomes the home place.
   3. A confirmation, and the home screen is not connected: the temporary place.
   4. The home place has no screen: the home place.
   5. The home screen is connected: the home place, also on another screen, which is the
@@ -1089,7 +1108,11 @@ let (home, away) = (ws.window_home(window), ws.window_away(window));
   `crates/kukka-core/src/window_placement/cases.json`.
 - In `session.toml` the home screen is `[windows.screen]` and the temporary place is
   `[windows.away]` with its own `frame` and `screen`. An older kukka ignores the two tables
-  and restores the size and the state of the home place.
+  and restores the size and the state of the home place. The keys `workspace`,
+  `all_workspaces` and `minimized` of a window (and of `[windows.away]`) are absent when
+  they are none or false; an older kukka ignores them. `forget_screens` also forgets the
+  workspace and `all_workspaces`, and keeps `minimized`. With `restore.window_frame =
+  "default"` a restored window opens on the workspace in use and keeps `minimized`.
 
 ### Programs that outlive the app
 
