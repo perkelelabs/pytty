@@ -1134,6 +1134,10 @@ if let Some(program) = Workspace::find_process_daemon() {
   (`Action::QuitAndEndPrograms`) quits and ends them all, and asks about every busy pane;
   `end_programs_on_quit()` makes the next quit do that without asking (scripted test runs).
 - `session.daemon_session()` tells whether a pane's program would be left running.
+- `restore_on_launch()` first asks the daemon to replace itself with the daemon file of
+  this build (`Daemon::upgrade`, ADR 0023), before the first attach, and logs the result:
+  `current`, replaced (same pid, connected again), or why not (an older daemon, another
+  client).
 
 ### Command and environment restore
 
@@ -2179,7 +2183,11 @@ after a crash (the core sends them when they change), `daemon.attach(id)` return
 written meanwhile first, `daemon.sessions()` lists what nobody is attached to,
 `daemon.hangup(id)` ends such a session and `daemon.end_sessions()` hangs up everything
 this connection is attached to (a connection that just closes leaves its sessions
-running). The protocol (`remote.rs`) is shared with the Flatpak host agent; see
+running). `daemon.protocol()` is the daemon's protocol version from its hello, and
+`daemon.upgrade(dir, program)` asks it to replace itself with `program` and keep its
+sessions: `Upgrade::Current` (it runs that file), `Upgrade::Replaced` (its connections
+closed: connect again), or an error (`Unsupported` from a daemon older than protocol 1.7
+or on macOS; another client, an attached session or a failed check otherwise). The protocol (`remote.rs`) is shared with the Flatpak host agent; see
 [architecture](architecture.md#the-pty-daemon). On Windows every `Daemon` call fails or
 returns nothing.
 

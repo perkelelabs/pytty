@@ -10,7 +10,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use kukka_pty::{Daemon, SessionId};
+use kukka_pty::{Daemon, SessionId, Upgrade};
 use kukka_vt::GridSize;
 
 use super::{PaneStart, SpawnOptions, Window, Workspace, WorkspaceEvent};
@@ -158,6 +158,9 @@ impl Workspace {
             self.end_detached_sessions();
             return;
         };
+        let Some(daemon) = self.upgrade_daemon(daemon) else {
+            return;
+        };
         let sessions = daemon.sessions().unwrap_or_default().into_iter();
         let detached: Vec<_> = sessions
             .map(|(id, tag)| (id, PaneId::from_raw(tag)))
@@ -171,6 +174,55 @@ impl Workspace {
                 .unwrap_or(0),
         );
         self.processes.detached = detached;
+    }
+
+    /// At each launch, before the first attach: the daemon replaces itself with the daemon
+    /// of this build when it runs another file, and keeps its sessions (ADR 0023). A
+    /// daemon that cannot (one older than this, one with another client) serves on as it
+    /// is. The connection to use from here on; `None` when the daemon is not reached again.
+    fn upgrade_daemon(&mut self, daemon: Daemon) -> Option<Daemon> {
+        let (program, dir) = self.processes.daemon.clone()?;
+        let (pid, (major, minor)) = (daemon.pid(), daemon.protocol());
+        match daemon.upgrade(&dir, &program) {
+            Ok(Upgrade::Current) => {
+                log::info!(
+                    "the pty daemon (pid {pid}, protocol {major}.{minor}) runs {}",
+                    program.display()
+                );
+                Some(daemon)
+            }
+            Ok(Upgrade::Replaced) => {
+                self.processes.connection = None;
+                let daemon = self.process_daemon()?;
+                let (major, minor) = daemon.protocol();
+                match daemon.pid() == pid {
+                    true => log::info!(
+                        "the pty daemon (pid {pid}) replaced itself with {} (protocol {major}.{minor})",
+                        program.display()
+                    ),
+                    false => log::warn!(
+                        "the pty daemon (pid {pid}) ended while it replaced itself with {}; \
+                         its programs ended too",
+                        program.display()
+                    ),
+                }
+                Some(daemon)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Unsupported => {
+                log::warn!(
+                    "the pty daemon (pid {pid}, protocol {major}.{minor}) cannot replace itself \
+                     ({err}): it runs on until its last program ends"
+                );
+                Some(daemon)
+            }
+            Err(err) => {
+                log::warn!(
+                    "the pty daemon (pid {pid}) did not replace itself with {}: {err}",
+                    program.display()
+                );
+                Some(daemon)
+            }
+        }
     }
 
     fn end_detached_sessions(&self) {

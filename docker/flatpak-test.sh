@@ -61,13 +61,24 @@ rm ~/.config/kukka/config.toml
 # mode on the host. The first launch leaves a program waiting for input and quits
 # (`keep-programs`); the daemon must still run. The second launch must show the same
 # program, which answers into a file on the host. That run ends the programs, and the
-# daemon must be gone afterwards. (No systemd here: scopes and logout are not exercised.)
+# daemon must be gone afterwards. The daemon starts detached, so no sandbox stays after a
+# quit. (No systemd here: scopes and logout are not exercised.)
 marker=/tmp/kukka-flatpak-reattach
 rm -f "$marker"
 daemon() { pgrep -f 'kukka-host-agent --ptyd' >/dev/null; }
 export KUKKA_DEBUG_SCRIPT=$'keep-programs\ntype sh -c \'echo waiting; read word; echo "got-$word" | tee '"$marker"$'\'\\n\nexpect waiting'
 run package-flatpak-keep.png
 daemon || fail "no pty daemon on the host after the app quit"
+# The daemon started detached: no `flatpak-spawn` waits for it, so the sandbox of the first
+# launch ended with the app. `flatpak ps` lists an instance for some seconds after its
+# processes are gone.
+pgrep -af 'kukka-host-agent --ptyd' | grep -q -- --detach \
+    && fail "the pty daemon still has --detach: the agent did not start it again"
+pgrep -f 'flatpak-spawn.*--ptyd' >/dev/null && fail "flatpak-spawn waits for the pty daemon"
+for _ in $(seq 100); do flatpak ps --columns=application | grep -q dev.kukka.Kukka || break; sleep 0.1; done
+flatpak ps --columns=application | grep -q dev.kukka.Kukka \
+    && fail "the sandbox of the first launch outlived the app"
+daemon || fail "the pty daemon ended with the sandbox"
 export KUKKA_DEBUG_SCRIPT=$'expect-windows 1\nexpect waiting\ntype again\\n\nexpect got-again'
 run package-flatpak-reattach.png
 [[ $(cat "$marker" 2>/dev/null) == got-again ]] \

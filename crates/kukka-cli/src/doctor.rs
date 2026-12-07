@@ -37,6 +37,7 @@ pub(crate) fn run(config_path: Option<PathBuf>) -> Vec<Finding> {
     let config = check_config(config_path, &mut out);
     check_font(&config, &mut out);
     check_ipc_and_shell(&mut out);
+    check_daemon(&mut out);
     check_terminfo(&mut out);
     check_gpu(&mut out);
     out
@@ -285,6 +286,69 @@ fn check_ipc_and_shell(out: &mut Vec<Finding>) {
     }
 }
 
+/// The pty daemon that keeps the programs of the panes (macOS and Linux), and whether it
+/// can change to the daemon of a newer build.
+fn check_daemon(out: &mut Vec<Finding>) {
+    if cfg!(windows) {
+        return;
+    }
+    let Some(dir) = kukka_core::default_state_dir() else {
+        return;
+    };
+    match kukka_pty::Daemon::connect_running(&dir) {
+        Ok(Some(daemon)) => {
+            let pid = daemon.pid();
+            out.push(daemon_finding(
+                pid,
+                daemon.protocol(),
+                daemon.can_upgrade(),
+                daemon_exe(pid),
+            ));
+        }
+        Ok(None) => out.push(finding(
+            Level::Note,
+            "daemon",
+            "no pty daemon runs: it starts with the first pane when restore.processes is on",
+        )),
+        Err(err) => out.push(finding(
+            Level::Warn,
+            "daemon",
+            format!("the pty daemon of {} does not answer: {err}", dir.display()),
+        )),
+    }
+}
+
+fn daemon_finding(
+    pid: u32,
+    (major, minor): (u16, u16),
+    can_upgrade: bool,
+    exe: Option<PathBuf>,
+) -> Finding {
+    let runs = exe
+        .map(|exe| format!(", runs {}", exe.display()))
+        .unwrap_or_default();
+    let daemon = format!("pty daemon pid {pid}, protocol {major}.{minor}{runs}");
+    match can_upgrade {
+        true => finding(Level::Ok, "daemon", daemon),
+        false => finding(
+            Level::Note,
+            "daemon",
+            format!(
+                "{daemon}: older than this kukka, so a new launch cannot change it to the installed build; it runs on until its last program ends, or until Quit and Stop Programs"
+            ),
+        ),
+    }
+}
+
+/// The file that the daemon runs, where its process id is of this system (not from a
+/// Flatpak sandbox, where the daemon runs on the host).
+fn daemon_exe(pid: u32) -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") || Path::new("/.flatpak-info").exists() {
+        return None;
+    }
+    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
+}
+
 fn check_terminfo(out: &mut Vec<Finding>) {
     if cfg!(windows) {
         return;
@@ -399,6 +463,26 @@ mod tests {
         // Every system kukka supports ships xterm-256color.
         assert!(terminfo_entry("xterm-256color").is_some());
         assert!(terminfo_entry("no-such-terminal-kukka").is_none());
+    }
+
+    #[test]
+    fn tells_the_daemon_and_its_protocol() {
+        let exe = Some(PathBuf::from("/usr/libexec/kukka-ptyd"));
+        let current = daemon_finding(41, (1, 7), true, exe);
+        assert_eq!(current.level, Level::Ok);
+        assert_eq!(
+            current.text,
+            "pty daemon pid 41, protocol 1.7, runs /usr/libexec/kukka-ptyd"
+        );
+        let older = daemon_finding(42, (1, 6), false, None);
+        assert_eq!(older.level, Level::Note);
+        assert!(
+            older
+                .text
+                .starts_with("pty daemon pid 42, protocol 1.6: older than this kukka"),
+            "{}",
+            older.text
+        );
     }
 
     #[test]

@@ -43,6 +43,8 @@ pub(crate) enum Stdio<'a> {
     /// No input, `stdout` (an open descriptor of ours) as its output, and its errors
     /// appended to the file `stderr`.
     Service { stdout: RawFd, stderr: &'a CStr },
+    /// No input, and this process's output and errors.
+    Inherit,
 }
 
 pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
@@ -290,6 +292,19 @@ pub(crate) fn spawn_service(argv: &[OsString], stdout: RawFd, stderr: &Path) -> 
     reap_in_background(pid, |_| {})
 }
 
+/// Start `program` with `argv` in its own session, with this process's environment, output
+/// and errors and `/` as its directory, and do not wait for it: this process is about to
+/// exit, and the process that it started takes its place.
+pub(crate) fn spawn_in_place(program: &Path, argv: &[OsString]) -> io::Result<()> {
+    let argv = argv
+        .iter()
+        .map(|arg| c_string(arg))
+        .collect::<io::Result<Vec<_>>>()?;
+    let envp = env_strings(&std::env::vars_os().collect::<Vec<_>>())?;
+    let program = c_string(program.as_os_str())?;
+    posix_spawn_child(&program, &argv, &envp, Stdio::Inherit, Some(c"/")).map(drop)
+}
+
 /// Wait for a child nobody else waits for, so it does not stay a zombie, then call `ended`.
 fn reap_in_background(pid: Pid, ended: impl FnOnce(ExitStatus) + Send + 'static) -> io::Result<()> {
     std::thread::Builder::new()
@@ -300,6 +315,15 @@ fn reap_in_background(pid: Pid, ended: impl FnOnce(ExitStatus) + Send + 'static)
             }
         })?;
     Ok(())
+}
+
+/// Wait for child `pid` that nothing else waits for, so it does not stay a zombie.
+pub(crate) fn reap_pid(pid: u32) -> io::Result<ExitStatus> {
+    let pid = i32::try_from(pid)
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or_else(|| io::Error::other(format!("{pid} is not a process id")))?;
+    reap(pid)
 }
 
 fn reap(pid: Pid) -> io::Result<ExitStatus> {
@@ -404,6 +428,7 @@ fn posix_spawn_child(
                     1,
                 ))?;
             }
+            Stdio::Inherit => open(0, c"/dev/null", libc::O_RDONLY)?,
         }
         if let Some(cwd) = cwd {
             check(libc::posix_spawn_file_actions_addchdir_np(
@@ -697,6 +722,11 @@ pub(crate) fn winsize(size: PtySize) -> Winsize {
 pub(crate) struct Master(OwnedFd);
 
 impl Master {
+    /// A master that a daemon kept through an `exec` of itself.
+    pub(crate) fn from_fd(fd: OwnedFd) -> Self {
+        Self(fd)
+    }
+
     pub(crate) fn resize(&self, size: PtySize) -> io::Result<()> {
         Ok(termios::tcsetwinsize(&self.0, winsize(size))?)
     }
@@ -907,6 +937,28 @@ pub(crate) struct Child {
 }
 
 impl Child {
+    /// A child of this process that an earlier image of it started (a daemon that replaced
+    /// itself with `exec` keeps its children). An error when `pid` is not a child of this
+    /// process.
+    pub(crate) fn adopt(pid: u32) -> io::Result<Self> {
+        let pid = i32::try_from(pid)
+            .ok()
+            .and_then(Pid::from_raw)
+            .ok_or_else(|| io::Error::other(format!("{pid} is not a process id")))?;
+        // Neither waits nor reaps: only ECHILD matters.
+        retry_eintr(|| {
+            rustix::process::waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+            )
+        })?;
+        Ok(Self {
+            pid,
+            reaped: Mutex::new(false),
+            status: OnceLock::new(),
+        })
+    }
+
     pub(crate) fn pid(&self) -> u32 {
         self.pid.as_raw_pid().unsigned_abs()
     }
@@ -931,6 +983,15 @@ impl Child {
 
     pub(crate) fn exit_status(&self) -> Option<ExitStatus> {
         self.status.get().copied()
+    }
+
+    /// Keeps the child from being reaped while the guard lives; `None` when it is reaped
+    /// already. A daemon that replaces itself holds each child, so that no exit status
+    /// goes to a thread that its `exec` ends.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn hold(&self) -> Option<parking_lot::MutexGuard<'_, bool>> {
+        let reaped = self.reaped.lock();
+        (!*reaped).then_some(reaped)
     }
 
     pub(crate) fn hangup(&self) -> io::Result<()> {

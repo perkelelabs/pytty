@@ -27,7 +27,7 @@ kukka diagnostics                           # memory, CPU, slow ops, stalls, per
 kukka --version                             # version of this program, also without the app
 kukka import iterm2 --dry-run               # iTerm2 settings into config.toml (config.md)
 kukka import windows-terminal --dry-run     # Windows Terminal settings.json, the same way
-kukka doctor                                # check config, fonts, shell integration, app, terminfo, GPU
+kukka doctor                                # check config, fonts, shell integration, app, pty daemon, terminfo, GPU
 ```
 
 `--pane N` takes ids from `kukka list`. Without it, a command acts on the pane it runs in
@@ -61,8 +61,10 @@ is written to the console of the shell that ran it, which may print after its ne
 (and every ignored entry with its line), the font kukka resolves and any common characters
 no installed font has (box drawing, powerline, Nerd Font icons, emoji, CJK), whether shell
 integration is active in the pane it runs in (the shell exports `KUKKA_SHELL_INTEGRATION`,
-and the app reports whether prompts were seen), whether the app answers on its socket, and
-`TERM` with its terminfo entry, and the GPU adapter the renderer would use (warning on a
+and the app reports whether prompts were seen), whether the app answers on its socket, the
+pty daemon that keeps the programs of the panes (its process id, its protocol version and,
+on Linux, its file; a note when it is older than this kukka and so cannot change to the
+installed build), and `TERM` with its terminfo entry, and the GPU adapter the renderer would use (warning on a
 software one). It exits with status 1 when something needs fixing.
 
 A `startup.run` command can call the CLI as soon as the initial windows open. It runs

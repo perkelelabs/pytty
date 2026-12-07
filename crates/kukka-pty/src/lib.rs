@@ -43,7 +43,7 @@ pub mod scope;
 /// Sessions that outlive the app, in the `kukka-ptyd` daemon (macOS and Linux).
 #[cfg_attr(not(unix), path = "daemon_unsupported.rs")]
 pub mod daemon;
-pub use daemon::{Attached, Daemon};
+pub use daemon::{Attached, Daemon, Upgrade};
 
 /// A session of the persistent daemon ([`Daemon`]). Written as 16 hex digits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

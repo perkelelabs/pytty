@@ -119,11 +119,17 @@ fn start_failure(found: Option<Result<PathBuf, ProgramError>>, status: ExitStatu
     }
 }
 
+/// The host agent of this deployment as the host sees it: `KUKKA_HOST_AGENT`, else under
+/// the deployment's `app-path`.
+pub(crate) fn host_agent() -> io::Result<PathBuf> {
+    std::env::var_os("KUKKA_HOST_AGENT")
+        .map(PathBuf::from)
+        .map_or_else(agent_path, Ok)
+}
+
 /// Start the agent on the host with one end of a socket pair, and greet it.
 fn start() -> io::Result<Arc<Client>> {
-    let agent = std::env::var_os("KUKKA_HOST_AGENT")
-        .map(PathBuf::from)
-        .map_or_else(agent_path, Ok)?;
+    let agent = host_agent()?;
     let (ours, theirs) = UnixStream::pair()?;
     let fd = theirs.as_raw_fd();
     let mut command = std::process::Command::new("flatpak-spawn");
@@ -179,13 +185,12 @@ pub fn serve(socket: UnixStream, launcher: Option<&Path>) -> io::Result<()> {
 
 /// Starts the persistent daemon on the host for a sandboxed kukka: the agent binary in its
 /// `--ptyd` mode, through `flatpak-spawn --host` without `--watch-bus`, so it outlives the
-/// app. `socket` is a path that is the same in the sandbox and on the host (the app's
+/// app. With `--detach` the agent starts the daemon as a process of its own and exits, so
+/// `flatpak-spawn` returns and the sandbox can end when the app quits. `socket` is a path that is the same in the sandbox and on the host (the app's
 /// state directory under `~/.var/app`). Returns the daemon's standard output, where it
 /// says when it listens; its errors are appended to `log`.
 pub(crate) fn start_daemon_on_host(socket: &Path, log: &Path) -> io::Result<io::PipeReader> {
-    let agent = std::env::var_os("KUKKA_HOST_AGENT")
-        .map(PathBuf::from)
-        .map_or_else(agent_path, Ok)?;
+    let agent = host_agent()?;
     let (ready, report) = io::pipe()?;
     let errors = std::fs::OpenOptions::new()
         .create(true)
@@ -194,13 +199,13 @@ pub(crate) fn start_daemon_on_host(socket: &Path, log: &Path) -> io::Result<io::
     let mut process = std::process::Command::new("flatpak-spawn")
         .arg("--host")
         .arg(&agent)
-        .args(["--ptyd", "--socket"])
+        .args(["--ptyd", "--detach", "--socket"])
         .arg(socket)
         .stdin(std::process::Stdio::null())
         .stdout(report)
         .stderr(errors)
         .spawn()?;
-    // `flatpak-spawn` stays for as long as the daemon runs: reaped whenever that ends.
+    // `flatpak-spawn` ends when the agent has started the daemon.
     std::thread::Builder::new()
         .name("kukka-detached".into())
         .spawn(move || {

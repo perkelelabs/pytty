@@ -16,15 +16,16 @@
 //! session ended and no client is connected.
 
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::io::{self, Read, Seek, Write};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::remote::{Client, Link, PROTOCOL_MAJOR, Server};
+use crate::remote::state::DaemonState;
+use crate::remote::{Client, Link, PROTOCOL_MAJOR, RESUME_OK, Server, adopt_fd};
 use crate::{Command, Pty, PtySize, SessionId, unix};
 
 /// How long a daemon that was just started may take to listen.
@@ -48,6 +49,16 @@ impl std::fmt::Debug for Daemon {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Daemon").field("pid", &self.pid()).finish()
     }
+}
+
+/// What [`Daemon::upgrade`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Upgrade {
+    /// The daemon already runs that file.
+    Current,
+    /// The daemon replaced itself with that file and kept its sessions. Its connections
+    /// closed: connect again.
+    Replaced,
 }
 
 /// A session attached to again.
@@ -170,6 +181,35 @@ impl Daemon {
     pub fn pid(&self) -> u32 {
         self.0.agent_pid()
     }
+
+    /// The daemon's protocol version: major and minor.
+    pub fn protocol(&self) -> (u16, u16) {
+        self.0.agent_version()
+    }
+
+    /// The daemon knows [`Daemon::upgrade`]: it is not older than that request.
+    pub fn can_upgrade(&self) -> bool {
+        self.0.can_upgrade()
+    }
+
+    /// Ask the daemon of the state directory `dir` to replace itself with `program`, the
+    /// daemon of this build, and keep its sessions (ADR 0023). It does so only while this
+    /// is its one client and no session is attached. Call it before the first attach. An
+    /// error of kind `Unsupported` comes from a daemon that is older than this request, or
+    /// from a system where it cannot replace itself: it serves on as before.
+    pub fn upgrade(&self, dir: &Path, program: &Path) -> io::Result<Upgrade> {
+        // From a Flatpak sandbox: the agent of this deployment, as the host sees it.
+        #[cfg(target_os = "linux")]
+        let program = &match in_sandbox() {
+            true => crate::flatpak::host_agent()?,
+            false => program.to_owned(),
+        };
+        let args = daemon_args(dir);
+        match self.0.upgrade(program, &args)? {
+            true => Ok(Upgrade::Replaced),
+            false => Ok(Upgrade::Current),
+        }
+    }
 }
 
 /// Only the same user is talked to.
@@ -254,12 +294,10 @@ fn in_sandbox() -> bool {
     false
 }
 
-/// Start the daemon here: `program --ptyd --socket PATH`, in its own session.
-fn start_here(dir: &Path, program: &Path) -> io::Result<io::PipeReader> {
-    let (ready, report) = io::pipe()?;
+/// The arguments of the daemon for the state directory `dir`, after its program.
+fn daemon_args(dir: &Path) -> Vec<OsString> {
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut argv: Vec<OsString> = vec![
-        program.into(),
+    let mut args: Vec<OsString> = vec![
         // Selects the daemon in a program with other modes (the Flatpak host agent).
         "--ptyd".into(),
         "--socket".into(),
@@ -267,8 +305,17 @@ fn start_here(dir: &Path, program: &Path) -> io::Result<io::PipeReader> {
     ];
     #[cfg(target_os = "macos")]
     if let Some(helper) = unix::ctty_helper() {
-        argv.extend(["--ctty-helper".into(), helper.into()]);
+        args.extend(["--ctty-helper".into(), helper.into()]);
     }
+    args
+}
+
+/// Start the daemon here: `program --ptyd --socket PATH`, in its own session.
+fn start_here(dir: &Path, program: &Path) -> io::Result<io::PipeReader> {
+    let (ready, report) = io::pipe()?;
+    let argv: Vec<OsString> = std::iter::once(program.into())
+        .chain(daemon_args(dir))
+        .collect();
     unix::spawn_service(&argv, report.as_raw_fd(), &dir.join(LOG_FILE))
         .map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", program.display())))?;
     Ok(ready)
@@ -319,30 +366,104 @@ fn start(dir: &Path, program: &Path) -> io::Result<()> {
 
 // ---- the daemon itself -------------------------------------------------------------------
 
+/// The arguments of the daemon.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Args {
+    socket: Option<PathBuf>,
+    /// Resume from the state in this descriptor: an earlier image of this daemon replaced
+    /// itself with this one (ADR 0023).
+    resume_fd: Option<RawFd>,
+    /// Only check that the state on the standard input can be resumed from.
+    resume_check: bool,
+    /// Start the daemon as a process of its own in a new session, and exit.
+    detach: bool,
+}
+
+impl Args {
+    fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Self> {
+        let mut parsed = Self::default();
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            let mut value = || {
+                args.next().ok_or_else(|| {
+                    io::Error::other(format!("{} takes a value", arg.to_string_lossy()))
+                })
+            };
+            match arg.to_str() {
+                Some("--socket") => parsed.socket = Some(PathBuf::from(value()?)),
+                Some("--resume-fd") => {
+                    let fd = value()?;
+                    let fd = fd.to_str().and_then(|fd| fd.parse().ok());
+                    parsed.resume_fd =
+                        Some(fd.ok_or_else(|| io::Error::other("--resume-fd takes a number"))?);
+                }
+                Some("--resume-check") => parsed.resume_check = true,
+                Some("--detach") => parsed.detach = true,
+                #[cfg(target_os = "macos")]
+                Some("--ctty-helper") => unix::set_ctty_helper(Path::new(&value()?))?,
+                // An argument of a newer app: this daemon does without.
+                _ => {}
+            }
+        }
+        Ok(parsed)
+    }
+}
+
 /// The daemon's main: `kukka-ptyd --socket PATH [--ctty-helper PATH]`. Serves `PATH` until
 /// its last session ended and no client is connected; returns at once when another daemon
-/// already serves it.
+/// already serves it. With `--resume-fd N` it is the new image of a daemon that replaced
+/// itself, and goes on with the state in descriptor `N`.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
-    let mut args = args.into_iter();
-    let mut socket = None;
-    while let Some(arg) = args.next() {
-        let mut value = || {
-            args.next()
-                .ok_or_else(|| io::Error::other(format!("{} takes a value", arg.to_string_lossy())))
-        };
-        match arg.to_str() {
-            Some("--socket") => socket = Some(PathBuf::from(value()?)),
-            #[cfg(target_os = "macos")]
-            Some("--ctty-helper") => unix::set_ctty_helper(Path::new(&value()?))?,
-            // An argument of a newer app: this daemon does without.
-            _ => {}
-        }
+    let given: Vec<OsString> = args.into_iter().collect();
+    let args = Args::parse(given.iter().cloned())?;
+    if args.resume_check {
+        return resume_check();
     }
-    let socket = socket
+    if args.detach {
+        let argv0 = std::env::args_os()
+            .next()
+            .unwrap_or_else(|| "kukka-ptyd".into());
+        // Linux: also when an update deleted the file.
+        #[cfg(target_os = "linux")]
+        let exe = PathBuf::from("/proc/self/exe");
+        #[cfg(not(target_os = "linux"))]
+        let exe = std::env::current_exe()?;
+        return unix::spawn_in_place(&exe, &detached_argv(argv0, &given));
+    }
+    let socket = args
+        .socket
         .ok_or_else(|| io::Error::other("usage: kukka-ptyd --socket PATH [--ctty-helper PATH]"))?;
     let dir = socket.parent().unwrap_or(Path::new("/"));
     check_private(dir)?;
+    let (lock, listener, state) = match args.resume_fd {
+        Some(fd) => resume(fd)?,
+        None => match listen(&socket)? {
+            Some((lock, listener)) => (lock, listener, None),
+            None => return Ok(()),
+        },
+    };
+    serve(&socket, &listener, &lock, state)
+}
 
+/// `--detach`: the daemon starts itself again with the same arguments, without `--detach`,
+/// and exits. Whoever started it (`flatpak-spawn --host`, which waits for its program to
+/// end) is then free, and the daemon is no child of it. The new process has the standard
+/// output and error, so it says on the same pipe when it listens. `argv0` stays, so
+/// `pgrep -f 'kukka-host-agent --ptyd'` finds the daemon.
+fn detached_argv(argv0: OsString, args: &[OsString]) -> Vec<OsString> {
+    let kept = args
+        .iter()
+        .filter(|arg| *arg != "--detach" && *arg != "--ptyd");
+    // Selects the daemon in a program with other modes (the Flatpak host agent).
+    [argv0, "--ptyd".into()]
+        .into_iter()
+        .chain(kept.cloned())
+        .collect()
+}
+
+/// Takes the lock of `socket` and listens on it, in a scope of its own. `None` when another
+/// daemon serves it.
+fn listen(socket: &Path) -> io::Result<Option<(std::fs::File, UnixListener)>> {
     // One daemon per socket: the lock is held for as long as this process lives.
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -352,7 +473,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
         .open(socket.with_extension("lock"))?;
     match rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => {}
-        Err(rustix::io::Errno::WOULDBLOCK) => return Ok(()),
+        Err(rustix::io::Errno::WOULDBLOCK) => return Ok(None),
         Err(err) => return Err(err.into()),
     }
 
@@ -369,33 +490,75 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
     unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
 
     // Left by a daemon that was killed: the lock says nobody listens there.
-    let _ = std::fs::remove_file(&socket);
+    let _ = std::fs::remove_file(socket);
     // Never open to others, not even between bind and chmod. The mask is put back: the
     // programs started here get the user's.
     // SAFETY: umask has no preconditions; no other thread runs yet.
     let mask = unsafe { libc::umask(0o077) };
-    let listener = UnixListener::bind(&socket);
+    let listener = UnixListener::bind(socket);
     // SAFETY: as above.
     unsafe { libc::umask(mask) };
     let listener = listener?;
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
 
     // Tell whoever started this that it listens, then let go of their pipe.
     let mut stdout = io::stdout();
     let _ = stdout.write_all(b"ready\n").and_then(|()| stdout.flush());
     rustix::stdio::dup2_stdout(std::fs::File::options().write(true).open("/dev/null")?)?;
+    Ok(Some((lock, listener)))
+}
 
+/// The new image of a daemon that replaced itself: the lock, the socket and the sessions
+/// come from the state in descriptor `fd`. It is in its scope and its standard output is
+/// `/dev/null` already.
+fn resume(fd: RawFd) -> io::Result<(std::fs::File, UnixListener, Option<DaemonState>)> {
+    let mut file = std::fs::File::from(adopt_fd(fd)?);
+    // The check of the state read the same file.
+    file.seek(io::SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    drop(file);
+    let state = DaemonState::decode(&bytes)?;
+    let lock = std::fs::File::from(adopt_fd(state.lock_fd)?);
+    let listener = UnixListener::from(adopt_fd(state.socket_fd)?);
+    // SAFETY: ignoring a signal has no preconditions.
+    unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
+    Ok((lock, listener, Some(state)))
+}
+
+/// `--resume-check`: the state on the standard input can be resumed from.
+fn resume_check() -> io::Result<()> {
+    let mut bytes = Vec::new();
+    io::stdin().lock().read_to_end(&mut bytes)?;
+    DaemonState::decode(&bytes)?;
+    let mut stdout = io::stdout();
+    writeln!(stdout, "{RESUME_OK}")?;
+    stdout.flush()
+}
+
+/// Serves the clients of `listener`, with the sessions of `state`. `lock` and `listener`
+/// stay open when the daemon replaces itself.
+fn serve(
+    socket: &Path,
+    listener: &UnixListener,
+    lock: &std::fs::File,
+    state: Option<DaemonState>,
+) -> io::Result<()> {
     // On a systemd host each program gets a scope of its own, through this binary's
     // `--scope-exec` mode (`crate::scope`).
     #[cfg(target_os = "linux")]
     let launcher = systemd().then(|| PathBuf::from("/proc/self/exe"));
     #[cfg(not(target_os = "linux"))]
     let launcher = None;
-    let path = socket.clone();
+    let path = socket.to_owned();
     let server = Server::new(true, launcher, move || {
         let _ = std::fs::remove_file(&path);
         std::process::exit(0);
     });
+    if let Some(state) = state {
+        server.restore(state.sessions, state.reap);
+    }
+    server.upgradable(listener.as_raw_fd(), lock.as_raw_fd());
     let waiting = server.clone();
     std::thread::Builder::new()
         .name("kukka-ptyd-idle".into())
@@ -403,9 +566,26 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
             std::thread::sleep(FIRST_CLIENT_TIMEOUT);
             waiting.check_idle();
         })?;
-    for stream in listener.incoming() {
-        match stream.and_then(|stream| check_peer(&stream).map(|()| stream)) {
-            Ok(stream) => {
+    // Accepts only when no replacement runs: a connection that comes meanwhile waits in the
+    // queue of the socket for the new image, which answers its hello.
+    listener.set_nonblocking(true)?;
+    loop {
+        wait_readable(listener)?;
+        let _accepting = server.accepting.lock();
+        let stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(err) => {
+                eprintln!("kukka-ptyd: refused a connection: {err}");
+                continue;
+            }
+        };
+        // macOS: an accepted socket is nonblocking as its listener is.
+        let checked = stream
+            .set_nonblocking(false)
+            .and_then(|()| check_peer(&stream));
+        match checked {
+            Ok(()) => {
                 if let Err(err) = server.accept(stream) {
                     eprintln!("kukka-ptyd: cannot serve a client: {err}");
                 }
@@ -413,7 +593,25 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
             Err(err) => eprintln!("kukka-ptyd: refused a connection: {err}"),
         }
     }
-    Ok(())
+}
+
+/// Waits until a connection is in the queue of `listener`.
+fn wait_readable(listener: &UnixListener) -> io::Result<()> {
+    let mut poll = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        // SAFETY: one valid pollfd, which outlives the call.
+        if unsafe { libc::poll(&mut poll, 1, -1) } >= 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
 }
 
 /// The host runs systemd: there is a user manager to ask for scopes.
@@ -433,4 +631,59 @@ fn check_private(dir: &Path) -> io::Result<()> {
         io::ErrorKind::PermissionDenied,
         format!("{} is not a private directory (0700, yours)", dir.display()),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> io::Result<Args> {
+        Args::parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn the_arguments_of_a_resume() {
+        let args = parse(&[
+            "--socket",
+            "/s/ptyd-v1.sock",
+            "--resume-fd",
+            "7",
+            "--new-one",
+        ]);
+        assert_eq!(
+            args.unwrap(),
+            Args {
+                socket: Some(PathBuf::from("/s/ptyd-v1.sock")),
+                resume_fd: Some(7),
+                ..Args::default()
+            }
+        );
+        assert!(parse(&["--resume-check"]).unwrap().resume_check);
+        assert!(parse(&["--resume-fd", "seven"]).is_err());
+        assert!(parse(&["--resume-fd"]).is_err());
+    }
+
+    #[test]
+    fn a_detached_start_runs_the_daemon_again_without_the_argument() {
+        let given = ["--detach", "--socket", "/s/ptyd-v1.sock"].map(OsString::from);
+        assert!(Args::parse(given.iter().cloned()).unwrap().detach);
+        let argv = detached_argv("/app/libexec/kukka-host-agent".into(), &given);
+        assert_eq!(
+            argv,
+            [
+                "/app/libexec/kukka-host-agent",
+                "--ptyd",
+                "--socket",
+                "/s/ptyd-v1.sock"
+            ]
+            .map(OsString::from)
+        );
+        // `kukka-ptyd --ptyd`: not two times.
+        let given = ["--ptyd", "--socket", "/s", "--detach"].map(OsString::from);
+        let argv = detached_argv("kukka-ptyd".into(), &given);
+        assert_eq!(
+            argv,
+            ["kukka-ptyd", "--ptyd", "--socket", "/s"].map(OsString::from)
+        );
+    }
 }

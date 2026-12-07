@@ -10,6 +10,13 @@ use crate::{Command, Pty, PtySize, SessionId};
 #[derive(Clone, Debug)]
 pub struct Daemon(());
 
+/// What [`Daemon::upgrade`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Upgrade {
+    Current,
+    Replaced,
+}
+
 /// A session attached to again.
 pub struct Attached {
     pub pty: Pty,
@@ -61,5 +68,17 @@ impl Daemon {
 
     pub fn pid(&self) -> u32 {
         0
+    }
+
+    pub fn protocol(&self) -> (u16, u16) {
+        (0, 0)
+    }
+
+    pub fn can_upgrade(&self) -> bool {
+        false
+    }
+
+    pub fn upgrade(&self, _dir: &Path, _program: &Path) -> io::Result<Upgrade> {
+        unsupported()
     }
 }

@@ -1813,7 +1813,7 @@ Flatpak. Where they live decides what a quit, a crash and a logout do to them:
 | | Native (deb, rpm, build tree) | Flatpak |
 |---|---|---|
 | The daemon is | `/usr/libexec/kukka-ptyd` | `<app-path>/libexec/kukka-host-agent --ptyd`, on the host |
-| Started by | the app (`posix_spawn`, own session) | the app through `flatpak-spawn --host`, without `--watch-bus` |
+| Started by | the app (`posix_spawn`, own session) | the app through `flatpak-spawn --host`, without `--watch-bus`; the agent with `--detach` starts the daemon in a new session and exits, so `flatpak-spawn` returns at once and the sandbox ends with the app |
 | Starts in the control group of | the app's unit (`app-*.scope`, or `dbus-...dev.kukka.Kukka@N.service` when D-Bus activated) | `flatpak-session-helper.service` |
 | Socket | `~/.local/state/kukka/ptyd-v1.sock` | `~/.var/app/dev.kukka.Kukka/.local/state/kukka/ptyd-v1.sock` (the same path in the sandbox) |
 
@@ -1840,7 +1840,7 @@ What then happens to a pane's program:
 | Quit (`quit`), the close button of the last window | keeps running in its scope; the next launch attaches to it |
 | `quit_and_end_programs`, closing its pane or tab, Close Window, the close button of a window that is not the last | is hung up |
 | The app crashes or is killed, its unit is stopped | keeps running; the next launch shows it |
-| The app is updated (package or Flatpak) | keeps running under the old daemon, which serves the new app while the protocol's major version is the same. `just linux flatpak-check` (also the last step of `just install`) shows the commit of the daemon of the Flatpak below the installed commit |
+| The app is updated (package or Flatpak) | keeps running. The next launch of the app asks the daemon to replace itself with the daemon file of the new build (ADR 0023); the daemon keeps its process id, its scope and its programs. A daemon older than protocol 1.7 cannot, and serves the new app until its last program ends (the log and `kukka doctor` say so). `just linux flatpak-check` (also the last step of `just install`) shows the commit of the daemon of the Flatpak below the installed commit |
 | Logout | keeps running if the user's systemd manager does: with `loginctl enable-linger`, or while another session of the user is open. Otherwise the manager stops after the last session ends and takes every scope with it, the shells too |
 | Host without systemd | daemon and programs stay in the session they started in; logout does to them what it does to any background process (`KillUserProcesses`) |
 
@@ -1854,8 +1854,11 @@ Tested: the launcher's argument form (`kukka-pty`), the launcher itself without 
 manager and, where one answers, the scope it lands in
 (`crates/kukka-host-agent/tests/scope_exec.rs`, which skips that case in Docker), and the
 daemon end to end without systemd (`crates/kukka-ptyd/tests`, in the container).
-`docker/flatpak-test.sh` runs the installed Flatpak twice: the second launch must show the
-first one's shell. Not tested: the scopes under a real user manager, and a logout.
+`docker/flatpak-test.sh` runs the installed Flatpak twice: after the first quit `flatpak ps`
+must have no instance while the daemon runs (the detached start), and the second launch
+must show the first one's shell. The replacement of the daemon is tested with a copy of
+the daemon binary as the new build (`crates/kukka-ptyd/tests/daemon.rs` and `upgrade.rs`).
+Not tested: the scopes under a real user manager, and a logout.
 
 Build notes: Flathub's `rust-stable` extension (rustc 1.98.0) ships no musl standard
 library, so the manifest adds the matching official `rust-std` musl archive (sha256-pinned,
