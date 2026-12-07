@@ -168,6 +168,16 @@ const POSIX_SPAWN_CLOEXEC_DEFAULT: libc::c_short =
 #[cfg(not(target_vendor = "apple"))]
 const POSIX_SPAWN_CLOEXEC_DEFAULT: libc::c_short = 0;
 
+#[cfg(target_vendor = "apple")]
+unsafe extern "C" {
+    /// The child keeps `fd` also with `POSIX_SPAWN_CLOEXEC_DEFAULT` (macOS 10.7 and later);
+    /// the libc crate lacks it.
+    fn posix_spawn_file_actions_addinherit_np(
+        actions: *mut libc::posix_spawn_file_actions_t,
+        fd: libc::c_int,
+    ) -> libc::c_int;
+}
+
 /// Start the child with `tty` as its stdin, stdout, stderr and controlling terminal.
 #[cfg_attr(target_os = "macos", allow(unused_variables))]
 fn spawn_child(command: &Command, tty: &CStr, launcher: Option<&Path>) -> io::Result<Pid> {
@@ -428,7 +438,13 @@ fn posix_spawn_child(
                     1,
                 ))?;
             }
-            Stdio::Inherit => open(0, c"/dev/null", libc::O_RDONLY)?,
+            Stdio::Inherit => {
+                open(0, c"/dev/null", libc::O_RDONLY)?;
+                #[cfg(target_vendor = "apple")]
+                for fd in [1, 2] {
+                    check(posix_spawn_file_actions_addinherit_np(&mut actions.0, fd))?;
+                }
+            }
         }
         if let Some(cwd) = cwd {
             check(libc::posix_spawn_file_actions_addchdir_np(
