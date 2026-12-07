@@ -652,6 +652,11 @@ back), 2 bad command line, 3 cancelled, 4 kukka is running, 5 a newer kukka is i
 so shells do not wait for it: use `Start-Process -Wait` or `start /wait`. `--help` prints to
 the console it was started from.
 
+Because setup does not replace a running kukka, a running kukka never has a newer build on
+disk. So the Windows app does not watch for an installed build: it shows no "Relaunch to
+Update" notice, and the action `relaunch_to_update` is never available
+([core API](core-api.md#relaunch-to-update)).
+
 The window is one task dialog (the system's own dialog, Common Controls 6 and per-monitor DPI
 aware, so it looks like the rest of Windows 11) that moves through its pages: what will happen,
 with the context-menu checkbox; "Close kukka to continue" when it runs; progress; done, with
