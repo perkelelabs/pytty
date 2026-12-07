@@ -48,12 +48,39 @@ pub fn capture() {
     if restarted {
         // SAFETY: no other thread runs yet: GTK and the workspace start after this.
         unsafe { std::env::remove_var(RESTARTED) };
+        reap_inherited_children();
     }
     let _ = START.set(Start {
         exe: std::env::current_exe().ok(),
         args: std::env::args_os().collect(),
         restarted,
     });
+}
+
+/// After the `execv` of a relaunch this process is still the parent of the children of the
+/// old image: without the daemon the shells, which end after the shutdown hung them up, and
+/// a daemon that the old image started. Nothing in the new image waits for them, so a
+/// thread for each reaps it when it ends; else it stays a zombie process. Call it before
+/// this image starts a child of its own.
+fn reap_inherited_children() {
+    let pid = std::process::id();
+    let children = std::fs::read_to_string(format!("/proc/self/task/{pid}/children"));
+    for child in children.iter().flat_map(|text| text.split_whitespace()) {
+        let Ok(child) = child.parse::<libc::pid_t>() else {
+            continue;
+        };
+        let reap = move || {
+            // SAFETY: a wait for one child of this process; no status is read.
+            unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
+        };
+        let thread = std::thread::Builder::new()
+            .name("kukka-inherited".into())
+            .stack_size(64 * 1024)
+            .spawn(reap);
+        if let Err(err) = thread {
+            log::warn!("relaunch: child {child} of the old build is not reaped: {err}");
+        }
+    }
 }
 
 /// This launch follows Relaunch to Update.

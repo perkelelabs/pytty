@@ -1,0 +1,17 @@
+# Relaunch to Update without the pty daemon (COMPOSITOR=weston, the default; `[restore]
+# processes = false`). The shells are children of the app, and the relaunch ends them. The
+# `execv` keeps the PID, so the new kukka is the parent of a shell that ends after the exec,
+# and it does not wait for it. After the relaunch the app has no zombie child. Checks print
+# "restart-no-daemon-restarted-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[restore]\nprocesses = false\n' > ~/.config/kukka/config.toml
+do reload_config
+do new_tab
+do new_tab
+exec ps -o pid=,stat=,comm= --ppid $PPID >&2
+exec /src/docker/install-build.sh git-restart-test
+check-update
+notice-click Relaunch to Update
+restarted
+expect-windows 1
+exec sleep 2; ps -o pid=,stat=,comm= --ppid $PPID >&2; z=$(ps -o pid=,stat= --ppid $PPID | awk '$2 ~ /^Z/'); [ -z "$z" ] && echo "restart-no-daemon-restarted-check no-zombie: ok" >&2 || echo "restart-no-daemon-restarted-check no-zombie: FAIL ($(echo $z))" >&2
+exec /src/docker/install-build.sh --remove

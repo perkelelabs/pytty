@@ -1900,7 +1900,10 @@ frontend shows it and starts the new build.
   the exit status is 1; the session file has the restart, so a start by hand restores all
   of it.
 - **The new launch** takes `KUKKA_RESTARTED` out of its environment before any thread
-  starts, so the programs of new panes do not get it. In service mode (D-Bus activation)
+  starts, so the programs of new panes do not get it. After the native `execv` it is still
+  the parent of the children of the old build (without the daemon its shells, which end
+  after the hang-up, and a daemon that the old build started): a thread for each reaps it
+  when it ends, so no zombie process stays. In service mode (D-Bus activation)
   it opens its windows without an `Activate`. The windows come back with their frames;
   without an extension that holds them, a window that was minimized is minimized again at
   its first show. Only X11 tells kukka when the user unminimizes a window, so elsewhere
@@ -1924,7 +1927,7 @@ frontend shows it and starts the new build.
   writes the `VERSION` to the state file `extension-reminder-declined`. A screen lock,
   where GNOME turns the extension off and on, does not hide it.
 
-The presets `restart-update`, `restart-hotkey`, `update-notice`, `restart-places`,
+The presets `restart-update`, `restart-hotkey`, `restart-no-daemon`, `update-notice`, `restart-places`,
 `restart-extension`, `restart-extension-absent` and `restart-extension-off` test it ([Verification](#verification));
 `docker/install-build.sh` "installs" a newer build in the container. A D-Bus activated
 app in a systemd unit is not in a container: that is a hand check.
@@ -2247,6 +2250,8 @@ scripts/linux.sh screenshot restart-update   # Relaunch to Update (docker/instal
 scripts/linux.sh screenshot window-place-minimized  # Wayland without the extension: a
                                              # window minimized one time, then the session
                                              # file forgets the state
+scripts/linux.sh screenshot restart-no-daemon  # [restore] processes off: after the execv
+                                             # no zombie child of the app
 scripts/linux.sh screenshot restart-hotkey   # the hotkey window, hidden at the relaunch,
                                              # stays hidden and keeps the app when the last
                                              # terminal window closes; its programs run on
