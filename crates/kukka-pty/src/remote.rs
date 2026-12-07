@@ -29,7 +29,7 @@ use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -47,6 +47,8 @@ use crate::{
 /// What a daemon hands to the new image of itself (ADR 0023).
 pub(crate) mod state;
 use state::SessionState;
+#[cfg(target_os = "linux")]
+mod upgrade;
 
 /// Bumped when an older agent could no longer serve a newer client (or the reverse). The
 /// persistent daemon's socket carries it in its name, so another major version is simply
@@ -55,10 +57,15 @@ pub(crate) const PROTOCOL_MAJOR: u16 = 1;
 /// Bumped when messages are added. 1: [`Request::FindProgram`]. 2: [`Request::PathKind`].
 /// 3: [`Request::Modes`] and the modes of [`Reply::Attached`]. 4: [`Request::ListDir`].
 /// 5: retired (tag 15 request / tag 14 reply reserved). 6: [`Request::ProcessCommand`].
-pub(crate) const PROTOCOL_MINOR: u16 = 6;
+/// 7: [`Request::Upgrade`].
+pub(crate) const PROTOCOL_MINOR: u16 = 7;
+/// The first minor version that knows [`Request::Upgrade`].
+const UPGRADE_MINOR: u16 = 7;
 
 /// What an agent answers to a request of a newer minor version ([`Reply::Failed`]).
 const UNKNOWN_REQUEST: &str = "unknown request";
+/// What `--resume-check` prints when it can resume from the state on its standard input.
+pub(crate) const RESUME_OK: &str = "resume-ok";
 
 /// How long to wait for the agent's answer to the hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(3);
@@ -71,6 +78,9 @@ pub(crate) const DETACHED_OUTPUT: usize = 4 << 20;
 const MAX_PATH_LOOKUPS: usize = 8;
 /// How often a client whose agent died looks whether a child is still there.
 const ORPHAN_POLL: Duration = Duration::from_millis(500);
+/// How long a client waits for the daemon to replace itself: the check of the new binary
+/// takes 2 s at most.
+const UPGRADE_TIMEOUT: Duration = Duration::from_secs(20);
 
 // ---- the parts of a remote terminal -----------------------------------------------------
 
@@ -407,6 +417,15 @@ pub(crate) enum Request {
         req: u64,
         pid: u32,
     },
+    /// Replace the daemon with `program args --resume-fd N`, the daemon of the client's
+    /// build, keeping its sessions (ADR 0023). Its layout never changes, so that a client of
+    /// a later major version can still send it. Success has no answer: the connection
+    /// closes at the `exec`.
+    Upgrade {
+        req: u64,
+        program: Vec<u8>,
+        args: Vec<Vec<u8>>,
+    },
     /// A request of a newer minor version.
     Unknown {
         req: u64,
@@ -489,8 +508,22 @@ pub(crate) enum Reply {
         req: u64,
         command: Option<ProcessCommand>,
     },
+    /// Answer to a [`Request::Upgrade`] that did not need the `exec`.
+    Upgrade {
+        req: u64,
+        outcome: UpgradeOutcome,
+    },
     /// A message of a newer minor version.
     Unknown,
+}
+
+/// Why the daemon did not replace itself, though nothing failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum UpgradeOutcome {
+    /// It already runs that file.
+    Current,
+    /// An outcome of a newer minor version.
+    Unknown(u8),
 }
 
 #[derive(Default)]
@@ -745,6 +778,14 @@ impl Request {
                 e.u32(*pid);
                 e
             }
+            Request::Upgrade { req, program, args } => {
+                let mut e = Encoder::message(17, *req);
+                e.bytes(program).u32(args.len() as u32);
+                for arg in args {
+                    e.bytes(arg);
+                }
+                e
+            }
             Request::Unknown { req } => Encoder::message(0, *req),
         };
         e.frame()
@@ -794,6 +835,13 @@ impl Request {
             },
             // Tag 15 retired (was minor 5 ProcessFacts).
             16 => Request::ProcessCommand { req, pid: d.u32()? },
+            17 => Request::Upgrade {
+                req,
+                program: d.bytes()?,
+                args: (0..d.u32()?)
+                    .map(|_| d.bytes())
+                    .collect::<io::Result<_>>()?,
+            },
             _ => Request::Unknown { req },
         })
     }
@@ -914,6 +962,14 @@ impl Reply {
                 }
                 e
             }
+            Reply::Upgrade { req, outcome } => {
+                let mut e = Encoder::message(16, *req);
+                e.u8(match outcome {
+                    UpgradeOutcome::Current => 0,
+                    UpgradeOutcome::Unknown(code) => *code,
+                });
+                e
+            }
             Reply::Unknown => Encoder::message(0, 0),
         };
         e.frame()
@@ -1014,6 +1070,13 @@ impl Reply {
                 };
                 Reply::ProcessCommand { req, command }
             }
+            16 => Reply::Upgrade {
+                req,
+                outcome: match d.u8()? {
+                    0 => UpgradeOutcome::Current,
+                    code => UpgradeOutcome::Unknown(code),
+                },
+            },
             _ => Reply::Unknown,
         })
     }
@@ -1034,7 +1097,8 @@ impl Reply {
             | Reply::Program { req, .. }
             | Reply::PathKind { req, .. }
             | Reply::ListDir { req, .. }
-            | Reply::ProcessCommand { req, .. } => Some(*req),
+            | Reply::ProcessCommand { req, .. }
+            | Reply::Upgrade { req, .. } => Some(*req),
         }
     }
 
@@ -1162,6 +1226,8 @@ pub(crate) struct Client {
     persistent: bool,
     /// The agent's process id, from its hello.
     agent_pid: AtomicU32,
+    /// The agent's minor protocol version, from its hello.
+    agent_minor: AtomicU16,
     /// The process the agent was started through (gone with the agent).
     _agent: Option<Mutex<std::process::Child>>,
 }
@@ -1203,6 +1269,7 @@ impl Client {
             local,
             persistent,
             agent_pid: AtomicU32::new(0),
+            agent_minor: AtomicU16::new(0),
             _agent: process.map(Mutex::new),
         });
         let reader = Arc::downgrade(&client);
@@ -1258,12 +1325,14 @@ impl Client {
             (
                 Reply::Hello {
                     major: PROTOCOL_MAJOR,
+                    minor,
                     pid,
                     ..
                 },
                 _,
             ) => {
                 client.agent_pid.store(pid, Ordering::Relaxed);
+                client.agent_minor.store(minor, Ordering::Relaxed);
                 Ok(client)
             }
             (Reply::Hello { major, minor, .. }, _) => Err(io::Error::other(format!(
@@ -1276,6 +1345,45 @@ impl Client {
 
     pub(crate) fn agent_pid(&self) -> u32 {
         self.agent_pid.load(Ordering::Relaxed)
+    }
+
+    /// The agent's protocol version: major and minor.
+    pub(crate) fn agent_version(&self) -> (u16, u16) {
+        (PROTOCOL_MAJOR, self.agent_minor.load(Ordering::Relaxed))
+    }
+
+    /// The agent knows [`Request::Upgrade`].
+    pub(crate) fn can_upgrade(&self) -> bool {
+        self.agent_version().1 >= UPGRADE_MINOR
+    }
+
+    /// Asks the daemon to replace itself with `program args` (ADR 0023). `Ok(true)` when it
+    /// did: the connection closed at its `exec`, and a new one reaches the new image.
+    /// `Ok(false)` when it already runs that file. An `Unsupported` error from a daemon of
+    /// a minor version before [`UPGRADE_MINOR`], which is not asked.
+    pub(crate) fn upgrade(&self, program: &Path, args: &[OsString]) -> io::Result<bool> {
+        let (major, minor) = self.agent_version();
+        if !self.can_upgrade() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "the daemon speaks protocol {major}.{minor}, before {major}.{UPGRADE_MINOR}"
+                ),
+            ));
+        }
+        let program = program.as_os_str().as_bytes().to_vec();
+        let args = args.iter().map(|arg| arg.as_bytes().to_vec()).collect();
+        let request = |req| Request::Upgrade { req, program, args };
+        match self.call_until(request, Some(Instant::now() + UPGRADE_TIMEOUT)) {
+            Ok((Reply::Upgrade { outcome, .. }, _)) => match outcome {
+                UpgradeOutcome::Current => Ok(false),
+                UpgradeOutcome::Unknown(code) => Err(invalid(&format!("upgrade outcome {code}"))),
+            },
+            Ok((Reply::Failed { message, .. }, _)) => Err(io::Error::other(message)),
+            Ok(_) => Err(invalid("unexpected reply to upgrade")),
+            Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(true),
+            Err(err) => Err(err),
+        }
     }
 
     /// The connection is still up.
@@ -1623,6 +1731,12 @@ pub(crate) struct Server {
     path_kind: fn(&Path) -> PathKind,
     /// How many threads look at a path now.
     path_lookups: AtomicUsize,
+    /// The listening socket and the lock of a daemon: what lives through an `exec` of
+    /// itself besides the sessions. Unset for an agent that cannot replace itself.
+    own_fds: OnceLock<[RawFd; 2]>,
+    /// Held while a connection is accepted, and by a replacement from the freeze on: a
+    /// connection that comes then waits in the queue of the socket for the new image.
+    pub(crate) accepting: Mutex<()>,
 }
 
 struct Entry {
@@ -1739,10 +1853,15 @@ impl Drain {
     }
 
     /// Stop reading and hand over what was read.
-    fn finish(mut self) -> (Vec<u8>, bool) {
+    fn finish(self) -> (Vec<u8>, bool) {
+        self.freeze().into_output()
+    }
+
+    /// Stop reading and hand over what was read, as it is kept.
+    fn freeze(mut self) -> Ring {
         self.stop.stop();
         let ring = self.thread.take().and_then(|thread| thread.join().ok());
-        ring.unwrap_or_default().into_output()
+        ring.unwrap_or_default()
     }
 }
 
@@ -1767,7 +1886,15 @@ impl Server {
             on_idle: Box::new(on_idle),
             path_kind: PathKind::local,
             path_lookups: AtomicUsize::new(0),
+            own_fds: OnceLock::new(),
+            accepting: Mutex::new(()),
         })
+    }
+
+    /// Lets the daemon replace itself ([`Request::Upgrade`]): `socket` and `lock` are kept
+    /// open through the `exec`.
+    pub(crate) fn upgradable(&self, socket: RawFd, lock: RawFd) {
+        let _ = self.own_fds.set([socket, lock]);
     }
 
     /// Serves a client on its own thread.
@@ -1996,8 +2123,35 @@ impl Server {
                 }
                 connection.reply(&Reply::Done { req }, None)
             }
+            Request::Upgrade { req, program, args } => {
+                let program = PathBuf::from(OsString::from_vec(program));
+                let args: Vec<OsString> = args.into_iter().map(OsString::from_vec).collect();
+                match self.replace(&program, &args) {
+                    Ok(()) => {
+                        let outcome = UpgradeOutcome::Current;
+                        connection.reply(&Reply::Upgrade { req, outcome }, None)
+                    }
+                    Err(err) => {
+                        eprintln!(
+                            "kukka-ptyd: did not replace itself with {}: {err}",
+                            program.display()
+                        );
+                        connection.fail(req, err.to_string())
+                    }
+                }
+            }
             Request::Unknown { req } => connection.fail(req, UNKNOWN_REQUEST),
         }
+    }
+
+    /// The daemon replaces itself with `program args` and keeps its sessions: returns only
+    /// when it already runs `program` (`Ok`), or did not replace itself.
+    #[cfg(not(target_os = "linux"))]
+    fn replace(&self, _program: &Path, _args: &[OsString]) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this daemon cannot replace itself on this system yet",
+        ))
     }
 
     /// Answers [`Request::PathKind`] or [`Request::ListDir`] with `answer` on a thread: a slow
@@ -2330,6 +2484,15 @@ mod tests {
                 path: b"/home/u/a b".to_vec(),
             },
             Request::ProcessCommand { req: 12, pid: 4242 },
+            Request::Upgrade {
+                req: 13,
+                program: b"/usr/libexec/kukka-ptyd".to_vec(),
+                args: vec![
+                    b"--ptyd".to_vec(),
+                    b"--socket".to_vec(),
+                    b"/run/a b/ptyd-v1.sock".to_vec(),
+                ],
+            },
         ] {
             let frame = request.encode();
             assert_eq!(Request::decode(&frame[4..]).unwrap(), request);
@@ -2445,6 +2608,14 @@ mod tests {
             Reply::ProcessCommand {
                 req: 14,
                 command: None,
+            },
+            Reply::Upgrade {
+                req: 15,
+                outcome: UpgradeOutcome::Current,
+            },
+            Reply::Upgrade {
+                req: 16,
+                outcome: UpgradeOutcome::Unknown(9),
             },
         ]) {
             let frame = reply.encode();

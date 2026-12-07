@@ -48,8 +48,8 @@ pub(crate) struct SessionState {
 }
 
 impl DaemonState {
-    // The replacement of the daemon writes it; until it lands only the tests do.
-    #[cfg_attr(not(test), allow(dead_code))]
+    // Only the replacement on Linux writes it so far.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut e = Encoder::default();
         e.0.extend_from_slice(MAGIC);

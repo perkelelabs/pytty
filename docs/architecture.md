@@ -166,11 +166,26 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
   1.6 added `ProcessCommand` (request tag 16, reply tag 15), which reads a host process's
   `argv`, executable path, and non-ephemeral environment diff against the host baseline so
   session restore preserves commands and environments without Flatpak sandbox contamination;
-  an older agent fails it and kukka falls back to explicit launch metadata).
+  an older agent fails it and kukka falls back to explicit launch metadata.
+  1.7 added `Upgrade` (request tag 17, reply tag 16), next item; the client keeps the minor
+  version of the hello and does not send it to an older daemon).
   An incompatible change bumps the
   major version, which is in the socket's name: the old daemon is then simply not found, a
   new one starts next to it, and the old one's programs keep running unseen until they end
   (logged once; they are not restored).
+- **Replacement (ADR 0023).** At each launch, before the first attach, the app asks the
+  daemon to replace itself with the daemon file of the app's build (`Upgrade`, with the
+  path and the arguments). A daemon that runs that file (same device and inode) answers
+  `current`. Else, when the app is its only client and no session is attached, it stops
+  accepting and reading, writes its sessions (id, tag, pid, master descriptor, the kept
+  output, snapshot, modes), the socket, the lock and the programs it still has to reap
+  into a memory file, and runs `program --ptyd --resume-check` on it: only `resume-ok`
+  and exit status 0 within 2 s let it go on. Then it runs `exec` on `program ... --resume-fd
+  N` with the masters, the socket, the lock and the memory file open. The process id,
+  the children, the lock and the scope stay; a client that connects meanwhile waits in
+  the queue of the socket. On success the connection closes at the `exec` and the app
+  connects again; on a failure the daemon goes on as before and answers with the reason.
+  Linux only for now: the macOS daemon refuses the request.
 - **Environment.** A program gets the environment of the app that asked for it, sent with
   the request, not the daemon's (which may be days older). Its login shell is that
   environment's `SHELL`.

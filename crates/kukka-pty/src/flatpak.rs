@@ -119,11 +119,17 @@ fn start_failure(found: Option<Result<PathBuf, ProgramError>>, status: ExitStatu
     }
 }
 
+/// The host agent of this deployment as the host sees it: `KUKKA_HOST_AGENT`, else under
+/// the deployment's `app-path`.
+pub(crate) fn host_agent() -> io::Result<PathBuf> {
+    std::env::var_os("KUKKA_HOST_AGENT")
+        .map(PathBuf::from)
+        .map_or_else(agent_path, Ok)
+}
+
 /// Start the agent on the host with one end of a socket pair, and greet it.
 fn start() -> io::Result<Arc<Client>> {
-    let agent = std::env::var_os("KUKKA_HOST_AGENT")
-        .map(PathBuf::from)
-        .map_or_else(agent_path, Ok)?;
+    let agent = host_agent()?;
     let (ours, theirs) = UnixStream::pair()?;
     let fd = theirs.as_raw_fd();
     let mut command = std::process::Command::new("flatpak-spawn");
@@ -183,9 +189,7 @@ pub fn serve(socket: UnixStream, launcher: Option<&Path>) -> io::Result<()> {
 /// state directory under `~/.var/app`). Returns the daemon's standard output, where it
 /// says when it listens; its errors are appended to `log`.
 pub(crate) fn start_daemon_on_host(socket: &Path, log: &Path) -> io::Result<io::PipeReader> {
-    let agent = std::env::var_os("KUKKA_HOST_AGENT")
-        .map(PathBuf::from)
-        .map_or_else(agent_path, Ok)?;
+    let agent = host_agent()?;
     let (ready, report) = io::pipe()?;
     let errors = std::fs::OpenOptions::new()
         .create(true)

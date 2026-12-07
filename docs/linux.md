@@ -1823,7 +1823,8 @@ manager and, where one answers, the scope it lands in
 (`crates/kukka-host-agent/tests/scope_exec.rs`, which skips that case in Docker), and the
 daemon end to end without systemd (`crates/kukka-ptyd/tests`, in the container).
 `docker/flatpak-test.sh` runs the installed Flatpak twice: the second launch must show the
-first one's shell. Not tested: the scopes under a real user manager, and a logout.
+first one's shell. The replacement of the daemon is tested with a copy of the daemon
+binary as the new build (`crates/kukka-ptyd/tests/daemon.rs`). Not tested: the scopes under a real user manager, and a logout.
 
 Build notes: Flathub's `rust-stable` extension (rustc 1.98.0) ships no musl standard
 library, so the manifest adds the matching official `rust-std` musl archive (sha256-pinned,

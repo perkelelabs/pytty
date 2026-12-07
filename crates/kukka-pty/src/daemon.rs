@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::remote::state::DaemonState;
-use crate::remote::{Client, Link, PROTOCOL_MAJOR, Server, adopt_fd};
+use crate::remote::{Client, Link, PROTOCOL_MAJOR, RESUME_OK, Server, adopt_fd};
 use crate::{Command, Pty, PtySize, SessionId, unix};
 
 /// How long a daemon that was just started may take to listen.
@@ -49,6 +49,16 @@ impl std::fmt::Debug for Daemon {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Daemon").field("pid", &self.pid()).finish()
     }
+}
+
+/// What [`Daemon::upgrade`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Upgrade {
+    /// The daemon already runs that file.
+    Current,
+    /// The daemon replaced itself with that file and kept its sessions. Its connections
+    /// closed: connect again.
+    Replaced,
 }
 
 /// A session attached to again.
@@ -171,6 +181,30 @@ impl Daemon {
     pub fn pid(&self) -> u32 {
         self.0.agent_pid()
     }
+
+    /// The daemon's protocol version: major and minor.
+    pub fn protocol(&self) -> (u16, u16) {
+        self.0.agent_version()
+    }
+
+    /// Ask the daemon of the state directory `dir` to replace itself with `program`, the
+    /// daemon of this build, and keep its sessions (ADR 0023). It does so only while this
+    /// is its one client and no session is attached. Call it before the first attach. An
+    /// error of kind `Unsupported` comes from a daemon that is older than this request, or
+    /// from a system where it cannot replace itself: it serves on as before.
+    pub fn upgrade(&self, dir: &Path, program: &Path) -> io::Result<Upgrade> {
+        // From a Flatpak sandbox: the agent of this deployment, as the host sees it.
+        #[cfg(target_os = "linux")]
+        let program = &match in_sandbox() {
+            true => crate::flatpak::host_agent()?,
+            false => program.to_owned(),
+        };
+        let args = daemon_args(dir);
+        match self.0.upgrade(program, &args)? {
+            true => Ok(Upgrade::Replaced),
+            false => Ok(Upgrade::Current),
+        }
+    }
 }
 
 /// Only the same user is talked to.
@@ -255,12 +289,10 @@ fn in_sandbox() -> bool {
     false
 }
 
-/// Start the daemon here: `program --ptyd --socket PATH`, in its own session.
-fn start_here(dir: &Path, program: &Path) -> io::Result<io::PipeReader> {
-    let (ready, report) = io::pipe()?;
+/// The arguments of the daemon for the state directory `dir`, after its program.
+fn daemon_args(dir: &Path) -> Vec<OsString> {
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut argv: Vec<OsString> = vec![
-        program.into(),
+    let mut args: Vec<OsString> = vec![
         // Selects the daemon in a program with other modes (the Flatpak host agent).
         "--ptyd".into(),
         "--socket".into(),
@@ -268,8 +300,17 @@ fn start_here(dir: &Path, program: &Path) -> io::Result<io::PipeReader> {
     ];
     #[cfg(target_os = "macos")]
     if let Some(helper) = unix::ctty_helper() {
-        argv.extend(["--ctty-helper".into(), helper.into()]);
+        args.extend(["--ctty-helper".into(), helper.into()]);
     }
+    args
+}
+
+/// Start the daemon here: `program --ptyd --socket PATH`, in its own session.
+fn start_here(dir: &Path, program: &Path) -> io::Result<io::PipeReader> {
+    let (ready, report) = io::pipe()?;
+    let argv: Vec<OsString> = std::iter::once(program.into())
+        .chain(daemon_args(dir))
+        .collect();
     unix::spawn_service(&argv, report.as_raw_fd(), &dir.join(LOG_FILE))
         .map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", program.display())))?;
     Ok(ready)
@@ -319,9 +360,6 @@ fn start(dir: &Path, program: &Path) -> io::Result<()> {
 }
 
 // ---- the daemon itself -------------------------------------------------------------------
-
-/// What `--resume-check` prints when it can resume from the state on its standard input.
-const RESUME_OK: &str = "resume-ok";
 
 /// The arguments of the daemon.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -377,14 +415,14 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
         .ok_or_else(|| io::Error::other("usage: kukka-ptyd --socket PATH [--ctty-helper PATH]"))?;
     let dir = socket.parent().unwrap_or(Path::new("/"));
     check_private(dir)?;
-    let (_lock, listener, state) = match args.resume_fd {
+    let (lock, listener, state) = match args.resume_fd {
         Some(fd) => resume(fd)?,
         None => match listen(&socket)? {
             Some((lock, listener)) => (lock, listener, None),
             None => return Ok(()),
         },
     };
-    serve(&socket, listener, state)
+    serve(&socket, &listener, &lock, state)
 }
 
 /// Takes the lock of `socket` and listens on it, in a scope of its own. `None` when another
@@ -462,8 +500,14 @@ fn resume_check() -> io::Result<()> {
     stdout.flush()
 }
 
-/// Serves the clients of `listener`, with the sessions of `state`.
-fn serve(socket: &Path, listener: UnixListener, state: Option<DaemonState>) -> io::Result<()> {
+/// Serves the clients of `listener`, with the sessions of `state`. `lock` and `listener`
+/// stay open when the daemon replaces itself.
+fn serve(
+    socket: &Path,
+    listener: &UnixListener,
+    lock: &std::fs::File,
+    state: Option<DaemonState>,
+) -> io::Result<()> {
     // On a systemd host each program gets a scope of its own, through this binary's
     // `--scope-exec` mode (`crate::scope`).
     #[cfg(target_os = "linux")]
@@ -478,6 +522,7 @@ fn serve(socket: &Path, listener: UnixListener, state: Option<DaemonState>) -> i
     if let Some(state) = state {
         server.restore(state.sessions, state.reap);
     }
+    server.upgradable(listener.as_raw_fd(), lock.as_raw_fd());
     let waiting = server.clone();
     std::thread::Builder::new()
         .name("kukka-ptyd-idle".into())
@@ -485,9 +530,26 @@ fn serve(socket: &Path, listener: UnixListener, state: Option<DaemonState>) -> i
             std::thread::sleep(FIRST_CLIENT_TIMEOUT);
             waiting.check_idle();
         })?;
-    for stream in listener.incoming() {
-        match stream.and_then(|stream| check_peer(&stream).map(|()| stream)) {
-            Ok(stream) => {
+    // Accepts only when no replacement runs: a connection that comes meanwhile waits in the
+    // queue of the socket for the new image, which answers its hello.
+    listener.set_nonblocking(true)?;
+    loop {
+        wait_readable(listener)?;
+        let _accepting = server.accepting.lock();
+        let stream = match listener.accept() {
+            Ok((stream, _)) => stream,
+            Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
+            Err(err) => {
+                eprintln!("kukka-ptyd: refused a connection: {err}");
+                continue;
+            }
+        };
+        // macOS: an accepted socket is nonblocking as its listener is.
+        let checked = stream
+            .set_nonblocking(false)
+            .and_then(|()| check_peer(&stream));
+        match checked {
+            Ok(()) => {
                 if let Err(err) = server.accept(stream) {
                     eprintln!("kukka-ptyd: cannot serve a client: {err}");
                 }
@@ -495,7 +557,25 @@ fn serve(socket: &Path, listener: UnixListener, state: Option<DaemonState>) -> i
             Err(err) => eprintln!("kukka-ptyd: refused a connection: {err}"),
         }
     }
-    Ok(())
+}
+
+/// Waits until a connection is in the queue of `listener`.
+fn wait_readable(listener: &UnixListener) -> io::Result<()> {
+    let mut poll = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    loop {
+        // SAFETY: one valid pollfd, which outlives the call.
+        if unsafe { libc::poll(&mut poll, 1, -1) } >= 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
 }
 
 /// The host runs systemd: there is a user manager to ask for scopes.
