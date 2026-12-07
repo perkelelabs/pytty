@@ -50,6 +50,10 @@ image() {
 # mounts at /src, so two worktrees that build at the same time need a volume each:
 # KUKKA_TARGET_VOLUME names it.
 TARGET_VOLUME="${KUKKA_TARGET_VOLUME:-kukka-target}"
+# The Flatpak build state and the Flatpak installation of `package flatpak`, for the same
+# reason: KUKKA_FLATPAK_VOLUME and KUKKA_FLATPAK_SYSTEM_VOLUME name them.
+FLATPAK_VOLUME="${KUKKA_FLATPAK_VOLUME:-kukka-flatpak}"
+FLATPAK_SYSTEM_VOLUME="${KUKKA_FLATPAK_SYSTEM_VOLUME:-kukka-flatpak-system}"
 
 # udmabuf + dma-heap let lavapipe export dmabufs (GdkDmabufTexture path). Present in the
 # colima VM; set KUKKA_NO_DMABUF=1 on hosts without them.
@@ -120,12 +124,12 @@ case "$cmd" in
                 flatpak)
                     # Offline sources follow Cargo.lock, which changes often: refresh first.
                     run docker/flatpak-sources.sh
-                    docker run --rm --ulimit core=0 --privileged -v "$ROOT":/src -v kukka-flatpak:/flatpak \
-                        -v kukka-flatpak-system:/var/lib/flatpak -e KUKKA_GIT_DESCRIBE -e KUKKA_NO_FLATPAK_LINT \
+                    docker run --rm --ulimit core=0 --privileged -v "$ROOT":/src -v "$FLATPAK_VOLUME":/flatpak \
+                        -v "$FLATPAK_SYSTEM_VOLUME":/var/lib/flatpak -e KUKKA_GIT_DESCRIBE -e KUKKA_NO_FLATPAK_LINT \
                         -w /src "$IMAGE" docker/flatpak-build.sh
                     if [[ -z "${KUKKA_NO_PACKAGE_TEST:-}" ]]; then
                         docker run --rm --ulimit core=0 --privileged ${DEVICES[@]+"${DEVICES[@]}"} \
-                            -v "$ROOT":/src -v kukka-flatpak-system:/var/lib/flatpak \
+                            -v "$ROOT":/src -v "$FLATPAK_SYSTEM_VOLUME":/var/lib/flatpak \
                             -w /src "$IMAGE" docker/flatpak-test.sh
                     fi
                     continue

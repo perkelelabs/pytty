@@ -352,6 +352,8 @@ Every git worktree mounts at `/src` and uses the same target volume. When two wo
 at the same time, give each one its own volume, or cargo can use a binary of the other
 worktree: `KUKKA_TARGET_VOLUME=kukka-target-mybranch just test`. The first build in a new
 volume is a full build. Remove the volume with `docker volume rm` when the branch is merged.
+For `just linux flatpak`, `KUKKA_FLATPAK_VOLUME` and `KUKKA_FLATPAK_SYSTEM_VOLUME` do the same
+for the volumes `kukka-flatpak` and `kukka-flatpak-system`.
 
 Behind a TLS-inspecting proxy, the containers do not trust the certificate of the proxy, and
 dnf, apt and curl stop with a certificate error. Set `KUKKA_EXTRA_CA_CERTS` to a PEM file with
