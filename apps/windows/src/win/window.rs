@@ -1588,7 +1588,8 @@ impl Window {
 
     // ---- find bar ----------------------------------------------------------------------------
 
-    /// `find` action (Ctrl+Shift+F): open the bar on `pane`, or re-focus it.
+    /// `find` action (Ctrl+Shift+F): open the bar on `pane`, or re-focus it, with all of the
+    /// last text selected, so that typing replaces it.
     pub fn show_find(self: &Rc<Self>, pane: PaneId) {
         if self.find.borrow().is_none() {
             let (dark, dpi) = {
@@ -1621,6 +1622,21 @@ impl Window {
         }
         // SAFETY: timer on our own window.
         unsafe { SetTimer(Some(self.hwnd()), TIMER_FIND_COUNT, FIND_COUNT_MS, None) };
+    }
+
+    /// A key in the find field: the `find` shortcut runs there too, so it selects the text
+    /// again. The field keeps the other shortcuts, because some are its own editing keys
+    /// (Shift+Insert, Ctrl+Shift+End). Returns whether the key was used.
+    pub fn find_field_key(self: &Rc<Self>, key: &KeyEvent) -> bool {
+        let Some(pane) = self.find_pane.get() else {
+            return false;
+        };
+        let action = self.app.ws().lookup_key(key);
+        if action != Some(kukka_core::Action::Find) {
+            return false;
+        }
+        self.show_find(pane);
+        true
     }
 
     /// The field or a toggle changed: search again.

@@ -32,6 +32,7 @@ use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
+use super::input;
 use super::util::{hiword, loword, pcwstr, wide};
 use super::window::Window;
 use crate::find_layout::{self, Control, SEE_THROUGH_ALPHA};
@@ -59,6 +60,8 @@ const CONTROLS: [(u16, Control); 7] = [
 /// Enter / Shift+Enter / F3 in the edit field (wParam 1 = towards older output).
 const WM_APP_STEP: u32 = WM_APP + 10;
 const WM_APP_CLOSE: u32 = WM_APP + 11;
+/// Another key down in the edit field (wParam, lParam of the key): 1 when the window used it.
+const WM_APP_KEY: u32 = WM_APP + 12;
 
 /// Segoe Fluent Icons / MDL2 glyphs.
 const GLYPH_UP: &str = "\u{E70E}";
@@ -473,6 +476,10 @@ impl FindBar {
                 owner?.close_find();
                 Some(LRESULT(0))
             }
+            WM_APP_KEY => {
+                let used = owner?.find_field_key(&input::shortcut_key(wp, lp));
+                Some(LRESULT(isize::from(used)))
+            }
             WM_ACTIVATE => {
                 if let Some(owner) = owner {
                     owner.refresh_active(u32::from(loword(wp.0)) == WA_INACTIVE);
@@ -595,7 +602,8 @@ fn icon_family() -> PCWSTR {
     }
 }
 
-/// Enter, Shift+Enter, F3 and Escape in the edit field (the Edit control would just beep).
+/// Enter, Shift+Enter, F3 and Escape in the edit field (the Edit control would just beep),
+/// and the `find` shortcut, which the window gets.
 unsafe extern "system" fn edit_subclass(
     hwnd: HWND,
     msg: u32,
@@ -620,6 +628,13 @@ unsafe extern "system" fn edit_subclass(
             }
             WM_KEYDOWN if wp.0 as u16 == VK_ESCAPE.0 => {
                 let _ = PostMessageW(Some(bar), WM_APP_CLOSE, WPARAM(0), LPARAM(0));
+                return LRESULT(0);
+            }
+            WM_KEYDOWN | WM_SYSKEYDOWN
+                if SendMessageW(bar, WM_APP_KEY, Some(wp), Some(lp)).0 != 0 =>
+            {
+                // The field must not type the character of the key (Ctrl+Shift+F: U+0006).
+                let _ = input::take_chars(hwnd);
                 return LRESULT(0);
             }
             WM_CHAR if wp.0 == 0x0D || wp.0 == 0x1B => return LRESULT(0),

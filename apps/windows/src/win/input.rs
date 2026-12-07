@@ -111,13 +111,9 @@ pub enum KeyDown {
     Ignore,
 }
 
-pub fn key_down(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> KeyDown {
-    let vk = VIRTUAL_KEY(wp.0 as u16);
-    if vk == VK_PROCESSKEY || vk == VK_PACKET {
-        return KeyDown::Ignore;
-    }
-    let repeat = (lp.0 as u32) & (1 << 30) != 0;
-
+/// Removes from the queue of `hwnd` the characters that `TranslateMessage` queued for the
+/// key being handled: their UTF-16 units, and whether one was a dead key.
+pub fn take_chars(hwnd: HWND) -> (Vec<u16>, bool) {
     let mut units: Vec<u16> = Vec::new();
     let mut dead = false;
     let mut msg = MSG::default();
@@ -132,6 +128,30 @@ pub fn key_down(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> KeyDown {
             let _ = PeekMessageW(&mut msg, Some(hwnd), msg.message, msg.message, PM_REMOVE);
         }
     }
+    (units, dead)
+}
+
+/// The key of a `WM_KEYDOWN` without its text, enough to look up a shortcut. Unlike
+/// [`key_down`] it leaves the queued characters to the control that gets the key.
+pub fn shortcut_key(wp: WPARAM, lp: LPARAM) -> KeyEvent {
+    let repeat = (lp.0 as u32) & (1 << 30) != 0;
+    KeyEvent {
+        action: if repeat {
+            KeyAction::Repeat
+        } else {
+            KeyAction::Press
+        },
+        ..key_up(wp, lp)
+    }
+}
+
+pub fn key_down(hwnd: HWND, wp: WPARAM, lp: LPARAM) -> KeyDown {
+    let vk = VIRTUAL_KEY(wp.0 as u16);
+    if vk == VK_PROCESSKEY || vk == VK_PACKET {
+        return KeyDown::Ignore;
+    }
+    let repeat = (lp.0 as u32) & (1 << 30) != 0;
+    let (units, dead) = take_chars(hwnd);
     if dead && units.is_empty() {
         return KeyDown::Dead;
     }

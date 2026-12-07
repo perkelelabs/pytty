@@ -236,9 +236,12 @@ label ("3/17" for a selected match, "17 matches" before one is selected, "No res
 previous/next and close buttons with Segoe Fluent glyphs. Every edit or toggle calls
 `Workspace::search_query`; Enter/F3 and the down arrow run `find_next` (towards older output),
 Shift+Enter and the up arrow `find_previous`; Esc or close sends an empty query (removes the
-highlights) and returns focus to the terminal. The count follows `SearchUpdated` and a 250 ms
-`search_status()` poll while the bar is open (output keeps arriving). Highlights are frame
-overlays drawn by the renderer.
+highlights) and returns focus to the terminal. The field keeps its text: each `find` selects
+all of it and searches again, also when the focus is in the field. There the Edit subclass
+asks the window (`find_field_key`) if the key is the `find` shortcut; the field keeps the
+other shortcuts, because some are its editing keys (Shift+Insert, Ctrl+Shift+End). The count
+follows `SearchUpdated` and a 250 ms `search_status()` poll while the bar is open (output
+keeps arriving). Highlights are frame overlays drawn by the renderer.
 
 The bar is an overlay of its pane and never changes the grid size (ADR 0003). `find_layout.rs`
 (tested on every host) places it 8 DIP from the top and right edges of the pane, 424 by 36
