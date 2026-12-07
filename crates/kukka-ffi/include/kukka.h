@@ -411,6 +411,10 @@ typedef enum {
   KUKKA_CLOSE_ACTION_WINDOW,
   KUKKA_CLOSE_ACTION_QUIT,
   KUKKA_CLOSE_ACTION_QUIT_AND_END_PROGRAMS,
+  /**
+   * Relaunch to Update.
+   */
+  KUKKA_CLOSE_ACTION_RELAUNCH_TO_UPDATE,
 } KukkaCloseAction;
 
 typedef enum {
@@ -3014,6 +3018,44 @@ void kukka_app_dismiss_update_notice(KukkaApp *app, bool never_again);
  * `app` is a live `KukkaApp` (main thread).
  */
 bool kukka_app_update_waits(KukkaApp *app);
+
+/**
+ * The quit that comes is Relaunch to Update (`relaunch_to_update`). Read it after the
+ * normal shutdown (`kukka_app_save_on_quit`): when true, start the installed build. On
+ * macOS: a helper that waits until this process is gone and opens the bundle.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_restarting(KukkaApp *app);
+
+/**
+ * This launch follows Relaunch to Update: the restore put back the windows with their last
+ * frames, also with `[restore] enabled` off.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_restarted(KukkaApp *app);
+
+/**
+ * Call it when the hotkey window shows (`true`) and hides. A restart saves it, so that the
+ * hotkey window shows again after the restart (`kukka_app_hotkey_was_shown`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_set_hotkey_window_shown(KukkaApp *app, bool shown);
+
+/**
+ * After the restore of a restart: the hotkey window of the restart waits with its programs,
+ * and was on the screen. Show it as the hotkey does: `kukka_app_open_hotkey_window` gives
+ * that window, with its `WINDOW_OPENED`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_hotkey_was_shown(KukkaApp *app);
 
 #ifdef __cplusplus
 }  // extern "C"

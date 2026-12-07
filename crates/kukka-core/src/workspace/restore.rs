@@ -23,7 +23,7 @@ use crate::window_placement::{WindowPlace, WindowPlaces, WindowScreen, is_normal
 use kukka_pty::ProcessCommand;
 use kukka_vt::GridSize;
 
-const STATE_FILE: &str = "session.toml";
+pub(super) const STATE_FILE: &str = "session.toml";
 /// Bumped when the file changes incompatibly; other versions are not restored.
 const VERSION: u32 = 1;
 const SNAPSHOT_PREFIX: &str = "pane-";
@@ -530,7 +530,9 @@ fn resolve_checkpoint_job(
     }
     Some(SavedSession {
         version: VERSION,
+        restart: false,
         windows: saved_windows,
+        hotkey: None,
     })
 }
 
@@ -558,8 +560,25 @@ fn collect_node_panes(node: &Node, out: &mut Vec<PaneId>) {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedSession {
     pub version: u32,
+    /// The quit was Relaunch to Update: the next launch restores the windows also with
+    /// `[restore] enabled` off, and with their last frames. The first checkpoint writes the
+    /// file again without it. An older kukka ignores it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub restart: bool,
     #[serde(default)]
     pub windows: Vec<SavedWindow>,
+    /// The hotkey window, only in the file of a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<SavedHotkey>,
+}
+
+/// The hotkey window at a restart: it waits for the first press of the hotkey.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedHotkey {
+    /// It was on the screen: the frontend shows it again after the launch.
+    #[serde(default)]
+    pub shown: bool,
+    pub window: SavedWindow,
 }
 
 /// A saved window. `state`, `frame` and `screen` are its home place: an older kukka, which
@@ -757,7 +776,8 @@ impl Workspace {
     }
 
     /// Tell the workspace which window is the hotkey (quick terminal) window. It is not
-    /// saved with the session: the hotkey opens a new one.
+    /// saved with the session: the hotkey opens a new one. Only Relaunch to Update keeps it
+    /// ([`Workspace::open_hotkey_window`]).
     pub fn set_hotkey_window(&mut self, window: WindowId) {
         self.hotkey_window = Some(window);
         self.mark_checkpoint_dirty();
@@ -797,11 +817,24 @@ impl Workspace {
     pub(crate) fn restore_from(&mut self, dir: Option<&Path>) -> Result<Vec<WindowId>> {
         self.find_detached_sessions();
         let incompatible = dir.is_some_and(has_incompatible_session_version);
-        let mut opened = match dir {
-            Some(dir) if self.config().restore.enabled => self.restore_session(dir)?,
+        let saved = dir.and_then(read_session);
+        self.restart.followed = saved.as_ref().is_some_and(|saved| saved.restart);
+        let enabled = self.config().restore.enabled;
+        let mut opened = match (dir, saved) {
+            (Some(dir), Some(saved)) if enabled || saved.restart => {
+                self.restore_saved(dir, saved)?
+            }
             _ => Vec::new(),
         };
         self.adopt_detached_sessions(&mut opened);
+        // Without session restore, the file of a restart comes back one time only.
+        if let Some(dir) = dir
+            && self.restart.followed
+            && !enabled
+            && let Err(err) = forget(dir)
+        {
+            log::warn!("the saved session of the restart was not removed: {err}");
+        }
         // Enable live checkpointing only after restore finishes (never mid-restore and
         // never clobbering a session file written by an incompatible newer version).
         if let Some(dir) = dir
@@ -946,18 +979,14 @@ impl Workspace {
 
     fn save_or_forget(&self, dir: &Path) -> io::Result<()> {
         let restore = &self.config().restore;
-        if restore.enabled {
+        if restore.enabled || self.restart.requested {
             let saving = Saving {
                 contents: restore.contents,
                 processes: self.quit_keeps_programs(),
             };
             return self.save(dir, saving);
         }
-        match std::fs::remove_file(dir.join(STATE_FILE)) {
-            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
-            _ => {}
-        }
-        remove_snapshots(dir, |_| false)
+        forget(dir)
     }
 
     /// Save every window to `dir` for [`Workspace::restore_session`] at the next launch
@@ -980,8 +1009,15 @@ impl Workspace {
             .iter()
             .filter(|window| self.is_saved(window))
             .collect();
+        // A restart keeps the hotkey window too.
+        let restart = self.restart.requested;
+        let hotkey = (self.hotkey_window)
+            .filter(|_| restart)
+            .and_then(|id| self.window(id));
         let panes: Vec<PaneId> = saved_windows
             .iter()
+            .copied()
+            .chain(hotkey)
             .flat_map(|window| self.collect_window_panes(window))
             .collect();
         let mut prepared = self.prepare_panes(&panes, saving);
@@ -990,6 +1026,12 @@ impl Workspace {
             .into_iter()
             .filter_map(|window| self.save_window(window, &mut prepared, &mut snapshots))
             .collect();
+        let hotkey = hotkey
+            .and_then(|window| self.save_window(window, &mut prepared, &mut snapshots))
+            .map(|window| SavedHotkey {
+                shown: self.restart.hotkey_shown,
+                window,
+            });
         if windows.is_empty()
             && let Some(closed) = &self.closed_window
         {
@@ -1005,7 +1047,9 @@ impl Workspace {
         }
         let saved = SavedSession {
             version: VERSION,
+            restart,
             windows,
+            hotkey,
         };
         for (name, bytes) in &snapshots {
             crate::config::write_private(&dir.join(name), bytes)?;
@@ -1547,71 +1591,94 @@ impl Workspace {
     /// profile's shell in its saved directory, below its saved contents. Emits
     /// `WindowOpened` and `LayoutChanged` for each window.
     pub fn restore_session(&mut self, dir: &Path) -> Result<Vec<WindowId>> {
-        let saved = std::fs::read_to_string(dir.join(STATE_FILE))
-            .ok()
-            .and_then(|text| toml::from_str::<SavedSession>(&text).ok());
-        let Some(saved) = saved else {
-            return Ok(Vec::new());
-        };
-        if saved.version != VERSION {
-            return Ok(Vec::new());
+        match read_session(dir) {
+            Some(saved) => self.restore_saved(dir, saved),
+            None => Ok(Vec::new()),
         }
-        let size = GridSize::new(self.config.window.columns, self.config.window.rows);
+    }
+
+    /// [`Workspace::restore_session`] of `saved`, read from `dir`. After a restart the
+    /// windows get their last frames, and the hotkey window waits for the hotkey
+    /// ([`Workspace::open_hotkey_window`]) when the config has one. Without a hotkey its
+    /// programs become tabs of the first window ([`Workspace::adopt_detached_sessions`]).
+    fn restore_saved(&mut self, dir: &Path, saved: SavedSession) -> Result<Vec<WindowId>> {
+        // `default`: a new window that keeps its state.
+        let last = self.config.restore.window_frame == RestoredFrame::Last || saved.restart;
         let mut opened = Vec::new();
         for window in saved.windows {
-            let id = WindowId::new();
-            let mut tabs = Vec::new();
-            for saved_tab in window.tabs {
-                let mut nodes = saved_tab.nodes.into_iter();
-                let mut focused = None;
-                let Some(root) = self.restore_tree(&mut nodes, id, size, dir, &mut focused)? else {
-                    continue;
-                };
-                let mut tab = Tab::from_root(root, focused, saved_tab.zoomed);
-                tab.title = saved_tab.title;
-                tabs.push(tab);
+            if let Some(id) = self.restore_window(dir, window, last)? {
+                self.push(WorkspaceEvent::WindowOpened(id));
+                self.push(WorkspaceEvent::LayoutChanged(id));
+                opened.push(id);
             }
-            let Some(mut layout) = WindowLayout::from_tabs(tabs, window.active_tab) else {
-                continue;
-            };
-            if let Some(saved) = window.pinned
-                && let Some(edge) = Direction::from_name(&saved.edge)
-            {
-                let mut nodes = saved.nodes;
-                if nodes.is_empty() {
-                    nodes.push(SavedNode::Pane {
-                        focused: true,
-                        pane: Box::new(saved.pane),
-                    });
-                }
-                let mut focused = None;
-                if let Some(root) =
-                    self.restore_tree(&mut nodes.into_iter(), id, size, dir, &mut focused)?
-                {
-                    let selected = focused.unwrap_or_else(|| root.first_pane());
-                    layout.set_pinned(Pinned {
-                        root,
-                        ..Pinned::new(selected, edge, saved.share)
-                    });
-                }
-            }
-            // `default`: a new window that keeps its state.
-            let last = self.config.restore.window_frame == RestoredFrame::Last;
-            let home = WindowPlace {
-                state: window.state,
-                frame: window.frame.filter(|_| last),
-                screen: window.screen.filter(|_| last),
-            };
-            self.windows.push(Window {
-                places: WindowPlaces::new(home, window.away.filter(|_| last)),
-                ..Window::new(id, layout, window.font_size)
-            });
-            self.sync_broadcast(id);
-            self.push(WorkspaceEvent::WindowOpened(id));
-            self.push(WorkspaceEvent::LayoutChanged(id));
-            opened.push(id);
+        }
+        if let Some(hotkey) = saved.hotkey.filter(|_| saved.restart)
+            && !self.config.hotkey.shortcut.is_empty()
+            && let Some(id) = self.restore_window(dir, hotkey.window, last)?
+        {
+            self.hotkey_window = Some(id);
+            self.restart.hotkey_waiting = Some(id);
+            self.restart.hotkey_was_shown = hotkey.shown;
         }
         Ok(opened)
+    }
+
+    /// One saved window, with no event for the frontend; `None` when nothing of it is
+    /// left.
+    fn restore_window(
+        &mut self,
+        dir: &Path,
+        window: SavedWindow,
+        last: bool,
+    ) -> Result<Option<WindowId>> {
+        let size = GridSize::new(self.config.window.columns, self.config.window.rows);
+        let id = WindowId::new();
+        let mut tabs = Vec::new();
+        for saved_tab in window.tabs {
+            let mut nodes = saved_tab.nodes.into_iter();
+            let mut focused = None;
+            let Some(root) = self.restore_tree(&mut nodes, id, size, dir, &mut focused)? else {
+                continue;
+            };
+            let mut tab = Tab::from_root(root, focused, saved_tab.zoomed);
+            tab.title = saved_tab.title;
+            tabs.push(tab);
+        }
+        let Some(mut layout) = WindowLayout::from_tabs(tabs, window.active_tab) else {
+            return Ok(None);
+        };
+        if let Some(saved) = window.pinned
+            && let Some(edge) = Direction::from_name(&saved.edge)
+        {
+            let mut nodes = saved.nodes;
+            if nodes.is_empty() {
+                nodes.push(SavedNode::Pane {
+                    focused: true,
+                    pane: Box::new(saved.pane),
+                });
+            }
+            let mut focused = None;
+            if let Some(root) =
+                self.restore_tree(&mut nodes.into_iter(), id, size, dir, &mut focused)?
+            {
+                let selected = focused.unwrap_or_else(|| root.first_pane());
+                layout.set_pinned(Pinned {
+                    root,
+                    ..Pinned::new(selected, edge, saved.share)
+                });
+            }
+        }
+        let home = WindowPlace {
+            state: window.state,
+            frame: window.frame.filter(|_| last),
+            screen: window.screen.filter(|_| last),
+        };
+        self.windows.push(Window {
+            places: WindowPlaces::new(home, window.away.filter(|_| last)),
+            ..Window::new(id, layout, window.font_size)
+        });
+        self.sync_broadcast(id);
+        Ok(Some(id))
     }
 
     /// The next subtree from `nodes`; `None` when the list ends early (a damaged file).
@@ -1656,6 +1723,24 @@ impl Workspace {
             }
         })
     }
+}
+
+/// The saved session in `dir`; `None` when there is none, it does not parse, or it has
+/// another format.
+fn read_session(dir: &Path) -> Option<SavedSession> {
+    std::fs::read_to_string(dir.join(STATE_FILE))
+        .ok()
+        .and_then(|text| toml::from_str::<SavedSession>(&text).ok())
+        .filter(|saved| saved.version == VERSION)
+}
+
+/// Remove the saved session from `dir`, so that an old one cannot come back.
+fn forget(dir: &Path) -> io::Result<()> {
+    match std::fs::remove_file(dir.join(STATE_FILE)) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    remove_snapshots(dir, |_| false)
 }
 
 fn has_incompatible_session_version(dir: &Path) -> bool {
@@ -2356,74 +2441,91 @@ mod tests {
 
     #[test]
     fn the_file_is_readable_toml() {
-        let saved = SavedSession {
-            version: VERSION,
-            windows: vec![SavedWindow {
-                active_tab: 0,
-                font_size: 13.0,
-                state: WindowState::Maximized,
-                frame: Some(WindowFrame {
-                    x: 10.0,
-                    y: 20.0,
-                    width: 800.0,
-                    height: 600.0,
-                }),
+        let window = SavedWindow {
+            active_tab: 0,
+            font_size: 13.0,
+            state: WindowState::Maximized,
+            frame: Some(WindowFrame {
+                x: 10.0,
+                y: 20.0,
+                width: 800.0,
+                height: 600.0,
+            }),
+            screen: Some(WindowScreen {
+                connector: "DP-6".into(),
+                scale: 2.0,
+                ..WindowScreen::default()
+            }),
+            away: Some(WindowPlace {
+                state: WindowState::Fullscreen,
+                frame: None,
                 screen: Some(WindowScreen {
-                    connector: "DP-6".into(),
-                    scale: 2.0,
+                    connector: "eDP-1".into(),
                     ..WindowScreen::default()
                 }),
-                away: Some(WindowPlace {
-                    state: WindowState::Fullscreen,
-                    frame: None,
-                    screen: Some(WindowScreen {
-                        connector: "eDP-1".into(),
-                        ..WindowScreen::default()
-                    }),
-                }),
-                pinned: Some(SavedPinned {
-                    edge: "down".into(),
-                    share: 0.25,
-                    nodes: Vec::new(),
-                    pane: SavedPane {
-                        cwd: Some("/var".into()),
-                        ..SavedPane::default()
+            }),
+            pinned: Some(SavedPinned {
+                edge: "down".into(),
+                share: 0.25,
+                nodes: Vec::new(),
+                pane: SavedPane {
+                    cwd: Some("/var".into()),
+                    ..SavedPane::default()
+                },
+            }),
+            tabs: vec![SavedTab {
+                title: None,
+                zoomed: false,
+                nodes: vec![
+                    SavedNode::Split {
+                        horizontal: true,
+                        ratio: 0.5,
                     },
-                }),
-                tabs: vec![SavedTab {
-                    title: None,
-                    zoomed: false,
-                    nodes: vec![
-                        SavedNode::Split {
-                            horizontal: true,
-                            ratio: 0.5,
-                        },
-                        SavedNode::Pane {
-                            focused: true,
-                            pane: Box::new(SavedPane {
-                                cwd: Some("/tmp".into()),
-                                contents: Some("pane-0.snapshot".into()),
-                                process: Some("00c0ffee00c0ffee".into()),
-                                ..SavedPane::default()
-                            }),
-                        },
-                        SavedNode::Pane {
-                            focused: false,
-                            pane: Box::new(SavedPane {
-                                profile: Some("work".into()),
-                                ..SavedPane::default()
-                            }),
-                        },
-                    ],
-                }],
+                    SavedNode::Pane {
+                        focused: true,
+                        pane: Box::new(SavedPane {
+                            cwd: Some("/tmp".into()),
+                            contents: Some("pane-0.snapshot".into()),
+                            process: Some("00c0ffee00c0ffee".into()),
+                            ..SavedPane::default()
+                        }),
+                    },
+                    SavedNode::Pane {
+                        focused: false,
+                        pane: Box::new(SavedPane {
+                            profile: Some("work".into()),
+                            ..SavedPane::default()
+                        }),
+                    },
+                ],
             }],
         };
+        // The file of a restart: the flag and the hotkey window.
+        let saved = SavedSession {
+            version: VERSION,
+            restart: true,
+            windows: vec![window.clone()],
+            hotkey: Some(SavedHotkey {
+                shown: true,
+                window,
+            }),
+        };
         let text = toml::to_string(&saved).unwrap();
+        assert!(text.contains("restart = true"), "{text}");
+        assert!(text.contains("[hotkey]\nshown = true"), "{text}");
         assert!(text.contains("kind = \"split\""), "{text}");
         // A pane's fields stay where they always were: beside its kind.
         assert!(text.contains("cwd = \"/tmp\""), "{text}");
         assert!(text.contains("process = \"00c0ffee00c0ffee\""), "{text}");
         assert_eq!(toml::from_str::<SavedSession>(&text).unwrap(), saved);
+        // The file of a quit, also that of an older kukka, has neither.
+        let quit = toml::from_str::<SavedSession>("version = 1\n").unwrap();
+        assert!(!quit.restart && quit.hotkey.is_none());
+        let text = toml::to_string(&quit).unwrap();
+        assert!(
+            !text.contains("restart") && !text.contains("hotkey"),
+            "{text}"
+        );
     }
 
     #[test]

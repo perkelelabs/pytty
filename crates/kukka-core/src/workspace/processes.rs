@@ -149,11 +149,19 @@ impl Workspace {
     /// session, and the pane is saved for the next launch to show it again (not one of
     /// the hotkey window, not skipped by `[restore] skip`).
     pub(super) fn outlives_quit(&self, pane: PaneId) -> bool {
+        self.outlives(pane, self.restart.requested)
+    }
+
+    /// [`Workspace::outlives_quit`] for a quit, or for a restart (Relaunch to Update),
+    /// which keeps the hotkey window too.
+    pub(super) fn outlives(&self, pane: PaneId, restart: bool) -> bool {
         self.quit_keeps_programs()
             && !self.skipped_on_save(pane)
             && (self.window_of(pane))
                 .and_then(|window| self.window(window))
-                .is_some_and(|window| self.is_saved(window))
+                .is_some_and(|window| {
+                    self.is_saved(window) || restart && Some(window.id) == self.hotkey_window
+                })
             && self
                 .session(pane)
                 .is_some_and(|session| session.daemon_session().is_some())

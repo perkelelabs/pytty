@@ -162,7 +162,9 @@ impl Workspace {
         if let Some(target) = self.palette_target() {
             let platform = self.platform();
             for info in self.actions(target) {
-                if info.action == Action::QuitAndEndPrograms && !self.keeps_programs() {
+                if info.action == Action::QuitAndEndPrograms && !self.keeps_programs()
+                    || info.action == Action::RelaunchToUpdate && !self.update_waits()
+                {
                     continue;
                 }
                 let category = action_category(&info.id);
@@ -489,7 +491,7 @@ fn action_category(id: &str) -> &'static str {
         | "broadcast_source"
         | "broadcast_off" => "Input",
         "command_palette" | "shortcuts" | "show_activity" => "View",
-        "quit" | "quit_and_end_programs" => "Application",
+        "quit" | "quit_and_end_programs" | "relaunch_to_update" => "Application",
         _ => "Terminal",
     }
 }

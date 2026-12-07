@@ -328,6 +328,7 @@ for example "Needs two or more panes".
 | `toggle_hotkey_window` | Hotkey Window | `Ui { .., ui: AppUi::ToggleHotkeyWindow }`: show or hide it (for menus; the global shortcut itself is registered natively from `[hotkey]`) |
 | `reload_config` | Reload Configuration | `ConfigReloaded` or `ConfigFailed` |
 | `quit` | Quit | `Quit` (the frontend exits); asks first (`AppUi::ConfirmClose`) when programs still run anywhere |
+| `relaunch_to_update` | Relaunch to Update | `Quit`, and `restarting()` is true: after the normal shutdown the frontend starts the installed build (see [Relaunch to Update](#relaunch-to-update)). Asks first only about the programs that the restart ends. Unavailable, and not in the palette, while no newer build is installed (`update_waits()`) |
 
 Default shortcuts are Cmd-based on macOS (iTerm2 style: `cmd+t`, `cmd+d`, `cmd+shift+d`,
 `cmd+left/right` for tabs, `cmd+alt+arrows`, `cmd+shift+up/down` for prompts,
@@ -1177,10 +1178,39 @@ ws.check_installed_build();
   a release, and its row never comes again. The row of the next build comes.
 - `update_waits()` stays true after a dismiss: the menu item Relaunch to Update stays.
 
+The button of the row and the menu item run `relaunch_to_update` (`Action::RelaunchToUpdate`):
+the quit path with these differences.
+
+- It asks (`ConfirmClose`, heading "Relaunch to Update?") only about the programs that the
+  restart ends: the panes of `restore.skip`, and every pane without a daemon. The programs
+  of the hotkey window stay too.
+- `save_on_quit()` writes `restart = true` in `session.toml`, also with `[restore] enabled`
+  off, and the hotkey window as the table `hotkey`, with `shown` from
+  `set_hotkey_window_shown(shown)`: call it when the hotkey window shows and hides.
+- `restarting()` is true after the action. The frontend reads it after its normal shutdown
+  and starts the new build: on Linux an `execv` of the same program with
+  `KUKKA_RESTARTED=1` in the environment; in a Flatpak the `Spawn` of the portal
+  `org.freedesktop.portal.Flatpak` with flag 2 (the latest version) after `ui::run()`
+  returned; on macOS a helper that opens the bundle when the app is gone.
+- The next launch (`restore_on_launch()`, `restarted()` is true) restores the windows with
+  their last frames, also with `window_frame = "default"` or `[restore] enabled` off. With
+  `enabled` off it then removes the file, so the restart comes back one time only. The first
+  checkpoint writes the file again without the flag and the hotkey window. An older kukka
+  ignores both keys.
+- The hotkey window comes back with its programs and its screens, but with no
+  `WindowOpened`: it waits for the hotkey. `open_hotkey_window()` gives it, with its
+  `WindowOpened`, at the first press; later presses make a new one as before. When it was on
+  the screen at the restart, `hotkey_was_shown()` is true after the restore: show it as the
+  hotkey does. A config without a hotkey (`hotkey.shortcut` empty) cannot show it, so its
+  programs become tabs of the first window. A quit before the first press ends its
+  programs, as for each hotkey window.
+
 The C ABI: `KUKKA_EVENT_KIND_UPDATE_INSTALLED`, `kukka_app_watch_installed_build`,
 `kukka_app_check_installed_build`, `kukka_app_update_notice` (a `KukkaUpdateNotice` to a
-callback, no call when there is no row), `kukka_app_dismiss_update_notice` and
-`kukka_app_update_waits`.
+callback, no call when there is no row), `kukka_app_dismiss_update_notice`,
+`kukka_app_update_waits`, `kukka_app_restarting`, `kukka_app_restarted`,
+`kukka_app_set_hotkey_window_shown`, `kukka_app_hotkey_was_shown`, and
+`KUKKA_CLOSE_ACTION_RELAUNCH_TO_UPDATE` in a `KukkaCloseRequest`.
 
 ### Command and environment restore
 

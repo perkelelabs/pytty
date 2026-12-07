@@ -363,7 +363,8 @@ fn append_bar_item(section: &gio::Menu, item: &Item) {
     match item {
         Item::Action { id, .. }
             if NOT_ON_LINUX.contains(id)
-                || (*id == "quit_and_end_programs" && !with_ws(|ws| ws.keeps_programs())) => {}
+                || (*id == "quit_and_end_programs" && !with_ws(|ws| ws.keeps_programs()))
+                || (*id == "relaunch_to_update" && !with_ws(|ws| ws.update_waits())) => {}
         Item::Action { id, title } => {
             let action: Action = id.parse().expect("the core tests the ids of the menu bar");
             let (title, chord) = with_ws(|ws| {

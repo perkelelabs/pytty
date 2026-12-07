@@ -150,6 +150,10 @@ pub enum Action {
     Quit,
     /// Quit and end the programs in every pane, also with `[restore] processes`.
     QuitAndEndPrograms,
+    /// Quit and start the newer installed build of kukka: the windows come back, and with
+    /// `[restore] processes` the programs in the panes keep running. Only while a newer
+    /// build is installed (`Workspace::update_waits`).
+    RelaunchToUpdate,
     /// Removes a default binding in the config file.
     Unbind,
 }
@@ -326,6 +330,11 @@ impl Action {
             Action::QuitAndEndPrograms,
             "Quit and End Programs",
         ),
+        (
+            "relaunch_to_update",
+            Action::RelaunchToUpdate,
+            "Relaunch to Update",
+        ),
         ("unbind", Action::Unbind, "Unbind"),
     ];
 
@@ -415,6 +424,7 @@ impl Action {
             Action::ToggleHotkeyWindow,
             Action::Quit,
             Action::QuitAndEndPrograms,
+            Action::RelaunchToUpdate,
         ]);
         all
     }

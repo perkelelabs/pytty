@@ -99,7 +99,11 @@ pub const MENU_BAR: &[Menu] = &[
             ],
             &[action("reset_terminal")],
             &[action("import_settings")],
-            &[action("quit"), action("quit_and_end_programs")],
+            &[
+                action("relaunch_to_update"),
+                action("quit"),
+                action("quit_and_end_programs"),
+            ],
         ],
     },
     Menu {

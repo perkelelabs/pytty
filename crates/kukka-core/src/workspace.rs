@@ -343,6 +343,8 @@ pub enum Unavailable {
     RemoteFolder,
     /// Undo Close: no recently closed pane, tab or window is waiting.
     NothingToUndo,
+    /// Relaunch to Update: no newer build of kukka is installed.
+    NoNewerBuild,
     /// The pane has no terminal, or the action never runs (`unbind`).
     NotNow,
 }
@@ -373,6 +375,7 @@ impl fmt::Display for Unavailable {
             Self::NoFolder => "Needs the folder of the shell",
             Self::RemoteFolder => "Needs a shell on this machine",
             Self::NothingToUndo => "Nothing recently closed",
+            Self::NoNewerBuild => "Needs a newer installed build",
             Self::NotNow => "Not available now",
         };
         f.write_str(text)
@@ -538,6 +541,8 @@ pub struct Workspace {
     undo: undo::UndoClose,
     /// A newer installed build ([`Workspace::watch_installed_build`]).
     updates: crate::update::Updates,
+    /// Relaunch to Update, and the launch that follows it.
+    restart: relaunch::Restart,
     #[cfg(test)]
     undo_timeout_override: Option<std::time::Duration>,
 }
@@ -608,6 +613,7 @@ impl Workspace {
             checkpoint_dirty: false,
             undo: undo::UndoClose::default(),
             updates: Default::default(),
+            restart: Default::default(),
             #[cfg(test)]
             undo_timeout_override: None,
         };
@@ -1134,8 +1140,13 @@ impl Workspace {
     }
 
     /// Opens the hotkey window and marks it ([`Workspace::set_hotkey_window`]): its session
-    /// uses `hotkey.profile`, and so do its later tabs and splits.
+    /// uses `hotkey.profile`, and so do its later tabs and splits. After Relaunch to Update
+    /// it is the hotkey window of the restart, with its programs: the core restored it
+    /// without a `WindowOpened`, which comes now.
     pub fn open_hotkey_window(&mut self) -> Result<WindowId> {
+        if let Some(window) = self.open_waiting_hotkey_window() {
+            return Ok(window);
+        }
         let spawn = SpawnOptions {
             profile: self.config.hotkey.profile.clone(),
             ..SpawnOptions::default()
@@ -2236,14 +2247,17 @@ impl Workspace {
                 })
                 .map(PaneScope::Tab),
             Action::CloseWindow => Some(PaneScope::Window(window)),
-            Action::Quit | Action::QuitAndEndPrograms => Some(PaneScope::All),
+            Action::Quit | Action::QuitAndEndPrograms | Action::RelaunchToUpdate => {
+                Some(PaneScope::All)
+            }
             _ => None,
         };
         let busy = match scope {
             // Quitting ends only the programs that do not run on in the daemon.
-            Some(scope) if action == Action::Quit => {
+            Some(scope) if matches!(action, Action::Quit | Action::RelaunchToUpdate) => {
+                let restart = action == Action::RelaunchToUpdate;
                 let mut busy = self.busy_panes(scope);
-                busy.retain(|&pane| !self.outlives_quit(pane));
+                busy.retain(|&pane| !self.outlives(pane, restart));
                 busy
             }
             Some(scope) => self.busy_panes(scope),
@@ -2315,6 +2329,10 @@ impl Workspace {
                 if action == Action::QuitAndEndPrograms {
                     self.end_programs_on_quit();
                 }
+                self.push(WorkspaceEvent::Quit);
+            }
+            Action::RelaunchToUpdate => {
+                self.restart.requested = true;
                 self.push(WorkspaceEvent::Quit);
             }
             _ => {}
@@ -2480,6 +2498,10 @@ impl Workspace {
                 need(self.can_undo_close(), Unavailable::NothingToUndo),
                 false,
             ),
+            Action::RelaunchToUpdate => (
+                has_session.or(need(self.update_waits(), Unavailable::NoNewerBuild)),
+                false,
+            ),
             Action::Unbind => (Some(Unavailable::NotNow), false),
             _ => (has_session, false),
         }
@@ -2543,7 +2565,11 @@ impl Workspace {
             | Action::CloseTab
             | Action::CloseWindow
             | Action::Quit
-            | Action::QuitAndEndPrograms => {
+            | Action::QuitAndEndPrograms
+            | Action::RelaunchToUpdate => {
+                if action == Action::RelaunchToUpdate && !self.update_waits() {
+                    return Ok(false);
+                }
                 if !self.ask_before_closing(action, target, window) {
                     self.close(action, target);
                 }
@@ -3606,6 +3632,15 @@ fn format_close_prompt(
             if mac { "Quit Kukka?" } else { "Quit kukka?" },
             format!("{running} Quitting will end {pronoun}."),
             "Quit",
+        ),
+        Action::RelaunchToUpdate => (
+            if mac {
+                "Relaunch Kukka to update?"
+            } else {
+                "Relaunch to Update?"
+            },
+            format!("{running} The relaunch will end {pronoun}."),
+            "Relaunch",
         ),
         Action::CloseWindow => {
             let heading = if mac {

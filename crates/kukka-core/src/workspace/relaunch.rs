@@ -4,7 +4,24 @@ use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
 use super::{Notify, Workspace, WorkspaceEvent};
+use crate::layout::WindowId;
 use crate::update::{UpdateNotice, Watch};
+
+/// Relaunch to Update, and the launch that follows it.
+#[derive(Default)]
+pub(super) struct Restart {
+    /// The quit to come is a restart ([`Workspace::restarting`]).
+    pub(super) requested: bool,
+    /// This launch follows a restart ([`Workspace::restarted`]).
+    pub(super) followed: bool,
+    /// The hotkey window is on the screen ([`Workspace::set_hotkey_window_shown`]).
+    pub(super) hotkey_shown: bool,
+    /// The hotkey window of the restart, with its programs, that the frontend has not
+    /// shown yet.
+    pub(super) hotkey_waiting: Option<WindowId>,
+    /// That window was on the screen at the restart.
+    pub(super) hotkey_was_shown: bool,
+}
 
 impl Workspace {
     /// Look for a newer installed build of kukka, one time each minute, on a thread of its
@@ -65,6 +82,48 @@ impl Workspace {
         self.updates.dismiss(never_again);
     }
 
+    /// The quit that comes is Relaunch to Update. After the normal shutdown
+    /// ([`Workspace::save_on_quit`]) the frontend starts the installed build: on Linux an
+    /// `execv` of the same program, in a Flatpak the portal `Spawn` with the latest version,
+    /// on macOS a helper that opens the bundle when the app is gone.
+    pub fn restarting(&self) -> bool {
+        self.restart.requested
+    }
+
+    /// This launch follows Relaunch to Update: [`Workspace::restore_on_launch`] restored the
+    /// windows with their last frames, also with `[restore] enabled` off.
+    pub fn restarted(&self) -> bool {
+        self.restart.followed
+    }
+
+    /// The frontend shows (`true`) or hides the hotkey window. A restart saves it, so that
+    /// the hotkey window shows again after the restart ([`Workspace::hotkey_was_shown`]).
+    pub fn set_hotkey_window_shown(&mut self, shown: bool) {
+        self.restart.hotkey_shown = shown;
+    }
+
+    /// The hotkey window of the restart waits, and was on the screen: after the restore,
+    /// show it as the hotkey does (its toggle calls [`Workspace::open_hotkey_window`]).
+    pub fn hotkey_was_shown(&self) -> bool {
+        self.restart.hotkey_waiting.is_some() && self.restart.hotkey_was_shown
+    }
+
+    /// [`Workspace::open_hotkey_window`]: the hotkey window of a restart, now with its
+    /// events for the frontend; `None` when there is none.
+    pub(super) fn open_waiting_hotkey_window(&mut self) -> Option<WindowId> {
+        let window = self.restart.hotkey_waiting.take()?;
+        self.window(window)?;
+        // As a new window: the key one until the frontend says otherwise.
+        let before = self.keyboard_focus(&[window]);
+        if let Some(w) = self.windows.iter_mut().find(|w| w.id == window) {
+            w.focused = true;
+        }
+        self.sync_focus(&before, &[window]);
+        self.push(WorkspaceEvent::WindowOpened(window));
+        self.push(WorkspaceEvent::LayoutChanged(window));
+        Some(window)
+    }
+
     /// In `poll_events`: what the thread found.
     pub(super) fn take_installed_build(&mut self) {
         if self.updates.take_found() {
@@ -75,11 +134,12 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
-    use crate::update::InfoSource;
-    use crate::workspace::{Workspace, WorkspaceEvent};
+    use crate::action::{Action, Platform};
+    use crate::update::{InfoSource, Installed};
+    use crate::workspace::{Unavailable, WindowFrame, Workspace, WorkspaceEvent};
     use crate::{Config, Notifier};
 
     fn replace(path: &Path, text: &str) {
@@ -152,6 +212,160 @@ mod tests {
         ws.dismiss_update_notice(false);
         assert_eq!(ws.update_notice(), None);
         assert!(ws.update_waits(), "the menu still offers the relaunch");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("kukka-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn workspace(change: impl FnOnce(&mut Config)) -> Workspace {
+        let mut config = Config::default();
+        change(&mut config);
+        let notifier: Notifier = std::sync::Arc::new(|_| {});
+        Workspace::new(config, notifier).0
+    }
+
+    /// As the thread does when it finds a newer build.
+    fn newer_build_waits(ws: &mut Workspace) {
+        let installed = Installed::new("1.2.3", None, None);
+        ws.updates.set_installed("1.2.3", installed);
+        assert!(ws.update_waits());
+    }
+
+    #[test]
+    fn relaunch_to_update_needs_a_newer_build_and_quits() {
+        let mut ws = workspace(|_| {});
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        let info = ws.action_info(Action::RelaunchToUpdate, pane);
+        assert_eq!(info.unavailable, Some(Unavailable::NoNewerBuild));
+        assert!(!ws.perform(Action::RelaunchToUpdate, pane).unwrap());
+        ws.poll_events();
+        assert!(!ws.restarting());
+
+        newer_build_waits(&mut ws);
+        assert_eq!(
+            ws.action_info(Action::RelaunchToUpdate, pane).unavailable,
+            None
+        );
+        // An idle shell: nothing to ask.
+        ws.perform(Action::RelaunchToUpdate, pane).unwrap();
+        assert!(ws.poll_events().contains(&WorkspaceEvent::Quit));
+        assert!(ws.restarting());
+    }
+
+    #[test]
+    fn the_relaunch_question_names_what_ends() {
+        let prompt = super::super::format_close_prompt(
+            Platform::Linux,
+            Action::RelaunchToUpdate,
+            &["vim".into()],
+            1,
+            false,
+        );
+        assert_eq!(prompt.heading, "Relaunch to Update?");
+        assert_eq!(
+            prompt.body,
+            "1 program is still running: vim. The relaunch will end it."
+        );
+        assert_eq!(prompt.confirm, "Relaunch");
+    }
+
+    /// The restart restores also with `[restore] enabled` off, with the last frames of the
+    /// windows, and only one time.
+    #[test]
+    fn a_restart_comes_back_once_without_session_restore() {
+        let dir = temp("restart");
+        let off = |config: &mut Config| config.restore.enabled = false;
+        let mut ws = workspace(off);
+        let window = ws.open_window(None).unwrap();
+        let frame = WindowFrame {
+            x: 40.0,
+            y: 30.0,
+            width: 700.0,
+            height: 500.0,
+        };
+        ws.set_window_frame(window, frame);
+        newer_build_waits(&mut ws);
+        ws.perform(Action::RelaunchToUpdate, ws.focused_pane(window).unwrap())
+            .unwrap();
+        ws.save_to(Some(&dir)).unwrap();
+        let text = std::fs::read_to_string(dir.join(super::super::restore::STATE_FILE));
+        assert!(text.unwrap().contains("restart = true"));
+        drop(ws);
+
+        let mut ws = workspace(off);
+        let windows = ws.restore_from(Some(&dir)).unwrap();
+        assert!(ws.restarted());
+        assert_eq!(windows.len(), 1);
+        assert_eq!(ws.window_frame(windows[0]), Some(frame));
+        assert!(!dir.join(super::super::restore::STATE_FILE).exists());
+        // A quit after it saves nothing: session restore is off.
+        ws.save_to(Some(&dir)).unwrap();
+        drop(ws);
+        let mut ws = workspace(off);
+        assert!(ws.restore_from(Some(&dir)).unwrap().is_empty());
+        assert!(!ws.restarted());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Without a daemon the restart keeps the hotkey window with new shells: it waits for the
+    /// hotkey and was on the screen.
+    #[test]
+    fn the_hotkey_window_waits_for_the_hotkey() {
+        let dir = temp("restart-hotkey");
+        let hotkey = |config: &mut Config| config.hotkey.shortcut = "ctrl+`".into();
+        let mut ws = workspace(hotkey);
+        let window = ws.open_window(None).unwrap();
+        let quick = ws.open_hotkey_window().unwrap();
+        ws.set_hotkey_window_shown(true);
+        newer_build_waits(&mut ws);
+        ws.perform(Action::RelaunchToUpdate, ws.focused_pane(window).unwrap())
+            .unwrap();
+        ws.save_to(Some(&dir)).unwrap();
+        let text = std::fs::read_to_string(dir.join(super::super::restore::STATE_FILE));
+        assert!(text.unwrap().contains("[hotkey]\nshown = true"));
+        drop(ws);
+
+        let mut ws = workspace(hotkey);
+        let windows = ws.restore_from(Some(&dir)).unwrap();
+        let events = ws.poll_events();
+        assert_eq!(windows.len(), 1, "the hotkey window is not one of them");
+        let opened: Vec<_> = (events.iter())
+            .filter_map(|event| match event {
+                WorkspaceEvent::WindowOpened(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(opened, windows);
+        assert!(ws.hotkey_was_shown());
+        let waiting = ws.open_hotkey_window().unwrap();
+        assert!(!windows.contains(&waiting) && waiting != quick);
+        assert!(
+            ws.poll_events()
+                .contains(&WorkspaceEvent::WindowOpened(waiting))
+        );
+        assert!(!ws.hotkey_was_shown());
+        // The next press makes a new one as before.
+        assert_ne!(ws.open_hotkey_window().unwrap(), waiting);
+
+        // Without a hotkey nothing can show it, so it does not come back.
+        let mut ws = workspace(hotkey);
+        let window = ws.open_window(None).unwrap();
+        ws.open_hotkey_window().unwrap();
+        newer_build_waits(&mut ws);
+        ws.perform(Action::RelaunchToUpdate, ws.focused_pane(window).unwrap())
+            .unwrap();
+        ws.save_to(Some(&dir)).unwrap();
+        drop(ws);
+        let mut ws = workspace(|_| {});
+        assert_eq!(ws.restore_from(Some(&dir)).unwrap().len(), 1);
+        assert_eq!(ws.windows.len(), 1);
+        assert!(!ws.hotkey_was_shown());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

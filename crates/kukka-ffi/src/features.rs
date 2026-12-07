@@ -956,6 +956,8 @@ pub enum KukkaCloseAction {
     Window,
     Quit,
     QuitAndEndPrograms,
+    /// Relaunch to Update.
+    RelaunchToUpdate,
 }
 
 /// A close waiting for the user (`SHOW_UI` with `KUKKA_UI_CONFIRM_CLOSE`). Strings valid
@@ -1040,6 +1042,7 @@ pub unsafe extern "C" fn kukka_app_close_request(
         Action::CloseWindow => KukkaCloseAction::Window,
         Action::Quit => KukkaCloseAction::Quit,
         Action::QuitAndEndPrograms => KukkaCloseAction::QuitAndEndPrograms,
+        Action::RelaunchToUpdate => KukkaCloseAction::RelaunchToUpdate,
         _ => KukkaCloseAction::Pane,
     };
     let mut names: Vec<String> = Vec::new();
