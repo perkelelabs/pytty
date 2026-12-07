@@ -1,11 +1,14 @@
 # The menu bar (`window.menu_bar`, ui/menu_bar.rs). A tap of Alt shows it over the top row
 # with its first menu open, and the terminal keeps its size: a program gets no SIGWINCH.
 # Escape, a second tap and a click on the terminal hide it again, and the pane gets the
-# keys. Left and Right go round the menus, and the pointer over a title opens its menu. Alt+b, Alt+click and F10 do what they did before the bar. View > Menu Bar gives the
-# bar a row of its own (`always`); F10 then opens File. Run with COMPOSITOR=x11,
-# COMPOSITOR=gnome or `just linux screenshot-gnome46 menu-bar`: docker/input.sh sends real
-# keys and clicks. Checks print "menu-bar-check <name>: ok|FAIL". Arrow keys are `slow`:
-# GNOME Shell 46 shows the next menu at the release of the key (ui/menu_bar.rs).
+# keys. Left and Right go round the menus, also while the pointer rests on a title, and a
+# move of the pointer onto a title opens its menu. A click on a title opens its menu and
+# keeps it open; a click outside the bar closes the bar. Alt+b, Alt+click and F10 do what
+# they did before the bar. View > Menu Bar gives the bar a row of its own (`always`); F10
+# then opens File. Run with COMPOSITOR=x11, COMPOSITOR=gnome or `just linux
+# screenshot-gnome46 menu-bar`, also with KUKKA_GTK_LIBS (the GTK of the Flatpak, `just
+# linux gtk-libs`): docker/input.sh sends real keys and clicks. Checks print
+# "menu-bar-check <name>: ok|FAIL". Arrow keys are `slow`, as a hand presses them.
 exec mkdir -p ~/.config/kukka && printf '[profiles.home]\n\n[profiles.my_work]\n' > ~/.config/kukka/config.toml
 do reload_config
 type PS1='$ '; clear; echo re''ady\n
@@ -71,15 +74,14 @@ menu-bar rest-tap overlay File
 exec /src/docker/input.sh key Escape
 menu-bar rest-tap-closed hidden
 exec /src/docker/quick-frame.sh --pointer 1590 990
-# The pointer over another title opens its menu. GNOME Shell 46 refuses it after a key opened
-# the bar: the title stays highlighted, "(Edit)" (preset menu-bar-gnome46). The titles are at
-# x 20 (File), 62 (Edit) and 108 (View).
+# The pointer over another title opens its menu, also after a key opened the bar. The titles
+# are at x 20 (File), 62 (Edit), 108 (View) and 168 (Profiles).
 exec /src/docker/input.sh key Alt_L
 menu-bar hover-tap overlay File
 exec /src/docker/input.sh point 62 12
-menu-bar hover-edit overlay Edit|overlay (Edit)
+menu-bar hover-edit overlay Edit
 exec /src/docker/input.sh point 108 12
-menu-bar hover-view overlay View|overlay (View)
+menu-bar hover-view overlay View
 # The pointer rests on View: the arrow keys still go to the next menus, and the title under
 # the pointer does not take the menu back when a menu opens or closes. First a small move
 # in View, as a hand on the mouse does.
@@ -96,6 +98,36 @@ exec /src/docker/input.sh slow Left
 menu-bar rest-left-round overlay Help
 exec /src/docker/input.sh key Escape
 menu-bar hover-escape hidden
+# A user's order: a tap, the pointer onto Edit, a click on Edit, then the arrow keys with
+# the pointer still on Edit, with short presses (40 ms) too.
+exec /src/docker/input.sh key Alt_L
+menu-bar user-tap overlay File
+exec /src/docker/input.sh point 62 12
+menu-bar user-hover overlay Edit
+exec /src/docker/input.sh hold 62 12
+menu-bar user-click-keeps overlay Edit
+exec /src/docker/input.sh slow Right
+menu-bar user-right-view overlay View
+exec /src/docker/input.sh slow Right
+menu-bar user-right-profiles overlay Profiles
+exec KUKKA_KEY_HOLD=0.04 /src/docker/input.sh slow Right
+menu-bar user-short-window overlay Window
+exec KUKKA_KEY_HOLD=0.04 /src/docker/input.sh slow Left
+menu-bar user-short-profiles overlay Profiles
+exec KUKKA_KEY_HOLD=0.04 /src/docker/input.sh slow Left Left Left
+menu-bar user-short-file overlay File
+exec KUKKA_KEY_HOLD=0.04 /src/docker/input.sh slow Left
+menu-bar user-short-help overlay Help
+# Clicks on the bar keep a menu open: on another title, on the open title, on the empty
+# part of the bar. A click on the terminal closes the bar.
+exec /src/docker/input.sh hold 108 12
+menu-bar click-other overlay View
+exec /src/docker/input.sh hold 108 12
+menu-bar click-same overlay View
+exec /src/docker/input.sh hold 500 12
+menu-bar click-empty overlay View
+exec /src/docker/input.sh hold 700 400
+menu-bar click-terminal hidden
 exec /src/docker/quick-frame.sh --pointer 1590 990
 exec /src/docker/input.sh key Alt_L
 menu-bar tap-again overlay File
@@ -196,9 +228,12 @@ exec /src/docker/input.sh key Alt_L
 menu-bar tap-always row File
 exec /src/docker/input.sh key Alt_L
 menu-bar second-tap-always row
-# After a click on a title the pointer opens the next menu, also on GNOME Shell 46.
+# After a click on a title the pointer opens the next menu. A second click on the title
+# keeps the menu open.
 exec /src/docker/input.sh click 20 12
 menu-bar click-always row File
+exec /src/docker/input.sh hold 20 12
+menu-bar click-always-same row File
 exec /src/docker/input.sh point 62 12
 menu-bar hover-always row Edit
 # The pointer rests on Edit, the keys go round.
@@ -216,7 +251,13 @@ exec /src/docker/input.sh slow Left
 menu-bar rest-always-left-round row Help
 # A real move of the pointer to a title opens its menu again.
 exec /src/docker/input.sh point 108 12
-menu-bar rest-always-move row View|row (View)
+menu-bar rest-always-move row View
+exec /src/docker/input.sh hold 168 12
+menu-bar click-always-other row Profiles
+exec /src/docker/input.sh hold 700 400
+menu-bar click-always-terminal row
+exec /src/docker/input.sh click 62 12
+menu-bar click-always-again row Edit
 exec /src/docker/input.sh key Escape
 menu-bar hover-always-closed row
 exec /src/docker/quick-frame.sh --pointer 1590 990

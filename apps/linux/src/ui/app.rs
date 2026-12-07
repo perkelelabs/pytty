@@ -357,6 +357,9 @@ impl KukkaApplication {
             ".kukka-top-row > windowcontrols > .icon { margin: 4px; }\n",
             // The menu bar (ui/menu_bar.rs): over the top row it hides the row under it.
             ".kukka-menu-row { background: var(--headerbar-bg-color); color: var(--headerbar-fg-color); }\n",
+            // Its titles, as Adwaita draws the items of a GtkPopoverMenuBar.
+            ".kukka-menu-title { min-height: 16px; padding: 4px 8px; border-radius: 6px; }\n",
+            ".kukka-menu-title:hover, .kukka-menu-title:selected { background: color-mix(in srgb, currentColor 10%, transparent); }\n",
             // Pane title bars: quiet, in the header bar's colours; the bar is the drag handle.
             ".kukka-pane-title { background: var(--headerbar-bg-color); color: var(--headerbar-fg-color); ",
             "min-height: 24px; padding: 0 3px; border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent); }\n",

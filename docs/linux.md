@@ -42,7 +42,7 @@ config; GTK mirrors it:
 | `src/ui/render.rs` | `PaneRenderer`: `kukka-render` dmabuf target into `GdkDmabufTexture`, offscreen + `GdkMemoryTexture` fallback |
 | `src/ui/keys.rs` | GDK key event to core `KeyEvent`; core `KeyChord` to GTK accelerator strings (display only) |
 | `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts; the profile submenus of the primary menu; the menu bar from the core's `menu_bar::MENU_BAR` |
-| `src/ui/menu_bar.rs` | The menu bar widget: the tap of Alt that shows it (`AltTap`), its place over the top row or in a row of its own |
+| `src/ui/menu_bar.rs` | The menu bar widget: the tap of Alt that shows it (`AltTap`), its place over the top row or in a row of its own, the titles and the one menu that they share (ADR 0024) |
 | `src/ui/preferences.rs` | Preferences window generated from the config schema: sidebar of pages, search, scheme pickers |
 | `src/ui/problems_page.rs` | Problems page of the preferences: each config problem with the button of its fix (`ConfigProblem`); the question before a fix that removes settings without a fault |
 | `src/ui/config_banner.rs` | The config problem banner of each window: the first problem, the button of its fix and "Open Configuration" or "Show Problems" (`ProblemBanner`), with the CSS nodes and layout of `AdwBanner` |
@@ -77,7 +77,7 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
       AdwToolbarView
         GtkBox                                 the row of the menu bar with `menu_bar = "always"`
           GtkWindowHandle .kukka-menu-row      (MenuBar) in this box or over the top row
-            GtkPopoverMenuBar                  File, Edit, View, Profiles, Window, Help
+            GtkBox .kukka-menu-bar             the titles File ... Help; their one GtkPopoverMenu
         GtkBox .kukka-top-row (TopRow)         window controls (start) | new tab | GtkStack | drag gap |
                                                AdwTabButton | primary menu | window controls (end)
           GtkStack                             one of:
@@ -137,7 +137,7 @@ One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of 
 ### Menu bar
 
 `window.menu_bar` (`alt`, `always`, `never`; only Linux has a menu bar now) is the core's. The bar
-(`menu_bar.rs`) is a `GtkPopoverMenuBar` that `menus::menu_bar` builds from the core's
+(`menu_bar.rs`) shows the menu model that `menus::menu_bar` builds from the core's
 layout (`kukka_core::menu_bar::MENU_BAR`): File, Edit, View, Profiles, Window, Help. Each
 action of the command palette (`Action::all`) has one place in it, and a core test fails
 when a new action has none. The items show the core's title and shortcut, as the other
@@ -154,50 +154,58 @@ menus do (see "Actions, keyboard and menus"). The window builds the bar again on
   layouts give Meta to the Windows key. AltGr (`ISO_Level3_Shift`) is another key.
   Controllers in the capture phase of the window watch the keys and the pointer and return
   `Proceed`, so Alt+letter, Alt+click and Alt+drag still go to the terminal. An open menu
-  grabs the input (`gtk_grab_add` of `GtkPopover`), so each menu and each submenu of the
-  bar (`GtkPopoverMenuBar` makes a popover for each submenu) has the same controllers. A
+  grabs the input (`gtk_grab_add` of `GtkPopover`), so the menu of the bar and each of its
+  submenus (a popover for each submenu, `MenuBar::connect_submenu`) has the same
+  controllers. A
   window manager that moves windows on Alt+drag (openbox, Xfce) takes the click, and the
   window sees only the pointer leave: a leave also stops a tap. A tap does not open the
   bar while a dialog of the window (`visible_dialog`), the Insert Path list or the tab
   overview is open: the keys and the focus stay theirs.
 - **Over the top row.** With `alt`, a tap shows the row of the bar (`.kukka-menu-row`, a
   `GtkWindowHandle`) as an overlay child of the `GtkOverlay` around the toolbar view, as
-  high as the top row and over it, and opens File (`activate` of the first item, one frame
-  after the row shows, as F10 does in GTK). The terminal keeps its grid, so a program gets
-  no `SIGWINCH`. Escape, a second tap, a click outside the menu and a chosen item close the
-  menu; when the last menu of the bar closes (`closed`, then an idle callback, because a
-  move to the next menu closes one menu first), the row hides. The focus goes back to the
+  high as the top row and over it, and opens File (one frame after the row shows, as F10
+  does in GTK). The terminal keeps its grid, so a program gets no `SIGWINCH`. Escape, a
+  second tap, a click outside the bar and a chosen item close the menu, and then the row
+  hides (`closed`, then an idle callback). The focus goes back to the
   widget that had it before the bar opened (the find field), else to the pane, except when
   the item gave it to something else (a dialog). A dialog that an item opened (Command
   Palette) gives the focus back to the bar when it closes; the window moves it on from
-  there (`focus-widget`), so that the keys go to the pane again. A menu counts as
-  open only when it is mapped. A loss of the window focus with the bar shown and no menu
-  open also hides it.
-- **The next menu.** GTK moves between the menus itself: Right and Left open the next and
-  the previous menu and go round (Help to File, File to Help), and the pointer over another
-  title opens its menu. Right on an item with a submenu opens the submenu (Edit > Find), and
-  Left there closes only the submenu (`close_only_submenu_on_left`: GTK 4.22 closes the
-  whole menu, because its menus have `cascade-popdown`). A pointer that rests on a title
-  does not take the menu from the keys: GTK makes up crossing events with no motion each
-  time a menu opens or closes, and the bar opens the menu of the title that the pointer
-  "enters". So after a menu opens, the titles take no pointer events
-  (`set_can_target(false)`) until a motion over the bar or its menus comes at another
-  position (`MenuBar::pointer_at`). While a menu is open, that motion also opens the menu
-  of the title under the pointer, as GTK does on hover.
-- **GNOME Shell 46.** Mutter 46 accepts a grabbing popup only with the serial of a key or
-  button event that came after the last change of the keyboard focus, and the close of
-  the old menu changes the focus. So it refuses the next menu (`popup_done`): GTK keeps it
-  visible but not mapped, and GDK keeps its grab and drops the next button press
-  (`check_autohide`). `MenuBar::menu_shown` sees the refused menu and closes it again, and
-  the bar stays with the title highlighted and no menu (`switch_refused`, debug state
-  `overlay (Edit)`). Then the window opens the menu of the highlighted title at the release
-  of Left or Right (a new serial: the key went down before the old menu closed and comes up
-  after it), at Down or Return, and at the release of a click on a title; Left and Right
-  only move the highlight, and Escape, a click elsewhere or a focus move out of the bar
-  close it. The pointer alone has no serial: after a key opened the bar, a move over
-  another title only highlights it. After a click it opens the menu, because the serial of
-  the press stays valid. Mutter 50 has none of this. A refused menu is also possible on
-  other compositors; the same code then keeps the bar.
+  there (`focus-widget`), so that the keys go to the pane again. The box of the titles
+  takes the focus: when the menu closes, GTK gives the focus to the nearest ancestor of the
+  menu that takes it, and so the window knows that the focus was in the bar. When the
+  window opens the menu again after a click on the bar, it keeps the widget that it
+  remembered at the first open (`MenuBar::keeps_return_focus`). A loss of the
+  window focus with the bar shown and no menu open also hides it.
+- **One menu for all titles** (ADR 0024). The titles are labels in a box
+  (`.kukka-menu-bar`, `.kukka-menu-title`, drawn as Adwaita draws the items of a
+  `GtkPopoverMenuBar`), and they share one `GtkPopoverMenu` (`NESTED`, a child of the box).
+  A move to another menu changes the model of the open menu and the rectangle that it
+  points to (`set_pointing_to`): GTK moves the open popup (`xdg_popup.reposition`) and
+  opens no new one. Before the change, `Menus::close_submenus` closes an open submenu
+  with the Left move of GTK (`child_focus(Left)`, no `cascade-popdown` meanwhile): GTK
+  forgets its open submenu only then, and else the next key uses the freed submenu and
+  the app crashes. After the change, the focus goes into the new content, because the
+  focused item went with the old content. GNOME Shell 46 accepts a new grabbing popup only with the serial of a
+  key or a click after the last change of the keyboard focus, so with a popup for each
+  title it refused each next menu after a key.
+- **The next menu.** Right and Left open the next and the previous menu and go round (Help
+  to File, File to Help; capture key controllers on the menu and its submenus). Right on an
+  item with a submenu opens the submenu (Edit > Find), and Left in a submenu closes only
+  the submenu (`close_only_submenu_on_left`: GTK 4.22 closes the whole menu, because its
+  menus have `cascade-popdown`). While a menu is open, a motion of the pointer onto
+  another title opens its menu (`Menus::pointer_at`; motion controllers on the box and on
+  the popovers, because an open popover grabs the input). A motion to the last position
+  is no move: a pointer that rests on a title does not take the menu from the keys. GTK
+  makes up crossing events at each grab change, so the bar uses no enter events.
+- **Clicks.** A click on a title opens its menu. While a menu is open, GDK closes it at a
+  press outside it (`check_autohide`), also on the bar, and the press goes nowhere. So when
+  the menu closes and the pointer is on the bar, the window opens a menu again
+  (`MenuBar::reopen_at`): the menu of the title there, else the menu that was open. A click
+  on the bar so keeps a menu open, and a click outside the bar closes the bar. The menu
+  does not open again after a close on purpose: Escape, Return or Space in the menu, or
+  `disengage` (`MenuBar::take_closing`). On GNOME Shell 46 the menu opens again only while
+  the button is down (the serial of the press): a click that ends before kukka opens the
+  menu again closes the bar. `docker/input.sh hold` clicks as a hand does.
 - **A row of its own.** With `always`, the row is the first top bar of the toolbar view, and
   the terminal has that much less height. Full screen hides it, as it hides the top row;
   there a tap shows it over the terminal.
@@ -222,8 +230,14 @@ menus do (see "Actions, keyboard and menus"). The window builds the bar again on
 - Debug steps `menu-bar`, `menu-bar-items`, `main-menu`, `main-menu-items`, `action-state`,
   `focus`;
   preset `menu-bar` (COMPOSITOR=x11 or gnome, also on GNOME 46: `docker/input.sh` sends
-  real keys and clicks, and `input.sh slow` holds each arrow key 0.1 s, as a hand does),
-  and `menu-bar-gnome46` for the refused menus (only `just linux screenshot-gnome46`).
+  real keys and clicks, `input.sh slow` holds each arrow key 0.1 s, as a hand does, or
+  `KUKKA_KEY_HOLD` seconds, and `input.sh hold` holds a click 0.1 s), and
+  `menu-bar-gnome46` for the rules of GNOME Shell 46 (only `just linux
+  screenshot-gnome46`). Run them also with the GTK of the Flatpak (`just linux gtk-libs`,
+  then `KUKKA_GTK_LIBS=$PWD/build/gtk-libs`): the Flatpak runtime can have a newer GTK
+  than the images. With `KUKKA_LOG=debug` the window writes `menu bar: ...` lines: the keys
+  and clicks while the bar is open, and each open, move and close of the menu, with the
+  state of the bar (`MenuBar::trace`).
 
 ### Pane title bars
 
@@ -2034,14 +2048,18 @@ COMPOSITOR=x11 scripts/linux.sh screenshot pane-menu  # the right-click menu of 
 COMPOSITOR=x11 scripts/linux.sh screenshot menu-bar  # the menu bar with real keys and clicks
                                              # (also COMPOSITOR=gnome and screenshot-gnome46):
                                              # a tap of Alt, Right and Left round the menus,
-                                             # Edit > Find, the pointer over a title, no
-                                             # resize, Escape, a second tap, a click,
+                                             # also with the pointer on a title, Edit > Find,
+                                             # the pointer over a title, clicks on the bar,
+                                             # no resize, Escape, a second tap, a click,
                                              # Alt+click, Alt+b, F10, View > Menu Bar, the
                                              # colour schemes (menu-bar-*.png); prints
                                              # "menu-bar-check <name>: ok|FAIL"
-just linux screenshot-gnome46 menu-bar-gnome46  # the menus that GNOME Shell 46 refuses: the
-                                             # highlighted title, its menu at the release of
-                                             # Right, at Down and at a click, Escape
+just linux screenshot-gnome46 menu-bar-gnome46  # GNOME Shell 46: the pointer after a key opens
+                                             # the next menu, the keys with the pointer on a
+                                             # title, clicks on the bar, Escape
+just linux gtk-libs                          # GTK of the Flatpak runtime -> build/gtk-libs;
+                                             # KUKKA_GTK_LIBS=$PWD/build/gtk-libs runs the
+                                             # presets with it
 scripts/linux.sh screenshot find             # find panel: no grid change, a match scrolled clear
                                              # of it, translucent on a first screen, a split, a
                                              # narrow window, timestamps, light (find-*.png)

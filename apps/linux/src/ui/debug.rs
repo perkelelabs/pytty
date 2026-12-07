@@ -860,7 +860,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 let (path, expected) = rest.split_once(" = ").unwrap_or((rest, ""));
                 let shown = win
                     .debug_menu_bar()
-                    .and_then(|bar| bar.bar.menu_model())
+                    .and_then(|bar| bar.model())
                     .and_then(|bar| path.split(" > ").try_fold(bar, |m, t| submenu(&m, t)))
                     .map_or_else(|| "no such menu".to_owned(), |m| menu_labels(&m).join("|"));
                 check(screenshot, what, shown == expected, &shown);

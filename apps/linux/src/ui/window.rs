@@ -213,16 +213,9 @@ impl KukkaWindow {
             }
         });
         // A dialog that an item of the bar opened (Command Palette) gives the focus back to
-        // the bar when it closes. When the focus leaves a bar that waits for a refused menu
-        // (`MenuBar::switch_refused`, Tab), the bar closes.
+        // the bar when it closes.
         win.connect_focus_widget_notify(|win| {
-            let focus = gtk::prelude::GtkWindowExt::focus(win);
-            if win
-                .menu_bar()
-                .is_some_and(|bar| bar.switch_refused() && focus.is_some_and(|f| !bar.contains(&f)))
-            {
-                win.dismiss_menu_bar();
-            } else if win.focus_in_closed_menu_bar() {
+            if win.focus_in_closed_menu_bar() {
                 glib::idle_add_local_once(glib::clone!(
                     #[weak]
                     win,
@@ -1057,7 +1050,6 @@ impl KukkaWindow {
         self.add_controller(keys);
         self.watch_alt_taps(self);
         self.handle_f10();
-        self.handle_refused_switch();
 
         imp.tab_view.set(tab_view).expect("once");
         imp.swipe_overlay.set(swipe_overlay).expect("once");
@@ -1071,30 +1063,9 @@ impl KukkaWindow {
         {
             unreachable!("the window builds its bars once");
         }
+        self.watch_menu_bar();
         self.set_menu_bar_model();
-        if let Some(bar) = self.menu_bar() {
-            self.watch_menu_bar_pointer(&bar.bar);
-        }
         self.apply_opacity();
-    }
-
-    /// Pointer motion over the menu bar, for `MenuBar::pointer_at`. `widget` is the bar, or a
-    /// menu of the bar: an open menu grabs the input, so the bar gets no motion then.
-    fn watch_menu_bar_pointer(&self, widget: &impl IsA<gtk::Widget>) {
-        let motion = gtk::EventControllerMotion::new();
-        motion.connect_motion(glib::clone!(
-            #[weak(rename_to = win)]
-            self,
-            move |motion, x, y| {
-                let at = gtk::graphene::Point::new(x as f32, y as f32);
-                if let Some(bar) = win.menu_bar()
-                    && let Some(at) = motion.widget().and_then(|w| w.compute_point(&bar.bar, &at))
-                {
-                    bar.pointer_at(at.x().into(), at.y().into());
-                }
-            }
-        ));
-        widget.add_controller(motion);
     }
 
     /// The menu bar; the hotkey window has none. It has no window controls, title or main
@@ -1109,43 +1080,55 @@ impl KukkaWindow {
     /// Builds the menus of the bar from the config. Each menu sets the check marks when it
     /// opens, and when the last one closes the bar is done (`menu_bar_closed`).
     fn set_menu_bar_model(&self) {
+        if let Some(bar) = self.imp().menu_bar.get() {
+            bar.set_model(menus::menu_bar().upcast_ref());
+        }
+    }
+
+    /// The menu of the bar: Alt taps in it and in its submenus, the toggles, and the end of
+    /// the bar when the menu closes.
+    fn watch_menu_bar(&self) {
         let Some(bar) = self.imp().menu_bar.get() else {
             return;
         };
-        bar.bar.set_menu_model(Some(&menus::menu_bar()));
-        for submenu in bar.submenus() {
-            self.watch_alt_taps(&submenu);
-            self.watch_menu_bar_pointer(&submenu);
-            MenuBar::close_only_submenu_on_left(&submenu);
-        }
-        for menu in bar.menus() {
-            self.watch_alt_taps(&menu);
-            self.watch_menu_bar_pointer(&menu);
-            menu.connect_show(glib::clone!(
-                #[weak(rename_to = win)]
-                self,
-                move |menu| {
-                    if let Some(bar) = win.menu_bar() {
-                        bar.menu_shown(menu);
-                        // A click on a title of the bar in its own row.
+        let menu = bar.menu();
+        self.watch_alt_taps(&menu);
+        bar.connect_submenu(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |submenu| win.watch_alt_taps(submenu)
+        ));
+        menu.connect_show(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| {
+                if let Some(bar) = win.menu_bar() {
+                    bar.trace(format_args!("the menu shows"));
+                    // A click on a title of the bar in its own row. Not when the window
+                    // opens the menu again after a click on the bar: then the focus can be
+                    // on a widget that GTK chose when the menu closed.
+                    if !bar.keeps_return_focus() {
                         bar.remember_focus(gtk::prelude::GtkWindowExt::focus(&win));
                     }
-                    win.sync_toggles();
                 }
-            ));
-            menu.connect_closed(glib::clone!(
-                #[weak(rename_to = win)]
-                self,
-                move |_| {
-                    // A move to the next menu closes one menu, then opens the other.
-                    glib::idle_add_local_once(glib::clone!(
-                        #[weak]
-                        win,
-                        move || win.menu_bar_closed()
-                    ));
-                }
-            ));
-        }
+                win.sync_toggles();
+            }
+        ));
+        menu.connect_closed(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_| {
+                let on_purpose = win.menu_bar().is_some_and(|bar| {
+                    bar.trace(format_args!("the menu closes"));
+                    bar.take_closing()
+                });
+                glib::idle_add_local_once(glib::clone!(
+                    #[weak]
+                    win,
+                    move || win.menu_bar_closed(on_purpose)
+                ));
+            }
+        ));
     }
 
     /// The config or full screen changed: the state of the Menu Bar and colour scheme items,
@@ -1512,6 +1495,9 @@ impl KukkaWindow {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, key, _, state| {
+                if let Some(bar) = win.menu_bar().filter(|bar| bar.engaged()) {
+                    bar.trace(format_args!("key {key:?} down"));
+                }
                 win.alt_input(menu_bar::key_pressed(key, state));
                 glib::Propagation::Proceed
             }
@@ -1520,6 +1506,9 @@ impl KukkaWindow {
             #[weak(rename_to = win)]
             self,
             move |_, key, _, _| {
+                if let Some(bar) = win.menu_bar().filter(|bar| bar.engaged()) {
+                    bar.trace(format_args!("key {key:?} up"));
+                }
                 if let Some(input) = menu_bar::key_released(key) {
                     win.alt_input(input);
                 }
@@ -1534,6 +1523,18 @@ impl KukkaWindow {
             #[upgrade_or]
             glib::Propagation::Proceed,
             move |_, event| {
+                if let Some(bar) = win.menu_bar().filter(|bar| bar.engaged())
+                    && matches!(
+                        event.event_type(),
+                        gdk::EventType::ButtonPress | gdk::EventType::ButtonRelease
+                    )
+                {
+                    bar.trace(format_args!(
+                        "{:?} at {:?}",
+                        event.event_type(),
+                        event.position()
+                    ));
+                }
                 if matches!(
                     event.event_type(),
                     gdk::EventType::ButtonPress
@@ -1578,7 +1579,11 @@ impl KukkaWindow {
                 let focus = gtk::prelude::GtkWindowExt::focus(&win);
                 if win.menu_bar().is_some_and(|bar| {
                     bar.remember_focus(focus);
-                    bar.open_in_row()
+                    let opened = bar.open_in_row();
+                    if !opened {
+                        bar.take_return_focus();
+                    }
+                    opened
                 }) {
                     glib::Propagation::Stop
                 } else if button.is_mapped() {
@@ -1590,76 +1595,6 @@ impl KukkaWindow {
             }
         ));
         self.add_controller(keys);
-    }
-
-    /// Keys and clicks for the bar after the compositor refused the next menu (GNOME 46, see
-    /// `menu_bar.rs`): the title stays highlighted. The release of the Left or Right that moved
-    /// to it opens its menu, as do Down and Return; Left and Right only move the highlight
-    /// (GTK), and Escape closes the bar. A click on a title opens its menu, a click elsewhere
-    /// closes the bar.
-    fn handle_refused_switch(&self) {
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        keys.connect_key_pressed(glib::clone!(
-            #[weak(rename_to = win)]
-            self,
-            #[upgrade_or]
-            glib::Propagation::Proceed,
-            move |_, key, _, _| {
-                let Some(bar) = win.menu_bar().filter(|bar| bar.switch_refused()) else {
-                    return glib::Propagation::Proceed;
-                };
-                match key {
-                    gdk::Key::Escape => win.dismiss_menu_bar(),
-                    gdk::Key::Down | gdk::Key::KP_Down | gdk::Key::Return | gdk::Key::KP_Enter => {
-                        bar.open_highlighted()
-                    }
-                    _ => return glib::Propagation::Proceed,
-                }
-                glib::Propagation::Stop
-            }
-        ));
-        keys.connect_key_released(glib::clone!(
-            #[weak(rename_to = win)]
-            self,
-            move |_, key, _, _| {
-                if let Some(bar) = win.menu_bar().filter(|bar| bar.switch_refused())
-                    && matches!(
-                        key,
-                        gdk::Key::Left | gdk::Key::Right | gdk::Key::KP_Left | gdk::Key::KP_Right
-                    )
-                {
-                    bar.open_highlighted();
-                }
-            }
-        ));
-        self.add_controller(keys);
-        // GDK keeps the grab of the refused menu and drops the next press (`check_autohide`):
-        // only the release comes.
-        let pointer = gtk::EventControllerLegacy::new();
-        pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
-        pointer.connect_event(glib::clone!(
-            #[weak(rename_to = win)]
-            self,
-            #[upgrade_or]
-            glib::Propagation::Proceed,
-            move |_, event| {
-                if event.event_type() == gdk::EventType::ButtonRelease
-                    && let Some(bar) = win.menu_bar().filter(|bar| bar.switch_refused())
-                {
-                    bar.follow_pointer();
-                    let (dx, dy) = win.surface_transform();
-                    let target = event
-                        .position()
-                        .and_then(|(x, y)| win.pick(x - dx, y - dy, gtk::PickFlags::DEFAULT));
-                    if !target.is_some_and(|widget| bar.open_title_of(&widget)) {
-                        win.dismiss_menu_bar();
-                    }
-                }
-                glib::Propagation::Proceed
-            }
-        ));
-        self.add_controller(pointer);
     }
 
     fn alt_input(&self, input: menu_bar::Input) {
@@ -1691,10 +1626,17 @@ impl KukkaWindow {
         let Some(bar) = self.menu_bar() else {
             return;
         };
-        let in_bar = gtk::prelude::GtkWindowExt::focus(self).is_none_or(|f| bar.contains(&f));
+        let focus = gtk::prelude::GtkWindowExt::focus(self);
+        let in_bar = focus.as_ref().is_none_or(|f| bar.contains(f));
+        bar.trace(format_args!(
+            "the bar closes, the focus is on {:?}",
+            focus.map(|f| f.type_().name())
+        ));
         bar.disengage();
         if in_bar {
             self.focus_after_menu_bar();
+        } else {
+            bar.take_return_focus();
         }
     }
 
@@ -1710,25 +1652,41 @@ impl KukkaWindow {
         }
     }
 
-    /// The focus is on the bar with no menu open: no key goes to the pane. A bar that waits
-    /// for a refused menu keeps the focus for its keys.
+    /// The focus is on the bar with no menu open: no key goes to the pane.
     fn focus_in_closed_menu_bar(&self) -> bool {
         self.menu_bar().is_some_and(|bar| {
             !bar.menu_open()
-                && !bar.switch_refused()
                 && gtk::prelude::GtkWindowExt::focus(self).is_some_and(|f| bar.contains(&f))
         })
     }
 
-    /// A menu closed: the bar is done unless another menu opened (GTK moves to the next
-    /// menu) or the compositor refused that next menu.
-    fn menu_bar_closed(&self) {
-        if self
-            .menu_bar()
-            .is_some_and(|bar| !bar.menu_open() && !bar.switch_refused())
-        {
-            self.dismiss_menu_bar();
+    /// The menu of the bar closed. GTK closes it at a press outside the menu, also on the
+    /// bar: a click on the bar opens a menu again (`MenuBar::reopen_at`). Else the bar is
+    /// done, as after a key (`on_purpose`: Escape, an item) or a click elsewhere.
+    fn menu_bar_closed(&self, on_purpose: bool) {
+        let Some(bar) = self.menu_bar().filter(|bar| !bar.menu_open()) else {
+            return;
+        };
+        if !on_purpose && self.is_active() && self.reopen_menu_bar_at_pointer(bar) {
+            return;
         }
+        self.dismiss_menu_bar();
+    }
+
+    /// Opens a menu of `bar` again when the pointer is on the bar; false when it is not.
+    fn reopen_menu_bar_at_pointer(&self, bar: &MenuBar) -> bool {
+        let Some(pointer) = WidgetExt::display(self)
+            .default_seat()
+            .and_then(|seat| seat.pointer())
+        else {
+            return false;
+        };
+        let (surface, x, y) = pointer.surface_at_position();
+        if surface.is_none() || surface != self.surface() {
+            return false;
+        }
+        let (dx, dy) = self.surface_transform();
+        bar.reopen_at(self.upcast_ref(), x - dx, y - dy)
     }
 
     /// The menu bar (debug scripts).

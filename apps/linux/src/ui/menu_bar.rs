@@ -3,22 +3,15 @@
 //! `window.menu_bar = "alt"` a tap of Alt ([`AltTap`]) shows it over the top row (a
 //! `GtkOverlay` child), so the grid keeps its size and programs get no resize. With
 //! `"always"` it is the first top bar of the toolbar view. A tap opens its first menu, as F10
-//! does in GTK; the window hides the bar again when its last menu closes.
+//! does in GTK; the window hides the bar again when its menu closes.
 //!
-//! GTK moves to the next menu itself (Left and Right go round, a pointer over a title opens
-//! its menu). GNOME Shell 46 refuses that next menu: it accepts a menu only with the serial
-//! of an input event after the last change of the keyboard focus, and the close of the old
-//! menu is such a change. Then the bar keeps the title highlighted with no menu
-//! ([`MenuBar::switch_refused`]) and opens it at the next key or click
-//! ([`MenuBar::open_highlighted`]).
-//!
-//! GTK makes up crossing events, with no motion, each time a menu opens or closes (its grab
-//! changes), and `GtkPopoverMenuBar` opens the menu of the title that the pointer "enters".
-//! So a pointer that rests on a title would take the menu back from each arrow key. After a
-//! menu opens, the titles take no pointer events until the pointer really moves
-//! ([`MenuBar::menu_shown`], [`MenuBar::pointer_at`]): a crossing event is no motion.
+//! The titles share one menu (a `GtkPopoverMenu`): a move to the next menu changes the
+//! content and the place of the open menu, and opens no new one (ADR 0024). Left and Right go
+//! round the titles, a motion of the pointer onto a title opens its menu, and a click on the
+//! bar keeps a menu open.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -139,7 +132,7 @@ pub fn placement(mode: MenuBarMode, fullscreen: bool) -> Placement {
 }
 
 pub struct MenuBar {
-    pub bar: gtk::PopoverMenuBar,
+    menus: Rc<Menus>,
     /// The row of the bar: its empty part moves the window, as the top row does.
     row: gtk::WindowHandle,
     overlay: gtk::Overlay,
@@ -149,19 +142,289 @@ pub struct MenuBar {
     tap: Cell<AltTap>,
     /// The focus before the bar took it, to give back when the bar closes.
     return_focus: glib::WeakRef<gtk::Widget>,
-    /// The compositor refused the menu of the highlighted title (see the module docs).
-    refused: Cell<bool>,
-    /// The last position of the pointer over the bar, for [`Self::pointer_at`].
+}
+
+type SubmenuHook = Box<dyn Fn(&gtk::Popover)>;
+
+/// The titles and the one menu that they share.
+struct Menus {
+    titles: gtk::Box,
+    menu: gtk::PopoverMenu,
+    model: RefCell<Option<gio::MenuModel>>,
+    /// The title of the content of the menu, also after the menu closed.
+    current: Cell<Option<usize>>,
+    /// The position of the last pointer motion over the bar or its menus, in `titles`.
     pointer: Cell<Option<(f64, f64)>>,
+    /// The menu closes on purpose: a key (Escape, an item) or [`MenuBar::disengage`].
+    closing: Cell<bool>,
+    /// For each submenu that the menu makes (the window watches its keys).
+    submenu_hook: RefCell<Option<SubmenuHook>>,
+}
+
+impl Menus {
+    fn titles(&self) -> impl Iterator<Item = gtk::Widget> + use<> {
+        std::iter::successors(self.titles.first_child(), |title| title.next_sibling())
+            .filter(|child| !child.is::<gtk::Popover>())
+    }
+
+    fn title(&self, index: usize) -> Option<gtk::Widget> {
+        self.titles().nth(index)
+    }
+
+    /// The title at `x`, `y` of `titles`.
+    fn index_at(&self, x: f64, y: f64) -> Option<usize> {
+        let at = gtk::graphene::Point::new(x as f32, y as f32);
+        self.titles().position(|title| {
+            title
+                .compute_bounds(&self.titles)
+                .is_some_and(|bounds| bounds.contains_point(&at))
+        })
+    }
+
+    /// Shows the menu of title `index`. An open menu stays open and gets the new content and
+    /// place: GNOME Shell 46 would refuse a new menu after a key (ADR 0024).
+    fn open(self: &Rc<Self>, index: usize) {
+        let submenu = self
+            .model
+            .borrow()
+            .as_ref()
+            .and_then(|model| model.item_link(index as i32, gio::MENU_LINK_SUBMENU));
+        let (Some(submenu), Some(title)) = (submenu, self.title(index)) else {
+            return;
+        };
+        if self.current.replace(Some(index)) != Some(index) || self.menu.menu_model().is_none() {
+            self.close_submenus();
+            self.menu.set_menu_model(Some(&submenu));
+            for popover in self.submenus() {
+                self.watch_submenu(&popover);
+            }
+            // The focused item went with the old content. Without this, GTK moves the focus
+            // to the first widget of the window that takes it, and the keys reach no item.
+            if self.menu.is_visible() {
+                self.menu.child_focus(gtk::DirectionType::TabForward);
+            }
+        }
+        if let Some(bounds) = title.compute_bounds(&self.titles) {
+            self.menu.set_pointing_to(Some(&gdk::Rectangle::new(
+                bounds.x() as i32,
+                bounds.y() as i32,
+                bounds.width() as i32,
+                bounds.height() as i32,
+            )));
+        }
+        self.highlight();
+        if !self.menu.is_visible() {
+            self.menu.popup();
+        }
+    }
+
+    /// Opens the title before (`-1`) or after (`1`) the current one; the ends go round.
+    fn step(self: &Rc<Self>, delta: isize) {
+        let count = self.titles().count();
+        if count > 0 {
+            self.open(neighbour(self.current.get().unwrap_or(0), count, delta));
+        }
+    }
+
+    /// The title of the open menu has the look of a selected title.
+    fn highlight(&self) {
+        let open = self.menu.is_visible().then(|| self.current.get()).flatten();
+        for (index, title) in self.titles().enumerate() {
+            if Some(index) == open {
+                title.set_state_flags(gtk::StateFlags::SELECTED, false);
+            } else {
+                title.unset_state_flags(gtk::StateFlags::SELECTED);
+            }
+        }
+    }
+
+    /// The pointer moved to `x`, `y` of `titles`. A motion to the last position is no move: a
+    /// pointer that rests on a title does not take the menu from the keys. While a menu is
+    /// open, a move onto another title opens its menu.
+    fn pointer_at(self: &Rc<Self>, x: f64, y: f64) {
+        let moved = self
+            .pointer
+            .replace(Some((x, y)))
+            .is_none_or(|(px, py)| (x - px).abs() >= 1.0 || (y - py).abs() >= 1.0);
+        if moved
+            && self.menu.is_visible()
+            && let Some(index) = self.index_at(x, y)
+            && Some(index) != self.current.get()
+        {
+            log::debug!("menu bar: the pointer moves onto title {index}");
+            self.open(index);
+        }
+    }
+
+    /// The submenus of the open menu (Edit > Find): popovers of their own, with grabs.
+    /// Closes the open submenus before the menu changes its content. GTK forgets an open
+    /// submenu only at Left in it (`gtk_popover_menu_focus`); else the menu keeps a pointer
+    /// to the submenu that the new content frees, and the next key crashes. So, for each
+    /// open submenu from the deepest: the focus goes into it (a fast key can come before
+    /// the submenu takes it), then the menu moves the focus Left, as the Left key does.
+    /// Meanwhile no menu has `cascade-popdown`, so that the menu stays open (see
+    /// [`close_only_submenu_on_left`]).
+    fn close_submenus(&self) {
+        let submenus = self.submenus();
+        if !submenus.iter().any(|s| s.is_visible()) {
+            return;
+        }
+        let menus: Vec<gtk::Popover> = std::iter::once(self.menu.clone().upcast())
+            .chain(submenus.iter().cloned())
+            .collect();
+        let cascades: Vec<bool> = menus.iter().map(|m| m.is_cascade_popdown()).collect();
+        for menu in &menus {
+            menu.set_cascade_popdown(false);
+        }
+        while let Some(deepest) = submenus.iter().rev().find(|s| s.is_visible()) {
+            deepest.child_focus(gtk::DirectionType::TabForward);
+            self.menu.child_focus(gtk::DirectionType::Left);
+            if deepest.is_visible() {
+                break;
+            }
+        }
+        for (menu, cascade) in menus.iter().zip(cascades) {
+            menu.set_cascade_popdown(cascade);
+        }
+    }
+
+    fn submenus(&self) -> Vec<gtk::Popover> {
+        fn collect(widget: &gtk::Widget, out: &mut Vec<gtk::Popover>) {
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                if let Some(popover) = c.downcast_ref::<gtk::Popover>() {
+                    out.push(popover.clone());
+                }
+                collect(&c, out);
+                child = c.next_sibling();
+            }
+        }
+        let mut submenus = Vec::new();
+        collect(self.menu.upcast_ref(), &mut submenus);
+        submenus
+    }
+
+    /// The keys and the pointer motion of `popover`, the menu or a submenu: an open popover
+    /// grabs the input, so the bar gets no motion then.
+    fn watch_popover(self: &Rc<Self>, popover: &gtk::Popover, submenu: bool) {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed(glib::clone!(
+            #[weak(rename_to = menus)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |keys, key, _, _| menus.key_pressed(keys, key, submenu)
+        ));
+        popover.add_controller(keys);
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(glib::clone!(
+            #[weak(rename_to = menus)]
+            self,
+            move |motion, x, y| {
+                let at = gtk::graphene::Point::new(x as f32, y as f32);
+                if let Some(at) = motion
+                    .widget()
+                    .and_then(|widget| widget.compute_point(&menus.titles, &at))
+                {
+                    menus.pointer_at(at.x().into(), at.y().into());
+                }
+            }
+        ));
+        popover.add_controller(motion);
+    }
+
+    fn watch_submenu(self: &Rc<Self>, submenu: &gtk::Popover) {
+        self.watch_popover(submenu, true);
+        close_only_submenu_on_left(submenu);
+        if let Some(hook) = self.submenu_hook.borrow().as_ref() {
+            hook(submenu);
+        }
+    }
+
+    /// Left and Right move to the next menu, except on an item with a submenu (Right opens
+    /// it) and in a submenu (Left closes it). Escape and the keys that choose an item close
+    /// the menu on purpose.
+    fn key_pressed(
+        self: &Rc<Self>,
+        keys: &gtk::EventControllerKey,
+        key: gdk::Key,
+        submenu: bool,
+    ) -> glib::Propagation {
+        let on_submenu_item = || {
+            keys.widget()
+                .and_then(|popover| popover.root())
+                .and_then(|root| root.focus())
+                .is_some_and(|item| {
+                    item.find_property("popover").is_some()
+                        && item.property::<Option<gtk::Popover>>("popover").is_some()
+                })
+        };
+        match key {
+            gdk::Key::Right | gdk::Key::KP_Right if !on_submenu_item() => self.step(1),
+            gdk::Key::Left | gdk::Key::KP_Left if !submenu => self.step(-1),
+            gdk::Key::Escape
+            | gdk::Key::Return
+            | gdk::Key::KP_Enter
+            | gdk::Key::ISO_Enter
+            | gdk::Key::space => {
+                self.closing.set(true);
+                return glib::Propagation::Proceed;
+            }
+            _ => return glib::Propagation::Proceed,
+        }
+        glib::Propagation::Stop
+    }
+}
+
+/// The index `delta` steps from `index` among `count` titles; the ends go round.
+fn neighbour(index: usize, count: usize, delta: isize) -> usize {
+    (index as isize + delta).rem_euclid(count as isize) as usize
+}
+
+/// Left in `submenu` closes only the submenu, as GTK means it to. GTK 4.22 closes the whole
+/// menu: its menus have `cascade-popdown`, so the close of the submenu also closes each menu
+/// above it.
+fn close_only_submenu_on_left(submenu: &gtk::Popover) {
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(|keys, key, _, _| {
+        let parent = keys
+            .widget()
+            .and_then(|submenu| submenu.parent())
+            .and_then(|button| button.ancestor(gtk::Popover::static_type()))
+            .and_downcast::<gtk::Popover>();
+        if matches!(key, gdk::Key::Left | gdk::Key::KP_Left)
+            && let Some(parent) = parent
+        {
+            parent.set_cascade_popdown(false);
+            glib::idle_add_local_once(move || parent.set_cascade_popdown(true));
+        }
+        glib::Propagation::Proceed
+    });
+    submenu.add_controller(keys);
 }
 
 impl MenuBar {
     /// A bar over `overlay` (the window's content), hidden. `top` is the top row: the bar
     /// covers it while it shows over it.
     pub fn new(overlay: &gtk::Overlay, slot: &gtk::Box, top: &gtk::Widget) -> Self {
-        let bar = gtk::PopoverMenuBar::from_model(None::<&gio::MenuModel>);
+        // Focusable: when the menu closes, GTK gives the focus to the nearest ancestor of the
+        // menu that takes it, and the window then knows that the focus was in the bar.
+        let titles = gtk::Box::builder()
+            .css_classes(["kukka-menu-bar"])
+            .accessible_role(gtk::AccessibleRole::MenuBar)
+            .focusable(true)
+            .build();
+        let menu = gtk::PopoverMenu::builder()
+            .flags(gtk::PopoverMenuFlags::NESTED)
+            .position(gtk::PositionType::Bottom)
+            .has_arrow(false)
+            .halign(gtk::Align::Start)
+            .build();
+        menu.set_parent(&titles);
         let row = gtk::WindowHandle::builder()
-            .child(&bar)
+            .child(&titles)
             .css_classes(["kukka-menu-row"])
             .visible(false)
             .build();
@@ -182,17 +445,94 @@ impl MenuBar {
             ))
         });
         slot.set_visible(false);
+        let menus = Rc::new(Menus {
+            titles,
+            menu,
+            model: RefCell::new(None),
+            current: Cell::new(None),
+            pointer: Cell::new(None),
+            closing: Cell::new(false),
+            submenu_hook: RefCell::new(None),
+        });
+        menus.watch_popover(menus.menu.upcast_ref(), false);
+        menus.menu.connect_closed(glib::clone!(
+            #[weak]
+            menus,
+            move |_| menus.highlight()
+        ));
+        // A click on a title opens its menu. While a menu is open the click does not come
+        // here: GTK closes the menu at the press ([`MenuBar::reopen_at`]).
+        let click = gtk::GestureClick::new();
+        click.connect_pressed(glib::clone!(
+            #[weak]
+            menus,
+            move |click, _, x, y| {
+                if let Some(index) = menus.index_at(x, y) {
+                    click.set_state(gtk::EventSequenceState::Claimed);
+                    menus.open(index);
+                }
+            }
+        ));
+        menus.titles.add_controller(click);
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(glib::clone!(
+            #[weak]
+            menus,
+            move |_, x, y| menus.pointer_at(x, y)
+        ));
+        menus.titles.add_controller(motion);
         Self {
-            bar,
+            menus,
             row,
             overlay: overlay.clone(),
             slot: slot.clone(),
             placement: Cell::new(Placement::Overlay),
             tap: Cell::new(AltTap::default()),
             return_focus: glib::WeakRef::new(),
-            refused: Cell::new(false),
-            pointer: Cell::new(None),
         }
+    }
+
+    /// The titles and the content of the menus.
+    pub fn set_model(&self, model: &gio::MenuModel) {
+        let menus = &self.menus;
+        for title in menus.titles().collect::<Vec<_>>() {
+            menus.titles.remove(&title);
+        }
+        for index in 0..model.n_items() {
+            let label = model
+                .item_attribute_value(index, gio::MENU_ATTRIBUTE_LABEL, None)
+                .and_then(|label| label.get::<String>())
+                .unwrap_or_default();
+            let title = gtk::Label::builder()
+                .label(label)
+                .css_classes(["kukka-menu-title"])
+                .accessible_role(gtk::AccessibleRole::MenuItem)
+                .build();
+            menus.titles.append(&title);
+        }
+        menus.model.replace(Some(model.clone()));
+        if let Some(open) = menus.current.take().filter(|_| menus.menu.is_visible()) {
+            menus.open(open);
+        } else {
+            menus.menu.set_menu_model(None::<&gio::MenuModel>);
+        }
+    }
+
+    pub fn model(&self) -> Option<gio::MenuModel> {
+        self.menus.model.borrow().clone()
+    }
+
+    /// The one menu of the bar.
+    pub fn menu(&self) -> gtk::PopoverMenu {
+        self.menus.menu.clone()
+    }
+
+    /// `hook` runs for each submenu that a menu makes, now and later.
+    pub fn connect_submenu(&self, hook: impl Fn(&gtk::Popover) + 'static) {
+        for submenu in self.menus.submenus() {
+            hook(&submenu);
+        }
+        self.menus.submenu_hook.replace(Some(Box::new(hook)));
     }
 
     /// Moves the bar to `placement`; over the top row it hides until the next tap.
@@ -221,154 +561,70 @@ impl MenuBar {
         done
     }
 
-    /// The menus of the bar, one popover for each item.
-    pub fn menus(&self) -> Vec<gtk::Popover> {
-        let mut menus = Vec::new();
-        let mut item = self.bar.first_child();
-        while let Some(widget) = item {
-            let mut child = widget.first_child();
-            while let Some(c) = child {
-                child = c.next_sibling();
-                if let Ok(popover) = c.downcast::<gtk::Popover>() {
-                    menus.push(popover);
-                }
-            }
-            item = widget.next_sibling();
-        }
-        menus
-    }
-
-    /// The submenus of the menus (Edit > Find): `GtkPopoverMenuBar` makes each a popover of
-    /// its own, with its own grab.
-    pub fn submenus(&self) -> Vec<gtk::Popover> {
-        fn collect(widget: &gtk::Widget, out: &mut Vec<gtk::Popover>) {
-            let mut child = widget.first_child();
-            while let Some(c) = child {
-                if let Some(popover) = c.downcast_ref::<gtk::Popover>() {
-                    out.push(popover.clone());
-                }
-                collect(&c, out);
-                child = c.next_sibling();
-            }
-        }
-        let mut submenus = Vec::new();
-        for menu in self.menus() {
-            collect(menu.upcast_ref(), &mut submenus);
-        }
-        submenus
-    }
-
-    /// Left in `submenu` closes only the submenu, as GTK means it to. GTK 4.22 closes the
-    /// whole menu: its menus have `cascade-popdown`, so the close of the submenu also closes
-    /// each menu above it.
-    pub fn close_only_submenu_on_left(submenu: &gtk::Popover) {
-        let keys = gtk::EventControllerKey::new();
-        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
-        keys.connect_key_pressed(|keys, key, _, _| {
-            let parent = keys
-                .widget()
-                .and_then(|submenu| submenu.parent())
-                .and_then(|button| button.ancestor(gtk::Popover::static_type()))
-                .and_downcast::<gtk::Popover>();
-            if matches!(key, gdk::Key::Left | gdk::Key::KP_Left)
-                && let Some(parent) = parent
-            {
-                parent.set_cascade_popdown(false);
-                glib::idle_add_local_once(move || parent.set_cascade_popdown(true));
-            }
-            glib::Propagation::Proceed
-        });
-        submenu.add_controller(keys);
-    }
-
     /// Keeps `focus`, the focus widget of the window before the bar opens, unless it is in
     /// the bar.
     pub fn remember_focus(&self, focus: Option<gtk::Widget>) {
         if let Some(focus) = focus.filter(|f| !self.contains(f)) {
+            self.trace(format_args!(
+                "the focus goes back to {} later",
+                focus.type_().name()
+            ));
             self.return_focus.set(Some(&focus));
         }
     }
 
-    /// `widget` is the bar, one of its titles, or in one of its menus.
+    /// `widget` is the bar, one of its titles, or in its menu.
     pub fn contains(&self, widget: &gtk::Widget) -> bool {
-        widget == self.bar.upcast_ref::<gtk::Widget>() || widget.is_ancestor(&self.bar)
+        widget == self.row.upcast_ref::<gtk::Widget>() || widget.is_ancestor(&self.row)
     }
 
-    /// The widget of [`Self::remember_focus`], once, while it is on screen. A later open of
-    /// the bar from a click on a title remembers nothing (the click moved the focus into
-    /// the bar first), and then the focus goes to the pane.
+    /// The bar keeps a widget of [`Self::remember_focus`].
+    pub fn keeps_return_focus(&self) -> bool {
+        self.return_focus.upgrade().is_some()
+    }
+
+    /// The widget of [`Self::remember_focus`], once, while it is on screen. The window
+    /// takes it at each close of the bar, also when it does not use it.
     pub fn take_return_focus(&self) -> Option<gtk::Widget> {
         let widget = self.return_focus.upgrade();
         self.return_focus.set(None);
         widget.filter(|w| w.is_mapped())
     }
 
-    /// Mapped, not only visible: GTK keeps a menu visible that the compositor refused.
     pub fn menu_open(&self) -> bool {
-        self.menus().iter().any(|m| m.is_mapped())
+        self.menus.menu.is_visible()
     }
 
-    /// GTK has shown `menu`. GTK keeps a menu that the compositor refused visible but not
-    /// mapped, and then a click on its title cannot show it: it closes. Its title stays
-    /// highlighted until [`Self::open_highlighted`]. When a menu shows, the titles take no
-    /// pointer events until the pointer moves (see the module docs).
-    pub fn menu_shown(&self, menu: &gtk::Popover) {
-        let refused = !menu.is_mapped();
-        self.refused.set(refused);
-        if refused {
-            glib::idle_add_local_once(glib::clone!(
-                #[weak]
-                menu,
-                move || menu.popdown()
-            ));
-        } else {
-            titles_take_pointer(self.bar.upcast_ref(), false);
+    /// The menu closed on purpose (a key or [`Self::disengage`]), not from a click; once.
+    pub fn take_closing(&self) -> bool {
+        self.menus.closing.replace(false)
+    }
+
+    /// A click at `x`, `y` of the window closed the menu (GTK closes it at the press, also
+    /// on the bar). On the bar the menu opens again: the menu of the title there, else the
+    /// menu that was open. False when the click was not on the bar.
+    pub fn reopen_at(&self, window: &gtk::Widget, x: f64, y: f64) -> bool {
+        let at = gtk::graphene::Point::new(x as f32, y as f32);
+        let on_bar = window
+            .compute_point(&self.row, &at)
+            .is_some_and(|p| self.row.contains(p.x().into(), p.y().into()));
+        if !on_bar {
+            return false;
         }
-    }
-
-    /// A title is highlighted, and the compositor refused its menu.
-    pub fn switch_refused(&self) -> bool {
-        self.refused.get() && !self.menu_open()
-    }
-
-    /// Opens the menu of the highlighted title, after [`Self::switch_refused`]. Left and
-    /// Right with no menu open only move the highlight.
-    pub fn open_highlighted(&self) {
-        if let Some(title) = self.highlighted() {
-            title.activate();
-        }
-    }
-
-    /// Opens the menu of the title that has `widget` (its label); false when `widget` is not
-    /// on a title.
-    pub fn open_title_of(&self, widget: &gtk::Widget) -> bool {
-        match self.title_of(widget) {
-            Some(title) => {
-                title.activate();
+        let index = window
+            .compute_point(&self.menus.titles, &at)
+            .and_then(|p| self.menus.index_at(p.x().into(), p.y().into()))
+            .or(self.menus.current.get());
+        match index {
+            Some(index) => {
+                self.menus.open(index);
                 true
             }
             None => false,
         }
     }
 
-    /// The title that is `widget` or has it.
-    fn title_of(&self, widget: &gtk::Widget) -> Option<gtk::Widget> {
-        self.titles()
-            .find(|title| widget == title || widget.is_ancestor(title))
-    }
-
-    /// The title that GTK highlights: the one of the open menu, or the one under the
-    /// pointer or with the keyboard focus.
-    fn highlighted(&self) -> Option<gtk::Widget> {
-        self.titles()
-            .find(|title| title.state_flags().contains(gtk::StateFlags::SELECTED))
-    }
-
-    fn titles(&self) -> impl Iterator<Item = gtk::Widget> {
-        titles(self.bar.upcast_ref())
-    }
-
-    /// The bar shows over the top row after a tap, or one of its menus is open.
+    /// The bar shows over the top row after a tap, or its menu is open.
     pub fn engaged(&self) -> bool {
         self.menu_open() || (self.placement.get() == Placement::Overlay && self.row.is_visible())
     }
@@ -378,14 +634,15 @@ impl MenuBar {
     pub fn engage(&self) {
         self.row.set_visible(true);
         let laid_out = Cell::new(false);
-        self.bar.add_tick_callback(move |bar, _| {
+        let menus = Rc::downgrade(&self.menus);
+        self.menus.titles.add_tick_callback(move |titles, _| {
             if !laid_out.replace(true) {
                 return glib::ControlFlow::Continue;
             }
-            if bar.is_mapped()
-                && let Some(first) = bar.first_child()
+            if titles.is_mapped()
+                && let Some(menus) = menus.upgrade()
             {
-                first.activate();
+                menus.open(0);
             }
             glib::ControlFlow::Break
         });
@@ -394,79 +651,52 @@ impl MenuBar {
     /// Opens the first menu when the bar has its own row; false when it has none.
     pub fn open_in_row(&self) -> bool {
         let in_row = self.placement.get() == Placement::Row;
-        if in_row && let Some(first) = self.bar.first_child() {
-            first.activate();
+        if in_row {
+            self.menus.open(0);
         }
         in_row
     }
 
-    /// The titles take pointer events again, also from a pointer that did not move: a click.
-    pub fn follow_pointer(&self) {
-        titles_take_pointer(self.bar.upcast_ref(), true);
-    }
-
-    /// The pointer moved to `x`, `y` of the bar. A motion to the last position is no move: a
-    /// compositor can send one after a grab. After a real move the titles take the pointer
-    /// again. GTK did not see this motion on a title, so the bar opens the menu of the title
-    /// under the pointer, as GTK does on hover while a menu is open.
-    pub fn pointer_at(&self, x: f64, y: f64) {
-        let moved = self
-            .pointer
-            .replace(Some((x, y)))
-            .is_none_or(|(px, py)| (x - px).abs() >= 1.0 || (y - py).abs() >= 1.0);
-        if !moved || self.titles().all(|title| title.can_target()) {
-            return;
-        }
-        self.follow_pointer();
-        if self.menu_open()
-            && let Some(title) = self
-                .bar
-                .pick(x, y, gtk::PickFlags::DEFAULT)
-                .and_then(|widget| self.title_of(&widget))
-                .filter(|title| Some(title) != self.highlighted().as_ref())
-        {
-            title.activate();
-        }
-    }
-
     /// Closes the open menu, and hides the bar when it shows over the top row.
     pub fn disengage(&self) {
-        self.follow_pointer();
         // The bar sees no motion outside it: the next motion over it is a move.
-        self.pointer.set(None);
-        if self.refused.replace(false)
-            && let Some(title) = self.highlighted()
-        {
-            // GTK has no call that removes the highlight.
-            title.unset_state_flags(gtk::StateFlags::SELECTED);
-        }
-        for menu in self.menus() {
-            menu.popdown();
+        self.menus.pointer.set(None);
+        if self.menus.menu.is_visible() {
+            self.menus.closing.set(true);
+            self.menus.menu.popdown();
         }
         if self.placement.get() == Placement::Overlay {
             self.row.set_visible(false);
         }
     }
 
+    /// A record of the debug log (`KUKKA_LOG=debug`): `what` happened, then
+    /// [`Self::debug_state`].
+    pub fn trace(&self, what: std::fmt::Arguments) {
+        if log::log_enabled!(log::Level::Debug) {
+            log::debug!("menu bar: {what}: {}", self.debug_state());
+        }
+    }
+
     /// The state for the `menu-bar` debug step: `hidden`, `overlay` or `row`, then the title
-    /// of the open menu and of its open submenu (`overlay View > Scroll`), or the highlighted
-    /// title in parentheses after [`Self::switch_refused`] (`overlay (Edit)`). Two open menus,
-    /// which must not happen, show as `overlay File+Edit`.
+    /// of the open menu and of its open submenu (`overlay View > Scroll`).
     pub fn debug_state(&self) -> String {
         let place = match (self.row.is_visible(), self.placement.get()) {
             (false, _) => "hidden",
             (true, Placement::Overlay) => "overlay",
             (true, Placement::Row) => "row",
         };
-        let open: Vec<_> = self
-            .menus()
-            .into_iter()
-            .filter(|m| m.is_mapped())
-            .filter_map(|m| m.parent()?.first_child().and_downcast::<gtk::Label>())
-            .map(|label| label.text())
-            .collect();
-        let open = (!open.is_empty()).then(|| open.join("+"));
+        let open = self
+            .menus
+            .menu
+            .is_mapped()
+            .then(|| self.menus.current.get())
+            .flatten()
+            .and_then(|index| self.menus.title(index))
+            .and_downcast::<gtk::Label>()
+            .map(|label| label.text());
         let submenu = self
+            .menus
             .submenus()
             .into_iter()
             .find(|m| m.is_mapped())
@@ -476,31 +706,12 @@ impl MenuBar {
                     .property::<Option<String>>("text")
                     .unwrap_or_default()
             });
-        let refused = self
-            .highlighted()
-            .filter(|_| self.switch_refused())
-            .and_then(|item| item.first_child())
-            .and_downcast::<gtk::Label>()
-            .map(|label| label.text());
-        match (open, submenu, refused) {
-            (Some(title), Some(sub), _) => format!("{place} {title} > {sub}"),
-            (Some(title), None, _) => format!("{place} {title}"),
-            (None, _, Some(title)) => format!("{place} ({title})"),
-            (None, _, None) => place.to_owned(),
+        match (open, submenu) {
+            (Some(title), Some(sub)) => format!("{place} {title} > {sub}"),
+            (Some(title), None) => format!("{place} {title}"),
+            (None, _) => place.to_owned(),
         }
     }
-}
-
-/// Turns the pointer events of the titles of `bar` on or off: with them off, the pointer is
-/// on the bar itself, and GTK opens no menu for it.
-fn titles_take_pointer(bar: &gtk::Widget, take: bool) {
-    for title in titles(bar) {
-        title.set_can_target(take);
-    }
-}
-
-fn titles(bar: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> + use<> {
-    std::iter::successors(bar.first_child(), |title| title.next_sibling())
 }
 
 #[cfg(test)]
@@ -618,6 +829,15 @@ mod tests {
         // most keymaps) already in the state.
         let alt = gdk::ModifierType::ALT_MASK | gdk::ModifierType::META_MASK;
         assert_eq!(key_pressed(gdk::Key::Alt_L, alt), DOWN);
+    }
+
+    #[test]
+    fn left_and_right_go_round_the_titles() {
+        assert_eq!(neighbour(0, 6, 1), 1);
+        assert_eq!(neighbour(5, 6, 1), 0, "Help to File");
+        assert_eq!(neighbour(0, 6, -1), 5, "File to Help");
+        assert_eq!(neighbour(3, 6, -1), 2);
+        assert_eq!(neighbour(0, 1, 1), 0);
     }
 
     #[test]
