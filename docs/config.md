@@ -183,8 +183,8 @@ offers Open Configuration.
 | `shortcut` | shortcut | `""` | Global shortcut that shows and hides the hotkey window; empty (the default) keeps the hotkey window off until you set one. |
 | `position` | `top`, `bottom`, `left`, `right`, `center`, `fullscreen` | `"top"` | Screen edge it slides in from, or centred or full screen. |
 | `screen` | `pointer`, `focused`, `primary` | `"pointer"` | Screen it appears on. |
-| `height` | percentage, `"10%"` to `"100%"`, or rows, 1 to 1000 | by `position`: `"40%"` at the top, bottom and center, `"100%"` at the left and right | A share of the screen in %, or a number of rows. Never more than the screen. |
-| `width` | percentage, `"10%"` to `"100%"`, or columns, 1 to 1000 | by `position`: `"100%"` at the top and bottom, `"40%"` at the left, right and center | A share of the screen in %, or a number of columns; timestamps take 10 of them. Never more than the screen. |
+| `height` | percentage, `"10%"` to `"100%"`, or rows, 1 to 1000 | `"80%"`; `"100%"` at `fullscreen` | A share of the screen in %, or a number of rows. Never more than the screen. |
+| `width` | percentage, `"10%"` to `"100%"`, or columns, 1 to 1000 | `"80%"`; `"100%"` at `fullscreen` | A share of the screen in %, or a number of columns; timestamps take 10 of them. Never more than the screen. |
 | `animation_ms` | integer, 0 to 1000 | `150` | Slide animation length in milliseconds; 0 turns it off: it shows and hides at once. |
 | `hide_on_focus_loss` | bool | `true` | Hide it when another window gets focus. |
 | `all_workspaces` | bool | `true` | Show it on every workspace / Space and over full-screen apps. Not on Windows yet. |

@@ -989,46 +989,46 @@ mod tests {
         assert_eq!(
             at(HotkeyPosition::Top),
             Rect {
-                x: 1920,
+                x: 2080,
                 y: 32,
-                width: 1600,
-                height: 387
+                width: 1280,
+                height: 774
             }
         );
         assert_eq!(
             at(HotkeyPosition::Bottom),
             Rect {
-                x: 1920,
-                y: 613,
-                width: 1600,
-                height: 387
+                x: 2080,
+                y: 226,
+                width: 1280,
+                height: 774
             }
         );
         assert_eq!(
             at(HotkeyPosition::Left),
             Rect {
                 x: 1920,
-                y: 32,
-                width: 640,
-                height: 968
+                y: 129,
+                width: 1280,
+                height: 774
             }
         );
         assert_eq!(
             at(HotkeyPosition::Right),
             Rect {
-                x: 2880,
-                y: 32,
-                width: 640,
-                height: 968
+                x: 2240,
+                y: 129,
+                width: 1280,
+                height: 774
             }
         );
         assert_eq!(
             at(HotkeyPosition::Center),
             Rect {
-                x: 2400,
-                y: 323,
-                width: 640,
-                height: 387
+                x: 2080,
+                y: 129,
+                width: 1280,
+                height: 774
             }
         );
         assert_eq!(at(HotkeyPosition::Fullscreen), SCREEN);
@@ -1093,7 +1093,7 @@ mod tests {
         );
         assert_eq!(
             slide_start(HotkeyPosition::Top, top),
-            Some(Rect { y: 32 - 387, ..top })
+            Some(Rect { y: 32 - 774, ..top })
         );
         let right = frame(
             HotkeyPosition::Right,
@@ -1104,7 +1104,7 @@ mod tests {
         assert_eq!(
             slide_start(HotkeyPosition::Right, right),
             Some(Rect {
-                x: 2880 + 640,
+                x: 2240 + 1280,
                 ..right
             })
         );

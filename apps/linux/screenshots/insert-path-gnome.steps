@@ -13,4 +13,4 @@ in-quick insert-path open open
 exec sleep 1
 expect-quick stays shown
 in-quick insert-path still-open open
-exec /src/docker/quick-frame.sh insert-path-gnome frame '*,* 1600x400'
+exec /src/docker/quick-frame.sh insert-path-gnome frame '*,* 1280x800'

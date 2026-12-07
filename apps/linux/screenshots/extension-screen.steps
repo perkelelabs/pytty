@@ -5,7 +5,8 @@
 # "Primary" and the pointer on screen 1, no frame of the window (or of the copy that GNOME's
 # size change animation moves) may show on screen 1; the same for Screen "Focused" with the
 # pointer on the other screen, for Full Screen, and for Right (next to screen 1). Animation Off
-# (0) shows it at once; with 150 GNOME's open animation runs there. The first show here (Off),
+# (0) shows it at once; with 150 GNOME's open animation runs there, unless the window is
+# invisible until it has its frame. The first show here (Off),
 # later shows, and the first show with 150 in extension-screen.steps2 (a second launch).
 # kukkaWatchFrames of docker/gnome-shell-test.js records each painted frame. Checks print
 # "extension-screen-check <name>: ok|FAIL"; "extension-screen-frames <name>" lists the frames.
@@ -20,7 +21,7 @@ gaction app.toggle-quick-terminal
 expect-windows 2
 expect-quick off-first-shown shown
 exec /src/docker/quick-frame.sh --frames extension-screen off-first 0 '*animated=no'
-exec /src/docker/quick-frame.sh extension-screen off-first-frame '0,32 *'
+exec /src/docker/quick-frame.sh extension-screen off-first-frame '160,32 *'
 gaction app.toggle-quick-terminal
 expect-quick off-hidden hidden
 exec /src/docker/quick-frame.sh --pointer 2300 500
@@ -29,24 +30,26 @@ expect-quick off-again-shown shown
 exec /src/docker/quick-frame.sh --frames extension-screen off-again 0 '*animated=no'
 gaction app.toggle-quick-terminal
 expect-quick off-again-hidden hidden
-# 150: GNOME's open animation.
+# 150. GNOME opens the window on screen 1 with the size of screen 0 and maximizes it
+# there: the extension keeps it invisible until it has its frame on screen 0, and GNOME
+# skips its open animation for these shows.
 exec sed -i 's/^animation_ms.*/animation_ms = 150/' ~/.config/kukka/config.toml
 do reload_config
 exec /src/docker/quick-frame.sh --pointer 2200 400
 gaction app.toggle-quick-terminal
 expect-quick on-shown shown
-exec /src/docker/quick-frame.sh --frames extension-screen on-show 0 '*animated=yes'
+exec /src/docker/quick-frame.sh --frames extension-screen on-show 0 '*animated=no'
 gaction app.toggle-quick-terminal
 expect-quick on-hidden hidden
 exec /src/docker/quick-frame.sh --pointer 2300 500
 gaction app.toggle-quick-terminal
 expect-quick on-again-shown shown
-exec /src/docker/quick-frame.sh --frames extension-screen on-again 0 '*animated=yes'
-exec /src/docker/quick-frame.sh extension-screen on-again-frame '0,32 *'
+exec /src/docker/quick-frame.sh --frames extension-screen on-again 0 '*animated=no'
+exec /src/docker/quick-frame.sh extension-screen on-again-frame '160,32 *'
 gaction app.toggle-quick-terminal
 expect-quick on-again-hidden hidden
-# Right, next to screen 1.
-exec sed -i 's/^screen = .*/&\nposition = "right"/' ~/.config/kukka/config.toml
+# Right, next to screen 1, as high as screen 0: higher than screen 1 (see below).
+exec sed -i 's/^screen = .*/&\nposition = "right"\nheight = "100%"\nwidth = "40%"/' ~/.config/kukka/config.toml
 do reload_config
 gaction app.toggle-quick-terminal
 expect-quick right-shown shown
@@ -69,7 +72,7 @@ exec /src/docker/quick-frame.sh --frames extension-screen full-on 0 '*animated=y
 exec /src/docker/quick-frame.sh extension-screen full-on-frame '0,0 1600x1000 fullscreen'
 gaction app.toggle-quick-terminal
 expect-quick full-on-hidden hidden
-exec sed -i '/^position = /d' ~/.config/kukka/config.toml
+exec sed -i '/^position = /d; /^height = /d; /^width = /d' ~/.config/kukka/config.toml
 # Screen with the focused window: the main window on screen 1 has the focus, the pointer is
 # on screen 0. Then the reverse. 150, then Off. After full screen the window opens with its
 # size from before (640x968, Right on screen 0), which is higher than screen 1: the extension
@@ -85,7 +88,8 @@ expect-quick focused-on-1-hidden hidden
 exec /src/docker/quick-frame.sh --pointer 2200 400; /src/docker/quick-frame.sh --main 'w.move_to_monitor(0); Main.activateWindow(w)'; sleep 0.5
 gaction app.toggle-quick-terminal
 expect-quick focused-on-0-shown shown
-exec /src/docker/quick-frame.sh --frames extension-screen focused-on-0 0 '*animated=yes'
+# GNOME maximizes it on screen 1 (the size of screen 0), as with 150 above.
+exec /src/docker/quick-frame.sh --frames extension-screen focused-on-0 0 '*animated=no'
 gaction app.toggle-quick-terminal
 expect-quick focused-on-0-hidden hidden
 exec sed -i 's/^animation_ms.*/animation_ms = 0/' ~/.config/kukka/config.toml

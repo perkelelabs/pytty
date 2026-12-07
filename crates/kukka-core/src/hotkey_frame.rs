@@ -227,18 +227,18 @@ mod tests {
         }
     }
 
-    /// Neither option set: each position has the frame that a window of 40 % had before
-    /// the two options (a work area of 1600x968 under a top bar of 32 pixels).
+    /// Neither option set: each position but `fullscreen` is 80 % of the work area both ways
+    /// (a work area of 1600x968 under a top bar of 32 pixels).
     #[test]
-    fn neither_option_gives_forty_percent() {
+    fn neither_option_gives_eighty_percent() {
         let work = Frame::new(1920.0, 32.0, 1600.0, 968.0);
         let screen = Frame::new(1920.0, 0.0, 1600.0, 1000.0);
         for (position, expected) in [
-            (HotkeyPosition::Top, [1920.0, 32.0, 1600.0, 387.0]),
-            (HotkeyPosition::Bottom, [1920.0, 613.0, 1600.0, 387.0]),
-            (HotkeyPosition::Left, [1920.0, 32.0, 640.0, 968.0]),
-            (HotkeyPosition::Right, [2880.0, 32.0, 640.0, 968.0]),
-            (HotkeyPosition::Center, [2400.0, 323.0, 640.0, 387.0]),
+            (HotkeyPosition::Top, [2080.0, 32.0, 1280.0, 774.0]),
+            (HotkeyPosition::Bottom, [2080.0, 226.0, 1280.0, 774.0]),
+            (HotkeyPosition::Left, [1920.0, 129.0, 1280.0, 774.0]),
+            (HotkeyPosition::Right, [2240.0, 129.0, 1280.0, 774.0]),
+            (HotkeyPosition::Center, [2080.0, 129.0, 1280.0, 774.0]),
             (HotkeyPosition::Fullscreen, [1920.0, 0.0, 1600.0, 1000.0]),
         ] {
             let config = HotkeyConfig {

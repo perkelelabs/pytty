@@ -1,8 +1,9 @@
 # Second launch of extension-screen (same GNOME Shell): the first show of a new hotkey window
-# with Animation 150 and Screen "Primary", the pointer on screen 1.
+# with Animation 150 and Screen "Primary", the pointer on screen 1. GNOME maximizes it on
+# screen 1 (the size of screen 0): it shows on screen 0 with no open animation.
 exec /src/docker/quick-frame.sh --pointer 2200 400
 exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1
 gaction app.toggle-quick-terminal
 expect-quick on-first-shown shown
-exec /src/docker/quick-frame.sh --frames extension-screen on-first 0 '*animated=yes'
+exec /src/docker/quick-frame.sh --frames extension-screen on-first 0 '*animated=no'
 exec /src/docker/quick-frame.sh --shell-log extension-screen-relaunch

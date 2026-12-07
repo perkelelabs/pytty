@@ -12,7 +12,7 @@ import Meta from 'gi://Meta';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {centred, fit} from './frame.js';
+import {autoMaximizes, centred, fit} from './frame.js';
 
 // The longest time that a window stays invisible while the extension corrects its opening,
 // and the longest wait for a window to reach a target.
@@ -24,14 +24,18 @@ const QUIET_MS = 100;
 // The corrections again after GTK took an older configure (an opening that GNOME 50
 // maximized).
 const RETRIES = 3;
-// Mutter maximizes a new window by itself when it covers more of the work area.
-const AUTO_MAXIMIZE = 0.8;
-
 // Mutter 49 changed maximize() and unmaximize(): no flags.
 const newApi = typeof Meta.Window.prototype.set_unmaximize_flags === 'function';
 const maximize = w => newApi ? w.maximize() : w.maximize(Meta.MaximizeFlags.BOTH);
-const unmaximize = w => newApi ? w.unmaximize() : w.unmaximize(Meta.MaximizeFlags.BOTH);
-const maximizedAny = w => w.maximized_horizontally || w.maximized_vertically;
+export const unmaximize = w => newApi ? w.unmaximize() : w.unmaximize(Meta.MaximizeFlags.BOTH);
+export const maximizedAny = w => w.maximized_horizontally || w.maximized_vertically;
+
+/** Whether GNOME maximizes a new window of `size` that opens in `work`. */
+export function willMaximize(size, work) {
+    const auto = typeof Meta.prefs_get_auto_maximize === 'function'
+        ? Meta.prefs_get_auto_maximize() : true;
+    return auto && autoMaximizes(size, work);
+}
 
 /** The state of a report, and of the compare with a target. */
 function stateOf(w) {
@@ -365,12 +369,8 @@ class Win {
         this._ownSize = t.width === undefined &&
             !Number.isInteger(global.display.get_monitor_scale(this.index));
         const work = w.get_work_area_current_monitor();
-        const auto = typeof Meta.prefs_get_auto_maximize === 'function'
-            ? Meta.prefs_get_auto_maximize() : true;
-        const willMaximize = auto &&
-            this.first.width * this.first.height > AUTO_MAXIMIZE * work.width * work.height;
         if (this.first.width !== this.goal.width || this.first.height !== this.goal.height ||
-            willMaximize || maximizedAny(w) || this._ownSize)
+            willMaximize(this.first, work) || maximizedAny(w) || this._ownSize)
             this._hide();
     }
 

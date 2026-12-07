@@ -12,14 +12,14 @@ gaction app.toggle-quick-terminal
 expect-windows 2
 expect-quick shown shown
 quick-slide no-slide none
-exec /src/docker/quick-frame.sh --effects extension-animation off-show 'map=instant map: opacity=255 scale=1x1 0,32 *; first frame: opacity=255 scale=1x1 0,32 * close=none'
+exec /src/docker/quick-frame.sh --effects extension-animation off-show 'map=instant map: opacity=255 scale=1x1 160,32 *; first frame: opacity=255 scale=1x1 160,32 * close=none'
 gaction app.toggle-quick-terminal
 expect-quick off-hidden hidden
 exec /src/docker/quick-frame.sh --effects extension-animation off-hide '* close=instant*'
 # Again: the second show is a new window for GNOME.
 gaction app.toggle-quick-terminal
 expect-quick off-shown-again shown
-exec /src/docker/quick-frame.sh --effects extension-animation off-show-again 'map=instant map: opacity=255 scale=1x1 0,32 *; first frame: opacity=255 *'
+exec /src/docker/quick-frame.sh --effects extension-animation off-show-again 'map=instant map: opacity=255 scale=1x1 160,32 *; first frame: opacity=255 *'
 gaction app.toggle-quick-terminal
 exec /src/docker/quick-frame.sh --effects extension-animation off-hide-again '* close=instant*'
 # 150 ms: GNOME's own open animation. GNOME 50 also animates the close (about 150 ms);

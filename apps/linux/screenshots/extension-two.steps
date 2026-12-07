@@ -21,7 +21,7 @@ do reload_config
 gaction app.toggle-quick-terminal
 expect-windows 2
 expect-quick shown shown
-exec /src/docker/quick-frame.sh extension-two hotkey '0,32 1600x387'
+exec /src/docker/quick-frame.sh extension-two hotkey '160,32 1280x774'
 exec /src/docker/quick-frame.sh --flags extension-two above-sticky 'above=true sticky=true'
 gaction app.toggle-quick-terminal
 expect-quick hidden hidden

@@ -10,7 +10,7 @@ expect-windows 2
 expect-quick shown shown
 # animation_ms = 0: no slide, it shows and hides at once.
 quick-slide no-slide none
-exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 top '0,0 1600x400 skip-taskbar all-desktops'
+exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 top '160,0 1280x800 skip-taskbar all-desktops'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-x11-top.png
 # Every option works here: no row has a note.
 do preferences
@@ -18,22 +18,22 @@ prefs hotkey
 prefs-subtitle no-note Position: Screen edge it slides in from, or centred or full screen.
 prefs-shows no-notes Screen != No effect
 prefs-choose Position=Left
-exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 left '0,0 640x1000*'
+exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 left '0,100 1280x800*'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-x11-left.png
 prefs-choose Position=Bottom
-exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 bottom '0,600 1600x400*'
+exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 bottom '160,200 1280x800*'
 prefs-choose Position=Right
-exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 right '960,0 640x1000*'
+exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 right '320,100 1280x800*'
 prefs-choose Position=Center
-exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 center '480,300 640x400*'
+exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 center '160,100 1280x800*'
 prefs-choose Position=Full Screen
 exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 fullscreen '0,0 1600x1000*'
 prefs-choose Position=Top
-exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 top-again '0,0 1600x400*'
+exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 top-again '160,0 1280x800*'
 # The file changes too: a height of 50 %, and only the workspace in use.
 exec sed -i 's/^animation_ms.*/&\nheight = "50%"\nall_workspaces = false/' ~/.config/kukka/config.toml
 do reload_config
-exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 size '0,0 1600x500*'
+exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 size '160,0 1280x500*'
 prefs-close
 exec /src/docker/quick-frame.sh --activate
 expect-quick active shown
@@ -42,14 +42,14 @@ quick-slide no-slide-hide none
 expect-quick hide hidden
 gaction app.toggle-quick-terminal
 expect-quick show-again shown
-exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 again '0,0 1600x500 skip-taskbar'
+exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 again '160,0 1280x500 skip-taskbar'
 # A slide of one second from the top edge: at first above the screen, at the end in place.
 exec sed -i 's/^animation_ms.*/animation_ms = 1000/' ~/.config/kukka/config.toml
 do reload_config
 gaction app.toggle-quick-terminal
 expect-quick hide-slide hidden
 gaction app.toggle-quick-terminal
-exec /src/docker/quick-frame.sh quick-x11 slide-start '0,-* 1600x500*'
-exec sleep 1.2; /src/docker/quick-frame.sh quick-x11 slide-end '0,0 1600x500*'
+exec /src/docker/quick-frame.sh quick-x11 slide-start '160,-* 1280x500*'
+exec sleep 1.2; /src/docker/quick-frame.sh quick-x11 slide-end '160,0 1280x500*'
 quick-slide slide-ready ready
 exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-x11-slide.png
