@@ -16,6 +16,7 @@
 //! | `pin-button` | Click the pin button in the focused pane's title bar |
 //! | `move-pane <n> <fx> <fy>` | Drop the focused pane on the `n`th pane (as `panes` lists them) at that fraction of its view: what a title bar drag does on drop |
 //! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
+//! | `extension-restarting` | Send the signal `Restarting` to the GNOME Shell extension, as a restart of an update does |
 //! | `close-window` | Save the final screenshot (`KUKKA_SCREENSHOT`), then close the window as its close button does. The app ends with its last window, so later steps can be lost |
 //! | `close-all` | Save the final screenshot, then ask every terminal window to close in one main-loop turn, as the desktop does for "Quit" in the GNOME dock. Later steps can be lost |
 //! | `sigterm` | Save the final screenshot, then send SIGTERM to the app, as the end of the desktop session does. Later steps are lost |
@@ -342,6 +343,8 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     glib::timeout_future(POLL).await;
                 }
             }
+            // The signal of a restart to the GNOME Shell extension (window-place-desk).
+            "extension-restarting" => super::gnome_extension::restarting(),
             "close-window" => {
                 if let Some(path) = screenshot {
                     shot(win, path).await;

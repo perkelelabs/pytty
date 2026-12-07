@@ -1,5 +1,7 @@
 // Kukka Terminal Extensions: puts each terminal window of the kukka terminal on its screen,
-// at its place and with its size, as kukka gives them (windows.js), and the hotkey window
+// at its place and with its size, and a restored window on its workspace, minimized and in
+// its order, as kukka gives them (windows.js); keeps the workspaces of the terminal windows
+// while kukka restarts (Restarting); and puts the hotkey window
 // where kukka's preferences say ([hotkey] position, screen, height, width, all_workspaces),
 // with animation_ms = 0 shown and hidden with no animation. GNOME places every new window
 // itself, and an application cannot move its own window on Wayland.
@@ -26,7 +28,7 @@ const INTERFACE = 'dev.kukka.Kukka.ShellExtension';
 // The `Version` of the D-Bus contract that this extension understands.
 const CONTRACT = 3;
 // The version of this extension, which kukka compares with its own copy.
-const VERSION = 4;
+const VERSION = 5;
 
 // The longest time that a hotkey window stays invisible while it goes to its screen; kukka's
 // answer to a new size usually takes about 0.1 s.
@@ -79,6 +81,10 @@ class Link {
                 }))],
             [Main.layoutManager, Main.layoutManager.connect('monitors-changed',
                 () => this.guard(() => this.screens.settle()))],
+            // A workspace that comes or goes changes the numbers of the later ones.
+            ...['workspace-added', 'workspace-removed', 'workspaces-reordered'].map(signal =>
+                [global.workspace_manager, global.workspace_manager.connect(signal,
+                    () => this.guard(() => this.windows.renumbered()))]),
         ];
         this.screens.settle();
         // The windows that are there already (the lock screen ended, or turned on).
@@ -136,6 +142,8 @@ class Link {
                     this._hotkeyChanged(parameters.recursiveUnpack()[0]);
                 else if (this.understood && signal === 'WindowsChanged')
                     this._fetchWindows();
+                else if (this.understood && signal === 'Restarting')
+                    this.windows.keepWorkspaces();
             }));
         this._greet();
     }

@@ -37,6 +37,25 @@ export function init() {
     globalThis.kukkaPointerHook = () => pointerHook;
     globalThis.kukkaWindows = () => terminalWindows().map(describe).join('; ');
     globalThis.kukkaCentred = () => terminalWindows().map(centredBy).join('; ');
+    globalThis.kukkaDesk = desk;
+    // The workspaces of the windows (window-place-desk): dynamic as on a GNOME desktop (the
+    // GNOME 46 image has static ones), and changes of the n-th terminal window.
+    globalThis.kukkaDynamicWorkspaces = () => new Gio.Settings({schema_id: 'org.gnome.mutter'})
+        .set_boolean('dynamic-workspaces', true);
+    globalThis.kukkaWorkspaces = () => global.workspace_manager.n_workspaces;
+    globalThis.kukkaToWorkspace = (n, index) =>
+        terminalWindows()[n].change_workspace_by_index(index, true);
+    globalThis.kukkaShowWorkspace = index => global.workspace_manager
+        .get_workspace_by_index(index).activate(global.get_current_time());
+    globalThis.kukkaMinimize = n => terminalWindows()[n].minimize();
+    // kukkaActivate(n): the n-th terminal window shows and gets the focus, as a click on it
+    // in the dock: GNOME unminimizes it and goes to its workspace.
+    globalThis.kukkaActivate = n => Main.activateWindow(terminalWindows()[n]);
+    globalThis.kukkaSize = (n, width, height) => {
+        const w = terminalWindows()[n];
+        const r = w.get_frame_rect();
+        w.move_resize_frame(true, r.x, r.y, width, height);
+    };
     // kukkaPointerOn(connector): the pointer to the centre of that monitor.
     globalThis.kukkaPointerOn = connector => {
         const g = global.display.get_monitor_geometry(monitorIndex(connector));
@@ -147,6 +166,31 @@ function describe(w) {
         state = 'other';
     return `${connector(index)} ${l(r.x - g.x)},${l(r.y - g.y)} ${l(r.width)}x${l(r.height)} ` +
         state;
+}
+
+// For Eval: kukkaDesk() gives the workspaces of the terminal windows, each window by its size:
+// "ws<index>: <the windows that show, from the bottom of the stack>" for each workspace with
+// a window, "min: <the minimized windows>", and "focus: <the window with the focus>", separated
+// by " | ". The sizes are the frames in logical pixels.
+function desk() {
+    const windows = terminalWindows();
+    const size = w => {
+        const r = w.get_frame_rect();
+        return `${logical(w.get_monitor(), r.width)}x${logical(w.get_monitor(), r.height)}`;
+    };
+    const parts = [];
+    const stack = global.display.sort_windows_by_stacking(windows);
+    for (let i = 0; i < global.workspace_manager.n_workspaces; i++) {
+        const on = stack.filter(w => !w.minimized && w.get_workspace()?.index() === i);
+        if (on.length)
+            parts.push(`ws${i}: ${on.map(size).join(',')}`);
+    }
+    const minimized = windows.filter(w => w.minimized);
+    parts.push(`min: ${minimized.map(w => `${size(w)} ws${w.get_workspace()?.index()}`)
+        .join(',') || 'none'}`);
+    const focus = global.display.focus_window;
+    parts.push(`focus: ${windows.includes(focus) ? size(focus) : 'none'}`);
+    return parts.join(' | ');
 }
 
 // For Eval: kukkaCentred() gives, for each terminal window, "<connector> <dx>,<dy>": how far

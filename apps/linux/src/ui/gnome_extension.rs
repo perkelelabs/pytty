@@ -19,7 +19,7 @@ use gtk::{gio, glib};
 use kukka_core::WindowId;
 use kukka_core::config::HotkeyConfig;
 use kukka_core::hotkey_frame::Length;
-use kukka_core::window_placement::{PlaceReport, WindowPlace, WindowScreen};
+use kukka_core::window_placement::{PlaceReport, WindowScreen, WindowTarget};
 use kukka_core::workspace::{WindowFrame, WindowState};
 
 use super::app::{KukkaApplication, with_ws};
@@ -41,7 +41,7 @@ const INTERFACE: &str = "dev.kukka.Kukka.ShellExtension";
 const CONTRACT: u32 = 3;
 /// The version of the bundled extension (`VERSION` in extension.js). 3: contract 3 and the
 /// terminal windows. 4: it undoes a maximize of the hotkey window.
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 /// The major versions of GNOME Shell in metadata.json.
 const SHELL_VERSIONS: &[u32] = &[46, 47, 48, 49, 50];
 /// The files of the extension, in the binary until the user selects Install.
@@ -77,6 +77,7 @@ const INTROSPECTION: &str = r#"<node>
       <arg name="windows" type="aa{sv}" direction="out"/>
     </method>
     <signal name="WindowsChanged"><arg name="serial" type="u"/></signal>
+    <signal name="Restarting"/>
     <method name="Applied"><arg name="serial" type="u" direction="in"/></method>
     <method name="WindowFrame"><arg name="frame" type="a{sv}" direction="in"/></method>
   </interface>
@@ -164,6 +165,11 @@ fn run_effects(effects: Vec<Effect>) {
                     win.present();
                 }
             }
+            Effect::Map(key) => {
+                if let Some(win) = app.window_by_id(key) {
+                    win.set_visible(true);
+                }
+            }
             Effect::Cancelled(key) => {
                 let window = app.window_by_id(key).and_downcast::<KukkaWindow>();
                 if let Some(id) = window.and_then(|win| win.id()) {
@@ -246,18 +252,25 @@ fn terminal_windows(app: &KukkaApplication) -> Vec<KukkaWindow> {
 }
 
 fn windows_changed(serial: u32) {
+    emit("WindowsChanged", Some(&(serial,).to_variant()));
+}
+
+/// kukka restarts: its windows close and the new kukka opens them again. The extension
+/// keeps each workspace with a terminal window for some seconds, so that GNOME does not
+/// remove a workspace that is empty for a moment and the saved numbers stay right.
+pub fn restarting() {
+    emit("Restarting", None);
+}
+
+fn emit(signal: &str, args: Option<&glib::Variant>) {
     SERVICE.with_borrow(|service| {
         let Some(service) = service.as_ref() else {
             return;
         };
-        let args = (serial,).to_variant();
-        if let Err(err) = service.connection.emit_signal(
-            None,
-            OBJECT_PATH,
-            INTERFACE,
-            "WindowsChanged",
-            Some(&args),
-        ) {
+        if let Err(err) = service
+            .connection
+            .emit_signal(None, OBJECT_PATH, INTERFACE, signal, args)
+        {
             glib::g_warning!("kukka", "GNOME Shell extension signal: {err}");
         }
     });
@@ -556,14 +569,14 @@ fn screens_changed(screens: Vec<WindowScreen>) {
     };
     let connectors: Vec<String> = screens.iter().map(|s| s.connector.clone()).collect();
     let mut targets = with_ws(|ws| ws.set_screens(screens));
-    let windows: Vec<(KukkaWindow, Option<WindowPlace>)> = terminal_windows(&app)
+    let windows: Vec<(KukkaWindow, Option<WindowTarget>)> = terminal_windows(&app)
         .into_iter()
         .map(|win| {
-            let place = win
+            let target = win
                 .id()
                 .and_then(|id| targets.iter().position(|(w, _)| *w == id))
-                .map(|i| targets.swap_remove(i).1.place);
-            (win, place)
+                .map(|i| targets.swap_remove(i).1);
+            (win, target)
         })
         .collect();
     gate(|gate| gate.screens(now(), &connectors));
@@ -571,12 +584,12 @@ fn screens_changed(screens: Vec<WindowScreen>) {
     // target before the first buffer, and the extension gets only the state of a full screen.
     let list: Vec<(Key, Option<Target>)> = windows
         .iter()
-        .map(|(win, place)| {
+        .map(|(win, target)| {
             let opening = is_held(win);
-            if let Some(place) = place.as_ref().filter(|_| opening) {
-                win.apply_opening(place);
+            if let Some(target) = target.as_ref().filter(|_| opening) {
+                win.apply_opening(&target.place);
             }
-            (key(win), place.as_ref().map(|p| target_of(p, opening)))
+            (key(win), target.as_ref().map(|t| target_of(t, opening)))
         })
         .collect();
     gate(|gate| gate.retarget(&list, now()));
@@ -730,9 +743,9 @@ fn parse_frame(
             state,
             frame,
             placed,
-            workspace: None,
-            all_workspaces: false,
-            minimized: false,
+            workspace: value(&dict, "workspace")?,
+            all_workspaces: value(&dict, "all_workspaces")?.unwrap_or(false),
+            minimized: value(&dict, "minimized")?.unwrap_or(false),
         },
     ))
 }
@@ -779,7 +792,8 @@ fn terminal_window(path: &str) -> Option<(Key, WindowId)> {
 }
 
 /// The `target` of a window in `GetWindows`: `state` (`s`) always, `screen` (`s`), `x`
-/// and `y`, `width` and `height` (`d`) when the target has them.
+/// and `y`, `width` and `height` (`d`), `workspace` and `order` (`u`) when the target has
+/// them, and `all_workspaces`, `minimized` and `focus` (`b`) when they are true.
 fn target_variant(target: &Target) -> glib::Variant {
     let dict = glib::VariantDict::new(None);
     dict.insert("state", state_name(target.state));
@@ -793,6 +807,21 @@ fn target_variant(target: &Target) -> glib::Variant {
     if let Some((width, height)) = target.size {
         dict.insert("width", width);
         dict.insert("height", height);
+    }
+    if let Some(workspace) = target.workspace {
+        dict.insert("workspace", workspace);
+    }
+    for (key, on) in [
+        ("all_workspaces", target.all_workspaces),
+        ("minimized", target.minimized),
+        ("focus", target.stack.is_some_and(|s| s.focus)),
+    ] {
+        if on {
+            dict.insert(key, true);
+        }
+    }
+    if let Some(stack) = target.stack {
+        dict.insert("order", stack.order);
     }
     dict.end()
 }
@@ -1189,6 +1218,7 @@ fn refresh(shown: &Rc<ExtensionRow>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use kukka_core::window_placement::Stack;
 
     fn report(files: Files, enabled: bool, loaded: Loaded) -> Report {
         Report {
@@ -1388,7 +1418,7 @@ mod tests {
         ] {
             assert!(interface.lookup_method(method).is_some(), "{method}");
         }
-        for signal in ["HotkeyChanged", "WindowsChanged"] {
+        for signal in ["HotkeyChanged", "WindowsChanged", "Restarting"] {
             assert!(interface.lookup_signal(signal).is_some(), "{signal}");
         }
     }
@@ -1583,6 +1613,31 @@ mod tests {
         // Tiled, or maximized in one direction: only the screen counts.
         let other = shell(&[("state", Some("other".to_variant()))]);
         assert_eq!(other, (WindowState::Normal, None, false));
+        // The workspace and the minimized state of an extension of VERSION 5.
+        let desk = |changes: &[(&str, Option<glib::Variant>)]| match frame(changes) {
+            Ok((
+                _,
+                PlaceReport::Shell {
+                    workspace,
+                    all_workspaces,
+                    minimized,
+                    ..
+                },
+            )) => (workspace, all_workspaces, minimized),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            desk(&[
+                ("workspace", Some(3u32.to_variant())),
+                ("minimized", Some(true.to_variant())),
+                ("all_workspaces", Some(false.to_variant())),
+            ]),
+            (Some(3), false, true)
+        );
+        assert_eq!(
+            desk(&[("all_workspaces", Some(true.to_variant()))]),
+            (None, true, false)
+        );
     }
 
     #[test]
@@ -1608,6 +1663,10 @@ mod tests {
         // A wrong type fails the whole message.
         assert!(frame(&[("x", Some(100i32.to_variant()))]).is_err());
         assert!(frame(&[("placed", Some(1u32.to_variant()))]).is_err());
+        assert!(frame(&[("workspace", Some((-1i32).to_variant()))]).is_err());
+        assert!(frame(&[("workspace", Some(1.0.to_variant()))]).is_err());
+        assert!(frame(&[("minimized", Some(1u32.to_variant()))]).is_err());
+        assert!(frame(&[("all_workspaces", Some("yes".to_variant()))]).is_err());
     }
 
     #[test]
@@ -1620,8 +1679,12 @@ mod tests {
                 screen: screen.map(Into::into),
                 position,
                 size,
+                ..Target::normal()
             };
-            let variant = target_variant(&target);
+            names(&target)
+        };
+        fn names(target: &Target) -> String {
+            let variant = target_variant(target);
             assert_eq!(variant.type_().as_str(), "a{sv}");
             let mut keys: Vec<String> = variant
                 .iter()
@@ -1632,7 +1695,7 @@ mod tests {
                 .collect();
             keys.sort();
             keys.join(", ")
-        };
+        }
         assert_eq!(keys(Fullscreen, None, None, None), "state s");
         assert_eq!(
             keys(Maximized, Some("DP-6"), None, None),
@@ -1647,12 +1710,61 @@ mod tests {
             screen: Some("DP-6".into()),
             position: Some((200.0, 150.5)),
             size: Some((1072.0, 670.0)),
+            ..Target::normal()
         });
         let all = glib::VariantDict::new(Some(&all));
         assert_eq!(all.lookup::<String>("state").unwrap().unwrap(), "normal");
         assert_eq!(all.lookup::<String>("screen").unwrap().unwrap(), "DP-6");
         assert_eq!(all.lookup::<f64>("y").unwrap(), Some(150.5));
         assert_eq!(all.lookup::<f64>("width").unwrap(), Some(1072.0));
+        // A restored window that opens: the workspace, the minimized state, the order and
+        // the focus; false and absent values are not sent.
+        let restored = Target {
+            workspace: Some(2),
+            minimized: true,
+            stack: Some(Stack {
+                order: 1,
+                focus: true,
+            }),
+            ..Target::normal()
+        };
+        assert_eq!(
+            names(&restored),
+            "focus b, minimized b, order u, state s, workspace u"
+        );
+        let dict = glib::VariantDict::new(Some(&target_variant(&restored)));
+        assert_eq!(dict.lookup::<u32>("workspace").unwrap(), Some(2));
+        assert_eq!(dict.lookup::<u32>("order").unwrap(), Some(1));
+        let sticky = Target {
+            all_workspaces: true,
+            stack: Some(Stack {
+                order: 0,
+                focus: false,
+            }),
+            ..Target::normal()
+        };
+        assert_eq!(names(&sticky), "all_workspaces b, order u, state s");
+    }
+
+    #[test]
+    fn the_extension_knows_each_key_of_a_target() {
+        // frame.js lists the keys that make a new target (sameTarget).
+        let frame_js = FILES[2].1;
+        for key in [
+            "state",
+            "screen",
+            "x",
+            "y",
+            "width",
+            "height",
+            "workspace",
+            "all_workspaces",
+            "minimized",
+            "order",
+            "focus",
+        ] {
+            assert!(frame_js.contains(&format!("'{key}'")), "{key}");
+        }
     }
 
     #[test]
@@ -1660,9 +1772,7 @@ mod tests {
         assert_eq!(windows_reply(0, &[]).type_().as_str(), "(uaa{sv})");
         let target = Target {
             state: WindowState::Maximized,
-            screen: None,
-            position: None,
-            size: None,
+            ..Target::normal()
         };
         let reply = windows_reply(
             7,

@@ -5,7 +5,8 @@
 import GLib from 'gi://GLib';
 import System from 'system';
 
-import {autoMaximizes, centred, fit, hotkeyFrame} from './frame.js';
+import {TARGET_KEYS, autoMaximizes, centred, fit, hotkeyFrame, raiseOrder, sameTarget}
+    from './frame.js';
 
 const here = GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]);
 const read = (...path) => {
@@ -28,6 +29,46 @@ const AUTO_MAXIMIZE_CASES = [
     size: {width, height}, work: {x: 0, y: 0, width: workWidth, height: workHeight}, result,
 }));
 
+// The restored windows of a restart show in the order of `maps` (their `order`), each one
+// on the workspace `workspaces[order]`; at each show the extension raises the windows of
+// raiseOrder. `stack`: the orders from the bottom to the top on each workspace.
+const RAISE_CASES = [
+    [[0, 1, 2], [0, 0, 0], [[0, 1, 2]]],
+    [[1, 2, 0], [0, 0, 0], [[0, 1, 2]]],
+    [[2, 1, 0], [0, 0, 0], [[0, 1, 2]]],
+    [[2, 0, 1], [0, 0, 0], [[0, 1, 2]]],
+    [[2, 1, 0], [0, 1, 0], [[0, 2], [1]]],
+    [[3, 1, 2, 0], [1, 0, 1, 0], [[1, 3], [0, 2]]],
+].map(([maps, workspaces, stack]) => ({maps, workspaces, stack}));
+
+/** The stack after the shows of a case, with each raise of raiseOrder on the top. */
+function stackAfter(c) {
+    const windows = c.workspaces.map((workspace, order) => ({order, workspace, shown: false}));
+    const stack = [];
+    for (const order of c.maps) {
+        const shown = windows[order];
+        shown.shown = true;
+        for (const w of raiseOrder(shown, windows)) {
+            const at = stack.indexOf(w);
+            if (at >= 0)
+                stack.splice(at, 1);
+            stack.push(w);
+        }
+    }
+    const spaces = [...new Set(c.workspaces)].sort();
+    return spaces.map(space => stack.filter(w => w.workspace === space).map(w => w.order));
+}
+
+const TARGET = {state: 'normal', screen: 'DP-1', x: 1, y: 2, width: 3, height: 4,
+    workspace: 2, all_workspaces: false, minimized: true, order: 1, focus: true};
+// Each key of a target that differs makes it a new target.
+const SAME_TARGET_CASES = [
+    {a: TARGET, b: {...TARGET}, result: true},
+    {a: TARGET, b: null, result: false},
+    ...TARGET_KEYS.map(key => ({a: TARGET, b: {...TARGET, [key]: undefined}, result: false,
+        key})),
+];
+
 // Each table: its cases, the result of frame.js, the expected result, a name.
 const tables = [
     ['hotkey_frame', hotkey.cases,
@@ -45,6 +86,10 @@ const tables = [
     ['autoMaximizes', AUTO_MAXIMIZE_CASES, c => autoMaximizes(c.size, c.work),
         c => c.result,
         c => `${c.size.width}x${c.size.height} in ${c.work.width}x${c.work.height}`],
+    ['raiseOrder', RAISE_CASES, stackAfter, c => c.stack,
+        c => `shows ${c.maps} on ${c.workspaces}`],
+    ['sameTarget', SAME_TARGET_CASES, c => sameTarget(c.a, c.b), c => c.result,
+        c => c.key ?? JSON.stringify(c.b)],
 ];
 
 let failed = 0, total = 0;

@@ -2,7 +2,8 @@
 
 Status: accepted. Changes ADR 0005: the extension also places the terminal windows, and it
 has a new UUID and new D-Bus names. Changes ADR 0001: the height and the width are in
-contract 3.
+contract 3. ADR 0026 adds the workspace, the minimized state and the order of the windows
+to contract 3.
 
 On GNOME on Wayland a window of kukka opened on the screen with the pointer, GNOME made
 its size fit that screen and maximized a large window, so a restored window came back

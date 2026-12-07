@@ -5,14 +5,18 @@
 // A target says where a window goes: `state` (normal, maximized or fullscreen), `screen`
 // (a connector; absent: the screen with the pointer), `x` and `y` (logical pixels from the
 // corner of that screen; absent: centred with a cascade), `width` and `height` (logical
-// pixels; absent: the size that the window has). The extension confirms each target with
-// one `WindowFrame` with `placed`, and reports each other change of a window.
+// pixels; absent: the size that the window has). The target of a window that has not shown
+// can also have `workspace` (an index), `all_workspaces` and `minimized`, which the extension
+// applies before the window shows, and for a restored window `order` and `focus`: when it
+// shows, the restored windows of its workspace go into their order, and the `focus` window
+// gets the focus. The extension confirms each target with one `WindowFrame` with `placed`,
+// and reports each other change of a window, with its workspace and minimized state.
 import GLib from 'gi://GLib';
 import Meta from 'gi://Meta';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {autoMaximizes, centred, fit} from './frame.js';
+import {autoMaximizes, centred, fit, raiseOrder, sameTarget} from './frame.js';
 
 // The longest time that a window stays invisible while the extension corrects its opening,
 // and the longest wait for a window to reach a target.
@@ -24,6 +28,12 @@ const QUIET_MS = 100;
 // The corrections again after GTK took an older configure (an opening that GNOME 50
 // maximized).
 const RETRIES = 3;
+// A restored window that shows this long after its target came is not part of the restore
+// any more (the user went to its workspace, or unminimized it): no raise, no focus.
+const RESTORE_MS = 2000;
+// How long a workspace with a terminal window stays when kukka restarts: its windows close,
+// and the new kukka opens them again on it.
+const KEEP_MS = 10000;
 // Mutter 49 changed maximize() and unmaximize(): no flags.
 const newApi = typeof Meta.Window.prototype.set_unmaximize_flags === 'function';
 const maximize = w => newApi ? w.maximize() : w.maximize(Meta.MaximizeFlags.BOTH);
@@ -55,8 +65,7 @@ export function plain(rect) {
 
 const sameRect = (a, b) => a.x === b.x && a.y === b.y && a.width === b.width &&
     a.height === b.height;
-const KEYS = ['state', 'screen', 'x', 'y', 'width', 'height'];
-const sameTarget = (a, b) => a === b || (a && b && KEYS.every(k => a[k] === b[k]));
+const nowMs = () => GLib.get_monotonic_time() / 1000;
 
 /** The terminal windows of the kukka that owns the name. */
 export class Windows {
@@ -68,6 +77,7 @@ export class Windows {
         // The messages to send: Win -> {confirm, report}, in the order of the first one.
         this._queue = new Map();
         this._idle = 0;
+        this._focusIdle = 0;
     }
 
     /** Shows each hidden window and forgets all: disable(), or kukka left. */
@@ -75,6 +85,9 @@ export class Windows {
         if (this._idle)
             GLib.source_remove(this._idle);
         this._idle = 0;
+        if (this._focusIdle)
+            GLib.source_remove(this._focusIdle);
+        this._focusIdle = 0;
         this._queue.clear();
         for (const win of this._wins.values())
             win.destroy();
@@ -132,6 +145,58 @@ export class Windows {
 
     grab(window, on) {
         this._wins.get(window)?.grab(on);
+    }
+
+    /** The numbers of the workspaces changed: each window reports its workspace again. */
+    renumbered() {
+        for (const win of this._wins.values())
+            win.report();
+    }
+
+    /**
+     * kukka restarts (`Restarting`): each workspace with a terminal window stays for
+     * KEEP_MS, also when its last window closes, so the saved numbers stay right.
+     */
+    keepWorkspaces() {
+        const kept = new Set();
+        for (const win of this._wins.values()) {
+            const w = win.window;
+            const workspace = w.is_on_all_workspaces() ? null : w.get_workspace();
+            if (workspace && !kept.has(workspace)) {
+                kept.add(workspace);
+                Main.wm.keepWorkspaceAlive(workspace, KEEP_MS);
+            }
+        }
+    }
+
+    /**
+     * A restored window shows: the restored windows of its workspace go into their order
+     * (raiseOrder), and the `focus` window gets the focus from an idle source of low
+     * priority, because GNOME 46 gives it to the window that showed last after the map.
+     */
+    restack(win) {
+        if (!win.restoring())
+            return;
+        const restored = [...this._wins.values()].filter(w => w.order !== undefined)
+            .map(w => ({win: w, order: w.order, workspace: w.window.get_workspace(),
+                shown: w.phase === 'shown'}));
+        const shown = restored.find(r => r.win === win);
+        for (const r of raiseOrder(shown, restored))
+            r.win.window.raise();
+        this._focusIdle ||= GLib.idle_add(GLib.PRIORITY_LOW, () => {
+            this._focusIdle = 0;
+            this._link.guard(() => this._focus());
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    /** The `focus` window of a restore, when it shows on the workspace in use. */
+    _focus() {
+        const active = global.workspace_manager.get_active_workspace();
+        const win = [...this._wins.values()].find(w => w.focus && w.phase === 'shown' &&
+            w.restoring());
+        if (win && !win.window.minimized && win.window.located_on_workspace(active))
+            Main.activateWindow(win.window);
     }
 
     /**
@@ -233,6 +298,13 @@ class Win {
         this._checking = 0;
         this.grabbed = false;
         this._userWins = false;
+        // A restored window: its place in the order of the windows, whether it had the
+        // focus, and when its opening target came (restoring).
+        this.order = undefined;
+        this.focus = false;
+        this._targetAt = 0;
+        // The workspace and the minimized state of the opening are applied.
+        this._desk = false;
         // The screen, the state and the frame of the last WindowFrame.
         this._sent = '';
         this._timer = 0;
@@ -243,6 +315,9 @@ class Win {
             ['notify::maximized-horizontally', () => this._maximizeChanged()],
             ['notify::maximized-vertically', () => this._changed('state')],
             ['notify::fullscreen', () => this._changed('state')],
+            ['workspace-changed', () => this._changed('desk')],
+            ['notify::minimized', () => this._changed('desk')],
+            ['notify::on-all-workspaces', () => this._changed('desk')],
             ['unmanaged', () => windows.forget(this)],
         ].map(([signal, handler]) => window.connect(signal, () => link.guard(handler)));
     }
@@ -294,6 +369,9 @@ class Win {
         this.target = target;
         if (this.phase !== 'shown') {
             this.opening = true;
+            this.order = target.order;
+            this.focus = !!target.focus;
+            this._targetAt = nowMs();
             this._open();
         } else if (again && target.state === 'normal' && this.goal) {
             // A new target while the opening is in work: the window stays hidden.
@@ -319,6 +397,12 @@ class Win {
     /** The target is there before the first buffer. */
     _open() {
         const t = this.target;
+        this._toDesk();
+        if (this._away()) {
+            if (this.phase === 'sized')
+                this._placeAway();
+            return;
+        }
         if (t.state === 'maximized' && t.screen) {
             // Maximized from its first frame on its screen, with GNOME's open animation.
             this.index = this._screens.index(t.screen);
@@ -337,6 +421,11 @@ class Win {
         const again = this.phase === 'sized';
         this.phase = 'sized';
         this.first = plain(this.window.get_frame_rect());
+        if (this.target && this.opening && this._away()) {
+            if (!again)
+                this._placeAway();
+            return;
+        }
         if (this.target?.state !== 'normal') {
             if (this.target && !again && this._screens.physical && !this._fits()) {
                 this._unfit = true;
@@ -374,6 +463,44 @@ class Win {
             this._hide();
     }
 
+    /**
+     * The workspace and the minimized state of the opening, before the window shows; once.
+     * A workspace that does not exist is a new one at the end: Mutter adds one workspace.
+     */
+    _toDesk() {
+        const t = this.target;
+        const w = this.window;
+        if (this._desk)
+            return;
+        this._desk = true;
+        if (t.all_workspaces)
+            w.stick();
+        else if (t.workspace !== undefined)
+            w.change_workspace_by_index(t.workspace, true);
+        if (t.minimized)
+            w.minimize();
+    }
+
+    /** The window does not show now: it is minimized, or on another workspace. */
+    _away() {
+        const active = global.workspace_manager.get_active_workspace();
+        return this.window.minimized || !this.window.located_on_workspace(active);
+    }
+
+    /**
+     * An opening that does not show now (no map until the user goes to its workspace or
+     * unminimizes it): placed at its first size as a window that shows.
+     */
+    _placeAway() {
+        this.opening = false;
+        this._place();
+    }
+
+    /** A restored window shows less than RESTORE_MS after its opening target came. */
+    restoring() {
+        return this.order !== undefined && nowMs() - this._targetAt < RESTORE_MS;
+    }
+
     _hide() {
         const actor = this.window.get_compositor_private();
         if (!actor)
@@ -399,9 +526,13 @@ class Win {
             actor.opacity = 0;
             this._later(HIDDEN_MAX_MS, () => this._fitted());
         }
+        this._windows.restack(this);
         const t = this.target;
         if (!t) {
             this._report();
+        } else if (!this.opening) {
+            // Placed while it did not show.
+            this._wait();
         } else if (t.state === 'normal' && this.goal) {
             if (this.hidden)
                 actor.opacity = 0;
@@ -663,6 +794,12 @@ class Win {
     }
 
     _changed(what) {
+        if (what === 'desk') {
+            // The extension moves an opening to its workspace itself.
+            if (!this.target)
+                this.report();
+            return;
+        }
         if (this._unfit && this._fits())
             this._fitted();
         if (this.phase !== 'shown')
@@ -690,6 +827,15 @@ class Win {
         }
     }
 
+    /**
+     * The workspace or the minimized state changed, or the numbers of the workspaces: also
+     * for a window that has not shown (minimized, or on another workspace).
+     */
+    report() {
+        if (this.phase !== 'new' && !this.target && !this.grabbed)
+            this._windows.queue(this, 'report');
+    }
+
     /** A change that is not the work on a target: kukka files it. */
     _report() {
         if (this.phase === 'shown' && !this.target && !this.grabbed)
@@ -711,6 +857,23 @@ class Win {
         this._windows.flush();
     }
 
+    /**
+     * The workspace of the window: its index, or none for a window on all workspaces; and
+     * `all_workspaces` only on the primary screen. With `workspaces-only-on-primary` (the
+     * GNOME default) each window on another screen is on all workspaces, and Mutter does
+     * not say if the user asked for it.
+     */
+    _deskNow() {
+        const w = this.window;
+        const all = w.is_on_all_workspaces();
+        const onlyPrimary = Meta.prefs_get_workspaces_only_on_primary();
+        return {
+            workspace: all ? null : w.get_workspace()?.index() ?? null,
+            all: all && (!onlyPrimary || w.get_monitor() === global.display.get_primary_monitor()),
+            minimized: w.minimized,
+        };
+    }
+
     /** `WindowFrame` with the frame and the state now; `placed`: the confirmation. */
     send(placed) {
         const w = this.window;
@@ -721,14 +884,18 @@ class Win {
         const v = (type, value) => new GLib.Variant(type, value);
         const state = stateOf(w);
         const r = state === 'normal' ? this._screens.toLogical(index, w.get_frame_rect()) : null;
+        const desk = this._deskNow();
         // A report of what kukka has already (GNOME sizes a maximized window again after
         // its move to a monitor) would make the screen of the window its home: none.
-        const sent = JSON.stringify([screen, state, r]);
+        const sent = JSON.stringify([screen, state, r, desk]);
         if (!placed && sent === this._sent)
             return;
         this._sent = sent;
         const frame = {window: v('s', this.path), screen: v('s', screen), state: v('s', state),
-            placed: v('b', placed)};
+            placed: v('b', placed), all_workspaces: v('b', desk.all),
+            minimized: v('b', desk.minimized)};
+        if (desk.workspace !== null)
+            frame.workspace = v('u', desk.workspace);
         if (r) {
             Object.assign(frame, {x: v('d', r.x), y: v('d', r.y), width: v('d', r.width),
                 height: v('d', r.height)});

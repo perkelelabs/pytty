@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use kukka_core::window_placement::WindowPlace;
+use kukka_core::window_placement::{Stack, WindowTarget};
 use kukka_core::workspace::WindowState;
 use log::Level;
 
@@ -30,15 +30,26 @@ pub const TARGET_MAX_MS: u64 = 2000;
 /// The content of the state file: the contract of the extension that greeted.
 pub const CONTRACT: u32 = 3;
 
+/// The first `VERSION` of the extension that puts a restored window on its workspace,
+/// minimized and in its order before it shows (spike S6 of issue #43).
+pub const QUIET_VERSION: u32 = 5;
+// This kukka ships an extension that places a restored window before it shows.
+const _: () = assert!(QUIET_VERSION <= super::VERSION);
+
 /// Where the extension puts a terminal window: the `target` of `GetWindows`. With no screen
 /// it takes the screen with the pointer, with no position it centres the window with a
-/// cascade, with no size the window keeps its size.
+/// cascade, with no size the window keeps its size. The workspace, `all_workspaces` and
+/// `minimized` apply only to a window that has not shown; `stack` is for a restored window.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Target {
     pub state: WindowState,
     pub screen: Option<String>,
     pub position: Option<(f64, f64)>,
     pub size: Option<(f64, f64)>,
+    pub workspace: Option<u32>,
+    pub all_workspaces: bool,
+    pub minimized: bool,
+    pub stack: Option<Stack>,
 }
 
 impl Target {
@@ -50,29 +61,40 @@ impl Target {
             screen: None,
             position: None,
             size: None,
+            workspace: None,
+            all_workspaces: false,
+            minimized: false,
+            stack: None,
         }
     }
 }
 
-/// The target for `place`. A place with a screen names its connector, and its frame gives
-/// the position and the size; with no screen only the size. A window that opens full
-/// screen (`opening`) gets only the state: kukka asks GTK for full screen on the monitor
-/// itself (`fullscreen_on_monitor`), and the extension does not move it.
-pub fn target_of(place: &WindowPlace, opening: bool) -> Target {
+/// The target for the target of the core. A place with a screen names its connector, and
+/// its frame gives the position and the size; with no screen only the size. A window that
+/// opens full screen (`opening`) gets no screen and no frame: kukka asks GTK for full screen
+/// on the monitor itself (`fullscreen_on_monitor`), and the extension does not move it. The
+/// workspace, the minimized state and the stack go as they are.
+pub fn target_of(target: &WindowTarget, opening: bool) -> Target {
+    let place = &target.place;
     let state = place.state;
+    let desk = Target {
+        state,
+        workspace: place.workspace,
+        all_workspaces: place.all_workspaces,
+        minimized: place.minimized,
+        stack: target.stack,
+        ..Target::normal()
+    };
     if opening && state == WindowState::Fullscreen {
-        return Target {
-            state,
-            ..Target::normal()
-        };
+        return desk;
     }
     let screen = place.screen.as_ref().map(|s| s.connector.clone());
     let frame = place.frame;
     Target {
-        state,
         position: frame.filter(|_| screen.is_some()).map(|f| (f.x, f.y)),
         size: frame.map(|f| (f.width, f.height)),
         screen,
+        ..desk
     }
 }
 
@@ -90,6 +112,9 @@ pub enum Effect {
     OpenWindow,
     /// Present the window.
     Show(Key),
+    /// Show the window with no activation: an activation would take a restored window to
+    /// the workspace in use, unminimize it and raise it. The extension gives the focus.
+    Map(Key),
     /// The window no longer waits for a target: tell the core.
     Cancelled(Key),
     /// Send `WindowsChanged` with this serial.
@@ -146,6 +171,8 @@ pub struct Gate {
     file: Option<u32>,
     /// A `Hello` of contract 3 is in effect.
     peer: bool,
+    /// The `VERSION` of that extension.
+    version: u32,
     /// A valid `Screens` came from this peer.
     screens: bool,
     start: Start,
@@ -171,6 +198,7 @@ impl Gate {
             expected: used && file == Some(CONTRACT),
             file,
             peer: false,
+            version: 0,
             screens: false,
             start: Start::Before,
             activated: None,
@@ -238,6 +266,7 @@ impl Gate {
     /// target, and says `Applied` again.
     pub fn hello(&mut self, now: u64, version: u32, shell: &str) -> Vec<Effect> {
         self.peer = true;
+        self.version = version;
         self.screens = false;
         self.acked = 0;
         let after = self.after(now);
@@ -359,7 +388,17 @@ impl Gate {
             self.after(now)
         );
         let mut effects = vec![info(line)];
-        effects.extend(shown.iter().map(|h| Effect::Show(h.key)));
+        let quiet = |key| {
+            self.version >= QUIET_VERSION
+                && targets.get(&key).is_some_and(|(t, ..)| t.stack.is_some())
+        };
+        effects.extend(shown.iter().map(|h| {
+            if quiet(h.key) {
+                Effect::Map(h.key)
+            } else {
+                Effect::Show(h.key)
+            }
+        }));
         effects
     }
 
@@ -508,7 +547,7 @@ fn target_line(key: Key, target: &Target, serial: u32) -> String {
 mod tests {
     use super::*;
     use Effect::*;
-    use kukka_core::window_placement::WindowScreen;
+    use kukka_core::window_placement::{WindowPlace, WindowScreen};
     use kukka_core::workspace::WindowFrame;
 
     /// The effects but the log lines.
@@ -535,6 +574,7 @@ mod tests {
             screen: Some("Meta-0".into()),
             position: Some((x, 150.0)),
             size: Some((1072.0, 670.0)),
+            ..Target::normal()
         }
     }
 
@@ -545,8 +585,13 @@ mod tests {
     /// The extension greeted and sent its screens before the activation at 0: the first
     /// windows open at once.
     fn greeted() -> Gate {
+        greeted_by(3)
+    }
+
+    /// As [`greeted`], by an extension of `version`.
+    fn greeted_by(version: u32) -> Gate {
         let mut gate = Gate::new(true, Some(CONTRACT));
-        gate.hello(0, 3, "50.6");
+        gate.hello(0, version, "50.6");
         gate.screens(0, &connectors());
         assert_eq!(
             acts(gate.activate(0)),
@@ -690,6 +735,33 @@ mod tests {
         // An `Applied` of a list that kukka never sent counts as the newest.
         assert_eq!(acts(gate.applied(99, 61)), [Show(3)]);
         assert_eq!(gate.acked, 3);
+    }
+
+    /// S6 of the restart: a restored window (a target with a stack) that an extension of
+    /// VERSION 5 applied maps with no activation, so it stays on its workspace, minimized and
+    /// in its order. Each other window shows with an activation.
+    #[test]
+    fn an_applied_restored_window_maps_with_no_activation() {
+        let restored = |key: Key| Target {
+            stack: Some(Stack {
+                order: key - 1,
+                focus: key == 2,
+            }),
+            ..at(0.0)
+        };
+        let mut gate = greeted_by(QUIET_VERSION);
+        gate.open(1, restored(1), 10);
+        gate.open(2, restored(2), 10);
+        gate.open(3, at(0.0), 10);
+        assert_eq!(acts(gate.applied(3, 60)), [Map(1), Map(2), Show(3)]);
+        // An older extension does not know the workspace and the order.
+        let mut gate = greeted_by(QUIET_VERSION - 1);
+        gate.open(1, restored(1), 10);
+        assert_eq!(acts(gate.applied(1, 60)), [Show(1)]);
+        // At the limit the extension did not apply the target: an activation.
+        let mut gate = greeted_by(QUIET_VERSION);
+        gate.open(1, restored(1), 10);
+        assert_eq!(acts(gate.tick(10_000))[0], Show(1));
     }
 
     /// 9
@@ -854,6 +926,14 @@ mod tests {
             screen: screen.map(Into::into),
             position,
             size,
+            ..Target::normal()
+        };
+        let target_of = |place: &WindowPlace, opening| {
+            let target = WindowTarget {
+                place: place.clone(),
+                stack: None,
+            };
+            target_of(&target, opening)
         };
         let (xy, wh) = (Some((200.0, 150.5)), Some((1072.0, 670.0)));
         for state in [Normal, Maximized] {
