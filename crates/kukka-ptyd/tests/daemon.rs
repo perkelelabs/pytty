@@ -1039,7 +1039,8 @@ fn a_busy_daemon_refuses_to_replace_itself() {
 }
 
 /// A file that is not a daemon of this version fails the check, and the daemon goes on
-/// with its sessions, which keep their output.
+/// with its sessions, which keep their output: what was read before the failure and what
+/// comes after it.
 #[test]
 fn a_target_that_is_not_a_daemon_is_refused() {
     let dir = StateDir::new();
@@ -1049,13 +1050,15 @@ fn a_target_that_is_not_a_daemon_is_refused() {
     let mut shell = Shell::spawn(&daemon);
     let pid = shell.reported_pid();
     shell.run(&format!(
-        "read word < {}; echo kept-$word; echo x > {}",
+        "for i in 1 2; do read word < {}; echo kept-$word; echo x > {}; done",
         go.display(),
         done.display()
     ));
     // The echo of the command line, which a long path can wrap: the shell has it.
     shell.output.wait_for("kept-$word");
     let id = leave(shell, b"");
+    std::fs::write(&go, "before\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&done).unwrap(), "x\n");
     for program in ["/bin/true", "/no/such/daemon"] {
         let error = daemon.upgrade(&dir.0, Path::new(program)).unwrap_err();
         assert!(daemon.is_connected(), "{program}: {error}");
@@ -1067,7 +1070,8 @@ fn a_target_that_is_not_a_daemon_is_refused() {
     assert_eq!(std::fs::read_to_string(&done).unwrap(), "x\n");
     let attached = daemon.attach(id).unwrap();
     let mut shell = Shell::of(attached.pty);
-    shell.output.wait_for("kept-after");
+    let text = shell.output.wait_for("kept-after");
+    assert!(text.contains("kept-before"), "{text:?}");
     assert_eq!(shell.reported_pid(), pid);
     assert_eq!(daemon.pid(), daemon_pid);
     daemon.end_sessions().unwrap();
