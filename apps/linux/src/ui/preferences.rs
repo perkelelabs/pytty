@@ -723,24 +723,37 @@ impl Prefs {
         // Focus scrolls the page to the row by the row's allocation. A page that was never
         // shown has none yet, and a hidden page keeps an old one when the window size
         // changes: focus the row after the layout of the next frame.
-        let Some(clock) = self.window.frame_clock() else {
-            return;
-        };
         let row = row.clone();
-        let handler = Rc::new(Cell::new(None));
-        let id = clock.connect_after_paint(glib::clone!(
-            #[strong]
-            handler,
-            move |clock| {
-                if let Some(id) = handler.take() {
-                    clock.disconnect(id);
-                }
-                row.grab_focus();
+        after_frame(&self.window, move || {
+            // A group (the extension) takes no focus: its first row takes it.
+            if !row.grab_focus() {
+                row.child_focus(gtk::DirectionType::TabForward);
             }
-        ));
-        handler.set(Some(id));
-        clock.request_phase(gtk::gdk::FrameClockPhase::AFTER_PAINT);
+        });
     }
+}
+
+/// Runs `then` once after the next frame of `widget`.
+fn after_frame(widget: &impl IsA<gtk::Widget>, then: impl FnOnce() + 'static) {
+    let Some(clock) = widget.frame_clock() else {
+        return;
+    };
+    let then = Cell::new(Some(then));
+    let handler = Rc::new(Cell::new(None));
+    let id = clock.connect_after_paint(glib::clone!(
+        #[strong]
+        handler,
+        move |clock| {
+            if let Some(id) = handler.take() {
+                clock.disconnect(id);
+            }
+            if let Some(then) = then.take() {
+                then();
+            }
+        }
+    ));
+    handler.set(Some(id));
+    clock.request_phase(gtk::gdk::FrameClockPhase::AFTER_PAINT);
 }
 
 /// The rows of the pages that a refresh updates, and the rows that search finds.
