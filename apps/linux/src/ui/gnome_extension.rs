@@ -993,10 +993,10 @@ pub fn recommends(report: &Report) -> bool {
         && !report.all_off
 }
 
-/// After Relaunch to Update (`relaunched`), kukka writes its files over those of an
-/// installed extension that differ (ADR 0027). It installs nothing.
-pub fn writes_after_relaunch(relaunched: bool, files: Files) -> bool {
-    relaunched && files == Files::Different
+/// After Relaunch to Update kukka writes its files over those of an installed extension
+/// that differ (ADR 0027). It installs nothing.
+pub fn writes_after_relaunch(files: Files) -> bool {
+    files == Files::Different
 }
 
 /// The state file with the `VERSION` whose reminder the user dismissed.
@@ -1044,7 +1044,7 @@ pub fn update_after_relaunch() {
         let written = gio::spawn_blocking(|| {
             let _one = CHANGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
             let files = files_state(&host_files()?);
-            if !writes_after_relaunch(true, files) {
+            if !writes_after_relaunch(files) {
                 return Ok(false);
             }
             write_files().map(|()| true)
@@ -1438,17 +1438,15 @@ mod tests {
     }
 
     /// After Relaunch to Update the new kukka writes its files over an installed extension
-    /// that has other files. A launch that does not follow a relaunch writes nothing. (The
+    /// that has other files. (A launch that does not follow a relaunch does not call it: the
+    /// first check of the preset restart-extension finds the old files after a launch. The
     /// write does not change the lists of GNOME, so a turned-off extension stays off: the
-    /// preset restart-extension checks that.)
+    /// preset restart-extension-off checks that.)
     #[test]
     fn a_relaunch_writes_the_files_of_an_installed_extension() {
-        assert!(writes_after_relaunch(true, Files::Different));
-        assert!(!writes_after_relaunch(true, Files::Same));
-        assert!(!writes_after_relaunch(true, Files::Missing));
-        for files in [Files::Missing, Files::Same, Files::Different] {
-            assert!(!writes_after_relaunch(false, files));
-        }
+        assert!(writes_after_relaunch(Files::Different));
+        assert!(!writes_after_relaunch(Files::Same));
+        assert!(!writes_after_relaunch(Files::Missing));
     }
 
     /// A write that fails in the middle renames no file: GNOME Shell never gets a mix of old
