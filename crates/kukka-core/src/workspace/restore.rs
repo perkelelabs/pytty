@@ -1623,8 +1623,9 @@ impl Workspace {
 
     /// [`Workspace::restore_session`] of `saved`, read from `dir`. After a restart the
     /// windows get their last frames, and the hotkey window waits for the hotkey
-    /// ([`Workspace::open_hotkey_window`]) when the config has one. Without a hotkey its
-    /// programs become tabs of the first window ([`Workspace::adopt_detached_sessions`]).
+    /// ([`Workspace::open_hotkey_window`]) when the config has one. Without a hotkey, or when
+    /// the hotkey opened a hotkey window before the restore, its programs become tabs of the
+    /// first window ([`Workspace::adopt_detached_sessions`]).
     fn restore_saved(&mut self, dir: &Path, saved: SavedSession) -> Result<Vec<WindowId>> {
         // `default`: a new window that keeps its state.
         let last = self.config.restore.window_frame == RestoredFrame::Last || saved.restart;
@@ -1636,8 +1637,12 @@ impl Workspace {
                 opened.push(id);
             }
         }
+        let has_hotkey_window = self
+            .hotkey_window
+            .is_some_and(|id| self.window(id).is_some());
         if let Some(hotkey) = saved.hotkey.filter(|_| saved.restart)
             && !self.config.hotkey.shortcut.is_empty()
+            && !has_hotkey_window
             && let Some(id) = self.restore_window(dir, hotkey.window, last)?
         {
             self.hotkey_window = Some(id);

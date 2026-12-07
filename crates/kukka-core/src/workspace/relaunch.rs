@@ -378,4 +378,29 @@ mod tests {
         assert!(!ws.hotkey_was_shown());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// The hotkey was pressed before the restore: the frontend has that hotkey window, so the
+    /// restore does not make a second one that nothing can show.
+    #[test]
+    fn a_hotkey_window_of_before_the_restore_stays_the_hotkey_window() {
+        let dir = temp("restart-hotkey-first");
+        let hotkey = |config: &mut Config| config.hotkey.shortcut = "ctrl+`".into();
+        let mut ws = workspace(hotkey);
+        let window = ws.open_window(None).unwrap();
+        ws.open_hotkey_window().unwrap();
+        newer_build_waits(&mut ws);
+        ws.perform(Action::RelaunchToUpdate, ws.focused_pane(window).unwrap())
+            .unwrap();
+        ws.save_to(Some(&dir)).unwrap();
+        drop(ws);
+
+        let mut ws = workspace(hotkey);
+        let first = ws.open_hotkey_window().unwrap();
+        let windows = ws.restore_from(Some(&dir)).unwrap();
+        assert_eq!(windows.len(), 1);
+        assert_eq!(ws.hotkey_window, Some(first));
+        assert_eq!(ws.waiting_hotkey_window(), None);
+        assert_eq!(ws.windows.len(), 2, "no window waits");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

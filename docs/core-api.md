@@ -1226,8 +1226,9 @@ the quit path with these differences.
   `waiting_hotkey_window()` gives its id (a script that activates it opens it). When it was on
   the screen at the restart, `hotkey_was_shown()` is true after the restore: show it as the
   hotkey does. A config without a hotkey (`hotkey.shortcut` empty) cannot show it, so its
-  programs become tabs of the first window. A quit before the first press ends its
-  programs, as for each hotkey window.
+  programs become tabs of the first window. So do they when a press of the hotkey before
+  the restore opened a hotkey window: the frontend has that one. A quit before the first
+  press ends its programs, as for each hotkey window.
 
 The C ABI: `KUKKA_EVENT_KIND_UPDATE_INSTALLED`, `kukka_app_watch_installed_build`,
 `kukka_app_check_installed_build`, `kukka_app_update_notice` (a `KukkaUpdateNotice` to a
