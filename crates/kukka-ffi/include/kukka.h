@@ -2062,6 +2062,23 @@ void kukka_app_set_window_state(KukkaApp *app, uint64_t window, uint32_t state);
 uint32_t kukka_app_window_state(KukkaApp *app, uint64_t window);
 
 /**
+ * Remembers that a window is minimized (`true`) or not, for session restore. Call it when
+ * the state changes (`NSWindow.isMiniaturized`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_set_window_minimized(KukkaApp *app, uint64_t window, bool minimized);
+
+/**
+ * A restored window was minimized: minimize it again at its first show.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_window_minimized(KukkaApp *app, uint64_t window);
+
+/**
  * At launch: reopens the last session from the state directory (`$XDG_STATE_HOME/kukka`)
  * when `[restore] enabled`. Returns how many windows came back (`WINDOW_OPENED` follows
  * for each); 0 means open a fresh window.
@@ -3048,6 +3065,16 @@ bool kukka_app_restarted(KukkaApp *app);
  * `app` is a live `KukkaApp` (main thread).
  */
 void kukka_app_set_hotkey_window_shown(KukkaApp *app, bool shown);
+
+/**
+ * The hotkey window of the restart while it waits for the hotkey; 0: none. Events can name
+ * it before the frontend has it (`ACTIVATE_WINDOW` after a click on a notification of one
+ * of its programs): show it as the hotkey does, with `kukka_app_open_hotkey_window`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint64_t kukka_app_waiting_hotkey_window(KukkaApp *app);
 
 /**
  * After the restore of a restart: the hotkey window of the restart waits with its programs,

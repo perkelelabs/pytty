@@ -1238,8 +1238,10 @@ The C ABI: `KUKKA_EVENT_KIND_UPDATE_INSTALLED`, `kukka_app_watch_installed_build
 `kukka_app_check_installed_build`, `kukka_app_update_notice` (a `KukkaUpdateNotice` to a
 callback, no call when there is no row), `kukka_app_dismiss_update_notice`,
 `kukka_app_update_waits`, `kukka_app_restarting`, `kukka_app_restarted`,
-`kukka_app_set_hotkey_window_shown`, `kukka_app_hotkey_was_shown`, and
-`KUKKA_CLOSE_ACTION_RELAUNCH_TO_UPDATE` in a `KukkaCloseRequest`.
+`kukka_app_set_hotkey_window_shown`, `kukka_app_hotkey_was_shown`,
+`kukka_app_waiting_hotkey_window` (0: none), and `KUKKA_CLOSE_ACTION_RELAUNCH_TO_UPDATE` in a
+`KukkaCloseRequest`. The minimized state of a window: `kukka_app_set_window_minimized`
+(`PlaceReport::Minimized`) and `kukka_app_window_minimized` (the home place).
 
 ### Command and environment restore
 

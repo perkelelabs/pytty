@@ -4,6 +4,7 @@
 use std::ffi::{CString, c_char, c_void};
 
 use kukka_core::shell_quote::QuotedPaste;
+use kukka_core::window_placement::PlaceReport;
 use kukka_core::workspace::{WindowFrame, WindowState};
 use kukka_core::{Action, ClipboardTarget, MouseShape, SearchCase, SearchQuery, TabId, WindowId};
 use kukka_core::{PathItemKind, PathList};
@@ -393,6 +394,35 @@ pub unsafe extern "C" fn kukka_app_window_state(app: *mut KukkaApp, window: u64)
         WindowState::Maximized => KUKKA_WINDOW_MAXIMIZED,
         WindowState::Fullscreen => KUKKA_WINDOW_FULLSCREEN,
     }
+}
+
+/// Remembers that a window is minimized (`true`) or not, for session restore. Call it when
+/// the state changes (`NSWindow.isMiniaturized`).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_window_minimized(
+    app: *mut KukkaApp,
+    window: u64,
+    minimized: bool,
+) {
+    unsafe { self::app(app) }.ws.report_window_place(
+        WindowId::from_raw(window),
+        PlaceReport::Minimized(minimized),
+    );
+}
+
+/// A restored window was minimized: minimize it again at its first show.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_window_minimized(app: *mut KukkaApp, window: u64) -> bool {
+    unsafe { self::app(app) }
+        .ws
+        .window_home(WindowId::from_raw(window))
+        .is_some_and(|home| home.minimized)
 }
 
 /// At launch: reopens the last session from the state directory (`$XDG_STATE_HOME/kukka`)

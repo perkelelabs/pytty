@@ -4,6 +4,7 @@
 
 use std::ffi::{c_char, c_void};
 
+use kukka_core::WindowId;
 use kukka_core::update::UpdateNotice;
 
 use crate::app::{KukkaApp, app};
@@ -143,6 +144,18 @@ pub unsafe extern "C" fn kukka_app_restarted(app: *mut KukkaApp) -> bool {
 pub unsafe extern "C" fn kukka_app_set_hotkey_window_shown(app: *mut KukkaApp, shown: bool) {
     let app = unsafe { self::app(app) };
     app.ws.set_hotkey_window_shown(shown);
+}
+
+/// The hotkey window of the restart while it waits for the hotkey; 0: none. Events can name
+/// it before the frontend has it (`ACTIVATE_WINDOW` after a click on a notification of one
+/// of its programs): show it as the hotkey does, with `kukka_app_open_hotkey_window`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_waiting_hotkey_window(app: *mut KukkaApp) -> u64 {
+    let app = unsafe { self::app(app) };
+    app.ws.waiting_hotkey_window().map_or(0, WindowId::get)
 }
 
 /// After the restore of a restart: the hotkey window of the restart waits with its programs,
