@@ -19,7 +19,9 @@ use crate::action::{Action, Direction, Platform};
 use crate::config::RestoredFrame;
 use crate::layout::{Axis, Node, PaneId, Pinned, SplitId, Tab, WindowId, WindowLayout};
 use crate::session::{Result, Session};
-use crate::window_placement::{WindowPlace, WindowPlaces, WindowScreen, is_normal};
+use crate::window_placement::{
+    Stack, WindowPlace, WindowPlaces, WindowScreen, is_false, is_normal,
+};
 use kukka_pty::ProcessCommand;
 use kukka_vt::GridSize;
 
@@ -520,6 +522,9 @@ fn resolve_checkpoint_job(
             state: places.home.state,
             frame: places.home.frame,
             screen: places.home.screen,
+            workspace: places.home.workspace,
+            all_workspaces: places.home.all_workspaces,
+            minimized: places.home.minimized,
             away: places.away,
             pinned,
             tabs,
@@ -562,8 +567,9 @@ pub struct SavedSession {
     pub windows: Vec<SavedWindow>,
 }
 
-/// A saved window. `state`, `frame` and `screen` are its home place: an older kukka, which
-/// does not know `screen` and `away`, reads the state and the frame of the home place.
+/// A saved window. `state`, `frame`, `screen`, `workspace`, `all_workspaces` and
+/// `minimized` are its home place: an older kukka, which does not know the other keys, reads
+/// the state and the frame of the home place. The windows are in the order of their focus.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SavedWindow {
     pub active_tab: usize,
@@ -575,6 +581,14 @@ pub struct SavedWindow {
     /// The home screen; with it, the position of `frame` is from its top left corner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<WindowScreen>,
+    /// The workspace of the home place; none for a window on all workspaces and where the
+    /// desktop gives no number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<u32>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub all_workspaces: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub minimized: bool,
     /// The temporary place: where the window was while its home screen was not connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub away: Option<WindowPlace>,
@@ -851,11 +865,7 @@ impl Workspace {
     }
 
     fn build_checkpoint_job(&self) -> Option<CheckpointJob> {
-        let saved_windows: Vec<&Window> = self
-            .windows
-            .iter()
-            .filter(|window| self.is_saved(window))
-            .collect();
+        let saved_windows = self.saved_windows();
         if saved_windows.is_empty() {
             return None;
         }
@@ -975,11 +985,7 @@ impl Workspace {
     fn save(&self, dir: &Path, saving: Saving) -> io::Result<()> {
         // Private: the snapshots hold scrollback, which can contain secrets.
         crate::config::create_private_dir(dir)?;
-        let saved_windows: Vec<&Window> = self
-            .windows
-            .iter()
-            .filter(|window| self.is_saved(window))
-            .collect();
+        let saved_windows = self.saved_windows();
         let panes: Vec<PaneId> = saved_windows
             .iter()
             .flat_map(|window| self.collect_window_panes(window))
@@ -1024,6 +1030,19 @@ impl Workspace {
                 .session(pane)
                 .and_then(|session| session.foreground_process())
                 .is_some_and(|process| skip.iter().any(|name| program_matches(name, &process.name)))
+    }
+
+    /// The windows that a save writes, in the order of their focus: the window that had the
+    /// focus last is the last one, and windows that never had it come first. A restore opens
+    /// them in this order, so on each desktop the stack order comes back.
+    fn saved_windows(&self) -> Vec<&Window> {
+        let mut windows: Vec<&Window> = self
+            .windows
+            .iter()
+            .filter(|window| self.is_saved(window))
+            .collect();
+        windows.sort_by_key(|window| window.focused_at);
+        windows
     }
 
     /// Whether `window` is saved with the session: not the hotkey window, and with a tab
@@ -1296,6 +1315,9 @@ impl Workspace {
             state: places.home.state,
             frame: places.home.frame,
             screen: places.home.screen.clone(),
+            workspace: places.home.workspace,
+            all_workspaces: places.home.all_workspaces,
+            minimized: places.home.minimized,
             away: places.away.clone(),
             pinned,
             tabs,
@@ -1595,12 +1617,16 @@ impl Workspace {
                     });
                 }
             }
-            // `default`: a new window that keeps its state.
+            // `default`: a new window that keeps its state (also minimized), on the workspace
+            // in use.
             let last = self.config.restore.window_frame == RestoredFrame::Last;
             let home = WindowPlace {
                 state: window.state,
                 frame: window.frame.filter(|_| last),
                 screen: window.screen.filter(|_| last),
+                workspace: window.workspace.filter(|_| last),
+                all_workspaces: window.all_workspaces && last,
+                minimized: window.minimized,
             };
             self.windows.push(Window {
                 places: WindowPlaces::new(home, window.away.filter(|_| last)),
@@ -1610,6 +1636,13 @@ impl Workspace {
             self.push(WorkspaceEvent::WindowOpened(id));
             self.push(WorkspaceEvent::LayoutChanged(id));
             opened.push(id);
+        }
+        // The file has the windows in the order of their focus.
+        for (order, id) in (0u32..).zip(&opened) {
+            let focus = Some(id) == opened.last();
+            if let Some(w) = self.window_mut(*id) {
+                w.places.set_stack(Stack { order, focus });
+            }
         }
         Ok(opened)
     }
@@ -2373,6 +2406,9 @@ mod tests {
                     scale: 2.0,
                     ..WindowScreen::default()
                 }),
+                workspace: Some(1),
+                all_workspaces: false,
+                minimized: true,
                 away: Some(WindowPlace {
                     state: WindowState::Fullscreen,
                     frame: None,
@@ -2380,6 +2416,7 @@ mod tests {
                         connector: "eDP-1".into(),
                         ..WindowScreen::default()
                     }),
+                    ..WindowPlace::default()
                 }),
                 pinned: Some(SavedPinned {
                     edge: "down".into(),
@@ -2423,6 +2460,10 @@ mod tests {
         // A pane's fields stay where they always were: beside its kind.
         assert!(text.contains("cwd = \"/tmp\""), "{text}");
         assert!(text.contains("process = \"00c0ffee00c0ffee\""), "{text}");
+        // The workspace and the minimized state of the home place are keys of the window;
+        // the false `all_workspaces` is absent.
+        assert!(text.contains("workspace = 1\nminimized = true\n"), "{text}");
+        assert!(!text.contains("all_workspaces"), "{text}");
         assert_eq!(toml::from_str::<SavedSession>(&text).unwrap(), saved);
     }
 
@@ -2432,6 +2473,25 @@ mod tests {
         assert!(!is_snapshot_name("pane-../../secret.snapshot"));
         assert!(!is_snapshot_name("/etc/pane-1.snapshot"));
         assert!(!is_snapshot_name("notes.txt"));
+    }
+
+    #[test]
+    fn a_save_and_a_checkpoint_write_the_windows_in_the_order_of_their_focus() {
+        let mut config = crate::Config::default();
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "sleep 30".into()];
+        let (mut ws, _) = Workspace::new(config, Arc::new(|_| {}));
+        let [a, b, c] = [(); 3].map(|_| ws.open_window(None).unwrap());
+        let hotkey = ws.open_window(None).unwrap();
+        ws.set_hotkey_window(hotkey);
+        let order =
+            |ws: &Workspace| -> Vec<WindowId> { ws.saved_windows().iter().map(|w| w.id).collect() };
+        assert_eq!(order(&ws), [a, b, c]);
+        for (window, focused) in [(c, true), (c, false), (a, true), (a, false), (c, true)] {
+            ws.set_window_focused(window, focused);
+        }
+        ws.set_window_focused(hotkey, true);
+        // b never had the focus, c had it last.
+        assert_eq!(order(&ws), [b, a, c]);
     }
 
     #[cfg(unix)]

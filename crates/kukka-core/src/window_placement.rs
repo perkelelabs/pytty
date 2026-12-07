@@ -43,6 +43,9 @@ pub struct WindowScreen {
 /// screen, its position is from the top left corner of that screen, in logical pixels.
 /// Without one, the desktop chooses the screen and the position: the frame gives only the
 /// size (its position is in the units of the frontend, for macOS and Windows).
+///
+/// The workspace and the minimized state come only from the GNOME Shell extension (and the
+/// minimized state from a toolkit that knows it); they are absent elsewhere.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct WindowPlace {
     #[serde(default, skip_serializing_if = "is_normal")]
@@ -51,10 +54,41 @@ pub struct WindowPlace {
     pub frame: Option<WindowFrame>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub screen: Option<WindowScreen>,
+    /// The index of its workspace. None for a window on all workspaces, and where the desktop
+    /// gives no number.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<u32>,
+    /// The user put the window on all workspaces.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub all_workspaces: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub minimized: bool,
 }
 
 pub(crate) fn is_normal(state: &WindowState) -> bool {
     *state == WindowState::Normal
+}
+
+pub(crate) fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+/// The place of a restored window in the order of the windows: a restore opens the windows
+/// from order 0, and the window with `focus` had the focus last. The extension raises the
+/// restored windows of a workspace from the smallest order and activates the `focus` window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stack {
+    pub order: u32,
+    pub focus: bool,
+}
+
+/// What the extension does with a window: put it at `place` (with the workspace and the
+/// minimized state only for a window that opens) and, for a restored window that opens, put
+/// it at its place in the order of the windows.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WindowTarget {
+    pub place: WindowPlace,
+    pub stack: Option<Stack>,
 }
 
 /// A change of a window, as a frontend reports it ([`WindowPlaces::report`]).
@@ -64,16 +98,23 @@ pub enum PlaceReport {
     /// `state`, and in the normal state at `frame` (from the top left corner of that screen).
     /// A window that GNOME tiled (the state `other` of the extension) is `Normal` with no
     /// frame. `placed`: the report confirms the window's target.
+    /// `workspace`, `all_workspaces` and `minimized` as in [`WindowPlace`]; an extension older
+    /// than these keys gives none and false.
     Shell {
         connector: String,
         state: WindowState,
         frame: Option<WindowFrame>,
         placed: bool,
+        workspace: Option<u32>,
+        all_workspaces: bool,
+        minimized: bool,
     },
     /// From the toolkit: the size of the normal state.
     Size { width: f64, height: f64 },
     /// From the toolkit: the state.
     State(WindowState),
+    /// From a toolkit that knows it (X11): the window is minimized or not.
+    Minimized(bool),
 }
 
 /// The two saved places of a terminal window and the target that it waits for.
@@ -85,6 +126,8 @@ pub struct WindowPlaces {
     /// The latest place that the window had while its home screen was not connected.
     pub away: Option<WindowPlace>,
     target: Option<Target>,
+    /// The place in the order of the restored windows, for the opening.
+    stack: Option<Stack>,
 }
 
 /// A place that the extension has to give the window, until it confirms it.
@@ -103,7 +146,22 @@ impl WindowPlaces {
             home,
             away,
             target: None,
+            stack: None,
         }
+    }
+
+    /// A restore opens the window at this place in the order of the windows.
+    pub fn set_stack(&mut self, stack: Stack) {
+        self.stack = Some(stack);
+    }
+
+    /// The place in the order of the windows, while the window waits for its opening: the
+    /// extension needs it only when the window shows.
+    pub fn stack(&self) -> Option<Stack> {
+        self.target
+            .as_ref()
+            .filter(|target| target.opening)
+            .and(self.stack)
     }
 
     /// Where the window opens on `screens`. A place with a screen names the connected screen
@@ -153,7 +211,8 @@ impl WindowPlaces {
     /// A new list of connected screens: the target of the window after it, returned. A window
     /// that opens gets its opening on these screens. Each other window gets its home place
     /// on its connected home screen, also when it is there already, and no target when its
-    /// home screen is not connected (a target that waits is replaced or cancelled).
+    /// home screen is not connected (a target that waits is replaced or cancelled). That home
+    /// place has no workspace and is not minimized: a window that shows keeps both.
     pub fn go_home(&mut self, screens: &[WindowScreen]) -> Option<&WindowPlace> {
         self.target = match &self.target {
             Some(target) if target.opening => Some(Target {
@@ -161,7 +220,12 @@ impl WindowPlaces {
                 opening: true,
             }),
             _ => on_connected_screen(&self.home, screens).map(|place| Target {
-                place,
+                place: WindowPlace {
+                    workspace: None,
+                    all_workspaces: false,
+                    minimized: false,
+                    ..place
+                },
                 opening: false,
             }),
         };
@@ -169,8 +233,8 @@ impl WindowPlaces {
     }
 
     /// File a change of the window. A report of the toolkit changes only a home place without
-    /// a screen: the size keeps the position. A report of the extension, on the first rule
-    /// that applies:
+    /// a screen: the size keeps the position. A report of the extension (with its workspace
+    /// and minimized state, as the state), on the first rule that applies:
     ///
     /// 1. The window waits for a target and the report is not its confirmation: nothing.
     /// 2. A confirmation, and the home screen is connected: nothing. The result of kukka's
@@ -200,12 +264,19 @@ impl WindowPlaces {
                 home.state = *state;
                 return;
             }
-            PlaceReport::Size { .. } | PlaceReport::State(_) => return,
+            PlaceReport::Minimized(minimized) if home.screen.is_none() => {
+                home.minimized = *minimized;
+                return;
+            }
+            PlaceReport::Size { .. } | PlaceReport::State(_) | PlaceReport::Minimized(_) => {
+                return;
+            }
             PlaceReport::Shell {
                 connector,
                 state,
                 frame,
                 placed,
+                ..
             } => (connector, *state, *frame, *placed),
         };
         if placed {
@@ -230,12 +301,26 @@ impl WindowPlaces {
         if frame.is_some() {
             place.frame = frame;
         }
+        if let PlaceReport::Shell {
+            workspace,
+            all_workspaces,
+            minimized,
+            ..
+        } = report
+        {
+            place.workspace = *workspace;
+            place.all_workspaces = *all_workspaces;
+            place.minimized = *minimized;
+        }
     }
 
-    /// The extension is gone for good: no place keeps a screen. The home place keeps its
-    /// size and state and follows the toolkit again, the temporary place goes.
+    /// The extension is gone for good: no place keeps a screen or a workspace. The home place
+    /// keeps its size, state and minimized state and follows the toolkit again, the temporary
+    /// place goes.
     pub fn forget_screens(&mut self) {
         self.home.screen = None;
+        self.home.workspace = None;
+        self.home.all_workspaces = false;
         self.away = None;
     }
 }
@@ -458,6 +543,7 @@ mod tests {
             state,
             frame: Some(frame),
             screen: Some(screen.clone()),
+            ..WindowPlace::default()
         }
     }
 
@@ -467,6 +553,9 @@ mod tests {
             state: WindowState::Normal,
             frame: Some(frame),
             placed,
+            workspace: None,
+            all_workspaces: false,
+            minimized: false,
         }
     }
 
@@ -623,6 +712,7 @@ mod tests {
             state: WindowState::Fullscreen,
             frame: Some(frame(0.0, 0.0, 912.0, 582.0)),
             screen: None,
+            ..WindowPlace::default()
         };
         let places = WindowPlaces::new(home.clone(), None);
         assert_eq!(places.opening(&[large()]), home);
@@ -756,6 +846,9 @@ mod tests {
             state: WindowState::Maximized,
             frame: None,
             placed: false,
+            workspace: None,
+            all_workspaces: false,
+            minimized: false,
         };
         places.report(&maximized, &screens);
         assert_eq!(
@@ -772,6 +865,9 @@ mod tests {
             state: WindowState::Normal,
             frame: None,
             placed: false,
+            workspace: None,
+            all_workspaces: false,
+            minimized: false,
         };
         places.report(&tiled, &screens);
         assert_eq!(
@@ -857,6 +953,7 @@ mod tests {
                 state: WindowState::Maximized,
                 frame: Some(frame(40.0, 50.0, 1000.0, 600.0)),
                 screen: None,
+                ..WindowPlace::default()
             },
             "the size keeps the position"
         );
@@ -1021,6 +1118,7 @@ mod tests {
             state: WindowState::Maximized,
             frame: Some(frame(565.0, 0.0, 2005.0, 1660.0)),
             screen: None,
+            ..WindowPlace::default()
         };
         assert_eq!(places, WindowPlaces::new(home.clone(), None));
         // The window then opens as O4, and the toolkit's size counts again.
@@ -1033,5 +1131,130 @@ mod tests {
             &[large()],
         );
         assert_eq!(places.home.frame, Some(frame(565.0, 0.0, 800.0, 500.0)));
+    }
+
+    /// A report of the extension with the new keys.
+    fn on_workspace(
+        screen: &WindowScreen,
+        workspace: Option<u32>,
+        all_workspaces: bool,
+        minimized: bool,
+    ) -> PlaceReport {
+        PlaceReport::Shell {
+            connector: screen.connector.clone(),
+            state: WindowState::Normal,
+            frame: Some(frame(565.0, 0.0, 2005.0, 1660.0)),
+            placed: false,
+            workspace,
+            all_workspaces,
+            minimized,
+        }
+    }
+
+    #[test]
+    fn a_report_of_the_extension_gives_the_workspace_and_the_minimized_state() {
+        let mut places = home_on_large();
+        places.report(&on_workspace(&large(), Some(2), false, true), &[large()]);
+        assert_eq!(places.home.workspace, Some(2));
+        assert!(places.home.minimized);
+        assert!(!places.home.all_workspaces);
+        // The opening has them.
+        let opening = places.opening(&[large()]);
+        assert_eq!((opening.workspace, opening.minimized), (Some(2), true));
+        // A window on all workspaces has no number. An extension older than the keys
+        // gives none.
+        let all = on_workspace(&large(), None, true, false);
+        places.report(&all, &[large()]);
+        assert_eq!(places.home.workspace, None);
+        assert!(places.home.all_workspaces);
+        assert!(!places.home.minimized);
+    }
+
+    #[test]
+    fn the_temporary_place_gets_the_workspace_too() {
+        let mut places = home_on_large();
+        places.report(&on_workspace(&laptop(), Some(1), false, false), &[laptop()]);
+        assert_eq!(places.away.as_ref().unwrap().workspace, Some(1));
+        assert_eq!(places.home.workspace, None);
+    }
+
+    #[test]
+    fn only_the_opening_target_has_the_workspace_and_the_stack() {
+        let mut places = home_on_large();
+        places.report(&on_workspace(&large(), Some(2), false, true), &[large()]);
+        places.set_stack(Stack {
+            order: 1,
+            focus: true,
+        });
+        assert_eq!(places.stack(), None);
+        let opening = places.wait_for_opening(&[large()]);
+        assert_eq!(opening.workspace, Some(2));
+        assert!(opening.minimized);
+        assert_eq!(
+            places.stack(),
+            Some(Stack {
+                order: 1,
+                focus: true
+            })
+        );
+        // A list of screens while it opens: still the opening.
+        let again = places.go_home(&[large(), laptop()]).cloned().unwrap();
+        assert_eq!(again.workspace, Some(2));
+        assert!(places.stack().is_some());
+        // A window that shows goes home at a list of screens, and keeps its workspace and
+        // its minimized state.
+        places.cancel_target();
+        let home = places.go_home(&[large()]).cloned().unwrap();
+        assert_eq!(home.workspace, None);
+        assert!(!home.minimized && !home.all_workspaces);
+        assert_eq!(home.frame, places.home.frame);
+        assert_eq!(places.stack(), None);
+        assert_eq!(places.home.workspace, Some(2));
+    }
+
+    #[test]
+    fn the_toolkit_gives_the_minimized_state_of_a_home_place_without_a_screen() {
+        let mut places = WindowPlaces::default();
+        places.report(&PlaceReport::Minimized(true), &[]);
+        assert!(places.home.minimized);
+        let mut placed = home_on_large();
+        placed.report(&PlaceReport::Minimized(true), &[large()]);
+        assert!(!placed.home.minimized);
+    }
+
+    #[test]
+    fn forgotten_screens_forget_the_workspace_and_keep_the_minimized_state() {
+        let mut places = home_on_large();
+        places.report(&on_workspace(&large(), Some(2), false, true), &[large()]);
+        places.home.all_workspaces = true;
+        places.forget_screens();
+        assert_eq!(places.home.workspace, None);
+        assert!(!places.home.all_workspaces);
+        assert!(places.home.minimized);
+    }
+
+    #[test]
+    fn a_place_without_the_new_keys_reads_and_writes_as_before() {
+        let place: WindowPlace = toml::from_str("state = \"maximized\"").unwrap();
+        assert_eq!(
+            place,
+            WindowPlace {
+                state: WindowState::Maximized,
+                ..WindowPlace::default()
+            }
+        );
+        assert_eq!(toml::to_string(&place).unwrap(), "state = \"maximized\"\n");
+        let with = WindowPlace {
+            workspace: Some(0),
+            all_workspaces: true,
+            minimized: true,
+            ..WindowPlace::default()
+        };
+        let text = toml::to_string(&with).unwrap();
+        assert_eq!(
+            text,
+            "workspace = 0\nall_workspaces = true\nminimized = true\n"
+        );
+        assert_eq!(toml::from_str::<WindowPlace>(&text).unwrap(), with);
     }
 }

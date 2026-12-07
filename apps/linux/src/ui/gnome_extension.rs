@@ -562,7 +562,7 @@ fn screens_changed(screens: Vec<WindowScreen>) {
             let place = win
                 .id()
                 .and_then(|id| targets.iter().position(|(w, _)| *w == id))
-                .map(|i| targets.swap_remove(i).1);
+                .map(|i| targets.swap_remove(i).1.place);
             (win, place)
         })
         .collect();
@@ -730,6 +730,9 @@ fn parse_frame(
             state,
             frame,
             placed,
+            workspace: None,
+            all_workspaces: false,
+            minimized: false,
         },
     ))
 }
@@ -1554,6 +1557,9 @@ mod tests {
                         height: 582.0
                     }),
                     placed: true,
+                    workspace: None,
+                    all_workspaces: false,
+                    minimized: false,
                 }
             ))
         );

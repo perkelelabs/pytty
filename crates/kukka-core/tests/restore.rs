@@ -8,7 +8,7 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use kukka_core::config::RestoredFrame;
-use kukka_core::window_placement::{PlaceReport, WindowPlace, WindowScreen};
+use kukka_core::window_placement::{PlaceReport, Stack, WindowPlace, WindowScreen, WindowTarget};
 use kukka_core::workspace::{AppUi, SavedPinned, SavedTab, WindowFrame, WindowState};
 use kukka_core::{
     Action, Config, Direction, Frame, LayoutNodeKind, Notify, PaneId, WindowId, Workspace,
@@ -457,6 +457,14 @@ fn frame(x: f64, y: f64, width: f64, height: f64) -> WindowFrame {
     }
 }
 
+/// The target of a window that shows: its place, no place in the order of the windows.
+fn target(place: &WindowPlace) -> WindowTarget {
+    WindowTarget {
+        place: place.clone(),
+        stack: None,
+    }
+}
+
 /// A report of the GNOME Shell extension: the window in the normal state at `frame`.
 fn shell(screen: &WindowScreen, frame: WindowFrame, placed: bool) -> PlaceReport {
     PlaceReport::Shell {
@@ -464,6 +472,9 @@ fn shell(screen: &WindowScreen, frame: WindowFrame, placed: bool) -> PlaceReport
         state: WindowState::Normal,
         frame: Some(frame),
         placed,
+        workspace: None,
+        all_workspaces: false,
+        minimized: false,
     }
 }
 
@@ -479,6 +490,9 @@ fn window_with_two_places(h: &mut Harness) -> (WindowId, WindowPlace, WindowPlac
         state: WindowState::Maximized,
         frame: None,
         placed: false,
+        workspace: None,
+        all_workspaces: false,
+        minimized: false,
     };
     h.ws.report_window_place(window, maximized);
     assert_eq!(h.ws.set_screens(vec![laptop()]), []);
@@ -488,11 +502,13 @@ fn window_with_two_places(h: &mut Harness) -> (WindowId, WindowPlace, WindowPlac
         state: WindowState::Maximized,
         frame: Some(frame(565.0, 0.0, 2005.0, 1660.0)),
         screen: Some(large()),
+        ..WindowPlace::default()
     };
     let away = WindowPlace {
         state: WindowState::Normal,
         frame: Some(frame(100.0, 50.0, 1200.0, 800.0)),
         screen: Some(laptop()),
+        ..WindowPlace::default()
     };
     assert_eq!(h.ws.window_home(window).as_ref(), Some(&home));
     assert_eq!(h.ws.window_away(window).as_ref(), Some(&away));
@@ -554,6 +570,7 @@ fn a_file_of_an_older_kukka_gives_a_home_place_without_a_screen() {
         state: WindowState::Normal,
         frame: Some(frame(0.0, 0.0, 2005.0, 1660.0)),
         screen: None,
+        ..WindowPlace::default()
     };
     assert_eq!(next.window_home(restored[0]), Some(home));
     assert_eq!(next.window_away(restored[0]), None);
@@ -629,6 +646,7 @@ fn set_window_frame_and_state_write_the_home_place() {
         state: WindowState::Fullscreen,
         frame: Some(frame(40.0, 50.0, 900.0, 600.0)),
         screen: None,
+        ..WindowPlace::default()
     };
     assert_eq!(h.ws.window_home(window), Some(home));
     assert_eq!(h.ws.window_away(window), None);
@@ -669,22 +687,23 @@ fn each_terminal_window_waits_for_its_target() {
     let (opening, _) = h.window(1);
     assert_eq!(h.ws.window_target(opening), None);
     assert_eq!(h.ws.window_opening(opening), Some(WindowPlace::default()));
-    assert_eq!(h.ws.wait_for_target(opening), Some(WindowPlace::default()));
+    assert_eq!(h.ws.wait_for_target(opening), Some(WindowTarget::default()));
     // A list of screens: the window goes home, the new window still opens, and the hotkey
     // window is not a terminal window.
     let home_place = WindowPlace {
         state: WindowState::Normal,
         frame: Some(home),
         screen: Some(large()),
+        ..WindowPlace::default()
     };
     assert_eq!(
         h.ws.set_screens(vec![large(), laptop()]),
         [
-            (window, home_place.clone()),
-            (opening, WindowPlace::default())
+            (window, target(&home_place)),
+            (opening, WindowTarget::default())
         ]
     );
-    assert_eq!(h.ws.window_target(window), Some(home_place.clone()));
+    assert_eq!(h.ws.window_target(window), Some(target(&home_place)));
     assert_eq!(h.ws.window_target(hotkey), None);
     // While the target waits, a report changes nothing.
     let moved = frame(0.0, 0.0, 1500.0, 846.0);
@@ -1116,4 +1135,91 @@ fn quit_and_end_programs_saves_no_program_and_the_next_launch_starts_the_shell()
     }
     drop(next);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_restore_opens_the_windows_in_the_order_of_their_focus() {
+    let mut h = Harness::new("focus-order", "read x", |_| {});
+    let windows: Vec<WindowId> = (0..3).map(|_| h.window(1).0).collect();
+    for (window, width) in windows.iter().zip([100.0, 200.0, 300.0]) {
+        h.ws.set_window_frame(*window, frame(0.0, 0.0, width, 100.0));
+    }
+    h.ws.set_window_focused(windows[2], true);
+    h.ws.set_window_focused(windows[2], false);
+    h.ws.set_window_focused(windows[0], true);
+    h.ws.save_session(&h.dir, false).unwrap();
+    let (mut next, _) = workspace("read x", |_| {});
+    let restored = next.restore_session(&h.dir).unwrap();
+    let widths: Vec<f64> = restored
+        .iter()
+        .map(|w| next.window_frame(*w).unwrap().width)
+        .collect();
+    assert_eq!(widths, [200.0, 300.0, 100.0]);
+    // Each window opens at its place in that order; the last one had the focus.
+    next.set_screens(vec![large()]);
+    for (order, window) in (0u32..).zip(&restored) {
+        let target = next.wait_for_target(*window).unwrap();
+        let focus = order == 2;
+        assert_eq!(target.stack, Some(Stack { order, focus }));
+        assert_eq!(next.window_target(*window).unwrap().stack, target.stack);
+    }
+    // A new window has no place in the order.
+    let new = next.open_window(None).unwrap();
+    assert_eq!(next.wait_for_target(new).unwrap().stack, None);
+}
+
+#[test]
+fn a_window_comes_back_on_its_workspace_and_minimized() {
+    let mut h = Harness::new("workspace-keys", "read x", |_| {});
+    let (window, _) = h.window(1);
+    h.ws.set_screens(vec![large()]);
+    let report = PlaceReport::Shell {
+        connector: "DP-6".into(),
+        state: WindowState::Normal,
+        frame: Some(frame(100.0, 50.0, 1200.0, 800.0)),
+        placed: false,
+        workspace: Some(3),
+        all_workspaces: false,
+        minimized: true,
+    };
+    h.ws.report_window_place(window, report);
+    h.ws.save_session(&h.dir, false).unwrap();
+    let text = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
+    assert!(text.contains("workspace = 3\nminimized = true\n"), "{text}");
+    let (mut next, _) = workspace("read x", |_| {});
+    next.set_screens(vec![large()]);
+    let restored = next.restore_session(&h.dir).unwrap();
+    let home = next.window_home(restored[0]).unwrap();
+    assert_eq!((home.workspace, home.minimized), (Some(3), true));
+    let target = next.wait_for_target(restored[0]).unwrap();
+    assert_eq!(
+        (target.place.workspace, target.place.minimized),
+        (Some(3), true)
+    );
+    // With `window_frame = "default"` the window opens on the workspace in use, minimized.
+    let (mut default, _) = workspace("read x", |c| {
+        c.restore.window_frame = RestoredFrame::DefaultSize;
+    });
+    let restored = default.restore_session(&h.dir).unwrap();
+    let home = default.window_home(restored[0]).unwrap();
+    assert_eq!((home.workspace, home.minimized), (None, true));
+}
+
+#[test]
+fn a_session_file_without_the_new_keys_restores() {
+    let mut h = Harness::new("no-workspace-keys", "read x", |_| {});
+    h.window(1);
+    h.ws.save_session(&h.dir, false).unwrap();
+    let text = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
+    for key in ["workspace", "all_workspaces", "minimized"] {
+        assert!(!text.contains(key), "{text}");
+    }
+    let (mut next, _) = workspace("read x", |_| {});
+    let restored = next.restore_session(&h.dir).unwrap();
+    assert_eq!(restored.len(), 1);
+    let home = next.window_home(restored[0]).unwrap();
+    assert_eq!(
+        (home.workspace, home.all_workspaces, home.minimized),
+        (None, false, false)
+    );
 }

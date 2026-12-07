@@ -847,6 +847,7 @@ mod tests {
             state,
             frame,
             screen: screen.cloned(),
+            ..WindowPlace::default()
         };
         let target = |state, screen: Option<&str>, position, size| Target {
             state,
