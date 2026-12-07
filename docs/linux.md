@@ -1974,8 +1974,15 @@ manager and, where one answers, the scope it lands in
 daemon end to end without systemd (`crates/kukka-ptyd/tests`, in the container).
 `docker/flatpak-test.sh` runs the installed Flatpak twice: after the first quit `flatpak ps`
 must have no instance while the daemon runs (the detached start), and the second launch
-must show the first one's shell. The replacement of the daemon is tested with a copy of
-the daemon binary as the new build (`crates/kukka-ptyd/tests/daemon.rs` and `upgrade.rs`).
+must show the first one's shell. Then it tests Relaunch to Update: it installs a bundle B
+(the deployment with another version in `build-info` and one more byte in the agent, so
+that ostree makes it another file) while a program runs, and expects `/app/.updated`, the
+notice of B, after the relaunch the commit of B in the new instance, the same program, the
+same daemon PID with the agent file of B, and no deployment in `.removed` after one more
+install. `docker/package-test.sh` runs the preset `restart-update` with the rpm and the
+deb: the package manager installs the package again over the running kukka. The
+replacement of the daemon is tested with a copy of the daemon binary as the new build
+(`crates/kukka-ptyd/tests/daemon.rs` and `upgrade.rs`).
 Not tested: the scopes under a real user manager, and a logout.
 
 Build notes: Flathub's `rust-stable` extension (rustc 1.98.0) ships no musl standard

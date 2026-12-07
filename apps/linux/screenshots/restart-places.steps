@@ -6,10 +6,13 @@
 # After it each window has its monitor, frame, state, workspace and minimized state again
 # (kukkaPlaces), the stack and the focus are the same (kukkaDesk), and GNOME removed no
 # workspace while the windows were away (the signal Restarting).
-# With an extension older than VERSION 5 (KUKKA_GNOME_EXTENSION_FROM with the files of
-# 99abcda: `git show 99abcda:apps/linux/gnome-shell-extension/<file>`, and
-# KUKKA_GNOME_EXTENSION_VERSION=4 so that the checks know it) only the monitors, frames and
-# states come back: the check "places" then compares kukkaWindows.
+# With an extension older than VERSION 5 only the monitors, frames and states come back:
+# the check "places" then compares kukkaWindows. Not in CI: it needs the files of the old
+# extension from the history of the repository. From the root:
+#   mkdir -p build/extension-v4 && for f in metadata.json extension.js frame.js windows.js; do
+#       git show 99abcda:apps/linux/gnome-shell-extension/$f > build/extension-v4/$f; done
+#   COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_GNOME_EXTENSION_FROM=build/extension-v4 \
+#       KUKKA_GNOME_EXTENSION_VERSION=4 KUKKA_LOG=info just linux screenshot restart-places
 # Checks print "restart-places-check <name>: ok|FAIL", after the relaunch
 # "restart-places-restarted-check <name>: ok|FAIL".
 keep-programs

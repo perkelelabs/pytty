@@ -26,10 +26,25 @@ with_bus() {
 }
 
 if [[ -n "${KUKKA_FLATPAK:-}" ]]; then
-    # The installed Flatpak: its environment and writable paths have to be passed in.
+    # The installed Flatpak: its environment and writable paths have to be passed in. As in
+    # a desktop session, the services of the bus get the display (the Flatpak portal starts
+    # the new instance of Relaunch to Update with it).
+    with_bus gdbus call --session --dest org.freedesktop.DBus --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.UpdateActivationEnvironment \
+        "{'WAYLAND_DISPLAY': '${WAYLAND_DISPLAY:-}', 'XDG_RUNTIME_DIR': '$XDG_RUNTIME_DIR', 'GTK_A11Y': '$GTK_A11Y'}" \
+        > /dev/null
+    rm -f "$out"
     KUKKA_SCREENSHOT="$out" with_bus timeout 120 flatpak run \
         --filesystem="$(dirname "$out")" --env=KUKKA_SCREENSHOT="$out" \
         --env=KUKKA_DEBUG_SCRIPT="${KUKKA_DEBUG_SCRIPT:-}" --env=GTK_A11Y="$GTK_A11Y" dev.kukka.Kukka
+    # Relaunch to Update: the first instance ends at once, and the new one, which the portal
+    # starts, takes the screenshot. The display server must live until it ends.
+    if [[ ! -s "$out" ]]; then
+        for _ in $(seq 900); do
+            [[ -s "$out" ]] && ! flatpak ps --columns=application | grep -q dev.kukka.Kukka && break
+            sleep 0.1
+        done
+    fi
 else
     KUKKA_SCREENSHOT="$out" with_bus timeout 90 ${gtk_libs[@]+"${gtk_libs[@]}"} "$app" \
         2> >(tee -a /tmp/kukka.log >&2)

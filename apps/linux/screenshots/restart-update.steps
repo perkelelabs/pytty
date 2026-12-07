@@ -5,7 +5,8 @@
 # process starts again (restart-update.before-relaunch.png before it). After it the window
 # and the hotkey window are back with their screens, the same `sleep` processes run, the
 # daemon has the same PID and runs the new file, the app has the same PID, and no notice
-# shows. Checks print "restart-update-check <name>: ok|FAIL", after the relaunch
+# shows. docker/package-test.sh runs it with the installed package. Checks print
+# "restart-update-check <name>: ok|FAIL", after the relaunch
 # "restart-update-restarted-check <name>: ok|FAIL".
 keep-programs
 exec mkdir -p ~/.config/kukka && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/kukka/config.toml
@@ -32,7 +33,7 @@ check-text marker marker-42
 in-quick check-text quick-marker quick-55
 notice no-notice hidden
 in-quick notice quick-no-notice hidden
-exec pgrep -x sleep | sort | cmp -s - /tmp/restart-sleeps && echo "restart-update-restarted-check programs: ok" >&2 || echo "restart-update-restarted-check programs: FAIL ($(pgrep -x sleep | tr '\n' ' '))" >&2
-exec d=$(cat /tmp/restart-daemon); e=$(readlink /proc/$d/exe); [ -n "$d" ] && [ "$e" = "${CARGO_TARGET_DIR:-/src/target}/debug/kukka-ptyd" ] && echo "restart-update-restarted-check daemon: ok ($d $e)" >&2 || echo "restart-update-restarted-check daemon: FAIL ($d $e; now $(pgrep -x kukka-ptyd))" >&2
+exec [ "$(pgrep -x sleep | sort)" = "$(cat /tmp/restart-sleeps)" ] && echo "restart-update-restarted-check programs: ok" >&2 || echo "restart-update-restarted-check programs: FAIL ($(pgrep -x sleep | tr '\n' ' '))" >&2
+exec d=$(cat /tmp/restart-daemon); e=$(readlink /proc/$d/exe); [ -n "$d" ] && [ -e "$e" ] && [ "$(stat -L -c %i /proc/$d/exe)" = "$(stat -c %i "$e")" ] && echo "restart-update-restarted-check daemon: ok ($d $e)" >&2 || echo "restart-update-restarted-check daemon: FAIL ($d $e; now $(pgrep -x kukka-ptyd))" >&2
 exec [ "$(cat /tmp/restart-app)" = "$PPID" ] && echo "restart-update-restarted-check same-process: ok" >&2 || echo "restart-update-restarted-check same-process: FAIL ($(cat /tmp/restart-app) $PPID)" >&2
 exec /src/docker/install-build.sh --remove
