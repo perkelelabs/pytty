@@ -1,0 +1,53 @@
+# The menu bar on GNOME Shell 46 (`just linux screenshot-gnome46 menu-bar-gnome46`; the other
+# compositors show the next menu at once). GNOME Shell 46 refuses the next menu after a move
+# with the pointer from a menu that a key opened: the bar stays with the title highlighted,
+# "(Edit)" (ui/menu_bar.rs). Then Left and Right move the highlight and their release opens
+# the menu, Down opens it, a click on a title opens that menu, and Escape or a click elsewhere
+# closes the bar. The titles are at x 20 (File), 62 (Edit), 108 (View) and 168 (Profiles).
+# Checks print "menu-bar-gnome46-check <name>: ok|FAIL".
+type PS1='$ '; clear; echo re''ady\n
+expect ready
+exec /src/docker/quick-frame.sh --activate
+exec /src/docker/input.sh key Alt_L
+menu-bar tap overlay File
+exec /src/docker/input.sh point 62 12
+menu-bar hover-edit overlay (Edit)
+exec /src/docker/input.sh point 108 12
+menu-bar hover-view overlay (View)
+focus keys-stay-in-bar menu-bar
+exec /src/docker/input.sh slow Right
+menu-bar right-opens overlay Profiles
+exec /src/docker/input.sh point 62 12
+menu-bar hover-edit-again overlay (Edit)
+exec /src/docker/input.sh key Down
+menu-bar down-opens overlay Edit
+exec /src/docker/input.sh point 108 12
+menu-bar hover-view-again overlay (View)
+exec /src/docker/input.sh click 168 12
+menu-bar click-opens overlay Profiles
+# A click opened Profiles: the pointer opens the next menu now.
+exec /src/docker/input.sh point 62 12
+menu-bar hover-after-click overlay Edit
+exec /src/docker/input.sh key Escape
+menu-bar escape hidden
+exec /src/docker/quick-frame.sh --pointer 1590 990
+exec /src/docker/input.sh key Alt_L
+menu-bar tap-escape overlay File
+exec /src/docker/input.sh point 62 12
+menu-bar hover-escape overlay (Edit)
+exec /src/docker/input.sh key Escape
+menu-bar escape-refused hidden
+focus escape-focus pane
+exec /src/docker/quick-frame.sh --pointer 1590 990
+exec /src/docker/input.sh click 300 300
+exec /src/docker/input.sh key Alt_L
+menu-bar tap-click overlay File
+exec /src/docker/input.sh point 62 12
+menu-bar hover-click overlay (Edit)
+exec /src/docker/input.sh click 300 300
+menu-bar click-elsewhere hidden
+focus click-focus pane
+exec /src/docker/input.sh key Alt_L
+menu-bar tap-again overlay File
+exec /src/docker/input.sh key Alt_L
+menu-bar second-tap hidden

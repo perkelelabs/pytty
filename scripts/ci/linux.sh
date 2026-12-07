@@ -108,6 +108,8 @@ step_screenshots() {
       extension-gnome | extension-animation | extension-screen | hotkey-size-gnome | hotkey-size-screens) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on) ;;
       # It needs the files of an older extension (its header says how to run it).
       extension-two) continue ;;
+      # Only for GNOME Shell 46 (just linux screenshot-gnome46), which CI does not have.
+      menu-bar-gnome46) continue ;;
       extension-later) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=off) ;;
       extension-install) vars=(COMPOSITOR=gnome KUKKA_MONITORS=1600x1500) ;;
       extension-rows) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1500) ;;

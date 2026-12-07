@@ -77,7 +77,7 @@
 //! | `menu-items <what> <submenu> = <items>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the submenu titled `submenu` of the main menu has the item labels `items` (as written in the menu model), separated by `\|`, with `-` between sections |
 //! | `main-menu-items <what> = <items>` | The same check for the main menu itself |
 //! | `main-menu <what> open\|closed` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the main menu is open (F10 opens it) or closed |
-//! | `menu-bar <what> <state>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the menu bar of this window is in `state`: `hidden`, `overlay` (over the top row) or `row` (a row of its own), then the title of its open menu (`overlay File`) |
+//! | `menu-bar <what> <state>[\|<state>...]` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the menu bar of this window is in one `state`: `hidden`, `overlay` (over the top row) or `row` (a row of its own), then the title of its open menu (`overlay File`), or the highlighted title of a menu that the compositor refused (`overlay (Edit)`) |
 //! | `focus <what> pane\|find\|menu-bar\|other\|none` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the keyboard focus of this window is in a terminal, the find panel, the menu bar, elsewhere, or nowhere |
 //! | `menu-bar-items <what> <menu>[ > <submenu>...] = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok when that menu of the menu bar has the item labels `items`, as `menu-items` writes them |
 //! | `action-state <what> <action> = <state>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the window action `action` (`menu-bar`, `dark-scheme`) has the state `state`, in GVariant text (`true`, `'Kukka Dark'`) |
@@ -833,11 +833,12 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     win.debug_menu_bar()
                         .map_or_else(|| "none".to_owned(), |bar| bar.debug_state())
                 };
+                let matches = || expected.split('|').any(|state| state == actual());
                 let start = Instant::now();
-                while actual() != expected && start.elapsed() < EXPECT_TIMEOUT {
+                while !matches() && start.elapsed() < EXPECT_TIMEOUT {
                     glib::timeout_future(POLL).await;
                 }
-                check(screenshot, what, actual() == expected, &actual());
+                check(screenshot, what, matches(), &actual());
             }
             "focus" => {
                 let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));

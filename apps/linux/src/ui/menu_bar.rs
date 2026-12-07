@@ -4,6 +4,13 @@
 //! `GtkOverlay` child), so the grid keeps its size and programs get no resize. With
 //! `"always"` it is the first top bar of the toolbar view. A tap opens its first menu, as F10
 //! does in GTK; the window hides the bar again when its last menu closes.
+//!
+//! GTK moves to the next menu itself (Left and Right go round, a pointer over a title opens
+//! its menu). GNOME Shell 46 refuses that next menu: it accepts a menu only with the serial
+//! of an input event after the last change of the keyboard focus, and the close of the old
+//! menu is such a change. Then the bar keeps the title highlighted with no menu
+//! ([`MenuBar::switch_refused`]) and opens it at the next key or click
+//! ([`MenuBar::open_highlighted`]).
 
 use std::cell::Cell;
 
@@ -136,6 +143,8 @@ pub struct MenuBar {
     tap: Cell<AltTap>,
     /// The focus before the bar took it, to give back when the bar closes.
     return_focus: glib::WeakRef<gtk::Widget>,
+    /// The compositor refused the menu of the highlighted title (see the module docs).
+    refused: Cell<bool>,
 }
 
 impl MenuBar {
@@ -173,6 +182,7 @@ impl MenuBar {
             placement: Cell::new(Placement::Overlay),
             tap: Cell::new(AltTap::default()),
             return_focus: glib::WeakRef::new(),
+            refused: Cell::new(false),
         }
     }
 
@@ -239,6 +249,29 @@ impl MenuBar {
         submenus
     }
 
+    /// Left in `submenu` closes only the submenu, as GTK means it to. GTK 4.22 closes the
+    /// whole menu: its menus have `cascade-popdown`, so the close of the submenu also closes
+    /// each menu above it.
+    pub fn close_only_submenu_on_left(submenu: &gtk::Popover) {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed(|keys, key, _, _| {
+            let parent = keys
+                .widget()
+                .and_then(|submenu| submenu.parent())
+                .and_then(|button| button.ancestor(gtk::Popover::static_type()))
+                .and_downcast::<gtk::Popover>();
+            if matches!(key, gdk::Key::Left | gdk::Key::KP_Left)
+                && let Some(parent) = parent
+            {
+                parent.set_cascade_popdown(false);
+                glib::idle_add_local_once(move || parent.set_cascade_popdown(true));
+            }
+            glib::Propagation::Proceed
+        });
+        submenu.add_controller(keys);
+    }
+
     /// Keeps `focus`, the focus widget of the window before the bar opens, unless it is in
     /// the bar.
     pub fn remember_focus(&self, focus: Option<gtk::Widget>) {
@@ -261,11 +294,63 @@ impl MenuBar {
         widget.filter(|w| w.is_mapped())
     }
 
-    /// Mapped, not only visible: a menu that the compositor does not show (GNOME 46 after
-    /// a move to the next menu with an arrow key) closes the bar, so it does not stay
-    /// without a menu.
+    /// Mapped, not only visible: GTK keeps a menu visible that the compositor refused.
     pub fn menu_open(&self) -> bool {
         self.menus().iter().any(|m| m.is_mapped())
+    }
+
+    /// GTK has shown `menu`. GTK keeps a menu that the compositor refused visible but not
+    /// mapped, and then a click on its title cannot show it: it closes. Its title stays
+    /// highlighted until [`Self::open_highlighted`].
+    pub fn menu_shown(&self, menu: &gtk::Popover) {
+        let refused = !menu.is_mapped();
+        self.refused.set(refused);
+        if refused {
+            glib::idle_add_local_once(glib::clone!(
+                #[weak]
+                menu,
+                move || menu.popdown()
+            ));
+        }
+    }
+
+    /// A title is highlighted, and the compositor refused its menu.
+    pub fn switch_refused(&self) -> bool {
+        self.refused.get() && !self.menu_open()
+    }
+
+    /// Opens the menu of the highlighted title, after [`Self::switch_refused`]. Left and
+    /// Right with no menu open only move the highlight.
+    pub fn open_highlighted(&self) {
+        if let Some(title) = self.highlighted() {
+            title.activate();
+        }
+    }
+
+    /// Opens the menu of the title that has `widget` (its label); false when `widget` is not
+    /// on a title.
+    pub fn open_title_of(&self, widget: &gtk::Widget) -> bool {
+        match self
+            .titles()
+            .find(|title| widget == title || widget.is_ancestor(title))
+        {
+            Some(title) => {
+                title.activate();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The title that GTK highlights: the one of the open menu, or the one under the
+    /// pointer or with the keyboard focus.
+    fn highlighted(&self) -> Option<gtk::Widget> {
+        self.titles()
+            .find(|title| title.state_flags().contains(gtk::StateFlags::SELECTED))
+    }
+
+    fn titles(&self) -> impl Iterator<Item = gtk::Widget> {
+        std::iter::successors(self.bar.first_child(), |title| title.next_sibling())
     }
 
     /// The bar shows over the top row after a tap, or one of its menus is open.
@@ -302,6 +387,12 @@ impl MenuBar {
 
     /// Closes the open menu, and hides the bar when it shows over the top row.
     pub fn disengage(&self) {
+        if self.refused.replace(false)
+            && let Some(title) = self.highlighted()
+        {
+            // GTK has no call that removes the highlight.
+            title.unset_state_flags(gtk::StateFlags::SELECTED);
+        }
         for menu in self.menus() {
             menu.popdown();
         }
@@ -311,21 +402,23 @@ impl MenuBar {
     }
 
     /// The state for the `menu-bar` debug step: `hidden`, `overlay` or `row`, then the title
-    /// of the open menu and of its open submenu (`overlay View > Scroll`).
+    /// of the open menu and of its open submenu (`overlay View > Scroll`), or the highlighted
+    /// title in parentheses after [`Self::switch_refused`] (`overlay (Edit)`). Two open menus,
+    /// which must not happen, show as `overlay File+Edit`.
     pub fn debug_state(&self) -> String {
         let place = match (self.row.is_visible(), self.placement.get()) {
             (false, _) => "hidden",
             (true, Placement::Overlay) => "overlay",
             (true, Placement::Row) => "row",
         };
-        let open = self
+        let open: Vec<_> = self
             .menus()
             .into_iter()
-            .find(|m| m.is_mapped())
-            .and_then(|m| m.parent())
-            .and_then(|item| item.first_child())
-            .and_downcast::<gtk::Label>()
-            .map(|label| label.text());
+            .filter(|m| m.is_mapped())
+            .filter_map(|m| m.parent()?.first_child().and_downcast::<gtk::Label>())
+            .map(|label| label.text())
+            .collect();
+        let open = (!open.is_empty()).then(|| open.join("+"));
         let submenu = self
             .submenus()
             .into_iter()
@@ -336,10 +429,17 @@ impl MenuBar {
                     .property::<Option<String>>("text")
                     .unwrap_or_default()
             });
-        match (open, submenu) {
-            (Some(title), Some(sub)) => format!("{place} {title} > {sub}"),
-            (Some(title), None) => format!("{place} {title}"),
-            (None, _) => place.to_owned(),
+        let refused = self
+            .highlighted()
+            .filter(|_| self.switch_refused())
+            .and_then(|item| item.first_child())
+            .and_downcast::<gtk::Label>()
+            .map(|label| label.text());
+        match (open, submenu, refused) {
+            (Some(title), Some(sub), _) => format!("{place} {title} > {sub}"),
+            (Some(title), None, _) => format!("{place} {title}"),
+            (None, _, Some(title)) => format!("{place} ({title})"),
+            (None, _, None) => place.to_owned(),
         }
     }
 }

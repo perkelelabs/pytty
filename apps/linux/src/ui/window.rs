@@ -213,9 +213,16 @@ impl KukkaWindow {
             }
         });
         // A dialog that an item of the bar opened (Command Palette) gives the focus back to
-        // the bar when it closes.
+        // the bar when it closes. When the focus leaves a bar that waits for a refused menu
+        // (`MenuBar::switch_refused`, Tab), the bar closes.
         win.connect_focus_widget_notify(|win| {
-            if win.focus_in_closed_menu_bar() {
+            let focus = gtk::prelude::GtkWindowExt::focus(win);
+            if win
+                .menu_bar()
+                .is_some_and(|bar| bar.switch_refused() && focus.is_some_and(|f| !bar.contains(&f)))
+            {
+                win.dismiss_menu_bar();
+            } else if win.focus_in_closed_menu_bar() {
                 glib::idle_add_local_once(glib::clone!(
                     #[weak]
                     win,
@@ -1050,6 +1057,7 @@ impl KukkaWindow {
         self.add_controller(keys);
         self.watch_alt_taps(self);
         self.handle_f10();
+        self.handle_refused_switch();
 
         imp.tab_view.set(tab_view).expect("once");
         imp.swipe_overlay.set(swipe_overlay).expect("once");
@@ -1085,15 +1093,17 @@ impl KukkaWindow {
         bar.bar.set_menu_model(Some(&menus::menu_bar()));
         for submenu in bar.submenus() {
             self.watch_alt_taps(&submenu);
+            MenuBar::close_only_submenu_on_left(&submenu);
         }
         for menu in bar.menus() {
             self.watch_alt_taps(&menu);
             menu.connect_show(glib::clone!(
                 #[weak(rename_to = win)]
                 self,
-                move |_| {
-                    // A click on a title of the bar in its own row.
+                move |menu| {
                     if let Some(bar) = win.menu_bar() {
+                        bar.menu_shown(menu);
+                        // A click on a title of the bar in its own row.
                         bar.remember_focus(gtk::prelude::GtkWindowExt::focus(&win));
                     }
                     win.sync_toggles();
@@ -1558,6 +1568,75 @@ impl KukkaWindow {
         self.add_controller(keys);
     }
 
+    /// Keys and clicks for the bar after the compositor refused the next menu (GNOME 46, see
+    /// `menu_bar.rs`): the title stays highlighted. The release of the Left or Right that moved
+    /// to it opens its menu, as do Down and Return; Left and Right only move the highlight
+    /// (GTK), and Escape closes the bar. A click on a title opens its menu, a click elsewhere
+    /// closes the bar.
+    fn handle_refused_switch(&self) {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        keys.connect_key_pressed(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, key, _, _| {
+                let Some(bar) = win.menu_bar().filter(|bar| bar.switch_refused()) else {
+                    return glib::Propagation::Proceed;
+                };
+                match key {
+                    gdk::Key::Escape => win.dismiss_menu_bar(),
+                    gdk::Key::Down | gdk::Key::KP_Down | gdk::Key::Return | gdk::Key::KP_Enter => {
+                        bar.open_highlighted()
+                    }
+                    _ => return glib::Propagation::Proceed,
+                }
+                glib::Propagation::Stop
+            }
+        ));
+        keys.connect_key_released(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_, key, _, _| {
+                if let Some(bar) = win.menu_bar().filter(|bar| bar.switch_refused())
+                    && matches!(
+                        key,
+                        gdk::Key::Left | gdk::Key::Right | gdk::Key::KP_Left | gdk::Key::KP_Right
+                    )
+                {
+                    bar.open_highlighted();
+                }
+            }
+        ));
+        self.add_controller(keys);
+        // GDK keeps the grab of the refused menu and drops the next press (`check_autohide`):
+        // only the release comes.
+        let pointer = gtk::EventControllerLegacy::new();
+        pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
+        pointer.connect_event(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, event| {
+                if event.event_type() == gdk::EventType::ButtonRelease
+                    && let Some(bar) = win.menu_bar().filter(|bar| bar.switch_refused())
+                {
+                    let (dx, dy) = win.surface_transform();
+                    let target = event
+                        .position()
+                        .and_then(|(x, y)| win.pick(x - dx, y - dy, gtk::PickFlags::DEFAULT));
+                    if !target.is_some_and(|widget| bar.open_title_of(&widget)) {
+                        win.dismiss_menu_bar();
+                    }
+                }
+                glib::Propagation::Proceed
+            }
+        ));
+        self.add_controller(pointer);
+    }
+
     fn alt_input(&self, input: menu_bar::Input) {
         let Some(bar) = self.menu_bar() else {
             return;
@@ -1606,16 +1685,23 @@ impl KukkaWindow {
         }
     }
 
-    /// The focus is on the bar with no menu open: no key goes to the pane.
+    /// The focus is on the bar with no menu open: no key goes to the pane. A bar that waits
+    /// for a refused menu keeps the focus for its keys.
     fn focus_in_closed_menu_bar(&self) -> bool {
         self.menu_bar().is_some_and(|bar| {
             !bar.menu_open()
+                && !bar.switch_refused()
                 && gtk::prelude::GtkWindowExt::focus(self).is_some_and(|f| bar.contains(&f))
         })
     }
 
+    /// A menu closed: the bar is done unless another menu opened (GTK moves to the next
+    /// menu) or the compositor refused that next menu.
     fn menu_bar_closed(&self) {
-        if self.menu_bar().is_some_and(|bar| !bar.menu_open()) {
+        if self
+            .menu_bar()
+            .is_some_and(|bar| !bar.menu_open() && !bar.switch_refused())
+        {
             self.dismiss_menu_bar();
         }
     }

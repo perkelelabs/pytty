@@ -222,9 +222,15 @@ Screen.
 Tap the Alt key (press it and release it, with no other key between) to show the menu bar:
 File, Edit, View, Profiles, Window and Help. It shows over the top row with File open. Each
 action of the command palette is in it, with its shortcut. Use the arrow keys and Enter, or
-the mouse. Escape, another tap of Alt, a click outside the menu or a selected item closes
-the bar, and the keys go where they went before the tap: to the pane, or to the find field.
-The terminal keeps its size, so the programs in it see no change.
+the mouse. Right and Left open the next and the previous menu (from Help, Right goes to
+File), and when a menu is open, the pointer over another title opens its menu. Escape,
+another tap of Alt, a click outside the menu or a selected item closes the bar, and the
+keys go where they went before the tap: to the pane, or to the find field. The terminal
+keeps its size, so the programs in it see no change.
+
+On GNOME 46 (Ubuntu 24.04), when Alt opened the bar, the pointer over another title only
+highlights it: click the title, or press Down, to open its menu. After a click the pointer
+opens the menus as usual.
 
 Alt with another key (for example Alt+B in the shell), Alt with a click, and AltGr still go
 to the program in the pane. F10 opens the main menu, as before. A tap of Alt does not show

@@ -1,10 +1,11 @@
 # The menu bar (`window.menu_bar`, ui/menu_bar.rs). A tap of Alt shows it over the top row
 # with its first menu open, and the terminal keeps its size: a program gets no SIGWINCH.
 # Escape, a second tap and a click on the terminal hide it again, and the pane gets the
-# keys. Alt+b, Alt+click and F10 do what they did before the bar. View > Menu Bar gives the
+# keys. Left and Right go round the menus, and the pointer over a title opens its menu. Alt+b, Alt+click and F10 do what they did before the bar. View > Menu Bar gives the
 # bar a row of its own (`always`); F10 then opens File. Run with COMPOSITOR=x11,
 # COMPOSITOR=gnome or `just linux screenshot-gnome46 menu-bar`: docker/input.sh sends real
-# keys and clicks. Checks print "menu-bar-check <name>: ok|FAIL".
+# keys and clicks. Checks print "menu-bar-check <name>: ok|FAIL". Arrow keys are `slow`:
+# GNOME Shell 46 shows the next menu at the release of the key (ui/menu_bar.rs).
 exec mkdir -p ~/.config/kukka && printf '[profiles.home]\n\n[profiles.my_work]\n' > ~/.config/kukka/config.toml
 do reload_config
 type PS1='$ '; clear; echo re''ady\n
@@ -31,10 +32,50 @@ exec /src/docker/input.sh key Alt_L
 menu-bar tap overlay File
 top-bars tap-no-row 30
 exec sleep 0.5; /src/docker/quick-frame.sh --shot "$XDG_RUNTIME_DIR/shot.png" && cp "$XDG_RUNTIME_DIR/shot.png" /src/build/linux/menu-bar-file.png
-exec /src/docker/input.sh key Right
+exec /src/docker/input.sh slow Right
 menu-bar right overlay Edit
+# Right goes round from Help to File, Left from File to Help.
+exec /src/docker/input.sh slow Right
+menu-bar right-view overlay View
+exec /src/docker/input.sh slow Right
+menu-bar right-profiles overlay Profiles
+exec /src/docker/input.sh slow Right
+menu-bar right-window overlay Window
+exec /src/docker/input.sh slow Right
+menu-bar right-help overlay Help
+exec /src/docker/input.sh slow Right
+menu-bar right-round overlay File
+exec /src/docker/input.sh slow Left
+menu-bar left-round overlay Help
+exec /src/docker/input.sh slow Right
+menu-bar right-round-again overlay File
+# Right on an item with a submenu opens the submenu (Edit > Find), Left closes it again.
+exec /src/docker/input.sh slow Right
+menu-bar find-edit overlay Edit
+exec /src/docker/input.sh key Up Up Up Up Up Up
+exec /src/docker/input.sh slow Right
+menu-bar find-submenu overlay Edit > Find
+exec /src/docker/input.sh slow Left
+menu-bar find-submenu-closed overlay Edit
+# Fast keys and a held key (key repeat): the bar stays, with one menu open.
+exec /src/docker/input.sh key Right Right Right; sleep 1
+menu-bar fast-keys overlay File|overlay Edit|overlay View|overlay Profiles|overlay Window|overlay Help
+exec /src/docker/input.sh down Right; sleep 1.5; /src/docker/input.sh up Right; sleep 1
+menu-bar held-key overlay File|overlay Edit|overlay View|overlay Profiles|overlay Window|overlay Help
 exec /src/docker/input.sh key Escape
 menu-bar escape hidden
+# The pointer over another title opens its menu. GNOME Shell 46 refuses it after a key opened
+# the bar: the title stays highlighted, "(Edit)" (preset menu-bar-gnome46). The titles are at
+# x 20 (File), 62 (Edit) and 108 (View).
+exec /src/docker/input.sh key Alt_L
+menu-bar hover-tap overlay File
+exec /src/docker/input.sh point 62 12
+menu-bar hover-edit overlay Edit|overlay (Edit)
+exec /src/docker/input.sh point 108 12
+menu-bar hover-view overlay View|overlay (View)
+exec /src/docker/input.sh key Escape
+menu-bar hover-escape hidden
+exec /src/docker/quick-frame.sh --pointer 1590 990
 exec /src/docker/input.sh key Alt_L
 menu-bar tap-again overlay File
 exec /src/docker/input.sh key Alt_L
@@ -76,7 +117,7 @@ focus find-closed pane
 # Help > Command Palette, then Escape: the keys go to the pane again.
 exec /src/docker/input.sh key Alt_L
 menu-bar palette-tap overlay File
-exec /src/docker/input.sh key Left
+exec /src/docker/input.sh slow Left
 menu-bar palette-help overlay Help
 exec /src/docker/input.sh key Down
 exec /src/docker/input.sh key Return
@@ -94,13 +135,13 @@ exec /src/docker/input.sh key Control_L+u
 # A second tap closes the bar also from a submenu: View > Scroll.
 exec /src/docker/input.sh key Alt_L
 menu-bar submenu-tap overlay File
-exec /src/docker/input.sh key Right
+exec /src/docker/input.sh slow Right
 menu-bar submenu-edit overlay Edit
-exec /src/docker/input.sh key Right
+exec /src/docker/input.sh slow Right
 menu-bar submenu-view overlay View
 exec /src/docker/input.sh key Up
 exec /src/docker/input.sh key Up
-exec /src/docker/input.sh key Right
+exec /src/docker/input.sh slow Right
 menu-bar submenu-open overlay View > Scroll
 exec /src/docker/input.sh key Alt_L
 menu-bar submenu-second-tap hidden
@@ -113,9 +154,9 @@ exec /src/docker/input.sh key Escape; sleep 1
 # View > Menu Bar with the keys: the first item of View.
 exec /src/docker/input.sh key Alt_L
 menu-bar tap-view overlay File
-exec /src/docker/input.sh key Right
+exec /src/docker/input.sh slow Right
 menu-bar edit overlay Edit
-exec /src/docker/input.sh key Right
+exec /src/docker/input.sh slow Right
 menu-bar view overlay View
 exec /src/docker/input.sh key Return
 menu-bar always row
@@ -134,14 +175,22 @@ exec /src/docker/input.sh key Alt_L
 menu-bar tap-always row File
 exec /src/docker/input.sh key Alt_L
 menu-bar second-tap-always row
+# After a click on a title the pointer opens the next menu, also on GNOME Shell 46.
+exec /src/docker/input.sh click 20 12
+menu-bar click-always row File
+exec /src/docker/input.sh point 62 12
+menu-bar hover-always row Edit
+exec /src/docker/input.sh key Escape
+menu-bar hover-always-closed row
+exec /src/docker/quick-frame.sh --pointer 1590 990
 # View > Color Scheme: the scheme in use has the mark. Up goes round to the last items.
 # Each key waits for its menu: a key that comes before the compositor shows the menu is lost,
 # and a second Right at once after the first closed the bar in one GNOME 50 run.
 exec /src/docker/input.sh key Alt_L
 menu-bar tap-schemes row File
-exec /src/docker/input.sh key Right
+exec /src/docker/input.sh slow Right
 menu-bar schemes-edit row Edit
-exec /src/docker/input.sh key Right
+exec /src/docker/input.sh slow Right
 menu-bar schemes-view row View
 exec /src/docker/input.sh key Up Up Up Return
 menu-bar schemes row View > Color Scheme

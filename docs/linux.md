@@ -171,9 +171,27 @@ menus do (see "Actions, keyboard and menus"). The window builds the bar again on
   the item gave it to something else (a dialog). A dialog that an item opened (Command
   Palette) gives the focus back to the bar when it closes; the window moves it on from
   there (`focus-widget`), so that the keys go to the pane again. A menu counts as
-  open only when it is mapped: GNOME 46 in the test container does not show the next menu
-  after an arrow key (a plain libadwaita window does the same), and then the bar closes. A
-  loss of the window focus with the bar shown and no menu open also hides it.
+  open only when it is mapped. A loss of the window focus with the bar shown and no menu
+  open also hides it.
+- **The next menu.** GTK moves between the menus itself: Right and Left open the next and
+  the previous menu and go round (Help to File, File to Help), and the pointer over another
+  title opens its menu. Right on an item with a submenu opens the submenu (Edit > Find), and
+  Left there closes only the submenu (`close_only_submenu_on_left`: GTK 4.22 closes the
+  whole menu, because its menus have `cascade-popdown`).
+- **GNOME Shell 46.** Mutter 46 accepts a grabbing popup only with the serial of a key or
+  button event that came after the last change of the keyboard focus, and the close of
+  the old menu changes the focus. So it refuses the next menu (`popup_done`): GTK keeps it
+  visible but not mapped, and GDK keeps its grab and drops the next button press
+  (`check_autohide`). `MenuBar::menu_shown` sees the refused menu and closes it again, and
+  the bar stays with the title highlighted and no menu (`switch_refused`, debug state
+  `overlay (Edit)`). Then the window opens the menu of the highlighted title at the release
+  of Left or Right (a new serial: the key went down before the old menu closed and comes up
+  after it), at Down or Return, and at the release of a click on a title; Left and Right
+  only move the highlight, and Escape, a click elsewhere or a focus move out of the bar
+  close it. The pointer alone has no serial: after a key opened the bar, a move over
+  another title only highlights it. After a click it opens the menu, because the serial of
+  the press stays valid. Mutter 50 has none of this. A refused menu is also possible on
+  other compositors; the same code then keeps the bar.
 - **A row of its own.** With `always`, the row is the first top bar of the toolbar view, and
   the terminal has that much less height. Full screen hides it, as it hides the top row;
   there a tap shows it over the terminal.
@@ -198,7 +216,8 @@ menus do (see "Actions, keyboard and menus"). The window builds the bar again on
 - Debug steps `menu-bar`, `menu-bar-items`, `main-menu`, `main-menu-items`, `action-state`,
   `focus`;
   preset `menu-bar` (COMPOSITOR=x11 or gnome, also on GNOME 46: `docker/input.sh` sends
-  real keys and clicks).
+  real keys and clicks, and `input.sh slow` holds each arrow key 0.1 s, as a hand does),
+  and `menu-bar-gnome46` for the refused menus (only `just linux screenshot-gnome46`).
 
 ### Pane title bars
 
@@ -1992,10 +2011,15 @@ COMPOSITOR=x11 scripts/linux.sh screenshot pane-menu  # the right-click menu of 
                                              # click; prints "pane-menu-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot menu-bar  # the menu bar with real keys and clicks
                                              # (also COMPOSITOR=gnome and screenshot-gnome46):
-                                             # a tap of Alt, no resize, Escape, a second tap, a
-                                             # click, Alt+click, Alt+b, F10, View > Menu Bar,
-                                             # the colour schemes (menu-bar-*.png); prints
+                                             # a tap of Alt, Right and Left round the menus,
+                                             # Edit > Find, the pointer over a title, no
+                                             # resize, Escape, a second tap, a click,
+                                             # Alt+click, Alt+b, F10, View > Menu Bar, the
+                                             # colour schemes (menu-bar-*.png); prints
                                              # "menu-bar-check <name>: ok|FAIL"
+just linux screenshot-gnome46 menu-bar-gnome46  # the menus that GNOME Shell 46 refuses: the
+                                             # highlighted title, its menu at the release of
+                                             # Right, at Down and at a click, Escape
 scripts/linux.sh screenshot find             # find panel: no grid change, a match scrolled clear
                                              # of it, translucent on a first screen, a split, a
                                              # narrow window, timestamps, light (find-*.png)
