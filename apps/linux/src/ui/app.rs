@@ -1007,7 +1007,7 @@ impl KukkaApplication {
             kukka_core::Action::CloseWindow => "Close _Window",
             kukka_core::Action::CloseTab => "Close _Tab",
             kukka_core::Action::ClosePane => "Close _Pane",
-            kukka_core::Action::QuitAndEndPrograms => "_Quit and Stop",
+            kukka_core::Action::QuitAndEndPrograms => "_Quit and End",
             kukka_core::Action::Quit => "_Quit",
             _ => prompt.confirm,
         };

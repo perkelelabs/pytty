@@ -332,6 +332,8 @@ fn programs_outlive_the_app_until_their_pane_closes() {
     });
     let saved = std::fs::read_to_string(state.join("session.toml")).unwrap();
     assert!(!saved.contains("process"), "{saved}");
+    // And the next launch does not start the ended program again.
+    assert!(!saved.contains("sleep"), "{saved}");
 
     // Turned off between launches: what was left running is ended, not forgotten.
     let mut ws = launch(&state, |_| {});

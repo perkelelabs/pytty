@@ -235,12 +235,12 @@ pub struct ClosePrompt {
     /// The close action being confirmed (`ClosePane`, `CloseTab`, `CloseWindow`, `Quit` or
     /// `QuitAndEndPrograms`).
     pub action: Action,
-    /// Dialog heading, e.g. `"Close Window?"`, `"Quit and Stop Programs?"`, `"Quit kukka?"`.
+    /// Dialog heading, e.g. `"Close Window?"`, `"Quit and End Programs?"`, `"Quit kukka?"`.
     pub heading: String,
     /// Explanation naming the running programs and what happens to them.
     pub body: String,
     /// Destructive confirm button label (without platform mnemonic), e.g. `"Close Window"`,
-    /// `"Quit and Stop"`, `"Quit"`.
+    /// `"Quit and End"`, `"Quit"`.
     pub confirm: &'static str,
 }
 
@@ -3580,22 +3580,22 @@ fn format_close_prompt(
     let (heading, body, confirm) = match action {
         Action::QuitAndEndPrograms => {
             let heading = if mac {
-                "Quit Kukka and stop programs?"
+                "Quit Kukka and end programs?"
             } else {
-                "Quit and Stop Programs?"
+                "Quit and End Programs?"
             };
             let body = if quit_would_keep {
                 format!(
-                    "{running} This will stop {pronoun}. Use {keep_quit} to leave {pronoun} running."
+                    "{running} This will end {pronoun}. Use {keep_quit} to leave {pronoun} running."
                 )
             } else {
-                format!("{running} Quitting will stop {pronoun}.")
+                format!("{running} Quitting will end {pronoun}.")
             };
-            (heading, body, "Quit and Stop")
+            (heading, body, "Quit and End")
         }
         Action::Quit => (
             if mac { "Quit Kukka?" } else { "Quit kukka?" },
-            format!("{running} Quitting will stop {pronoun}."),
+            format!("{running} Quitting will end {pronoun}."),
             "Quit",
         ),
         Action::CloseWindow => {
@@ -3606,16 +3606,16 @@ fn format_close_prompt(
             };
             let body = if quit_would_keep {
                 format!(
-                    "{running} Closing this window will stop {pronoun}. To quit {app} without stopping programs, use {keep_quit}."
+                    "{running} Closing this window will end {pronoun}. To quit {app} without ending programs, use {keep_quit}."
                 )
             } else {
-                format!("{running} Closing this window will stop {pronoun}.")
+                format!("{running} Closing this window will end {pronoun}.")
             };
             (heading, body, "Close Window")
         }
         Action::CloseTab => (
             if mac { "Close this tab?" } else { "Close Tab?" },
-            format!("{running} Closing this tab will stop {pronoun}."),
+            format!("{running} Closing this tab will end {pronoun}."),
             "Close Tab",
         ),
         _ => (
@@ -3624,7 +3624,7 @@ fn format_close_prompt(
             } else {
                 "Close Pane?"
             },
-            format!("{running} Closing this pane will stop {pronoun}."),
+            format!("{running} Closing this pane will end {pronoun}."),
             "Close Pane",
         ),
     };
@@ -5441,7 +5441,7 @@ mod tests {
         assert_eq!(ws.action_title(Action::Quit), "Quit");
         assert_eq!(
             ws.action_title(Action::QuitAndEndPrograms),
-            "Quit and Stop Programs"
+            "Quit and End Programs"
         );
         assert_eq!(ws.action_info(Action::Quit, pane).title, "Quit");
         let palette_off = ws.palette_items("quit");
@@ -5450,7 +5450,7 @@ mod tests {
             !palette_off
                 .iter()
                 .any(|item| item.id == "action:quit_and_end_programs"),
-            "redundant when Quit already stops programs: {palette_off:?}"
+            "redundant when Quit already ends programs: {palette_off:?}"
         );
 
         let state =
@@ -5467,14 +5467,14 @@ mod tests {
             .iter()
             .find(|item| item.id == "action:quit")
             .unwrap();
-        let stop = palette_on
+        let end = palette_on
             .iter()
             .find(|item| item.id == "action:quit_and_end_programs")
             .unwrap();
         assert_eq!(quit.title, "Quit (Keep Programs)");
         assert_eq!(quit.subtitle, "Application");
-        assert_eq!(stop.title, "Quit and Stop Programs");
-        assert_eq!(stop.subtitle, "Application");
+        assert_eq!(end.title, "Quit and End Programs");
+        assert_eq!(end.subtitle, "Application");
     }
 
     #[test]
@@ -5487,28 +5487,28 @@ mod tests {
         assert_eq!(close_win.confirm, "Close Window");
         assert_eq!(
             close_win.body,
-            "7 programs are still running: agy. Closing this window will stop them. To quit kukka without stopping programs, use Quit (Keep Programs)."
+            "7 programs are still running: agy. Closing this window will end them. To quit kukka without ending programs, use Quit (Keep Programs)."
         );
 
         let close_win_off =
             format_close_prompt(Platform::Linux, Action::CloseWindow, &seven_agy, 7, false);
         assert_eq!(
             close_win_off.body,
-            "7 programs are still running: agy. Closing this window will stop them."
+            "7 programs are still running: agy. Closing this window will end them."
         );
 
         let mixed: Vec<String> = ["agy", "agy", "agy", "agy", "agy", "codex"]
             .into_iter()
             .map(String::from)
             .collect();
-        let stop_all =
+        let end_all =
             format_close_prompt(Platform::Linux, Action::QuitAndEndPrograms, &mixed, 6, true);
-        assert_eq!(stop_all.action, Action::QuitAndEndPrograms);
-        assert_eq!(stop_all.heading, "Quit and Stop Programs?");
-        assert_eq!(stop_all.confirm, "Quit and Stop");
+        assert_eq!(end_all.action, Action::QuitAndEndPrograms);
+        assert_eq!(end_all.heading, "Quit and End Programs?");
+        assert_eq!(end_all.confirm, "Quit and End");
         assert_eq!(
-            stop_all.body,
-            "6 programs are still running: agy (5), codex. This will stop them. Use Quit (Keep Programs) to leave them running."
+            end_all.body,
+            "6 programs are still running: agy (5), codex. This will end them. Use Quit (Keep Programs) to leave them running."
         );
 
         let plain_quit =
@@ -5517,7 +5517,7 @@ mod tests {
         assert_eq!(plain_quit.confirm, "Quit");
         assert_eq!(
             plain_quit.body,
-            "1 program is still running: vim. Quitting will stop it."
+            "1 program is still running: vim. Quitting will end it."
         );
 
         let close_tab = format_close_prompt(Platform::Linux, Action::CloseTab, &[], 2, true);
@@ -5525,7 +5525,7 @@ mod tests {
         assert_eq!(close_tab.confirm, "Close Tab");
         assert_eq!(
             close_tab.body,
-            "2 programs are still running. Closing this tab will stop them."
+            "2 programs are still running. Closing this tab will end them."
         );
 
         let many: Vec<String> = ["a", "b", "c", "d", "e", "f", "g"]
@@ -5537,7 +5537,7 @@ mod tests {
         assert_eq!(close_pane.confirm, "Close Pane");
         assert_eq!(
             close_pane.body,
-            "7 programs are still running: a, b, c, d, e, and 2 more. Closing this pane will stop them."
+            "7 programs are still running: a, b, c, d, e, and 2 more. Closing this pane will end them."
         );
 
         // macOS Apple HIG copy (and smoke test expectations).
@@ -5551,21 +5551,21 @@ mod tests {
         assert_eq!(mac_pane.heading, "Close this pane?");
         assert_eq!(
             mac_pane.body,
-            "sleep is still running. Closing this pane will stop it."
+            "sleep is still running. Closing this pane will end it."
         );
         let mac_quit =
             format_close_prompt(Platform::MacOs, Action::Quit, &["sleep".into()], 1, false);
         assert_eq!(mac_quit.heading, "Quit Kukka?");
         assert_eq!(
             mac_quit.body,
-            "sleep is still running. Quitting will stop it."
+            "sleep is still running. Quitting will end it."
         );
-        let mac_stop =
+        let mac_end =
             format_close_prompt(Platform::MacOs, Action::QuitAndEndPrograms, &mixed, 6, true);
-        assert_eq!(mac_stop.heading, "Quit Kukka and stop programs?");
+        assert_eq!(mac_end.heading, "Quit Kukka and end programs?");
         assert_eq!(
-            mac_stop.body,
-            "6 programs are still running: agy (5), codex. This will stop them. Use Quit Kukka (Keep Programs) to leave them running."
+            mac_end.body,
+            "6 programs are still running: agy (5), codex. This will end them. Use Quit Kukka (Keep Programs) to leave them running."
         );
     }
 }

@@ -52,7 +52,7 @@ of the running kukka, and `just linux flatpak-info` shows the version, the Flatp
 the date of the installed package. `just linux flatpak-check` prints the Flatpak commit of
 the installed package, the running app and the pty daemon of the Flatpak, one line each. A
 commit that is different from the installed commit is an older build. An older app needs a
-quit and a new start. A normal quit keeps an older daemon: only Quit and Stop Programs replaces it, and that
+quit and a new start. A normal quit keeps an older daemon: only Quit and End Programs replaces it, and that
 ends the programs of all panes. Most changes need only the new start of the app. The check
 always exits with 0 when kukka is installed. The modules need just 1.42.0 or later.
 

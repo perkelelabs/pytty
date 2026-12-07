@@ -629,7 +629,7 @@ config. The Swift side mirrors it and does platform work only:
   The app passes the daemon its signed controlling terminal helper (`--ctty-helper`).
   Outside a bundle (`swift run`, unit tests) there is no daemon unless `KUKKA_PTYD` names
   one, and programs end with the app. When the daemon is active with `[restore] processes`,
-  the app menu shows "Quit Kukka (Keep Programs)" and "Quit and Stop Programs"
+  the app menu shows "Quit Kukka (Keep Programs)" and "Quit and End Programs"
   (`quit_and_end_programs`); otherwise it shows "Quit Kukka". The hotkey panel is not
   saved, so Cmd-Q ends its programs (and asks first when one is busy). The daemon runs in
   its own session, so it is not part of the app for Activity Monitor's Quit or `killall

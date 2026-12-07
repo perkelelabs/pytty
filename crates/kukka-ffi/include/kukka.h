@@ -938,7 +938,7 @@ typedef struct {
    */
   const char *programs;
   /**
-   * Ready-to-show dialog heading, e.g. `"Close Window?"` or `"Quit and Stop Programs?"`.
+   * Ready-to-show dialog heading, e.g. `"Close Window?"` or `"Quit and End Programs?"`.
    */
   const char *heading;
   /**
@@ -946,7 +946,7 @@ typedef struct {
    */
   const char *body;
   /**
-   * Ready-to-show destructive confirm button label, e.g. `"Close Window"` or `"Quit and Stop"`.
+   * Ready-to-show destructive confirm button label, e.g. `"Close Window"` or `"Quit and End"`.
    */
   const char *confirm;
 } KukkaCloseRequest;

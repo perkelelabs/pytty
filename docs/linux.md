@@ -600,7 +600,7 @@ of the core), also not on "Other" or in search.
   actions, the window close button (`close_window`) and tab close buttons (`close_tab`). On
   busy targets the core emits `AppUi::ConfirmClose(id)`; the app reads `close_prompt(id)`
   (heading, grouped running program names, consequence, and a hint to use Quit (Keep
-  Programs) when closing a window or stopping programs while `[restore] processes` is on),
+  Programs) when closing a window or ending programs while `[restore] processes` is on),
   asks with an `AdwAlertDialog`, and answers `confirm_close(id, proceed)`. A confirmed quit
   arrives as `Quit` and is not asked again.
 - **Session restore**: the first activation gives the core the connected screens
@@ -656,7 +656,7 @@ of the core), also not on "Other" or in search.
   on; see "The pty daemon and systemd"). The daemon's socket, lock and log are in the state
   directory (`~/.local/state/kukka/ptyd-v1.sock`, `ptyd-v1.lock`, `ptyd.log`).
   When `[restore] processes` is active with the daemon, Quit shows as **Quit (Keep
-  Programs)** and **Quit and Stop Programs** (`quit_and_end_programs`) appears in the main
+  Programs)** and **Quit and End Programs** (`quit_and_end_programs`) appears in the main
   menu, in File of the menu bar and in the command palette (and can be bound). Without the
   daemon binary (a bare `cargo build -p kukka-linux`) or with `restore.processes = false`,
   Quit shows as plain **Quit** and programs end with the app. Scripted runs
@@ -847,7 +847,7 @@ ghost views for the in-flight tab.
   action; every sync, and the open of the main menu or a menu of the menu bar, sets their
   check mark and sensitivity from `action_info` for the focused pane. Frontend-only items:
   About, Move to New Window, the tab overview button, Menu Bar. The last section of the
-  main menu has Quit (Keep Programs) and Quit and Stop Programs when `[restore] processes`
+  main menu has Quit (Keep Programs) and Quit and End Programs when `[restore] processes`
   is active (or plain Quit otherwise): the close button of the last window is a
   quit that keeps the programs in the pty daemon. The menu bar: see "Menu bar".
   The primary menu has "New Window with Profile" and "New Tab with Profile" after New Window

@@ -970,11 +970,11 @@ pub struct KukkaCloseRequest {
     /// Their foreground programs' names (`vim`), one per line, without duplicates; empty
     /// when none could be read.
     pub programs: *const c_char,
-    /// Ready-to-show dialog heading, e.g. `"Close Window?"` or `"Quit and Stop Programs?"`.
+    /// Ready-to-show dialog heading, e.g. `"Close Window?"` or `"Quit and End Programs?"`.
     pub heading: *const c_char,
     /// Ready-to-show explanation naming the running programs and what happens to them.
     pub body: *const c_char,
-    /// Ready-to-show destructive confirm button label, e.g. `"Close Window"` or `"Quit and Stop"`.
+    /// Ready-to-show destructive confirm button label, e.g. `"Close Window"` or `"Quit and End"`.
     pub confirm: *const c_char,
 }
 

@@ -872,9 +872,9 @@ print in memory, never on disk, and exits when the last program has ended. Closi
 pane, tab or window ends its programs as always; on Linux, where kukka ends with its last
 window, the close button of that window is a quit and keeps them (Close Window, its
 shortcut and `exit` still end them). When this is active, the menu labels Quit as **Quit
-(Keep Programs)** and shows **Quit and Stop Programs** (`quit_and_end_programs`; on Linux
+(Keep Programs)** and shows **Quit and End Programs** (`quit_and_end_programs`; on Linux
 in the main menu and in File of the menu bar, on macOS in the app menu, and in the command
-palette) to quit and stop everything; to always end programs with the app, set
+palette) to quit and end everything; to always end programs with the app, set
 `restore.processes = false`. Restarting the computer ends them, and so does logging out
 on macOS. On Linux (the Flatpak included) they survive a logout when your user's systemd
 manager keeps running: run `loginctl enable-linger` once if you want that.
@@ -904,6 +904,9 @@ environment. With **Restore running commands** (`restore.commands`, on by defaul
   (`restore.skip_commands`, such as `rm`, `sudo`, `reboot`, `git`, `cargo`) are not
   restarted automatically; panes explicitly launched with a custom command still come
   back.
+- After **Quit and End Programs** nothing comes back that it ended: no foreground
+  program, no custom command and no `set-restore-command` override. The panes come back
+  with their working directories, their launch environments and their shells.
 - Saved commands and environments are stored only in `session.toml` inside kukka's
   private per-user state directory (0700 directory, 0600 file on macOS and Linux), never
   in `config.toml`, and are checkpointed in the background while kukka runs so they

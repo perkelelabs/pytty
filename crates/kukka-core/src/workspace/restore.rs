@@ -1185,16 +1185,23 @@ impl Workspace {
         let session = &state.session;
         let meta = self.pane_command_meta(state);
         let deadline = Instant::now() + PROCESS_QUERY_TIMEOUT;
+        let restore_commands = self.config.restore.commands;
+        // Quit and End Programs: the user ended the programs, so the next launch does
+        // not start them again.
+        let programs_ended = self.processes.end_on_quit;
         // Before the program is let go: capture its working directory, command, and
         // environment diff.
-        let (cwd, cmd, _) = capture_live_pane(
+        let (cwd, mut cmd, _) = capture_live_pane(
             session,
             state.cwd.clone(),
             &meta,
-            self.config.restore.commands,
+            restore_commands && !programs_ended,
             &self.config.restore.skip_commands,
             deadline,
         );
+        if restore_commands && programs_ended {
+            cmd = ended_pane_command(&meta);
+        }
         let (process, snapshot) = if saving.processes {
             let (id, snap) = session.detach_with_snapshot(saving.contents);
             (id.map(|id| id.to_string()), snap)
@@ -1860,17 +1867,34 @@ fn root_process_is_shell(meta: &PaneCommandMeta) -> bool {
         return false;
     }
     if let Some(cmd) = &meta.launch_command {
-        return cmd.first().is_some_and(|p| is_shell_name(p))
-            && is_default_shell_args(cmd.get(1..).unwrap_or(&[]));
+        return is_shell_command(cmd);
     }
     if !meta.config_command.is_empty() {
-        return meta
-            .config_command
-            .first()
-            .is_some_and(|p| is_shell_name(p))
-            && is_default_shell_args(meta.config_command.get(1..).unwrap_or(&[]));
+        return is_shell_command(&meta.config_command);
     }
     true
+}
+
+/// Whether `cmd` starts an interactive shell (`zsh`, `bash -l`), not a program or script.
+fn is_shell_command(cmd: &[String]) -> bool {
+    cmd.first().is_some_and(|p| is_shell_name(p))
+        && is_default_shell_args(cmd.get(1..).unwrap_or(&[]))
+}
+
+/// What a pane saves after Quit and End Programs: no program, foreground command or
+/// `set-restore-command` override to start again. Only the pane's own shell (when it was
+/// launched with one) and its launch environment come back.
+fn ended_pane_command(meta: &PaneCommandMeta) -> SavedCommand {
+    let shell = meta
+        .launch_command
+        .clone()
+        .filter(|cmd| is_shell_command(cmd));
+    SavedCommand {
+        command: shell.unwrap_or_default(),
+        env: meta.launch_env.clone(),
+        env_remove: meta.launch_env_remove.clone(),
+        ..SavedCommand::default()
+    }
 }
 
 fn is_shell_integration_value(value: &str) -> bool {
