@@ -1606,7 +1606,8 @@ and placement, with different support on each desktop.
    a new or updated extension starts at the next login; `gnome-extensions enable` cannot
    turn on an extension that the running shell does not know (`EnableExtension` returns
    false, `extensionSystem.js` lines 275 to 293). A loaded extension turns on at once when
-   the list changes. Update writes the files again. The row reads the state with the
+   the list changes. Update writes the files again: all of them as `.new` files first,
+   and then a rename of each, so a failed write leaves the old files. The row reads the state with the
    host's `gnome-shell --version`, `gnome-extensions info`, `gsettings` and the installed
    files (compared with the files in the binary); kukka writes nothing at start or at a
    config reload. Only the launch after Relaunch to Update writes the files of an

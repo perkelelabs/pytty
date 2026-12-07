@@ -1229,20 +1229,24 @@ fn set_enabled(on: bool) -> Result<(), String> {
     Ok(())
 }
 
-/// Writes the files of this kukka on the host, each through a new file and a rename.
-/// Blocks.
+/// The script of [`write_files`]: its arguments are pairs of a file name and its content.
+/// It writes all files as `.new` files first and renames them only when all writes passed,
+/// so a full disk does not leave old and new files together, which GNOME Shell would load
+/// at the next login.
+const WRITE: &str = r#"set -e
+mkdir -p "$dir"
+write() { while [ $# -ge 2 ]; do printf '%s' "$2" > "$dir/$1.new"; shift 2; done; }
+rename() { while [ $# -ge 2 ]; do mv "$dir/$1.new" "$dir/$1"; shift 2; done; }
+write "$@"
+rename "$@""#;
+
+/// Writes the files of this kukka on the host ([`WRITE`]). Blocks.
 fn write_files() -> Result<(), String> {
     let mut args = Vec::new();
     for (name, content) in FILES {
         args.extend([*name, *content]);
     }
-    host_script(
-        r#"set -e
-mkdir -p "$dir"
-while [ $# -ge 2 ]; do printf '%s' "$2" > "$dir/$1.new"; mv "$dir/$1.new" "$dir/$1"; shift 2; done"#,
-        &args,
-    )
-    .map(drop)
+    host_script(WRITE, &args).map(drop)
 }
 
 /// Does `action` on the host. Blocks: call it through `gio::spawn_blocking`.
@@ -1445,6 +1449,35 @@ mod tests {
         for files in [Files::Missing, Files::Same, Files::Different] {
             assert!(!writes_after_relaunch(false, files));
         }
+    }
+
+    /// A write that fails in the middle renames no file: GNOME Shell never gets a mix of old
+    /// and new files.
+    #[test]
+    fn a_failed_write_changes_no_file() {
+        let data = std::env::temp_dir().join(format!("kukka-ext-write-{}", std::process::id()));
+        let dir = data.join("gnome-shell/extensions").join(UUID);
+        // The write of `b.new` fails: it is a directory.
+        std::fs::create_dir_all(dir.join("b.new")).unwrap();
+        std::fs::write(dir.join("a"), "old").unwrap();
+        let script = format!("{DIRECTORY}\n{WRITE}");
+        let status = std::process::Command::new("sh")
+            .args(["-c", &script, "sh", UUID, "a", "new", "b", "new"])
+            .env("XDG_DATA_HOME", &data)
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!status.success());
+        assert_eq!(std::fs::read_to_string(dir.join("a")).unwrap(), "old");
+        std::fs::remove_dir_all(dir.join("b.new")).unwrap();
+        let status = std::process::Command::new("sh")
+            .args(["-c", &script, "sh", UUID, "a", "new", "b", "new"])
+            .env("XDG_DATA_HOME", &data)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        assert_eq!(std::fs::read_to_string(dir.join("b")).unwrap(), "new");
+        let _ = std::fs::remove_dir_all(&data);
     }
 
     /// The second line of the notice recommends the extension where the preferences row
