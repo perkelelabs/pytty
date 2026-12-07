@@ -11,6 +11,12 @@
 //! menu is such a change. Then the bar keeps the title highlighted with no menu
 //! ([`MenuBar::switch_refused`]) and opens it at the next key or click
 //! ([`MenuBar::open_highlighted`]).
+//!
+//! GTK makes up crossing events, with no motion, each time a menu opens or closes (its grab
+//! changes), and `GtkPopoverMenuBar` opens the menu of the title that the pointer "enters".
+//! So a pointer that rests on a title would take the menu back from each arrow key. After a
+//! menu opens, the titles take no pointer events until the pointer really moves
+//! ([`MenuBar::menu_shown`], [`MenuBar::pointer_at`]): a crossing event is no motion.
 
 use std::cell::Cell;
 
@@ -145,6 +151,8 @@ pub struct MenuBar {
     return_focus: glib::WeakRef<gtk::Widget>,
     /// The compositor refused the menu of the highlighted title (see the module docs).
     refused: Cell<bool>,
+    /// The last position of the pointer over the bar, for [`Self::pointer_at`].
+    pointer: Cell<Option<(f64, f64)>>,
 }
 
 impl MenuBar {
@@ -183,6 +191,7 @@ impl MenuBar {
             tap: Cell::new(AltTap::default()),
             return_focus: glib::WeakRef::new(),
             refused: Cell::new(false),
+            pointer: Cell::new(None),
         }
     }
 
@@ -301,7 +310,8 @@ impl MenuBar {
 
     /// GTK has shown `menu`. GTK keeps a menu that the compositor refused visible but not
     /// mapped, and then a click on its title cannot show it: it closes. Its title stays
-    /// highlighted until [`Self::open_highlighted`].
+    /// highlighted until [`Self::open_highlighted`]. When a menu shows, the titles take no
+    /// pointer events until the pointer moves (see the module docs).
     pub fn menu_shown(&self, menu: &gtk::Popover) {
         let refused = !menu.is_mapped();
         self.refused.set(refused);
@@ -311,6 +321,8 @@ impl MenuBar {
                 menu,
                 move || menu.popdown()
             ));
+        } else {
+            titles_take_pointer(self.bar.upcast_ref(), false);
         }
     }
 
@@ -330,16 +342,19 @@ impl MenuBar {
     /// Opens the menu of the title that has `widget` (its label); false when `widget` is not
     /// on a title.
     pub fn open_title_of(&self, widget: &gtk::Widget) -> bool {
-        match self
-            .titles()
-            .find(|title| widget == title || widget.is_ancestor(title))
-        {
+        match self.title_of(widget) {
             Some(title) => {
                 title.activate();
                 true
             }
             None => false,
         }
+    }
+
+    /// The title that is `widget` or has it.
+    fn title_of(&self, widget: &gtk::Widget) -> Option<gtk::Widget> {
+        self.titles()
+            .find(|title| widget == title || widget.is_ancestor(title))
     }
 
     /// The title that GTK highlights: the one of the open menu, or the one under the
@@ -350,7 +365,7 @@ impl MenuBar {
     }
 
     fn titles(&self) -> impl Iterator<Item = gtk::Widget> {
-        std::iter::successors(self.bar.first_child(), |title| title.next_sibling())
+        titles(self.bar.upcast_ref())
     }
 
     /// The bar shows over the top row after a tap, or one of its menus is open.
@@ -385,8 +400,40 @@ impl MenuBar {
         in_row
     }
 
+    /// The titles take pointer events again, also from a pointer that did not move: a click.
+    pub fn follow_pointer(&self) {
+        titles_take_pointer(self.bar.upcast_ref(), true);
+    }
+
+    /// The pointer moved to `x`, `y` of the bar. A motion to the last position is no move: a
+    /// compositor can send one after a grab. After a real move the titles take the pointer
+    /// again. GTK did not see this motion on a title, so the bar opens the menu of the title
+    /// under the pointer, as GTK does on hover while a menu is open.
+    pub fn pointer_at(&self, x: f64, y: f64) {
+        let moved = self
+            .pointer
+            .replace(Some((x, y)))
+            .is_none_or(|(px, py)| (x - px).abs() >= 1.0 || (y - py).abs() >= 1.0);
+        if !moved || self.titles().all(|title| title.can_target()) {
+            return;
+        }
+        self.follow_pointer();
+        if self.menu_open()
+            && let Some(title) = self
+                .bar
+                .pick(x, y, gtk::PickFlags::DEFAULT)
+                .and_then(|widget| self.title_of(&widget))
+                .filter(|title| Some(title) != self.highlighted().as_ref())
+        {
+            title.activate();
+        }
+    }
+
     /// Closes the open menu, and hides the bar when it shows over the top row.
     pub fn disengage(&self) {
+        self.follow_pointer();
+        // The bar sees no motion outside it: the next motion over it is a move.
+        self.pointer.set(None);
         if self.refused.replace(false)
             && let Some(title) = self.highlighted()
         {
@@ -442,6 +489,18 @@ impl MenuBar {
             (None, _, None) => place.to_owned(),
         }
     }
+}
+
+/// Turns the pointer events of the titles of `bar` on or off: with them off, the pointer is
+/// on the bar itself, and GTK opens no menu for it.
+fn titles_take_pointer(bar: &gtk::Widget, take: bool) {
+    for title in titles(bar) {
+        title.set_can_target(take);
+    }
+}
+
+fn titles(bar: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> + use<> {
+    std::iter::successors(bar.first_child(), |title| title.next_sibling())
 }
 
 #[cfg(test)]

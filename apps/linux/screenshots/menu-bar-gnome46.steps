@@ -3,7 +3,8 @@
 # with the pointer from a menu that a key opened: the bar stays with the title highlighted,
 # "(Edit)" (ui/menu_bar.rs). Then Left and Right move the highlight and their release opens
 # the menu, Down opens it, a click on a title opens that menu, and Escape or a click elsewhere
-# closes the bar. The titles are at x 20 (File), 62 (Edit), 108 (View) and 168 (Profiles).
+# closes the bar. A pointer that rests on a title does not take the menu from the keys. The
+# titles are at x 20 (File), 62 (Edit), 108 (View) and 168 (Profiles).
 # Checks print "menu-bar-gnome46-check <name>: ok|FAIL".
 type PS1='$ '; clear; echo re''ady\n
 expect ready
@@ -28,6 +29,19 @@ menu-bar click-opens overlay Profiles
 # A click opened Profiles: the pointer opens the next menu now.
 exec /src/docker/input.sh point 62 12
 menu-bar hover-after-click overlay Edit
+# The pointer rests on Edit: the arrow keys still go round the menus.
+exec /src/docker/input.sh slow Right
+menu-bar rest-view overlay View
+exec /src/docker/input.sh slow Right
+menu-bar rest-profiles overlay Profiles
+exec /src/docker/input.sh slow Right
+menu-bar rest-window overlay Window
+exec /src/docker/input.sh slow Right
+menu-bar rest-help overlay Help
+exec /src/docker/input.sh slow Right
+menu-bar rest-round overlay File
+exec /src/docker/input.sh slow Left
+menu-bar rest-left-round overlay Help
 exec /src/docker/input.sh key Escape
 menu-bar escape hidden
 exec /src/docker/quick-frame.sh --pointer 1590 990

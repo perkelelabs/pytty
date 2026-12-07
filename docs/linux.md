@@ -177,7 +177,13 @@ menus do (see "Actions, keyboard and menus"). The window builds the bar again on
   the previous menu and go round (Help to File, File to Help), and the pointer over another
   title opens its menu. Right on an item with a submenu opens the submenu (Edit > Find), and
   Left there closes only the submenu (`close_only_submenu_on_left`: GTK 4.22 closes the
-  whole menu, because its menus have `cascade-popdown`).
+  whole menu, because its menus have `cascade-popdown`). A pointer that rests on a title
+  does not take the menu from the keys: GTK makes up crossing events with no motion each
+  time a menu opens or closes, and the bar opens the menu of the title that the pointer
+  "enters". So after a menu opens, the titles take no pointer events
+  (`set_can_target(false)`) until a motion over the bar or its menus comes at another
+  position (`MenuBar::pointer_at`). While a menu is open, that motion also opens the menu
+  of the title under the pointer, as GTK does on hover.
 - **GNOME Shell 46.** Mutter 46 accepts a grabbing popup only with the serial of a key or
   button event that came after the last change of the keyboard focus, and the close of
   the old menu changes the focus. So it refuses the next menu (`popup_done`): GTK keeps it

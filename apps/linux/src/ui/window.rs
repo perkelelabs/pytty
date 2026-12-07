@@ -1072,7 +1072,29 @@ impl KukkaWindow {
             unreachable!("the window builds its bars once");
         }
         self.set_menu_bar_model();
+        if let Some(bar) = self.menu_bar() {
+            self.watch_menu_bar_pointer(&bar.bar);
+        }
         self.apply_opacity();
+    }
+
+    /// Pointer motion over the menu bar, for `MenuBar::pointer_at`. `widget` is the bar, or a
+    /// menu of the bar: an open menu grabs the input, so the bar gets no motion then.
+    fn watch_menu_bar_pointer(&self, widget: &impl IsA<gtk::Widget>) {
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |motion, x, y| {
+                let at = gtk::graphene::Point::new(x as f32, y as f32);
+                if let Some(bar) = win.menu_bar()
+                    && let Some(at) = motion.widget().and_then(|w| w.compute_point(&bar.bar, &at))
+                {
+                    bar.pointer_at(at.x().into(), at.y().into());
+                }
+            }
+        ));
+        widget.add_controller(motion);
     }
 
     /// The menu bar; the hotkey window has none. It has no window controls, title or main
@@ -1093,10 +1115,12 @@ impl KukkaWindow {
         bar.bar.set_menu_model(Some(&menus::menu_bar()));
         for submenu in bar.submenus() {
             self.watch_alt_taps(&submenu);
+            self.watch_menu_bar_pointer(&submenu);
             MenuBar::close_only_submenu_on_left(&submenu);
         }
         for menu in bar.menus() {
             self.watch_alt_taps(&menu);
+            self.watch_menu_bar_pointer(&menu);
             menu.connect_show(glib::clone!(
                 #[weak(rename_to = win)]
                 self,
@@ -1623,6 +1647,7 @@ impl KukkaWindow {
                 if event.event_type() == gdk::EventType::ButtonRelease
                     && let Some(bar) = win.menu_bar().filter(|bar| bar.switch_refused())
                 {
+                    bar.follow_pointer();
                     let (dx, dy) = win.surface_transform();
                     let target = event
                         .position()

@@ -64,6 +64,13 @@ exec /src/docker/input.sh down Right; sleep 1.5; /src/docker/input.sh up Right; 
 menu-bar held-key overlay File|overlay Edit|overlay View|overlay Profiles|overlay Window|overlay Help
 exec /src/docker/input.sh key Escape
 menu-bar escape hidden
+# A tap while the pointer rests where Edit shows: File opens, and Edit does not take it.
+exec /src/docker/input.sh point 62 12
+exec /src/docker/input.sh key Alt_L
+menu-bar rest-tap overlay File
+exec /src/docker/input.sh key Escape
+menu-bar rest-tap-closed hidden
+exec /src/docker/quick-frame.sh --pointer 1590 990
 # The pointer over another title opens its menu. GNOME Shell 46 refuses it after a key opened
 # the bar: the title stays highlighted, "(Edit)" (preset menu-bar-gnome46). The titles are at
 # x 20 (File), 62 (Edit) and 108 (View).
@@ -73,6 +80,20 @@ exec /src/docker/input.sh point 62 12
 menu-bar hover-edit overlay Edit|overlay (Edit)
 exec /src/docker/input.sh point 108 12
 menu-bar hover-view overlay View|overlay (View)
+# The pointer rests on View: the arrow keys still go to the next menus, and the title under
+# the pointer does not take the menu back when a menu opens or closes. First a small move
+# in View, as a hand on the mouse does.
+exec /src/docker/input.sh point 110 12
+exec /src/docker/input.sh slow Right
+menu-bar rest-right overlay Profiles
+exec /src/docker/input.sh slow Left
+menu-bar rest-left-view overlay View
+exec /src/docker/input.sh slow Left
+menu-bar rest-left-edit overlay Edit
+exec /src/docker/input.sh slow Left
+menu-bar rest-left-file overlay File
+exec /src/docker/input.sh slow Left
+menu-bar rest-left-round overlay Help
 exec /src/docker/input.sh key Escape
 menu-bar hover-escape hidden
 exec /src/docker/quick-frame.sh --pointer 1590 990
@@ -180,6 +201,22 @@ exec /src/docker/input.sh click 20 12
 menu-bar click-always row File
 exec /src/docker/input.sh point 62 12
 menu-bar hover-always row Edit
+# The pointer rests on Edit, the keys go round.
+exec /src/docker/input.sh slow Right
+menu-bar rest-always-view row View
+exec /src/docker/input.sh slow Right
+menu-bar rest-always-profiles row Profiles
+exec /src/docker/input.sh slow Right
+menu-bar rest-always-window row Window
+exec /src/docker/input.sh slow Right
+menu-bar rest-always-help row Help
+exec /src/docker/input.sh slow Right
+menu-bar rest-always-round row File
+exec /src/docker/input.sh slow Left
+menu-bar rest-always-left-round row Help
+# A real move of the pointer to a title opens its menu again.
+exec /src/docker/input.sh point 108 12
+menu-bar rest-always-move row View|row (View)
 exec /src/docker/input.sh key Escape
 menu-bar hover-always-closed row
 exec /src/docker/quick-frame.sh --pointer 1590 990
