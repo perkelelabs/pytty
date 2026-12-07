@@ -55,8 +55,12 @@ status.
   with it: the masters close and the programs get a hang-up. The check reads the same
   bytes, and the new image drops single sessions that it cannot make again, not the
   table.
-- While the state is written, the rings and the snapshots are in memory two times. The
-  memory file counts in the control group of the daemon.
+- The rings and the snapshots are in the memory of the daemon four times while it writes
+  the state (the frozen rings and the snapshots of the sessions, the state, its encoded
+  bytes, the memory file), and three times through the check and the `exec`. The check
+  process reads and decodes the state: two more copies. All of them count in the control
+  group of the daemon. Example: 20 sessions with a full ring of 4 MiB are a peak of about
+  320 MiB in the daemon and 160 MiB in the check.
 - A daemon older than protocol 1.7 answers `Upgrade` with "unknown request" (the app does
   not send it to one that said an older minor version in its hello) and stays until its
   last program ends. `kukka doctor` and the log say so; the app shows nothing.
