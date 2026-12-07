@@ -38,6 +38,8 @@ const CONNECT_ATTEMPTS: u32 = 6;
 /// daemon on its way out still holds the lock, so one started meanwhile gives way to it.
 const CONNECT_PAUSE: Duration = Duration::from_millis(20);
 const LOG_FILE: &str = "ptyd.log";
+/// The pause after an accept that failed, as when the daemon has no free descriptor.
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 /// A connection to the daemon. Cheap to clone; the connection closes with the last clone
 /// and the last terminal that came from it. Sessions still attached then run on in the
@@ -569,17 +571,26 @@ fn serve(
     // Accepts only when no replacement runs: a connection that comes meanwhile waits in the
     // queue of the socket for the new image, which answers its hello.
     listener.set_nonblocking(true)?;
+    let mut failing = false;
     loop {
         wait_readable(listener)?;
-        let _accepting = server.accepting.lock();
+        let accepting = server.accepting.lock();
         let stream = match listener.accept() {
             Ok((stream, _)) => stream,
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => continue,
             Err(err) => {
-                eprintln!("kukka-ptyd: refused a connection: {err}");
+                // No free descriptor leaves the connection in the queue, and the poll
+                // returns at once: wait, and log only the first failure.
+                if !failing {
+                    eprintln!("kukka-ptyd: cannot accept a connection: {err}");
+                }
+                failing = true;
+                drop(accepting);
+                std::thread::sleep(ACCEPT_PAUSE);
                 continue;
             }
         };
+        failing = false;
         // macOS: an accepted socket is nonblocking as its listener is.
         let checked = stream
             .set_nonblocking(false)

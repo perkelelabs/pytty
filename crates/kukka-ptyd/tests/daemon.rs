@@ -691,6 +691,105 @@ fn a_second_daemon_gives_way_and_a_shared_directory_is_refused() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("not a private directory"));
 }
 
+/// The processor time of process `pid` so far, in clock ticks.
+#[cfg(target_os = "linux")]
+fn cpu_ticks(pid: u32) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let fields: Vec<&str> = stat
+        .rsplit_once(')')
+        .unwrap()
+        .1
+        .split_whitespace()
+        .collect();
+    // The fields after the name: utime and stime are the 12th and 13th.
+    fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
+}
+
+/// A daemon with no free descriptor cannot accept a connection, which stays in the queue
+/// of the socket. The daemon waits for a free descriptor without a busy loop and without
+/// a log line for each try, and then serves the client that waited. Linux only: the test
+/// lowers the limit of the running daemon (`prlimit`) and reads its descriptors and its
+/// processor time in `/proc`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_daemon_without_a_free_descriptor_waits_quietly() {
+    let dir = StateDir::new();
+    let log = dir.0.join("ptyd.log");
+    let mut started = std::process::Command::new(PTYD)
+        .arg("--socket")
+        .arg(Daemon::socket_path(&dir.0))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let mut said = String::new();
+    let mut stdout = started.stdout.take().unwrap();
+    stdout.read_to_string(&mut said).unwrap();
+    assert_eq!(said, "ready\n");
+    let pid = started.id();
+    let first = Daemon::connect_running(&dir.0).unwrap().unwrap();
+
+    // Room for one more client, which takes two descriptors.
+    let open = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .count();
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: a valid pointer to a limit, which outlives the calls.
+    unsafe {
+        assert_eq!(
+            libc::prlimit(
+                pid as i32,
+                libc::RLIMIT_NOFILE,
+                std::ptr::null(),
+                &mut limit
+            ),
+            0
+        );
+        limit.rlim_cur = open as libc::rlim_t + 2;
+        assert_eq!(
+            libc::prlimit(
+                pid as i32,
+                libc::RLIMIT_NOFILE,
+                &limit,
+                std::ptr::null_mut()
+            ),
+            0
+        );
+    }
+    let second = Daemon::connect_running(&dir.0).unwrap().unwrap();
+
+    let mut waiting = UnixStream::connect(Daemon::socket_path(&dir.0)).unwrap();
+    let mut hello = vec![1u8];
+    hello.extend_from_slice(&5u64.to_le_bytes());
+    hello.extend_from_slice(&1u16.to_le_bytes());
+    hello.extend_from_slice(&0u16.to_le_bytes());
+    waiting.write_all(&frame(&hello)).unwrap();
+    let before = cpu_ticks(pid);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let spent = cpu_ticks(pid) - before;
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(spent < 10, "{spent} clock ticks of processor time in 1 s");
+    assert!(
+        logged.lines().count() <= 2,
+        "{} log lines",
+        logged.lines().count()
+    );
+
+    drop(second);
+    waiting.set_read_timeout(Some(TIMEOUT)).unwrap();
+    assert_eq!(
+        read_frame(&mut waiting)[0],
+        1,
+        "no hello for the client that waited"
+    );
+    drop(first);
+    started.kill().unwrap();
+    started.wait().unwrap();
+}
+
 /// An empty daemon state of format `format`, as `kukka_pty`'s `remote::state` writes it.
 fn empty_state(format: u16) -> Vec<u8> {
     let mut state = b"kukka-ptyd-state".to_vec();
