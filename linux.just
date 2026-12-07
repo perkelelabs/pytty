@@ -109,9 +109,11 @@ flatpak-check:
     fi
 
     # Only the daemon of the Flatpak's state directory, not the daemons of build trees or tests.
-    # The host runs it from the deployment directory, which has the commit in its name. The
-    # anchor skips the flatpak-spawn process in the sandbox, which has the same arguments.
-    daemons=$(pgrep -f -- "^[^ ]*/kukka-host-agent --ptyd --socket $HOME/\.var/app/$app/\.local/state/kukka/ptyd-v[0-9]+\.sock$" || true)
+    # The host runs it from the deployment directory, which has the commit in its name. A
+    # daemon that replaced itself with a new build (ADR 0023) has `--resume-fd N` at the end.
+    # The pattern skips the start (`flatpak-spawn --host AGENT --ptyd --detach ...`), which
+    # ends at once.
+    daemons=$(pgrep -f -- "^[^ ]*/kukka-host-agent --ptyd --socket $HOME/\.var/app/$app/\.local/state/kukka/ptyd-v[0-9]+\.sock( --resume-fd [0-9]+)?$" || true)
     if [[ -z $daemons ]]; then
         echo "daemon:    not running"
     fi

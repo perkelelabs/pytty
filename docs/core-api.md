@@ -2189,11 +2189,14 @@ after a crash (the core sends them when they change), `daemon.attach(id)` return
 written meanwhile first, `daemon.sessions()` lists what nobody is attached to,
 `daemon.hangup(id)` ends such a session and `daemon.end_sessions()` hangs up everything
 this connection is attached to (a connection that just closes leaves its sessions
-running). `daemon.protocol()` is the daemon's protocol version from its hello, and
+running). `daemon.protocol()` is the daemon's protocol version from its hello,
+`daemon.can_upgrade()` says whether that version knows `Upgrade` (1.7 or later), and
 `daemon.upgrade(dir, program)` asks it to replace itself with `program` and keep its
 sessions: `Upgrade::Current` (it runs that file), `Upgrade::Replaced` (its connections
-closed: connect again), or an error (`Unsupported` from a daemon older than protocol 1.7
-or on macOS; another client, an attached session or a failed check otherwise). The protocol (`remote.rs`) is shared with the Flatpak host agent; see
+closed: connect again), or an error (`Unsupported` from a daemon older than protocol 1.7;
+an error of another kind with the reason of the daemon otherwise: another client, an
+attached session, a failed check, or on macOS each request until the macOS `exec` is in
+place). The protocol (`remote.rs`) is shared with the Flatpak host agent; see
 [architecture](architecture.md#the-pty-daemon). On Windows every `Daemon` call fails or
 returns nothing.
 

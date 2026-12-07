@@ -13,7 +13,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 
 use kukka_core::{Frame, GridSize, Session, SessionConfig};
-use kukka_pty::{Command, Daemon, Pty, PtyReader, PtySize, PtyWriter, SessionId, Upgrade};
+#[cfg(target_os = "linux")]
+use kukka_pty::Upgrade;
+use kukka_pty::{Command, Daemon, Pty, PtyReader, PtySize, PtyWriter, SessionId};
 
 mod support;
 use support::{PTYD, TIMEOUT, alive, wait_until};
@@ -691,6 +693,105 @@ fn a_second_daemon_gives_way_and_a_shared_directory_is_refused() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("not a private directory"));
 }
 
+/// The processor time of process `pid` so far, in clock ticks.
+#[cfg(target_os = "linux")]
+fn cpu_ticks(pid: u32) -> u64 {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let fields: Vec<&str> = stat
+        .rsplit_once(')')
+        .unwrap()
+        .1
+        .split_whitespace()
+        .collect();
+    // The fields after the name: utime and stime are the 12th and 13th.
+    fields[11].parse::<u64>().unwrap() + fields[12].parse::<u64>().unwrap()
+}
+
+/// A daemon with no free descriptor cannot accept a connection, which stays in the queue
+/// of the socket. The daemon waits for a free descriptor without a busy loop and without
+/// a log line for each try, and then serves the client that waited. Linux only: the test
+/// lowers the limit of the running daemon (`prlimit`) and reads its descriptors and its
+/// processor time in `/proc`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_daemon_without_a_free_descriptor_waits_quietly() {
+    let dir = StateDir::new();
+    let log = dir.0.join("ptyd.log");
+    let mut started = std::process::Command::new(PTYD)
+        .arg("--socket")
+        .arg(Daemon::socket_path(&dir.0))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let mut said = String::new();
+    let mut stdout = started.stdout.take().unwrap();
+    stdout.read_to_string(&mut said).unwrap();
+    assert_eq!(said, "ready\n");
+    let pid = started.id();
+    let first = Daemon::connect_running(&dir.0).unwrap().unwrap();
+
+    // Room for one more client, which takes two descriptors.
+    let open = std::fs::read_dir(format!("/proc/{pid}/fd"))
+        .unwrap()
+        .count();
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: a valid pointer to a limit, which outlives the calls.
+    unsafe {
+        assert_eq!(
+            libc::prlimit(
+                pid as i32,
+                libc::RLIMIT_NOFILE,
+                std::ptr::null(),
+                &mut limit
+            ),
+            0
+        );
+        limit.rlim_cur = open as libc::rlim_t + 2;
+        assert_eq!(
+            libc::prlimit(
+                pid as i32,
+                libc::RLIMIT_NOFILE,
+                &limit,
+                std::ptr::null_mut()
+            ),
+            0
+        );
+    }
+    let second = Daemon::connect_running(&dir.0).unwrap().unwrap();
+
+    let mut waiting = UnixStream::connect(Daemon::socket_path(&dir.0)).unwrap();
+    let mut hello = vec![1u8];
+    hello.extend_from_slice(&5u64.to_le_bytes());
+    hello.extend_from_slice(&1u16.to_le_bytes());
+    hello.extend_from_slice(&0u16.to_le_bytes());
+    waiting.write_all(&frame(&hello)).unwrap();
+    let before = cpu_ticks(pid);
+    std::thread::sleep(std::time::Duration::from_secs(1));
+    let spent = cpu_ticks(pid) - before;
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(spent < 10, "{spent} clock ticks of processor time in 1 s");
+    assert!(
+        logged.lines().count() <= 2,
+        "{} log lines",
+        logged.lines().count()
+    );
+
+    drop(second);
+    waiting.set_read_timeout(Some(TIMEOUT)).unwrap();
+    assert_eq!(
+        read_frame(&mut waiting)[0],
+        1,
+        "no hello for the client that waited"
+    );
+    drop(first);
+    started.kill().unwrap();
+    started.wait().unwrap();
+}
+
 /// An empty daemon state of format `format`, as `kukka_pty`'s `remote::state` writes it.
 fn empty_state(format: u16) -> Vec<u8> {
     let mut state = b"kukka-ptyd-state".to_vec();
@@ -727,8 +828,13 @@ fn the_resume_check_reads_the_state() {
 }
 
 // ---- the daemon replaces itself (ADR 0023) -------------------------------------------------
+//
+// The tests of a real replacement are for Linux only: on macOS the daemon refuses each
+// `Upgrade` until the macOS form of the `exec` replaces the stub (`Server::replace` in
+// `kukka-pty`'s `remote.rs`). Remove the gates with that stub.
 
 /// A copy of the daemon at another path, as an installed new build: another file.
+#[cfg(target_os = "linux")]
 fn new_build(dir: &StateDir, name: &str) -> PathBuf {
     let path = dir.0.join(name);
     std::fs::copy(PTYD, &path).unwrap();
@@ -739,6 +845,13 @@ fn new_build(dir: &StateDir, name: &str) -> PathBuf {
 #[cfg(target_os = "linux")]
 fn exe_of(pid: u32) -> PathBuf {
     std::fs::read_link(format!("/proc/{pid}/exe")).unwrap()
+}
+
+/// No process `pid` is left, not even a zombie that waits for its parent.
+#[cfg(target_os = "linux")]
+fn gone(pid: u32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists.
+    unsafe { libc::kill(pid as i32, 0) != 0 }
 }
 
 /// Leave as the app does on quit: stop reading, detach with a snapshot, disconnect.
@@ -754,6 +867,7 @@ fn leave(mut shell: Shell, snapshot: &[u8]) -> SessionId {
 /// sessions: the next client attaches to the same shell with its snapshot and the output
 /// that it wrote meanwhile, and the shell is still a child of the daemon. The new image
 /// can replace itself again.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_daemon_replaces_itself_and_keeps_its_sessions() {
     let dir = StateDir::new();
@@ -824,6 +938,7 @@ fn a_daemon_replaces_itself_and_keeps_its_sessions() {
 }
 
 /// A program that writes through the replacement loses no line.
+#[cfg(target_os = "linux")]
 #[test]
 fn output_in_the_gap_is_not_lost() {
     const LINES: usize = 3000;
@@ -860,6 +975,7 @@ fn output_in_the_gap_is_not_lost() {
 /// The new image waits for the programs: a session's exit status reaches the client that
 /// attaches after the replacement, and a program that was hung up just before it and had
 /// not ended yet does not stay a zombie.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_new_image_waits_for_the_programs() {
     let dir = StateDir::new();
@@ -887,7 +1003,7 @@ fn the_new_image_waits_for_the_programs() {
     assert_eq!(daemon.upgrade(&dir.0, &new).unwrap(), Upgrade::Replaced);
     drop(daemon);
     let daemon = dir.connect();
-    wait_until("the hung up program stays a zombie", || !alive(slow_pid));
+    wait_until("the hung up program stays a zombie", || gone(slow_pid));
 
     let attached = daemon.attach(id).unwrap();
     let shell = Shell::of(attached.pty);
@@ -895,7 +1011,46 @@ fn the_new_image_waits_for_the_programs() {
     assert_eq!(shell.child.wait().unwrap().code, Some(3));
 }
 
+/// A program that ends while the daemon replaces itself is reaped by the new image, which
+/// ends its session as any other. Its exit status does not go to a thread that the `exec`
+/// ends: the new image would then find no such child and log the session as lost.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_program_that_ends_in_the_gap_is_reaped_by_the_new_image() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = StateDir::new();
+    let go = dir.fifo("go");
+    let daemon = dir.connect();
+    let mut shell = Shell::spawn(&daemon);
+    let pid = shell.child.pid();
+    shell.run(&format!("read word < {}; exit 3", go.display()));
+    shell.output.wait_for("exit 3");
+    let id = leave(shell, b"");
+
+    // The new build ends the program in its check of the state, while the daemon waits.
+    let new = dir.0.join("kukka-ptyd-new");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *--resume-check*) echo end > {}; sleep 0.5;; esac\n\
+         exec {PTYD} \"$@\"\n",
+        go.display()
+    );
+    std::fs::write(&new, script).unwrap();
+    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(daemon.sessions().unwrap(), [(id, TAG)]);
+    assert_eq!(daemon.upgrade(&dir.0, &new).unwrap(), Upgrade::Replaced);
+    drop(daemon);
+
+    let daemon = dir.connect();
+    wait_until("the session of the ended program is listed", || {
+        daemon.sessions().unwrap().is_empty()
+    });
+    wait_until("the ended program stays a zombie", || gone(pid));
+    let log = std::fs::read_to_string(dir.0.join("ptyd.log")).unwrap_or_default();
+    assert!(!log.contains("is lost"), "{log}");
+}
+
 /// The daemon already runs that file: it says so and does not exec.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_same_file_is_not_replaced() {
     let dir = StateDir::new();
@@ -911,6 +1066,7 @@ fn the_same_file_is_not_replaced() {
 }
 
 /// Only a daemon that one client holds alone, with no session attached, replaces itself.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_busy_daemon_refuses_to_replace_itself() {
     let dir = StateDir::new();
@@ -934,7 +1090,8 @@ fn a_busy_daemon_refuses_to_replace_itself() {
 }
 
 /// A file that is not a daemon of this version fails the check, and the daemon goes on
-/// with its sessions, which keep their output.
+/// with its sessions, which keep their output: what was read before the failure and what
+/// comes after it.
 #[test]
 fn a_target_that_is_not_a_daemon_is_refused() {
     let dir = StateDir::new();
@@ -944,13 +1101,15 @@ fn a_target_that_is_not_a_daemon_is_refused() {
     let mut shell = Shell::spawn(&daemon);
     let pid = shell.reported_pid();
     shell.run(&format!(
-        "read word < {}; echo kept-$word; echo x > {}",
+        "for i in 1 2; do read word < {}; echo kept-$word; echo x > {}; done",
         go.display(),
         done.display()
     ));
     // The echo of the command line, which a long path can wrap: the shell has it.
     shell.output.wait_for("kept-$word");
     let id = leave(shell, b"");
+    std::fs::write(&go, "before\n").unwrap();
+    assert_eq!(std::fs::read_to_string(&done).unwrap(), "x\n");
     for program in ["/bin/true", "/no/such/daemon"] {
         let error = daemon.upgrade(&dir.0, Path::new(program)).unwrap_err();
         assert!(daemon.is_connected(), "{program}: {error}");
@@ -962,7 +1121,8 @@ fn a_target_that_is_not_a_daemon_is_refused() {
     assert_eq!(std::fs::read_to_string(&done).unwrap(), "x\n");
     let attached = daemon.attach(id).unwrap();
     let mut shell = Shell::of(attached.pty);
-    shell.output.wait_for("kept-after");
+    let text = shell.output.wait_for("kept-after");
+    assert!(text.contains("kept-before"), "{text:?}");
     assert_eq!(shell.reported_pid(), pid);
     assert_eq!(daemon.pid(), daemon_pid);
     daemon.end_sessions().unwrap();
