@@ -1884,7 +1884,7 @@ frontend shows it and starts the new build.
   and its tooltip has all of it, and a narrow window cuts the row at its right edge. The
   row shows and goes with no slide, so a program in a pane gets one size change for the
   show and one for the dismiss (preset `update-notice`). The size of the hotkey window
-  counts the shown rows (`quick::window_frame`). The primary menu has Relaunch to Update
+  does not count the shown rows (`quick::window_frame`), as with the config problem banner. The primary menu has Relaunch to Update
   above Quit while `update_waits()`, also after a dismiss; the menu bar has it in the
   kukka menu.
 - **The relaunch** (`relaunch.rs`): the quit path saves the session with the restart
@@ -1927,8 +1927,9 @@ frontend shows it and starts the new build.
   writes the `VERSION` to the state file `extension-reminder-declined`. A screen lock,
   where GNOME turns the extension off and on, does not hide it.
 
-The presets `restart-update`, `restart-hotkey`, `restart-no-daemon`, `update-notice`, `restart-places`,
-`restart-extension`, `restart-extension-absent` and `restart-extension-off` test it ([Verification](#verification));
+The presets `restart-update`, `restart-hotkey`, `restart-no-daemon`, `update-notice`,
+`restart-places`, `restart-extension`, `restart-extension-absent` and
+`restart-extension-off` test it ([Verification](#verification));
 `docker/install-build.sh` "installs" a newer build in the container. A D-Bus activated
 app in a systemd unit is not in a container: that is a hand check.
 

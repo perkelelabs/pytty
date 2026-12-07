@@ -10,8 +10,9 @@ part of the build.
 
 ## Decision
 
-- Only the new launch after "Relaunch to Update" writes (`KUKKA_RESTARTED`). The old app
-  cannot: its binary has the old files. A launch that does not follow a restart writes
+- Only the new launch after "Relaunch to Update" writes (the restart flag of
+  `session.toml`, `Workspace::restarted`). The old app cannot: its binary has the old
+  files. A launch that does not follow a restart writes
   nothing, as before.
 - It writes only when the extension is installed and its files are not the files in the
   binary, also when the binary has a lower `VERSION`. It writes on a worker thread through
