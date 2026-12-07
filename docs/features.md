@@ -51,6 +51,15 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   button of the last window quits, so they run on); `quit_and_end_programs` quits and ends them all. On
   Linux, also in the Flatpak, the daemon and each program run in systemd scopes of their
   own. Windows ends programs with the app.
+- Relaunch to Update (Linux; the macOS app follows): when a package, the Flatpak or an
+  installer replaces kukka while it runs, each window, the hotkey window too, shows a row
+  with "Relaunch to Update", "Dismiss" and "Do not show again for this version", and the
+  menu has Relaunch to Update while the new build waits. The relaunch quits and starts the
+  new build at once: the windows come back with their places, the programs in the panes
+  keep running (not those of `restore.skip`), and the hotkey window comes back with its
+  programs, on the screen if it was there. On GNOME it also updates an installed kukka
+  GNOME Shell extension, which starts at the next login. Windows has no notice: setup does
+  not replace a running kukka.
 - Command and environment restore (`restore.commands`, on by default): when a pane's
   daemon process is gone (for example after a reboot), kukka restarts panes with their
   saved command (`argv`), working directory, and non-ephemeral environment changes

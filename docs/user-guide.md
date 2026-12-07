@@ -578,7 +578,8 @@ each option that has no effect on your desktop.
   screen, and with Animation "Off" it shows and hides at once.
   Remove takes the extension away again; you can also turn
   it off in GNOME's Extensions app. kukka installs nothing by itself, and the extension
-  does nothing on other desktops. If you build kukka from its source, `just install` also
+  does nothing on other desktops. Relaunch to Update updates an installed extension (see
+  "Relaunch to Update"). If you build kukka from its source, `just install` also
   installs or updates the extension (see [building](building.md)).
 
 To turn the slide off, set Animation to 0: the row shows "Off", and the window shows and
@@ -814,7 +815,8 @@ screen if it was:
   programs. If you cancel the question, nothing closes.
 - A window that you close while other windows stay open does not come back.
 - A window that ends with its last tab or pane (`exit`, Close Tab) does not come back.
-- The hotkey window does not come back: the hotkey opens a new one.
+- The hotkey window does not come back: the hotkey opens a new one. After Relaunch to
+  Update (below) it comes back with its programs.
 - On macOS kukka stays open when you close its last window, so only the windows open when
   you quit come back.
 
@@ -879,6 +881,37 @@ palette) to quit and end everything; to always end programs with the app, set
 `restore.processes = false`. Restarting the computer ends them, and so does logging out
 on macOS. On Linux (the Flatpak included) they survive a logout when your user's systemd
 manager keeps running: run `loginctl enable-linger` once if you want that.
+
+### Relaunch to Update
+
+When a package update, the Flatpak or an installer replaces kukka while it runs (Linux;
+the macOS app follows), each window, the hotkey window too, shows a row: "A new build of
+kukka is installed" or "kukka <version> is installed", with three controls:
+
+- **Relaunch to Update** quits kukka and starts the new build at once. kukka asks first
+  only about the programs that the relaunch ends: the panes of `restore.skip`, and all
+  panes when `restore.processes` is off. Each window comes back with its size and place,
+  also when you set Restored windows to Default size or turned session restore off. The
+  hotkey window comes back with its programs, on the screen if it was there, else at the
+  next press of the hotkey. With the GNOME Shell extension the windows also come back on
+  their workspaces, minimized if they were, in their order.
+- **Dismiss** hides the row in all windows until kukka starts again. The menu item
+  Relaunch to Update stays (in the main menu above Quit, and in the kukka menu of the menu
+  bar).
+- **Do not show again for this version**, then Dismiss: the row does not come again for
+  this version. A newer version shows it again.
+
+The row takes its height from the panes, so a program in a pane gets one size change when
+the row shows and one when it goes.
+
+On GNOME the relaunch also updates the kukka GNOME Shell extension when you installed it,
+also when you turned it off (it stays off). GNOME starts the new extension only at the next
+login, so a second row asks you to log out and log in again; its Dismiss hides it for this
+version of the extension. When the extension is not installed, the row of the update has a
+second line that recommends it, with a button Show that opens its row in the preferences.
+kukka installs the extension only when you click Install there.
+
+On Windows there is no row: setup does not replace a running kukka.
 
 ### Commands and environments that come back
 
