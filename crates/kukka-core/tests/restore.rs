@@ -1024,3 +1024,96 @@ fn restores_pane_restore_command_override_and_expires_with_pid() {
     drop(next);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A shell pane launched with `PANE_ENV=kept` that runs the foreground program `sh -c
+/// 'echo PROGRAM; read x'`, with a `set-restore-command` override; and a new state
+/// directory for it.
+fn pane_with_foreground_program(name: &str) -> (Workspace, PaneId, PathBuf) {
+    use kukka_core::SpawnOptions;
+
+    let dir = std::env::temp_dir().join(format!("kukka-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg = Config::default();
+    cfg.terminal.command = vec!["/bin/sh".into()];
+    let (mut ws, _) = Workspace::new(cfg, Arc::new(|_| {}));
+    let spawn = SpawnOptions {
+        env: vec![("PANE_ENV".into(), "kept".into())],
+        ..SpawnOptions::default()
+    };
+    let window = ws.open_window_with(None, &spawn).unwrap();
+    let pane = ws.focused_pane(window).unwrap();
+    ws.session(pane)
+        .unwrap()
+        .write(b"/bin/sh -c 'echo PROGRAM; read x'\n");
+    let root_pid = ws.session(pane).unwrap().child_pid();
+    let deadline = Instant::now() + TIMEOUT;
+    while !screen(&ws, pane).contains("PROGRAM")
+        || !ws
+            .session(pane)
+            .unwrap()
+            .foreground_process()
+            .is_some_and(|p| p.pid != root_pid)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the foreground program did not start"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let resume = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "echo OVERRIDE; read x".into(),
+    ];
+    assert_eq!(
+        ws.set_pane_restore_command(pane, Some(resume), None),
+        Ok(true)
+    );
+    (ws, pane, dir)
+}
+
+#[test]
+fn a_plain_quit_saves_the_command_for_the_next_launch() {
+    let (ws, _, dir) = pane_with_foreground_program("plain-quit-command");
+
+    ws.save_session(&dir, false).unwrap();
+
+    let saved = std::fs::read_to_string(dir.join("session.toml")).unwrap();
+    assert!(saved.contains("OVERRIDE"), "{saved}");
+    drop(ws);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn quit_and_end_programs_saves_no_program_and_the_next_launch_starts_the_shell() {
+    let (mut ws, _, dir) = pane_with_foreground_program("ended-quit-command");
+
+    ws.end_programs_on_quit();
+    ws.save_session(&dir, false).unwrap();
+    drop(ws);
+
+    let saved = std::fs::read_to_string(dir.join("session.toml")).unwrap();
+    assert!(!saved.contains("PROGRAM"), "{saved}");
+    assert!(!saved.contains("OVERRIDE"), "{saved}");
+    let mut cfg = Config::default();
+    cfg.terminal.command = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "echo SHELL=$PANE_ENV; read y".into(),
+    ];
+    let (mut next, _) = Workspace::new(cfg, Arc::new(|_| {}));
+    let windows = next.restore_session(&dir).unwrap();
+    let pane = next.focused_pane(windows[0]).unwrap();
+    let deadline = Instant::now() + TIMEOUT;
+    while !screen(&next, pane).contains("SHELL=kept") {
+        assert!(
+            Instant::now() < deadline,
+            "the restored pane did not start its shell with its launch environment: {:?}",
+            screen(&next, pane)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(next);
+    let _ = std::fs::remove_dir_all(&dir);
+}

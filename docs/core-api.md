@@ -1133,6 +1133,8 @@ if let Some(program) = Workspace::find_process_daemon() {
   busy pane in the daemon it asks nothing. `quit_and_end_programs`
   (`Action::QuitAndEndPrograms`) quits and ends them all, and asks about every busy pane;
   `end_programs_on_quit()` makes the next quit do that without asking (scripted test runs).
+  That quit also saves no command for the next launch to start again: see "Command and
+  environment restore".
 - `session.daemon_session()` tells whether a pane's program would be left running.
 
 ### Command and environment restore
@@ -1171,6 +1173,10 @@ background checkpoints while running. Frontends need nothing extra.
   launched with a custom command still come back. When a restored foreground command cannot
   start or later exits, the pane falls back to its usual shell (with its saved launch
   environment and directory).
+- **Ended programs stay ended.** After `quit_and_end_programs` (`end_programs_on_quit()`),
+  each pane saves only its launch environment, and its launch command when that is a
+  shell: no foreground command, custom command or `set-restore-command` override. The next
+  launch starts the shells.
 
 ## Inline images
 

@@ -80,8 +80,10 @@ impl Workspace {
     }
 
     /// Make the quit to come end the programs in every pane, whatever `[restore]
-    /// processes` says: what [`Action::QuitAndEndPrograms`] does once it goes ahead. For
-    /// quits that must leave nothing behind without asking (scripted test runs).
+    /// processes` says, and save no command for the next launch to start again (`[restore]
+    /// commands`): the panes come back with their shells. This is what
+    /// [`Action::QuitAndEndPrograms`] does once it goes ahead. For quits that must leave
+    /// nothing behind without asking (scripted test runs).
     ///
     /// [`Action::QuitAndEndPrograms`]: crate::Action::QuitAndEndPrograms
     pub fn end_programs_on_quit(&mut self) {

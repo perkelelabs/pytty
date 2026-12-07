@@ -904,6 +904,9 @@ environment. With **Restore running commands** (`restore.commands`, on by defaul
   (`restore.skip_commands`, such as `rm`, `sudo`, `reboot`, `git`, `cargo`) are not
   restarted automatically; panes explicitly launched with a custom command still come
   back.
+- After **Quit and Stop Programs** nothing comes back that it ended: no foreground
+  program, no custom command and no `set-restore-command` override. The panes come back
+  with their working directories, their launch environments and their shells.
 - Saved commands and environments are stored only in `session.toml` inside kukka's
   private per-user state directory (0700 directory, 0600 file on macOS and Linux), never
   in `config.toml`, and are checkpointed in the background while kukka runs so they

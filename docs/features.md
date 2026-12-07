@@ -57,7 +57,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   `KERN_PROCARGS2`, Windows PEB), so multiple sessions in the same directory keep separate
   environments and configs. Destructive/one-shot foreground commands in
   `restore.skip_commands` are skipped, and exiting a restored foreground program drops
-  back to the pane's usual shell
+  back to the pane's usual shell; after `quit_and_end_programs` the ended programs do not
+  start again
 - Large scrollback with bounded memory (compressed and/or spilled to disk), never unbounded RAM
 
 ## P1: beloved, differentiating
