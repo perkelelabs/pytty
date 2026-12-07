@@ -1000,6 +1000,43 @@ fn the_new_image_waits_for_the_programs() {
     assert_eq!(shell.child.wait().unwrap().code, Some(3));
 }
 
+/// A program that ends while the daemon replaces itself is reaped by the new image, which
+/// ends its session as any other. Its exit status does not go to a thread that the `exec`
+/// ends: the new image would then find no such child and log the session as lost.
+#[test]
+fn a_program_that_ends_in_the_gap_is_reaped_by_the_new_image() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = StateDir::new();
+    let go = dir.fifo("go");
+    let daemon = dir.connect();
+    let mut shell = Shell::spawn(&daemon);
+    let pid = shell.child.pid();
+    shell.run(&format!("read word < {}; exit 3", go.display()));
+    shell.output.wait_for("exit 3");
+    let id = leave(shell, b"");
+
+    // The new build ends the program in its check of the state, while the daemon waits.
+    let new = dir.0.join("kukka-ptyd-new");
+    let script = format!(
+        "#!/bin/sh\ncase \"$*\" in *--resume-check*) echo end > {}; sleep 0.5;; esac\n\
+         exec {PTYD} \"$@\"\n",
+        go.display()
+    );
+    std::fs::write(&new, script).unwrap();
+    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(daemon.sessions().unwrap(), [(id, TAG)]);
+    assert_eq!(daemon.upgrade(&dir.0, &new).unwrap(), Upgrade::Replaced);
+    drop(daemon);
+
+    let daemon = dir.connect();
+    wait_until("the session of the ended program is listed", || {
+        daemon.sessions().unwrap().is_empty()
+    });
+    wait_until("the ended program stays a zombie", || gone(pid));
+    let log = std::fs::read_to_string(dir.0.join("ptyd.log")).unwrap_or_default();
+    assert!(!log.contains("is lost"), "{log}");
+}
+
 /// The daemon already runs that file: it says so and does not exec.
 #[test]
 fn the_same_file_is_not_replaced() {
