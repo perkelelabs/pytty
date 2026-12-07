@@ -2374,6 +2374,11 @@ impl Workspace {
                 self.push(WorkspaceEvent::Quit);
             }
             Action::RelaunchToUpdate => {
+                if !self.updates.files_stay() {
+                    // The notice goes until the new files stay the same.
+                    self.push(WorkspaceEvent::UpdateInstalled);
+                    return;
+                }
                 self.restart.requested = true;
                 self.push(WorkspaceEvent::Quit);
             }

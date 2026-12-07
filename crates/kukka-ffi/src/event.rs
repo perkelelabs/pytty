@@ -95,8 +95,10 @@ pub enum KukkaEventKind {
     /// The folder that the Insert Path list of `pane` asked for is read: call
     /// `kukka_app_insert_path_items` again.
     InsertPathReady,
-    /// A newer build of kukka is installed: call `kukka_app_update_notice` and put its row in
-    /// each terminal window, the hotkey window too. Comes again for each newer build.
+    /// A newer build of kukka is installed, or the notice changed: call
+    /// `kukka_app_update_notice` and show its row in each terminal window, the hotkey window
+    /// too, or hide the row when there is none. Comes again for each newer build, and when
+    /// the installed build is not newer any more (`kukka_app_update_waits` changed).
     UpdateInstalled,
 }
 

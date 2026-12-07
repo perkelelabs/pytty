@@ -145,6 +145,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crate::action::{Action, Platform};
+    use crate::layout::PaneId;
     use crate::update::{InfoSource, Installed};
     use crate::workspace::{Unavailable, WindowFrame, Workspace, WorkspaceEvent};
     use crate::{Config, Notifier};
@@ -219,6 +220,72 @@ mod tests {
         ws.dismiss_update_notice(false);
         assert_eq!(ws.update_notice(), None);
         assert!(ws.update_waits(), "the menu still offers the relaunch");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A workspace that watches the file `kukka` in `dir`, with a window, and with the
+    /// notice of the installed build `version`.
+    fn notice_of(dir: &Path, version: &str) -> (Workspace, PaneId) {
+        std::fs::write(dir.join("kukka"), "a").unwrap();
+        let mut ws = workspace(|_| {});
+        let window = ws.open_window(None).unwrap();
+        let watch = crate::update::Watch {
+            files: vec![dir.join("kukka")],
+            marker: None,
+            info: InfoSource::File(dir.join("build-info")),
+        };
+        ws.watch_installed_build_with("1.2.3", watch, Some(dir.to_owned()));
+        install(dir, version);
+        ws.check_installed_build();
+        assert!(wait_for(&mut ws, &WorkspaceEvent::UpdateInstalled));
+        assert!(ws.update_notice().is_some());
+        let pane = ws.focused_pane(window).unwrap();
+        (ws, pane)
+    }
+
+    /// A package manager installs `version`: new files by a rename.
+    fn install(dir: &Path, version: &str) {
+        replace(
+            &dir.join("build-info"),
+            &format!("version = \"{version}\"\nbuild = \"1\"\n"),
+        );
+        replace(&dir.join("kukka"), version);
+    }
+
+    /// The installed build is not newer any more: the row and the menu item go.
+    #[test]
+    fn the_notice_goes_when_the_installed_build_is_not_newer() {
+        let dir = temp("relaunch-older");
+        let (mut ws, _) = notice_of(&dir, "1.2.4");
+        install(&dir, "1.2.3");
+        ws.check_installed_build();
+        assert!(wait_for(&mut ws, &WorkspaceEvent::UpdateInstalled));
+        assert_eq!(ws.update_notice(), None);
+        assert!(!ws.update_waits());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The files change again after the notice (plan, failure row 11): the relaunch does not
+    /// start a build that is half installed. The notice goes until the files stay the same.
+    #[test]
+    fn the_relaunch_checks_the_files_again() {
+        let dir = temp("relaunch-again");
+        let (mut ws, pane) = notice_of(&dir, "1.2.4");
+        install(&dir, "1.2.5");
+        ws.perform(Action::RelaunchToUpdate, pane).unwrap();
+        let events = ws.poll_events();
+        assert!(!events.contains(&WorkspaceEvent::Quit));
+        assert!(events.contains(&WorkspaceEvent::UpdateInstalled));
+        assert!(!ws.restarting());
+        assert_eq!(ws.update_notice(), None);
+
+        ws.check_installed_build();
+        assert!(wait_for(&mut ws, &WorkspaceEvent::UpdateInstalled));
+        let notice = ws.update_notice().unwrap();
+        assert_eq!(notice.version.as_deref(), Some("1.2.5"));
+        ws.perform(Action::RelaunchToUpdate, pane).unwrap();
+        assert!(ws.poll_events().contains(&WorkspaceEvent::Quit));
+        assert!(ws.restarting());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

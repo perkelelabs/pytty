@@ -363,7 +363,7 @@ first (the `+` key, which needs no Shift on Nordic and German layouts), then `=`
 | `ConfigReloaded { warnings }`, `ConfigFailed(diagnostic)` | Re-read `ws.config()` (font, padding, window options); show problems in a non-modal banner (`ConfigDiagnostic` has line and column); the old config stays on failure. `ConfigReloaded` also comes without a reload when the warnings change (a command that cannot start, see [Problems](#problems)). |
 | `PaneAppearanceChanged { pane }` | A pane's font zoom, profile or badge changed: re-read `pane_font_config(pane)` (re-rasterize if it differs) and `pane_badge(pane)`. Colours update by themselves. |
 | `InsertPathReady { pane }` | The folder that the Insert Path list of the pane asked for is read: call `insert_path_items` again (see [Insert Path](#insert-path)). |
-| `UpdateInstalled` | A newer build of kukka is installed: show the row of `update_notice()` in each terminal window, the hotkey window too (see [Relaunch to Update](#relaunch-to-update)). |
+| `UpdateInstalled` | A newer build of kukka is installed, or the notice changed: show or hide the row of `update_notice()` in each terminal window, the hotkey window too, and update the menu item of `update_waits()` (see [Relaunch to Update](#relaunch-to-update)). |
 | `WithdrawNotifications(ids)` | Remove these desktop notifications (`register_notification`) from the desktop: their pane came into view or closed. An id that the user cleared already must be harmless. |
 
 With `close_on_exit` (default on) a pane whose program exits is closed right after its
@@ -1192,7 +1192,8 @@ ws.check_installed_build();
   development build sees each new build as newer. A build without `build-info` is newer.
   The rule is `update::notice_due`.
 - The result comes as `WorkspaceEvent::UpdateInstalled` from `poll_events`, one time for
-  each newer build. `update_notice()` gives the row: `text`, `version`, and the labels in
+  each newer build, and also when the row or the menu item must go: the installed build is
+  not newer any more. `update_notice()` gives the row: `text`, `version`, and the labels in
   `UpdateNotice::RELAUNCH`, `DISMISS` and `DECLINE` (the check box "Do not show again for
   this version"). The text tells if the programs in the panes keep running.
 - `dismiss_update_notice(never_again)` hides the row in every window for this run. With
@@ -1207,6 +1208,9 @@ the quit path with these differences.
 - It asks (`ConfirmClose`, heading "Relaunch to Update?") only about the programs that the
   restart ends: the panes of `restore.skip`, and every pane without a daemon. The programs
   of the hotkey window stay too.
+- Then it looks at the installed files again. When they changed after the notice (a
+  package manager works now), it does not quit: the row goes (`UpdateInstalled`), and it
+  comes again when the files stay the same for 10 s.
 - `save_on_quit()` writes `restart = true` in `session.toml`, also with `[restore] enabled`
   off, and the hotkey window as the table `hotkey`, with `shown` from
   `set_hotkey_window_shown(shown)`: call it when the hotkey window shows and hides.

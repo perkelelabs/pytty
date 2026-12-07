@@ -329,8 +329,10 @@ typedef enum {
    */
   KUKKA_EVENT_KIND_INSERT_PATH_READY,
   /**
-   * A newer build of kukka is installed: call `kukka_app_update_notice` and put its row in
-   * each terminal window, the hotkey window too. Comes again for each newer build.
+   * A newer build of kukka is installed, or the notice changed: call
+   * `kukka_app_update_notice` and show its row in each terminal window, the hotkey window
+   * too, or hide the row when there is none. Comes again for each newer build, and when
+   * the installed build is not newer any more (`kukka_app_update_waits` changed).
    */
   KUKKA_EVENT_KIND_UPDATE_INSTALLED,
 } KukkaEventKind;

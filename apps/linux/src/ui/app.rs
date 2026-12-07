@@ -1154,9 +1154,9 @@ impl KukkaApplication {
         }
     }
 
-    /// `UpdateInstalled`: each window shows the notice, and the menus get Relaunch to
-    /// Update. On GNOME the notice waits for the check of the extension, so that each row
-    /// shows one time with its height (its second line).
+    /// `UpdateInstalled`: each window shows or hides the notice, and the menus get or lose
+    /// Relaunch to Update. On GNOME the notice waits for the check of the extension, so that
+    /// each row shows one time with its height (its second line).
     fn update_installed(&self) {
         for win in self.kukka_windows() {
             win.update_menus();

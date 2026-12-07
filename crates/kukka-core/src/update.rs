@@ -286,7 +286,10 @@ impl Detector {
         let file = state.iter().zip(&self.start).find_map(|(now, start)| {
             now.filter(|id| start.is_none_or(|start| !id.same_file(start)))
         });
-        Installed::new(running, info, file)
+        Installed {
+            files: state.to_vec(),
+            ..Installed::new(running, info, file)
+        }
     }
 }
 
@@ -298,6 +301,8 @@ pub(crate) struct Installed {
     pub(crate) key: String,
     /// [`notice_due`].
     pub(crate) newer: bool,
+    /// The identities of the watched files when the thread found the build.
+    files: Vec<Option<FileId>>,
 }
 
 impl Installed {
@@ -307,6 +312,7 @@ impl Installed {
             key: declined_key(info.as_ref(), file),
             info,
             newer,
+            files: Vec::new(),
         }
     }
 }
@@ -375,6 +381,8 @@ pub(crate) struct Updates {
     dismissed: Option<String>,
     /// The installed build, when it differs from the running one.
     installed: Option<Installed>,
+    /// The files that the thread watches.
+    watch: Option<Watch>,
     watcher: Option<Watcher>,
 }
 
@@ -392,6 +400,7 @@ impl Updates {
             .as_deref()
             .and_then(|dir| crate::config::read_state_in(dir, DECLINED_STATE));
         self.state_dir = state_dir;
+        self.watch = Some(watch.clone());
         self.watcher = Some(Watcher::start(running.to_owned(), watch, notify));
     }
 
@@ -402,17 +411,42 @@ impl Updates {
         }
     }
 
-    /// Takes what the thread found. Returns true when a notice comes that did not show yet.
+    /// Takes what the thread found. Returns true when the notice or the menu item changes:
+    /// the notice of another build shows, or the notice or the menu item goes (the installed
+    /// build is not newer any more).
     pub(crate) fn take_found(&mut self) -> bool {
         let Some(found) = self.watcher.as_ref().and_then(Watcher::take) else {
             return false;
         };
-        let new = self
-            .installed
-            .as_ref()
-            .is_none_or(|old| old.key != found.key);
+        let before = self.shown();
         self.installed = Some(found);
-        new && self.notice_shows()
+        self.shown() != before
+    }
+
+    /// Whether a newer build waits, and the key of the build whose notice shows.
+    fn shown(&self) -> (bool, Option<String>) {
+        let key = (self.installed.as_ref())
+            .filter(|_| self.notice_shows())
+            .map(|installed| installed.key.clone());
+        (self.waits(), key)
+    }
+
+    /// At "Relaunch to Update": the watched files are still those of the notice. When they
+    /// changed again (a package manager works now), the notice goes until they stay the
+    /// same for [`SETTLE`]; returns false then.
+    pub(crate) fn files_stay(&mut self) -> bool {
+        let stay = match (&self.watch, &self.installed) {
+            (Some(watch), Some(installed)) => watch.state() == installed.files,
+            _ => true,
+        };
+        if !stay {
+            log::info!("the installed build changes now: the relaunch waits for it");
+            self.installed = None;
+            if let Some(watcher) = &self.watcher {
+                watcher.wake(false);
+            }
+        }
+        stay
     }
 
     /// A newer build waits for a relaunch, also after a dismiss.
