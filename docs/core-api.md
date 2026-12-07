@@ -1222,7 +1222,8 @@ the quit path with these differences.
   ignores both keys.
 - The hotkey window comes back with its programs and its screens, but with no
   `WindowOpened`: it waits for the hotkey. `open_hotkey_window()` gives it, with its
-  `WindowOpened`, at the first press; later presses make a new one as before. When it was on
+  `WindowOpened`, at the first press; later presses make a new one as before. Until then
+  `waiting_hotkey_window()` gives its id (a script that activates it opens it). When it was on
   the screen at the restart, `hotkey_was_shown()` is true after the restore: show it as the
   hotkey does. A config without a hotkey (`hotkey.shortcut` empty) cannot show it, so its
   programs become tabs of the first window. A quit before the first press ends its

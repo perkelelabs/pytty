@@ -108,6 +108,13 @@ impl Workspace {
         self.restart.hotkey_waiting.is_some() && self.restart.hotkey_was_shown
     }
 
+    /// The hotkey window of the restart while it waits for the hotkey: the frontend does not
+    /// have it, but events can name it (a bell, `ActivateWindow` from a notification). Show
+    /// it as the hotkey does.
+    pub fn waiting_hotkey_window(&self) -> Option<WindowId> {
+        self.restart.hotkey_waiting
+    }
+
     /// [`Workspace::open_hotkey_window`]: the hotkey window of a restart, now with its
     /// events for the frontend; `None` when there is none.
     pub(super) fn open_waiting_hotkey_window(&mut self) -> Option<WindowId> {
@@ -343,7 +350,10 @@ mod tests {
             .collect();
         assert_eq!(opened, windows);
         assert!(ws.hotkey_was_shown());
+        let before = ws.waiting_hotkey_window();
         let waiting = ws.open_hotkey_window().unwrap();
+        assert_eq!(before, Some(waiting));
+        assert_eq!(ws.waiting_hotkey_window(), None);
         assert!(!windows.contains(&waiting) && waiting != quick);
         assert!(
             ws.poll_events()
