@@ -19,6 +19,8 @@ appstreamcli validate --no-net --explain "$data/dev.kukka.Kukka.metainfo.xml"
 
 cargo build --release -p kukka-linux -p kukka-ptyd
 strip -s "$CARGO_TARGET_DIR/release/kukka-linux" "$CARGO_TARGET_DIR/release/kukka-ptyd"
+# /usr/share/kukka/build-info: a running kukka reads it to find a newer installed build.
+scripts/build-info.sh "$CARGO_TARGET_DIR/release/kukka-linux" "$CARGO_TARGET_DIR/release/build-info"
 
 case "$kind" in
     rpm) cargo generate-rpm -p apps/linux -o "$out/" ;;

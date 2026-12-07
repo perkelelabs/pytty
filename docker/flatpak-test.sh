@@ -10,6 +10,12 @@
 set -euo pipefail
 
 flatpak install -y --noninteractive --reinstall --bundle /src/build/linux/packages/kukka.flatpak >/dev/null
+# The build-info of the deployment names the version of the app. A running kukka reads it
+# on the host through the link `active`, because the sandbox sees only its own deployment.
+info=$(flatpak info --show-location dev.kukka.Kukka)/../active/files/share/kukka/build-info
+cat "$info"
+grep -qx "version = \"$(flatpak run dev.kukka.Kukka --version 2>/dev/null | cut -d' ' -f2)\"" "$info" \
+    || { echo "flatpak: $info does not name the version of kukka" >&2; exit 1; }
 export KUKKA_FLATPAK=1
 # One session bus for all launches, as in a desktop session: its Flatpak session helper runs
 # what the app starts on the host (the host agent, the pty daemon) and outlives each launch.

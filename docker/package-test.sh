@@ -21,5 +21,11 @@ case "$kind" in
         ;;
 esac
 command -v kukka
+# The build-info of the package names the version of the installed binary.
+info=/usr/share/kukka/build-info
+cat "$info"
+grep -qx "version = \"$(kukka --version | cut -d' ' -f2)\"" "$info" \
+    || { echo "$info does not name the version of kukka" >&2; exit 1; }
+grep -qx 'build = "[0-9a-f]\{8\}"' "$info" || { echo "$info has no build key" >&2; exit 1; }
 KUKKA_APP=/usr/bin/kukka KUKKA_DEBUG_SCRIPT=$'type echo installed from the '"$kind"$' package\\n\nexpect from the' \
     /src/docker/screenshot.sh "/src/build/linux/package-$kind.png"

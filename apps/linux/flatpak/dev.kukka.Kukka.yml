@@ -86,6 +86,9 @@ modules:
     build-commands:
       - cargo --offline build --release -p kukka-linux
       - install -Dm755 target/release/kukka-linux /app/bin/kukka
+      # A running kukka reads the build-info of the installed build to find a newer one
+      # (docs/building.md#version)
+      - scripts/build-info.sh /app/bin/kukka /app/share/kukka/build-info
       # The host agent runs outside the sandbox against the host's libc: link it statically
       # with musl (Ptyxis reaches the same with libc-compat). rust-stable ships no musl std,
       # so the matching official rust-std archive (below) is its sysroot, for this crate only.
