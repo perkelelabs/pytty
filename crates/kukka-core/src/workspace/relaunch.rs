@@ -307,7 +307,7 @@ mod tests {
     /// As the thread does when it finds a newer build.
     fn newer_build_waits(ws: &mut Workspace) {
         let installed = Installed::new("1.2.3", None, None);
-        ws.updates.set_installed("1.2.3", installed);
+        ws.updates.set_installed(installed);
         assert!(ws.update_waits());
     }
 

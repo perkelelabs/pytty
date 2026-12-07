@@ -371,8 +371,6 @@ impl UpdateNotice {
 /// The state of the workspace about installed builds.
 #[derive(Default)]
 pub(crate) struct Updates {
-    /// The version text of the running build, from the frontend.
-    running: String,
     /// Where `update-declined` is.
     state_dir: Option<PathBuf>,
     /// The key that the user declined (in the state file).
@@ -395,7 +393,6 @@ impl Updates {
         state_dir: Option<PathBuf>,
         notify: impl Fn() + Send + 'static,
     ) {
-        self.running = running.to_owned();
         self.declined = state_dir
             .as_deref()
             .and_then(|dir| crate::config::read_state_in(dir, DECLINED_STATE));
@@ -486,8 +483,7 @@ impl Updates {
     }
 
     #[cfg(test)]
-    pub(crate) fn set_installed(&mut self, running: &str, installed: Installed) {
-        self.running = running.to_owned();
+    pub(crate) fn set_installed(&mut self, installed: Installed) {
         self.installed = Some(installed);
     }
 
@@ -812,14 +808,14 @@ mod tests {
         let dir = temp("declined");
         let mut updates = Updates::default();
         updates.set_state_dir(dir.clone());
-        updates.set_installed("1.2.3", installed("1.2.4", "1"));
+        updates.set_installed(installed("1.2.4", "1"));
         assert!(updates.notice(true).is_some());
         updates.dismiss(false);
         assert_eq!(updates.notice(true), None, "a dismiss hides it for the run");
         assert!(updates.waits(), "the build still waits for a relaunch");
         assert_eq!(crate::config::read_state_in(&dir, DECLINED_STATE), None);
         // One more build: the row shows again.
-        updates.set_installed("1.2.3", installed("1.2.5", "2"));
+        updates.set_installed(installed("1.2.5", "2"));
         assert!(updates.notice(true).is_some());
         updates.dismiss(true);
         assert_eq!(
@@ -829,9 +825,9 @@ mod tests {
         // The next run reads the declined key: no notice for that build, one for the next.
         let mut next = Updates::default();
         next.set_state_dir(dir.clone());
-        next.set_installed("1.2.3", installed("1.2.5", "3"));
+        next.set_installed(installed("1.2.5", "3"));
         assert_eq!(next.notice(true), None);
-        next.set_installed("1.2.3", installed("1.2.6", "4"));
+        next.set_installed(installed("1.2.6", "4"));
         assert!(
             next.notice(true).is_some(),
             "a declined key does not hide the next build"
@@ -842,7 +838,7 @@ mod tests {
     #[test]
     fn a_build_that_is_not_newer_gives_no_notice() {
         let mut updates = Updates::default();
-        updates.set_installed("1.2.3", installed("1.2.3", "1"));
+        updates.set_installed(installed("1.2.3", "1"));
         assert_eq!(updates.notice(true), None);
         assert!(!updates.waits());
     }
@@ -850,7 +846,7 @@ mod tests {
     #[test]
     fn without_a_state_directory_the_check_box_is_a_plain_dismiss() {
         let mut updates = Updates::default();
-        updates.set_installed("1.2.3", installed("1.2.4", "1"));
+        updates.set_installed(installed("1.2.4", "1"));
         updates.dismiss(true);
         assert_eq!(updates.notice(true), None);
         assert_eq!(updates.declined, None);
