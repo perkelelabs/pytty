@@ -115,6 +115,20 @@ enum Cmd {
         pane: PaneArg,
         badge: Option<String>,
     },
+    /// Override the command saved for restoring a pane after its process ends (none: clear)
+    SetRestoreCommand {
+        #[command(flatten)]
+        pane: PaneArg,
+        /// Only apply the override while this process id is active in the pane
+        #[arg(long)]
+        pid: Option<u32>,
+        /// Clear any restore command override on the pane
+        #[arg(long, conflicts_with_all = ["command", "pid"])]
+        clear: bool,
+        /// Program and arguments to run on restore instead of the detected command (after `--`)
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
     /// Print a pane's text
     GetText {
         #[command(flatten)]
@@ -371,6 +385,30 @@ fn execute(cmd: Cmd) -> Result<(), ClientError> {
             pane: pane.pane,
             badge,
         },
+        Cmd::SetRestoreCommand {
+            pane,
+            pid,
+            clear,
+            command,
+        } => {
+            if clear || (command.is_empty() && pid.is_none()) {
+                Command::SetRestoreCommand {
+                    pane: pane.pane,
+                    command: None,
+                    pid: None,
+                }
+            } else if command.is_empty() {
+                return Err(ClientError::Failed(
+                    "set-restore-command with --pid requires `-- <command...>`".into(),
+                ));
+            } else {
+                Command::SetRestoreCommand {
+                    pane: pane.pane,
+                    command: Some(command),
+                    pid,
+                }
+            }
+        }
         Cmd::GetText { pane, scrollback } => {
             let value = Client::connect()?.call(Command::GetText {
                 pane: pane.pane,

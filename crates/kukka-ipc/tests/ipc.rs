@@ -85,6 +85,43 @@ fn drives_the_workspace() {
             badge: Some("PROD".into()),
         })
         .unwrap();
+        c.call(Command::SetRestoreCommand {
+            pane: Some(second),
+            command: Some(vec!["nvim".into(), "-S".into(), "session.vim".into()]),
+            pid: Some(4242),
+        })
+        .unwrap();
+        // Rejects empty program name, NUL bytes, and pid 0.
+        assert!(matches!(
+            c.call(Command::SetRestoreCommand {
+                pane: Some(second),
+                command: Some(vec!["".into()]),
+                pid: None,
+            }),
+            Err(ClientError::Failed(_))
+        ));
+        assert!(matches!(
+            c.call(Command::SetRestoreCommand {
+                pane: Some(second),
+                command: Some(vec!["nvim".into(), "bad\0arg".into()]),
+                pid: None,
+            }),
+            Err(ClientError::Failed(_))
+        ));
+        assert!(matches!(
+            c.call(Command::SetRestoreCommand {
+                pane: Some(second),
+                command: Some(vec!["nvim".into()]),
+                pid: Some(0),
+            }),
+            Err(ClientError::Failed(_))
+        ));
+        c.call(Command::SetRestoreCommand {
+            pane: Some(second),
+            command: None,
+            pid: None,
+        })
+        .unwrap();
         c.call(Command::SetTitle {
             pane: Some(second),
             title: Some("scripted".into()),

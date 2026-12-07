@@ -49,6 +49,13 @@ pub(super) struct RestoredCommand {
     pub(super) env_remove: Vec<String>,
 }
 
+/// Explicit restore command registered for a pane via scripting/IPC (`set-restore-command`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct RestoreCommandOverride {
+    pub(super) command: Vec<String>,
+    pub(super) owner_pid: Option<u32>,
+}
+
 /// Static pane launch metadata copied on the UI thread for saving or checkpointing.
 #[derive(Clone, Debug, Default)]
 struct PaneCommandMeta {
@@ -58,6 +65,7 @@ struct PaneCommandMeta {
     launch_env: BTreeMap<String, String>,
     launch_env_remove: Vec<String>,
     restored_foreground: Option<RestoredCommand>,
+    restore_override: Option<RestoreCommandOverride>,
     adopted: bool,
 }
 
@@ -70,6 +78,8 @@ struct SavedCommand {
     env_remove: Vec<String>,
     foreground: bool,
     foreground_root: bool,
+    command_override: bool,
+    command_override_pid: Option<u32>,
     launch_command: Vec<String>,
     launch_env: BTreeMap<String, String>,
     launch_env_remove: Vec<String>,
@@ -397,9 +407,28 @@ fn resolve_checkpoint_job(
                 deadline,
             );
             // If an agent RPC timed out or failed transiently, preserve the last known
-            // command for this pane rather than erasing it from session.toml.
+            // command (or its captured env when an explicit override is active) rather
+            // than erasing it from session.toml.
             if query_failed && let Some(prev) = last_pane_cmds.get(&entry.pane) {
-                cmd = prev.clone();
+                if cmd.command_override {
+                    if cmd.env.is_empty()
+                        && cmd.env_remove.is_empty()
+                        && prev.command_override_pid == cmd.command_override_pid
+                    {
+                        cmd.env.clone_from(&prev.env);
+                        cmd.env_remove.clone_from(&prev.env_remove);
+                        if cmd.exe.is_none()
+                            && !cmd.command.first().is_some_and(|p| p.contains(['/', '\\']))
+                            && prev.command.first().map(|s| command_basename(s))
+                                == cmd.command.first().map(|s| command_basename(s))
+                        {
+                            cmd.exe.clone_from(&prev.exe);
+                        }
+                    }
+                    last_pane_cmds.insert(entry.pane, cmd.clone());
+                } else {
+                    cmd = prev.clone();
+                }
             } else if restore_commands {
                 last_pane_cmds.insert(entry.pane, cmd.clone());
             } else {
@@ -607,7 +636,14 @@ pub struct SavedPane {
     /// opposed to a foreground child still running under a root shell.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub foreground_root: bool,
-    /// The pane's own explicit root command when `foreground` is true.
+    /// True when `command` came from an explicit per-pane override (`set-restore-command`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub command_override: bool,
+    /// Process id the override is bound to (preserved across daemon re-attach so exiting the
+    /// process expires the override automatically).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command_override_pid: Option<u32>,
+    /// The pane's own explicit root command when `foreground` or `command_override` is true.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launch_command: Vec<String>,
     /// The pane's own explicit root environment when `foreground` is true.
@@ -669,6 +705,57 @@ pub fn default_state_dir() -> Option<PathBuf> {
 }
 
 impl Workspace {
+    /// Override the command saved for restoring `pane` when its process is gone at the next
+    /// launch (for stateful programs whose resume command differs from their initial argv).
+    /// Passing `None` or an empty list clears the override. When `pid` is given, the override
+    /// applies only while that process is still the pane's live root or foreground process.
+    /// Returns `Ok(true)` when `pane` exists, `Ok(false)` when it does not, or `Err` when
+    /// `command` or `pid` is invalid.
+    pub fn set_pane_restore_command(
+        &mut self,
+        pane: PaneId,
+        command: Option<Vec<String>>,
+        pid: Option<u32>,
+    ) -> std::result::Result<bool, &'static str> {
+        let command = match command {
+            None => None,
+            Some(cmd) if cmd.is_empty() => None,
+            Some(cmd) => {
+                if cmd[0].is_empty() {
+                    return Err("restore command program must not be empty");
+                }
+                if cmd.iter().any(|arg| arg.contains('\0')) {
+                    return Err("restore command arguments must not contain NUL");
+                }
+                Some(cmd)
+            }
+        };
+        if command.is_some() && pid == Some(0) {
+            return Err("pid must be nonzero");
+        }
+        let Some(state) = self.panes.get_mut(&pane) else {
+            return Ok(false);
+        };
+        let next = command.map(|command| RestoreCommandOverride {
+            command,
+            owner_pid: pid,
+        });
+        if state.restore_override != next {
+            state.restore_override = next;
+            self.mark_checkpoint_dirty();
+        }
+        Ok(true)
+    }
+
+    /// The explicit restore command override set on `pane`, with its optional owning pid.
+    pub fn pane_restore_command(&self, pane: PaneId) -> Option<(&[String], Option<u32>)> {
+        self.panes
+            .get(&pane)?
+            .restore_override
+            .as_ref()
+            .map(|ov| (ov.command.as_slice(), ov.owner_pid))
+    }
+
     /// Tell the workspace which window is the hotkey (quick terminal) window. It is not
     /// saved with the session: the hotkey opens a new one.
     pub fn set_hotkey_window(&mut self, window: WindowId) {
@@ -758,6 +845,7 @@ impl Workspace {
             launch_env: pane.launch_env.iter().cloned().collect(),
             launch_env_remove: pane.launch_env_remove.clone(),
             restored_foreground: pane.restored_foreground.clone(),
+            restore_override: pane.restore_override.clone(),
             adopted: pane.adopted,
         }
     }
@@ -1322,6 +1410,15 @@ impl Workspace {
                                     env_remove: saved.env_remove.clone(),
                                 });
                             }
+                        } else if saved.command_override {
+                            state.launch_command = (!saved.launch_command.is_empty())
+                                .then_some(saved.launch_command.clone());
+                            state.launch_env = saved
+                                .launch_env
+                                .iter()
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect();
+                            state.launch_env_remove.clone_from(&saved.launch_env_remove);
                         } else {
                             state.launch_command =
                                 (!saved.command.is_empty()).then_some(saved.command.clone());
@@ -1331,6 +1428,12 @@ impl Workspace {
                                 .map(|(k, v)| (k.clone(), v.clone()))
                                 .collect();
                             state.launch_env_remove.clone_from(&saved.env_remove);
+                        }
+                        if saved.command_override && !saved.command.is_empty() {
+                            state.restore_override = Some(RestoreCommandOverride {
+                                command: saved.command.clone(),
+                                owner_pid: saved.command_override_pid,
+                            });
                         }
                     }
                     if saved.foreground && saved.foreground_root && !saved.command.is_empty() {
@@ -1627,6 +1730,8 @@ fn saved_pane_from_prepared(
         env_remove: ready.cmd.env_remove,
         foreground: ready.cmd.foreground,
         foreground_root: ready.cmd.foreground_root,
+        command_override: ready.cmd.command_override,
+        command_override_pid: ready.cmd.command_override_pid,
         launch_command: ready.cmd.launch_command,
         launch_env: ready.cmd.launch_env,
         launch_env_remove: ready.cmd.launch_env_remove,
@@ -1844,12 +1949,72 @@ fn decide_saved_command(
     skip_commands: &[String],
     meta: &PaneCommandMeta,
     live_fg_is_child: bool,
+    override_active: bool,
     live_process: Option<ProcessCommand>,
 ) -> SavedCommand {
     if !restore_commands {
         return SavedCommand::default();
     }
     let root_is_shell = root_process_is_shell(meta);
+
+    // 0. Explicit per-pane restore command override (`set-restore-command`), when still
+    // active for the current process.
+    if override_active
+        && let Some(ov) = &meta.restore_override
+        && !ov.command.is_empty()
+        && !is_skipped_command(&ov.command[0], skip_commands)
+    {
+        let (env, env_remove) = if let Some(ref live) = live_process {
+            clean_captured_env(
+                &live.env,
+                &live.env_remove,
+                meta,
+                root_is_shell && !live_fg_is_child,
+            )
+        } else if let Some(restored) = &meta.restored_foreground {
+            (restored.env.clone(), restored.env_remove.clone())
+        } else {
+            (meta.launch_env.clone(), meta.launch_env_remove.clone())
+        };
+        let explicit_path = ov.command[0].contains(['/', '\\']);
+        let exe = if explicit_path {
+            None
+        } else {
+            live_process
+                .as_ref()
+                .filter(|live| {
+                    live.argv.first().is_some_and(|first| {
+                        command_basename(first) == command_basename(&ov.command[0])
+                    })
+                })
+                .and_then(|live| live.exe.clone())
+                .or_else(|| {
+                    meta.restored_foreground
+                        .as_ref()
+                        .filter(|r| {
+                            r.command.first().is_some_and(|first| {
+                                command_basename(first) == command_basename(&ov.command[0])
+                            })
+                        })
+                        .and_then(|r| r.exe.clone())
+                })
+        };
+        let foreground = root_is_shell || meta.restored_foreground.is_some();
+        let foreground_root = meta.restored_foreground.is_some();
+        return SavedCommand {
+            command: ov.command.clone(),
+            exe,
+            env,
+            env_remove,
+            foreground,
+            foreground_root,
+            command_override: true,
+            command_override_pid: ov.owner_pid,
+            launch_command: meta.launch_command.clone().unwrap_or_default(),
+            launch_env: meta.launch_env.clone(),
+            launch_env_remove: meta.launch_env_remove.clone(),
+        };
+    }
 
     // 1. Interactive shell running a foreground child process.
     if root_is_shell
@@ -1869,6 +2034,7 @@ fn decide_saved_command(
             launch_command: meta.launch_command.clone().unwrap_or_default(),
             launch_env: meta.launch_env.clone(),
             launch_env_remove: meta.launch_env_remove.clone(),
+            ..SavedCommand::default()
         };
     }
 
@@ -1889,6 +2055,7 @@ fn decide_saved_command(
                 launch_command: meta.launch_command.clone().unwrap_or_default(),
                 launch_env: meta.launch_env.clone(),
                 launch_env_remove: meta.launch_env_remove.clone(),
+                ..SavedCommand::default()
             };
         }
         return SavedCommand {
@@ -1901,6 +2068,7 @@ fn decide_saved_command(
             launch_command: meta.launch_command.clone().unwrap_or_default(),
             launch_env: meta.launch_env.clone(),
             launch_env_remove: meta.launch_env_remove.clone(),
+            ..SavedCommand::default()
         };
     }
 
@@ -1964,6 +2132,7 @@ fn decide_saved_command(
                 launch_command: Vec::new(),
                 launch_env: meta.launch_env.clone(),
                 launch_env_remove: meta.launch_env_remove.clone(),
+                ..SavedCommand::default()
             };
         }
         if meta.adopted && meta.launch_env.is_empty() && meta.launch_env_remove.is_empty() {
@@ -2014,15 +2183,27 @@ fn capture_live_pane(
     } else {
         None
     };
-    let query_failed = restore_commands && target_pid.is_some() && live_process.is_none();
+    let override_active = meta
+        .restore_override
+        .as_ref()
+        .is_some_and(|ov| match ov.owner_pid {
+            None => true,
+            Some(pid) => {
+                session.exit_status().is_none()
+                    && (child_pid == pid || fg.as_ref().is_some_and(|p| p.pid == pid))
+            }
+        });
 
+    let live_missing = live_process.is_none();
     let cmd = decide_saved_command(
         restore_commands,
         skip_commands,
         meta,
         fg_is_child,
+        override_active,
         live_process,
     );
+    let query_failed = restore_commands && target_pid.is_some() && live_missing;
 
     // Prefer the foreground child's directory when saving a foreground command; otherwise
     // prefer OSC 7 local CWD, then the process's OS cwd, then the cached CWD.
@@ -2332,7 +2513,7 @@ mod tests {
             env: vec![("CLAUDE_CONFIG_DIR".into(), "/home/u/.claude-work".into())],
             env_remove: vec!["OLD_FLAG".into()],
         };
-        let saved = decide_saved_command(true, &skip, &shell_meta, true, Some(claude));
+        let saved = decide_saved_command(true, &skip, &shell_meta, true, false, Some(claude));
         assert!(saved.foreground);
         assert!(!saved.foreground_root);
         assert_eq!(saved.command, vec!["claude", "--resume", "sess-1"]);
@@ -2367,7 +2548,7 @@ mod tests {
             ],
             env_remove: vec![],
         };
-        let saved = decide_saved_command(true, &skip, &root_resumed, false, Some(live_root));
+        let saved = decide_saved_command(true, &skip, &root_resumed, false, false, Some(live_root));
         assert!(saved.foreground);
         assert!(saved.foreground_root);
         assert_eq!(
@@ -2389,7 +2570,7 @@ mod tests {
             env: vec![],
             env_remove: vec![],
         };
-        let saved = decide_saved_command(true, &skip, &env_shell_meta, true, Some(rm));
+        let saved = decide_saved_command(true, &skip, &env_shell_meta, true, false, Some(rm));
         assert!(saved.command.is_empty());
         assert!(!saved.foreground);
         assert_eq!(
@@ -2404,7 +2585,7 @@ mod tests {
             env: vec![("ZDOTDIR".into(), "/tmp/kukka-si".into())],
             env_remove: vec![],
         };
-        let saved = decide_saved_command(true, &skip, &shell_meta, false, Some(zsh));
+        let saved = decide_saved_command(true, &skip, &shell_meta, false, false, Some(zsh));
         assert_eq!(saved, SavedCommand::default());
 
         // `restore.commands = false` saves nothing.
@@ -2412,8 +2593,135 @@ mod tests {
             argv: vec!["nvim".into(), "README.md".into()],
             ..ProcessCommand::default()
         };
-        let saved = decide_saved_command(false, &skip, &shell_meta, true, Some(nvim));
+        let saved = decide_saved_command(false, &skip, &shell_meta, true, false, Some(nvim));
         assert_eq!(saved, SavedCommand::default());
+    }
+
+    #[test]
+    fn decide_saved_command_applies_active_override_and_preserves_env() {
+        let skip = crate::config::default_skip_commands();
+        let meta = PaneCommandMeta {
+            restore_override: Some(RestoreCommandOverride {
+                command: vec![
+                    "agy".into(),
+                    "--dangerously-skip-permissions".into(),
+                    "--resume".into(),
+                    "1a701133".into(),
+                ],
+                owner_pid: Some(4242),
+            }),
+            ..PaneCommandMeta::default()
+        };
+
+        // Active override replaces the OS cmdline while keeping live env and matching exe.
+        let live = ProcessCommand {
+            argv: vec!["agy".into(), "--dangerously-skip-permissions".into()],
+            exe: Some(PathBuf::from("/home/u/.local/bin/agy")),
+            env: vec![("AWS_PROFILE".into(), "dev".into())],
+            env_remove: vec!["OLD".into()],
+        };
+        let saved = decide_saved_command(true, &skip, &meta, true, true, Some(live.clone()));
+        assert!(saved.foreground);
+        assert!(!saved.foreground_root);
+        assert!(saved.command_override);
+        assert_eq!(saved.command_override_pid, Some(4242));
+        assert_eq!(
+            saved.command,
+            vec![
+                "agy",
+                "--dangerously-skip-permissions",
+                "--resume",
+                "1a701133"
+            ]
+        );
+        assert_eq!(
+            saved.exe.as_deref(),
+            Some(Path::new("/home/u/.local/bin/agy"))
+        );
+        assert_eq!(
+            saved.env.get("AWS_PROFILE").map(String::as_str),
+            Some("dev")
+        );
+        assert_eq!(saved.env_remove, vec!["OLD"]);
+
+        // Override still works when live_process query is unavailable (e.g. older ptyd).
+        let saved_offline = decide_saved_command(true, &skip, &meta, true, true, None);
+        assert!(saved_offline.command_override);
+        assert_eq!(
+            saved_offline.command,
+            vec![
+                "agy",
+                "--dangerously-skip-permissions",
+                "--resume",
+                "1a701133"
+            ]
+        );
+        assert!(saved_offline.exe.is_none());
+
+        // Override with an explicit path does not borrow a different live exe path.
+        let explicit_exe = PaneCommandMeta {
+            restore_override: Some(RestoreCommandOverride {
+                command: vec!["/opt/custom/agy".into(), "--resume".into(), "id".into()],
+                owner_pid: Some(4242),
+            }),
+            ..PaneCommandMeta::default()
+        };
+        let saved_explicit =
+            decide_saved_command(true, &skip, &explicit_exe, true, true, Some(live.clone()));
+        assert_eq!(
+            saved_explicit.command,
+            vec!["/opt/custom/agy", "--resume", "id"]
+        );
+        assert!(saved_explicit.exe.is_none());
+
+        // Override naming a different executable does not inherit an unrelated exe path.
+        let diff_exe = PaneCommandMeta {
+            restore_override: Some(RestoreCommandOverride {
+                command: vec!["nvim".into(), "-S".into(), "sess.vim".into()],
+                owner_pid: None,
+            }),
+            ..PaneCommandMeta::default()
+        };
+        let saved_diff =
+            decide_saved_command(true, &skip, &diff_exe, true, true, Some(live.clone()));
+        assert_eq!(saved_diff.command, vec!["nvim", "-S", "sess.vim"]);
+        assert!(saved_diff.exe.is_none());
+
+        // Inactive override (owning pid exited) falls back to normal shell detection.
+        let zsh = ProcessCommand {
+            argv: vec!["-zsh".into()],
+            exe: Some(PathBuf::from("/usr/bin/zsh")),
+            env: vec![],
+            env_remove: vec![],
+        };
+        let saved_inactive = decide_saved_command(true, &skip, &meta, false, false, Some(zsh));
+        assert_eq!(saved_inactive, SavedCommand::default());
+
+        // Override on a restored foreground root keeps foreground_root = true.
+        let mut root_meta = meta.clone();
+        root_meta.restored_foreground = Some(RestoredCommand {
+            command: vec!["agy".into(), "--resume".into(), "old".into()],
+            exe: Some(PathBuf::from("/home/u/.local/bin/agy")),
+            env: BTreeMap::from([("FOO".into(), "bar".into())]),
+            env_remove: vec![],
+        });
+        let saved_root = decide_saved_command(true, &skip, &root_meta, false, true, None);
+        assert!(saved_root.foreground);
+        assert!(saved_root.foreground_root);
+        assert!(saved_root.command_override);
+        assert_eq!(saved_root.env.get("FOO").map(String::as_str), Some("bar"));
+        assert_eq!(
+            saved_root.exe.as_deref(),
+            Some(Path::new("/home/u/.local/bin/agy"))
+        );
+
+        // Respects skip_commands and restore.commands = false.
+        let skip_agy = vec!["agy".into()];
+        let saved_skipped =
+            decide_saved_command(true, &skip_agy, &meta, true, true, Some(live.clone()));
+        assert!(saved_skipped.command.is_empty());
+        let saved_disabled = decide_saved_command(false, &skip, &meta, true, true, Some(live));
+        assert_eq!(saved_disabled, SavedCommand::default());
     }
 
     #[test]

@@ -1155,6 +1155,14 @@ background checkpoints while running. Frontends need nothing extra.
   `XDG_RUNTIME_DIR`, `KUKKA_*`, `SHLVL`, `PWD`, etc.) are omitted so restored panes inherit
   fresh desktop session sockets while keeping per-pane variables like `CLAUDE_CONFIG_DIR`,
   `XDG_CONFIG_HOME`, `HOME`, `PATH`, and `VIRTUAL_ENV`.
+- **Explicit restore overrides.** Stateful programs (or external hooks) whose resume
+  command differs from their initial `argv` can call `Workspace::set_pane_restore_command`
+  (IPC `set-restore-command` / CLI `kukka set-restore-command [--pid PID] -- <argv...>`)
+  to override the saved `command` for a pane while keeping its captured `cwd` and
+  environment diff. When `pid` is given, the override applies only while that process is
+  still the pane's live root or foreground process (and is preserved across `kukka-ptyd`
+  re-attaches until the process ends; after a fresh respawn, the stale pre-reboot override
+  is dropped because the respawned process already carries the saved `argv`).
 - **Background live checkpoints.** Live checkpointing snapshots layout metadata and clones
   each pane's `Arc<Session>` on the UI thread, then queries live processes off the UI thread
   on the `session-checkpoint` worker with a 500 ms deadline.

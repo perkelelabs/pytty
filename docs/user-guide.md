@@ -886,6 +886,10 @@ environment. With **Restore running commands** (`restore.commands`, on by defaul
   directory with its non-ephemeral environment changes intact, so separate sessions in
   the same directory keep their own configuration variables. When the restored foreground
   program ends, the pane starts its usual shell.
+- Stateful programs or hooks whose resume arguments differ from their initial command line
+  can also override a pane's saved command with `kukka set-restore-command [--pid PID] --
+  <command...>` (keeping the pane's working directory and environment diff intact; scoped to
+  that process when `--pid` is given).
 - Ephemeral boot and desktop variables (`WAYLAND_DISPLAY`, `DISPLAY`,
   `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `XDG_RUNTIME_DIR`, `KUKKA_*`, `SHLVL`,
   `PWD`, etc.) are never saved, so restored programs pick up the new desktop session.

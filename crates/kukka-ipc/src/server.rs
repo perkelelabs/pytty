@@ -286,6 +286,12 @@ fn execute(
             ws.set_pane_badge(target, badge);
             Ok(Value::Null)
         }
+        Command::SetRestoreCommand { pane, command, pid } => {
+            let target = target(ws, pane)?;
+            ws.set_pane_restore_command(target, command, pid)
+                .map_err(str::to_owned)?;
+            Ok(Value::Null)
+        }
         Command::GetText { pane, scrollback } => {
             let target = target(ws, pane)?;
             let text = ws

@@ -317,6 +317,7 @@ impl Workspace {
                 launch_env: Vec::new(),
                 launch_env_remove: Vec::new(),
                 restored_foreground: None,
+                restore_override: None,
                 adopted: false,
             },
         );

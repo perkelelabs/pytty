@@ -14,6 +14,7 @@ kukka send-text 'make test\n'               # typed into this pane (or the focus
 kukka send-text --paste < notes.txt         # pasted (bracketed), from stdin
 kukka set-title "deploy"                    # this pane's tab; no argument resets it
 kukka set-badge PROD                        # big translucent label; no argument removes it
+kukka set-restore-command --pid $PPID -- nvim -S sess.vim  # override saved restore command (--clear resets)
 kukka get-text --scrollback > log.txt
 kukka set-config theme.dark dracula         # edits config.toml, keeping your comments
 kukka set-config font.size --reset
@@ -116,6 +117,7 @@ numbers `list` returns; a missing `pane` means the focused pane of the focused w
 | `focus` | `pane?` | `null`; selects the tab and raises the window |
 | `set-title` | `pane?`, `title` (`null` follows the terminal title) | `null` |
 | `set-badge` | `pane?`, `badge` (`null` removes it, showing the profile's badge if any) | `null` |
+| `set-restore-command` | `pane?`, `command?` (`null` or `[]` clears), `pid?` (optional owning process id; expires when that process leaves the pane) | `null` |
 | `get-text` | `pane?`, `scrollback?` | `{text}` |
 | `get-config` | `key?` | `{key, value, default, title, help}`, or a list of them |
 | `set-config` | `key`, `value` (JSON; `null` resets) | `null`; see [config.md](config.md) |

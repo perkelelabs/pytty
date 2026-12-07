@@ -890,3 +890,137 @@ fn restores_foreground_child_with_its_env_and_falls_back_to_shell_on_exit() {
     drop(next);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn restores_pane_restore_command_override_and_expires_with_pid() {
+    let dir = std::env::temp_dir().join(format!(
+        "kukka-restore-override-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.terminal.command = vec!["/bin/sh".into()];
+    let (mut ws, _) = Workspace::new(cfg, Arc::new(|_| {}));
+    let window = ws.open_window(None).unwrap();
+    let pane = ws.focused_pane(window).unwrap();
+
+    let wait_text = |ws: &Workspace, pane: PaneId, needle: &str| {
+        let deadline = Instant::now() + TIMEOUT;
+        while !screen(ws, pane).contains(needle) {
+            assert!(
+                Instant::now() < deadline,
+                "pane did not print {needle:?}: {:?}",
+                screen(ws, pane)
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+
+    // Start a foreground child inside the shell with a custom env var.
+    ws.session(pane)
+        .unwrap()
+        .write(b"MY_OVERRIDE_ENV=keep-me /bin/sh -c 'echo ORIG; read x'\n");
+    wait_text(&ws, pane, "ORIG");
+    let root_pid = ws.session(pane).unwrap().child_pid();
+    let deadline = Instant::now() + TIMEOUT;
+    let fg_pid = loop {
+        if let Some(p) = ws
+            .session(pane)
+            .unwrap()
+            .foreground_process()
+            .filter(|p| p.pid != root_pid)
+        {
+            break p.pid;
+        }
+        assert!(Instant::now() < deadline, "foreground child did not appear");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    // Register an override bound to a non-matching PID first: it must NOT apply.
+    assert_eq!(
+        ws.set_pane_restore_command(
+            pane,
+            Some(vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "echo WRONG; read x".into()
+            ]),
+            Some(fg_pid.wrapping_add(99_999)),
+        ),
+        Ok(true)
+    );
+    ws.save_session(&dir, false).unwrap();
+    let saved_wrong = std::fs::read_to_string(dir.join("session.toml")).unwrap();
+    assert!(!saved_wrong.contains("WRONG"), "{saved_wrong}");
+
+    // Register an override bound to the live foreground PID: it replaces the saved command
+    // while keeping the captured environment.
+    assert_eq!(
+        ws.set_pane_restore_command(
+            pane,
+            Some(vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "echo RESUMED=$MY_OVERRIDE_ENV; read x".into(),
+            ]),
+            Some(fg_pid),
+        ),
+        Ok(true)
+    );
+    ws.save_session(&dir, false).unwrap();
+    drop(ws);
+
+    let saved_text = std::fs::read_to_string(dir.join("session.toml")).unwrap();
+    assert!(saved_text.contains("RESUMED="), "{saved_text}");
+    assert!(
+        saved_text.contains("command_override = true"),
+        "{saved_text}"
+    );
+    assert!(
+        saved_text.contains(&format!("command_override_pid = {fg_pid}")),
+        "{saved_text}"
+    );
+
+    // Restore into a fresh workspace: the override runs directly with the captured env,
+    // and exiting it falls back to the pane's usual shell.
+    let mut cfg = Config::default();
+    cfg.terminal.command = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "echo SHELL_AFTER_OVERRIDE; read y".into(),
+    ];
+    let (mut next, _) = Workspace::new(cfg, Arc::new(|_| {}));
+    let windows = next.restore_session(&dir).unwrap();
+    assert_eq!(windows.len(), 1);
+    let restored = next.focused_pane(windows[0]).unwrap();
+    assert_eq!(
+        next.pane_restore_command(restored),
+        None,
+        "respawned pane must not retain stale pre-reboot override pid"
+    );
+    wait_text(&next, restored, "RESUMED=keep-me");
+
+    next.session(restored).unwrap().write(b"\n");
+    let deadline = Instant::now() + TIMEOUT;
+    loop {
+        next.poll_events();
+        if let Some(pane) = next.focused_pane(windows[0])
+            && screen(&next, pane).contains("SHELL_AFTER_OVERRIDE")
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "pane did not fall back to usual shell after override exited"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    drop(next);
+    let _ = std::fs::remove_dir_all(&dir);
+}

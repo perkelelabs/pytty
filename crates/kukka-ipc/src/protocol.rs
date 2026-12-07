@@ -79,6 +79,17 @@ pub enum Command {
         pane: Option<u64>,
         badge: Option<String>,
     },
+    /// Override the command saved for restoring the pane when its process is gone; `null`
+    /// (or empty) clears the override. When `pid` is given, the override applies only while
+    /// that process is still the pane's live root or foreground process.
+    SetRestoreCommand {
+        #[serde(default)]
+        pane: Option<u64>,
+        #[serde(default)]
+        command: Option<Vec<String>>,
+        #[serde(default)]
+        pid: Option<u32>,
+    },
     /// The pane's text: the visible screen, or with `scrollback` everything.
     GetText {
         #[serde(default)]

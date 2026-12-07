@@ -403,6 +403,8 @@ struct Pane {
     launch_env_remove: Vec<String>,
     /// Saved foreground command currently running as this pane's root process after restore.
     restored_foreground: Option<restore::RestoredCommand>,
+    /// Explicit restore command registered via scripting/IPC (`set-restore-command`).
+    restore_override: Option<restore::RestoreCommandOverride>,
     /// True when this pane was adopted from an orphaned daemon session without saved launch metadata.
     adopted: bool,
 }
@@ -3121,6 +3123,7 @@ impl Workspace {
                 launch_env: spawn.env.clone(),
                 launch_env_remove: spawn.env_remove.clone(),
                 restored_foreground: None,
+                restore_override: None,
                 adopted: false,
             },
         );
