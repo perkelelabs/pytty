@@ -44,6 +44,11 @@ use crate::{
     PtySize, PtyWriter, unix,
 };
 
+/// What a daemon hands to the new image of itself (ADR 0023).
+// No caller yet: the resume and the replacement come next.
+#[allow(dead_code)]
+pub(crate) mod state;
+
 /// Bumped when an older agent could no longer serve a newer client (or the reverse). The
 /// persistent daemon's socket carries it in its name, so another major version is simply
 /// not found.
