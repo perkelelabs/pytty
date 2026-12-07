@@ -197,8 +197,9 @@ impl Daemon {
     /// Ask the daemon of the state directory `dir` to replace itself with `program`, the
     /// daemon of this build, and keep its sessions (ADR 0023). It does so only while this
     /// is its one client and no session is attached. Call it before the first attach. An
-    /// error of kind `Unsupported` comes from a daemon that is older than this request, or
-    /// from a system where it cannot replace itself: it serves on as before.
+    /// error of kind `Unsupported` comes from a daemon that is older than this request.
+    /// Another error has the reason of the daemon (another client, an attached session, a
+    /// failed check, on macOS each request for now). The daemon serves on as before.
     pub fn upgrade(&self, dir: &Path, program: &Path) -> io::Result<Upgrade> {
         // From a Flatpak sandbox: the agent of this deployment, as the host sees it.
         #[cfg(target_os = "linux")]
