@@ -2090,8 +2090,8 @@ scale of the target screen, from `kukka_render::cell_metrics`, and what the wind
 width, work, screen)` gives the frame: never more than the work area, centred along its
 edge. Linux, Windows and the GNOME Shell extension (`frame.js`) use it; the shared cases are
 in `crates/kukka-core/src/hotkey_frame/cases.json`. `kukka_app_hotkey_frame` gives the
-whole frame to macOS (points, origin at the top left); the Swift frontend does not call it
-yet. ADR 0001 has the reasons.
+whole frame to macOS (points, origin at the top left), which `HotkeyWindowController` uses
+through `Core.hotkeyFrame`. ADR 0001 has the reasons.
 
 ## Pure layout model
 

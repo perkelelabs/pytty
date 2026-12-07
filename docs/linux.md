@@ -1515,8 +1515,7 @@ and placement, with different support on each desktop.
    `apps/linux/gnome-shell-extension/test-frame.js`) checks it against
    `crates/kukka-core/src/hotkey_frame/cases.json` and
    `crates/kukka-core/src/window_placement/cases.json`, the tables of the core tests. The macOS
-   frontend (`HotkeyGeometry`) still has the rule of one share in Swift: it does not read
-   `height` and `width` yet.
+   frontend gets the frame from the core (`kukka_app_hotkey_frame`).
 
    **Safety in GNOME Shell.** No synchronous D-Bus call, no change of GNOME Shell code;
    its timers and idle sources (the 500 ms limit of a hidden window and of a target, the
