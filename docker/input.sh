@@ -4,10 +4,13 @@
 #   input.sh key <keys>...   presses and releases each <keys> in turn: X keysyms (Alt_L,
 #                            F10, Escape, b), and keysyms joined by "+" are held together
 #                            (Alt_L+b)
-#   input.sh slow <keys>...  as key, but holds each key 0.1 s, as a hand does (GNOME Shell
-#                            46 shows the next menu of the menu bar only at the release)
+#   input.sh slow <keys>...  as key, but holds each key 0.1 s (KUKKA_KEY_HOLD: other
+#                            seconds), as a hand does (GNOME Shell 46 shows the next menu of
+#                            the menu bar only at the release)
 #   input.sh down|up <key>   only presses or only releases the key
 #   input.sh click <x> <y>   a left click at x, y logical pixels of the window content
+#   input.sh hold <x> <y>    a left click there that holds the button 0.1 s, as a hand
+#                            does
 #   input.sh point <x> <y>   moves the pointer there, with no click
 set -uo pipefail
 
@@ -32,8 +35,8 @@ shift
 if [[ "$command" == slow ]]; then
     for keys in "$@"; do
         case "$COMPOSITOR" in
-            x11) xdotool keydown "$keys" && sleep 0.1 && xdotool keyup "$keys" ;;
-            gnome) shell_eval "$(gnome_keys true "$keys")" && sleep 0.1 &&
+            x11) xdotool keydown "$keys" && sleep "${KUKKA_KEY_HOLD:-0.1}" && xdotool keyup "$keys" ;;
+            gnome) shell_eval "$(gnome_keys true "$keys")" && sleep "${KUKKA_KEY_HOLD:-0.1}" &&
                 shell_eval "$(gnome_keys false "$keys")" ;;
         esac
     done
@@ -59,6 +62,10 @@ case "$COMPOSITOR:$command" in
     gnome:down) shell_eval "$(gnome_keys true "$1")" ;;
     gnome:up) shell_eval "$(gnome_keys false "$1")" ;;
     gnome:click) shell_eval "kukkaClick($1, $2)" ;;
+    gnome:hold) shell_eval "kukkaPoint($1, $2); kukkaButton(true)" && sleep 0.1 &&
+        shell_eval "kukkaButton(false)" ;;
+    x11:hold) "$(dirname "$0")/mouse-click.sh" "$1" "$2" 0 && xdotool mousedown 1 && sleep 0.1 &&
+        xdotool mouseup 1 ;;
     gnome:point) shell_eval "kukkaPoint($1, $2)" ;;
     *) echo "input.sh: no $command on COMPOSITOR=$COMPOSITOR" >&2; exit 1 ;;
 esac

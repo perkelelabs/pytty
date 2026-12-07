@@ -10,10 +10,10 @@
 # GNOME Shell 46 runs in its own container (docker/linux-gnome46.Dockerfile); kukka, built
 # for GTK 4.22, runs in the GNOME image of the harness. The two share the Wayland socket, the
 # session bus and the log (a runtime directory), and the dconf database and the extension
-# directory of the user (bind mounts). KUKKA_GNOME_EXTENSION=on|off, KUKKA_MONITORS and
-# KUKKA_EXTRA_CA_CERTS as for COMPOSITOR=gnome. KUKKA_LAYOUT=physical: kukkaLayout of
-# docker/gnome-shell-test.js keeps the physical layout mode, which GNOME 46 has without
-# scale-monitor-framebuffer.
+# directory of the user (bind mounts). KUKKA_GNOME_EXTENSION=on|off, KUKKA_MONITORS,
+# KUKKA_EXTRA_CA_CERTS and KUKKA_GTK_LIBS as for COMPOSITOR=gnome. KUKKA_LAYOUT=physical:
+# kukkaLayout of docker/gnome-shell-test.js keeps the physical layout mode, which GNOME 46
+# has without scale-monitor-framebuffer.
 # (timeout fails as PID 1 of a container: a shell runs it, and its last command is `exit`, as
 # bash runs the last command of `bash -c` in its own process.)
 set -euo pipefail
@@ -60,7 +60,10 @@ main() {
     local relaunches
     relaunches="$(sed -n 's/^# relaunches: *\([0-9]*\)$/\1/p' "${preset}2" 2>/dev/null || true)"
     export KUKKA_RELAUNCHES="${KUKKA_RELAUNCHES:-${relaunches:-1}}"
-    docker run --rm --ulimit core=0 "${shared[@]}" -v "$ROOT:/src" -v "$TARGET_VOLUME:/target" \
+    local gtk_libs=()
+    [[ -z "${KUKKA_GTK_LIBS:-}" ]] ||
+        gtk_libs=(-v "$KUKKA_GTK_LIBS:/gtk-libs:ro" -e LD_LIBRARY_PATH=/gtk-libs)
+    docker run --rm --ulimit core=0 "${shared[@]}" ${gtk_libs[@]+"${gtk_libs[@]}"} -v "$ROOT:/src" -v "$TARGET_VOLUME:/target" \
         -e XDG_RUNTIME_DIR=/run46 -e WAYLAND_DISPLAY=wayland-46 \
         -e DBUS_SESSION_BUS_ADDRESS=unix:path=/run46/bus -e KUKKA_SHELL_BUS=unix:path=/run46/bus \
         -e COMPOSITOR=gnome -e XDG_CURRENT_DESKTOP=GNOME -e GTK_A11Y=none -e VK_DRIVER_FILES="$lvp" \

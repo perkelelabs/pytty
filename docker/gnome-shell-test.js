@@ -91,6 +91,12 @@ export function init() {
         for (const state of [Clutter.ButtonState.PRESSED, Clutter.ButtonState.RELEASED])
             devices[1].notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, state);
     };
+    // kukkaButton(pressed): presses (true) or releases (false) the left button where the
+    // pointer is, for a click that a hand holds.
+    globalThis.kukkaButton = pressed => {
+        devices[1].notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY,
+            pressed ? Clutter.ButtonState.PRESSED : Clutter.ButtonState.RELEASED);
+    };
 }
 
 let strut = null;

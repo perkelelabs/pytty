@@ -7,6 +7,10 @@ set -euo pipefail
 
 out="$1"
 app="${KUKKA_APP:-${CARGO_TARGET_DIR:-/src/target}/debug/kukka-linux}"
+# KUKKA_GTK_LIBS (scripts/linux.sh): a directory with other GTK libraries for the app only,
+# not for the display server.
+gtk_libs=()
+[[ -z "${KUKKA_GTK_LIBS:-}" ]] || gtk_libs=(env LD_LIBRARY_PATH="$KUKKA_GTK_LIBS")
 source "$(dirname "$0")/session.sh"
 
 # The app gets a session bus of its own, except under GNOME Shell: there it shares the
@@ -27,7 +31,8 @@ if [[ -n "${KUKKA_FLATPAK:-}" ]]; then
         --filesystem="$(dirname "$out")" --env=KUKKA_SCREENSHOT="$out" \
         --env=KUKKA_DEBUG_SCRIPT="${KUKKA_DEBUG_SCRIPT:-}" --env=GTK_A11Y="$GTK_A11Y" dev.kukka.Kukka
 else
-    KUKKA_SCREENSHOT="$out" with_bus timeout 90 "$app" 2> >(tee -a /tmp/kukka.log >&2)
+    KUKKA_SCREENSHOT="$out" with_bus timeout 90 ${gtk_libs[@]+"${gtk_libs[@]}"} "$app" \
+        2> >(tee -a /tmp/kukka.log >&2)
 fi
 test -s "$out"
 # Later launches in the same container (same state directory): session restore checks.
@@ -41,6 +46,6 @@ if [[ -n "${KUKKA_DEBUG_SCRIPT2:-}" ]]; then
         suffix=relaunch
         [[ "$run" == 1 ]] || suffix="relaunch$run"
         KUKKA_DEBUG_SCRIPT="$KUKKA_DEBUG_SCRIPT2" KUKKA_SCREENSHOT="${out%.png}-$suffix.png" \
-            with_bus timeout 90 "$app" 2> >(tee -a /tmp/kukka.log >&2)
+            with_bus timeout 90 ${gtk_libs[@]+"${gtk_libs[@]}"} "$app" 2> >(tee -a /tmp/kukka.log >&2)
     done
 fi

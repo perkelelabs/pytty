@@ -22,6 +22,8 @@
 # The repo is bind-mounted at /src; cargo registry, target dir, zig cache and the built
 # libghostty-vt (third_party/libghostty-vt-sys, shared by every target volume) live in named
 # volumes (kukka-*) so rebuilds are incremental and nothing lands in the macOS bind mount.
+# KUKKA_GTK_LIBS=<dir> runs the app of `screenshot` with the GTK, Pango and GLib libraries
+# in <dir>, for example those of the Flatpak runtime (`just linux gtk-libs`).
 # KUKKA_EXTRA_CA_CERTS=<PEM file> adds certificates, for example the CA of a TLS-inspecting
 # proxy, to the trust store of the images and the package-test containers (docs/building.md).
 set -euo pipefail
@@ -52,7 +54,8 @@ TARGET_VOLUME="${KUKKA_TARGET_VOLUME:-kukka-target}"
 # udmabuf + dma-heap let lavapipe export dmabufs (GdkDmabufTexture path). Present in the
 # colima VM; set KUKKA_NO_DMABUF=1 on hosts without them.
 DEVICES=()
-[[ -n "${KUKKA_NO_DMABUF:-}" ]] || DEVICES=(--device /dev/udmabuf --device /dev/dma_heap/system)
+[[ -z "${KUKKA_GTK_LIBS:-}" ]] || DEVICES=(-v "$KUKKA_GTK_LIBS:/gtk-libs:ro" -e KUKKA_GTK_LIBS=/gtk-libs)
+[[ -n "${KUKKA_NO_DMABUF:-}" ]] || DEVICES+=(--device /dev/udmabuf --device /dev/dma_heap/system)
 # KUKKA_GPU=1 gives the container the GPU of the host (its render node) instead of lavapipe.
 [[ -z "${KUKKA_GPU:-}" ]] || DEVICES+=(--device /dev/dri)
 

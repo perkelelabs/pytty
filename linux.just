@@ -33,6 +33,11 @@ screenshot name="tour":
 screenshot-gnome46 name:
     scripts/gnome46.sh "$1"
 
+# Copy GTK, Pango and GLib of the installed GNOME Flatpak runtime to build/gtk-libs, for
+# KUKKA_GTK_LIBS=$PWD/build/gtk-libs (the GTK of the Flatpak in the screenshot harness)
+gtk-libs runtime="org.gnome.Platform//51":
+    scripts/gtk-libs.sh "$1"
+
 # Measure the release build in Docker, all phases of docs/performance.md -> build/linux/bench/
 bench:
     scripts/linux.sh bench
