@@ -840,6 +840,12 @@ fn exe_of(pid: u32) -> PathBuf {
     std::fs::read_link(format!("/proc/{pid}/exe")).unwrap()
 }
 
+/// No process `pid` is left, not even a zombie that waits for its parent.
+fn gone(pid: u32) -> bool {
+    // SAFETY: signal 0 only asks whether the process exists.
+    unsafe { libc::kill(pid as i32, 0) != 0 }
+}
+
 /// Leave as the app does on quit: stop reading, detach with a snapshot, disconnect.
 fn leave(mut shell: Shell, snapshot: &[u8]) -> SessionId {
     let id = shell.child.session().unwrap();
@@ -986,7 +992,7 @@ fn the_new_image_waits_for_the_programs() {
     assert_eq!(daemon.upgrade(&dir.0, &new).unwrap(), Upgrade::Replaced);
     drop(daemon);
     let daemon = dir.connect();
-    wait_until("the hung up program stays a zombie", || !alive(slow_pid));
+    wait_until("the hung up program stays a zombie", || gone(slow_pid));
 
     let attached = daemon.attach(id).unwrap();
     let shell = Shell::of(attached.pty);
