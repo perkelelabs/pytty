@@ -376,7 +376,8 @@ fn goodbye(sender: &str) {
     gate(|gate| gate.gone(now()));
     flush();
     changed();
-    check_reminder();
+    // The reminder stays: GNOME turns the extension off at each screen lock, and the row
+    // must not come and go. A `Hello` of the new version hides it.
 }
 
 /// Tells the listeners that the extension came or went (after the borrow ends: they read

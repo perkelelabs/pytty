@@ -4,8 +4,8 @@
 # files of this kukka. The notice has no second line (the extension is installed).
 # docker/install-build.sh "installs" a newer build, and "Relaunch to Update" runs `execv`.
 # The new launch writes the files of this kukka, GNOME's lists stay the same, and the
-# reminder to log out shows, because the old extension runs until the next login. Its
-# "Dismiss" writes VERSION to the state file extension-reminder-declined: the next launch
+# reminder to log out shows, because the old extension runs until the next login. It stays
+# while GNOME turns the extension off and on (as at a screen lock). Its "Dismiss" writes VERSION to the state file extension-reminder-declined: the next launch
 # (restart-extension.steps2) has no reminder. Checks print "restart-extension-check
 # <name>: ok|FAIL", after the relaunch "restart-extension-restarted-check <name>: ok|FAIL".
 keep-programs
@@ -22,6 +22,10 @@ reminder reminder The kukka extension for GNOME Shell is updated. Log out and lo
 exec e=/src/apps/linux/gnome-shell-extension; d=~/.local/share/gnome-shell/extensions/terminal-extensions@kukka.dev; for f in metadata.json extension.js frame.js windows.js; do cmp -s "$d/$f" "$e/$f" || bad="$bad $f"; done; [ -z "$bad" ] && echo "restart-extension-restarted-check new-files: ok" >&2 || echo "restart-extension-restarted-check new-files: FAIL ($bad)" >&2
 exec [ "$(gsettings get org.gnome.shell enabled-extensions)" = "$(cat /tmp/enabled)" ] && [ "$(gsettings get org.gnome.shell disabled-extensions)" = "$(cat /tmp/disabled)" ] && echo "restart-extension-restarted-check lists: ok ($(cat /tmp/enabled))" >&2 || echo "restart-extension-restarted-check lists: FAIL ($(gsettings get org.gnome.shell enabled-extensions))" >&2
 notice no-notice hidden
+exec gnome-extensions disable terminal-extensions@kukka.dev; sleep 1
+reminder while-off The kukka extension for GNOME Shell is updated.
+exec gnome-extensions enable terminal-extensions@kukka.dev; sleep 2
+reminder after-on The kukka extension for GNOME Shell is updated.
 exec sleep 0.5
 shot reminder
 notice-click Dismiss Reminder

@@ -1920,7 +1920,8 @@ frontend shows it and starts the new build.
   Shell is updated. Log out and log in again to start it." with "Dismiss". It shows at
   each launch while the active extension has a lower `VERSION` and the files on disk are
   the files of the binary (also after `just install`), until the login or "Dismiss", which
-  writes the `VERSION` to the state file `extension-reminder-declined`.
+  writes the `VERSION` to the state file `extension-reminder-declined`. A screen lock,
+  where GNOME turns the extension off and on, does not hide it.
 
 The presets `restart-update`, `restart-hotkey`, `update-notice`, `restart-places`,
 `restart-extension`, `restart-extension-absent` and `restart-extension-off` test it ([Verification](#verification));
