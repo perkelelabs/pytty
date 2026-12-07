@@ -1003,6 +1003,14 @@ fn restores_pane_restore_command_override_and_expires_with_pid() {
         None,
         "respawned pane must not retain stale pre-reboot override pid"
     );
+    // Restored foreground-root pane without OSC 0/2/7 falls back to the program name for
+    // pane_title and "<dir>: <program>" for the tab title instead of "kukka".
+    assert_eq!(next.pane_title(restored), "sh");
+    let tab_title = &next.snapshot(windows[0]).unwrap().tabs[0].title;
+    assert!(
+        tab_title.ends_with(": sh"),
+        "expected restored tab title to include dir and program, got {tab_title:?}"
+    );
     wait_text(&next, restored, "RESUMED=keep-me");
 
     next.session(restored).unwrap().write(b"\n");

@@ -1547,12 +1547,28 @@ impl Workspace {
         (!w.layout.is_empty()).then(|| w.layout.focused())
     }
 
-    /// The pane's title: what its program set, or `kukka`.
+    /// The pane's title: what its program set, else its restored/launched command name,
+    /// else `kukka`.
     pub fn pane_title(&self, pane: PaneId) -> String {
         self.session(pane)
             .map(Session::title)
             .filter(|title| !title.is_empty())
+            .or_else(|| self.pane_command_title(pane))
             .unwrap_or_else(|| "kukka".to_owned())
+    }
+
+    /// Fallback display title for a pane whose program has not emitted an OSC title yet
+    /// (such as a foreground command restored directly without a wrapping shell).
+    fn pane_command_title(&self, pane: PaneId) -> Option<String> {
+        let state = self.panes.get(&pane)?;
+        let program = state
+            .restored_foreground
+            .as_ref()
+            .and_then(|r| r.command.first())
+            .or_else(|| state.launch_command.as_ref().and_then(|cmd| cmd.first()))?;
+        let base = program.rsplit(['/', '\\']).next().unwrap_or(program);
+        let base = base.strip_prefix('-').unwrap_or(base);
+        (!base.is_empty()).then(|| base.to_owned())
     }
 
     /// Focus a pane (e.g. it was clicked), selecting its tab.
@@ -2879,8 +2895,23 @@ impl Workspace {
             return custom.clone();
         }
         let pane = tab.focused();
-        let raw_title = self.session(pane).map(Session::title).unwrap_or_default();
-        let cwd = self.session(pane).and_then(Session::cwd).map(|c| c.path);
+        let command_title = self.pane_command_title(pane);
+        let raw_title = self
+            .session(pane)
+            .map(Session::title)
+            .filter(|title| !title.is_empty())
+            .or_else(|| command_title.clone())
+            .unwrap_or_default();
+        let cwd = self
+            .session(pane)
+            .and_then(Session::cwd)
+            .map(|c| c.path)
+            .or_else(|| {
+                command_title
+                    .is_some()
+                    .then(|| self.panes.get(&pane).and_then(|p| p.cwd.clone()))
+                    .flatten()
+            });
         let home = etcetera::home_dir().ok();
         format_tab_title(cwd.as_deref(), home.as_deref(), &raw_title)
     }
