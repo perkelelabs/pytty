@@ -1,0 +1,31 @@
+# The find field keeps its text: Ctrl+Shift+F opens the find panel with the last text all
+# selected, so that typing replaces it. This holds after Escape closed the panel, with the
+# focus in the field, and with the focus in the terminal while the panel is open. A panel
+# that opens again searches its pane again. Run with COMPOSITOR=x11: docker/input.sh sends
+# real keys and clicks. Checks print "find-keys-check <name>: ok|FAIL".
+type PS1='$ '; clear; echo hello world-$((6*7))\n
+expect world-42
+exec /src/docker/input.sh key Control_L+Shift_L+f
+focus opened find
+exec /src/docker/input.sh key h e l l o
+find-field typed unselected hello
+exec /src/docker/input.sh key Escape
+find-panel closed closed
+focus closed-focus pane
+exec /src/docker/input.sh key Control_L+Shift_L+f
+focus reopened-focus find
+find-field reopened selected hello
+shot reopened
+exec /src/docker/input.sh key w o r l d
+find-field replaced unselected world
+# End clears the selection; Ctrl+Shift+F in the field selects all of the text again.
+exec /src/docker/input.sh key End
+find-field end unselected world
+exec /src/docker/input.sh key Control_L+Shift_L+f
+find-field in-field selected world
+# A click on the terminal takes the focus there; the panel stays open.
+exec /src/docker/input.sh click 300 300
+focus in-pane pane
+exec /src/docker/input.sh key Control_L+Shift_L+f
+focus from-pane-focus find
+find-field from-pane selected world

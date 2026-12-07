@@ -51,6 +51,7 @@
 //! | `find <text>` / `find-regex <pattern>` | Search with the find panel (it opens on the focused pane when closed) |
 //! | `find-close` | Close the find panel as Escape does |
 //! | `find-panel <what> open\|clear\|see-through\|closed [focused\|unfocused]` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the find panel is closed, or open at the top right corner of the pane that it searches with the margin, inside the pane, and opaque with the selected match (if any) clear of it (`open`), opaque with a selected match clear of it (`clear`) or translucent with the selected match under it (`see-through`); with `focused` the searched pane has the focus, with `unfocused` not |
+//! | `find-field <what> selected\|unselected <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the find panel is open, its field shows `text` with all of it selected (`selected`) or nothing selected (`unselected`), and its pane has a search when `text` is not empty |
 //! | `in-quick <step>` | Run `step` on the quick terminal (hotkey window) in place of the first window |
 //! | `exec <shell command>` | Run a command (`sh -c`) and wait; output goes to stderr |
 //! | `stats <path>` | Write frame statistics since the last `stats` to `path` (bench) |
@@ -770,6 +771,21 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 };
                 check(screenshot, what, ok, &detail);
             }
+            "find-field" => {
+                let mut words = arg.splitn(3, ' ');
+                let (what, selection, want) = (
+                    words.next().unwrap_or_default(),
+                    words.next().unwrap_or_default(),
+                    words.next().unwrap_or_default(),
+                );
+                let expected = format!("{want:?} {selection}, searching={}", !want.is_empty());
+                let actual = || find_field_state(win);
+                let start = Instant::now();
+                while actual() != expected && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, actual() == expected, &actual());
+            }
             "resize" | "prefs-resize" => {
                 let mut size = arg.split_whitespace().filter_map(|v| v.parse().ok());
                 if let (Some(w), Some(h)) = (size.next(), size.next()) {
@@ -1344,6 +1360,26 @@ fn in_view(row: &gtk::Widget) -> Result<String, String> {
     } else {
         Err(detail)
     }
+}
+
+/// For `find-field`: the text of the find field, its selection (`selected`: all of the
+/// text), and whether its pane has a search.
+fn find_field_state(win: &KukkaWindow) -> String {
+    let Some((pane, panel)) = win.find_panel() else {
+        return "closed".into();
+    };
+    let Some(entry) = panel.first_child().and_downcast::<gtk::SearchEntry>() else {
+        return "no find field".into();
+    };
+    let text = entry.text();
+    let end = text.chars().count() as i32;
+    let selection = match entry.selection_bounds() {
+        None => "unselected".to_owned(),
+        Some((0, e)) if e == end => "selected".to_owned(),
+        Some(bounds) => format!("selected {bounds:?}"),
+    };
+    let searching = with_ws(|ws| ws.session(pane).is_some_and(|s| s.search_active()));
+    format!("{:?} {selection}, searching={searching}", text.as_str())
 }
 
 /// For `find-panel`: whether the find panel of `win` is in state `want` (`closed`, `open`,

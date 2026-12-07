@@ -883,11 +883,14 @@ ghost views for the in-flight tab.
   Case, Regular Expression, the count, previous/next, close. Every edit or toggle calls
   `search_query`; Enter and the arrow buttons run `find_next` / `find_previous` on the
   searched pane; Escape (in the field or on a button) and the close button close it, clear
-  the highlights and give the focus back to the terminal. On each allocation `TabContent`
-  gives the searched pane the area that the panel covers (`Session::set_search_cover`, in
-  device pixels), so `find_next` scrolls a match clear of the panel; on each rendered frame
-  the panel is translucent (35 % opacity) while `search_match_covered()` is true (the
-  scrollback did not permit to scroll the match clear). One panel per window: a focus move
+  the highlights and give the focus back to the terminal. The field keeps its text: each
+  find action selects all of it (also when the focus is already in the field), and a panel
+  that opens again searches its pane again (preset `find-keys`, COMPOSITOR=x11). On each
+  allocation `TabContent` gives the searched pane the area that the panel covers
+  (`Session::set_search_cover`, in device pixels), so `find_next` scrolls a match clear of
+  the panel; on each rendered frame the panel is translucent (35 % opacity) while
+  `search_match_covered()` is true (the scrollback did not permit to scroll the match
+  clear). One panel per window: a focus move
   to another pane leaves it on the pane it searches; the find action in another pane moves
   it there, searches that pane with the same text and clears the old pane's highlights. It
   shows only with the tab of its pane, and closes when its pane closes or its tab goes to
@@ -1997,6 +2000,10 @@ scripts/linux.sh screenshot find             # find panel: no grid change, a mat
                                              # of it, translucent on a first screen, a split, a
                                              # narrow window, timestamps, light (find-*.png)
 COMPOSITOR=x11 scripts/linux.sh screenshot find-quick  # the find panel in the quick terminal
+COMPOSITOR=x11 scripts/linux.sh screenshot find-keys  # Ctrl+Shift+F with real keys: the field
+                                             # keeps its text, all selected, after a close, in
+                                             # the field and from the terminal; prints
+                                             # "find-keys-check <name>: ok|FAIL"
 scripts/linux.sh screenshot scroll-glide     # a glide reaches the top and the bottom of the
                                              # scrollback; prints "scroll-glide-check <name>: ok|FAIL"
 scripts/linux.sh screenshot prefs "" light   # preferences window: Appearance, Color Schemes, Nord, narrow

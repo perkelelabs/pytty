@@ -738,9 +738,11 @@ impl KukkaWindow {
             .for_each(TerminalWidget::config_changed);
     }
 
-    /// The find action in `pane`: the find panel shows over the pane's top right corner. A
-    /// focus move leaves the panel where it is; the find action in another pane moves it
-    /// there, with its text, and the highlights of the pane it leaves go (ADR 0003).
+    /// The find action in `pane`: the find panel shows over the pane's top right corner,
+    /// with the focus in its field and all of the last text selected, so that typing
+    /// replaces it. A focus move leaves the panel where it is; the find action in another
+    /// pane moves it there, with its text, and the highlights of the pane it leaves go
+    /// (ADR 0003). A panel that opens or moves searches its pane again.
     pub fn show_find(&self, pane: PaneId) {
         let imp = self.imp();
         let previous = imp.find_pane.replace(Some(pane));
@@ -748,16 +750,20 @@ impl KukkaWindow {
         if let Some(content) = self.content_of(pane) {
             content.set_find_panel(Some((pane, panel.upcast_ref())));
         }
-        imp.find_entry.get().expect("built").grab_focus();
-        if let Some(old) = previous.filter(|old| *old != pane) {
-            let _ = with_ws(|ws| ws.search_query(old, &SearchQuery::default()));
+        let entry = imp.find_entry.get().expect("built");
+        entry.grab_focus();
+        entry.select_region(0, -1);
+        if previous != Some(pane) {
+            if let Some(old) = previous {
+                let _ = with_ws(|ws| ws.search_query(old, &SearchQuery::default()));
+            }
             panel.set_see_through(false);
             self.search();
         }
     }
 
     /// Escape or the close button: the find panel goes, the search of its pane ends and the
-    /// focus goes back to the terminal.
+    /// focus goes back to the terminal. The field keeps its text for the next find.
     pub fn close_find(&self) {
         let imp = self.imp();
         let Some(pane) = imp.find_pane.take() else {
@@ -768,8 +774,6 @@ impl KukkaWindow {
             tab.set_find_panel(None);
         }
         panel.set_see_through(false);
-        // The next search starts with an empty field.
-        imp.find_entry.get().expect("built").set_text("");
         let _ = with_ws(|ws| ws.search_query(pane, &SearchQuery::default()));
         self.set_find_label("", false);
         self.focus_terminal();
