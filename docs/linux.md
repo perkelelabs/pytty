@@ -1902,7 +1902,9 @@ frontend shows it and starts the new build.
   starts, so the programs of new panes do not get it. In service mode (D-Bus activation)
   it opens its windows without an `Activate`. The windows come back with their frames;
   without an extension that holds them, a window that was minimized is minimized again at
-  its first show. The hotkey window (`waiting_hotkey_window()`) gets its native window at
+  its first show. Only X11 tells kukka when the user unminimizes a window, so elsewhere
+  the place then forgets the state: else the window would be minimized at each launch
+  (preset `window-place-minimized`). The hotkey window (`waiting_hotkey_window()`) gets its native window at
   once: it shows when it was on the screen (`hotkey_was_shown()`), else it stays hidden
   until the hotkey. As before the relaunch, a hidden hotkey window keeps the app when the
   last terminal window closes, and a relaunch with only the hotkey window opens no
@@ -2240,6 +2242,9 @@ scripts/linux.sh screenshot restart-update   # Relaunch to Update (docker/instal
                                              # the same programs and app PID, the daemon with
                                              # its PID and the new file; "restart-update-
                                              # restarted-check <name>: ok|FAIL"
+scripts/linux.sh screenshot window-place-minimized  # Wayland without the extension: a
+                                             # window minimized one time, then the session
+                                             # file forgets the state
 scripts/linux.sh screenshot restart-hotkey   # the hotkey window, hidden at the relaunch,
                                              # stays hidden and keeps the app when the last
                                              # terminal window closes; its programs run on

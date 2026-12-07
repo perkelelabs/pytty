@@ -1,0 +1,3 @@
+# relaunches: 2
+# The launches of window-place-minimized after the quit.
+expect-windows 1

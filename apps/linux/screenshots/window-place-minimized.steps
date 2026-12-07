@@ -1,0 +1,9 @@
+# The minimized state on a desktop that does not report it (COMPOSITOR=weston, the default:
+# Wayland without kukka's GNOME Shell extension). Before the relaunch the session file gets
+# `minimized = true`, as from a run with the extension. The relaunch minimizes the window
+# one time (docs/linux.md "Window places"), and then forgets the state: Wayland does not
+# tell kukka when the user unminimizes the window, so the state must not come back at each
+# launch. Before the second relaunch the file has no `minimized = true`. Checks print
+# "window-place-minimized-check <name>: ok|FAIL".
+exec cp /src/apps/linux/screenshots/window-place-minimized.before /tmp/before-launch
+expect-windows 1

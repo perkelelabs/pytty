@@ -16,6 +16,7 @@ use gtk::{gdk, gio, glib};
 use kukka_core::config::{AppearanceMode, BellStyle, ProblemBanner};
 use kukka_core::session::Event;
 use kukka_core::shell_quote::QuotedPaste;
+use kukka_core::window_placement::PlaceReport;
 use kukka_core::workspace::AppUi;
 use kukka_core::{
     Appearance, ClipboardTarget, NotificationId, Notify, PaneId, PasteOutcome, Progress, WindowId,
@@ -861,6 +862,12 @@ impl KukkaApplication {
             // A held window gets its minimized state from the extension.
             if opening.as_ref().is_some_and(|opening| opening.minimized) {
                 win.minimize();
+                // Only X11 tells kukka when the user unminimizes the window
+                // (`KukkaWindow::new`). Elsewhere the place forgets the state, so that the
+                // window is not minimized at each launch.
+                if quick::Desktop::current() != quick::Desktop::X11 {
+                    with_ws(|ws| ws.report_window_place(id, PlaceReport::Minimized(false)));
+                }
             }
         }
     }
