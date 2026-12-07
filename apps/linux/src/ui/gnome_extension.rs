@@ -893,10 +893,16 @@ pub fn row_state(report: Result<&Report, &str>, active: Option<u32>) -> RowState
         }
     };
     if let Some(version) = active {
-        return if version < VERSION || report.files == Files::Different {
+        return if report.files == Files::Different {
             state(
                 "An update of the extension is available.",
                 Some(Action::Update),
+            )
+        } else if version < VERSION {
+            // The files of this kukka are on disk: GNOME Shell loads them at its start.
+            state(
+                "The new version of the extension starts at the next login. Log out and log in again.",
+                Some(Action::Remove),
             )
         } else {
             state(
@@ -1221,11 +1227,29 @@ mod tests {
                 Some(Action::Remove)
             )
         );
+        // The new files are on disk, and the active extension is older: they start at the
+        // next login, and Update would write the same files again.
         let old = row(
             &report(Files::Same, true, Loaded::Active),
             Some(VERSION - 1),
         );
-        assert_eq!(old.action, Some(Action::Update));
+        assert_eq!(
+            old,
+            state(
+                "The new version of the extension starts at the next login. Log out and log in again.",
+                Some(Action::Remove)
+            )
+        );
+        let old_and_changed = row(
+            &report(Files::Different, true, Loaded::Active),
+            Some(VERSION - 1),
+        );
+        assert_eq!(old_and_changed.action, Some(Action::Update));
+        let changed_while_active = row(
+            &report(Files::Different, true, Loaded::Active),
+            Some(VERSION),
+        );
+        assert_eq!(changed_while_active.action, Some(Action::Update));
         let changed_files = row(&report(Files::Different, true, Loaded::No), None);
         assert_eq!(changed_files.action, Some(Action::Update));
         let error = row(&report(Files::Same, true, Loaded::Error), None);

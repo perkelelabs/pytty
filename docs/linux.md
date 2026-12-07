@@ -1589,8 +1589,10 @@ and placement, with different support on each desktop.
    extension for GNOME Shell, a window comes back where it was, and the hotkey window
    opens at the screen edge.", Install), installed but not loaded ("Log out and log in
    again to start the extension.", Remove), turned off (Turn On), active ("The extension
-   places the windows of kukka.", Remove), older files or an older running extension
-   (Update), a GNOME version that is not in `metadata.json`, or GNOME with all extensions
+   places the windows of kukka.", Remove), older files (Update), an older running
+   extension with the files of this kukka on disk ("The new version of the extension
+   starts at the next login. Log out and log in again.", Remove: Update would write the
+   same files again), a GNOME version that is not in `metadata.json`, or GNOME with all extensions
    turned off (no button), an error of GNOME or of the check (Install). While the hotkey
    window is enabled and the extension is not active, the Hotkey Window page has a row
    "GNOME Shell Extension" ("It puts this window at the screen edge. Find it on the
