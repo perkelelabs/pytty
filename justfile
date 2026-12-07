@@ -62,17 +62,22 @@ fmt-check:
 [macos]
 install: macos::install
 
-# Install for daily use (macOS: /Applications; Linux: the Flatpak from dist/, per user)
+# Install for daily use (Linux: the Flatpak from dist/ and the GNOME Shell extension, per user)
 [linux]
 install: linux::install
 
-# Install the Flatpak like `install`, without the Flatpak lint and install test (Linux)
+# Install like `install`, without the Flatpak lint and install test (Linux)
 [linux]
 install-fast: linux::install-fast
 
 # Remove kukka from this machine (the Flatpak and the .deb); `force`: also while kukka runs
 [linux]
 uninstall mode="": (linux::uninstall mode)
+
+# Install or update kukka's GNOME Shell extension for this user (on GNOME only)
+[linux]
+ext-install:
+    @"{{ just_executable() }}" linux ext-install
 
 # Remove kukka's GNOME Shell extension of this user, or the extension with this UUID
 [linux]

@@ -1263,6 +1263,15 @@ mod tests {
         assert_eq!(files_state("--- metadata.json\n{}"), Files::Different);
     }
 
+    /// `just ext-install` writes the same files, so the row then shows them as the same.
+    #[test]
+    fn install_script_writes_the_bundled_files() {
+        let script = include_str!("../../../../scripts/gnome-extension-install.sh");
+        let names: Vec<&str> = FILES.iter().map(|(name, _)| *name).collect();
+        assert!(script.contains(&format!("for file in {}; do", names.join(" "))));
+        assert!(script.contains(&format!("uuid={UUID}\n")));
+    }
+
     #[test]
     fn placement_content() {
         let config = HotkeyConfig::default();

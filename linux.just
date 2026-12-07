@@ -56,13 +56,13 @@ flatpak:
 # Build all Linux packages -> dist/
 packages: deb rpm flatpak
 
-# Install for daily use (the Flatpak from dist/, per user)
+# Install for daily use (the Flatpak from dist/ and the GNOME Shell extension, per user)
 [linux]
-install: flatpak install-flatpak flatpak-check
+install: flatpak install-flatpak ext-install flatpak-check
 
 # Install for daily use like `install`, without the Flatpak lint and install test
 [linux]
-install-fast: && install-flatpak flatpak-check
+install-fast: && install-flatpak ext-install flatpak-check
     KUKKA_NO_PACKAGE_TEST=1 KUKKA_NO_FLATPAK_LINT=1 scripts/ci/linux.sh package flatpak
 
 # Install dist/'s Flatpak bundle for this user, runtime from Flathub
@@ -151,6 +151,11 @@ uninstall mode="":
     fi
     if dpkg -s kukka > /dev/null 2>&1; then sudo apt-get remove -y kukka; fi
     echo "To remove the GNOME Shell extension too: just ext-uninstall"
+
+# Install or update kukka's GNOME Shell extension for this user (on GNOME only)
+[linux]
+ext-install:
+    scripts/gnome-extension-install.sh
 
 # Remove kukka's GNOME Shell extension of this user, or the extension with this UUID
 [linux]

@@ -582,7 +582,8 @@ each option that has no effect on your desktop.
   screen, and with Animation "Off" it shows and hides at once.
   Remove takes the extension away again; you can also turn
   it off in GNOME's Extensions app. kukka installs nothing by itself, and the extension
-  does nothing on other desktops.
+  does nothing on other desktops. If you build kukka from its source, `just install` also
+  installs or updates the extension (see [building](building.md)).
 
 To turn the slide off, set Animation to 0: the row shows "Off", and the window shows and
 hides at once. On GNOME without the extension, GNOME still plays its own animation.

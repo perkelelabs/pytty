@@ -18,13 +18,22 @@ The `justfile` gives short names to the common commands: `just` lists them. For 
 `just build` and `just test` build and test for the current host, `just linux deb`,
 `just linux rpm` and `just linux flatpak` build an install-tested package into `dist/`
 (`scripts/ci/linux.sh package`), and `just install` installs the app for daily use (macOS:
-`apps/macos/scripts/install.sh`; Linux: the Flatpak, per user, then the check
-`just linux flatpak-check`, below). `just install-fast` (Linux) installs the Flatpak as
+`apps/macos/scripts/install.sh`; Linux: the Flatpak, per user, then `just ext-install`,
+then the check `just linux flatpak-check`, below). `just install-fast` (Linux) installs as
 `just install` does, but without the Flatpak lint and the install test, thus it is faster.
-It also runs the check. On Linux, `just uninstall` removes kukka (the Flatpak of
-the user and the `.deb`) and prints what it keeps: the config, the state, the GNOME Shell
-extension and the GNOME custom shortcut. While kukka runs, or in a pane of kukka, it stops
+It also runs `just ext-install` and the check. On Linux, `just uninstall` removes kukka
+(the Flatpak of the user and the `.deb`) and prints what it keeps: the config, the state,
+the GNOME Shell extension and the GNOME custom shortcut. While kukka runs, or in a pane of kukka, it stops
 with a warning, and `just uninstall force` goes on.
+`just ext-install` installs or updates the GNOME Shell extension of kukka for the user
+(`scripts/gnome-extension-install.sh`). It writes each file of
+`apps/linux/gnome-shell-extension/` that is not the same as the installed file, as Install
+in Preferences > Appearance does. After a write, it adds the UUID to `enabled-extensions` and
+removes it from `disabled-extensions`, and tells you to log out and log in: GNOME Shell on
+Wayland loads a new extension only at login. When all files are the same, it says that the
+extension is up to date and does not change the lists. It first removes the extension of an older kukka
+(`hotkey-window@kukka.dev`) with `scripts/gnome-extension-uninstall.sh`. On a desktop that is
+not GNOME, it does nothing.
 `just ext-uninstall [uuid]` removes the GNOME Shell extension of kukka for the user
 (`scripts/gnome-extension-uninstall.sh`): its UUID from `enabled-extensions` and
 `disabled-extensions` of `org.gnome.shell`, then its directory. A run with nothing to remove

@@ -1274,8 +1274,10 @@ and placement, with different support on each desktop.
    `Desktop::Gnome` only. Everywhere else kukka serves no D-Bus object, runs no host
    command for the extension, shows no row and writes no log line about it; GNOME on X11
    gets the Xlib placement. No package installs the extension: the files are in the kukka
-   binary (`include_str!`) until the user selects Install. `metadata.json` lists GNOME Shell
-   versions only. The extension stays idle where kukka serves no object (GNOME on X11).
+   binary (`include_str!`) until the user selects Install. From a source tree,
+   `just install` and `just ext-install` also install it on GNOME (below).
+   `metadata.json` lists GNOME Shell versions only. The extension stays idle where kukka
+   serves no object (GNOME on X11).
 
    **D-Bus contract 3.** kukka is the service on its own name `dev.kukka.Kukka` (no new
    Flatpak permission: the D-Bus proxy of Flatpak lets any peer outside the sandbox call
@@ -1317,7 +1319,8 @@ and placement, with different support on each desktop.
    `extension.js` and `gnome_extension.rs` are checked against each other by a unit test.
    The extension of an older kukka (contracts 1 and 2, another UUID and another object)
    finds no object and does nothing, also next to this one (preset `extension-two`);
-   `just ext-uninstall <uuid>` removes it (ADR 0022 names its UUID).
+   `just ext-uninstall <uuid>` removes it (ADR 0022 names its UUID), and `just install`
+   removes it before it installs this one.
 
    kukka ignores a `Hello` without `contract` 3, and takes `Screens`, `Applied` and
    `WindowFrame` only from the sender of the last valid `Hello`. It checks `Screens` (at
@@ -1519,8 +1522,8 @@ and placement, with different support on each desktop.
    disables extensions on the lock screen; enable after disable works any number of
    times (preset `extension-gnome`).
 
-   **Install, update, turn on, remove** run only after a click in Preferences >
-   Appearance, on a worker thread, through the host's programs (`flatpak-spawn --host env
+   **Install, update, turn on, remove**: kukka does them only after a click in
+   Preferences > Appearance, on a worker thread, through the host's programs (`flatpak-spawn --host env
    PATH=/usr/bin:/bin...`, as `gnome_keys.rs`): `sh` writes the four files to
    `${XDG_DATA_HOME:-~/.local/share}/gnome-shell/extensions/terminal-extensions@kukka.dev/` (each
    through a temporary file), and `gsettings` adds the UUID to `org.gnome.shell
@@ -1528,7 +1531,17 @@ and placement, with different support on each desktop.
    list and deletes that directory. Without kukka, `just ext-uninstall`
    (`scripts/gnome-extension-uninstall.sh`) takes the UUID from both lists and deletes the
    directory (preset `ext-uninstall`); `just ext-uninstall <uuid>` does it for another
-   UUID, such as that of the extension of an older kukka. GNOME Shell reads the extension
+   UUID, such as that of the extension of an older kukka. Also without kukka,
+   `just ext-install` (`scripts/gnome-extension-install.sh`, also a step of `just install`
+   and `just install-fast`) writes each of the four files of the source tree that is not the
+   same as the installed file, also through a temporary file, so the row then shows the
+   files as the same. After a write, it changes the two lists as Install does. When all
+   four files are the same, it says that the extension is up to date and does not change
+   the lists, so an extension that the user turned off stays off. It first removes the
+   extension of an older kukka (`hotkey-window@kukka.dev`) with
+   `scripts/gnome-extension-uninstall.sh`. When `XDG_CURRENT_DESKTOP` does not contain
+   `GNOME`, it writes one line and stops with exit status 0, so that `just install` also
+   works on other desktops (preset `ext-install`). GNOME Shell reads the extension
    directories only at its start (gnome-shell 46.0 `js/ui/extensionSystem.js` lines 729 to 792), so on Wayland
    a new or updated extension starts at the next login; `gnome-extensions enable` cannot
    turn on an extension that the running shell does not know (`EnableExtension` returns
@@ -2087,6 +2100,11 @@ COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot ext-uninst
                                              # extension off, a second run, the guards; also
                                              # on GNOME Shell 46 and with COMPOSITOR=mutter
                                              # (no GNOME Shell; also no session bus)
+COMPOSITOR=gnome scripts/linux.sh screenshot ext-install
+                                             # just ext-install: a new install, a second
+                                             # run (up to date), an update of a changed
+                                             # file, the removal of the older UUID, another
+                                             # desktop, XDG_DATA_HOME; also on GNOME Shell 46
 COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-screen
                                              # each frame of each show is on the target
                                              # screen (no frame on the other screen)
