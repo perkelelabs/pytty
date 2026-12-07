@@ -304,6 +304,19 @@ fn restores_contents_from_a_snapshot() {
     assert!(Vt::restore(b"nonsense").is_err());
 }
 
+/// The engine decodes only snapshots of its own format number. A Ghostty pin with another
+/// number makes the snapshots of the running programs useless after an update: a shell
+/// pane loses its older screen and scrollback. When this test fails after a new pin, the
+/// commit of the pin must say so in its message (the release notes come from the
+/// commits). Then change the number here.
+#[test]
+fn the_snapshot_format_is_version_1() {
+    let snapshot = Vt::new(20, 4).unwrap().snapshot().unwrap();
+    assert_eq!(&snapshot[..8], b"GHOSTSNP", "not an engine snapshot");
+    let version = u16::from_le_bytes([snapshot[8], snapshot[9]]);
+    assert_eq!(version, 1, "the snapshot format changed");
+}
+
 #[test]
 fn restored_rows_have_no_time() {
     let mut vt = Vt::new(20, 4).unwrap();

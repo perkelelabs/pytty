@@ -22,7 +22,10 @@ and wired in with `[patch]` in the workspace root. Differences from upstream, al
   hit. `GHOSTTY_SOURCE_DIR` builds bypass it. See docs/building.md (Core crates).
 - When bumping the pin: update `GHOSTTY_COMMIT`, regenerate `src/bindings.rs` with the
   `gen-bindings` tool, re-check the patches and bump the `libghostty-vt` git rev in
-  `crates/kukka-vt/Cargo.toml` to the matching libghostty-rs commit.
+  `crates/kukka-vt/Cargo.toml` to the matching libghostty-rs commit. When the test
+  `the_snapshot_format_is_version_1` of `kukka-vt` fails, the snapshot format changed: say
+  so in the commit message, because the snapshots of running programs do not decode after
+  the update.
 
 Upstream notes:
 
