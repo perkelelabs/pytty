@@ -1,6 +1,6 @@
 // The frames of kukka's windows: the same rules as kukka's core
 // (crates/kukka-core/src/hotkey_frame.rs and window_placement.rs). test-frame.js checks both
-// against the tables of the core.
+// against the tables of the core. autoMaximizes is Mutter's rule, with a table of its own.
 
 /**
  * @param {string} position - top, bottom, left, right, center or fullscreen
@@ -39,6 +39,19 @@ export function hotkeyFrame(position, height, width, work, screen) {
 function length(size, whole) {
     const pixels = 'share' in size ? whole * size.share : size.pixels;
     return Math.min(Math.round(pixels), whole);
+}
+
+/** Mutter maximizes a new window that covers more than this share of the work area. */
+const AUTO_MAXIMIZE = 0.8;
+
+/**
+ * Whether Mutter maximizes a new window of `size` that opens in `work` (with its
+ * `auto-maximize` setting on). Mutter's rule, not the core's.
+ * @param {{width: number, height: number}} size
+ * @param {{width: number, height: number}} work
+ */
+export function autoMaximizes(size, work) {
+    return size.width * size.height > AUTO_MAXIMIZE * work.width * work.height;
 }
 
 /** The step of the cascade of `centred`, as `CASCADE_STEP` of the core. */

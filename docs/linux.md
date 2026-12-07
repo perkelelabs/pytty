@@ -1413,16 +1413,27 @@ and placement, with different support on each desktop.
    first size of the window (the signal `size-changed` of its first buffer, which comes
    before the map: the show waits for `META_QUEUE_CALC_SHOWING`,
    `src/wayland/meta-wayland-shell-surface.c` line 227) is larger than the work area of the
-   target monitor, no move can put it fully there before kukka's answer. Then the
-   extension asks GNOME to skip the open animation of this show, sets the opacity of the
-   window actor to 0 at the map, and sets it back to 255 when the frame is on the target
-   monitor, or after 500 ms at the latest. A full-screen window is on its monitor from its
+   target monitor, no move can put it fully there before kukka's answer. GNOME opens a new
+   window on the screen with the pointer, with the size that kukka computed for the target
+   screen. When that size covers more than 80 % of the area of the work area where it opens,
+   Mutter maximizes the window (its `auto-maximize` setting; before the map, and in GNOME 49
+   and 50 also in an idle source after it). The extension then gives the window its frame:
+   it undoes the maximize (`unmaximize`, as for the terminal windows, `windows.js`) and
+   places it again, also on `notify::maximized-horizontally` and `-vertically`. In these
+   two cases the extension asks GNOME to skip the open animation of this show and each size
+   change animation while the window is invisible (Mutter takes an undo of the maximize at
+   times only after the map), sets the opacity of the window actor to 0 at the map, and
+   sets it back to 255 when the window has the size of its frame, not maximized, on the
+   target monitor, or after 500 ms at the latest. A skip that no size change uses goes with
+   the close animation of that show. `autoMaximizes` in
+   `frame.js` is Mutter's rule (the area of the window more than 0.8 of the area of the
+   work area); the terminal windows use it too. A full-screen window is on its monitor from its
    first buffer: Mutter does not place it (`place_window_if_needed` in `constraints.c`), and
    the extension moved it there with `move_to_monitor` before that buffer. Measured for
    each painted frame (`kukkaWatchFrames` of `docker/gnome-shell-test.js`) on GNOME 50.6 and
    46.0: before this, 10 of the 13 shows of `extension-screen` had frames on the other
    monitor (all but Full Screen and Screen "Pointer"); now none, and with 150 GNOME's open
-   animation runs on the target monitor.
+   animation runs on the target monitor, except for a window that GNOME maximized.
 
    **A terminal window** (`windows.js`, one `Win` for each window of the list; spikes S1
    to S10 of issue #35). A target that comes before the window shows is its opening:
@@ -1514,7 +1525,8 @@ and placement, with different support on each desktop.
    (`kukka_core::window_placement`) for the terminal windows: `just linux ext-test` (gjs,
    `apps/linux/gnome-shell-extension/test-frame.js`) checks it against
    `crates/kukka-core/src/hotkey_frame/cases.json` and
-   `crates/kukka-core/src/window_placement/cases.json`, the tables of the core tests. The macOS
+   `crates/kukka-core/src/window_placement/cases.json`, the tables of the core tests, and
+   `autoMaximizes` against a table of its own in `test-frame.js`. The macOS
    frontend gets the frame from the core (`kukka_app_hotkey_frame`).
 
    **Safety in GNOME Shell.** No synchronous D-Bus call, no change of GNOME Shell code;

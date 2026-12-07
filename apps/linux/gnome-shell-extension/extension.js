@@ -18,7 +18,7 @@ import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {hotkeyFrame} from './frame.js';
-import {Windows, plain} from './windows.js';
+import {Windows, maximizedAny, plain, unmaximize, willMaximize} from './windows.js';
 
 const BUS_NAME = 'dev.kukka.Kukka';
 const OBJECT_PATH = '/dev/kukka/Kukka/ShellExtension';
@@ -26,7 +26,7 @@ const INTERFACE = 'dev.kukka.Kukka.ShellExtension';
 // The `Version` of the D-Bus contract that this extension understands.
 const CONTRACT = 3;
 // The version of this extension, which kukka compares with its own copy.
-const VERSION = 3;
+const VERSION = 4;
 
 // The longest time that a hotkey window stays invisible while it goes to its screen; kukka's
 // answer to a new size usually takes about 0.1 s.
@@ -73,7 +73,10 @@ class Link {
             [global.window_manager, global.window_manager.connect('map',
                 (_wm, actor) => this.guard(() => this._mapped(actor)))],
             [global.window_manager, global.window_manager.connect('size-change',
-                (_wm, actor) => this.guard(() => this.windows.effect(actor)))],
+                (_wm, actor) => this.guard(() => {
+                    this.windows.effect(actor);
+                    this.hotkey.effect(actor);
+                }))],
             [Main.layoutManager, Main.layoutManager.connect('monitors-changed',
                 () => this.guard(() => this.screens.settle()))],
         ];
@@ -245,7 +248,7 @@ class Link {
             mapped ||= this._pending.get(window)?.mapped ?? false;
             this._forget(window);
             if (kind === 'hotkey')
-                this.hotkey.adopt(window);
+                this.hotkey.adopt(window, mapped);
             else if (!this.windows.has(window))
                 this.windows.adopt(window, mapped);
             return;
@@ -433,6 +436,8 @@ class Hotkey {
         // keeps it invisible until it is on that monitor (_hideUntilPlaced).
         this._shown = false;
         this._target = -1;
+        // The frame that place() asked for; a hidden window shows when it has its size.
+        this._goal = null;
         this._hidden = false;
         this._hiddenTimeout = 0;
     }
@@ -448,8 +453,11 @@ class Hotkey {
             this.release();
     }
 
-    /** The hotkey window: size it now, so that its first frame has the right size. */
-    adopt(window) {
+    /**
+     * The hotkey window: size it now, so that its first frame has the right size. `mapped`:
+     * GNOME showed it already.
+     */
+    adopt(window, mapped = false) {
         this.release();
         this.window = window;
         this._shown = false;
@@ -477,7 +485,15 @@ class Hotkey {
                     this._hideUntilPlaced();
             })),
             window.connect('position-changed', guard(() => this._showWhenPlaced())),
+            // GNOME maximizes a new window that covers most of the work area of the screen
+            // where it opens, before the map or after it (GNOME 49 and 50: in an idle
+            // source). place() undoes that.
+            window.connect('notify::maximized-horizontally', guard(() => this._maximizeChanged())),
+            window.connect('notify::maximized-vertically', guard(() => this._maximizeChanged())),
         ];
+        // At its first show kukka can name the window after its first buffer.
+        if (!mapped && window.get_frame_rect().width > 0)
+            this._hideUntilPlaced();
         this.place();
         this._skipEffect();
     }
@@ -487,8 +503,10 @@ class Hotkey {
      * the window stays invisible until it is there (mapped, _showWhenPlaced), and GNOME
      * skips its open animation for this show. Mutter moves a window at once only when its
      * size stays (a new size waits for kukka's answer), so this is for a window larger than
-     * the work area of its screen. A full-screen window is on its screen from its first
-     * buffer: Mutter does not place it, and place() chose its monitor before.
+     * the work area of its screen, and for a window that GNOME maximizes on the screen
+     * where it opens (kukka sized it for a larger screen). A full-screen window is on its
+     * screen from its first buffer: Mutter does not place it, and place() chose its monitor
+     * before.
      */
     _hideUntilPlaced() {
         const window = this.window;
@@ -496,18 +514,27 @@ class Hotkey {
             return;
         const size = window.get_frame_rect();
         const work = window.get_work_area_for_monitor(this._monitor());
-        const actor = window.get_compositor_private();
-        if (actor && (size.width > work.width || size.height > work.height)) {
+        const larger = size.width > work.width || size.height > work.height;
+        if (larger || willMaximize(size, window.get_work_area_current_monitor()))
+            this._hide();
+    }
+
+    _hide() {
+        const actor = this.window.get_compositor_private();
+        if (actor) {
             this._hidden = true;
             Main.wm.skipNextEffect(actor);
         }
     }
 
-    /** Shows the hidden window when its frame is on its monitor. */
+    /** Shows the hidden window when it has its frame, on its monitor. */
     _showWhenPlaced() {
-        if (!this._hidden || !this._shown)
+        if (!this._hidden || !this._shown || maximizedAny(this.window))
             return;
         const frame = this.window.get_frame_rect();
+        if (this._goal && (frame.width !== this._goal.width ||
+            frame.height !== this._goal.height))
+            return;
         const screen = global.display.get_monitor_geometry(this._target);
         if (frame.x >= screen.x && frame.y >= screen.y &&
             frame.x + frame.width <= screen.x + screen.width &&
@@ -524,6 +551,31 @@ class Hotkey {
         if (this._hidden && actor)
             actor.opacity = 255;
         this._hidden = false;
+    }
+
+    /**
+     * GNOME maximized the window: give it its frame. Before the map, the window stays
+     * invisible until it has its frame.
+     */
+    _maximizeChanged() {
+        if (!maximizedAny(this.window))
+            return;
+        if (!this._shown && this._placement.position !== 'fullscreen')
+            this._hide();
+        this.place();
+    }
+
+    /**
+     * A size change of GNOME (a maximize, or its undo) uses up the skipped effect. Before the
+     * map, skip again for the open animation of a hidden window, or of `animation_ms` 0.
+     * While a shown window is hidden, skip again for the next size change: an undo of a
+     * maximize that Mutter takes only after the map is two of them (the state, then the move
+     * to the target monitor).
+     */
+    effect(actor) {
+        if (actor.meta_window === this.window && (this._hidden ||
+            (!this._shown && this._placement?.animation_ms === 0)))
+            Main.wm.skipNextEffect(actor);
     }
 
     /**
@@ -576,9 +628,18 @@ class Hotkey {
         window.make_above();
         // In full screen kukka asks for the state; the extension chooses the monitor.
         if (placement.position === 'fullscreen' || window.is_fullscreen()) {
+            this._goal = null;
             if (window.get_monitor() !== monitor)
                 window.move_to_monitor(monitor);
             return;
+        }
+        // The frame of [hotkey] replaces a maximize of GNOME, with no size change animation
+        // of a window that shows.
+        if (maximizedAny(window)) {
+            const actor = window.get_compositor_private();
+            if (actor && this._shown)
+                Main.wm.skipNextEffect(actor);
+            unmaximize(window);
         }
         // kukka gives rows and columns in logical pixels. In the physical layout one of them
         // is `scale` pixels of the stage.
@@ -587,6 +648,7 @@ class Hotkey {
         const frame = hotkeyFrame(placement.position, stage(placement.height),
             stage(placement.width), plain(window.get_work_area_for_monitor(monitor)),
             plain(global.display.get_monitor_geometry(monitor)));
+        this._goal = frame;
         // First a move that keeps the size, into the work area: Mutter does it at once, also
         // to another monitor, and GNOME animates nothing (move_to_monitor starts GNOME's size
         // change animation, which shows the window on the old monitor). The new size waits
@@ -611,6 +673,10 @@ class Hotkey {
         this._shown = true;
         if (this._hidden) {
             actor.opacity = 0;
+            // The open animation used the skipped effect. A size change of GNOME after the
+            // map (GNOME 49 and 50 maximize in an idle source) is not animated either; when
+            // none comes, the close animation of this show uses the skip.
+            Main.wm.skipNextEffect(actor);
             this._hiddenTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, HIDDEN_MAX_MS, () => {
                 this._hiddenTimeout = 0;
                 this._link.guard(() => this._show());

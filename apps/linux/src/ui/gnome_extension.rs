@@ -40,8 +40,8 @@ const INTERFACE: &str = "dev.kukka.Kukka.ShellExtension";
 /// a `Hello` without this `contract`.
 const CONTRACT: u32 = 3;
 /// The version of the bundled extension (`VERSION` in extension.js). 3: contract 3 and the
-/// terminal windows.
-const VERSION: u32 = 3;
+/// terminal windows. 4: it undoes a maximize of the hotkey window.
+const VERSION: u32 = 4;
 /// The major versions of GNOME Shell in metadata.json.
 const SHELL_VERSIONS: &[u32] = &[46, 47, 48, 49, 50];
 /// The files of the extension, in the binary until the user selects Install.
