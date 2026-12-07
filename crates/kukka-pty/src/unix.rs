@@ -43,6 +43,8 @@ pub(crate) enum Stdio<'a> {
     /// No input, `stdout` (an open descriptor of ours) as its output, and its errors
     /// appended to the file `stderr`.
     Service { stdout: RawFd, stderr: &'a CStr },
+    /// No input, and this process's output and errors.
+    Inherit,
 }
 
 pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
@@ -290,6 +292,19 @@ pub(crate) fn spawn_service(argv: &[OsString], stdout: RawFd, stderr: &Path) -> 
     reap_in_background(pid, |_| {})
 }
 
+/// Start `program` with `argv` in its own session, with this process's environment, output
+/// and errors and `/` as its directory, and do not wait for it: this process is about to
+/// exit, and the process that it started takes its place.
+pub(crate) fn spawn_in_place(program: &Path, argv: &[OsString]) -> io::Result<()> {
+    let argv = argv
+        .iter()
+        .map(|arg| c_string(arg))
+        .collect::<io::Result<Vec<_>>>()?;
+    let envp = env_strings(&std::env::vars_os().collect::<Vec<_>>())?;
+    let program = c_string(program.as_os_str())?;
+    posix_spawn_child(&program, &argv, &envp, Stdio::Inherit, Some(c"/")).map(drop)
+}
+
 /// Wait for a child nobody else waits for, so it does not stay a zombie, then call `ended`.
 fn reap_in_background(pid: Pid, ended: impl FnOnce(ExitStatus) + Send + 'static) -> io::Result<()> {
     std::thread::Builder::new()
@@ -413,6 +428,7 @@ fn posix_spawn_child(
                     1,
                 ))?;
             }
+            Stdio::Inherit => open(0, c"/dev/null", libc::O_RDONLY)?,
         }
         if let Some(cwd) = cwd {
             check(libc::posix_spawn_file_actions_addchdir_np(

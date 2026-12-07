@@ -192,7 +192,11 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
   environment's `SHELL`.
 - **Flatpak.** The daemon runs on the host, not in the sandbox: it is the host agent's
   `--ptyd` mode (the Flatpak has that one static binary for the host), started with
-  `flatpak-spawn --host` without `--watch-bus`. Its socket is in the app's state directory
+  `flatpak-spawn --host` without `--watch-bus`. With `--detach` the agent starts the daemon
+  again as a process of its own (new session, same standard output and error, same
+  `argv[0]`) and exits, so `flatpak-spawn` returns and the sandbox ends when the app quits;
+  otherwise `flatpak-spawn` would wait as long as the daemon runs and keep the sandbox and
+  its deployment. Its socket is in the app's state directory
   under `~/.var/app`, a path that is the same on the host and in the sandbox. The sandboxed
   app is then a client "from elsewhere", as with the host agent: process ids are the host's,
   so the foreground process comes from the daemon, and programs get the host's environment

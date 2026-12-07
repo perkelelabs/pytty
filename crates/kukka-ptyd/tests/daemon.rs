@@ -967,3 +967,56 @@ fn a_target_that_is_not_a_daemon_is_refused() {
     assert_eq!(daemon.pid(), daemon_pid);
     daemon.end_sessions().unwrap();
 }
+
+/// `--detach`: the process that was started ends at once, and the daemon that it started
+/// says on the same pipe that it listens. A second detached start gives way: its pipe
+/// closes with no line.
+#[test]
+fn a_detached_start_ends_and_leaves_the_daemon_listening() {
+    let dir = StateDir::new();
+    let start = || {
+        let mut starter = std::process::Command::new(PTYD)
+            .args(["--ptyd", "--detach", "--socket"])
+            .arg(Daemon::socket_path(&dir.0))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdout = starter.stdout.take().unwrap();
+        assert!(starter.wait().unwrap().success());
+        let mut said = String::new();
+        stdout.read_to_string(&mut said).unwrap();
+        (starter.id(), said)
+    };
+    let (starter, said) = start();
+    assert_eq!(said, "ready\n");
+    let daemon = Daemon::connect_running(&dir.0)
+        .unwrap()
+        .expect("no daemon listens");
+    assert_ne!(daemon.pid(), starter);
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", daemon.pid())).unwrap();
+        let fields: Vec<&str> = stat
+            .rsplit_once(')')
+            .unwrap()
+            .1
+            .split_whitespace()
+            .collect();
+        // The fields after the name: state, parent, process group, session.
+        assert_eq!(
+            fields[3],
+            daemon.pid().to_string(),
+            "not in a session of its own"
+        );
+        let cmdline = std::fs::read(format!("/proc/{}/cmdline", daemon.pid())).unwrap();
+        let args: Vec<&[u8]> = cmdline.split(|&b| b == 0).collect();
+        assert_eq!(args[0], PTYD.as_bytes(), "argv[0] changed");
+        assert!(!args.contains(&&b"--detach"[..]), "{args:?}");
+    }
+    let (_, said) = start();
+    assert_eq!(said, "", "a second daemon claims to listen");
+    let mut shell = Shell::spawn(&daemon);
+    assert_eq!(shell.reported_pid(), shell.child.pid());
+    daemon.end_sessions().unwrap();
+}

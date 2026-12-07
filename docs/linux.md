@@ -1781,7 +1781,7 @@ Flatpak. Where they live decides what a quit, a crash and a logout do to them:
 | | Native (deb, rpm, build tree) | Flatpak |
 |---|---|---|
 | The daemon is | `/usr/libexec/kukka-ptyd` | `<app-path>/libexec/kukka-host-agent --ptyd`, on the host |
-| Started by | the app (`posix_spawn`, own session) | the app through `flatpak-spawn --host`, without `--watch-bus` |
+| Started by | the app (`posix_spawn`, own session) | the app through `flatpak-spawn --host`, without `--watch-bus`; the agent with `--detach` starts the daemon in a new session and exits, so `flatpak-spawn` returns at once and the sandbox ends with the app |
 | Starts in the control group of | the app's unit (`app-*.scope`, or `dbus-...dev.kukka.Kukka@N.service` when D-Bus activated) | `flatpak-session-helper.service` |
 | Socket | `~/.local/state/kukka/ptyd-v1.sock` | `~/.var/app/dev.kukka.Kukka/.local/state/kukka/ptyd-v1.sock` (the same path in the sandbox) |
 
@@ -1822,9 +1822,11 @@ Tested: the launcher's argument form (`kukka-pty`), the launcher itself without 
 manager and, where one answers, the scope it lands in
 (`crates/kukka-host-agent/tests/scope_exec.rs`, which skips that case in Docker), and the
 daemon end to end without systemd (`crates/kukka-ptyd/tests`, in the container).
-`docker/flatpak-test.sh` runs the installed Flatpak twice: the second launch must show the
-first one's shell. The replacement of the daemon is tested with a copy of the daemon
-binary as the new build (`crates/kukka-ptyd/tests/daemon.rs` and `upgrade.rs`). Not tested: the scopes under a real user manager, and a logout.
+`docker/flatpak-test.sh` runs the installed Flatpak twice: after the first quit `flatpak ps`
+must have no instance while the daemon runs (the detached start), and the second launch
+must show the first one's shell. The replacement of the daemon is tested with a copy of
+the daemon binary as the new build (`crates/kukka-ptyd/tests/daemon.rs` and `upgrade.rs`).
+Not tested: the scopes under a real user manager, and a logout.
 
 Build notes: Flathub's `rust-stable` extension (rustc 1.98.0) ships no musl standard
 library, so the manifest adds the matching official `rust-std` musl archive (sha256-pinned,

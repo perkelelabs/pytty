@@ -375,6 +375,8 @@ struct Args {
     resume_fd: Option<RawFd>,
     /// Only check that the state on the standard input can be resumed from.
     resume_check: bool,
+    /// Start the daemon as a process of its own in a new session, and exit.
+    detach: bool,
 }
 
 impl Args {
@@ -396,6 +398,7 @@ impl Args {
                         Some(fd.ok_or_else(|| io::Error::other("--resume-fd takes a number"))?);
                 }
                 Some("--resume-check") => parsed.resume_check = true,
+                Some("--detach") => parsed.detach = true,
                 #[cfg(target_os = "macos")]
                 Some("--ctty-helper") => unix::set_ctty_helper(Path::new(&value()?))?,
                 // An argument of a newer app: this daemon does without.
@@ -411,9 +414,21 @@ impl Args {
 /// already serves it. With `--resume-fd N` it is the new image of a daemon that replaced
 /// itself, and goes on with the state in descriptor `N`.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
-    let args = Args::parse(args)?;
+    let given: Vec<OsString> = args.into_iter().collect();
+    let args = Args::parse(given.iter().cloned())?;
     if args.resume_check {
         return resume_check();
+    }
+    if args.detach {
+        let argv0 = std::env::args_os()
+            .next()
+            .unwrap_or_else(|| "kukka-ptyd".into());
+        // Linux: also when an update deleted the file.
+        #[cfg(target_os = "linux")]
+        let exe = PathBuf::from("/proc/self/exe");
+        #[cfg(not(target_os = "linux"))]
+        let exe = std::env::current_exe()?;
+        return unix::spawn_in_place(&exe, &detached_argv(argv0, &given));
     }
     let socket = args
         .socket
@@ -428,6 +443,22 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
         },
     };
     serve(&socket, &listener, &lock, state)
+}
+
+/// `--detach`: the daemon starts itself again with the same arguments, without `--detach`,
+/// and exits. Whoever started it (`flatpak-spawn --host`, which waits for its program to
+/// end) is then free, and the daemon is no child of it. The new process has the standard
+/// output and error, so it says on the same pipe when it listens. `argv0` stays, so
+/// `pgrep -f 'kukka-host-agent --ptyd'` finds the daemon.
+fn detached_argv(argv0: OsString, args: &[OsString]) -> Vec<OsString> {
+    let kept = args
+        .iter()
+        .filter(|arg| *arg != "--detach" && *arg != "--ptyd");
+    // Selects the daemon in a program with other modes (the Flatpak host agent).
+    [argv0, "--ptyd".into()]
+        .into_iter()
+        .chain(kept.cloned())
+        .collect()
 }
 
 /// Takes the lock of `socket` and listens on it, in a scope of its own. `None` when another
@@ -630,5 +661,29 @@ mod tests {
         assert!(parse(&["--resume-check"]).unwrap().resume_check);
         assert!(parse(&["--resume-fd", "seven"]).is_err());
         assert!(parse(&["--resume-fd"]).is_err());
+    }
+
+    #[test]
+    fn a_detached_start_runs_the_daemon_again_without_the_argument() {
+        let given = ["--detach", "--socket", "/s/ptyd-v1.sock"].map(OsString::from);
+        assert!(Args::parse(given.iter().cloned()).unwrap().detach);
+        let argv = detached_argv("/app/libexec/kukka-host-agent".into(), &given);
+        assert_eq!(
+            argv,
+            [
+                "/app/libexec/kukka-host-agent",
+                "--ptyd",
+                "--socket",
+                "/s/ptyd-v1.sock"
+            ]
+            .map(OsString::from)
+        );
+        // `kukka-ptyd --ptyd`: not two times.
+        let given = ["--ptyd", "--socket", "/s", "--detach"].map(OsString::from);
+        let argv = detached_argv("kukka-ptyd".into(), &given);
+        assert_eq!(
+            argv,
+            ["kukka-ptyd", "--ptyd", "--socket", "/s"].map(OsString::from)
+        );
     }
 }
