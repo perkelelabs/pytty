@@ -16,6 +16,7 @@ mod ended;
 mod insert_path;
 mod link_opening;
 mod processes;
+mod relaunch;
 mod restore;
 mod tmux;
 mod undo;
@@ -149,6 +150,10 @@ pub enum WorkspaceEvent {
     InsertPathReady {
         pane: PaneId,
     },
+    /// A newer build of kukka is installed, and its notice is to show: put the banner row of
+    /// [`Workspace::update_notice`] in each terminal window, the hotkey window too. It comes
+    /// again when one more build is installed. Never on Windows.
+    UpdateInstalled,
 }
 
 /// Names a desktop notification of a pane ([`Workspace::register_notification`]). Ids
@@ -531,6 +536,8 @@ pub struct Workspace {
     checkpoint_dirty: bool,
     /// Recently closed panes, tabs and windows kept alive until `[window] undo_close_seconds`.
     undo: undo::UndoClose,
+    /// A newer installed build ([`Workspace::watch_installed_build`]).
+    updates: crate::update::Updates,
     #[cfg(test)]
     undo_timeout_override: Option<std::time::Duration>,
 }
@@ -600,6 +607,7 @@ impl Workspace {
             checkpoint: restore::Checkpointer::default(),
             checkpoint_dirty: false,
             undo: undo::UndoClose::default(),
+            updates: Default::default(),
             #[cfg(test)]
             undo_timeout_override: None,
         };
@@ -2763,6 +2771,7 @@ impl Workspace {
         }
         self.take_command_check();
         self.take_insert_path_ready();
+        self.take_installed_build();
         let mut exited = Vec::new();
         let mut links = Vec::new();
         let mut moved = Vec::new();

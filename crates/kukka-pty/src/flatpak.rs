@@ -164,16 +164,89 @@ fn start() -> io::Result<Arc<Client>> {
 
 /// `<app-path>/libexec/kukka-host-agent`: the agent as the host sees this Flatpak's files.
 fn agent_path() -> io::Result<PathBuf> {
-    let info = std::fs::read_to_string("/.flatpak-info")?;
+    Ok(app_path()?.join(AGENT_IN_APP))
+}
+
+/// The `app-path` of this sandbox: the files of its deployment as the host sees them.
+fn app_path() -> io::Result<PathBuf> {
+    app_path_in(&std::fs::read_to_string("/.flatpak-info")?)
+}
+
+fn app_path_in(info: &str) -> io::Result<PathBuf> {
     let mut in_instance = false;
     for line in info.lines().map(str::trim) {
         if line.starts_with('[') {
             in_instance = line == "[Instance]";
         } else if in_instance && let Some(path) = line.strip_prefix("app-path=") {
-            return Ok(Path::new(path).join(AGENT_IN_APP));
+            return Ok(PathBuf::from(path));
         }
     }
     Err(io::Error::other("no [Instance] app-path in /.flatpak-info"))
+}
+
+/// The files of the installed deployment of this Flatpak as the host sees them. The sandbox
+/// sees only the deployment that it started from (`app-path`, `.../<commit>/files`). Next
+/// to it, the link `active` points to the deployment that Flatpak installed last.
+pub fn installed_files_on_host() -> io::Result<PathBuf> {
+    installed_files(&app_path()?)
+}
+
+fn installed_files(app_path: &Path) -> io::Result<PathBuf> {
+    let deployments = (app_path.parent())
+        .and_then(Path::parent)
+        .ok_or_else(|| io::Error::other(format!("{}: no deployment", app_path.display())))?;
+    Ok(deployments.join("active").join("files"))
+}
+
+/// Reads the file `path` of the host (`flatpak-spawn --host cat`). Gives up after `limit`.
+/// Call it on a worker thread.
+pub fn read_on_host(path: &Path, limit: Duration) -> io::Result<Vec<u8>> {
+    let argv = [
+        "flatpak-spawn".as_ref(),
+        "--host".as_ref(),
+        "cat".as_ref(),
+        path.as_os_str(),
+    ];
+    output_within(&argv, limit)
+}
+
+/// The standard output of `argv`, when it ends with success within `limit`; else the
+/// program is killed.
+fn output_within(argv: &[&std::ffi::OsStr], limit: Duration) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut child = std::process::Command::new(argv[0])
+        .args(&argv[1..])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()?;
+    let mut stdout = child.stdout.take().expect("piped");
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        stdout.read_to_end(&mut bytes).map(|_| bytes)
+    });
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{} did not end in {limit:?}", argv[0].display()),
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let bytes = reader
+        .join()
+        .map_err(|_| io::Error::other("the reader failed"))??;
+    if !status.success() {
+        return Err(io::Error::other(format!("{}: {status}", argv[0].display())));
+    }
+    Ok(bytes)
 }
 
 /// Serves one sandboxed kukka over `socket` until it goes away; then hangs up every
@@ -239,6 +312,37 @@ pub fn socket_from_args(args: impl IntoIterator<Item = OsString>) -> io::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_installed_deployment_is_the_link_next_to_this_one() {
+        let info = "[Application]\nname=dev.kukka.Kukka\n\n[Instance]\n\
+                    app-path=/var/lib/flatpak/app/dev.kukka.Kukka/x86_64/stable/13528d9c/files\n";
+        let app = app_path_in(info).unwrap();
+        assert_eq!(
+            installed_files(&app).unwrap(),
+            Path::new("/var/lib/flatpak/app/dev.kukka.Kukka/x86_64/stable/active/files")
+        );
+        assert!(app_path_in("[Application]\napp-path=/x\n").is_err());
+    }
+
+    #[test]
+    fn a_host_read_gives_the_output_or_gives_up() {
+        let sh = |script: &str| {
+            output_within(
+                &["sh".as_ref(), "-c".as_ref(), script.as_ref()],
+                Duration::from_secs(5),
+            )
+        };
+        assert_eq!(sh("printf 'version = \"1\"'").unwrap(), b"version = \"1\"");
+        assert!(sh("exit 1").is_err(), "a failure is no content");
+        let start = std::time::Instant::now();
+        let slow = output_within(
+            &["sleep".as_ref(), "10".as_ref()],
+            Duration::from_millis(200),
+        );
+        assert_eq!(slow.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(start.elapsed() < Duration::from_secs(5), "the limit holds");
+    }
 
     #[test]
     fn programs_of_the_user_start_through_flatpak_spawn() {

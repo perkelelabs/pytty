@@ -634,6 +634,9 @@ impl App {
                     window.insert_path_ready(pane);
                 }
             }
+            // Windows does not watch for an installed build (setup does not replace a
+            // running kukka).
+            WorkspaceEvent::UpdateInstalled => {}
             WorkspaceEvent::ShowFind { pane } => {
                 if let Some(window) = self.window_of_pane(pane) {
                     window.show_find(pane);

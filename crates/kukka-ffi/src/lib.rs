@@ -34,6 +34,7 @@ mod search;
 mod shortcuts;
 mod snapshot;
 mod surface;
+mod update;
 
 use std::ffi::{CStr, CString, c_char};
 use std::sync::LazyLock;

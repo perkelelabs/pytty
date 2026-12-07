@@ -685,6 +685,8 @@ impl KukkaApplication {
                 });
             }
             WorkspaceEvent::InsertPathReady { pane } => super::insert_path::ready(pane),
+            // The Linux app does not watch for an installed build yet.
+            WorkspaceEvent::UpdateInstalled => {}
             WorkspaceEvent::ShowFind { pane } => {
                 if let Some(win) = self.window_of(pane) {
                     win.show_find(pane);

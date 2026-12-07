@@ -95,6 +95,9 @@ pub enum KukkaEventKind {
     /// The folder that the Insert Path list of `pane` asked for is read: call
     /// `kukka_app_insert_path_items` again.
     InsertPathReady,
+    /// A newer build of kukka is installed: call `kukka_app_update_notice` and put its row in
+    /// each terminal window, the hotkey window too. Comes again for each newer build.
+    UpdateInstalled,
 }
 
 /// The state a tab indicator shows (`StatusChanged`).
@@ -432,6 +435,7 @@ pub unsafe extern "C" fn kukka_app_poll_events(
                 e.pane = pane.get();
                 e
             }
+            WorkspaceEvent::UpdateInstalled => Builder::new(KukkaEventKind::UpdateInstalled),
         };
         emit(&builder);
     }

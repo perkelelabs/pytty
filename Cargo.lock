@@ -1746,6 +1746,7 @@ dependencies = [
  "percent-encoding",
  "plist",
  "regex",
+ "semver",
  "serde",
  "serde_json",
  "shlex",

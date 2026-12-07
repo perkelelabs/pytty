@@ -29,6 +29,7 @@ pub mod theme;
 mod timestamps;
 mod tmux;
 pub mod triggers;
+pub mod update;
 pub mod window_placement;
 pub mod workspace;
 

@@ -328,6 +328,11 @@ typedef enum {
    * `kukka_app_insert_path_items` again.
    */
   KUKKA_EVENT_KIND_INSERT_PATH_READY,
+  /**
+   * A newer build of kukka is installed: call `kukka_app_update_notice` and put its row in
+   * each terminal window, the hotkey window too. Comes again for each newer build.
+   */
+  KUKKA_EVENT_KIND_UPDATE_INSTALLED,
 } KukkaEventKind;
 
 /**
@@ -1320,6 +1325,36 @@ typedef struct {
   uint32_t frame_width;
   uint32_t frame_height;
 } KukkaSurfaceMetrics;
+
+/**
+ * The banner row of a newer installed build. Strings valid during the callback; an empty
+ * string means "none".
+ */
+typedef struct {
+  /**
+   * The text of the row, such as "kukka 0.4.0 is installed. Restart to use it: the
+   * programs in the panes keep running."
+   */
+  const char *text;
+  /**
+   * The version of the installed build; empty for a build without a version.
+   */
+  const char *version;
+  /**
+   * The label of the button that runs `relaunch_to_update`: "Relaunch to Update".
+   */
+  const char *relaunch_label;
+  /**
+   * The label of the button that calls `kukka_app_dismiss_update_notice`: "Dismiss".
+   */
+  const char *dismiss_label;
+  /**
+   * The label of the check box next to Dismiss: "Do not show again for this version".
+   */
+  const char *decline_label;
+} KukkaUpdateNotice;
+
+typedef void (*KukkaUpdateNoticeCallback)(void *userdata, const KukkaUpdateNotice *notice);
 
 #ifdef __cplusplus
 extern "C" {
@@ -2928,6 +2963,57 @@ bool kukka_surface_draw(KukkaSurface *surface);
  * `surface` is live.
  */
 KukkaSurfaceMetrics kukka_surface_metrics(KukkaSurface *surface);
+
+/**
+ * Starts to look for a newer installed build of kukka, one time each minute, on a thread of
+ * the core. Call it one time after `kukka_app_new`. A newer build gives
+ * `KUKKA_EVENT_KIND_UPDATE_INSTALLED`. In the macOS bundle the core reads
+ * `Contents/Resources/build-info`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_watch_installed_build(KukkaApp *app);
+
+/**
+ * Looks for a newer installed build now, without the wait for the files to stay the same.
+ * Call it when the app becomes active. The result comes as
+ * `KUKKA_EVENT_KIND_UPDATE_INSTALLED`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_check_installed_build(KukkaApp *app);
+
+/**
+ * Calls `callback` once with the banner row of a newer installed build, for every
+ * terminal window (the hotkey window too); not at all when there is no row: hide it then.
+ * Call it after `KUKKA_EVENT_KIND_UPDATE_INSTALLED` and after
+ * `kukka_app_dismiss_update_notice`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_update_notice(KukkaApp *app, KukkaUpdateNoticeCallback callback, void *userdata);
+
+/**
+ * "Dismiss" of the row: it goes from every window for this run. With `never_again` (the
+ * check box is on) the build is saved as declined, and its row never comes again; the row
+ * of the next build does. Hide the row of each window after the call.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_dismiss_update_notice(KukkaApp *app, bool never_again);
+
+/**
+ * A newer build is installed, also after a dismiss of its row: the menu item Relaunch to
+ * Update (`relaunch_to_update`) is available.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_update_waits(KukkaApp *app);
 
 #ifdef __cplusplus
 }  // extern "C"

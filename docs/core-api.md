@@ -362,6 +362,7 @@ first (the `+` key, which needs no Shift on Nordic and German layouts), then `=`
 | `ConfigReloaded { warnings }`, `ConfigFailed(diagnostic)` | Re-read `ws.config()` (font, padding, window options); show problems in a non-modal banner (`ConfigDiagnostic` has line and column); the old config stays on failure. `ConfigReloaded` also comes without a reload when the warnings change (a command that cannot start, see [Problems](#problems)). |
 | `PaneAppearanceChanged { pane }` | A pane's font zoom, profile or badge changed: re-read `pane_font_config(pane)` (re-rasterize if it differs) and `pane_badge(pane)`. Colours update by themselves. |
 | `InsertPathReady { pane }` | The folder that the Insert Path list of the pane asked for is read: call `insert_path_items` again (see [Insert Path](#insert-path)). |
+| `UpdateInstalled` | A newer build of kukka is installed: show the row of `update_notice()` in each terminal window, the hotkey window too (see [Relaunch to Update](#relaunch-to-update)). |
 | `WithdrawNotifications(ids)` | Remove these desktop notifications (`register_notification`) from the desktop: their pane came into view or closed. An id that the user cleared already must be harmless. |
 
 With `close_on_exit` (default on) a pane whose program exits is closed right after its
@@ -1140,6 +1141,46 @@ if let Some(program) = Workspace::find_process_daemon() {
   this build (`Daemon::upgrade`, ADR 0023), before the first attach, and logs the result:
   `current`, replaced (same pid, connected again), or why not (an older daemon, another
   client).
+
+### Relaunch to Update
+
+A package manager or an app store can replace the files of kukka while it runs. The core
+sees this and tells the frontend, which shows a row with the button "Relaunch to Update"
+in each terminal window. Not on Windows: there setup does not replace a running kukka.
+
+```rust
+// once, at start, after enable_process_daemon
+ws.watch_installed_build(kukka_version::VERSION);
+// when the app becomes active (optional): look now, without the wait of 10 s
+ws.check_installed_build();
+```
+
+- A thread of the core looks one time each minute. The sign of a new build is a new file
+  (another inode) at the path of the app's executable or of the daemon, or in a Flatpak
+  the file `/app/.updated`. The core waits until the files stay the same for 10 s, then
+  reads the `build-info` file of the installed build ([building](building.md#version)):
+  `../share/kukka/build-info` from the executable (`../Resources/build-info` in a macOS
+  bundle), or in a Flatpak the file of the installed deployment on the host, through
+  `flatpak-spawn --host`.
+- When the running build is a release, an installed release is newer when its semver
+  precedence is higher. An installed development build is newer too, except the tree of
+  the tag of the running release with changes (`v<a>-0-g<commit>-dirty`). A running
+  development build sees each new build as newer. A build without `build-info` is newer.
+  The rule is `update::notice_due`.
+- The result comes as `WorkspaceEvent::UpdateInstalled` from `poll_events`, one time for
+  each newer build. `update_notice()` gives the row: `text`, `version`, and the labels in
+  `UpdateNotice::RELAUNCH`, `DISMISS` and `DECLINE` (the check box "Do not show again for
+  this version"). The text tells if the programs in the panes keep running.
+- `dismiss_update_notice(never_again)` hides the row in every window for this run. With
+  `never_again` the build is declined: the state file `update-declined` (in the state
+  directory, `write_state`) keeps its version, or "version build" for a build that is not
+  a release, and its row never comes again. The row of the next build comes.
+- `update_waits()` stays true after a dismiss: the menu item Relaunch to Update stays.
+
+The C ABI: `KUKKA_EVENT_KIND_UPDATE_INSTALLED`, `kukka_app_watch_installed_build`,
+`kukka_app_check_installed_build`, `kukka_app_update_notice` (a `KukkaUpdateNotice` to a
+callback, no call when there is no row), `kukka_app_dismiss_update_notice` and
+`kukka_app_update_waits`.
 
 ### Command and environment restore
 

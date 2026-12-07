@@ -40,6 +40,13 @@ pub(super) struct Processes {
     pub(super) detached: Vec<(SessionId, PaneId)>,
 }
 
+impl Processes {
+    /// The daemon's executable ([`Workspace::enable_process_daemon`]).
+    pub(super) fn program(&self) -> Option<&Path> {
+        self.daemon.as_ref().map(|(program, _)| program.as_path())
+    }
+}
+
 impl Workspace {
     /// Where the daemon is installed for the running app: `KUKKA_PTYD` if set, else
     /// `kukka-ptyd` next to the app's executable, in `../Helpers` (a macOS app bundle) or

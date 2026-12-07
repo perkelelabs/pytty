@@ -58,7 +58,7 @@ pub fn write_state(name: &str, value: Option<&str>) -> io::Result<()> {
     write_state_in(&dir, name, value)
 }
 
-fn read_state_in(dir: &Path, name: &str) -> Option<String> {
+pub(crate) fn read_state_in(dir: &Path, name: &str) -> Option<String> {
     Some(
         std::fs::read_to_string(dir.join(name))
             .ok()?
@@ -67,7 +67,7 @@ fn read_state_in(dir: &Path, name: &str) -> Option<String> {
     )
 }
 
-fn write_state_in(dir: &Path, name: &str, value: Option<&str>) -> io::Result<()> {
+pub(crate) fn write_state_in(dir: &Path, name: &str, value: Option<&str>) -> io::Result<()> {
     let path = dir.join(name);
     match value {
         Some(value) => {
