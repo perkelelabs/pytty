@@ -1415,7 +1415,9 @@ impl Workspace {
         dir: &Path,
         saved: SavedPane,
     ) -> Result<PaneId> {
-        let cwd = saved.cwd.filter(|cwd| cwd.is_dir());
+        let cwd = saved
+            .cwd
+            .filter(|cwd| is_host_path_kind(cwd, kukka_pty::PathKind::Folder));
         let font_size = saved
             .font_size
             .map(|s| s.clamp(super::FONT_SIZE_RANGE.0, super::FONT_SIZE_RANGE.1));
@@ -1555,7 +1557,7 @@ impl Workspace {
                             if let Some(exe) = saved.exe.as_deref()
                                 && let Some(exe_str) = exe.to_str()
                                 && argv.first().map(String::as_str) != Some(exe_str)
-                                && exe.is_file()
+                                && is_host_path_kind(exe, kukka_pty::PathKind::File)
                             {
                                 let mut retry = cmd_spawn.clone();
                                 let mut fallback_argv = argv.clone();
@@ -1818,6 +1820,26 @@ fn saved_panes(window: &mut SavedWindow) -> impl Iterator<Item = &mut SavedPane>
             SavedNode::Split { .. } => None,
         });
     nodes.chain(pinned_pane)
+}
+
+/// Check whether `path` has `expected` kind on the host where terminals run (ADR 0021).
+/// Outside Flatpak this checks the local filesystem (following symlinks); inside Flatpak
+/// it asks the host agent, and if the agent is not started yet (`WouldBlock` at cold
+/// launch) or busy (`TimedOut`) it allows absolute paths through so `kukka-pty` validates
+/// them on the host when spawning.
+fn is_host_path_kind(path: &Path, expected: kukka_pty::PathKind) -> bool {
+    match kukka_pty::path_kind(path) {
+        Ok(kind) => kind == expected,
+        Err(err)
+            if matches!(
+                err.kind(),
+                io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+            ) =>
+        {
+            path.is_absolute()
+        }
+        Err(_) => false,
+    }
 }
 
 /// Match the foreground executable name reported by the PTY.
@@ -2354,7 +2376,7 @@ fn capture_live_pane(
         .cwd()
         .filter(crate::session::Cwd::is_local)
         .map(|cwd| cwd.path)
-        .filter(|path| path.is_dir());
+        .filter(|path| is_host_path_kind(path, kukka_pty::PathKind::Folder));
     let cwd = if root_is_shell && fg_is_child {
         fg.as_ref()
             .and_then(|p| session.process_cwd(p.pid, deadline))
