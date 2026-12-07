@@ -48,6 +48,8 @@ pub(crate) struct SessionState {
 }
 
 impl DaemonState {
+    // The replacement of the daemon writes it; until it lands only the tests do.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn encode(&self) -> Vec<u8> {
         let mut e = Encoder::default();
         e.0.extend_from_slice(MAGIC);
@@ -109,12 +111,22 @@ impl DaemonState {
             })
             .collect::<io::Result<_>>()?;
         let reap = (0..d.u32()?).map(|_| d.u32()).collect::<io::Result<_>>()?;
-        Ok(Self {
+        let state = Self {
             socket_fd,
             lock_fd,
             sessions,
             reap,
-        })
+        };
+        // Each descriptor gets one owner in the new image.
+        let mut fds = std::collections::HashSet::new();
+        let named = [socket_fd, lock_fd].into_iter();
+        if !named
+            .chain(state.sessions.iter().map(|session| session.master_fd))
+            .all(|fd| fds.insert(fd))
+        {
+            return Err(refused("the state names a descriptor two times".into()));
+        }
+        Ok(state)
     }
 }
 
@@ -153,7 +165,11 @@ mod tests {
     fn a_state_round_trips() {
         let state = example();
         assert_eq!(DaemonState::decode(&state.encode()).unwrap(), state);
-        let empty = DaemonState::default();
+        let empty = DaemonState {
+            socket_fd: 3,
+            lock_fd: 4,
+            ..DaemonState::default()
+        };
         assert_eq!(DaemonState::decode(&empty.encode()).unwrap(), empty);
     }
 
@@ -190,6 +206,16 @@ mod tests {
         bytes[MAGIC.len()..MAGIC.len() + 2].copy_from_slice(&newer);
         let error = DaemonState::decode(&bytes).unwrap_err();
         assert!(error.to_string().contains("newer"), "{error}");
+    }
+
+    #[test]
+    fn a_descriptor_named_two_times_is_refused() {
+        let mut state = example();
+        state.sessions[1].master_fd = state.sessions[0].master_fd;
+        assert!(DaemonState::decode(&state.encode()).is_err());
+        let mut state = example();
+        state.lock_fd = state.socket_fd;
+        assert!(DaemonState::decode(&state.encode()).is_err());
     }
 
     #[test]

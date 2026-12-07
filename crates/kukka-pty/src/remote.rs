@@ -25,7 +25,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, IoSlice, IoSliceMut, Read};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -45,9 +45,8 @@ use crate::{
 };
 
 /// What a daemon hands to the new image of itself (ADR 0023).
-// No caller yet: the resume and the replacement come next.
-#[allow(dead_code)]
 pub(crate) mod state;
+use state::SessionState;
 
 /// Bumped when an older agent could no longer serve a newer client (or the reverse). The
 /// persistent daemon's socket carries it in its name, so another major version is simply
@@ -1614,6 +1613,9 @@ pub(crate) struct Server {
     /// systemd scope of its own.
     launcher: Option<PathBuf>,
     sessions: Mutex<HashMap<u64, Arc<Entry>>>,
+    /// The programs that a thread waits for: those of the sessions, and those that were
+    /// hung up and are not reaped yet.
+    waiting: Mutex<HashSet<u32>>,
     /// Connected clients. Locked before `sessions` where both are.
     clients: Mutex<usize>,
     /// Called when a persistent agent has no client and no session left.
@@ -1702,13 +1704,17 @@ struct Drain {
 
 impl Drain {
     fn start(terminal: &File) -> io::Result<Self> {
+        Self::start_with(terminal, Ring::default())
+    }
+
+    /// A drain that goes on with the output that an earlier one kept.
+    fn start_with(terminal: &File, mut ring: Ring) -> io::Result<Self> {
         let mut terminal = terminal.try_clone()?;
         let stop = Stop::new()?;
         let stopper = stop.clone();
         let thread = std::thread::Builder::new()
             .name("kukka-pty-drain".into())
             .spawn(move || {
-                let mut ring = Ring::default();
                 let mut buf = vec![0u8; 64 << 10];
                 while !stopper.stopped() {
                     match terminal.read(&mut buf) {
@@ -1756,6 +1762,7 @@ impl Server {
             persistent,
             launcher,
             sessions: Mutex::default(),
+            waiting: Mutex::default(),
             clients: Mutex::new(0),
             on_idle: Box::new(on_idle),
             path_kind: PathKind::local,
@@ -2048,14 +2055,24 @@ impl Server {
         self.sessions.lock().insert(id, entry.clone());
         let sent = connection.reply(&Reply::Spawned { req, id, pid }, Some(entry.file.as_fd()));
         drop(entry);
+        self.watch(id, child)?;
+        sent
+    }
+
+    /// Waits on a thread for the program of session `id`, then ends the session and tells
+    /// its client.
+    fn watch(self: &Arc<Self>, id: u64, child: Arc<crate::Child>) -> io::Result<()> {
+        let pid = child.pid();
+        self.waiting.lock().insert(pid);
         let server = self.clone();
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("kukka-pty-wait".into())
             .spawn(move || {
                 let status = child.wait().unwrap_or(ExitStatus {
                     code: None,
                     signal: None,
                 });
+                server.waiting.lock().remove(&pid);
                 // Gone from the table already when it was ended without waiting for it.
                 if let Some(entry) = server.sessions.lock().remove(&id) {
                     let owner = entry.state.lock().owner.take();
@@ -2069,8 +2086,80 @@ impl Server {
                     }
                 }
                 server.check_idle();
-            })?;
-        sent
+            });
+        if spawned.is_err() {
+            self.waiting.lock().remove(&pid);
+        }
+        spawned.map(drop)
+    }
+
+    /// Waits on a thread for program `pid`, which no session has any more.
+    fn reap(self: &Arc<Self>, pid: u32) {
+        self.waiting.lock().insert(pid);
+        let server = self.clone();
+        let spawned = std::thread::Builder::new()
+            .name("kukka-pty-reap".into())
+            .spawn(move || {
+                // Not a child (any more): an earlier image reaped it just before its exec.
+                let _ = unix::reap_pid(pid);
+                server.waiting.lock().remove(&pid);
+            });
+        if let Err(err) = spawned {
+            self.waiting.lock().remove(&pid);
+            eprintln!("kukka-ptyd: process {pid} stays a zombie: {err}");
+        }
+    }
+
+    /// Makes the sessions of an earlier image of this daemon again (ADR 0023): each child
+    /// from its pid, each terminal from its descriptor, read from now on by a drain that
+    /// starts with the output that was kept. Waits for the programs of `reap`. A session
+    /// that cannot be made again is dropped and logged; the others go on.
+    pub(crate) fn restore(self: &Arc<Self>, sessions: Vec<SessionState>, reap: Vec<u32>) {
+        for session in sessions {
+            let (id, pid) = (session.id, session.pid);
+            if let Err(err) = self.restore_session(session) {
+                eprintln!("kukka-ptyd: session {id:016x} (process {pid}) is lost: {err}");
+            }
+        }
+        for pid in reap {
+            self.reap(pid);
+        }
+    }
+
+    fn restore_session(self: &Arc<Self>, session: SessionState) -> io::Result<()> {
+        let master = adopt_fd(session.master_fd)?;
+        if !rustix::termios::isatty(&master) {
+            return Err(io::Error::other("its descriptor is not a terminal"));
+        }
+        unix::set_nonblocking(&master)?;
+        let child = Arc::new(crate::Child(AnyChild::Native(unix::Child::adopt(
+            session.pid,
+        )?)));
+        let file = File::from(master.try_clone()?);
+        let ring = Ring {
+            data: session.output.into(),
+            truncated: session.truncated,
+        };
+        let entry = Arc::new(Entry {
+            id: session.id,
+            tag: session.tag,
+            master: crate::PtyMaster(AnyMaster::Native(unix::Master::from_fd(master))),
+            state: Mutex::new(EntryState {
+                drain: Some(Drain::start_with(&file, ring)?),
+                snapshot: session.snapshot,
+                ..Default::default()
+            }),
+            file,
+            child: child.clone(),
+            modes: Mutex::new(session.modes),
+        });
+        let mut sessions = self.sessions.lock();
+        if sessions.contains_key(&session.id) {
+            return Err(io::Error::other("its id is taken"));
+        }
+        sessions.insert(session.id, entry);
+        drop(sessions);
+        self.watch(session.id, child)
     }
 
     /// A session number no other session of this user has had: a client that finds an old
@@ -2125,6 +2214,20 @@ impl Server {
             }
         }
     }
+}
+
+/// Takes a descriptor that an earlier image of this process kept open through its `exec`,
+/// and makes it close-on-exec again.
+pub(crate) fn adopt_fd(fd: RawFd) -> io::Result<OwnedFd> {
+    // SAFETY: only asks about the descriptor; one that is not open gives EBADF, and is
+    // then never owned (closing it would be a fault).
+    if fd <= 2 || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
+        return Err(io::Error::other(format!("descriptor {fd} is not open")));
+    }
+    // SAFETY: open, and the state names each descriptor one time for one owner.
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
+    Ok(fd)
 }
 
 fn spawn_spec(spec: &SpawnSpec, launcher: Option<&Path>) -> io::Result<Pty> {
@@ -2413,6 +2516,92 @@ mod tests {
         let mut ring = Ring::default();
         ring.push(&[b'x'; 40], 16);
         assert_eq!(ring.into_output(), (vec![b'x'; 16], true));
+    }
+
+    /// A drain made again after an `exec` starts with the output that the earlier one kept.
+    #[test]
+    fn a_ring_goes_on_after_a_thaw() {
+        use std::io::Write as _;
+        let (read, mut write) = io::pipe().unwrap();
+        unix::set_nonblocking(&read).unwrap();
+        let mut ring = Ring::default();
+        ring.push(b"before-", DETACHED_OUTPUT);
+        let drain = Drain::start_with(&File::from(OwnedFd::from(read)), ring).unwrap();
+        write.write_all(b"after").unwrap();
+        drop(write);
+        let deadline = Instant::now() + SOON;
+        while !drain.thread.as_ref().unwrap().is_finished() {
+            assert!(Instant::now() < deadline, "the drain did not see the end");
+            std::thread::yield_now();
+        }
+        assert_eq!(drain.finish(), (b"before-after".to_vec(), false));
+    }
+
+    /// The new image of a daemon makes its sessions again from the state: a client lists
+    /// them, attaches to one with its snapshot, modes and kept output, and gets the exit
+    /// status of its program. A session whose program is not a child is dropped.
+    #[test]
+    fn a_server_made_from_a_state_has_the_same_sessions() {
+        use std::io::Write as _;
+        use std::os::fd::IntoRawFd;
+        let spawn = |script: &str| {
+            let command = Command::new("/bin/sh").args(["-c", script]);
+            let pty = unix::spawn(&command, PtySize::new(72, 20)).unwrap();
+            (pty.child.pid(), pty.reader.into_file().into_raw_fd())
+        };
+        let (pid, master_fd) = spawn("read line; echo got-$line; exit 3");
+        let (_, other_fd) = spawn("exec sleep 100");
+        let server = Server::new(true, None, || {});
+        server.restore(
+            vec![
+                SessionState {
+                    id: 5,
+                    tag: 41,
+                    pid,
+                    master_fd,
+                    output: b"kept-output ".to_vec(),
+                    truncated: false,
+                    snapshot: Some(b"the screen".to_vec()),
+                    modes: Some(b"\x1b[?2004h".to_vec()),
+                },
+                SessionState {
+                    id: 6,
+                    tag: 42,
+                    pid: std::process::id(),
+                    master_fd: other_fd,
+                    ..SessionState::default()
+                },
+            ],
+            Vec::new(),
+        );
+        let client = another_client(&server);
+        assert_eq!(client.sessions().unwrap(), [(5, 41)]);
+        let mut attached = client.attach(5).unwrap();
+        assert_eq!(attached.pty.child.pid(), pid);
+        assert_eq!(attached.snapshot.as_deref(), Some(&b"the screen"[..]));
+        assert_eq!(attached.modes.as_deref(), Some(&b"\x1b[?2004h"[..]));
+        assert_eq!((attached.size.cols, attached.size.rows), (72, 20));
+        attached.pty.writer.write_all(b"now\n").unwrap();
+        let text = read_until(&mut attached.pty, "got-now");
+        assert!(text.starts_with("kept-output "), "{text:?}");
+        assert_eq!(attached.pty.child.wait().unwrap().code, Some(3));
+    }
+
+    /// A program that an earlier image hung up and did not reap yet does not stay a zombie.
+    #[test]
+    fn the_programs_of_the_reap_list_are_reaped() {
+        let child = std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        drop(child);
+        Server::new(true, None, || {}).restore(Vec::new(), vec![pid]);
+        let deadline = Instant::now() + SOON;
+        while unix::process_exists(pid) {
+            assert!(Instant::now() < deadline, "{pid} was not reaped");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn pair(persistent: bool) -> (Arc<Server>, Arc<Client>) {

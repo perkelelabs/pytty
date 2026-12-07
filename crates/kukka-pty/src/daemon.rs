@@ -16,15 +16,16 @@
 //! session ended and no client is connected.
 
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
+use std::io::{self, Read, Seek, Write};
+use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::remote::{Client, Link, PROTOCOL_MAJOR, Server};
+use crate::remote::state::DaemonState;
+use crate::remote::{Client, Link, PROTOCOL_MAJOR, Server, adopt_fd};
 use crate::{Command, Pty, PtySize, SessionId, unix};
 
 /// How long a daemon that was just started may take to listen.
@@ -319,30 +320,76 @@ fn start(dir: &Path, program: &Path) -> io::Result<()> {
 
 // ---- the daemon itself -------------------------------------------------------------------
 
+/// What `--resume-check` prints when it can resume from the state on its standard input.
+const RESUME_OK: &str = "resume-ok";
+
+/// The arguments of the daemon.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Args {
+    socket: Option<PathBuf>,
+    /// Resume from the state in this descriptor: an earlier image of this daemon replaced
+    /// itself with this one (ADR 0023).
+    resume_fd: Option<RawFd>,
+    /// Only check that the state on the standard input can be resumed from.
+    resume_check: bool,
+}
+
+impl Args {
+    fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Self> {
+        let mut parsed = Self::default();
+        let mut args = args.into_iter();
+        while let Some(arg) = args.next() {
+            let mut value = || {
+                args.next().ok_or_else(|| {
+                    io::Error::other(format!("{} takes a value", arg.to_string_lossy()))
+                })
+            };
+            match arg.to_str() {
+                Some("--socket") => parsed.socket = Some(PathBuf::from(value()?)),
+                Some("--resume-fd") => {
+                    let fd = value()?;
+                    let fd = fd.to_str().and_then(|fd| fd.parse().ok());
+                    parsed.resume_fd =
+                        Some(fd.ok_or_else(|| io::Error::other("--resume-fd takes a number"))?);
+                }
+                Some("--resume-check") => parsed.resume_check = true,
+                #[cfg(target_os = "macos")]
+                Some("--ctty-helper") => unix::set_ctty_helper(Path::new(&value()?))?,
+                // An argument of a newer app: this daemon does without.
+                _ => {}
+            }
+        }
+        Ok(parsed)
+    }
+}
+
 /// The daemon's main: `kukka-ptyd --socket PATH [--ctty-helper PATH]`. Serves `PATH` until
 /// its last session ended and no client is connected; returns at once when another daemon
-/// already serves it.
+/// already serves it. With `--resume-fd N` it is the new image of a daemon that replaced
+/// itself, and goes on with the state in descriptor `N`.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
-    let mut args = args.into_iter();
-    let mut socket = None;
-    while let Some(arg) = args.next() {
-        let mut value = || {
-            args.next()
-                .ok_or_else(|| io::Error::other(format!("{} takes a value", arg.to_string_lossy())))
-        };
-        match arg.to_str() {
-            Some("--socket") => socket = Some(PathBuf::from(value()?)),
-            #[cfg(target_os = "macos")]
-            Some("--ctty-helper") => unix::set_ctty_helper(Path::new(&value()?))?,
-            // An argument of a newer app: this daemon does without.
-            _ => {}
-        }
+    let args = Args::parse(args)?;
+    if args.resume_check {
+        return resume_check();
     }
-    let socket = socket
+    let socket = args
+        .socket
         .ok_or_else(|| io::Error::other("usage: kukka-ptyd --socket PATH [--ctty-helper PATH]"))?;
     let dir = socket.parent().unwrap_or(Path::new("/"));
     check_private(dir)?;
+    let (_lock, listener, state) = match args.resume_fd {
+        Some(fd) => resume(fd)?,
+        None => match listen(&socket)? {
+            Some((lock, listener)) => (lock, listener, None),
+            None => return Ok(()),
+        },
+    };
+    serve(&socket, listener, state)
+}
 
+/// Takes the lock of `socket` and listens on it, in a scope of its own. `None` when another
+/// daemon serves it.
+fn listen(socket: &Path) -> io::Result<Option<(std::fs::File, UnixListener)>> {
     // One daemon per socket: the lock is held for as long as this process lives.
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -352,7 +399,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
         .open(socket.with_extension("lock"))?;
     match rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive) {
         Ok(()) => {}
-        Err(rustix::io::Errno::WOULDBLOCK) => return Ok(()),
+        Err(rustix::io::Errno::WOULDBLOCK) => return Ok(None),
         Err(err) => return Err(err.into()),
     }
 
@@ -369,33 +416,68 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
     unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
 
     // Left by a daemon that was killed: the lock says nobody listens there.
-    let _ = std::fs::remove_file(&socket);
+    let _ = std::fs::remove_file(socket);
     // Never open to others, not even between bind and chmod. The mask is put back: the
     // programs started here get the user's.
     // SAFETY: umask has no preconditions; no other thread runs yet.
     let mask = unsafe { libc::umask(0o077) };
-    let listener = UnixListener::bind(&socket);
+    let listener = UnixListener::bind(socket);
     // SAFETY: as above.
     unsafe { libc::umask(mask) };
     let listener = listener?;
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+    std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
 
     // Tell whoever started this that it listens, then let go of their pipe.
     let mut stdout = io::stdout();
     let _ = stdout.write_all(b"ready\n").and_then(|()| stdout.flush());
     rustix::stdio::dup2_stdout(std::fs::File::options().write(true).open("/dev/null")?)?;
+    Ok(Some((lock, listener)))
+}
 
+/// The new image of a daemon that replaced itself: the lock, the socket and the sessions
+/// come from the state in descriptor `fd`. It is in its scope and its standard output is
+/// `/dev/null` already.
+fn resume(fd: RawFd) -> io::Result<(std::fs::File, UnixListener, Option<DaemonState>)> {
+    let mut file = std::fs::File::from(adopt_fd(fd)?);
+    // The check of the state read the same file.
+    file.seek(io::SeekFrom::Start(0))?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    drop(file);
+    let state = DaemonState::decode(&bytes)?;
+    let lock = std::fs::File::from(adopt_fd(state.lock_fd)?);
+    let listener = UnixListener::from(adopt_fd(state.socket_fd)?);
+    // SAFETY: ignoring a signal has no preconditions.
+    unsafe { libc::signal(libc::SIGHUP, libc::SIG_IGN) };
+    Ok((lock, listener, Some(state)))
+}
+
+/// `--resume-check`: the state on the standard input can be resumed from.
+fn resume_check() -> io::Result<()> {
+    let mut bytes = Vec::new();
+    io::stdin().lock().read_to_end(&mut bytes)?;
+    DaemonState::decode(&bytes)?;
+    let mut stdout = io::stdout();
+    writeln!(stdout, "{RESUME_OK}")?;
+    stdout.flush()
+}
+
+/// Serves the clients of `listener`, with the sessions of `state`.
+fn serve(socket: &Path, listener: UnixListener, state: Option<DaemonState>) -> io::Result<()> {
     // On a systemd host each program gets a scope of its own, through this binary's
     // `--scope-exec` mode (`crate::scope`).
     #[cfg(target_os = "linux")]
     let launcher = systemd().then(|| PathBuf::from("/proc/self/exe"));
     #[cfg(not(target_os = "linux"))]
     let launcher = None;
-    let path = socket.clone();
+    let path = socket.to_owned();
     let server = Server::new(true, launcher, move || {
         let _ = std::fs::remove_file(&path);
         std::process::exit(0);
     });
+    if let Some(state) = state {
+        server.restore(state.sessions, state.reap);
+    }
     let waiting = server.clone();
     std::thread::Builder::new()
         .name("kukka-ptyd-idle".into())
@@ -433,4 +515,35 @@ fn check_private(dir: &Path) -> io::Result<()> {
         io::ErrorKind::PermissionDenied,
         format!("{} is not a private directory (0700, yours)", dir.display()),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> io::Result<Args> {
+        Args::parse(args.iter().map(OsString::from))
+    }
+
+    #[test]
+    fn the_arguments_of_a_resume() {
+        let args = parse(&[
+            "--socket",
+            "/s/ptyd-v1.sock",
+            "--resume-fd",
+            "7",
+            "--new-one",
+        ]);
+        assert_eq!(
+            args.unwrap(),
+            Args {
+                socket: Some(PathBuf::from("/s/ptyd-v1.sock")),
+                resume_fd: Some(7),
+                ..Args::default()
+            }
+        );
+        assert!(parse(&["--resume-check"]).unwrap().resume_check);
+        assert!(parse(&["--resume-fd", "seven"]).is_err());
+        assert!(parse(&["--resume-fd"]).is_err());
+    }
 }

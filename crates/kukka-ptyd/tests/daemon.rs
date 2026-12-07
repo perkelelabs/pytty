@@ -690,3 +690,38 @@ fn a_second_daemon_gives_way_and_a_shared_directory_is_refused() {
     assert!(!refused.status.success());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("not a private directory"));
 }
+
+/// An empty daemon state of format `format`, as `kukka_pty`'s `remote::state` writes it.
+fn empty_state(format: u16) -> Vec<u8> {
+    let mut state = b"kukka-ptyd-state".to_vec();
+    state.extend_from_slice(&format.to_le_bytes());
+    for field in [3u32, 4, 0, 0] {
+        // The socket, the lock, no session, no program to reap.
+        state.extend_from_slice(&field.to_le_bytes());
+    }
+    state
+}
+
+/// `--resume-check` reads a state from its standard input and says `resume-ok` only when
+/// it can resume from it. An older binary ignores the argument, so the word is the proof.
+#[test]
+fn the_resume_check_reads_the_state() {
+    let check = |state: &[u8]| {
+        let mut child = std::process::Command::new(PTYD)
+            .args(["--ptyd", "--resume-check"])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(state).unwrap();
+        let output = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        (output.status.success(), stdout)
+    };
+    assert_eq!(check(&empty_state(1)), (true, "resume-ok\n".to_owned()));
+    let (ok, stdout) = check(&empty_state(2));
+    assert!(!ok && stdout.is_empty(), "a newer format: {stdout:?}");
+    let (ok, stdout) = check(b"not a state");
+    assert!(!ok && stdout.is_empty(), "{stdout:?}");
+}

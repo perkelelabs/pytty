@@ -302,6 +302,15 @@ fn reap_in_background(pid: Pid, ended: impl FnOnce(ExitStatus) + Send + 'static)
     Ok(())
 }
 
+/// Wait for child `pid` that nothing else waits for, so it does not stay a zombie.
+pub(crate) fn reap_pid(pid: u32) -> io::Result<ExitStatus> {
+    let pid = i32::try_from(pid)
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or_else(|| io::Error::other(format!("{pid} is not a process id")))?;
+    reap(pid)
+}
+
 fn reap(pid: Pid) -> io::Result<ExitStatus> {
     retry_eintr(|| rustix::process::waitpid(Some(pid), WaitOptions::empty()))?
         .map(|(_, status)| ExitStatus {
@@ -697,6 +706,11 @@ pub(crate) fn winsize(size: PtySize) -> Winsize {
 pub(crate) struct Master(OwnedFd);
 
 impl Master {
+    /// A master that a daemon kept through an `exec` of itself.
+    pub(crate) fn from_fd(fd: OwnedFd) -> Self {
+        Self(fd)
+    }
+
     pub(crate) fn resize(&self, size: PtySize) -> io::Result<()> {
         Ok(termios::tcsetwinsize(&self.0, winsize(size))?)
     }
@@ -907,6 +921,28 @@ pub(crate) struct Child {
 }
 
 impl Child {
+    /// A child of this process that an earlier image of it started (a daemon that replaced
+    /// itself with `exec` keeps its children). An error when `pid` is not a child of this
+    /// process.
+    pub(crate) fn adopt(pid: u32) -> io::Result<Self> {
+        let pid = i32::try_from(pid)
+            .ok()
+            .and_then(Pid::from_raw)
+            .ok_or_else(|| io::Error::other(format!("{pid} is not a process id")))?;
+        // Neither waits nor reaps: only ECHILD matters.
+        retry_eintr(|| {
+            rustix::process::waitid(
+                WaitId::Pid(pid),
+                WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
+            )
+        })?;
+        Ok(Self {
+            pid,
+            reaped: Mutex::new(false),
+            status: OnceLock::new(),
+        })
+    }
+
     pub(crate) fn pid(&self) -> u32 {
         self.pid.as_raw_pid().unsigned_abs()
     }
