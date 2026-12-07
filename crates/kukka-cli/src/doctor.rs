@@ -334,7 +334,7 @@ fn daemon_finding(
             Level::Note,
             "daemon",
             format!(
-                "{daemon}: older than this kukka, so a new launch cannot change it to the installed build; it runs on until its last program ends, or until Quit and Stop Programs"
+                "{daemon}: older than this kukka, so a new launch cannot change it to the installed build; it runs on until its last program ends, or until Quit and End Programs"
             ),
         ),
     }
