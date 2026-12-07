@@ -1079,13 +1079,15 @@ let (home, away) = (ws.window_home(window), ws.window_away(window));
 - `report_window_place` files a report. A report of the toolkit (`Size`, `State`,
   `Minimized`) changes only a home place without a screen, and a size keeps the position.
   A report of the extension sets the workspace, `all_workspaces` and `minimized` of the
-  place that it changes (none and false from an extension older than these keys). A report of the
-  extension (`Shell`: the connector of the window's screen, its state, the frame in the
+  place that it changes (none and false from an extension older than these keys). A report
+  of the extension (`Shell`: the connector of the window's screen, its state, the frame in the
   normal state from the top left corner of that screen; a window that GNOME tiled is
   `Normal` with no frame) follows the first rule that applies:
   1. The window waits for a target and the report is not its confirmation: nothing.
-  2. A confirmation, and the home screen is connected: nothing. A frame that the extension
-     made smaller to fit a work area never becomes the home place.
+  2. A confirmation, and the home screen is connected: only the workspace,
+     `all_workspaces` and `minimized` of the home place (the user can change them while
+     the target is in work; GNOME 46 sends the screens again when a workspace comes). A
+     frame that the extension made smaller to fit a work area never becomes the home place.
   3. A confirmation, and the home screen is not connected: the temporary place.
   4. The home place has no screen: the home place.
   5. The home screen is connected: the home place, also on another screen, which is the

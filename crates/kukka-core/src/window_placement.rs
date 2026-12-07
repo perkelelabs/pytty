@@ -249,7 +249,7 @@ impl WindowPlaces {
     /// no place.
     pub fn report(&mut self, report: &PlaceReport, screens: &[WindowScreen]) {
         let home = &mut self.home;
-        let (connector, state, frame, placed) = match report {
+        let (connector, state, frame, placed, desk) = match report {
             PlaceReport::Size { width, height } if home.screen.is_none() => {
                 let (x, y) = home.frame.map_or((0.0, 0.0), |frame| (frame.x, frame.y));
                 home.frame = Some(WindowFrame {
@@ -276,8 +276,16 @@ impl WindowPlaces {
                 state,
                 frame,
                 placed,
-                ..
-            } => (connector, *state, *frame, *placed),
+                workspace,
+                all_workspaces,
+                minimized,
+            } => (
+                connector,
+                *state,
+                *frame,
+                *placed,
+                (*workspace, *all_workspaces, *minimized),
+            ),
         };
         if placed {
             self.target = None;
@@ -292,26 +300,19 @@ impl WindowPlaces {
             .as_ref()
             .map(|saved| find_screen(saved, screens).is_some());
         let place = match home_connected {
-            Some(true) if placed => return,
             None | Some(true) => home,
             Some(false) => self.away.get_or_insert_default(),
         };
-        place.screen = Some(screen.clone());
-        place.state = state;
-        if frame.is_some() {
-            place.frame = frame;
+        // The confirmation of the home place keeps its frame, but the user can have moved
+        // the window to another workspace or minimized it while the target was in work.
+        if !(placed && home_connected == Some(true)) {
+            place.screen = Some(screen.clone());
+            place.state = state;
+            if frame.is_some() {
+                place.frame = frame;
+            }
         }
-        if let PlaceReport::Shell {
-            workspace,
-            all_workspaces,
-            minimized,
-            ..
-        } = report
-        {
-            place.workspace = *workspace;
-            place.all_workspaces = *all_workspaces;
-            place.minimized = *minimized;
-        }
+        (place.workspace, place.all_workspaces, place.minimized) = desk;
     }
 
     /// The extension is gone for good: no place keeps a screen or a workspace. The home place
@@ -1168,6 +1169,41 @@ mod tests {
         assert_eq!(places.home.workspace, None);
         assert!(places.home.all_workspaces);
         assert!(!places.home.minimized);
+    }
+
+    /// GNOME 46 sends the screens again when a workspace comes: the windows go home, and
+    /// the extension confirms with the workspace and the minimized state that the user gave
+    /// them while kukka ignored the reports.
+    #[test]
+    fn a_confirmation_at_home_gives_the_workspace_and_the_minimized_state() {
+        let mut places = home_on_large();
+        places.go_home(&[large()]);
+        let home = places.home.clone();
+        let confirmation = match on_workspace(&large(), Some(1), false, true) {
+            PlaceReport::Shell {
+                connector,
+                workspace,
+                all_workspaces,
+                minimized,
+                ..
+            } => PlaceReport::Shell {
+                connector,
+                state: home.state,
+                frame: home.frame,
+                placed: true,
+                workspace,
+                all_workspaces,
+                minimized,
+            },
+            other => other,
+        };
+        places.report(&confirmation, &[large()]);
+        assert_eq!(places.target(), None);
+        assert_eq!(
+            (places.home.workspace, places.home.minimized),
+            (Some(1), true)
+        );
+        assert_eq!(places.home.frame, home.frame);
     }
 
     #[test]
