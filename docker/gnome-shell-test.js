@@ -80,10 +80,14 @@ export function init() {
     // (Alt_L, F10, b) on the virtual keyboard (docker/input.sh).
     globalThis.kukkaKey = (name, pressed) => devices[0].notify_keyval(GLib.get_monotonic_time(),
         Clutter[`KEY_${name}`], pressed ? Clutter.KeyState.PRESSED : Clutter.KeyState.RELEASED);
-    // kukkaClick(x, y): a left click at x, y logical pixels of the newest terminal window.
-    globalThis.kukkaClick = (x, y) => {
+    // kukkaPoint(x, y): the pointer to x, y logical pixels of the newest terminal window.
+    globalThis.kukkaPoint = (x, y) => {
         const r = terminalWindows().at(-1).get_frame_rect();
         globalThis.kukkaPointerTo(r.x + x, r.y + y);
+    };
+    // kukkaClick(x, y): a left click at x, y logical pixels of the newest terminal window.
+    globalThis.kukkaClick = (x, y) => {
+        globalThis.kukkaPoint(x, y);
         for (const state of [Clutter.ButtonState.PRESSED, Clutter.ButtonState.RELEASED])
             devices[1].notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, state);
     };

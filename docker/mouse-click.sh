@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Clicks in the newest kukka window (COMPOSITOR=x11, see session.sh) at <x> <y> of its content
-# with <button> (3: right). With <dx> <dy>, a left click follows that far from the first one:
-# on an item of the menu that the first click opened.
+# with <button> (3: right; 0: no click, only the move). With <dx> <dy>, a left click follows
+# that far from the first one: on an item of the menu that the first click opened.
 #   mouse-click.sh <x> <y> <button> [<dx> <dy>]
 set -uo pipefail
 
@@ -13,6 +13,7 @@ eval "$(xdotool getwindowgeometry --shell "$window")"
 x=$((X + FRAME + $1)) y=$((Y + FRAME + $2))
 xdotool mousemove "$x" "$y"
 sleep 0.3
+(($3 == 0)) && exit 0
 xdotool click "$3"
 sleep 0.8
 [[ -n "${4:-}" ]] || exit 0

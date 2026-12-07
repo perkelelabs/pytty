@@ -4,8 +4,11 @@
 #   input.sh key <keys>...   presses and releases each <keys> in turn: X keysyms (Alt_L,
 #                            F10, Escape, b), and keysyms joined by "+" are held together
 #                            (Alt_L+b)
+#   input.sh slow <keys>...  as key, but holds each key 0.1 s, as a hand does (GNOME Shell
+#                            46 shows the next menu of the menu bar only at the release)
 #   input.sh down|up <key>   only presses or only releases the key
 #   input.sh click <x> <y>   a left click at x, y logical pixels of the window content
+#   input.sh point <x> <y>   moves the pointer there, with no click
 set -uo pipefail
 
 shell_eval() {
@@ -26,6 +29,17 @@ gnome_keys() {
 
 command="$1"
 shift
+if [[ "$command" == slow ]]; then
+    for keys in "$@"; do
+        case "$COMPOSITOR" in
+            x11) xdotool keydown "$keys" && sleep 0.1 && xdotool keyup "$keys" ;;
+            gnome) shell_eval "$(gnome_keys true "$keys")" && sleep 0.1 &&
+                shell_eval "$(gnome_keys false "$keys")" ;;
+        esac
+    done
+    sleep 0.3
+    exit
+fi
 case "$COMPOSITOR:$command" in
     x11:key)
         # xdotool sends the keysym F10 with Alt held on Xvfb; its keycode (76) comes alone.
@@ -36,6 +50,7 @@ case "$COMPOSITOR:$command" in
     x11:down) xdotool keydown "$1" ;;
     x11:up) xdotool keyup "$1" ;;
     x11:click) "$(dirname "$0")/mouse-click.sh" "$1" "$2" 1 ;;
+    x11:point) "$(dirname "$0")/mouse-click.sh" "$1" "$2" 0 ;;
     gnome:key)
         for keys in "$@"; do
             shell_eval "$(gnome_keys true "$keys") $(gnome_keys false "$keys")"
@@ -44,6 +59,7 @@ case "$COMPOSITOR:$command" in
     gnome:down) shell_eval "$(gnome_keys true "$1")" ;;
     gnome:up) shell_eval "$(gnome_keys false "$1")" ;;
     gnome:click) shell_eval "kukkaClick($1, $2)" ;;
+    gnome:point) shell_eval "kukkaPoint($1, $2)" ;;
     *) echo "input.sh: no $command on COMPOSITOR=$COMPOSITOR" >&2; exit 1 ;;
 esac
 sleep 0.3
