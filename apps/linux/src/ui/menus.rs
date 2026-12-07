@@ -31,6 +31,7 @@ pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
             "open_config",
             "reload_config",
             "quit",
+            "quit_and_end_programs",
         ],
     ),
     (
@@ -172,7 +173,7 @@ fn section(entries: &[Entry], gaction: &str) -> gio::Menu {
             .map(|e| match e {
                 Entry::Core(id) | Entry::Toggle(id) => {
                     let action: Action = id.parse().expect("menu uses valid core action ids");
-                    (action.title(), ws.keybindings().chord_for(action))
+                    (ws.action_title(action), ws.keybindings().chord_for(action))
                 }
                 Entry::Ui(title, _) => ((*title).to_owned(), None),
             })
@@ -296,6 +297,11 @@ pub fn primary() -> gio::Menu {
     );
     // The way to the menu bar for those who do not know the Alt key.
     view.append_item(&menu_bar_item());
+    let quit_items: &[Entry] = if with_ws(|ws| ws.keeps_programs()) {
+        &[Core("quit"), Core("quit_and_end_programs")]
+    } else {
+        &[Core("quit")]
+    };
     menu(&[
         new,
         section(
@@ -316,7 +322,7 @@ pub fn primary() -> gio::Menu {
             ],
             "win.do",
         ),
-        section(&[Core("quit"), Core("quit_and_end_programs")], "win.do"),
+        section(quit_items, "win.do"),
     ])
 }
 
@@ -355,11 +361,17 @@ fn bar_menu(menu: &Menu) -> gio::Menu {
 
 fn append_bar_item(section: &gio::Menu, item: &Item) {
     match item {
-        Item::Action { id, .. } if NOT_ON_LINUX.contains(id) => {}
+        Item::Action { id, .. }
+            if NOT_ON_LINUX.contains(id)
+                || (*id == "quit_and_end_programs" && !with_ws(|ws| ws.keeps_programs())) => {}
         Item::Action { id, title } => {
             let action: Action = id.parse().expect("the core tests the ids of the menu bar");
-            let chord = with_ws(|ws| ws.keybindings().chord_for(action));
-            let title = title.map_or_else(|| action.title(), str::to_owned);
+            let (title, chord) = with_ws(|ws| {
+                (
+                    title.map_or_else(|| ws.action_title(action), str::to_owned),
+                    ws.keybindings().chord_for(action),
+                )
+            });
             let item = if TOGGLES.contains(id) {
                 gio::MenuItem::new(Some(&title), Some(&format!("win.{}", toggle_action(id))))
             } else {

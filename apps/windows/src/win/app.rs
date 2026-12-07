@@ -333,33 +333,11 @@ impl App {
         window: WindowId,
         id: kukka_core::workspace::CloseRequestId,
     ) {
-        use kukka_core::Action;
-        let request = {
-            let ws = self.ws();
-            ws.close_request(id).map(|request| {
-                let what = match request.action {
-                    Action::ClosePane => "pane",
-                    Action::CloseTab => "tab",
-                    Action::CloseWindow => "window",
-                    _ => "kukka",
-                };
-                let names: Vec<String> = request
-                    .busy
-                    .iter()
-                    .filter_map(|p| {
-                        ws.session(*p)
-                            .and_then(|s| s.foreground_process())
-                            .map(|f| f.name)
-                    })
-                    .collect();
-                (what, request.busy.len(), names)
-            })
-        };
-        let Some((what, count, names)) = request else {
+        let Some(prompt) = self.ws().close_prompt(id) else {
             return;
         };
         let owner = self.window(window).map(|w| w.hwnd());
-        let proceed = super::dialogs::confirm_close(owner, what, count, &names);
+        let proceed = super::dialogs::confirm_close(owner, &prompt);
         self.ws().confirm_close(id, proceed);
         self.pump();
     }

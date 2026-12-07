@@ -1000,46 +1000,24 @@ impl KukkaApplication {
     /// `AppUi::ConfirmClose`: programs would end. Name them, ask, and answer the core once;
     /// it closes (or emits `Quit`) only when the user agrees.
     fn ask_close(&self, window: Option<KukkaWindow>, id: kukka_core::CloseRequestId) {
-        let Some((action, names)) = with_ws(|ws| {
-            let request = ws.close_request(id)?;
-            let names: Vec<String> = request
-                .busy
-                .iter()
-                .map(|p| {
-                    ws.session(*p)
-                        .and_then(|s| s.foreground_process())
-                        .map_or_else(|| ws.pane_title(*p), |f| f.name)
-                })
-                .collect();
-            Some((request.action, names))
-        }) else {
+        let Some(prompt) = with_ws(|ws| ws.close_prompt(id)) else {
             return;
         };
-        let (heading, consequence, verb) = match action {
-            kukka_core::Action::Quit | kukka_core::Action::QuitAndEndPrograms => {
-                ("Quit kukka?", "Quitting stops", "_Quit")
-            }
-            kukka_core::Action::CloseWindow => {
-                ("Close Window?", "Closing the window stops", "_Close")
-            }
-            kukka_core::Action::CloseTab => ("Close Tab?", "Closing the tab stops", "_Close"),
-            _ => ("Close Pane?", "Closing the pane stops", "_Close"),
-        };
-        let running = match names.len() {
-            1 => "1 program is still running".to_owned(),
-            n => format!("{n} programs are still running"),
+        let confirm_label = match prompt.action {
+            kukka_core::Action::CloseWindow => "Close _Window",
+            kukka_core::Action::CloseTab => "Close _Tab",
+            kukka_core::Action::ClosePane => "Close _Pane",
+            kukka_core::Action::QuitAndEndPrograms => "_Quit and Stop",
+            kukka_core::Action::Quit => "_Quit",
+            _ => prompt.confirm,
         };
         let dialog = adw::AlertDialog::builder()
-            .heading(heading)
-            .body(format!(
-                "{running}: {}. {consequence} {}.",
-                names.join(", "),
-                if names.len() == 1 { "it" } else { "them" }
-            ))
+            .heading(&prompt.heading)
+            .body(&prompt.body)
             .close_response("cancel")
             .default_response("cancel")
             .build();
-        dialog.add_responses(&[("cancel", "_Cancel"), ("close", verb)]);
+        dialog.add_responses(&[("cancel", "_Cancel"), ("close", confirm_label)]);
         dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);
         dialog.connect_response(
             None,

@@ -220,13 +220,28 @@ pub enum AppUi {
 /// A close waiting for the user's answer ([`AppUi::ConfirmClose`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CloseRequest {
-    /// `ClosePane`, `CloseTab`, `CloseWindow` or `Quit`.
+    /// `ClosePane`, `CloseTab`, `CloseWindow`, `Quit` or `QuitAndEndPrograms`.
     pub action: Action,
     /// The pane it was performed on.
     pub pane: PaneId,
     /// The panes where programs would end, in layout order ([`Workspace::busy_panes`]);
     /// their [`Session::foreground_process`] names them.
     pub busy: Vec<PaneId>,
+}
+
+/// Ready-to-show copy for an [`AppUi::ConfirmClose`] confirmation dialog.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosePrompt {
+    /// The close action being confirmed (`ClosePane`, `CloseTab`, `CloseWindow`, `Quit` or
+    /// `QuitAndEndPrograms`).
+    pub action: Action,
+    /// Dialog heading, e.g. `"Close Window?"`, `"Quit and Stop Programs?"`, `"Quit kukka?"`.
+    pub heading: String,
+    /// Explanation naming the running programs and what happens to them.
+    pub body: String,
+    /// Destructive confirm button label (without platform mnemonic), e.g. `"Close Window"`,
+    /// `"Quit and Stop"`, `"Quit"`.
+    pub confirm: &'static str,
 }
 
 /// Names a [`CloseRequest`].
@@ -2153,6 +2168,30 @@ impl Workspace {
             .map(|(_, request)| request)
     }
 
+    /// Ready-to-show heading, explanation and confirm label for [`AppUi::ConfirmClose`].
+    pub fn close_prompt(&self, id: CloseRequestId) -> Option<ClosePrompt> {
+        let request = self.close_request(id)?;
+        let names: Vec<String> = request
+            .busy
+            .iter()
+            .filter_map(|p| {
+                self.session(*p)?
+                    .foreground_process()
+                    .filter(|fg| !fg.name.is_empty())
+                    .map(|fg| fg.name)
+            })
+            .collect();
+        let quit_would_keep =
+            !request.busy.is_empty() && request.busy.iter().all(|&pane| self.outlives_quit(pane));
+        Some(format_close_prompt(
+            self.platform,
+            request.action,
+            &names,
+            request.busy.len(),
+            quit_would_keep,
+        ))
+    }
+
     /// Answer an [`AppUi::ConfirmClose`]: close after all (`proceed`) or leave things as
     /// they are. A `quit` that goes ahead emits [`WorkspaceEvent::Quit`], which needs no
     /// further confirmation. Returns whether the request was waiting.
@@ -2286,12 +2325,22 @@ impl Workspace {
             .collect()
     }
 
+    /// The label of `action` in menus and the command palette: reflects live state where
+    /// the action's behaviour depends on configuration (such as `Quit` keeping programs
+    /// running when `[restore] processes` is active).
+    pub fn action_title(&self, action: Action) -> String {
+        match action {
+            Action::Quit if self.keeps_programs() => "Quit (Keep Programs)".to_owned(),
+            _ => action.title(),
+        }
+    }
+
     pub fn action_info(&self, action: Action, target: PaneId) -> ActionInfo {
         let (unavailable, checked) = self.action_state(action, target);
         ActionInfo {
             action,
             id: action.id(),
-            title: action.title(),
+            title: self.action_title(action),
             shortcuts: self.bindings.chords_for(action),
             enabled: unavailable.is_none(),
             unavailable,
@@ -3505,6 +3554,130 @@ fn import_available() -> bool {
         !crate::import::windows_terminal::Sources::detect().is_empty()
     } else {
         false
+    }
+}
+
+/// Formats the confirmation dialog copy for a close request.
+fn format_close_prompt(
+    platform: Platform,
+    action: Action,
+    programs: &[String],
+    busy_count: usize,
+    quit_would_keep: bool,
+) -> ClosePrompt {
+    let mac = platform == Platform::MacOs;
+    let app = if mac { "Kukka" } else { "kukka" };
+    let keep_quit = if mac {
+        "Quit Kukka (Keep Programs)"
+    } else {
+        "Quit (Keep Programs)"
+    };
+    let running = format_running_programs(platform, programs, busy_count);
+    let pronoun = if busy_count == 1 { "it" } else { "them" };
+    let (heading, body, confirm) = match action {
+        Action::QuitAndEndPrograms => {
+            let heading = if mac {
+                "Quit Kukka and stop programs?"
+            } else {
+                "Quit and Stop Programs?"
+            };
+            let body = if quit_would_keep {
+                format!(
+                    "{running} This will stop {pronoun}. Use {keep_quit} to leave {pronoun} running."
+                )
+            } else {
+                format!("{running} Quitting will stop {pronoun}.")
+            };
+            (heading, body, "Quit and Stop")
+        }
+        Action::Quit => (
+            if mac { "Quit Kukka?" } else { "Quit kukka?" },
+            format!("{running} Quitting will stop {pronoun}."),
+            "Quit",
+        ),
+        Action::CloseWindow => {
+            let heading = if mac {
+                "Close this window?"
+            } else {
+                "Close Window?"
+            };
+            let body = if quit_would_keep {
+                format!(
+                    "{running} Closing this window will stop {pronoun}. To quit {app} without stopping programs, use {keep_quit}."
+                )
+            } else {
+                format!("{running} Closing this window will stop {pronoun}.")
+            };
+            (heading, body, "Close Window")
+        }
+        Action::CloseTab => (
+            if mac { "Close this tab?" } else { "Close Tab?" },
+            format!("{running} Closing this tab will stop {pronoun}."),
+            "Close Tab",
+        ),
+        _ => (
+            if mac {
+                "Close this pane?"
+            } else {
+                "Close Pane?"
+            },
+            format!("{running} Closing this pane will stop {pronoun}."),
+            "Close Pane",
+        ),
+    };
+    ClosePrompt {
+        action,
+        heading: heading.to_owned(),
+        body,
+        confirm,
+    }
+}
+
+/// Groups duplicate program names in first-seen order (`agy (5), codex`) and caps the
+/// listed distinct entries so dialogs stay concise.
+fn format_running_programs(platform: Platform, programs: &[String], busy_count: usize) -> String {
+    const MAX_NAMED: usize = 5;
+    let count_label = match busy_count {
+        1 => "1 program is still running".to_owned(),
+        n => format!("{n} programs are still running"),
+    };
+    let mut grouped: Vec<(&str, usize)> = Vec::new();
+    for name in programs {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some((_, count)) = grouped
+            .iter_mut()
+            .find(|(existing, _)| *existing == trimmed)
+        {
+            *count += 1;
+        } else {
+            grouped.push((trimmed, 1));
+        }
+    }
+    if grouped.is_empty() {
+        return format!("{count_label}.");
+    }
+    if platform == Platform::MacOs && busy_count == 1 && grouped.len() == 1 && grouped[0].1 == 1 {
+        return format!("{} is still running.", grouped[0].0);
+    }
+    let show_counts = grouped.len() > 1;
+    let mut parts = Vec::with_capacity(grouped.len().min(MAX_NAMED));
+    let mut shown_count = 0usize;
+    for (name, count) in grouped.into_iter().take(MAX_NAMED) {
+        shown_count += count;
+        if count == 1 || !show_counts {
+            parts.push(name.to_owned());
+        } else {
+            parts.push(format!("{name} ({count})"));
+        }
+    }
+    let omitted = busy_count.saturating_sub(shown_count);
+    if omitted > 0 {
+        format!("{count_label}: {}, and {omitted} more.", parts.join(", "))
+    } else {
+        format!("{count_label}: {}.", parts.join(", "))
     }
 }
 
@@ -5253,5 +5426,143 @@ mod tests {
             )
             .unwrap();
         assert_eq!(rects.panes.len(), 1);
+    }
+
+    #[test]
+    fn action_title_and_palette_reflect_keep_programs_mode() {
+        let (mut ws, _) = workspace();
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+
+        assert!(!ws.keeps_programs());
+        assert_eq!(ws.action_title(Action::Quit), "Quit");
+        assert_eq!(
+            ws.action_title(Action::QuitAndEndPrograms),
+            "Quit and Stop Programs"
+        );
+        assert_eq!(ws.action_info(Action::Quit, pane).title, "Quit");
+        let palette_off = ws.palette_items("quit");
+        assert!(palette_off.iter().any(|item| item.id == "action:quit"));
+        assert!(
+            !palette_off
+                .iter()
+                .any(|item| item.id == "action:quit_and_end_programs"),
+            "redundant when Quit already stops programs: {palette_off:?}"
+        );
+
+        let state =
+            std::env::temp_dir().join(format!("kukka-keep-programs-test-{}", std::process::id()));
+        ws.enable_process_daemon_in(PathBuf::from("/bin/true"), state);
+        assert!(ws.keeps_programs());
+        assert_eq!(ws.action_title(Action::Quit), "Quit (Keep Programs)");
+        assert_eq!(
+            ws.action_info(Action::Quit, pane).title,
+            "Quit (Keep Programs)"
+        );
+        let palette_on = ws.palette_items("quit");
+        let quit = palette_on
+            .iter()
+            .find(|item| item.id == "action:quit")
+            .unwrap();
+        let stop = palette_on
+            .iter()
+            .find(|item| item.id == "action:quit_and_end_programs")
+            .unwrap();
+        assert_eq!(quit.title, "Quit (Keep Programs)");
+        assert_eq!(quit.subtitle, "Application");
+        assert_eq!(stop.title, "Quit and Stop Programs");
+        assert_eq!(stop.subtitle, "Application");
+    }
+
+    #[test]
+    fn close_prompt_formats_duplicates_and_keep_programs_guidance() {
+        let seven_agy: Vec<String> = vec!["agy".into(); 7];
+        let close_win =
+            format_close_prompt(Platform::Linux, Action::CloseWindow, &seven_agy, 7, true);
+        assert_eq!(close_win.action, Action::CloseWindow);
+        assert_eq!(close_win.heading, "Close Window?");
+        assert_eq!(close_win.confirm, "Close Window");
+        assert_eq!(
+            close_win.body,
+            "7 programs are still running: agy. Closing this window will stop them. To quit kukka without stopping programs, use Quit (Keep Programs)."
+        );
+
+        let close_win_off =
+            format_close_prompt(Platform::Linux, Action::CloseWindow, &seven_agy, 7, false);
+        assert_eq!(
+            close_win_off.body,
+            "7 programs are still running: agy. Closing this window will stop them."
+        );
+
+        let mixed: Vec<String> = ["agy", "agy", "agy", "agy", "agy", "codex"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let stop_all =
+            format_close_prompt(Platform::Linux, Action::QuitAndEndPrograms, &mixed, 6, true);
+        assert_eq!(stop_all.action, Action::QuitAndEndPrograms);
+        assert_eq!(stop_all.heading, "Quit and Stop Programs?");
+        assert_eq!(stop_all.confirm, "Quit and Stop");
+        assert_eq!(
+            stop_all.body,
+            "6 programs are still running: agy (5), codex. This will stop them. Use Quit (Keep Programs) to leave them running."
+        );
+
+        let plain_quit =
+            format_close_prompt(Platform::Linux, Action::Quit, &["vim".into()], 1, false);
+        assert_eq!(plain_quit.heading, "Quit kukka?");
+        assert_eq!(plain_quit.confirm, "Quit");
+        assert_eq!(
+            plain_quit.body,
+            "1 program is still running: vim. Quitting will stop it."
+        );
+
+        let close_tab = format_close_prompt(Platform::Linux, Action::CloseTab, &[], 2, true);
+        assert_eq!(close_tab.heading, "Close Tab?");
+        assert_eq!(close_tab.confirm, "Close Tab");
+        assert_eq!(
+            close_tab.body,
+            "2 programs are still running. Closing this tab will stop them."
+        );
+
+        let many: Vec<String> = ["a", "b", "c", "d", "e", "f", "g"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let close_pane = format_close_prompt(Platform::Linux, Action::ClosePane, &many, 7, true);
+        assert_eq!(close_pane.heading, "Close Pane?");
+        assert_eq!(close_pane.confirm, "Close Pane");
+        assert_eq!(
+            close_pane.body,
+            "7 programs are still running: a, b, c, d, e, and 2 more. Closing this pane will stop them."
+        );
+
+        // macOS Apple HIG copy (and smoke test expectations).
+        let mac_pane = format_close_prompt(
+            Platform::MacOs,
+            Action::ClosePane,
+            &["sleep".into()],
+            1,
+            false,
+        );
+        assert_eq!(mac_pane.heading, "Close this pane?");
+        assert_eq!(
+            mac_pane.body,
+            "sleep is still running. Closing this pane will stop it."
+        );
+        let mac_quit =
+            format_close_prompt(Platform::MacOs, Action::Quit, &["sleep".into()], 1, false);
+        assert_eq!(mac_quit.heading, "Quit Kukka?");
+        assert_eq!(
+            mac_quit.body,
+            "sleep is still running. Quitting will stop it."
+        );
+        let mac_stop =
+            format_close_prompt(Platform::MacOs, Action::QuitAndEndPrograms, &mixed, 6, true);
+        assert_eq!(mac_stop.heading, "Quit Kukka and stop programs?");
+        assert_eq!(
+            mac_stop.body,
+            "6 programs are still running: agy (5), codex. This will stop them. Use Quit Kukka (Keep Programs) to leave them running."
+        );
     }
 }

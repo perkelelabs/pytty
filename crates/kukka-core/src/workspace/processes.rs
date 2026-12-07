@@ -90,7 +90,7 @@ impl Workspace {
 
     /// Programs are to outlive the app: the config says so and there is a daemon to run
     /// them in.
-    pub(super) fn keeps_programs(&self) -> bool {
+    pub fn keeps_programs(&self) -> bool {
         let restore = &self.config.restore;
         restore.enabled && restore.processes && self.processes.daemon.is_some()
     }

@@ -105,24 +105,12 @@ pub fn confirm_fix(owner: Option<HWND>, confirm: &kukka_core::config::FixConfirm
     pressed == Some(ID_DELETE)
 }
 
-/// "Close <what>?" with the programs that would end. True when the user chose to close.
-pub fn confirm_close(owner: Option<HWND>, what: &str, count: usize, programs: &[String]) -> bool {
-    let instruction = wide(&format!("Close {what}?"));
-    let running = if count == 1 {
-        "A program is still running".to_owned()
-    } else {
-        format!("{count} programs are still running")
-    };
-    let list = if programs.is_empty() {
-        String::new()
-    } else {
-        format!(": {}", programs.join(", "))
-    };
-    let content = wide(&format!(
-        "{running}{list}. Closing ends {}.",
-        if count == 1 { "it" } else { "them" }
-    ));
-    let close_label = wide(&format!("Close {what}"));
+/// The question of the core before a close ends running programs (`ClosePrompt`). True
+/// when the user chose to proceed.
+pub fn confirm_close(owner: Option<HWND>, prompt: &kukka_core::ClosePrompt) -> bool {
+    let instruction = wide(&prompt.heading);
+    let content = wide(&prompt.body);
+    let close_label = wide(prompt.confirm);
     let buttons = [TASKDIALOG_BUTTON {
         nButtonID: ID_CLOSE,
         pszButtonText: pcwstr(&close_label),

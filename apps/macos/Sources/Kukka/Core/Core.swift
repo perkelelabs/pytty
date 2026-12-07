@@ -821,6 +821,9 @@ extension Core {
 
     func contentGeneration(_ pane: PaneID) -> UInt64 { kukka_app_content_generation(handle, pane.raw) }
 
+    /// Whether quitting leaves programs running in the process daemon (`[restore] processes`).
+    var keepsPrograms: Bool { kukka_app_keeps_programs(handle) }
+
     /// A close the core waits to have confirmed (`KUKKA_UI_CONFIRM_CLOSE`).
     struct CloseRequest {
         var action: KukkaCloseAction
@@ -828,6 +831,9 @@ extension Core {
         var busyCount: Int
         /// The running programs' names, without duplicates.
         var programs: [String]
+        var heading: String
+        var body: String
+        var confirm: String
     }
 
     func closeRequest(_ id: UInt64) -> CloseRequest? {
@@ -837,7 +843,14 @@ extension Core {
                 guard let userdata, let r = request?.pointee else { return }
                 let programs = String(cString: r.programs).split(separator: "\n").map(String.init)
                 userdata.assumingMemoryBound(to: CloseRequest?.self).pointee = CloseRequest(
-                    action: r.action, pane: PaneID(r.pane), busyCount: Int(r.busy_count), programs: programs)
+                    action: r.action,
+                    pane: PaneID(r.pane),
+                    busyCount: Int(r.busy_count),
+                    programs: programs,
+                    heading: String(cString: r.heading),
+                    body: String(cString: r.body),
+                    confirm: String(cString: r.confirm)
+                )
             }, sink)
         }
         return result

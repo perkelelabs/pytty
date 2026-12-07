@@ -405,6 +405,7 @@ typedef enum {
   KUKKA_CLOSE_ACTION_TAB,
   KUKKA_CLOSE_ACTION_WINDOW,
   KUKKA_CLOSE_ACTION_QUIT,
+  KUKKA_CLOSE_ACTION_QUIT_AND_END_PROGRAMS,
 } KukkaCloseAction;
 
 typedef enum {
@@ -936,6 +937,18 @@ typedef struct {
    * when none could be read.
    */
   const char *programs;
+  /**
+   * Ready-to-show dialog heading, e.g. `"Close Window?"` or `"Quit and Stop Programs?"`.
+   */
+  const char *heading;
+  /**
+   * Ready-to-show explanation naming the running programs and what happens to them.
+   */
+  const char *body;
+  /**
+   * Ready-to-show destructive confirm button label, e.g. `"Close Window"` or `"Quit and Stop"`.
+   */
+  const char *confirm;
 } KukkaCloseRequest;
 
 typedef void (*KukkaCloseRequestCallback)(void *userdata, const KukkaCloseRequest *request);
@@ -2235,6 +2248,14 @@ uint64_t kukka_app_activity_revision(KukkaApp *app);
  * `app` is a live `KukkaApp` (main thread); `id` is a valid string.
  */
 bool kukka_app_run_palette_item(KukkaApp *app, const char *id);
+
+/**
+ * Whether quitting leaves programs running in the process daemon (`[restore] processes`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_keeps_programs(KukkaApp *app);
 
 /**
  * Calls `callback` with close request `request` while it waits for an answer; returns

@@ -628,12 +628,13 @@ config. The Swift side mirrors it and does platform work only:
   panes run in the daemon and Cmd-Q leaves their programs running for the next launch.
   The app passes the daemon its signed controlling terminal helper (`--ctty-helper`).
   Outside a bundle (`swift run`, unit tests) there is no daemon unless `KUKKA_PTYD` names
-  one, and programs end with the app. The app menu has "Quit and End Programs"
-  (`quit_and_end_programs`). The hotkey panel is not saved, so Cmd-Q ends its programs
-  (and asks first when one is busy). The daemon runs in its own session, so it is not part of the
-  app for Activity Monitor's Quit or `killall Kukka`; replacing `Kukka.app` while it runs
-  leaves it alone (`install.sh` moves the old bundle away before deleting it, and a running
-  executable keeps its file). After the app is replaced the old daemon serves the new app
+  one, and programs end with the app. When the daemon is active with `[restore] processes`,
+  the app menu shows "Quit Kukka (Keep Programs)" and "Quit and Stop Programs"
+  (`quit_and_end_programs`); otherwise it shows "Quit Kukka". The hotkey panel is not
+  saved, so Cmd-Q ends its programs (and asks first when one is busy). The daemon runs in
+  its own session, so it is not part of the app for Activity Monitor's Quit or `killall
+  Kukka`; replacing `Kukka.app` while it runs leaves it alone (`install.sh` moves the old
+  bundle away before deleting it, and a running executable keeps its file). After the app is replaced the old daemon serves the new app
   as long as the protocol's major version is the same; it spawns through the helper at the
   path it was given, which the new bundle has too. The daemon's socket, lock and log
   (`ptyd-v1.sock`, `ptyd-v1.lock`, `ptyd.log`) are in the state directory. At logout

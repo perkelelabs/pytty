@@ -167,6 +167,8 @@ enum MainMenu {
     /// shows none, so a shortcut always means one thing in the menu bar.
     static func refresh(_ menu: NSMenu, _ core: Core) {
         let actions = core.actions()
+        let keepsPrograms = core.keepsPrograms
+        let appName = ProcessInfo.processInfo.processName
         func allItems(_ menu: NSMenu) -> [NSMenuItem] {
             menu.items.flatMap { [$0] + ($0.submenu.map(allItems) ?? []) }
         }
@@ -176,9 +178,18 @@ enum MainMenu {
         for item in items {
             guard let id = item.representedObject as? String else { continue }
             // Actions this core does not have yet stay out of the menu.
-            item.isHidden = actions[id] == nil
-            guard let info = actions[id] else { continue }
-            if !(item.keepsTitle) { item.title = info.title }
+            let hidden = actions[id] == nil || (id == "quit_and_end_programs" && !keepsPrograms)
+            item.isHidden = hidden
+            guard !hidden, let info = actions[id] else {
+                item.keyEquivalent = ""
+                item.keyEquivalentModifierMask = []
+                continue
+            }
+            if id == "quit" {
+                item.title = keepsPrograms ? "Quit \(appName) (Keep Programs)" : "Quit \(appName)"
+            } else if !(item.keepsTitle) {
+                item.title = info.title
+            }
             let (key, mods) = keyEquivalent(info)
             let taken = native.contains("\(mods.rawValue):\(key)")
             item.keyEquivalent = taken ? "" : key

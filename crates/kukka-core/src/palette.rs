@@ -162,6 +162,9 @@ impl Workspace {
         if let Some(target) = self.palette_target() {
             let platform = self.platform();
             for info in self.actions(target) {
+                if info.action == Action::QuitAndEndPrograms && !self.keeps_programs() {
+                    continue;
+                }
                 let category = action_category(&info.id);
                 let subtitle = match info.unavailable {
                     Some(why) => format!("{category} \u{b7} {why}"),
@@ -486,7 +489,7 @@ fn action_category(id: &str) -> &'static str {
         | "broadcast_source"
         | "broadcast_off" => "Input",
         "command_palette" | "shortcuts" | "show_activity" => "View",
-        "quit" => "Application",
+        "quit" | "quit_and_end_programs" => "Application",
         _ => "Terminal",
     }
 }

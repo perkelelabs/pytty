@@ -955,6 +955,7 @@ pub enum KukkaCloseAction {
     Tab,
     Window,
     Quit,
+    QuitAndEndPrograms,
 }
 
 /// A close waiting for the user (`SHOW_UI` with `KUKKA_UI_CONFIRM_CLOSE`). Strings valid
@@ -969,10 +970,25 @@ pub struct KukkaCloseRequest {
     /// Their foreground programs' names (`vim`), one per line, without duplicates; empty
     /// when none could be read.
     pub programs: *const c_char,
+    /// Ready-to-show dialog heading, e.g. `"Close Window?"` or `"Quit and Stop Programs?"`.
+    pub heading: *const c_char,
+    /// Ready-to-show explanation naming the running programs and what happens to them.
+    pub body: *const c_char,
+    /// Ready-to-show destructive confirm button label, e.g. `"Close Window"` or `"Quit and Stop"`.
+    pub confirm: *const c_char,
 }
 
 pub type KukkaCloseRequestCallback =
     Option<unsafe extern "C" fn(userdata: *mut c_void, request: *const KukkaCloseRequest)>;
+
+/// Whether quitting leaves programs running in the process daemon (`[restore] processes`).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_keeps_programs(app: *mut KukkaApp) -> bool {
+    unsafe { self::app(app) }.ws.keeps_programs()
+}
 
 /// Remembers a core close request under a number for Swift (the core's id is opaque).
 pub(crate) fn register_close_request(
@@ -1013,13 +1029,17 @@ pub unsafe extern "C" fn kukka_app_close_request(
     let Some(callback) = callback else {
         return false;
     };
-    let Some(r) = close_request_id(app, request).and_then(|id| app.ws.close_request(id)) else {
+    let Some(id) = close_request_id(app, request) else {
+        return false;
+    };
+    let (Some(r), Some(prompt)) = (app.ws.close_request(id), app.ws.close_prompt(id)) else {
         return false;
     };
     let action = match r.action {
         Action::CloseTab => KukkaCloseAction::Tab,
         Action::CloseWindow => KukkaCloseAction::Window,
-        Action::Quit | Action::QuitAndEndPrograms => KukkaCloseAction::Quit,
+        Action::Quit => KukkaCloseAction::Quit,
+        Action::QuitAndEndPrograms => KukkaCloseAction::QuitAndEndPrograms,
         _ => KukkaCloseAction::Pane,
     };
     let mut names: Vec<String> = Vec::new();
@@ -1034,11 +1054,17 @@ pub unsafe extern "C" fn kukka_app_close_request(
         }
     }
     let programs = c_string(&names.join("\n"));
+    let heading = c_string(&prompt.heading);
+    let body = c_string(&prompt.body);
+    let confirm = c_string(prompt.confirm);
     let c = KukkaCloseRequest {
         action,
         pane: r.pane.get(),
         busy_count: r.busy.len() as u32,
         programs: programs.as_ptr(),
+        heading: heading.as_ptr(),
+        body: body.as_ptr(),
+        confirm: confirm.as_ptr(),
     };
     // SAFETY: guaranteed by the caller.
     unsafe { callback(userdata, &c) };

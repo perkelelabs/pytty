@@ -133,7 +133,7 @@ uninstall mode="":
                 echo "Stopped: kukka runs, or this runs in a pane of kukka. The removal does not stop" >&2
                 echo "kukka or the programs of its panes: they run on from the removed files until kukka" >&2
                 echo "quits. After that, kukka does not start until it is installed again, and each" >&2
-                echo "program that the quit keeps runs on with no window. Quit kukka first (Quit and End" >&2
+                echo "program that the quit keeps runs on with no window. Quit kukka first (Quit and Stop" >&2
                 echo "Programs ends all programs), or remove it now: just uninstall force" >&2
                 exit 1
             fi

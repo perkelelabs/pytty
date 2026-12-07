@@ -100,7 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     /// The next quit ends the programs in the panes even with `[restore] processes`
-    /// (Quit and End Programs without a terminal in the responder chain; automation's `quit`).
+    /// (Quit and Stop Programs without a terminal in the responder chain; automation's `quit`).
     var endProgramsOnQuit = false
 
     func applicationWillTerminate(_ notification: Notification) {

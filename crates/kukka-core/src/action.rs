@@ -324,7 +324,7 @@ impl Action {
         (
             "quit_and_end_programs",
             Action::QuitAndEndPrograms,
-            "Quit and End Programs",
+            "Quit and Stop Programs",
         ),
         ("unbind", Action::Unbind, "Unbind"),
     ];

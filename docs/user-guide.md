@@ -863,9 +863,10 @@ shows the same shells and programs where they were, with their screens. A small 
 print in memory, never on disk, and exits when the last program has ended. Closing a
 pane, tab or window ends its programs as always; on Linux, where kukka ends with its last
 window, the close button of that window is a quit and keeps them (Close Window, its
-shortcut and `exit` still end them). To quit and end everything, use Quit and
-End Programs (`quit_and_end_programs`; on Linux in the main menu and in File of the menu
-bar, everywhere in the command palette); to always end programs with the app, set
+shortcut and `exit` still end them). When this is active, the menu labels Quit as **Quit
+(Keep Programs)** and shows **Quit and Stop Programs** (`quit_and_end_programs`; on Linux
+in the main menu and in File of the menu bar, on macOS in the app menu, and in the command
+palette) to quit and stop everything; to always end programs with the app, set
 `restore.processes = false`. Restarting the computer ends them, and so does logging out
 on macOS. On Linux (the Flatpak included) they survive a logout when your user's systemd
 manager keeps running: run `loginctl enable-linger` once if you want that.

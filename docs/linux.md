@@ -577,12 +577,13 @@ of the core), also not on "Other" or in search.
   `confirm` (`osc52_read = "ask"`) an `AdwAlertDialog` asks first, then the clipboard text
   (or nothing on Deny) goes back through `answer_clipboard_read`.
 - **Closing with programs running** (`window.confirm_close`): every close goes through the
-  core: the `close_pane` / `close_tab` / `close_window` / `quit` actions, the window close
-  button (`close_window`) and tab close buttons (`close_tab`). On busy targets the core emits
-  `AppUi::ConfirmClose(id)`; the app reads `close_request(id)`, names the programs
-  (`foreground_process`), asks with an `AdwAlertDialog` ("2 programs are still running:
-  sleep, vim") and answers `confirm_close(id, proceed)`. A confirmed quit arrives as `Quit`
-  and is not asked again.
+  core: the `close_pane` / `close_tab` / `close_window` / `quit` / `quit_and_end_programs`
+  actions, the window close button (`close_window`) and tab close buttons (`close_tab`). On
+  busy targets the core emits `AppUi::ConfirmClose(id)`; the app reads `close_prompt(id)`
+  (heading, grouped running program names, consequence, and a hint to use Quit (Keep
+  Programs) when closing a window or stopping programs while `[restore] processes` is on),
+  asks with an `AdwAlertDialog`, and answers `confirm_close(id, proceed)`. A confirmed quit
+  arrives as `Quit` and is not asked again.
 - **Session restore**: the first activation gives the core the connected screens
   (`set_screens`): those of the GNOME Shell extension (contract 3, see "GNOME Shell
   extension"), else the GDK monitors (connector, manufacturer as the EDID vendor, model as
@@ -635,9 +636,11 @@ of the core), also not on "Other" or in search.
   systemd manager to outlive the session: `loginctl enable-linger` (kukka does not turn it
   on; see "The pty daemon and systemd"). The daemon's socket, lock and log are in the state
   directory (`~/.local/state/kukka/ptyd-v1.sock`, `ptyd-v1.lock`, `ptyd.log`).
-  Quit and End Programs (`quit_and_end_programs`) is in the main menu, in File of the menu
-  bar and in the command palette, and can be bound. Without the daemon
-  binary (a bare `cargo build -p kukka-linux`) programs end with the app. Scripted runs
+  When `[restore] processes` is active with the daemon, Quit shows as **Quit (Keep
+  Programs)** and **Quit and Stop Programs** (`quit_and_end_programs`) appears in the main
+  menu, in File of the menu bar and in the command palette (and can be bound). Without the
+  daemon binary (a bare `cargo build -p kukka-linux`) or with `restore.processes = false`,
+  Quit shows as plain **Quit** and programs end with the app. Scripted runs
   (`KUKKA_DEBUG_SCRIPT`) end the programs when they quit unless the script has a
   `keep-programs` step. In the Flatpak the daemon is the host agent's `--ptyd` mode on the
   host (below, "The pty daemon and systemd").
@@ -825,7 +828,8 @@ ghost views for the in-flight tab.
   action; every sync, and the open of the main menu or a menu of the menu bar, sets their
   check mark and sensitivity from `action_info` for the focused pane. Frontend-only items:
   About, Move to New Window, the tab overview button, Menu Bar. The last section of the
-  main menu has Quit and Quit and End Programs: the close button of the last window is a
+  main menu has Quit (Keep Programs) and Quit and Stop Programs when `[restore] processes`
+  is active (or plain Quit otherwise): the close button of the last window is a
   quit that keeps the programs in the pty daemon. The menu bar: see "Menu bar".
   The primary menu has "New Window with Profile" and "New Tab with Profile" after New Window
   and New Tab: a submenu with an item per profile of the config (`win.new-tab-profile` /
