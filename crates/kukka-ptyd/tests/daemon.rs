@@ -13,7 +13,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Instant;
 
 use kukka_core::{Frame, GridSize, Session, SessionConfig};
-use kukka_pty::{Command, Daemon, Pty, PtyReader, PtySize, PtyWriter, SessionId, Upgrade};
+#[cfg(target_os = "linux")]
+use kukka_pty::Upgrade;
+use kukka_pty::{Command, Daemon, Pty, PtyReader, PtySize, PtyWriter, SessionId};
 
 mod support;
 use support::{PTYD, TIMEOUT, alive, wait_until};
@@ -826,8 +828,13 @@ fn the_resume_check_reads_the_state() {
 }
 
 // ---- the daemon replaces itself (ADR 0023) -------------------------------------------------
+//
+// The tests of a real replacement are for Linux only: on macOS the daemon refuses each
+// `Upgrade` until the macOS form of the `exec` replaces the stub (`Server::replace` in
+// `kukka-pty`'s `remote.rs`). Remove the gates with that stub.
 
 /// A copy of the daemon at another path, as an installed new build: another file.
+#[cfg(target_os = "linux")]
 fn new_build(dir: &StateDir, name: &str) -> PathBuf {
     let path = dir.0.join(name);
     std::fs::copy(PTYD, &path).unwrap();
@@ -841,6 +848,7 @@ fn exe_of(pid: u32) -> PathBuf {
 }
 
 /// No process `pid` is left, not even a zombie that waits for its parent.
+#[cfg(target_os = "linux")]
 fn gone(pid: u32) -> bool {
     // SAFETY: signal 0 only asks whether the process exists.
     unsafe { libc::kill(pid as i32, 0) != 0 }
@@ -859,6 +867,7 @@ fn leave(mut shell: Shell, snapshot: &[u8]) -> SessionId {
 /// sessions: the next client attaches to the same shell with its snapshot and the output
 /// that it wrote meanwhile, and the shell is still a child of the daemon. The new image
 /// can replace itself again.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_daemon_replaces_itself_and_keeps_its_sessions() {
     let dir = StateDir::new();
@@ -929,6 +938,7 @@ fn a_daemon_replaces_itself_and_keeps_its_sessions() {
 }
 
 /// A program that writes through the replacement loses no line.
+#[cfg(target_os = "linux")]
 #[test]
 fn output_in_the_gap_is_not_lost() {
     const LINES: usize = 3000;
@@ -965,6 +975,7 @@ fn output_in_the_gap_is_not_lost() {
 /// The new image waits for the programs: a session's exit status reaches the client that
 /// attaches after the replacement, and a program that was hung up just before it and had
 /// not ended yet does not stay a zombie.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_new_image_waits_for_the_programs() {
     let dir = StateDir::new();
@@ -1003,6 +1014,7 @@ fn the_new_image_waits_for_the_programs() {
 /// A program that ends while the daemon replaces itself is reaped by the new image, which
 /// ends its session as any other. Its exit status does not go to a thread that the `exec`
 /// ends: the new image would then find no such child and log the session as lost.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_program_that_ends_in_the_gap_is_reaped_by_the_new_image() {
     use std::os::unix::fs::PermissionsExt;
@@ -1038,6 +1050,7 @@ fn a_program_that_ends_in_the_gap_is_reaped_by_the_new_image() {
 }
 
 /// The daemon already runs that file: it says so and does not exec.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_same_file_is_not_replaced() {
     let dir = StateDir::new();
@@ -1053,6 +1066,7 @@ fn the_same_file_is_not_replaced() {
 }
 
 /// Only a daemon that one client holds alone, with no session attached, replaces itself.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_busy_daemon_refuses_to_replace_itself() {
     let dir = StateDir::new();

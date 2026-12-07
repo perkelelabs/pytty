@@ -1,6 +1,8 @@
 //! A launch of a new build replaces the daemon of the old build (ADR 0023): the next
 //! workspace finds the daemon at another path, the daemon replaces itself before the
-//! first attach, and each pane comes back with its program and its screen.
+//! first attach, and each pane comes back with its program and its screen. On macOS the
+//! daemon refuses to replace itself until the macOS form of the `exec` is in place: there
+//! the test checks that the new build goes on with the old daemon and its panes.
 //!
 //! One test in a binary of its own: the workspace saves to the state directory the
 //! environment names, which is this process's.
