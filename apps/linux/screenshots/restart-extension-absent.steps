@@ -1,0 +1,25 @@
+# The notice recommends the GNOME Shell extension (COMPOSITOR=gnome, no extension, also with
+# GNOME Shell 46). The notice of a newer build has a second line and the button "Show",
+# which opens Preferences > Appearance at the row of the extension. "Relaunch to Update"
+# writes no extension. Checks print "restart-extension-absent-check <name>: ok|FAIL",
+# after the relaunch "restart-extension-absent-restarted-check <name>: ok|FAIL".
+keep-programs
+exec /src/docker/install-build.sh git-restart-absent
+check-update
+notice second-line keep running. | With the kukka extension for GNOME Shell, the windows come back to their screens and places.
+notice-buttons buttons Relaunch to Update|Dismiss|Show
+exec sleep 0.5
+shot notice
+notice-click Show
+exec sleep 1
+prefs-in-view row GNOME Shell Extension
+prefs-shows install GNOME Shell Extension = Install
+prefs-close
+notice still-shown git-restart-absent
+notice-click Relaunch to Update
+restarted
+expect-windows 1
+exec sleep 2; [ ! -e ~/.local/share/gnome-shell/extensions/terminal-extensions@kukka.dev ] && echo "restart-extension-absent-restarted-check nothing-written: ok" >&2 || echo "restart-extension-absent-restarted-check nothing-written: FAIL" >&2
+reminder no-reminder hidden
+notice no-notice hidden
+exec /src/docker/install-build.sh --remove

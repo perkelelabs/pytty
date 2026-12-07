@@ -1,0 +1,38 @@
+# Relaunch to Update (COMPOSITOR=weston, the default): a pane with a marker and `sleep 600`,
+# the hotkey window with `sleep 700`. docker/install-build.sh "installs" a newer build: the
+# app and the daemon get new files by a rename, and build-info names the version. The notice
+# shows in each window, the hotkey window too. "Relaunch to Update" runs `execv`: the same
+# process starts again (restart-update.before-relaunch.png before it). After it the window
+# and the hotkey window are back with their screens, the same `sleep` processes run, the
+# daemon has the same PID and runs the new file, the app has the same PID, and no notice
+# shows. Checks print "restart-update-check <name>: ok|FAIL", after the relaunch
+# "restart-update-restarted-check <name>: ok|FAIL".
+keep-programs
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/kukka/config.toml
+do reload_config
+type clear; echo "marker-$((40+2))"; sleep 600\n
+expect marker-42
+gaction app.toggle-quick-terminal
+expect-quick quick-shown visible
+in-quick type clear; echo "quick-$((50+5))"; sleep 700\n
+in-quick expect quick-55
+exec sleep 0.5; echo $PPID > /tmp/restart-app; pgrep -x sleep | sort > /tmp/restart-sleeps; pgrep -x kukka-ptyd > /tmp/restart-daemon; cat /tmp/restart-sleeps /tmp/restart-daemon >&2
+check-update
+notice no-notice hidden
+exec /src/docker/install-build.sh git-restart-test
+check-update
+notice shown A new build of kukka is installed (git-restart-test). Restart to use it: the programs in the panes keep running.
+in-quick notice quick-shown git-restart-test
+notice-buttons buttons Relaunch to Update|Dismiss
+notice-click Relaunch to Update
+restarted
+expect-windows 2
+expect-quick quick-again visible
+check-text marker marker-42
+in-quick check-text quick-marker quick-55
+notice no-notice hidden
+in-quick notice quick-no-notice hidden
+exec pgrep -x sleep | sort | cmp -s - /tmp/restart-sleeps && echo "restart-update-restarted-check programs: ok" >&2 || echo "restart-update-restarted-check programs: FAIL ($(pgrep -x sleep | tr '\n' ' '))" >&2
+exec d=$(cat /tmp/restart-daemon); e=$(readlink /proc/$d/exe); [ -n "$d" ] && [ "$e" = "${CARGO_TARGET_DIR:-/src/target}/debug/kukka-ptyd" ] && echo "restart-update-restarted-check daemon: ok ($d $e)" >&2 || echo "restart-update-restarted-check daemon: FAIL ($d $e; now $(pgrep -x kukka-ptyd))" >&2
+exec [ "$(cat /tmp/restart-app)" = "$PPID" ] && echo "restart-update-restarted-check same-process: ok" >&2 || echo "restart-update-restarted-check same-process: FAIL ($(cat /tmp/restart-app) $PPID)" >&2
+exec /src/docker/install-build.sh --remove

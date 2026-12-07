@@ -22,7 +22,7 @@
 //! | `sigterm` | Save the final screenshot, then send SIGTERM to the app, as the end of the desktop session does. Later steps are lost |
 //! | `window-state maximize\|unmaximize\|fullscreen\|unfullscreen` | Ask the window manager to change the state of this window |
 //! | `check-size <what> <w>x<h> <state>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when this window's normal size (its size when not maximized or full screen) is `w` x `h` and its state is `normal`, `maximized` or `fullscreen` |
-//! | `top-bars <what> <height>` / `top-bars <what> ><height>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the top bars of this window, without the config problem banner, are `height` logical pixels high (with `>`: higher) |
+//! | `top-bars <what> <height>` / `top-bars <what> ><height>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the top bars of this window, without the banner rows, are `height` logical pixels high (with `>`: higher) |
 //! | `selected-tab <what> in-view\|out-of-view` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when all of the selected tab is in the visible part of the tab bar of this window (`in-view`), or not (`out-of-view`) |
 //! | `gtk-setting <name> <value>` | Set a GTK setting of the app, as the desktop does (`gtk-decoration-layout`, `gtk-xft-dpi`: the text scale times 98304) |
 //! | `check-grid <what> <cols>x<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane of the newest window has `cols` columns and `rows` rows |
@@ -89,6 +89,13 @@
 //! | `prefs-results <what> <query>` / `... <query> = <rows>` | Search the open preferences window for `query` and print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the first results are the options of the core search for `query` (`Config::search_options`) in its order, and with `=` when all results are `rows`, separated by `\|` (an option by its key, another row by its title; nothing after `=`: no results) |
 //! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png`, and the open preferences window as `<stem>-<name>-preferences.png` |
 //! | `keep-programs` | Anywhere in the script: quitting leaves the programs running in the pty daemon as for a user (`[restore] processes`). Without it a scripted run ends them when it quits |
+//! | `restarted` | The steps after this line run in the launch after Relaunch to Update (the same process after an `execv`, or the new Flatpak instance), the steps before it in the first launch. Each part has its own `keep-programs`. The checks of the second part print `<stem>-restarted-check` |
+//! | `check-update` | Look for a newer installed build now, without the wait of 10 s (`Workspace::check_installed_build`) |
+//! | `notice <what> hidden\|<text>` / `reminder <what> hidden\|<text>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the notice of a newer build (or the reminder to log out) of this window is hidden, or shows and its text contains `text`. The second line of the notice follows the first after ` \| ` |
+//! | `notice-buttons <what> <labels>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the shown buttons of the notice and the reminder of this window have the labels `labels`, separated by `\|` (`none`: no button) |
+//! | `notice-decline` | Turn on the check box "Do not show again for this version" of the notice of this window |
+//! | `notice-click <label>` | Click the button labelled `label` of the notice (`Dismiss Reminder`: "Dismiss" of the reminder). For "Relaunch to Update" it saves `<stem>.before-relaunch.png` first |
+//! | `check-no-text <what> <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the focused pane does not show `text` now |
 //!
 //! With `KUKKA_SCREENSHOT=<png>` the app saves a final screenshot there and quits.
 
@@ -99,6 +106,7 @@ use std::time::{Duration, Instant};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use kukka_core::frame_types::{RowTimestamp, TIMESTAMP_COLUMNS};
+use kukka_core::update::UpdateNotice;
 use kukka_core::{ClipboardTarget, MouseAction, MouseButton, PaneId};
 
 use super::app::{KukkaApplication, with_ws};
@@ -139,6 +147,7 @@ pub fn record_frame(pane: PaneId, start: Instant) {
 
 pub fn install(app: &KukkaApplication, win: &KukkaWindow) {
     let script = std::env::var("KUKKA_DEBUG_SCRIPT").unwrap_or_default();
+    let script = script_part(&script, super::relaunch::restarted());
     let screenshot = std::env::var_os("KUKKA_SCREENSHOT").map(PathBuf::from);
     if script.trim().is_empty() && screenshot.is_none() {
         return;
@@ -174,6 +183,17 @@ pub fn install(app: &KukkaApplication, win: &KukkaWindow) {
         }
     ));
     handler.set(Some(id));
+}
+
+/// The part of `script` for this launch: the steps before the line `restarted`, or after a
+/// relaunch the steps after it (nothing when the script has no such line).
+fn script_part(script: &str, restarted: bool) -> String {
+    let mut parts = script.splitn(2, "\nrestarted\n");
+    let (first, second) = (parts.next().unwrap_or_default(), parts.next());
+    match restarted {
+        false => first.to_owned(),
+        true => second.unwrap_or_default().to_owned(),
+    }
 }
 
 async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Path>) {
@@ -282,6 +302,56 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             "banner-click" => {
                 if !win.banner().is_some_and(|b| b.click(arg)) {
                     eprintln!("KUKKA_DEBUG_SCRIPT: banner-click {arg:?}: no such button");
+                }
+            }
+            "check-update" => with_ws(|ws| ws.check_installed_build()),
+            "notice" | "reminder" => {
+                let (what, text) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shown = || {
+                    let rows = win.notice_rows()?;
+                    match step {
+                        "notice" => rows.notice_text(),
+                        _ => rows.reminder_text(),
+                    }
+                };
+                let ok = || match shown() {
+                    None => text == "hidden",
+                    Some(shown) => text != "hidden" && shown.contains(text),
+                };
+                let start = Instant::now();
+                while !ok() && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, ok(), &shown().unwrap_or("hidden".into()));
+            }
+            "notice-buttons" => {
+                let (what, labels) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shown = || {
+                    let buttons = win.notice_rows().map(|r| r.buttons()).unwrap_or_default();
+                    match buttons.is_empty() {
+                        true => "none".to_owned(),
+                        false => buttons.join("|"),
+                    }
+                };
+                let start = Instant::now();
+                while shown() != labels && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == labels, &shown());
+            }
+            "notice-decline" => {
+                if let Some(rows) = win.notice_rows() {
+                    rows.set_decline(true);
+                }
+            }
+            "notice-click" => {
+                if arg == UpdateNotice::RELAUNCH
+                    && let Some(path) = screenshot
+                {
+                    shot(win, &path.with_extension("before-relaunch.png")).await;
+                }
+                if !win.notice_rows().is_some_and(|r| r.click(arg)) {
+                    eprintln!("KUKKA_DEBUG_SCRIPT: notice-click {arg:?}: no such button");
                 }
             }
             "problems" => {
@@ -443,6 +513,13 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     win.height()
                 );
                 check(screenshot, what, actual == expected, &actual);
+            }
+            "check-no-text" => {
+                let (what, text) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shows = win
+                    .focused_terminal()
+                    .is_some_and(|t| t.screen_text().contains(text));
+                check(screenshot, what, !shows, text);
             }
             "check-text" => {
                 let (what, text) = arg.split_once(' ').unwrap_or((arg, ""));
@@ -1041,10 +1118,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             },
             "prefs-in-view" => {
                 let (what, title) = arg.split_once(' ').unwrap_or((arg, ""));
-                let stem = screenshot
-                    .and_then(|path| path.file_stem())
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let stem = stem(screenshot);
                 let result = match preferences_row(title) {
                     Some(row) => in_view(&row),
                     None => Err("no mapped row".into()),
@@ -1163,10 +1237,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                         (title, text, true)
                     }
                 };
-                let stem = screenshot
-                    .and_then(|path| path.file_stem())
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default();
+                let stem = stem(screenshot);
                 // A row that is not shown shows nothing.
                 let shown = preferences_row(title).map(|row| shown_text(&row));
                 let ok = shown
@@ -1306,11 +1377,17 @@ fn menu_item_action(
 }
 
 /// The file stem of the screenshot, which starts the lines of the checks.
+/// The stem of `KUKKA_SCREENSHOT` for the lines of the checks; after a relaunch with
+/// `-restarted`.
 fn stem(screenshot: Option<&std::path::Path>) -> String {
-    screenshot
+    let stem = screenshot
         .and_then(|path| path.file_stem())
         .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    match super::relaunch::restarted() {
+        true => format!("{stem}-restarted"),
+        false => stem,
+    }
 }
 
 /// The mapped row titled `title`, or button labelled `title` (an icon button: with that
@@ -1486,10 +1563,7 @@ fn insert_path_state(win: &KukkaWindow, open: bool) -> (bool, String) {
 
 /// Prints `<KUKKA_SCREENSHOT stem>-check <what>: ok|FAIL (<detail>)`.
 fn check(screenshot: Option<&std::path::Path>, what: &str, ok: bool, detail: &str) {
-    let stem = screenshot
-        .and_then(|path| path.file_stem())
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+    let stem = stem(screenshot);
     let result = if ok { "ok" } else { "FAIL" };
     eprintln!("{stem}-check {what}: {result} ({detail})");
 }
@@ -1569,13 +1643,12 @@ fn find(root: &gtk::Widget, matches: &dyn Fn(&gtk::Widget) -> bool) -> Option<gt
     None
 }
 
-/// The height of the top bars of `win` without the config problem banner.
+/// The height of the top bars of `win` without the banner rows.
 fn top_bars_height(win: &KukkaWindow) -> i32 {
     let bars = find(win.upcast_ref(), &|w| w.is::<adw::ToolbarView>())
         .and_downcast::<adw::ToolbarView>()
         .map_or(0, |view| view.top_bar_height());
-    let banner = win.banner().filter(|banner| banner.is_revealed());
-    bars - banner.map_or(0, |banner| banner.root.height())
+    bars - win.shown_banners().iter().map(|b| b.height()).sum::<i32>()
 }
 
 /// For `selected-tab`: whether all of the selected tab is in the visible part of the tab bar,

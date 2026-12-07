@@ -20,6 +20,7 @@ mod keys;
 mod list_editor;
 mod menu_bar;
 mod menus;
+mod notice_rows;
 mod palette;
 mod pane;
 mod pinned;
@@ -31,6 +32,7 @@ mod profiles_page;
 mod program_chooser;
 mod program_field;
 mod quick;
+mod relaunch;
 mod render;
 mod scheme_preview;
 mod shortcuts_page;
@@ -48,5 +50,14 @@ use adw::prelude::*;
 
 pub fn run() -> std::process::ExitCode {
     use std::process::Termination;
-    app::KukkaApplication::new().run().report()
+    relaunch::capture();
+    let code = app::KukkaApplication::new().run().report();
+    // Relaunch to Update: the installed build replaces this process, or starts beside it.
+    match relaunch::start_new_build() {
+        Ok(()) => code,
+        Err(err) => {
+            log::error!("relaunch: kukka cannot start again: {err}");
+            std::process::ExitCode::FAILURE
+        }
+    }
 }

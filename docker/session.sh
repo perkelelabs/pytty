@@ -81,6 +81,9 @@ case "${COMPOSITOR:-weston}" in
                 extension="$HOME/.local/share/gnome-shell/extensions/$uuid"
                 mkdir -p "$extension"
                 cp "$from"/metadata.json "$from"/*.js "$extension/"
+                # KUKKA_GNOME_EXTENSION_VERSION: an older extension, with other files (restart-extension).
+                [[ -z "${KUKKA_GNOME_EXTENSION_VERSION:-}" ]] || sed -i \
+                    "s/^const VERSION = .*/const VERSION = $KUKKA_GNOME_EXTENSION_VERSION;/" "$extension/extension.js"
                 uuids+=("'$uuid'")
             done
             list="@as []"

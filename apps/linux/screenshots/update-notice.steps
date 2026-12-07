@@ -1,0 +1,43 @@
+# The notice of a newer build (COMPOSITOR=weston, the default, and a release build:
+# KUKKA_GIT_DESCRIBE=v<workspace version>-0-g0123456789, as scripts/ci/linux.sh gives).
+# docker/install-build.sh "installs" each build. A release over the same release gives no
+# notice. A newer release gives it; a program in the pane counts its size changes (SIGWINCH):
+# one for the show, one for the dismiss. "Dismiss" with the check box hides the notice of this
+# version for good (the state file update-declined), and the next version shows it. A plain
+# "Dismiss" hides it for the run, and one more build shows it again. Checks print
+# "update-notice-check <name>: ok|FAIL".
+type clear; sh -c 'w() { n=$((n+1)); echo "size change $n"; }; n=0; trap w WINCH; echo counting; while :; do sleep 0.1; done'\n
+expect counting
+exec /src/docker/install-build.sh same
+check-update
+exec sleep 1
+notice same-release hidden
+check-no-text same-no-change size change 1
+exec /src/docker/install-build.sh 99.0.0
+check-update
+notice newer kukka 99.0.0 is installed.
+check-text one-change-show size change 1
+exec sleep 1
+check-no-text no-second-change size change 2
+exec sleep 0.5
+shot notice
+notice-decline
+notice-click Dismiss
+notice declined hidden
+check-text one-change-dismiss size change 2
+exec sleep 1
+check-no-text no-third-change size change 3
+exec grep -q '99.0.0' ~/.local/state/kukka/update-declined && echo "update-notice-check declined-file: ok" >&2 || echo "update-notice-check declined-file: FAIL ($(cat ~/.local/state/kukka/update-declined))" >&2
+exec /src/docker/install-build.sh 99.0.0
+check-update
+exec sleep 1
+notice declined-again hidden
+exec /src/docker/install-build.sh 99.0.1
+check-update
+notice next-version kukka 99.0.1 is installed.
+notice-click Dismiss
+notice dismissed hidden
+exec /src/docker/install-build.sh 99.0.2
+check-update
+notice one-more-build kukka 99.0.2 is installed.
+exec /src/docker/install-build.sh --remove

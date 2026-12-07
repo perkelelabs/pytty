@@ -92,6 +92,21 @@ pub fn present_shortcuts(app: &KukkaApplication, parent: Option<&impl IsA<gtk::W
     }
 }
 
+/// Opens the preferences window at the row of the GNOME Shell extension on the Appearance
+/// page (the button "Show" of the notice of a newer build).
+pub fn present_extension(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Window>>) {
+    let new = current().is_none();
+    present(app, parent);
+    let Some(prefs) = current() else {
+        return;
+    };
+    match new {
+        // GNOME can make a new window smaller after its first frame.
+        true => after_frame(&prefs.window.clone(), move || prefs.reveal_extension()),
+        false => prefs.reveal_extension(),
+    }
+}
+
 /// Opens the preferences window on the Problems page (the "Show Problems" button of the
 /// config problem banner).
 pub fn present_problems(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Window>>) {
@@ -222,6 +237,9 @@ impl SchemeList {
             .collect()
     }
 }
+
+/// The title of the row of the GNOME Shell extension and of its search result.
+const EXTENSION_TITLE: &str = "GNOME Shell Extension";
 
 /// A row that search can find, and where it is: the row of an option, of a shortcut, a page
 /// or another row (`key` and `action` are `None`).
@@ -709,6 +727,16 @@ impl Prefs {
         }
     }
 
+    /// Shows the row of the GNOME Shell extension, on the desktop that has it.
+    fn reveal_extension(&self) {
+        let found = self.search.iter().find(|item| {
+            item.page == "appearance" && item.key.is_none() && item.title == EXTENSION_TITLE
+        });
+        if let Some(item) = found {
+            self.reveal(item.page, &item.row);
+        }
+    }
+
     fn reveal(&self, page: &str, row: &gtk::Widget) {
         self.search_bar.set_search_mode(false);
         self.stack.set_visible_child_name(page);
@@ -921,7 +949,7 @@ fn add_pages(
             if let Some(group) = &extension {
                 page.add(group);
                 search.push(SearchItem {
-                    title: "GNOME Shell Extension".to_owned(),
+                    title: EXTENSION_TITLE.to_owned(),
                     subtitle: format!("{title} › GNOME Shell"),
                     page: name,
                     row: group.clone().upcast(),

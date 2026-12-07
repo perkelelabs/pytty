@@ -22,6 +22,7 @@ use super::app::{KukkaApplication, with_ws};
 use super::config_banner::{BannerActions, ConfigBanner};
 use super::find_panel::FindPanel;
 use super::menu_bar::{self, MenuBar};
+use super::notice_rows::{NoticeRows, RowActions};
 use super::pinned::PinnedSplit;
 use super::split::{GAP, allocation};
 use super::swipe_overlay::{PaneVisual, SwipeOverlay, TabVisual};
@@ -47,6 +48,8 @@ mod imp {
         pub top_row: OnceCell<TopRow>,
         pub menu_bar: OnceCell<MenuBar>,
         pub banner: OnceCell<Rc<ConfigBanner>>,
+        /// Below the banner: the notice of a newer build and the reminder to log out.
+        pub notice_rows: OnceCell<Rc<NoticeRows>>,
         pub find_panel: OnceCell<FindPanel>,
         pub find_entry: OnceCell<gtk::SearchEntry>,
         pub find_status: OnceCell<gtk::Label>,
@@ -205,6 +208,28 @@ impl KukkaWindow {
         };
         win.connect_maximized_notify(track_state);
         win.connect_fullscreened_notify(track_state);
+        // Only X11 tells a window that it is minimized (Wayland has no such event): the
+        // place then has it, and a restore minimizes the window again.
+        if quick::Desktop::current() == quick::Desktop::X11 {
+            win.connect_realize(|win| {
+                let Some(toplevel) = win.surface().and_downcast::<gdk::Toplevel>() else {
+                    return;
+                };
+                let minimized = Cell::new(false);
+                toplevel.connect_state_notify(glib::clone!(
+                    #[weak]
+                    win,
+                    move |toplevel| {
+                        let now = toplevel.state().contains(gdk::ToplevelState::MINIMIZED);
+                        if minimized.replace(now) != now
+                            && let Some(id) = win.id()
+                        {
+                            with_ws(|ws| ws.report_window_place(id, PlaceReport::Minimized(now)));
+                        }
+                    }
+                ));
+            });
+        }
         win.connect_fullscreened_notify(|win| {
             // The hotkey window keeps its tabs: there full screen is a place (`position`).
             if !win.hides_on_close() {
@@ -713,6 +738,49 @@ impl KukkaWindow {
         self.imp().banner.get()?.text()
     }
 
+    /// Shows the notice of a newer installed build (`None` hides it), with its second line
+    /// when `recommend`, and the reminder to log out when `reminder`.
+    pub fn show_notice_rows(
+        &self,
+        notice: Option<&kukka_core::update::UpdateNotice>,
+        recommend: bool,
+        reminder: bool,
+    ) {
+        if let Some(rows) = self.imp().notice_rows.get() {
+            rows.show(notice, recommend, reminder);
+        }
+    }
+
+    /// The notice and the reminder (for scripted checks).
+    pub fn notice_rows(&self) -> Option<Rc<NoticeRows>> {
+        self.imp().notice_rows.get().cloned()
+    }
+
+    /// The top nodes of the banner rows that show: the config problem banner, the notice
+    /// and the reminder. They take rows from the terminals while they show, so the size of
+    /// the hotkey window does not count them.
+    pub fn shown_banners(&self) -> Vec<gtk::Widget> {
+        let imp = self.imp();
+        let banner = imp.banner.get().filter(|banner| banner.is_revealed());
+        let rows = imp.notice_rows.get().map(|rows| rows.shown_roots());
+        banner
+            .map(|banner| banner.root.clone())
+            .into_iter()
+            .chain(rows.into_iter().flatten().cloned())
+            .collect()
+    }
+
+    /// The menus with the items of the moment: Relaunch to Update while a newer build
+    /// waits, the shortcuts of the config.
+    pub fn update_menus(&self) {
+        self.top_row()
+            .menu_button
+            .set_menu_model(Some(&menus::primary()));
+        if self.menu_bar().is_some() {
+            self.set_menu_bar_model();
+        }
+    }
+
     /// `window.opacity` below 1 needs a transparent window background behind the panes.
     fn apply_opacity(&self) {
         if with_ws(|ws| ws.config().window.opacity) < 1.0 {
@@ -725,12 +793,7 @@ impl KukkaWindow {
     /// Config reloaded: menus show the new shortcuts, terminals pick up fonts and padding.
     pub fn config_changed(&self) {
         self.apply_opacity();
-        self.top_row()
-            .menu_button
-            .set_menu_model(Some(&menus::primary()));
-        if self.menu_bar().is_some() {
-            self.set_menu_bar_model();
-        }
+        self.update_menus();
         self.apply_menu_bar();
         self.tab_view().set_menu_model(Some(&menus::tab_context()));
         self.terminals()
@@ -879,6 +942,7 @@ impl KukkaWindow {
 
         let top_row = TopRow::new(&tab_view);
         let banner = self.build_banner();
+        let notice_rows = self.build_notice_rows();
         // Not a bar: the tab of the searched pane shows it over that pane (ADR 0003).
         self.build_find_panel();
         let toasts = adw::ToastOverlay::new();
@@ -899,6 +963,9 @@ impl KukkaWindow {
         toolbar.add_top_bar(&menu_slot);
         toolbar.add_top_bar(&top_row.root);
         toolbar.add_top_bar(&banner.root);
+        for row in notice_rows.roots() {
+            toolbar.add_top_bar(row);
+        }
         toolbar.set_content(Some(&toasts));
         let content = gtk::Overlay::builder().child(&toolbar).build();
         let menu_bar = MenuBar::new(&content, &menu_slot, top_row.root.upcast_ref());
@@ -1059,6 +1126,7 @@ impl KukkaWindow {
         imp.popup_layer.set(popup_layer).expect("once");
         if imp.top_row.set(top_row).is_err()
             || imp.banner.set(banner).is_err()
+            || imp.notice_rows.set(notice_rows).is_err()
             || imp.menu_bar.set(menu_bar).is_err()
         {
             unreachable!("the window builds its bars once");
@@ -1736,6 +1804,35 @@ impl KukkaWindow {
             fix: Box::new(fix),
             show_problems: Box::new(show_problems),
             open_configuration: Box::new(open_configuration),
+        })
+    }
+
+    /// The notice of a newer build and the reminder; their buttons act for this window.
+    fn build_notice_rows(&self) -> Rc<NoticeRows> {
+        let win = self.downgrade();
+        let relaunch = glib::clone!(
+            #[strong]
+            win,
+            move || {
+                if let Some(win) = win.upgrade() {
+                    win.perform("relaunch_to_update", None);
+                }
+            }
+        );
+        let show_extension = move || {
+            if let (Some(win), Some(app)) = (win.upgrade(), KukkaApplication::get()) {
+                preferences::present_extension(&app, Some(&win));
+            }
+        };
+        NoticeRows::new(RowActions {
+            relaunch: Box::new(relaunch),
+            dismiss: Box::new(|never_again| {
+                if let Some(app) = KukkaApplication::get() {
+                    app.dismiss_update_notice(never_again);
+                }
+            }),
+            show_extension: Box::new(show_extension),
+            dismiss_reminder: Box::new(gnome_extension::dismiss_reminder),
         })
     }
 

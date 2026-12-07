@@ -260,6 +260,14 @@ fn windows_changed(serial: u32) {
 /// remove a workspace that is empty for a moment and the saved numbers stay right.
 pub fn restarting() {
     emit("Restarting", None);
+    // The signal leaves before the windows close.
+    SERVICE.with_borrow(|service| {
+        if let Some(service) = service
+            && let Err(err) = service.connection.flush_sync(gio::Cancellable::NONE)
+        {
+            glib::g_warning!("kukka", "GNOME Shell extension signal: {err}");
+        }
+    });
 }
 
 fn emit(signal: &str, args: Option<&glib::Variant>) {
@@ -349,6 +357,7 @@ fn hello(sender: &str, version: u32) {
         });
     });
     changed();
+    check_reminder();
 }
 
 fn goodbye(sender: &str) {
@@ -367,6 +376,7 @@ fn goodbye(sender: &str) {
     gate(|gate| gate.gone(now()));
     flush();
     changed();
+    check_reminder();
 }
 
 /// Tells the listeners that the extension came or went (after the borrow ends: they read
@@ -973,6 +983,119 @@ pub fn row_state(report: Result<&Report, &str>, active: Option<u32>) -> RowState
     }
 }
 
+/// The update notice gets its second line, which recommends the extension: where the row of
+/// the preferences offers Install (a supported GNOME with extensions on, and no files).
+pub fn recommends(report: &Report) -> bool {
+    report.files == Files::Missing
+        && report.shell.is_some_and(|v| SHELL_VERSIONS.contains(&v))
+        && report.loaded != Loaded::OutOfDate
+        && !report.all_off
+}
+
+/// After Relaunch to Update (`relaunched`), kukka writes its files over those of an
+/// installed extension that differ (ADR 0027). It installs nothing.
+pub fn writes_after_relaunch(relaunched: bool, files: Files) -> bool {
+    relaunched && files == Files::Different
+}
+
+/// The state file with the `VERSION` whose reminder the user dismissed.
+const REMINDER_STATE: &str = "extension-reminder-declined";
+
+/// The reminder to log out: the extension that runs (`active`) is older than the files of
+/// this kukka, which are on disk, and the user did not dismiss the reminder of this
+/// `VERSION`.
+fn reminder_due(active: Option<u32>, files: Files, declined: Option<u32>) -> bool {
+    active.is_some_and(|version| version < VERSION)
+        && files == Files::Same
+        && declined.is_none_or(|declined| declined < VERSION)
+}
+
+fn parse_declined(text: &str) -> Option<u32> {
+    text.trim().parse().ok()
+}
+
+/// Gives `then` whether the update notice recommends the extension ([`recommends`]). It
+/// checks the host on a worker thread. `false` on a desktop that does not use the
+/// extension.
+pub fn recommendation(then: impl FnOnce(bool) + 'static) {
+    if SERVICE.with_borrow(Option::is_none) {
+        then(false);
+        return;
+    }
+    glib::spawn_future_local(async move {
+        let report = gio::spawn_blocking(report)
+            .await
+            .unwrap_or_else(|_| Err("the worker thread failed".to_owned()));
+        if let Err(err) = &report {
+            log::warn!("GNOME Shell extension: {err}");
+        }
+        then(report.is_ok_and(|report| recommends(&report)));
+    });
+}
+
+/// The launch after Relaunch to Update: write the files of this kukka over those of an
+/// installed extension that differ, on a worker thread (ADR 0027). Then check the reminder.
+pub fn update_after_relaunch() {
+    if SERVICE.with_borrow(Option::is_none) {
+        return;
+    }
+    glib::spawn_future_local(async move {
+        let written = gio::spawn_blocking(|| {
+            let _one = CHANGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let files = files_state(&host_files()?);
+            if !writes_after_relaunch(true, files) {
+                return Ok(false);
+            }
+            write_files().map(|()| true)
+        })
+        .await
+        .unwrap_or_else(|_| Err("the worker thread failed".to_owned()));
+        match written {
+            Ok(true) => {
+                log::info!("GNOME Shell extension: the files of this kukka are written");
+                check_reminder();
+            }
+            Ok(false) => {}
+            // The row of the preferences offers Update.
+            Err(err) => log::warn!("GNOME Shell extension: cannot write the files: {err}"),
+        }
+    });
+}
+
+/// Shows or hides the reminder to log out in each window ([`reminder_due`]). It reads the
+/// files on the host on a worker thread, only while an older extension runs.
+fn check_reminder() {
+    let active = active();
+    if !active.is_some_and(|version| version < VERSION) {
+        show_reminder(false);
+        return;
+    }
+    glib::spawn_future_local(async move {
+        let files = gio::spawn_blocking(|| host_files().map(|files| files_state(&files)))
+            .await
+            .unwrap_or_else(|_| Err("the worker thread failed".to_owned()));
+        let declined = kukka_core::config::read_state(REMINDER_STATE)
+            .as_deref()
+            .and_then(parse_declined);
+        let due = files.is_ok_and(|files| reminder_due(active, files, declined));
+        show_reminder(due);
+    });
+}
+
+fn show_reminder(shown: bool) {
+    if let Some(app) = KukkaApplication::get() {
+        app.set_reminder(shown);
+    }
+}
+
+/// "Dismiss" of the reminder: it goes, and it does not come again for this `VERSION`.
+pub fn dismiss_reminder() {
+    if let Err(err) = kukka_core::config::write_state(REMINDER_STATE, Some(&VERSION.to_string())) {
+        log::warn!("{REMINDER_STATE}: {err}");
+    }
+    show_reminder(false);
+}
+
 /// One change of the extension at a time: each one reads and writes GNOME's list.
 static CHANGE_LOCK: Mutex<()> = Mutex::new(());
 
@@ -1105,21 +1228,28 @@ fn set_enabled(on: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Writes the files of this kukka on the host, each through a new file and a rename.
+/// Blocks.
+fn write_files() -> Result<(), String> {
+    let mut args = Vec::new();
+    for (name, content) in FILES {
+        args.extend([*name, *content]);
+    }
+    host_script(
+        r#"set -e
+mkdir -p "$dir"
+while [ $# -ge 2 ]; do printf '%s' "$2" > "$dir/$1.new"; mv "$dir/$1.new" "$dir/$1"; shift 2; done"#,
+        &args,
+    )
+    .map(drop)
+}
+
 /// Does `action` on the host. Blocks: call it through `gio::spawn_blocking`.
 pub fn perform(action: Action) -> Result<(), String> {
     let _one = CHANGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match action {
         Action::Install | Action::Update => {
-            let mut args = Vec::new();
-            for (name, content) in FILES {
-                args.extend([*name, *content]);
-            }
-            host_script(
-                r#"set -e
-mkdir -p "$dir"
-while [ $# -ge 2 ]; do printf '%s' "$2" > "$dir/$1.new"; mv "$dir/$1.new" "$dir/$1"; shift 2; done"#,
-                &args,
-            )?;
+            write_files()?;
             set_enabled(true)
         }
         Action::TurnOn => set_enabled(true),
@@ -1300,6 +1430,73 @@ mod tests {
         let failed = row_state(Err("no gsettings"), None);
         assert_eq!(failed.action, Some(Action::Install));
         assert!(failed.text.contains("no gsettings"));
+    }
+
+    /// After Relaunch to Update the new kukka writes its files over an installed extension
+    /// that has other files. A launch that does not follow a relaunch writes nothing. (The
+    /// write does not change the lists of GNOME, so a turned-off extension stays off: the
+    /// preset restart-extension checks that.)
+    #[test]
+    fn a_relaunch_writes_the_files_of_an_installed_extension() {
+        assert!(writes_after_relaunch(true, Files::Different));
+        assert!(!writes_after_relaunch(true, Files::Same));
+        assert!(!writes_after_relaunch(true, Files::Missing));
+        for files in [Files::Missing, Files::Same, Files::Different] {
+            assert!(!writes_after_relaunch(false, files));
+        }
+    }
+
+    /// The second line of the notice recommends the extension where the preferences row
+    /// offers Install: a supported GNOME, no files, and extensions on.
+    #[test]
+    fn the_notice_recommends_the_extension_where_it_can_be_installed() {
+        let missing = report(Files::Missing, false, Loaded::No);
+        assert!(recommends(&missing));
+        assert!(!recommends(&report(Files::Same, true, Loaded::Active)));
+        assert!(!recommends(&report(Files::Same, false, Loaded::Inactive)));
+        assert!(!recommends(&report(Files::Different, true, Loaded::No)));
+        let unsupported = Report {
+            shell: Some(45),
+            ..missing.clone()
+        };
+        assert!(!recommends(&unsupported));
+        let unknown = Report {
+            shell: None,
+            ..missing.clone()
+        };
+        assert!(!recommends(&unknown));
+        let all_off = Report {
+            all_off: true,
+            ..missing.clone()
+        };
+        assert!(!recommends(&all_off));
+        let out_of_date = Report {
+            loaded: Loaded::OutOfDate,
+            ..missing
+        };
+        assert!(!recommends(&out_of_date));
+    }
+
+    /// The reminder to log out: an older extension runs, and the files of this kukka are on
+    /// disk. Its "Dismiss" declines this `VERSION` only.
+    #[test]
+    fn the_reminder_comes_until_the_login_or_its_dismiss() {
+        assert!(reminder_due(Some(VERSION - 1), Files::Same, None));
+        assert!(!reminder_due(Some(VERSION), Files::Same, None));
+        assert!(!reminder_due(None, Files::Same, None));
+        // A failed write: the row offers Update, and no reminder comes.
+        assert!(!reminder_due(Some(VERSION - 1), Files::Different, None));
+        assert!(!reminder_due(Some(VERSION - 1), Files::Missing, None));
+        assert!(!reminder_due(Some(VERSION - 1), Files::Same, Some(VERSION)));
+        // A declined older version does not hide the reminder of this one.
+        assert!(reminder_due(
+            Some(VERSION - 1),
+            Files::Same,
+            Some(VERSION - 1)
+        ));
+        assert_eq!(parse_declined(&VERSION.to_string()), Some(VERSION));
+        assert_eq!(parse_declined(" 7\n"), Some(7));
+        assert_eq!(parse_declined("x"), None);
     }
 
     #[test]

@@ -126,6 +126,12 @@ step_screenshots() {
         vars=(COMPOSITOR=sway KUKKA_DESKTOP=KDE KUKKA_LOG=info)
         again=(COMPOSITOR=x11 KUKKA_DESKTOP=GNOME KUKKA_LOG=info) ;;
       window-place-desk) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1000) ;;
+      # A release build: the version of the workspace at a clean tag.
+      update-notice) vars=(COMPOSITOR=weston "KUKKA_GIT_DESCRIBE=v$(workspace_version)-0-g0123456789") ;;
+      restart-places) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_LOG=info) ;;
+      restart-extension) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_GNOME_EXTENSION_VERSION=4 KUKKA_LOG=info) ;;
+      restart-extension-absent) vars=(COMPOSITOR=gnome KUKKA_LOG=info) ;;
+      restart-extension-off) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=off KUKKA_GNOME_EXTENSION_VERSION=4 KUKKA_LOG=info) ;;
       window-place-many) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_LOG=info "KUKKA_MONITORS=3200x2000 1500x900 800x1280") ;;
       window-place-*) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on "KUKKA_MONITORS=3200x2000 1500x900 800x1280") ;;
       # Again with no GNOME Shell: Mutter has the schemas and gjs of GNOME.

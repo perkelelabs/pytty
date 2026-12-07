@@ -10,7 +10,8 @@
 # GNOME Shell 46 runs in its own container (docker/linux-gnome46.Dockerfile); kukka, built
 # for GTK 4.22, runs in the GNOME image of the harness. The two share the Wayland socket, the
 # session bus and the log (a runtime directory), and the dconf database and the extension
-# directory of the user (bind mounts). KUKKA_GNOME_EXTENSION=on|off, KUKKA_MONITORS,
+# directory of the user (bind mounts). KUKKA_GNOME_EXTENSION=on|off,
+# KUKKA_GNOME_EXTENSION_VERSION, KUKKA_MONITORS,
 # KUKKA_EXTRA_CA_CERTS and KUKKA_GTK_LIBS as for COMPOSITOR=gnome. KUKKA_LAYOUT=physical:
 # kukkaLayout of docker/gnome-shell-test.js keeps the physical layout mode, which GNOME 46
 # has without scale-monitor-framebuffer.
@@ -42,7 +43,8 @@ main() {
     for attempt in 1 2; do
         rm -f "$run/ready" "$run/bus" "$run/system_bus" "$run"/wayland-46*
         docker run -d --rm --name "$shell" "${shared[@]}" -v "$ROOT:/src:ro" \
-            -e KUKKA_GNOME_EXTENSION -e KUKKA_GNOME_EXTENSION_FROM -e KUKKA_MONITORS \
+            -e KUKKA_GNOME_EXTENSION -e KUKKA_GNOME_EXTENSION_FROM -e KUKKA_GNOME_EXTENSION_VERSION \
+            -e KUKKA_MONITORS \
             -e KUKKA_LAYOUT kukka-linux-gnome46:dev /src/docker/gnome46-shell.sh > /dev/null
         for _ in $(seq 300); do
             [[ -e "$run/ready" ]] && break
@@ -67,7 +69,7 @@ main() {
         -e XDG_RUNTIME_DIR=/run46 -e WAYLAND_DISPLAY=wayland-46 \
         -e DBUS_SESSION_BUS_ADDRESS=unix:path=/run46/bus -e KUKKA_SHELL_BUS=unix:path=/run46/bus \
         -e COMPOSITOR=gnome -e XDG_CURRENT_DESKTOP=GNOME -e GTK_A11Y=none -e VK_DRIVER_FILES="$lvp" \
-        -e ADW_DEBUG_COLOR_SCHEME=prefer-dark -e WAYLAND_DEBUG -e KUKKA_LOG \
+        -e ADW_DEBUG_COLOR_SCHEME=prefer-dark -e WAYLAND_DEBUG -e KUKKA_LOG -e KUKKA_GNOME_EXTENSION_VERSION \
         -e KUKKA_DEBUG_SCRIPT="$(cat "$preset")" -e KUKKA_SCREENSHOT="/src/build/linux/$name.png" \
         -e KUKKA_DEBUG_SCRIPT2="$(cat "${preset}2" 2>/dev/null)" -e KUKKA_RELAUNCHES \
         -w /src kukka-linux-gnome:dev \

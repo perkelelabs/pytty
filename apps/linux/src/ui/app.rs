@@ -24,7 +24,7 @@ use kukka_core::{
 
 use super::terminal::TerminalWidget;
 use super::window::KukkaWindow;
-use super::{debug, file_manager, gnome_extension, hotkey, preferences, quick};
+use super::{debug, file_manager, gnome_extension, hotkey, preferences, quick, relaunch};
 use crate::APP_ID;
 
 /// The app's action (and option) that toggles the quick terminal.
@@ -61,6 +61,11 @@ mod imp {
         pub start_quick: Cell<bool>,
         /// Windows asked to close in this main-loop turn (`request_close`).
         pub closing: RefCell<Vec<WindowId>>,
+        /// The notice of a newer build has the line that recommends the GNOME Shell
+        /// extension.
+        pub recommend_extension: Cell<bool>,
+        /// The reminder to log out after an update of the GNOME Shell extension shows.
+        pub reminder: Cell<bool>,
     }
 
     impl Default for KukkaApplication {
@@ -80,6 +85,8 @@ mod imp {
                 quick_pending: Cell::default(),
                 start_quick: Cell::default(),
                 closing: RefCell::default(),
+                recommend_extension: Cell::default(),
+                reminder: Cell::default(),
             }
         }
     }
@@ -120,6 +127,15 @@ mod imp {
             obj.start_workspace();
             crate::ui::watchdog::start();
             gnome_extension::start();
+            // After Relaunch to Update an instance in service mode gets no `Activate`: it
+            // opens its windows itself.
+            if relaunch::restarted() && obj.flags().contains(gio::ApplicationFlags::IS_SERVICE) {
+                glib::idle_add_local_once(glib::clone!(
+                    #[weak]
+                    obj,
+                    move || obj.activate()
+                ));
+            }
         }
 
         // GApplication calls it before it asks for the bus name, and again in a second
@@ -154,6 +170,12 @@ mod imp {
 
         fn shutdown(&self) {
             crate::ui::watchdog::stop();
+            // A relaunch shows the hotkey window again when it is on the screen now.
+            if let Some(quick) = self.obj().quick_window()
+                && self.workspace.get().is_some()
+            {
+                with_ws(|ws| ws.set_hotkey_window_shown(quick.is_visible()));
+            }
             // Hide windows and flush the display before saving/detaching sessions so
             // closing the app feels instantaneous even with many panes.
             for win in self.obj().kukka_windows() {
@@ -166,6 +188,13 @@ mod imp {
             if !gnome_extension::waiting() {
                 self.obj().save_session();
             }
+            if self
+                .workspace
+                .get()
+                .is_some_and(|ws| ws.borrow().restarting())
+            {
+                relaunch::request();
+            }
             self.obj().withdraw_all_notifications();
             // Dropping the workspace hangs up every session.
             self.windows.borrow_mut().clear();
@@ -174,7 +203,9 @@ mod imp {
         }
 
         fn handle_local_options(&self, options: &glib::VariantDict) -> ControlFlow<glib::ExitCode> {
-            if !options.contains(TOGGLE_QUICK) {
+            // After Relaunch to Update the first arguments come again: the windows come back
+            // first, and the hotkey window shows when it was on the screen.
+            if !options.contains(TOGGLE_QUICK) || relaunch::restarted() {
                 return ControlFlow::Continue(());
             }
             let obj = self.obj();
@@ -300,6 +331,9 @@ impl KukkaApplication {
         if let Some(daemon) = Workspace::find_process_daemon() {
             ws.enable_process_daemon(daemon);
         }
+        // A newer installed build gives `UpdateInstalled` (not in a Flatpak test of a build
+        // tree: there is nothing installed to watch).
+        ws.watch_installed_build(kukka_version::VERSION);
         match kukka_ipc::Server::start(&mut ws) {
             Ok(server) => {
                 let _ = self.imp().ipc.set(server);
@@ -685,8 +719,7 @@ impl KukkaApplication {
                 });
             }
             WorkspaceEvent::InsertPathReady { pane } => super::insert_path::ready(pane),
-            // The Linux app does not watch for an installed build yet.
-            WorkspaceEvent::UpdateInstalled => {}
+            WorkspaceEvent::UpdateInstalled => self.update_installed(),
             WorkspaceEvent::ShowFind { pane } => {
                 if let Some(win) = self.window_of(pane) {
                     win.show_find(pane);
@@ -715,6 +748,9 @@ impl KukkaApplication {
                     } else if !gnome_extension::is_held(&win) {
                         win.present();
                     }
+                } else if with_ws(|ws| ws.waiting_hotkey_window()) == Some(id) {
+                    // The hotkey window of a relaunch, before the first press of the hotkey.
+                    self.toggle_quick_terminal(None);
                 }
             }
             WorkspaceEvent::ToggleFullscreen(id) => {
@@ -738,7 +774,14 @@ impl KukkaApplication {
                 preferences::config_changed();
             }
             // A quit with programs running was confirmed already (`AppUi::ConfirmClose`).
-            WorkspaceEvent::Quit => self.quit(),
+            WorkspaceEvent::Quit => {
+                // Relaunch to Update: the extension keeps the workspaces of the windows,
+                // which close now.
+                if with_ws(|ws| ws.restarting()) {
+                    gnome_extension::restarting();
+                }
+                self.quit();
+            }
             WorkspaceEvent::Ui { window, ui } => self.show_ui(window, ui),
             // Profile switch or font zoom of one pane (badges come through `Frame::badge`).
             WorkspaceEvent::PaneAppearanceChanged { pane } => {
@@ -785,6 +828,12 @@ impl KukkaApplication {
         self.imp().windows.borrow_mut().insert(id, win.downgrade());
         win.sync();
         win.show_problems(problem_banner());
+        let imp = self.imp();
+        win.show_notice_rows(
+            with_ws(|ws| ws.update_notice()).as_ref(),
+            imp.recommend_extension.get(),
+            imp.reminder.get(),
+        );
         if quick {
             self.imp().quick.set(Some(id));
             with_ws(|ws| ws.set_hotkey_window(id));
@@ -805,6 +854,10 @@ impl KukkaApplication {
                 with_ws(|ws| ws.cancel_window_target(id));
             }
             win.present();
+            // A held window gets its minimized state from the extension.
+            if opening.as_ref().is_some_and(|opening| opening.minimized) {
+                win.minimize();
+            }
         }
     }
 
@@ -1081,6 +1134,57 @@ impl KukkaApplication {
                 glib::g_warning!("kukka", "session restore: {err}");
                 self.open_window();
             }
+        }
+        if with_ws(|ws| ws.restarted()) {
+            // The hotkey window of the relaunch was on the screen: it shows again.
+            if with_ws(|ws| ws.hotkey_was_shown()) {
+                self.toggle_quick_terminal(None);
+            }
+            gnome_extension::update_after_relaunch();
+        }
+    }
+
+    /// `UpdateInstalled`: each window shows the notice, and the menus get Relaunch to
+    /// Update. On GNOME the notice waits for the check of the extension, so that each row
+    /// shows one time with its height (its second line).
+    fn update_installed(&self) {
+        for win in self.kukka_windows() {
+            win.update_menus();
+        }
+        gnome_extension::recommendation(glib::clone!(
+            #[weak(rename_to = app)]
+            self,
+            move |recommend| {
+                app.imp().recommend_extension.set(recommend);
+                app.show_notice_rows();
+            }
+        ));
+    }
+
+    /// The notice and the reminder of every window, as they are now.
+    fn show_notice_rows(&self) {
+        let notice = with_ws(|ws| ws.update_notice());
+        let imp = self.imp();
+        for win in self.kukka_windows() {
+            win.show_notice_rows(
+                notice.as_ref(),
+                imp.recommend_extension.get(),
+                imp.reminder.get(),
+            );
+        }
+    }
+
+    /// "Dismiss" of the notice: it goes from every window. `never_again`: the check box "Do
+    /// not show again for this version".
+    pub fn dismiss_update_notice(&self, never_again: bool) {
+        with_ws(|ws| ws.dismiss_update_notice(never_again));
+        self.show_notice_rows();
+    }
+
+    /// Shows or hides the reminder to log out in every window.
+    pub fn set_reminder(&self, shown: bool) {
+        if self.imp().reminder.replace(shown) != shown {
+            self.show_notice_rows();
         }
     }
 

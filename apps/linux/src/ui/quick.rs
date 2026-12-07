@@ -267,8 +267,9 @@ fn screen_scale(win: Option<&KukkaWindow>, monitor: Option<&gdk::Monitor>) -> f6
 
 /// What the window adds to its tabs in logical pixels, across and along: its CSS border and
 /// padding (GTK draws a frame of 5 pixels at each side on X11 without a compositor), and what
-/// the area of the top bars adds around them. The row of the tabs and the config problem
-/// banner do not count: they take rows from the terminal while they show (ADR 0001).
+/// the area of the top bars adds around them. The row of the tabs and the banner rows (the
+/// config problems, the notice of a newer build) do not count: they take rows from the
+/// terminal while they show (ADR 0001).
 fn window_frame(win: &KukkaWindow) -> (i32, i32) {
     use gtk::Orientation::Vertical;
     let Some(content) = win.content() else {
@@ -308,12 +309,9 @@ fn window_frame(win: &KukkaWindow) -> (i32, i32) {
     } else {
         0
     };
-    let banner = win
-        .banner()
-        .filter(|banner| banner.is_revealed())
-        .map_or(0, |banner| height(&banner.root));
+    let banners: i32 = win.shown_banners().iter().map(&height).sum();
     let tabs: &gtk::Widget = win.tab_view().upcast_ref();
-    let above = (height(&content) - height(tabs) - top_row - banner).max(0);
+    let above = (height(&content) - height(tabs) - top_row - banners).max(0);
     (across, along + above)
 }
 

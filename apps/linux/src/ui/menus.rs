@@ -297,11 +297,17 @@ pub fn primary() -> gio::Menu {
     );
     // The way to the menu bar for those who do not know the Alt key.
     view.append_item(&menu_bar_item());
-    let quit_items: &[Entry] = if with_ws(|ws| ws.keeps_programs()) {
-        &[Core("quit"), Core("quit_and_end_programs")]
-    } else {
-        &[Core("quit")]
-    };
+    // Relaunch to Update while a newer installed build waits, also after a dismiss of its
+    // notice.
+    let (relaunch, keeps) = with_ws(|ws| (ws.update_waits(), ws.keeps_programs()));
+    let mut quit_items = Vec::new();
+    if relaunch {
+        quit_items.push(Core("relaunch_to_update"));
+    }
+    quit_items.push(Core("quit"));
+    if keeps {
+        quit_items.push(Core("quit_and_end_programs"));
+    }
     menu(&[
         new,
         section(
@@ -322,7 +328,7 @@ pub fn primary() -> gio::Menu {
             ],
             "win.do",
         ),
-        section(quit_items, "win.do"),
+        section(&quit_items, "win.do"),
     ])
 }
 
@@ -567,6 +573,7 @@ mod tests {
             "undo_close",
             "quit",
             "quit_and_end_programs",
+            "relaunch_to_update",
         ];
         for id in ids.iter().chain(TOGGLES).chain(NOT_ON_LINUX) {
             assert!(id.parse::<Action>().is_ok(), "{id}");

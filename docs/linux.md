@@ -46,6 +46,8 @@ config; GTK mirrors it:
 | `src/ui/preferences.rs` | Preferences window generated from the config schema: sidebar of pages, search, scheme pickers |
 | `src/ui/problems_page.rs` | Problems page of the preferences: each config problem with the button of its fix (`ConfigProblem`); the question before a fix that removes settings without a fault |
 | `src/ui/config_banner.rs` | The config problem banner of each window: the first problem, the button of its fix and "Open Configuration" or "Show Problems" (`ProblemBanner`), with the CSS nodes and layout of `AdwBanner` |
+| `src/ui/notice_rows.rs` | The rows below the config problem banner: the notice of a newer installed build ("Relaunch to Update", with the second line that recommends the GNOME Shell extension) and the reminder to log out after the relaunch updated the extension |
+| `src/ui/relaunch.rs` | Relaunch to Update: keeps the start path and the arguments, and starts the installed build after `ui::run()` returned (`execv`, or the `Spawn` of the Flatpak portal) |
 | `src/ui/list_editor.rs` | Row of a list option in the preferences: an expander with a row per item and an "Add" row |
 | `src/ui/profile_picker.rs` | Rows of a profile option in the preferences: a drop-down of "None" and the profiles of the config, and a "Manage Profiles" row that opens the Profiles page |
 | `src/ui/profiles_page.rs` | Profiles page: the list of profiles, "New Profile", and a page per profile that edits its fields, renames, duplicates and deletes it |
@@ -1607,7 +1609,8 @@ and placement, with different support on each desktop.
    the list changes. Update writes the files again. The row reads the state with the
    host's `gnome-shell --version`, `gnome-extensions info`, `gsettings` and the installed
    files (compared with the files in the binary); kukka writes nothing at start or at a
-   config reload.
+   config reload. Only the launch after Relaunch to Update writes the files of an
+   installed extension (ADR 0027, see [Relaunch to Update](#relaunch-to-update)).
 
    **The row** "GNOME Shell Extension" (Preferences > Appearance, group "GNOME Shell"
    after the group "Window") shows on GNOME on Wayland, also while the hotkey window is
@@ -1864,6 +1867,61 @@ for the slice can limit all Kukka panes.
 The tests are in `crates/kukka-host-agent/tests/`: one without a user manager (the
 fallback), and one with a user manager (the scope), which skips itself in Docker.
 
+### Relaunch to Update
+
+The core sees a newer installed build ([core API](core-api.md#relaunch-to-update)); the
+frontend shows it and starts the new build.
+
+- **The notice** is a row below the config problem banner of each terminal window, the
+  hotkey window too (`notice_rows.rs`): the text of `update_notice()`, the check box "Do
+  not show again for this version", "Dismiss" and "Relaunch to Update". The row takes its
+  height from the panes, so each program gets a size change: the find panel is an overlay
+  to prevent this (ADR 0003), but the user chose a row for the notice. `AdwBanner` has
+  one button only, so the row copies its CSS nodes (`banner > revealer > widget`), as the
+  config problem banner does; the row shows with the visibility of its node `banner`,
+  because a revealer with no transition keeps the size of its hidden child. It has one line (two with the second line below), its text is cut with "..."
+  and its tooltip has all of it, and a narrow window cuts the row at its right edge. The
+  row shows and goes with no slide, so a program in a pane gets one size change for the
+  show and one for the dismiss (preset `update-notice`). The size of the hotkey window
+  counts the shown rows (`quick::window_frame`). The primary menu has Relaunch to Update
+  above Quit while `update_waits()`, also after a dismiss; the menu bar has it in the
+  kukka menu.
+- **The relaunch** (`relaunch.rs`): the quit path saves the session with the restart
+  flag, and the app sets `set_hotkey_window_shown` from the hotkey window at its
+  shutdown. When the workspace is `restarting()`, `gnome_extension::restarting()` sends
+  the signal `Restarting` before the windows close, and after `ui::run()` returned the
+  process starts the installed build. Native: an `execv` of the path of the start
+  (`current_exe()` read at the start, because the link of a replaced file ends in
+  "(deleted)") with the first arguments and `KUKKA_RESTARTED=1`; the PID stays, so the
+  systemd unit of a D-Bus activated app stays too. Flatpak: the `Spawn` of the portal
+  `org.freedesktop.portal.Flatpak` with the flag 2 (the latest version), which starts a
+  new sandbox of the installed deployment (spike S3 of issue #43). A failure is logged and
+  the exit status is 1; the session file has the restart, so a start by hand restores all
+  of it.
+- **The new launch** takes `KUKKA_RESTARTED` out of its environment before any thread
+  starts, so the programs of new panes do not get it. In service mode (D-Bus activation)
+  it opens its windows without an `Activate`. The windows come back with their frames;
+  without an extension that holds them, a window that was minimized is minimized again at
+  its first show. The hotkey window comes back on the screen when it was there
+  (`hotkey_was_shown()`); else it waits for the hotkey (`waiting_hotkey_window()`).
+- **The GNOME Shell extension** (ADR 0027): on GNOME on Wayland the new launch writes the
+  files of an installed extension when they are not the files in the binary (also a
+  turned-off one, which stays off), on a worker thread, through the host's programs. A
+  failure is only logged. When the notice shows and the extension is not installed (and
+  GNOME can run it), the notice has a second line: "With the kukka extension for GNOME
+  Shell, the windows come back to their screens and places." and "Show", which opens
+  Preferences > Appearance at the row "GNOME Shell Extension". After a write, the old
+  extension runs until the next login, so a second row says "The kukka extension for GNOME
+  Shell is updated. Log out and log in again to start it." with "Dismiss". It shows at
+  each launch while the active extension has a lower `VERSION` and the files on disk are
+  the files of the binary (also after `just install`), until the login or "Dismiss", which
+  writes the `VERSION` to the state file `extension-reminder-declined`.
+
+The presets `restart-update`, `update-notice`, `restart-places`, `restart-extension`,
+`restart-extension-absent` and `restart-extension-off` test it ([Verification](#verification));
+`docker/install-build.sh` "installs" a newer build in the container. A D-Bus activated
+app in a systemd unit is not in a container: that is a hand check.
+
 ### The pty daemon and systemd
 
 With `[restore] processes` the programs of the panes belong to the pty daemon
@@ -1900,7 +1958,7 @@ What then happens to a pane's program:
 | Quit (`quit`), the close button of the last window | keeps running in its scope; the next launch attaches to it |
 | `quit_and_end_programs`, closing its pane or tab, Close Window, the close button of a window that is not the last | is hung up |
 | The app crashes or is killed, its unit is stopped | keeps running; the next launch shows it |
-| The app is updated (package or Flatpak) | keeps running. The next launch of the app asks the daemon to replace itself with the daemon file of the new build (ADR 0023); the daemon keeps its process id, its scope and its programs. A daemon older than protocol 1.7 cannot, and serves the new app until its last program ends (the log and `kukka doctor` say so). `just linux flatpak-check` (also the last step of `just install`) shows the commit of the daemon of the Flatpak below the installed commit |
+| The app is updated (package or Flatpak) | keeps running. Each window shows the notice of the new build; its "Relaunch to Update" quits and starts the new build at once ([Relaunch to Update](#relaunch-to-update)). The next launch of the app asks the daemon to replace itself with the daemon file of the new build (ADR 0023); the daemon keeps its process id, its scope and its programs. A daemon older than protocol 1.7 cannot, and serves the new app until its last program ends (the log and `kukka doctor` say so). `just linux flatpak-check` (also the last step of `just install`) shows the commit of the daemon of the Flatpak below the installed commit |
 | Logout | keeps running if the user's systemd manager does: with `loginctl enable-linger`, or while another session of the user is open. Otherwise the manager stops after the last session ends and takes every scope with it, the shells too |
 | Host without systemd | daemon and programs stay in the session they started in; logout does to them what it does to any background process (`KillUserProcesses`) |
 
@@ -2165,6 +2223,32 @@ COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1000 scripts/linux
                                              # restored windows on their workspaces,
                                              # minimized, in their order, with the focus;
                                              # Restarting keeps the workspaces
+scripts/linux.sh screenshot restart-update   # Relaunch to Update (docker/install-build.sh
+                                             # installs a newer build): the notice in each
+                                             # window, the hotkey window too; after the execv
+                                             # the windows, the hotkey window on the screen,
+                                             # the same programs and app PID, the daemon with
+                                             # its PID and the new file; "restart-update-
+                                             # restarted-check <name>: ok|FAIL"
+KUKKA_GIT_DESCRIBE=v<version>-0-g0123456789 scripts/linux.sh screenshot update-notice
+                                             # (a release build) no notice for the same
+                                             # release; one size change for the show and one
+                                             # for the dismiss; "Do not show again" and a
+                                             # plain Dismiss; the next build shows it again
+COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_LOG=info scripts/linux.sh screenshot restart-places
+                                             # three windows on two screens and workspaces,
+                                             # one minimized: after the relaunch the same
+                                             # places, order and focus, no workspace removed;
+                                             # also on GNOME Shell 46; its header has a run
+                                             # with an older extension
+COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_GNOME_EXTENSION_VERSION=4 KUKKA_LOG=info scripts/linux.sh screenshot restart-extension
+                                             # the relaunch writes the files of the installed
+                                             # (older) extension, the lists stay, the reminder
+                                             # to log out, no reminder after its Dismiss
+                                             # (.steps2); restart-extension-absent (no
+                                             # extension: the second line, Show) and
+                                             # restart-extension-off (KUKKA_GNOME_EXTENSION=off:
+                                             # new files, still off); also on GNOME Shell 46
 COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot ext-uninstall
                                              # just ext-uninstall: the UUID out of the two
                                              # lists, the directory gone, the shell turns the
@@ -2377,7 +2461,7 @@ address is in `$XDG_RUNTIME_DIR/mutter-bus`; no capture of the whole output), or
 `COMPOSITOR=gnome` headless GNOME Shell (Mutter with the top bar and its work area, with
 its animations (`--force-animations`: it turns them off with software rendering); the app
 runs on the shell's session bus, as on a GNOME desktop; `KUKKA_GNOME_EXTENSION=on` or `off`
-installs kukka's GNOME Shell extension in the container before the shell starts (`KUKKA_GNOME_EXTENSION_FROM` takes the files from other directories of the repository, separated by spaces, one extension each, such as an older version for `extension-two`); `KUKKA_MONITORS` default `1600x1000 1280x800`, and
+installs kukka's GNOME Shell extension in the container before the shell starts (`KUKKA_GNOME_EXTENSION_FROM` takes the files from other directories of the repository, separated by spaces, one extension each, such as an older version for `extension-two`; `KUKKA_GNOME_EXTENSION_VERSION` sets its `VERSION`, an older extension with other files for `restart-extension`); `KUKKA_MONITORS` default `1600x1000 1280x800`, and
 `KUKKA_SCALE` as for mutter (`KUKKA_LAYOUT=physical` with it: the layout of GNOME without fractional scaling); the shell on its own session bus and a private stand-in for
 the system bus, `XDG_CURRENT_DESKTOP=GNOME`; `docker/gnome-shell-test.js` turns on unsafe
 mode and adds a virtual keyboard and pointer, and `docker/quick-frame.sh` reads window

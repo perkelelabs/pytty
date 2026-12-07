@@ -39,6 +39,7 @@
 #                                           GNOME: the same, ok when each frame that showed
 #                                           the newest kukka window showed it with this
 #                                           frame rectangle (kukkaFramesAt)
+#   quick-frame.sh --value <js>             GNOME: prints the value of <js> in GNOME Shell
 #   quick-frame.sh --check <stem> <name> <js> <pattern>
 #                                           GNOME: "<stem>-check <name>: ok|FAIL (<value>)":
 #                                           ok when the value of <js> in GNOME Shell matches
@@ -124,6 +125,10 @@ if [[ "$1" == --monitors ]]; then
         sleep 0.1
     done
     echo "$2-check $3: FAIL ($monitors, expected $4)"
+    exit
+fi
+if [[ "$1" == --value ]]; then
+    shell_eval "$2" | unquote
     exit
 fi
 if [[ "$1" == --check ]]; then

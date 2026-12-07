@@ -1,0 +1,5 @@
+# The next launch after the "Dismiss" of the reminder: no reminder, also when the Hello of
+# the old extension has come.
+expect-windows 1
+exec sleep 3
+reminder no-reminder hidden

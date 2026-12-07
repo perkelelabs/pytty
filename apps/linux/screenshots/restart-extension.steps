@@ -1,0 +1,30 @@
+# Relaunch to Update writes the files of an installed GNOME Shell extension (COMPOSITOR=gnome
+# KUKKA_GNOME_EXTENSION=on KUKKA_GNOME_EXTENSION_VERSION=4 KUKKA_LOG=info; also with GNOME
+# Shell 46). The extension that runs is an older one: VERSION 4, so its files are not the
+# files of this kukka. The notice has no second line (the extension is installed).
+# docker/install-build.sh "installs" a newer build, and "Relaunch to Update" runs `execv`.
+# The new launch writes the files of this kukka, GNOME's lists stay the same, and the
+# reminder to log out shows, because the old extension runs until the next login. Its
+# "Dismiss" writes VERSION to the state file extension-reminder-declined: the next launch
+# (restart-extension.steps2) has no reminder. Checks print "restart-extension-check
+# <name>: ok|FAIL", after the relaunch "restart-extension-restarted-check <name>: ok|FAIL".
+keep-programs
+exec sleep 2; e=/src/apps/linux/gnome-shell-extension; d=~/.local/share/gnome-shell/extensions/terminal-extensions@kukka.dev; grep -q '^const VERSION = 4;' "$d/extension.js" && ! cmp -s "$d/extension.js" "$e/extension.js" && echo "restart-extension-check old-files: ok" >&2 || echo "restart-extension-check old-files: FAIL" >&2; gsettings get org.gnome.shell enabled-extensions > /tmp/enabled; gsettings get org.gnome.shell disabled-extensions > /tmp/disabled
+reminder no-reminder hidden
+exec /src/docker/install-build.sh git-restart-extension
+check-update
+notice shown git-restart-extension
+notice-buttons no-second-line Relaunch to Update|Dismiss
+notice-click Relaunch to Update
+restarted
+expect-windows 1
+reminder reminder The kukka extension for GNOME Shell is updated. Log out and log in again to start it.
+exec e=/src/apps/linux/gnome-shell-extension; d=~/.local/share/gnome-shell/extensions/terminal-extensions@kukka.dev; for f in metadata.json extension.js frame.js windows.js; do cmp -s "$d/$f" "$e/$f" || bad="$bad $f"; done; [ -z "$bad" ] && echo "restart-extension-restarted-check new-files: ok" >&2 || echo "restart-extension-restarted-check new-files: FAIL ($bad)" >&2
+exec [ "$(gsettings get org.gnome.shell enabled-extensions)" = "$(cat /tmp/enabled)" ] && [ "$(gsettings get org.gnome.shell disabled-extensions)" = "$(cat /tmp/disabled)" ] && echo "restart-extension-restarted-check lists: ok ($(cat /tmp/enabled))" >&2 || echo "restart-extension-restarted-check lists: FAIL ($(gsettings get org.gnome.shell enabled-extensions))" >&2
+notice no-notice hidden
+exec sleep 0.5
+shot reminder
+notice-click Dismiss Reminder
+reminder dismissed hidden
+exec grep -qx 5 ~/.local/state/kukka/extension-reminder-declined && echo "restart-extension-restarted-check declined-file: ok" >&2 || echo "restart-extension-restarted-check declined-file: FAIL ($(cat ~/.local/state/kukka/extension-reminder-declined))" >&2
+exec /src/docker/install-build.sh --remove

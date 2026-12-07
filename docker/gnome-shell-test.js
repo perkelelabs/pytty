@@ -38,6 +38,18 @@ export function init() {
     globalThis.kukkaWindows = () => terminalWindows().map(describe).join('; ');
     globalThis.kukkaCentred = () => terminalWindows().map(centredBy).join('; ');
     globalThis.kukkaDesk = desk;
+    // Relaunch to Update (restart-places): each terminal window as kukkaWindows gives it,
+    // with its workspace ("all" for all of them) and " min" when minimized, sorted, so that
+    // the windows of two launches compare. kukkaWatchRemoved() counts from then on the
+    // workspaces that GNOME removes (kukkaRemoved()).
+    globalThis.kukkaPlaces = () => terminalWindows().map(w => `${describe(w)} ` +
+        `${w.is_on_all_workspaces() ? 'all' : `ws${w.get_workspace()?.index()}`}` +
+        `${w.minimized ? ' min' : ''}`).sort().join('; ');
+    globalThis.kukkaWatchRemoved = () => {
+        removed = 0;
+        global.workspace_manager.connect('workspace-removed', () => removed++);
+    };
+    globalThis.kukkaRemoved = () => removed;
     // The workspaces of the windows (window-place-desk): dynamic as on a GNOME desktop (the
     // GNOME 46 image has static ones), and changes of the n-th terminal window.
     globalThis.kukkaDynamicWorkspaces = () => new Gio.Settings({schema_id: 'org.gnome.mutter'})
@@ -172,6 +184,8 @@ function describe(w) {
 // "ws<index>: <the windows that show, from the bottom of the stack>" for each workspace with
 // a window, "min: <the minimized windows>", and "focus: <the window with the focus>", separated
 // by " | ". The sizes are the frames in logical pixels.
+let removed = null;
+
 function desk() {
     const windows = terminalWindows();
     const size = w => {
