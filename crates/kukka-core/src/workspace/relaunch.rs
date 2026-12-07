@@ -145,6 +145,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crate::action::{Action, Platform};
+    use crate::config::RestoredFrame;
     use crate::layout::PaneId;
     use crate::update::{InfoSource, Installed};
     use crate::workspace::{Unavailable, WindowFrame, Workspace, WorkspaceEvent};
@@ -350,11 +351,14 @@ mod tests {
     }
 
     /// The restart restores also with `[restore] enabled` off, with the last frames of the
-    /// windows, and only one time.
+    /// windows also with `window_frame = "default"`, and only one time.
     #[test]
     fn a_restart_comes_back_once_without_session_restore() {
         let dir = temp("restart");
-        let off = |config: &mut Config| config.restore.enabled = false;
+        let off = |config: &mut Config| {
+            config.restore.enabled = false;
+            config.restore.window_frame = RestoredFrame::DefaultSize;
+        };
         let mut ws = workspace(off);
         let window = ws.open_window(None).unwrap();
         let frame = WindowFrame {
