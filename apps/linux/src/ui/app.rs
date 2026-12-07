@@ -57,6 +57,8 @@ mod imp {
         pub quick: Cell<Option<WindowId>>,
         /// The next window the core opens becomes the quick terminal.
         pub quick_pending: Cell<bool>,
+        /// That quick terminal stays hidden until the hotkey shows it.
+        pub quick_hidden: Cell<bool>,
         /// Launched with `--toggle-quick-terminal` while no instance was running.
         pub start_quick: Cell<bool>,
         /// Windows asked to close in this main-loop turn (`request_close`).
@@ -83,6 +85,7 @@ mod imp {
                 pump_scheduled: Cell::default(),
                 quick: Cell::default(),
                 quick_pending: Cell::default(),
+                quick_hidden: Cell::default(),
                 start_quick: Cell::default(),
                 closing: RefCell::default(),
                 recommend_extension: Cell::default(),
@@ -748,9 +751,6 @@ impl KukkaApplication {
                     } else if !gnome_extension::is_held(&win) {
                         win.present();
                     }
-                } else if with_ws(|ws| ws.waiting_hotkey_window()) == Some(id) {
-                    // The hotkey window of a relaunch, before the first press of the hotkey.
-                    self.toggle_quick_terminal(None);
                 }
             }
             WorkspaceEvent::ToggleFullscreen(id) => {
@@ -840,6 +840,10 @@ impl KukkaApplication {
             quick::setup(&win);
         }
         debug::install(self, &win);
+        if quick && imp.quick_hidden.take() {
+            with_ws(|ws| ws.set_window_focused(id, false));
+            return;
+        }
         // With the GNOME Shell extension the window shows when the extension has its target,
         // and the core ignores its reports until the extension confirms it.
         let target = opening
@@ -1123,8 +1127,15 @@ impl KukkaApplication {
             }
             restored
         });
+        // The hotkey window of a relaunch gets its native window now, also when it waits for
+        // the hotkey: as before the relaunch, it keeps the app when the last terminal window
+        // closes.
+        let hotkey_window = with_ws(|ws| {
+            let shown = ws.hotkey_was_shown();
+            ws.waiting_hotkey_window().map(|_| shown)
+        });
         match restored {
-            Ok(windows) if !windows.is_empty() => {
+            Ok(windows) if !windows.is_empty() || hotkey_window.is_some() => {
                 // `create_native_window` gives them their size and state.
                 self.pump();
                 self.finish_startup();
@@ -1135,11 +1146,10 @@ impl KukkaApplication {
                 self.open_window();
             }
         }
+        if let Some(shown) = hotkey_window {
+            self.open_quick_terminal(shown);
+        }
         if with_ws(|ws| ws.restarted()) {
-            // The hotkey window of the relaunch was on the screen: it shows again.
-            if with_ws(|ws| ws.hotkey_was_shown()) {
-                self.toggle_quick_terminal(None);
-            }
             gnome_extension::update_after_relaunch();
         }
     }
@@ -1422,16 +1432,22 @@ impl KukkaApplication {
         dialog.present(self.window_of(pane).as_ref());
     }
 
+    /// Opens the quick terminal (`Workspace::open_hotkey_window`); it shows when `shown`.
+    fn open_quick_terminal(&self, shown: bool) {
+        let imp = self.imp();
+        imp.quick_pending.set(true);
+        imp.quick_hidden.set(!shown);
+        match with_ws(|ws| ws.open_hotkey_window()) {
+            Ok(_) => self.pump(),
+            Err(err) => glib::g_critical!("kukka", "cannot open the quick terminal: {err}"),
+        }
+    }
+
     /// Shows the quick terminal, or hides it when it is already focused. `token` is an
     /// xdg-activation token (from the portal) that lets the compositor focus us.
     pub fn toggle_quick_terminal(&self, token: Option<&str>) {
-        let imp = self.imp();
-        let Some(win) = imp.quick.get().and_then(|id| self.window(id)) else {
-            imp.quick_pending.set(true);
-            match with_ws(|ws| ws.open_hotkey_window()) {
-                Ok(_) => self.pump(),
-                Err(err) => glib::g_critical!("kukka", "cannot open the quick terminal: {err}"),
-            }
+        let Some(win) = self.quick_window() else {
+            self.open_quick_terminal(true);
             return;
         };
         if win.is_visible() && win.is_active() {

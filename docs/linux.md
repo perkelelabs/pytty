@@ -1902,8 +1902,11 @@ frontend shows it and starts the new build.
   starts, so the programs of new panes do not get it. In service mode (D-Bus activation)
   it opens its windows without an `Activate`. The windows come back with their frames;
   without an extension that holds them, a window that was minimized is minimized again at
-  its first show. The hotkey window comes back on the screen when it was there
-  (`hotkey_was_shown()`); else it waits for the hotkey (`waiting_hotkey_window()`).
+  its first show. The hotkey window (`waiting_hotkey_window()`) gets its native window at
+  once: it shows when it was on the screen (`hotkey_was_shown()`), else it stays hidden
+  until the hotkey. As before the relaunch, a hidden hotkey window keeps the app when the
+  last terminal window closes, and a relaunch with only the hotkey window opens no
+  terminal window.
 - **The GNOME Shell extension** (ADR 0027): on GNOME on Wayland the new launch writes the
   files of an installed extension when they are not the files in the binary (also a
   turned-off one, which stays off), on a worker thread, through the host's programs. A
@@ -1917,8 +1920,8 @@ frontend shows it and starts the new build.
   the files of the binary (also after `just install`), until the login or "Dismiss", which
   writes the `VERSION` to the state file `extension-reminder-declined`.
 
-The presets `restart-update`, `update-notice`, `restart-places`, `restart-extension`,
-`restart-extension-absent` and `restart-extension-off` test it ([Verification](#verification));
+The presets `restart-update`, `restart-hotkey`, `update-notice`, `restart-places`,
+`restart-extension`, `restart-extension-absent` and `restart-extension-off` test it ([Verification](#verification));
 `docker/install-build.sh` "installs" a newer build in the container. A D-Bus activated
 app in a systemd unit is not in a container: that is a hand check.
 
@@ -2237,6 +2240,9 @@ scripts/linux.sh screenshot restart-update   # Relaunch to Update (docker/instal
                                              # the same programs and app PID, the daemon with
                                              # its PID and the new file; "restart-update-
                                              # restarted-check <name>: ok|FAIL"
+scripts/linux.sh screenshot restart-hotkey   # the hotkey window, hidden at the relaunch,
+                                             # stays hidden and keeps the app when the last
+                                             # terminal window closes; its programs run on
 KUKKA_GIT_DESCRIBE=v<version>-0-g0123456789 scripts/linux.sh screenshot update-notice
                                              # (a release build) no notice for the same
                                              # release; one size change for the show and one
