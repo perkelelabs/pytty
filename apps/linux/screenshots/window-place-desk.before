@@ -8,4 +8,8 @@ keys=$(grep -E '^(workspace|minimized|all_workspaces) = ' "$f" | tr '\n' ' ')
 [[ "$keys" == "workspace = 0 workspace = 1 workspace = 0 minimized = true workspace = 0 " ]] &&
     echo "window-place-desk-restart-check file: ok" ||
     echo "window-place-desk-restart-check file: FAIL ($keys)"
+# The workspaces come back only after a relaunch (window-place-quit: not after a quit). The
+# preset sends Restarting as a relaunch does; the restart flag makes the file that of a
+# relaunch.
+sed -i '1i restart = true' "$f"
 cp "$f" /tmp/window-place-desk.session

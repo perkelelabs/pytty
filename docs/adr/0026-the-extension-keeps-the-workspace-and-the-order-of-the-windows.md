@@ -1,6 +1,7 @@
 # The extension also keeps the workspace and the order of the terminal windows
 
-Status: accepted. Extends ADR 0022: new keys in contract 3, no new contract.
+Status: accepted. Extends ADR 0022: new keys in contract 3, no new contract. ADR 0028 changes
+it: the saved workspace applies only after a relaunch.
 
 A restart of kukka (an update) closes each window and opens it again. Before this, a
 restored window came back on the workspace in use, not minimized, and in the order in

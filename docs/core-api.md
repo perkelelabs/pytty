@@ -1111,8 +1111,12 @@ let (home, away) = (ws.window_home(window), ws.window_away(window));
   and restores the size and the state of the home place. The keys `workspace`,
   `all_workspaces` and `minimized` of a window (and of `[windows.away]`) are absent when
   they are none or false; an older kukka ignores them. `forget_screens` also forgets the
-  workspace and `all_workspaces`, and keeps `minimized`. With `restore.window_frame =
-  "default"` a restored window opens on the workspace in use and keeps `minimized`.
+  workspace and `all_workspaces`, and keeps `minimized`. A restore applies the saved
+  workspace only when the file has the restart flag (ADR 0028): after a quit GNOME can
+  remove an empty workspace and renumber the later ones, so the window opens on the
+  workspace in use. `all_workspaces`, `minimized` and the order apply at each launch. With
+  `restore.window_frame = "default"` a restored window opens on the workspace in use, not
+  on all workspaces, and keeps `minimized`; after a relaunch it gets its workspace.
 
 ### Programs that outlive the app
 
@@ -1220,7 +1224,8 @@ the quit path with these differences.
   `org.freedesktop.portal.Flatpak` with flag 2 (the latest version) after `ui::run()`
   returned; on macOS a helper that opens the bundle when the app is gone.
 - The next launch (`restore_on_launch()`, `restarted()` is true) restores the windows with
-  their last frames, also with `window_frame = "default"` or `[restore] enabled` off. With
+  their last frames and their workspaces, also with `window_frame = "default"` or
+  `[restore] enabled` off. With
   `enabled` off it then removes the file, so the restart comes back one time only. The first
   checkpoint writes the file again without the flag and the hotkey window. An older kukka
   ignores both keys.

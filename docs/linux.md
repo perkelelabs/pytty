@@ -1512,12 +1512,17 @@ and placement, with different support on each desktop.
    from an idle source of low priority it activates the `focus` window when that window
    shows on the workspace in use (GNOME 46 gives the focus to the window that mapped last,
    after the map). A target of a window that shows has none of these keys: kukka does not
-   move a window to another workspace. With `workspaces-only-on-primary` (the GNOME
-   default) a window on another screen is on all workspaces, and the extension reports
-   `all_workspaces` false for it. Preset `window-place-desk` (GNOME 50.6 and 46.0): four
-   windows on two workspaces, one minimized, come back on their workspaces, minimized, in
-   their order and with the focus; with `Restarting` the workspaces stay while the windows
-   close.
+   move a window to another workspace. The core gives the saved workspace only after a
+   relaunch (ADR 0028): `Restarting` keeps the numbers then. After a quit GNOME removes the
+   empty workspaces and renumbers the later ones, so a restored window opens on the
+   workspace in use; `all_workspaces`, `minimized` and the order still apply. With
+   `workspaces-only-on-primary` (the GNOME default) a window on another screen is on all
+   workspaces, and the extension reports `all_workspaces` false for it. Preset
+   `window-place-desk` (GNOME 50.6 and 46.0): four windows on two workspaces, one
+   minimized, come back after a relaunch on their workspaces, minimized, in their order and
+   with the focus; with `Restarting` the workspaces stay while the windows close. Preset
+   `window-place-quit`: after a quit, two windows of two workspaces open on the workspace
+   in use, in their order and with the focus.
 
    **Reports.** The extension sends the `WindowFrame` of a terminal window from an idle
    source after a change of its position, size, state, workspace or minimized state, and
@@ -2238,9 +2243,11 @@ COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS="3200x2000 1500x900 800
                                              # extension-two (the extension of an older kukka
                                              # next to it; its header says how; not in CI)
 COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1000 scripts/linux.sh screenshot window-place-desk
-                                             # restored windows on their workspaces,
-                                             # minimized, in their order, with the focus;
-                                             # Restarting keeps the workspaces
+                                             # after a relaunch: restored windows on their
+                                             # workspaces, minimized, in their order, with
+                                             # the focus; Restarting keeps the workspaces;
+                                             # also window-place-quit (after a quit: on the
+                                             # workspace in use)
 scripts/linux.sh screenshot restart-update   # Relaunch to Update (docker/install-build.sh
                                              # installs a newer build): the notice in each
                                              # window, the hotkey window too; after the execv

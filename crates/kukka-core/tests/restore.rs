@@ -1176,41 +1176,101 @@ fn a_restore_opens_the_windows_in_the_order_of_their_focus() {
     assert_eq!(next.wait_for_target(new).unwrap().stack, None);
 }
 
+/// The session file of a quit, changed into the file of a relaunch (`restart = true`).
+fn as_relaunch(h: &Harness) {
+    let file = h.dir.join("session.toml");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("restart = true\n{text}")).unwrap();
+}
+
+/// GNOME removes an empty workspace and renumbers the later ones, so a saved workspace
+/// number is correct only after a relaunch, which keeps the workspaces (`Restarting`).
+/// After a quit the windows open on the workspace in use; the minimized state and "on all
+/// workspaces" come back after each launch.
 #[test]
-fn a_window_comes_back_on_its_workspace_and_minimized() {
+fn a_window_comes_back_on_its_workspace_only_after_a_relaunch() {
     let mut h = Harness::new("workspace-keys", "read x", |_| {});
     let (window, _) = h.window(1);
+    let (everywhere, _) = h.window(1);
     h.ws.set_screens(vec![large()]);
-    let report = PlaceReport::Shell {
+    let on = |workspace, all_workspaces, minimized| PlaceReport::Shell {
         connector: "DP-6".into(),
         state: WindowState::Normal,
         frame: Some(frame(100.0, 50.0, 1200.0, 800.0)),
         placed: false,
-        workspace: Some(3),
-        all_workspaces: false,
-        minimized: true,
+        workspace,
+        all_workspaces,
+        minimized,
     };
-    h.ws.report_window_place(window, report);
+    h.ws.report_window_place(window, on(Some(3), false, true));
+    h.ws.report_window_place(everywhere, on(None, true, false));
     h.ws.save_session(&h.dir, false).unwrap();
     let text = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
     assert!(text.contains("workspace = 3\nminimized = true\n"), "{text}");
+    let desk = |ws: &Workspace, window| {
+        let home = ws.window_home(window).unwrap();
+        (home.workspace, home.all_workspaces, home.minimized)
+    };
+
     let (mut next, _) = workspace("read x", |_| {});
     next.set_screens(vec![large()]);
     let restored = next.restore_session(&h.dir).unwrap();
-    let home = next.window_home(restored[0]).unwrap();
-    assert_eq!((home.workspace, home.minimized), (Some(3), true));
+    assert_eq!(desk(&next, restored[0]), (None, false, true));
+    assert_eq!(desk(&next, restored[1]), (None, true, false));
     let target = next.wait_for_target(restored[0]).unwrap();
+    assert_eq!(
+        (target.place.workspace, target.place.minimized),
+        (None, true)
+    );
+
+    as_relaunch(&h);
+    let (mut relaunched, _) = workspace("read x", |_| {});
+    relaunched.set_screens(vec![large()]);
+    let restored = relaunched.restore_session(&h.dir).unwrap();
+    assert_eq!(desk(&relaunched, restored[0]), (Some(3), false, true));
+    assert_eq!(desk(&relaunched, restored[1]), (None, true, false));
+    let target = relaunched.wait_for_target(restored[0]).unwrap();
     assert_eq!(
         (target.place.workspace, target.place.minimized),
         (Some(3), true)
     );
+
     // With `window_frame = "default"` the window opens on the workspace in use, minimized.
     let (mut default, _) = workspace("read x", |c| {
         c.restore.window_frame = RestoredFrame::DefaultSize;
     });
+    std::fs::write(h.dir.join("session.toml"), &text).unwrap();
     let restored = default.restore_session(&h.dir).unwrap();
-    let home = default.window_home(restored[0]).unwrap();
-    assert_eq!((home.workspace, home.minimized), (None, true));
+    assert_eq!(desk(&default, restored[0]), (None, false, true));
+}
+
+/// The temporary place (the home screen is not connected) follows the same rule.
+#[test]
+fn the_temporary_place_keeps_its_workspace_only_after_a_relaunch() {
+    let mut h = Harness::new("away-workspace", "read x", |_| {});
+    let (window, _, _) = window_with_two_places(&mut h);
+    let away = PlaceReport::Shell {
+        connector: "eDP-1".into(),
+        state: WindowState::Normal,
+        frame: Some(frame(100.0, 50.0, 1200.0, 800.0)),
+        placed: false,
+        workspace: Some(2),
+        all_workspaces: false,
+        minimized: false,
+    };
+    h.ws.report_window_place(window, away);
+    assert_eq!(h.ws.window_away(window).unwrap().workspace, Some(2));
+    h.ws.save_session(&h.dir, false).unwrap();
+    let (mut next, _) = workspace("read x", |_| {});
+    let restored = next.restore_session(&h.dir).unwrap();
+    assert_eq!(next.window_away(restored[0]).unwrap().workspace, None);
+    as_relaunch(&h);
+    let (mut relaunched, _) = workspace("read x", |_| {});
+    let restored = relaunched.restore_session(&h.dir).unwrap();
+    assert_eq!(
+        relaunched.window_away(restored[0]).unwrap().workspace,
+        Some(2)
+    );
 }
 
 #[test]

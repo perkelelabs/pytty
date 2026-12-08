@@ -1622,8 +1622,8 @@ impl Workspace {
     }
 
     /// [`Workspace::restore_session`] of `saved`, read from `dir`. After a restart the
-    /// windows get their last frames, and the hotkey window waits for the hotkey
-    /// ([`Workspace::open_hotkey_window`]) when the config has one. Without a hotkey, or when
+    /// windows get their last frames and their workspaces, and the hotkey window waits for
+    /// the hotkey ([`Workspace::open_hotkey_window`]) when the config has one. Without a hotkey, or when
     /// the hotkey opened a hotkey window before the restore, its programs become tabs of the
     /// first window ([`Workspace::adopt_detached_sessions`]).
     fn restore_saved(&mut self, dir: &Path, saved: SavedSession) -> Result<Vec<WindowId>> {
@@ -1631,7 +1631,7 @@ impl Workspace {
         let last = self.config.restore.window_frame == RestoredFrame::Last || saved.restart;
         let mut opened = Vec::new();
         for window in saved.windows {
-            if let Some(id) = self.restore_window(dir, window, last)? {
+            if let Some(id) = self.restore_window(dir, window, last, saved.restart)? {
                 self.push(WorkspaceEvent::WindowOpened(id));
                 self.push(WorkspaceEvent::LayoutChanged(id));
                 opened.push(id);
@@ -1643,7 +1643,7 @@ impl Workspace {
         if let Some(hotkey) = saved.hotkey.filter(|_| saved.restart)
             && !self.config.hotkey.shortcut.is_empty()
             && !has_hotkey_window
-            && let Some(id) = self.restore_window(dir, hotkey.window, last)?
+            && let Some(id) = self.restore_window(dir, hotkey.window, last, saved.restart)?
         {
             self.hotkey_window = Some(id);
             self.restart.hotkey_waiting = Some(id);
@@ -1660,12 +1660,15 @@ impl Workspace {
     }
 
     /// One saved window, with no event for the frontend; `None` when nothing of it is
-    /// left.
+    /// left. `relaunch`: the saved workspace numbers are still correct (`Restarting` kept
+    /// the workspaces). After a quit GNOME can remove a workspace and renumber the later
+    /// ones, so the window opens on the workspace in use.
     fn restore_window(
         &mut self,
         dir: &Path,
         window: SavedWindow,
         last: bool,
+        relaunch: bool,
     ) -> Result<Option<WindowId>> {
         let size = GridSize::new(self.config.window.columns, self.config.window.rows);
         let id = WindowId::new();
@@ -1710,12 +1713,16 @@ impl Workspace {
             state: window.state,
             frame: window.frame.filter(|_| last),
             screen: window.screen.filter(|_| last),
-            workspace: window.workspace.filter(|_| last),
+            workspace: window.workspace.filter(|_| relaunch),
             all_workspaces: window.all_workspaces && last,
             minimized: window.minimized,
         };
+        let away = window.away.filter(|_| last).map(|away| WindowPlace {
+            workspace: away.workspace.filter(|_| relaunch),
+            ..away
+        });
         self.windows.push(Window {
-            places: WindowPlaces::new(home, window.away.filter(|_| last)),
+            places: WindowPlaces::new(home, away),
             ..Window::new(id, layout, window.font_size)
         });
         self.sync_broadcast(id);

@@ -1,0 +1,7 @@
+# Before the launch after the quit of window-place-quit: the session file has the workspace
+# of each window, in the order of the focus, and no restart flag.
+f=~/.local/state/kukka/session.toml
+keys=$(grep -E '^(restart|workspace|minimized|all_workspaces) = ' "$f" | tr '\n' ' ')
+[[ "$keys" == "workspace = 1 workspace = 0 " ]] &&
+    echo "window-place-quit-check file: ok" ||
+    echo "window-place-quit-check file: FAIL ($keys)"

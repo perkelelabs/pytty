@@ -1,9 +1,10 @@
-# A restored window comes back on its workspace, minimized or not, in the stack order of
-# the windows, and the window that had the focus has it again: COMPOSITOR=gnome
+# After a relaunch a restored window comes back on its workspace, minimized or not, in the
+# stack order of the windows, and the window that had the focus has it again: COMPOSITOR=gnome
 # KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1000, also with GNOME Shell 46. Four windows,
 # each with its own size: A and D on workspace 0, B on workspace 1, C minimized; the focus
 # went A, B, C, D. At the quit kukka sends Restarting, and the extension keeps the
-# workspaces of the windows while they close (window-place-desk.before checks it). Checks
+# workspaces of the windows while they close (window-place-desk.before checks it, and gives
+# the session file the restart flag of a relaunch). Checks
 # print "window-place-desk-check <name>: ok|FAIL" (the relaunch:
 # "window-place-desk-relaunch-check").
 exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1

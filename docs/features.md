@@ -36,7 +36,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   their size and maximized or full screen state, and on their screen at their place on
   macOS, Windows and GNOME on Wayland with kukka's GNOME Shell extension (a home place, and
   a temporary place while the home screen is not connected; with the extension also their
-  workspace, minimized state, stack order and focus). `restore.window_frame` set to
+  minimized state, stack order and focus, and after Relaunch to Update their workspace).
+  `restore.window_frame` set to
   `default` opens them with the default size. On Linux and Windows the app ends with its
   last window; when the user closes that window, it comes back too. A window closed while
   others stay open, the hotkey window and a window that ends with its last pane (`exit`,

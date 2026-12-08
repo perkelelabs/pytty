@@ -1,0 +1,4 @@
+# The launch after the quit of window-place-quit: both windows on workspace 0, the workspace
+# in use, in their order (A above B), and A has the focus.
+exec sleep 3; /src/docker/quick-frame.sh --check window-place-quit-launch desk 'kukkaDesk() + " | active ws" + global.workspace_manager.get_active_workspace_index()' 'ws0: 600x350,700x400 | min: none | focus: 700x400 | active ws0'
+exec /src/docker/quick-frame.sh --shell-log window-place-quit-launch
