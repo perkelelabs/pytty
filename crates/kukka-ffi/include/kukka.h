@@ -1338,7 +1338,7 @@ typedef struct {
  */
 typedef struct {
   /**
-   * The text of the row, such as "kukka 0.4.0 is installed. Restart to use it: the
+   * The text of the row, such as "kukka 0.4.0 is installed. Relaunch to use it: the
    * programs in the panes keep running."
    */
   const char *text;

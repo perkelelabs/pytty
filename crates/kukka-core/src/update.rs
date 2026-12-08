@@ -357,9 +357,9 @@ impl UpdateNotice {
             None => "A new build of kukka is installed.".to_owned(),
         };
         let second = if keeps_programs {
-            "Restart to use it: the programs in the panes keep running."
+            "Relaunch to use it: the programs in the panes keep running."
         } else {
-            "The restart ends the programs in the panes."
+            "The relaunch ends the programs in the panes."
         };
         Self {
             version,
@@ -678,19 +678,19 @@ mod tests {
         assert_eq!(notice.version.as_deref(), Some("1.2.4"));
         assert_eq!(
             notice.text,
-            "kukka 1.2.4 is installed. Restart to use it: the programs in the panes keep running."
+            "kukka 1.2.4 is installed. Relaunch to use it: the programs in the panes keep running."
         );
         let dev = info("git-229e5a7640", "229e5a7640", "1");
         assert_eq!(
             UpdateNotice::new(Some(&dev), true).text,
             "A new build of kukka is installed (git-229e5a7640). \
-             Restart to use it: the programs in the panes keep running."
+             Relaunch to use it: the programs in the panes keep running."
         );
         let none = UpdateNotice::new(None, false);
         assert_eq!(none.version, None);
         assert_eq!(
             none.text,
-            "A new build of kukka is installed. The restart ends the programs in the panes."
+            "A new build of kukka is installed. The relaunch ends the programs in the panes."
         );
         assert_eq!(UpdateNotice::RELAUNCH, "Relaunch to Update");
         assert_eq!(UpdateNotice::DISMISS, "Dismiss");

@@ -328,7 +328,7 @@ for example "Needs two or more panes".
 | `toggle_hotkey_window` | Hotkey Window | `Ui { .., ui: AppUi::ToggleHotkeyWindow }`: show or hide it (for menus; the global shortcut itself is registered natively from `[hotkey]`) |
 | `reload_config` | Reload Configuration | `ConfigReloaded` or `ConfigFailed` |
 | `quit` | Quit | `Quit` (the frontend exits); asks first (`AppUi::ConfirmClose`) when programs still run anywhere |
-| `relaunch_to_update` | Relaunch to Update | `Quit`, and `restarting()` is true: after the normal shutdown the frontend starts the installed build (see [Relaunch to Update](#relaunch-to-update)). Asks first only about the programs that the restart ends. Unavailable, and not in the palette, while no newer build is installed (`update_waits()`) |
+| `relaunch_to_update` | Relaunch to Update | `Quit`, and `restarting()` is true: after the normal shutdown the frontend starts the installed build (see [Relaunch to Update](#relaunch-to-update)). Asks first only about the programs that the relaunch ends. Unavailable, and not in the palette, while no newer build is installed (`update_waits()`) |
 
 Default shortcuts are Cmd-based on macOS (iTerm2 style: `cmd+t`, `cmd+d`, `cmd+shift+d`,
 `cmd+left/right` for tabs, `cmd+alt+arrows`, `cmd+shift+up/down` for prompts,
@@ -1210,7 +1210,7 @@ The button of the row and the menu item run `relaunch_to_update` (`Action::Relau
 the quit path with these differences.
 
 - It asks (`ConfirmClose`, heading "Relaunch to Update?") only about the programs that the
-  restart ends: the panes of `restore.skip`, and every pane without a daemon. The programs
+  relaunch ends: the panes of `restore.skip`, and every pane without a daemon. The programs
   of the hotkey window stay too.
 - Then it looks at the installed files again. When they changed after the notice (a
   package manager works now), it does not quit: the row goes (`UpdateInstalled`), and it
