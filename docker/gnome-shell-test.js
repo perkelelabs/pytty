@@ -60,6 +60,8 @@ export function init() {
     globalThis.kukkaShowWorkspace = index => global.workspace_manager
         .get_workspace_by_index(index).activate(global.get_current_time());
     globalThis.kukkaMinimize = n => terminalWindows()[n].minimize();
+    // kukkaClose(n): the n-th terminal window asks kukka to close, as its close button does.
+    globalThis.kukkaClose = n => terminalWindows()[n].delete(global.get_current_time());
     // kukkaActivate(n): the n-th terminal window shows and gets the focus, as a click on it
     // in the dock: GNOME unminimizes it and goes to its workspace.
     globalThis.kukkaActivate = n => Main.activateWindow(terminalWindows()[n]);

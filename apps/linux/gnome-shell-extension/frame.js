@@ -1,7 +1,8 @@
 // The frames of kukka's windows: the same rules as kukka's core
 // (crates/kukka-core/src/hotkey_frame.rs and window_placement.rs). test-frame.js checks both
-// against the tables of the core. autoMaximizes is Mutter's rule, and the target keys and
-// raiseOrder are rules of windows.js; each has a table of its own in test-frame.js.
+// against the tables of the core. autoMaximizes is Mutter's rule, and the target keys,
+// raiseOrder and WorkspaceHolds are rules of windows.js; each has a table of its own in
+// test-frame.js.
 
 /**
  * @param {string} position - top, bottom, left, right, center or fullscreen
@@ -127,4 +128,56 @@ export function raiseOrder(shown, windows) {
     const above = windows.filter(w => w !== shown && w.shown &&
         w.workspace === shown.workspace && w.order > shown.order);
     return [shown, ...above.sort((a, b) => a.order - b.order)];
+}
+
+// The hold of a workspace with a terminal window that closes. kukka sends `Restarting`
+// before it closes its windows, but the signal goes through the bus daemon and the unmaps
+// go directly to Mutter, so a window can close first. GNOME then removes its workspace at
+// once, and the saved numbers are wrong.
+export const CLOSE_HOLD_MS = 1000;
+// The hold of `Restarting`: the new kukka opens the windows again in this time.
+export const RESTART_HOLD_MS = 10000;
+
+/**
+ * The workspaces that GNOME keeps at a relaunch. `keep(workspace, ms)` is
+ * Main.wm.keepWorkspaceAlive, which replaces the timer of the workspace; `now()` gives
+ * milliseconds.
+ */
+export class WorkspaceHolds {
+    constructor(keep, now) {
+        this._keep = keep;
+        this._now = now;
+        // Workspace -> when a terminal window on it closed.
+        this._closed = new Map();
+        this._restartEnd = 0;
+    }
+
+    /** A terminal window on `workspace` closes; null: on all workspaces. */
+    closed(workspace) {
+        const now = this._now();
+        for (const [held, at] of this._closed) {
+            if (now - at > CLOSE_HOLD_MS)
+                this._closed.delete(held);
+        }
+        if (!workspace)
+            return;
+        this._closed.set(workspace, now);
+        // A shorter timer would end the hold of `Restarting`.
+        if (now >= this._restartEnd)
+            this._keep(workspace, CLOSE_HOLD_MS);
+    }
+
+    /** `Restarting`: the workspaces of the open windows and of those that just closed. */
+    restarting(workspaces) {
+        const now = this._now();
+        const held = new Set(workspaces);
+        for (const [workspace, at] of this._closed) {
+            if (now - at <= CLOSE_HOLD_MS)
+                held.add(workspace);
+        }
+        this._closed.clear();
+        this._restartEnd = now + RESTART_HOLD_MS;
+        for (const workspace of held)
+            this._keep(workspace, RESTART_HOLD_MS);
+    }
 }

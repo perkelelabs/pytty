@@ -1317,7 +1317,7 @@ and placement, with different support on each desktop.
    | Signal `HotkeyChanged` | kukka to extension | the same `a{sv}`, when it changes; kukka sends it once when it serves the object |
    | Method `GetWindows` | extension to kukka | `(u aa{sv})`: the serial of the list, and for each terminal window `window` (`s`, its GTK window object path) and, while it waits for a place, `target` (`a{sv}`, below) |
    | Signal `WindowsChanged` | kukka to extension | `u`, the new serial: a target came, changed or went |
-   | Signal `Restarting` | kukka to extension | none: kukka restarts (an update), its windows close and the new kukka opens them again. The extension (`VERSION` 5) keeps each workspace with a terminal window for 10 s (`Main.wm.keepWorkspaceAlive`), so that GNOME does not remove a workspace that is empty for a moment |
+   | Signal `Restarting` | kukka to extension | none: kukka restarts (an update), its windows close and the new kukka opens them again. The extension (`VERSION` 5) keeps each workspace with a terminal window for 10 s (`Main.wm.keepWorkspaceAlive`), so that GNOME does not remove a workspace that is empty for a moment. The signal goes through the bus daemon, but the unmaps go directly to Mutter, so a window can close before the signal comes. Thus the extension keeps the workspace of each terminal window that closes for 1 s, and `Restarting` in that time keeps it for 10 s too (`WorkspaceHolds` in `frame.js`; a 1 s hold does not shorten a hold of `Restarting`). After a normal close an empty workspace goes 1 s later |
    | Method `Applied` | extension to kukka | `u`: the serial of the list that the extension has now |
    | Method `WindowFrame` | extension to kukka | `a{sv}`: `window` (`s`), `screen` (`s`, a connector), `state` (`s`: `normal`, `maximized`, `fullscreen`, or `other` for a window that GNOME tiled), with `normal` also `x`, `y`, `width`, `height` (`d`, logical pixels from the corner of the screen), `placed` (`b`: the confirmation of a target), and from `VERSION` 5 `workspace` (`u`, the index; absent on all workspaces), `all_workspaces` and `minimized` (`b`) |
 
@@ -1574,7 +1574,8 @@ and placement, with different support on each desktop.
    `apps/linux/gnome-shell-extension/test-frame.js`) checks it against
    `crates/kukka-core/src/hotkey_frame/cases.json` and
    `crates/kukka-core/src/window_placement/cases.json`, the tables of the core tests, and
-   `autoMaximizes` against a table of its own in `test-frame.js`. The macOS
+   `autoMaximizes`, `raiseOrder`, the target keys and `WorkspaceHolds` against tables of
+   their own in `test-frame.js`. The macOS
    frontend gets the frame from the core (`kukka_app_hotkey_frame`).
 
    **Safety in GNOME Shell.** No synchronous D-Bus call, no change of GNOME Shell code;
@@ -1934,8 +1935,8 @@ frontend shows it and starts the new build.
   where GNOME turns the extension off and on, does not hide it.
 
 The presets `restart-update`, `restart-hotkey`, `restart-no-daemon`, `update-notice`,
-`restart-places`, `restart-extension`, `restart-extension-absent` and
-`restart-extension-off` test it ([Verification](#verification));
+`restart-places`, `restart-unmap-first`, `restart-extension`, `restart-extension-absent`
+and `restart-extension-off` test it ([Verification](#verification));
 `docker/install-build.sh` "installs" a newer build in the container. A D-Bus activated
 app in a systemd unit is not in a container: that is a hand check.
 
@@ -2276,6 +2277,9 @@ COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_LOG=info scripts/linux.sh screen
                                              # places, order and focus, no workspace removed;
                                              # also on GNOME Shell 46; its header has a run
                                              # with an older extension
+COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1000 KUKKA_LOG=info scripts/linux.sh screenshot restart-unmap-first
+                                             # a window closes before Restarting comes: its
+                                             # workspace stays 10 s, then GNOME removes it
 COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_GNOME_EXTENSION_VERSION=4 KUKKA_LOG=info scripts/linux.sh screenshot restart-extension
                                              # the relaunch writes the files of the installed
                                              # (older) extension, the lists stay, the reminder

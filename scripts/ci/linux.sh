@@ -129,6 +129,7 @@ step_screenshots() {
       # A release build: the version of the workspace at a clean tag.
       update-notice) vars=(COMPOSITOR=weston "KUKKA_GIT_DESCRIBE=v$(workspace_version)-0-g0123456789") ;;
       restart-places) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_LOG=info) ;;
+      restart-unmap-first) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1000 KUKKA_LOG=info) ;;
       restart-extension) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_GNOME_EXTENSION_VERSION=4 KUKKA_LOG=info) ;;
       restart-extension-absent) vars=(COMPOSITOR=gnome KUKKA_LOG=info) ;;
       restart-extension-off) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=off KUKKA_GNOME_EXTENSION_VERSION=4 KUKKA_LOG=info) ;;

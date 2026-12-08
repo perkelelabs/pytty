@@ -16,7 +16,7 @@ import Meta from 'gi://Meta';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
-import {autoMaximizes, centred, fit, raiseOrder, sameTarget} from './frame.js';
+import {WorkspaceHolds, autoMaximizes, centred, fit, raiseOrder, sameTarget} from './frame.js';
 
 // The longest time that a window stays invisible while the extension corrects its opening,
 // and the longest wait for a window to reach a target.
@@ -31,9 +31,6 @@ const RETRIES = 3;
 // A restored window that shows this long after its target came is not part of the restore
 // any more (the user went to its workspace, or unminimized it): no raise, no focus.
 const RESTORE_MS = 2000;
-// How long a workspace with a terminal window stays when kukka restarts: its windows close,
-// and the new kukka opens them again on it.
-const KEEP_MS = 10000;
 // Mutter 49 changed maximize() and unmaximize(): no flags.
 const newApi = typeof Meta.Window.prototype.set_unmaximize_flags === 'function';
 const maximize = w => newApi ? w.maximize() : w.maximize(Meta.MaximizeFlags.BOTH);
@@ -66,6 +63,7 @@ export function plain(rect) {
 const sameRect = (a, b) => a.x === b.x && a.y === b.y && a.width === b.width &&
     a.height === b.height;
 const nowMs = () => GLib.get_monotonic_time() / 1000;
+const workspaceOf = w => w.is_on_all_workspaces() ? null : w.get_workspace();
 
 /** The terminal windows of the kukka that owns the name. */
 export class Windows {
@@ -78,6 +76,8 @@ export class Windows {
         this._queue = new Map();
         this._idle = 0;
         this._focusIdle = 0;
+        this._holds = new WorkspaceHolds(
+            (workspace, ms) => Main.wm.keepWorkspaceAlive(workspace, ms), nowMs);
     }
 
     /** Shows each hidden window and forgets all: disable(), or kukka left. */
@@ -154,19 +154,18 @@ export class Windows {
     }
 
     /**
-     * kukka restarts (`Restarting`): each workspace with a terminal window stays for
-     * KEEP_MS, also when its last window closes, so the saved numbers stay right.
+     * kukka restarts (`Restarting`): each workspace with a terminal window, or with one
+     * that closed just before, stays for RESTART_HOLD_MS (frame.js), also when its last
+     * window closes, so the saved numbers stay right.
      */
     keepWorkspaces() {
-        const kept = new Set();
-        for (const win of this._wins.values()) {
-            const w = win.window;
-            const workspace = w.is_on_all_workspaces() ? null : w.get_workspace();
-            if (workspace && !kept.has(workspace)) {
-                kept.add(workspace);
-                Main.wm.keepWorkspaceAlive(workspace, KEEP_MS);
-            }
-        }
+        this._holds.restarting([...this._wins.values()].map(win => workspaceOf(win.window))
+            .filter(workspace => workspace));
+    }
+
+    /** A terminal window closes: its workspace stays for CLOSE_HOLD_MS (frame.js). */
+    closing(win) {
+        this._holds.closed(workspaceOf(win.window));
     }
 
     /**
@@ -318,6 +317,7 @@ class Win {
             ['workspace-changed', () => this._changed('desk')],
             ['notify::minimized', () => this._changed('desk')],
             ['notify::on-all-workspaces', () => this._changed('desk')],
+            ['unmanaging', () => windows.closing(this)],
             ['unmanaged', () => windows.forget(this)],
         ].map(([signal, handler]) => window.connect(signal, () => link.guard(handler)));
     }

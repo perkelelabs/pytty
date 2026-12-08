@@ -5,8 +5,8 @@
 import GLib from 'gi://GLib';
 import System from 'system';
 
-import {TARGET_KEYS, autoMaximizes, centred, fit, hotkeyFrame, raiseOrder, sameTarget}
-    from './frame.js';
+import {TARGET_KEYS, WorkspaceHolds, autoMaximizes, centred, fit, hotkeyFrame, raiseOrder,
+    sameTarget} from './frame.js';
 
 const here = GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]);
 const read = (...path) => {
@@ -69,6 +69,39 @@ const SAME_TARGET_CASES = [
         key})),
 ];
 
+// The holds of the workspaces of a relaunch. Each event: [ms, 'close', workspace] (a
+// terminal window on it closes) or [ms, 'restarting', [workspaces of the open windows]].
+// `until`: when GNOME may remove each held workspace. GNOME keeps one timer for each
+// workspace (keepWorkspaceAlive replaces it).
+const HOLD_CASES = [
+    // The unmap comes before Restarting (the signal goes through the bus daemon).
+    {events: [[0, 'close', 'A'], [300, 'restarting', []]], until: {A: 10300}},
+    // Restarting first, as kukka sends it: a later close does not shorten the hold.
+    {events: [[0, 'restarting', ['A']], [100, 'close', 'A']], until: {A: 10000}},
+    // A close more than 1 s before Restarting: only its own hold.
+    {events: [[0, 'close', 'A'], [1500, 'restarting', ['B']]], until: {A: 1000, B: 11500}},
+    // A window on all workspaces holds none.
+    {events: [[0, 'close', null], [100, 'restarting', []]], until: {}},
+    // A close after the hold of Restarting ended: its own hold again.
+    {events: [[0, 'restarting', ['A']], [10500, 'close', 'A']], until: {A: 11500}},
+];
+
+/** When each workspace of a case may go, after all its events. */
+function holdsAfter(c) {
+    let now = 0;
+    const until = {};
+    const holds = new WorkspaceHolds((workspace, ms) => (until[workspace] = now + ms),
+        () => now);
+    for (const [at, event, arg] of c.events) {
+        now = at;
+        if (event === 'close')
+            holds.closed(arg);
+        else
+            holds.restarting(arg);
+    }
+    return until;
+}
+
 // Each table: its cases, the result of frame.js, the expected result, a name.
 const tables = [
     ['hotkey_frame', hotkey.cases,
@@ -90,6 +123,8 @@ const tables = [
         c => `shows ${c.maps} on ${c.workspaces}`],
     ['sameTarget', SAME_TARGET_CASES, c => sameTarget(c.a, c.b), c => c.result,
         c => c.key ?? JSON.stringify(c.b)],
+    ['WorkspaceHolds', HOLD_CASES, holdsAfter, c => c.until,
+        c => JSON.stringify(c.events)],
 ];
 
 let failed = 0, total = 0;
