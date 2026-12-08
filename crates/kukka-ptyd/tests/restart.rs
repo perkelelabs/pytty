@@ -143,22 +143,19 @@ fn a_restart_keeps_the_programs_and_the_hotkey_window() {
     assert_eq!(ws.session(quick_pane).unwrap().child_pid(), quick_shell);
     assert!(screen(&ws, quick_pane).contains("marker-7"));
 
-    // A restart to a launch without a hotkey: its programs become tabs of the first window.
+    // A restart to a launch without a hotkey shortcut: the hotkey window waits too, because
+    // the toggle command can show it.
     install_newer_build(&mut ws, &install);
     relaunch(ws, pane);
     let mut ws = launch(&state, &new, "");
     let windows = ws.restore_on_launch().unwrap();
     assert_eq!(windows.len(), 1);
     let tabs = ws.snapshot(windows[0]).unwrap().tabs;
-    assert_eq!(tabs.len(), 2, "{tabs:?}");
-    let pids: Vec<u32> = (tabs.iter())
-        .map(|tab| ws.session(tab.focused).unwrap().child_pid())
-        .collect();
-    assert!(
-        pids.contains(&shell) && pids.contains(&quick_shell),
-        "{pids:?}"
-    );
-    assert!(!ws.hotkey_was_shown());
+    assert_eq!(tabs.len(), 1, "{tabs:?}");
+    assert_eq!(ws.session(tabs[0].focused).unwrap().child_pid(), shell);
+    let quick = ws.open_hotkey_window().unwrap();
+    let quick_pane = shell_in(&ws, quick);
+    assert_eq!(ws.session(quick_pane).unwrap().child_pid(), quick_shell);
 
     ws.end_programs_on_quit();
     ws.save_on_quit().unwrap();

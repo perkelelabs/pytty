@@ -895,7 +895,7 @@ kukka is installed" or "kukka <version> is installed", with three controls:
   panes when `restore.processes` is off. Each window comes back with its size and place,
   also when you set Restored windows to Default size or turned session restore off. The
   hotkey window comes back with its programs, on the screen if it was there, else at the
-  next press of the hotkey. With the GNOME Shell extension the windows also come back on
+  next press of the hotkey or of your shortcut for the Toggle Command. With the GNOME Shell extension the windows also come back on
   their workspaces, minimized if they were, in their order.
 - **Dismiss** hides the row in all windows until kukka starts again. The menu item
   Relaunch to Update stays (in the main menu above Quit, and in the kukka menu of the menu

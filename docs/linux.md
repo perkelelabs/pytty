@@ -1915,7 +1915,8 @@ frontend shows it and starts the new build.
   the place then forgets the state: else the window would be minimized at each launch
   (preset `window-place-minimized`). The hotkey window (`waiting_hotkey_window()`) gets its native window at
   once: it shows when it was on the screen (`hotkey_was_shown()`), else it stays hidden
-  until the hotkey. As before the relaunch, a hidden hotkey window keeps the app when the
+  until the hotkey or the toggle command, also when `hotkey.shortcut` is empty (Sway
+  `bindsym`). As before the relaunch, a hidden hotkey window keeps the app when the
   last terminal window closes, and a relaunch with only the hotkey window opens no
   terminal window.
 - **The GNOME Shell extension** (ADR 0027): on GNOME on Wayland the new launch writes the
@@ -2262,7 +2263,8 @@ scripts/linux.sh screenshot restart-no-daemon  # [restore] processes off: after 
                                              # no zombie child of the app
 scripts/linux.sh screenshot restart-hotkey   # the hotkey window, hidden at the relaunch,
                                              # stays hidden and keeps the app when the last
-                                             # terminal window closes; its programs run on
+                                             # terminal window closes; its programs run on;
+                                             # no hotkey.shortcut: the toggle shows it
 KUKKA_GIT_DESCRIBE=v<version>-0-g0123456789 scripts/linux.sh screenshot update-notice
                                              # (a release build) no notice for the same
                                              # release; one size change for the show and one

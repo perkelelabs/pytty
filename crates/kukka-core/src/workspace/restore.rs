@@ -1623,9 +1623,10 @@ impl Workspace {
 
     /// [`Workspace::restore_session`] of `saved`, read from `dir`. After a restart the
     /// windows get their last frames and their workspaces, and the hotkey window waits for
-    /// the hotkey ([`Workspace::open_hotkey_window`]) when the config has one. Without a hotkey, or when
-    /// the hotkey opened a hotkey window before the restore, its programs become tabs of the
-    /// first window ([`Workspace::adopt_detached_sessions`]).
+    /// the hotkey ([`Workspace::open_hotkey_window`]), also when `hotkey.shortcut` is empty:
+    /// a desktop shortcut that runs the toggle command, the desktop action and scripting can
+    /// show it. When the hotkey opened a hotkey window before the restore, its programs become
+    /// tabs of the first window ([`Workspace::adopt_detached_sessions`]).
     fn restore_saved(&mut self, dir: &Path, saved: SavedSession) -> Result<Vec<WindowId>> {
         // `default`: a new window that keeps its state.
         let last = self.config.restore.window_frame == RestoredFrame::Last || saved.restart;
@@ -1641,7 +1642,6 @@ impl Workspace {
             .hotkey_window
             .is_some_and(|id| self.window(id).is_some());
         if let Some(hotkey) = saved.hotkey.filter(|_| saved.restart)
-            && !self.config.hotkey.shortcut.is_empty()
             && !has_hotkey_window
             && let Some(id) = self.restore_window(dir, hotkey.window, last, saved.restart)?
         {

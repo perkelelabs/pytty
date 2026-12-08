@@ -434,8 +434,16 @@ mod tests {
         // The next press makes a new one as before.
         assert_ne!(ws.open_hotkey_window().unwrap(), waiting);
 
-        // Without a hotkey nothing can show it, so it does not come back.
-        let mut ws = workspace(hotkey);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With an empty `hotkey.shortcut` the hotkey window waits too: the toggle command of a
+    /// desktop shortcut (Sway `bindsym`), the desktop action, the scripting request and the
+    /// action `toggle_hotkey_window` show it.
+    #[test]
+    fn the_hotkey_window_waits_also_without_a_shortcut() {
+        let dir = temp("restart-hotkey-no-shortcut");
+        let mut ws = workspace(|_| {});
         let window = ws.open_window(None).unwrap();
         ws.open_hotkey_window().unwrap();
         newer_build_waits(&mut ws);
@@ -443,10 +451,14 @@ mod tests {
             .unwrap();
         ws.save_to(Some(&dir)).unwrap();
         drop(ws);
+
         let mut ws = workspace(|_| {});
-        assert_eq!(ws.restore_from(Some(&dir)).unwrap().len(), 1);
-        assert_eq!(ws.windows.len(), 1);
-        assert!(!ws.hotkey_was_shown());
+        let windows = ws.restore_from(Some(&dir)).unwrap();
+        assert_eq!(windows.len(), 1);
+        let waiting = ws.waiting_hotkey_window();
+        assert!(waiting.is_some(), "the hotkey window waits");
+        assert_eq!(ws.windows.len(), 2);
+        assert_eq!(ws.open_hotkey_window().ok(), waiting);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

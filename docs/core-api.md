@@ -1234,9 +1234,11 @@ the quit path with these differences.
   `WindowOpened`, at the first press; later presses make a new one as before. Until then
   `waiting_hotkey_window()` gives its id (a script that activates it opens it). When it was on
   the screen at the restart, `hotkey_was_shown()` is true after the restore: show it as the
-  hotkey does. A config without a hotkey (`hotkey.shortcut` empty) cannot show it, so its
-  programs become tabs of the first window. So do they when a press of the hotkey before
-  the restore opened a hotkey window: the frontend has that one. A quit before the first
+  hotkey does. It waits also when `hotkey.shortcut` is empty: a desktop shortcut that runs
+  the toggle command (Sway `bindsym`), the desktop action, the scripting request
+  `ToggleHotkeyWindow` and the action `toggle_hotkey_window` show it. When a press of the
+  hotkey before the restore opened a hotkey window, its programs become tabs of the first
+  window: the frontend has that one. A quit before the first
   press ends its programs, as for each hotkey window.
 
 The C ABI: `KUKKA_EVENT_KIND_UPDATE_INSTALLED`, `kukka_app_watch_installed_build`,
