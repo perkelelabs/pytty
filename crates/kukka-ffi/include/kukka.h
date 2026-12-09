@@ -335,6 +335,13 @@ typedef enum {
    * the installed build is not newer any more (`kukka_app_update_waits` changed).
    */
   KUKKA_EVENT_KIND_UPDATE_INSTALLED,
+  /**
+   * A key sequence waits for its second key in `pane` (`code` is 1), or the wait ended
+   * (`code` is 0): show or hide the indicator of the window of `pane`, with the label of
+   * `kukka_app_pending_sequence_label`. While it waits (`kukka_app_prefix_pending`), send
+   * each key press to `kukka_app_key` before the input method and the menu bar.
+   */
+  KUKKA_EVENT_KIND_PREFIX_PENDING,
 } KukkaEventKind;
 
 /**
@@ -476,6 +483,28 @@ typedef enum {
    */
   KUKKA_BANNER_MORE_SHOW_PROBLEMS,
 } KukkaBannerMore;
+
+/**
+ * What a chord does now (`kukka_app_chord_use`).
+ */
+typedef enum {
+  /**
+   * Nothing, or the text is no chord.
+   */
+  KUKKA_CHORD_USE_NONE,
+  /**
+   * It is the shortcut of an action (`kukka_app_shortcut_owner` names it).
+   */
+  KUKKA_CHORD_USE_ACTION,
+  /**
+   * It is the prefix key: a shortcut on it turns the prefix off.
+   */
+  KUKKA_CHORD_USE_PREFIX,
+  /**
+   * It starts a key sequence: a shortcut on it turns the sequence off.
+   */
+  KUKKA_CHORD_USE_SEQUENCE_START,
+} KukkaChordUse;
 
 typedef enum {
   /**
@@ -1229,6 +1258,18 @@ typedef struct {
    * The config changes the shortcuts of the action: offer `kukka_app_revert_shortcut`.
    */
   bool overridden;
+  /**
+   * The key sequences of the action as the config file writes them (`prefix+a`,
+   * `ctrl+g a`), the one that the user added last first. `kukka_app_sequence_label`
+   * writes one for a list. A menu key equivalent cannot be a sequence.
+   */
+  const char *const *sequences;
+  size_t sequence_count;
+  /**
+   * The default key sequences of the action.
+   */
+  const char *const *default_sequences;
+  size_t default_sequence_count;
 } KukkaShortcutInfo;
 
 typedef void (*KukkaShortcutInfoCallback)(void *userdata, const KukkaShortcutInfo *info);
@@ -2399,12 +2440,43 @@ bool kukka_app_key(KukkaApp *app, uint64_t pane, const KukkaKeyEvent *event);
 bool kukka_app_key_held(KukkaApp *app, uint64_t pane, const KukkaKeyEvent *event);
 
 /**
- * Whether the key is bound to an action (it should not go to the IME).
+ * Whether the key goes to `kukka_app_key` before the IME: it is bound to an action, it
+ * starts a key sequence, or a key sequence waits for its second key
+ * (`kukka_app_prefix_pending`).
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread); `event` is valid.
  */
 bool kukka_app_key_is_bound(KukkaApp *app, const KukkaKeyEvent *event);
+
+/**
+ * Whether a key sequence (the prefix, or another first key of a sequence) waits for its
+ * second key. While it waits, send each key press to `kukka_app_key` before the input
+ * method and the menu bar, and show the indicator (`KUKKA_EVENT_KIND_PREFIX_PENDING`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_prefix_pending(KukkaApp *app);
+
+/**
+ * The first key of the waiting key sequence as the indicator shows it (`⌃F`); NULL when no
+ * sequence waits. Free with `kukka_string_free`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+char *kukka_app_pending_sequence_label(KukkaApp *app);
+
+/**
+ * End the wait of a key sequence with no action: the frontend sends text to a pane past
+ * `kukka_app_key` (an input method commit), or a menu ran an action. Does nothing when no
+ * sequence waits.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_end_key_sequence(KukkaApp *app);
 
 /**
  * Mouse input for `pane`: reporting, selection, wheel scrolling. A press focuses the pane.
@@ -2850,6 +2922,55 @@ void kukka_app_search_shortcuts(KukkaApp *app,
  * `app` is a live `KukkaApp` (main thread); `chord` is a valid string.
  */
 char *kukka_app_shortcut_owner(KukkaApp *app, const char *chord);
+
+/**
+ * What `chord` does now: a shortcut editor shows a conflict before it gives `chord` to an
+ * action. `KUKKA_CHORD_USE_NONE` for text that is no chord.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `chord` is a valid string.
+ */
+KukkaChordUse kukka_app_chord_use(KukkaApp *app, const char *chord);
+
+/**
+ * The action that has key sequence `sequence` now (`ctrl+f a` and `prefix+a` are the same
+ * while the prefix is `ctrl+f`), as `KukkaShortcutInfo::action` writes it (owned,
+ * `kukka_string_free`); NULL when none has it, or the text is no sequence.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `sequence` is a valid string.
+ */
+char *kukka_app_sequence_owner(KukkaApp *app, const char *sequence);
+
+/**
+ * Key sequence `sequence` as a list shows it, the prefix symbol as the prefix key in
+ * effect (`⌃F A`; `Prefix A` while the prefix is off). Owned (`kukka_string_free`); NULL
+ * for text that is no sequence.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `sequence` is a valid string.
+ */
+char *kukka_app_sequence_label(KukkaApp *app, const char *sequence);
+
+/**
+ * Gives `action` one more key sequence (`prefix+a`, `ctrl+g a`) and applies the config, as
+ * `kukka_app_add_shortcut`. A first key that is the prefix chord is written as `prefix`.
+ *
+ * # Safety
+ * As `kukka_app_add_shortcut`, with `sequence` for `chord`.
+ */
+bool kukka_app_add_sequence(KukkaApp *app, const char *action, const char *sequence, char **error);
+
+/**
+ * Takes key sequence `sequence` away from `action`, as `kukka_app_remove_shortcut`.
+ *
+ * # Safety
+ * As `kukka_app_add_sequence`.
+ */
+bool kukka_app_remove_sequence(KukkaApp *app,
+                               const char *action,
+                               const char *sequence,
+                               char **error);
 
 /**
  * Gives `action` one more shortcut and applies the config. Another action that has `chord`

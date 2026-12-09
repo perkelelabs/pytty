@@ -6,7 +6,7 @@
 
 use std::ffi::{CString, c_char, c_void};
 
-use kukka_core::{Action, KeyChord, ShortcutInfo};
+use kukka_core::{Action, ChordUse, KeyChord, KeySequence, ShortcutInfo};
 
 use crate::app::{KukkaApp, app};
 use crate::{c_string, fail, owned_string, read_str};
@@ -25,6 +25,28 @@ pub struct KukkaShortcutInfo {
     pub default_count: usize,
     /// The config changes the shortcuts of the action: offer `kukka_app_revert_shortcut`.
     pub overridden: bool,
+    /// The key sequences of the action as the config file writes them (`prefix+a`,
+    /// `ctrl+g a`), the one that the user added last first. `kukka_app_sequence_label`
+    /// writes one for a list. A menu key equivalent cannot be a sequence.
+    pub sequences: *const *const c_char,
+    pub sequence_count: usize,
+    /// The default key sequences of the action.
+    pub default_sequences: *const *const c_char,
+    pub default_sequence_count: usize,
+}
+
+/// What a chord does now (`kukka_app_chord_use`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaChordUse {
+    /// Nothing, or the text is no chord.
+    None,
+    /// It is the shortcut of an action (`kukka_app_shortcut_owner` names it).
+    Action,
+    /// It is the prefix key: a shortcut on it turns the prefix off.
+    Prefix,
+    /// It starts a key sequence: a shortcut on it turns the sequence off.
+    SequenceStart,
 }
 
 pub type KukkaShortcutInfoCallback =
@@ -83,9 +105,16 @@ unsafe fn send_shortcuts(
             chords.iter().map(|c| c_string(&c.to_string())).collect()
         };
         let (chords, defaults) = (strings(&info.chords), strings(&info.defaults));
+        let sequence_strings = |sequences: &[KeySequence]| -> Vec<CString> {
+            sequences.iter().map(|s| c_string(&s.to_string())).collect()
+        };
+        let sequences = sequence_strings(&info.sequences);
+        let default_sequences = sequence_strings(&info.default_sequences);
         let pointers =
             |s: &[CString]| -> Vec<*const c_char> { s.iter().map(|s| s.as_ptr()).collect() };
         let (chord_ptrs, default_ptrs) = (pointers(&chords), pointers(&defaults));
+        let (sequence_ptrs, default_sequence_ptrs) =
+            (pointers(&sequences), pointers(&default_sequences));
         let (id, title) = (c_string(&info.id), c_string(&info.title));
         let c = KukkaShortcutInfo {
             action: id.as_ptr(),
@@ -95,6 +124,10 @@ unsafe fn send_shortcuts(
             defaults: default_ptrs.as_ptr(),
             default_count: default_ptrs.len(),
             overridden: info.is_overridden(),
+            sequences: sequence_ptrs.as_ptr(),
+            sequence_count: sequence_ptrs.len(),
+            default_sequences: default_sequence_ptrs.as_ptr(),
+            default_sequence_count: default_sequence_ptrs.len(),
         };
         // SAFETY: guaranteed by the caller.
         unsafe { callback(userdata, &c) };
@@ -119,6 +152,135 @@ pub unsafe extern "C" fn kukka_app_shortcut_owner(
     match app.ws.shortcut_owner(&chord) {
         Some(action) => owned_string(&action.id()),
         None => std::ptr::null_mut(),
+    }
+}
+
+/// What `chord` does now: a shortcut editor shows a conflict before it gives `chord` to an
+/// action. `KUKKA_CHORD_USE_NONE` for text that is no chord.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `chord` is a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_chord_use(
+    app: *mut KukkaApp,
+    chord: *const c_char,
+) -> KukkaChordUse {
+    let app = unsafe { self::app(app) };
+    let Some(chord) = unsafe { read_str(chord) }.and_then(|c| c.parse::<KeyChord>().ok()) else {
+        return KukkaChordUse::None;
+    };
+    match app.ws.chord_use(&chord) {
+        None => KukkaChordUse::None,
+        Some(ChordUse::Action(_)) => KukkaChordUse::Action,
+        Some(ChordUse::Prefix) => KukkaChordUse::Prefix,
+        Some(ChordUse::SequenceStart) => KukkaChordUse::SequenceStart,
+    }
+}
+
+/// The action that has key sequence `sequence` now (`ctrl+f a` and `prefix+a` are the same
+/// while the prefix is `ctrl+f`), as `KukkaShortcutInfo::action` writes it (owned,
+/// `kukka_string_free`); NULL when none has it, or the text is no sequence.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `sequence` is a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_sequence_owner(
+    app: *mut KukkaApp,
+    sequence: *const c_char,
+) -> *mut c_char {
+    let app = unsafe { self::app(app) };
+    let Some(sequence) = unsafe { read_str(sequence) }.and_then(|s| s.parse::<KeySequence>().ok())
+    else {
+        return std::ptr::null_mut();
+    };
+    match app.ws.sequence_owner(&sequence) {
+        Some(action) => owned_string(&action.id()),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// Key sequence `sequence` as a list shows it, the prefix symbol as the prefix key in
+/// effect (`⌃F A`; `Prefix A` while the prefix is off). Owned (`kukka_string_free`); NULL
+/// for text that is no sequence.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `sequence` is a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_sequence_label(
+    app: *mut KukkaApp,
+    sequence: *const c_char,
+) -> *mut c_char {
+    let app = unsafe { self::app(app) };
+    let Some(sequence) = unsafe { read_str(sequence) }.and_then(|s| s.parse::<KeySequence>().ok())
+    else {
+        return std::ptr::null_mut();
+    };
+    let prefix = app.ws.keybindings().prefix();
+    owned_string(&sequence.label(kukka_core::Platform::MacOs, prefix))
+}
+
+/// Parses the action and the key sequence of an edit; on failure stores why in `error`.
+///
+/// # Safety
+/// `action` and `sequence` are NULL or valid strings; `error` is NULL or writable.
+unsafe fn parse_sequence(
+    action: *const c_char,
+    sequence: *const c_char,
+    error: *mut *mut c_char,
+) -> Option<(Action, KeySequence)> {
+    let Some(action) = unsafe { read_str(action) }.and_then(|a| a.parse::<Action>().ok()) else {
+        unsafe { fail(error, "unknown action") };
+        return None;
+    };
+    match unsafe { read_str(sequence) }.map(str::parse::<KeySequence>) {
+        Some(Ok(sequence)) => Some((action, sequence)),
+        Some(Err(err)) => {
+            unsafe { fail(error, &err.to_string()) };
+            None
+        }
+        None => {
+            unsafe { fail(error, "no key sequence") };
+            None
+        }
+    }
+}
+
+/// Gives `action` one more key sequence (`prefix+a`, `ctrl+g a`) and applies the config, as
+/// `kukka_app_add_shortcut`. A first key that is the prefix chord is written as `prefix`.
+///
+/// # Safety
+/// As `kukka_app_add_shortcut`, with `sequence` for `chord`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_add_sequence(
+    app: *mut KukkaApp,
+    action: *const c_char,
+    sequence: *const c_char,
+    error: *mut *mut c_char,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    match unsafe { parse_sequence(action, sequence, error) } {
+        Some((action, sequence)) => unsafe { run(error, || app.ws.add_sequence(action, sequence)) },
+        None => false,
+    }
+}
+
+/// Takes key sequence `sequence` away from `action`, as `kukka_app_remove_shortcut`.
+///
+/// # Safety
+/// As `kukka_app_add_sequence`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_remove_sequence(
+    app: *mut KukkaApp,
+    action: *const c_char,
+    sequence: *const c_char,
+    error: *mut *mut c_char,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    match unsafe { parse_sequence(action, sequence, error) } {
+        Some((action, sequence)) => unsafe {
+            run(error, || app.ws.remove_sequence(action, sequence))
+        },
+        None => false,
     }
 }
 

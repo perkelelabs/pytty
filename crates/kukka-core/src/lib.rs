@@ -33,7 +33,9 @@ pub mod update;
 pub mod window_placement;
 pub mod workspace;
 
-pub use action::{Action, Direction, KeyBindings, KeyChord, Platform};
+pub use action::{
+    Action, Direction, KeyBindings, KeyChord, KeySequence, Platform, SequenceKey, Shortcut,
+};
 pub use config::{
     Appearance, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigOption, ConfigValue,
     ConfigWatcher, MenuBarMode, NewTabSplit, OptionKind, PaneContext, PaneTitleBars, TabOrder,
@@ -64,8 +66,8 @@ pub use shortcuts::ShortcutInfo;
 pub use status::{PaneStatus, ProgramRecord};
 pub use theme::Theme;
 pub use workspace::{
-    ActionInfo, ActivityEntry, ActivityGroup, AppUi, Broadcast, ClosePrompt, CloseRequest,
-    CloseRequestId, InsertPath, NotificationId, Notifier, Notify, PaneMatches, PaneScope, PathItem,
-    PathItemKind, PathList, SavedSession, SpawnOptions, TmuxCells, Unavailable, WindowFrame,
-    WindowSnapshot, Workspace, WorkspaceEvent, default_state_dir,
+    ActionInfo, ActivityEntry, ActivityGroup, AppUi, Broadcast, ChordUse, ClosePrompt,
+    CloseRequest, CloseRequestId, InsertPath, NotificationId, Notifier, Notify, PaneMatches,
+    PaneScope, PathItem, PathItemKind, PathList, SavedSession, SpawnOptions, TmuxCells,
+    Unavailable, WindowFrame, WindowSnapshot, Workspace, WorkspaceEvent, default_state_dir,
 };

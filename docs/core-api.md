@@ -174,7 +174,9 @@ gives the size the frontend gave. New panes start with an estimate (the source p
 | Call | Does |
 |---|---|
 | `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too), on key repeats only when the action repeats ([Held shortcuts](#held-shortcuts)); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt). A key press or repeat that sends bytes to the program scrolls to the bottom and clears the selection. A modifier key alone and a key release do not clear the selection. Also typed into the rest of the pane's [broadcast group](#broadcast-input). In [copy mode](#copy-mode) keys move its cursor instead. |
-| `lookup_key(&KeyEvent) -> Option<Action>` | Just the lookup (e.g. to decide whether the IME may have a key). |
+| `lookup_key(&KeyEvent) -> Option<Action>` | Just the lookup of a shortcut of one chord. |
+| `key_is_bound(&KeyEvent) -> bool` | Whether a key press goes to `key` before the input method: it has a shortcut, it starts a [key sequence](#key-sequences), a key sequence waits for it, or it repeats the held second key of a sequence. |
+| `prefix_pending() -> bool` / `pending_sequence_label() -> Option<String>` / `end_key_sequence()` | A [key sequence](#key-sequences) waits for its second key; the label of its first key (`Ctrl+F`, `⌃F`) for the indicator; end the wait with no action (call it before text goes to a pane past `key`, such as an input method commit that goes to `Session::key`). |
 | `key_held(pane, &KeyEvent) -> bool` | For a frontend whose menus run shortcuts (macOS), asked before the menu sees a key repeat: `true` when the key is bound to an action that acts once per press. The core did what holding means and the event must go nowhere else ([Held shortcuts](#held-shortcuts)). `key` checks this itself. |
 | `mouse(pane, &MouseEvent) -> MouseOutcome` | Reported to the program when it enabled mouse reporting (Shift overrides), otherwise selection (left button, double/triple click, Alt for block) and wheel scrolling (arrow keys on the alternate screen with DECSET 1007). A press of the left, middle or right button that is reported to the program clears the selection. A press focuses the pane. A finished selection emits `CopyToClipboard` for the Linux primary selection and, with `clipboard.copy_on_select`, the clipboard. Returns `Reported`, `Selection`, `Scrolled` or `Ignored` (right/middle clicks: the frontend's context menu or primary paste). |
 | `paste(pane, text) -> PasteOutcome` | Bracketed when the program asked, newlines as CR otherwise, unsafe control bytes stripped; without bracketed paste any control character except tab (and DEL) needs confirmation. With `clipboard.confirm_paste` (default on) text that could run commands returns `NeedsConfirmation`: ask, then `paste_unchecked`. Also pasted into the rest of the pane's broadcast group; then it asks when the text could run commands in any of them. |
@@ -204,6 +206,32 @@ Physical codes from native key codes: `KeyCode::from_macos(NSEvent.keyCode)`,
 the physical key, then the US-layout letter of the physical key, so `cmd+t` keeps working
 with a Cyrillic layout. Caps Lock and Num Lock never affect matching.
 
+### Key sequences
+
+A shortcut of `[keybindings]` can be two chords, one after the other (ADR 0029):
+`"ctrl+g t"`, or `"prefix+t"` with the chord of `[keys] prefix`. `KeySequence { first,
+second }` has two `SequenceKey`s (`Prefix` or `Chord(KeyChord)`); `Shortcut` parses a key
+of `[keybindings]` as a chord or a sequence. `KeyBindings::prefix()` is the prefix in
+effect (`None`: off, and the sequences of the prefix are off too).
+
+`key` keeps the waiting sequence. The press of a chord that starts a sequence emits
+`PrefixPending { pane, pending: true }`; the frontend shows an indicator in the window of
+the pane (also when the tabs do not show) with `pending_sequence_label()`, until
+`PrefixPending { pending: false }`. While a sequence waits:
+
+- Modifier keys alone and repeats do not end the wait and go nowhere.
+- The second press runs the action of the sequence, or with no action ends the wait and
+  does nothing (Esc too). Its repeats run an action that repeats again (`Action::repeats`)
+  and go nowhere for other actions; the releases of the two keys go nowhere.
+- An event with only text (`KeyCode::Unidentified`) ends the wait and goes to the program.
+- A key for another pane, a mouse press, a paste, `set_window_focused(window, false)`, a
+  change of the focused pane, a config reload and `perform` (menus, the palette, scripts)
+  end the wait.
+
+`send_prefix` types the key event of the last press of the prefix (before the first
+press: an event made from the chord, US layout) in the pane and its broadcast group. It is
+unavailable (`Unavailable::NoPrefix`) with no prefix.
+
 ### Mouse events
 
 `MouseEvent { action: Press | Release | Motion, button: Option<MouseButton>, mods, x, y }`,
@@ -219,7 +247,7 @@ Every action has a stable id (the config-file spelling), an English title, its s
 and a state:
 
 ```rust
-ws.actions(target_pane) -> Vec<ActionInfo { action, id, title, shortcuts: Vec<KeyChord>, enabled, unavailable, checked }>
+ws.actions(target_pane) -> Vec<ActionInfo { action, id, title, shortcuts: Vec<KeyChord>, sequences: Vec<KeySequence>, enabled, unavailable, checked }>
 ws.action_info(action, target_pane) -> ActionInfo
 ws.perform_id("split:right", target_pane) -> Result<bool>   // or perform(Action, pane)
 ```
@@ -229,13 +257,17 @@ ws.perform_id("split:right", target_pane) -> Result<bool>   // or perform(Action
 Shortcut editors (`crate::shortcuts`) change `[keybindings]` through the workspace:
 
 ```rust
-ws.shortcuts() -> Vec<ShortcutInfo { action, id, title, chords, defaults }>  // is_overridden()
+ws.shortcuts() -> Vec<ShortcutInfo { action, id, title, chords, defaults, sequences, default_sequences }>  // is_overridden()
 ws.search_shortcuts(query) -> Vec<ShortcutInfo>   // the search of a Keyboard Shortcuts page
 ws.set_shortcut(action, Some(chord))?   // replace the shown chord; None: remove it
 ws.revert_shortcut(action)?             // the defaults again
 ws.add_shortcut(action, chord)?         // one more chord; it is the one that menus show
 ws.remove_shortcut(action, chord)?      // take one chord away, the others stay
 ws.shortcut_owner(&chord) -> Option<Action>   // conflict check
+ws.chord_use(&chord) -> Option<ChordUse>      // Action(a), Prefix or SequenceStart
+ws.add_sequence(action, sequence)?      // one more key sequence (a prefix chord is written as `prefix`)
+ws.remove_sequence(action, sequence)?   // take one key sequence away
+ws.sequence_owner(&sequence) -> Option<Action> // conflict check, in any spelling
 KeyChord::from_key_event(&event) -> Option<KeyChord>   // record a key press
 chord.blocks_typing() -> bool           // a key that programs need (a letter, plain Enter)
 ```
@@ -271,7 +303,19 @@ a workspace, and `shortcuts::set_shortcut_edits` / `add_shortcut_edits` / `remov
 `kukka_app_shortcuts` (a `KukkaShortcutInfo` for each action: id, title, the chords in effect
 and the defaults as text such as `ctrl+shift+t`, `overridden`), `kukka_app_search_shortcuts`
 (the same for the results of `search_shortcuts`), `kukka_app_shortcut_owner`,
-`kukka_app_add_shortcut`, `kukka_app_remove_shortcut` and `kukka_app_revert_shortcut`. `from_key_event` gives `None` for a modifier key alone, a release, a composing key
+`kukka_app_add_shortcut`, `kukka_app_remove_shortcut` and `kukka_app_revert_shortcut`.
+`ShortcutInfo::sequences` lists the key sequences in config spelling (`prefix+t`), a
+sequence of the prefix also while the prefix is off; `ActionInfo::sequences` lists only the
+sequences that work now. `add_sequence` writes `"<sequence>" = "<action>"` at the end of the
+table (another action loses the sequence); `remove_sequence` removes its entries and writes
+`"unbind"` for a default sequence; `revert_shortcut` also brings the default sequences back.
+A shortcut editor checks a new chord with `chord_use`: a shortcut on the prefix turns the
+prefix off, and a shortcut on the first key of a sequence turns the sequence off (the config
+problem names it). The C ABI has `KukkaShortcutInfo::sequences` and `default_sequences`,
+`kukka_app_chord_use`, `kukka_app_sequence_owner`, `kukka_app_sequence_label`,
+`kukka_app_add_sequence` and `kukka_app_remove_sequence`; for input `kukka_app_key_is_bound`
+(now `key_is_bound`), `kukka_app_prefix_pending`, `kukka_app_pending_sequence_label`,
+`kukka_app_end_key_sequence` and the event `KUKKA_EVENT_KIND_PREFIX_PENDING`. `from_key_event` gives `None` for a modifier key alone, a release, a composing key
 and keys the syntax cannot write (keypad); a letter of a non-Latin layout gives the US
 letter of its key.
 `KeyChord::label(platform)` renders a shortcut (`⇧⌘T` on macOS, `Ctrl+Shift+T` elsewhere);
@@ -315,6 +359,7 @@ for example "Needs two or more panes".
 | `broadcast_off` | Stop Broadcasting Input | `LayoutChanged` (disabled while the window does not broadcast) |
 | `clear_scrollback` | Clear Scrollback | at a prompt also clears the screen and has the shell redraw it |
 | `reset_terminal` | Reset Terminal | RIS |
+| `send_prefix` | Send Prefix Key | types the prefix key in the program and its broadcast group (see [Key sequences](#key-sequences)) |
 | `increase_font_size` `decrease_font_size` `reset_font_size` | Make Text Bigger, Make Text Smaller, Make Text Normal Size | `PaneAppearanceChanged { pane }` (per pane, 6..72) |
 | `toggle_timestamps` | Show Timestamps | per pane, see [Timestamps](#timestamps); `cmd+shift+e` on macOS |
 | `toggle_fullscreen` | Toggle Full Screen | `ToggleFullscreen(window)` |
@@ -364,6 +409,7 @@ first (the `+` key, which needs no Shift on Nordic and German layouts), then `=`
 | `PaneAppearanceChanged { pane }` | A pane's font zoom, profile or badge changed: re-read `pane_font_config(pane)` (re-rasterize if it differs) and `pane_badge(pane)`. Colours update by themselves. |
 | `InsertPathReady { pane }` | The folder that the Insert Path list of the pane asked for is read: call `insert_path_items` again (see [Insert Path](#insert-path)). |
 | `UpdateInstalled` | A newer build of kukka is installed, or the notice changed: show or hide the row of `update_notice()` in each terminal window, the hotkey window too, and update the menu item of `update_waits()` (see [Relaunch to Update](#relaunch-to-update)). |
+| `PrefixPending { pane, pending }` | Show (`pending`) or hide the indicator of a waiting [key sequence](#key-sequences) in the window of `pane`, with `pending_sequence_label()`. |
 | `WithdrawNotifications(ids)` | Remove these desktop notifications (`register_notification`) from the desktop: their pane came into view or closed. An id that the user cleared already must be harmless. |
 
 With `close_on_exit` (default on) a pane whose program exits is closed right after its

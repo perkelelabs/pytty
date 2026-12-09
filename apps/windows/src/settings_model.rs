@@ -13,7 +13,7 @@ use kukka_core::config::{
 };
 use kukka_core::editors::{self, EditorChoice, ProgramState};
 use kukka_core::link_programs::{self, ProgramChoice};
-use kukka_core::{KeyChord, Platform};
+use kukka_core::{ChordUse, KeyChord, KeySequence, Platform};
 
 /// The option of the editor, and the option that a choice of an editor also sets.
 pub const EDITOR: &str = "links.editor";
@@ -990,17 +990,28 @@ fn shortcut_labels(chords: &[KeyChord]) -> String {
     labels.join(", ")
 }
 
+/// The key sequences as the config file writes them: `prefix+t, ctrl+g t`.
+fn sequence_texts(sequences: &[KeySequence]) -> String {
+    let texts: Vec<String> = sequences.iter().map(ToString::to_string).collect();
+    texts.join(", ")
+}
+
 fn shortcut_help(info: &ShortcutInfo) -> String {
-    let default = if info.defaults.is_empty() {
+    let mut help = if info.defaults.is_empty() {
         "No default shortcut.".to_owned()
     } else {
         format!("Default: {}.", shortcut_labels(&info.defaults))
     };
-    if info.is_overridden() {
-        format!("{default} Changed in the config file.")
-    } else {
-        default
+    if !info.sequences.is_empty() {
+        help.push_str(&format!(
+            " Key sequences: {}.",
+            sequence_texts(&info.sequences)
+        ));
     }
+    if info.is_overridden() {
+        help.push_str(" Changed in the config file.");
+    }
+    help
 }
 
 /// What a choice of the menu of a shortcut row does.
@@ -1011,6 +1022,8 @@ pub enum ShortcutChoice {
     Remove(KeyChord),
     /// Record a key press for one more shortcut.
     Add,
+    /// Take a key sequence away (the config file or the Linux settings add them).
+    RemoveSequence(KeySequence),
     /// Give the action its default shortcuts again.
     Revert,
 }
@@ -1032,6 +1045,12 @@ pub fn shortcut_choices(info: &ShortcutInfo) -> Vec<(ShortcutChoice, String)> {
         "Add another shortcut\u{2026}"
     };
     choices.push((ShortcutChoice::Add, add.to_owned()));
+    for sequence in &info.sequences {
+        choices.push((
+            ShortcutChoice::RemoveSequence(*sequence),
+            format!("Remove the key sequence {sequence}"),
+        ));
+    }
     if info.is_overridden() {
         choices.push((ShortcutChoice::Revert, "Revert to the default".to_owned()));
     }
@@ -1045,6 +1064,44 @@ pub fn recorded_chord(chord: KeyChord) -> Result<KeyChord, String> {
 }
 
 /// The status line after a shortcut moved from another action to `own`.
+/// What the recorder of option row `key` tells while it waits for a key press.
+pub fn recording_hint(key: &str) -> &'static str {
+    if key == PREFIX_KEY {
+        "Press the new prefix key. Escape cancels, Backspace turns the prefix and its key sequences off."
+    } else {
+        "Press the new key combination. Escape cancels, Backspace turns the hotkey off."
+    }
+}
+
+/// The option of the prefix key of key sequences.
+pub const PREFIX_KEY: &str = "keys.prefix";
+
+/// What a new shortcut on `chord` turns off, when `chord` is the prefix key or the first
+/// key of a key sequence (ADR 0029).
+pub fn chord_use_text(chord: &KeyChord, used: ChordUse) -> Option<String> {
+    let label = chord.label(Platform::Windows);
+    match used {
+        ChordUse::Action(_) => None,
+        ChordUse::Prefix => Some(format!(
+            "{label} is the prefix key: the shortcut applies, and the prefix and its key sequences are off. The Problems page can turn the prefix off."
+        )),
+        ChordUse::SequenceStart => Some(format!(
+            "{label} starts a key sequence: the shortcut applies, and the key sequences that start with {label} are off."
+        )),
+    }
+}
+
+/// The text of the status line when the hotkey takes `chord` from a use in kukka first.
+pub fn hidden_use_text(chord: &KeyChord, used: ChordUse) -> String {
+    let label = chord.label(Platform::Windows);
+    let what = match used {
+        ChordUse::Action(action) => format!("the shortcut of {}", action.title()),
+        ChordUse::Prefix => "the prefix key".to_owned(),
+        ChordUse::SequenceStart => "the first key of a key sequence".to_owned(),
+    };
+    format!("{label} is also {what} in kukka. The hotkey takes it first.")
+}
+
 pub fn shortcut_moved_text(chord: &KeyChord, other: &str, own: &str) -> String {
     format!(
         "{} was the shortcut of {other}. It is the shortcut of {own} now.",
@@ -1915,6 +1972,46 @@ mod tests {
         none.chords.clear();
         assert_eq!(shortcut_label(&shortcut_rows(&[none.clone()])[0]), "Off");
         assert_eq!(shortcut_choices(&none)[0].1, "Set a shortcut\u{2026}");
+    }
+
+    #[test]
+    fn a_shortcut_row_names_and_removes_its_key_sequences() {
+        let config = Config::default();
+        let infos = config.shortcuts(Platform::Windows);
+        let mut info = infos.iter().find(|i| i.id == "new_tab").unwrap().clone();
+        let sequence: KeySequence = "prefix+c".parse().unwrap();
+        info.sequences.push(sequence);
+        let row = &shortcut_rows(std::slice::from_ref(&info))[0];
+        assert!(
+            row.help.contains("Key sequences: prefix+c."),
+            "{}",
+            row.help
+        );
+        let choices = shortcut_choices(&info);
+        assert!(choices.contains(&(
+            ShortcutChoice::RemoveSequence(sequence),
+            "Remove the key sequence prefix+c".to_owned()
+        )));
+    }
+
+    #[test]
+    fn the_texts_of_the_prefix_key() {
+        let chord: KeyChord = "ctrl+b".parse().unwrap();
+        assert!(recording_hint(PREFIX_KEY).contains("turns the prefix"));
+        assert!(recording_hint("hotkey.shortcut").contains("turns the hotkey off"));
+        assert_eq!(
+            chord_use_text(&chord, ChordUse::Action(kukka_core::Action::Copy)),
+            None
+        );
+        assert!(
+            chord_use_text(&chord, ChordUse::Prefix)
+                .unwrap()
+                .starts_with("Ctrl+B is the prefix key")
+        );
+        assert_eq!(
+            hidden_use_text(&chord, ChordUse::Prefix),
+            "Ctrl+B is also the prefix key in kukka. The hotkey takes it first."
+        );
     }
 
     /// The option rows of a search: the keys of the options.

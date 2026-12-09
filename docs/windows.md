@@ -155,6 +155,7 @@ tab.
 | Wheel / touchpad | `WM_MOUSEWHEEL` goes to `Workspace::scroll` as fractional lines (precision touchpads send fractions of 120); `WM_MOUSEHWHEEL` is accumulated into whole `WheelLeft/Right` notches for programs with mouse reporting |
 | Clipboard | `CF_UNICODETEXT` with a short open retry (clipboard history and password managers hold it briefly) |
 | Drag and drop | OLE `IDropTarget` (files via `CF_HDROP`, text via `CF_UNICODETEXT`) with the shell's `IDropTargetHelper` drag image; paths are quoted when they contain spaces |
+| Key sequences | `PrefixPending` from the core shows the first key of a waiting key sequence before the title of the selected tab ("Ctrl+F … – pwsh", `labels::key_sequence_title`); the core keeps the wait and its rules ([core-api.md](core-api.md#key-sequences)). With an IME on, the IME gets the second key first: its commit ends the wait and goes to the program. The settings page "Keys" has the prefix row (`keys.prefix`, the same recorder as the hotkey; Backspace turns the prefix off). A shortcut row names its key sequences in its help and has "Remove the key sequence …" in its menu; a new shortcut on the prefix or on the first key of a sequence tells in the status line what it turns off |
 | Global hotkey | `hotkey.shortcut` (core chord syntax; empty by default: no hotkey) -> `RegisterHotKey` on a message-only window, re-registered on config reload; `grave` is the physical key left of `1` (scan code 0x29) on every layout, other characters go through `VkKeyScanW`, named keys through their scan code (`src/win/hotkey.rs`). When another app owns the chord or the layout has no such key, the log and the status line of Settings say so |
 
 ### IME decision: IMM32, not TSF
@@ -775,6 +776,9 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 - UIA elements for pane title bars and their pin buttons (like the tab strip, they are not
   exposed; `pin_pane` is reachable from the palette and its shortcut); dragging a pane to
   another window or onto a tab; a context menu on the bar.
+- The Keyboard Shortcuts page cannot record a key sequence (add them in
+  `[keybindings]`), and in fullscreen (no tab strip) no indicator shows a waiting key
+  sequence.
 - Tooltips on the find bar's buttons; colour list editing in Settings; a drag image while a tab is dragged out; toast clicks after kukka exited (needs a
   COM `CustomActivator`); UIA elements for the tab strip and non-focused panes;
   `all_workspaces`.

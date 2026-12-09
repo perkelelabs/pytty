@@ -5,7 +5,9 @@
 //! (`capture`). The rules for the file are the core's (`Workspace::set_shortcut`,
 //! `add_shortcut`, `remove_shortcut`, `revert_shortcut`, `shortcut_owner`); GNOME's
 //! shortcuts come from `gnome_keys`. The Hotkey Window page records `hotkey.shortcut` with
-//! the same row and dialog ([`ShortcutsPage::hotkey_row`]).
+//! the same row and dialog ([`ShortcutsPage::hotkey_row`]), and the first group of this page
+//! records `keys.prefix`. The add dialog also records key sequences of two keys (ADR 0029):
+//! `Workspace::add_sequence`, `remove_sequence`, `sequence_owner`, `chord_use`.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
@@ -13,7 +15,9 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use kukka_core::config::{ConfigOption, ConfigValue};
-use kukka_core::{Action, Config, KeyChord, Platform, ShortcutInfo};
+use kukka_core::{
+    Action, ChordUse, Config, KeyChord, KeySequence, Platform, SequenceKey, ShortcutInfo,
+};
 
 use super::app::{KukkaApplication, with_ws};
 use super::gnome_keys::{self, GnomeBinding, GnomeKeys};
@@ -27,19 +31,43 @@ const ABOVE_TAB_KEYCODE: u32 = 49;
 /// The option of the hotkey window's global shortcut.
 const HOTKEY_KEY: &str = "hotkey.shortcut";
 
+/// The option of the prefix key of key sequences.
+pub const PREFIX_KEY: &str = "keys.prefix";
+
 fn label(chord: &KeyChord) -> String {
     chord.label(Platform::Linux)
 }
 
-/// What a row and its capture dialog change: the shortcut of a core action, or the global
-/// shortcut of the hotkey window (`hotkey.shortcut`, on the Hotkey Window page).
+/// The prefix key in effect (none while it is off).
+fn prefix() -> Option<KeyChord> {
+    with_ws(|ws| ws.keybindings().prefix())
+}
+
+/// `Ctrl+F C`: a sequence with the prefix in effect.
+fn sequence_label(sequence: &KeySequence) -> String {
+    sequence.label(Platform::Linux, prefix())
+}
+
+/// What a row and its capture dialog change: the shortcut of a core action, the global
+/// shortcut of the hotkey window (`hotkey.shortcut`, on the Hotkey Window page), or the
+/// prefix key (`keys.prefix`).
 #[derive(Clone, Copy, PartialEq)]
 enum Target {
     Action(Action),
     Hotkey,
+    Prefix,
 }
 
 impl Target {
+    /// The config option of a row that is no action.
+    fn option(self) -> Option<&'static str> {
+        match self {
+            Target::Action(_) => None,
+            Target::Hotkey => Some(HOTKEY_KEY),
+            Target::Prefix => Some(PREFIX_KEY),
+        }
+    }
+
     /// The GNOME settings that take `chord` first. kukka's own GNOME custom shortcut for the
     /// hotkey window is not a conflict of the hotkey.
     fn conflicts<'a>(self, gnome: &'a GnomeKeys, chord: &KeyChord) -> Vec<&'a GnomeBinding> {
@@ -51,17 +79,35 @@ impl Target {
     }
 }
 
-/// `hotkey.shortcut` as a row shows it: no chord when it is off, and its default as the
-/// default, for Revert. Its action is Toggle Hotkey Window, so the dialog does not name the
-/// in-app shortcut of that action (which does the same) as a conflict.
-fn hotkey_info() -> ShortcutInfo {
+/// `hotkey.shortcut` or `keys.prefix` as a row shows it: no chord when it is off, and its
+/// default as the default, for Revert. The action of the hotkey is Toggle Hotkey Window, so
+/// the dialog does not name the in-app shortcut of that action (which does the same) as a
+/// conflict; the action of the prefix is Send Prefix Key.
+fn option_info(target: Target) -> ShortcutInfo {
     let chord = |text: &str| text.parse::<KeyChord>().ok().into_iter().collect();
+    let defaults = Config::default();
+    let (action, title, now, default) = match target {
+        Target::Prefix => (
+            Action::SendPrefix,
+            "Prefix Key",
+            with_ws(|ws| ws.config().keys.prefix.clone()),
+            defaults.keys.prefix,
+        ),
+        _ => (
+            Action::ToggleHotkeyWindow,
+            "Hotkey Window",
+            with_ws(|ws| ws.config().hotkey.shortcut.clone()),
+            defaults.hotkey.shortcut,
+        ),
+    };
     ShortcutInfo {
-        action: Action::ToggleHotkeyWindow,
-        id: HOTKEY_KEY.to_owned(),
-        title: "Hotkey Window".to_owned(),
-        chords: chord(&with_ws(|ws| ws.config().hotkey.shortcut.clone())),
-        defaults: chord(&Config::default().hotkey.shortcut),
+        action,
+        id: target.option().unwrap_or_default().to_owned(),
+        title: title.to_owned(),
+        chords: chord(&now),
+        defaults: chord(&default),
+        sequences: Vec::new(),
+        default_sequences: Vec::new(),
     }
 }
 
@@ -84,6 +130,8 @@ pub struct ShortcutsPage {
     rows: Vec<Row>,
     /// The `hotkey.shortcut` row of the Hotkey Window page.
     hotkey: OnceCell<Row>,
+    /// The `keys.prefix` row, in the first group of this page.
+    prefix: Row,
     gnome: RefCell<Rc<GnomeKeys>>,
     prefs: Weak<Prefs>,
 }
@@ -93,6 +141,8 @@ impl ShortcutsPage {
         Rc::new_cyclic(|weak: &Weak<Self>| {
             let page = adw::PreferencesPage::new();
             page.add(&intro_group());
+            let prefix = Row::new(Target::Prefix, &option_info(Target::Prefix), weak.clone());
+            page.add(&prefix_group(&prefix.row));
             let shortcuts = with_ws(|ws| ws.shortcuts());
             let sections = SHORTCUT_SECTIONS
                 .iter()
@@ -120,6 +170,7 @@ impl ShortcutsPage {
             Self {
                 page,
                 rows,
+                prefix,
                 hotkey: OnceCell::new(),
                 gnome: RefCell::default(),
                 prefs,
@@ -130,12 +181,21 @@ impl ShortcutsPage {
     /// The row of `hotkey.shortcut` for the Hotkey Window page. It records the global
     /// shortcut as the rows of this page record theirs; Backspace in the dialog turns it off.
     pub fn hotkey_row(self: &Rc<Self>, option: &ConfigOption) -> gtk::Widget {
-        let row = Row::new(Target::Hotkey, &hotkey_info(), Rc::downgrade(self));
+        let row = Row::new(
+            Target::Hotkey,
+            &option_info(Target::Hotkey),
+            Rc::downgrade(self),
+        );
         row.row.set_title(option.title);
         row.row.set_tooltip_text(Some(&option.help));
         let widget = row.row.clone().upcast();
         let _ = self.hotkey.set(row);
         widget
+    }
+
+    /// The `keys.prefix` row, for search.
+    pub fn prefix_row(&self) -> gtk::Widget {
+        self.prefix.row.clone().upcast()
     }
 
     /// Rows for search: action, action title, group title, row.
@@ -175,8 +235,9 @@ impl ShortcutsPage {
             }
         }
         if let Some(row) = self.hotkey.get() {
-            row.update(&hotkey_info(), &gnome);
+            row.update(&option_info(Target::Hotkey), &gnome);
         }
+        self.prefix.update(&option_info(Target::Prefix), &gnome);
     }
 
     /// Reads GNOME's shortcuts again (on a worker thread), then updates the rows.
@@ -189,25 +250,8 @@ impl ShortcutsPage {
             Target::Action(action) => with_ws(|ws| ws.shortcuts())
                 .into_iter()
                 .find(|i| i.action == action),
-            Target::Hotkey => Some(hotkey_info()),
+            target => Some(option_info(target)),
         }
-    }
-
-    /// Writes the shortcut of `target` (`None`: no shortcut, which turns the hotkey off);
-    /// problems show as a toast.
-    fn set(&self, target: Target, chord: Option<KeyChord>) {
-        match target {
-            Target::Action(action) => self.write(|ws| ws.set_shortcut(action, chord)),
-            Target::Hotkey => {
-                let text = chord.map(|c| c.to_string()).unwrap_or_default();
-                self.write(|ws| ws.set_config(HOTKEY_KEY, ConfigValue::Text(text)));
-            }
-        }
-    }
-
-    /// Gives the action one more shortcut; problems show as a toast.
-    fn add(&self, action: Action, chord: KeyChord) {
-        self.write(|ws| ws.add_shortcut(action, chord));
     }
 
     /// Takes one shortcut away from the action.
@@ -215,10 +259,16 @@ impl ShortcutsPage {
         self.write(|ws| ws.remove_shortcut(action, chord));
     }
 
+    /// Takes one key sequence away from the action.
+    fn remove_sequence(&self, action: Action, sequence: KeySequence) {
+        self.write(|ws| ws.remove_sequence(action, sequence));
+    }
+
     fn revert(&self, target: Target) {
-        match target {
-            Target::Action(action) => self.write(|ws| ws.revert_shortcut(action)),
-            Target::Hotkey => self.write(|ws| ws.set_config(HOTKEY_KEY, ConfigValue::Unset)),
+        match (target, target.option()) {
+            (Target::Action(action), _) => self.write(|ws| ws.revert_shortcut(action)),
+            (_, Some(key)) => self.write(|ws| ws.set_config(key, ConfigValue::Unset)),
+            _ => {}
         }
     }
 
@@ -377,6 +427,10 @@ impl ShortcutsPage {
 /// Backspace removes the shortcut, a modifier key alone waits for the key. A shortcut
 /// without conflicts is saved at once. For a conflict the dialog names the other action
 /// or the GNOME shortcut, and waits for the user.
+///
+/// The add dialog of an action also records a key sequence when its check button is on:
+/// the first key, then any second key. Escape and Backspace are keys of the sequence there,
+/// so the Cancel button cancels.
 struct Capture {
     page: Weak<ShortcutsPage>,
     target: Target,
@@ -388,8 +442,39 @@ struct Capture {
     shortcut: gtk::Label,
     problem: gtk::Label,
     gnome_box: gtk::Box,
-    /// The recorded shortcut that waits for "Set Anyway" or "Move Here".
-    pending: Cell<Option<KeyChord>>,
+    /// On: the dialog records a key sequence of two keys.
+    sequence: Option<gtk::CheckButton>,
+    /// The first key of the sequence that waits for its second key.
+    first: Cell<Option<KeyChord>>,
+    /// What was recorded and waits for "Set Anyway" or "Move Here".
+    pending: Cell<Option<Pending>>,
+}
+
+/// A recorded shortcut and the changes that make room for it.
+#[derive(Clone, Copy)]
+struct Pending {
+    recorded: Recorded,
+    /// The action that loses this chord first: a key that starts a sequence, or the prefix,
+    /// cannot be a shortcut alone.
+    take_from: Option<(Action, KeyChord)>,
+    /// Turn the prefix off first: the new shortcut is on its key.
+    prefix_off: bool,
+}
+
+#[derive(Clone, Copy)]
+enum Recorded {
+    Chord(KeyChord),
+    Sequence(KeySequence),
+}
+
+impl Pending {
+    fn new(recorded: Recorded) -> Self {
+        Self {
+            recorded,
+            take_from: None,
+            prefix_off: false,
+        }
+    }
 }
 
 impl Capture {
@@ -410,13 +495,7 @@ impl Capture {
                     label(shown)
                 ),
             ),
-            None if add => (
-                "New shortcut".to_owned(),
-                format!(
-                    "Press the key combination to add to {}. Press Escape to cancel.",
-                    info.title
-                ),
-            ),
+            None if add => ("New shortcut".to_owned(), add_body(&info.title)),
             None => (
                 "Disabled".to_owned(),
                 "Press the new key combination. Press Escape to cancel.".to_owned(),
@@ -436,6 +515,15 @@ impl Capture {
         content.append(&shortcut);
         content.append(&problem);
         content.append(&gnome_box);
+        let sequence = (add && matches!(target, Target::Action(_))).then(|| {
+            gtk::CheckButton::builder()
+                .label("Key sequence: two keys, one after the other")
+                .halign(gtk::Align::Center)
+                .build()
+        });
+        if let Some(check) = &sequence {
+            content.append(check);
+        }
         let dialog = adw::AlertDialog::builder()
             .heading(format!(
                 "{} Shortcut for {}",
@@ -458,8 +546,18 @@ impl Capture {
             shortcut,
             problem,
             gnome_box,
+            sequence,
+            first: Cell::new(None),
             pending: Cell::new(None),
         });
+        if let Some(check) = &capture.sequence {
+            let weak = Rc::downgrade(&capture);
+            check.connect_toggled(move |_| {
+                if let Some(capture) = weak.upgrade() {
+                    capture.restart();
+                }
+            });
+        }
 
         let keys_controller = gtk::EventControllerKey::new();
         // The capture phase gets the keys before the dialog's buttons do.
@@ -486,11 +584,35 @@ impl Capture {
             }
         });
         dialog.connect_response(None, move |_, response| {
-            if let ("set", Some(chord)) = (response, capture.pending.get()) {
-                capture.save(Some(chord));
+            if let ("set", Some(pending)) = (response, capture.pending.get()) {
+                capture.save(Some(pending));
             }
         });
         dialog.present(Some(parent));
+    }
+
+    fn records_sequence(&self) -> bool {
+        self.sequence
+            .as_ref()
+            .is_some_and(CheckButtonExt::is_active)
+    }
+
+    /// The check button changed: record from the first key again.
+    fn restart(&self) {
+        let Some(dialog) = self.dialog.upgrade() else {
+            return;
+        };
+        self.first.set(None);
+        self.pending.set(None);
+        dialog.set_response_enabled("set", false);
+        self.problem.set_visible(false);
+        clear(&self.gnome_box);
+        self.shortcut.set_label("New shortcut");
+        dialog.set_body(&if self.records_sequence() {
+            "Press the first key, then the second key. The second key can be any key, also Escape: click Cancel to stop.".to_owned()
+        } else {
+            add_body(&self.info.title)
+        });
     }
 
     fn key_pressed(
@@ -499,6 +621,14 @@ impl Capture {
         keyval: gdk::Key,
         state: gdk::ModifierType,
     ) {
+        let chord = controller
+            .current_event()
+            .and_then(|event| event.downcast::<gdk::KeyEvent>().ok())
+            .and_then(|event| keys::chord(&event));
+        if let (Some(first), Some(second)) = (self.first.get(), chord) {
+            self.offer_sequence(first, second);
+            return;
+        }
         let plain = keys::mods(state).binding_mods().is_empty();
         if plain && keyval == gdk::Key::Escape {
             self.close();
@@ -507,13 +637,113 @@ impl Capture {
                 self.save(None);
             }
             self.close();
-        } else if let Some(chord) = controller
-            .current_event()
-            .and_then(|event| event.downcast::<gdk::KeyEvent>().ok())
-            .and_then(|event| keys::chord(&event))
-        {
-            self.offer(chord);
+        } else if let Some(chord) = chord {
+            if self.records_sequence() {
+                self.offer_first(chord);
+            } else {
+                self.offer(chord);
+            }
         }
+    }
+
+    /// Shows a problem of the recorded key, or nothing.
+    fn show_problem(&self, text: Option<String>) {
+        self.problem.set_label(text.as_deref().unwrap_or_default());
+        self.problem.set_visible(text.is_some());
+    }
+
+    /// Typing keys cannot be shortcuts, nor the first key of a sequence.
+    fn blocks_typing(&self, chord: &KeyChord) -> bool {
+        if !chord.blocks_typing() {
+            return false;
+        }
+        self.show_problem(Some(format!(
+            "Programs in the terminal need {}. Add Ctrl, Alt or Super.",
+            label(chord)
+        )));
+        true
+    }
+
+    /// The first key of a key sequence: waits for the second key.
+    fn offer_first(&self, chord: KeyChord) {
+        let Some(dialog) = self.dialog.upgrade() else {
+            return;
+        };
+        self.shortcut.set_label(&label(&chord));
+        self.pending.set(None);
+        dialog.set_response_enabled("set", false);
+        clear(&self.gnome_box);
+        if self.blocks_typing(&chord) {
+            return;
+        }
+        self.show_problem(None);
+        self.first.set(Some(chord));
+        self.shortcut
+            .set_label(&format!("{} \u{2026}", label(&chord)));
+    }
+
+    /// Shows the recorded key sequence: saves it when nothing else has it, else shows the
+    /// conflicts.
+    fn offer_sequence(self: &Rc<Self>, first: KeyChord, second: KeyChord) {
+        let (Some(page), Some(dialog)) = (self.page.upgrade(), self.dialog.upgrade()) else {
+            return;
+        };
+        let sequence = KeySequence {
+            first: SequenceKey::Chord(first),
+            second: SequenceKey::Chord(second),
+        };
+        self.shortcut.set_label(&sequence_label(&sequence));
+        let action = self.info.action;
+        let (first_use, owner) = with_ws(|ws| (ws.chord_use(&first), ws.sequence_owner(&sequence)));
+        let mut pending = Pending::new(Recorded::Sequence(sequence));
+        let mut problems = Vec::new();
+        if let Some(ChordUse::Action(user)) = first_use {
+            problems.push(format!(
+                "{} is the shortcut of {}. A key sequence cannot start with a shortcut: {} loses it.",
+                label(&first),
+                user.title(),
+                user.title()
+            ));
+            pending.take_from = Some((user, first));
+        }
+        if let Some(owner) = owner.filter(|o| *o != action) {
+            problems.push(format!(
+                "{} is the key sequence of {}. Move it to {}?",
+                sequence_label(&sequence),
+                owner.title(),
+                self.info.title
+            ));
+        }
+        let gnome = page.gnome.borrow().clone();
+        let conflicts: Vec<(KeyChord, &GnomeBinding)> = [first, second]
+            .into_iter()
+            .flat_map(|chord| {
+                self.target
+                    .conflicts(&gnome, &chord)
+                    .into_iter()
+                    .map(move |b| (chord, b))
+            })
+            .collect();
+        if problems.is_empty() && conflicts.is_empty() {
+            self.save(Some(pending));
+            self.close();
+            return;
+        }
+        self.first.set(None);
+        self.pending.set(Some(pending));
+        dialog.set_response_enabled("set", true);
+        dialog.set_response_label(
+            "set",
+            if problems.is_empty() {
+                "Set Anyway"
+            } else {
+                "Move Here"
+            },
+        );
+        self.show_problem((!problems.is_empty()).then(|| problems.join("\n")));
+        self.show_gnome_conflicts(&conflicts, move |capture| {
+            capture.offer_sequence(first, second);
+        });
     }
 
     /// Shows the recorded `chord`: saves it when nothing else has it, else shows the
@@ -526,19 +756,20 @@ impl Capture {
         self.pending.set(None);
         dialog.set_response_enabled("set", false);
         clear(&self.gnome_box);
-        if chord.blocks_typing() {
-            self.problem.set_label(&format!(
-                "Programs in the terminal need {}. Add Ctrl, Alt or Super.",
-                label(&chord)
-            ));
-            self.problem.set_visible(true);
+        if self.blocks_typing(&chord) {
             return;
         }
         let action = self.info.action;
-        let owner = with_ws(|ws| ws.shortcut_owner(&chord)).filter(|a| *a != action);
+        let chord_use = with_ws(|ws| ws.chord_use(&chord)).filter(|u| match (u, self.target) {
+            (ChordUse::Action(owner), _) => *owner != action,
+            // The prefix is no conflict of itself, and it can start other sequences too.
+            (ChordUse::Prefix | ChordUse::SequenceStart, Target::Prefix) => false,
+            _ => true,
+        });
         let gnome = page.gnome.borrow().clone();
         let conflicts = self.target.conflicts(&gnome, &chord);
-        if owner.is_none() && conflicts.is_empty() {
+        let mut pending = Pending::new(Recorded::Chord(chord));
+        if chord_use.is_none() && conflicts.is_empty() {
             // The hotkey is written also when it is the default: without the portal, GNOME
             // gets only a shortcut that the file sets.
             let known = if self.add {
@@ -547,47 +778,97 @@ impl Capture {
                 self.info.chords.first() == Some(&chord)
             };
             if self.target == Target::Hotkey || !known {
-                self.save(Some(chord));
+                self.save(Some(pending));
             }
             self.close();
             return;
         }
-        self.pending.set(Some(chord));
-        dialog.set_response_enabled("set", true);
-        match (owner, self.target) {
-            // The global shortcut takes the key first; the action keeps it in the file.
-            (Some(owner), Target::Hotkey) => {
-                self.problem.set_label(&format!(
-                    "{} is the shortcut of {} in kukka. The hotkey takes it first.",
+        let (problem, button) = match (chord_use, self.target) {
+            (None, _) => (None, "Set Anyway"),
+            // The global shortcut takes the key first; kukka keeps it in the file.
+            (Some(used), Target::Hotkey) => (
+                Some(format!(
+                    "{} is {} in kukka. The hotkey takes it first.",
                     label(&chord),
-                    owner.title()
-                ));
-                dialog.set_response_label("set", "Set Anyway");
+                    use_text(used)
+                )),
+                "Set Anyway",
+            ),
+            (Some(ChordUse::Action(owner)), Target::Prefix) => {
+                pending.take_from = Some((owner, chord));
+                (
+                    Some(format!(
+                        "{} is the shortcut of {}. Make it the prefix key? {} loses it.",
+                        label(&chord),
+                        owner.title(),
+                        owner.title()
+                    )),
+                    "Move Here",
+                )
             }
-            (Some(owner), Target::Action(_)) => {
-                self.problem.set_label(&format!(
+            (Some(ChordUse::Action(owner)), _) => (
+                Some(format!(
                     "{} is the shortcut of {}. Move it to {}?",
                     label(&chord),
                     owner.title(),
                     self.info.title
-                ));
-                dialog.set_response_label("set", "Move Here");
+                )),
+                "Move Here",
+            ),
+            (Some(ChordUse::Prefix), _) => {
+                pending.prefix_off = true;
+                (
+                    Some(format!(
+                        "{} is the prefix key. Turn the prefix and its key sequences off, and give {} to {}?",
+                        label(&chord),
+                        label(&chord),
+                        self.info.title
+                    )),
+                    "Turn Prefix Off",
+                )
             }
-            (None, _) => dialog.set_response_label("set", "Set Anyway"),
+            (Some(ChordUse::SequenceStart), _) => (
+                Some(format!(
+                    "{} starts a key sequence. With this shortcut, the key sequences that start with {} are off.",
+                    label(&chord),
+                    label(&chord)
+                )),
+                "Set Anyway",
+            ),
+        };
+        self.pending.set(Some(pending));
+        dialog.set_response_enabled("set", true);
+        dialog.set_response_label("set", button);
+        self.show_problem(problem);
+        let conflicts: Vec<(KeyChord, &GnomeBinding)> =
+            conflicts.into_iter().map(|b| (chord, b)).collect();
+        self.show_gnome_conflicts(&conflicts, move |capture| capture.offer(chord));
+    }
+
+    /// Names the GNOME shortcuts on the recorded keys, with one button that removes those
+    /// of the first key that the dialog can change, as in Rektangel. Then `again` offers
+    /// the recorded keys again: without a conflict left, that saves them.
+    fn show_gnome_conflicts(
+        self: &Rc<Self>,
+        conflicts: &[(KeyChord, &GnomeBinding)],
+        again: impl Fn(&Rc<Self>) + Clone + 'static,
+    ) {
+        clear(&self.gnome_box);
+        for (chord, binding) in conflicts {
+            self.gnome_box.append(&conflict_label(chord, binding));
         }
-        self.problem.set_visible(owner.is_some());
-        for binding in &conflicts {
-            self.gnome_box.append(&conflict_label(&chord, binding));
-        }
-        // One button for every GNOME setting that the dialog can change, as in Rektangel.
-        let removable: Vec<GnomeBinding> = conflicts
-            .into_iter()
-            .filter(|b| !b.is_custom())
-            .cloned()
-            .collect();
-        if removable.is_empty() {
+        let Some(chord) = conflicts
+            .iter()
+            .find(|(_, b)| !b.is_custom())
+            .map(|(chord, _)| *chord)
+        else {
             return;
-        }
+        };
+        let removable: Vec<GnomeBinding> = conflicts
+            .iter()
+            .filter(|(c, b)| *c == chord && !b.is_custom())
+            .map(|(_, b)| (*b).clone())
+            .collect();
         let remove = gtk::Button::builder()
             .label("Remove from GNOME")
             .halign(gtk::Align::Center)
@@ -598,31 +879,74 @@ impl Capture {
             let Some(page) = capture.upgrade().and_then(|c| c.page.upgrade()) else {
                 return;
             };
-            let capture = capture.clone();
-            // Without a conflict left, `offer` saves the shortcut and closes the dialog.
+            let (capture, again) = (capture.clone(), again.clone());
             page.remove_from_gnome(removable.clone(), chord, move || {
                 if let Some(capture) = capture.upgrade() {
-                    capture.offer(chord);
+                    again(&capture);
                 }
             });
         });
         self.gnome_box.append(&remove);
     }
 
-    fn save(&self, chord: Option<KeyChord>) {
+    /// Writes what was recorded (`None`: no shortcut, which turns the hotkey or the prefix
+    /// off); problems show as a toast.
+    fn save(&self, pending: Option<Pending>) {
         let Some(page) = self.page.upgrade() else {
             return;
         };
-        match (self.target, chord) {
-            (Target::Action(action), Some(chord)) if self.add => page.add(action, chord),
-            _ => page.set(self.target, chord),
-        }
+        let (target, add) = (self.target, self.add);
+        page.write(|ws| {
+            let Some(pending) = pending else {
+                return match (target, target.option()) {
+                    (Target::Action(action), _) => ws.set_shortcut(action, None),
+                    (_, Some(key)) => ws.set_config(key, ConfigValue::Text(String::new())),
+                    _ => Ok(()),
+                };
+            };
+            if pending.prefix_off {
+                ws.set_config(PREFIX_KEY, ConfigValue::Text(String::new()))?;
+            }
+            if let Some((owner, chord)) = pending.take_from {
+                ws.remove_shortcut(owner, chord)?;
+            }
+            match (target, pending.recorded) {
+                (Target::Action(action), Recorded::Sequence(sequence)) => {
+                    ws.add_sequence(action, sequence)
+                }
+                (Target::Action(action), Recorded::Chord(chord)) if add => {
+                    ws.add_shortcut(action, chord)
+                }
+                (Target::Action(action), Recorded::Chord(chord)) => {
+                    ws.set_shortcut(action, Some(chord))
+                }
+                (_, Recorded::Chord(chord)) => match target.option() {
+                    Some(key) => ws.set_config(key, ConfigValue::Text(chord.to_string())),
+                    None => Ok(()),
+                },
+                (_, Recorded::Sequence(_)) => Ok(()),
+            }
+        });
     }
 
     fn close(&self) {
         if let Some(dialog) = self.dialog.upgrade() {
             dialog.close();
         }
+    }
+}
+
+/// The body of the add dialog.
+fn add_body(title: &str) -> String {
+    format!("Press the key combination to add to {title}. Press Escape to cancel.")
+}
+
+/// "the shortcut of Find", "the prefix key", "the first key of a key sequence".
+fn use_text(used: ChordUse) -> String {
+    match used {
+        ChordUse::Action(action) => format!("the shortcut of {}", action.title()),
+        ChordUse::Prefix => "the prefix key".to_owned(),
+        ChordUse::SequenceStart => "the first key of a key sequence".to_owned(),
     }
 }
 
@@ -707,10 +1031,14 @@ impl Row {
 
     fn update(&self, info: &ShortcutInfo, gnome: &GnomeKeys) {
         self.keys.remove_all();
-        if info.chords.is_empty() {
+        if info.chords.is_empty() && info.sequences.is_empty() {
             self.keys.append(
                 &gtk::Label::builder()
-                    .label("Disabled")
+                    .label(if self.target == Target::Prefix {
+                        "Off"
+                    } else {
+                        "Disabled"
+                    })
                     .css_classes(["dim-label"])
                     .build(),
             );
@@ -756,11 +1084,69 @@ impl Row {
             self.keys.append(&together);
             drops.push(drop);
         }
+        let prefix = prefix();
+        for sequence in &info.sequences {
+            let Target::Action(action) = self.target else {
+                break;
+            };
+            let together = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+            let keycaps = gtk::Box::builder()
+                .spacing(4)
+                .css_classes(["kukka-keys"])
+                .build();
+            for (i, key) in [sequence.first, sequence.second].into_iter().enumerate() {
+                if i > 0 {
+                    keycaps.append(&gtk::Label::new(Some("then")));
+                }
+                let text = key.label(Platform::Linux, prefix);
+                for cap in super::palette::keycaps(&text) {
+                    keycaps.append(
+                        &gtk::Label::builder()
+                            .label(cap)
+                            .css_classes(["keycap"])
+                            .build(),
+                    );
+                }
+            }
+            let text = sequence_label(sequence);
+            if sequence.chords(prefix).is_none() {
+                // A sequence of the prefix while the prefix is off.
+                keycaps.add_css_class("dim-label");
+                keycaps.set_tooltip_text(Some("Off: set a prefix key at the top of this page"));
+            }
+            let drop = gtk::Button::builder()
+                .icon_name("window-close-symbolic")
+                .tooltip_text(format!("Remove {text}"))
+                .valign(gtk::Align::Center)
+                .css_classes(["flat", "circular"])
+                .build();
+            drop.update_property(&[gtk::accessible::Property::Label(&format!("Remove {text}"))]);
+            let (page, sequence) = (self.page.clone(), *sequence);
+            drop.connect_clicked(move |_| {
+                if let Some(page) = page.upgrade() {
+                    page.remove_sequence(action, sequence);
+                }
+            });
+            together.append(&keycaps);
+            together.append(&drop);
+            self.keys.append(&together);
+            drops.push(drop);
+        }
         self.drops.replace(drops);
         self.revert.set_visible(info.is_overridden());
 
-        let conflicts: Vec<(KeyChord, &GnomeBinding)> = info
-            .chords
+        // GNOME takes each key of a sequence too.
+        let mut chords = info.chords.clone();
+        for sequence in &info.sequences {
+            if let Some((first, second)) = sequence.chords(prefix) {
+                for chord in [first, second] {
+                    if !chords.contains(&chord) {
+                        chords.push(chord);
+                    }
+                }
+            }
+        }
+        let conflicts: Vec<(KeyChord, &GnomeBinding)> = chords
             .iter()
             .flat_map(|chord| {
                 self.target
@@ -814,7 +1200,7 @@ impl Row {
 /// How the page works, and the config file with its copy and open buttons.
 fn intro_group() -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
-        .description("Click a row to change its first shortcut. Use the plus button to add another shortcut to an action, and the cross at a shortcut to remove it. A warning names the GNOME shortcut that uses the same keys: GNOME gets these keys first.")
+        .description("Click a row to change its first shortcut. Use the plus button to add another shortcut or a key sequence to an action, and the cross at a shortcut to remove it. A warning names the GNOME shortcut that uses the same keys: GNOME gets these keys first.")
         .build();
     let config_file = super::preferences::config_file_path();
     let path = gtk::Label::builder()
@@ -835,6 +1221,23 @@ fn intro_group() -> adw::PreferencesGroup {
     content.set_margin_top(6);
     content.append(&file);
     group.add(&content);
+    group
+}
+
+/// The group of the prefix key, with how to use it.
+fn prefix_group(row: &adw::ActionRow) -> adw::PreferencesGroup {
+    let group = adw::PreferencesGroup::builder()
+        .title("Key Sequences")
+        .description("A key sequence is two keys, one after the other, as in tmux. The prefix key starts the key sequences of the prefix: press it, then the second key. Escape cancels. To send the prefix key to the program, use Send Prefix Key. No prefix key: these key sequences are off.")
+        .build();
+    if let Some(option) = with_ws(|ws| ws.config().options())
+        .into_iter()
+        .find(|o| o.key == PREFIX_KEY)
+    {
+        row.set_title(option.title);
+        row.set_tooltip_text(Some(&option.help));
+    }
+    group.add(row);
     group
 }
 

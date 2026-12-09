@@ -61,7 +61,7 @@ pub use schemes::{
 pub use search::OptionMatch;
 pub use triggers::{Trigger, TriggerAction, TriggerActionName, TriggerConfig};
 
-use crate::action::{KeyBindings, KeyChord, Platform};
+use crate::action::{Action, KeyBindings, KeyChord, KeySequence, Platform};
 use crate::session::SessionConfig;
 use crate::theme::Theme;
 use schema::{SectionInfo, Setting, choice, float, int, section};
@@ -95,6 +95,7 @@ pub struct Config {
     pub startup: StartupConfig,
     pub shell_integration: ShellIntegrationConfig,
     pub images: ImagesConfig,
+    pub keys: KeysConfig,
     pub profiles: BTreeMap<String, Profile>,
     /// `"shortcut" = "action"`, layered over the platform defaults. `"unbind"` removes one.
     pub keybindings: BTreeMap<String, String>,
@@ -636,6 +637,18 @@ section! {
     }
 }
 
+/// The default of `[keys] prefix`: empty, so no prefix key. The default key sequences
+/// ([`crate::action::PREFIX_DEFAULTS`]) apply when the user sets a prefix.
+pub const DEFAULT_PREFIX: &str = "";
+
+section! {
+    /// `[keys]`: the prefix key of key sequences (ADR 0029).
+    pub struct KeysConfig {
+        /// A key that starts key sequences, as in tmux: `prefix+a` in `[keybindings]` means this key, then `a`. kukka waits for the second key with no time limit; Esc cancels. Empty: no prefix, and the `prefix+` sequences are off.
+        prefix: String = DEFAULT_PREFIX.to_owned(), "Prefix key", OptionKind::Shortcut;
+    }
+}
+
 /// A pane's background image, resolved from the config.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BackgroundImage {
@@ -900,7 +913,11 @@ impl Config {
             .problems
             .iter()
             .position(|problem| problem == diagnostic)
-            .map(|index| ProblemFix::new(self.source.removals[index].clone()));
+            .map(|index| ProblemFix::new(self.source.removals[index].clone()))
+            .or_else(|| {
+                (self.prefix_conflict().as_ref() == Some(diagnostic))
+                    .then(ProblemFix::turn_prefix_off)
+            });
         ConfigProblem {
             diagnostic: diagnostic.clone(),
             fix,
@@ -971,6 +988,7 @@ impl Config {
             startup,
             shell_integration,
             images,
+            keys,
             profiles: _,
             keybindings: _,
             triggers: _,
@@ -1048,6 +1066,7 @@ impl Config {
             &mut out,
         );
         images.collect_options(&defaults.images, section("images", "Images"), &mut out);
+        keys.collect_options(&defaults.keys, section("keys", "Keys"), &mut out);
         out
     }
 
@@ -1286,8 +1305,12 @@ impl Config {
     }
 
     /// Shortcuts: platform defaults plus the `[keybindings]` table, applied in file order,
-    /// so the last entry of an action is the shortcut that menus show. Invalid entries are
-    /// reported and skipped.
+    /// so the last entry of an action is the shortcut that menus show, and the prefix of
+    /// `[keys]`. Invalid entries are reported and skipped. A chord that starts a key
+    /// sequence is not a shortcut alone (ADR 0029): a default chord gives way to the
+    /// sequence; an entry of the file wins over a sequence that starts with its chord, and
+    /// the sequence is off and reported. A prefix chord that an entry binds is the shortcut
+    /// of the entry, and the prefix is off ([`Config::prefix_conflict`]).
     pub fn keybindings(&self, platform: Platform) -> (KeyBindings, Vec<ConfigDiagnostic>) {
         let mut bindings = KeyBindings::defaults(platform);
         if self.window.tab_order == TabOrder::Attention {
@@ -1302,7 +1325,88 @@ impl Config {
                 problems.push(self.diagnostic(&["keybindings", chord], message));
             }
         }
+        let prefix = match self.keys.prefix.trim() {
+            "" => None,
+            text => match text.parse::<KeyChord>() {
+                Ok(chord) => Some(chord),
+                Err(err) => {
+                    problems.push(self.diagnostic(&["keys", "prefix"], err.to_string()));
+                    None
+                }
+            },
+        };
+        let conflict = self.prefix_conflict();
+        if let Some(diagnostic) = &conflict {
+            problems.push(diagnostic.clone());
+        }
+        bindings.set_prefix(prefix.filter(|_| conflict.is_none()));
+        let direct = self.direct_entries();
+        let sequences: Vec<(KeySequence, Action)> = bindings.sequences().collect();
+        for (sequence, action) in sequences {
+            let Some((first, _)) = sequence.chords(bindings.prefix()) else {
+                continue;
+            };
+            let Some((_, _, owner)) = direct.iter().find(|(chord, ..)| *chord == first) else {
+                continue;
+            };
+            bindings.bind_sequence(sequence, Action::Unbind);
+            // A default sequence gives way silently, as a default chord does.
+            if let Some(key) = self.sequence_entry(sequence) {
+                problems.push(self.diagnostic(
+                    &["keybindings", key],
+                    format!(
+                        "`{first}` is the shortcut of `{owner}`, so the key sequence `{sequence}` of `{action}` is off: a key that starts a key sequence cannot be a shortcut alone"
+                    ),
+                ));
+            }
+        }
+        bindings.unbind_sequence_starts();
         (bindings, problems)
+    }
+
+    /// The chords that the entries of `[keybindings]` bind to an action, with the key of
+    /// the entry and the action, after the entries that unbind them.
+    fn direct_entries(&self) -> Vec<(KeyChord, &str, Action)> {
+        let mut direct: Vec<(KeyChord, &str, Action)> = Vec::new();
+        for (key, value) in self.keybinding_entries() {
+            let (Ok(chord), Ok(action)) = (key.parse::<KeyChord>(), value.parse::<Action>()) else {
+                continue;
+            };
+            direct.retain(|(c, ..)| *c != chord);
+            if action != Action::Unbind {
+                direct.push((chord, key, action));
+            }
+        }
+        direct
+    }
+
+    /// The key of the `[keybindings]` entry that binds `sequence` to an action, if any.
+    fn sequence_entry(&self, sequence: KeySequence) -> Option<&str> {
+        self.keybinding_entries()
+            .into_iter()
+            .filter(|(key, value)| {
+                key.parse::<KeySequence>().ok() == Some(sequence)
+                    && value.parse::<Action>().is_ok_and(|a| a != Action::Unbind)
+            })
+            .map(|(key, _)| key)
+            .next_back()
+    }
+
+    /// The problem when an entry of `[keybindings]` binds the chord of `[keys] prefix`:
+    /// the entry applies and the prefix is off. Its fix turns the prefix off in the file
+    /// ([`ProblemFix`] "Turn the Prefix Off"), which ends the problem.
+    pub(crate) fn prefix_conflict(&self) -> Option<ConfigDiagnostic> {
+        let prefix = self.keys.prefix.trim().parse::<KeyChord>().ok()?;
+        let (chord, key, action) = self
+            .direct_entries()
+            .into_iter()
+            .find(|(chord, ..)| *chord == prefix)?;
+        Some(self.diagnostic(
+            &["keybindings", key],
+            format!(
+                "`{chord}` is the prefix key and the shortcut of `{action}`: the shortcut applies, and the prefix and its key sequences are off"
+            ),
+        ))
     }
 
     /// `[keybindings]` in file order; entries that the file does not have (a config built

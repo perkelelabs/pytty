@@ -756,10 +756,12 @@ impl TerminalWidget {
 
     /// Simulates an input method commit (debug hooks) or forwards one from the IM: typed
     /// text without a key, so that it scrolls to the bottom and ends the selection as typing.
+    /// The text goes past `Workspace::key`, so it ends the wait of a key sequence first.
     pub fn commit_text(&self, text: &str) {
         let Some(session) = self.session() else {
             return;
         };
+        with_ws(kukka_core::Workspace::end_key_sequence);
         let event = KeyEvent {
             text: Some(text.to_owned()),
             ..KeyEvent::default()
@@ -1309,8 +1311,8 @@ impl TerminalWidget {
             self.update_hover(pressed);
         }
 
-        // Shortcuts first, so a bound key never reaches the input method.
-        if pressed && with_ws(|ws| ws.lookup_key(&key)).is_some() {
+        // Shortcuts and key sequences first, so a bound key never reaches the input method.
+        if pressed && with_ws(|ws| ws.key_is_bound(&key)) {
             return self.send_key(pane, &key);
         }
         imp.key_commit.replace(Some(String::new()));

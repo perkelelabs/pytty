@@ -185,10 +185,15 @@
 # instant = false             # also match lines still being printed
 # profile = "prod"            # only in panes with this profile
 
+[keys]
+# prefix = "ctrl+b"           # starts key sequences ("prefix+c" below); empty (default): off
+
 [keybindings]
 # Layered over the platform defaults (Cmd on macOS, Ctrl+Shift elsewhere).
 # "cmd+alt+t" = "new_tab"
 # "cmd+k" = "unbind"
+# "prefix+c" = "new_tab"      # a key sequence: the prefix of [keys], then c
+# "ctrl+g t" = "new_tab"      # a key sequence of two chords
 # Actions: new_window new_tab new_tab_at_start close_pane close_tab close_window undo_close split:right split:down
 #   split:left split:up focus_pane:left|right|up|down focus_next_pane focus_previous_pane
 #   resize_pane:left|right|up|down equalize_panes toggle_zoom pin_pane next_tab previous_tab
@@ -198,4 +203,4 @@
 #   clear_scrollback reset_terminal increase_font_size decrease_font_size reset_font_size
 #   toggle_fullscreen open_config reload_config broadcast_toggle broadcast_all broadcast_window
 #   broadcast_tab broadcast_other_tabs broadcast_pinned broadcast_pane
-#   broadcast_source broadcast_off copy_mode toggle_timestamps quit unbind
+#   broadcast_source broadcast_off copy_mode toggle_timestamps send_prefix quit unbind

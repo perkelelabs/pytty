@@ -345,6 +345,12 @@ program = "glow -p {path}"
 | `memory_limit_mb` | integer, 0 to 65536 | `320` | Memory for inline images per screen, in MiB; the oldest are dropped when it runs out. 0 turns inline images off. |
 | `downloads` | `ask`, `deny` | `"ask"` | Files programs send to download: `ask` before saving, or `deny` them. |
 
+## `[keys]` Keys
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `prefix` | shortcut | `""` | A key that starts key sequences, as in tmux: `prefix+a` in `[keybindings]` means this key, then `a`. kukka waits for the second key with no time limit; Esc cancels. Empty: no prefix, and the `prefix+` sequences are off. |
+
 ## Commands
 
 `terminal.command` and the `command` of a profile are lists: the program, then its
@@ -517,6 +523,17 @@ list are in [core-api.md](core-api.md#actions).
 
 Entries apply in file order (ADR 0009). Menus show the shortcut from the last entry of an action,
 before its defaults. To give an action more than one shortcut, add more entries.
+
+A shortcut can also be a key sequence of two keys, one after the other (ADR 0029):
+`"ctrl+g t"` is Ctrl+G, then T. `prefix` in a sequence is the key of `[keys] prefix`:
+`"prefix+c"` is the same as `"<prefix> c"`, and `"prefix+prefix"` is the prefix two
+times. A change of the prefix moves all these sequences, and with no prefix (the default) they
+are off. After the first key kukka waits for the second key with no time limit; Esc or a key
+with no sequence ends the wait and does nothing. A key that starts a sequence is not a shortcut
+alone: a default shortcut on it gives way to the sequence, and an entry of the file wins over
+a sequence that starts with its key (the sequence is off, and kukka reports it). An entry on
+the prefix key itself turns the prefix off, and the problem has the fix "Turn the Prefix
+Off". `send_prefix` sends the prefix key to the program.
 
 The Keyboard Shortcuts page of the Linux preferences edits this table. A new shortcut
 replaces only the shortcut that the action shows: it writes `"<shortcut>" = "<action>"`

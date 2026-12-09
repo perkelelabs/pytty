@@ -343,6 +343,17 @@ list are in [core-api.md](core-api.md#actions).
 Entries apply in file order (ADR 0009). Menus show the shortcut from the last entry of an action,
 before its defaults. To give an action more than one shortcut, add more entries.
 
+A shortcut can also be a key sequence of two keys, one after the other (ADR 0029):
+`\"ctrl+g t\"` is Ctrl+G, then T. `prefix` in a sequence is the key of `[keys] prefix`:
+`\"prefix+c\"` is the same as `\"<prefix> c\"`, and `\"prefix+prefix\"` is the prefix two
+times. A change of the prefix moves all these sequences, and with no prefix (the default) they
+are off. After the first key kukka waits for the second key with no time limit; Esc or a key
+with no sequence ends the wait and does nothing. A key that starts a sequence is not a shortcut
+alone: a default shortcut on it gives way to the sequence, and an entry of the file wins over
+a sequence that starts with its key (the sequence is off, and kukka reports it). An entry on
+the prefix key itself turns the prefix off, and the problem has the fix \"Turn the Prefix
+Off\". `send_prefix` sends the prefix key to the program.
+
 The Keyboard Shortcuts page of the Linux preferences edits this table. A new shortcut
 replaces only the shortcut that the action shows: it writes `\"<shortcut>\" = \"<action>\"`
 at the end of the table, and `\"unbind\"` when the old shortcut is a default. The other
@@ -494,7 +505,8 @@ fn kind_text(kind: OptionKind) -> String {
 }
 
 /// The default shortcuts per platform as a Markdown table, from the core's action table
-/// (`docs/user-guide.md` embeds it between markers).
+/// (`docs/user-guide.md` embeds it between markers). The last column is the default key
+/// sequences of the prefix, the same on each platform.
 pub fn shortcuts_markdown() -> String {
     use crate::action::{Action, KeyBindings, Platform};
     let platforms = [Platform::MacOs, Platform::Windows, Platform::Linux];
@@ -502,7 +514,7 @@ pub fn shortcuts_markdown() -> String {
         .iter()
         .map(|p| KeyBindings::defaults(*p))
         .collect();
-    let rows: Vec<(String, [String; 3])> = Action::all()
+    let rows: Vec<(String, [String; 4])> = Action::all()
         .into_iter()
         .map(|action| {
             let cell = |i: usize| {
@@ -513,28 +525,45 @@ pub fn shortcuts_markdown() -> String {
                     .collect();
                 labels.join(", ")
             };
-            (action.title(), [cell(0), cell(1), cell(2)])
+            let sequences: Vec<String> = bindings[0]
+                .sequences_for(action)
+                .iter()
+                .map(|sequence| format!("`{sequence}`"))
+                .collect();
+            (
+                action.title(),
+                [cell(0), cell(1), cell(2), sequences.join(", ")],
+            )
         })
         .filter(|(_, cells)| cells.iter().any(|c| !c.is_empty()))
         .collect();
     let same_pc = rows.iter().all(|(_, c)| c[1] == c[2]);
     let mut out = String::new();
     if same_pc {
-        out.push_str("| Action | macOS | Windows and Linux |\n|---|---|---|\n");
+        out.push_str("| Action | macOS | Windows and Linux | Prefix table |\n|---|---|---|---|\n");
     } else {
-        out.push_str("| Action | macOS | Windows | Linux |\n|---|---|---|---|\n");
+        out.push_str(
+            "| Action | macOS | Windows | Linux | Prefix table |\n|---|---|---|---|---|\n",
+        );
     }
-    for (title, [mac, win, linux]) in rows {
+    for (title, [mac, win, linux, prefix]) in rows {
         let dash = |c: String| if c.is_empty() { "-".to_owned() } else { c };
         if same_pc {
-            let _ = writeln!(out, "| {title} | {} | {} |", dash(mac), dash(win));
-        } else {
             let _ = writeln!(
                 out,
                 "| {title} | {} | {} | {} |",
                 dash(mac),
                 dash(win),
-                dash(linux)
+                dash(prefix)
+            );
+        } else {
+            let _ = writeln!(
+                out,
+                "| {title} | {} | {} | {} | {} |",
+                dash(mac),
+                dash(win),
+                dash(linux),
+                dash(prefix)
             );
         }
     }

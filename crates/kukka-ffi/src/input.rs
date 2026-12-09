@@ -7,7 +7,7 @@ use kukka_core::{
 };
 
 use crate::app::{KukkaApp, app, pane};
-use crate::{log_err, read_str};
+use crate::{c_string, log_err, read_str};
 
 /// Modifier bits, shared by key and mouse events (same values as the core's `Mods`).
 pub const KUKKA_MODS_SHIFT: u16 = 1 << 0;
@@ -102,7 +102,9 @@ pub unsafe extern "C" fn kukka_app_key_held(
     app.ws.key_held(self::pane(pane), &event)
 }
 
-/// Whether the key is bound to an action (it should not go to the IME).
+/// Whether the key goes to `kukka_app_key` before the IME: it is bound to an action, it
+/// starts a key sequence, or a key sequence waits for its second key
+/// (`kukka_app_prefix_pending`).
 ///
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `event` is valid.
@@ -113,7 +115,44 @@ pub unsafe extern "C" fn kukka_app_key_is_bound(
 ) -> bool {
     let app = unsafe { self::app(app) };
     let event = unsafe { key_event(&*event) };
-    app.ws.lookup_key(&event).is_some()
+    app.ws.key_is_bound(&event)
+}
+
+/// Whether a key sequence (the prefix, or another first key of a sequence) waits for its
+/// second key. While it waits, send each key press to `kukka_app_key` before the input
+/// method and the menu bar, and show the indicator (`KUKKA_EVENT_KIND_PREFIX_PENDING`).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_prefix_pending(app: *mut KukkaApp) -> bool {
+    let app = unsafe { self::app(app) };
+    app.ws.prefix_pending()
+}
+
+/// The first key of the waiting key sequence as the indicator shows it (`⌃F`); NULL when no
+/// sequence waits. Free with `kukka_string_free`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_pending_sequence_label(app: *mut KukkaApp) -> *mut c_char {
+    let app = unsafe { self::app(app) };
+    app.ws
+        .pending_sequence_label()
+        .map_or(std::ptr::null_mut(), |label| c_string(&label).into_raw())
+}
+
+/// End the wait of a key sequence with no action: the frontend sends text to a pane past
+/// `kukka_app_key` (an input method commit), or a menu ran an action. Does nothing when no
+/// sequence waits.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_end_key_sequence(app: *mut KukkaApp) {
+    let app = unsafe { self::app(app) };
+    app.ws.end_key_sequence();
 }
 
 #[repr(C)]

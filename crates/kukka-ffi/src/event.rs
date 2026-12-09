@@ -100,6 +100,11 @@ pub enum KukkaEventKind {
     /// too, or hide the row when there is none. Comes again for each newer build, and when
     /// the installed build is not newer any more (`kukka_app_update_waits` changed).
     UpdateInstalled,
+    /// A key sequence waits for its second key in `pane` (`code` is 1), or the wait ended
+    /// (`code` is 0): show or hide the indicator of the window of `pane`, with the label of
+    /// `kukka_app_pending_sequence_label`. While it waits (`kukka_app_prefix_pending`), send
+    /// each key press to `kukka_app_key` before the input method and the menu bar.
+    PrefixPending,
 }
 
 /// The state a tab indicator shows (`StatusChanged`).
@@ -438,6 +443,12 @@ pub unsafe extern "C" fn kukka_app_poll_events(
                 e
             }
             WorkspaceEvent::UpdateInstalled => Builder::new(KukkaEventKind::UpdateInstalled),
+            WorkspaceEvent::PrefixPending { pane, pending } => {
+                let mut e = Builder::new(KukkaEventKind::PrefixPending);
+                e.pane = pane.get();
+                e.code = i32::from(pending);
+                e
+            }
         };
         emit(&builder);
     }

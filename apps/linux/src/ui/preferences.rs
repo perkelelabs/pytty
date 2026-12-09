@@ -32,7 +32,7 @@ use super::problems_page::{self, ProblemsPage};
 use super::profile_picker::ProfilePicker;
 use super::profiles_page::ProfilesPage;
 use super::scheme_preview::{SchemePreview, swatch_factory};
-use super::shortcuts_page::ShortcutsPage;
+use super::shortcuts_page::{self, ShortcutsPage};
 
 /// Pages (stack name, title, icon) and the config sections they show, in order; sections
 /// not listed, except the colour override sections, go to "Other". Color Schemes is inserted after
@@ -815,9 +815,10 @@ fn add_pages(
     let mut extents = Vec::new();
     let mut editor: Option<Rc<EditorChooser>> = None;
     let mut search = Vec::new();
+    // The prefix key has its row on the Keyboard Shortcuts page.
     let options: Vec<ConfigOption> = with_ws(|ws| ws.config().options())
         .into_iter()
-        .filter(|o| !is_color_override_section(o.section))
+        .filter(|o| !is_color_override_section(o.section) && o.key != shortcuts_page::PREFIX_KEY)
         .collect();
     let known: Vec<&str> = PAGES
         .iter()
@@ -1038,6 +1039,14 @@ fn add_pages(
                     "preferences-desktop-keyboard-shortcuts-symbolic",
                 ),
             );
+            search.push(SearchItem {
+                title: "Prefix key".to_owned(),
+                subtitle: "Keyboard Shortcuts › Key Sequences".to_owned(),
+                page: SHORTCUTS_PAGE,
+                row: shortcuts.prefix_row(),
+                key: Some(shortcuts_page::PREFIX_KEY.to_owned()),
+                action: None,
+            });
             for (action, title, group, row) in shortcuts.search_rows() {
                 search.push(SearchItem {
                     title,
@@ -1569,7 +1578,7 @@ pub fn option_row(option: &ConfigOption, commit: impl Fn(ConfigValue) + 'static)
             row.upcast()
         }
         // Handled by `SchemePicker`, `ListEditor`, `EnvEditor`, `ProfilePicker`, `ExtentRow`
-        // and `ShortcutsPage::hotkey_row`.
+        // and the rows of `ShortcutsPage` (the hotkey and the prefix key).
         OptionKind::ColorScheme
         | OptionKind::TextList
         | OptionKind::Environment

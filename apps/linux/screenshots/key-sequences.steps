@@ -1,0 +1,39 @@
+# Key sequences and the prefix key (ADR 0029). Run with COMPOSITOR=x11: xdotool sends real
+# X key events, so the keys go through the input method path of the terminal. Checks print
+# "key-sequences-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '[keys]\nprefix = "ctrl+b"\n\n[keybindings]\n"prefix+c" = "new_tab"\n"prefix+b" = "send_prefix"\n' > ~/.config/kukka/config.toml
+do reload_config
+type PS1='$ '; clear\n
+exec xdotool key ctrl+b
+key-sequence pending Ctrl+B … tabs=1
+shot pending
+# Shift alone does not end the wait; then C opens a tab.
+exec xdotool keydown shift keyup shift
+key-sequence after-shift Ctrl+B … tabs=1
+exec xdotool key c
+key-sequence new-tab hidden tabs=2
+# Escape ends the wait and does nothing.
+exec xdotool key ctrl+b Escape
+key-sequence escape hidden tabs=2
+# Send Prefix Key: Ctrl+B reaches the program (cat -v shows ^B).
+type cat -v\n
+exec xdotool key ctrl+b b Return
+check-text send-prefix ^B
+exec xdotool key ctrl+c
+# The prefix row, and a key sequence that the add dialog records: the prefix, then Escape.
+do show_shortcuts
+exec sleep 1
+prefs-focus Prefix key
+shot prefix-row
+shortcut-add copy
+exec sleep 0.3
+prefs-row Key sequence: two keys, one after the other
+exec sleep 0.3
+exec xdotool key ctrl+b
+exec sleep 0.3
+shot record-first
+exec xdotool key Escape && sleep 0.5
+exec c=~/.config/kukka/config.toml; grep -q '^"prefix+escape" = "copy"' $c && echo "key-sequences-check record: ok" || { echo "key-sequences-check record: FAIL"; cat $c; }
+prefs-focus Copy
+shot recorded
+exec echo "final config:"; cat ~/.config/kukka/config.toml

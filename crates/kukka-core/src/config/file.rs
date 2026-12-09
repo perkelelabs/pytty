@@ -9,6 +9,7 @@ use notify_debouncer_mini::notify::{RecommendedWatcher, RecursiveMode};
 use notify_debouncer_mini::{DebounceEventResult, Debouncer, new_debouncer};
 use parking_lot::Mutex;
 
+use super::problems::FixChange;
 use super::schema::validate;
 use super::{Config, ConfigError, ConfigValue, OptionKind, TEMPLATE, schemes};
 use crate::shortcuts::KeybindingEdit;
@@ -171,7 +172,16 @@ impl ConfigFile {
     /// lines above the entry stay, and so does the rest of the file. Returns the new config;
     /// apply it directly, the watcher will not report this write.
     pub fn fix(&self, fix: &super::ProblemFix) -> Result<Config, ConfigError> {
-        let removal = &fix.removal;
+        let removal = match &fix.change {
+            FixChange::Remove(removal) => removal,
+            FixChange::TurnPrefixOff => {
+                let now = self.parse(self.read()?.as_deref())?;
+                if now.prefix_conflict().is_none() {
+                    return Err(ConfigError::Changed);
+                }
+                return self.set("keys.prefix", ConfigValue::Text(String::new()));
+            }
+        };
         let invalid = |message: String| ConfigError::Invalid {
             key: removal.keys.join("."),
             message,

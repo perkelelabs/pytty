@@ -148,7 +148,7 @@ pub const MENU_BAR: &[Menu] = &[
                     &[titled("broadcast_off", "Off")],
                 ],
             )],
-            &[action("clear_scrollback")],
+            &[action("send_prefix"), action("clear_scrollback")],
             &[
                 action("preferences"),
                 action("open_config"),

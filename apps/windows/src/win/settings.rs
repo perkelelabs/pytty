@@ -37,7 +37,7 @@ use kukka_core::config::{
 };
 use kukka_core::config::{EntryKind, EntryValues};
 use kukka_core::link_programs::{ProgramChoice, chosen_command};
-use kukka_core::{Action, KeyChord, Platform, ShortcutInfo};
+use kukka_core::{Action, ChordUse, KeyChord, Platform, ShortcutInfo};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
@@ -2203,6 +2203,9 @@ impl Settings {
                 return self.start_recording(index);
             }
             ShortcutChoice::Remove(chord) => app.ws().remove_shortcut(info.action, *chord),
+            ShortcutChoice::RemoveSequence(sequence) => {
+                app.ws().remove_sequence(info.action, *sequence)
+            }
             ShortcutChoice::Revert => app.ws().revert_shortcut(info.action),
         };
         match result {
@@ -2244,12 +2247,12 @@ impl Settings {
         let action = info.action;
         let (result, moved) = {
             let mut ws = app.ws();
-            let moved = chord
-                .and_then(|c| ws.shortcut_owner(&c).map(|owner| (c, owner)))
-                .filter(|(_, owner)| *owner != action)
-                .map(|(c, owner)| {
-                    settings_model::shortcut_moved_text(&c, &owner.title(), &info.title)
-                });
+            let moved = chord.and_then(|c| match ws.chord_use(&c)? {
+                ChordUse::Action(owner) if owner != action => Some(
+                    settings_model::shortcut_moved_text(&c, &owner.title(), &info.title),
+                ),
+                used => settings_model::chord_use_text(&c, used),
+            });
             let result = match (op, chord) {
                 (ShortcutChoice::Change(old), None) => ws.remove_shortcut(action, old),
                 (ShortcutChoice::Change(old), Some(new)) if old == new => Ok(()),
@@ -2291,9 +2294,11 @@ impl Settings {
                 "Press the new key combination. Escape cancels, Backspace removes the shortcut."
             }
             Some(_) => "Press the key combination to add. Escape cancels.",
-            None => {
-                "Press the new key combination. Escape cancels, Backspace turns the hotkey off."
-            }
+            None => self
+                .rows
+                .borrow()
+                .get(index)
+                .map_or("", |row| settings_model::recording_hint(&row.option.key)),
         };
         self.set_status(text, false);
     }
@@ -2402,19 +2407,12 @@ impl Settings {
         let Ok(chord) = shortcut.parse::<KeyChord>() else {
             return;
         };
-        let owner = app
+        let used = app
             .ws()
-            .shortcut_owner(&chord)
-            .filter(|action| *action != Action::ToggleHotkeyWindow);
-        if let Some(owner) = owner {
-            self.set_status(
-                &format!(
-                    "{} is also the shortcut of {} in kukka. The hotkey takes it first.",
-                    chord.label(Platform::Windows),
-                    owner.title()
-                ),
-                false,
-            );
+            .chord_use(&chord)
+            .filter(|used| *used != ChordUse::Action(Action::ToggleHotkeyWindow));
+        if let Some(used) = used {
+            self.set_status(&settings_model::hidden_use_text(&chord, used), false);
         }
     }
 

@@ -154,6 +154,9 @@ pub enum Action {
     /// `[restore] processes` the programs in the panes keep running. Only while a newer
     /// build is installed (`Workspace::update_waits`).
     RelaunchToUpdate,
+    /// Send the key of the prefix (`[keys] prefix`) to the program, as if no prefix were
+    /// set: the key event of the last prefix press again, and to the broadcast group too.
+    SendPrefix,
     /// Removes a default binding in the config file.
     Unbind,
 }
@@ -335,6 +338,7 @@ impl Action {
             Action::RelaunchToUpdate,
             "Relaunch to Update",
         ),
+        ("send_prefix", Action::SendPrefix, "Send Prefix Key"),
         ("unbind", Action::Unbind, "Unbind"),
     ];
 
@@ -408,6 +412,7 @@ impl Action {
             Action::SelectLastOutput,
             Action::ClearScrollback,
             Action::ResetTerminal,
+            Action::SendPrefix,
             Action::IncreaseFontSize,
             Action::DecreaseFontSize,
             Action::ResetFontSize,
@@ -760,6 +765,28 @@ impl KeyChord {
         (chord.to_string().parse() == Ok(chord)).then_some(chord)
     }
 
+    /// A key press of this shortcut, for a key that kukka sends to a program itself: the key
+    /// of a letter or a digit as on a US layout, a named key, or for another character only
+    /// that character.
+    pub fn key_event(&self) -> KeyEvent {
+        let (code, unshifted) = match self.key {
+            Key::Char(c) => {
+                let name = match c {
+                    'a'..='z' => format!("Key{}", c.to_ascii_uppercase()),
+                    '0'..='9' => format!("Digit{c}"),
+                    _ => String::new(),
+                };
+                let code = KeyCode::from_w3c(&name).unwrap_or(KeyCode::Unidentified);
+                (code, Some(c))
+            }
+            Key::Code(code) => (code, None),
+        };
+        KeyEvent {
+            unshifted,
+            ..KeyEvent::press(code, self.mods)
+        }
+    }
+
     /// The key as plain data: the character it types, or its W3C code name for named keys
     /// (`"ArrowLeft"`, `"F11"`). For building native menu key equivalents.
     pub fn key_name(&self) -> String {
@@ -776,7 +803,7 @@ fn is_function_key(code: KeyCode) -> bool {
         .is_some_and(|n| n.parse::<u8>().is_ok())
 }
 
-fn is_modifier(code: KeyCode) -> bool {
+pub(crate) fn is_modifier(code: KeyCode) -> bool {
     matches!(
         code,
         KeyCode::ShiftLeft
@@ -806,6 +833,139 @@ fn latin_fallback(code: KeyCode) -> Option<char> {
     }
 }
 
+/// One key of a [`KeySequence`]: a chord, or the `prefix` symbol, which stands for the chord
+/// of the `[keys] prefix` setting at the time of the key press.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SequenceKey {
+    Prefix,
+    Chord(KeyChord),
+}
+
+impl SequenceKey {
+    /// The chord of this key: the prefix chord for [`SequenceKey::Prefix`], `None` while
+    /// the prefix is off.
+    pub fn chord(self, prefix: Option<KeyChord>) -> Option<KeyChord> {
+        match self {
+            SequenceKey::Prefix => prefix,
+            SequenceKey::Chord(chord) => Some(chord),
+        }
+    }
+
+    /// As [`KeyChord::label`]; the symbol shows the prefix chord, or "Prefix" while the
+    /// prefix is off.
+    pub fn label(self, platform: Platform, prefix: Option<KeyChord>) -> String {
+        match self.chord(prefix) {
+            Some(chord) => chord.label(platform),
+            None => "Prefix".to_owned(),
+        }
+    }
+}
+
+impl FromStr for SequenceKey {
+    type Err = ParseChordError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s.trim().eq_ignore_ascii_case("prefix") {
+            return Ok(SequenceKey::Prefix);
+        }
+        s.parse().map(SequenceKey::Chord)
+    }
+}
+
+impl fmt::Display for SequenceKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SequenceKey::Prefix => f.write_str("prefix"),
+            SequenceKey::Chord(chord) => chord.fmt(f),
+        }
+    }
+}
+
+/// A shortcut of two keys, one after the other (ADR 0029): `"ctrl+f a"`, or with the prefix
+/// symbol `"prefix+a"` (the same as `"<prefix> a"`) and `"prefix+prefix"`. A sequence keeps
+/// the symbol, so a change of the prefix setting moves all the sequences that use it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct KeySequence {
+    pub first: SequenceKey,
+    pub second: SequenceKey,
+}
+
+impl KeySequence {
+    /// The two chords of the sequence; `None` when it uses the prefix and the prefix is off.
+    pub fn chords(&self, prefix: Option<KeyChord>) -> Option<(KeyChord, KeyChord)> {
+        Some((self.first.chord(prefix)?, self.second.chord(prefix)?))
+    }
+
+    /// The two keys as the platform writes them, with a space between: `Ctrl+F A`.
+    pub fn label(&self, platform: Platform, prefix: Option<KeyChord>) -> String {
+        format!(
+            "{} {}",
+            self.first.label(platform, prefix),
+            self.second.label(platform, prefix)
+        )
+    }
+}
+
+impl FromStr for KeySequence {
+    type Err = ParseChordError;
+
+    /// `ctrl+f a`, `prefix+a`, `prefix+shift+n`, `prefix+prefix`.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let err = || ParseChordError(s.to_owned());
+        let text = s.trim();
+        let (first, second) = match text.get(..7) {
+            Some(start) if start.eq_ignore_ascii_case("prefix+") => ("prefix", &text[7..]),
+            _ => {
+                let mut parts = text.split_whitespace();
+                match (parts.next(), parts.next(), parts.next()) {
+                    (Some(first), Some(second), None) => (first, second),
+                    _ => return Err(err()),
+                }
+            }
+        };
+        Ok(KeySequence {
+            first: first.parse().map_err(|_| err())?,
+            second: second.parse().map_err(|_| err())?,
+        })
+    }
+}
+
+impl fmt::Display for KeySequence {
+    /// The config-file spelling: `prefix+a`, `prefix+prefix` or `ctrl+f a`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.first {
+            SequenceKey::Prefix => write!(f, "prefix+{}", self.second),
+            SequenceKey::Chord(_) => write!(f, "{} {}", self.first, self.second),
+        }
+    }
+}
+
+/// A key of the `[keybindings]` table: one chord, or a sequence of two keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Shortcut {
+    Chord(KeyChord),
+    Sequence(KeySequence),
+}
+
+impl FromStr for Shortcut {
+    type Err = ParseChordError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        s.parse()
+            .map(Shortcut::Chord)
+            .or_else(|_| s.parse().map(Shortcut::Sequence))
+    }
+}
+
+impl fmt::Display for Shortcut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Shortcut::Chord(chord) => chord.fmt(f),
+            Shortcut::Sequence(sequence) => sequence.fmt(f),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Platform {
     MacOs,
@@ -825,22 +985,35 @@ impl Platform {
     }
 }
 
-/// Shortcut table: platform defaults plus config overrides.
+/// Shortcut table: platform defaults plus config overrides. It has chords, which run their
+/// action at once, and key sequences of two keys (ADR 0029). A chord that starts a sequence
+/// is never a chord binding at the same time: [`crate::Config::keybindings`] keeps them
+/// apart.
 #[derive(Clone, Debug, Default)]
 pub struct KeyBindings {
     map: HashMap<KeyChord, Action>,
     /// Bindings in definition order, for stable menu shortcuts.
     order: Vec<KeyChord>,
+    /// The key sequences in definition order, as `order`.
+    sequences: Vec<(KeySequence, Action)>,
+    /// The chord of the `prefix` symbol; `None` turns off the sequences that use it.
+    prefix: Option<KeyChord>,
 }
 
 impl KeyBindings {
     /// The default shortcuts: Cmd-based on macOS (iTerm2 style), Ctrl+Shift-based elsewhere
-    /// so plain Ctrl combinations keep reaching the shell.
+    /// so plain Ctrl combinations keep reaching the shell. The default key sequences
+    /// ([`PREFIX_DEFAULTS`]) are the same on each platform; they have no prefix chord
+    /// until [`KeyBindings::set_prefix`].
     pub fn defaults(platform: Platform) -> Self {
         let mut bindings = Self::default();
         for (chord, action) in default_tables(platform).iter().copied().flatten() {
             let chord = chord.parse().expect("default shortcuts parse");
             bindings.bind(chord, *action);
+        }
+        for (sequence, action) in PREFIX_DEFAULTS {
+            let sequence = sequence.parse().expect("default key sequences parse");
+            bindings.bind_sequence(sequence, *action);
         }
         bindings
     }
@@ -855,22 +1028,40 @@ impl KeyBindings {
         }
     }
 
-    /// Apply `chord = "action"` pairs from the config, in order; returns the entries that
-    /// did not parse, as messages. A chord from the config comes before the defaults in
-    /// [`KeyBindings::chord_for`], and a later entry before an earlier one, so menus show
-    /// the shortcut that the user set last.
+    /// Bind (or with [`Action::Unbind`], unbind) a key sequence.
+    pub fn bind_sequence(&mut self, sequence: KeySequence, action: Action) {
+        let bound = self.sequences.iter_mut().find(|(s, _)| *s == sequence);
+        match (bound, action) {
+            (_, Action::Unbind) => self.sequences.retain(|(s, _)| *s != sequence),
+            (Some((_, old)), action) => *old = action,
+            (None, action) => self.sequences.push((sequence, action)),
+        }
+    }
+
+    /// Apply `shortcut = "action"` pairs from the config, in order; returns the entries that
+    /// did not parse, as messages. A shortcut is a chord or a key sequence. A shortcut from
+    /// the config comes before the defaults in [`KeyBindings::chord_for`] and
+    /// [`KeyBindings::sequences_for`], and a later entry before an earlier one, so menus
+    /// show the shortcut that the user set last.
     pub fn apply<'a>(
         &mut self,
         entries: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Vec<String> {
         let mut errors = Vec::new();
-        for (chord, action) in entries {
-            match (chord.parse::<KeyChord>(), action.parse::<Action>()) {
-                (Ok(chord), Ok(action)) => {
+        for (shortcut, action) in entries {
+            match (shortcut.parse::<Shortcut>(), action.parse::<Action>()) {
+                (Ok(Shortcut::Chord(chord)), Ok(action)) => {
                     self.bind(chord, action);
                     if action != Action::Unbind {
                         self.order.retain(|c| *c != chord);
                         self.order.insert(0, chord);
+                    }
+                }
+                (Ok(Shortcut::Sequence(sequence)), Ok(action)) => {
+                    self.bind_sequence(sequence, action);
+                    if action != Action::Unbind {
+                        self.sequences.retain(|(s, _)| *s != sequence);
+                        self.sequences.insert(0, (sequence, action));
                     }
                 }
                 (Err(e), _) => errors.push(e.to_string()),
@@ -880,11 +1071,19 @@ impl KeyBindings {
         errors
     }
 
-    /// The action for a key press or repeat, if bound.
-    pub fn lookup(&self, event: &KeyEvent) -> Option<Action> {
-        if event.action == KeyAction::Release || event.composing {
-            return None;
-        }
+    /// Set the chord of the `prefix` symbol; `None` turns off the sequences that use it.
+    pub fn set_prefix(&mut self, prefix: Option<KeyChord>) {
+        self.prefix = prefix;
+    }
+
+    /// The chord of the `prefix` symbol, if the prefix is on.
+    pub fn prefix(&self) -> Option<KeyChord> {
+        self.prefix
+    }
+
+    /// The chords that a key event can match, best first: the character it types, its
+    /// named key, the US letter of its key (for non-Latin layouts).
+    fn event_chords(event: &KeyEvent) -> impl Iterator<Item = KeyChord> {
         let mods = event.mods.binding_mods();
         let typed = event
             .unshifted
@@ -892,15 +1091,61 @@ impl KeyBindings {
             .map(|c| Key::Char(c.to_lowercase().next().unwrap_or(c)));
         let named = Some(Key::Code(event.code));
         let latin = latin_fallback(event.code).map(Key::Char);
+        let usable = event.action != KeyAction::Release && !event.composing;
         [typed, named, latin]
             .into_iter()
             .flatten()
-            .find_map(|key| self.map.get(&KeyChord { mods, key }).copied())
+            .filter(move |_| usable)
+            .map(move |key| KeyChord { mods, key })
+    }
+
+    /// The action for a key press or repeat, if bound.
+    pub fn lookup(&self, event: &KeyEvent) -> Option<Action> {
+        Self::event_chords(event).find_map(|chord| self.map.get(&chord).copied())
+    }
+
+    /// The chord of a key press that starts a key sequence in effect, if it starts one.
+    pub fn lookup_sequence_start(&self, event: &KeyEvent) -> Option<KeyChord> {
+        Self::event_chords(event).find(|chord| self.starts_sequence(chord))
+    }
+
+    /// The action of the key sequence that starts with `first` and ends with the key of
+    /// `event`, if there is one.
+    pub fn lookup_sequence_end(&self, first: KeyChord, event: &KeyEvent) -> Option<Action> {
+        Self::event_chords(event).find_map(|second| {
+            self.active_sequences()
+                .find(|(chords, _)| *chords == (first, second))
+                .map(|(_, action)| action)
+        })
+    }
+
+    /// The key sequences in effect as chords, with their actions.
+    fn active_sequences(&self) -> impl Iterator<Item = ((KeyChord, KeyChord), Action)> + '_ {
+        self.sequences
+            .iter()
+            .filter_map(|(sequence, action)| Some((sequence.chords(self.prefix)?, *action)))
+    }
+
+    /// Whether `chord` starts a key sequence in effect. The prefix always does, also when
+    /// no sequence of the prefix has an action.
+    pub fn starts_sequence(&self, chord: &KeyChord) -> bool {
+        self.prefix == Some(*chord)
+            || self
+                .active_sequences()
+                .any(|((first, _), _)| first == *chord)
     }
 
     /// The action bound to `chord`, if any.
     pub fn action_for(&self, chord: &KeyChord) -> Option<Action> {
         self.map.get(chord).copied()
+    }
+
+    /// The action bound to `sequence`, if any; also while it is off with the prefix.
+    pub fn sequence_action(&self, sequence: &KeySequence) -> Option<Action> {
+        self.sequences
+            .iter()
+            .find(|(s, _)| s == sequence)
+            .map(|(_, action)| *action)
     }
 
     /// Every chord bound to `action`, in definition order.
@@ -920,8 +1165,36 @@ impl KeyBindings {
             .find(|chord| self.map.get(chord) == Some(&action))
     }
 
+    /// Every key sequence bound to `action`, in definition order; also the sequences that
+    /// are off with the prefix.
+    pub fn sequences_for(&self, action: Action) -> Vec<KeySequence> {
+        self.sequences
+            .iter()
+            .filter(|(_, a)| *a == action)
+            .map(|(sequence, _)| *sequence)
+            .collect()
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = (KeyChord, Action)> + '_ {
         self.order.iter().map(|chord| (*chord, self.map[chord]))
+    }
+
+    /// The key sequences with their actions, in definition order.
+    pub fn sequences(&self) -> impl Iterator<Item = (KeySequence, Action)> + '_ {
+        self.sequences.iter().copied()
+    }
+
+    /// Unbind each chord that starts a key sequence in effect: such a chord waits for the
+    /// second key and never runs an action alone.
+    pub(crate) fn unbind_sequence_starts(&mut self) {
+        let starts: Vec<KeyChord> = self
+            .active_sequences()
+            .map(|((first, _), _)| first)
+            .chain(self.prefix)
+            .collect();
+        for chord in starts {
+            self.bind(chord, Action::Unbind);
+        }
     }
 }
 
@@ -934,6 +1207,10 @@ fn default_tables(platform: Platform) -> &'static [&'static [(&'static str, Acti
         Platform::Linux => &[LINUX_DEFAULTS, PC_DEFAULTS],
     }
 }
+
+/// The default key sequences, the same on each platform. They use the `prefix` symbol, so
+/// they apply only while `[keys] prefix` has a chord ([`crate::config::DEFAULT_PREFIX`]).
+pub const PREFIX_DEFAULTS: &[(&str, Action)] = &[];
 
 const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+n", Action::NewWindow),
@@ -1582,5 +1859,125 @@ mod tests {
         );
         let ctrl_shift_t = KeyEvent::text(KeyCode::KeyT, Mods::CTRL | Mods::SHIFT, "t");
         assert_eq!(bindings.lookup(&ctrl_shift_t), None);
+    }
+
+    #[test]
+    fn parses_key_sequences() {
+        let sequence = |text: &str| text.parse::<KeySequence>();
+        let chord = |text: &str| SequenceKey::Chord(text.parse().unwrap());
+        assert_eq!(
+            sequence("ctrl+f a"),
+            Ok(KeySequence {
+                first: chord("ctrl+f"),
+                second: chord("a"),
+            })
+        );
+        let prefix_shift_n = sequence("Prefix+Shift+N").unwrap();
+        assert_eq!(prefix_shift_n.first, SequenceKey::Prefix);
+        assert_eq!(prefix_shift_n.second, chord("shift+n"));
+        assert_eq!(prefix_shift_n.to_string(), "prefix+shift+n");
+        let twice = sequence("prefix+prefix").unwrap();
+        assert_eq!(twice.second, SequenceKey::Prefix);
+        assert_eq!(sequence("prefix a"), sequence("prefix+a"), "the same keys");
+        for text in ["ctrl+f a", "prefix+a", "prefix+prefix", "ctrl+g prefix"] {
+            assert_eq!(sequence(text).unwrap().to_string(), text);
+        }
+        for bad in ["a", "a b c", "prefix", "prefix+", "ctrl+f hyper+a", ""] {
+            assert!(sequence(bad).is_err(), "{bad}");
+        }
+        // A key of `[keybindings]` is a chord when it can be one.
+        assert!(matches!("ctrl+f".parse(), Ok(Shortcut::Chord(_))));
+        assert!(matches!("prefix+f".parse(), Ok(Shortcut::Sequence(_))));
+        assert!(matches!("ctrl+f f".parse(), Ok(Shortcut::Sequence(_))));
+        assert!("ctrl+f+".parse::<Shortcut>().is_err());
+    }
+
+    #[test]
+    fn labels_key_sequences_with_the_prefix_in_effect() {
+        let sequence: KeySequence = "prefix+shift+n".parse().unwrap();
+        let ctrl_f = "ctrl+f".parse().ok();
+        assert_eq!(sequence.label(Platform::Linux, ctrl_f), "Ctrl+F Shift+N");
+        assert_eq!(
+            sequence.label(Platform::MacOs, ctrl_f),
+            "\u{2303}F \u{21e7}N"
+        );
+        assert_eq!(sequence.label(Platform::Linux, None), "Prefix Shift+N");
+        assert_eq!(sequence.chords(None), None, "off without a prefix");
+    }
+
+    #[test]
+    fn a_sequence_of_the_prefix_follows_the_prefix_chord() {
+        let mut bindings = KeyBindings::default();
+        assert!(bindings.apply([("prefix+n", "new_tab")]).is_empty());
+        let ctrl_f = KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f");
+        let ctrl_b = KeyEvent::text(KeyCode::KeyB, Mods::CTRL, "b");
+        let n = KeyEvent::text(KeyCode::KeyN, Mods::empty(), "n");
+        assert_eq!(bindings.lookup_sequence_start(&ctrl_f), None, "no prefix");
+        let chord = |text: &str| text.parse::<KeyChord>().unwrap();
+        bindings.set_prefix(Some(chord("ctrl+f")));
+        assert_eq!(
+            bindings.lookup_sequence_start(&ctrl_f),
+            Some(chord("ctrl+f"))
+        );
+        assert_eq!(
+            bindings.lookup_sequence_end(chord("ctrl+f"), &n),
+            Some(Action::NewTab)
+        );
+        bindings.set_prefix(Some(chord("ctrl+b")));
+        assert_eq!(bindings.lookup_sequence_start(&ctrl_f), None);
+        assert_eq!(
+            bindings.lookup_sequence_start(&ctrl_b),
+            Some(chord("ctrl+b"))
+        );
+        assert_eq!(
+            bindings.lookup_sequence_end(chord("ctrl+b"), &n),
+            Some(Action::NewTab)
+        );
+        // The release and the composing key of an input method start nothing.
+        let release = KeyEvent {
+            action: KeyAction::Release,
+            ..ctrl_b.clone()
+        };
+        assert_eq!(bindings.lookup_sequence_start(&release), None);
+        // The prefix starts a sequence also with no sequence of its own.
+        let mut bare = KeyBindings::default();
+        bare.set_prefix(Some(chord("ctrl+f")));
+        assert!(bare.starts_sequence(&chord("ctrl+f")));
+        // A later entry comes first, and `unbind` removes a sequence.
+        assert!(bindings.apply([("ctrl+g a", "copy")]).is_empty());
+        assert!(bindings.apply([("ctrl+g b", "copy")]).is_empty());
+        let sequences: Vec<String> = bindings
+            .sequences_for(Action::Copy)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(sequences, ["ctrl+g b", "ctrl+g a"]);
+        assert!(bindings.apply([("ctrl+g b", "unbind")]).is_empty());
+        assert_eq!(bindings.sequences_for(Action::Copy).len(), 1);
+    }
+
+    #[test]
+    fn a_chord_makes_the_key_of_a_us_layout() {
+        let event = "ctrl+f".parse::<KeyChord>().unwrap().key_event();
+        assert_eq!(event.code, KeyCode::KeyF);
+        assert_eq!(event.mods, Mods::CTRL);
+        assert_eq!(event.unshifted, Some('f'));
+        let event = "alt+3".parse::<KeyChord>().unwrap().key_event();
+        assert_eq!(event.code, KeyCode::Digit3);
+        let event = "ctrl+grave".parse::<KeyChord>().unwrap().key_event();
+        assert_eq!(
+            (event.code, event.unshifted),
+            (KeyCode::Unidentified, Some('`'))
+        );
+        let event = "f5".parse::<KeyChord>().unwrap().key_event();
+        assert_eq!((event.code, event.unshifted), (KeyCode::F5, None));
+    }
+
+    #[test]
+    fn the_default_key_sequences_parse_and_use_the_prefix() {
+        for (text, _) in PREFIX_DEFAULTS {
+            let sequence: KeySequence = text.parse().unwrap();
+            assert_eq!(sequence.first, SequenceKey::Prefix, "{text}");
+        }
     }
 }

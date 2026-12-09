@@ -737,6 +737,22 @@ ghost views for the in-flight tab.
   `[keybindings]` overrides. Key repeats of a held shortcut go to the core as `Repeat`, and
   the core performs the action again only when it is one that repeats
   ([core-api.md](core-api.md#held-shortcuts)).
+- **Key sequences** ([core-api.md](core-api.md#key-sequences), ADR 0029). The terminal and
+  the window-level controller send a key to the core before the input method when
+  `Workspace::key_is_bound` says so: a shortcut, the first key of a sequence, and every key
+  while a sequence waits. So the second key of a sequence never goes to the input method.
+  `TerminalWidget::commit_text` calls `end_key_sequence` first. On `PrefixPending` the window
+  shows the first key ("Ctrl+F …", an `osd` label at the top right of
+  `KukkaWindow::popup_layer`, so also without the top row) and announces it to screen
+  readers. The Keyboard Shortcuts page has the group "Key Sequences" with the row of
+  `keys.prefix` (the same recorder as the hotkey, but it writes `keys.prefix`; Backspace
+  turns the prefix off). The add dialog of an action has the check button "Key sequence":
+  then it records a first key (it must not type text), and then any second key, also
+  Escape or Backspace; the Cancel button cancels. A first key that is the prefix is written
+  as `prefix+`. The dialog names the conflicts (`chord_use`, `sequence_owner`) and the GNOME
+  shortcuts on the two keys. A row shows its key sequences after its chords, with a remove
+  button; a sequence of the prefix is dim while the prefix is off. Menus show only chords.
+  Debug step `key-sequence`; preset `key-sequences` (COMPOSITOR=x11).
 - **Broadcast chooser.** Holding the broadcast shortcut (Ctrl+Shift+I) makes the core emit
   `AppUi::BroadcastChooser(pane)`: the terminal shows `broadcast_choices(pane)` as a
   `GtkPopoverMenu` at the text cursor (`menus::broadcast_chooser`). Each row is a stateful

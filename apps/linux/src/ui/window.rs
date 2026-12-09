@@ -43,8 +43,10 @@ mod imp {
         pub pinned: OnceCell<PinnedSplit>,
         pub overview: OnceCell<adw::TabOverview>,
         pub toasts: OnceCell<adw::ToastOverlay>,
-        /// Over the panes, under the toasts: the Insert Path list (`insert_path.rs`).
+        /// Over the panes, under the toasts: the Insert Path list (`insert_path.rs`) and the
+        /// indicator of a key sequence that waits for its second key.
         pub popup_layer: OnceCell<gtk::Overlay>,
+        pub prefix_indicator: OnceCell<gtk::Label>,
         pub top_row: OnceCell<TopRow>,
         pub menu_bar: OnceCell<MenuBar>,
         pub banner: OnceCell<Rc<ConfigBanner>>,
@@ -425,6 +427,33 @@ impl KukkaWindow {
     /// The layer over the panes that shows the Insert Path list.
     pub fn popup_layer(&self) -> &gtk::Overlay {
         self.imp().popup_layer.get().expect("built")
+    }
+
+    /// The text of the indicator of a waiting key sequence, when it shows (debug steps).
+    pub fn debug_key_sequence(&self) -> Option<String> {
+        let indicator = self.imp().prefix_indicator.get()?;
+        indicator
+            .is_visible()
+            .then(|| indicator.label().to_string())
+    }
+
+    /// Shows that a key sequence waits for its second key (`Ctrl+F`, the first key), or
+    /// hides that (`None`). Screen readers get it as an announcement.
+    pub fn show_key_sequence(&self, first: Option<&str>) {
+        let Some(indicator) = self.imp().prefix_indicator.get() else {
+            return;
+        };
+        match first {
+            Some(first) => {
+                indicator.set_label(&format!("{first} \u{2026}"));
+                indicator.set_visible(true);
+                indicator.announce(
+                    &format!("{first}: press the second key, or Escape to cancel"),
+                    gtk::AccessibleAnnouncementPriority::Medium,
+                );
+            }
+            None => indicator.set_visible(false),
+        }
     }
 
     fn pinned_split(&self) -> &PinnedSplit {
@@ -953,6 +982,18 @@ impl KukkaWindow {
         self.watch_tab_swipes(&pinned);
         let popup_layer = gtk::Overlay::builder().child(&pinned).build();
         popup_layer.connect_get_child_position(insert_path::position);
+        // In the terminal area, so it shows also without the top row (one tab, hotkey window).
+        let prefix_indicator = gtk::Label::builder()
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::Start)
+            .margin_top(8)
+            .margin_end(8)
+            .can_target(false)
+            .visible(false)
+            .css_classes(["osd", "kukka-prefix-indicator"])
+            .build();
+        popup_layer.add_overlay(&prefix_indicator);
+        imp.prefix_indicator.set(prefix_indicator).expect("once");
         toasts.set_child(Some(&popup_layer));
 
         let toolbar = adw::ToolbarView::builder()
@@ -1105,7 +1146,7 @@ impl KukkaWindow {
                     return glib::Propagation::Proceed;
                 };
                 let key = keys::key_event(&event, KeyAction::Press);
-                if with_ws(|ws| ws.lookup_key(&key)).is_some()
+                if with_ws(|ws| ws.key_is_bound(&key))
                     && with_ws(|ws| ws.key(pane, &key)).unwrap_or(false)
                 {
                     glib::Propagation::Stop

@@ -33,7 +33,7 @@ use kukka_vt::{
 };
 use parking_lot::Mutex;
 
-use crate::action::{Action, Direction, KeyBindings, KeyChord, Platform};
+use crate::action::{Action, Direction, KeyBindings, KeyChord, KeySequence, Platform};
 use crate::config::{
     Appearance, AutoProfiles, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigProblem,
     ConfigValue, ConfigWatcher, EntryKind, NewTabSplit, PaneContext, PaneTitleBars, ProblemFix,
@@ -154,6 +154,13 @@ pub enum WorkspaceEvent {
     /// [`Workspace::update_notice`] in each terminal window, the hotkey window too. It comes
     /// again when one more build is installed. Never on Windows.
     UpdateInstalled,
+    /// A key sequence (the prefix, or another first key of a sequence) waits for its second
+    /// key in `pane` (`pending`), or the wait ended: show or hide the indicator of the
+    /// window of `pane`. [`Workspace::prefix_pending`] says the same.
+    PrefixPending {
+        pane: PaneId,
+        pending: bool,
+    },
 }
 
 /// Names a desktop notification of a pane ([`Workspace::register_notification`]). Ids
@@ -298,11 +305,26 @@ pub struct ActionInfo {
     pub title: String,
     /// Bound shortcuts; render with [`KeyChord::label`] and [`KeyChord::key_name`].
     pub shortcuts: Vec<KeyChord>,
+    /// Bound key sequences in effect; render with [`KeySequence::label`] and the prefix of
+    /// [`Workspace::keybindings`]. A menu shows them as text, or not at all, when the action
+    /// has no chord: a native menu key can be one chord only.
+    pub sequences: Vec<KeySequence>,
     pub enabled: bool,
     /// Why `enabled` is false; `None` when it is true.
     pub unavailable: Option<Unavailable>,
     /// For toggles (zoom) and radio items (the selected tab).
     pub checked: bool,
+}
+
+/// What a chord does now ([`Workspace::chord_use`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChordUse {
+    /// It is the shortcut of this action.
+    Action(Action),
+    /// It is the prefix key (`[keys] prefix`).
+    Prefix,
+    /// It starts a key sequence that is not of the prefix.
+    SequenceStart,
 }
 
 /// Why an action cannot run now. `to_string` tells the user what it needs, for example
@@ -346,6 +368,8 @@ pub enum Unavailable {
     /// Relaunch to Update: no newer build of kukka is installed.
     NoNewerBuild,
     /// The pane has no terminal, or the action never runs (`unbind`).
+    /// Send Prefix Key: `[keys] prefix` is empty, or a shortcut has its key.
+    NoPrefix,
     NotNow,
 }
 
@@ -376,6 +400,7 @@ impl fmt::Display for Unavailable {
             Self::RemoteFolder => "Needs a shell on this machine",
             Self::NothingToUndo => "Nothing recently closed",
             Self::NoNewerBuild => "Needs a newer installed build",
+            Self::NoPrefix => "Needs a prefix key",
             Self::NotNow => "Not available now",
         };
         f.write_str(text)
@@ -471,6 +496,13 @@ pub enum WindowState {
     Fullscreen,
 }
 
+/// A key sequence that waits for its second key: in `pane`, after the chord `first`.
+#[derive(Clone, Copy, Debug)]
+struct PendingSequence {
+    pane: PaneId,
+    first: KeyChord,
+}
+
 /// How far one `resize_pane` step moves a divider, as a share of the split.
 const RESIZE_STEP: f32 = 0.05;
 const FONT_SIZE_RANGE: (f32, f32) = (6.0, 72.0);
@@ -490,6 +522,14 @@ pub struct Workspace {
     panes: HashMap<PaneId, Pane>,
     /// Keys whose press ran a shortcut; their releases are swallowed too.
     consumed_keys: HashSet<KeyCode>,
+    /// The key sequence that waits for its second key (ADR 0029).
+    pending_sequence: Option<PendingSequence>,
+    /// The second key of the last key sequence while it is held, and the action of the
+    /// sequence: a repeat of the key runs the action again when it repeats, and never goes
+    /// to the program.
+    held_sequence: Option<(KeyCode, Action)>,
+    /// The last press of the prefix key, for `send_prefix`.
+    prefix_press: Option<(KeyChord, KeyEvent)>,
     /// The pane with an underlined link.
     hovered: Option<PaneId>,
     events: Vec<WorkspaceEvent>,
@@ -589,6 +629,9 @@ impl Workspace {
             closed_window: None,
             panes: HashMap::new(),
             consumed_keys: HashSet::new(),
+            pending_sequence: None,
+            held_sequence: None,
+            prefix_press: None,
             hovered: None,
             events: Vec::new(),
             notifier,
@@ -881,8 +924,56 @@ impl Workspace {
     }
 
     /// The action that has `chord` now, if any: a shortcut editor shows it as a conflict.
+    /// [`Workspace::chord_use`] also knows the prefix and the first keys of key sequences.
     pub fn shortcut_owner(&self, chord: &KeyChord) -> Option<Action> {
         self.bindings.action_for(chord)
+    }
+
+    /// What `chord` does now, if anything: a shortcut editor shows it as a conflict. A
+    /// shortcut on the prefix turns the prefix off; a shortcut on the first key of a key
+    /// sequence turns the sequence off (ADR 0029).
+    pub fn chord_use(&self, chord: &KeyChord) -> Option<ChordUse> {
+        if self.bindings.prefix() == Some(*chord) {
+            Some(ChordUse::Prefix)
+        } else if self.bindings.starts_sequence(chord) {
+            Some(ChordUse::SequenceStart)
+        } else {
+            self.bindings.action_for(chord).map(ChordUse::Action)
+        }
+    }
+
+    /// The action that has key sequence `sequence` now, also when the action has it in
+    /// another spelling (`ctrl+f a` is `prefix+a` while the prefix is `ctrl+f`).
+    pub fn sequence_owner(&self, sequence: &KeySequence) -> Option<Action> {
+        let prefix = self.bindings.prefix();
+        let wanted = sequence.chords(prefix);
+        self.bindings
+            .sequences()
+            .find(|(s, _)| s == sequence || (wanted.is_some() && s.chords(prefix) == wanted))
+            .map(|(_, action)| action)
+    }
+
+    /// Give `action` one more key sequence, `sequence`, and apply it like
+    /// [`Workspace::set_config`]. A first key that is the prefix chord is written as the
+    /// `prefix` symbol. See [`shortcuts::add_sequence_edits`].
+    pub fn add_sequence(
+        &mut self,
+        action: Action,
+        sequence: KeySequence,
+    ) -> std::result::Result<(), ConfigError> {
+        let edits = shortcuts::add_sequence_edits(&self.config, self.platform, action, sequence);
+        self.write_keybindings(&edits)
+    }
+
+    /// Take key sequence `sequence` away from `action`. See
+    /// [`shortcuts::remove_sequence_edits`].
+    pub fn remove_sequence(
+        &mut self,
+        action: Action,
+        sequence: KeySequence,
+    ) -> std::result::Result<(), ConfigError> {
+        let edits = shortcuts::remove_sequence_edits(&self.config, self.platform, action, sequence);
+        self.write_keybindings(&edits)
     }
 
     /// Replace the shortcut that `action` shows (the first of its chords) with `chord`
@@ -1532,6 +1623,13 @@ impl Workspace {
     /// Tell the workspace whether a window has keyboard focus (forwarded to its focused
     /// pane, which reports it to programs and draws a hollow cursor when unfocused).
     pub fn set_window_focused(&mut self, window: WindowId, focused: bool) {
+        if !focused
+            && self
+                .pending_sequence
+                .is_some_and(|pending| self.window_of(pending.pane) == Some(window))
+        {
+            self.end_key_sequence();
+        }
         let last = self.focus_count;
         let Some(w) = self.window_mut(window) else {
             return;
@@ -1804,6 +1902,14 @@ impl Workspace {
         if event.action != KeyAction::Repeat {
             return false;
         }
+        if self.pending_sequence.is_some() {
+            return true;
+        }
+        if let Some((code, action)) = self.held_sequence
+            && code == event.code
+        {
+            return !action.repeats();
+        }
         match self.lookup_key(event) {
             Some(action) if !action.repeats() => {
                 if action == Action::BroadcastToggle {
@@ -1821,9 +1927,18 @@ impl Workspace {
     pub fn key(&mut self, pane: PaneId, event: &KeyEvent) -> Result<bool> {
         if event.action == KeyAction::Release {
             self.broadcast_released();
+            if self
+                .held_sequence
+                .is_some_and(|(code, _)| code == event.code)
+            {
+                self.held_sequence = None;
+            }
             if self.consumed_keys.remove(&event.code) {
                 return Ok(true);
             }
+        }
+        if self.sequence_key(pane, event)? {
+            return Ok(true);
         }
         if self.key_held(pane, event) {
             self.consumed_keys.insert(event.code);
@@ -1868,9 +1983,136 @@ impl Workspace {
         Ok(used)
     }
 
+    /// The key sequences in a key event (ADR 0029): the press of a chord that starts a
+    /// sequence makes the sequence wait, and the next key press ends it and runs the action
+    /// of the sequence, if the two keys have one. While a sequence waits, modifier keys and
+    /// repeats change nothing, and text without a key (an input method) ends the wait and
+    /// goes to the program. Returns whether the event was used here.
+    fn sequence_key(&mut self, pane: PaneId, event: &KeyEvent) -> Result<bool> {
+        if event.action == KeyAction::Repeat
+            && let Some((code, action)) = self.held_sequence
+            && code == event.code
+        {
+            if action.repeats() {
+                self.perform(action, pane)?;
+            }
+            return Ok(true);
+        }
+        let Some(pending) = self.pending_sequence else {
+            let Some(first) = self
+                .bindings
+                .lookup_sequence_start(event)
+                .filter(|_| event.action == KeyAction::Press)
+            else {
+                return Ok(false);
+            };
+            self.consumed_keys.insert(event.code);
+            if self.bindings.prefix() == Some(first) {
+                self.prefix_press = Some((first, event.clone()));
+            }
+            self.held_sequence = None;
+            self.pending_sequence = Some(PendingSequence { pane, first });
+            self.push(WorkspaceEvent::PrefixPending {
+                pane,
+                pending: true,
+            });
+            return Ok(true);
+        };
+        if pending.pane != pane {
+            self.end_key_sequence();
+            return Ok(false);
+        }
+        if crate::action::is_modifier(event.code) || event.action == KeyAction::Repeat {
+            return Ok(true);
+        }
+        if event.action == KeyAction::Release {
+            return Ok(false);
+        }
+        self.end_key_sequence();
+        if event.code == KeyCode::Unidentified && event.text.is_some() {
+            return Ok(false);
+        }
+        self.consumed_keys.insert(event.code);
+        if let Some(action) = self.bindings.lookup_sequence_end(pending.first, event) {
+            self.held_sequence = Some((event.code, action));
+            self.perform(action, pane)?;
+        }
+        Ok(true)
+    }
+
+    /// Whether a key sequence waits for its second key (ADR 0029): the prefix, or another
+    /// first key of a sequence. The next key press goes to the sequence, so a frontend
+    /// sends it to [`Workspace::key`] past its input method. The window of the pane shows
+    /// an indicator ([`WorkspaceEvent::PrefixPending`]).
+    pub fn prefix_pending(&self) -> bool {
+        self.pending_sequence.is_some()
+    }
+
+    /// The first key of the waiting key sequence, as the platform writes it (`Ctrl+F`),
+    /// for the indicator; `None` when no sequence waits.
+    pub fn pending_sequence_label(&self) -> Option<String> {
+        self.pending_sequence
+            .map(|pending| pending.first.label(self.platform))
+    }
+
+    /// End the wait of a key sequence with no action, if one waits. The core does it at a
+    /// mouse press, a paste, a change of the focused pane, a window that loses the focus, a
+    /// config reload and an action from a menu, the palette or a script; a frontend calls it
+    /// when it sends text to a pane past [`Workspace::key`] (an input method).
+    pub fn end_key_sequence(&mut self) {
+        if let Some(pending) = self.pending_sequence.take() {
+            self.push(WorkspaceEvent::PrefixPending {
+                pane: pending.pane,
+                pending: false,
+            });
+        }
+    }
+
+    /// Whether a key press goes to the core before an input method: it has a shortcut, it
+    /// starts a key sequence, a key sequence waits for it, or it repeats the held second key
+    /// of a sequence.
+    pub fn key_is_bound(&self, event: &KeyEvent) -> bool {
+        self.prefix_pending()
+            || self.lookup_key(event).is_some()
+            || self.bindings.lookup_sequence_start(event).is_some()
+            || self
+                .held_sequence
+                .is_some_and(|(code, _)| code == event.code && event.action == KeyAction::Repeat)
+    }
+
+    /// `send_prefix`: the key event of the last press of the prefix again, to `pane` and the
+    /// rest of its broadcast group, as typed input. Before the first press, an event made
+    /// from the prefix chord. Nothing without a prefix.
+    fn send_prefix(&mut self, pane: PaneId) -> Result<bool> {
+        let Some(prefix) = self.bindings.prefix() else {
+            return Ok(false);
+        };
+        let press = match &self.prefix_press {
+            Some((chord, event)) if *chord == prefix => event.clone(),
+            _ => prefix.key_event(),
+        };
+        let release = KeyEvent {
+            action: KeyAction::Release,
+            ..press.clone()
+        };
+        let Some(session) = self.session(pane) else {
+            return Ok(false);
+        };
+        session.key(&press)?;
+        session.key(&release)?;
+        for peer in self.broadcast_peers(pane) {
+            let _ = peer.key(&press);
+            let _ = peer.key(&release);
+        }
+        Ok(true)
+    }
+
     /// Handle a mouse event for `pane`: reporting, selection (with copy-on-select and the
     /// Linux primary selection) and wheel scrolling. A press also focuses the pane.
     pub fn mouse(&mut self, pane: PaneId, event: &MouseEvent) -> Result<MouseOutcome> {
+        if event.action == MouseAction::Press {
+            self.end_key_sequence();
+        }
         let Some(session) = self.session(pane) else {
             return Ok(MouseOutcome::Ignored);
         };
@@ -1942,6 +2184,7 @@ impl Workspace {
     /// [`PasteOutcome::NeedsConfirmation`] and goes nowhere; ask, then call
     /// [`Workspace::paste_unchecked`].
     pub fn paste(&mut self, pane: PaneId, text: &str) -> Result<PasteOutcome> {
+        self.end_key_sequence();
         if !self.config.clipboard.confirm_paste {
             return self
                 .paste_unchecked(pane, text)
@@ -2001,6 +2244,7 @@ impl Workspace {
     /// asks first, nothing is typed and [`QuotedPaste::NeedsConfirmation`] has the quoted
     /// text. Empty text pastes nothing.
     pub fn paste_escaped(&mut self, pane: PaneId, text: &str) -> Result<QuotedPaste> {
+        self.end_key_sequence();
         let text = text
             .strip_suffix('\n')
             .map_or(text, |text| text.strip_suffix('\r').unwrap_or(text));
@@ -2027,6 +2271,7 @@ impl Workspace {
     }
 
     pub fn paste_unchecked(&mut self, pane: PaneId, text: &str) -> Result<()> {
+        self.end_key_sequence();
         let Some(session) = self.session(pane) else {
             return Ok(());
         };
@@ -2417,6 +2662,12 @@ impl Workspace {
             id: action.id(),
             title: self.action_title(action),
             shortcuts: self.bindings.chords_for(action),
+            sequences: self
+                .bindings
+                .sequences_for(action)
+                .into_iter()
+                .filter(|sequence| sequence.chords(self.bindings.prefix()).is_some())
+                .collect(),
             enabled: unavailable.is_none(),
             unavailable,
             checked,
@@ -2550,6 +2801,10 @@ impl Workspace {
                 false,
             ),
             Action::Unbind => (Some(Unavailable::NotNow), false),
+            Action::SendPrefix => (
+                need(self.bindings.prefix().is_some(), Unavailable::NoPrefix).or(has_session),
+                false,
+            ),
             _ => (has_session, false),
         }
     }
@@ -2576,6 +2831,8 @@ impl Workspace {
         target: PaneId,
         spawn: &SpawnOptions,
     ) -> Result<bool> {
+        // An action from a menu, the palette or a script ends the wait of a key sequence.
+        self.end_key_sequence();
         if action == Action::UndoClose {
             return Ok(self.undo_close());
         }
@@ -2622,6 +2879,7 @@ impl Workspace {
                 }
             }
             Action::UndoClose => unreachable!("handled before target lookup"),
+            Action::SendPrefix => return self.send_prefix(target),
             Action::FocusPane(dir) => {
                 return Ok(self.change_tab(target, |layout, tab| layout.focus_direction(tab, dir)));
             }
@@ -3078,6 +3336,12 @@ impl Workspace {
     /// it came into view: its desktop notifications go.
     fn sync_focus(&mut self, before: &[PaneId], windows: &[WindowId]) {
         let after = self.keyboard_focus(windows);
+        if self
+            .pending_sequence
+            .is_some_and(|pending| before.contains(&pending.pane) && !after.contains(&pending.pane))
+        {
+            self.end_key_sequence();
+        }
         for pane in before.iter().filter(|p| !after.contains(p)) {
             self.with_session(*pane, |s| s.focus(false));
         }
@@ -3415,6 +3679,7 @@ impl Workspace {
     }
 
     fn apply_config(&mut self, result: std::result::Result<Config, ConfigError>) {
+        self.end_key_sequence();
         match result {
             Ok(config) => {
                 let old = std::mem::replace(&mut self.config, config);
@@ -5050,6 +5315,42 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), corrected);
         assert_eq!(ws.config().window.columns, 100);
         assert!(ws.config_problems().is_empty());
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A shortcut on the prefix key wins; the fix of its problem writes `prefix = ""`.
+    #[test]
+    fn the_fix_of_a_shortcut_on_the_prefix_turns_the_prefix_off() {
+        let dir = std::env::temp_dir().join(format!("kukka-prefix-fix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let text = "[keys]\nprefix = \"ctrl+f\"\n\n[keybindings]\n\"ctrl+f\" = \"find\"\n";
+        std::fs::write(&path, text).unwrap();
+        let (mut ws, _) = Workspace::load(Some(path.clone()), Arc::new(|_| {}));
+        let ctrl_f: KeyChord = "ctrl+f".parse().unwrap();
+        assert_eq!(ws.chord_use(&ctrl_f), Some(ChordUse::Action(Action::Find)));
+        let problems = ws.config_problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        let fix = problems[0].fix.clone().unwrap();
+        assert_eq!(fix.label, "Turn the Prefix Off");
+
+        ws.fix_config_problem(&fix).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[keys]\nprefix = \"\"\n\n[keybindings]\n\"ctrl+f\" = \"find\"\n"
+        );
+        assert!(ws.config_problems().is_empty());
+        assert!(matches!(
+            ws.fix_config_problem(&fix),
+            Err(ConfigError::Changed)
+        ));
+        // A new prefix: the chord is the prefix again.
+        ws.set_config("keys.prefix", ConfigValue::Text("ctrl+b".into()))
+            .unwrap();
+        let ctrl_b: KeyChord = "ctrl+b".parse().unwrap();
+        assert_eq!(ws.chord_use(&ctrl_b), Some(ChordUse::Prefix));
         drop(ws);
         let _ = std::fs::remove_dir_all(&dir);
     }

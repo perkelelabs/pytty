@@ -60,7 +60,17 @@ pub struct ProblemFix {
     /// Settings that have no fault go too (a section, an item of a list): ask first with
     /// these words. `None` when only the faulty entry goes.
     pub confirm: Option<FixConfirmation>,
-    pub(crate) removal: Removal,
+    pub(crate) change: FixChange,
+}
+
+/// What a fix writes to the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum FixChange {
+    /// Remove an entry that kukka skips.
+    Remove(Removal),
+    /// Set `[keys] prefix` to `""`: a shortcut of `[keybindings]` has the prefix chord
+    /// ([`crate::Config::prefix_conflict`]).
+    TurnPrefixOff,
 }
 
 /// The question before a fix that removes settings that have no fault.
@@ -180,7 +190,25 @@ impl ProblemFix {
     /// the general setting applies); else it removes an entry that kukka does not use. A
     /// frontend that shows an icon in place of the label chooses it by this.
     pub fn resets(&self) -> bool {
-        matches!(self.removal.kind, RemovalKind::Option { .. })
+        matches!(
+            &self.change,
+            FixChange::Remove(Removal {
+                kind: RemovalKind::Option { .. },
+                ..
+            })
+        )
+    }
+
+    /// The fix of a prefix chord that a shortcut has: the prefix goes off, so the shortcut
+    /// and the prefix stop to conflict.
+    pub(crate) fn turn_prefix_off() -> Self {
+        Self {
+            label: "Turn the Prefix Off",
+            description: "Set `prefix = \"\"` in [keys]: the shortcut keeps the key, and the key sequences of the prefix stay off".to_owned(),
+            target: "`prefix = \"\"`".to_owned(),
+            confirm: None,
+            change: FixChange::TurnPrefixOff,
+        }
     }
 
     pub(crate) fn new(removal: Removal) -> Self {
@@ -224,7 +252,7 @@ impl ProblemFix {
             description,
             target,
             confirm: confirmation(&removal),
-            removal,
+            change: FixChange::Remove(removal),
         }
     }
 }

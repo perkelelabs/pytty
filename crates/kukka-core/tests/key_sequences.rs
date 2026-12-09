@@ -1,0 +1,410 @@
+//! Key sequences and the prefix key (ADR 0029) with real programs reading what is typed: the
+//! rules of a sequence that waits for its second key, and what reaches the program.
+
+mod common;
+
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use common::{script, without_pty};
+use kukka_core::{
+    Action, Config, Direction, KeyAction, KeyCode, KeyEvent, Mods, MouseAction, MouseButton,
+    MouseEvent, Notify, PaneId, Unavailable, WindowId, Workspace, WorkspaceEvent,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+struct Harness {
+    ws: Workspace,
+    woken: mpsc::Receiver<()>,
+}
+
+impl Harness {
+    /// The prefix `ctrl+f` with `prefix+n` (new tab), `prefix+shift+n` (split down),
+    /// `prefix+prefix` (new window), `prefix+plus` (bigger text, which repeats),
+    /// `prefix+s` (send the prefix) and the sequence `ctrl+g t` (new tab). Panes run `unix`
+    /// (or `windows`).
+    fn with(unix: &str, windows: &str) -> Self {
+        let mut config = Config::default();
+        config.terminal.command = script(unix, windows)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        config.keys.prefix = "ctrl+f".to_owned();
+        for (shortcut, action) in [
+            ("prefix+n", "new_tab"),
+            ("prefix+shift+n", "split:down"),
+            ("prefix+prefix", "new_window"),
+            ("prefix+plus", "increase_font_size"),
+            ("ctrl+g t", "new_tab"),
+            ("prefix+s", "send_prefix"),
+        ] {
+            config
+                .keybindings
+                .insert(shortcut.to_owned(), action.to_owned());
+        }
+        let (wake, woken) = mpsc::channel();
+        let (ws, problems) = Workspace::new(
+            config,
+            Arc::new(move |_: Notify| {
+                let _ = wake.send(());
+            }),
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        Self { ws, woken }
+    }
+
+    /// Panes read a line, so what is typed shows (the terminal echoes).
+    fn new() -> Self {
+        Self::with("read x", "set /p x=")
+    }
+
+    fn window(&mut self) -> (WindowId, PaneId) {
+        let window = self.ws.open_window(None).unwrap();
+        let pane = self.ws.focused_pane(window).unwrap();
+        (window, pane)
+    }
+
+    fn press(&mut self, pane: PaneId, code: KeyCode, mods: Mods, text: &str) -> bool {
+        let event = KeyEvent::text(code, mods, text);
+        self.ws.key(pane, &event).unwrap()
+    }
+
+    fn event(&mut self, pane: PaneId, event: KeyEvent) -> bool {
+        self.ws.key(pane, &event).unwrap()
+    }
+
+    fn prefix(&mut self, pane: PaneId) {
+        assert!(self.press(pane, KeyCode::KeyF, Mods::CTRL, "f"));
+        assert!(self.ws.prefix_pending());
+    }
+
+    fn tabs(&self, window: WindowId) -> usize {
+        self.ws.snapshot(window).unwrap().tabs.len()
+    }
+
+    /// Text without a key, as an input method commits it.
+    fn type_text(&mut self, pane: PaneId, text: &str) -> bool {
+        let event = KeyEvent::text(KeyCode::Unidentified, Mods::empty(), text);
+        self.ws.key(pane, &event).unwrap()
+    }
+
+    fn screen(&self, pane: PaneId) -> String {
+        self.ws.session(pane).unwrap().text(false).unwrap()
+    }
+
+    /// Wait until `pane` shows `text`.
+    fn wait_for(&mut self, pane: PaneId, text: &str) {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            self.ws.poll_events();
+            let mut frame = kukka_core::Frame::default();
+            self.ws
+                .session(pane)
+                .unwrap()
+                .fill_frame(&mut frame)
+                .unwrap();
+            let screen = self.screen(pane);
+            if screen.contains(text) {
+                return;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "no {text:?} on {screen:?}");
+            let _ = self.woken.recv_timeout(left);
+        }
+    }
+
+    /// The `PrefixPending` events since the last call, as `(pane, pending)`.
+    fn indicator(&mut self) -> Vec<(PaneId, bool)> {
+        self.ws
+            .poll_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                WorkspaceEvent::PrefixPending { pane, pending } => Some((pane, pending)),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+fn release(event: KeyEvent) -> KeyEvent {
+    KeyEvent {
+        action: KeyAction::Release,
+        ..event
+    }
+}
+
+fn repeat(event: KeyEvent) -> KeyEvent {
+    KeyEvent {
+        action: KeyAction::Repeat,
+        ..event
+    }
+}
+
+#[test]
+fn a_prefix_waits_for_one_key_and_shows_an_indicator() {
+    let mut h = Harness::new();
+    let (window, pane) = h.window();
+    h.indicator();
+    assert!(!h.ws.prefix_pending());
+
+    h.prefix(pane);
+    assert_eq!(h.indicator(), [(pane, true)]);
+    assert_eq!(h.ws.pending_sequence_label().as_deref(), Some("Ctrl+F"));
+    // The release of the prefix does not end the wait, and does not reach the program.
+    assert!(h.event(
+        pane,
+        release(KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f"))
+    ));
+    assert!(h.ws.prefix_pending());
+    assert!(h.press(pane, KeyCode::KeyN, Mods::empty(), "n"));
+    assert!(!h.ws.prefix_pending());
+    assert_eq!(h.indicator(), [(pane, false)]);
+    assert_eq!(h.tabs(window), 2);
+    // No timeout: the wait ends only with a key or another event.
+    let pane = h.ws.focused_pane(window).unwrap();
+    h.prefix(pane);
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(h.ws.prefix_pending());
+}
+
+#[test]
+fn modifier_keys_wait_with_the_prefix_for_a_chord_with_shift() {
+    let mut h = Harness::new();
+    let (window, pane) = h.window();
+    h.prefix(pane);
+    // Ctrl goes up and Shift goes down: neither ends the wait.
+    let ctrl_up = release(KeyEvent::press(KeyCode::ControlLeft, Mods::empty()));
+    assert!(h.event(pane, ctrl_up));
+    let shift = KeyEvent::press(KeyCode::ShiftLeft, Mods::SHIFT);
+    assert!(h.event(pane, shift.clone()));
+    assert!(h.event(pane, repeat(shift)));
+    assert!(h.ws.prefix_pending());
+    assert!(h.press(pane, KeyCode::KeyN, Mods::SHIFT, "N"));
+    assert!(!h.ws.prefix_pending());
+    let tab = &h.ws.snapshot(window).unwrap().tabs[0];
+    assert_eq!(tab.nodes.len(), 3, "split down: a split and two panes");
+}
+
+#[test]
+fn a_repeat_never_ends_a_sequence() {
+    let mut h = Harness::new();
+    let (window, pane) = h.window();
+    h.prefix(pane);
+    // A held prefix: its repeats wait, they are no `prefix+prefix`.
+    let held = repeat(KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f"));
+    assert!(h.event(pane, held.clone()));
+    assert!(h.event(pane, held));
+    assert!(h.ws.prefix_pending());
+    assert_eq!(h.ws.windows().len(), 1);
+    // A press of the prefix again is the second key.
+    assert!(h.press(pane, KeyCode::KeyF, Mods::CTRL, "f"));
+    assert!(!h.ws.prefix_pending());
+    assert_eq!(h.ws.windows().len(), 2, "prefix+prefix opened a window");
+    let _ = window;
+}
+
+#[test]
+fn a_held_second_key_repeats_only_an_action_that_repeats() {
+    let mut h = Harness::new();
+    let (window, pane) = h.window();
+    // `prefix+n` opens one tab, however long the n stays down.
+    h.prefix(pane);
+    let n = KeyEvent::text(KeyCode::KeyN, Mods::empty(), "n");
+    assert!(h.event(pane, n.clone()));
+    let new = h.ws.focused_pane(window).unwrap();
+    for _ in 0..3 {
+        assert!(h.event(new, repeat(n.clone())));
+    }
+    assert!(h.event(new, release(n)));
+    assert_eq!(h.tabs(window), 2);
+    // `prefix+plus` makes the text bigger again on each repeat.
+    let size = |h: &Harness| h.ws.pane_font_config(new).size;
+    let before = size(&h);
+    h.prefix(new);
+    let plus = KeyEvent::text(KeyCode::Equal, Mods::empty(), "+");
+    let plus = KeyEvent {
+        unshifted: Some('+'),
+        ..plus
+    };
+    assert!(h.event(new, plus.clone()));
+    let once = size(&h);
+    assert!(once > before);
+    assert!(h.event(new, repeat(plus.clone())));
+    assert!(size(&h) > once);
+    assert!(h.event(new, release(plus.clone())));
+    // After the release, the key is a key again.
+    assert!(!h.ws.key_held(new, &repeat(plus)));
+    // Nothing of it reached the program.
+    assert!(h.type_text(new, "Z"));
+    h.wait_for(new, "Z");
+    assert!(!h.screen(new).contains('n'), "{}", h.screen(new));
+}
+
+#[test]
+fn escape_and_keys_without_a_binding_end_the_wait_and_reach_no_program() {
+    let mut h = Harness::new();
+    let (window, pane) = h.window();
+    h.prefix(pane);
+    let escape = KeyEvent::press(KeyCode::Escape, Mods::empty());
+    assert!(h.event(pane, escape.clone()));
+    assert!(!h.ws.prefix_pending());
+    assert!(h.event(pane, release(escape)), "its release is swallowed");
+    h.prefix(pane);
+    assert!(h.press(pane, KeyCode::KeyQ, Mods::empty(), "q"));
+    assert!(!h.ws.prefix_pending());
+    // The next key is typed again.
+    assert!(h.press(pane, KeyCode::KeyA, Mods::empty(), "a"));
+    h.wait_for(pane, "a");
+    assert!(!h.screen(pane).contains('q'), "{}", h.screen(pane));
+    assert_eq!(h.tabs(window), 1);
+}
+
+#[test]
+fn text_of_an_input_method_ends_the_wait_and_reaches_the_program() {
+    if without_pty() {
+        return;
+    }
+    let mut h = Harness::new();
+    let (_, pane) = h.window();
+    h.prefix(pane);
+    assert!(h.type_text(pane, "\u{e4}"));
+    assert!(!h.ws.prefix_pending());
+    h.wait_for(pane, "\u{e4}");
+}
+
+#[test]
+fn the_wait_ends_at_a_mouse_press_a_paste_and_an_action_of_a_menu() {
+    let mut h = Harness::new();
+    let (window, pane) = h.window();
+    h.prefix(pane);
+    let click = MouseEvent {
+        action: MouseAction::Press,
+        button: Some(MouseButton::Left),
+        mods: Mods::empty(),
+        x: 5.0,
+        y: 5.0,
+    };
+    h.ws.mouse(pane, &click).unwrap();
+    assert!(!h.ws.prefix_pending());
+
+    h.prefix(pane);
+    h.ws.paste(pane, "p").unwrap();
+    assert!(!h.ws.prefix_pending());
+
+    h.prefix(pane);
+    assert!(h.ws.perform(Action::NewTab, pane).unwrap());
+    assert!(!h.ws.prefix_pending(), "a menu, the palette or a script");
+    assert_eq!(h.tabs(window), 2);
+}
+
+#[test]
+fn the_wait_ends_when_the_focus_goes_elsewhere() {
+    let mut h = Harness::new();
+    let (window, left) = h.window();
+    assert!(h.ws.perform(Action::Split(Direction::Right), left).unwrap());
+    let right = h.ws.focused_pane(window).unwrap();
+
+    h.prefix(right);
+    h.ws.focus_pane(left);
+    assert!(!h.ws.prefix_pending(), "another pane");
+
+    h.prefix(left);
+    h.ws.set_window_focused(window, false);
+    assert!(!h.ws.prefix_pending(), "the window lost the focus");
+    h.ws.set_window_focused(window, true);
+
+    // A key for another pane than the one that waits ends the wait and is a key again.
+    h.prefix(left);
+    assert!(h.press(right, KeyCode::KeyA, Mods::empty(), "a"));
+    assert!(!h.ws.prefix_pending());
+    h.wait_for(right, "a");
+}
+
+#[test]
+fn a_config_reload_ends_the_wait() {
+    let dir = std::env::temp_dir().join(format!("kukka-sequence-reload-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    std::fs::write(&path, "[keys]\nprefix = \"ctrl+f\"\n").unwrap();
+    let (mut ws, problems) = Workspace::load(Some(path), Arc::new(|_| {}));
+    assert!(problems.is_empty(), "{problems:?}");
+    let window = ws.open_window(None).unwrap();
+    let pane = ws.focused_pane(window).unwrap();
+    // A prefix with no sequence waits too: its second key does nothing.
+    let ctrl_f = KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f");
+    assert!(ws.key(pane, &ctrl_f).unwrap());
+    assert!(ws.prefix_pending());
+    assert!(ws.reload_config());
+    assert!(!ws.prefix_pending());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_sequence_without_the_prefix_works_and_needs_no_prefix() {
+    let mut h = Harness::new();
+    let (window, pane) = h.window();
+    assert!(h.press(pane, KeyCode::KeyG, Mods::CTRL, "g"));
+    assert!(h.ws.prefix_pending());
+    assert_eq!(h.ws.pending_sequence_label().as_deref(), Some("Ctrl+G"));
+    assert!(h.press(pane, KeyCode::KeyT, Mods::empty(), "t"));
+    assert_eq!(h.tabs(window), 2);
+}
+
+#[test]
+fn the_first_key_of_a_sequence_goes_past_the_input_method() {
+    let mut h = Harness::new();
+    let (_, pane) = h.window();
+    let ctrl_f = KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f");
+    let a = KeyEvent::text(KeyCode::KeyA, Mods::empty(), "a");
+    assert!(h.ws.key_is_bound(&ctrl_f));
+    assert!(!h.ws.key_is_bound(&a));
+    assert_eq!(h.ws.lookup_key(&ctrl_f), None, "the prefix is no action");
+    h.prefix(pane);
+    assert!(h.ws.key_is_bound(&a), "a sequence waits for it");
+}
+
+/// `send_prefix` types the prefix key, in the pane and in its broadcast group: from the
+/// palette before any press a key made from the chord, after a press the key event of the
+/// press.
+#[cfg(unix)]
+#[test]
+fn send_prefix_types_the_prefix_key() {
+    let mut h = Harness::with("stty raw -echo; head -c 2 | od -An -tx1; read x", "");
+    let (window, a) = h.window();
+    assert!(h.ws.perform(Action::Split(Direction::Right), a).unwrap());
+    let b = h.ws.focused_pane(window).unwrap();
+    assert!(h.ws.perform(Action::BroadcastTab, b).unwrap());
+    assert!(h.ws.action_info(Action::SendPrefix, b).enabled);
+    assert!(h.ws.perform(Action::SendPrefix, b).unwrap());
+    h.prefix(b);
+    assert!(h.press(b, KeyCode::KeyS, Mods::empty(), "s"));
+    h.wait_for(a, "06 06");
+    h.wait_for(b, "06 06");
+}
+
+#[test]
+fn send_prefix_needs_a_prefix() {
+    let (mut ws, _) = Workspace::new(
+        {
+            let mut config = Config::default();
+            config.terminal.command = script("read x", "set /p x=")
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            config
+        },
+        Arc::new(|_| {}),
+    );
+    let window = ws.open_window(None).unwrap();
+    let pane = ws.focused_pane(window).unwrap();
+    let info = ws.action_info(Action::SendPrefix, pane);
+    assert_eq!(info.unavailable, Some(Unavailable::NoPrefix));
+    assert!(!ws.perform(Action::SendPrefix, pane).unwrap());
+    // With no prefix, `ctrl+f` goes to the program as before.
+    let ctrl_f = KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f");
+    assert!(!ws.key_is_bound(&ctrl_f));
+    assert!(ws.key(pane, &ctrl_f).unwrap());
+    assert!(!ws.prefix_pending());
+}

@@ -174,6 +174,9 @@ struct State {
     preedit: Preedit,
     /// Program status per pane (OSC 7501 / 21337), for the tab dots.
     statuses: HashMap<PaneId, kukka_core::PaneStatus>,
+    /// The first key of a key sequence that waits for its second key (`Ctrl+F`): the
+    /// selected tab shows it before its title.
+    key_sequence: Option<String>,
     /// The pane showing `preedit` (cleared there when focus moves).
     preedit_pane: Option<PaneId>,
     chars: CharAssembler,
@@ -373,6 +376,7 @@ impl Window {
                 preedit: Preedit::default(),
                 preedit_pane: None,
                 statuses: HashMap::new(),
+                key_sequence: None,
                 chars: CharAssembler::default(),
                 wheel: WheelAccumulator::default(),
                 pressed_keys: HashSet::new(),
@@ -1257,12 +1261,15 @@ impl Window {
                     .collect()
             })
             .unwrap_or_default();
-        let titles: Vec<String> = st
+        let mut titles: Vec<String> = st
             .snapshot
             .as_ref()
             .map(|s| s.tabs.iter().map(|t| t.title.clone()).collect())
             .unwrap_or_default();
         let selected = st.snapshot.as_ref().map_or(0, |s| s.active_tab);
+        if let (Some(first), Some(title)) = (&st.key_sequence, titles.get_mut(selected)) {
+            *title = crate::labels::key_sequence_title(first, title);
+        }
 
         if strip_h > 0.0 {
             let view = ChromeView {
@@ -2218,6 +2225,13 @@ impl Window {
         palette.set_folder(&target);
         // Its EN_CHANGE (also for a field that was empty) reads the rows of the new folder.
         palette.clear_query();
+    }
+
+    /// `PrefixPending`: the selected tab shows the first key of the key sequence that waits
+    /// for its second key, or (`None`) its title again.
+    pub fn show_key_sequence(&self, first: Option<String>) {
+        self.state.borrow_mut().key_sequence = first;
+        self.render_chrome();
     }
 
     /// `InsertPathReady`: the folder of the list of `pane` is read. Ignored when the list is

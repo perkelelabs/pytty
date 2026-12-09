@@ -24,6 +24,12 @@ pub fn search_count(status: Option<&SearchStatus>, pattern_empty: bool) -> Strin
     }
 }
 
+/// The title of the selected tab while a key sequence waits for its second key: the first
+/// key, then the title ("Ctrl+F … – pwsh").
+pub fn key_sequence_title(first: &str, title: &str) -> String {
+    format!("{first} \u{2026} \u{2013} {title}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,5 +68,13 @@ mod tests {
         );
         assert_eq!(search_count(None, false), "Invalid");
         assert_eq!(search_count(None, true), "");
+    }
+
+    #[test]
+    fn a_waiting_key_sequence_shows_before_the_title() {
+        assert_eq!(
+            key_sequence_title("Ctrl+F", "pwsh"),
+            "Ctrl+F \u{2026} \u{2013} pwsh"
+        );
     }
 }

@@ -1,9 +1,11 @@
 //! Shortcut editing for settings windows: each action's default and effective shortcuts,
 //! and the `[keybindings]` changes that give an action one shortcut, remove its shortcuts
 //! or bring back its defaults. [`crate::Workspace::set_shortcut`] and
-//! [`crate::Workspace::revert_shortcut`] write these changes to the config file.
+//! [`crate::Workspace::revert_shortcut`] write these changes to the config file. Key
+//! sequences (ADR 0029) have their own list and their own changes, next to the chords:
+//! [`crate::Workspace::add_sequence`], [`crate::Workspace::remove_sequence`].
 
-use crate::action::{Action, KeyBindings, KeyChord, Platform};
+use crate::action::{Action, KeyBindings, KeyChord, KeySequence, Platform, SequenceKey, Shortcut};
 use crate::config::Config;
 
 /// One action as a shortcut editor shows it.
@@ -17,17 +19,22 @@ pub struct ShortcutInfo {
     pub chords: Vec<KeyChord>,
     /// The platform's default shortcuts.
     pub defaults: Vec<KeyChord>,
+    /// The key sequences of the action, as `chords` (the defaults with the config applied).
+    /// A sequence that uses the `prefix` symbol is off while the prefix is off; show it with
+    /// [`KeySequence::label`] and the prefix of [`crate::Workspace::keybindings`].
+    pub sequences: Vec<KeySequence>,
+    /// The default key sequences of the action.
+    pub default_sequences: Vec<KeySequence>,
 }
 
 impl ShortcutInfo {
     /// True when the config changes the action's shortcuts: a settings window offers to
     /// revert them ([`crate::Workspace::revert_shortcut`]).
     pub fn is_overridden(&self) -> bool {
-        self.chords.len() != self.defaults.len()
-            || self
-                .chords
-                .iter()
-                .any(|chord| !self.defaults.contains(chord))
+        fn differ<T: PartialEq>(now: &[T], defaults: &[T]) -> bool {
+            now.len() != defaults.len() || now.iter().any(|item| !defaults.contains(item))
+        }
+        differ(&self.chords, &self.defaults) || differ(&self.sequences, &self.default_sequences)
     }
 }
 
@@ -53,6 +60,8 @@ impl Config {
                 title: action.title(),
                 chords: bindings.chords_for(action),
                 defaults: defaults.chords_for(action),
+                sequences: bindings.sequences_for(action),
+                default_sequences: defaults.sequences_for(action),
             })
             .collect()
     }
@@ -196,23 +205,112 @@ pub fn remove_shortcut_edits(
     edits
 }
 
+/// `sequence` with the `prefix` symbol for each key that is the chord of `[keys] prefix`
+/// now: the sequence that the user records with the prefix key is a sequence of the prefix,
+/// and moves with it.
+pub fn with_prefix_symbol(config: &Config, sequence: KeySequence) -> KeySequence {
+    let prefix = config.keys.prefix.trim().parse::<KeyChord>().ok();
+    let symbol = |key: SequenceKey| match key {
+        SequenceKey::Chord(chord) if Some(chord) == prefix => SequenceKey::Prefix,
+        key => key,
+    };
+    KeySequence {
+        first: symbol(sequence.first),
+        second: symbol(sequence.second),
+    }
+}
+
+/// The entries of `[keybindings]` that bind `sequence` in any spelling (`Prefix+A` is
+/// `prefix+a`).
+fn sequence_entries(
+    config: &Config,
+    sequence: KeySequence,
+) -> impl Iterator<Item = KeybindingEdit> + '_ {
+    config
+        .keybindings
+        .keys()
+        .filter(move |key| key.parse::<KeySequence>().ok() == Some(sequence))
+        .map(|key| KeybindingEdit {
+            chord: key.clone(),
+            action: None,
+        })
+}
+
+/// The changes of `[keybindings]` that give `action` one more key sequence, `sequence`
+/// ([`with_prefix_symbol`] first). Nothing when the action has it. Another action that has
+/// the sequence loses it. The new entry goes to the end of the table, so menus and lists
+/// show it first.
+pub fn add_sequence_edits(
+    config: &Config,
+    platform: Platform,
+    action: Action,
+    sequence: KeySequence,
+) -> Vec<KeybindingEdit> {
+    let sequence = with_prefix_symbol(config, sequence);
+    let bindings = config.keybindings(platform).0;
+    if bindings.sequence_action(&sequence) == Some(action) {
+        return Vec::new();
+    }
+    let mut edits: Vec<KeybindingEdit> = sequence_entries(config, sequence).collect();
+    edits.push(KeybindingEdit {
+        chord: sequence.to_string(),
+        action: Some(action.id()),
+    });
+    edits
+}
+
+/// The changes of `[keybindings]` that take key sequence `sequence` away from `action`: its
+/// entries go, and a default sequence gets an `"unbind"` entry. Nothing when the action
+/// does not have the sequence.
+pub fn remove_sequence_edits(
+    config: &Config,
+    platform: Platform,
+    action: Action,
+    sequence: KeySequence,
+) -> Vec<KeybindingEdit> {
+    if !config
+        .keybindings(platform)
+        .0
+        .sequences_for(action)
+        .contains(&sequence)
+    {
+        return Vec::new();
+    }
+    let mut edits: Vec<KeybindingEdit> = sequence_entries(config, sequence).collect();
+    if KeyBindings::defaults(platform)
+        .sequence_action(&sequence)
+        .is_some()
+    {
+        edits.push(KeybindingEdit {
+            chord: sequence.to_string(),
+            action: Some(Action::Unbind.id()),
+        });
+    }
+    edits
+}
+
 /// The changes of the config's `[keybindings]` that give `action` its default shortcuts
-/// again: the entries that bind a chord to it, and the entries for its default chords (an
-/// `"unbind"`, or a default chord moved to another action), go.
+/// and key sequences again: the entries that bind a chord or a sequence to it, and the
+/// entries for its default chords and sequences (an `"unbind"`, or a default moved to
+/// another action), go.
 pub fn revert_shortcut_edits(
     config: &Config,
     platform: Platform,
     action: Action,
 ) -> Vec<KeybindingEdit> {
-    let defaults = KeyBindings::defaults(platform).chords_for(action);
+    let defaults = KeyBindings::defaults(platform);
+    let chords = defaults.chords_for(action);
+    let sequences = defaults.sequences_for(action);
     config
         .keybindings
         .iter()
         .filter(|(key, value)| {
             value.parse::<Action>().ok() == Some(action)
-                || key
-                    .parse::<KeyChord>()
-                    .is_ok_and(|chord| defaults.contains(&chord))
+                || match key.parse::<Shortcut>() {
+                    Ok(Shortcut::Chord(chord)) => chords.contains(&chord),
+                    Ok(Shortcut::Sequence(sequence)) => sequences.contains(&sequence),
+                    Err(_) => false,
+                }
         })
         .map(|(key, _)| KeybindingEdit {
             chord: key.clone(),
@@ -577,5 +675,61 @@ mod tests {
         let long = format!("font size  !{} zzzz", "€".repeat(500));
         let short = search_ids(&config, LINUX, "font size");
         assert_eq!(search_ids(&config, LINUX, &long), short);
+    }
+
+    fn sequence(text: &str) -> KeySequence {
+        text.parse().unwrap()
+    }
+
+    /// `entries` with `[keys] prefix = "ctrl+f"`.
+    fn with_prefix(entries: &Entries) -> Config {
+        let mut with = config(entries);
+        with.keys.prefix = "ctrl+f".to_owned();
+        with
+    }
+
+    #[test]
+    fn a_sequence_with_the_prefix_chord_is_written_as_a_sequence_of_the_prefix() {
+        let mut e = Entries::new();
+        let edits = add_sequence_edits(
+            &with_prefix(&e),
+            LINUX,
+            Action::NewTab,
+            sequence("ctrl+f c"),
+        );
+        apply(&mut e, &edits);
+        assert_eq!(e, entries(&[("prefix+c", "new_tab")]));
+        let tab = info(&e, Action::NewTab);
+        assert_eq!(tab.sequences, [sequence("prefix+c")]);
+        assert!(tab.is_overridden());
+        // The same sequence again changes nothing; another action takes it.
+        let prefixed = with_prefix(&e);
+        assert!(
+            add_sequence_edits(&prefixed, LINUX, Action::NewTab, sequence("prefix+c")).is_empty()
+        );
+        let edits = add_sequence_edits(&prefixed, LINUX, Action::Copy, sequence("Prefix+C"));
+        apply(&mut e, &edits);
+        assert_eq!(e, entries(&[("prefix+c", "copy")]));
+        // Without a prefix, a recorded chord stays a chord.
+        let edits = add_sequence_edits(&config(&e), LINUX, Action::Paste, sequence("ctrl+f v"));
+        apply(&mut e, &edits);
+        assert_eq!(e, entries(&[("prefix+c", "copy"), ("ctrl+f v", "paste")]));
+    }
+
+    #[test]
+    fn remove_and_revert_take_sequences_away() {
+        let mut e = entries(&[("ctrl+g a", "copy"), ("ctrl+g b", "copy")]);
+        let edits = remove_sequence_edits(&config(&e), LINUX, Action::Copy, sequence("ctrl+g a"));
+        apply(&mut e, &edits);
+        assert_eq!(e, entries(&[("ctrl+g b", "copy")]));
+        assert!(
+            remove_sequence_edits(&config(&e), LINUX, Action::Paste, sequence("ctrl+g b"))
+                .is_empty(),
+            "not a sequence of the action"
+        );
+        let edits = revert_shortcut_edits(&config(&e), LINUX, Action::Copy);
+        apply(&mut e, &edits);
+        assert!(e.is_empty(), "{e:?}");
+        assert!(!info(&e, Action::Copy).is_overridden());
     }
 }

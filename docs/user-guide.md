@@ -127,78 +127,110 @@ With `window.tab_order = "attention"`, Cmd+1 through Cmd+9 (Alt+1 through Alt+9 
 Windows and Linux) select the first nine tabs in attention order. In manual order,
 Cmd+9 and Alt+9 select the last tab.
 
+### Key sequences and the prefix key
+
+A shortcut can also be a key sequence: two keys, one after the other, as in tmux. After
+the first key, kukka waits for the second key with no time limit, and shows the first key
+in the window (Linux: at the top right of the terminal area; Windows: before the title of
+the selected tab). Escape, or a key with no key sequence, ends the wait and does nothing.
+A mouse click, a paste or a change of the focus also ends it.
+
+The prefix key (`[keys] prefix`, empty by default) starts the key sequences of the
+"Prefix table" column below. Set it on Linux in Preferences > Keyboard Shortcuts > Key
+Sequences, and on Windows in Settings > Keys, or in the config file:
+
+```toml
+[keys]
+prefix = "ctrl+b"
+
+[keybindings]
+"prefix+c" = "new_tab"      # Ctrl+B, then C
+"prefix+prefix" = "copy"    # Ctrl+B two times
+"ctrl+g t" = "new_tab"      # a key sequence without the prefix
+```
+
+A sequence of the prefix moves with the prefix: a new prefix key keeps all these key
+sequences. The prefix key and the first key of a key sequence are not shortcuts alone. If
+the config file gives the prefix key to an action, the action keeps it and the prefix is
+off; the problem banner has the button "Turn the Prefix Off". To send the prefix key to
+the program (for example Ctrl+B to tmux in the terminal), use Send Prefix Key: from the
+Edit menu, from the command palette, or from your own key sequence such as
+`"prefix+b" = "send_prefix"`. On Linux, the plus button of an action on the Keyboard
+Shortcuts page adds a key sequence when you select "Key sequence" in the dialog. On the
+other platforms, add key sequences in the config file.
+
 <!-- shortcuts:begin (generated, see config/reference.rs) -->
-| Action | macOS | Windows | Linux |
-|---|---|---|---|
-| New Window | `⌘N` | `Ctrl+Shift+N` | `Ctrl+Shift+N` |
-| New Tab | `⌘T` | `Ctrl+Shift+T` | `Ctrl+Shift+T` |
-| New Tab at Start | `⇧⌘T` | - | - |
-| Split Right | `⌘D` | `Ctrl+Shift+O` | `Super+D`, `Ctrl+Shift+O` |
-| Split Down | `⇧⌘D` | `Ctrl+Shift+E` | `Shift+Super+D`, `Ctrl+Shift+E` |
-| Close Pane | `⌘W` | `Ctrl+Shift+W` | `Ctrl+Shift+W` |
-| Close Tab | `⇧⌘W` | - | - |
-| Close Window | `⌥⌘W` | `Ctrl+Shift+Q` | `Ctrl+Shift+Q` |
-| Undo Close | `⌘Z` | `Ctrl+Alt+Shift+Z` | `Ctrl+Alt+Shift+Z` |
-| Next Tab | `⇧⌘]`, `⌘→` | `Ctrl+Page Down`, `Ctrl+Tab` | `Alt+Super+Right`, `Ctrl+Page Down`, `Ctrl+Tab` |
-| Previous Tab | `⇧⌘[`, `⌘←` | `Ctrl+Page Up`, `Ctrl+Shift+Tab` | `Alt+Super+Left`, `Ctrl+Page Up`, `Ctrl+Shift+Tab` |
-| Move Tab Left | - | `Ctrl+Shift+Page Up` | `Ctrl+Shift+Page Up` |
-| Move Tab Right | - | `Ctrl+Shift+Page Down` | `Ctrl+Shift+Page Down` |
-| Select Tab 1 | `⌘1` | `Alt+1` | `Alt+1` |
-| Select Tab 2 | `⌘2` | `Alt+2` | `Alt+2` |
-| Select Tab 3 | `⌘3` | `Alt+3` | `Alt+3` |
-| Select Tab 4 | `⌘4` | `Alt+4` | `Alt+4` |
-| Select Tab 5 | `⌘5` | `Alt+5` | `Alt+5` |
-| Select Tab 6 | `⌘6` | `Alt+6` | `Alt+6` |
-| Select Tab 7 | `⌘7` | `Alt+7` | `Alt+7` |
-| Select Tab 8 | `⌘8` | `Alt+8` | `Alt+8` |
-| Select Last Tab | `⌘9` | `Alt+9` | `Alt+9` |
-| Focus Pane Left | `⌥⌘←` | `Ctrl+Alt+Left` | `Ctrl+Alt+Left` |
-| Focus Pane Right | `⌥⌘→` | `Ctrl+Alt+Right` | `Ctrl+Alt+Right` |
-| Focus Pane Up | `⌥⌘↑` | `Ctrl+Alt+Up` | `Ctrl+Alt+Up` |
-| Focus Pane Down | `⌥⌘↓` | `Ctrl+Alt+Down` | `Ctrl+Alt+Down` |
-| Next Pane | `⌘]` | `Ctrl+Shift+]` | `Ctrl+Shift+]` |
-| Previous Pane | `⌘[` | `Ctrl+Shift+[` | `Ctrl+Shift+[` |
-| Resize Pane Left | `⌃⌘←` | `Ctrl+Alt+Shift+Left` | `Ctrl+Super+Left`, `Ctrl+Alt+Shift+Left` |
-| Resize Pane Right | `⌃⌘→` | `Ctrl+Alt+Shift+Right` | `Ctrl+Super+Right`, `Ctrl+Alt+Shift+Right` |
-| Resize Pane Up | `⌃⌘↑` | `Ctrl+Alt+Shift+Up` | `Ctrl+Super+Up`, `Ctrl+Alt+Shift+Up` |
-| Resize Pane Down | `⌃⌘↓` | `Ctrl+Alt+Shift+Down` | `Ctrl+Super+Down`, `Ctrl+Alt+Shift+Down` |
-| Equalize Panes | `⌃⌘=` | `Ctrl+Alt+Shift+=` | `Ctrl+Alt+Shift+=` |
-| Zoom Pane | `⇧⌘↩` | `Ctrl+Shift+Enter` | `Ctrl+Shift+Enter` |
-| Show Pane in All Tabs | `⌥⌘P` | `Ctrl+Alt+Shift+P` | `Ctrl+Alt+Shift+P` |
-| Broadcast Input | `⇧⌘I` | `Ctrl+Shift+I` | `Ctrl+Shift+I` |
-| Copy | `⌘C` | `Ctrl+Shift+C` | `Ctrl+Shift+C` |
-| Copy Last Command and Output | `⇧⌘L` | `Ctrl+Shift+L` | `Ctrl+Shift+L` |
-| Paste | `⌘V` | `Ctrl+Shift+V` | `Ctrl+Shift+V` |
-| Paste Selection | - | `Shift+Insert` | `Shift+Insert` |
-| Paste Escaped | `⌃⌘V` | `Ctrl+Alt+Shift+V` | `Ctrl+Alt+Shift+V` |
-| Insert Path | `⌃⌘I` | `Ctrl+Alt+Shift+I` | `Ctrl+Alt+Shift+I` |
-| Select All | `⌘A` | `Ctrl+Shift+A` | `Ctrl+Shift+A` |
-| Copy Mode | `⇧⌘C` | `Ctrl+Shift+Space` | `Ctrl+Shift+Space` |
-| Find | `⌘F` | `Ctrl+Shift+F` | `Ctrl+Shift+F` |
-| Find Next | `⌘G` | `F3` | `F3` |
-| Find Previous | `⇧⌘G` | `Shift+F3` | `Shift+F3` |
-| Scroll Up One Line | `⌘↑` | `Ctrl+Shift+Up` | `Ctrl+Shift+Up` |
-| Scroll Down One Line | `⌘↓` | `Ctrl+Shift+Down` | `Ctrl+Shift+Down` |
-| Scroll Up One Page | `⇧⇞`, `⌘⇞` | `Shift+Page Up` | `Shift+Page Up` |
-| Scroll Down One Page | `⇧⇟`, `⌘⇟` | `Shift+Page Down` | `Shift+Page Down` |
-| Scroll to Top | `⌘↖` | `Ctrl+Shift+Home` | `Ctrl+Shift+Home` |
-| Scroll to Bottom | `⌘↘` | `Ctrl+Shift+End` | `Ctrl+Shift+End` |
-| Previous Prompt | `⇧⌘↑` | `Ctrl+Shift+Z` | `Ctrl+Shift+Z` |
-| Next Prompt | `⇧⌘↓` | `Ctrl+Shift+X` | `Ctrl+Shift+X` |
-| Select Output of Last Command | `⇧⌘A` | - | - |
-| Clear Scrollback | `⌘K` | `Ctrl+Shift+K` | `Ctrl+Shift+K` |
-| Make Text Bigger | `⌘+`, `⌘=`, `⇧⌘=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` |
-| Make Text Smaller | `⌘-` | `Ctrl+-` | `Ctrl+-` |
-| Make Text Normal Size | `⌘0` | `Ctrl+0` | `Ctrl+0` |
-| Show Timestamps | `⇧⌘E` | - | - |
-| Toggle Full Screen | `⌃⌘F`, `⌘↩` | `F11` | `F11` |
-| Open Configuration | `⌥⌘,` | `Ctrl+Alt+,` | `Ctrl+Alt+,` |
-| Reload Configuration | `⇧⌘,` | `Ctrl+Shift+,` | `Ctrl+Shift+,` |
-| Settings | `⌘,` | `Ctrl+,` | `Ctrl+,` |
-| Keyboard Shortcuts | `⌘/` | `Ctrl+Shift+/` | `Ctrl+Shift+/` |
-| Command Palette | `⇧⌘P` | `Ctrl+Shift+P` | `Ctrl+Shift+P` |
-| Find in All Panes | `⇧⌘F` | `Ctrl+Alt+Shift+F` | `Ctrl+Alt+Shift+F` |
-| Quit | `⌘Q` | - | - |
+| Action | macOS | Windows | Linux | Prefix table |
+|---|---|---|---|---|
+| New Window | `⌘N` | `Ctrl+Shift+N` | `Ctrl+Shift+N` | - |
+| New Tab | `⌘T` | `Ctrl+Shift+T` | `Ctrl+Shift+T` | - |
+| New Tab at Start | `⇧⌘T` | - | - | - |
+| Split Right | `⌘D` | `Ctrl+Shift+O` | `Super+D`, `Ctrl+Shift+O` | - |
+| Split Down | `⇧⌘D` | `Ctrl+Shift+E` | `Shift+Super+D`, `Ctrl+Shift+E` | - |
+| Close Pane | `⌘W` | `Ctrl+Shift+W` | `Ctrl+Shift+W` | - |
+| Close Tab | `⇧⌘W` | - | - | - |
+| Close Window | `⌥⌘W` | `Ctrl+Shift+Q` | `Ctrl+Shift+Q` | - |
+| Undo Close | `⌘Z` | `Ctrl+Alt+Shift+Z` | `Ctrl+Alt+Shift+Z` | - |
+| Next Tab | `⇧⌘]`, `⌘→` | `Ctrl+Page Down`, `Ctrl+Tab` | `Alt+Super+Right`, `Ctrl+Page Down`, `Ctrl+Tab` | - |
+| Previous Tab | `⇧⌘[`, `⌘←` | `Ctrl+Page Up`, `Ctrl+Shift+Tab` | `Alt+Super+Left`, `Ctrl+Page Up`, `Ctrl+Shift+Tab` | - |
+| Move Tab Left | - | `Ctrl+Shift+Page Up` | `Ctrl+Shift+Page Up` | - |
+| Move Tab Right | - | `Ctrl+Shift+Page Down` | `Ctrl+Shift+Page Down` | - |
+| Select Tab 1 | `⌘1` | `Alt+1` | `Alt+1` | - |
+| Select Tab 2 | `⌘2` | `Alt+2` | `Alt+2` | - |
+| Select Tab 3 | `⌘3` | `Alt+3` | `Alt+3` | - |
+| Select Tab 4 | `⌘4` | `Alt+4` | `Alt+4` | - |
+| Select Tab 5 | `⌘5` | `Alt+5` | `Alt+5` | - |
+| Select Tab 6 | `⌘6` | `Alt+6` | `Alt+6` | - |
+| Select Tab 7 | `⌘7` | `Alt+7` | `Alt+7` | - |
+| Select Tab 8 | `⌘8` | `Alt+8` | `Alt+8` | - |
+| Select Last Tab | `⌘9` | `Alt+9` | `Alt+9` | - |
+| Focus Pane Left | `⌥⌘←` | `Ctrl+Alt+Left` | `Ctrl+Alt+Left` | - |
+| Focus Pane Right | `⌥⌘→` | `Ctrl+Alt+Right` | `Ctrl+Alt+Right` | - |
+| Focus Pane Up | `⌥⌘↑` | `Ctrl+Alt+Up` | `Ctrl+Alt+Up` | - |
+| Focus Pane Down | `⌥⌘↓` | `Ctrl+Alt+Down` | `Ctrl+Alt+Down` | - |
+| Next Pane | `⌘]` | `Ctrl+Shift+]` | `Ctrl+Shift+]` | - |
+| Previous Pane | `⌘[` | `Ctrl+Shift+[` | `Ctrl+Shift+[` | - |
+| Resize Pane Left | `⌃⌘←` | `Ctrl+Alt+Shift+Left` | `Ctrl+Super+Left`, `Ctrl+Alt+Shift+Left` | - |
+| Resize Pane Right | `⌃⌘→` | `Ctrl+Alt+Shift+Right` | `Ctrl+Super+Right`, `Ctrl+Alt+Shift+Right` | - |
+| Resize Pane Up | `⌃⌘↑` | `Ctrl+Alt+Shift+Up` | `Ctrl+Super+Up`, `Ctrl+Alt+Shift+Up` | - |
+| Resize Pane Down | `⌃⌘↓` | `Ctrl+Alt+Shift+Down` | `Ctrl+Super+Down`, `Ctrl+Alt+Shift+Down` | - |
+| Equalize Panes | `⌃⌘=` | `Ctrl+Alt+Shift+=` | `Ctrl+Alt+Shift+=` | - |
+| Zoom Pane | `⇧⌘↩` | `Ctrl+Shift+Enter` | `Ctrl+Shift+Enter` | - |
+| Show Pane in All Tabs | `⌥⌘P` | `Ctrl+Alt+Shift+P` | `Ctrl+Alt+Shift+P` | - |
+| Broadcast Input | `⇧⌘I` | `Ctrl+Shift+I` | `Ctrl+Shift+I` | - |
+| Copy | `⌘C` | `Ctrl+Shift+C` | `Ctrl+Shift+C` | - |
+| Copy Last Command and Output | `⇧⌘L` | `Ctrl+Shift+L` | `Ctrl+Shift+L` | - |
+| Paste | `⌘V` | `Ctrl+Shift+V` | `Ctrl+Shift+V` | - |
+| Paste Selection | - | `Shift+Insert` | `Shift+Insert` | - |
+| Paste Escaped | `⌃⌘V` | `Ctrl+Alt+Shift+V` | `Ctrl+Alt+Shift+V` | - |
+| Insert Path | `⌃⌘I` | `Ctrl+Alt+Shift+I` | `Ctrl+Alt+Shift+I` | - |
+| Select All | `⌘A` | `Ctrl+Shift+A` | `Ctrl+Shift+A` | - |
+| Copy Mode | `⇧⌘C` | `Ctrl+Shift+Space` | `Ctrl+Shift+Space` | - |
+| Find | `⌘F` | `Ctrl+Shift+F` | `Ctrl+Shift+F` | - |
+| Find Next | `⌘G` | `F3` | `F3` | - |
+| Find Previous | `⇧⌘G` | `Shift+F3` | `Shift+F3` | - |
+| Scroll Up One Line | `⌘↑` | `Ctrl+Shift+Up` | `Ctrl+Shift+Up` | - |
+| Scroll Down One Line | `⌘↓` | `Ctrl+Shift+Down` | `Ctrl+Shift+Down` | - |
+| Scroll Up One Page | `⇧⇞`, `⌘⇞` | `Shift+Page Up` | `Shift+Page Up` | - |
+| Scroll Down One Page | `⇧⇟`, `⌘⇟` | `Shift+Page Down` | `Shift+Page Down` | - |
+| Scroll to Top | `⌘↖` | `Ctrl+Shift+Home` | `Ctrl+Shift+Home` | - |
+| Scroll to Bottom | `⌘↘` | `Ctrl+Shift+End` | `Ctrl+Shift+End` | - |
+| Previous Prompt | `⇧⌘↑` | `Ctrl+Shift+Z` | `Ctrl+Shift+Z` | - |
+| Next Prompt | `⇧⌘↓` | `Ctrl+Shift+X` | `Ctrl+Shift+X` | - |
+| Select Output of Last Command | `⇧⌘A` | - | - | - |
+| Clear Scrollback | `⌘K` | `Ctrl+Shift+K` | `Ctrl+Shift+K` | - |
+| Make Text Bigger | `⌘+`, `⌘=`, `⇧⌘=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` | - |
+| Make Text Smaller | `⌘-` | `Ctrl+-` | `Ctrl+-` | - |
+| Make Text Normal Size | `⌘0` | `Ctrl+0` | `Ctrl+0` | - |
+| Show Timestamps | `⇧⌘E` | - | - | - |
+| Toggle Full Screen | `⌃⌘F`, `⌘↩` | `F11` | `F11` | - |
+| Open Configuration | `⌥⌘,` | `Ctrl+Alt+,` | `Ctrl+Alt+,` | - |
+| Reload Configuration | `⇧⌘,` | `Ctrl+Shift+,` | `Ctrl+Shift+,` | - |
+| Settings | `⌘,` | `Ctrl+,` | `Ctrl+,` | - |
+| Keyboard Shortcuts | `⌘/` | `Ctrl+Shift+/` | `Ctrl+Shift+/` | - |
+| Command Palette | `⇧⌘P` | `Ctrl+Shift+P` | `Ctrl+Shift+P` | - |
+| Find in All Panes | `⇧⌘F` | `Ctrl+Alt+Shift+F` | `Ctrl+Alt+Shift+F` | - |
+| Quit | `⌘Q` | - | - | - |
 <!-- shortcuts:end -->
 
 ## The top of a window on Linux

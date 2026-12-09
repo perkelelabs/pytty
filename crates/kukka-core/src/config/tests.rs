@@ -996,3 +996,90 @@ fn hotkey_size_defaults_are_eighty_percent() {
     assert_eq!(set.hotkey.width_in_effect(), PercentOrCount::Count(120));
     assert_eq!(set.hotkey.height_in_effect(), PercentOrCount::Percent(80));
 }
+
+fn parsed(text: &str) -> Config {
+    Config::parse(text, None).unwrap()
+}
+
+fn chord(text: &str) -> KeyChord {
+    text.parse().unwrap()
+}
+
+fn sequence(text: &str) -> KeySequence {
+    text.parse().unwrap()
+}
+
+#[test]
+fn the_prefix_is_off_by_default_and_its_sequences_wait_for_it() {
+    let config = parsed("[keybindings]\n\"prefix+c\" = \"new_tab\"\n");
+    let (bindings, problems) = config.keybindings(Platform::Linux);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(bindings.prefix(), None);
+    assert!(!bindings.starts_sequence(&chord("ctrl+f")));
+    assert_eq!(
+        bindings.sequences_for(Action::NewTab),
+        [sequence("prefix+c")]
+    );
+
+    let config = parsed("[keys]\nprefix = \"ctrl+b\"\n[keybindings]\n\"prefix+c\" = \"new_tab\"\n");
+    let (bindings, problems) = config.keybindings(Platform::Linux);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(bindings.prefix(), Some(chord("ctrl+b")));
+    assert!(bindings.starts_sequence(&chord("ctrl+b")));
+}
+
+#[test]
+fn a_shortcut_on_the_prefix_wins_and_its_problem_turns_the_prefix_off() {
+    let text = "[keys]\nprefix = \"ctrl+f\"\n[keybindings]\n\"prefix+c\" = \"new_tab\"\n\"ctrl+f\" = \"find\"\n";
+    let config = parsed(text);
+    let (bindings, problems) = config.keybindings(Platform::Linux);
+    assert_eq!(bindings.prefix(), None, "the prefix is off");
+    assert_eq!(bindings.action_for(&chord("ctrl+f")), Some(Action::Find));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].key.as_deref(), Some("keybindings.\"ctrl+f\""));
+    assert!(problems[0].message.contains("prefix"), "{problems:?}");
+    let problem = config.problem(&problems[0]);
+    let fix = problem.fix.expect("a fix");
+    assert_eq!(fix.label, "Turn the Prefix Off");
+    assert!(!fix.resets());
+    // An `unbind` of the chord after the entry ends the conflict.
+    let config = parsed(&format!("{text}\"Ctrl+F\" = \"unbind\"\n"));
+    let (bindings, problems) = config.keybindings(Platform::Linux);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(bindings.prefix(), Some(chord("ctrl+f")));
+}
+
+#[test]
+fn the_prefix_takes_its_chord_from_a_default_shortcut() {
+    let config = parsed("[keys]\nprefix = \"ctrl+shift+t\"\n");
+    let (bindings, problems) = config.keybindings(Platform::Linux);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(bindings.action_for(&chord("ctrl+shift+t")), None);
+    assert!(bindings.starts_sequence(&chord("ctrl+shift+t")));
+}
+
+#[test]
+fn a_sequence_on_the_chord_of_a_shortcut_of_the_file_is_off() {
+    let text = "[keybindings]\n\"ctrl+g\" = \"copy\"\n\"ctrl+g a\" = \"paste\"\n";
+    let (bindings, problems) = parsed(text).keybindings(Platform::Linux);
+    assert_eq!(bindings.action_for(&chord("ctrl+g")), Some(Action::Copy));
+    assert!(bindings.sequences_for(Action::Paste).is_empty());
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].key.as_deref(), Some("keybindings.\"ctrl+g a\""));
+    // A default chord gives way to a sequence of the file.
+    let text = "[keybindings]\n\"ctrl+shift+t x\" = \"paste\"\n";
+    let (bindings, problems) = parsed(text).keybindings(Platform::Linux);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(bindings.action_for(&chord("ctrl+shift+t")), None);
+    assert!(bindings.starts_sequence(&chord("ctrl+shift+t")));
+}
+
+#[test]
+fn an_invalid_prefix_is_a_problem_and_no_prefix() {
+    let config = parsed("[keys]\nprefix = \"hyper+x\"\n");
+    let (bindings, problems) = config.keybindings(Platform::Linux);
+    assert_eq!(bindings.prefix(), None);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].key.as_deref(), Some("keys.prefix"));
+    assert!(config.problem(&problems[0]).fix.is_none());
+}
