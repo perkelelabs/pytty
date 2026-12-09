@@ -57,12 +57,13 @@ Rules:
 | `Workspace::new(config, notifier)` / `Workspace::load(path, notifier)` | Create; `load` reads the file (default location when `None`) and hot-reloads it. Both return `Vec<ConfigDiagnostic>` (unknown shortcuts, invalid colours, unreadable file, with line and column). |
 | `open_window(size)` | Window with one tab running the default profile. `size: Option<GridSize>`; `None` uses `[window] columns/rows`. Emits `WindowOpened` and `LayoutChanged`. |
 | `windows()` | Open window ids. |
-| `snapshot(window) -> WindowSnapshot` | The window as plain data (below). |
+| `snapshot(window) -> WindowSnapshot` | The window as plain data (below): the tabs that it shows, which are the tabs of its active space. |
+| `spaces(window) -> WindowSpaces` | All spaces of the window with their tabs as plain data (below), also the tabs that the window does not show. The palette, the activity list and scripting read it. Each window has one space until an action makes a second one (ADR 0030). |
 | `layout_rects(tab, area, gap, strip) -> LayoutRects` | Pane and divider rectangles for a tab inside `area` (any unit), `gap` between panes and `strip` units for sibling panes collapsed by zoom. Zoomed tabs keep sibling panes as thin strips (`PaneRect::collapsed = Some(axis)`) with non-draggable dividers (`DividerRect::draggable = false`). The window's pinned subtree and all its dividers are part of every tab, zoomed or not. |
 | `pinned_panes(window)`, `set_pane_pinned(pane, Some(true/false) or None)` | Members of the pinned group in visual order, and pinning, unpinning or toggling a pane (the `pin_pane` action). See [Pinned pane](#pinned-pane). |
 | `focused_pane(window)`, `window_of(pane)`, `pane_title(pane)` | Lookups. |
-| `focus_pane(pane)` | Focus a pane (selects its tab). Clicks do this automatically through `mouse`. |
-| `select_tab(window, tab)` | Select a tab (e.g. its tab button was clicked). |
+| `focus_pane(pane)` | Focus a pane (selects its tab and its space). Clicks do this automatically through `mouse`. |
+| `select_tab(window, tab)` | Select a tab (e.g. its tab button was clicked). A tab of another space shows with its space. |
 | `set_tab_dragging(window, dragging)` | Hold automatic ordering during a native tab drag. Report the drop before clearing the hold, including when the tab crosses windows. Clear it on cancellation too. |
 | `move_tab_to(tab, Some(window) or None, index) -> Option<WindowId>` | Tab drag-reorder (same window), drag between windows, drag-out / "Move Tab to New Window" (`None` creates a window), "Merge All Windows" (move each tab). `index` is clamped; the moved tab keeps its panes, splits and title. It becomes active except for moves within an attention-ordered window, which preserve selection. Emits `LayoutChanged` for both windows, `WindowOpened` for a new window and `WindowClosed` when the source lost its last tab. Returns the destination, `None` for an unknown tab or window. |
 | `set_tab_title(tab, Some(title))` | User-set tab title; `None` follows the focused pane again (its directory basename first, then its terminal title, e.g. `kukka: agy`). `tab_custom_title(tab)` reads the user-set title (`None` when automatic). |
@@ -88,6 +89,8 @@ Rules:
 
 ```rust
 struct WindowSnapshot { id: WindowId, active_tab: usize, font_size: f32, pinned: Vec<PaneId>, tabs: Vec<TabSnapshot> }
+struct WindowSpaces { id: WindowId, active_space: usize, spaces: Vec<SpaceSnapshot> }
+struct SpaceSnapshot { id: SpaceId, name: Option<String>, active_tab: usize, tabs: Vec<TabSnapshot> }
 struct TabSnapshot { id: TabId, title: String, focused: PaneId, zoomed: bool, zoomed_pane: Option<PaneId>, title_bars: bool, nodes: Vec<LayoutNode> }
 struct LayoutNode { parent: Option<u32>, kind: LayoutNodeKind }
 enum LayoutNodeKind {
@@ -2257,17 +2260,33 @@ through `Core.hotkeyFrame`. ADR 0001 has the reasons.
 
 ## Pure layout model
 
-`layout::Tab` and `layout::WindowLayout` are the data structures behind the workspace and
-usable on their own: `split(target, dir, new)`, `close(pane)`, `focus`, `neighbor(dir)`,
-`focus_direction(dir)`, `focus_next(forward)`, `resize(dir, amount)`, `set_ratio(split,
-ratio)`, `equalize()`, `toggle_zoom()`, `rects(area, gap, strip)`, `collapsed_axis(pane)`,
-`snapshot(title)`; and per window `add_tab`, `close_tab`, `close_pane`,
-`select_tab_number`, `cycle_tab`, `move_tab`. The pinned subtree (`layout::Pinned`) lives
-in `WindowLayout`. It supports `pin(pane, replacement)`, `unpin()`, `pinned()`, and
-window-level `focus(pane)`, `focused()`, `rects(tab, area, gap, strip)`, `snapshot(tab,
-title)`, `neighbor`, `focus_direction`, `focus_next`, `resize`, `set_ratio`, `toggle_zoom`
-and `toggle_zoom_pane` that take it into account. `tab_of(pane)` is the tab whose tree
-holds a pane (none for pinned members), `tab_showing(pane)` the tab it is seen in.
+`layout::Tab`, `layout::Space` and `layout::WindowLayout` are the data structures behind the
+workspace and usable on their own: `split(target, dir, new)`, `close(pane)`, `focus`,
+`neighbor(dir)`, `focus_direction(dir)`, `focus_next(forward)`, `resize(dir, amount)`,
+`set_ratio(split, ratio)`, `equalize()`, `toggle_zoom()`, `rects(area, gap, strip)`,
+`collapsed_axis(pane)`, `snapshot(title)`; and per window `add_tab`, `close_tab`,
+`close_pane`, `select_tab_number`, `cycle_tab`, `move_tab`. The pinned subtree
+(`layout::Pinned`) lives in `WindowLayout`. It supports `pin(pane, replacement)`, `unpin()`,
+`pinned()`, and window-level `focus(pane)`, `focused()`, `rects(tab, area, gap, strip)`,
+`snapshot(tab, title)`, `neighbor`, `focus_direction`, `focus_next`, `resize`, `set_ratio`,
+`toggle_zoom` and `toggle_zoom_pane` that take it into account.
+
+A window has one space or more (`WindowLayout { spaces, active_space, pinned }`, ADR 0030).
+A `Space { id, name, tabs, active }` owns its tabs, and its `SpaceId` is unique in the app.
+The window shows the tabs of the active space: `tabs()`, `active_index()` and `active_tab()`
+are for that space, and `all_tabs()` and `tab_count()` are for all spaces. A function that
+takes a tab (`TabRef`) takes an index of `tabs()`, or a `TabPlace { space, tab }` for a tab
+of any space. The functions that find a pane or a tab search all spaces: `contains(pane)`,
+`panes()`, `tab_of(pane)` (the place of the tab whose tree holds a pane, none for pinned
+members), `tab_index(id)`, `place_showing(pane)` (the tab that a pane is seen in: the tab
+on screen for a pinned member) and `focus(pane)`, which also selects the space.
+`tab_showing(pane)` gives `place_showing` as an index of `tabs()`, and none for a pane of
+another space. `select_tab(tab)` shows a tab and its space. `insert_tab(tab, ...)` and
+`select_tab_in_space(tab)` change the active tab of a space and keep the space on screen.
+A space with no tabs closes: the last tab of the last space leaves the layout empty
+(`is_empty()`), or makes the pinned subtree the tab of the window. `insert_space(index,
+space)` and `select_space(index)` are the space operations of this model. No action uses
+them yet: each window has one space.
 Directional focus picks, among panes on that side that overlap the focused one, the
 closest, then the one sharing the longest edge. Focusing another pane while zoomed moves
 the zoom to that pane; resizing or equalizing unzooms.

@@ -19,6 +19,7 @@ mod link_opening;
 mod processes;
 mod relaunch;
 mod restore;
+mod spaces;
 mod tmux;
 mod undo;
 
@@ -41,8 +42,8 @@ use crate::config::{
     ProfileRule, TabOrder,
 };
 use crate::layout::{
-    Axis, LayoutRects, PaneId, PinnedRects, Rect, SplitId, Tab, TabId, TabSnapshot, WindowId,
-    WindowLayout,
+    Axis, LayoutRects, PaneId, PinnedRects, Rect, SplitId, Tab, TabId, TabPlace, TabSnapshot,
+    WindowId, WindowLayout,
 };
 use crate::links::{self, Hit};
 use crate::session::{Cwd, Error, Event, MouseOutcome, PasteOutcome, Result, Session};
@@ -198,6 +199,7 @@ pub use insert_path::{InsertPath, MAX_PATH_ITEMS, PathItem, PathItemKind, PathLi
 pub use restore::{
     SavedNode, SavedPane, SavedPinned, SavedSession, SavedTab, SavedWindow, default_state_dir,
 };
+pub use spaces::{SpaceSnapshot, WindowSpaces};
 pub use tmux::TmuxCells;
 
 /// Platform UI an action asks for ([`WorkspaceEvent::Ui`]).
@@ -288,7 +290,7 @@ pub struct PaneMatches {
     pub first_match_preview: Option<MatchPreview>,
 }
 
-/// A window as plain data.
+/// A window as plain data: the tabs that it shows, which are the tabs of its active space.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowSnapshot {
     pub id: WindowId,
@@ -1287,7 +1289,8 @@ impl Workspace {
         Ok(window)
     }
 
-    /// A new tab in the window of `pane`, in the directory of `pane` when `spawn` has none.
+    /// A new tab in the window and the space of `pane`, in the directory of `pane` when
+    /// `spawn` has none. A space that does not show stays so (a script opened the tab).
     /// Also in a window of tmux's it is a tab of kukka. `None` when `pane` is gone.
     fn open_tab(
         &mut self,
@@ -1325,8 +1328,11 @@ impl Workspace {
             None => Tab::new(opened),
         };
         self.change_layout(window, |layout| {
-            let index = if at_start { 0 } else { layout.tabs().len() };
-            layout.insert_tab(index, tab);
+            // The pinned pane is in no space: its new tab goes to the space on screen.
+            let space = layout.space_of(pane).unwrap_or(layout.active_space_index());
+            let end = layout.spaces()[space].tabs().len();
+            let index = if at_start { 0 } else { end };
+            layout.insert_tab(TabPlace { space, tab: index }, tab);
             true
         });
         Ok(Some(opened))
@@ -1469,22 +1475,24 @@ impl Workspace {
             active_tab: w.layout.active_index(),
             font_size: w.font_size,
             pinned: self.pinned_panes(window),
-            tabs: w
-                .layout
-                .tabs()
-                .iter()
-                .enumerate()
-                .filter_map(|(index, tab)| {
-                    let mut snapshot = w.layout.snapshot(index, self.tab_title(tab))?;
-                    snapshot.title_bars = match self.config.window.pane_title_bars {
-                        PaneTitleBars::Always => true,
-                        PaneTitleBars::Never => false,
-                        PaneTitleBars::Split => w.layout.shows_panes_together(index),
-                    };
-                    Some(snapshot)
-                })
-                .collect(),
+            tabs: self.tab_snapshots(w, w.layout.active_space_index()),
         })
+    }
+
+    /// The tabs of space `space` of a window as plain data.
+    fn tab_snapshots(&self, w: &Window, space: usize) -> Vec<TabSnapshot> {
+        let tabs = w.layout.spaces()[space].tabs().iter().enumerate();
+        tabs.filter_map(|(tab, source)| {
+            let at = TabPlace { space, tab };
+            let mut snapshot = w.layout.snapshot(at, self.tab_title(source))?;
+            snapshot.title_bars = match self.config.window.pane_title_bars {
+                PaneTitleBars::Always => true,
+                PaneTitleBars::Never => false,
+                PaneTitleBars::Split => w.layout.shows_panes_together(at),
+            };
+            Some(snapshot)
+        })
+        .collect()
     }
 
     /// Pane and divider rectangles of a tab inside `area`, with `gap` between panes and
@@ -1521,7 +1529,7 @@ impl Workspace {
     pub fn pane_collapsed(&self, pane: PaneId) -> Option<Axis> {
         let window = self.window_of(pane)?;
         let layout = &self.window(window)?.layout;
-        let tab = &layout.tabs()[layout.tab_of(pane)?];
+        let tab = layout.tab(layout.tab_of(pane)?)?;
         tab.collapsed_axis(pane)
     }
 
@@ -1864,8 +1872,7 @@ impl Workspace {
         // tmux lays out its windows: it is asked to.
         let tmux_tab = w
             .layout
-            .tabs()
-            .iter()
+            .all_tabs()
             .find(|t| t.has_split(split))
             .map(Tab::id)
             .filter(|&tab| self.is_tmux_tab(tab));
@@ -2408,8 +2415,7 @@ impl Workspace {
                 .flat_map(|p| p.panes())
                 .map(|pane| (layout.active_tab().id(), pane));
             let in_tabs = layout
-                .tabs()
-                .iter()
+                .all_tabs()
                 .flat_map(|tab| tab.panes().into_iter().map(|pane| (tab.id(), pane)));
             for (tab, pane) in in_tabs.chain(pinned) {
                 let Some(session) = self.session(pane).filter(|s| s.search_active()) else {
@@ -2503,7 +2509,7 @@ impl Workspace {
         self.windows
             .iter()
             .flat_map(|w| {
-                let tabs = w.layout.tabs().iter().filter(move |t| in_scope(w, t));
+                let tabs = w.layout.all_tabs().filter(move |t| in_scope(w, t));
                 tabs.flat_map(Tab::panes).chain(pinned(w))
             })
             .filter(|&pane| self.session(pane).is_some_and(Session::is_busy))
@@ -2569,12 +2575,8 @@ impl Workspace {
         let scope = match action {
             Action::CloseTab => self
                 .window(window)
-                .and_then(|w| {
-                    w.layout
-                        .tab_showing(target)
-                        .map(|i| w.layout.tabs()[i].id())
-                })
-                .map(PaneScope::Tab),
+                .and_then(|w| w.layout.tab(w.layout.place_showing(target)?))
+                .map(|tab| PaneScope::Tab(tab.id())),
             Action::CloseWindow => Some(PaneScope::Window(window)),
             Action::Quit | Action::QuitAndEndPrograms | Action::RelaunchToUpdate => {
                 Some(PaneScope::All)
@@ -2636,10 +2638,8 @@ impl Workspace {
                 None => {
                     let panes = window
                         .and_then(|window| self.window(window))
-                        .and_then(|w| {
-                            let index = w.layout.tab_showing(target)?;
-                            Some(w.layout.tabs()[index].panes())
-                        })
+                        .and_then(|w| w.layout.tab(w.layout.place_showing(target)?))
+                        .map(Tab::panes)
                         .unwrap_or_default();
                     for pane in panes {
                         self.close_pane(pane);
@@ -2721,8 +2721,9 @@ impl Workspace {
         let session = self.session(target);
         let window = self.window_of(target).and_then(|w| self.window(w));
         let layout = window.map(|w| &w.layout);
-        let index = layout.and_then(|l| l.tab_showing(target));
-        let tab = layout.zip(index).map(|(l, i)| &l.tabs()[i]);
+        let index = layout.and_then(|l| l.place_showing(target));
+        let tab = layout.zip(index).and_then(|(l, at)| l.tab(at));
+        // The tab actions are for the tabs of the active space.
         let tabs = layout.map_or(0, |l| l.tabs().len());
         let pinned = layout.is_some_and(|l| l.is_pinned(target));
         // Panes shown together, the pinned one included.
@@ -3257,7 +3258,7 @@ impl Workspace {
     fn find_tab(&self, tab: TabId) -> Option<&Tab> {
         self.windows
             .iter()
-            .flat_map(|w| w.layout.tabs())
+            .flat_map(|w| w.layout.all_tabs())
             .find(|t| t.id() == tab)
     }
 
@@ -3408,18 +3409,18 @@ impl Workspace {
         }
     }
 
-    /// Mutate the layout of `pane`'s window, given the index of the tab `pane` is seen in
-    /// (the active one for the pinned pane).
+    /// Mutate the layout of `pane`'s window, given the place of the tab `pane` is seen in
+    /// (the tab on screen for the pinned pane).
     fn change_tab(
         &mut self,
         pane: PaneId,
-        f: impl FnOnce(&mut WindowLayout, usize) -> bool,
+        f: impl FnOnce(&mut WindowLayout, TabPlace) -> bool,
     ) -> bool {
         let Some(window) = self.window_of(pane) else {
             return false;
         };
         self.change_layout(window, |layout| {
-            layout.tab_showing(pane).is_some_and(|tab| f(layout, tab))
+            layout.place_showing(pane).is_some_and(|tab| f(layout, tab))
         })
     }
 
@@ -3574,7 +3575,7 @@ impl Workspace {
     pub fn diagnostics(&self, reset: bool) -> crate::diagnostics::DiagnosticsSnapshot {
         let (uptime_ms, process, active_ui_phase, ops, recent_stalls, log_path) =
             crate::diagnostics::global_snapshot();
-        let tab_count = self.windows.iter().map(|w| w.layout.tabs().len()).sum();
+        let tab_count = self.windows.iter().map(|w| w.layout.tab_count()).sum();
         let mut panes: Vec<crate::diagnostics::PaneDiagnostics> = self
             .panes
             .iter()

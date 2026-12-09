@@ -54,7 +54,8 @@ pub use kukka_vt::{
 };
 pub use layout::{
     Axis, Closed, DividerRect, LayoutNode, LayoutNodeKind, LayoutRects, Node, PaneId, PaneRect,
-    Pinned, PinnedRects, Rect, SplitId, Tab, TabId, TabSnapshot, WindowId, WindowLayout,
+    Pinned, PinnedRects, Rect, Space, SpaceId, SplitId, Tab, TabId, TabPlace, TabRef, TabSnapshot,
+    WindowId, WindowLayout,
 };
 pub use links::{Hit, LinkAction, LinkRule, LinkRules, LinkTarget};
 pub use palette::{PaletteError, PaletteItem, PaletteKind};
@@ -68,6 +69,7 @@ pub use theme::Theme;
 pub use workspace::{
     ActionInfo, ActivityEntry, ActivityGroup, AppUi, Broadcast, ChordUse, ClosePrompt,
     CloseRequest, CloseRequestId, InsertPath, NotificationId, Notifier, Notify, PaneMatches,
-    PaneScope, PathItem, PathItemKind, PathList, SavedSession, SpawnOptions, TmuxCells,
-    Unavailable, WindowFrame, WindowSnapshot, Workspace, WorkspaceEvent, default_state_dir,
+    PaneScope, PathItem, PathItemKind, PathList, SavedSession, SpaceSnapshot, SpawnOptions,
+    TmuxCells, Unavailable, WindowFrame, WindowSnapshot, WindowSpaces, Workspace, WorkspaceEvent,
+    default_state_dir,
 };

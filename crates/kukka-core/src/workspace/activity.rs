@@ -121,11 +121,13 @@ impl Workspace {
         let mut entries = Vec::new();
         for (number, window) in self.windows.iter().enumerate() {
             let layout = &window.layout;
-            let tabs = layout.tabs().iter().enumerate().flat_map(|(index, tab)| {
-                let place = palette::place(Some(index), number, windows);
-                tab.panes()
-                    .into_iter()
-                    .map(move |pane| (pane, Some(tab.id()), place.clone()))
+            let tabs = layout.spaces().iter().flat_map(|space| {
+                space.tabs().iter().enumerate().flat_map(|(index, tab)| {
+                    let place = palette::place(Some(index), number, windows);
+                    tab.panes()
+                        .into_iter()
+                        .map(move |pane| (pane, Some(tab.id()), place.clone()))
+                })
             });
             let pinned = layout
                 .pinned()

@@ -135,7 +135,8 @@ impl Window {
     /// The tab `pane` belongs to. A pinned pane belongs to none: a group of tabs has it
     /// only with `pinned`, a group of chosen panes can have it.
     fn tab_id_of(&self, pane: PaneId) -> Option<TabId> {
-        self.layout.tab_of(pane).map(|i| self.layout.tabs()[i].id())
+        let tab = self.layout.tab(self.layout.tab_of(pane)?)?;
+        Some(tab.id())
     }
 
     /// The narrowest group `pane` can start (`broadcast_toggle`): the panes of its tab. A

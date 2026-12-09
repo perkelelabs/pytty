@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use super::{Notify, Pane, Window, Workspace, WorkspaceEvent};
 use crate::action::{Action, Direction};
-use crate::layout::{Axis, Node, PaneId, SplitId, Tab, TabId, WindowId, WindowLayout};
+use crate::layout::{Axis, Node, PaneId, SplitId, Tab, TabId, TabPlace, WindowId, WindowLayout};
 use crate::session::{Result, Session};
 use crate::status::AttentionGroup;
 use crate::tmux::layout::Cell;
@@ -203,14 +203,22 @@ impl Workspace {
             tab.set_zoom(zoom.and_then(|(id, ..)| panes.get(&id).copied()));
             tab.title = Some(info.name.clone());
             let id = tab.id();
+            let others: Vec<TabId> = self.tmux[client].tabs.values().copied().collect();
             self.tmux[client].tabs.insert(info.id, id);
             if self.window(window).is_some() {
                 self.change_layout(window, |layout| {
-                    let active = (!layout.is_empty()).then(|| layout.active_index());
-                    let end = layout.tabs().len();
-                    layout.insert_tab(end, tab);
-                    if let Some(active) = active.filter(|_| !info.active) {
-                        layout.select_tab(active);
+                    // In the space of the other tabs of the client, also when that space
+                    // does not show.
+                    let space = others
+                        .iter()
+                        .find_map(|&other| layout.tab_index(other))
+                        .map_or(layout.active_space_index(), |at| at.space);
+                    let tabs = &layout.spaces()[space];
+                    let active = (!layout.is_empty()).then(|| tabs.active_index());
+                    let end = tabs.tabs().len();
+                    layout.insert_tab(TabPlace { space, tab: end }, tab);
+                    if let Some(tab) = active.filter(|_| !info.active) {
+                        layout.select_tab_in_space(TabPlace { space, tab });
                     }
                     true
                 });
@@ -440,7 +448,7 @@ impl Workspace {
     fn tab_panes(&self, tab: TabId) -> Vec<PaneId> {
         self.windows
             .iter()
-            .flat_map(|w| w.layout.tabs())
+            .flat_map(|w| w.layout.all_tabs())
             .find(|t| t.id() == tab)
             .map(Tab::panes)
             .unwrap_or_default()
@@ -498,8 +506,7 @@ impl Workspace {
         let tab = self
             .window(window)?
             .layout
-            .tabs()
-            .iter()
+            .all_tabs()
             .find(|t| t.contains(pane))?
             .id();
         client

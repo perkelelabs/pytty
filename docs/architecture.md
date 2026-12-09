@@ -7,7 +7,7 @@ frontend. Decisions below were researched on 2026-10-19 (versions pinned at that
 ## Principles
 
 - **The core is the product.** Terminal emulation, PTYs, rendering, text, config, keybindings,
-  actions, layout model (windows/tabs/splits), search, shell integration, triggers: all core.
+  actions, layout model (windows/spaces/tabs/splits), search, shell integration, triggers: all core.
   Behaviour is identical everywhere because it is literally the same code.
 - **Frontends are thin and fully native.** Window chrome, tab bar, menus, settings UI,
   IME, accessibility, clipboard, drag and drop, notifications (the core keeps which ones a

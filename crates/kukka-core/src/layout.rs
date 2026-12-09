@@ -66,6 +66,11 @@ define_id!(
     /// Identifies a window.
     WindowId
 );
+define_id!(
+    /// Identifies a space: a group of tabs of a window. Unique in the app, so that a space
+    /// can move to another window.
+    SpaceId
+);
 
 /// How a split arranges its two children.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -1377,11 +1382,199 @@ impl Pinned {
     }
 }
 
-/// The tabs of one window, and the pane pinned to all of them if there is one.
+/// The place of a tab in a window: its space, and its position among the tabs of that
+/// space.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TabPlace {
+    /// An index of [`WindowLayout::spaces`].
+    pub space: usize,
+    /// An index of [`Space::tabs`].
+    pub tab: usize,
+}
+
+/// How the functions of [`WindowLayout`] name a tab. A `usize` is an index of
+/// [`WindowLayout::tabs`]: a tab of the active space, as a frontend that reads
+/// [`crate::WindowSnapshot`] knows it. A [`TabPlace`] names a tab of any space.
+pub trait TabRef: Copy {
+    fn place(self, layout: &WindowLayout) -> TabPlace;
+}
+
+impl TabRef for usize {
+    fn place(self, layout: &WindowLayout) -> TabPlace {
+        TabPlace {
+            space: layout.active_space,
+            tab: self,
+        }
+    }
+}
+
+impl TabRef for TabPlace {
+    fn place(self, _: &WindowLayout) -> TabPlace {
+        self
+    }
+}
+
+/// Where a closed tab was, for Undo Close: its space, which closes with its last tab, and
+/// its position there.
 #[derive(Clone, Debug, PartialEq)]
-pub struct WindowLayout {
+pub(crate) struct TabHome {
+    pub space: SpaceId,
+    pub space_name: Option<String>,
+    /// The position of the space among the spaces of its window.
+    pub space_index: usize,
+    pub tab: usize,
+}
+
+/// One space of a window: tabs, with one of them active. A window shows the tabs of its
+/// active space (ADR 0030).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Space {
+    id: SpaceId,
+    /// The name set by the user; `None` follows the directory of its first tab.
+    pub name: Option<String>,
     tabs: Vec<Tab>,
     active: usize,
+}
+
+impl Space {
+    /// A space with one tab.
+    pub fn new(tab: Tab) -> Self {
+        Self::from_tabs(vec![tab], 0).expect("one tab")
+    }
+
+    /// A space of existing tabs (a restored window); `None` without any.
+    pub fn from_tabs(tabs: Vec<Tab>, active: usize) -> Option<Self> {
+        Self::with_id(SpaceId::new(), tabs, active)
+    }
+
+    fn with_id(id: SpaceId, mut tabs: Vec<Tab>, active: usize) -> Option<Self> {
+        for (index, tab) in tabs.iter_mut().enumerate() {
+            tab.manual_index = index;
+        }
+        (!tabs.is_empty()).then(|| Self {
+            id,
+            name: None,
+            active: active.min(tabs.len() - 1),
+            tabs,
+        })
+    }
+
+    pub fn id(&self) -> SpaceId {
+        self.id
+    }
+
+    pub fn tabs(&self) -> &[Tab] {
+        &self.tabs
+    }
+
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
+    /// The active tab. Panics on a space without tabs (see [`WindowLayout::is_empty`]).
+    pub fn active_tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+
+    /// Every pane of the space, tab by tab in visual order.
+    pub fn panes(&self) -> Vec<PaneId> {
+        self.tabs.iter().flat_map(Tab::panes).collect()
+    }
+
+    /// The tabs in the order of the user, which `window.tab_order = "attention"` does not
+    /// change.
+    pub(crate) fn manual_tabs(&self) -> Vec<&Tab> {
+        let mut tabs: Vec<_> = self.tabs.iter().collect();
+        tabs.sort_unstable_by_key(|tab| tab.manual_index);
+        tabs
+    }
+
+    fn tab_index(&self, id: TabId) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id() == id)
+    }
+
+    fn order_tabs<K: Ord>(&mut self, key: impl Fn(&Tab) -> K) -> bool {
+        if self.tabs.iter().is_sorted_by_key(&key) {
+            return false;
+        }
+        let active = self.active_tab().id;
+        self.tabs.sort_by_cached_key(key);
+        self.active = self
+            .tab_index(active)
+            .expect("the active tab stayed in the space");
+        true
+    }
+
+    /// Insert a tab at `index` (clamped to the end) and select it.
+    fn insert(&mut self, index: usize, tab: Tab) -> usize {
+        let index = index.min(self.tabs.len());
+        let manual = match self.tabs.get(index) {
+            Some(_) if index == 0 => 0,
+            Some(next) => next.manual_index,
+            None => self.tabs.len(),
+        };
+        self.insert_at(index, manual, tab);
+        self.active = index;
+        index
+    }
+
+    /// Remove tab `index`. The tab after it becomes the active one when it was active.
+    fn take(&mut self, index: usize) -> Tab {
+        let tab = self.remove_at(index);
+        if self.active > index || self.active == self.tabs.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        tab
+    }
+
+    fn remove_at(&mut self, index: usize) -> Tab {
+        let tab = self.tabs.remove(index);
+        for other in &mut self.tabs {
+            if other.manual_index > tab.manual_index {
+                other.manual_index -= 1;
+            }
+        }
+        tab
+    }
+
+    fn insert_at(&mut self, index: usize, manual: usize, mut tab: Tab) {
+        for other in &mut self.tabs {
+            if other.manual_index >= manual {
+                other.manual_index += 1;
+            }
+        }
+        tab.manual_index = manual;
+        self.tabs.insert(index, tab);
+    }
+
+    /// Move within the manual order while keeping the current tab active.
+    fn reorder(&mut self, from: usize, index: usize) -> Option<usize> {
+        self.tabs.get(from)?;
+        let active = self.active_tab().id;
+        let index = index.min(self.tabs.len() - 1);
+        // Place relative to the tab under the pointer, even when groups separate the two
+        // in manual order. Moving right lands after the target, moving left before it.
+        let slot = self.tabs[index].manual_index + usize::from(from < index);
+        let tab = self.remove_at(from);
+        let manual = slot - usize::from(tab.manual_index < slot);
+        self.insert_at(index, manual, tab);
+        self.active = self
+            .tab_index(active)
+            .expect("the active tab stayed in the space");
+        Some(index)
+    }
+}
+
+/// The spaces of one window with their tabs, and the pane pinned to all tabs if there is
+/// one. A layout has one space or more. A space without tabs closes; only the last space of
+/// an empty layout ([`WindowLayout::is_empty`]) has none.
+///
+/// The functions that take a tab ([`TabRef`]) take an index of the tabs of the active
+/// space, or a [`TabPlace`]. The functions that find a pane or a tab search all spaces.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WindowLayout {
+    spaces: Vec<Space>,
+    active_space: usize,
     pinned: Option<Pinned>,
 }
 
@@ -1395,26 +1588,105 @@ impl WindowLayout {
         Self::from_tabs(vec![tab], 0).expect("one tab")
     }
 
-    /// A layout of existing tabs (a restored window); `None` without any.
-    pub fn from_tabs(mut tabs: Vec<Tab>, active: usize) -> Option<Self> {
-        for (index, tab) in tabs.iter_mut().enumerate() {
-            tab.manual_index = index;
-        }
-        (!tabs.is_empty()).then(|| Self {
-            active: active.min(tabs.len() - 1),
-            tabs,
+    /// A layout of existing tabs in one space (a restored window); `None` without any.
+    pub fn from_tabs(tabs: Vec<Tab>, active: usize) -> Option<Self> {
+        Self::from_spaces(vec![Space::from_tabs(tabs, active)?], 0)
+    }
+
+    /// A layout of existing spaces (a restored window); `None` without any.
+    pub fn from_spaces(spaces: Vec<Space>, active: usize) -> Option<Self> {
+        (!spaces.is_empty()).then(|| Self {
+            active_space: active.min(spaces.len() - 1),
+            spaces,
             pinned: None,
         })
     }
 
-    pub fn tabs(&self) -> &[Tab] {
-        &self.tabs
+    pub fn spaces(&self) -> &[Space] {
+        &self.spaces
     }
 
-    pub(crate) fn manual_tabs(&self) -> Vec<&Tab> {
-        let mut tabs: Vec<_> = self.tabs.iter().collect();
-        tabs.sort_unstable_by_key(|tab| tab.manual_index);
-        tabs
+    pub fn active_space_index(&self) -> usize {
+        self.active_space
+    }
+
+    /// The space that the window shows.
+    pub fn active_space(&self) -> &Space {
+        &self.spaces[self.active_space]
+    }
+
+    pub fn space_index(&self, id: SpaceId) -> Option<usize> {
+        self.spaces.iter().position(|space| space.id == id)
+    }
+
+    /// Space `index`, to set its name.
+    pub fn space_mut(&mut self, index: usize) -> Option<&mut Space> {
+        self.spaces.get_mut(index)
+    }
+
+    /// The index of the space whose tabs hold `pane`: none for the pinned pane, which is
+    /// in no space.
+    pub fn space_of(&self, pane: PaneId) -> Option<usize> {
+        self.tab_of(pane).map(|at| at.space)
+    }
+
+    /// Insert a space at `index` (clamped to the end). The active space stays the same.
+    pub fn insert_space(&mut self, index: usize, space: Space) -> usize {
+        if self.is_empty() {
+            self.spaces = vec![space];
+            self.active_space = 0;
+            return 0;
+        }
+        let index = index.min(self.spaces.len());
+        self.spaces.insert(index, space);
+        if index <= self.active_space {
+            self.active_space += 1;
+        }
+        index
+    }
+
+    /// Show space `index`. A change of the space takes the focus out of the pinned pane.
+    pub fn select_space(&mut self, index: usize) -> bool {
+        if index >= self.spaces.len() {
+            return false;
+        }
+        if index != self.active_space {
+            self.active_space = index;
+            self.focus_tabs();
+        }
+        true
+    }
+
+    fn remove_space(&mut self, index: usize) {
+        self.spaces.remove(index);
+        if self.active_space > index || self.active_space == self.spaces.len() {
+            self.active_space = self.active_space.saturating_sub(1);
+        }
+    }
+
+    /// The tabs of the active space: the tabs that the window shows.
+    pub fn tabs(&self) -> &[Tab] {
+        &self.active_space().tabs
+    }
+
+    /// The tabs of all spaces, space by space.
+    pub fn all_tabs(&self) -> impl Iterator<Item = &Tab> {
+        self.spaces.iter().flat_map(|space| &space.tabs)
+    }
+
+    /// The number of tabs in all spaces.
+    pub fn tab_count(&self) -> usize {
+        self.spaces.iter().map(|space| space.tabs.len()).sum()
+    }
+
+    pub fn tab(&self, at: impl TabRef) -> Option<&Tab> {
+        let at = at.place(self);
+        self.spaces.get(at.space)?.tabs.get(at.tab)
+    }
+
+    pub fn tab_mut(&mut self, at: impl TabRef) -> Option<&mut Tab> {
+        let at = at.place(self);
+        self.spaces.get_mut(at.space)?.tabs.get_mut(at.tab)
     }
 
     /// Apply the visible order without changing keyboard focus or the saved manual order.
@@ -1425,47 +1697,64 @@ impl WindowLayout {
             .map(|p| p.root.attention(&group))
             .unwrap_or_default();
         let key = |tab: &Tab| (pinned.min(tab.root.attention(&group)), tab.manual_index);
-        if self.tabs.iter().is_sorted_by_key(&key) {
-            return false;
+        let mut changed = false;
+        for space in &mut self.spaces {
+            changed |= space.order_tabs(key);
         }
-        let active = self.active_tab().id;
-        self.tabs.sort_by_cached_key(key);
-        self.active = self
-            .tab_index(active)
-            .expect("the active tab stayed in the window");
-        true
+        changed
     }
 
+    /// The index of the active tab among the tabs of the active space.
     pub fn active_index(&self) -> usize {
-        self.active
+        self.active_space().active
+    }
+
+    /// The tab that the window shows.
+    fn active_place(&self) -> TabPlace {
+        TabPlace {
+            space: self.active_space,
+            tab: self.active_index(),
+        }
     }
 
     /// The active tab. Panics on an empty layout (see [`WindowLayout::is_empty`]).
     pub fn active_tab(&self) -> &Tab {
-        &self.tabs[self.active]
+        self.active_space().active_tab()
     }
 
     pub fn active_tab_mut(&mut self) -> &mut Tab {
-        &mut self.tabs[self.active]
+        let space = &mut self.spaces[self.active_space];
+        &mut space.tabs[space.active]
     }
 
-    /// The index of the tab whose split tree holds `pane`: none for the pinned pane (see
-    /// [`WindowLayout::tab_showing`]).
-    pub fn tab_of(&self, pane: PaneId) -> Option<usize> {
-        self.tabs.iter().position(|tab| tab.contains(pane))
+    /// The place of the tab whose split tree holds `pane`, in any space: none for the
+    /// pinned pane (see [`WindowLayout::place_showing`]).
+    pub fn tab_of(&self, pane: PaneId) -> Option<TabPlace> {
+        self.spaces.iter().enumerate().find_map(|(space, s)| {
+            let tab = s.tabs.iter().position(|tab| tab.contains(pane))?;
+            Some(TabPlace { space, tab })
+        })
     }
 
-    /// The index of the tab `pane` is seen in: its own, or the active one for the pinned
+    /// The place of the tab `pane` is seen in: its own, or the tab on screen for the pinned
     /// pane.
-    pub fn tab_showing(&self, pane: PaneId) -> Option<usize> {
+    pub fn place_showing(&self, pane: PaneId) -> Option<TabPlace> {
         if self.is_pinned(pane) && !self.is_empty() {
-            Some(self.active)
+            Some(self.active_place())
         } else {
             self.tab_of(pane)
         }
     }
 
-    /// The pane shown in every tab, if one is pinned.
+    /// [`WindowLayout::place_showing`] as an index of [`WindowLayout::tabs`]: none for a
+    /// pane in a space that is not active.
+    pub fn tab_showing(&self, pane: PaneId) -> Option<usize> {
+        self.place_showing(pane)
+            .filter(|at| at.space == self.active_space)
+            .map(|at| at.tab)
+    }
+
+    /// The pane shown in every tab of every space, if one is pinned.
     pub fn pinned(&self) -> Option<&Pinned> {
         self.pinned.as_ref()
     }
@@ -1478,10 +1767,10 @@ impl WindowLayout {
         self.is_pinned(pane) || self.tab_of(pane).is_some()
     }
 
-    /// Every pane of the window: tab by tab in visual order, then the pinned pane.
+    /// Every pane of the window: space by space, tab by tab in visual order, then the
+    /// pinned pane.
     pub fn panes(&self) -> Vec<PaneId> {
-        self.tabs
-            .iter()
+        self.all_tabs()
             .flat_map(Tab::panes)
             .chain(self.pinned.iter().flat_map(Pinned::panes))
             .collect()
@@ -1496,20 +1785,26 @@ impl WindowLayout {
         }
     }
 
-    /// Focus a pane, selecting its tab. The pinned pane takes the focus in whichever tab is
-    /// active.
+    /// Focus a pane, selecting its space and its tab. The pinned pane takes the focus in
+    /// whichever tab is active.
     pub fn focus(&mut self, pane: PaneId) -> bool {
         if let Some(p) = self.pinned.as_mut().filter(|p| p.root.contains(pane)) {
             p.selected = pane;
             p.focused = true;
             return true;
         }
-        let Some(index) = self.tab_of(pane) else {
+        let Some(at) = self.tab_of(pane) else {
             return false;
         };
-        self.active = index;
+        self.show(at);
+        self.tab_at_mut(at).focus(pane)
+    }
+
+    /// Make tab `at` the tab on screen, with the focus in it.
+    fn show(&mut self, at: TabPlace) {
+        self.active_space = at.space;
+        self.spaces[at.space].active = at.tab;
         self.focus_tabs();
-        self.tabs[index].focus(pane)
     }
 
     /// The focus is in the active tab (again), not in the pinned pane.
@@ -1519,11 +1814,19 @@ impl WindowLayout {
         }
     }
 
-    /// Tab `index` with the pinned pane in its tree, as the active tab is navigated; `None`
+    fn tab_at(&self, at: TabPlace) -> &Tab {
+        &self.spaces[at.space].tabs[at.tab]
+    }
+
+    fn tab_at_mut(&mut self, at: TabPlace) -> &mut Tab {
+        &mut self.spaces[at.space].tabs[at.tab]
+    }
+
+    /// Tab `at` with the pinned pane in its tree, as the tab on screen is navigated; `None`
     /// for other tabs and without a pinned pane.
-    fn with_pinned(&self, index: usize) -> Option<Tab> {
-        let pinned = self.pinned.as_ref().filter(|_| index == self.active)?;
-        let tab = self.tabs.get(index)?;
+    fn with_pinned(&self, at: TabPlace) -> Option<Tab> {
+        let pinned = self.pinned.as_ref().filter(|_| at == self.active_place())?;
+        let tab = self.tab(at)?;
         Some(Tab {
             manual_index: tab.manual_index,
             id: tab.id,
@@ -1534,17 +1837,18 @@ impl WindowLayout {
         })
     }
 
-    /// The flat form of tab `index`, with `title` as its display title. The pinned pane is
+    /// The flat form of tab `at`, with `title` as its display title. The pinned pane is
     /// the outermost split of every tab.
-    pub fn snapshot(&self, index: usize, title: String) -> Option<TabSnapshot> {
-        let tab = self.tabs.get(index)?;
+    pub fn snapshot(&self, at: impl TabRef, title: String) -> Option<TabSnapshot> {
+        let at = at.place(self);
+        let tab = self.tab(at)?;
         let mut snapshot = tab.snapshot(title);
         if let Some(pinned) = &self.pinned {
             snapshot.nodes.clear();
             pinned
                 .wrap(tab.root.clone())
                 .flatten(None, &mut snapshot.nodes);
-            if pinned.focused && index == self.active {
+            if pinned.focused && at == self.active_place() {
                 snapshot.focused = pinned.selected;
             }
         }
@@ -1575,11 +1879,11 @@ impl WindowLayout {
         })
     }
 
-    /// Pane and divider rectangles of tab `index` inside `area` ([`Tab::rects`]), the
-    /// pinned pane at its edge. While zoomed, the tab's sibling panes collapse to thin
-    /// strips of `strip` units; the pinned pane stays full-size.
-    pub fn rects(&self, index: usize, area: Rect, gap: f32, strip: f32) -> Option<LayoutRects> {
-        let tab = self.tabs.get(index)?;
+    /// Pane and divider rectangles of tab `at` inside `area` ([`Tab::rects`]), the pinned
+    /// pane at its edge. While zoomed, the tab's sibling panes collapse to thin strips of
+    /// `strip` units; the pinned pane stays full-size.
+    pub fn rects(&self, at: impl TabRef, area: Rect, gap: f32, strip: f32) -> Option<LayoutRects> {
+        let tab = self.tab(at)?;
         let Some(pinned) = self.pinned_rects(area, gap) else {
             return Some(tab.rects(area, gap, strip));
         };
@@ -1598,15 +1902,15 @@ impl WindowLayout {
         Some(out)
     }
 
-    /// Whether tab `index` has more than one pane, the pinned one included.
-    pub fn is_split(&self, index: usize) -> bool {
-        self.pinned.is_some() || self.tabs.get(index).is_some_and(Tab::is_split)
+    /// Whether tab `at` has more than one pane, the pinned one included.
+    pub fn is_split(&self, at: impl TabRef) -> bool {
+        self.pinned.is_some() || self.tab(at).is_some_and(Tab::is_split)
     }
 
-    /// Whether tab `index` has more than one pane on screen: split tabs show their other
+    /// Whether tab `at` has more than one pane on screen: split tabs show their other
     /// panes as thin strips even while zoomed.
-    pub fn shows_panes_together(&self, index: usize) -> bool {
-        self.is_split(index)
+    pub fn shows_panes_together(&self, at: impl TabRef) -> bool {
+        self.is_split(at)
     }
 
     /// Take `pane` out of the layout to put it elsewhere ([`WindowLayout::insert_pane`]):
@@ -1622,14 +1926,13 @@ impl WindowLayout {
     /// Put `pane` (from [`WindowLayout::take_pane`], here or in another window) on the
     /// `dir` side of `target`, sharing its space, and focus it.
     pub fn insert_pane(&mut self, pane: PaneId, target: PaneId, dir: Direction) -> bool {
-        let Some(index) = self.tab_of(target) else {
+        let Some(at) = self.tab_of(target) else {
             return false;
         };
-        if !self.tabs[index].split(target, dir, pane) {
+        if !self.tab_at_mut(at).split(target, dir, pane) {
             return false;
         }
-        self.active = index;
-        self.focus_tabs();
+        self.show(at);
         true
     }
 
@@ -1643,54 +1946,53 @@ impl WindowLayout {
             return true;
         }
         self.tab_of(target)
-            .is_some_and(|i| self.tabs[i].split(target, dir, pane))
+            .is_some_and(|at| self.tab_at_mut(at).split(target, dir, pane))
     }
 
-    /// The neighbour in `dir` of the focused pane of tab `index` ([`Tab::neighbor`]).
-    pub fn neighbor(&self, index: usize, dir: Direction) -> Option<PaneId> {
-        match self.with_pinned(index) {
+    /// The neighbour in `dir` of the focused pane of tab `at` ([`Tab::neighbor`]).
+    pub fn neighbor(&self, at: impl TabRef, dir: Direction) -> Option<PaneId> {
+        let at = at.place(self);
+        match self.with_pinned(at) {
             Some(view) => view.neighbor(dir),
-            None => self.tabs.get(index)?.neighbor(dir),
+            None => self.tab(at)?.neighbor(dir),
         }
     }
 
-    /// Focus the neighbour in `dir` within tab `index`, if there is one.
-    pub fn focus_direction(&mut self, index: usize, dir: Direction) -> bool {
-        match self.with_pinned(index) {
+    /// Focus the neighbour in `dir` within tab `at`, if there is one.
+    pub fn focus_direction(&mut self, at: impl TabRef, dir: Direction) -> bool {
+        let at = at.place(self);
+        match self.with_pinned(at) {
             Some(view) => view.neighbor(dir).is_some_and(|pane| self.focus(pane)),
             None => self
-                .tabs
-                .get_mut(index)
+                .tab_mut(at)
                 .is_some_and(|tab| tab.focus_direction(dir).is_some()),
         }
     }
 
-    /// Focus the next (or previous) pane of tab `index` in visual order, wrapping around.
+    /// Focus the next (or previous) pane of tab `at` in visual order, wrapping around.
     /// Returns whether the focus moved.
-    pub fn focus_next(&mut self, index: usize, forward: bool) -> bool {
-        match self.with_pinned(index) {
+    pub fn focus_next(&mut self, at: impl TabRef, forward: bool) -> bool {
+        let at = at.place(self);
+        match self.with_pinned(at) {
             Some(mut view) => {
                 let before = view.focused();
                 let next = view.focus_next(forward);
                 next != before && self.focus(next)
             }
-            None => self.tabs.get_mut(index).is_some_and(|tab| {
+            None => self.tab_mut(at).is_some_and(|tab| {
                 let before = tab.focused();
                 tab.focus_next(forward) != before
             }),
         }
     }
 
-    /// Move the divider nearest the focused pane of tab `index` in `dir` ([`Tab::resize`]);
+    /// Move the divider nearest the focused pane of tab `at` in `dir` ([`Tab::resize`]);
     /// the pinned pane's divider when no split of the tab lies that way.
-    pub fn resize(&mut self, index: usize, dir: Direction, amount: f32) -> bool {
-        let in_pinned = index == self.active && self.pinned.as_ref().is_some_and(|p| p.focused);
-        if !in_pinned
-            && self
-                .tabs
-                .get_mut(index)
-                .is_some_and(|tab| tab.resize(dir, amount))
-        {
+    pub fn resize(&mut self, at: impl TabRef, dir: Direction, amount: f32) -> bool {
+        let at = at.place(self);
+        let in_pinned =
+            at == self.active_place() && self.pinned.as_ref().is_some_and(|p| p.focused);
+        if !in_pinned && self.tab_mut(at).is_some_and(|tab| tab.resize(dir, amount)) {
             return true;
         }
         let delta = match dir {
@@ -1715,7 +2017,7 @@ impl WindowLayout {
         self.pinned
             .as_ref()
             .is_some_and(|p| p.split == split || p.root.has_split(split))
-            || self.tabs.iter().any(|tab| tab.has_split(split))
+            || self.all_tabs().any(|tab| tab.has_split(split))
     }
 
     /// Set a split's ratio (a divider drag), the pinned pane's included.
@@ -1728,11 +2030,14 @@ impl WindowLayout {
                 return true;
             }
         }
-        self.tabs.iter_mut().any(|tab| tab.set_ratio(split, ratio))
+        self.spaces
+            .iter_mut()
+            .flat_map(|space| &mut space.tabs)
+            .any(|tab| tab.set_ratio(split, ratio))
     }
 
     /// Equalize the internal dividers of the group or tab without moving the dock.
-    pub fn equalize(&mut self, index: usize, target: PaneId) -> bool {
+    pub fn equalize(&mut self, at: impl TabRef, target: PaneId) -> bool {
         if let Some(group) = self
             .pinned
             .as_mut()
@@ -1741,30 +2046,32 @@ impl WindowLayout {
             group.root.equalize();
             return true;
         }
-        self.tabs.get_mut(index).is_some_and(|tab| {
+        self.tab_mut(at).is_some_and(|tab| {
             tab.equalize();
             tab.is_split()
         })
     }
 
-    /// Zoom or unzoom the focused pane of tab `index`. The pinned pane does not zoom.
-    pub fn toggle_zoom(&mut self, index: usize) -> bool {
-        if index == self.active && self.pinned.as_ref().is_some_and(|p| p.focused) {
+    /// Zoom or unzoom the focused pane of tab `at`. The pinned pane does not zoom.
+    pub fn toggle_zoom(&mut self, at: impl TabRef) -> bool {
+        let at = at.place(self);
+        if at == self.active_place() && self.pinned.as_ref().is_some_and(|p| p.focused) {
             return false;
         }
-        self.tabs.get_mut(index).is_some_and(|tab| {
+        self.tab_mut(at).is_some_and(|tab| {
             tab.toggle_zoom();
             tab.is_split()
         })
     }
 
-    /// Toggle zoom for a specific pane in tab `index`: zooming it if unzoomed (or zoomed on
+    /// Toggle zoom for a specific pane in tab `at`: zooming it if unzoomed (or zoomed on
     /// another pane), unzooming if already zoomed on `target`. The pinned pane does not zoom.
-    pub fn toggle_zoom_pane(&mut self, index: usize, target: PaneId) -> bool {
+    pub fn toggle_zoom_pane(&mut self, at: impl TabRef, target: PaneId) -> bool {
+        let at = at.place(self);
         if self.is_pinned(target) {
             return false;
         }
-        let changed = self.tabs.get_mut(index).is_some_and(|tab| {
+        let changed = self.tab_mut(at).is_some_and(|tab| {
             if !tab.is_split() || !tab.contains(target) {
                 return false;
             }
@@ -1778,7 +2085,7 @@ impl WindowLayout {
             }
             true
         });
-        if changed && index == self.active {
+        if changed && at == self.active_place() {
             self.focus_tabs();
         }
         changed
@@ -1789,9 +2096,10 @@ impl WindowLayout {
     /// take its place.
     pub fn pin_needs_pane(&self, pane: PaneId) -> bool {
         self.pinned.is_none()
-            && self.tabs.len() == 1
-            && !self.tabs[0].is_split()
-            && self.tabs[0].contains(pane)
+            && self.tab_count() == 1
+            && self
+                .all_tabs()
+                .all(|tab| !tab.is_split() && tab.contains(pane))
     }
 
     /// Show `pane` in every tab: take it out of its tab and dock it at the window edge it
@@ -1800,26 +2108,27 @@ impl WindowLayout {
     /// `replacement` when it was the only one ([`WindowLayout::pin_needs_pane`]). A group
     /// pinned before goes back into the tab.
     pub fn pin(&mut self, pane: PaneId, replacement: Option<PaneId>) -> bool {
-        let Some(index) = self.tab_of(pane) else {
+        let Some(at) = self.tab_of(pane) else {
             return false;
         };
         if self.pin_needs_pane(pane) && replacement.is_none() {
             return false;
         }
         let focused = self.focused();
-        let (edge, share) = self.tabs[index]
+        let (edge, share) = self
+            .tab_at(at)
             .placement(pane)
             .unwrap_or(Pinned::DEFAULT_PLACEMENT);
         if let Some(old) = self.pinned.take() {
-            self.tabs[index].dock(&old);
+            self.tab_at_mut(at).dock(&old);
         }
-        match self.tabs[index].close(pane) {
+        match self.tab_at_mut(at).close(pane) {
             Some(Closed::Pane { .. }) => {}
-            Some(Closed::Tab) if self.tabs.len() > 1 => {
-                self.take_tab(index);
+            Some(Closed::Tab) if self.tab_count() > 1 => {
+                self.take_tab(at);
             }
             Some(Closed::Tab) => match replacement {
-                Some(new) => self.tabs[index].set_root(Node::Pane(new)),
+                Some(new) => self.tab_at_mut(at).set_root(Node::Pane(new)),
                 None => return false,
             },
             None => return false,
@@ -1833,7 +2142,7 @@ impl WindowLayout {
         true
     }
 
-    /// Put the pinned group back into the active tab, at the edge it was docked at. The
+    /// Put the pinned group back into the tab on screen, at the edge it was docked at. The
     /// focus stays on the pane that had it. Returns the group's last focused member.
     pub fn unpin(&mut self) -> Option<PaneId> {
         if self.is_empty() {
@@ -1841,7 +2150,8 @@ impl WindowLayout {
         }
         let focused = self.focused();
         let pinned = self.pinned.take()?;
-        self.tabs[self.active].dock(&pinned);
+        let at = self.active_place();
+        self.tab_at_mut(at).dock(&pinned);
         self.focus(focused);
         Some(pinned.selected)
     }
@@ -1854,50 +2164,49 @@ impl WindowLayout {
         });
     }
 
-    pub fn tab_index(&self, id: TabId) -> Option<usize> {
-        self.tabs.iter().position(|tab| tab.id() == id)
-    }
-
-    pub fn tab_mut(&mut self, index: usize) -> Option<&mut Tab> {
-        self.tabs.get_mut(index)
+    /// The place of tab `id`, in any space.
+    pub fn tab_index(&self, id: TabId) -> Option<TabPlace> {
+        self.spaces.iter().enumerate().find_map(|(space, s)| {
+            let tab = s.tab_index(id)?;
+            Some(TabPlace { space, tab })
+        })
     }
 
     /// Open a tab with one pane at the end of the tab bar and select it.
     pub fn add_tab(&mut self, pane: PaneId) -> usize {
-        self.insert_tab(self.tabs.len(), Tab::new(pane))
+        self.insert_tab(self.tabs().len(), Tab::new(pane))
     }
 
-    /// Close tab `index`; returns its panes so their sessions can be closed. `None` if the
-    /// index is invalid. Closing the last tab leaves the layout empty
-    /// ([`WindowLayout::is_empty`]): the window should close.
-    pub fn close_tab(&mut self, index: usize) -> Option<Vec<PaneId>> {
-        self.take_tab(index).map(|tab| tab.panes())
+    /// Close tab `at`; returns its panes so their sessions can be closed. `None` if there
+    /// is no such tab. A space left without tabs closes. Closing the last tab leaves the
+    /// layout empty ([`WindowLayout::is_empty`]): the window should close.
+    pub fn close_tab(&mut self, at: impl TabRef) -> Option<Vec<PaneId>> {
+        self.take_tab(at).map(|tab| tab.panes())
     }
 
-    /// Remove tab `index` with its panes intact, to insert it elsewhere. When it was the
-    /// last tab, the pinned pane (if any) becomes the window's tab instead of closing with
-    /// it.
-    pub fn take_tab(&mut self, index: usize) -> Option<Tab> {
-        self.take_tab_for_undo(index).map(|(tab, _)| tab)
+    /// Remove tab `at` with its panes intact, to insert it elsewhere. A space left without
+    /// tabs closes. When it was the last tab of the window, the pinned pane (if any)
+    /// becomes the window's tab instead of closing with it.
+    pub fn take_tab(&mut self, at: impl TabRef) -> Option<Tab> {
+        self.take_tab_for_undo(at).map(|(tab, _)| tab)
     }
 
     /// Like [`WindowLayout::take_tab`], also returning dock metadata if taking the last tab
     /// promoted the pinned group into a regular tab.
     pub(crate) fn take_tab_for_undo(
         &mut self,
-        index: usize,
+        at: impl TabRef,
     ) -> Option<(Tab, Option<PromotedPinned>)> {
-        if index >= self.tabs.len() {
-            return None;
-        }
-        let tab = self.remove_at(index);
-        if self.active > index || self.active == self.tabs.len() {
-            self.active = self.active.saturating_sub(1);
-        }
+        let at = at.place(self);
+        self.tab(at)?;
+        let tab = self.spaces[at.space].take(at.tab);
         let mut promoted = None;
-        if self.tabs.is_empty()
-            && let Some(pinned) = self.pinned.take()
-        {
+        if !self.spaces[at.space].tabs.is_empty() {
+            return Some((tab, promoted));
+        }
+        if self.spaces.len() > 1 {
+            self.remove_space(at.space);
+        } else if let Some(pinned) = self.pinned.take() {
             let promoted_tab = Tab::from_root(pinned.root, Some(pinned.selected), false);
             promoted = Some(PromotedPinned {
                 tab: promoted_tab.id(),
@@ -1905,25 +2214,73 @@ impl WindowLayout {
                 edge: pinned.edge,
                 share: pinned.share,
             });
-            self.tabs.push(promoted_tab);
+            self.spaces[at.space].tabs.push(promoted_tab);
         }
         Some((tab, promoted))
+    }
+
+    /// Where tab `at` is, for [`WindowLayout::restore_tab`].
+    pub(crate) fn tab_home(&self, at: impl TabRef) -> Option<TabHome> {
+        let at = at.place(self);
+        self.tab(at)?;
+        let space = &self.spaces[at.space];
+        Some(TabHome {
+            space: space.id,
+            space_name: space.name.clone(),
+            space_index: at.space,
+            tab: at.tab,
+        })
+    }
+
+    /// Put a tab taken with [`WindowLayout::take_tab_for_undo`] back into its space and on
+    /// screen. A space that closed with its last tab comes back with its id, its name and
+    /// its position.
+    pub(crate) fn restore_tab(
+        &mut self,
+        home: TabHome,
+        tab: Tab,
+        promoted: Option<PromotedPinned>,
+    ) -> TabPlace {
+        let at = match self.space_index(home.space) {
+            Some(space) => {
+                let at = TabPlace {
+                    space,
+                    tab: home.tab,
+                };
+                TabPlace {
+                    space,
+                    tab: self.restore_tab_with_pinned(at, tab, promoted),
+                }
+            }
+            None => {
+                let mut space = Space::with_id(home.space, vec![tab], 0).expect("one tab");
+                space.name = home.space_name;
+                TabPlace {
+                    space: self.insert_space(home.space_index, space),
+                    tab: 0,
+                }
+            }
+        };
+        self.select_space(at.space);
+        at
     }
 
     /// Re-insert a tab taken with [`WindowLayout::take_tab_for_undo`], demoting a promoted
     /// pinned group back to the dock if it is still the window's only tab.
     pub(crate) fn restore_tab_with_pinned(
         &mut self,
-        index: usize,
+        at: impl TabRef,
         tab: Tab,
         promoted: Option<PromotedPinned>,
     ) -> usize {
+        let at = at.place(self);
+        // A window with one tab has one space.
         if let Some(meta) = promoted
             && self.pinned.is_none()
-            && self.tabs.len() == 1
-            && self.tabs[0].id() == meta.tab
+            && self.tab_count() == 1
+            && self.spaces[0].tabs[0].id() == meta.tab
         {
-            let dock_tab = self.tabs.remove(0);
+            let dock_tab = self.spaces[0].tabs.remove(0);
             self.pinned = Some(Pinned {
                 root: dock_tab.root,
                 selected: dock_tab.focused,
@@ -1933,7 +2290,7 @@ impl WindowLayout {
                 focused: false,
             });
         }
-        self.insert_tab(index, tab)
+        self.insert_tab(at, tab)
     }
 
     /// Close a pane inside the pinned dock, returning what was removed for Undo Close.
@@ -1976,42 +2333,22 @@ impl WindowLayout {
         }
     }
 
-    /// Insert a tab at `index` (clamped to the end) and select it.
-    pub fn insert_tab(&mut self, index: usize, tab: Tab) -> usize {
-        let index = index.min(self.tabs.len());
-        let manual = match self.tabs.get(index) {
-            Some(_) if index == 0 => 0,
-            Some(next) => next.manual_index,
-            None => self.tabs.len(),
-        };
-        self.insert_at(index, manual, tab);
-        self.active = index;
-        self.focus_tabs();
+    /// Insert a tab at `at` (clamped to the end of its space) and make it the active tab
+    /// of its space. The active space stays the same. Returns the index of the tab in its
+    /// space.
+    pub fn insert_tab(&mut self, at: impl TabRef, tab: Tab) -> usize {
+        let at = at.place(self);
+        let space = at.space.min(self.spaces.len() - 1);
+        let index = self.spaces[space].insert(at.tab, tab);
+        if space == self.active_space {
+            self.focus_tabs();
+        }
         index
     }
 
-    fn remove_at(&mut self, index: usize) -> Tab {
-        let tab = self.tabs.remove(index);
-        for other in &mut self.tabs {
-            if other.manual_index > tab.manual_index {
-                other.manual_index -= 1;
-            }
-        }
-        tab
-    }
-
-    fn insert_at(&mut self, index: usize, manual: usize, mut tab: Tab) {
-        for other in &mut self.tabs {
-            if other.manual_index >= manual {
-                other.manual_index += 1;
-            }
-        }
-        tab.manual_index = manual;
-        self.tabs.insert(index, tab);
-    }
-
+    /// No tab is left: the window should close.
     pub fn is_empty(&self) -> bool {
-        self.tabs.is_empty()
+        self.spaces.iter().all(|space| space.tabs.is_empty())
     }
 
     /// Close a pane; an emptied tab is removed. Returns the pane to focus next, if any is
@@ -2025,85 +2362,92 @@ impl WindowLayout {
             }
             return (!self.is_empty()).then(|| self.focused());
         }
-        let index = self.tab_of(pane)?;
-        match self.tabs[index].close(pane)? {
+        let at = self.tab_of(pane)?;
+        match self.tab_at_mut(at).close(pane)? {
             Closed::Pane { focus } => Some(focus),
             Closed::Tab => {
-                self.close_tab(index);
+                self.close_tab(at);
                 (!self.is_empty()).then(|| self.focused())
             }
         }
     }
 
-    /// Select tab `index`. Switching tabs takes the focus out of the pinned pane.
-    pub fn select_tab(&mut self, index: usize) -> bool {
-        if index >= self.tabs.len() {
+    /// Make tab `at` the active tab of its space. The window shows it only when that space
+    /// is the active one. A change of the tab on screen takes the focus out of the pinned
+    /// pane.
+    pub fn select_tab_in_space(&mut self, at: impl TabRef) -> bool {
+        let at = at.place(self);
+        if self.tab(at).is_none() {
             return false;
         }
-        if index != self.active {
-            self.active = index;
-            self.focus_tabs();
+        if at.tab != self.spaces[at.space].active {
+            self.spaces[at.space].active = at.tab;
+            if at.space == self.active_space {
+                self.focus_tabs();
+            }
         }
         true
+    }
+
+    /// Show tab `at`: select it and its space. Switching tabs takes the focus out of the
+    /// pinned pane.
+    pub fn select_tab(&mut self, at: impl TabRef) -> bool {
+        let at = at.place(self);
+        self.select_tab_in_space(at) && self.select_space(at.space)
     }
 
     /// `n` is 1-based; 0 selects the last tab (as the `select_tab` action does).
     pub fn select_tab_number(&mut self, n: u8) -> bool {
         let index = match n {
-            0 => self.tabs.len().saturating_sub(1),
+            0 => self.tabs().len().saturating_sub(1),
             n => usize::from(n) - 1,
         };
         self.select_tab(index)
     }
 
-    /// Select the next (or previous) tab, wrapping around.
+    /// Select the next (or previous) tab of the active space, wrapping around.
     pub fn cycle_tab(&mut self, forward: bool) {
-        let len = self.tabs.len();
+        let len = self.tabs().len();
         if len > 0 {
+            let active = self.active_index();
             let next = if forward {
-                (self.active + 1) % len
+                (active + 1) % len
             } else {
-                (self.active + len - 1) % len
+                (active + len - 1) % len
             };
             self.select_tab(next);
         }
     }
 
-    /// Move tab `from` to position `index` (clamped to the end) and select it.
-    pub fn place_tab(&mut self, from: usize, index: usize) -> bool {
+    /// Move tab `from` to position `index` of its space (clamped to the end) and select it.
+    pub fn place_tab(&mut self, from: impl TabRef, index: usize) -> bool {
+        let from = from.place(self);
         let Some(index) = self.reorder_tab(from, index) else {
             return false;
         };
-        self.active = index;
-        self.focus_tabs();
+        self.spaces[from.space].active = index;
+        if from.space == self.active_space {
+            self.focus_tabs();
+        }
         true
     }
 
-    /// Move within the manual order while keeping the current tab and pane focused.
-    pub(crate) fn reorder_tab(&mut self, from: usize, index: usize) -> Option<usize> {
-        self.tabs.get(from)?;
-        let active = self.active_tab().id;
-        let index = index.min(self.tabs.len() - 1);
-        // Place relative to the tab under the pointer, even when groups separate the two
-        // in manual order. Moving right lands after the target, moving left before it.
-        let slot = self.tabs[index].manual_index + usize::from(from < index);
-        let tab = self.remove_at(from);
-        let manual = slot - usize::from(tab.manual_index < slot);
-        self.insert_at(index, manual, tab);
-        self.active = self
-            .tab_index(active)
-            .expect("the active tab stayed in the window");
-        Some(index)
+    /// Move within the manual order of its space while keeping the current tab and pane
+    /// focused.
+    pub(crate) fn reorder_tab(&mut self, from: impl TabRef, index: usize) -> Option<usize> {
+        let from = from.place(self);
+        self.spaces.get_mut(from.space)?.reorder(from.tab, index)
     }
 
-    /// Move the active tab by `delta` places, clamped to the ends.
+    /// Move the active tab by `delta` places in its space, clamped to the ends.
     pub fn move_tab(&mut self, delta: isize) {
-        let len = self.tabs.len();
+        let space = &mut self.spaces[self.active_space];
+        let len = space.tabs.len();
         if len < 2 {
             return;
         }
-        let target = self.active.saturating_add_signed(delta).min(len - 1);
-        self.reorder_tab(self.active, target);
+        let target = space.active.saturating_add_signed(delta).min(len - 1);
+        space.reorder(space.active, target);
     }
 }
 
@@ -2787,6 +3131,267 @@ mod tests {
         tab.restore_pane(c, &anchor_c2, false);
         assert_eq!(tab.panes(), vec![a, c]);
         assert_eq!(tab.focused(), c);
+    }
+
+    /// Two spaces: `a` and `b` in two tabs of the first (on screen, `b` selected), `c` in
+    /// the second.
+    fn two_spaces() -> (WindowLayout, [PaneId; 3]) {
+        let [a, b, c] = [PaneId::new(), PaneId::new(), PaneId::new()];
+        let first = Space::from_tabs(vec![Tab::new(a), Tab::new(b)], 1).unwrap();
+        let second = Space::new(Tab::new(c));
+        let layout = WindowLayout::from_spaces(vec![first, second], 0).unwrap();
+        (layout, [a, b, c])
+    }
+
+    fn place(space: usize, tab: usize) -> TabPlace {
+        TabPlace { space, tab }
+    }
+
+    #[test]
+    fn a_window_starts_with_one_space() {
+        let a = PaneId::new();
+        let mut layout = WindowLayout::new(a);
+        assert_eq!(layout.spaces().len(), 1);
+        assert_eq!(layout.active_space_index(), 0);
+        assert_eq!(layout.active_space().name, None);
+        layout.add_tab(PaneId::new());
+        assert_eq!(layout.spaces()[0].tabs().len(), 2);
+        assert_eq!(layout.tab_count(), 2);
+        assert_ne!(
+            layout.spaces()[0].id(),
+            WindowLayout::new(a).spaces()[0].id(),
+            "a space id is unique in the app"
+        );
+    }
+
+    #[test]
+    fn the_window_shows_the_tabs_of_the_active_space() {
+        let (mut layout, [a, b, c]) = two_spaces();
+        assert_eq!(layout.tabs().len(), 2);
+        assert_eq!(layout.active_index(), 1);
+        assert_eq!(layout.focused(), b);
+        assert_eq!(layout.tab_count(), 3);
+        assert_eq!(
+            layout.all_tabs().map(Tab::focused).collect::<Vec<_>>(),
+            [a, b, c]
+        );
+
+        assert!(layout.select_space(1));
+        assert_eq!(layout.tabs().len(), 1);
+        assert_eq!(layout.active_index(), 0);
+        assert_eq!(layout.focused(), c);
+        assert!(!layout.select_space(2));
+        assert_eq!(layout.active_space_index(), 1);
+    }
+
+    #[test]
+    fn finding_a_pane_or_a_tab_searches_all_spaces() {
+        let (mut layout, [a, b, c]) = two_spaces();
+        let hidden = layout.spaces()[1].tabs()[0].id();
+        assert!(layout.contains(c));
+        assert_eq!(layout.panes(), [a, b, c]);
+        assert_eq!(layout.tab_of(c), Some(place(1, 0)));
+        assert_eq!(layout.tab_index(hidden), Some(place(1, 0)));
+        assert_eq!(layout.space_of(c), Some(1));
+        assert_eq!(layout.tab(place(1, 0)).map(Tab::id), Some(hidden));
+        assert_eq!(layout.place_showing(c), Some(place(1, 0)));
+        // An index is for the tabs on screen.
+        assert_eq!(layout.tab_showing(c), None);
+        assert_eq!(layout.tab_showing(a), Some(0));
+
+        // Focus selects the space and the tab.
+        assert!(layout.focus(c));
+        assert_eq!(layout.active_space_index(), 1);
+        assert_eq!(layout.focused(), c);
+        assert!(layout.focus(a));
+        assert_eq!(layout.active_space_index(), 0);
+        assert_eq!(layout.active_index(), 0);
+    }
+
+    #[test]
+    fn tab_indexes_are_for_the_active_space() {
+        let (mut layout, [a, b, c]) = two_spaces();
+        let d = PaneId::new();
+        assert_eq!(layout.add_tab(d), 2);
+        assert_eq!(layout.spaces()[1].tabs().len(), 1);
+        assert!(layout.select_tab_number(1));
+        assert_eq!(layout.focused(), a);
+        layout.cycle_tab(false);
+        assert_eq!(layout.focused(), d);
+        layout.move_tab(-5);
+        assert_eq!(layout.tabs()[0].focused(), d);
+        assert_eq!(layout.close_tab(0), Some(vec![d]));
+        assert_eq!(layout.snapshot(1, String::new()).unwrap().focused, b);
+        assert!(layout.rects(2, full(), 0.0, STRIP).is_none());
+        assert!(!layout.select_tab(2));
+        assert_eq!(layout.spaces()[1].panes(), [c]);
+        assert_eq!(layout.active_space_index(), 0);
+    }
+
+    #[test]
+    fn a_place_names_a_tab_of_a_space_that_does_not_show() {
+        let (mut layout, [_, b, c]) = two_spaces();
+        let d = PaneId::new();
+        assert!(layout.split(c, Direction::Right, d));
+        assert_eq!(
+            layout.snapshot(place(1, 0), String::new()).unwrap().focused,
+            d
+        );
+        assert_eq!(
+            layout
+                .rects(place(1, 0), full(), 0.0, STRIP)
+                .unwrap()
+                .panes
+                .len(),
+            2
+        );
+        assert!(layout.is_split(place(1, 0)));
+        assert!(layout.focus_next(place(1, 0), true));
+        assert!(layout.toggle_zoom(place(1, 0)));
+        assert!(layout.tab(place(1, 0)).unwrap().is_zoomed());
+        assert_eq!(layout.focused(), b, "the tab on screen keeps the focus");
+
+        // A new tab in that space becomes its active tab; the window shows what it showed.
+        let e = PaneId::new();
+        assert_eq!(layout.insert_tab(place(1, 9), Tab::new(e)), 1);
+        assert_eq!(layout.spaces()[1].active_index(), 1);
+        assert_eq!(layout.active_space_index(), 0);
+        assert!(layout.select_tab_in_space(place(1, 0)));
+        assert_eq!(layout.spaces()[1].active_index(), 0);
+        assert_eq!(layout.active_space_index(), 0);
+        // To select a tab shows it.
+        assert!(layout.select_tab(place(1, 1)));
+        assert_eq!(layout.active_space_index(), 1);
+        assert_eq!(layout.focused(), e);
+    }
+
+    #[test]
+    fn the_last_tab_of_a_space_closes_the_space() {
+        let (mut layout, [a, b, c]) = two_spaces();
+        let first = layout.spaces()[0].id();
+        // A space that does not show.
+        assert_eq!(layout.close_pane(c), Some(b));
+        assert_eq!(layout.spaces().len(), 1);
+        assert_eq!(layout.spaces()[0].id(), first);
+
+        // The last tab of the last space leaves the layout empty.
+        assert_eq!(layout.close_pane(a), Some(b));
+        assert_eq!(layout.close_pane(b), None);
+        assert!(layout.is_empty());
+        assert_eq!(layout.spaces().len(), 1);
+
+        // The space on screen: the next space shows.
+        let (mut layout, [a, b, c]) = two_spaces();
+        let second = layout.spaces()[1].id();
+        assert_eq!(layout.close_tab(1), Some(vec![b]));
+        assert_eq!(layout.spaces().len(), 2);
+        assert_eq!(layout.close_tab(0), Some(vec![a]));
+        assert_eq!(layout.spaces().len(), 1);
+        assert_eq!(layout.spaces()[0].id(), second);
+        assert_eq!(layout.active_space_index(), 0);
+        assert_eq!(layout.focused(), c);
+    }
+
+    #[test]
+    fn a_pinned_pane_is_in_every_space_and_becomes_a_tab_after_the_last_space() {
+        let (mut layout, [a, b, c]) = two_spaces();
+        assert!(layout.pin(a, None));
+        assert!(layout.contains(a));
+        assert_eq!(layout.tab_of(a), None);
+        assert_eq!(layout.place_showing(a), Some(place(0, 0)));
+        for at in [place(0, 0), place(1, 0)] {
+            let rects = layout.rects(at, full(), 0.0, STRIP).unwrap();
+            assert!(rects.panes.iter().any(|p| p.pane == a));
+        }
+        assert!(layout.focus(a));
+        assert!(layout.select_space(1));
+        assert_eq!(layout.focused(), c, "a space change takes the focus out");
+        assert_eq!(layout.place_showing(a), Some(place(1, 0)));
+
+        // The last tab of a space closes the space: the pinned pane stays pinned.
+        assert_eq!(layout.close_pane(c), Some(b));
+        assert_eq!(layout.spaces().len(), 1);
+        assert!(layout.is_pinned(a));
+        // The last tab of the last space: the pinned pane becomes the tab.
+        let (_, promoted) = layout.take_tab_for_undo(0).unwrap();
+        assert!(promoted.is_some());
+        assert!(layout.pinned().is_none());
+        assert_eq!(layout.tabs()[0].panes(), [a]);
+    }
+
+    #[test]
+    fn pinning_the_only_pane_of_a_space_closes_the_space() {
+        let (mut layout, [a, b, c]) = two_spaces();
+        assert!(!layout.pin_needs_pane(c));
+        assert!(layout.pin(c, None));
+        assert_eq!(layout.spaces().len(), 1);
+        assert_eq!(layout.panes(), [a, b, c]);
+        assert_eq!(layout.focused(), b);
+    }
+
+    #[test]
+    fn a_closed_tab_goes_back_into_its_space() {
+        // The space is still there.
+        let (mut layout, [a, b, c]) = two_spaces();
+        let home = layout.tab_home(0).unwrap();
+        let (tab, promoted) = layout.take_tab_for_undo(0).unwrap();
+        assert!(layout.select_space(1));
+        assert_eq!(layout.restore_tab(home, tab, promoted), place(0, 0));
+        assert_eq!(layout.active_space_index(), 0);
+        assert_eq!(layout.focused(), a);
+        assert_eq!(layout.panes(), [a, b, c]);
+
+        // The space closed with the tab: it comes back with its id, name and position.
+        let (mut layout, [a, b, c]) = two_spaces();
+        layout.close_tab(1);
+        layout.space_mut(0).unwrap().name = Some("work".to_owned());
+        let id = layout.spaces()[0].id();
+        let home = layout.tab_home(0).unwrap();
+        let (tab, promoted) = layout.take_tab_for_undo(0).unwrap();
+        assert_eq!(layout.spaces().len(), 1);
+        assert_eq!(layout.restore_tab(home, tab, promoted), place(0, 0));
+        assert_eq!(layout.spaces().len(), 2);
+        assert_eq!(layout.spaces()[0].id(), id);
+        assert_eq!(layout.spaces()[0].name.as_deref(), Some("work"));
+        assert_eq!(layout.active_space_index(), 0);
+        assert_eq!(layout.focused(), a);
+        assert_eq!(layout.panes(), [a, c]);
+        let _ = b;
+    }
+
+    #[test]
+    fn each_space_has_its_own_attention_order() {
+        use AttentionGroup::{Done, Other};
+        let (mut layout, [a, b, c]) = two_spaces();
+        let d = PaneId::new();
+        layout.insert_tab(place(1, 1), Tab::new(d));
+        let group = |pane| if pane == b || pane == d { Done } else { Other };
+        assert!(layout.order_tabs(group));
+        assert_eq!(layout.spaces()[0].panes(), [b, a]);
+        assert_eq!(layout.spaces()[1].panes(), [d, c]);
+        // The manual order and the active tabs stay.
+        let manual = |space: &Space| -> Vec<PaneId> {
+            space.manual_tabs().into_iter().map(Tab::focused).collect()
+        };
+        assert_eq!(manual(&layout.spaces()[0]), [a, b]);
+        assert_eq!(manual(&layout.spaces()[1]), [c, d]);
+        assert_eq!(layout.focused(), b);
+        assert_eq!(layout.spaces()[1].active_tab().focused(), d);
+    }
+
+    #[test]
+    fn a_space_goes_in_at_its_position() {
+        let (mut layout, [_, b, _]) = two_spaces();
+        let d = PaneId::new();
+        assert_eq!(layout.insert_space(0, Space::new(Tab::new(d))), 0);
+        assert_eq!(layout.active_space_index(), 1, "the space on screen stays");
+        assert_eq!(layout.focused(), b);
+        assert_eq!(
+            layout.insert_space(9, Space::new(Tab::new(PaneId::new()))),
+            3
+        );
+        assert_eq!(layout.space_index(layout.spaces()[0].id()), Some(0));
+        assert_eq!(layout.space_of(d), Some(0));
     }
 
     #[test]

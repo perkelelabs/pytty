@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use super::{PaneStart, SpawnOptions, Window, WindowFrame, WindowState, Workspace, WorkspaceEvent};
 use crate::action::{Action, Direction, Platform};
 use crate::config::RestoredFrame;
-use crate::layout::{Axis, Node, PaneId, Pinned, SplitId, Tab, WindowId, WindowLayout};
+use crate::layout::{Axis, Node, PaneId, Pinned, Space, SplitId, Tab, WindowId, WindowLayout};
 use crate::session::{Result, Session};
 use crate::window_placement::{
     Stack, WindowPlace, WindowPlaces, WindowScreen, is_false, is_normal,
@@ -916,7 +916,7 @@ impl Workspace {
             };
             let mut tabs = Vec::new();
             let mut active_tab = 0;
-            for tab in window.layout.manual_tabs() {
+            for tab in window.layout.spaces().iter().flat_map(Space::manual_tabs) {
                 if tab.id() == active {
                     active_tab = tabs.len();
                 }
@@ -1096,8 +1096,7 @@ impl Workspace {
             && (window.layout.pinned().is_some()
                 || window
                     .layout
-                    .tabs()
-                    .iter()
+                    .all_tabs()
                     .any(|tab| !self.is_tmux_tab(tab.id())))
     }
 
@@ -1175,7 +1174,7 @@ impl Workspace {
 
     fn collect_window_panes(&self, window: &Window) -> Vec<PaneId> {
         let mut panes = Vec::new();
-        for tab in window.layout.manual_tabs() {
+        for tab in window.layout.spaces().iter().flat_map(Space::manual_tabs) {
             if self.is_tmux_tab(tab.id()) {
                 continue;
             }
@@ -1290,7 +1289,7 @@ impl Workspace {
         let active = window.layout.tabs().get(window.layout.active_index())?.id();
         let mut tabs = Vec::new();
         let mut active_tab = 0;
-        for tab in window.layout.manual_tabs() {
+        for tab in window.layout.spaces().iter().flat_map(Space::manual_tabs) {
             if tab.id() == active {
                 active_tab = tabs.len();
             }

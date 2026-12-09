@@ -17,7 +17,8 @@ use parking_lot::{Condvar, Mutex};
 
 use super::{Notifier, Notify, Pane, Window, Workspace, WorkspaceEvent};
 use crate::layout::{
-    ClosedPinned, PaneId, PromotedPinned, SplitAnchor, Tab, TabId, WindowId, WindowLayout,
+    ClosedPinned, PaneId, PromotedPinned, SpaceId, SplitAnchor, Tab, TabHome, TabId, TabPlace,
+    WindowId, WindowLayout,
 };
 use crate::session::Event;
 
@@ -143,6 +144,8 @@ enum UndoKind {
     /// A split pane closed inside a tab that stayed open.
     Pane {
         window: WindowId,
+        /// The space of the tab: the pane goes back into it when the tab is gone.
+        space: SpaceId,
         tab: TabId,
         anchor: SplitAnchor,
         was_zoomed: bool,
@@ -159,7 +162,7 @@ enum UndoKind {
     /// A tab closed inside a window that stayed open (possibly promoting the pinned dock).
     Tab {
         window: WindowId,
-        index: usize,
+        home: TabHome,
         tab: Tab,
         promoted_pinned: Option<PromotedPinned>,
         panes: Vec<(PaneId, ClosedPane)>,
@@ -442,11 +445,12 @@ impl Workspace {
         }
 
         let tab_info = self.window(window).and_then(|w| {
-            let index = w.layout.tab_of(pane)?;
-            let tab = &w.layout.tabs()[index];
-            Some((index, tab.id(), tab.is_split()))
+            let at = w.layout.tab_of(pane)?;
+            let tab = w.layout.tab(at)?;
+            let space = w.layout.spaces()[at.space].id();
+            Some((at, space, tab.id(), tab.is_split()))
         });
-        let Some((tab_index, tab_id, is_split)) = tab_info else {
+        let Some((tab_index, space, tab_id, is_split)) = tab_info else {
             return;
         };
         if !is_split {
@@ -476,6 +480,7 @@ impl Workspace {
                 expires_at: Instant::now() + timeout,
                 kind: UndoKind::Pane {
                     window,
+                    space,
                     tab: tab_id,
                     anchor,
                     was_zoomed,
@@ -494,24 +499,23 @@ impl Workspace {
         };
         let Some(index) = self
             .window(window)
-            .and_then(|w| w.layout.tab_showing(target))
+            .and_then(|w| w.layout.place_showing(target))
         else {
             return;
         };
         self.close_tab_at_undoable(window, index, timeout);
     }
 
-    fn close_tab_at_undoable(&mut self, window: WindowId, index: usize, timeout: Duration) {
+    fn close_tab_at_undoable(&mut self, window: WindowId, at: TabPlace, timeout: Duration) {
         let empties_window = self.window(window).is_some_and(|w| {
-            index < w.layout.tabs().len()
-                && w.layout.tabs().len() == 1
-                && w.layout.pinned().is_none()
+            w.layout.tab(at).is_some() && w.layout.tab_count() == 1 && w.layout.pinned().is_none()
         });
         if empties_window {
             if self.hotkey_window == Some(window) {
                 let panes = self
                     .window(window)
-                    .map(|w| w.layout.tabs()[index].panes())
+                    .and_then(|w| w.layout.tab(at))
+                    .map(Tab::panes)
                     .unwrap_or_default();
                 for pane in panes {
                     self.close_pane(pane);
@@ -545,10 +549,12 @@ impl Workspace {
         }
 
         let before = self.keyboard_focus(&[window]);
-        let taken = self
-            .window_mut(window)
-            .and_then(|w| w.layout.take_tab_for_undo(index));
-        let Some((tab, promoted_pinned)) = taken else {
+        let taken = self.window_mut(window).and_then(|w| {
+            let home = w.layout.tab_home(at)?;
+            let (tab, promoted_pinned) = w.layout.take_tab_for_undo(at)?;
+            Some((home, tab, promoted_pinned))
+        });
+        let Some((home, tab, promoted_pinned)) = taken else {
             return;
         };
         let mut panes = Vec::new();
@@ -569,7 +575,7 @@ impl Workspace {
                     expires_at: Instant::now() + timeout,
                     kind: UndoKind::Tab {
                         window,
-                        index,
+                        home,
                         tab,
                         promoted_pinned,
                         panes,
@@ -593,19 +599,19 @@ impl Workspace {
         self.keep_if_last(window);
         let mut w = self.windows.remove(index);
         // Drop any tmux tabs immediately (their client was just detached); keep only local tabs.
-        let tmux_indices: Vec<usize> = w
+        let tmux_tabs: Vec<TabId> = w
             .layout
-            .tabs()
-            .iter()
-            .enumerate()
-            .filter(|(_, tab)| self.is_tmux_tab(tab.id()))
-            .map(|(i, _)| i)
+            .all_tabs()
+            .map(Tab::id)
+            .filter(|&tab| self.is_tmux_tab(tab))
             .collect();
-        for tab_index in tmux_indices.into_iter().rev() {
-            if let Some(removed) = w.layout.close_tab(tab_index) {
-                for pane in removed {
-                    self.drop_pane(pane);
-                }
+        for tab in tmux_tabs {
+            let removed = w
+                .layout
+                .tab_index(tab)
+                .and_then(|at| w.layout.close_tab(at));
+            for pane in removed.unwrap_or_default() {
+                self.drop_pane(pane);
             }
         }
         let mut panes = Vec::new();
@@ -635,6 +641,7 @@ impl Workspace {
         match entry.kind {
             UndoKind::Pane {
                 window,
+                space,
                 tab,
                 anchor,
                 was_zoomed,
@@ -665,6 +672,10 @@ impl Workspace {
                 } else if self.window(window).is_some() {
                     self.unpark_pane(pane_id, pane, window);
                     self.change_layout(window, |layout| {
+                        // A new tab in the space of the pane, when the space is still there.
+                        if let Some(space) = layout.space_index(space) {
+                            layout.select_space(space);
+                        }
                         layout.add_tab(pane_id);
                         true
                     });
@@ -695,7 +706,7 @@ impl Workspace {
             }
             UndoKind::Tab {
                 window,
-                index,
+                home,
                 tab,
                 promoted_pinned,
                 panes,
@@ -704,9 +715,10 @@ impl Workspace {
                     for (pane_id, pane) in panes {
                         self.unpark_pane(pane_id, pane, window);
                     }
-                    let mut tab = Some(tab);
+                    let mut restored = Some((home, tab));
                     self.change_layout(window, |layout| {
-                        layout.restore_tab_with_pinned(index, tab.take().unwrap(), promoted_pinned);
+                        let (home, tab) = restored.take().unwrap();
+                        layout.restore_tab(home, tab, promoted_pinned);
                         true
                     });
                     self.push(WorkspaceEvent::ActivateWindow(window));
