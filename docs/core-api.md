@@ -1059,6 +1059,17 @@ Which windows are saved:
   command, executable fallback, and non-ephemeral environment diff (see "Command and
   environment restore"). Restored panes restart their saved command and environment when
   their daemon process is gone, or their profile's shell in that directory.
+- `session.toml` keeps the tabs of all spaces of a window in one flat list (ADR 0030):
+  `[[windows.tabs]]`, space by space, and `active_tab` of the window is the index of the
+  tab on screen in that list. The spaces are added keys: `[[windows.spaces]]` (`name`, and
+  `active_tab` among the tabs of the space), `space` in each tab (an index of the spaces),
+  `active_space`, and `sidebar` (`true` or `false`: the sidebar is shown or hidden whatever
+  the number of spaces). The keys are absent when they are zero or none, and a window with
+  one space that has no name has no `spaces`: its file has the form of a file from before
+  the spaces. A file with no `spaces` restores as one space. An older kukka ignores the
+  added keys: it opens all tabs of a window in one list and loses the spaces at its next
+  save. A space with no saved tab (only tabs of tmux, or only panes that `restore.skip`
+  names) is not in the file.
 - With contents, each pane's terminal is saved as an engine snapshot (`pane-N.snapshot`)
   and restored above the new shell: screen and scrollback as they were, the modes the old
   program set back to defaults (alternate screen left, no mouse reporting or bracketed

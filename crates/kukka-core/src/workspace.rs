@@ -197,7 +197,8 @@ pub use activity::{ActivityEntry, ActivityGroup};
 pub use broadcast::Broadcast;
 pub use insert_path::{InsertPath, MAX_PATH_ITEMS, PathItem, PathItemKind, PathList};
 pub use restore::{
-    SavedNode, SavedPane, SavedPinned, SavedSession, SavedTab, SavedWindow, default_state_dir,
+    SavedNode, SavedPane, SavedPinned, SavedSession, SavedSpace, SavedTab, SavedWindow,
+    default_state_dir,
 };
 pub use spaces::{SpaceSnapshot, WindowSpaces};
 pub use tmux::TmuxCells;
@@ -463,6 +464,9 @@ struct Window {
     places: WindowPlaces,
     /// Panes that type together ([`Workspace::set_broadcast`]).
     broadcast: Option<Broadcast>,
+    /// The sidebar is shown (`true`) or hidden (`false`) whatever the number of spaces;
+    /// none: it follows the number of spaces. Saved with the session.
+    sidebar: Option<bool>,
 }
 
 impl Window {
@@ -477,6 +481,7 @@ impl Window {
             focused_at: 0,
             places: WindowPlaces::default(),
             broadcast: None,
+            sidebar: None,
         }
     }
 }

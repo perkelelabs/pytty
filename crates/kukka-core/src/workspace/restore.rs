@@ -101,12 +101,70 @@ struct CheckpointPinned {
     root: Node,
 }
 
-struct CheckpointWindow {
+struct CheckpointSpace {
+    name: Option<String>,
+    on_screen: bool,
+    /// The index of its active tab in `tabs`, or where that tab would be.
     active_tab: usize,
+    tabs: Vec<CheckpointTab>,
+}
+
+struct CheckpointWindow {
     font_size: f32,
     places: WindowPlaces,
-    tabs: Vec<CheckpointTab>,
+    sidebar: Option<bool>,
+    spaces: Vec<CheckpointSpace>,
     pinned: Option<CheckpointPinned>,
+}
+
+/// The tabs of one space as a save found them, for [`flatten_spaces`].
+struct SpaceTabs {
+    name: Option<String>,
+    on_screen: bool,
+    /// The index of its active tab in `tabs`, or where that tab would be.
+    active_tab: usize,
+    tabs: Vec<SavedTab>,
+}
+
+/// The tabs and the spaces of a window in the form of the session file.
+#[derive(Default)]
+struct FlatTabs {
+    tabs: Vec<SavedTab>,
+    spaces: Vec<SavedSpace>,
+    active_tab: usize,
+    active_space: usize,
+}
+
+/// One flat list of the tabs of all spaces, each tab with the index of its space
+/// (ADR 0030). A space with no saved tab is not in the file: it had only tabs of tmux, or
+/// only panes that `restore.skip` names. A window with one space that has no name gets no
+/// `spaces` key, which is the form of a file from before the spaces.
+fn flatten_spaces(spaces: Vec<SpaceTabs>) -> FlatTabs {
+    let mut flat = FlatTabs::default();
+    let mut on_screen = None;
+    for space in spaces.into_iter().filter(|space| !space.tabs.is_empty()) {
+        let index = flat.spaces.len();
+        let active_tab = space.active_tab.min(space.tabs.len() - 1);
+        if space.on_screen {
+            on_screen = Some((index, flat.tabs.len() + active_tab));
+        }
+        let tabs = space.tabs.into_iter();
+        flat.tabs.extend(tabs.map(|tab| SavedTab {
+            space: index,
+            ..tab
+        }));
+        flat.spaces.push(SavedSpace {
+            name: space.name,
+            active_tab,
+        });
+    }
+    // Without the space on screen, the first space shows.
+    let first = flat.spaces.first().map_or(0, |space| space.active_tab);
+    (flat.active_space, flat.active_tab) = on_screen.unwrap_or((0, first));
+    if matches!(flat.spaces.as_slice(), [SavedSpace { name: None, .. }]) {
+        flat.spaces.clear();
+    }
+    flat
 }
 
 struct CheckpointPane {
@@ -450,28 +508,48 @@ fn resolve_checkpoint_job(
 
     let mut saved_windows = Vec::new();
     for window in windows {
-        let mut tabs = Vec::new();
-        for tab in window.tabs {
-            let Some(root) = tab
-                .root
-                .retain_panes(&|pane| prepared.get(&pane).is_none_or(|(_, _, p)| !p.skipped))
-            else {
-                continue;
-            };
-            let mut nodes = Vec::new();
-            save_tree(&root, &mut nodes, &mut |pane| {
-                let (profile, font_size, ready) = prepared.remove(&pane).unwrap_or_default();
-                SavedNode::Pane {
-                    focused: tab.focused == pane,
-                    pane: Box::new(saved_pane_from_prepared(profile, font_size, None, ready)),
+        let mut spaces = Vec::new();
+        for space in window.spaces {
+            let mut tabs = Vec::new();
+            let mut active_tab = None;
+            for (index, tab) in space.tabs.into_iter().enumerate() {
+                if index == space.active_tab {
+                    active_tab = Some(tabs.len());
                 }
-            });
-            tabs.push(SavedTab {
-                title: tab.title,
-                zoomed: tab.zoomed && root.contains(tab.focused),
-                nodes,
+                let Some(root) = tab
+                    .root
+                    .retain_panes(&|pane| prepared.get(&pane).is_none_or(|(_, _, p)| !p.skipped))
+                else {
+                    continue;
+                };
+                let mut nodes = Vec::new();
+                save_tree(&root, &mut nodes, &mut |pane| {
+                    let (profile, font_size, ready) = prepared.remove(&pane).unwrap_or_default();
+                    SavedNode::Pane {
+                        focused: tab.focused == pane,
+                        pane: Box::new(saved_pane_from_prepared(profile, font_size, None, ready)),
+                    }
+                });
+                tabs.push(SavedTab {
+                    title: tab.title,
+                    zoomed: tab.zoomed && root.contains(tab.focused),
+                    nodes,
+                    space: 0,
+                });
+            }
+            spaces.push(SpaceTabs {
+                name: space.name,
+                on_screen: space.on_screen,
+                active_tab: active_tab.unwrap_or(tabs.len()),
+                tabs,
             });
         }
+        let FlatTabs {
+            mut tabs,
+            spaces,
+            active_tab,
+            active_space,
+        } = flatten_spaces(spaces);
         let mut pinned = None;
         if let Some(pin) = window.pinned
             && let Some(root) = pin
@@ -492,6 +570,7 @@ fn resolve_checkpoint_job(
                     title: None,
                     zoomed: false,
                     nodes,
+                    space: 0,
                 });
             } else {
                 let pane = match &root {
@@ -517,7 +596,7 @@ fn resolve_checkpoint_job(
         }
         let places = window.places;
         saved_windows.push(SavedWindow {
-            active_tab: window.active_tab.min(tabs.len() - 1),
+            active_tab: active_tab.min(tabs.len() - 1),
             font_size: window.font_size,
             state: places.home.state,
             frame: places.home.frame,
@@ -525,8 +604,11 @@ fn resolve_checkpoint_job(
             workspace: places.home.workspace,
             all_workspaces: places.home.all_workspaces,
             minimized: places.home.minimized,
+            active_space,
+            sidebar: window.sidebar,
             away: places.away,
             pinned,
+            spaces,
             tabs,
         });
     }
@@ -608,13 +690,42 @@ pub struct SavedWindow {
     pub all_workspaces: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub minimized: bool,
+    /// The index in `spaces` of the space on screen.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub active_space: usize,
+    /// The sidebar is shown (`true`) or hidden (`false`) whatever the number of spaces;
+    /// none: it follows the number of spaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar: Option<bool>,
     /// The temporary place: where the window was while its home screen was not connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub away: Option<WindowPlace>,
     /// The pane shown in every tab.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<SavedPinned>,
+    /// The spaces of the window; none for a window with one space that has no name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spaces: Vec<SavedSpace>,
+    /// The tabs of all spaces in one list, space by space. `active_tab` is the index of
+    /// the tab on screen in this list. An older kukka reads only this list and
+    /// `active_tab`: it opens all tabs in one list (ADR 0030).
     pub tabs: Vec<SavedTab>,
+}
+
+/// A saved space of a window. Its tabs are the tabs of the window that have its index
+/// ([`SavedTab::space`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedSpace {
+    /// The name set by the user.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The index of its active tab among its own tabs.
+    #[serde(default)]
+    pub active_tab: usize,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 /// A window's pinned pane (`pin_pane`).
@@ -702,6 +813,9 @@ pub struct SavedTab {
     pub title: Option<String>,
     #[serde(default)]
     pub zoomed: bool,
+    /// The index of its space in the `spaces` of the window.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub space: usize,
     /// The split tree in pre-order: a split is followed by its first subtree, then its
     /// second.
     pub nodes: Vec<SavedNode>,
@@ -906,29 +1020,32 @@ impl Workspace {
         let mut windows = Vec::with_capacity(saved_windows.len());
         let mut pane_ids = Vec::new();
         for window in saved_windows {
-            let Some(active) = window
-                .layout
-                .tabs()
-                .get(window.layout.active_index())
-                .map(Tab::id)
-            else {
-                continue;
-            };
-            let mut tabs = Vec::new();
-            let mut active_tab = 0;
-            for tab in window.layout.spaces().iter().flat_map(Space::manual_tabs) {
-                if tab.id() == active {
-                    active_tab = tabs.len();
+            let layout = &window.layout;
+            let mut spaces = Vec::new();
+            for (index, space) in layout.spaces().iter().enumerate() {
+                let active = space.tabs().get(space.active_index()).map(Tab::id);
+                let mut tabs = Vec::new();
+                let mut active_tab = 0;
+                for tab in space.manual_tabs() {
+                    if Some(tab.id()) == active {
+                        active_tab = tabs.len();
+                    }
+                    if self.is_tmux_tab(tab.id()) {
+                        continue;
+                    }
+                    collect_node_panes(tab.root(), &mut pane_ids);
+                    tabs.push(CheckpointTab {
+                        title: tab.title.clone(),
+                        focused: tab.focused(),
+                        zoomed: tab.is_zoomed(),
+                        root: tab.root().clone(),
+                    });
                 }
-                if self.is_tmux_tab(tab.id()) {
-                    continue;
-                }
-                collect_node_panes(tab.root(), &mut pane_ids);
-                tabs.push(CheckpointTab {
-                    title: tab.title.clone(),
-                    focused: tab.focused(),
-                    zoomed: tab.is_zoomed(),
-                    root: tab.root().clone(),
+                spaces.push(CheckpointSpace {
+                    name: space.name.clone(),
+                    on_screen: index == layout.active_space_index(),
+                    active_tab,
+                    tabs,
                 });
             }
             let pinned = window.layout.pinned().map(|pin| {
@@ -940,14 +1057,14 @@ impl Workspace {
                     root: pin.root.clone(),
                 }
             });
-            if tabs.is_empty() && pinned.is_none() {
+            if spaces.iter().all(|space| space.tabs.is_empty()) && pinned.is_none() {
                 continue;
             }
             windows.push(CheckpointWindow {
-                active_tab,
                 font_size: window.font_size,
                 places: window.places.clone(),
-                tabs,
+                sidebar: window.sidebar,
+                spaces,
                 pinned,
             });
         }
@@ -1286,34 +1403,54 @@ impl Workspace {
         prepared: &mut HashMap<PaneId, PreparedPane>,
         snapshots: &mut Vec<(String, Vec<u8>)>,
     ) -> Option<SavedWindow> {
-        let active = window.layout.tabs().get(window.layout.active_index())?.id();
-        let mut tabs = Vec::new();
-        let mut active_tab = 0;
-        for tab in window.layout.spaces().iter().flat_map(Space::manual_tabs) {
-            if tab.id() == active {
-                active_tab = tabs.len();
+        let layout = &window.layout;
+        if layout.is_empty() {
+            return None;
+        }
+        let mut spaces = Vec::new();
+        for (index, space) in layout.spaces().iter().enumerate() {
+            let active = space.active_tab().id();
+            let mut tabs = Vec::new();
+            let mut active_tab = 0;
+            for tab in space.manual_tabs() {
+                if tab.id() == active {
+                    active_tab = tabs.len();
+                }
+                // tmux's tabs are its own to bring back (attach again).
+                if self.is_tmux_tab(tab.id()) {
+                    continue;
+                }
+                let Some(root) = tab
+                    .root()
+                    .clone()
+                    .retain_panes(&|pane| prepared.get(&pane).is_none_or(|p| !p.skipped))
+                else {
+                    continue;
+                };
+                let mut nodes = Vec::new();
+                save_tree(&root, &mut nodes, &mut |pane| {
+                    self.save_pane(pane, tab.focused() == pane, prepared, snapshots)
+                });
+                tabs.push(SavedTab {
+                    title: tab.title.clone(),
+                    zoomed: tab.is_zoomed() && root.contains(tab.focused()),
+                    nodes,
+                    space: 0,
+                });
             }
-            // tmux's tabs are its own to bring back (attach again).
-            if self.is_tmux_tab(tab.id()) {
-                continue;
-            }
-            let Some(root) = tab
-                .root()
-                .clone()
-                .retain_panes(&|pane| prepared.get(&pane).is_none_or(|p| !p.skipped))
-            else {
-                continue;
-            };
-            let mut nodes = Vec::new();
-            save_tree(&root, &mut nodes, &mut |pane| {
-                self.save_pane(pane, tab.focused() == pane, prepared, snapshots)
-            });
-            tabs.push(SavedTab {
-                title: tab.title.clone(),
-                zoomed: tab.is_zoomed() && root.contains(tab.focused()),
-                nodes,
+            spaces.push(SpaceTabs {
+                name: space.name.clone(),
+                on_screen: index == layout.active_space_index(),
+                active_tab,
+                tabs,
             });
         }
+        let FlatTabs {
+            mut tabs,
+            spaces,
+            active_tab,
+            active_space,
+        } = flatten_spaces(spaces);
         let mut pinned = None;
         if let Some(pin) = window.layout.pinned()
             && let Some(root) = pin
@@ -1331,6 +1468,7 @@ impl Workspace {
                     title: None,
                     zoomed: false,
                     nodes,
+                    space: 0,
                 });
             } else {
                 let pane = match &root {
@@ -1361,8 +1499,11 @@ impl Workspace {
             workspace: places.home.workspace,
             all_workspaces: places.home.all_workspaces,
             minimized: places.home.minimized,
+            active_space,
+            sidebar: window.sidebar,
             away: places.away.clone(),
             pinned,
+            spaces,
             tabs,
         })
     }
@@ -1671,7 +1812,10 @@ impl Workspace {
     ) -> Result<Option<WindowId>> {
         let size = GridSize::new(self.config.window.columns, self.config.window.rows);
         let id = WindowId::new();
-        let mut tabs = Vec::new();
+        // A file with no `spaces` key (one space with no name, or an older kukka): all
+        // tabs are in one space, and `active_tab` of the window is its active tab.
+        let count = window.spaces.len().max(1);
+        let mut tabs: Vec<Vec<Tab>> = (0..count).map(|_| Vec::new()).collect();
         for saved_tab in window.tabs {
             let mut nodes = saved_tab.nodes.into_iter();
             let mut focused = None;
@@ -1680,9 +1824,23 @@ impl Workspace {
             };
             let mut tab = Tab::from_root(root, focused, saved_tab.zoomed);
             tab.title = saved_tab.title;
-            tabs.push(tab);
+            tabs[saved_tab.space.min(count - 1)].push(tab);
         }
-        let Some(mut layout) = WindowLayout::from_tabs(tabs, window.active_tab) else {
+        let mut spaces = Vec::new();
+        let mut on_screen = 0;
+        for (index, tabs) in tabs.into_iter().enumerate() {
+            let saved = window.spaces.get(index);
+            let active = saved.map_or(window.active_tab, |space| space.active_tab);
+            let Some(mut space) = Space::from_tabs(tabs, active) else {
+                continue;
+            };
+            space.name = saved.and_then(|space| space.name.clone());
+            if index == window.active_space {
+                on_screen = spaces.len();
+            }
+            spaces.push(space);
+        }
+        let Some(mut layout) = WindowLayout::from_spaces(spaces, on_screen) else {
             return Ok(None);
         };
         if let Some(saved) = window.pinned
@@ -1722,6 +1880,7 @@ impl Workspace {
         });
         self.windows.push(Window {
             places: WindowPlaces::new(home, away),
+            sidebar: window.sidebar,
             ..Window::new(id, layout, window.font_size)
         });
         self.sync_broadcast(id);
@@ -2544,9 +2703,13 @@ mod tests {
                     ..SavedPane::default()
                 },
             }),
+            active_space: 0,
+            sidebar: None,
+            spaces: Vec::new(),
             tabs: vec![SavedTab {
                 title: None,
                 zoomed: false,
+                space: 0,
                 nodes: vec![
                     SavedNode::Split {
                         horizontal: true,
@@ -2999,5 +3162,143 @@ mod tests {
             &s(&["/bin/bash", "-c", "sleep 30"]),
             &s(&["bash"])
         ));
+    }
+
+    fn space_tabs(
+        name: Option<&str>,
+        on_screen: bool,
+        active_tab: usize,
+        titles: &[&str],
+    ) -> SpaceTabs {
+        let tab = |title: &&str| SavedTab {
+            title: Some((*title).to_owned()),
+            zoomed: false,
+            space: 0,
+            nodes: Vec::new(),
+        };
+        SpaceTabs {
+            name: name.map(str::to_owned),
+            on_screen,
+            active_tab,
+            tabs: titles.iter().map(tab).collect(),
+        }
+    }
+
+    fn flat_titles(flat: &FlatTabs) -> Vec<(usize, &str)> {
+        let tabs = flat.tabs.iter();
+        tabs.map(|tab| (tab.space, tab.title.as_deref().unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn the_file_has_one_flat_list_of_the_tabs_of_all_spaces() {
+        let flat = flatten_spaces(vec![
+            space_tabs(Some("kukka"), false, 1, &["a", "b"]),
+            space_tabs(None, true, 0, &["c"]),
+        ]);
+        assert_eq!(flat_titles(&flat), [(0, "a"), (0, "b"), (1, "c")]);
+        assert_eq!(flat.active_space, 1);
+        assert_eq!(
+            flat.active_tab, 2,
+            "the index of the tab on screen in the flat list"
+        );
+        let spaces = |name: Option<&str>, active_tab| SavedSpace {
+            name: name.map(str::to_owned),
+            active_tab,
+        };
+        assert_eq!(flat.spaces, [spaces(Some("kukka"), 1), spaces(None, 0)]);
+    }
+
+    #[test]
+    fn one_space_with_no_name_has_the_form_of_a_file_from_before_the_spaces() {
+        let flat = flatten_spaces(vec![space_tabs(None, true, 1, &["a", "b"])]);
+        assert_eq!(flat_titles(&flat), [(0, "a"), (0, "b")]);
+        assert!(flat.spaces.is_empty());
+        assert_eq!((flat.active_space, flat.active_tab), (0, 1));
+        let window = SavedWindow {
+            active_tab: flat.active_tab,
+            font_size: 13.0,
+            state: WindowState::Normal,
+            frame: None,
+            screen: None,
+            workspace: None,
+            all_workspaces: false,
+            minimized: false,
+            active_space: flat.active_space,
+            sidebar: None,
+            away: None,
+            pinned: None,
+            spaces: flat.spaces,
+            tabs: flat.tabs,
+        };
+        let text = toml::to_string(&window).unwrap();
+        for key in ["spaces", "active_space", "\nspace =", "sidebar"] {
+            assert!(!text.contains(key), "{key}: {text}");
+        }
+
+        // One space with a name keeps the name.
+        let flat = flatten_spaces(vec![space_tabs(Some("kukka"), true, 0, &["a"])]);
+        assert_eq!(flat.spaces.len(), 1);
+    }
+
+    #[test]
+    fn a_space_with_no_saved_tab_is_not_in_the_file() {
+        // The space on screen had only tabs of tmux: the first space shows.
+        let flat = flatten_spaces(vec![
+            space_tabs(Some("one"), false, 1, &["a", "b"]),
+            space_tabs(Some("tmux"), true, 0, &[]),
+            space_tabs(Some("three"), false, 5, &["c"]),
+        ]);
+        assert_eq!(flat_titles(&flat), [(0, "a"), (0, "b"), (1, "c")]);
+        let names: Vec<_> = flat.spaces.iter().map(|s| s.name.as_deref()).collect();
+        assert_eq!(names, [Some("one"), Some("three")]);
+        assert_eq!(
+            flat.spaces[1].active_tab, 0,
+            "the index is in the saved tabs"
+        );
+        assert_eq!((flat.active_space, flat.active_tab), (0, 1));
+
+        let flat = flatten_spaces(vec![space_tabs(None, true, 0, &[])]);
+        assert!(flat.tabs.is_empty() && flat.spaces.is_empty());
+    }
+
+    /// A checkpoint and a save at quit write the same spaces.
+    #[cfg(unix)]
+    #[test]
+    fn a_checkpoint_writes_the_spaces_as_a_save_does() {
+        let mut config = crate::Config::default();
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+        let (mut ws, _) = Workspace::new(config, Arc::new(|_| {}));
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        for _ in 0..2 {
+            assert!(ws.perform(Action::NewTab, first).unwrap());
+        }
+        let third = ws.focused_pane(window).unwrap();
+        ws.split_off_space(window, 1);
+        ws.name_space(window, 1, "logs");
+        assert!(ws.focus_pane(third));
+        ws.window_mut(window).unwrap().sidebar = Some(false);
+
+        let job = ws.build_checkpoint_job().unwrap();
+        let checkpoint = resolve_checkpoint_job(job, &mut HashMap::new(), &|| false).unwrap();
+        let dir = std::env::temp_dir().join(format!("kukka-space-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        ws.save_session(&dir, false).unwrap();
+        let saved = read_session(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        for session in [&checkpoint, &saved] {
+            let window = &session.windows[0];
+            let spaces: Vec<usize> = window.tabs.iter().map(|tab| tab.space).collect();
+            assert_eq!(spaces, [0, 1, 1]);
+            assert_eq!(window.active_tab, 2);
+            assert_eq!(window.active_space, 1);
+            assert_eq!(window.sidebar, Some(false));
+            assert_eq!(window.spaces.len(), 2);
+            assert_eq!(window.spaces[0].name, None);
+            assert_eq!(window.spaces[1].name.as_deref(), Some("logs"));
+            assert_eq!(window.spaces[1].active_tab, 1);
+        }
     }
 }

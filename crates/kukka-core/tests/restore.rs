@@ -614,6 +614,144 @@ fn an_older_kukka_reads_the_home_place_of_a_new_file() {
     assert_eq!(window.tabs.len(), 1);
 }
 
+/// The titles of the tabs of each space of `window`.
+fn space_titles(ws: &Workspace, window: WindowId) -> Vec<Vec<String>> {
+    let spaces = ws.spaces(window).unwrap().spaces;
+    let titles = |space: &kukka_core::SpaceSnapshot| {
+        let tabs = space.tabs.iter();
+        tabs.map(|tab| tab.title.clone()).collect()
+    };
+    spaces.iter().map(titles).collect()
+}
+
+/// A session file of a kukka with spaces: tabs `one` and `two` in the space `kukka`, the
+/// tab `three` in a second space, which is on screen.
+const WITH_SPACES: &str = r#"
+version = 1
+
+[[windows]]
+active_tab = 2
+font_size = 13.0
+active_space = 1
+sidebar = true
+
+[[windows.spaces]]
+name = "kukka"
+active_tab = 1
+
+[[windows.spaces]]
+active_tab = 0
+
+[[windows.tabs]]
+title = "one"
+
+[[windows.tabs.nodes]]
+kind = "pane"
+focused = true
+
+[[windows.tabs]]
+title = "two"
+
+[[windows.tabs.nodes]]
+kind = "pane"
+focused = true
+
+[[windows.tabs]]
+title = "three"
+space = 1
+
+[[windows.tabs.nodes]]
+kind = "pane"
+focused = true
+"#;
+
+#[test]
+fn a_file_with_spaces_restores_the_spaces() {
+    let mut h = Harness::new("with-spaces", "read x", |_| {});
+    std::fs::create_dir_all(&h.dir).unwrap();
+    std::fs::write(h.dir.join("session.toml"), WITH_SPACES).unwrap();
+    let restored = h.ws.restore_session(&h.dir).unwrap();
+    let window = restored[0];
+    assert_eq!(
+        space_titles(&h.ws, window),
+        [vec!["one", "two"], vec!["three"]]
+    );
+    let all = h.ws.spaces(window).unwrap();
+    assert_eq!(all.active_space, 1);
+    assert_eq!(all.spaces[0].name.as_deref(), Some("kukka"));
+    assert_eq!(all.spaces[0].active_tab, 1);
+    assert_eq!(all.spaces[1].name, None);
+    // The window shows the tabs of the space on screen.
+    let snapshot = h.ws.snapshot(window).unwrap();
+    assert_eq!(snapshot.tabs.len(), 1);
+    assert_eq!(snapshot.tabs[0].title, "three");
+
+    // The next save writes the same spaces, and the tabs stay one flat list.
+    h.ws.save_session(&h.dir, false).unwrap();
+    let text = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
+    for key in [
+        "active_space = 1",
+        "sidebar = true",
+        "name = \"kukka\"",
+        "space = 1",
+    ] {
+        assert!(text.contains(key), "{key}: {text}");
+    }
+    assert_eq!(text.matches("[[windows.tabs]]").count(), 3, "{text}");
+    assert_eq!(text.matches("[[windows.spaces]]").count(), 2, "{text}");
+    assert!(text.contains("version = 1"), "{text}");
+    let (mut next, _) = workspace("read x", |_| {});
+    let restored = next.restore_session(&h.dir).unwrap();
+    assert_eq!(
+        space_titles(&next, restored[0]),
+        [vec!["one", "two"], vec!["three"]]
+    );
+    assert_eq!(next.spaces(restored[0]).unwrap().active_space, 1);
+}
+
+#[test]
+fn an_older_kukka_reads_all_tabs_of_a_file_with_spaces() {
+    let mut h = Harness::new("spaces-older", "read x", |_| {});
+    std::fs::create_dir_all(&h.dir).unwrap();
+    std::fs::write(h.dir.join("session.toml"), WITH_SPACES).unwrap();
+    h.ws.restore_session(&h.dir).unwrap();
+    h.ws.save_session(&h.dir, false).unwrap();
+    let text = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
+    // The structs of a kukka from before the spaces: one list of tabs, and the tab on
+    // screen is `tabs[active_tab]`.
+    let older: OlderSession = toml::from_str(&text).unwrap();
+    assert_eq!(older.version, 1);
+    let window = &older.windows[0];
+    let titles: Vec<_> = window.tabs.iter().map(|tab| tab.title.as_deref()).collect();
+    assert_eq!(titles, [Some("one"), Some("two"), Some("three")]);
+    assert_eq!(window.active_tab, 2);
+    assert!(window.tabs.iter().all(|tab| tab.nodes.len() == 1));
+}
+
+#[test]
+fn a_file_from_before_the_spaces_restores_one_space() {
+    let mut h = Harness::new("no-spaces", "read x", |_| {});
+    let (window, panes) = h.window(3);
+    assert!(h.ws.focus_pane(panes[2]));
+    h.ws.save_session(&h.dir, false).unwrap();
+    // A window with one space has the form of a file from before the spaces.
+    let text = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
+    for key in ["spaces", "active_space", "\nspace =", "sidebar"] {
+        assert!(!text.contains(key), "{key}: {text}");
+    }
+    assert_eq!(h.ws.spaces(window).unwrap().spaces.len(), 1);
+
+    let (mut next, _) = workspace("read x", |_| {});
+    let restored = next.restore_session(&h.dir).unwrap();
+    let all = next.spaces(restored[0]).unwrap();
+    assert_eq!(all.spaces.len(), 1);
+    assert_eq!(all.active_space, 0);
+    assert_eq!(all.spaces[0].name, None);
+    assert_eq!(all.spaces[0].tabs.len(), 3);
+    assert_eq!(all.spaces[0].active_tab, 1);
+    assert_eq!(next.snapshot(restored[0]).unwrap().tabs, all.spaces[0].tabs);
+}
+
 #[test]
 fn with_default_size_a_restored_window_keeps_only_its_state() {
     let mut h = Harness::new("default-size", "read x", |_| {});
