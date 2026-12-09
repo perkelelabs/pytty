@@ -11,13 +11,13 @@ use std::time::Duration;
 use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{GenericFilePath, Listener, ListenerOptions, Stream};
 use kukka_core::{
-    Action, ConfigValue, Direction, Notifier, Notify, PaneId, SpawnOptions, Workspace,
+    Action, ConfigValue, Direction, Notifier, Notify, PaneId, SpawnOptions, WindowId, Workspace,
 };
 use serde_json::{Value, json};
 
 use crate::protocol::{
-    ActivityInfo, Command, PROTOCOL_VERSION, PaneInfo, Request, Response, Spawn, SplitDirection,
-    TabInfo, WindowInfo,
+    ActivityInfo, Command, PROTOCOL_VERSION, PaneInfo, Request, Response, SpaceInfo, Spawn,
+    SplitDirection, TabInfo, WindowInfo,
 };
 
 /// How long a connection waits for the UI thread before giving up on a request.
@@ -229,9 +229,20 @@ fn execute(
         }
         Command::NewTab { pane, spawn } => {
             let target = target(ws, pane)?;
+            let window = ws.window_of(target);
+            let before = window.map(|w| all_tabs(ws, w)).unwrap_or_default();
             ws.perform_with(Action::NewTab, target, &spawn_options(spawn))
                 .map_err(err)?;
-            let window = ws.window_of(target);
+            // The new tab is in the space of `target`, which can be a space that does not
+            // show: then it is not the tab on screen.
+            let after = window.map(|w| all_tabs(ws, w)).unwrap_or_default();
+            let new = after
+                .iter()
+                .find(|tab| before.iter().all(|old| old.id != tab.id));
+            if let Some(new) = new {
+                return Ok(json!({ "tab": new.id.get(), "pane": new.focused.get() }));
+            }
+            // tmux makes the tab of its pane later: the answer is the tab on screen.
             let pane = window.and_then(|w| ws.focused_pane(w));
             let tab = window
                 .and_then(|w| ws.snapshot(w))
@@ -363,15 +374,25 @@ fn target(ws: &Workspace, pane: Option<u64>) -> Result<PaneId, String> {
     }
 }
 
+/// The tab of `pane`, which can be in a space that does not show.
 fn tab_of(ws: &Workspace, pane: PaneId) -> Option<kukka_core::TabId> {
-    let snapshot = ws.snapshot(ws.window_of(pane)?)?;
-    // The active tab first: a pinned pane is in every tab.
+    let window = ws.window_of(pane)?;
+    let snapshot = ws.snapshot(window)?;
+    let spaces = ws.spaces(window)?.spaces;
+    // The tab on screen first: a pinned pane is in every tab.
     let active = snapshot.tabs.get(snapshot.active_tab);
     active
         .into_iter()
-        .chain(&snapshot.tabs)
+        .chain(spaces.iter().flat_map(|space| &space.tabs))
         .find(|tab| panes_of(tab).contains(&pane))
         .map(|tab| tab.id)
+}
+
+/// The tabs of all spaces of `window`.
+fn all_tabs(ws: &Workspace, window: WindowId) -> Vec<kukka_core::TabSnapshot> {
+    let spaces = ws.spaces(window).map(|all| all.spaces);
+    let spaces = spaces.into_iter().flatten();
+    spaces.flat_map(|space| space.tabs).collect()
 }
 
 fn panes_of(tab: &kukka_core::TabSnapshot) -> Vec<PaneId> {
@@ -388,40 +409,57 @@ fn list(ws: &Workspace) -> Vec<WindowInfo> {
     let focused_window = ws.focused_window();
     ws.windows()
         .into_iter()
-        .filter_map(|window| ws.snapshot(window))
-        .map(|snapshot| WindowInfo {
-            id: snapshot.id.get(),
-            focused: focused_window == Some(snapshot.id),
-            tabs: snapshot
-                .tabs
-                .iter()
-                .enumerate()
-                .map(|(index, tab)| TabInfo {
-                    id: tab.id.get(),
-                    title: tab.title.clone(),
-                    active: index == snapshot.active_tab,
-                    panes: panes_of(tab)
-                        .into_iter()
-                        .filter_map(|pane| {
-                            let session = ws.session(pane)?;
-                            let size = session.size();
-                            Some(PaneInfo {
-                                id: pane.get(),
-                                title: ws.pane_title(pane),
-                                focused: tab.focused == pane,
-                                pinned: snapshot.pinned.contains(&pane),
-                                cwd: session.cwd().map(|c| c.path.to_string_lossy().into_owned()),
-                                pid: session.child_pid(),
-                                columns: size.cols,
-                                rows: size.rows,
-                                profile: ws.pane_profile(pane).map(str::to_owned),
-                                badge: ws.pane_badge(pane).map(str::to_owned),
-                                prompt_marks: ws.pane_reports_prompts(pane),
-                            })
-                        })
-                        .collect(),
+        .filter_map(|window| Some((ws.snapshot(window)?, ws.spaces(window)?)))
+        .map(|(snapshot, all)| {
+            let pane_info = |tab: &kukka_core::TabSnapshot, pane: PaneId| {
+                let session = ws.session(pane)?;
+                let size = session.size();
+                Some(PaneInfo {
+                    id: pane.get(),
+                    title: ws.pane_title(pane),
+                    focused: tab.focused == pane,
+                    pinned: snapshot.pinned.contains(&pane),
+                    cwd: session.cwd().map(|c| c.path.to_string_lossy().into_owned()),
+                    pid: session.child_pid(),
+                    columns: size.cols,
+                    rows: size.rows,
+                    profile: ws.pane_profile(pane).map(str::to_owned),
+                    badge: ws.pane_badge(pane).map(str::to_owned),
+                    prompt_marks: ws.pane_reports_prompts(pane),
                 })
-                .collect(),
+            };
+            let spaces = all.spaces.iter().enumerate();
+            // One flat list of the tabs of all spaces: a client from before the spaces
+            // reads all tabs, and `active` is the one tab on screen.
+            let tabs = spaces.clone().flat_map(|(at, space)| {
+                let on_screen = at == all.active_space;
+                let pane_info = &pane_info;
+                space.tabs.iter().enumerate().map(move |(index, tab)| {
+                    let active_in_space = index == space.active_tab;
+                    let panes = panes_of(tab).into_iter();
+                    TabInfo {
+                        id: tab.id.get(),
+                        title: tab.title.clone(),
+                        active: on_screen && active_in_space,
+                        space: Some(space.id.get()),
+                        active_in_space,
+                        panes: panes.filter_map(|pane| pane_info(tab, pane)).collect(),
+                    }
+                })
+            });
+            WindowInfo {
+                id: snapshot.id.get(),
+                focused: focused_window == Some(snapshot.id),
+                tabs: tabs.collect(),
+                spaces: spaces
+                    .map(|(at, space)| SpaceInfo {
+                        id: space.id.get(),
+                        name: space.name.clone(),
+                        number: at + 1,
+                        active: at == all.active_space,
+                    })
+                    .collect(),
+            }
         })
         .collect()
 }
@@ -433,6 +471,7 @@ fn activity(ws: &Workspace) -> Vec<ActivityInfo> {
             pane: entry.pane.get(),
             window: entry.window.get(),
             tab: entry.tab.map(|tab| tab.get()),
+            space: entry.space.map(|space| space.get()),
             group: entry.group.id().to_owned(),
             subtitle: entry.subtitle(),
             title: entry.title,

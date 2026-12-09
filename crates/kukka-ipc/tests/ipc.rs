@@ -22,6 +22,18 @@ fn temp_dir(name: &str) -> PathBuf {
 
 /// Run `script` against a served workspace; returns what the app was asked to do.
 fn with_server(name: &str, script: impl FnOnce(PathBuf) + Send + 'static) -> Vec<AppRequest> {
+    let open = |ws: &mut Workspace, _: &std::path::Path| {
+        ws.open_window(None).unwrap();
+    };
+    serve(name, open, script)
+}
+
+/// See [`with_server`]; `open` opens the windows, and gets the folder of the test.
+fn serve(
+    name: &str,
+    open: impl FnOnce(&mut Workspace, &std::path::Path),
+    script: impl FnOnce(PathBuf) + Send + 'static,
+) -> Vec<AppRequest> {
     let dir = temp_dir(name);
     let config = dir.join("config.toml");
     std::fs::write(&config, "[terminal]\ncommand = [\"/bin/sh\"]\n").unwrap();
@@ -37,7 +49,7 @@ fn with_server(name: &str, script: impl FnOnce(PathBuf) + Send + 'static) -> Vec
         Server::start_at(socket.clone(), &mut ws).is_err(),
         "a second server does not displace a live one"
     );
-    ws.open_window(None).unwrap();
+    open(&mut ws, &dir);
 
     let client = std::thread::spawn(move || script(socket));
     let mut app = Vec::new();
@@ -320,11 +332,199 @@ fn lists_the_activity() {
                 pane,
                 window,
                 tab: Some(tab.id),
+                space: tab.space,
                 group: "done".into(),
                 title: "Deploy".into(),
                 subtitle: "Finished \u{b7} Tab 1".into(),
                 cwd: None,
             }]
+        );
+    });
+}
+
+/// A session file with two spaces: the tabs `one` and `two` in the space `kukka`, and the
+/// tab `three` in a second space, which is on screen.
+const WITH_SPACES: &str = r#"
+version = 1
+
+[[windows]]
+active_tab = 2
+font_size = 13.0
+active_space = 1
+
+[[windows.spaces]]
+name = "kukka"
+active_tab = 1
+
+[[windows.spaces]]
+name = "logs"
+
+[[windows.tabs]]
+title = "one"
+
+[[windows.tabs.nodes]]
+kind = "pane"
+focused = true
+
+[[windows.tabs]]
+title = "two"
+
+[[windows.tabs.nodes]]
+kind = "pane"
+focused = true
+
+[[windows.tabs]]
+title = "three"
+space = 1
+
+[[windows.tabs.nodes]]
+kind = "pane"
+focused = true
+"#;
+
+/// Run `script` against a window with the spaces of [`WITH_SPACES`].
+fn with_spaces(name: &str, script: impl FnOnce(PathBuf) + Send + 'static) {
+    let open = |ws: &mut Workspace, dir: &std::path::Path| {
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(state.join("session.toml"), WITH_SPACES).unwrap();
+        assert_eq!(ws.restore_session(&state).unwrap().len(), 1);
+    };
+    serve(name, open, script);
+}
+
+fn list(c: &mut Client) -> Vec<WindowInfo> {
+    serde_json::from_value(c.call(Command::List).unwrap()).unwrap()
+}
+
+#[test]
+fn a_window_with_one_space_lists_its_space() {
+    with_server("one-space", |socket| {
+        let mut c = Client::connect_to(&socket).unwrap();
+        let first = list(&mut c)[0].tabs[0].panes[0].id;
+        c.call(Command::NewTab {
+            pane: Some(first),
+            spawn: Spawn::default(),
+        })
+        .unwrap();
+        let windows = list(&mut c);
+        let window = &windows[0];
+        assert_eq!(window.spaces.len(), 1);
+        let space = &window.spaces[0];
+        assert_eq!((space.number, space.active), (1, true));
+        assert!(!space.name.is_empty());
+        assert_eq!(window.tabs.len(), 2);
+        for tab in &window.tabs {
+            assert_eq!(tab.space, Some(space.id));
+            // With one space, the tab on screen is the active tab of the space.
+            assert_eq!(tab.active, tab.active_in_space);
+        }
+        assert!(!window.tabs[0].active && window.tabs[1].active);
+    });
+}
+
+#[test]
+fn lists_the_tabs_of_all_spaces_in_one_list() {
+    with_spaces("spaces", |socket| {
+        let mut c = Client::connect_to(&socket).unwrap();
+        let windows = list(&mut c);
+        let window = &windows[0];
+        let spaces: Vec<_> = window
+            .spaces
+            .iter()
+            .map(|space| (space.name.as_str(), space.number, space.active))
+            .collect();
+        assert_eq!(spaces, [("kukka", 1, false), ("logs", 2, true)]);
+        let [kukka, logs] = [window.spaces[0].id, window.spaces[1].id];
+        assert_ne!(kukka, logs);
+        let tabs: Vec<_> = window
+            .tabs
+            .iter()
+            .map(|tab| {
+                (
+                    tab.title.as_str(),
+                    tab.space,
+                    tab.active,
+                    tab.active_in_space,
+                )
+            })
+            .collect();
+        // `active` is the tab on screen: one tab in each window.
+        assert_eq!(
+            tabs,
+            [
+                ("one", Some(kukka), false, false),
+                ("two", Some(kukka), false, true),
+                ("three", Some(logs), true, true)
+            ]
+        );
+    });
+}
+
+#[test]
+fn commands_find_a_pane_of_a_space_that_does_not_show() {
+    with_spaces("hidden", |socket| {
+        let mut c = Client::connect_to(&socket).unwrap();
+        let windows = list(&mut c);
+        let kukka = windows[0].spaces[0].id;
+        let hidden = windows[0].tabs[0].panes[0].id;
+        let shown = windows[0].tabs[2].id;
+
+        c.call(Command::SetTitle {
+            pane: Some(hidden),
+            title: Some("renamed".into()),
+        })
+        .unwrap();
+        assert_eq!(list(&mut c)[0].tabs[0].title, "renamed");
+
+        // A new tab opens in the space of its pane, and the answer names it. The space on
+        // screen stays.
+        let made = c
+            .call(Command::NewTab {
+                pane: Some(hidden),
+                spawn: Spawn::default(),
+            })
+            .unwrap();
+        let windows = list(&mut c);
+        let window = &windows[0];
+        assert_eq!(window.tabs.len(), 4);
+        let new = window.tabs.iter().find(|tab| made["tab"] == json!(tab.id));
+        let new = new.expect("the answer names a tab of the list");
+        assert_eq!(made["pane"], json!(new.panes[0].id));
+        assert_ne!(new.panes[0].id, hidden);
+        assert_eq!(new.space, Some(kukka));
+        assert!(new.active_in_space && !new.active);
+        let on_screen: Vec<u64> = window
+            .tabs
+            .iter()
+            .filter(|t| t.active)
+            .map(|t| t.id)
+            .collect();
+        assert_eq!(on_screen, [shown]);
+        assert!(window.spaces[1].active);
+
+        // The activity list has the space of a pane.
+        c.call(Command::SendText {
+            pane: Some(hidden),
+            text: "printf '\\033]7501;state=done\\033\\\\'\n".into(),
+            paste: false,
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let listed: Vec<ActivityInfo> = loop {
+            let listed: Vec<ActivityInfo> =
+                serde_json::from_value(c.call(Command::Activity).unwrap()).unwrap();
+            if !listed.is_empty() {
+                break listed;
+            }
+            assert!(Instant::now() < deadline, "no activity");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(listed[0].space, Some(kukka));
+        assert!(
+            listed[0].subtitle.contains("Tab 1 of kukka"),
+            "{}",
+            listed[0].subtitle
         );
     });
 }

@@ -110,14 +110,14 @@ numbers `list` returns; a missing `pane` means the focused pane of the focused w
 | `cmd` | Fields | Result |
 |---|---|---|
 | `hello` | | `{version, protocol, pid}`; `version` is a text for people ([version](building.md#version)), do not compare it |
-| `list` | | `[{id, focused, tabs: [{id, title, active, panes: [{id, title, focused, pinned?, cwd?, pid, columns, rows, profile?, badge?, prompt_marks}]}]}]`; each pinned member is listed under every tab of its window with `pinned: true`. Splitting one with `kukka split` adds the new pane to that group |
-| `activity` | | `[{pane, window, tab, group, title, subtitle, cwd?}]`, in the order of the activity list; `group` is `blocked`, `error`, `done`, `working` or `notifications`; `tab` is `null` for a pinned pane; `subtitle` is the text of the list, with `~` for the home folder (`Needs you · Tab 3 · ~/src`); `cwd` is the full path. An app older than this command answers `bad request` |
+| `list` | | `[{id, focused, spaces: [{id, name, number, active}], tabs: [{id, title, active, space, active_in_space, panes: [{id, title, focused, pinned?, cwd?, pid, columns, rows, profile?, badge?, prompt_marks}]}]}]`; each pinned member is listed under every tab of its window with `pinned: true`. Splitting one with `kukka split` adds the new pane to that group. See [Spaces in `list`](#spaces-in-list) for `spaces`, `space` and `active_in_space` |
+| `activity` | | `[{pane, window, tab, group, title, subtitle, cwd?}]`, in the order of the activity list; `group` is `blocked`, `error`, `done`, `working` or `notifications`; `tab` and `space` (the id of the space of the tab) are `null` for a pinned pane; `subtitle` is the text of the list, with `~` for the home folder (`Needs you · Tab 3 · ~/src`; in a window with two or more spaces it names the space: `Needs you · Tab 3 of kukka · ~/src`); `cwd` is the full path. An app older than this command answers `bad request`, and an app from before the spaces sends no `space` |
 | `new-window` | `cwd?`, `command?`, `profile?` | `{window, pane}` |
-| `new-tab` | `pane?`, `cwd?`, `command?`, `profile?` | `{tab, pane}` |
+| `new-tab` | `pane?`, `cwd?`, `command?`, `profile?` | `{tab, pane}`; the tab opens in the space of `pane`. When that space is not on screen, the space on screen stays |
 | `split` | `pane?`, `direction?` (`right` default, `down`, `left`, `up`), `cwd?`, `command?`, `profile?` | `{pane}` |
 | `send-text` | `pane?`, `text`, `paste?` (bracketed paste instead of typing); only into that pane, also while it broadcasts input | `null` |
 | `focus` | `pane?` | `null`; selects the tab and raises the window |
-| `set-title` | `pane?`, `title` (`null` follows the terminal title) | `null` |
+| `set-title` | `pane?`, `title` (`null` follows the terminal title) | `null`; the pane can be in a space that is not on screen |
 | `set-badge` | `pane?`, `badge` (`null` removes it, showing the profile's badge if any) | `null` |
 | `set-restore-command` | `pane?`, `command?` (`null` or `[]` clears), `pid?` (optional owning process id; expires when that process leaves the pane) | `null` |
 | `get-text` | `pane?`, `scrollback?` | `{text}` |
@@ -130,6 +130,25 @@ numbers `list` returns; a missing `pane` means the focused pane of the focused w
 
 Requests run on the app's UI thread between frames; a request waits at most 30 seconds for
 it (e.g. while a modal dialog is open) before failing.
+
+### Spaces in `list`
+
+A window has one or more spaces, and each space owns its tabs. A window shows the tabs of
+one space. Each window has one space until an action makes a second one.
+
+- `tabs` of a window is one flat list with the tabs of all spaces, space by space. A script
+  from before the spaces reads all tabs with no change.
+- `active` of a tab is true for the tab on screen: one tab in each window.
+- `active_in_space` is true for the active tab of each space: one tab in each space. The
+  space shows that tab when it comes on screen.
+- `space` of a tab is the `id` of its space in `spaces`.
+- `spaces` of a window has the spaces in their order. `name` is the name for people: the
+  name that the user gave, else the name of the git repository of the directory of the
+  first tab, else the name of that directory, else `Space N`. `number` is the position of
+  the space in the window, from 1. `active` is true for the space on screen.
+- The `id` of a space is new at each start of the app, as the ids of windows, tabs and
+  panes are. After a restart, find a space by its `name` or its `number`.
+- An app from before the spaces sends no `spaces`, no `space` and no `active_in_space`.
 
 ## In a frontend
 

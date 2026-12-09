@@ -195,14 +195,39 @@ impl Response {
 pub struct WindowInfo {
     pub id: u64,
     pub focused: bool,
+    /// The spaces of the window in their order. An app from before the spaces sends none.
+    #[serde(default)]
+    pub spaces: Vec<SpaceInfo>,
+    /// The tabs of all spaces in one flat list, space by space (ADR 0030).
     pub tabs: Vec<TabInfo>,
+}
+
+/// A space of a window. Its id is new at each start of the app: after a restart, find a
+/// space by its name or its number.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct SpaceInfo {
+    pub id: u64,
+    /// The name for people: the name that the user gave, else the name from its directory.
+    pub name: String,
+    /// Its position in the window, from 1.
+    pub number: usize,
+    /// The space on screen: one space in each window.
+    pub active: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct TabInfo {
     pub id: u64,
     pub title: String,
+    /// The tab on screen: one tab in each window.
     pub active: bool,
+    /// The id of its space. An app from before the spaces sends none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<u64>,
+    /// The active tab of its space: one tab in each space. The space shows this tab when
+    /// it comes on screen. An app from before the spaces does not send it.
+    #[serde(default)]
+    pub active_in_space: bool,
     pub panes: Vec<PaneInfo>,
 }
 
@@ -236,6 +261,9 @@ pub struct ActivityInfo {
     pub window: u64,
     /// `None` for a pinned pane, which shows in every tab of its window.
     pub tab: Option<u64>,
+    /// The space of the tab; `None` for a pinned pane, and from an app from before the
+    /// spaces.
+    pub space: Option<u64>,
     /// Why the pane is in the list: `blocked`, `error`, `done`, `working` or
     /// `notifications`.
     pub group: String,
