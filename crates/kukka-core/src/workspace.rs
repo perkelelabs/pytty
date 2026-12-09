@@ -13,6 +13,7 @@ mod activity;
 mod broadcast;
 mod command_check;
 mod ended;
+mod focus_history;
 mod insert_path;
 mod link_opening;
 mod processes;
@@ -369,6 +370,8 @@ pub enum Unavailable {
     NothingToUndo,
     /// Relaunch to Update: no newer build of kukka is installed.
     NoNewerBuild,
+    /// Last Focused Pane: no other open pane had the focus.
+    NoLastPane,
     /// The pane has no terminal, or the action never runs (`unbind`).
     NotNow,
     /// Send Prefix Key: `[keys] prefix` is empty, or a shortcut has its key.
@@ -403,6 +406,7 @@ impl fmt::Display for Unavailable {
             Self::NothingToUndo => "Nothing recently closed",
             Self::NoNewerBuild => "Needs a newer installed build",
             Self::NoPrefix => "Needs a prefix key",
+            Self::NoLastPane => "Needs a pane that had the focus before",
             Self::NotNow => "Not available now",
         };
         f.write_str(text)
@@ -582,6 +586,8 @@ pub struct Workspace {
     screens: Vec<WindowScreen>,
     /// The last value of `Window::focused_at`.
     focus_count: u64,
+    /// The panes that had the keyboard focus, for `focus_last_pane`.
+    focus_history: focus_history::FocusHistory,
     /// Debounced background writer that keeps `session.toml` current while running.
     checkpoint: restore::Checkpointer,
     /// Set whenever saved session state changes; drained once at the end of `poll_events`
@@ -663,6 +669,7 @@ impl Workspace {
             quick_exit: ended::QUICK_EXIT,
             screens: Vec::new(),
             focus_count: 0,
+            focus_history: Default::default(),
             checkpoint: restore::Checkpointer::default(),
             checkpoint_dirty: false,
             undo: undo::UndoClose::default(),
@@ -1649,6 +1656,7 @@ impl Workspace {
             self.with_session(pane, |s| s.focus(focused));
             if focused {
                 self.withdraw_notifications(pane);
+                self.record_focus(pane);
             }
         }
     }
@@ -2830,6 +2838,10 @@ impl Workspace {
                 has_session.or(need(self.update_waits(), Unavailable::NoNewerBuild)),
                 false,
             ),
+            Action::FocusLastPane => (
+                need(self.last_pane(target).is_some(), Unavailable::NoLastPane),
+                false,
+            ),
             Action::Unbind => (Some(Unavailable::NotNow), false),
             Action::SendPrefix => (
                 need(self.bindings.prefix().is_some(), Unavailable::NoPrefix).or(has_session),
@@ -2917,6 +2929,7 @@ impl Workspace {
                 let forward = action == Action::FocusNextPane;
                 return Ok(self.change_tab(target, |layout, tab| layout.focus_next(tab, forward)));
             }
+            Action::FocusLastPane => return Ok(self.focus_last_pane(target)),
             Action::ResizePane(dir) => {
                 return Ok(
                     self.change_tab(target, |layout, tab| layout.resize(tab, dir, RESIZE_STEP))
@@ -3363,7 +3376,7 @@ impl Workspace {
     }
 
     /// Tell sessions that gained or lost keyboard focus since `before`. A pane that gained
-    /// it came into view: its desktop notifications go.
+    /// it came into view: its desktop notifications go, and it goes into the focus history.
     fn sync_focus(&mut self, before: &[PaneId], windows: &[WindowId]) {
         let after = self.keyboard_focus(windows);
         if self
@@ -3379,6 +3392,7 @@ impl Workspace {
             self.with_session(*pane, |s| s.focus(true));
             self.select_tmux_pane(*pane);
             self.withdraw_notifications(*pane);
+            self.record_focus(*pane);
         }
     }
 
@@ -3543,6 +3557,7 @@ impl Workspace {
         self.auto_profiles.forget(pane);
         self.prompt_panes.remove(&pane);
         self.withdraw_notifications(pane);
+        self.forget_focus(pane);
         crate::diagnostics::forget_pane(pane);
         if let Some(p) = self.panes.remove(&pane) {
             p.session.close();

@@ -752,6 +752,15 @@ A new window has the configured size (Columns and Rows in the preferences, `wind
 and `window.rows`) whether or not it shows times; the times then take their 10 columns from
 the configured columns.
 
+## Last focused pane
+
+Last Focused Pane goes back to the pane that had the focus before, in any tab or window,
+also in the hotkey window. Use it again to come back: it changes between two panes. When
+the pane that had the focus before is closed, it goes to the pane before that one. It is
+in the command palette and in the Window menu of the menu bar (macOS and Linux). It has no
+default shortcut: give it one in the keyboard shortcut settings, or bind `focus_last_pane`
+in `[keybindings]`.
+
 ## Moving and zooming panes
 
 With more than one pane in a tab, each has a title bar. Drag a pane by its bar onto

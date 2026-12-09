@@ -468,6 +468,7 @@ fn action_category(id: &str) -> &'static str {
         | "focus_pane"
         | "focus_next_pane"
         | "focus_previous_pane"
+        | "focus_last_pane"
         | "resize_pane"
         | "equalize_panes"
         | "toggle_zoom"

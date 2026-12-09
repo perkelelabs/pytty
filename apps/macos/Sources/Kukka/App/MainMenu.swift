@@ -140,6 +140,7 @@ enum MainMenu {
             .separator(),
             action("focus_previous_pane"),
             action("focus_next_pane"),
+            action("focus_last_pane"),
             action("focus_pane:up"),
             action("focus_pane:down"),
             action("focus_pane:left"),

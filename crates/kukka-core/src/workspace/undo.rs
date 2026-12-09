@@ -321,6 +321,7 @@ impl Workspace {
         self.auto_profiles.forget(pane);
         let prompt = self.prompt_panes.remove(&pane);
         self.withdraw_notifications(pane);
+        self.forget_focus(pane);
         if self.hovered == Some(pane) {
             self.hovered = None;
         }

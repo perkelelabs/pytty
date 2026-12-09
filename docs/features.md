@@ -6,7 +6,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 ## P0: daily-driver replacement
 
 - Tabs, split panes (horizontal/vertical, zoom, keyboard navigation, dim inactive pane,
-  undo close for panes, tabs and windows within `window.undo_close_seconds`)
+  undo close for panes, tabs and windows within `window.undo_close_seconds`, Last Focused
+  Pane goes back to the pane before in any tab or window)
 - Hotkey window (global shortcut, dropdown/quake style), reliable on every OS
 - Profiles: made, edited, renamed and deleted on the Profiles page of the settings (Linux)
   or in the text config; automatic reload on file change; the settings windows select the

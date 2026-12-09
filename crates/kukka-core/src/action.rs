@@ -59,6 +59,8 @@ pub enum Action {
     FocusPane(Direction),
     FocusNextPane,
     FocusPreviousPane,
+    /// Go back to the pane that had the focus before, in any tab or window.
+    FocusLastPane,
     /// Move the focused pane's edge in this direction by one step.
     ResizePane(Direction),
     EqualizePanes,
@@ -180,6 +182,11 @@ impl Action {
             "focus_previous_pane",
             Action::FocusPreviousPane,
             "Previous Pane",
+        ),
+        (
+            "focus_last_pane",
+            Action::FocusLastPane,
+            "Last Focused Pane",
         ),
         ("equalize_panes", Action::EqualizePanes, "Equalize Panes"),
         ("toggle_zoom", Action::ToggleZoom, "Zoom Pane"),
@@ -373,6 +380,7 @@ impl Action {
             Action::FocusPane(Down),
             Action::FocusNextPane,
             Action::FocusPreviousPane,
+            Action::FocusLastPane,
             Action::ResizePane(Left),
             Action::ResizePane(Right),
             Action::ResizePane(Up),
