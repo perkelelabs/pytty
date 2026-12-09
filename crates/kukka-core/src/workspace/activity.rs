@@ -8,7 +8,7 @@ use std::path::{MAIN_SEPARATOR, Path, PathBuf};
 use kukka_vt::{ProgramState, Progress};
 
 use super::{Workspace, WorkspaceEvent};
-use crate::layout::{PaneId, Pinned, TabId, WindowId};
+use crate::layout::{PaneId, Pinned, SpaceId, TabId, WindowId};
 use crate::palette::{self, PaletteItem, PaletteKind};
 use crate::session::Event;
 use crate::status::{AttentionGroup, PaneStatus};
@@ -78,10 +78,14 @@ pub struct ActivityEntry {
     pub window: WindowId,
     /// The tab of the pane; `None` for a pinned pane, which shows in every tab of its window.
     pub tab: Option<TabId>,
+    /// The space of the tab; `None` for a pinned pane.
+    pub space: Option<SpaceId>,
     pub group: ActivityGroup,
     /// The title of the program's record, else its message, else the title of the pane.
     pub title: String,
-    /// Where the pane is, for people: `Tab 3`, `Tab 3 in window 2`, `Pinned`.
+    /// Where the pane is, for people: `Tab 3`, `Tab 3 in window 2`, `Pinned`. In a window
+    /// with two or more spaces it names the space, and the number of the tab is the number
+    /// in its space: `Tab 3 of kukka`, `Tab 3 of kukka in window 2`.
     pub place: String,
     /// The directory of the pane, when its shell reports it (OSC 7).
     pub cwd: Option<PathBuf>,
@@ -114,28 +118,28 @@ const EMPTY: &str = "No pane needs you";
 
 impl Workspace {
     /// The panes of the activity list, in its order: by group ([`ActivityGroup`]); in a
-    /// group, window by window, the tabs in the order of the tab bar, the panes of a tab in
-    /// layout order, and the pinned panes of a window after its tabs.
+    /// group, window by window, the spaces of a window in their order, the tabs of a space
+    /// in the order of the tab bar, the panes of a tab in layout order, and the pinned
+    /// panes of a window after its tabs.
     pub fn activity(&self) -> Vec<ActivityEntry> {
         let windows = self.windows.len();
         let mut entries = Vec::new();
         for (number, window) in self.windows.iter().enumerate() {
             let layout = &window.layout;
-            let tabs = layout.spaces().iter().flat_map(|space| {
-                space.tabs().iter().enumerate().flat_map(|(index, tab)| {
-                    let place = palette::place(Some(index), number, windows);
-                    tab.panes()
-                        .into_iter()
-                        .map(move |pane| (pane, Some(tab.id()), place.clone()))
-                })
-            });
-            let pinned = layout
-                .pinned()
-                .into_iter()
-                .flat_map(Pinned::panes)
-                .map(|pane| (pane, None, palette::place(None, number, windows)));
-            for (pane, tab, place) in tabs.chain(pinned) {
-                entries.extend(self.activity_entry(pane, window.id, tab, place));
+            let spaces = layout.spaces();
+            for (at, space) in spaces.iter().enumerate() {
+                let name = (spaces.len() > 1).then(|| self.name_of_space(space, at));
+                for (index, tab) in space.tabs().iter().enumerate() {
+                    let place = palette::place(Some(index), name.as_deref(), number, windows);
+                    let home = Some((space.id(), tab.id()));
+                    for pane in tab.panes() {
+                        entries.extend(self.activity_entry(pane, window.id, home, place.clone()));
+                    }
+                }
+            }
+            let place = palette::place(None, None, number, windows);
+            for pane in layout.pinned().into_iter().flat_map(Pinned::panes) {
+                entries.extend(self.activity_entry(pane, window.id, None, place.clone()));
             }
         }
         // A stable sort: in a group, the panes keep the order of the windows and tabs.
@@ -190,7 +194,7 @@ impl Workspace {
         &self,
         pane: PaneId,
         window: WindowId,
-        tab: Option<TabId>,
+        tab: Option<(SpaceId, TabId)>,
         place: String,
     ) -> Option<ActivityEntry> {
         let session = self.session(pane)?;
@@ -209,7 +213,8 @@ impl Workspace {
         Some(ActivityEntry {
             pane,
             window,
-            tab,
+            tab: tab.map(|(_, tab)| tab),
+            space: tab.map(|(space, _)| space),
             group,
             title,
             place,
@@ -357,6 +362,7 @@ mod tests {
             pane: PaneId::from_raw(1),
             window: WindowId::from_raw(1),
             tab: None,
+            space: None,
             group: ActivityGroup::Working,
             title: "Build".into(),
             place: "Tab 2".into(),

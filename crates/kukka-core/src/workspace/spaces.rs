@@ -416,4 +416,94 @@ done
         assert_eq!(all.active_space, 1, "the space on screen stays");
         assert_eq!(ws.focused_pane(window), Some(gateway));
     }
+
+    fn report(ws: &Workspace, pane: PaneId, state: &str) {
+        let sink = ws.session(pane).unwrap().output_sink();
+        sink.feed(format!("\x1b]7501;state={state}\x07").as_bytes());
+    }
+
+    /// The subtitles of the tab rows of the palette, without the directory.
+    fn tab_places(ws: &Workspace) -> Vec<String> {
+        let items = ws.palette_items("").into_iter();
+        let tabs = items.filter(|item| item.kind == crate::PaletteKind::Tab);
+        tabs.map(|item| item.subtitle.split(" - ").next().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_palette_has_the_tabs_of_all_spaces_and_names_their_space() {
+        let mut ws = workspace();
+        let (window, [_, _, c]) = two_spaces(&mut ws);
+        ws.name_space(window, 0, "kukka");
+        ws.name_space(window, 1, "logs");
+        // The tab number is the number in its space.
+        assert_eq!(
+            tab_places(&ws),
+            ["Tab 1 of kukka", "Tab 2 of kukka", "Tab 1 of logs"]
+        );
+        let other = ws.open_window(None).unwrap();
+        ws.set_window_focused(window, true);
+        assert_eq!(
+            tab_places(&ws),
+            [
+                "Tab 1 of kukka in window 1",
+                "Tab 2 of kukka in window 1",
+                "Tab 1 of logs in window 1",
+                "Tab 1 in window 2"
+            ]
+        );
+        assert_ne!(other, window);
+
+        // A tab row of a space that does not show goes to its space.
+        let hidden = ws.spaces(window).unwrap().spaces[1].tabs[0].id;
+        assert!(
+            ws.run_palette_item(&format!("tab:{}", hidden.get()))
+                .unwrap()
+        );
+        assert_eq!(active_space(&ws, window), 1);
+        assert_eq!(ws.focused_pane(window), Some(c));
+    }
+
+    #[test]
+    fn the_activity_list_names_the_space_of_a_pane() {
+        let mut ws = workspace();
+        let (window, [a, _, c]) = two_spaces(&mut ws);
+        ws.name_space(window, 1, "logs");
+        let all = ws.spaces(window).unwrap();
+        report(&ws, a, "blocked");
+        report(&ws, c, "error");
+        ws.poll_events();
+        let entries = ws.activity();
+        let found: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.pane, entry.space, entry.place.as_str()))
+            .collect();
+        let first = format!("Tab 1 of {}", all.spaces[0].name);
+        assert_eq!(
+            found,
+            [
+                (a, Some(all.spaces[0].id), first.as_str()),
+                (c, Some(all.spaces[1].id), "Tab 1 of logs")
+            ]
+        );
+        assert!(ws.activity_items("")[1].subtitle.contains("Tab 1 of logs"));
+
+        // With one space the text does not name it; a pinned pane has no space.
+        let mut ws = workspace();
+        let window = ws.open_window(None).unwrap();
+        let a = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::NewTab, a).unwrap());
+        let b = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::PinPane, b).unwrap());
+        let space = ws.spaces(window).unwrap().spaces[0].id;
+        report(&ws, a, "blocked");
+        report(&ws, b, "error");
+        ws.poll_events();
+        let entries = ws.activity();
+        let found: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.pane, entry.space, entry.place.as_str()))
+            .collect();
+        assert_eq!(found, [(a, Some(space), "Tab 1"), (b, None, "Pinned")]);
+    }
 }

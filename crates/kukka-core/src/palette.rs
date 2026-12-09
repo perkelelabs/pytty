@@ -141,10 +141,13 @@ impl Workspace {
         self.focused_pane(window)
     }
 
+    /// The window and the focused pane of `tab`, which can be in a space that does not
+    /// show.
     fn palette_tab(&self, tab: TabId) -> Option<(WindowId, PaneId)> {
         self.windows().into_iter().find_map(|window| {
-            let snapshot = self.snapshot(window)?;
-            let found = snapshot.tabs.iter().find(|t| t.id == tab)?;
+            let spaces = self.spaces(window)?.spaces;
+            let mut tabs = spaces.iter().flat_map(|space| &space.tabs);
+            let found = tabs.find(|t| t.id == tab)?;
             Some((window, found.focused))
         })
     }
@@ -187,20 +190,23 @@ impl Workspace {
         let windows = self.windows();
         let count = windows.len();
         for (w, window) in windows.into_iter().enumerate() {
-            let Some(snapshot) = self.snapshot(window) else {
+            let Some(all) = self.spaces(window) else {
                 continue;
             };
-            for (t, tab) in snapshot.tabs.iter().enumerate() {
-                let mut subtitle = place(Some(t), w, count);
-                if let Some(cwd) = self.session(tab.focused).and_then(|s| s.cwd()) {
-                    subtitle.push_str(&format!(" - {}", cwd.path.display()));
+            for space in &all.spaces {
+                let name = (all.spaces.len() > 1).then_some(space.name.as_str());
+                for (t, tab) in space.tabs.iter().enumerate() {
+                    let mut subtitle = place(Some(t), name, w, count);
+                    if let Some(cwd) = self.session(tab.focused).and_then(|s| s.cwd()) {
+                        subtitle.push_str(&format!(" - {}", cwd.path.display()));
+                    }
+                    items.push(item(
+                        format!("tab:{}", tab.id.get()),
+                        tab.title.clone(),
+                        subtitle,
+                        PaletteKind::Tab,
+                    ));
                 }
-                items.push(item(
-                    format!("tab:{}", tab.id.get()),
-                    tab.title.clone(),
-                    subtitle,
-                    PaletteKind::Tab,
-                ));
             }
         }
         for name in self.config().profiles.keys() {
@@ -234,15 +240,24 @@ impl Workspace {
     }
 }
 
-/// Where the tab `tab` (an index) of the window `window` (an index of `windows`) is, for
-/// people: `Tab 3`, or `Pinned` for the pinned panes (`tab` is `None`), then ` in window 2`
-/// when two or more windows are open. The tab rows of the palette and the activity list
-/// use it, so the two texts stay equal.
-pub(crate) fn place(tab: Option<usize>, window: usize, windows: usize) -> String {
+/// Where the tab `tab` (an index in its space) of the window `window` (an index of
+/// `windows`) is, for people: `Tab 3`, or `Pinned` for the pinned panes (`tab` is `None`),
+/// then ` of kukka` with the name of its space (`space`: give it only when the window has
+/// two or more spaces), then ` in window 2` when two or more windows are open. The tab rows
+/// of the palette and the activity list use it, so the two texts stay equal.
+pub(crate) fn place(
+    tab: Option<usize>,
+    space: Option<&str>,
+    window: usize,
+    windows: usize,
+) -> String {
     let mut place = match tab {
         Some(tab) => format!("Tab {}", tab + 1),
         None => "Pinned".to_owned(),
     };
+    if let Some(space) = space {
+        place.push_str(&format!(" of {space}"));
+    }
     if windows > 1 {
         place.push_str(&format!(" in window {}", window + 1));
     }

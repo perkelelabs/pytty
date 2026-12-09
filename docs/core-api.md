@@ -554,6 +554,10 @@ with it) and colour scheme (makes it `theme.dark` or `theme.light`, per the sche
 background), so frontends only draw a native list. `subtitle` is a human category: `Pane`,
 `Tab`, `Window`, `View`, `Edit`, `Find`, `Terminal`, `Configuration`, `Application` for
 actions; `Profile`; `Colour scheme, dark/light (current)`; the tab's position and directory.
+The tab rows are the tabs of all spaces of all windows, also the tabs that a window does not
+show; `run_palette_item` shows the space of the tab. The position is `Tab 3`, then the name
+of the space when the window has two or more spaces (`Tab 3 of kukka`, with the number of
+the tab in its space), then ` in window 2` when two or more windows are open.
 The palette also lists the actions that cannot run now, so that users see that they exist:
 `enabled` is false, the subtitle adds the reason (`Pane · Needs two or more panes`, from
 `ActionInfo::unavailable`), and `run_palette_item` does nothing for them (`Ok(false)`).
@@ -612,7 +616,7 @@ action `show_activity` (no default shortcut) asks for it with
 `Ui { window, ui: AppUi::Activity }`.
 
 ```rust
-ws.activity() -> Vec<ActivityEntry { pane, window, tab, group, title, place, cwd }>
+ws.activity() -> Vec<ActivityEntry { pane, window, tab, space, group, title, place, cwd }>
 ws.activity_items(query) -> Vec<PaletteItem>   // the rows of the popup, ids `pane:<id>`
 ws.run_palette_item("pane:12")                 // go to the pane
 ws.activity_revision() -> u64                  // changes when the list can change
@@ -630,11 +634,14 @@ ws.activity_revision() -> u64                  // changes when the list can chan
   progress, so a pane with progress in the error state and no `error` record is `Failed` in
   the list, but the tab bar does not move its tab to the front. The list follows the tab
   indicator, which shows such a pane as failed. In a group, the order is window by window,
-  the tabs in the order of the tab bar, the panes of a tab in layout order, and the pinned
-  panes of a window after its tabs.
+  the spaces of a window in their order, the tabs of a space in the order of the tab bar,
+  the panes of a tab in layout order, and the pinned panes of a window after its tabs.
 - `title` is the title of the record that needs the user most, else its message, else the
   title of the pane. `place` is `Tab 3`, `Tab 3 in window 2` (with two or more windows) or
-  `Pinned`, the same text as the tab rows of the palette. `tab` is `None` for a pinned pane.
+  `Pinned`, the same text as the tab rows of the palette. In a window with two or more
+  spaces it names the space, and the number is the number of the tab in its space:
+  `Tab 3 of kukka`, `Tab 3 of kukka in window 2`. `tab` and `space` (a `SpaceId`) are `None`
+  for a pinned pane.
   `ActivityEntry::subtitle()` gives the group, the place and the directory that the shell
   reports (OSC 7), with `~` for the home folder: `Needs you · Tab 3 · ~/src`. `cwd` is the
   full path. `ActivityGroup::id()` is `blocked`, `error`, `done`, `working` or

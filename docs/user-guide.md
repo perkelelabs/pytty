@@ -545,10 +545,11 @@ The list has these groups, in this order:
 
 A pane is in the list only when its program reports its state (OSC 7501, or OSC 9;4
 progress) or sends a desktop notification. Each row shows the title, then the group, the
-tab, the window (when two or more windows are open) and the directory. Type to filter the
-rows. Enter goes to the pane: kukka selects its tab, brings its window to the front and
-gives the pane the focus. While the list shows, it changes when a pane changes. When no
-pane is in the list, it shows "No pane needs you".
+tab, the space (when the window has two or more spaces), the window (when two or more
+windows are open) and the directory. Type to filter the rows. Enter goes to the pane:
+kukka selects its tab, brings its window to the front and gives the pane the focus. While
+the list shows, it changes when a pane changes. When no pane is in the list, it shows "No
+pane needs you".
 
 Scripts get the same list with `kukka activity` (see [scripting.md](scripting.md)).
 
