@@ -1,7 +1,7 @@
 # Key sequences and the prefix key (ADR 0029). Run with COMPOSITOR=x11: xdotool sends real
 # X key events, so the keys go through the input method path of the terminal. Checks print
 # "key-sequences-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[keys]\nprefix = "ctrl+b"\n\n[keybindings]\n"prefix+c" = "new_tab"\n"prefix+b" = "send_prefix"\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/kukka && printf '[keys]\nprefix = "ctrl+b"\n\n[keybindings]\n"prefix+c" = "new_tab"\n"prefix+b" = "send_prefix"\n"prefix+x" = "close_pane"\n' > ~/.config/kukka/config.toml
 do reload_config
 type PS1='$ '; clear\n
 exec xdotool key ctrl+b
@@ -15,25 +15,33 @@ key-sequence new-tab hidden tabs=2
 # Escape ends the wait and does nothing.
 exec xdotool key ctrl+b Escape
 key-sequence escape hidden tabs=2
+# The indicator goes when the sequence closes its own pane.
+do split:right
+exec sleep 0.3
+exec xdotool key ctrl+b x
+key-sequence close-pane hidden tabs=2
 # Send Prefix Key: Ctrl+B reaches the program (cat -v shows ^B).
 type cat -v\n
 exec xdotool key ctrl+b b Return
 check-text send-prefix ^B
 exec xdotool key ctrl+c
-# The prefix row, and a key sequence that the add dialog records: the prefix, then Escape.
+# The prefix row, and a key sequence that "Add a Key Sequence" records: the prefix, then K.
 do show_shortcuts
 exec sleep 1
 prefs-focus Prefix key
 shot prefix-row
-shortcut-add copy
-exec sleep 0.3
-prefs-row Key sequence: two keys, one after the other
+shortcut-add-sequence copy
 exec sleep 0.3
 exec xdotool key ctrl+b
 exec sleep 0.3
 shot record-first
-exec xdotool key Escape && sleep 0.5
-exec c=~/.config/kukka/config.toml; grep -q '^"prefix+escape" = "copy"' $c && echo "key-sequences-check record: ok" || { echo "key-sequences-check record: FAIL"; cat $c; }
+exec xdotool key k && sleep 0.5
+exec c=~/.config/kukka/config.toml; grep -q '^"prefix+k" = "copy"' $c && echo "key-sequences-check record: ok" || { echo "key-sequences-check record: FAIL"; cat $c; }
+# Escape cancels the dialog also after the first key: nothing is written.
+shortcut-add-sequence paste
+exec sleep 0.3
+exec xdotool key ctrl+b Escape && sleep 0.5
+exec c=~/.config/kukka/config.toml; grep -q '"paste"' $c && { echo "key-sequences-check record-escape: FAIL"; cat $c; } || echo "key-sequences-check record-escape: ok"
 prefs-focus Copy
 shot recorded
 exec echo "final config:"; cat ~/.config/kukka/config.toml

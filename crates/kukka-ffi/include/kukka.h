@@ -337,7 +337,8 @@ typedef enum {
   KUKKA_EVENT_KIND_UPDATE_INSTALLED,
   /**
    * A key sequence waits for its second key in `pane` (`code` is 1), or the wait ended
-   * (`code` is 0): show or hide the indicator of the window of `pane`, with the label of
+   * (`code` is 0): show or hide the indicator of `window` (the pane can be gone when the
+   * wait ends), with the label of
    * `kukka_app_pending_sequence_label`. While it waits (`kukka_app_prefix_pending`), send
    * each key press to `kukka_app_key` before the input method and the menu bar.
    */
@@ -2944,7 +2945,7 @@ char *kukka_app_sequence_owner(KukkaApp *app, const char *sequence);
 
 /**
  * Key sequence `sequence` as a list shows it, the prefix symbol as the prefix key in
- * effect (`⌃F A`; `Prefix A` while the prefix is off). Owned (`kukka_string_free`); NULL
+ * effect (`⌃F, A`; `Prefix, A` while the prefix is off). Owned (`kukka_string_free`); NULL
  * for text that is no sequence.
  *
  * # Safety

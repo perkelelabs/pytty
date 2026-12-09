@@ -724,8 +724,10 @@ impl KukkaApplication {
             }
             WorkspaceEvent::InsertPathReady { pane } => super::insert_path::ready(pane),
             WorkspaceEvent::UpdateInstalled => self.update_installed(),
-            WorkspaceEvent::PrefixPending { pane, pending } => {
-                if let Some(win) = self.window_of(pane) {
+            WorkspaceEvent::PrefixPending {
+                window, pending, ..
+            } => {
+                if let Some(win) = self.window(window) {
                     let first = with_ws(|ws| ws.pending_sequence_label()).filter(|_| pending);
                     win.show_key_sequence(first.as_deref());
                 }

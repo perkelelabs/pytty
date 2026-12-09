@@ -637,8 +637,10 @@ impl App {
             // Windows does not watch for an installed build (setup does not replace a
             // running kukka).
             WorkspaceEvent::UpdateInstalled => {}
-            WorkspaceEvent::PrefixPending { pane, pending } => {
-                if let Some(window) = self.window_of_pane(pane) {
+            WorkspaceEvent::PrefixPending {
+                window, pending, ..
+            } => {
+                if let Some(window) = self.window(window) {
                     let first = self.ws().pending_sequence_label().filter(|_| pending);
                     window.show_key_sequence(first);
                 }

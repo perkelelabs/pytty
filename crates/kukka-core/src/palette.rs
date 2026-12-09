@@ -33,7 +33,8 @@ pub struct PaletteItem {
     pub id: String,
     pub title: String,
     pub subtitle: String,
-    /// The action's shortcut as the platform writes it (`⇧⌘T`, `Ctrl+Shift+T`).
+    /// The action's shortcut as the platform writes it (`⇧⌘T`, `Ctrl+Shift+T`), or its key
+    /// sequence when it has no shortcut of one chord (`Ctrl+B, F`).
     pub shortcut_label: Option<String>,
     pub kind: PaletteKind,
     /// Character indices into `title` that matched the query, ascending (to embolden).
@@ -178,7 +179,7 @@ impl Workspace {
                     subtitle,
                     PaletteKind::Action,
                 );
-                row.shortcut_label = info.shortcuts.first().map(|c| c.label(platform));
+                row.shortcut_label = self.keybindings().shortcut_label(info.action, platform);
                 row.enabled = info.enabled;
                 items.push(row);
             }
@@ -558,6 +559,26 @@ mod tests {
         let found = ws.palette_items("solar light");
         assert_eq!(found[0].id, "scheme:solarized-light");
         assert!(ws.palette_items("zzzzqqq").is_empty());
+    }
+
+    /// An action with only a key sequence shows the sequence; with no prefix it shows none.
+    #[cfg(unix)]
+    #[test]
+    fn an_action_with_only_a_key_sequence_shows_it() {
+        let config = "[keybindings]\n\"prefix+b\" = \"send_prefix\"\n";
+        let label = |config: &str| {
+            let mut ws = workspace(config);
+            ws.open_window(None).unwrap();
+            let items = ws.palette_items("send prefix key");
+            items[0].shortcut_label.clone()
+        };
+        assert_eq!(label(config), None, "the prefix is off");
+        let with_prefix = format!("[keys]\nprefix = \"ctrl+b\"\n{config}");
+        let expected = match crate::action::Platform::current() {
+            crate::action::Platform::MacOs => "\u{2303}B, B",
+            _ => "Ctrl+B, B",
+        };
+        assert_eq!(label(&with_prefix).as_deref(), Some(expected));
     }
 
     #[cfg(unix)]

@@ -200,7 +200,7 @@ pub unsafe extern "C" fn kukka_app_sequence_owner(
 }
 
 /// Key sequence `sequence` as a list shows it, the prefix symbol as the prefix key in
-/// effect (`⌃F A`; `Prefix A` while the prefix is off). Owned (`kukka_string_free`); NULL
+/// effect (`⌃F, A`; `Prefix, A` while the prefix is off). Owned (`kukka_string_free`); NULL
 /// for text that is no sequence.
 ///
 /// # Safety
@@ -445,6 +445,74 @@ mod tests {
         let written = std::fs::read_to_string(&path).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(!written.contains("ctrl+alt+9"), "{written}");
+    }
+
+    unsafe extern "C" fn find_copy_sequences(
+        userdata: *mut c_void,
+        info: *const KukkaShortcutInfo,
+    ) {
+        let info = unsafe { &*info };
+        if text(info.action) == "copy" {
+            let sequences =
+                unsafe { std::slice::from_raw_parts(info.sequences, info.sequence_count) };
+            let defaults = unsafe {
+                std::slice::from_raw_parts(info.default_sequences, info.default_sequence_count)
+            };
+            assert!(defaults.is_empty());
+            let out = unsafe { &mut *userdata.cast::<Vec<String>>() };
+            out.extend(sequences.iter().map(|s| text(*s)));
+        }
+    }
+
+    #[test]
+    fn adds_and_removes_key_sequences() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-sequences-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[keys]\nprefix = \"ctrl+b\"\n").unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let sequences = |app| {
+            let mut out: Vec<String> = Vec::new();
+            unsafe { kukka_app_shortcuts(app, Some(find_copy_sequences), (&raw mut out).cast()) };
+            out
+        };
+        let mut error: *mut c_char = std::ptr::null_mut();
+        // The prefix chord is written as the `prefix` symbol.
+        assert!(unsafe {
+            kukka_app_add_sequence(app, c"copy".as_ptr(), c"ctrl+b c".as_ptr(), &mut error)
+        });
+        assert_eq!(sequences(app), ["prefix+c"]);
+        let owner = unsafe { kukka_app_sequence_owner(app, c"ctrl+b c".as_ptr()) };
+        assert_eq!(text(owner), "copy");
+        unsafe { crate::kukka_string_free(owner) };
+        let label = unsafe { kukka_app_sequence_label(app, c"prefix+c".as_ptr()) };
+        assert_eq!(text(label), "\u{2303}B, C");
+        unsafe { crate::kukka_string_free(label) };
+        assert!(unsafe { kukka_app_sequence_label(app, c"nope".as_ptr()) }.is_null());
+        let chord_use =
+            |chord: &std::ffi::CStr| unsafe { kukka_app_chord_use(app, chord.as_ptr()) };
+        assert_eq!(chord_use(c"ctrl+b"), KukkaChordUse::Prefix);
+        assert_eq!(chord_use(c"cmd+c"), KukkaChordUse::Action);
+        assert_eq!(chord_use(c"ctrl+alt+9"), KukkaChordUse::None);
+        assert_eq!(chord_use(c"hyper+x"), KukkaChordUse::None);
+        assert!(!unsafe {
+            kukka_app_add_sequence(app, c"copy".as_ptr(), c"ctrl+b".as_ptr(), &mut error)
+        });
+        unsafe { crate::kukka_string_free(error) };
+        assert!(unsafe {
+            kukka_app_remove_sequence(
+                app,
+                c"copy".as_ptr(),
+                c"prefix+c".as_ptr(),
+                std::ptr::null_mut(),
+            )
+        });
+        assert!(sequences(app).is_empty());
+        unsafe { crate::kukka_app_free(app) };
+        let written = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(!written.contains("prefix+c"), "{written}");
     }
 
     unsafe extern "C" fn collect_ids(userdata: *mut c_void, info: *const KukkaShortcutInfo) {

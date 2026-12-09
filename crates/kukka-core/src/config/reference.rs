@@ -346,9 +346,9 @@ before its defaults. To give an action more than one shortcut, add more entries.
 A shortcut can also be a key sequence of two keys, one after the other (ADR 0029):
 `\"ctrl+g t\"` is Ctrl+G, then T. `prefix` in a sequence is the key of `[keys] prefix`:
 `\"prefix+c\"` is the same as `\"<prefix> c\"`, and `\"prefix+prefix\"` is the prefix two
-times. A change of the prefix moves all these sequences, and with no prefix (the default) they
-are off. After the first key kukka waits for the second key with no time limit; Esc or a key
-with no sequence ends the wait and does nothing. A key that starts a sequence is not a shortcut
+times. A change of the prefix moves all these sequences, and with no prefix they are off.
+After the first key kukka waits for the second key with no time limit; Esc or a key with no
+sequence ends the wait and does nothing, so Escape cannot be a second key. A key that starts a sequence is not a shortcut
 alone: a default shortcut on it gives way to the sequence, and an entry of the file wins over
 a sequence that starts with its key (the sequence is off, and kukka reports it). An entry on
 the prefix key itself turns the prefix off, and the problem has the fix \"Turn the Prefix

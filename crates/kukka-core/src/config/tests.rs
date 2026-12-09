@@ -1083,3 +1083,21 @@ fn an_invalid_prefix_is_a_problem_and_no_prefix() {
     assert_eq!(problems[0].key.as_deref(), Some("keys.prefix"));
     assert!(config.problem(&problems[0]).fix.is_none());
 }
+
+#[test]
+fn escape_cannot_be_the_second_key_of_a_sequence() {
+    let text = "[keys]\nprefix = \"ctrl+b\"\n[keybindings]\n\"prefix+escape\" = \"copy\"\n\"ctrl+g shift+esc\" = \"paste\"\n";
+    let (bindings, problems) = parsed(text).keybindings(Platform::Linux);
+    assert!(bindings.sequences_for(Action::Copy).is_empty());
+    assert!(bindings.sequences_for(Action::Paste).is_empty());
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems[0].message.contains("Escape cancels"),
+        "{problems:?}"
+    );
+    // Escape stays a key of the first chord.
+    let (bindings, problems) =
+        parsed("[keybindings]\n\"ctrl+escape t\" = \"copy\"\n").keybindings(Platform::Linux);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(bindings.sequences_for(Action::Copy).len(), 1);
+}

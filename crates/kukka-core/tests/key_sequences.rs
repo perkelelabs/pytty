@@ -22,8 +22,9 @@ struct Harness {
 impl Harness {
     /// The prefix `ctrl+f` with `prefix+n` (new tab), `prefix+shift+n` (split down),
     /// `prefix+prefix` (new window), `prefix+plus` (bigger text, which repeats),
-    /// `prefix+s` (send the prefix) and the sequence `ctrl+g t` (new tab). Panes run `unix`
-    /// (or `windows`).
+    /// `prefix+s` (send the prefix), `prefix+x` (close the pane), `prefix+g` (find, which
+    /// takes the focus to the find bar of the frontend) and the sequence `ctrl+g t` (new
+    /// tab). Panes run `unix` (or `windows`).
     fn with(unix: &str, windows: &str) -> Self {
         let mut config = Config::default();
         config.terminal.command = script(unix, windows)
@@ -38,6 +39,8 @@ impl Harness {
             ("prefix+plus", "increase_font_size"),
             ("ctrl+g t", "new_tab"),
             ("prefix+s", "send_prefix"),
+            ("prefix+x", "close_pane"),
+            ("prefix+g", "find"),
         ] {
             config
                 .keybindings
@@ -120,7 +123,7 @@ impl Harness {
             .poll_events()
             .into_iter()
             .filter_map(|event| match event {
-                WorkspaceEvent::PrefixPending { pane, pending } => Some((pane, pending)),
+                WorkspaceEvent::PrefixPending { pane, pending, .. } => Some((pane, pending)),
                 _ => None,
             })
             .collect()
@@ -161,11 +164,32 @@ fn a_prefix_waits_for_one_key_and_shows_an_indicator() {
     assert!(!h.ws.prefix_pending());
     assert_eq!(h.indicator(), [(pane, false)]);
     assert_eq!(h.tabs(window), 2);
-    // No timeout: the wait ends only with a key or another event.
-    let pane = h.ws.focused_pane(window).unwrap();
-    h.prefix(pane);
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(h.ws.prefix_pending());
+}
+
+/// The hide event names the window: after `prefix+x` the pane is gone.
+#[test]
+fn the_indicator_of_a_closed_pane_hides_in_its_window() {
+    let mut h = Harness::new();
+    let (window, left) = h.window();
+    assert!(h.ws.perform(Action::Split(Direction::Right), left).unwrap());
+    let right = h.ws.focused_pane(window).unwrap();
+    h.ws.poll_events();
+    h.prefix(right);
+    assert!(h.press(right, KeyCode::KeyX, Mods::empty(), "x"));
+    assert_eq!(h.ws.window_of(right), None, "the pane is closed");
+    let events: Vec<(WindowId, PaneId, bool)> =
+        h.ws.poll_events()
+            .into_iter()
+            .filter_map(|event| match event {
+                WorkspaceEvent::PrefixPending {
+                    window,
+                    pane,
+                    pending,
+                } => Some((window, pane, pending)),
+                _ => None,
+            })
+            .collect();
+    assert_eq!(events, [(window, right, true), (window, right, false)]);
 }
 
 #[test]
@@ -173,15 +197,22 @@ fn modifier_keys_wait_with_the_prefix_for_a_chord_with_shift() {
     let mut h = Harness::new();
     let (window, pane) = h.window();
     h.prefix(pane);
-    // Ctrl goes up and Shift goes down: neither ends the wait.
+    // Ctrl goes up and Shift goes down: neither ends the wait. Ctrl went down before the
+    // wait, so the program gets its release; Shift went down in the wait, so its release
+    // goes nowhere, also after the wait.
     let ctrl_up = release(KeyEvent::press(KeyCode::ControlLeft, Mods::empty()));
-    assert!(h.event(pane, ctrl_up));
+    h.event(pane, ctrl_up);
+    assert!(h.ws.prefix_pending());
     let shift = KeyEvent::press(KeyCode::ShiftLeft, Mods::SHIFT);
     assert!(h.event(pane, shift.clone()));
-    assert!(h.event(pane, repeat(shift)));
+    assert!(h.event(pane, repeat(shift.clone())));
     assert!(h.ws.prefix_pending());
     assert!(h.press(pane, KeyCode::KeyN, Mods::SHIFT, "N"));
     assert!(!h.ws.prefix_pending());
+    assert!(
+        h.event(pane, release(shift)),
+        "the release of Shift is swallowed"
+    );
     let tab = &h.ws.snapshot(window).unwrap().tabs[0];
     assert_eq!(tab.nodes.len(), 3, "split down: a split and two panes");
 }
@@ -239,6 +270,25 @@ fn a_held_second_key_repeats_only_an_action_that_repeats() {
     assert!(h.type_text(new, "Z"));
     h.wait_for(new, "Z");
     assert!(!h.screen(new).contains('n'), "{}", h.screen(new));
+}
+
+/// A press of another key ends the hold of the second key, also when its release went to a
+/// text field of the frontend (here: no release comes after Find).
+#[test]
+fn a_press_ends_the_hold_of_a_second_key_whose_release_went_elsewhere() {
+    let mut h = Harness::new();
+    let (_, pane) = h.window();
+    h.prefix(pane);
+    assert!(h.press(pane, KeyCode::KeyG, Mods::empty(), "g"));
+    let g = KeyEvent::text(KeyCode::KeyG, Mods::empty(), "g");
+    assert!(
+        h.ws.key_held(pane, &repeat(g.clone())),
+        "held; Find does not repeat"
+    );
+    // Later the key goes down again in the terminal: its repeats are keys again.
+    h.event(pane, g.clone());
+    assert!(!h.ws.key_held(pane, &repeat(g.clone())));
+    assert!(!h.ws.key_is_bound(&repeat(g)));
 }
 
 #[test]

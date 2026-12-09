@@ -43,7 +43,7 @@ fn prefix() -> Option<KeyChord> {
     with_ws(|ws| ws.keybindings().prefix())
 }
 
-/// `Ctrl+F C`: a sequence with the prefix in effect.
+/// `Ctrl+F, C`: a sequence with the prefix in effect.
 fn sequence_label(sequence: &KeySequence) -> String {
     sequence.label(Platform::Linux, prefix())
 }
@@ -120,6 +120,8 @@ struct Row {
     conflicts: gtk::MenuButton,
     /// Records one more shortcut; only the rows of actions have it.
     add: gtk::Button,
+    /// Records one more key sequence; only the rows of actions have it.
+    add_sequence: gtk::Button,
     /// The buttons that remove a shortcut, one for each shortcut shown.
     drops: RefCell<Vec<gtk::Button>>,
     revert: gtk::Button,
@@ -379,16 +381,23 @@ impl ShortcutsPage {
     }
 
     /// Records a new shortcut for `target` in a [`Capture`] dialog: the one that the row shows
-    /// first is replaced, or with `add` the shortcut is one more.
-    fn capture(self: &Rc<Self>, target: Target, add: bool) {
+    /// first is replaced, or with `add` the shortcut is one more. `sequence`: the dialog
+    /// records one more key sequence of two keys.
+    fn capture(self: &Rc<Self>, target: Target, add: bool, sequence: bool) {
         if let (Some(prefs), Some(info)) = (self.prefs.upgrade(), self.info(target)) {
-            Capture::present(Rc::downgrade(self), target, info, add, &prefs.window);
+            Capture::present(
+                Rc::downgrade(self),
+                (target, info),
+                add,
+                sequence,
+                &prefs.window,
+            );
         }
     }
 
     /// For scripted checks (`ui/debug.rs`) on the row of action `id`: `revert` clicks its
-    /// Revert button, `add` its Add button, `drop:<n>` the button that removes its shortcut
-    /// `n` (from 0), `conflicts` opens its conflict popover, `remove` clicks the first
+    /// Revert button, `add` its Add button, `add-sequence` its "Add a Key Sequence" button,
+    /// `drop:<n>` the button that removes its shortcut or key sequence `n` (from 0), `conflicts` opens its conflict popover, `remove` clicks the first
     /// "Remove from GNOME" button in that popover.
     pub fn debug_click(&self, id: &str, what: &str) -> bool {
         let Some(row) = self
@@ -401,6 +410,7 @@ impl ShortcutsPage {
         let button = match what {
             "revert" => Some(row.revert.clone()),
             "add" => Some(row.add.clone()),
+            "add-sequence" => Some(row.add_sequence.clone()),
             what if what.starts_with("drop:") => what
                 .strip_prefix("drop:")
                 .and_then(|n| n.parse::<usize>().ok())
@@ -428,9 +438,9 @@ impl ShortcutsPage {
 /// without conflicts is saved at once. For a conflict the dialog names the other action
 /// or the GNOME shortcut, and waits for the user.
 ///
-/// The add dialog of an action also records a key sequence when its check button is on:
-/// the first key, then any second key. Escape and Backspace are keys of the sequence there,
-/// so the Cancel button cancels.
+/// The button "Add a Key Sequence" of a row opens it to record a key sequence: the first
+/// key (it must not type text), then the second key, which can be a plain key. Escape
+/// cancels there too: it is never a key of a sequence (ADR 0029).
 struct Capture {
     page: Weak<ShortcutsPage>,
     target: Target,
@@ -442,8 +452,8 @@ struct Capture {
     shortcut: gtk::Label,
     problem: gtk::Label,
     gnome_box: gtk::Box,
-    /// On: the dialog records a key sequence of two keys.
-    sequence: Option<gtk::CheckButton>,
+    /// The dialog records a key sequence of two keys.
+    sequence: bool,
     /// The first key of the sequence that waits for its second key.
     first: Cell<Option<KeyChord>>,
     /// What was recorded and waits for "Set Anyway" or "Move Here".
@@ -480,13 +490,20 @@ impl Pending {
 impl Capture {
     fn present(
         page: Weak<ShortcutsPage>,
-        target: Target,
-        info: ShortcutInfo,
+        (target, info): (Target, ShortcutInfo),
         add: bool,
+        sequence: bool,
         parent: &adw::Window,
     ) {
         // The dialog replaces only the shown (first) shortcut, or adds one.
         let (current, body) = match info.chords.first().filter(|_| !add) {
+            _ if sequence => (
+                "New key sequence".to_owned(),
+                format!(
+                    "Press the first key, then the second key, to add a key sequence to {}. Press Escape to cancel.",
+                    info.title
+                ),
+            ),
             Some(shown) => (
                 label(shown),
                 format!(
@@ -515,21 +532,13 @@ impl Capture {
         content.append(&shortcut);
         content.append(&problem);
         content.append(&gnome_box);
-        let sequence = (add && matches!(target, Target::Action(_))).then(|| {
-            gtk::CheckButton::builder()
-                .label("Key sequence: two keys, one after the other")
-                .halign(gtk::Align::Center)
-                .build()
-        });
-        if let Some(check) = &sequence {
-            content.append(check);
-        }
+        let heading = match (sequence, add) {
+            (true, _) => format!("Add Key Sequence for {}", info.title),
+            (false, true) => format!("Add Shortcut for {}", info.title),
+            (false, false) => format!("Set Shortcut for {}", info.title),
+        };
         let dialog = adw::AlertDialog::builder()
-            .heading(format!(
-                "{} Shortcut for {}",
-                if add { "Add" } else { "Set" },
-                info.title
-            ))
+            .heading(heading)
             .body(body)
             .extra_child(&content)
             .close_response("cancel")
@@ -550,14 +559,6 @@ impl Capture {
             first: Cell::new(None),
             pending: Cell::new(None),
         });
-        if let Some(check) = &capture.sequence {
-            let weak = Rc::downgrade(&capture);
-            check.connect_toggled(move |_| {
-                if let Some(capture) = weak.upgrade() {
-                    capture.restart();
-                }
-            });
-        }
 
         let keys_controller = gtk::EventControllerKey::new();
         // The capture phase gets the keys before the dialog's buttons do.
@@ -591,30 +592,6 @@ impl Capture {
         dialog.present(Some(parent));
     }
 
-    fn records_sequence(&self) -> bool {
-        self.sequence
-            .as_ref()
-            .is_some_and(CheckButtonExt::is_active)
-    }
-
-    /// The check button changed: record from the first key again.
-    fn restart(&self) {
-        let Some(dialog) = self.dialog.upgrade() else {
-            return;
-        };
-        self.first.set(None);
-        self.pending.set(None);
-        dialog.set_response_enabled("set", false);
-        self.problem.set_visible(false);
-        clear(&self.gnome_box);
-        self.shortcut.set_label("New shortcut");
-        dialog.set_body(&if self.records_sequence() {
-            "Press the first key, then the second key. The second key can be any key, also Escape: click Cancel to stop.".to_owned()
-        } else {
-            add_body(&self.info.title)
-        });
-    }
-
     fn key_pressed(
         self: &Rc<Self>,
         controller: &gtk::EventControllerKey,
@@ -625,6 +602,11 @@ impl Capture {
             .current_event()
             .and_then(|event| event.downcast::<gdk::KeyEvent>().ok())
             .and_then(|event| keys::chord(&event));
+        // Escape with any modifier cancels a sequence, as it cancels the wait of a sequence.
+        if self.sequence && keyval == gdk::Key::Escape {
+            self.close();
+            return;
+        }
         if let (Some(first), Some(second)) = (self.first.get(), chord) {
             self.offer_sequence(first, second);
             return;
@@ -638,7 +620,7 @@ impl Capture {
             }
             self.close();
         } else if let Some(chord) = chord {
-            if self.records_sequence() {
+            if self.sequence {
                 self.offer_first(chord);
             } else {
                 self.offer(chord);
@@ -979,6 +961,14 @@ impl Row {
             .visible(matches!(target, Target::Action(_)))
             .build();
         add.update_property(&[gtk::accessible::Property::Label("Add Another Shortcut")]);
+        let add_sequence = gtk::Button::builder()
+            .icon_name("input-keyboard-symbolic")
+            .tooltip_text("Add a Key Sequence")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .visible(matches!(target, Target::Action(_)))
+            .build();
+        add_sequence.update_property(&[gtk::accessible::Property::Label("Add a Key Sequence")]);
         let revert = gtk::Button::builder()
             .icon_name("edit-undo-symbolic")
             .tooltip_text("Revert to Default")
@@ -989,13 +979,14 @@ impl Row {
         row.add_suffix(&conflicts);
         row.add_suffix(&keys);
         row.add_suffix(&add);
+        row.add_suffix(&add_sequence);
         row.add_suffix(&revert);
         row.connect_activated(glib::clone!(
             #[strong]
             page,
             move |_| {
                 if let Some(page) = page.upgrade() {
-                    page.capture(target, false);
+                    page.capture(target, false, false);
                 }
             }
         ));
@@ -1004,7 +995,16 @@ impl Row {
             page,
             move |_| {
                 if let Some(page) = page.upgrade() {
-                    page.capture(target, true);
+                    page.capture(target, true, false);
+                }
+            }
+        ));
+        add_sequence.connect_clicked(glib::clone!(
+            #[strong]
+            page,
+            move |_| {
+                if let Some(page) = page.upgrade() {
+                    page.capture(target, true, true);
                 }
             }
         ));
@@ -1024,6 +1024,7 @@ impl Row {
             keys,
             conflicts,
             add,
+            add_sequence,
             drops: RefCell::default(),
             revert,
         }
@@ -1094,21 +1095,8 @@ impl Row {
                 .spacing(4)
                 .css_classes(["kukka-keys"])
                 .build();
-            for (i, key) in [sequence.first, sequence.second].into_iter().enumerate() {
-                if i > 0 {
-                    keycaps.append(&gtk::Label::new(Some("then")));
-                }
-                let text = key.label(Platform::Linux, prefix);
-                for cap in super::palette::keycaps(&text) {
-                    keycaps.append(
-                        &gtk::Label::builder()
-                            .label(cap)
-                            .css_classes(["keycap"])
-                            .build(),
-                    );
-                }
-            }
             let text = sequence_label(sequence);
+            super::palette::append_keycaps(&keycaps, &text);
             if sequence.chords(prefix).is_none() {
                 // A sequence of the prefix while the prefix is off.
                 keycaps.add_css_class("dim-label");
@@ -1200,7 +1188,7 @@ impl Row {
 /// How the page works, and the config file with its copy and open buttons.
 fn intro_group() -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
-        .description("Click a row to change its first shortcut. Use the plus button to add another shortcut or a key sequence to an action, and the cross at a shortcut to remove it. A warning names the GNOME shortcut that uses the same keys: GNOME gets these keys first.")
+        .description("Click a row to change its first shortcut. Use the plus button to add another shortcut to an action, the keyboard button to add a key sequence, and the cross at a shortcut to remove it. A warning names the GNOME shortcut that uses the same keys: GNOME gets these keys first.")
         .build();
     let config_file = super::preferences::config_file_path();
     let path = gtk::Label::builder()

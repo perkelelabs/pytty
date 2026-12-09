@@ -155,9 +155,11 @@ pub enum WorkspaceEvent {
     /// again when one more build is installed. Never on Windows.
     UpdateInstalled,
     /// A key sequence (the prefix, or another first key of a sequence) waits for its second
-    /// key in `pane` (`pending`), or the wait ended: show or hide the indicator of the
-    /// window of `pane`. [`Workspace::prefix_pending`] says the same.
+    /// key in `pane` (`pending`), or the wait ended: show or hide the indicator of `window`,
+    /// the window of `pane` when the wait started (the pane can be gone when it ends).
+    /// [`Workspace::prefix_pending`] says the same.
     PrefixPending {
+        window: WindowId,
         pane: PaneId,
         pending: bool,
     },
@@ -368,9 +370,9 @@ pub enum Unavailable {
     /// Relaunch to Update: no newer build of kukka is installed.
     NoNewerBuild,
     /// The pane has no terminal, or the action never runs (`unbind`).
+    NotNow,
     /// Send Prefix Key: `[keys] prefix` is empty, or a shortcut has its key.
     NoPrefix,
-    NotNow,
 }
 
 impl fmt::Display for Unavailable {
@@ -496,9 +498,11 @@ pub enum WindowState {
     Fullscreen,
 }
 
-/// A key sequence that waits for its second key: in `pane`, after the chord `first`.
+/// A key sequence that waits for its second key: in `pane` of `window`, after the chord
+/// `first`.
 #[derive(Clone, Copy, Debug)]
 struct PendingSequence {
+    window: WindowId,
     pane: PaneId,
     first: KeyChord,
 }
@@ -1998,6 +2002,11 @@ impl Workspace {
             }
             return Ok(true);
         }
+        // A press of another key ends the hold, also when the release went elsewhere (an
+        // action that moved the focus to a text field of the frontend).
+        if event.action == KeyAction::Press {
+            self.held_sequence = None;
+        }
         let Some(pending) = self.pending_sequence else {
             let Some(first) = self
                 .bindings
@@ -2006,13 +2015,20 @@ impl Workspace {
             else {
                 return Ok(false);
             };
+            let Some(window) = self.window_of(pane) else {
+                return Ok(false);
+            };
             self.consumed_keys.insert(event.code);
             if self.bindings.prefix() == Some(first) {
                 self.prefix_press = Some((first, event.clone()));
             }
-            self.held_sequence = None;
-            self.pending_sequence = Some(PendingSequence { pane, first });
+            self.pending_sequence = Some(PendingSequence {
+                window,
+                pane,
+                first,
+            });
             self.push(WorkspaceEvent::PrefixPending {
+                window,
                 pane,
                 pending: true,
             });
@@ -2022,17 +2038,30 @@ impl Workspace {
             self.end_key_sequence();
             return Ok(false);
         }
-        if crate::action::is_modifier(event.code) || event.action == KeyAction::Repeat {
-            return Ok(true);
-        }
+        // The release of a key pressed before the wait goes to the program, so that the
+        // program gets each press and release in pairs; `key` swallowed the releases of the
+        // keys that the wait took (`consumed_keys`).
         if event.action == KeyAction::Release {
             return Ok(false);
+        }
+        if crate::action::is_modifier(event.code) {
+            if event.action == KeyAction::Press {
+                self.consumed_keys.insert(event.code);
+            }
+            return Ok(true);
+        }
+        if event.action == KeyAction::Repeat {
+            return Ok(true);
         }
         self.end_key_sequence();
         if event.code == KeyCode::Unidentified && event.text.is_some() {
             return Ok(false);
         }
         self.consumed_keys.insert(event.code);
+        // Escape always cancels: no sequence has it as its second key.
+        if event.code == KeyCode::Escape {
+            return Ok(true);
+        }
         if let Some(action) = self.bindings.lookup_sequence_end(pending.first, event) {
             self.held_sequence = Some((event.code, action));
             self.perform(action, pane)?;
@@ -2062,6 +2091,7 @@ impl Workspace {
     pub fn end_key_sequence(&mut self) {
         if let Some(pending) = self.pending_sequence.take() {
             self.push(WorkspaceEvent::PrefixPending {
+                window: pending.window,
                 pane: pending.pane,
                 pending: false,
             });
@@ -5317,6 +5347,38 @@ mod tests {
         assert!(ws.config_problems().is_empty());
         drop(ws);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `chord_use` and `sequence_owner` know the prefix, the first keys of sequences and
+    /// the two spellings of a sequence of the prefix.
+    #[test]
+    fn the_uses_of_a_chord_and_the_owner_of_a_sequence() {
+        let mut config = Config::default();
+        config.keys.prefix = "ctrl+b".to_owned();
+        for (key, action) in [("prefix+a", "copy"), ("ctrl+g t", "new_tab")] {
+            config.keybindings.insert(key.to_owned(), action.to_owned());
+        }
+        let (ws, problems) = Workspace::new(config, Arc::new(|_| {}));
+        assert!(problems.is_empty(), "{problems:?}");
+        let chord = |text: &str| text.parse::<KeyChord>().unwrap();
+        let sequence = |text: &str| text.parse::<KeySequence>().unwrap();
+        assert_eq!(ws.chord_use(&chord("ctrl+b")), Some(ChordUse::Prefix));
+        assert_eq!(
+            ws.chord_use(&chord("ctrl+g")),
+            Some(ChordUse::SequenceStart)
+        );
+        assert_eq!(
+            ws.chord_use(&chord("ctrl+shift+t")),
+            Some(ChordUse::Action(Action::NewTab))
+        );
+        assert_eq!(ws.chord_use(&chord("ctrl+alt+y")), None);
+        assert_eq!(ws.sequence_owner(&sequence("prefix+a")), Some(Action::Copy));
+        assert_eq!(ws.sequence_owner(&sequence("ctrl+b a")), Some(Action::Copy));
+        assert_eq!(
+            ws.sequence_owner(&sequence("ctrl+g t")),
+            Some(Action::NewTab)
+        );
+        assert_eq!(ws.sequence_owner(&sequence("ctrl+g u")), None);
     }
 
     /// A shortcut on the prefix key wins; the fix of its problem writes `prefix = ""`.

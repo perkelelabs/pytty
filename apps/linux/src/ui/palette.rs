@@ -384,18 +384,8 @@ fn row_factory() -> gtk::SignalListItemFactory {
         while let Some(child) = keys.first_child() {
             keys.remove(&child);
         }
-        for key in data
-            .shortcut_label
-            .as_deref()
-            .map(keycaps)
-            .unwrap_or_default()
-        {
-            keys.append(
-                &gtk::Label::builder()
-                    .label(key)
-                    .css_classes(["keycap"])
-                    .build(),
-            );
+        if let Some(label) = data.shortcut_label.as_deref() {
+            append_keycaps(&keys, label);
         }
         // Dimmed, not insensitive: the keyboard selection still reaches the row.
         for widget in [title.upcast_ref::<gtk::Widget>(), keys.upcast_ref()] {
@@ -407,6 +397,28 @@ fn row_factory() -> gtk::SignalListItemFactory {
         }
     });
     factory
+}
+
+/// The keycaps of a shortcut label in `container`: one chord, or the two chords of a key
+/// sequence (`Ctrl+B, F`, `KeySequence::label`) with "then" between them.
+pub fn append_keycaps(container: &gtk::Box, label: &str) {
+    let chords = match label.split_once(", ") {
+        Some((first, second)) => vec![first, second],
+        None => vec![label],
+    };
+    for (i, chord) in chords.into_iter().enumerate() {
+        if i > 0 {
+            container.append(&gtk::Label::new(Some("then")));
+        }
+        for key in keycaps(chord) {
+            container.append(
+                &gtk::Label::builder()
+                    .label(key)
+                    .css_classes(["keycap"])
+                    .build(),
+            );
+        }
+    }
 }
 
 /// `Ctrl+Shift+T` as keycaps in the core's order; a `+` key stays a key.

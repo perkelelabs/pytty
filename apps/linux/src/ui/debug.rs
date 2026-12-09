@@ -57,13 +57,13 @@
 //! | `exec <shell command>` | Run a command (`sh -c`) and wait; output goes to stderr |
 //! | `stats <path>` | Write frame statistics since the last `stats` to `path` (bench) |
 //! | `prefs <page>` / `prefs scheme:<name>` / `prefs profile:<name>` / `prefs search:<text>` / `prefs sidebar` | Show a page (`appearance`, `color-schemes`...), a scheme, a profile, search results or the narrow layout's page list in the open preferences window |
-//! | `prefs-row <title>` | Activate the row titled `title` (or button or check button labelled `title`) on the shown preferences page |
+//! | `prefs-row <title>` | Activate the row titled `title` (or button labelled `title`) on the shown preferences page |
 //! | `prefs-click <title> > <button>` | Click the button labelled `button` (or with that tooltip) in the row titled `title` |
 //! | `prefs-text <title> = <text>` | Put `text` in the entry row titled `title` and apply it, or `text` as the value of the spin row titled `title` |
 //! | `prefs-focus <title>` | Focus the row titled `title` on the shown preferences page, which scrolls it into view |
 //! | `prefs-in-view <what> <title>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` is mapped and in the visible part of its scrolled window. With the focus in the row it measures the focus widget (an expander row's header); a widget taller than the view needs only its top part in view |
 //! | `prefs-subtitle <what> <title>: <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the subtitle of the row (action or expander row) titled `title` has `text` within 15 s (an empty `text`: when the subtitle is empty) |
-//! | `shortcut-revert <id>` / `shortcut-conflicts <id>` / `shortcut-remove <id>` / `shortcut-add <id>` / `shortcut-drop <id> <n>` | On the Keyboard Shortcuts page, the row of core action `id`: click its Revert button, open its GNOME conflict popover, click the popover's first "Remove from GNOME" button, click its Add button (a dialog records the shortcut), or click the cross of its shortcut `n` (from 0) |
+//! | `shortcut-revert <id>` / `shortcut-conflicts <id>` / `shortcut-remove <id>` / `shortcut-add <id>` / `shortcut-add-sequence <id>` / `shortcut-drop <id> <n>` | On the Keyboard Shortcuts page, the row of core action `id`: click its Revert button, open its GNOME conflict popover, click the popover's first "Remove from GNOME" button, click its Add button or its "Add a Key Sequence" button (a dialog records the shortcut), or click the cross of its shortcut or key sequence `n` (from 0) |
 //! | `key-sequence <what> <shown> [tabs=<n>]` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the indicator of a waiting key sequence shows `shown` ("Ctrl+B …") or `hidden`, and the window has `n` tabs |
 //! | `expect-quick <what> shown\|visible\|hidden` | Print `<stem>-check <what>: ok\|FAIL`: ok when the quick terminal is visible and focused (`shown`), visible, or hidden or not open, within 15 s |
 //! | `quick-slide <what> none\|ready\|running` | Print `<stem>-check <what>: ok\|FAIL`: ok when kukka's own slide of the quick terminal is in this state now (`quick::slide_state`): `none` shows and hides it at once |
@@ -1224,7 +1224,11 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 };
                 check(screenshot, what, size == want, &size);
             }
-            "shortcut-revert" | "shortcut-remove" | "shortcut-conflicts" | "shortcut-add"
+            "shortcut-revert"
+            | "shortcut-remove"
+            | "shortcut-conflicts"
+            | "shortcut-add"
+            | "shortcut-add-sequence"
             | "shortcut-drop" => {
                 // `shortcut-drop <id> <n>` clicks the cross of shortcut `n` (from 0).
                 let (arg, what) = match (step.trim_start_matches("shortcut-"), arg.split_once(' '))
@@ -1432,9 +1436,7 @@ fn preferences_row(title: &str) -> Option<gtk::Widget> {
                 || w.downcast_ref::<gtk::Button>().is_some_and(|button| {
                     button.label().as_deref() == Some(title)
                         || button.tooltip_text().as_deref() == Some(title)
-                })
-                || w.downcast_ref::<gtk::CheckButton>()
-                    .is_some_and(|check| check.label().as_deref() == Some(title)))
+                }))
     })?;
     match found.downcast_ref::<adw::ButtonContent>() {
         Some(content) => content.parent(),

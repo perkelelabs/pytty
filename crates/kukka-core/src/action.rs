@@ -457,6 +457,7 @@ impl Action {
                 | Action::ScrollToPrompt(_)
                 | Action::IncreaseFontSize
                 | Action::DecreaseFontSize
+                | Action::SendPrefix
         )
     }
 
@@ -896,12 +897,25 @@ impl KeySequence {
         Some((self.first.chord(prefix)?, self.second.chord(prefix)?))
     }
 
-    /// The two keys as the platform writes them, with a space between: `Ctrl+F A`.
+    /// The two keys as the platform writes them, with ", " between: `Ctrl+F, A`. A chord
+    /// label can have a space (`Page Up`), but no ", " of its own.
     pub fn label(&self, platform: Platform, prefix: Option<KeyChord>) -> String {
         format!(
-            "{} {}",
+            "{}, {}",
             self.first.label(platform, prefix),
             self.second.label(platform, prefix)
+        )
+    }
+
+    /// Whether the second key is Escape, which cancels a waiting sequence (ADR 0029): such a
+    /// sequence never runs.
+    pub fn ends_with_escape(&self) -> bool {
+        matches!(
+            self.second,
+            SequenceKey::Chord(KeyChord {
+                key: Key::Code(KeyCode::Escape),
+                ..
+            })
         )
     }
 }
@@ -1057,6 +1071,11 @@ impl KeyBindings {
                         self.order.insert(0, chord);
                     }
                 }
+                (Ok(Shortcut::Sequence(sequence)), _) if sequence.ends_with_escape() => {
+                    errors.push(format!(
+                        "`{shortcut}`: Escape cancels a key sequence, so it cannot be the second key"
+                    ));
+                }
                 (Ok(Shortcut::Sequence(sequence)), Ok(action)) => {
                     self.bind_sequence(sequence, action);
                     if action != Action::Unbind {
@@ -1173,6 +1192,18 @@ impl KeyBindings {
             .filter(|(_, a)| *a == action)
             .map(|(sequence, _)| *sequence)
             .collect()
+    }
+
+    /// What a menu or the palette shows as the shortcut of `action`: its shown chord, else
+    /// its first key sequence that works now (`Ctrl+B, F`).
+    pub fn shortcut_label(&self, action: Action, platform: Platform) -> Option<String> {
+        if let Some(chord) = self.chord_for(action) {
+            return Some(chord.label(platform));
+        }
+        self.sequences_for(action)
+            .into_iter()
+            .find(|sequence| sequence.chords(self.prefix).is_some())
+            .map(|sequence| sequence.label(platform, self.prefix))
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (KeyChord, Action)> + '_ {
@@ -1520,6 +1551,7 @@ mod tests {
                 "scroll_page_down",
                 "scroll_to_prompt:-1",
                 "scroll_to_prompt:1",
+                "send_prefix",
                 "increase_font_size",
                 "decrease_font_size",
             ]
@@ -1896,12 +1928,12 @@ mod tests {
     fn labels_key_sequences_with_the_prefix_in_effect() {
         let sequence: KeySequence = "prefix+shift+n".parse().unwrap();
         let ctrl_f = "ctrl+f".parse().ok();
-        assert_eq!(sequence.label(Platform::Linux, ctrl_f), "Ctrl+F Shift+N");
+        assert_eq!(sequence.label(Platform::Linux, ctrl_f), "Ctrl+F, Shift+N");
         assert_eq!(
             sequence.label(Platform::MacOs, ctrl_f),
-            "\u{2303}F \u{21e7}N"
+            "\u{2303}F, \u{21e7}N"
         );
-        assert_eq!(sequence.label(Platform::Linux, None), "Prefix Shift+N");
+        assert_eq!(sequence.label(Platform::Linux, None), "Prefix, Shift+N");
         assert_eq!(sequence.chords(None), None, "off without a prefix");
     }
 

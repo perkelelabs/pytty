@@ -1063,7 +1063,14 @@ pub fn recorded_chord(chord: KeyChord) -> Result<KeyChord, String> {
     recorded_shortcut(chord).map(|_| chord)
 }
 
-/// The status line after a shortcut moved from another action to `own`.
+/// The status line after the prefix key takes the shortcut of action `other`.
+pub fn prefix_taken_text(chord: &KeyChord, other: &str) -> String {
+    format!(
+        "{} was the shortcut of {other}. It is the prefix key now.",
+        chord.label(Platform::Windows)
+    )
+}
+
 /// What the recorder of option row `key` tells while it waits for a key press.
 pub fn recording_hint(key: &str) -> &'static str {
     if key == PREFIX_KEY {
@@ -1102,6 +1109,7 @@ pub fn hidden_use_text(chord: &KeyChord, used: ChordUse) -> String {
     format!("{label} is also {what} in kukka. The hotkey takes it first.")
 }
 
+/// The status line after a shortcut moved from another action to `own`.
 pub fn shortcut_moved_text(chord: &KeyChord, other: &str, own: &str) -> String {
     format!(
         "{} was the shortcut of {other}. It is the shortcut of {own} now.",
@@ -2007,6 +2015,10 @@ mod tests {
             chord_use_text(&chord, ChordUse::Prefix)
                 .unwrap()
                 .starts_with("Ctrl+B is the prefix key")
+        );
+        assert_eq!(
+            prefix_taken_text(&chord, "New Tab"),
+            "Ctrl+B was the shortcut of New Tab. It is the prefix key now."
         );
         assert_eq!(
             hidden_use_text(&chord, ChordUse::Prefix),

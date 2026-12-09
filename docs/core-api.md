@@ -215,14 +215,19 @@ of `[keybindings]` as a chord or a sequence. `KeyBindings::prefix()` is the pref
 effect (`None`: off, and the sequences of the prefix are off too).
 
 `key` keeps the waiting sequence. The press of a chord that starts a sequence emits
-`PrefixPending { pane, pending: true }`; the frontend shows an indicator in the window of
-the pane (also when the tabs do not show) with `pending_sequence_label()`, until
-`PrefixPending { pending: false }`. While a sequence waits:
+`PrefixPending { window, pane, pending: true }`; the frontend shows an indicator in
+`window` (also when the tabs do not show) with `pending_sequence_label()`, until
+`PrefixPending { pending: false }` for the same window (the pane can be gone by then).
+While a sequence waits:
 
-- Modifier keys alone and repeats do not end the wait and go nowhere.
+- The presses and repeats of modifier keys alone do not end the wait and go nowhere. The
+  release of a key that went down before the wait goes to the program.
+- Esc, with any modifier, ends the wait and does nothing. `KeyBindings::apply` refuses a
+  sequence with Escape as its second key (`KeySequence::ends_with_escape`).
 - The second press runs the action of the sequence, or with no action ends the wait and
-  does nothing (Esc too). Its repeats run an action that repeats again (`Action::repeats`)
-  and go nowhere for other actions; the releases of the two keys go nowhere.
+  does nothing. Its repeats run an action that repeats again (`Action::repeats`) and go
+  nowhere for other actions, until the release or the press of another key; the releases
+  of the two keys go nowhere.
 - An event with only text (`KeyCode::Unidentified`) ends the wait and goes to the program.
 - A key for another pane, a mouse press, a paste, `set_window_focused(window, false)`, a
   change of the focused pane, a config reload and `perform` (menus, the palette, scripts)
@@ -409,7 +414,7 @@ first (the `+` key, which needs no Shift on Nordic and German layouts), then `=`
 | `PaneAppearanceChanged { pane }` | A pane's font zoom, profile or badge changed: re-read `pane_font_config(pane)` (re-rasterize if it differs) and `pane_badge(pane)`. Colours update by themselves. |
 | `InsertPathReady { pane }` | The folder that the Insert Path list of the pane asked for is read: call `insert_path_items` again (see [Insert Path](#insert-path)). |
 | `UpdateInstalled` | A newer build of kukka is installed, or the notice changed: show or hide the row of `update_notice()` in each terminal window, the hotkey window too, and update the menu item of `update_waits()` (see [Relaunch to Update](#relaunch-to-update)). |
-| `PrefixPending { pane, pending }` | Show (`pending`) or hide the indicator of a waiting [key sequence](#key-sequences) in the window of `pane`, with `pending_sequence_label()`. |
+| `PrefixPending { window, pane, pending }` | Show (`pending`) or hide the indicator of a waiting [key sequence](#key-sequences) in `window`, with `pending_sequence_label()`. |
 | `WithdrawNotifications(ids)` | Remove these desktop notifications (`register_notification`) from the desktop: their pane came into view or closed. An id that the user cleared already must be harmless. |
 
 With `close_on_exit` (default on) a pane whose program exits is closed right after its
@@ -1505,7 +1510,7 @@ A key repeat of a bound key performs the action again only when `Action::repeats
 
 | Repeats while held | Acts once per press |
 |---|---|
-| `focus_pane:*`, `focus_next_pane`, `focus_previous_pane`, `resize_pane:*`, `move_tab:*`, `paste_selection`, `find_next`, `find_previous`, `scroll_line_*`, `scroll_page_*`, `scroll_to_prompt:*`, `increase_font_size`, `decrease_font_size` | everything else: `select_tab:*`, `next_tab`, `previous_tab`, `paste`, new and close (window, tab, pane), `split:*`, every toggle (`toggle_zoom`, `pin_pane`, `broadcast_*`, `copy_mode`, `toggle_timestamps`, `toggle_fullscreen`), `scroll_to_top`, `scroll_to_bottom`, `reset_font_size`, the windows an action opens (settings, palette, find) |
+| `focus_pane:*`, `focus_next_pane`, `focus_previous_pane`, `resize_pane:*`, `move_tab:*`, `paste_selection`, `find_next`, `find_previous`, `scroll_line_*`, `scroll_page_*`, `scroll_to_prompt:*`, `send_prefix`, `increase_font_size`, `decrease_font_size` | everything else: `select_tab:*`, `next_tab`, `previous_tab`, `paste`, new and close (window, tab, pane), `split:*`, every toggle (`toggle_zoom`, `pin_pane`, `broadcast_*`, `copy_mode`, `toggle_timestamps`, `toggle_fullscreen`), `scroll_to_top`, `scroll_to_bottom`, `reset_font_size`, the windows an action opens (settings, palette, find) |
 
 The rule: stepping within what is on screen repeats; a held key must not flip a toggle
 back and forth, open a row of tabs, run through the tabs, paste again and again, or keep

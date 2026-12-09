@@ -9,7 +9,7 @@ use gtk::gio;
 use gtk::prelude::*;
 use kukka_core::config::{Config, color_schemes};
 use kukka_core::menu_bar::{Item, MENU_BAR, Menu, Slot};
-use kukka_core::{Action, Appearance, KeyChord, PaneId};
+use kukka_core::{Action, Appearance, KeyBindings, KeyChord, PaneId, Platform};
 
 use super::app::with_ws;
 use super::keys;
@@ -165,6 +165,18 @@ fn set_accel(item: &gio::MenuItem, chord: Option<&KeyChord>) {
     }
 }
 
+/// The title of a menu item: a key sequence is no accelerator, so an action with only a
+/// sequence shows it after its title ("Send Prefix Key (Ctrl+B, F)").
+fn menu_title(bindings: &KeyBindings, action: Action, title: String) -> String {
+    match bindings.chord_for(action) {
+        None => match bindings.shortcut_label(action, Platform::Linux) {
+            Some(sequence) => format!("{title} ({sequence})"),
+            None => title,
+        },
+        Some(_) => title,
+    }
+}
+
 fn section(entries: &[Entry], gaction: &str) -> gio::Menu {
     // Read titles and shortcuts in one borrow, convert to GTK strings afterwards.
     let core: Vec<(String, Option<KeyChord>)> = with_ws(|ws| {
@@ -173,7 +185,8 @@ fn section(entries: &[Entry], gaction: &str) -> gio::Menu {
             .map(|e| match e {
                 Entry::Core(id) | Entry::Toggle(id) => {
                     let action: Action = id.parse().expect("menu uses valid core action ids");
-                    (ws.action_title(action), ws.keybindings().chord_for(action))
+                    let title = menu_title(ws.keybindings(), action, ws.action_title(action));
+                    (title, ws.keybindings().chord_for(action))
                 }
                 Entry::Ui(title, _) => ((*title).to_owned(), None),
             })
@@ -374,8 +387,9 @@ fn append_bar_item(section: &gio::Menu, item: &Item) {
         Item::Action { id, title } => {
             let action: Action = id.parse().expect("the core tests the ids of the menu bar");
             let (title, chord) = with_ws(|ws| {
+                let title = title.map_or_else(|| ws.action_title(action), str::to_owned);
                 (
-                    title.map_or_else(|| ws.action_title(action), str::to_owned),
+                    menu_title(ws.keybindings(), action, title),
                     ws.keybindings().chord_for(action),
                 )
             });
@@ -485,8 +499,11 @@ pub fn pane_bar_context(pane: PaneId) -> (gio::Menu, gio::SimpleActionGroup) {
         let Ok(core) = id.parse::<Action>() else {
             return;
         };
-        let (info, chord) =
-            with_ws(|ws| (ws.action_info(core, pane), ws.keybindings().chord_for(core)));
+        let (info, chord, title) = with_ws(|ws| {
+            let info = ws.action_info(core, pane);
+            let title = menu_title(ws.keybindings(), core, info.title.clone());
+            (info, ws.keybindings().chord_for(core), title)
+        });
         let name = toggle_action(id);
         let action = if toggle {
             gio::SimpleAction::new_stateful(&name, None, &info.checked.to_variant())
@@ -501,7 +518,7 @@ pub fn pane_bar_context(pane: PaneId) -> (gio::Menu, gio::SimpleActionGroup) {
             }
         });
         actions.add_action(&action);
-        let item = gio::MenuItem::new(Some(&info.title), Some(&format!("{PANE_BAR_GROUP}.{name}")));
+        let item = gio::MenuItem::new(Some(&title), Some(&format!("{PANE_BAR_GROUP}.{name}")));
         set_accel(&item, chord.as_ref());
         section.append_item(&item);
     };

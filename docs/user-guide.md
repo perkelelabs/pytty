@@ -132,12 +132,15 @@ Cmd+9 and Alt+9 select the last tab.
 A shortcut can also be a key sequence: two keys, one after the other, as in tmux. After
 the first key, kukka waits for the second key with no time limit, and shows the first key
 in the window (Linux: at the top right of the terminal area; Windows: before the title of
-the selected tab). Escape, or a key with no key sequence, ends the wait and does nothing.
-A mouse click, a paste or a change of the focus also ends it.
+the selected tab). macOS does not show the first key yet, and on macOS an input method can
+take the second key. Escape, or a key with no key sequence, ends the wait and does nothing:
+Escape cannot be the second key of a sequence. A mouse click, a paste or a change of the
+focus also ends the wait. A key sequence of an action with no other shortcut shows in the
+command palette, and on Linux also in the menus.
 
 The prefix key (`[keys] prefix`, empty by default) starts the key sequences of the
 "Prefix table" column below. Set it on Linux in Preferences > Keyboard Shortcuts > Key
-Sequences, and on Windows in Settings > Keys, or in the config file:
+Sequences, on Windows and macOS in Settings > Keys, or in the config file:
 
 ```toml
 [keys]
@@ -155,9 +158,9 @@ the config file gives the prefix key to an action, the action keeps it and the p
 off; the problem banner has the button "Turn the Prefix Off". To send the prefix key to
 the program (for example Ctrl+B to tmux in the terminal), use Send Prefix Key: from the
 Edit menu, from the command palette, or from your own key sequence such as
-`"prefix+b" = "send_prefix"`. On Linux, the plus button of an action on the Keyboard
-Shortcuts page adds a key sequence when you select "Key sequence" in the dialog. On the
-other platforms, add key sequences in the config file.
+`"prefix+b" = "send_prefix"`. On Linux, the "Add a Key Sequence" button of an action on
+the Keyboard Shortcuts page records a key sequence: press the first key, then the second
+key. On the other platforms, add key sequences in the config file.
 
 <!-- shortcuts:begin (generated, see config/reference.rs) -->
 | Action | macOS | Windows | Linux | Prefix table |

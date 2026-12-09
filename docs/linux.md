@@ -741,17 +741,21 @@ ghost views for the in-flight tab.
   the window-level controller send a key to the core before the input method when
   `Workspace::key_is_bound` says so: a shortcut, the first key of a sequence, and every key
   while a sequence waits. So the second key of a sequence never goes to the input method.
-  `TerminalWidget::commit_text` calls `end_key_sequence` first. On `PrefixPending` the window
+  `TerminalWidget::commit_text` calls `end_key_sequence` first, and so does the focus
+  leave of a terminal (a click on the find bar or a button). On `PrefixPending` the window
   shows the first key ("Ctrl+F …", an `osd` label at the top right of
   `KukkaWindow::popup_layer`, so also without the top row) and announces it to screen
   readers. The Keyboard Shortcuts page has the group "Key Sequences" with the row of
   `keys.prefix` (the same recorder as the hotkey, but it writes `keys.prefix`; Backspace
-  turns the prefix off). The add dialog of an action has the check button "Key sequence":
-  then it records a first key (it must not type text), and then any second key, also
-  Escape or Backspace; the Cancel button cancels. A first key that is the prefix is written
+  turns the prefix off). The button "Add a Key Sequence" of a row (keyboard icon, next to
+  the plus button) opens the dialog for a sequence: it records a first key (it must not
+  type text), and then any second key but Escape, which cancels. A first key that is the
+  prefix is written
   as `prefix+`. The dialog names the conflicts (`chord_use`, `sequence_owner`) and the GNOME
   shortcuts on the two keys. A row shows its key sequences after its chords, with a remove
-  button; a sequence of the prefix is dim while the prefix is off. Menus show only chords.
+  button; a sequence of the prefix is dim while the prefix is off. An action with no chord
+  shows its first key sequence in the menus after its title ("Send Prefix Key (Ctrl+B, B)"):
+  a GTK accelerator is one chord. The palette shows it as keycaps with "then" between.
   Debug step `key-sequence`; preset `key-sequences` (COMPOSITOR=x11).
 - **Broadcast chooser.** Holding the broadcast shortcut (Ctrl+Shift+I) makes the core emit
   `AppUi::BroadcastChooser(pane)`: the terminal shows `broadcast_choices(pane)` as a

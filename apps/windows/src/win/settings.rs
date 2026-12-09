@@ -2388,13 +2388,37 @@ impl Settings {
             }
         };
         self.recording.set(None);
+        let taken = self.prefix_taken(index, &value);
         // On success the reload shows why the new hotkey does not work, if it does not.
         self.commit(index, value);
         if let Some(row) = self.rows.borrow().get(index) {
             set_control_value(row);
         }
         if !self.status_is_error.get() {
-            self.name_hidden_shortcut();
+            match taken {
+                Some(text) => self.set_status(&text, false),
+                None => self.name_hidden_shortcut(),
+            }
+        }
+    }
+
+    /// For the prefix row: the action that loses its shortcut to the new prefix `value`, as
+    /// the text of the status line (a default shortcut gives way with no config problem).
+    fn prefix_taken(&self, index: usize, value: &ConfigValue) -> Option<String> {
+        let is_prefix = self
+            .rows
+            .borrow()
+            .get(index)
+            .is_some_and(|row| row.option.key == settings_model::PREFIX_KEY);
+        let ConfigValue::Text(text) = value else {
+            return None;
+        };
+        let chord = text.parse::<KeyChord>().ok().filter(|_| is_prefix)?;
+        match self.app.upgrade()?.ws().chord_use(&chord)? {
+            ChordUse::Action(owner) => {
+                Some(settings_model::prefix_taken_text(&chord, &owner.title()))
+            }
+            _ => None,
         }
     }
 

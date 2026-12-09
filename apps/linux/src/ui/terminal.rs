@@ -1790,6 +1790,10 @@ impl TerminalWidget {
             move |_| {
                 term.im().focus_out();
                 term.imp().held_keys.borrow_mut().clear();
+                // A click on the find bar or a button ends the wait of a key sequence, as a
+                // click in a pane does. After this handler: GTK can move the focus while
+                // the workspace is borrowed.
+                glib::idle_add_local_once(|| with_ws(kukka_core::Workspace::end_key_sequence));
                 term.queue_frame();
             }
         ));
