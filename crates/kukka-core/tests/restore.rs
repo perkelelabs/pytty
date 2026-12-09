@@ -678,9 +678,9 @@ fn a_file_with_spaces_restores_the_spaces() {
     );
     let all = h.ws.spaces(window).unwrap();
     assert_eq!(all.active_space, 1);
-    assert_eq!(all.spaces[0].name.as_deref(), Some("kukka"));
+    assert_eq!(all.spaces[0].custom_name.as_deref(), Some("kukka"));
     assert_eq!(all.spaces[0].active_tab, 1);
-    assert_eq!(all.spaces[1].name, None);
+    assert_eq!(all.spaces[1].custom_name, None);
     // The window shows the tabs of the space on screen.
     let snapshot = h.ws.snapshot(window).unwrap();
     assert_eq!(snapshot.tabs.len(), 1);
@@ -746,7 +746,7 @@ fn a_file_from_before_the_spaces_restores_one_space() {
     let all = next.spaces(restored[0]).unwrap();
     assert_eq!(all.spaces.len(), 1);
     assert_eq!(all.active_space, 0);
-    assert_eq!(all.spaces[0].name, None);
+    assert_eq!(all.spaces[0].custom_name, None);
     assert_eq!(all.spaces[0].tabs.len(), 3);
     assert_eq!(all.spaces[0].active_tab, 1);
     assert_eq!(next.snapshot(restored[0]).unwrap().tabs, all.spaces[0].tabs);

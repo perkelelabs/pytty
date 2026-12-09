@@ -19,6 +19,7 @@ mod link_opening;
 mod processes;
 mod relaunch;
 mod restore;
+mod space_name;
 mod spaces;
 mod tmux;
 mod undo;
@@ -595,6 +596,7 @@ pub struct Workspace {
     focus_count: u64,
     /// The panes that had the keyboard focus, for `focus_last_pane`.
     focus_history: focus_history::FocusHistory,
+    repository_names: space_name::RepositoryNames,
     /// Debounced background writer that keeps `session.toml` current while running.
     checkpoint: restore::Checkpointer,
     /// Set whenever saved session state changes; drained once at the end of `poll_events`
@@ -677,6 +679,7 @@ impl Workspace {
             screens: Vec::new(),
             focus_count: 0,
             focus_history: Default::default(),
+            repository_names: Default::default(),
             checkpoint: restore::Checkpointer::default(),
             checkpoint_dirty: false,
             undo: undo::UndoClose::default(),
@@ -3156,6 +3159,7 @@ impl Workspace {
         self.take_command_check();
         self.take_insert_path_ready();
         self.take_installed_build();
+        self.take_space_names();
         let mut exited = Vec::new();
         let mut links = Vec::new();
         let mut moved = Vec::new();

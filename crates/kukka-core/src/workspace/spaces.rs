@@ -21,8 +21,11 @@ pub struct WindowSpaces {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpaceSnapshot {
     pub id: SpaceId,
-    /// The name set by the user; `None` follows the directory of its first tab.
-    pub name: Option<String>,
+    /// The name for people ([`Workspace::space_name`]).
+    pub name: String,
+    /// The name that the user gave; without it, `name` follows the directory of the first
+    /// tab.
+    pub custom_name: Option<String>,
     /// The index of its active tab in `tabs`.
     pub active_tab: usize,
     pub tabs: Vec<TabSnapshot>,
@@ -41,7 +44,8 @@ impl Workspace {
             spaces: spaces
                 .map(|(index, space)| SpaceSnapshot {
                     id: space.id(),
-                    name: space.name.clone(),
+                    name: self.name_of_space(space, index),
+                    custom_name: space.name.clone(),
                     active_tab: space.active_index(),
                     tabs: self.tab_snapshots(w, index),
                 })
@@ -156,7 +160,7 @@ mod tests {
         assert_eq!(all.id, window);
         assert_eq!(all.active_space, 0);
         assert_eq!(all.spaces.len(), 1);
-        assert_eq!(all.spaces[0].name, None);
+        assert_eq!(all.spaces[0].custom_name, None);
         assert_eq!(all.spaces[0].tabs, snapshot.tabs);
         assert_eq!(all.spaces[0].active_tab, snapshot.active_tab);
     }
@@ -290,7 +294,7 @@ mod tests {
             [vec![vec![a], vec![b]], vec![vec![c]]]
         );
         assert_eq!(all.spaces[1].id, id);
-        assert_eq!(all.spaces[1].name.as_deref(), Some("logs"));
+        assert_eq!(all.spaces[1].custom_name.as_deref(), Some("logs"));
         assert_eq!(all.active_space, 1, "the tab that came back shows");
         assert_eq!(ws.focused_pane(window), Some(c));
 
