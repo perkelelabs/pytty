@@ -336,6 +336,9 @@ fn builtin_ids_map_to_kukka_actions() {
         ("Terminal.CopyToClipboard", "copy"),
         ("Terminal.SplitPaneDown", "split:down"),
         ("Terminal.MoveFocusUp", "focus_pane:up"),
+        // `previous` is the pane used most recently, `previousInOrder` the order of creation.
+        ("Terminal.MoveFocusPrevious", "focus_last_pane"),
+        ("Terminal.MoveFocusPreviousInOrder", "focus_previous_pane"),
         ("Terminal.ResizePaneLeft", "resize_pane:left"),
         ("Terminal.SwitchToTab0", "select_tab:1"),
         ("Terminal.SwitchToLastTab", "select_tab:0"),

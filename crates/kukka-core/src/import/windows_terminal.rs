@@ -964,7 +964,9 @@ fn mapped(command: &Json, profiles: &[&Object]) -> Mapped {
         },
         "moveFocus" => match arg("direction") {
             Some("nextInOrder") => "focus_next_pane".to_owned(),
-            Some("previous" | "previousInOrder") => "focus_previous_pane".to_owned(),
+            // The pane that was used most recently.
+            Some("previous") => "focus_last_pane".to_owned(),
+            Some("previousInOrder") => "focus_previous_pane".to_owned(),
             _ => match direction("direction") {
                 Some(d) => format!("focus_pane:{d}"),
                 None => return Mapped::Skip("kukka has no such focus direction".into()),

@@ -7,9 +7,15 @@
 //! all of them in `sync_focus` and `set_window_focused`. A closed pane leaves the history,
 //! also a pane that waits for Undo Close: when the undo brings it back, it gets the focus
 //! and goes in again.
+//!
+//! The pane that the activation of a window records is provisional. A click that
+//! activates a window comes after the activation, so the window first reports the pane
+//! that it showed as focused, then the clicked pane gets the focus. The next focus change
+//! in that window replaces the provisional entry, unless a key press or a click went to
+//! the pane first.
 
 use super::Workspace;
-use crate::layout::{PaneId, WindowId};
+use crate::layout::PaneId;
 
 /// The number of panes the history keeps. Each pane is in it once.
 const MAX_ENTRIES: usize = 16;
@@ -20,6 +26,9 @@ pub(super) struct FocusHistory {
     panes: Vec<PaneId>,
     /// While set, focus changes do not go in ([`Workspace::set_focus_history_paused`]).
     paused: bool,
+    /// The last entry, when the activation of its window recorded it and no key press or
+    /// click went to it since.
+    provisional: Option<PaneId>,
 }
 
 impl FocusHistory {
@@ -36,6 +45,9 @@ impl FocusHistory {
 
     fn forget(&mut self, pane: PaneId) {
         self.panes.retain(|&p| p != pane);
+        if self.provisional == Some(pane) {
+            self.provisional = None;
+        }
     }
 
     /// The most recent pane that is not `current`.
@@ -45,9 +57,38 @@ impl FocusHistory {
 }
 
 impl Workspace {
-    /// `pane` got the keyboard focus.
+    /// `pane` got the keyboard focus in its window. It replaces a provisional entry of the
+    /// same window.
     pub(super) fn record_focus(&mut self, pane: PaneId) {
+        if self.focus_history.paused {
+            return;
+        }
+        if let Some(shown) = self.focus_history.provisional.take()
+            && shown != pane
+            && self.window_of(shown) == self.window_of(pane)
+        {
+            self.focus_history.forget(shown);
+        }
         self.focus_history.record(pane);
+    }
+
+    /// The window of `pane` got the keyboard focus: `pane` goes in, provisional. A report
+    /// for the pane that is the last entry changes nothing (macOS reports the focus of the
+    /// window again at a change of the layout).
+    pub(super) fn record_window_focus(&mut self, pane: PaneId) {
+        let history = &mut self.focus_history;
+        if history.paused || history.panes.last() == Some(&pane) {
+            return;
+        }
+        history.record(pane);
+        history.provisional = Some(pane);
+    }
+
+    /// A key press or a click went to `pane`: an entry of `pane` is no longer provisional.
+    pub(super) fn confirm_focus(&mut self, pane: PaneId) {
+        if self.focus_history.provisional == Some(pane) {
+            self.focus_history.provisional = None;
+        }
     }
 
     /// `pane` closed, or waits for Undo Close.
@@ -68,8 +109,7 @@ impl Workspace {
     pub fn set_focus_history_paused(&mut self, paused: bool) {
         self.focus_history.paused = paused;
         if !paused {
-            let windows: Vec<WindowId> = self.windows.iter().map(|w| w.id).collect();
-            for pane in self.keyboard_focus(&windows) {
+            for pane in self.keyboard_focus(&self.windows()) {
                 self.record_focus(pane);
             }
         }
@@ -121,6 +161,7 @@ mod workspace_tests {
     use crate::config::Config;
     use crate::layout::{PaneId, WindowId};
     use crate::workspace::{Notifier, Unavailable, Workspace, WorkspaceEvent};
+    use kukka_vt::{KeyCode, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent};
     use std::sync::Arc;
 
     fn workspace() -> Workspace {
@@ -251,6 +292,59 @@ mod workspace_tests {
             ws.poll_events()
                 .contains(&WorkspaceEvent::ActivateWindow(hotkey))
         );
+    }
+
+    /// Window A with `a`; window B with `b1` focused and `b2` beside it. A has the focus.
+    fn two_windows(ws: &mut Workspace) -> (WindowId, PaneId, WindowId, PaneId, PaneId) {
+        let window_a = ws.open_window(None).unwrap();
+        let a = ws.focused_pane(window_a).unwrap();
+        let window_b = ws.open_window(None).unwrap();
+        let b1 = ws.focused_pane(window_b).unwrap();
+        let b2 = split(ws, b1);
+        assert!(ws.focus_pane(b1));
+        move_window_focus(ws, window_b, window_a);
+        (window_a, a, window_b, b1, b2)
+    }
+
+    #[test]
+    fn a_click_that_activates_a_window_records_the_clicked_pane_only() {
+        let mut ws = workspace();
+        let (window_a, a, window_b, b1, b2) = two_windows(&mut ws);
+
+        // The frontend reports the activation first, then the click on `b2`.
+        move_window_focus(&mut ws, window_a, window_b);
+        let press = MouseEvent {
+            action: MouseAction::Press,
+            button: Some(MouseButton::Left),
+            mods: Mods::empty(),
+            x: 1.0,
+            y: 1.0,
+        };
+        ws.mouse(b2, &press).unwrap();
+
+        assert_eq!(ws.focused_pane(window_b), Some(b2));
+        assert_eq!(
+            ws.last_pane(b2),
+            Some(a),
+            "not {b1:?}, which was only shown"
+        );
+    }
+
+    #[test]
+    fn a_key_in_the_pane_of_an_activated_window_records_that_pane() {
+        let mut ws = workspace();
+        let (window_a, _, window_b, b1, b2) = two_windows(&mut ws);
+
+        // Alt+Tab to window B, then typing in `b1`.
+        move_window_focus(&mut ws, window_a, window_b);
+        let typed = KeyEvent::text(KeyCode::KeyX, Mods::empty(), "x");
+        ws.key(b1, &typed).unwrap();
+        // A frontend can report the focus of the window again (macOS does so at a change
+        // of the layout): `b1` stays recorded.
+        ws.set_window_focused(window_b, true);
+        assert!(ws.focus_pane(b2));
+
+        assert_eq!(ws.last_pane(b2), Some(b1));
     }
 
     #[test]

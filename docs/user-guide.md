@@ -756,10 +756,12 @@ the configured columns.
 
 Last Focused Pane goes back to the pane that had the focus before, in any tab or window,
 also in the hotkey window. Use it again to come back: it changes between two panes. When
-the pane that had the focus before is closed, it goes to the pane before that one. It is
-in the command palette and in the Window menu of the menu bar (macOS and Linux). It has no
-default shortcut: give it one in the keyboard shortcut settings, or bind `focus_last_pane`
-in `[keybindings]`.
+the pane that had the focus before is closed, it goes to the pane before that one. A click
+that brings a window to the front records only the pane that you click. It is in the
+command palette, in the Window menu on macOS and in the Window menu of the menu bar on
+Linux. It has no default shortcut: give it one in the keyboard shortcut settings, or bind
+`focus_last_pane` in `[keybindings]`. The import from Windows Terminal gives it the
+shortcut of `moveFocus` with the direction `previous`.
 
 ## Moving and zooming panes
 

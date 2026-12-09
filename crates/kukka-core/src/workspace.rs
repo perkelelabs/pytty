@@ -34,7 +34,7 @@ use kukka_vt::{
 };
 use parking_lot::Mutex;
 
-use crate::action::{Action, Direction, KeyBindings, KeyChord, KeySequence, Platform};
+use crate::action::{Action, Direction, KeyBindings, KeyChord, KeySequence, Platform, is_modifier};
 use crate::config::{
     Appearance, AutoProfiles, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigProblem,
     ConfigValue, ConfigWatcher, EntryKind, NewTabSplit, PaneContext, PaneTitleBars, ProblemFix,
@@ -1656,7 +1656,7 @@ impl Workspace {
             self.with_session(pane, |s| s.focus(focused));
             if focused {
                 self.withdraw_notifications(pane);
-                self.record_focus(pane);
+                self.record_window_focus(pane);
             }
         }
     }
@@ -1937,6 +1937,9 @@ impl Workspace {
     /// [`Action::repeats`]), anything else goes to the terminal, and to the rest of the
     /// pane's broadcast group. Returns whether the key was used.
     pub fn key(&mut self, pane: PaneId, event: &KeyEvent) -> Result<bool> {
+        if event.action == KeyAction::Press && !is_modifier(event.code) {
+            self.confirm_focus(pane);
+        }
         if event.action == KeyAction::Release {
             self.broadcast_released();
             if self
@@ -2176,10 +2179,11 @@ impl Workspace {
                 });
             }
         }
-        if event.action == MouseAction::Press
-            && self.window_of(pane).and_then(|w| self.focused_pane(w)) != Some(pane)
-        {
-            self.focus_pane(pane);
+        if event.action == MouseAction::Press {
+            self.confirm_focus(pane);
+            if self.window_of(pane).and_then(|w| self.focused_pane(w)) != Some(pane) {
+                self.focus_pane(pane);
+            }
         }
         Ok(outcome)
     }
