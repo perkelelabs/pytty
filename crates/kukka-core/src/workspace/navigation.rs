@@ -164,6 +164,12 @@ impl Workspace {
         self.navigation.as_ref().is_some_and(|n| n.window == window)
     }
 
+    /// Whether navigation mode is on in the window of `pane`.
+    pub(super) fn navigating_in(&self, pane: PaneId) -> bool {
+        self.window_of(pane)
+            .is_some_and(|window| self.navigating(window))
+    }
+
     /// Whether navigation mode is on in a window: then each key press goes to the core
     /// before an input method ([`Workspace::key_is_bound`]).
     pub(super) fn navigation_on(&self) -> bool {

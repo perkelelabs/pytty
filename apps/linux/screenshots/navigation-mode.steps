@@ -52,6 +52,21 @@ check-text enter-pane pane-codex
 exec xdotool key ctrl+shift+g 3
 navigation digit none
 sidebar digit-space 1 alpha|2 beta (dialog-question-symbolic)|[3 gamma]
+# A held Enter ends the mode, and its repeats do not go to the shell of space 3, which
+# reads one line. After the mode the terminal view of space 3 gets the first repeat as a
+# press.
+type read a; echo HELD-$((1+2))\n
+do select_space:1
+exec xdotool key ctrl+shift+g Down Down
+navigation held-select space 3: Space 3, gamma
+exec xdotool keydown Return; sleep 1.5; xdotool keyup Return
+navigation held-enter none
+sidebar held-enter-space 1 alpha|2 beta (dialog-question-symbolic)|[3 gamma]
+exec sleep 0.5
+check-no-text held-enter HELD-3
+shot held-enter
+type \n
+expect HELD-3
 # The setting in the settings window: the window follows the selection.
 do preferences
 exec sleep 1

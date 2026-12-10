@@ -7,8 +7,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use kukka_core::{
-    Action, Config, KeyCode, KeyEvent, Mods, Notify, PaneId, SidebarItem, SpawnOptions, WindowId,
-    Workspace, WorkspaceEvent,
+    Action, Config, KeyAction, KeyCode, KeyEvent, Mods, Notify, PaneId, SidebarItem, SpawnOptions,
+    WindowId, Workspace, WorkspaceEvent,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -20,10 +20,20 @@ struct Harness {
 
 impl Harness {
     fn new(follows: bool) -> Self {
+        Self::with(follows, &[], "read x")
+    }
+
+    /// A harness whose panes run `script` in sh, with the shortcuts `bindings`.
+    fn with(follows: bool, bindings: &[(&str, &str)], script: &str) -> Self {
         let mut config = Config::default();
         config.window.confirm_close = false;
-        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), script.into()];
         config.sidebar.navigation_follows = follows;
+        for (shortcut, action) in bindings {
+            config
+                .keybindings
+                .insert((*shortcut).to_owned(), (*action).to_owned());
+        }
         let (wake, woken) = mpsc::channel();
         let (mut ws, problems) = Workspace::new(
             config,
@@ -78,6 +88,22 @@ impl Harness {
             self.ws.key(pane, &event).unwrap(),
             "the mode takes {code:?}"
         );
+    }
+
+    /// Poll as a frontend does for `time`, or until the title of `pane` is `title`. Returns
+    /// whether it is.
+    fn titled_within(&mut self, pane: PaneId, title: &str, time: Duration) -> bool {
+        let deadline = Instant::now() + time;
+        loop {
+            self.ws.poll_events();
+            if self.ws.pane_title(pane) == title {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            let _ = self.woken.recv_timeout(Duration::from_millis(20));
+        }
     }
 
     fn selected(&self, window: WindowId) -> Option<SidebarItem> {
@@ -168,4 +194,68 @@ fn enter_on_a_pane_of_another_window_gives_the_first_pane_its_focus_again() {
     h.ws.set_window_focused(other, true);
     assert_eq!(h.ws.focused_pane(other), Some(there));
     assert_eq!(h.ws.last_pane(there), Some(first), "not {agent:?}");
+}
+
+/// sh that sets the title `READY`, reads one byte with no echo and then sets the title
+/// `GOT-KEY`: the title tells whether a key reached the program.
+const READ_ONE_KEY: &str = "stty -icanon -echo; printf '\\033]2;READY\\033\\\\'; \
+                            dd bs=1 count=1 >/dev/null 2>&1; printf '\\033]2;GOT-KEY\\033\\\\'; \
+                            sleep 30";
+
+fn with_action(event: &KeyEvent, action: KeyAction) -> KeyEvent {
+    KeyEvent {
+        action,
+        ..event.clone()
+    }
+}
+
+/// The user holds the key that ends the mode. Its repeats come when the mode is off, and on
+/// Linux the first one is a press for the terminal view that has the focus now. None of
+/// them may go to the program, which did not ask for the key.
+#[test]
+fn a_held_key_that_ends_the_mode_does_not_go_to_a_program() {
+    let enter = KeyEvent::press(KeyCode::Enter, Mods::empty());
+    let escape = KeyEvent::press(KeyCode::Escape, Mods::empty());
+    let digit = KeyEvent::text(KeyCode::Digit2, Mods::empty(), "2");
+    for (end, held) in [
+        (&enter, KeyAction::Repeat),
+        (&enter, KeyAction::Press),
+        (&escape, KeyAction::Repeat),
+        (&digit, KeyAction::Press),
+    ] {
+        let mut h = Harness::with(false, &[], READ_ONE_KEY);
+        let window = h.ws.open_window(None).unwrap();
+        let first = h.ws.focused_pane(window).unwrap();
+        assert!(h.ws.perform(Action::NewSpace, first).unwrap());
+        let second = h.ws.focused_pane(window).unwrap();
+        assert!(h.ws.focus_pane(first));
+        for pane in [first, second] {
+            assert!(h.titled_within(pane, "READY", TIMEOUT));
+        }
+        assert!(h.ws.perform(Action::NavigateSidebar, first).unwrap());
+        if end.code == KeyCode::Enter {
+            h.key(first, KeyCode::ArrowDown, "");
+        }
+
+        assert!(h.ws.key(first, end).unwrap());
+        assert_eq!(h.selected(window), None, "{:?} ends the mode", end.code);
+        let now = h.ws.focused_pane(window).unwrap();
+        let mut held = held;
+        for _ in 0..3 {
+            assert!(h.ws.key(now, &with_action(end, held)).unwrap());
+            held = KeyAction::Repeat;
+        }
+        assert!(
+            !h.titled_within(now, "GOT-KEY", Duration::from_secs(1)),
+            "a held {:?} ({held:?}) went to the program",
+            end.code
+        );
+        assert!(
+            h.ws.key(now, &with_action(end, KeyAction::Release))
+                .unwrap()
+        );
+        // After the release, the next press goes to the program again.
+        let _ = h.ws.key(now, end).unwrap();
+        assert!(h.titled_within(now, "GOT-KEY", TIMEOUT));
+    }
 }

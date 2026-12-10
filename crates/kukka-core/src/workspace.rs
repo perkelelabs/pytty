@@ -579,6 +579,9 @@ pub struct Workspace {
     /// sequence: a repeat of the key runs the action again when it repeats, and never goes
     /// to the program.
     held_sequence: Option<(KeyCode, Action)>,
+    /// The key that ended navigation mode, while it is held: its repeats and a new press of
+    /// it (the first repeat in another terminal view of a frontend) never go to a program.
+    navigation_end_key: Option<KeyCode>,
     /// The last press of the prefix key, for `send_prefix`.
     prefix_press: Option<(KeyChord, KeyEvent)>,
     /// The pane with an underlined link.
@@ -693,6 +696,7 @@ impl Workspace {
             consumed_keys: HashSet::new(),
             pending_sequence: None,
             held_sequence: None,
+            navigation_end_key: None,
             prefix_press: None,
             hovered: None,
             events: Vec::new(),
@@ -2024,10 +2028,43 @@ impl Workspace {
             {
                 self.held_sequence = None;
             }
+            if self.navigation_end_key == Some(event.code) {
+                self.navigation_end_key = None;
+            }
             if self.consumed_keys.remove(&event.code) {
                 return Ok(true);
             }
         }
+        if self.held_after_navigation(event) {
+            return Ok(true);
+        }
+        let navigating = self.navigating_in(pane);
+        let used = self.key_in_pane(pane, event)?;
+        if navigating && !self.navigating_in(pane) && event.action == KeyAction::Press {
+            self.navigation_end_key = Some(event.code);
+        }
+        Ok(used)
+    }
+
+    /// Whether `event` is a press or a repeat of the key that ended navigation mode, which
+    /// the user still holds ([`Workspace::key`] swallows it). A press of another key ends the
+    /// hold, also when the release went elsewhere.
+    fn held_after_navigation(&mut self, event: &KeyEvent) -> bool {
+        let Some(code) = self.navigation_end_key else {
+            return false;
+        };
+        if event.code == code && event.action != KeyAction::Release {
+            self.consumed_keys.insert(code);
+            return true;
+        }
+        if event.action == KeyAction::Press && !is_modifier(event.code) {
+            self.navigation_end_key = None;
+        }
+        false
+    }
+
+    /// [`Workspace::key`] after the releases and the keys held after navigation mode.
+    fn key_in_pane(&mut self, pane: PaneId, event: &KeyEvent) -> Result<bool> {
         if self.navigation_key(pane, event) {
             return Ok(true);
         }
@@ -2190,10 +2227,12 @@ impl Workspace {
 
     /// Whether a key press goes to the core before an input method: it has a shortcut, it
     /// starts a key sequence, a key sequence waits for it, or it repeats the held second key
-    /// of a sequence.
+    /// of a sequence. Also each key while navigation mode is on, and the held key that ended
+    /// the mode.
     pub fn key_is_bound(&self, event: &KeyEvent) -> bool {
         self.prefix_pending()
             || self.navigation_on()
+            || self.navigation_end_key == Some(event.code)
             || self.lookup_key(event).is_some()
             || self.bindings.lookup_sequence_start(event).is_some()
             || self

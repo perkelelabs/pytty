@@ -957,6 +957,8 @@ the program in the pane does not get your keys until the mode ends.
 
 Other keys do nothing while the mode is on. A click in a pane or on a row of the sidebar,
 a menu item and the command palette also end the mode, and the window stays as it is.
+When you hold the key that ends the mode, the program in the pane where you go does not
+get it.
 
 By default the window changes only at Enter. With **Show the selection while navigating**
 in the settings window (`navigation_follows` in `[sidebar]`), the window shows each space

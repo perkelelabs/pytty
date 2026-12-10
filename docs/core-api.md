@@ -792,6 +792,11 @@ ws.end_sidebar_navigation()
 - Other keys do nothing while the mode is on: the program does not get them, nor the
   releases of the keys that the mode took. `key_is_bound` is `true` for each key while the
   mode is on, so the keys go to the core before an input method.
+- The key that ends the mode (Enter, a digit, Esc) does not go to a program while the user
+  holds it: `key` swallows its repeats and each new press of it until its release, or until
+  a press of another key. A new press is the first repeat in a frontend whose terminal
+  views keep their own held keys, after the focus went to another view. `key_is_bound` is
+  `true` for it.
 - The mode starts with the space on screen selected. The sidebar shows while the mode is
   on (`sidebar_shown`), also in a window with one space; the override of `toggle_sidebar`
   does not change. `SidebarNavigation(window)` comes at the start, at each move of the
