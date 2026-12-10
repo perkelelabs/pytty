@@ -106,6 +106,19 @@ impl Workspace {
         Some(layout.tab(layout.place_showing(pane)?)?.id())
     }
 
+    /// The panes of all tabs of `space`, tab by tab. Without the pinned panes: they are in
+    /// no tab, so the status of a space, as the indicator of a tab, leaves them out. Empty
+    /// when the space is gone.
+    pub fn panes_of_space(&self, space: SpaceId) -> Vec<PaneId> {
+        let layout = self
+            .window_of_space(space)
+            .and_then(|window| self.window(window))
+            .map(|window| &window.layout);
+        let space = layout.and_then(|l| Some(&l.spaces()[l.space_index(space)?]));
+        let tabs = space.map_or(&[][..], |space| space.tabs());
+        tabs.iter().flat_map(|tab| tab.panes()).collect()
+    }
+
     /// The pane that gets the focus when `space` shows: the focused pane of its active
     /// tab. [`Workspace::activate_pane`] with it shows the space.
     pub fn space_pane(&self, space: SpaceId) -> Option<PaneId> {
@@ -844,6 +857,21 @@ mod tests {
         let all = ws.spaces(ws.windows()[0]).unwrap();
         assert_eq!(panes(&all.spaces[0].tabs), [[d]]);
         assert_eq!(all.spaces[0].custom_name.as_deref(), Some("build"));
+    }
+
+    #[test]
+    fn the_panes_of_a_space_leave_out_the_pinned_pane() {
+        let mut ws = workspace();
+        let (window, [a, b, c]) = two_spaces(&mut ws);
+        let spaces = ws.spaces(window).unwrap().spaces;
+        assert_eq!(ws.panes_of_space(spaces[0].id), [a, b]);
+        assert_eq!(ws.panes_of_space(spaces[1].id), [c]);
+        assert!(ws.perform(Action::PinPane, a).unwrap());
+        // The pinned pane shows in each tab, but it is in no tab.
+        assert_eq!(ws.panes_of_space(spaces[0].id), [b]);
+        assert_eq!(ws.panes_of_space(spaces[1].id), [c]);
+        assert!(ws.perform(Action::CloseSpace, c).unwrap());
+        assert!(ws.panes_of_space(spaces[1].id).is_empty());
     }
 
     #[test]

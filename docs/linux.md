@@ -764,7 +764,8 @@ and no sidebar.
   text field; an empty name follows the directory again. One `GtkPopoverMenu`, parented
   to the sidebar, gets the menu of the row at each right click.
 - **Status of a space**: the most urgent status of the panes of all its tabs
-  (`pane_status.rs`, the same rule as the indicator of a tab).
+  (`Workspace::panes_of_space`, `pane_status.rs`), the same rule as the indicator of a
+  tab. The pinned pane is in no tab, so its status shows in no row.
 - **New Space**: the button in the top row, the main menu and the Window menu of the menu
   bar. The Keyboard Shortcuts page has a "Spaces" section.
 

@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use kukka_core::{LayoutNodeKind, PaneId, SpaceId, SpaceSnapshot, WindowId, Workspace};
+use kukka_core::{SpaceId, WindowId, Workspace};
 
 use super::app::{KukkaApplication, with_ws};
 use super::pane_status::{self, StatusMark};
@@ -259,21 +259,11 @@ pub fn rows_of(ws: &Workspace, window: WindowId) -> Option<(Vec<RowData>, usize)
             space: space.id,
             number: index + 1,
             name: space.name.clone(),
-            status: pane_status::most_urgent(ws, &panes_of(space)),
+            // Without the pinned pane, as the indicator of a tab.
+            status: pane_status::most_urgent(ws, &ws.panes_of_space(space.id)),
         })
         .collect();
     Some((rows, all.active_space))
-}
-
-/// The panes of all tabs of `space`.
-fn panes_of(space: &SpaceSnapshot) -> Vec<PaneId> {
-    let nodes = space.tabs.iter().flat_map(|tab| &tab.nodes);
-    nodes
-        .filter_map(|node| match node.kind {
-            LayoutNodeKind::Pane(pane) => Some(pane),
-            LayoutNodeKind::Split { .. } => None,
-        })
-        .collect()
 }
 
 fn new_row() -> Row {

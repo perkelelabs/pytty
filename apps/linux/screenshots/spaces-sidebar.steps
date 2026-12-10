@@ -135,6 +135,16 @@ sidebar undo 1 alpha|[2 logs (content-loading-symbolic)]
 do close_space
 dialog-response close
 sidebar closed-again [1 alpha]
+# The pinned pane reports progress: no row shows it, as no tab indicator does, because it
+# is in no tab.
+do pin_pane
+panes
+type printf '\\e]9;4;3\\a'\n
+do new_space
+sidebar pinned-status 1 alpha|[2 alpha]
+do close_space
+sidebar pinned-status-closed [1 alpha]
+panes
 do toggle_sidebar
 sidebar one-space-hidden hidden
 windows
