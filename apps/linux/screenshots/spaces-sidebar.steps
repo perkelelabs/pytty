@@ -36,6 +36,21 @@ exec xdotool key alt+Down
 sidebar alt-down 1 alpha|[2 logs]
 exec xdotool key ctrl+1
 sidebar ctrl-1 [1 alpha]|2 logs
+# A tab of a space that does not show starts and ends a progress: its indicator follows.
+do new_tab
+type sleep 2; printf '\\e]9;4;3\\a'; sleep 8; printf '\\e]9;4;0\\a'\n
+do previous_tab
+do select_space:2
+exec sleep 3
+do select_space:1
+tab-indicators hidden-progress -|content-loading-symbolic
+do select_space:2
+exec sleep 9
+do select_space:1
+tab-indicators hidden-progress-end -|-
+do next_tab
+do close_tab
+sidebar one-tab-again [1 alpha]|2 logs
 # A program of the space that does not show reports progress: its row shows the status.
 do select_space:2
 type sleep 1; printf '\\e]9;4;3\\a'; sleep 30\n

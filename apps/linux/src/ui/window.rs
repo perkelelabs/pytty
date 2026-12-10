@@ -852,7 +852,8 @@ impl KukkaWindow {
     /// `pane`'s status changed: its tab shows it. The pinned pane is in no tab (and always
     /// in view), so it marks none.
     pub fn refresh_pane_status(&self, pane: PaneId) {
-        let page = self.pages().into_iter().find(|p| {
+        // In all spaces: the tab of a hidden space shows the status when its space comes back.
+        let page = self.all_pages().into_iter().find(|p| {
             p.child()
                 .downcast::<TabContent>()
                 .ok()
@@ -889,6 +890,20 @@ impl KukkaWindow {
     /// The row at the top: window controls, buttons, and the title or the tabs.
     pub fn top_row(&self) -> &TopRow {
         self.imp().top_row.get().expect("built")
+    }
+
+    /// The icon name of the indicator of each tab of the space on screen, `-` for none
+    /// (debug scripts).
+    pub fn debug_tab_indicators(&self) -> Vec<String> {
+        let icon = |page: &adw::TabPage| {
+            let icon = page.indicator_icon().and_downcast::<gio::ThemedIcon>();
+            icon.and_then(|i| i.names().first().map(ToString::to_string))
+        };
+        let pages = self.pages();
+        pages
+            .iter()
+            .map(|p| icon(p).unwrap_or_else(|| "-".into()))
+            .collect()
     }
 
     /// The tab overview (debug scripts).

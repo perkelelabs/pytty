@@ -97,6 +97,7 @@
 //! | `notice-decline` | Turn on the check box "Do not show again for this version" of the notice of this window |
 //! | `notice-click <label>` | Click the button labelled `label` of the notice (`Dismiss Reminder`: "Dismiss" of the reminder). For "Relaunch to Update" it saves `<stem>.before-relaunch.png` first |
 //! | `sidebar <what> hidden` / `sidebar <what> <rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar of this window is hidden, or shows the rows `rows` (`<number> <name>`, then ` (<status icon>)` when a space has a status), separated by `\|`, with the row of the space on screen in brackets (`[1 kukka]\|2 logs`) |
+//! | `tab-indicators <what> <icons>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the tabs of the space on screen have the indicator icons `icons`, in tab order, separated by `\|`, with `-` for a tab without one |
 //! | `overview <what> open\|closed` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the tab overview of this window is open or closed and shows the tabs of the space on screen; else it shows ` (other view)` after the state |
 //! | `space-click <n>` / `space-menu <n> [<item>]` | Click the row of space `n` (from 1) of the sidebar of this window, or open its context menu (Rename Space…, Close Space); with `item`, run the item with this label as a click on it does |
 //! | `space-menu-shot <name>` | Save the open context menu of the sidebar as `<stem>-<name>.png` (X11 with no compositor does not draw a popup that is fully inside the window) |
@@ -536,6 +537,15 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                         .collect::<Vec<_>>()
                         .join("|"),
                 };
+                let start = Instant::now();
+                while shown() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == want, &shown());
+            }
+            "tab-indicators" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shown = || win.debug_tab_indicators().join("|");
                 let start = Instant::now();
                 while shown() != want && start.elapsed() < EXPECT_TIMEOUT {
                     glib::timeout_future(POLL).await;
