@@ -526,6 +526,25 @@ fn a_modifier_does_not_end_the_hold_of_the_second_key() {
     assert_eq!(h.tabs(window), 2);
 }
 
+/// ADR 0029: a second key with no sequence ends the wait and does nothing. Its repeats do not
+/// reach the program either.
+#[test]
+fn a_held_second_key_without_a_sequence_reaches_no_program() {
+    let mut h = Harness::new();
+    let (_, pane) = h.window();
+    h.prefix(pane);
+    let q = KeyEvent::text(KeyCode::KeyQ, Mods::empty(), "q");
+    assert!(h.event(pane, q.clone()));
+    assert!(!h.ws.prefix_pending());
+    assert!(h.ws.key_is_bound(&repeat(q.clone())));
+    assert!(h.event(pane, repeat(q.clone())));
+    assert!(h.event(pane, repeat(q.clone())));
+    assert!(h.event(pane, release(q)));
+    assert!(h.type_text(pane, "Z"));
+    h.wait_for(pane, "Z");
+    assert!(!h.screen(pane).contains('q'), "{}", h.screen(pane));
+}
+
 /// A press of another key ends the hold of the second key, also when its release went to a
 /// text field of the frontend (here: no release comes after Find).
 #[test]

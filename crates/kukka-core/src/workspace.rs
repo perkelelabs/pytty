@@ -564,8 +564,9 @@ struct PendingSequence {
 #[derive(Clone, Copy, Debug)]
 struct HeldSequence {
     code: KeyCode,
-    /// The action of the sequence: a repeat runs it again when it repeats.
-    action: Action,
+    /// The action of the sequence: a repeat runs it again when it repeats. `None`: the two
+    /// keys have no sequence, and the repeats go nowhere (ADR 0029).
+    action: Option<Action>,
     /// The action gave the keyboard to another pane, also of another window. A frontend
     /// whose terminal views keep their own held keys (Linux) sends the first repeat to the
     /// new view as a press.
@@ -2048,7 +2049,7 @@ impl Workspace {
         if let Some(held) = self.held_sequence
             && held.code == event.code
         {
-            return !held.action.repeats();
+            return !held.action.is_some_and(Action::repeats);
         }
         match self.shortcut_in(pane, event) {
             Some(action) if !action.repeats() => {
@@ -2182,8 +2183,8 @@ impl Workspace {
             && held.repeats(event)
         {
             self.consumed_keys.insert(held.code);
-            if held.action.repeats() {
-                self.perform(held.action, pane)?;
+            if let Some(action) = held.action.filter(|action| action.repeats()) {
+                self.perform(action, pane)?;
             }
             return Ok(true);
         }
@@ -2243,6 +2244,12 @@ impl Workspace {
             return Ok(false);
         }
         self.consumed_keys.insert(event.code);
+        // The repeats of the second key go nowhere, also when the two keys have no sequence.
+        self.held_sequence = Some(HeldSequence {
+            code: event.code,
+            action: None,
+            other_pane: false,
+        });
         // Escape always cancels: no sequence has it as its second key.
         if event.code == KeyCode::Escape {
             return Ok(true);
@@ -2250,11 +2257,9 @@ impl Workspace {
         if let Some(action) = self.bindings.lookup_sequence_end(pending.first, event) {
             let window = self.window_of(pane);
             let events = self.events.len();
-            self.held_sequence = Some(HeldSequence {
-                code: event.code,
-                action,
-                other_pane: false,
-            });
+            if let Some(held) = &mut self.held_sequence {
+                held.action = Some(action);
+            }
             self.perform(action, pane)?;
             // An action that gives the keyboard to a text field of the frontend keeps the
             // pane: the release of the key can go to the field, so a later press of the key

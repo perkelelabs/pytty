@@ -247,8 +247,8 @@ While a sequence waits:
   sequence with Escape as its second key (`KeySequence::ends_with_escape`).
 - The second press runs the action of the sequence, or with no action ends the wait and
   does nothing. Its repeats run an action that repeats again (`Action::repeats`) and go
-  nowhere for other actions, until the release or the press of another key (not of a
-  modifier); the releases of the two keys go nowhere. When the action gives the keyboard
+  nowhere for other actions and with no action, until the release or the press of another
+  key (not of a modifier); the releases of the two keys go nowhere. When the action gives the keyboard
   to another pane (a new tab, a closed pane, a new window, or a window that the action
   brings to the front: `ActivateWindow` of last pane or next agent, the hotkey window), a
   new press of the same key is a repeat too: a frontend
