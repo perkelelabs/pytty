@@ -270,17 +270,55 @@ impl Workspace {
         })
     }
 
-    /// Move `tab` to the end of `space`, which is in the same window, and make it the
-    /// active tab there. The window shows the same space as before. A space left without
-    /// tabs closes. A tab of tmux does not move: it stays with the tabs of its client.
-    pub fn move_tab_to_space(&mut self, tab: TabId, space: SpaceId) -> bool {
-        let Some(window) = self.window_of_tab(tab) else {
-            return false;
+    /// Why `tab` cannot move to `space` (`None`: it can): the window of `space` cannot
+    /// have spaces, `tab` is a tab of tmux or is in `space` already, or one of the two is
+    /// gone ([`Unavailable::NotNow`]). The tab can be in another window.
+    pub fn move_tab_to_space_unavailable(&self, tab: TabId, space: SpaceId) -> Option<Unavailable> {
+        let (Some(source), Some(target)) = (self.window_of_tab(tab), self.window_of_space(space))
+        else {
+            return Some(Unavailable::NotNow);
         };
-        if self.spaces_unavailable(window).is_some() || self.is_tmux_tab(tab) {
+        if let Some(reason) = self.spaces_unavailable(target) {
+            return Some(reason);
+        }
+        if self.is_tmux_tab(tab) {
+            return Some(Unavailable::TmuxTab);
+        }
+        let here = self.window(source).and_then(|w| {
+            let at = w.layout.tab_index(tab)?;
+            Some(w.layout.spaces()[at.space].id())
+        });
+        (here == Some(space)).then_some(Unavailable::SameSpace)
+    }
+
+    /// Move `tab` to the end of `space` and make it the active tab there. The window of
+    /// `space` shows the same space as before. The tab can come from another window (a
+    /// drop on a row of the sidebar of this window). A space left without tabs closes, and
+    /// so does a window. A tab of tmux does not move: it stays with the tabs of its
+    /// client ([`Workspace::move_tab_to_space_unavailable`]).
+    pub fn move_tab_to_space(&mut self, tab: TabId, space: SpaceId) -> bool {
+        if self.move_tab_to_space_unavailable(tab, space).is_some() {
             return false;
         }
-        self.change_layout(window, |layout| {
+        let (Some(source), Some(target)) = (self.window_of_tab(tab), self.window_of_space(space))
+        else {
+            return false;
+        };
+        if source != target {
+            let Some(layout) = self.window(target).map(|w| &w.layout) else {
+                return false;
+            };
+            let Some(index) = layout.space_index(space) else {
+                return false;
+            };
+            let end = layout.spaces()[index].tabs().len();
+            let at = TabPlace {
+                space: index,
+                tab: end,
+            };
+            return self.transfer_tab(tab, source, Some((target, at))).is_some();
+        }
+        self.change_layout(target, |layout| {
             let from = layout.tab_index(tab).expect("the tab of the window");
             layout
                 .space_index(space)
@@ -774,6 +812,104 @@ mod tests {
         assert_eq!(space_panes(&ws, window), [[[c], [b], [a]]]);
         assert_eq!(ws.focused_pane(window), Some(a));
         assert!(!ws.can_undo_close(), "no space closed for Undo Close");
+    }
+
+    /// A tab that the user drops on a space row of another window.
+    #[test]
+    fn a_tab_of_another_window_moves_into_a_space() {
+        let mut ws = workspace();
+        let (window, [a, b, c]) = two_spaces(&mut ws);
+        let other = ws.open_window(None).unwrap();
+        let d = ws.focused_pane(other).unwrap();
+        assert!(ws.perform(Action::NewTab, d).unwrap());
+        let e = ws.focused_pane(other).unwrap();
+        ws.poll_events();
+        let second = ws.spaces(window).unwrap().spaces[1].id;
+        let tab = ws.tab_showing(e).unwrap();
+        assert_eq!(ws.move_tab_to_space_unavailable(tab, second), None);
+
+        assert!(ws.move_tab_to_space(tab, second));
+        assert_eq!(
+            space_panes(&ws, window),
+            [vec![vec![a], vec![b]], vec![vec![c], vec![e]]]
+        );
+        let all = ws.spaces(window).unwrap();
+        assert_eq!(all.active_space, 0, "the space on screen stays");
+        assert_eq!(all.spaces[1].active_tab, 1, "active in its new space");
+        assert_eq!(ws.focused_pane(window), Some(b));
+        assert_eq!(ws.window_of(e), Some(window));
+        assert_eq!(space_panes(&ws, other), [[[d]]]);
+        assert_eq!(ws.focused_pane(other), Some(d));
+        let events = ws.poll_events();
+        for changed in [window, other] {
+            assert!(
+                events.contains(&WorkspaceEvent::LayoutChanged(changed)),
+                "{events:?}"
+            );
+        }
+
+        // The last tab of the other window: the window closes.
+        let tab = ws.tab_showing(d).unwrap();
+        assert!(ws.move_tab_to_space(tab, second));
+        assert_eq!(
+            space_panes(&ws, window),
+            [vec![vec![a], vec![b]], vec![vec![c], vec![e], vec![d]]]
+        );
+        assert!(
+            ws.poll_events()
+                .contains(&WorkspaceEvent::WindowClosed(other))
+        );
+        assert!(!ws.windows().contains(&other));
+    }
+
+    /// The reasons that a drop of a tab on a space row and the tab context menu read.
+    #[test]
+    fn a_tab_cannot_move_to_its_own_space_or_to_the_hotkey_window() {
+        let mut ws = workspace();
+        let (window, [_, b, _]) = two_spaces(&mut ws);
+        let all = ws.spaces(window).unwrap();
+        let (first, second) = (all.spaces[0].id, all.spaces[1].id);
+        let tab = ws.tab_showing(b).unwrap();
+        assert_eq!(
+            ws.move_tab_to_space_unavailable(tab, first),
+            Some(Unavailable::SameSpace)
+        );
+        assert!(!ws.move_tab_to_space(tab, first));
+        assert_eq!(ws.move_tab_to_space_unavailable(tab, second), None);
+
+        let hotkey = ws.open_hotkey_window().unwrap();
+        let hotkey_space = ws.spaces(hotkey).unwrap().spaces[0].id;
+        assert_eq!(
+            ws.move_tab_to_space_unavailable(tab, hotkey_space),
+            Some(Unavailable::HotkeyWindow)
+        );
+        assert!(!ws.move_tab_to_space(tab, hotkey_space));
+        // A tab of the hotkey window can go into a space of another window, as it can go
+        // into the tabs of another window.
+        let quick = ws.focused_pane(hotkey).unwrap();
+        assert!(ws.perform(Action::NewTab, quick).unwrap());
+        let quick_tab = ws.tab_showing(ws.focused_pane(hotkey).unwrap()).unwrap();
+        assert_eq!(ws.move_tab_to_space_unavailable(quick_tab, second), None);
+
+        ws.set_shows_spaces(false);
+        assert_eq!(
+            ws.move_tab_to_space_unavailable(tab, second),
+            Some(Unavailable::NoSpaces)
+        );
+        assert!(!ws.move_tab_to_space(tab, second));
+        ws.set_shows_spaces(true);
+
+        // A tab or a space that is gone.
+        assert!(ws.perform(Action::CloseSpace, b).unwrap());
+        assert_eq!(
+            ws.move_tab_to_space_unavailable(tab, second),
+            Some(Unavailable::NotNow)
+        );
+        let tab = ws.spaces(window).unwrap().spaces[0].tabs[0].id;
+        assert_eq!(
+            ws.move_tab_to_space_unavailable(tab, first),
+            Some(Unavailable::NotNow)
+        );
     }
 
     #[test]
@@ -1301,6 +1437,13 @@ done
                 .perform(Action::MoveTabToSpace(2), tmux_pane)
                 .unwrap()
         );
+        let tab = tmux.ws.tab_showing(tmux_pane).unwrap();
+        let second = tmux.ws.spaces(window).unwrap().spaces[1].id;
+        assert_eq!(
+            tmux.ws.move_tab_to_space_unavailable(tab, second),
+            Some(Unavailable::TmuxTab)
+        );
+        assert!(!tmux.ws.move_tab_to_space(tab, second));
 
         assert!(tmux.ws.perform(Action::CloseSpace, tmux_pane).unwrap());
         // The client detaches. Its tabs close when tmux says so, and the space closes with

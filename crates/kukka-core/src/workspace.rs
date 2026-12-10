@@ -1866,9 +1866,6 @@ impl Workspace {
         if window.is_some_and(|w| self.window(w).is_none()) {
             return None;
         }
-        let touched: Vec<WindowId> = std::iter::once(source).chain(window).collect();
-        let focused_before = self.keyboard_focus(&touched);
-        let font_size = self.window(source)?.font_size;
         if window == Some(source) {
             let order = self.config.window.tab_order;
             return self
@@ -1880,15 +1877,36 @@ impl Workspace {
                 })
                 .then_some(source);
         }
+        let to = window.and_then(|w| {
+            let space = self.window(w)?.layout.active_space_index();
+            Some((w, TabPlace { space, tab: index }))
+        });
+        self.transfer_tab(tab, source, to)
+    }
+
+    /// Take `tab` out of its window `source` and insert it at `to`, a place in another
+    /// window, or into a new window when `None`. A source window left without tabs closes.
+    /// Emits `LayoutChanged` for both windows, plus `WindowOpened` / `WindowClosed` as
+    /// needed. Returns the destination window.
+    pub(super) fn transfer_tab(
+        &mut self,
+        tab: TabId,
+        source: WindowId,
+        to: Option<(WindowId, TabPlace)>,
+    ) -> Option<WindowId> {
+        let touched: Vec<WindowId> = std::iter::once(source).chain(to.map(|(w, _)| w)).collect();
+        let focused_before = self.keyboard_focus(&touched);
+        let font_size = self.window(source)?.font_size;
         let moved = {
             let layout = &mut self.window_mut(source)?.layout;
             let from = layout.tab_index(tab)?;
             layout.take_tab(from)?
         };
         let panes = moved.panes();
-        let destination = match window.and_then(|w| self.windows.iter().position(|x| x.id == w)) {
-            Some(i) => {
-                self.windows[i].layout.insert_tab(index, moved);
+        let to = to.and_then(|(w, at)| Some((self.windows.iter().position(|x| x.id == w)?, at)));
+        let destination = match to {
+            Some((i, at)) => {
+                self.windows[i].layout.insert_tab(at, moved);
                 self.windows[i].id
             }
             None => {

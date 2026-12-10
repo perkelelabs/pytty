@@ -712,6 +712,42 @@ fn a_file_with_spaces_restores_the_spaces() {
     assert_eq!(next.spaces(restored[0]).unwrap().active_space, 1);
 }
 
+/// A change of the order of the spaces and a tab that moved to another space come back
+/// after a restart.
+#[test]
+fn the_order_of_the_spaces_and_a_moved_tab_come_back() {
+    let mut h = Harness::new("spaces-order", "read x", |_| {});
+    h.ws.set_shows_spaces(true);
+    std::fs::create_dir_all(&h.dir).unwrap();
+    std::fs::write(h.dir.join("session.toml"), WITH_SPACES).unwrap();
+    let window = h.ws.restore_session(&h.dir).unwrap()[0];
+    let all = h.ws.spaces(window).unwrap();
+    let second = all.spaces[1].id;
+    assert!(h.ws.move_space_to(second, 0));
+    let one = all.spaces[0].tabs[0].id;
+    assert!(h.ws.move_tab_to_space(one, second));
+    assert_eq!(
+        space_titles(&h.ws, window),
+        [vec!["three", "one"], vec!["two"]]
+    );
+    h.ws.save_session(&h.dir, false).unwrap();
+
+    let (mut next, _) = workspace("read x", |_| {});
+    next.set_shows_spaces(true);
+    let window = next.restore_session(&h.dir).unwrap()[0];
+    assert_eq!(
+        space_titles(&next, window),
+        [vec!["three", "one"], vec!["two"]]
+    );
+    let all = next.spaces(window).unwrap();
+    assert_eq!(
+        all.active_space, 0,
+        "the space on screen moved to the start"
+    );
+    assert_eq!(all.spaces[0].active_tab, 1, "the moved tab is active there");
+    assert_eq!(all.spaces[1].custom_name.as_deref(), Some("kukka"));
+}
+
 /// The override of Toggle Sidebar comes back: a window with two spaces keeps its hidden
 /// sidebar.
 #[test]
