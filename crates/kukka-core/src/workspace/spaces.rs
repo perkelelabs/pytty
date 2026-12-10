@@ -102,22 +102,20 @@ impl Workspace {
     /// at the end of `space`, else of the space of `pane`. It becomes the active tab of
     /// its space, and the window shows the same space as before. `None` when `pane` or
     /// `space` is gone, and when `pane` shows tmux and no `space` is given: tmux then makes
-    /// the tab, and it comes later.
+    /// the tab, and it comes later. With a `space`, the tab is always a tab of kukka.
     pub fn new_tab(
         &mut self,
         pane: PaneId,
         space: Option<SpaceId>,
         spawn: &SpawnOptions,
     ) -> Result<Option<OpenedTab>> {
+        let named = space.is_some();
         let space = space.or_else(|| self.space_of(pane));
         let Some((space, window)) = space.and_then(|s| Some((s, self.window_of_space(s)?))) else {
             return Ok(None);
         };
         self.end_key_sequence();
-        if self.window_of(pane) == Some(window)
-            && self.space_of(pane) == Some(space)
-            && self.perform_tmux(crate::Action::NewTab, pane)
-        {
+        if !named && self.perform_tmux(crate::Action::NewTab, pane) {
             return Ok(None);
         }
         let Some((tab, pane)) = self.spawn_tab(window, pane, spawn)? else {
@@ -1197,6 +1195,32 @@ done
         assert_eq!(all.spaces[2].id, opened.space);
         assert!(!ws.is_tmux_tab(opened.tab));
         assert_eq!(all.spaces[0].tabs.len(), 2, "tmux got no new window");
+    }
+
+    /// `kukka new-tab --space` from a pane of tmux: the caller named a space of kukka, so
+    /// the answer has the tab. tmux makes the tab only when no space is given.
+    #[test]
+    fn a_new_tab_in_a_given_space_from_a_tmux_pane_is_a_tab_of_kukka() {
+        let TmuxInAHiddenSpace {
+            mut ws,
+            window,
+            tmux_pane,
+            ..
+        } = TmuxInAHiddenSpace::new();
+        let spawn = SpawnOptions {
+            command: Some(vec!["/bin/sh".into(), "-c".into(), "read x".into()]),
+            ..SpawnOptions::default()
+        };
+        let own = ws.space_of(tmux_pane).unwrap();
+        let opened = ws.new_tab(tmux_pane, Some(own), &spawn).unwrap();
+        let opened = opened.expect("a tab of kukka");
+        assert_eq!(opened.space, own);
+        assert!(!ws.is_tmux_tab(opened.tab));
+        let tabs = ws.spaces(window).unwrap().spaces[0].tabs.clone();
+        assert_eq!(tabs.len(), 3);
+        assert_eq!(tabs[2].id, opened.tab);
+
+        assert_eq!(ws.new_tab(tmux_pane, None, &spawn).unwrap(), None);
     }
 
     #[test]
