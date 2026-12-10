@@ -105,7 +105,10 @@ impl Workspace {
     /// Stop or start the recording of focus changes, for a mode that moves the focus
     /// through panes that the user only passes (navigation mode with a terminal area that
     /// follows the selection). The end of the pause records the pane that has the keyboard
-    /// focus then, so only the pane where the mode ends goes in.
+    /// focus then, so only the pane where the mode ends goes in. When the mode ends in
+    /// another window, give the first pane of the old window the focus again before the
+    /// end of the pause: the old window keeps the keyboard focus until the other window
+    /// comes to the front (navigation mode does this).
     pub fn set_focus_history_paused(&mut self, paused: bool) {
         self.focus_history.paused = paused;
         if !paused {

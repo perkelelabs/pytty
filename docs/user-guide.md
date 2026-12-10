@@ -586,7 +586,7 @@ A pane is an agent pane when one of these is true:
 
 - The name of the program that runs in it is in the list of agent programs. The default
   list is `claude`, `codex`, `agy`, `pi` and `opencode`. To add a name, edit **Agent
-  programs** in the settings window (in the group Agents, on the page Other on Linux), or
+  programs** in the settings window (in the group Sidebar, on the page Other on Linux), or
   `agent_programs` in `[sidebar]`.
 - A program in it reports its state (OSC 7501) or a status (OSC 21337), while the report
   stays: a report of work, of a question or of `idle` ends at the next prompt, a report of
@@ -931,6 +931,8 @@ The actions do this:
 - **Show Sidebar** shows or hides the list of the spaces of the window. Without it, the
   list shows when the window has two or more spaces. The choice stays with the window,
   also after a restart.
+- **Navigate Sidebar** lets you select a space or an agent pane with the keyboard (see
+  [Navigation mode](#navigation-mode)).
 
 The hotkey window has one space and no space actions. The program in its pane gets the
 keys of the space shortcuts.
@@ -939,6 +941,32 @@ Scripts have `kukka new-space`, `kukka rename-space`, `kukka new-tab --space` an
 `kukka focus --space`, and `kukka list` shows the spaces of each window (see
 [scripting.md](scripting.md)). On macOS and Windows, these commands tell "not available"
 until kukka shows spaces there.
+
+### Navigation mode
+
+Navigate Sidebar starts navigation mode: the sidebar shows, also in a window with one
+space, and its space on screen is selected. The keyboard focus stays in the terminal, but
+the program in the pane does not get your keys until the mode ends.
+
+- **Up** and **Down**, or **k** and **j**, move the selection.
+- **Tab** goes from the spaces to the agents list and back.
+- **Enter** goes to the selected space or agent pane, also in another window, and ends the
+  mode.
+- **1** through **9** go to the space with that number and end the mode.
+- **Escape** ends the mode and goes back to the pane where it started.
+
+Other keys do nothing while the mode is on. A click in a pane or on a row of the sidebar,
+a menu item and the command palette also end the mode, and the window stays as it is.
+
+By default the window changes only at Enter. With **Show the selection while navigating**
+in the settings window (`navigation_follows` in `[sidebar]`), the window shows each space
+or agent pane while the selection moves, and Escape shows the first pane again. An agent
+pane of another window shows only at Enter. Last Focused Pane does not go to the panes
+that the mode only passed.
+
+Navigate Sidebar has no default shortcut: give it one in the keyboard shortcut settings
+(Spaces section), or bind `navigate_sidebar` in `[keybindings]`. It is also in the View
+menu of the menu bar and in the command palette.
 
 ## Last focused pane
 

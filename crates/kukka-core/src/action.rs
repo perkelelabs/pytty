@@ -93,6 +93,8 @@ pub enum Action {
     MoveTabToSpace(u8),
     /// Show or hide the sidebar of the window, whatever the number of spaces.
     ToggleSidebar,
+    /// Navigation mode: the keyboard selects a space or an agent pane in the sidebar.
+    NavigateSidebar,
     Copy,
     /// Copy the last command and its output to the clipboard (OSC 133).
     CopyLastCommand,
@@ -221,6 +223,11 @@ impl Action {
         ("previous_space", Action::PreviousSpace, "Previous Space"),
         ("rename_space", Action::RenameSpace, "Rename Space"),
         ("toggle_sidebar", Action::ToggleSidebar, "Show Sidebar"),
+        (
+            "navigate_sidebar",
+            Action::NavigateSidebar,
+            "Navigate Sidebar",
+        ),
         ("copy", Action::Copy, "Copy"),
         (
             "copy_last_command",
@@ -413,6 +420,7 @@ impl Action {
         all.extend((1..=9).map(Action::SelectSpace));
         all.extend((1..=9).map(Action::MoveTabToSpace));
         all.push(Action::ToggleSidebar);
+        all.push(Action::NavigateSidebar);
         all.extend([
             Action::FocusPane(Left),
             Action::FocusPane(Right),
@@ -526,6 +534,7 @@ impl Action {
                 | Action::RenameSpace
                 | Action::MoveTabToSpace(_)
                 | Action::ToggleSidebar
+                | Action::NavigateSidebar
         )
     }
 

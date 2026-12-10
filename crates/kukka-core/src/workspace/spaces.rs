@@ -75,15 +75,16 @@ impl Workspace {
         }
     }
 
-    /// Whether `window` shows its sidebar: the override of `toggle_sidebar` when the user
-    /// set one, else when the window has two or more spaces. Never where the window cannot
-    /// have a second space (the hotkey window, a frontend that does not show spaces).
+    /// Whether `window` shows its sidebar: while navigation mode is on in the window
+    /// (`navigate_sidebar`), else the override of `toggle_sidebar` when the user set one,
+    /// else when the window has two or more spaces. Never where the window cannot have a
+    /// second space (the hotkey window, a frontend that does not show spaces).
     pub fn sidebar_shown(&self, window: WindowId) -> bool {
         let Some(w) = self.window(window) else {
             return false;
         };
         self.spaces_unavailable(window).is_none()
-            && w.sidebar.unwrap_or(w.layout.spaces().len() > 1)
+            && (self.navigating(window) || w.sidebar.unwrap_or(w.layout.spaces().len() > 1))
     }
 
     /// The window that has `space`.
@@ -452,7 +453,7 @@ mod tests {
         let a = ws.focused_pane(window).unwrap();
         ws.poll_events();
         let actions = space_actions();
-        assert_eq!(actions.len(), 26);
+        assert_eq!(actions.len(), 27);
         for action in actions {
             assert_eq!(
                 unavailable(&ws, action, a),
@@ -473,8 +474,8 @@ mod tests {
 
         // The frontend shows spaces: the actions that need one space are available.
         ws.set_shows_spaces(true);
-        // The search for "space" does not find Show Sidebar.
-        assert_eq!(listed_space_actions(&ws), [26, 26, 26, 25]);
+        // The search for "space" does not find Show Sidebar and Navigate Sidebar.
+        assert_eq!(listed_space_actions(&ws), [27, 27, 27, 25]);
         assert_eq!(unavailable(&ws, Action::NewSpace, a), None);
         assert_eq!(unavailable(&ws, Action::RenameSpace, a), None);
         assert_eq!(unavailable(&ws, Action::CloseSpace, a), None);

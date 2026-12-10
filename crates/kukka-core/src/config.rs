@@ -667,7 +667,7 @@ choice! {
 }
 
 section! {
-    /// `[sidebar]`: the agents list, which shows the agent panes.
+    /// `[sidebar]`: the sidebar of a window, with the spaces list and the agents list, which shows the agent panes.
     pub struct SidebarConfig {
         /// The agent panes of `all` windows, or of the `window` only. Next Agent and Previous Agent follow it.
         agents_scope: AgentsScope = AgentsScope::All, "Agents of";
@@ -675,6 +675,8 @@ section! {
         agents_sort: AgentsSort = AgentsSort::Spaces, "Order of agents";
         /// Foreground program names that make a pane an agent pane. A pane whose program reports its state (OSC 7501) or a status (OSC 21337) is an agent pane also without its name here. Names match exactly (on Windows, case and a final `.exe` are optional). Linux keeps only the first 15 characters of a program name, so a longer name never matches there. Empty: only the reports make agent panes.
         agent_programs: Vec<String> = default_agent_programs(), "Agent programs";
+        /// In navigation mode (`navigate_sidebar`), show each space and agent pane while the selection moves; Esc goes back to the pane where the mode started. Off: the window changes only at Enter. An agent pane of another window shows only at Enter.
+        navigation_follows: bool = false, "Show the selection while navigating";
     }
 }
 
@@ -1105,7 +1107,7 @@ impl Config {
         );
         images.collect_options(&defaults.images, section("images", "Images"), &mut out);
         keys.collect_options(&defaults.keys, section("keys", "Keys"), &mut out);
-        sidebar.collect_options(&defaults.sidebar, section("sidebar", "Agents"), &mut out);
+        sidebar.collect_options(&defaults.sidebar, section("sidebar", "Sidebar"), &mut out);
         out
     }
 

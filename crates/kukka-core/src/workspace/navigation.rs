@@ -1,0 +1,753 @@
+//! Navigation mode: the keyboard moves a selection through the sidebar of a window, the
+//! spaces list and the agents list (ADR 0032). The mode is in the core, as copy mode is: the
+//! core keeps the selection and gets the keys of the mode in [`Workspace::key`] before the
+//! program does. The keyboard focus stays in the terminal, so the sidebar of the frontend
+//! never gets it. The frontend draws the selection ([`Workspace::sidebar_navigation`]) and
+//! tells it to the screen reader.
+//!
+//! Keys: Up and Down or `k` and `j` move the selection in its list, Tab goes to the other
+//! list, Enter goes to the selected space or agent pane, 1 to 9 go to that space, and Esc
+//! goes back to the pane where the mode started. The three keys that go somewhere end the
+//! mode. Other keys do nothing while the mode is on.
+//!
+//! With `[sidebar] navigation_follows` the window shows each space or agent pane while the
+//! selection moves. The focus history does not record the panes that the mode only passes:
+//! it is paused until the mode ends ([`Workspace::set_focus_history_paused`]). An agent
+//! pane of another window does not show until Enter, because the mode does not bring a
+//! window to the front for a row that the user only passes.
+
+use kukka_vt::{KeyAction, KeyCode, KeyEvent, Mods};
+
+use super::{Workspace, WorkspaceEvent};
+use crate::action::is_modifier;
+use crate::layout::{PaneId, SpaceId, WindowId};
+
+/// A row of the sidebar that navigation mode can select.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SidebarItem {
+    /// A row of the spaces list.
+    Space(SpaceId),
+    /// A row of the agents list ([`Workspace::agent_panes`]).
+    AgentPane(PaneId),
+}
+
+/// The selection of navigation mode in a window ([`Workspace::sidebar_navigation`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SidebarNavigation {
+    pub item: SidebarItem,
+    /// The index of the selected row in its list: in the spaces of [`Workspace::spaces`], or
+    /// in the rows of [`Workspace::agent_panes`].
+    pub row: usize,
+}
+
+/// Navigation mode while it is on.
+pub(super) struct Navigation {
+    window: WindowId,
+    /// What the user selected. When it is gone (a closed space, a pane that left the agents
+    /// list), the selection is the space on screen, or the first agent row.
+    item: SidebarItem,
+    /// The space and the pane on screen when the mode started: Esc shows them again.
+    start_space: SpaceId,
+    start_pane: PaneId,
+    /// `[sidebar] navigation_follows` when the mode started.
+    follows: bool,
+}
+
+/// What a key does in navigation mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ModeKey {
+    Up,
+    Down,
+    /// Go to the other list.
+    OtherList,
+    Enter,
+    Escape,
+    /// Go to the space with this number (1 to 9).
+    Space(u8),
+    /// A key that is not a key of the mode.
+    Other,
+}
+
+impl ModeKey {
+    fn of(event: &KeyEvent) -> Self {
+        let held = event.mods & (Mods::CTRL | Mods::ALT | Mods::SUPER);
+        match event.code {
+            KeyCode::ArrowUp if held.is_empty() => return Self::Up,
+            KeyCode::ArrowDown if held.is_empty() => return Self::Down,
+            KeyCode::Tab if held.is_empty() => return Self::OtherList,
+            KeyCode::Enter | KeyCode::NumpadEnter if held.is_empty() => return Self::Enter,
+            KeyCode::Escape if held.is_empty() => return Self::Escape,
+            // Ctrl+[ is Esc in a terminal.
+            KeyCode::BracketLeft if held == Mods::CTRL => return Self::Escape,
+            _ => {}
+        }
+        if !held.is_empty() {
+            return Self::Other;
+        }
+        // The character of the layout: `k` on each keyboard where the key types `k`.
+        let typed = event.text.as_deref().and_then(|text| {
+            let mut chars = text.chars();
+            chars.next().filter(|_| chars.next().is_none())
+        });
+        let unshifted = event
+            .unshifted
+            .filter(|_| !event.mods.contains(Mods::SHIFT));
+        match typed.or(unshifted) {
+            Some('k') => Self::Up,
+            Some('j') => Self::Down,
+            Some(digit @ '1'..='9') => Self::Space(digit as u8 - b'0'),
+            _ => Self::Other,
+        }
+    }
+}
+
+impl Workspace {
+    /// The selection of navigation mode in `window`, while the mode is on there. Read it
+    /// again at [`WorkspaceEvent::SidebarNavigation`]. The sidebar of the window shows while
+    /// the mode is on ([`Workspace::sidebar_shown`]).
+    pub fn sidebar_navigation(&self, window: WindowId) -> Option<SidebarNavigation> {
+        let navigation = self.navigation.as_ref().filter(|n| n.window == window)?;
+        let (item, row) = self.resolve_selection(navigation.window, navigation.item)?;
+        Some(SidebarNavigation { item, row })
+    }
+
+    /// End navigation mode where the window is now, if the mode is on: the space or the
+    /// pane on screen stays. A frontend calls it at a click on a row of the sidebar, before
+    /// it shows the row. The core ends the mode itself at a mouse press in a pane, at an
+    /// action from a menu, the palette or a script, at a key in another window, and when the
+    /// window loses the keyboard focus or closes.
+    pub fn end_sidebar_navigation(&mut self) {
+        let Some(navigation) = self.navigation.take() else {
+            return;
+        };
+        if navigation.follows {
+            self.set_focus_history_paused(false);
+        }
+        self.push(WorkspaceEvent::SidebarNavigation(navigation.window));
+    }
+
+    /// `navigate_sidebar` on `pane`: start navigation mode in the window of `pane`, with the
+    /// space on screen selected. In a window where the mode is on, it ends the mode as Esc
+    /// does.
+    pub(super) fn navigate_sidebar(&mut self, pane: PaneId) -> bool {
+        let Some(window) = self.window_of(pane) else {
+            return false;
+        };
+        if self.navigation.as_ref().is_some_and(|n| n.window == window) {
+            self.cancel_navigation();
+            return true;
+        }
+        self.end_sidebar_navigation();
+        let Some(start_pane) = self.focused_pane(window) else {
+            return false;
+        };
+        let Some(start_space) = self.space_on_screen(window) else {
+            return false;
+        };
+        let follows = self.config.sidebar.navigation_follows;
+        if follows {
+            self.set_focus_history_paused(true);
+        }
+        self.navigation = Some(Navigation {
+            window,
+            item: SidebarItem::Space(start_space),
+            start_space,
+            start_pane,
+            follows,
+        });
+        self.push(WorkspaceEvent::SidebarNavigation(window));
+        true
+    }
+
+    /// Whether navigation mode is on in `window`.
+    pub(super) fn navigating(&self, window: WindowId) -> bool {
+        self.navigation.as_ref().is_some_and(|n| n.window == window)
+    }
+
+    /// Whether navigation mode is on in a window: then each key press goes to the core
+    /// before an input method ([`Workspace::key_is_bound`]).
+    pub(super) fn navigation_on(&self) -> bool {
+        self.navigation.is_some()
+    }
+
+    /// `window` closed: the mode of that window ends with it.
+    pub(super) fn navigation_window_closed(&mut self, window: WindowId) {
+        if self.navigating(window) {
+            self.end_sidebar_navigation();
+        }
+    }
+
+    /// The keys of navigation mode, before shortcuts, key sequences and the program. A key
+    /// in another window ends the mode and goes on as usual. Returns whether the key was
+    /// used here.
+    pub(super) fn navigation_key(&mut self, pane: PaneId, event: &KeyEvent) -> bool {
+        let Some(window) = self.navigation.as_ref().map(|n| n.window) else {
+            return false;
+        };
+        if self.window_of(pane) != Some(window) {
+            self.end_sidebar_navigation();
+            return false;
+        }
+        // The release of a key that was down before the mode started goes to the program,
+        // which got its press. `key` swallows the releases of the keys that the mode took.
+        if event.action == KeyAction::Release {
+            return false;
+        }
+        if event.action == KeyAction::Press {
+            self.consumed_keys.insert(event.code);
+        }
+        if is_modifier(event.code) {
+            return true;
+        }
+        let key = ModeKey::of(event);
+        // A held arrow moves on; a held Enter must not go to the next thing.
+        if event.action == KeyAction::Repeat && !matches!(key, ModeKey::Up | ModeKey::Down) {
+            return true;
+        }
+        match key {
+            ModeKey::Up => self.move_selection(window, false),
+            ModeKey::Down => self.move_selection(window, true),
+            ModeKey::OtherList => self.other_list(window),
+            ModeKey::Enter => self.go_to_selection(),
+            ModeKey::Escape => self.cancel_navigation(),
+            ModeKey::Space(number) => self.go_to_space_number(window, number),
+            ModeKey::Other => {}
+        }
+        true
+    }
+
+    /// The space of `window` on screen.
+    fn space_on_screen(&self, window: WindowId) -> Option<SpaceId> {
+        let layout = &self.window(window)?.layout;
+        Some(layout.spaces()[layout.active_space_index()].id())
+    }
+
+    /// The spaces of `window` and the panes of its agents list, in the order of the rows.
+    fn sidebar_rows(&self, window: WindowId) -> (Vec<SpaceId>, Vec<PaneId>) {
+        let spaces = self.window(window).map_or_else(Vec::new, |w| {
+            w.layout.spaces().iter().map(|space| space.id()).collect()
+        });
+        let agents = self
+            .agent_panes(window)
+            .iter()
+            .map(|row| row.pane)
+            .collect();
+        (spaces, agents)
+    }
+
+    /// The selected item and its row. A space that is gone gives the space on screen; a
+    /// pane that left the agents list gives the first agent row, or the space on screen
+    /// when the list is empty.
+    fn resolve_selection(
+        &self,
+        window: WindowId,
+        item: SidebarItem,
+    ) -> Option<(SidebarItem, usize)> {
+        let (spaces, agents) = self.sidebar_rows(window);
+        let on_screen = || {
+            let space = self.space_on_screen(window)?;
+            let row = spaces.iter().position(|&s| s == space)?;
+            Some((SidebarItem::Space(space), row))
+        };
+        match item {
+            SidebarItem::Space(space) => match spaces.iter().position(|&s| s == space) {
+                Some(row) => Some((item, row)),
+                None => on_screen(),
+            },
+            SidebarItem::AgentPane(pane) => match agents.iter().position(|&p| p == pane) {
+                Some(row) => Some((item, row)),
+                None => match agents.first() {
+                    Some(&first) => Some((SidebarItem::AgentPane(first), 0)),
+                    None => on_screen(),
+                },
+            },
+        }
+    }
+
+    /// Select `item`: the frontend draws it, and with `navigation_follows` the window shows
+    /// it.
+    fn select_item(&mut self, window: WindowId, item: SidebarItem) {
+        let Some(navigation) = self.navigation.as_mut() else {
+            return;
+        };
+        navigation.item = item;
+        if navigation.follows {
+            self.show_item(window, item);
+        }
+        self.push(WorkspaceEvent::SidebarNavigation(window));
+    }
+
+    /// Show `item` in `window`: its space, or the space and the tab of its pane with the
+    /// focus in the pane. A pane of another window does not show.
+    fn show_item(&mut self, window: WindowId, item: SidebarItem) {
+        match item {
+            SidebarItem::Space(space) => {
+                self.select_space(space);
+            }
+            SidebarItem::AgentPane(pane) if self.window_of(pane) == Some(window) => {
+                self.focus_pane(pane);
+            }
+            SidebarItem::AgentPane(_) => {}
+        }
+    }
+
+    /// Up or Down in the list of the selection. It stops at the ends of the list.
+    fn move_selection(&mut self, window: WindowId, down: bool) {
+        let Some(item) = self.navigation.as_ref().map(|n| n.item) else {
+            return;
+        };
+        let Some((item, row)) = self.resolve_selection(window, item) else {
+            return;
+        };
+        let (spaces, agents) = self.sidebar_rows(window);
+        let next = if down {
+            row + 1
+        } else {
+            let Some(row) = row.checked_sub(1) else {
+                return;
+            };
+            row
+        };
+        let next = match item {
+            SidebarItem::Space(_) => spaces.get(next).copied().map(SidebarItem::Space),
+            SidebarItem::AgentPane(_) => agents.get(next).copied().map(SidebarItem::AgentPane),
+        };
+        if let Some(next) = next {
+            self.select_item(window, next);
+        }
+    }
+
+    /// Tab: from the spaces list to the first row of the agents list, and from the agents
+    /// list to the space on screen. Nothing when the agents list is empty.
+    fn other_list(&mut self, window: WindowId) {
+        let Some(item) = self.navigation.as_ref().map(|n| n.item) else {
+            return;
+        };
+        let Some((item, _)) = self.resolve_selection(window, item) else {
+            return;
+        };
+        let next = match item {
+            SidebarItem::Space(_) => {
+                let (_, agents) = self.sidebar_rows(window);
+                agents.first().copied().map(SidebarItem::AgentPane)
+            }
+            SidebarItem::AgentPane(_) => {
+                // With `navigation_follows` the space on screen is that of the agent pane.
+                let navigation = self.navigation.as_ref().expect("the mode is on");
+                let space = if navigation.follows {
+                    self.space_on_screen(window)
+                } else {
+                    Some(navigation.start_space)
+                };
+                space.map(SidebarItem::Space)
+            }
+        };
+        if let Some(next) = next {
+            self.select_item(window, next);
+        }
+    }
+
+    /// Enter: end the mode and go to the selection. A pane of another window gets the focus
+    /// as with `kukka focus --pane`: its window comes to the front.
+    fn go_to_selection(&mut self) {
+        let Some(navigation) = self.navigation.as_ref() else {
+            return;
+        };
+        let window = navigation.window;
+        let Some((item, _)) = self.resolve_selection(window, navigation.item) else {
+            self.end_sidebar_navigation();
+            return;
+        };
+        match item {
+            SidebarItem::AgentPane(pane) if self.window_of(pane) != Some(window) => {
+                // The window of the mode keeps the focus until the other window comes to the
+                // front. So it shows its first pane again before the history records it.
+                self.restore_start();
+                self.end_sidebar_navigation();
+                self.activate_pane(pane);
+            }
+            item => {
+                self.show_item(window, item);
+                self.end_sidebar_navigation();
+            }
+        }
+    }
+
+    /// 1 to 9: end the mode and show the space with this number, if the window has it.
+    fn go_to_space_number(&mut self, window: WindowId, number: u8) {
+        let (spaces, _) = self.sidebar_rows(window);
+        let Some(&space) = spaces.get(usize::from(number) - 1) else {
+            return;
+        };
+        if let Some(navigation) = self.navigation.as_mut() {
+            navigation.item = SidebarItem::Space(space);
+        }
+        self.go_to_selection();
+    }
+
+    /// Esc: end the mode, and show the space and the pane where it started again.
+    fn cancel_navigation(&mut self) {
+        self.restore_start();
+        self.end_sidebar_navigation();
+    }
+
+    /// With `navigation_follows`, show the space and give the focus to the pane where the
+    /// mode started, as far as they are still open.
+    fn restore_start(&mut self) {
+        let Some(navigation) = self.navigation.as_ref().filter(|n| n.follows) else {
+            return;
+        };
+        let (window, space, pane) = (
+            navigation.window,
+            navigation.start_space,
+            navigation.start_pane,
+        );
+        self.select_space(space);
+        if self.window_of(pane) == Some(window) {
+            self.focus_pane(pane);
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::sync::Arc;
+
+    use kukka_vt::{KeyAction, KeyCode, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent};
+
+    use super::{SidebarItem, SidebarNavigation};
+    use crate::action::Action;
+    use crate::config::Config;
+    use crate::layout::{PaneId, SpaceId, WindowId};
+    use crate::workspace::{Notifier, Unavailable, Workspace, WorkspaceEvent};
+
+    fn workspace(follows: bool) -> Workspace {
+        let notifier: Notifier = Arc::new(|_| {});
+        let mut config = Config::default();
+        config.window.confirm_close = false;
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+        config.sidebar.navigation_follows = follows;
+        let (mut ws, warnings) = Workspace::new(config, notifier);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        ws.set_shows_spaces(true);
+        ws
+    }
+
+    /// A window with three spaces of one pane each. The first space shows, and the focus
+    /// history is, oldest first, the panes of spaces 3, 2 and 1.
+    fn three_spaces(ws: &mut Workspace) -> (WindowId, [SpaceId; 3], [PaneId; 3]) {
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::NewSpace, first).unwrap());
+        let second = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::NewSpace, second).unwrap());
+        let third = ws.focused_pane(window).unwrap();
+        let spaces = ws.spaces(window).unwrap().spaces;
+        let spaces = [spaces[0].id, spaces[1].id, spaces[2].id];
+        assert!(ws.select_space(spaces[1]));
+        assert!(ws.select_space(spaces[0]));
+        ws.poll_events();
+        (window, spaces, [first, second, third])
+    }
+
+    fn press(code: KeyCode, text: &str) -> KeyEvent {
+        KeyEvent::text(code, Mods::empty(), text)
+    }
+
+    fn key(ws: &mut Workspace, pane: PaneId, code: KeyCode) -> bool {
+        let text = match code {
+            KeyCode::KeyJ => "j",
+            KeyCode::KeyK => "k",
+            KeyCode::KeyX => "x",
+            KeyCode::Digit1 => "1",
+            KeyCode::Digit2 => "2",
+            KeyCode::Digit3 => "3",
+            KeyCode::Digit9 => "9",
+            _ => "",
+        };
+        let event = if text.is_empty() {
+            KeyEvent::press(code, Mods::empty())
+        } else {
+            press(code, text)
+        };
+        ws.key(pane, &event).unwrap()
+    }
+
+    fn selected(ws: &Workspace, window: WindowId) -> Option<SidebarNavigation> {
+        ws.sidebar_navigation(window)
+    }
+
+    fn active_space(ws: &Workspace, window: WindowId) -> usize {
+        ws.spaces(window).unwrap().active_space
+    }
+
+    #[test]
+    fn the_mode_selects_the_space_on_screen_and_shows_the_sidebar() {
+        let mut ws = workspace(false);
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        let space = ws.spaces(window).unwrap().spaces[0].id;
+        ws.poll_events();
+        assert!(!ws.sidebar_shown(window), "one space: no sidebar");
+
+        assert!(ws.perform(Action::NavigateSidebar, pane).unwrap());
+        assert!(ws.sidebar_shown(window));
+        assert!(ws.action_info(Action::NavigateSidebar, pane).checked);
+        let expected = SidebarNavigation {
+            item: SidebarItem::Space(space),
+            row: 0,
+        };
+        assert_eq!(selected(&ws, window), Some(expected));
+        assert!(
+            ws.poll_events()
+                .contains(&WorkspaceEvent::SidebarNavigation(window))
+        );
+
+        assert!(key(&mut ws, pane, KeyCode::Escape));
+        assert_eq!(selected(&ws, window), None);
+        assert!(!ws.sidebar_shown(window), "the sidebar hides again");
+        assert!(
+            ws.poll_events()
+                .contains(&WorkspaceEvent::SidebarNavigation(window))
+        );
+    }
+
+    #[test]
+    fn up_down_k_and_j_move_the_selection_and_stop_at_the_ends() {
+        let mut ws = workspace(false);
+        let (window, spaces, [pane, ..]) = three_spaces(&mut ws);
+        assert!(ws.perform(Action::NavigateSidebar, pane).unwrap());
+        let row = |ws: &Workspace| selected(ws, window).map(|s| s.row);
+
+        assert!(key(&mut ws, pane, KeyCode::ArrowDown));
+        assert_eq!(row(&ws), Some(1));
+        assert!(key(&mut ws, pane, KeyCode::KeyJ));
+        assert_eq!(
+            selected(&ws, window).map(|s| s.item),
+            Some(SidebarItem::Space(spaces[2]))
+        );
+        assert!(key(&mut ws, pane, KeyCode::KeyJ));
+        assert_eq!(row(&ws), Some(2), "the last row stays");
+        assert!(key(&mut ws, pane, KeyCode::KeyK));
+        assert_eq!(row(&ws), Some(1));
+        assert!(key(&mut ws, pane, KeyCode::ArrowUp));
+        assert!(key(&mut ws, pane, KeyCode::ArrowUp));
+        assert_eq!(row(&ws), Some(0), "the first row stays");
+        // A held arrow moves on.
+        let held = KeyEvent {
+            action: KeyAction::Repeat,
+            ..KeyEvent::press(KeyCode::ArrowDown, Mods::empty())
+        };
+        assert!(ws.key(pane, &held).unwrap());
+        assert_eq!(row(&ws), Some(1));
+        assert_eq!(active_space(&ws, window), 0, "the window waits for Enter");
+    }
+
+    #[test]
+    fn other_keys_do_nothing_while_the_mode_is_on() {
+        let mut ws = workspace(false);
+        let (window, _, [pane, ..]) = three_spaces(&mut ws);
+        assert!(ws.perform(Action::NavigateSidebar, pane).unwrap());
+        assert!(ws.key_is_bound(&press(KeyCode::KeyX, "x")));
+
+        assert!(
+            key(&mut ws, pane, KeyCode::KeyX),
+            "the program does not get it"
+        );
+        let release = KeyEvent {
+            action: KeyAction::Release,
+            ..press(KeyCode::KeyX, "x")
+        };
+        assert!(ws.key(pane, &release).unwrap(), "nor its release");
+        let ctrl_j = KeyEvent::text(KeyCode::KeyJ, Mods::CTRL, "j");
+        assert!(ws.key(pane, &ctrl_j).unwrap());
+        assert_eq!(selected(&ws, window).map(|s| s.row), Some(0));
+        assert!(ws.action_info(Action::NavigateSidebar, pane).checked);
+    }
+
+    #[test]
+    fn tab_does_nothing_while_the_agents_list_is_empty() {
+        let mut ws = workspace(false);
+        let (window, spaces, [pane, ..]) = three_spaces(&mut ws);
+        assert!(ws.perform(Action::NavigateSidebar, pane).unwrap());
+
+        assert!(key(&mut ws, pane, KeyCode::Tab));
+        assert_eq!(
+            selected(&ws, window).map(|s| s.item),
+            Some(SidebarItem::Space(spaces[0]))
+        );
+    }
+
+    #[test]
+    fn enter_shows_the_selected_space_and_ends_the_mode() {
+        let mut ws = workspace(false);
+        let (window, _, [first, second, _]) = three_spaces(&mut ws);
+        assert!(ws.perform(Action::NavigateSidebar, first).unwrap());
+        assert!(key(&mut ws, first, KeyCode::KeyJ));
+
+        assert!(key(&mut ws, first, KeyCode::Enter));
+        assert_eq!(selected(&ws, window), None);
+        assert_eq!(active_space(&ws, window), 1);
+        assert_eq!(ws.focused_pane(window), Some(second));
+        assert_eq!(ws.last_pane(second), Some(first));
+        // The release of Enter does not go to the program of the new pane.
+        let release = KeyEvent {
+            action: KeyAction::Release,
+            ..KeyEvent::press(KeyCode::Enter, Mods::empty())
+        };
+        assert!(ws.key(second, &release).unwrap());
+    }
+
+    #[test]
+    fn a_digit_goes_to_the_space_with_that_number() {
+        let mut ws = workspace(false);
+        let (window, _, [first, ..]) = three_spaces(&mut ws);
+        assert!(ws.perform(Action::NavigateSidebar, first).unwrap());
+
+        assert!(key(&mut ws, first, KeyCode::Digit9));
+        assert!(
+            selected(&ws, window).is_some(),
+            "no space 9: the mode stays"
+        );
+        assert!(key(&mut ws, first, KeyCode::Digit3));
+        assert_eq!(selected(&ws, window), None);
+        assert_eq!(active_space(&ws, window), 2);
+    }
+
+    #[test]
+    fn with_follow_the_window_shows_the_selection_and_esc_goes_back() {
+        let mut ws = workspace(true);
+        let (window, _, [first, second, third]) = three_spaces(&mut ws);
+        assert!(ws.perform(Action::NavigateSidebar, first).unwrap());
+
+        assert!(key(&mut ws, first, KeyCode::KeyJ));
+        assert_eq!(active_space(&ws, window), 1);
+        assert_eq!(ws.focused_pane(window), Some(second));
+        // The frontend gives the keyboard focus to the pane on screen.
+        assert!(key(&mut ws, second, KeyCode::KeyJ));
+        assert_eq!(ws.focused_pane(window), Some(third));
+
+        assert!(key(&mut ws, third, KeyCode::Escape));
+        assert_eq!(selected(&ws, window), None);
+        assert_eq!(active_space(&ws, window), 0);
+        assert_eq!(ws.focused_pane(window), Some(first));
+        // The history is as before the mode: not the panes that the mode passed.
+        assert_eq!(ws.last_pane(first), Some(second));
+    }
+
+    #[test]
+    fn with_follow_the_history_records_only_the_pane_where_the_mode_ends() {
+        let mut ws = workspace(true);
+        let (window, _, [first, second, third]) = three_spaces(&mut ws);
+        assert!(ws.perform(Action::NavigateSidebar, first).unwrap());
+        assert!(key(&mut ws, first, KeyCode::KeyJ));
+        assert!(key(&mut ws, second, KeyCode::KeyJ));
+        assert!(key(&mut ws, third, KeyCode::KeyK));
+
+        assert!(key(&mut ws, second, KeyCode::Enter));
+        assert_eq!(selected(&ws, window), None);
+        assert_eq!(ws.focused_pane(window), Some(second));
+        assert_eq!(ws.last_pane(second), Some(first), "not {third:?}");
+    }
+
+    #[test]
+    fn the_action_again_ends_the_mode_as_esc_does() {
+        let mut ws = workspace(true);
+        let (window, _, [first, second, _]) = three_spaces(&mut ws);
+        assert!(ws.perform(Action::NavigateSidebar, first).unwrap());
+        assert!(key(&mut ws, first, KeyCode::KeyJ));
+
+        assert!(ws.perform(Action::NavigateSidebar, second).unwrap());
+        assert_eq!(selected(&ws, window), None);
+        assert_eq!(ws.focused_pane(window), Some(first));
+        assert!(!ws.action_info(Action::NavigateSidebar, first).checked);
+    }
+
+    #[test]
+    fn the_mode_ends_where_the_window_is_at_a_click_an_action_or_a_focus_loss() {
+        let mut ws = workspace(true);
+        let (window, _, [first, second, _]) = three_spaces(&mut ws);
+        let start = |ws: &mut Workspace| {
+            assert!(ws.focus_pane(first));
+            assert!(ws.perform(Action::NavigateSidebar, first).unwrap());
+            assert!(ws.key(first, &press(KeyCode::KeyJ, "j")).unwrap());
+            assert_eq!(ws.focused_pane(window), Some(second));
+        };
+
+        start(&mut ws);
+        let click = MouseEvent {
+            action: MouseAction::Press,
+            button: Some(MouseButton::Left),
+            mods: Mods::empty(),
+            x: 1.0,
+            y: 1.0,
+        };
+        ws.mouse(second, &click).unwrap();
+        assert_eq!(selected(&ws, window), None);
+        assert_eq!(ws.focused_pane(window), Some(second), "no return");
+
+        start(&mut ws);
+        assert!(ws.perform(Action::Copy, second).is_ok());
+        assert_eq!(selected(&ws, window), None);
+
+        start(&mut ws);
+        ws.set_window_focused(window, false);
+        assert_eq!(selected(&ws, window), None);
+        ws.set_window_focused(window, true);
+
+        start(&mut ws);
+        ws.end_sidebar_navigation();
+        assert_eq!(selected(&ws, window), None);
+        // The history records again.
+        assert!(ws.focus_pane(first));
+        assert_eq!(ws.last_pane(first), Some(second));
+    }
+
+    #[test]
+    fn a_key_in_another_window_ends_the_mode_and_goes_on() {
+        let mut ws = workspace(false);
+        let (window, _, [first, ..]) = three_spaces(&mut ws);
+        let other = ws.open_window(None).unwrap();
+        let there = ws.focused_pane(other).unwrap();
+        assert!(ws.perform(Action::NavigateSidebar, first).unwrap());
+
+        // The program of the other window gets the key.
+        let _ = key(&mut ws, there, KeyCode::KeyJ);
+        assert_eq!(selected(&ws, window), None);
+    }
+
+    #[test]
+    fn the_mode_ends_with_its_window() {
+        let mut ws = workspace(true);
+        let (window, _, [first, ..]) = three_spaces(&mut ws);
+        let other = ws.open_window(None).unwrap();
+        let there = ws.focused_pane(other).unwrap();
+        ws.set_window_focused(window, true);
+        assert!(ws.perform(Action::NavigateSidebar, first).unwrap());
+
+        ws.close_window(window);
+        assert!(!ws.key_is_bound(&press(KeyCode::KeyX, "x")));
+        // The history records again.
+        assert!(ws.perform(Action::NewTab, there).unwrap());
+        let new = ws.focused_pane(other).unwrap();
+        assert_eq!(ws.last_pane(new), Some(there));
+    }
+
+    #[test]
+    fn the_mode_needs_a_window_that_can_have_spaces() {
+        let mut ws = workspace(false);
+        let hotkey = ws.open_hotkey_window().unwrap();
+        let quick = ws.focused_pane(hotkey).unwrap();
+        let info = ws.action_info(Action::NavigateSidebar, quick);
+        assert_eq!(info.unavailable, Some(Unavailable::HotkeyWindow));
+        assert!(!ws.perform(Action::NavigateSidebar, quick).unwrap());
+
+        ws.set_shows_spaces(false);
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        let info = ws.action_info(Action::NavigateSidebar, pane);
+        assert_eq!(info.unavailable, Some(Unavailable::NoSpaces));
+        assert!(!ws.perform(Action::NavigateSidebar, pane).unwrap());
+        assert_eq!(selected(&ws, window), None);
+    }
+}

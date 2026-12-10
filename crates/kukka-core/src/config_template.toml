@@ -153,6 +153,7 @@
 # agents_scope = "all"        # agent panes of all windows, or of this window only
 # agents_sort = "spaces"      # spaces (windows and tabs), priority (needs you first)
 # agent_programs = ["claude", "codex", "agy", "pi", "opencode"]  # foreground program names
+# navigation_follows = false  # navigation mode shows the selected space or pane at once
 
 [startup]
 # run = []                    # e.g. ["my-session-tool", "restore"], after the initial windows open

@@ -1,0 +1,171 @@
+//! Navigation mode with the agents list: Tab goes to the agents list and back, Enter goes to
+//! an agent pane, also in another window. The agent panes report a state (OSC 7501), so sh
+//! only: cmd.exe cannot print the sequence.
+#![cfg(unix)]
+
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use kukka_core::{
+    Action, Config, KeyCode, KeyEvent, Mods, Notify, PaneId, SidebarItem, SpawnOptions, WindowId,
+    Workspace, WorkspaceEvent,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+struct Harness {
+    ws: Workspace,
+    woken: mpsc::Receiver<()>,
+}
+
+impl Harness {
+    fn new(follows: bool) -> Self {
+        let mut config = Config::default();
+        config.window.confirm_close = false;
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+        config.sidebar.navigation_follows = follows;
+        let (wake, woken) = mpsc::channel();
+        let (mut ws, problems) = Workspace::new(
+            config,
+            Arc::new(move |_: Notify| {
+                let _ = wake.send(());
+            }),
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        ws.set_shows_spaces(true);
+        Self { ws, woken }
+    }
+
+    /// Poll as a frontend does until `done` is true. Returns the events of the wait.
+    fn wait_until(&mut self, what: &str, done: impl Fn(&Workspace) -> bool) -> Vec<WorkspaceEvent> {
+        let deadline = Instant::now() + TIMEOUT;
+        let mut events = Vec::new();
+        loop {
+            events.extend(self.ws.poll_events());
+            if done(&self.ws) {
+                return events;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            let _ = self.woken.recv_timeout(Duration::from_millis(20));
+        }
+    }
+
+    /// A new tab after `after`, in its space, whose sh reports the OSC 7501 `state`.
+    fn agent_tab(&mut self, after: PaneId, state: &str) -> PaneId {
+        let window = self.ws.window_of(after).unwrap();
+        let script = format!("printf '\\033]7501;state={state}\\033\\\\'; read x");
+        let spawn = SpawnOptions {
+            command: Some(vec!["/bin/sh".into(), "-c".into(), script]),
+            ..SpawnOptions::default()
+        };
+        assert!(self.ws.perform_with(Action::NewTab, after, &spawn).unwrap());
+        self.ws.focused_pane(window).unwrap()
+    }
+
+    /// The panes of the agents list of `window`, in its order.
+    fn rows(&self, window: WindowId) -> Vec<PaneId> {
+        let rows = self.ws.agent_panes(window);
+        rows.iter().map(|row| row.pane).collect()
+    }
+
+    fn key(&mut self, pane: PaneId, code: KeyCode, text: &str) {
+        let event = if text.is_empty() {
+            KeyEvent::press(code, Mods::empty())
+        } else {
+            KeyEvent::text(code, Mods::empty(), text)
+        };
+        assert!(
+            self.ws.key(pane, &event).unwrap(),
+            "the mode takes {code:?}"
+        );
+    }
+
+    fn selected(&self, window: WindowId) -> Option<SidebarItem> {
+        self.ws.sidebar_navigation(window).map(|s| s.item)
+    }
+
+    fn active_space(&self, window: WindowId) -> usize {
+        self.ws.spaces(window).unwrap().active_space
+    }
+}
+
+/// Window with the shell `first` in space 1 and the agent pane `agent` in a second tab of
+/// space 2. Space 1 shows.
+fn window_with_an_agent_pane(h: &mut Harness) -> (WindowId, PaneId, PaneId) {
+    let window = h.ws.open_window(None).unwrap();
+    let first = h.ws.focused_pane(window).unwrap();
+    assert!(h.ws.perform(Action::NewSpace, first).unwrap());
+    let second = h.ws.focused_pane(window).unwrap();
+    let agent = h.agent_tab(second, "working");
+    let space = h.ws.spaces(window).unwrap().spaces[0].id;
+    assert!(h.ws.select_space(space));
+    h.wait_until("the agent pane", |ws| {
+        ws.agent_panes(window).iter().any(|row| row.pane == agent)
+    });
+    (window, first, agent)
+}
+
+#[test]
+fn tab_goes_to_the_agents_list_and_enter_goes_to_the_agent_pane() {
+    let mut h = Harness::new(false);
+    let (window, first, agent) = window_with_an_agent_pane(&mut h);
+    let space = h.ws.spaces(window).unwrap().spaces[0].id;
+    assert!(h.ws.perform(Action::NavigateSidebar, first).unwrap());
+
+    h.key(first, KeyCode::Tab, "");
+    assert_eq!(h.selected(window), Some(SidebarItem::AgentPane(agent)));
+    assert_eq!(h.ws.sidebar_navigation(window).unwrap().row, 0);
+    assert_eq!(h.active_space(window), 0, "the window waits for Enter");
+    h.key(first, KeyCode::Tab, "");
+    assert_eq!(h.selected(window), Some(SidebarItem::Space(space)));
+    h.key(first, KeyCode::Tab, "");
+
+    h.key(first, KeyCode::Enter, "");
+    assert_eq!(h.selected(window), None);
+    assert_eq!(h.active_space(window), 1);
+    assert_eq!(h.ws.focused_pane(window), Some(agent));
+    assert_eq!(h.ws.last_pane(agent), Some(first));
+}
+
+/// Enter on an agent pane of another window, with the window that follows the selection:
+/// the window of the mode shows its first pane again before the other window comes to the
+/// front, so the focus history does not record the agent pane that the mode passed.
+#[test]
+fn enter_on_a_pane_of_another_window_gives_the_first_pane_its_focus_again() {
+    let mut h = Harness::new(true);
+    let (window, first, agent) = window_with_an_agent_pane(&mut h);
+    let other = h.ws.open_window(None).unwrap();
+    let shell = h.ws.focused_pane(other).unwrap();
+    let there = h.agent_tab(shell, "done");
+    h.ws.set_window_focused(other, false);
+    h.ws.set_window_focused(window, true);
+    h.wait_until("two agent panes", |ws| ws.agent_panes(window).len() == 2);
+    assert_eq!(h.rows(window), [agent, there]);
+    assert!(h.ws.perform(Action::NavigateSidebar, first).unwrap());
+
+    h.key(first, KeyCode::Tab, "");
+    assert_eq!(h.ws.focused_pane(window), Some(agent), "the window follows");
+    assert_eq!(h.active_space(window), 1);
+    h.key(agent, KeyCode::KeyJ, "j");
+    assert_eq!(h.selected(window), Some(SidebarItem::AgentPane(there)));
+    let events = h.ws.poll_events();
+    assert!(
+        !events.contains(&WorkspaceEvent::ActivateWindow(other)),
+        "a row of another window does not bring it to the front: {events:?}"
+    );
+    assert_eq!(h.ws.focused_pane(window), Some(agent));
+
+    h.key(agent, KeyCode::Enter, "");
+    assert_eq!(h.selected(window), None);
+    assert_eq!(h.ws.focused_pane(window), Some(first));
+    assert_eq!(h.active_space(window), 0);
+    assert!(
+        h.ws.poll_events()
+            .contains(&WorkspaceEvent::ActivateWindow(other))
+    );
+    // The frontend brings the other window to the front.
+    h.ws.set_window_focused(window, false);
+    h.ws.set_window_focused(other, true);
+    assert_eq!(h.ws.focused_pane(other), Some(there));
+    assert_eq!(h.ws.last_pane(there), Some(first), "not {agent:?}");
+}

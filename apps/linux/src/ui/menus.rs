@@ -59,6 +59,7 @@ pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
             "select_space:",
             "move_tab_to_space:",
             "toggle_sidebar",
+            "navigate_sidebar",
         ],
     ),
     (

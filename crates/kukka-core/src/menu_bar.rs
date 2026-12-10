@@ -159,7 +159,11 @@ pub const MENU_BAR: &[Menu] = &[
     Menu {
         title: "View",
         sections: &[
-            &[slot(Slot::MenuBar), action("toggle_sidebar")],
+            &[
+                slot(Slot::MenuBar),
+                action("toggle_sidebar"),
+                action("navigate_sidebar"),
+            ],
             &[action("copy_mode"), action("toggle_timestamps")],
             &[
                 action("toggle_zoom"),

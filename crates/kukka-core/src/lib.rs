@@ -71,6 +71,7 @@ pub use workspace::{
     ActionInfo, ActivityEntry, ActivityGroup, AgentPane, AgentPaneRow, AgentPaneState, AppUi,
     Broadcast, ChordUse, ClosePrompt, CloseRequest, CloseRequestId, InsertPath, NotificationId,
     Notifier, Notify, OpenedTab, PaneMatches, PaneScope, PathItem, PathItemKind, PathList,
-    SavedSession, SpaceSnapshot, SpawnOptions, TmuxCells, Unavailable, WindowFrame, WindowSnapshot,
-    WindowSpaces, Workspace, WorkspaceEvent, default_state_dir,
+    SavedSession, SidebarItem, SidebarNavigation, SpaceSnapshot, SpawnOptions, TmuxCells,
+    Unavailable, WindowFrame, WindowSnapshot, WindowSpaces, Workspace, WorkspaceEvent,
+    default_state_dir,
 };

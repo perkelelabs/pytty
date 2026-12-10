@@ -645,6 +645,8 @@ impl App {
                     window.show_key_sequence(first);
                 }
             }
+            // Windows shows no sidebar yet, so navigation mode cannot start here.
+            WorkspaceEvent::SidebarNavigation(_) => {}
             WorkspaceEvent::ShowFind { pane } => {
                 if let Some(window) = self.window_of_pane(pane) {
                     window.show_find(pane);

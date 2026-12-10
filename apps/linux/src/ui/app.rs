@@ -740,6 +740,8 @@ impl KukkaApplication {
                     win.show_key_sequence(first.as_deref());
                 }
             }
+            // The end of the pump draws the selection (`refresh_sidebar`).
+            WorkspaceEvent::SidebarNavigation(_) => {}
             WorkspaceEvent::ShowFind { pane } => {
                 if let Some(win) = self.window_of(pane) {
                     win.show_find(pane);

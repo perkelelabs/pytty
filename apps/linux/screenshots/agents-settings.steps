@@ -1,4 +1,4 @@
-# The settings of the agents list (`[sidebar]`) in the preferences: the group Agents on the
+# The settings of the agents list (`[sidebar]`) in the preferences: the group Sidebar on the
 # page Other, with the list of agent programs. Run with COMPOSITOR=x11: xdotool sends real X
 # key events to the item rows. Checks print "agents-check <name>: ok|FAIL".
 exec mkdir -p ~/.config/kukka && printf '# my config\n' > ~/.config/kukka/config.toml

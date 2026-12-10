@@ -17,6 +17,7 @@ mod ended;
 mod focus_history;
 mod insert_path;
 mod link_opening;
+mod navigation;
 mod processes;
 mod relaunch;
 mod restore;
@@ -167,6 +168,10 @@ pub enum WorkspaceEvent {
         pane: PaneId,
         pending: bool,
     },
+    /// Navigation mode of the window started, ended or moved its selection: read
+    /// [`Workspace::sidebar_navigation`] and [`Workspace::sidebar_shown`] again. The sidebar
+    /// shows while the mode is on.
+    SidebarNavigation(WindowId),
 }
 
 /// Names a desktop notification of a pane ([`Workspace::register_notification`]). Ids
@@ -199,6 +204,7 @@ pub use activity::{ActivityEntry, ActivityGroup};
 pub use agents::{AgentPane, AgentPaneRow, AgentPaneState};
 pub use broadcast::Broadcast;
 pub use insert_path::{InsertPath, MAX_PATH_ITEMS, PathItem, PathItemKind, PathList};
+pub use navigation::{SidebarItem, SidebarNavigation};
 pub use restore::{
     SavedNode, SavedPane, SavedPinned, SavedSession, SavedSpace, SavedTab, SavedWindow,
     default_state_dir,
@@ -627,6 +633,8 @@ pub struct Workspace {
     focus_count: u64,
     /// The panes that had the keyboard focus, for `focus_last_pane`.
     focus_history: focus_history::FocusHistory,
+    /// Navigation mode, while it is on in a window (`navigate_sidebar`).
+    navigation: Option<navigation::Navigation>,
     repository_names: space_name::RepositoryNames,
     /// The frontend shows spaces ([`Workspace::set_shows_spaces`]).
     shows_spaces: bool,
@@ -715,6 +723,7 @@ impl Workspace {
             screens: Vec::new(),
             focus_count: 0,
             focus_history: Default::default(),
+            navigation: None,
             repository_names: Default::default(),
             shows_spaces: false,
             agent_panes: Default::default(),
@@ -1694,6 +1703,9 @@ impl Workspace {
         {
             self.end_key_sequence();
         }
+        if !focused && self.navigating(window) {
+            self.end_sidebar_navigation();
+        }
         let last = self.focus_count;
         let Some(w) = self.window_mut(window) else {
             return;
@@ -2016,6 +2028,9 @@ impl Workspace {
                 return Ok(true);
             }
         }
+        if self.navigation_key(pane, event) {
+            return Ok(true);
+        }
         if self.sequence_key(pane, event)? {
             return Ok(true);
         }
@@ -2178,6 +2193,7 @@ impl Workspace {
     /// of a sequence.
     pub fn key_is_bound(&self, event: &KeyEvent) -> bool {
         self.prefix_pending()
+            || self.navigation_on()
             || self.lookup_key(event).is_some()
             || self.bindings.lookup_sequence_start(event).is_some()
             || self
@@ -2217,6 +2233,7 @@ impl Workspace {
     pub fn mouse(&mut self, pane: PaneId, event: &MouseEvent) -> Result<MouseOutcome> {
         if event.action == MouseAction::Press {
             self.end_key_sequence();
+            self.end_sidebar_navigation();
         }
         let Some(session) = self.session(pane) else {
             return Ok(MouseOutcome::Ignored);
@@ -2893,6 +2910,7 @@ impl Workspace {
                 (no_spaces.or(few), index.is_some() && index == active)
             }
             Action::ToggleSidebar => (no_spaces, window.is_some_and(|w| self.sidebar_shown(w.id))),
+            Action::NavigateSidebar => (no_spaces, window.is_some_and(|w| self.navigating(w.id))),
             Action::MoveTabToSpace(n) => {
                 let to = usize::from(n).checked_sub(1);
                 let few = need(to.is_some_and(|i| i < spaces), Unavailable::FewerSpaces(n));
@@ -2978,8 +2996,12 @@ impl Workspace {
         target: PaneId,
         spawn: &SpawnOptions,
     ) -> Result<bool> {
-        // An action from a menu, the palette or a script ends the wait of a key sequence.
+        // An action from a menu, the palette or a script ends the wait of a key sequence,
+        // and navigation mode where the window is now.
         self.end_key_sequence();
+        if action != Action::NavigateSidebar {
+            self.end_sidebar_navigation();
+        }
         if action == Action::UndoClose {
             return Ok(self.undo_close());
         }
@@ -3087,6 +3109,7 @@ impl Workspace {
                 }
                 self.push(WorkspaceEvent::LayoutChanged(window));
             }
+            Action::NavigateSidebar => return Ok(self.navigate_sidebar(target)),
             Action::RenameSpace => {
                 let space = self.window(window).and_then(|w| {
                     let at = w.layout.place_showing(target)?;
@@ -3483,6 +3506,9 @@ impl Workspace {
                 | WorkspaceEvent::LayoutChanged(_)
                 | WorkspaceEvent::FontSizeChanged { .. }
         );
+        if let WorkspaceEvent::WindowClosed(window) = event {
+            self.navigation_window_closed(window);
+        }
         self.events.push(event);
         if checkpoint && self.checkpoint.has_dir() && self.config.restore.enabled {
             self.checkpoint_dirty = true;

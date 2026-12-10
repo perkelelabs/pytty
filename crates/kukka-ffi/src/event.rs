@@ -106,6 +106,10 @@ pub enum KukkaEventKind {
     /// `kukka_app_pending_sequence_label`. While it waits (`kukka_app_prefix_pending`), send
     /// each key press to `kukka_app_key` before the input method and the menu bar.
     PrefixPending,
+    /// Navigation mode of `window` started, ended or moved its selection
+    /// (`navigate_sidebar`). The mode needs a frontend that shows spaces
+    /// (`kukka_app_set_shows_spaces`), so the macOS app does not get this event yet.
+    SidebarNavigation,
 }
 
 /// The state a tab indicator shows (`StatusChanged`).
@@ -453,6 +457,9 @@ pub unsafe extern "C" fn kukka_app_poll_events(
                 e.pane = pane.get();
                 e.code = i32::from(pending);
                 e
+            }
+            WorkspaceEvent::SidebarNavigation(window) => {
+                Builder::new(KukkaEventKind::SidebarNavigation).window(window)
             }
         };
         emit(&builder);

@@ -114,8 +114,9 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   directory. On Linux a sidebar at the left edge of the window shows the spaces, with the
   status of each space, when the window has two or more spaces (or after Show Sidebar).
   Below the spaces, the sidebar shows the agents list: one row for each agent pane, with
-  its state, its place and the name of its program; a click goes to the pane. macOS and
-  Windows do not show spaces and the agents list yet.
+  its state, its place and the name of its program; a click goes to the pane. Navigation
+  mode (`navigate_sidebar`) selects a space or an agent pane of the sidebar with the
+  keyboard (ADR 0032). macOS and Windows do not show spaces and the agents list yet.
 - Scripting via a small CLI + local IPC (no Python runtime download)
 
 ## P2: nice to have
