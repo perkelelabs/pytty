@@ -4,6 +4,7 @@
 //! cannot print these sequences, and `sleep` is the program of the name tests.
 #![cfg(unix)]
 
+use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -34,6 +35,21 @@ impl Harness {
                 let _ = wake.send(());
             }),
         );
+        assert!(problems.is_empty(), "{problems:?}");
+        Self { ws, woken }
+    }
+
+    /// A harness whose workspace reads the config file `dir/config.toml` with `text`.
+    fn with_config_file(dir: &Path, text: &str) -> Self {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, text).unwrap();
+        let (wake, woken) = mpsc::channel();
+        let notify = Arc::new(move |_: Notify| {
+            let _ = wake.send(());
+        });
+        let (ws, problems) = Workspace::load(Some(path), notify);
         assert!(problems.is_empty(), "{problems:?}");
         Self { ws, woken }
     }
@@ -79,6 +95,15 @@ impl Harness {
     /// A new tab after `after` whose sh prints the OSC `sequence`, then waits.
     fn tab_printing(&mut self, after: PaneId, sequence: &str) -> PaneId {
         let script = format!("printf '\\033]{sequence}\\033\\\\'; read x");
+        self.tab_with(after, &["/bin/sh", "-c", &script])
+    }
+
+    /// As [`Harness::tab_printing`], and a line typed in the pane prints a prompt mark
+    /// (OSC 133 A), as a shell does when its program ends. The pane stays open.
+    fn tab_printing_then_prompt(&mut self, after: PaneId, sequence: &str) -> PaneId {
+        let script = format!(
+            "printf '\\033]{sequence}\\033\\\\'; read x; printf '\\033]133;A\\033\\\\'; read x"
+        );
         self.tab_with(after, &["/bin/sh", "-c", &script])
     }
 
@@ -139,10 +164,11 @@ fn reports_make_agent_panes_and_progress_alone_does_not() {
     let mut h = Harness::new(|_| {});
     let window = h.ws.open_window(None).unwrap();
     let quiet = h.ws.focused_pane(window).unwrap();
-    let blocked = h.tab_printing(quiet, "7501;state=blocked:kind=permission:app=deploy");
+    let blocked =
+        h.tab_printing_then_prompt(quiet, "7501;state=blocked:kind=permission:app=deploy");
     let label = h.tab_printing(blocked, "21337;status=Waiting;indicator=#ffa500");
     let progress = h.tab_printing(label, "9;4;1;40");
-    let idle = h.tab_printing(progress, "7501;state=idle:app=helper");
+    let idle = h.tab_printing_then_prompt(progress, "7501;state=idle:app=helper");
     h.wait_until("four reports", |ws| {
         ws.agent_panes(window).len() == 3
             && ws.activity().iter().any(|entry| entry.pane == progress)
@@ -159,11 +185,12 @@ fn reports_make_agent_panes_and_progress_alone_does_not() {
     let activity: Vec<PaneId> = h.ws.activity().iter().map(|e| e.pane).collect();
     assert!(!activity.contains(&label), "{activity:?}");
 
-    // A `working` or `blocked` report ends at the next prompt or when the program exits.
-    h.ws.session(blocked).unwrap().write(b"\n");
-    h.wait_until("the end of the report", |ws| {
-        ws.agent_pane(blocked).is_none()
-    });
+    // A `working`, `blocked` or `idle` report ends at the next prompt; the pane stays.
+    for pane in [blocked, idle] {
+        h.ws.session(pane).unwrap().write(b"\n");
+        h.wait_until("the end of the report", |ws| ws.agent_pane(pane).is_none());
+        assert!(h.ws.session(pane).is_some(), "the pane is open");
+    }
 }
 
 #[test]
@@ -413,4 +440,60 @@ fn an_agent_pane_is_in_the_list_again_after_undo_close() {
     h.wait_until("the pane after Undo Close", |ws| {
         ws.agent_pane(agent).is_some()
     });
+}
+
+/// A change of `agent_programs` while the app runs: a new name finds the panes of that
+/// program, and an empty list removes them.
+#[test]
+fn a_change_of_the_program_names_changes_the_list() {
+    let dir = std::env::temp_dir().join(format!("kukka-agents-config-{}", std::process::id()));
+    let config = "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n\n[sidebar]\nagent_programs = []\n";
+    let mut h = Harness::with_config_file(&dir, config);
+    let window = h.ws.open_window(None).unwrap();
+    let shell = h.ws.focused_pane(window).unwrap();
+    let sleeping = h.tab_with(shell, &["sleep", "30"]);
+    h.wait_until("the panes", |ws| ws.session(sleeping).is_some());
+    assert_eq!(h.ws.agent_pane(sleeping), None);
+
+    for round in 0..2 {
+        let revision = h.ws.agent_panes_revision();
+        h.ws.set_config("sidebar.agent_programs", vec!["sleep".to_owned()])
+            .unwrap();
+        h.wait_until("the name of the program", |ws| {
+            ws.agent_pane(sleeping).is_some()
+        });
+        assert_eq!(h.rows(window), [sleeping], "round {round}");
+        assert_ne!(h.ws.agent_panes_revision(), revision);
+
+        h.ws.set_config("sidebar.agent_programs", Vec::<String>::new())
+            .unwrap();
+        h.ws.poll_events();
+        assert_eq!(h.ws.agent_pane(sleeping), None, "round {round}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A shell with shell integration tells when its command starts and ends. At the poll the
+/// worker reads such a pane only while a command runs: then its program can change with no
+/// event.
+#[test]
+fn the_poll_reads_a_pane_with_prompt_marks_only_while_a_command_runs() {
+    let mut h = Harness::new(|_| {});
+    let window = h.ws.open_window(None).unwrap();
+    let shell = h.ws.focused_pane(window).unwrap();
+    let mark = |code: &str| format!("printf '\\033]133;{code}\\033\\\\'");
+    // The marks ask for a read at once, while sh is the program; `sleep` comes later.
+    let script = |marks: &[&str]| {
+        let marks: Vec<String> = marks.iter().map(|code| mark(code)).collect();
+        format!("{}; sleep 0.5; exec sleep 30", marks.join("; "))
+    };
+    let running = h.tab_with(shell, &["/bin/sh", "-c", &script(&["A", "C"])]);
+    let finished = h.tab_with(running, &["/bin/sh", "-c", &script(&["A", "C", "D;0"])]);
+    h.wait_until("the program of the running command", |ws| {
+        ws.agent_pane(running).is_some()
+    });
+    // Two polls after `exec sleep`: the pane with no running command was not read again.
+    std::thread::sleep(Duration::from_millis(4500));
+    h.ws.poll_events();
+    assert_eq!(h.ws.agent_pane(finished), None);
 }
