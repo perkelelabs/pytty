@@ -776,7 +776,8 @@ and no sidebar.
   tab of an idle pane shows none. An idle pane is an agent pane, so its row in the agents
   list has the icon, and a click on it finds the pane. A paused progress (OSC 9;4 state
   4) shows the working icon in the row and in the tab, with the tooltip "Paused" in the
-  tab.
+  tab. A row of the sidebar sets its icon only when it changes, because GTK draws the
+  window again at each `set_icon_name`.
 - **New Space**: the button in the top row, the main menu and the Window menu of the menu
   bar. The Keyboard Shortcuts page has a "Spaces" section.
 

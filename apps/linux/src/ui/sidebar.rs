@@ -353,8 +353,7 @@ fn fill_row(row: &Row, data: &RowData) {
     };
     row.number.set_label(&number);
     row.name.set_label(&data.name);
-    row.status
-        .set_icon_name(data.status.and_then(pane_status::state_icon));
+    set_icon(&row.status, data.status.and_then(pane_status::state_icon));
     let tooltip = match data.status {
         Some(status) => format!("{}\n{}", data.name, status.title()),
         None => data.name.clone(),
@@ -489,8 +488,7 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow) {
     };
     row.heading.set_label(&data.heading);
     row.name.set_label(&name);
-    row.state
-        .set_icon_name(pane_status::state_icon(agent.state));
+    set_icon(&row.state, pane_status::state_icon(agent.state));
     // The state in words; an OSC 21337 label says more than "Unknown".
     let state = match (&agent.label, agent.state) {
         (Some(label), AgentPaneState::Unknown) => Some(label.as_str()),
@@ -508,6 +506,15 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow) {
         None => format!("{}, {}", agent.name, data.heading),
     };
     set_label(&row.row, &row.label, label);
+}
+
+/// Gives `image` the icon `icon`, only when it changed: GTK draws the window again at each
+/// `set_icon_name`, also with the same name, and the rows are filled again at each title
+/// change.
+fn set_icon(image: &gtk::Image, icon: Option<&str>) {
+    if image.icon_name().as_deref() != icon {
+        image.set_icon_name(icon);
+    }
 }
 
 /// Gives `row` the accessible label `label`, only when it changed: the rows are filled
