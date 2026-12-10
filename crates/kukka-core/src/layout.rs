@@ -1768,16 +1768,15 @@ impl WindowLayout {
         }
         let space = self.spaces.get_mut(index)?;
         let active = space.active_tab().id;
-        let mut tabs = Vec::new();
-        for at in (0..space.tabs.len()).rev() {
-            if !stays(&space.tabs[at]) {
-                tabs.push(space.take(at));
-            }
-        }
-        if tabs.is_empty() {
+        // In the order of the user, which is not the order on screen with
+        // `window.tab_order = "attention"`.
+        let going = space.manual_tabs().into_iter().filter(|tab| !stays(tab));
+        let going: Vec<TabId> = going.map(Tab::id).collect();
+        if going.is_empty() {
             return None;
         }
-        tabs.sort_unstable_by_key(|tab| tab.manual_index);
+        let mut take = |id: &TabId| space.take(space.tab_index(*id).expect("a tab of the space"));
+        let tabs: Vec<Tab> = going.iter().map(&mut take).collect();
         let closed = ClosedSpace {
             id: space.id,
             name: space.name.clone(),
@@ -3575,6 +3574,33 @@ mod tests {
         assert_eq!(layout.active_space_index(), 0);
         assert_eq!(layout.restore_space(closed), 1);
         assert_eq!(layout.focused(), c);
+    }
+
+    /// `window.tab_order = "attention"` shows the tabs in another order than that of the
+    /// user. A space that closes and comes back keeps the order of the user.
+    #[test]
+    fn a_space_comes_back_with_the_tab_order_of_the_user() {
+        use AttentionGroup::{Blocked, Other};
+        let [a, b, c, d] = [(); 4].map(|()| PaneId::new());
+        let first = Space::from_tabs(vec![Tab::new(a), Tab::new(b), Tab::new(c)], 0).unwrap();
+        let mut layout =
+            WindowLayout::from_spaces(vec![first, Space::new(Tab::new(d))], 0).unwrap();
+        let manual = |layout: &WindowLayout| -> Vec<PaneId> {
+            let tabs = layout.spaces()[0].manual_tabs();
+            tabs.iter().map(|tab| tab.panes()[0]).collect()
+        };
+        // The last tab of the user waits for an answer: it shows first.
+        assert!(layout.order_tabs(|pane| if pane == c { Blocked } else { Other }));
+        assert_eq!(space_tabs(&layout)[0], [c, a, b]);
+        assert_eq!(manual(&layout), [a, b, c]);
+
+        let closed = layout.take_space(0, |_| false).unwrap();
+        let taken: Vec<_> = closed.tabs.iter().map(|tab| tab.panes()[0]).collect();
+        assert_eq!(taken, [a, b, c]);
+        assert_eq!(closed.active, 0, "the tab of `a` was active");
+        layout.restore_space(closed);
+        assert_eq!(manual(&layout), [a, b, c]);
+        assert_eq!(layout.focused(), a);
     }
 
     #[test]
