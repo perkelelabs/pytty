@@ -2194,10 +2194,13 @@ impl Workspace {
             self.held_sequence = None;
         }
         let Some(pending) = self.pending_sequence else {
+            // In copy mode its keys come first: Ctrl-F is a page down there.
+            let copy_mode = self.session(pane).is_some_and(|s| s.copy_mode())
+                && kukka_vt::is_copy_mode_command(event);
             let Some(first) = self
                 .bindings
                 .lookup_sequence_start(event)
-                .filter(|_| event.action == KeyAction::Press)
+                .filter(|_| event.action == KeyAction::Press && !copy_mode)
             else {
                 return Ok(false);
             };

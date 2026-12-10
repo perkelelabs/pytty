@@ -94,6 +94,12 @@ enum Command {
     },
 }
 
+/// Whether copy mode has a command for `event` ([`Vt::copy_mode_key`]): a key sequence
+/// does not start with it while copy mode is on.
+pub fn is_copy_mode_command(event: &KeyEvent) -> bool {
+    command(event).is_some()
+}
+
 fn command(event: &KeyEvent) -> Option<Command> {
     use Command::*;
     if event.mods.intersects(Mods::ALT | Mods::SUPER) {

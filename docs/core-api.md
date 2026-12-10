@@ -1759,9 +1759,13 @@ cursor stays on its text as output scrolls it.
 | `y`, Enter | Copy the selection (`CopyToClipboard`, on Linux also the primary selection) and end; Enter without one ends |
 | Escape | Drop the selection, or end; `q` and Ctrl-C end |
 
-Other keys are swallowed. Input that goes to the program while copy mode is on (a key from
-the broadcast group, a reported mouse press) does not clear the selection. Pasting ends
-copy mode, as does the program switching between the normal and the alternate screen.
+Other keys are swallowed. Shortcuts come before copy mode. A key of the table does not
+start a [key sequence](#key-sequences) while copy mode is on
+(`kukka_vt::is_copy_mode_command`): with the prefix `ctrl+f`, Ctrl-F is a page down there.
+Another first key of a sequence (Ctrl-G of `ctrl+g t`) starts the wait as usual. Input that
+goes to the program while copy mode is on (a key from the broadcast group, a reported mouse
+press) does not clear the selection. Pasting ends copy mode, as does the program switching
+between the normal and the alternate screen.
 `Session::copy_mode()` tells whether it is on (also the `checked` state of the action);
 `Vt::copy_mode_cursor()` gives its position.
 

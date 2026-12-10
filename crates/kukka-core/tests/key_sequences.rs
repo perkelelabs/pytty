@@ -545,6 +545,34 @@ fn a_held_second_key_without_a_sequence_reaches_no_program() {
     assert!(!h.screen(pane).contains('q'), "{}", h.screen(pane));
 }
 
+/// In copy mode the keys of copy mode come first: Ctrl-F is one page down there, also when
+/// `ctrl+f` is the prefix, and nothing reaches the program. A first key that copy mode does
+/// not use still starts its sequence.
+#[cfg(unix)]
+#[test]
+fn copy_mode_keys_come_before_a_key_sequence() {
+    let mut h = Harness::with("stty raw -echo; head -c 1 | od -An -tx1; read x", "");
+    let (window, pane) = h.window();
+    assert!(h.ws.perform(Action::CopyMode, pane).unwrap());
+    let ctrl_f = KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f");
+    assert!(h.event(pane, ctrl_f.clone()));
+    assert!(!h.ws.prefix_pending(), "Ctrl-F is a copy mode key");
+    assert!(h.ws.session(pane).unwrap().copy_mode());
+    assert!(h.event(pane, release(ctrl_f)));
+    // `ctrl+g t` opens a tab: copy mode has no Ctrl-G.
+    assert!(h.press(pane, KeyCode::KeyG, Mods::CTRL, "g"));
+    assert!(h.ws.prefix_pending());
+    assert!(h.press(pane, KeyCode::KeyT, Mods::empty(), "t"));
+    assert_eq!(h.tabs(window), 2);
+    assert!(h.ws.focus_pane(pane));
+    // Escape ends copy mode; then the program gets its first key: Z, not Ctrl-F.
+    assert!(h.press(pane, KeyCode::Escape, Mods::empty(), ""));
+    assert!(!h.ws.session(pane).unwrap().copy_mode());
+    assert!(h.press(pane, KeyCode::KeyZ, Mods::empty(), "Z"));
+    h.wait_for(pane, "5a");
+    assert!(!h.screen(pane).contains("06"), "{}", h.screen(pane));
+}
+
 /// A press of another key ends the hold of the second key, also when its release went to a
 /// text field of the frontend (here: no release comes after Find).
 #[test]

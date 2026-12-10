@@ -837,7 +837,8 @@ cursor where you type, and vim keys move it over the screen and the history: `h`
 `l`, words with `w` `b` `e`, `0` and `$` for the line, `gg` and `G` for the top and the
 bottom, Ctrl-U and Ctrl-D by half a page, `[` and `]` between prompts, `/` to find and `n`
 `N` for the matches. `v` selects text, `V` lines and Ctrl-V a block; `y` or Enter copies
-and leaves copy mode, Escape or `q` leaves without copying.
+and leaves copy mode, Escape or `q` leaves without copying. In copy mode these keys come
+before a key sequence: when the prefix is `ctrl+f`, Ctrl-F still goes down one page.
 
 ## Timestamps
 

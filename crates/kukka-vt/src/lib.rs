@@ -48,7 +48,7 @@ use libghostty_vt::terminal::{
 use libghostty_vt::{Terminal, focus, key, mouse, paste, style};
 
 pub use accessibility::AccessibilityText;
-pub use copy_mode::CopyModeKey;
+pub use copy_mode::{CopyModeKey, is_copy_mode_command};
 pub use event::{ClipboardTarget, Progress, SemanticMark, VtEvent};
 pub use images::{DEFAULT_IMAGE_MEMORY, InlineImage, PreparedImage, decode_picture};
 pub use input::{KeyAction, KeyEvent, Mods, MouseAction, MouseButton, MouseEvent, OptionAsAlt};
