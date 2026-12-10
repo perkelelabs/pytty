@@ -665,9 +665,11 @@ kind = "pane"
 focused = true
 "#;
 
+/// A frontend that shows spaces restores the spaces of the file.
 #[test]
 fn a_file_with_spaces_restores_the_spaces() {
     let mut h = Harness::new("with-spaces", "read x", |_| {});
+    h.ws.set_shows_spaces(true);
     std::fs::create_dir_all(&h.dir).unwrap();
     std::fs::write(h.dir.join("session.toml"), WITH_SPACES).unwrap();
     let restored = h.ws.restore_session(&h.dir).unwrap();
@@ -701,6 +703,7 @@ fn a_file_with_spaces_restores_the_spaces() {
     assert_eq!(text.matches("[[windows.spaces]]").count(), 2, "{text}");
     assert!(text.contains("version = 1"), "{text}");
     let (mut next, _) = workspace("read x", |_| {});
+    next.set_shows_spaces(true);
     let restored = next.restore_session(&h.dir).unwrap();
     assert_eq!(
         space_titles(&next, restored[0]),
@@ -709,9 +712,36 @@ fn a_file_with_spaces_restores_the_spaces() {
     assert_eq!(next.spaces(restored[0]).unwrap().active_space, 1);
 }
 
+/// A frontend that does not show spaces has no control that reaches a space that is not on
+/// screen, so all tabs of the file open in one space, as in an older kukka.
+#[test]
+fn a_frontend_that_does_not_show_spaces_restores_all_tabs_in_one_space() {
+    let mut h = Harness::new("spaces-not-shown", "read x", |_| {});
+    std::fs::create_dir_all(&h.dir).unwrap();
+    std::fs::write(h.dir.join("session.toml"), WITH_SPACES).unwrap();
+    let restored = h.ws.restore_session(&h.dir).unwrap();
+    let window = restored[0];
+    assert_eq!(space_titles(&h.ws, window), [vec!["one", "two", "three"]]);
+    let all = h.ws.spaces(window).unwrap();
+    assert_eq!(all.spaces[0].custom_name, None);
+    // The tab on screen of the file is the tab on screen.
+    let snapshot = h.ws.snapshot(window).unwrap();
+    assert_eq!(snapshot.tabs.len(), 3);
+    assert_eq!(snapshot.tabs[snapshot.active_tab].title, "three");
+
+    // The next save has no spaces, as that of an older kukka.
+    h.ws.save_session(&h.dir, false).unwrap();
+    let text = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
+    for key in ["spaces", "active_space", "\nspace ="] {
+        assert!(!text.contains(key), "{key}: {text}");
+    }
+    assert_eq!(text.matches("[[windows.tabs]]").count(), 3, "{text}");
+}
+
 #[test]
 fn an_older_kukka_reads_all_tabs_of_a_file_with_spaces() {
     let mut h = Harness::new("spaces-older", "read x", |_| {});
+    h.ws.set_shows_spaces(true);
     std::fs::create_dir_all(&h.dir).unwrap();
     std::fs::write(h.dir.join("session.toml"), WITH_SPACES).unwrap();
     h.ws.restore_session(&h.dir).unwrap();

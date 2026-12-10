@@ -1812,9 +1812,16 @@ impl Workspace {
     ) -> Result<Option<WindowId>> {
         let size = GridSize::new(self.config.window.columns, self.config.window.rows);
         let id = WindowId::new();
-        // A file with no `spaces` key (one space with no name, or an older kukka): all
-        // tabs are in one space, and `active_tab` of the window is its active tab.
-        let count = window.spaces.len().max(1);
+        // A frontend that does not show spaces has no control that reaches a space that is
+        // not on screen: it gets all tabs in one space, as from a file with no `spaces` key
+        // (one space with no name, or an older kukka). `active_tab` of the window is then
+        // the active tab of that space.
+        let saved_spaces = if self.shows_spaces {
+            window.spaces
+        } else {
+            Vec::new()
+        };
+        let count = saved_spaces.len().max(1);
         let mut tabs: Vec<Vec<Tab>> = (0..count).map(|_| Vec::new()).collect();
         for saved_tab in window.tabs {
             let mut nodes = saved_tab.nodes.into_iter();
@@ -1829,7 +1836,7 @@ impl Workspace {
         let mut spaces = Vec::new();
         let mut on_screen = 0;
         for (index, tabs) in tabs.into_iter().enumerate() {
-            let saved = window.spaces.get(index);
+            let saved = saved_spaces.get(index);
             let active = saved.map_or(window.active_tab, |space| space.active_tab);
             let Some(mut space) = Space::from_tabs(tabs, active) else {
                 continue;

@@ -388,6 +388,7 @@ fn with_spaces(name: &str, script: impl FnOnce(PathBuf) + Send + 'static) {
         let state = dir.join("state");
         std::fs::create_dir_all(&state).unwrap();
         std::fs::write(state.join("session.toml"), WITH_SPACES).unwrap();
+        ws.set_shows_spaces(true);
         assert_eq!(ws.restore_session(&state).unwrap().len(), 1);
     };
     serve(name, open, script);

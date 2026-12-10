@@ -46,6 +46,9 @@ of the session file reads it as "no session" and writes its own file over it.
 - An older kukka that reads a file with spaces opens all tabs of a window in one list and
   keeps the programs. It loses the spaces at its next save.
 - A file from before this change has no `spaces` key: each window loads as one space.
+- A frontend that does not show spaces restores all tabs of a window into one space
+  (`Workspace::set_shows_spaces`), as an older kukka does. The tabs of a space that is not
+  on screen would have no tab button there.
 - A reader of `kukka list --json` that does not know spaces sees all tabs of a window and
   one active tab, as before.
 - In a window with two or more spaces, `tabs[active_tab]` of the session file is the tab on

@@ -32,6 +32,14 @@ pub struct SpaceSnapshot {
 }
 
 impl Workspace {
+    /// The frontend shows the spaces of a window: it has a control that selects a space.
+    /// Call it one time at start, before a restore. Without it, a restore puts all tabs of
+    /// a window into one space ([`Workspace::restore_session`]), because the tabs of a
+    /// space that is not on screen would have no tab button.
+    pub fn set_shows_spaces(&mut self, shows: bool) {
+        self.shows_spaces = shows;
+    }
+
     /// All spaces of a window with their tabs, in the order of the spaces. The palette,
     /// the activity list and scripting read it: they name tabs that the window does not
     /// show. A frontend that shows only tabs reads [`Workspace::snapshot`].

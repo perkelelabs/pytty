@@ -597,6 +597,8 @@ pub struct Workspace {
     /// The panes that had the keyboard focus, for `focus_last_pane`.
     focus_history: focus_history::FocusHistory,
     repository_names: space_name::RepositoryNames,
+    /// The frontend shows spaces ([`Workspace::set_shows_spaces`]).
+    shows_spaces: bool,
     /// Debounced background writer that keeps `session.toml` current while running.
     checkpoint: restore::Checkpointer,
     /// Set whenever saved session state changes; drained once at the end of `poll_events`
@@ -680,6 +682,7 @@ impl Workspace {
             focus_count: 0,
             focus_history: Default::default(),
             repository_names: Default::default(),
+            shows_spaces: false,
             checkpoint: restore::Checkpointer::default(),
             checkpoint_dirty: false,
             undo: undo::UndoClose::default(),

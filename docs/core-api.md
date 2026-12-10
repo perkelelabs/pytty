@@ -59,6 +59,7 @@ Rules:
 | `windows()` | Open window ids. |
 | `snapshot(window) -> WindowSnapshot` | The window as plain data (below): the tabs that it shows, which are the tabs of its active space. |
 | `spaces(window) -> WindowSpaces` | All spaces of the window with their tabs as plain data (below), also the tabs that the window does not show. The palette, the activity list and scripting read it. Each window has one space until an action makes a second one (ADR 0030). |
+| `set_shows_spaces(shows)` | The frontend shows the spaces of a window: it has a control that selects a space. Call it one time at start, before a restore. Without it, a restore puts all tabs of a window into one space, because the tabs of a space that is not on screen would have no tab button. No frontend calls it yet. |
 | `space_name(window, space) -> Option<String>` | The name of a space for people (`SpaceSnapshot::name` has the same text): the name that the user gave (`custom_name`); else the name of the git repository of the directory of the space; else the name of that directory (`~` for the home folder); else `Space N`. The directory of a space is that of the focused pane of its first tab in the order of the user (not the attention order): the directory that the shell reported (OSC 7), else the one that the pane started in. The repository is the nearest directory, of that directory and its 9 parents, that has `.git`; a git worktree (`.git` is a file) gives the name of its own directory. The search ends before the home folder: a home folder that is a repository (dotfiles) does not give its name to the directories in it. The search runs on a thread through `kukka_pty::path_kind` (ADR 0021), the core keeps each answer and asks again when a read finds it older than 30 seconds. Until the first answer the name is the answer of the nearest parent directory that has one (so a `cd` in a repository keeps the name), else that of the directory. An answer that changes a name sends `LayoutChanged` to a window with two or more spaces; nothing shows the name of the one space of a window. A directory on another machine gives its last path component, with no search. |
 | `layout_rects(tab, area, gap, strip) -> LayoutRects` | Pane and divider rectangles for a tab inside `area` (any unit), `gap` between panes and `strip` units for sibling panes collapsed by zoom. Zoomed tabs keep sibling panes as thin strips (`PaneRect::collapsed = Some(axis)`) with non-draggable dividers (`DividerRect::draggable = false`). The window's pinned subtree and all its dividers are part of every tab, zoomed or not. |
 | `pinned_panes(window)`, `set_pane_pinned(pane, Some(true/false) or None)` | Members of the pinned group in visual order, and pinning, unpinning or toggling a pane (the `pin_pane` action). See [Pinned pane](#pinned-pane). |
@@ -1074,10 +1075,11 @@ Which windows are saved:
   `active_space`, and `sidebar` (`true` or `false`: the sidebar is shown or hidden whatever
   the number of spaces). The keys are absent when they are zero or none, and a window with
   one space that has no name has no `spaces`: its file has the form of a file from before
-  the spaces. A file with no `spaces` restores as one space. An older kukka ignores the
-  added keys: it opens all tabs of a window in one list and loses the spaces at its next
-  save. A space with no saved tab (only tabs of tmux, or only panes that `restore.skip`
-  names) is not in the file.
+  the spaces. A file with no `spaces` restores as one space. A frontend that does not
+  show spaces (`set_shows_spaces`) also gets all tabs of a window in one space, and its
+  next save has no spaces. An older kukka ignores the added keys: it opens all tabs of a
+  window in one list and loses the spaces at its next save. A space with no saved tab
+  (only tabs of tmux, or only panes that `restore.skip` names) is not in the file.
 - With contents, each pane's terminal is saved as an engine snapshot (`pane-N.snapshot`)
   and restored above the new shell: screen and scrollback as they were, the modes the old
   program set back to defaults (alternate screen left, no mouse reporting or bracketed
