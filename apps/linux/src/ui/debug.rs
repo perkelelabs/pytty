@@ -1731,7 +1731,6 @@ fn insert_path_state(win: &KukkaWindow, open: bool) -> (bool, String) {
     (ok, detail)
 }
 
-/// Prints `<KUKKA_SCREENSHOT stem>-check <what>: ok|FAIL (<detail>)`.
 /// The `switch-time` step: the time of a change of what the window shows, and the frames of
 /// panes that had nothing to show.
 async fn switch_time(win: &KukkaWindow, screenshot: Option<&std::path::Path>, arg: &str) {
@@ -1779,6 +1778,7 @@ async fn switch_time(win: &KukkaWindow, screenshot: Option<&std::path::Path>, ar
     );
 }
 
+/// Prints `<KUKKA_SCREENSHOT stem>-check <what>: ok|FAIL (<detail>)`.
 fn check(screenshot: Option<&std::path::Path>, what: &str, ok: bool, detail: &str) {
     let stem = stem(screenshot);
     let result = if ok { "ok" } else { "FAIL" };
