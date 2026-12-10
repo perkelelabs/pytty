@@ -287,7 +287,10 @@ mod imp {
                     // offscreen, which then gets upscaled (blurry text, lost hairlines).
                     snapshot.append_texture(texture, &obj.device_aligned_rect(texture));
                 }
-                None => snapshot.append_color(&background, &bounds),
+                None => {
+                    crate::ui::debug::record_blank();
+                    snapshot.append_color(&background, &bounds);
+                }
             }
             if !self.active.get() && self.dim.get() > 0.0 {
                 snapshot.append_color(
@@ -1312,7 +1315,10 @@ impl TerminalWidget {
         }
 
         // Shortcuts and key sequences first, so a bound key never reaches the input method.
+        // It keeps its text: the core gives it to the program when its shortcut cannot run
+        // there (a space shortcut in the hotkey window), and Ctrl+Shift+B needs the "B".
         if pressed && with_ws(|ws| ws.key_is_bound(&key)) {
+            key.text = keys::typed_text(keyval);
             return self.send_key(pane, &key);
         }
         imp.key_commit.replace(Some(String::new()));

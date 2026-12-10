@@ -1,0 +1,102 @@
+# Spaces in the sidebar: the New Space button of the top row, the sidebar with two spaces, a
+# click on a row, the shortcuts, Rename Space and Close Space of the context menu of a row,
+# Show Sidebar (toggle_sidebar), the status of a space that does not show, and the time of a
+# change of the space on screen and of a tab (`switch-time`), the hotkey window without spaces.
+# Run with COMPOSITOR=x11.
+# Checks print "spaces-sidebar-check <name>: ok|FAIL".
+type PS1='$ '; clear\n
+exec mkdir -p ~/alpha ~/beta
+type cd ~/alpha; clear\n
+sidebar one-space hidden
+windows
+shot one-space
+# The button makes the second space, which shows; the sidebar shows with two spaces.
+new-space-button
+sidebar two-spaces 1 alpha|[2 alpha]
+type PS1='$ '; cd ~/beta; clear; echo second-space\n
+expect second-space
+windows
+shot two-spaces
+# Rename Space from the context menu of a row: an alert dialog with a text field.
+space-menu 2
+space-menu-shot row-menu
+exec xdotool key Escape
+space-menu 2 Rename Space…
+exec sleep 0.5
+shot rename-dialog
+dialog-text logs
+dialog-response rename
+sidebar renamed 1 alpha|[2 logs]
+# A click on a row shows its space.
+space-click 1
+sidebar click [1 alpha]|2 logs
+check-no-text click-shows-first second-space
+# The direct shortcuts: Alt+Down and Ctrl+1 (X key events).
+exec xdotool key alt+Down
+sidebar alt-down 1 alpha|[2 logs]
+exec xdotool key ctrl+1
+sidebar ctrl-1 [1 alpha]|2 logs
+# A program of the space that does not show reports progress: its row shows the status.
+do select_space:2
+type sleep 1; printf '\\e]9;4;3\\a'; sleep 30\n
+do select_space:1
+sidebar status [1 alpha]|2 logs (content-loading-symbolic)
+shot status
+# Show Sidebar hides the sidebar with two spaces, and shows it again (Ctrl+Shift+B).
+do toggle_sidebar
+sidebar toggled-off hidden
+windows
+shot toggled-off
+exec xdotool key ctrl+shift+b
+sidebar toggled-on [1 alpha]|2 logs (content-loading-symbolic)
+# The time of a change of the space on screen, with two panes in each space, and of a
+# change of the tab in a space with two tabs of two panes.
+do split:right
+do select_space:2
+do split:right
+do select_space:1
+switch-time spaces select_space:2 select_space:1 10
+do new_tab
+do split:right
+switch-time tabs previous_tab next_tab 10
+# Move Tab to Space: the tab keeps its programs and its text in the other space.
+type echo moved-tab\n
+expect moved-tab
+do move_tab_to_space:2
+do select_space:2
+check-text moved moved-tab
+panes
+do select_space:1
+# Close Space from the context menu: kukka asks, because sleep runs in the space.
+space-menu 2 Close Space
+exec sleep 0.5
+shot close-question
+dialog-response close
+# One space, and the sidebar shows: Show Sidebar showed it above (the override).
+sidebar closed [1 alpha]
+# Undo Close brings the space back with its name.
+do undo_close
+sidebar undo 1 alpha|[2 logs (content-loading-symbolic)]
+do close_space
+dialog-response close
+sidebar closed-again [1 alpha]
+do toggle_sidebar
+sidebar one-space-hidden hidden
+windows
+# The Keyboard Shortcuts page has a section for the spaces.
+do show_shortcuts
+exec sleep 1
+prefs-focus New Space
+shot shortcuts-page
+prefs-close
+# The hotkey window has no spaces: the space shortcuts go to its program (`cat -v` writes
+# them), as the keys that have no shortcut do (Ctrl+Shift+B as `\e[98;6u`, not nothing),
+# and the main window keeps its one space.
+exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/kukka/config.toml
+do reload_config
+exec xdotool key ctrl+grave
+expect-windows 2
+exec sleep 0.5; xdotool type 'cat -v > /tmp/hotkey-keys'; xdotool key Return; sleep 0.3; xdotool key ctrl+1 alt+Down ctrl+shift+b ctrl+shift+s Return ctrl+d; sleep 0.5
+exec if [ "$(head -1 /tmp/hotkey-keys)" = '1^[[1;3B^[[98;6u^[[115;6u' ]; then r=ok; else r=FAIL; fi; echo "spaces-sidebar-check hotkey-keys: $r ($(cat -A /tmp/hotkey-keys | head -1))"
+expect-windows 2
+sidebar hotkey-main-window hidden

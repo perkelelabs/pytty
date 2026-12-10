@@ -40,9 +40,9 @@ kukka doctor                                # check config, fonts, shell integra
 errors exit with 2.
 
 `--space N` takes the id of a space from `kukka list`. The space commands (`new-space`,
-`rename-space`, and `--space` of `new-tab` and `focus`) need an app that shows spaces. No
-version of kukka shows spaces yet, so these commands fail with "not available: this kukka
-does not show spaces yet". They also fail when the app that runs is an older build that
+`rename-space`, and `--space` of `new-tab` and `focus`) need an app that shows spaces. The
+Linux app shows spaces. On macOS and Windows, kukka does not show spaces yet, so these
+commands fail with "not available: this kukka does not show spaces yet". They also fail when the app that runs is an older build that
 has no spaces (after an update, before you start kukka again): the CLI asks the app first,
 because an older app does not read `--space`. The text of `kukka list` shows the spaces of
 a window that has two or more:

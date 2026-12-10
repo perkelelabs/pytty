@@ -15,7 +15,7 @@ use kukka_core::window_placement::{PlaceReport, WindowPlace};
 use kukka_core::workspace::WindowState;
 use kukka_core::{
     Action, Appearance, KeyAction, LayoutNode, LayoutNodeKind, MenuBarMode, PaneId, SearchCase,
-    SearchQuery, SearchStatus, TabId, TabSnapshot, WindowId,
+    SearchQuery, SearchStatus, SpaceId, TabId, TabSnapshot, WindowId, WindowSpaces,
 };
 
 use super::app::{KukkaApplication, with_ws};
@@ -25,6 +25,7 @@ use super::menu_bar::{self, MenuBar};
 use super::notice_rows::{NoticeRows, RowActions};
 use super::pane_status::{self, StatusMark};
 use super::pinned::PinnedSplit;
+use super::sidebar::Sidebar;
 use super::split::{GAP, allocation};
 use super::swipe_overlay::{PaneVisual, SwipeOverlay, TabVisual};
 use super::tab::TabContent;
@@ -39,7 +40,11 @@ mod imp {
     #[derive(Default)]
     pub struct KukkaWindow {
         pub id: Cell<Option<WindowId>>,
-        pub tab_view: OnceCell<adw::TabView>,
+        /// A tab view for each space, in `view_stack`.
+        pub views: RefCell<Vec<SpaceView>>,
+        pub view_stack: OnceCell<gtk::Stack>,
+        /// The view of the space on screen.
+        pub active_view: RefCell<Option<adw::TabView>>,
         /// The tab view and, next to it, the pinned pane.
         pub pinned: OnceCell<PinnedSplit>,
         pub overview: OnceCell<adw::TabOverview>,
@@ -49,6 +54,8 @@ mod imp {
         pub popup_layer: OnceCell<gtk::Overlay>,
         pub prefix_indicator: OnceCell<gtk::Label>,
         pub top_row: OnceCell<TopRow>,
+        /// At the left edge, for all tabs: the list of the spaces.
+        pub sidebar: OnceCell<Sidebar>,
         pub menu_bar: OnceCell<MenuBar>,
         pub banner: OnceCell<Rc<ConfigBanner>>,
         /// Below the banner: the notice of a newer build and the reminder to log out.
@@ -92,6 +99,13 @@ mod imp {
     impl WindowImpl for KukkaWindow {}
     impl ApplicationWindowImpl for KukkaWindow {}
     impl AdwApplicationWindowImpl for KukkaWindow {}
+}
+
+/// The tab view of a space. `space` is `None` until the first sync of a window that the core
+/// does not know yet.
+pub struct SpaceView {
+    pub space: Option<SpaceId>,
+    pub view: adw::TabView,
 }
 
 glib::wrapper! {
@@ -404,7 +418,7 @@ impl KukkaWindow {
     }
 
     /// Moves keyboard focus to the core's focused pane.
-    fn focus_terminal(&self) {
+    pub(crate) fn focus_terminal(&self) {
         if let Some(term) = self.focused_terminal()
             && !term.has_focus()
         {
@@ -468,38 +482,113 @@ impl KukkaWindow {
             .unwrap_or_default()
     }
 
-    pub fn tab_view(&self) -> &adw::TabView {
-        self.imp().tab_view.get().expect("built")
+    /// The tab view of the space on screen.
+    pub fn tab_view(&self) -> adw::TabView {
+        self.imp().active_view.borrow().clone().expect("built")
     }
 
+    /// The tab views of all spaces. The hidden ones keep their pages and pane views: a pane
+    /// that is new draws one frame with no text, so a change of the space on screen with new
+    /// pages flickers (`docs/linux.md`, "Spaces").
+    fn views(&self) -> Vec<adw::TabView> {
+        let views = self.imp().views.borrow();
+        views.iter().map(|v| v.view.clone()).collect()
+    }
+
+    /// The pages of the space on screen.
     fn pages(&self) -> Vec<adw::TabPage> {
-        let pages = self.tab_view().pages();
-        (0..pages.n_items())
-            .filter_map(|i| pages.item(i).and_downcast::<adw::TabPage>())
-            .collect()
+        pages_of(&self.tab_view())
     }
 
+    /// The pages of all spaces.
+    fn all_pages(&self) -> Vec<adw::TabPage> {
+        self.views().iter().flat_map(pages_of).collect()
+    }
+
+    /// The tabs of all spaces.
     fn tab_contents(&self) -> Vec<TabContent> {
-        self.pages()
+        self.all_pages()
             .iter()
             .filter_map(|p| p.child().downcast().ok())
             .collect()
     }
 
+    /// The page of `tab`, in any space.
     fn page_of(&self, tab: TabId) -> Option<adw::TabPage> {
-        self.pages().into_iter().find(|p| {
-            p.child()
-                .downcast::<TabContent>()
-                .ok()
-                .and_then(|c| c.tab())
-                == Some(tab)
-        })
+        self.all_pages()
+            .into_iter()
+            .find(|p| tab_of(p) == Some(tab))
     }
 
-    /// Mirrors the core snapshot: tabs, their order, titles, panes and the selection.
+    /// A new tab view for a space, with the handlers of the tab views.
+    fn new_view(&self) -> adw::TabView {
+        let view = adw::TabView::new();
+        // Tab shortcuts are the core's (next_tab, select_tab:N, move_tab...).
+        view.set_shortcuts(adw::TabViewShortcuts::empty());
+        view.set_menu_model(Some(&menus::tab_context()));
+        self.connect_view(&view);
+        if let Some(stack) = self.imp().view_stack.get() {
+            stack.add_child(&view);
+        }
+        view
+    }
+
+    /// The tab view of each space of `all`, in its order: the view that the space has, the
+    /// view of a window that had no space yet (the first sync, a tab dragged out), or a new
+    /// one.
+    fn views_for(&self, all: &WindowSpaces) -> Vec<adw::TabView> {
+        all.spaces
+            .iter()
+            .map(|space| {
+                let mut views = self.imp().views.borrow_mut();
+                if let Some(v) = views.iter().find(|v| v.space == Some(space.id)) {
+                    return v.view.clone();
+                }
+                if let Some(v) = views.iter_mut().find(|v| v.space.is_none()) {
+                    v.space = Some(space.id);
+                    return v.view.clone();
+                }
+                drop(views);
+                let view = self.new_view();
+                self.imp().views.borrow_mut().push(SpaceView {
+                    space: Some(space.id),
+                    view: view.clone(),
+                });
+                view
+            })
+            .collect()
+    }
+
+    /// Shows the tab view of the space on screen: in the window, the tab bar, the tab
+    /// button and the tab overview.
+    fn show_view(&self, view: &adw::TabView) {
+        let imp = self.imp();
+        if imp.active_view.borrow().as_ref() == Some(view) {
+            return;
+        }
+        imp.active_view.replace(Some(view.clone()));
+        imp.view_stack.get().expect("built").set_visible_child(view);
+        let top_row = self.top_row();
+        top_row.tab_bar.set_view(Some(view));
+        top_row.overview_button.set_view(Some(view));
+        imp.overview.get().expect("built").set_view(Some(view));
+        // The tab bar scrolls to the selected tab on this signal, after its new tabs have
+        // their places.
+        glib::idle_add_local_once(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move || {
+                win.imp().syncing.set(true);
+                win.tab_view().notify("selected-page");
+                win.imp().syncing.set(false);
+            }
+        ));
+    }
+
+    /// Mirrors the core: the spaces, their tabs, the order of the tabs, titles, panes and
+    /// the selection.
     pub fn sync(&self) {
-        let view = self.tab_view();
-        if view.is_transferring_page() {
+        if self.transferring_page() {
             // `AdwTabView` temporarily detaches a dragged tab from its source view before
             // `page-attached` updates the core. Syncing mid-transfer would create ghost
             // `TabContent`/`TerminalWidget` views for the in-flight tab, overwriting and then
@@ -508,7 +597,10 @@ impl KukkaWindow {
             return;
         }
         self.imp().sync_deferred.set(false);
-        let Some(snapshot) = self.id().and_then(|id| with_ws(|ws| ws.snapshot(id))) else {
+        let Some((snapshot, all)) = self
+            .id()
+            .and_then(|id| with_ws(|ws| Some((ws.snapshot(id)?, ws.spaces(id)?))))
+        else {
             return;
         };
         let Some(active) = snapshot.tabs.get(snapshot.active_tab) else {
@@ -543,44 +635,77 @@ impl KukkaWindow {
             }
         }
         group.sync(active, nodes, true, &mut spare);
-        for (index, tab) in snapshot.tabs.iter().enumerate() {
-            let page = self
-                .page_of(tab.id)
-                .unwrap_or_else(|| view.insert(&TabContent::new(tab.id), index as i32));
-            if view.page_position(&page) != index as i32 {
-                view.reorder_page(&page, index as i32);
-            }
-            page.set_title(&tab.title);
-            // A tab that gained or lost panes shows the status of the ones it has now.
-            if let Ok(content) = page.child().downcast::<TabContent>() {
-                let (own, _) = subtrees(tab, &snapshot.pinned);
-                if content.sync(tab, own, !snapshot.pinned.is_empty(), &mut spare)
-                    || lost_panes.contains(&Some(tab.id))
-                {
-                    self.refresh_page_status(&page);
+        let views = self.views_for(&all);
+        // A tab that moved to another space: its page closes, and the page in the view of
+        // its new space gets its pane views.
+        for (view, space) in views.iter().zip(&all.spaces) {
+            for page in pages_of(view) {
+                let tab = tab_of(&page);
+                if space.tabs.iter().any(|t| Some(t.id) == tab) {
+                    continue;
                 }
-            }
-        }
-        for page in self.pages() {
-            let tab = page
-                .child()
-                .downcast::<TabContent>()
-                .ok()
-                .and_then(|c| c.tab());
-            if !snapshot.tabs.iter().any(|t| Some(t.id) == tab) {
+                let moved = all
+                    .spaces
+                    .iter()
+                    .any(|s| s.tabs.iter().any(|t| Some(t.id) == tab));
+                if moved && let Ok(content) = page.child().downcast::<TabContent>() {
+                    for pane in content.terminals().iter().filter_map(TerminalWidget::pane) {
+                        if let Some(pane_view) = content.take_pane(pane) {
+                            pane_view.detach();
+                            spare.push(pane_view);
+                        }
+                    }
+                }
                 view.close_page(&page);
             }
         }
-        if let Some(page) = snapshot
-            .tabs
-            .get(snapshot.active_tab)
-            .and_then(|t| self.page_of(t.id))
-        {
-            view.set_selected_page(&page);
+        for (view, space) in views.iter().zip(&all.spaces) {
+            for (index, tab) in space.tabs.iter().enumerate() {
+                let page = pages_of(view)
+                    .into_iter()
+                    .find(|p| tab_of(p) == Some(tab.id))
+                    .unwrap_or_else(|| view.insert(&TabContent::new(tab.id), index as i32));
+                if view.page_position(&page) != index as i32 {
+                    view.reorder_page(&page, index as i32);
+                }
+                page.set_title(&tab.title);
+                // A tab that gained or lost panes shows the status of the ones it has now.
+                if let Ok(content) = page.child().downcast::<TabContent>() {
+                    let (own, _) = subtrees(tab, &snapshot.pinned);
+                    if content.sync(tab, own, !snapshot.pinned.is_empty(), &mut spare)
+                        || lost_panes.contains(&Some(tab.id))
+                    {
+                        self.refresh_page_status(&page);
+                    }
+                }
+            }
+            let selected = space.tabs.get(space.active_tab);
+            if let Some(page) =
+                selected.and_then(|t| pages_of(view).into_iter().find(|p| tab_of(p) == Some(t.id)))
+            {
+                view.set_selected_page(&page);
+            }
+        }
+        if let Some(view) = views.get(all.active_space) {
+            self.show_view(view);
+        }
+        // The views of the spaces that closed.
+        let gone: Vec<adw::TabView> = {
+            let mut list = imp.views.borrow_mut();
+            let (keep, gone) = list.drain(..).partition(|v| views.contains(&v.view));
+            *list = keep;
+            gone.into_iter().map(|v: SpaceView| v.view).collect()
+        };
+        for view in gone {
+            for page in pages_of(&view) {
+                view.close_page(&page);
+            }
+            imp.view_stack.get().expect("built").remove(&view);
         }
         imp.syncing.set(false);
         self.sync_titles();
         self.sync_toggles();
+        self.refresh_sidebar();
         // The searched pane closed: the find panel closes too. It moved between a tab and the
         // pinned place: the panel goes with it.
         if let Some(pane) = imp.find_pane.get() {
@@ -667,6 +792,9 @@ impl KukkaWindow {
         if let Some(page) = page {
             self.refresh_page_status(&page);
         }
+        if let Some(id) = self.id() {
+            self.sidebar().refresh_status(id);
+        }
     }
 
     /// A tab's indicator, from its panes' status (`pane_status`): the most urgent wins.
@@ -692,6 +820,18 @@ impl KukkaWindow {
     /// The row at the top: window controls, buttons, and the title or the tabs.
     pub fn top_row(&self) -> &TopRow {
         self.imp().top_row.get().expect("built")
+    }
+
+    /// The sidebar with the list of the spaces.
+    pub fn sidebar(&self) -> &Sidebar {
+        self.imp().sidebar.get().expect("built")
+    }
+
+    /// Shows or hides the sidebar, and reads its rows again when the spaces changed.
+    pub fn refresh_sidebar(&self) {
+        if let Some(id) = self.id() {
+            self.sidebar().refresh(id);
+        }
     }
 
     /// Shows the config problem banner (`ProblemBanner::of` the problems); `None` hides it.
@@ -766,7 +906,9 @@ impl KukkaWindow {
         self.apply_opacity();
         self.update_menus();
         self.apply_menu_bar();
-        self.tab_view().set_menu_model(Some(&menus::tab_context()));
+        for view in self.views() {
+            view.set_menu_model(Some(&menus::tab_context()));
+        }
         self.terminals()
             .iter()
             .for_each(TerminalWidget::config_changed);
@@ -906,10 +1048,15 @@ impl KukkaWindow {
 
     fn build_ui(&self) {
         let imp = self.imp();
-        let tab_view = adw::TabView::new();
-        // Tab shortcuts are the core's (next_tab, select_tab:N, move_tab...).
-        tab_view.set_shortcuts(adw::TabViewShortcuts::empty());
-        tab_view.set_menu_model(Some(&menus::tab_context()));
+        // A tab view for each space; the first one gets its space at the first sync.
+        let view_stack = gtk::Stack::new();
+        imp.view_stack.set(view_stack.clone()).expect("once");
+        let tab_view = self.new_view();
+        imp.views.borrow_mut().push(SpaceView {
+            space: None,
+            view: tab_view.clone(),
+        });
+        imp.active_view.replace(Some(tab_view.clone()));
 
         let top_row = TopRow::new(&tab_view);
         let banner = self.build_banner();
@@ -917,7 +1064,7 @@ impl KukkaWindow {
         // Not a bar: the tab of the searched pane shows it over that pane (ADR 0003).
         self.build_find_panel();
         let toasts = adw::ToastOverlay::new();
-        let tab_overlay = gtk::Overlay::builder().child(&tab_view).build();
+        let tab_overlay = gtk::Overlay::builder().child(&view_stack).build();
         let swipe_overlay = SwipeOverlay::new();
         tab_overlay.add_overlay(&swipe_overlay);
         let pinned = PinnedSplit::new(&tab_overlay);
@@ -937,6 +1084,13 @@ impl KukkaWindow {
         popup_layer.add_overlay(&prefix_indicator);
         imp.prefix_indicator.set(prefix_indicator).expect("once");
         toasts.set_child(Some(&popup_layer));
+        // The sidebar is next to the panes, under the top row: the prefix indicator and the
+        // toasts stay in the terminal area.
+        let sidebar = Sidebar::new();
+        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        body.append(&sidebar.root);
+        toasts.set_hexpand(true);
+        body.append(&toasts);
 
         let toolbar = adw::ToolbarView::builder()
             .css_classes(["kukka-bars"])
@@ -949,7 +1103,7 @@ impl KukkaWindow {
         for row in notice_rows.roots() {
             toolbar.add_top_bar(row);
         }
-        toolbar.set_content(Some(&toasts));
+        toolbar.set_content(Some(&body));
         let content = gtk::Overlay::builder().child(&toolbar).build();
         let menu_bar = MenuBar::new(&content, &menu_slot, top_row.root.upcast_ref());
         top_row.menu_button.set_create_popup_func(glib::clone!(
@@ -975,102 +1129,8 @@ impl KukkaWindow {
             }
         ));
         self.set_content(Some(&overview));
-        self.track_tab_drags(&overview, &top_row.tab_bar, &tab_view);
+        self.track_tab_drags(&overview, &top_row.tab_bar);
         Self::show_selected_tab(&top_row.tab_bar);
-
-        tab_view.connect_selected_page_notify(glib::clone!(
-            #[weak(rename_to = win)]
-            self,
-            move |view| {
-                if win.imp().tab_swipe.get().is_active() {
-                    win.cancel_interactive_swipe();
-                }
-                if let Some(page) = view.selected_page() {
-                    page.set_needs_attention(false);
-                }
-                let (Some(id), Some(tab)) = (
-                    win.id(),
-                    view.selected_page()
-                        .and_then(|p| p.child().downcast::<TabContent>().ok()),
-                ) else {
-                    return;
-                };
-                if !win.imp().syncing.get()
-                    && !view.is_transferring_page()
-                    && let Some(tab_id) = tab.tab()
-                {
-                    with_ws(|ws| ws.select_tab(id, tab_id));
-                    idle_pump();
-                }
-            }
-        ));
-        tab_view.connect_close_page(glib::clone!(
-            #[weak(rename_to = win)]
-            self,
-            #[upgrade_or]
-            glib::Propagation::Proceed,
-            move |view, page| {
-                if win.imp().syncing.get() {
-                    view.close_page_finish(page, true);
-                } else {
-                    // `close_tab` in the core (which asks first when programs still run); the
-                    // next sync removes the page.
-                    view.close_page_finish(page, false);
-                    let pane = page
-                        .child()
-                        .downcast::<TabContent>()
-                        .ok()
-                        .and_then(|c| c.focused_pane());
-                    glib::idle_add_local_once(glib::clone!(
-                        #[weak]
-                        win,
-                        move || win.perform("close_tab", pane)
-                    ));
-                }
-                glib::Propagation::Stop
-            }
-        ));
-        tab_view.connect_page_reordered(glib::clone!(
-            #[weak(rename_to = win)]
-            self,
-            move |_, page, position| win.on_page_reordered(page, position)
-        ));
-        tab_view.connect_page_attached(glib::clone!(
-            #[weak(rename_to = win)]
-            self,
-            move |_, page, position| win.on_page_attached(page, position)
-        ));
-        // The tab of the searched pane closes or goes to another window: the find panel in
-        // it closes.
-        tab_view.connect_page_detached(glib::clone!(
-            #[weak(rename_to = win)]
-            self,
-            move |_, page, _| {
-                let content = page.child().downcast::<TabContent>().ok();
-                if content.and_then(|c| c.find_pane()).is_some() {
-                    win.close_find();
-                }
-            }
-        ));
-        tab_view.connect_create_window(glib::clone!(
-            #[weak(rename_to = win)]
-            self,
-            #[upgrade_or]
-            None,
-            move |_| {
-                let app = win.application().and_downcast::<KukkaApplication>()?;
-                let target = KukkaWindow::new_pending(&app);
-                target.present_for_tab();
-                Some(target.tab_view().clone())
-            }
-        ));
-        tab_view.connect_setup_menu(glib::clone!(
-            #[weak(rename_to = win)]
-            self,
-            move |_, page| {
-                win.imp().menu_page.replace(page.cloned());
-            }
-        ));
 
         // Shortcuts while focus is outside a terminal (buttons and tabs of the top row).
         let keys = gtk::EventControllerKey::new();
@@ -1101,13 +1161,13 @@ impl KukkaWindow {
         self.watch_alt_taps(self);
         self.handle_f10();
 
-        imp.tab_view.set(tab_view).expect("once");
         imp.swipe_overlay.set(swipe_overlay).expect("once");
         imp.pinned.set(pinned).expect("once");
         imp.overview.set(overview).expect("once");
         imp.toasts.set(toasts).expect("once");
         imp.popup_layer.set(popup_layer).expect("once");
         if imp.top_row.set(top_row).is_err()
+            || imp.sidebar.set(sidebar).is_err()
             || imp.banner.set(banner).is_err()
             || imp.notice_rows.set(notice_rows).is_err()
             || imp.menu_bar.set(menu_bar).is_err()
@@ -1117,6 +1177,134 @@ impl KukkaWindow {
         self.watch_menu_bar();
         self.set_menu_bar_model();
         self.apply_opacity();
+    }
+
+    /// The handlers of a tab view: selection, close, reorder, a tab that arrives or leaves,
+    /// a tab dragged out, the tab context menu and the end of a tab drag.
+    fn connect_view(&self, view: &adw::TabView) {
+        view.connect_selected_page_notify(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |view| {
+                // The views of hidden spaces change only in a sync.
+                if win.imp().active_view.borrow().as_ref() != Some(view) {
+                    return;
+                }
+                if win.imp().tab_swipe.get().is_active() {
+                    win.cancel_interactive_swipe();
+                }
+                if let Some(page) = view.selected_page() {
+                    page.set_needs_attention(false);
+                }
+                let (Some(id), Some(tab)) = (
+                    win.id(),
+                    view.selected_page()
+                        .and_then(|p| p.child().downcast::<TabContent>().ok()),
+                ) else {
+                    return;
+                };
+                if !win.imp().syncing.get()
+                    && !view.is_transferring_page()
+                    && let Some(tab_id) = tab.tab()
+                {
+                    with_ws(|ws| ws.select_tab(id, tab_id));
+                    idle_pump();
+                }
+            }
+        ));
+        view.connect_close_page(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |view, page| {
+                if win.imp().syncing.get() {
+                    view.close_page_finish(page, true);
+                } else {
+                    // `close_tab` in the core (which asks first when programs still run); the
+                    // next sync removes the page.
+                    view.close_page_finish(page, false);
+                    let pane = page
+                        .child()
+                        .downcast::<TabContent>()
+                        .ok()
+                        .and_then(|c| c.focused_pane());
+                    glib::idle_add_local_once(glib::clone!(
+                        #[weak]
+                        win,
+                        move || win.perform("close_tab", pane)
+                    ));
+                }
+                glib::Propagation::Stop
+            }
+        ));
+        view.connect_page_reordered(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_, page, position| win.on_page_reordered(page, position)
+        ));
+        view.connect_page_attached(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_, page, position| win.on_page_attached(page, position)
+        ));
+        // The tab of the searched pane closes or goes to another window: the find panel in
+        // it closes.
+        view.connect_page_detached(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_, page, _| {
+                let content = page.child().downcast::<TabContent>().ok();
+                if content.and_then(|c| c.find_pane()).is_some() {
+                    win.close_find();
+                }
+            }
+        ));
+        view.connect_create_window(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            None,
+            move |_| {
+                let app = win.application().and_downcast::<KukkaApplication>()?;
+                let target = KukkaWindow::new_pending(&app);
+                target.present_for_tab();
+                Some(target.tab_view())
+            }
+        ));
+        view.connect_setup_menu(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |_, page| {
+                win.imp().menu_page.replace(page.cloned());
+            }
+        ));
+
+        view.connect_is_transferring_page_notify(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move |view| {
+                if view.is_transferring_page() {
+                    win.set_tab_dragging(true);
+                    // Reconcile selection and any layout updates once the transfer ends,
+                    // including a cancelled drag that leaves no core LayoutChanged event.
+                    win.imp().sync_deferred.set(true);
+                } else {
+                    win.finish_tab_gesture();
+                    if win.imp().sync_deferred.get() {
+                        glib::idle_add_local_once(glib::clone!(
+                            #[weak]
+                            win,
+                            move || {
+                                if win.imp().sync_deferred.get() && !win.transferring_page() {
+                                    win.sync();
+                                }
+                            }
+                        ));
+                    }
+                }
+            }
+        ));
     }
 
     /// The menu bar; the hotkey window has none. It has no window controls, title or main
@@ -1944,7 +2132,7 @@ impl KukkaWindow {
 
     /// libadwaita reorders locally before starting a transfer between windows. Observe
     /// the press without claiming it, and let its drop handler report the final index.
-    fn track_tab_drags(&self, overview: &adw::TabOverview, bar: &adw::TabBar, view: &adw::TabView) {
+    fn track_tab_drags(&self, overview: &adw::TabOverview, bar: &adw::TabBar) {
         let pointer = gtk::EventControllerLegacy::new();
         pointer.set_propagation_phase(gtk::PropagationPhase::Capture);
         pointer.connect_event(glib::clone!(
@@ -1984,33 +2172,6 @@ impl KukkaWindow {
             }
         ));
         self.add_controller(pointer);
-        view.connect_is_transferring_page_notify(glib::clone!(
-            #[weak(rename_to = win)]
-            self,
-            move |view| {
-                if view.is_transferring_page() {
-                    win.set_tab_dragging(true);
-                    // Reconcile selection and any layout updates once the transfer ends,
-                    // including a cancelled drag that leaves no core LayoutChanged event.
-                    win.imp().sync_deferred.set(true);
-                } else {
-                    win.finish_tab_gesture();
-                    if win.imp().sync_deferred.get() {
-                        glib::idle_add_local_once(glib::clone!(
-                            #[weak]
-                            win,
-                            move || {
-                                if win.imp().sync_deferred.get()
-                                    && !win.tab_view().is_transferring_page()
-                                {
-                                    win.sync();
-                                }
-                            }
-                        ));
-                    }
-                }
-            }
-        ));
     }
 
     /// Scrolls the tab bar to the selected tab each time the bar comes on screen. libadwaita
@@ -2035,6 +2196,11 @@ impl KukkaWindow {
         });
     }
 
+    /// A tab view of the window moves a tab to another window now.
+    fn transferring_page(&self) -> bool {
+        self.views().iter().any(adw::TabView::is_transferring_page)
+    }
+
     fn set_tab_dragging(&self, dragging: bool) {
         if let Some(id) = self.id()
             && self.imp().tab_dragging.replace(dragging) != dragging
@@ -2051,7 +2217,7 @@ impl KukkaWindow {
             #[weak(rename_to = win)]
             self,
             move || {
-                if !win.tab_view().is_transferring_page() {
+                if !win.transferring_page() {
                     win.set_tab_dragging(false);
                 }
             }
@@ -2110,7 +2276,7 @@ impl KukkaWindow {
         };
         let target = KukkaWindow::new_pending(&app);
         target.present_for_tab();
-        self.tab_view().transfer_page(page, target.tab_view(), 0);
+        self.tab_view().transfer_page(page, &target.tab_view(), 0);
     }
 
     /// Asks for a title for the tab of `page` (tab context menu -> Rename Tab). Leaving the
@@ -2148,6 +2314,58 @@ impl KukkaWindow {
                         let trimmed = text.trim();
                         let title = (!trimmed.is_empty()).then(|| trimmed.to_owned());
                         with_ws(|ws| ws.set_tab_title(tab, title));
+                        if let Some(app) = KukkaApplication::get() {
+                            app.pump();
+                        }
+                    }
+                    win.focus_terminal();
+                }
+            ),
+        );
+        dialog.present(Some(self));
+        entry.grab_focus();
+        if custom.is_some() {
+            entry.select_region(0, -1);
+        }
+    }
+
+    /// Asks for a name of `space` (Rename Space, `AppUi::RenameSpace`). An empty name
+    /// follows the directory again.
+    pub fn rename_space(&self, space: SpaceId) {
+        let Some(window) = self.id() else { return };
+        let names = with_ws(|ws| {
+            let all = ws.spaces(window)?;
+            let space = all.spaces.into_iter().find(|s| s.id == space)?;
+            Some((space.name, space.custom_name))
+        });
+        let Some((name, custom)) = names else { return };
+        let dialog = adw::AlertDialog::builder()
+            .heading("Rename Space")
+            .body("Leave empty to follow the directory again.")
+            .default_response("rename")
+            .close_response("cancel")
+            .build();
+        dialog.add_responses(&[("cancel", "_Cancel"), ("rename", "_Rename")]);
+        dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
+        let entry = gtk::Entry::builder()
+            .activates_default(true)
+            .placeholder_text(name.as_str())
+            .build();
+        if let Some(custom) = custom.as_deref() {
+            entry.set_text(custom);
+        }
+        dialog.set_extra_child(Some(&entry));
+        dialog.connect_response(
+            None,
+            glib::clone!(
+                #[weak(rename_to = win)]
+                self,
+                #[weak]
+                entry,
+                move |_, response| {
+                    if response == "rename" {
+                        let name = Some(entry.text().trim().to_owned());
+                        with_ws(|ws| ws.rename_space(space, name));
                         if let Some(app) = KukkaApplication::get() {
                             app.pump();
                         }
@@ -2243,6 +2461,25 @@ impl KukkaWindow {
                         .or_else(|| win.tab_view().selected_page());
                     if let Some(page) = page {
                         win.rename_tab(&page);
+                    }
+                })
+                .build(),
+            // The context menu of a row of the sidebar: the target is the id of the space.
+            Entry::builder("space-rename")
+                .parameter_type(Some(glib::VariantTy::UINT64))
+                .activate(|win: &Self, _, param| {
+                    if let Some(space) = param.and_then(|p| p.get::<u64>()) {
+                        win.rename_space(SpaceId::from_raw(space));
+                    }
+                })
+                .build(),
+            Entry::builder("space-close")
+                .parameter_type(Some(glib::VariantTy::UINT64))
+                .activate(|win: &Self, _, param| {
+                    let space = param.and_then(|p| p.get::<u64>()).map(SpaceId::from_raw);
+                    // Close Space closes the space of the pane: the focused pane there.
+                    if let Some(pane) = space.and_then(|s| with_ws(|ws| ws.space_pane(s))) {
+                        win.perform("close_space", Some(pane));
                     }
                 })
                 .build(),
@@ -2347,6 +2584,13 @@ fn size_report((width, height): (i32, i32)) -> PlaceReport {
         width: width.into(),
         height: height.into(),
     }
+}
+
+fn pages_of(view: &adw::TabView) -> Vec<adw::TabPage> {
+    let pages = view.pages();
+    (0..pages.n_items())
+        .filter_map(|i| pages.item(i).and_downcast::<adw::TabPage>())
+        .collect()
 }
 
 fn tab_of(page: &adw::TabPage) -> Option<TabId> {

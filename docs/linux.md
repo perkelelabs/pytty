@@ -27,8 +27,10 @@ config; GTK mirrors it:
 | `src/logger.rs` | `KUKKA_LOG`: kukka's `log` records to stderr (see "Debug log") |
 | `src/a11y_text.rs` | Accessible-text math: screen text, offsets, word/line boundaries, minimal diffs |
 | `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal toggle |
-| `src/ui/window.rs` | `KukkaWindow`: `AdwTabView`/`AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
+| `src/ui/window.rs` | `KukkaWindow`: one `AdwTabView` for each space (in a `GtkStack`) and the `AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
 | `src/ui/top_row.rs` | `TopRow`: the row at the top of a window: window controls, buttons, and the title or the `AdwTabBar` |
+| `src/ui/sidebar.rs` | `Sidebar`: the list of the spaces of a window at its left edge (see "Spaces") |
+| `src/ui/pane_status.rs` | The most urgent status of some panes: the indicator of a tab and the icon of a space row use the same rule |
 | `src/ui/find_panel.rs` | `FindPanel`: the find field and its controls in one row; drops controls in a narrow pane |
 | `src/ui/insert_path.rs` | Insert Path: the list of the shell's folder at the text cursor of a pane, or why there is none |
 | `src/ui/swipe_overlay.rs` | `SwipeOverlay`: GPU-composited finger-following slide preview overlay over `AdwTabView` during horizontal tab swipes |
@@ -80,24 +82,29 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
         GtkBox                                 the row of the menu bar with `menu_bar = "always"`
           GtkWindowHandle .kukka-menu-row      (MenuBar) in this box or over the top row
             GtkBox .kukka-menu-bar             the titles File ... Help; their one GtkPopoverMenu
-        GtkBox .kukka-top-row (TopRow)         window controls (start) | new tab | GtkStack | drag gap |
-                                               AdwTabButton | primary menu | window controls (end)
+        GtkBox .kukka-top-row (TopRow)         window controls (start) | new tab | new space | GtkStack |
+                                               drag gap | AdwTabButton | primary menu | window controls (end)
           GtkStack                             one of:
             AdwWindowTitle                     one tab: the active tab title
             AdwTabBar                          two tabs or more; drag to reorder, between windows, or out
         ConfigBanner                           while the config has problems
-        AdwToastOverlay
-          GtkOverlay (popup_layer)             the Insert Path popup over the panes, at the cursor
-            PinnedSplit                        tab view + the window's pinned pane, at pinned_rects
-              AdwTabView                       pages mirror core tabs; its own shortcuts are disabled
-                TabContent                     one per core TabId
-                  PaneView                       one per core PaneId of the tab, at tab_rects
-                  GtkSeparator + grip            one per split, drag -> set_split_ratio
-                  FindPanel                      over the searched pane's terminal: entry, "n of m",
+        GtkBox (horizontal)
+          GtkBox .kukka-sidebar (Sidebar)      the list of the spaces and a separator; hidden while
+                                               Workspace::sidebar_shown is false (see "Spaces")
+          AdwToastOverlay
+            GtkOverlay (popup_layer)           the Insert Path popup over the panes, at the cursor
+              PinnedSplit                      the tab views + the window's pinned pane, at pinned_rects
+                GtkStack                       one AdwTabView for each space; the space on screen shows
+                  AdwTabView                   pages mirror the core tabs of one space; its own
+                                               shortcuts are disabled
+                    TabContent                 one per core TabId
+                      PaneView                   one per core PaneId of the tab, at tab_rects
+                      GtkSeparator + grip        one per split, drag -> set_split_ratio
+                      FindPanel                  over the searched pane's terminal: entry, "n of m",
                                                  regex and case toggles, previous/next, close (ADR 0003)
-              TabContent                       the pinned group and its internal dividers (and the
+                TabContent                     the pinned group and its internal dividers (and the
                                                find panel while it searches a pinned pane)
-              GtkSeparator + grip              between it and the tabs, drag -> set_split_ratio
+                GtkSeparator + grip            between it and the tabs, drag -> set_split_ratio
 
 PaneView (GtkOverlay; the overlay is the drop highlight)
   GtkBox (vertical)
@@ -123,9 +130,12 @@ One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of 
   emits `notify::selected-page` of the tab view, on which the bar scrolls to the selected
   tab. A window that becomes narrower does not scroll its bar; the selected tab can then
   be out of view until the next selection.
+- **New Space**: the button after New Tab runs `new_space`. A window with one space has no
+  sidebar, so this button is the control that makes the second space. The hotkey window
+  has no spaces, and its row shows only its tabs.
 - **Moving the window**: the window handle of `AdwToolbarView` moves the window from the
-  title, the new tab, overview and menu buttons, and the drag gap of 46 px, which is always
-  empty. A drag on a tab moves the tab.
+  title, the new tab, new space, overview and menu buttons, and the drag gap of 46 px, which
+  is always empty. A drag on a tab moves the tab.
 - **Full screen** hides the row (`fullscreened`); the config problem banner, which is also a
   top bar, stays, as on Windows. F10 then goes to the program in the terminal (see "Menu
   bar" for F10 in a window). With the mouse, Toggle Full Screen in the right-click menu of
@@ -726,6 +736,70 @@ While `AdwTabView:is-transferring-page` is true (a tab is detached mid-drag), `K
 and `notify::selected-page` defer until the transfer finishes so the source window never creates
 ghost views for the in-flight tab.
 
+## Spaces
+
+The Linux frontend shows spaces: `KukkaApplication` calls `Workspace::set_shows_spaces(true)`
+before the restore, so the restore keeps the spaces of the session file and the space
+actions and their shortcuts operate (`docs/core-api.md`). The hotkey window has one space
+and no sidebar.
+
+- **Sidebar** (`sidebar.rs`): at the left edge of the window, below the top row, for all
+  tabs of the window. It shows while `Workspace::sidebar_shown` is true: with two or more
+  spaces, or as the override of Show Sidebar (`toggle_sidebar`) says. A row has the status
+  icon of the space, its number (1 to 9; a space after the ninth has no number, because no
+  shortcut selects it) and its name. The tooltip and the accessible label of a row give
+  the name and the status. The rows do not take the keyboard focus: it stays in the
+  terminal. The sidebar reads its rows again when `spaces_revision` changes, at each sync
+  and each pump (a new directory changes a name with no layout event), and when a pane
+  reports a status.
+- **Width**: the sidebar is 200 px wide, and a separator follows it. When it shows, the
+  panes of the window get narrower by this width and their programs get a resize (at
+  912x582 the tab area goes from 912 to 711 px). It has no resize handle.
+- **Mouse**: a click on a row runs `select_space`; a click on the row of the space on
+  screen gives the focus back to its terminal. The right-click menu of a row has Rename
+  Space… and Close Space (the window actions `space-rename` and `space-close`, with the id
+  of the space). Close Space runs `close_space` for the focused pane of that space
+  (`space_pane`), so the core asks before it closes running programs. Rename Space and
+  the `AppUi::RenameSpace` of the `rename_space` action open an `AdwAlertDialog` with a
+  text field; an empty name follows the directory again. One `GtkPopoverMenu`, parented
+  to the sidebar, gets the menu of the row at each right click.
+- **Status of a space**: the most urgent status of the panes of all its tabs
+  (`pane_status.rs`, the same rule as the indicator of a tab).
+- **New Space**: the button in the top row, the main menu and the Window menu of the menu
+  bar. The Keyboard Shortcuts page has a "Spaces" section.
+
+### One tab view for each space
+
+A window keeps one `AdwTabView` for each space in a `GtkStack`, and the stack shows the
+view of the space on screen. The tab bar, the tab button and the tab overview follow that
+view. The views of the hidden spaces keep their pages and their `TerminalWidget` views.
+
+The other choice was one tab view that `sync` fills again at each change of the space.
+Then each change closes all pages and makes new pane views, and a new pane view draws one
+frame with no text. The preset `spaces-sidebar` measures both (`switch-time`: 20 changes
+in each run, two panes in each space, COMPOSITOR=x11, debug build; one run with pages made
+again, five runs with one view for each space):
+
+| Change | Time of `sync` | Time until all panes drew | Frames with no text |
+|---|---|---|---|
+| Space, pages made again | 9 to 12 ms | 34 to 38 ms | 2 at each change (flicker) |
+| Space, one view for each space | 3.4 to 5.6 ms (2 of 100 changes up to 7.3 ms) | 11 to 16 ms (3 of 100 up to 27 ms) | 0 |
+| Tab in a space (for comparison) | 1.1 to 2.6 ms | 10 to 22 ms | 0 |
+
+The cost of one view for each space is the memory of the views that do not show: their
+renderers and textures stay. A tab that moves to another space keeps its pane views: its
+page closes, and the page in the view of the new space gets them. A tab that is dropped
+from another window goes into the view of the space on screen.
+
+### Pane events in a hidden space
+
+The panes of a hidden space keep their views, so the pane events that need a
+`TerminalWidget` (the sound of the bell) operate as in a space on screen. A pane with no
+view rings the bell of its window. A status (OSC 7501, OSC 21337, OSC 9;4 progress) shows
+in the row of the space. The clipboard question and the download ask in the window of the
+pane. A notification asks for attention when the pane is not in view
+(`Workspace::pane_in_view`).
+
 ## Actions, keyboard and menus
 
 - **Shortcuts are the core's.** `TerminalWidget` turns each GDK key event into a core
@@ -741,7 +815,9 @@ ghost views for the in-flight tab.
   the window-level controller send a key to the core before the input method when
   `Workspace::key_is_bound` says so: a shortcut, the first key of a sequence, and every key
   while a sequence waits. So the second key of a sequence never goes to the input method.
-  `TerminalWidget::commit_text` calls `end_key_sequence` first, and so does the focus
+  The terminal gives such a key its text (`keys::typed_text`), because the core can give it
+  to the program: a space shortcut in the hotkey window, where Ctrl+Shift+B must arrive as
+  `\e[98;6u` and not as nothing. `TerminalWidget::commit_text` calls `end_key_sequence` first, and so does the focus
   leave of a terminal (a click on the find bar or a button). On `PrefixPending` the window
   shows the first key ("Ctrl+F …", an `osd` label at the top right of
   `KukkaWindow::popup_layer`, so also without the top row) and announces it to screen
@@ -2200,6 +2276,18 @@ COMPOSITOR=x11 scripts/linux.sh screenshot menu-bar  # the menu bar with real ke
 just linux screenshot-gnome46 menu-bar-gnome46  # GNOME Shell 46: the pointer after a key opens
                                              # the next menu, the keys with the pointer on a
                                              # title, clicks on the bar, Escape
+COMPOSITOR=x11 scripts/linux.sh screenshot spaces-sidebar  # spaces: the New Space button, the
+                                             # sidebar with two spaces, a click on a row, Alt+Down
+                                             # and Ctrl+1, Rename Space and Close Space of the
+                                             # context menu of a row, the status of a hidden
+                                             # space, Show Sidebar, Undo Close, Move Tab to
+                                             # Space, the time of a change of the space
+                                             # (`switch-time`), the hotkey window without
+                                             # spaces; prints "spaces-sidebar-check <name>:
+                                             # ok|FAIL". Xvfb with openbox does not draw a popup
+                                             # that is fully inside the window, so
+                                             # `space-menu-shot` saves the open context menu by
+                                             # itself (spaces-sidebar-row-menu.png)
 just linux gtk-libs                          # GTK of the Flatpak runtime -> build/gtk-libs;
                                              # KUKKA_GTK_LIBS=$PWD/build/gtk-libs runs the
                                              # presets with it
@@ -2552,7 +2640,10 @@ focused pane's texture as PNG), `expect-windows <n>`,
 `clipboard <text>` (`\n` and `\t` are a line ending and a tab), `insert-path <what>
 open|closed` (the Insert Path popup at the cursor with the focus, or closed with the focus
 in the pane), `expect-insert-path <what> = <text>` (what the popup shows),
-`close-window` (the close button; saves the final screenshot first), `close-all` (every
+`sidebar <what> hidden|<rows>`, `space-click <n>`, `space-menu <n> [<item>]`,
+`space-menu-shot <name>`, `new-space-button` and `switch-time <what> <action> <back>
+<times>` (the sidebar and the time of a change of the space, see the table in
+`ui/debug.rs`), `close-window` (the close button; saves the final screenshot first), `close-all` (every
 window asked to close at once, as the GNOME dock's "Quit" does), `extension-restarting`
 (the signal `Restarting` to the GNOME Shell extension), `window-state
 maximize|unmaximize|fullscreen|unfullscreen`, `check-window` / `check-text` /

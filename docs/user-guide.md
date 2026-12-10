@@ -773,13 +773,33 @@ shows the tabs of one space at a time, and the other spaces keep their tabs and 
 programs. A space has the name that you give it. Without one, its name is the name of the
 git repository of its first tab, or the name of the directory.
 
-kukka does not show spaces yet: each window has one space. The command palette and the
-keyboard shortcut settings do not list the space actions. On Linux, the Window menu of
-the menu bar shows them dimmed. The Linux shortcuts of the table above (`Ctrl+Shift+S`,
-`Alt+Down`, `Alt+Up`, and `Ctrl+1` through `Ctrl+9`) do nothing until then: the program
-in the pane gets these keys.
+On Linux, a window with two or more spaces shows a sidebar at its left edge. Each row
+of the sidebar is a space: an icon when a program in the space reports a status (working,
+done, failed, waiting for you), the number of the space (1 to 9) and its name. Click a
+row to show its space. Right-click a row for Rename Space… and Close Space. The New
+Space button is next to the New Tab button at the top of the window. New Space is also
+in the main menu and in the Window menu of the menu bar, with the other space actions.
+The Keyboard Shortcuts page of the settings has a Spaces section.
 
-When a version of kukka shows spaces, the actions do this:
+The sidebar makes the panes of the window narrower, so the programs in them get a
+resize when the second space opens and when the last but one space closes.
+
+On macOS and Windows, kukka does not show spaces yet: each window has one space, the
+command palette and the keyboard shortcut settings do not list the space actions, and
+the scripts below tell "not available".
+
+The Linux shortcuts of the table above (`Ctrl+Shift+S`, `Alt+Down`, `Alt+Up`, `Ctrl+1`
+through `Ctrl+9` and `Ctrl+Shift+B`) go to kukka, not to the program in the pane. To give
+one of these keys back to your programs, remove its shortcut in the keyboard shortcut
+settings, or write `"unbind"` for it in `[keybindings]`:
+
+```toml
+[keybindings]
+"alt+down" = "unbind"
+"alt+up" = "unbind"
+```
+
+The actions do this:
 
 - **New Space** opens a space after the other spaces of the window and shows it. The
   space has one new tab, which starts in the directory of the pane that had the focus.
@@ -805,8 +825,8 @@ keys of the space shortcuts.
 
 Scripts have `kukka new-space`, `kukka rename-space`, `kukka new-tab --space` and
 `kukka focus --space`, and `kukka list` shows the spaces of each window (see
-[scripting.md](scripting.md)). These commands tell "not available" until kukka shows
-spaces.
+[scripting.md](scripting.md)). On macOS and Windows, these commands tell "not available"
+until kukka shows spaces there.
 
 ## Last focused pane
 

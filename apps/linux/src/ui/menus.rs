@@ -48,6 +48,20 @@ pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "Spaces",
+        &[
+            "new_space",
+            "close_space",
+            "rename_space",
+            "next_space",
+            "previous_space",
+            "move_space:",
+            "select_space:",
+            "move_tab_to_space:",
+            "toggle_sidebar",
+        ],
+    ),
+    (
         "Split Panes",
         &[
             "split:",
@@ -117,6 +131,7 @@ pub fn id_matches(id: &str, pattern: &str) -> bool {
 /// id (`toggle_action`) in line with the core's state for the focused pane. The window sets
 /// the states at each sync and when a menu opens.
 pub const TOGGLES: &[&str] = &[
+    "toggle_sidebar",
     "toggle_zoom",
     "pin_pane",
     "copy_mode",
@@ -299,6 +314,8 @@ pub fn primary() -> gio::Menu {
         Some("New Tab with Profile"),
         &profiles_menu("win.new-tab-profile"),
     );
+    let space = section(&[Core("new_space")], "win.do");
+    new.append_item(&gio::MenuItem::from_model(&space, 0));
     let view = section(
         &[
             Core("find"),
@@ -306,6 +323,7 @@ pub fn primary() -> gio::Menu {
             Core("show_activity"),
             Core("command_palette"),
             Core("toggle_fullscreen"),
+            Toggle("toggle_sidebar"),
         ],
         "win.do",
     );

@@ -96,6 +96,11 @@
 //! | `notice-buttons <what> <labels>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the shown buttons of the notice and the reminder of this window have the labels `labels`, separated by `\|` (`none`: no button) |
 //! | `notice-decline` | Turn on the check box "Do not show again for this version" of the notice of this window |
 //! | `notice-click <label>` | Click the button labelled `label` of the notice (`Dismiss Reminder`: "Dismiss" of the reminder). For "Relaunch to Update" it saves `<stem>.before-relaunch.png` first |
+//! | `sidebar <what> hidden` / `sidebar <what> <rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar of this window is hidden, or shows the rows `rows` (`<number> <name>`, then ` (<status icon>)` when a space has a status), separated by `\|`, with the row of the space on screen in brackets (`[1 kukka]\|2 logs`) |
+//! | `space-click <n>` / `space-menu <n> [<item>]` | Click the row of space `n` (from 1) of the sidebar of this window, or open its context menu (Rename Space…, Close Space); with `item`, run the item with this label as a click on it does |
+//! | `space-menu-shot <name>` | Save the open context menu of the sidebar as `<stem>-<name>.png` (X11 with no compositor does not draw a popup that is fully inside the window) |
+//! | `new-space-button` | Click the New Space button of the top row of this window |
+//! | `switch-time <what> <action> <back> <times>` | Perform core action `action`, then `back`, `times` times each, as a shortcut does (`select_space:2 select_space:1`, `next_tab previous_tab`), and print `<stem>-switch-time <what>: ...`: for each action the time until the window shows the result (`sync_ms`), the time until each shown pane has drawn (`drawn_ms`), and the number of times GTK drew a pane with no frame of its terminal (`blank`) |
 //! | `check-no-text <what> <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the focused pane does not show `text` now |
 //!
 //! With `KUKKA_SCREENSHOT=<png>` the app saves a final screenshot there and quits.
@@ -131,6 +136,8 @@ const SEARCH_DELAY: Duration = Duration::from_millis(250);
 const MAX_FRAME_INTERVAL: Duration = Duration::from_millis(250);
 
 thread_local! {
+    /// Times GTK drew a pane with no frame of its terminal (`switch-time`).
+    static BLANKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The popover of `menu-open`, until `menu-close`.
     static MENU_POPOVER: RefCell<Option<gtk::PopoverMenu>> = const { RefCell::new(None) };
     /// Rendered frames (pane, start, UI-thread time) while a script runs, for `stats`.
@@ -144,6 +151,11 @@ pub fn record_frame(pane: PaneId, start: Instant) {
             frames.push((pane, start, start.elapsed()));
         }
     });
+}
+
+/// GTK drew a pane that has no frame of its terminal yet: it shows only the background.
+pub fn record_blank() {
+    BLANKS.set(BLANKS.get() + 1);
 }
 
 pub fn install(app: &KukkaApplication, win: &KukkaWindow) {
@@ -509,6 +521,65 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 let (ok, detail) = state();
                 check(screenshot, what, ok, &detail);
             }
+            "sidebar" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shown = || match win.sidebar().debug_rows() {
+                    None => "hidden".to_owned(),
+                    Some((rows, selected)) => rows
+                        .iter()
+                        .enumerate()
+                        .map(|(i, row)| match Some(i) == selected {
+                            true => format!("[{row}]"),
+                            false => row.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("|"),
+                };
+                let start = Instant::now();
+                while shown() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == want, &shown());
+            }
+            "space-click" | "space-menu" => {
+                let (number, item) = match arg.split_once(' ') {
+                    Some((number, item)) => (number, Some(item)),
+                    None => (arg, None),
+                };
+                let number = number.trim().parse().unwrap_or(0);
+                let sidebar = win.sidebar();
+                let done = match step {
+                    "space-click" => sidebar.debug_activate(number),
+                    _ => sidebar.debug_menu(number, item),
+                };
+                if !done {
+                    eprintln!("KUKKA_DEBUG_SCRIPT: {step} {arg:?}: no such row");
+                }
+            }
+            // X11 with no compositor (Xvfb, openbox) does not draw a popup that is fully inside the
+            // window: this draws the open context menu of the sidebar by itself.
+            "space-menu-shot" => {
+                settle(win).await;
+                let Some(base) = screenshot else { continue };
+                let path = base.with_file_name(format!("{}-{arg}.png", stem(screenshot)));
+                let saved = win.sidebar().debug_open_menu().map(|menu| {
+                    let paintable = gtk::WidgetPaintable::new(Some(&menu));
+                    let snapshot = gtk::Snapshot::new();
+                    let (width, height) = (f64::from(menu.width()), f64::from(menu.height()));
+                    paintable.snapshot(&snapshot, width, height);
+                    let node = snapshot.to_node().ok_or("empty snapshot")?;
+                    let renderer = menu.renderer().ok_or("menu has no renderer")?;
+                    let texture = renderer.render_texture(&node, None);
+                    texture.save_to_png(&path).map_err(|e| e.to_string())
+                });
+                match saved {
+                    Some(Ok(())) => {}
+                    Some(Err(err)) => eprintln!("KUKKA_DEBUG_SCRIPT: {step}: {err}"),
+                    None => eprintln!("KUKKA_DEBUG_SCRIPT: {step}: the menu is not open"),
+                }
+            }
+            "new-space-button" => win.top_row().new_space.emit_clicked(),
+            "switch-time" => switch_time(win, screenshot, arg).await,
             "selected-tab" => {
                 let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
                 let ok = || selected_tab(win).0 == (want == "in-view");
@@ -1592,6 +1663,53 @@ fn insert_path_state(win: &KukkaWindow, open: bool) -> (bool, String) {
 }
 
 /// Prints `<KUKKA_SCREENSHOT stem>-check <what>: ok|FAIL (<detail>)`.
+/// The `switch-time` step: the time of a change of what the window shows, and the frames of
+/// panes that had nothing to show.
+async fn switch_time(win: &KukkaWindow, screenshot: Option<&std::path::Path>, arg: &str) {
+    let mut args = arg.split_whitespace();
+    let (Some(what), Some(action), Some(back)) = (args.next(), args.next(), args.next()) else {
+        eprintln!("KUKKA_DEBUG_SCRIPT: switch-time {arg:?}: <what> <action> <back> <times>");
+        return;
+    };
+    let times: usize = args.next().and_then(|n| n.parse().ok()).unwrap_or(5);
+    let Some(app) = KukkaApplication::get() else {
+        return;
+    };
+    let drawn = || {
+        let terminals = win.terminals();
+        let mut shown = terminals.iter().filter(|t| t.is_mapped()).peekable();
+        shown.peek().is_some() && shown.all(|t| t.has_texture() && !t.frame_pending())
+    };
+    let (mut syncs, mut drawns, mut blanks) = (Vec::new(), Vec::new(), Vec::new());
+    for change in 0..times * 2 {
+        BLANKS.set(0);
+        let start = Instant::now();
+        app.perform([action, back][change % 2], win.focused_pane());
+        syncs.push(start.elapsed());
+        while !drawn() && start.elapsed() < EXPECT_TIMEOUT {
+            glib::timeout_future(Duration::from_millis(1)).await;
+        }
+        drawns.push(start.elapsed());
+        // A pane that draws blank can do it one frame after the others drew.
+        glib::timeout_future(Duration::from_millis(100)).await;
+        blanks.push(BLANKS.get());
+    }
+    let ms = |d: &[Duration]| {
+        let values: Vec<String> = d
+            .iter()
+            .map(|d| format!("{:.1}", d.as_secs_f64() * 1000.0))
+            .collect();
+        values.join(",")
+    };
+    eprintln!(
+        "{}-switch-time {what}: views={} sync_ms={} drawn_ms={} blank={blanks:?}",
+        stem(screenshot),
+        win.terminals().len(),
+        ms(&syncs),
+        ms(&drawns),
+    );
+}
+
 fn check(screenshot: Option<&std::path::Path>, what: &str, ok: bool, detail: &str) {
     let stem = stem(screenshot);
     let result = if ok { "ok" } else { "FAIL" };

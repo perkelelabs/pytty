@@ -37,6 +37,7 @@ mod relaunch;
 mod render;
 mod scheme_preview;
 mod shortcuts_page;
+mod sidebar;
 mod split;
 mod swipe_overlay;
 mod tab;

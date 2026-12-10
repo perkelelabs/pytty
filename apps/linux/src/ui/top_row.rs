@@ -1,8 +1,9 @@
-//! The row at the top of a window: the window controls and the buttons, and between them the
-//! title of the window (one tab) or the tabs (two or more). The row has the same height with
-//! both, so the terminal keeps its size when a second tab opens or closes. The CSS of the
-//! height is in `KukkaApplication::load_css`. `AdwToolbarView`, which holds the row, is the
-//! window handle.
+//! The row at the top of a window: the window controls and the buttons (New Tab, New Space,
+//! the tab overview and the main menu), and between them the title of the window (one tab)
+//! or the tabs (two or more). The row has the same height with both, so the terminal keeps
+//! its size when a second tab opens or closes. The CSS of the height is in
+//! `KukkaApplication::load_css`. `AdwToolbarView`, which holds the row, is the window
+//! handle.
 
 use adw::prelude::*;
 use gtk::glib;
@@ -16,6 +17,9 @@ const DRAG_GAP: i32 = 46;
 pub struct TopRow {
     pub root: gtk::Box,
     pub tab_bar: adw::TabBar,
+    pub new_space: gtk::Button,
+    /// Opens the tab overview; it shows the tabs of the space on screen.
+    pub overview_button: adw::TabButton,
     pub title: adw::WindowTitle,
     pub menu_button: gtk::MenuButton,
     /// `title` or `tab_bar`.
@@ -29,6 +33,15 @@ impl TopRow {
             .action_name("win.do")
             .action_target(&"new_tab".to_variant())
             .tooltip_text("New Tab")
+            .css_classes(["flat"])
+            .valign(gtk::Align::Center)
+            .build();
+        // A window with one space has no sidebar: this button makes the second space.
+        let new_space = gtk::Button::builder()
+            .icon_name("folder-new-symbolic")
+            .action_name("win.do")
+            .action_target(&"new_space".to_variant())
+            .tooltip_text("New Space")
             .css_classes(["flat"])
             .valign(gtk::Align::Center)
             .build();
@@ -81,6 +94,7 @@ impl TopRow {
         let root = gtk::Box::builder().css_classes(["kukka-top-row"]).build();
         root.append(&gtk::WindowControls::new(gtk::PackType::Start));
         root.append(&new_tab);
+        root.append(&new_space);
         root.append(&stack);
         root.append(&gtk::Box::builder().width_request(DRAG_GAP).build());
         root.append(&overview);
@@ -89,6 +103,8 @@ impl TopRow {
         Self {
             root,
             tab_bar,
+            new_space,
+            overview_button: overview.clone(),
             title,
             menu_button,
             stack,

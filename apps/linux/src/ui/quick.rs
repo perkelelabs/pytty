@@ -310,8 +310,8 @@ fn window_frame(win: &KukkaWindow) -> (i32, i32) {
         0
     };
     let banners: i32 = win.shown_banners().iter().map(&height).sum();
-    let tabs: &gtk::Widget = win.tab_view().upcast_ref();
-    let above = (height(&content) - height(tabs) - top_row - banners).max(0);
+    let tabs: gtk::Widget = win.tab_view().upcast();
+    let above = (height(&content) - height(&tabs) - top_row - banners).max(0);
     (across, along + above)
 }
 

@@ -331,6 +331,9 @@ impl KukkaApplication {
             });
         });
         let (mut ws, diagnostics) = Workspace::load(None, notifier);
+        // The windows show their spaces in the sidebar (`sidebar.rs`). Before the restore,
+        // so that it keeps the spaces of the session file.
+        ws.set_shows_spaces(true);
         // Programs outlive the app in the daemon installed next to it (`[restore] processes`).
         if let Some(daemon) = Workspace::find_process_daemon() {
             ws.enable_process_daemon(daemon);
@@ -533,6 +536,11 @@ impl KukkaApplication {
             }
         }
         super::palette::refresh_activity();
+        // A new directory or repository name changes the name of a space with no layout
+        // event.
+        for win in self.kukka_windows() {
+            win.refresh_sidebar();
+        }
         // The windows of this turn and their targets go to the extension in one list.
         gnome_extension::flush();
         kukka_core::diagnostics::record_op(kukka_core::Op::UiPump, start.elapsed(), None, || {
@@ -894,11 +902,17 @@ impl KukkaApplication {
                         ws.config().notifications.bell_attention,
                     )
                 });
-                // The visual part (`Frame::flash`) is the core's and the renderer's.
-                if matches!(style, BellStyle::Sound | BellStyle::Both)
-                    && let Some(term) = self.terminal(pane)
-                {
-                    term.error_bell();
+                // The visual part (`Frame::flash`) is the core's and the renderer's. A pane of
+                // a space that does not show has no view: its window rings.
+                if matches!(style, BellStyle::Sound | BellStyle::Both) {
+                    match self.terminal(pane) {
+                        Some(term) => term.error_bell(),
+                        None => {
+                            if let Some(win) = self.window_of(pane) {
+                                win.error_bell();
+                            }
+                        }
+                    }
                 }
                 // GTK 4 has no urgency hint; a notification is how a background window asks.
                 if attention && !with_ws(|ws| ws.pane_in_view(pane)) {
@@ -953,6 +967,11 @@ impl KukkaApplication {
             AppUi::CommandPalette => win.iter().for_each(super::palette::present),
             AppUi::Activity => win.iter().for_each(super::palette::present_activity),
             AppUi::FindGlobally => win.iter().for_each(super::global_find::present),
+            AppUi::RenameSpace(space) => {
+                if let Some(win) = win {
+                    win.rename_space(space);
+                }
+            }
             AppUi::ToggleHotkeyWindow => self.toggle_quick_terminal(None),
             AppUi::ConfirmClose(id) => self.ask_close(win, id),
             AppUi::BroadcastChooser(pane) => {
