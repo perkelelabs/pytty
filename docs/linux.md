@@ -771,8 +771,12 @@ and no sidebar.
   all its tabs, the same rule as the `status` of a space in `kukka list --json`. The pinned
   pane is in no tab, so its status shows in no row. `pane_status::state_icon` gives the
   icon: the icon of the tab indicator for blocked, error, done and working, and
-  `weather-clear-night-symbolic` for idle (OSC 7501 `idle`). The tab indicator has no
-  idle icon, so a tab of an idle pane shows none.
+  `weather-clear-night-symbolic` for idle (OSC 7501 `idle`). The row of a space and the
+  indicators of its tabs agree, except for idle: the tab indicator has no idle icon, so a
+  tab of an idle pane shows none. An idle pane is an agent pane, so its row in the agents
+  list has the icon, and a click on it finds the pane. A paused progress (OSC 9;4 state
+  4) shows the working icon in the row and in the tab, with the tooltip "Paused" in the
+  tab.
 - **New Space**: the button in the top row, the main menu and the Window menu of the menu
   bar. The Keyboard Shortcuts page has a "Spaces" section.
 

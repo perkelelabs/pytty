@@ -77,6 +77,8 @@ fn mark(status: &PaneStatus) -> Option<StatusMark> {
         (Some(r), _) if r.state == ProgramState::Working => (3, WORKING, describe(r, "Working")),
         (_, Some(Progress::Set(n))) => (3, WORKING, format!("{n}%")),
         (_, Some(Progress::Indeterminate)) => (3, WORKING, "Working".to_owned()),
+        // The core counts each progress as working, so the row of the space shows it too.
+        (_, Some(Progress::Paused(_))) => (3, WORKING, "Paused".to_owned()),
         _ => return None,
     };
     Some(StatusMark {

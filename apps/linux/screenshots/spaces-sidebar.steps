@@ -48,6 +48,12 @@ do select_space:2
 exec sleep 9
 do select_space:1
 tab-indicators hidden-progress-end -|-
+# A paused progress (OSC 9;4;4) shows in the tab as in the row of its space.
+type printf '\\e]9;4;4;50\\a'\n
+tab-indicators paused content-loading-symbolic|-
+sidebar paused-row [1 alpha (content-loading-symbolic)]|2 logs
+type printf '\\e]9;4;0\\a'\n
+tab-indicators paused-end -|-
 do next_tab
 do close_tab
 sidebar one-tab-again [1 alpha]|2 logs
