@@ -68,8 +68,8 @@ pub use status::{PaneStatus, ProgramRecord};
 pub use theme::Theme;
 pub use workspace::{
     ActionInfo, ActivityEntry, ActivityGroup, AppUi, Broadcast, ChordUse, ClosePrompt,
-    CloseRequest, CloseRequestId, InsertPath, NotificationId, Notifier, Notify, PaneMatches,
-    PaneScope, PathItem, PathItemKind, PathList, SavedSession, SpaceSnapshot, SpawnOptions,
-    TmuxCells, Unavailable, WindowFrame, WindowSnapshot, WindowSpaces, Workspace, WorkspaceEvent,
-    default_state_dir,
+    CloseRequest, CloseRequestId, InsertPath, NotificationId, Notifier, Notify, OpenedTab,
+    PaneMatches, PaneScope, PathItem, PathItemKind, PathList, SavedSession, SpaceSnapshot,
+    SpawnOptions, TmuxCells, Unavailable, WindowFrame, WindowSnapshot, WindowSpaces, Workspace,
+    WorkspaceEvent, default_state_dir,
 };

@@ -2,10 +2,13 @@
 //! its tabs ([`crate::layout::Space`]), and a window shows the tabs of its active space.
 //! [`Workspace::snapshot`] reads those tabs; [`Workspace::spaces`] reads all spaces.
 //!
-//! Each window has one space until an action makes a second one.
+//! Each window has one space until `new_space` makes a second one. The space actions run
+//! only where the frontend shows spaces ([`Workspace::set_shows_spaces`]), and never in the
+//! hotkey window.
 
-use super::Workspace;
-use crate::layout::{SpaceId, TabSnapshot, WindowId};
+use super::{SpawnOptions, Unavailable, Workspace};
+use crate::layout::{PaneId, SpaceId, TabId, TabPlace, TabSnapshot, WindowId};
+use crate::session::Result;
 
 /// All spaces of a window as plain data, with the tabs that the window does not show
 /// ([`Workspace::spaces`]).
@@ -31,13 +34,207 @@ pub struct SpaceSnapshot {
     pub tabs: Vec<TabSnapshot>,
 }
 
+/// A tab that [`Workspace::new_tab`] or [`Workspace::new_space`] opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenedTab {
+    pub space: SpaceId,
+    pub tab: TabId,
+    /// Its first pane.
+    pub pane: PaneId,
+}
+
 impl Workspace {
     /// The frontend shows the spaces of a window: it has a control that selects a space.
-    /// Call it one time at start, before a restore. Without it, a restore puts all tabs of
-    /// a window into one space ([`Workspace::restore_session`]), because the tabs of a
-    /// space that is not on screen would have no tab button.
+    /// Call it one time at start, before a restore. Without it, each window has one space:
+    /// the space actions are not available ([`Unavailable::NoSpaces`]), their shortcuts go
+    /// to the program ([`Workspace::lookup_key`]), and a restore puts all tabs of a window
+    /// into one space ([`Workspace::restore_session`]). The tabs of a space that is not on
+    /// screen would have no tab button.
     pub fn set_shows_spaces(&mut self, shows: bool) {
         self.shows_spaces = shows;
+    }
+
+    /// Whether the frontend shows spaces ([`Workspace::set_shows_spaces`]).
+    pub fn shows_spaces(&self) -> bool {
+        self.shows_spaces
+    }
+
+    /// Why `window` cannot have a second space (`None`: it can).
+    pub(super) fn spaces_unavailable(&self, window: WindowId) -> Option<Unavailable> {
+        if !self.shows_spaces {
+            Some(Unavailable::NoSpaces)
+        } else if self.hotkey_window == Some(window) {
+            Some(Unavailable::HotkeyWindow)
+        } else {
+            None
+        }
+    }
+
+    /// The window that has `space`.
+    pub fn window_of_space(&self, space: SpaceId) -> Option<WindowId> {
+        let has = |w: &&super::Window| w.layout.space_index(space).is_some();
+        self.windows.iter().find(has).map(|w| w.id)
+    }
+
+    /// The space of the tab that shows `pane`. For a pinned pane, it is the space on
+    /// screen.
+    pub fn space_of(&self, pane: PaneId) -> Option<SpaceId> {
+        let layout = &self.window(self.window_of(pane)?)?.layout;
+        let at = layout.place_showing(pane)?;
+        Some(layout.spaces()[at.space].id())
+    }
+
+    /// The tab that shows `pane`, in any space. For a pinned pane, it is the tab on screen.
+    pub fn tab_of(&self, pane: PaneId) -> Option<TabId> {
+        let layout = &self.window(self.window_of(pane)?)?.layout;
+        Some(layout.tab(layout.place_showing(pane)?)?.id())
+    }
+
+    /// The pane that gets the focus when `space` shows: the focused pane of its active
+    /// tab. [`Workspace::activate_pane`] with it shows the space.
+    pub fn space_pane(&self, space: SpaceId) -> Option<PaneId> {
+        let layout = &self.window(self.window_of_space(space)?)?.layout;
+        let space = &layout.spaces()[layout.space_index(space)?];
+        Some(space.active_tab().focused())
+    }
+
+    /// A new tab as `new_tab` makes it, in the directory of `pane` when `spawn` has none:
+    /// at the end of `space`, else of the space of `pane`. It becomes the active tab of
+    /// its space, and the window shows the same space as before. `None` when `pane` or
+    /// `space` is gone, and when `pane` shows tmux and no `space` is given: tmux then makes
+    /// the tab, and it comes later.
+    pub fn new_tab(
+        &mut self,
+        pane: PaneId,
+        space: Option<SpaceId>,
+        spawn: &SpawnOptions,
+    ) -> Result<Option<OpenedTab>> {
+        let space = space.or_else(|| self.space_of(pane));
+        let Some((space, window)) = space.and_then(|s| Some((s, self.window_of_space(s)?))) else {
+            return Ok(None);
+        };
+        self.end_key_sequence();
+        if self.window_of(pane) == Some(window)
+            && self.space_of(pane) == Some(space)
+            && self.perform_tmux(crate::Action::NewTab, pane)
+        {
+            return Ok(None);
+        }
+        let Some((tab, pane)) = self.spawn_tab(window, pane, spawn)? else {
+            return Ok(None);
+        };
+        let opened = OpenedTab {
+            space,
+            tab: tab.id(),
+            pane,
+        };
+        self.change_layout(window, |layout| {
+            let space = layout.space_index(space).expect("the space of the window");
+            let tab_index = layout.spaces()[space].tabs().len();
+            let at = TabPlace {
+                space,
+                tab: tab_index,
+            };
+            layout.insert_tab(at, tab);
+            true
+        });
+        Ok(Some(opened))
+    }
+
+    /// `new_space`: a new space after the other spaces of the window of `pane`, on screen.
+    /// Its one tab is the tab that `new_tab` makes, in the directory of `pane` when `spawn`
+    /// has none; from a pane of tmux it is a tab of kukka. `name` is the name of the user,
+    /// and without it the name follows the directory. `None` when the window cannot have
+    /// a second space ([`Workspace::set_shows_spaces`], the hotkey window) or `pane` is
+    /// gone.
+    pub fn new_space(
+        &mut self,
+        pane: PaneId,
+        spawn: &SpawnOptions,
+        name: Option<String>,
+    ) -> Result<Option<OpenedTab>> {
+        let Some(window) = self.window_of(pane) else {
+            return Ok(None);
+        };
+        if self.spaces_unavailable(window).is_some() {
+            return Ok(None);
+        }
+        let Some((tab, pane)) = self.spawn_tab(window, pane, spawn)? else {
+            return Ok(None);
+        };
+        let tab_id = tab.id();
+        let mut space = None;
+        self.change_layout(window, |layout| {
+            let index = layout.add_space(tab);
+            let new = layout.space_mut(index).expect("the new space");
+            new.name = name;
+            space = Some(new.id());
+            true
+        });
+        Ok(space.map(|space| OpenedTab {
+            space,
+            tab: tab_id,
+            pane,
+        }))
+    }
+
+    /// Set the name of a space; `None` follows the directory of its first tab again
+    /// ([`Workspace::space_name`]).
+    pub fn rename_space(&mut self, space: SpaceId, name: Option<String>) -> bool {
+        let Some(window) = self.window_of_space(space) else {
+            return false;
+        };
+        let name = name.filter(|name| !name.trim().is_empty());
+        self.change_layout(window, |layout| {
+            let index = layout.space_index(space).expect("the space of the window");
+            let space = layout.space_mut(index).expect("the space");
+            let changed = space.name != name;
+            space.name = name;
+            changed
+        })
+    }
+
+    /// Show `space` in its window (a click on its row). [`Workspace::activate_pane`] with
+    /// [`Workspace::space_pane`] also brings the window to the front.
+    pub fn select_space(&mut self, space: SpaceId) -> bool {
+        let Some(window) = self.window_of_space(space) else {
+            return false;
+        };
+        self.change_layout(window, |layout| {
+            let index = layout.space_index(space).expect("the space of the window");
+            index != layout.active_space_index() && layout.select_space(index)
+        })
+    }
+
+    /// Move `space` to position `index` (clamped to the end) among the spaces of its window
+    /// (a drag of its row). The window shows the same space as before.
+    pub fn move_space_to(&mut self, space: SpaceId, index: usize) -> bool {
+        let Some(window) = self.window_of_space(space) else {
+            return false;
+        };
+        self.change_layout(window, |layout| {
+            let from = layout.space_index(space).expect("the space of the window");
+            let index = index.min(layout.spaces().len() - 1);
+            from != index && layout.place_space(from, index)
+        })
+    }
+
+    /// Move `tab` to the end of `space`, which is in the same window, and make it the
+    /// active tab there. The window shows the same space as before. A space left without
+    /// tabs closes. A tab of tmux does not move: it stays with the tabs of its client.
+    pub fn move_tab_to_space(&mut self, tab: TabId, space: SpaceId) -> bool {
+        let Some(window) = self.window_of_tab(tab) else {
+            return false;
+        };
+        if self.spaces_unavailable(window).is_some() || self.is_tmux_tab(tab) {
+            return false;
+        }
+        self.change_layout(window, |layout| {
+            let from = layout.tab_index(tab).expect("the tab of the window");
+            layout
+                .space_index(space)
+                .is_some_and(|space| layout.move_tab_to_space(from, space))
+        })
     }
 
     /// All spaces of a window with their tabs, in the order of the spaces. The palette,
@@ -62,7 +259,7 @@ impl Workspace {
     }
 }
 
-/// Space changes for tests: no action makes or selects a space yet.
+/// Space changes for tests, by the index of the space.
 #[cfg(all(test, unix))]
 impl Workspace {
     /// Move the tabs of the active space of `window` from index `from` on into a new space
@@ -82,16 +279,21 @@ impl Workspace {
         id.expect("the window is open")
     }
 
+    fn space_id(&self, window: WindowId, index: usize) -> Option<SpaceId> {
+        let layout = &self.window(window)?.layout;
+        layout.spaces().get(index).map(crate::layout::Space::id)
+    }
+
     pub(crate) fn show_space(&mut self, window: WindowId, index: usize) -> bool {
-        self.change_layout(window, |layout| layout.select_space(index))
+        self.space_id(window, index).is_some_and(|space| {
+            self.select_space(space);
+            true
+        })
     }
 
     pub(crate) fn name_space(&mut self, window: WindowId, index: usize, name: &str) {
-        self.change_layout(window, |layout| {
-            let space = layout.space_mut(index).expect("the space");
-            space.name = Some(name.to_owned());
-            true
-        });
+        let space = self.space_id(window, index).expect("the space");
+        self.rename_space(space, Some(name.to_owned()));
     }
 }
 
@@ -103,17 +305,37 @@ mod tests {
     use super::*;
     use crate::action::{Action, Direction};
     use crate::config::Config;
+    use crate::config::NewTabSplit;
     use crate::layout::{LayoutNodeKind, PaneId, Rect};
-    use crate::workspace::{Broadcast, WorkspaceEvent};
+    use crate::workspace::{AppUi, Broadcast, CloseRequest, PaneScope, WorkspaceEvent};
 
-    fn workspace_with(undo_seconds: u32) -> Workspace {
+    fn config(undo_seconds: u32) -> Config {
         let mut config = Config::default();
         config.window.confirm_close = false;
         config.window.undo_close_seconds = undo_seconds;
         config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
-        let (ws, problems) = Workspace::new(config, Arc::new(|_| {}));
+        config
+    }
+
+    /// A workspace of a frontend that shows spaces.
+    fn workspace_from(config: Config) -> Workspace {
+        let (mut ws, problems) = Workspace::new(config, Arc::new(|_| {}));
         assert!(problems.is_empty(), "{problems:?}");
+        ws.set_shows_spaces(true);
         ws
+    }
+
+    fn workspace_with(undo_seconds: u32) -> Workspace {
+        workspace_from(config(undo_seconds))
+    }
+
+    fn space_actions() -> Vec<Action> {
+        let all = Action::all().into_iter();
+        all.filter(|action| action.needs_spaces()).collect()
+    }
+
+    fn unavailable(ws: &Workspace, action: Action, pane: PaneId) -> Option<Unavailable> {
+        ws.action_info(action, pane).unavailable
     }
 
     fn workspace() -> Workspace {
@@ -155,6 +377,424 @@ mod tests {
 
     fn active_space(ws: &Workspace, window: WindowId) -> usize {
         ws.spaces(window).unwrap().active_space
+    }
+
+    #[test]
+    fn the_space_actions_need_a_frontend_that_shows_spaces() {
+        let mut ws = workspace();
+        ws.set_shows_spaces(false);
+        assert!(!ws.shows_spaces());
+        let window = ws.open_window(None).unwrap();
+        let a = ws.focused_pane(window).unwrap();
+        ws.poll_events();
+        let actions = space_actions();
+        assert_eq!(actions.len(), 25);
+        for action in actions {
+            assert_eq!(
+                unavailable(&ws, action, a),
+                Some(Unavailable::NoSpaces),
+                "{action}"
+            );
+            assert!(!ws.perform(action, a).unwrap(), "{action}");
+        }
+        assert_eq!(Unavailable::NoSpaces.to_string(), "Not available yet");
+        let spawn = SpawnOptions::default();
+        assert_eq!(ws.new_space(a, &spawn, None).unwrap(), None);
+        // No second space, no question for a name, and `close_space` closed nothing.
+        assert_eq!(ws.spaces(window).unwrap().spaces.len(), 1);
+        assert_eq!(ws.poll_events(), []);
+
+        // The frontend shows spaces: the actions that need one space are available.
+        ws.set_shows_spaces(true);
+        assert_eq!(unavailable(&ws, Action::NewSpace, a), None);
+        assert_eq!(unavailable(&ws, Action::RenameSpace, a), None);
+        assert_eq!(unavailable(&ws, Action::CloseSpace, a), None);
+        assert_eq!(
+            unavailable(&ws, Action::NextSpace, a),
+            Some(Unavailable::OneSpace)
+        );
+        assert_eq!(
+            unavailable(&ws, Action::MoveSpace(1), a),
+            Some(Unavailable::OneSpace)
+        );
+        assert_eq!(
+            unavailable(&ws, Action::SelectSpace(2), a),
+            Some(Unavailable::FewerSpaces(2))
+        );
+        assert_eq!(
+            Unavailable::FewerSpaces(2).to_string(),
+            "Needs 2 or more spaces"
+        );
+        assert!(!ws.perform(Action::NextSpace, a).unwrap());
+        assert!(!ws.perform(Action::SelectSpace(2), a).unwrap());
+    }
+
+    #[test]
+    fn the_hotkey_window_has_no_spaces() {
+        let mut ws = workspace();
+        let window = ws.open_hotkey_window().unwrap();
+        let a = ws.focused_pane(window).unwrap();
+        for action in space_actions() {
+            assert_eq!(
+                unavailable(&ws, action, a),
+                Some(Unavailable::HotkeyWindow),
+                "{action}"
+            );
+            assert!(!ws.perform(action, a).unwrap(), "{action}");
+        }
+        let spawn = SpawnOptions::default();
+        assert_eq!(ws.new_space(a, &spawn, None).unwrap(), None);
+        assert_eq!(ws.spaces(window).unwrap().spaces.len(), 1);
+    }
+
+    #[test]
+    fn new_space_opens_a_space_with_the_tab_of_new_tab() {
+        let mut config = config(10);
+        config.window.new_tab_split = NewTabSplit::Right;
+        let mut ws = workspace_from(config);
+        let window = ws.open_window(None).unwrap();
+        let a = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::NewSpace, a).unwrap());
+        let all = ws.spaces(window).unwrap();
+        let [b, c] = panes(&all.spaces[1].tabs)[0][..] else {
+            panic!("the two panes of `window.new_tab_split`");
+        };
+        assert_eq!(space_panes(&ws, window), [vec![vec![a]], vec![vec![b, c]]]);
+        assert_eq!(all.active_space, 1, "the new space shows");
+        assert_eq!(all.spaces[1].custom_name, None);
+        assert_eq!(ws.focused_pane(window), Some(b));
+        // It starts in the directory of the pane, as a new tab does.
+        let directory = |ws: &Workspace, pane| ws.session(pane).unwrap().working_directory();
+        assert_eq!(directory(&ws, b), directory(&ws, a));
+        assert!(directory(&ws, a).is_some());
+
+        // The function gives the ids, and it takes a name and a directory.
+        let spawn = SpawnOptions {
+            cwd: Some("/".into()),
+            command: Some(vec!["/bin/sh".into(), "-c".into(), "read x".into()]),
+            ..SpawnOptions::default()
+        };
+        let opened = ws.new_space(a, &spawn, Some("logs".into())).unwrap();
+        let opened = opened.expect("a space");
+        let all = ws.spaces(window).unwrap();
+        assert_eq!(all.active_space, 2);
+        assert_eq!(all.spaces[2].id, opened.space);
+        assert_eq!(all.spaces[2].name, "logs");
+        assert_eq!(all.spaces[2].tabs[0].id, opened.tab);
+        assert_eq!(panes(&all.spaces[2].tabs), [[opened.pane]]);
+        assert_eq!(directory(&ws, opened.pane), Some("/".into()));
+        assert_eq!(ws.space_of(opened.pane), Some(opened.space));
+        assert_eq!(ws.tab_of(opened.pane), Some(opened.tab));
+        assert_eq!(ws.window_of_space(opened.space), Some(window));
+        assert_eq!(ws.space_pane(opened.space), Some(opened.pane));
+    }
+
+    #[test]
+    fn a_new_tab_can_open_in_a_named_space() {
+        let mut ws = workspace();
+        let (window, [a, b, c]) = two_spaces(&mut ws);
+        let logs = ws.spaces(window).unwrap().spaces[1].id;
+        let spawn = SpawnOptions::default();
+        // In a space that does not show: the tab is active there, and the screen stays.
+        let opened = ws.new_tab(b, Some(logs), &spawn).unwrap().expect("a tab");
+        let all = ws.spaces(window).unwrap();
+        assert_eq!(opened.space, logs);
+        assert_eq!(all.spaces[1].tabs[1].id, opened.tab);
+        assert_eq!(
+            space_panes(&ws, window),
+            [vec![vec![a], vec![b]], vec![vec![c], vec![opened.pane]]]
+        );
+        assert_eq!(all.spaces[1].active_tab, 1);
+        assert_eq!(all.active_space, 0);
+        assert_eq!(ws.focused_pane(window), Some(b));
+        // Without a space: the space of the pane.
+        let opened = ws.new_tab(c, None, &spawn).unwrap().expect("a tab");
+        assert_eq!(opened.space, logs);
+        assert_eq!(ws.spaces(window).unwrap().spaces[1].tabs.len(), 3);
+        assert_eq!(active_space(&ws, window), 0);
+        // A space that is gone.
+        assert!(ws.perform(Action::CloseSpace, c).unwrap());
+        assert_eq!(ws.new_tab(b, Some(logs), &spawn).unwrap(), None);
+    }
+
+    #[test]
+    fn the_space_actions_select_and_move_spaces() {
+        let mut ws = workspace();
+        let (window, [a, b, c]) = two_spaces(&mut ws);
+        assert!(ws.perform(Action::NextSpace, b).unwrap());
+        assert_eq!(active_space(&ws, window), 1);
+        assert_eq!(ws.focused_pane(window), Some(c));
+        assert!(ws.perform(Action::NextSpace, c).unwrap());
+        assert_eq!(active_space(&ws, window), 0, "the cycle wraps around");
+        assert!(ws.perform(Action::PreviousSpace, b).unwrap());
+        assert_eq!(active_space(&ws, window), 1);
+        assert!(ws.perform(Action::SelectSpace(1), c).unwrap());
+        assert_eq!(ws.focused_pane(window), Some(b));
+        assert!(ws.action_info(Action::SelectSpace(1), b).checked);
+        assert!(!ws.action_info(Action::SelectSpace(2), b).checked);
+        assert_eq!(
+            unavailable(&ws, Action::SelectSpace(3), b),
+            Some(Unavailable::FewerSpaces(3))
+        );
+
+        // The space on screen moves, and stays on screen.
+        assert!(ws.perform(Action::MoveSpace(1), b).unwrap());
+        assert_eq!(
+            space_panes(&ws, window),
+            [vec![vec![c]], vec![vec![a], vec![b]]]
+        );
+        assert_eq!(active_space(&ws, window), 1);
+        assert_eq!(ws.focused_pane(window), Some(b));
+        assert!(ws.perform(Action::MoveSpace(-1), b).unwrap());
+        assert_eq!(active_space(&ws, window), 0);
+
+        // A row of the list: a click shows the space, and a drag moves it.
+        let logs = ws.spaces(window).unwrap().spaces[1].id;
+        assert!(ws.select_space(logs));
+        assert!(!ws.select_space(logs), "it shows already");
+        assert_eq!(ws.focused_pane(window), Some(c));
+        assert!(ws.move_space_to(logs, 0));
+        assert!(!ws.move_space_to(logs, 0));
+        assert_eq!(
+            space_panes(&ws, window),
+            [vec![vec![c]], vec![vec![a], vec![b]]]
+        );
+        assert_eq!(active_space(&ws, window), 0);
+    }
+
+    #[test]
+    fn rename_space_asks_the_frontend_for_a_name() {
+        let mut ws = workspace();
+        let (window, [_, b, c]) = two_spaces(&mut ws);
+        let all = ws.spaces(window).unwrap();
+        let (first, second) = (all.spaces[0].id, all.spaces[1].id);
+        assert!(ws.perform(Action::RenameSpace, b).unwrap());
+        let ui = |space| WorkspaceEvent::Ui {
+            window,
+            ui: AppUi::RenameSpace(space),
+        };
+        assert_eq!(ws.poll_events(), [ui(first)]);
+        // The space of the pane, also when it does not show.
+        assert!(ws.perform(Action::RenameSpace, c).unwrap());
+        assert_eq!(ws.poll_events(), [ui(second)]);
+
+        assert!(ws.rename_space(second, Some("logs".into())));
+        assert!(
+            ws.poll_events()
+                .contains(&WorkspaceEvent::LayoutChanged(window))
+        );
+        assert!(!ws.rename_space(second, Some("logs".into())), "no change");
+        let space = &ws.spaces(window).unwrap().spaces[1];
+        assert_eq!(space.name, "logs");
+        assert_eq!(space.custom_name.as_deref(), Some("logs"));
+        // An empty name follows the directory again.
+        assert!(ws.rename_space(second, Some("  ".into())));
+        assert_eq!(ws.spaces(window).unwrap().spaces[1].custom_name, None);
+        assert!(!ws.rename_space(second, None));
+    }
+
+    #[test]
+    fn move_tab_to_space_moves_the_tab_and_keeps_the_screen() {
+        let mut ws = workspace();
+        let (window, [a, b, c]) = two_spaces(&mut ws);
+        assert_eq!(
+            unavailable(&ws, Action::MoveTabToSpace(1), b),
+            Some(Unavailable::SameSpace)
+        );
+        assert_eq!(
+            unavailable(&ws, Action::MoveTabToSpace(3), b),
+            Some(Unavailable::FewerSpaces(3))
+        );
+        assert!(!ws.perform(Action::MoveTabToSpace(1), b).unwrap());
+        assert!(!ws.perform(Action::MoveTabToSpace(3), b).unwrap());
+
+        assert!(ws.perform(Action::MoveTabToSpace(2), b).unwrap());
+        assert_eq!(
+            space_panes(&ws, window),
+            [vec![vec![a]], vec![vec![c], vec![b]]]
+        );
+        let all = ws.spaces(window).unwrap();
+        assert_eq!(all.active_space, 0, "the space on screen stays");
+        assert_eq!(all.spaces[1].active_tab, 1, "active in its new space");
+        assert_eq!(ws.focused_pane(window), Some(a));
+
+        // The last tab moves out: its space closes, and the window shows the tab.
+        assert!(ws.perform(Action::MoveTabToSpace(2), a).unwrap());
+        assert_eq!(space_panes(&ws, window), [[[c], [b], [a]]]);
+        assert_eq!(ws.focused_pane(window), Some(a));
+        assert!(!ws.can_undo_close(), "no space closed for Undo Close");
+    }
+
+    #[test]
+    fn a_tab_that_moves_to_another_window_closes_its_empty_space() {
+        let mut ws = workspace();
+        let (window, [a, b, c]) = two_spaces(&mut ws);
+        let other = ws.open_window(None).unwrap();
+        let tab = ws.spaces(window).unwrap().spaces[1].tabs[0].id;
+        assert_eq!(ws.move_tab_to(tab, Some(other), 1), Some(other));
+        assert_eq!(space_panes(&ws, window), [[[a], [b]]]);
+        assert_eq!(ws.window_of(c), Some(other));
+    }
+
+    #[test]
+    fn close_space_closes_its_tabs_and_undo_close_brings_them_back() {
+        let mut ws = workspace();
+        let (window, [a, b, c]) = two_spaces(&mut ws);
+        ws.name_space(window, 0, "kukka");
+        let id = ws.spaces(window).unwrap().spaces[0].id;
+        assert!(ws.perform(Action::CloseSpace, b).unwrap());
+        assert_eq!(space_panes(&ws, window), [[[c]]]);
+        assert_eq!(ws.focused_pane(window), Some(c));
+        assert!(ws.session(a).is_none() && ws.session(b).is_none());
+
+        assert!(ws.undo_close());
+        let all = ws.spaces(window).unwrap();
+        assert_eq!(
+            space_panes(&ws, window),
+            [vec![vec![a], vec![b]], vec![vec![c]]]
+        );
+        assert_eq!(all.spaces[0].id, id);
+        assert_eq!(all.spaces[0].custom_name.as_deref(), Some("kukka"));
+        assert_eq!(all.spaces[0].active_tab, 1);
+        assert_eq!(all.active_space, 0, "the space that came back shows");
+        assert_eq!(ws.focused_pane(window), Some(b));
+        assert!(ws.session(a).is_some());
+
+        // A space that does not show closes: the screen stays.
+        assert!(ws.perform(Action::CloseSpace, c).unwrap());
+        assert_eq!(space_panes(&ws, window), [[[a], [b]]]);
+        assert_eq!(ws.focused_pane(window), Some(b));
+        // The last space closes its window. Undo Close opens the window, then the space.
+        assert!(ws.perform(Action::CloseSpace, b).unwrap());
+        assert!(ws.windows().is_empty());
+        assert!(ws.undo_close());
+        let window = ws.windows()[0];
+        assert_eq!(space_panes(&ws, window), [[[a], [b]]]);
+        assert!(ws.undo_close());
+        assert_eq!(
+            space_panes(&ws, window),
+            [vec![vec![a], vec![b]], vec![vec![c]]]
+        );
+        assert_eq!(active_space(&ws, window), 1);
+    }
+
+    #[test]
+    fn close_space_without_undo_ends_its_programs() {
+        let mut ws = workspace_with(0);
+        let (window, [a, b, c]) = two_spaces(&mut ws);
+        assert!(ws.perform(Action::CloseSpace, c).unwrap());
+        assert_eq!(space_panes(&ws, window), [[[a], [b]]]);
+        assert!(ws.session(c).is_none());
+        assert!(!ws.can_undo_close());
+        assert!(ws.perform(Action::CloseSpace, a).unwrap());
+        assert!(ws.windows().is_empty());
+    }
+
+    #[test]
+    fn a_closed_space_or_tab_keeps_the_name_of_its_space_in_a_new_window() {
+        let mut ws = workspace();
+        let (window, [_, _, c]) = two_spaces(&mut ws);
+        ws.name_space(window, 1, "logs");
+        assert!(ws.perform(Action::CloseSpace, c).unwrap());
+        ws.close_window(window);
+        assert!(ws.undo_close());
+        let window = ws.windows()[0];
+        let all = ws.spaces(window).unwrap();
+        assert_eq!(panes(&all.spaces[0].tabs), [[c]]);
+        assert_eq!(all.spaces.len(), 1);
+        assert_eq!(all.spaces[0].custom_name.as_deref(), Some("logs"));
+
+        // The last tab of a space, and then its window.
+        assert!(ws.perform(Action::NewSpace, c).unwrap());
+        let d = ws.focused_pane(window).unwrap();
+        ws.name_space(window, 1, "build");
+        assert!(ws.perform(Action::CloseTab, d).unwrap());
+        ws.close_window(window);
+        assert!(ws.undo_close());
+        let all = ws.spaces(ws.windows()[0]).unwrap();
+        assert_eq!(panes(&all.spaces[0].tabs), [[d]]);
+        assert_eq!(all.spaces[0].custom_name.as_deref(), Some("build"));
+    }
+
+    #[test]
+    fn a_pinned_pane_stays_when_a_space_closes() {
+        let mut ws = workspace();
+        let (window, [a, b, c]) = two_spaces(&mut ws);
+        assert!(ws.perform(Action::PinPane, a).unwrap());
+        // Each tab shows the pinned pane, which is in no space.
+        assert_eq!(space_panes(&ws, window), [[[b, a]], [[c, a]]]);
+        let spaces = ws.spaces(window).unwrap().spaces;
+        assert!(ws.busy_panes(PaneScope::Space(spaces[0].id)).is_empty());
+        // From the pinned pane: the space on screen.
+        assert!(ws.perform(Action::CloseSpace, a).unwrap());
+        assert_eq!(space_panes(&ws, window), [[[c, a]]]);
+        assert!(ws.session(a).is_some());
+        assert_eq!(ws.snapshot(window).unwrap().pinned, [a]);
+        assert!(ws.undo_close());
+        assert_eq!(space_panes(&ws, window), [[[b, a]], [[c, a]]]);
+    }
+
+    #[test]
+    fn close_space_asks_when_programs_would_end() {
+        // The shell says a command runs (OSC 133 C) and never that it finished.
+        let mut config = config(10);
+        config.window.confirm_close = true;
+        let busy = "printf '\\033]133;C\\007'; read x";
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), busy.into()];
+        let (wake, woken) = mpsc::channel();
+        let (mut ws, _) = Workspace::new(
+            config,
+            Arc::new(move |_| {
+                let _ = wake.send(());
+            }),
+        );
+        ws.set_shows_spaces(true);
+        let (window, [a, b, c]) = two_spaces(&mut ws);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while ws.busy_panes(PaneScope::All) != [a, b, c] {
+            assert!(Instant::now() < deadline, "the panes are not busy");
+            let _ = woken.recv_timeout(Duration::from_millis(50));
+            ws.poll_events();
+        }
+        let all = ws.spaces(window).unwrap();
+        assert_eq!(ws.busy_panes(PaneScope::Space(all.spaces[0].id)), [a, b]);
+        assert_eq!(ws.busy_panes(PaneScope::Space(all.spaces[1].id)), [c]);
+
+        let asked = |ws: &mut Workspace| {
+            ws.poll_events().into_iter().find_map(|event| match event {
+                WorkspaceEvent::Ui {
+                    ui: AppUi::ConfirmClose(id),
+                    ..
+                } => Some(id),
+                _ => None,
+            })
+        };
+        assert!(ws.perform(Action::CloseSpace, a).unwrap());
+        let id = asked(&mut ws).expect("a question");
+        let request = CloseRequest {
+            action: Action::CloseSpace,
+            pane: a,
+            busy: vec![a, b],
+        };
+        assert_eq!(ws.close_request(id), Some(&request));
+        let prompt = ws.close_prompt(id).unwrap();
+        assert_eq!(prompt.confirm, "Close Space");
+        assert!(
+            prompt.body.ends_with("Closing this space will end them."),
+            "{}",
+            prompt.body
+        );
+        assert!(ws.confirm_close(id, false));
+        assert_eq!(ws.spaces(window).unwrap().spaces.len(), 2, "kept");
+        assert!(ws.perform(Action::CloseSpace, a).unwrap());
+        let id = asked(&mut ws).expect("a question");
+        assert!(ws.confirm_close(id, true));
+        assert_eq!(space_panes(&ws, window), [[[c]]]);
+
+        // The last space: the question is that of the window.
+        assert!(ws.perform(Action::CloseSpace, c).unwrap());
+        let id = asked(&mut ws).expect("a question");
+        assert_eq!(ws.close_request(id).unwrap().action, Action::CloseWindow);
     }
 
     #[test]
@@ -376,6 +1016,7 @@ while IFS= read -r line; do
     "display-message -p -t %"*) reply '%0 6 1 0 0 9 0 0 1 0 0 0 0 0' ;;
     capture-pane*) reply 'hello' ;;
     new-window) reply ''; printf '%%window-add @2\n' ;;
+    "kill-window -t @"*) reply ''; printf '%%window-close @%s\n' "${line#*-t @}" ;;
     "send-keys -H -t %1 31") reply ''; printf '%%session-window-changed $0 @2\n' ;;
     "send-keys -H -t %1 32") reply ''; printf '%%window-pane-changed @1 %%1\n' ;;
     *) reply '' ;;
@@ -396,6 +1037,7 @@ done
     impl TmuxInAHiddenSpace {
         fn new() -> Self {
             let mut config = Config::default();
+            config.window.confirm_close = false;
             config.terminal.command = vec!["/bin/sh".into(), "-c".into(), FAKE_TMUX.into()];
             let (wake, woken) = mpsc::channel();
             let (mut ws, _) = Workspace::new(
@@ -404,6 +1046,7 @@ done
                     let _ = wake.send(());
                 }),
             );
+            ws.set_shows_spaces(true);
             let gateway_window = ws.open_window(None).unwrap();
             let gateway = ws.focused_pane(gateway_window).unwrap();
             let window = WindowId::from_raw(0);
@@ -459,6 +1102,53 @@ done
                 &|ws| ws.spaces(window).unwrap().spaces[0].active_tab == active_tab,
             );
         }
+    }
+
+    #[test]
+    fn close_space_asks_tmux_to_close_its_tabs() {
+        let mut tmux = TmuxInAHiddenSpace::new();
+        let (window, tmux_pane, gateway) = (tmux.window, tmux.tmux_pane, tmux.gateway);
+        assert_eq!(
+            unavailable(&tmux.ws, Action::MoveTabToSpace(2), tmux_pane),
+            Some(Unavailable::TmuxTab)
+        );
+        assert!(
+            !tmux
+                .ws
+                .perform(Action::MoveTabToSpace(2), tmux_pane)
+                .unwrap()
+        );
+
+        assert!(tmux.ws.perform(Action::CloseSpace, tmux_pane).unwrap());
+        // tmux closes its two windows, and the space closes with its last tab.
+        assert_eq!(tmux.ws.spaces(window).unwrap().spaces.len(), 2);
+        tmux.wait("tmux to close its tabs", &|ws| {
+            ws.spaces(window).unwrap().spaces.len() == 1
+        });
+        assert_eq!(space_panes(&tmux.ws, window), [[[gateway]]]);
+        assert!(!tmux.ws.can_undo_close(), "tmux has no Undo Close");
+    }
+
+    #[test]
+    fn new_space_from_a_tmux_pane_makes_a_tab_of_kukka() {
+        let TmuxInAHiddenSpace {
+            mut ws,
+            window,
+            tmux_pane,
+            ..
+        } = TmuxInAHiddenSpace::new();
+        let spawn = SpawnOptions {
+            command: Some(vec!["/bin/sh".into(), "-c".into(), "read x".into()]),
+            ..SpawnOptions::default()
+        };
+        let opened = ws.new_space(tmux_pane, &spawn, None).unwrap();
+        let opened = opened.expect("a space");
+        let all = ws.spaces(window).unwrap();
+        assert_eq!(all.spaces.len(), 3);
+        assert_eq!(all.active_space, 2);
+        assert_eq!(all.spaces[2].id, opened.space);
+        assert!(!ws.is_tmux_tab(opened.tab));
+        assert_eq!(all.spaces[0].tabs.len(), 2, "tmux got no new window");
     }
 
     #[test]

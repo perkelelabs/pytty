@@ -73,6 +73,20 @@ pub enum Action {
     SelectTab(u8),
     /// Move the current tab left (negative) or right.
     MoveTab(i8),
+    /// A new space after the other spaces of the window, with one tab as `new_tab` makes.
+    NewSpace,
+    /// Close all tabs of the space on screen. The last space closes its window.
+    CloseSpace,
+    NextSpace,
+    PreviousSpace,
+    /// 1-based.
+    SelectSpace(u8),
+    /// Move the space on screen up (negative) or down in the list of spaces.
+    MoveSpace(i8),
+    /// Ask for a name of the space on screen.
+    RenameSpace,
+    /// Move the current tab to the space with this number (1-based).
+    MoveTabToSpace(u8),
     Copy,
     /// Copy the last command and its output to the clipboard (OSC 133).
     CopyLastCommand,
@@ -193,6 +207,11 @@ impl Action {
         ("pin_pane", Action::PinPane, "Show Pane in All Tabs"),
         ("next_tab", Action::NextTab, "Next Tab"),
         ("previous_tab", Action::PreviousTab, "Previous Tab"),
+        ("new_space", Action::NewSpace, "New Space"),
+        ("close_space", Action::CloseSpace, "Close Space"),
+        ("next_space", Action::NextSpace, "Next Space"),
+        ("previous_space", Action::PreviousSpace, "Previous Space"),
+        ("rename_space", Action::RenameSpace, "Rename Space"),
         ("copy", Action::Copy, "Copy"),
         (
             "copy_last_command",
@@ -374,6 +393,17 @@ impl Action {
         all.extend((1..=9).map(Action::SelectTab));
         all.push(Action::SelectTab(0));
         all.extend([
+            Action::NewSpace,
+            Action::CloseSpace,
+            Action::RenameSpace,
+            Action::NextSpace,
+            Action::PreviousSpace,
+            Action::MoveSpace(-1),
+            Action::MoveSpace(1),
+        ]);
+        all.extend((1..=9).map(Action::SelectSpace));
+        all.extend((1..=9).map(Action::MoveTabToSpace));
+        all.extend([
             Action::FocusPane(Left),
             Action::FocusPane(Right),
             Action::FocusPane(Up),
@@ -444,7 +474,7 @@ impl Action {
 
     /// Whether a held shortcut performs the action again on every key repeat. Moving step
     /// by step within what is on screen does (scrolling, a divider, the font size, the
-    /// focus, the next match, a tab's place in the bar); everything else acts once per
+    /// focus, the next match, the place of a tab or a space); everything else acts once per
     /// press: a held key must not flip a toggle back and forth, open a row of tabs, run
     /// through the tabs, paste again and again or keep selecting the tab that is selected.
     pub fn repeats(self) -> bool {
@@ -455,6 +485,7 @@ impl Action {
                 | Action::FocusPreviousPane
                 | Action::ResizePane(_)
                 | Action::MoveTab(_)
+                | Action::MoveSpace(_)
                 | Action::PasteSelection
                 | Action::FindNext
                 | Action::FindPrevious
@@ -466,6 +497,22 @@ impl Action {
                 | Action::IncreaseFontSize
                 | Action::DecreaseFontSize
                 | Action::SendPrefix
+        )
+    }
+
+    /// Whether the action is one of the space actions: it runs only where the frontend
+    /// shows spaces ([`crate::Workspace::set_shows_spaces`]).
+    pub fn needs_spaces(self) -> bool {
+        matches!(
+            self,
+            Action::NewSpace
+                | Action::CloseSpace
+                | Action::NextSpace
+                | Action::PreviousSpace
+                | Action::SelectSpace(_)
+                | Action::MoveSpace(_)
+                | Action::RenameSpace
+                | Action::MoveTabToSpace(_)
         )
     }
 
@@ -493,6 +540,10 @@ impl Action {
             Action::SelectTab(n) => format!("Select Tab {n}"),
             Action::MoveTab(n) if n < 0 => "Move Tab Left".to_owned(),
             Action::MoveTab(_) => "Move Tab Right".to_owned(),
+            Action::SelectSpace(n) => format!("Select Space {n}"),
+            Action::MoveSpace(n) if n < 0 => "Move Space Up".to_owned(),
+            Action::MoveSpace(_) => "Move Space Down".to_owned(),
+            Action::MoveTabToSpace(n) => format!("Move Tab to Space {n}"),
             Action::ScrollToPrompt(-1) => "Previous Prompt".to_owned(),
             Action::ScrollToPrompt(1) => "Next Prompt".to_owned(),
             Action::ScrollToPrompt(n) => format!("Jump {n} Prompts"),
@@ -513,6 +564,9 @@ impl fmt::Display for Action {
             Action::ResizePane(dir) => write!(f, "resize_pane:{}", dir.name()),
             Action::SelectTab(n) => write!(f, "select_tab:{n}"),
             Action::MoveTab(n) => write!(f, "move_tab:{n}"),
+            Action::SelectSpace(n) => write!(f, "select_space:{n}"),
+            Action::MoveSpace(n) => write!(f, "move_space:{n}"),
+            Action::MoveTabToSpace(n) => write!(f, "move_tab_to_space:{n}"),
             Action::ScrollToPrompt(n) => write!(f, "scroll_to_prompt:{n}"),
             _ => unreachable!("simple actions are listed in Action::SIMPLE"),
         }
@@ -533,12 +587,17 @@ impl FromStr for Action {
             None => (s.trim(), None),
         };
         let direction = || arg.and_then(Direction::from_name).ok_or_else(err);
+        // The number of a space starts at 1.
+        let space = |n: &str| n.parse().ok().filter(|n| *n > 0).ok_or_else(err);
         Ok(match (name, arg) {
             ("split", _) => Action::Split(direction()?),
             ("focus_pane", _) => Action::FocusPane(direction()?),
             ("resize_pane", _) => Action::ResizePane(direction()?),
             ("select_tab", Some(n)) => Action::SelectTab(n.parse().map_err(|_| err())?),
             ("move_tab", Some(n)) => Action::MoveTab(n.parse().map_err(|_| err())?),
+            ("select_space", Some(n)) => Action::SelectSpace(space(n)?),
+            ("move_space", Some(n)) => Action::MoveSpace(n.parse().map_err(|_| err())?),
+            ("move_tab_to_space", Some(n)) => Action::MoveTabToSpace(space(n)?),
             ("scroll_to_prompt", Some(n)) => Action::ScrollToPrompt(n.parse().map_err(|_| err())?),
             (name, None) => Self::SIMPLE
                 .iter()
@@ -1426,11 +1485,19 @@ mod tests {
             Action::SelectTab(3),
             Action::MoveTab(-1),
             Action::ScrollToPrompt(-1),
+            Action::NewSpace,
+            Action::SelectSpace(9),
+            Action::MoveSpace(-1),
+            Action::MoveTabToSpace(2),
             Action::Unbind,
         ];
         for action in samples {
             assert_eq!(action.to_string().parse::<Action>(), Ok(action));
         }
+        // The spaces have the numbers from 1.
+        assert!("select_space:0".parse::<Action>().is_err());
+        assert!("move_tab_to_space:0".parse::<Action>().is_err());
+        assert!("select_space".parse::<Action>().is_err());
         assert!("split:sideways".parse::<Action>().is_err());
         assert!("explode".parse::<Action>().is_err());
     }
@@ -1540,6 +1607,8 @@ mod tests {
             [
                 "move_tab:-1",
                 "move_tab:1",
+                "move_space:-1",
+                "move_space:1",
                 "focus_pane:left",
                 "focus_pane:right",
                 "focus_pane:up",

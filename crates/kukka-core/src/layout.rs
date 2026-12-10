@@ -1425,6 +1425,19 @@ pub(crate) struct TabHome {
     pub tab: usize,
 }
 
+/// The tabs of a closed space, for Undo Close: with its id, its name and its position
+/// among the spaces of its window ([`WindowLayout::take_space`]).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ClosedSpace {
+    pub id: SpaceId,
+    pub name: Option<String>,
+    pub index: usize,
+    /// In the order of the user.
+    pub tabs: Vec<Tab>,
+    /// The index in `tabs` of the tab that was active.
+    pub active: usize,
+}
+
 /// One space of a window: tabs, with one of them active. A window shows the tabs of its
 /// active space (ADR 0030).
 #[derive(Clone, Debug, PartialEq)]
@@ -1457,6 +1470,13 @@ impl Space {
             active: active.min(tabs.len() - 1),
             tabs,
         })
+    }
+
+    fn from_closed(closed: ClosedSpace) -> Self {
+        let mut space =
+            Self::with_id(closed.id, closed.tabs, closed.active).expect("a closed space has tabs");
+        space.name = closed.name;
+        space
     }
 
     pub fn id(&self) -> SpaceId {
@@ -1662,6 +1682,159 @@ impl WindowLayout {
         if self.active_space > index || self.active_space == self.spaces.len() {
             self.active_space = self.active_space.saturating_sub(1);
         }
+    }
+
+    /// Add a space with one tab after the other spaces, and show it.
+    pub fn add_space(&mut self, tab: Tab) -> usize {
+        let index = self.insert_space(usize::MAX, Space::new(tab));
+        self.select_space(index);
+        index
+    }
+
+    /// `n` is 1-based (as the `select_space` action).
+    pub fn select_space_number(&mut self, n: u8) -> bool {
+        n > 0 && self.select_space(usize::from(n) - 1)
+    }
+
+    /// Show the next (or previous) space, wrapping around.
+    pub fn cycle_space(&mut self, forward: bool) {
+        let len = self.spaces.len();
+        let next = if forward {
+            (self.active_space + 1) % len
+        } else {
+            (self.active_space + len - 1) % len
+        };
+        self.select_space(next);
+    }
+
+    /// Move space `from` to position `index` (clamped to the end). The window shows the
+    /// same space as before.
+    pub fn place_space(&mut self, from: usize, index: usize) -> bool {
+        if from >= self.spaces.len() {
+            return false;
+        }
+        let on_screen = self.active_space().id;
+        let space = self.spaces.remove(from);
+        let index = index.min(self.spaces.len());
+        self.spaces.insert(index, space);
+        self.active_space = self.space_index(on_screen).expect("the space stayed");
+        true
+    }
+
+    /// Move the active space by `delta` places, clamped to the ends.
+    pub fn move_space(&mut self, delta: isize) {
+        let last = self.spaces.len() - 1;
+        let target = self.active_space.saturating_add_signed(delta).min(last);
+        self.place_space(self.active_space, target);
+    }
+
+    /// Move tab `from` to the end of space `space` and make it the active tab there. The
+    /// window shows the same space as before. A space left without tabs closes, and when
+    /// that was the space on screen, the window shows the space of the tab.
+    pub fn move_tab_to_space(&mut self, from: impl TabRef, space: usize) -> bool {
+        let from = from.place(self);
+        if from.space == space || space >= self.spaces.len() || self.tab(from).is_none() {
+            return false;
+        }
+        let target = self.spaces[space].id;
+        let on_screen = self.active_space().id;
+        let tab = self.spaces[from.space].take(from.tab);
+        if self.spaces[from.space].tabs.is_empty() {
+            self.spaces.remove(from.space);
+        }
+        let target = self.space_index(target).expect("the target space stayed");
+        let end = self.spaces[target].tabs.len();
+        self.spaces[target].insert(end, tab);
+        self.active_space = self.space_index(on_screen).unwrap_or(target);
+        if from.space == self.active_space || self.active_space == target {
+            // The tab on screen changed.
+            self.focus_tabs();
+        }
+        true
+    }
+
+    /// Take the tabs out of space `index` for Undo Close, but not the tabs that `stays`
+    /// names (tmux closes its own tabs). A space left without tabs closes, and the window
+    /// then shows the space after it (else the one before). `None` for the only space of a
+    /// window, which closes with its window, and when no tab goes.
+    pub(crate) fn take_space(
+        &mut self,
+        index: usize,
+        stays: impl Fn(&Tab) -> bool,
+    ) -> Option<ClosedSpace> {
+        if self.spaces.len() < 2 {
+            return None;
+        }
+        let space = self.spaces.get_mut(index)?;
+        let active = space.active_tab().id;
+        let mut tabs = Vec::new();
+        for at in (0..space.tabs.len()).rev() {
+            if !stays(&space.tabs[at]) {
+                tabs.push(space.take(at));
+            }
+        }
+        if tabs.is_empty() {
+            return None;
+        }
+        tabs.sort_unstable_by_key(|tab| tab.manual_index);
+        let closed = ClosedSpace {
+            id: space.id,
+            name: space.name.clone(),
+            index,
+            active: tabs.iter().position(|tab| tab.id == active).unwrap_or(0),
+            tabs,
+        };
+        let empty = space.tabs.is_empty();
+        if empty {
+            self.remove_space(index);
+        }
+        if empty || index == self.active_space {
+            self.focus_tabs();
+        }
+        Some(closed)
+    }
+
+    /// Put the tabs of [`WindowLayout::take_space`] back and show their space. A space
+    /// that closed comes back with its id, its name and its position.
+    pub(crate) fn restore_space(&mut self, closed: ClosedSpace) -> usize {
+        let index = match self.space_index(closed.id) {
+            Some(index) => {
+                let space = &mut self.spaces[index];
+                let first = space.tabs.len();
+                for tab in closed.tabs {
+                    space.insert(usize::MAX, tab);
+                }
+                space.active = first + closed.active;
+                index
+            }
+            None => {
+                let index = closed.index;
+                self.insert_space(index, Space::from_closed(closed))
+            }
+        };
+        self.select_space(index);
+        index
+    }
+
+    /// A layout for a new window with the tabs of a closed space, when its window is gone.
+    /// The space keeps its name and gets a new id: the id can be that of a space of a
+    /// closed window, which Undo Close can open again.
+    pub(crate) fn from_closed_space(closed: ClosedSpace) -> Self {
+        let mut space = Space::from_tabs(closed.tabs, closed.active).expect("a closed space");
+        space.name = closed.name;
+        Self::from_spaces(vec![space], 0).expect("one space")
+    }
+
+    /// A layout for a new window with a closed tab, when its window is gone: as
+    /// [`WindowLayout::from_closed_space`] for the space of the tab.
+    pub(crate) fn from_closed_tab(home: TabHome, tab: Tab) -> Self {
+        Self::from_closed_space(ClosedSpace {
+            id: home.space,
+            name: home.space_name,
+            index: 0,
+            tabs: vec![tab],
+            active: 0,
+        })
     }
 
     /// The tabs of the active space: the tabs that the window shows.
@@ -3276,6 +3449,151 @@ mod tests {
         assert!(layout.select_tab(place(1, 1)));
         assert_eq!(layout.active_space_index(), 1);
         assert_eq!(layout.focused(), e);
+    }
+
+    /// The first pane of each tab of each space.
+    fn space_tabs(layout: &WindowLayout) -> Vec<Vec<PaneId>> {
+        let panes = |space: &Space| space.tabs().iter().map(|tab| tab.panes()[0]).collect();
+        layout.spaces().iter().map(panes).collect()
+    }
+
+    #[test]
+    fn a_new_space_goes_after_the_others_and_shows() {
+        let (mut layout, [a, b, c]) = two_spaces();
+        let d = PaneId::new();
+        assert_eq!(layout.add_space(Tab::new(d)), 2);
+        assert_eq!(space_tabs(&layout), [vec![a, b], vec![c], vec![d]]);
+        assert_eq!(layout.active_space_index(), 2);
+        assert_eq!(layout.focused(), d);
+    }
+
+    #[test]
+    fn spaces_are_selected_by_number_and_in_a_cycle() {
+        let (mut layout, [_, b, c]) = two_spaces();
+        assert!(layout.select_space_number(2));
+        assert_eq!(layout.focused(), c);
+        assert!(!layout.select_space_number(3));
+        assert!(!layout.select_space_number(0));
+        assert_eq!(layout.active_space_index(), 1);
+        layout.cycle_space(true);
+        assert_eq!(layout.focused(), b, "the cycle wraps around");
+        layout.cycle_space(false);
+        assert_eq!(layout.active_space_index(), 1);
+        layout.cycle_space(false);
+        assert_eq!(layout.active_space_index(), 0);
+    }
+
+    #[test]
+    fn a_space_moves_and_the_window_shows_the_same_space() {
+        let (mut layout, [a, b, c]) = two_spaces();
+        let d = PaneId::new();
+        layout.insert_space(usize::MAX, Space::new(Tab::new(d)));
+        // The space on screen is the first one.
+        layout.move_space(1);
+        assert_eq!(space_tabs(&layout), [vec![c], vec![a, b], vec![d]]);
+        assert_eq!(layout.active_space_index(), 1);
+        layout.move_space(5);
+        assert_eq!(space_tabs(&layout), [vec![c], vec![d], vec![a, b]]);
+        layout.move_space(-1);
+        layout.move_space(-1);
+        layout.move_space(-1);
+        assert_eq!(space_tabs(&layout), [vec![a, b], vec![c], vec![d]]);
+        assert_eq!(layout.focused(), b);
+        // A space that is not on screen moves, and the screen stays.
+        assert!(layout.place_space(2, 0));
+        assert_eq!(space_tabs(&layout), [vec![d], vec![a, b], vec![c]]);
+        assert_eq!(layout.focused(), b);
+        assert!(!layout.place_space(3, 0));
+    }
+
+    #[test]
+    fn a_tab_moves_to_another_space() {
+        let (mut layout, [a, b, c]) = two_spaces();
+        // The active tab of the space on screen moves: the space stays on screen.
+        assert!(layout.move_tab_to_space(1, 1));
+        assert_eq!(space_tabs(&layout), [vec![a], vec![c, b]]);
+        assert_eq!(layout.active_space_index(), 0);
+        assert_eq!(layout.focused(), a);
+        assert_eq!(
+            layout.spaces()[1].active_index(),
+            1,
+            "active in its new space"
+        );
+        // Its own space, and a space that the window does not have.
+        assert!(!layout.move_tab_to_space(0, 0));
+        assert!(!layout.move_tab_to_space(0, 2));
+        // The last tab of the space on screen moves: the space closes, and the window
+        // shows the space of the tab.
+        assert!(layout.move_tab_to_space(0, 1));
+        assert_eq!(space_tabs(&layout), [vec![c, b, a]]);
+        assert_eq!(layout.active_space_index(), 0);
+        assert_eq!(layout.focused(), a);
+
+        // A tab of a space that does not show moves to the space on screen: the tab on
+        // screen stays.
+        let (mut layout, [a, b, c]) = two_spaces();
+        assert!(layout.move_tab_to_space(place(1, 0), 0));
+        assert_eq!(space_tabs(&layout), [vec![a, b, c]]);
+        assert_eq!(layout.focused(), c);
+    }
+
+    #[test]
+    fn a_space_closes_and_comes_back() {
+        let (mut layout, [a, b, c]) = two_spaces();
+        layout.space_mut(0).unwrap().name = Some("kukka".into());
+        let id = layout.spaces()[0].id();
+        let closed = layout.take_space(0, |_| false).unwrap();
+        assert_eq!(space_tabs(&layout), [vec![c]]);
+        assert_eq!(layout.focused(), c, "the next space shows");
+        assert_eq!((closed.index, closed.active), (0, 1));
+        // The only space of a window closes with its window.
+        assert_eq!(layout.take_space(0, |_| false), None);
+
+        assert_eq!(layout.restore_space(closed), 0);
+        assert_eq!(space_tabs(&layout), [vec![a, b], vec![c]]);
+        assert_eq!(layout.spaces()[0].id(), id);
+        assert_eq!(layout.spaces()[0].name.as_deref(), Some("kukka"));
+        assert_eq!(layout.focused(), b, "the space shows with its active tab");
+
+        // The last space closes: the space before it shows.
+        let closed = layout.take_space(1, |_| false).unwrap();
+        assert_eq!(layout.active_space_index(), 0);
+        assert_eq!(layout.restore_space(closed), 1);
+        assert_eq!(layout.focused(), c);
+    }
+
+    #[test]
+    fn a_tab_that_stays_keeps_its_space_open() {
+        let (mut layout, [a, b, c]) = two_spaces();
+        let stays = layout.spaces()[0].tabs()[0].id();
+        let closed = layout.take_space(0, |tab| tab.id() == stays).unwrap();
+        assert_eq!(space_tabs(&layout), [vec![a], vec![c]]);
+        assert_eq!(layout.active_space_index(), 0);
+        assert_eq!(layout.focused(), a);
+        // No tab goes.
+        assert_eq!(layout.take_space(0, |_| true), None);
+        // The tabs go back into the space, which is still there.
+        layout.select_space(1);
+        assert_eq!(layout.restore_space(closed), 0);
+        assert_eq!(space_tabs(&layout), [vec![a, b], vec![c]]);
+        assert_eq!(layout.focused(), b);
+    }
+
+    #[test]
+    fn a_closed_tab_or_space_keeps_its_name_in_a_new_window() {
+        let (mut layout, [_, _, c]) = two_spaces();
+        layout.space_mut(1).unwrap().name = Some("logs".into());
+        let id = layout.spaces()[1].id();
+        let home = layout.tab_home(place(1, 0)).unwrap();
+        let tab = layout.take_tab(place(1, 0)).unwrap();
+        let window = WindowLayout::from_closed_tab(home, tab);
+        assert_eq!(space_tabs(&window), [vec![c]]);
+        assert_ne!(
+            window.spaces()[0].id(),
+            id,
+            "the id can be in a closed window"
+        );
+        assert_eq!(window.spaces()[0].name.as_deref(), Some("logs"));
     }
 
     #[test]

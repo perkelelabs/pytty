@@ -17,8 +17,8 @@ use parking_lot::{Condvar, Mutex};
 
 use super::{Notifier, Notify, Pane, Window, Workspace, WorkspaceEvent};
 use crate::layout::{
-    ClosedPinned, PaneId, PromotedPinned, SpaceId, SplitAnchor, Tab, TabHome, TabId, TabPlace,
-    WindowId, WindowLayout,
+    ClosedPinned, ClosedSpace, PaneId, PromotedPinned, SpaceId, SplitAnchor, Tab, TabHome, TabId,
+    TabPlace, WindowId, WindowLayout,
 };
 use crate::session::Event;
 
@@ -167,6 +167,12 @@ enum UndoKind {
         promoted_pinned: Option<PromotedPinned>,
         panes: Vec<(PaneId, ClosedPane)>,
     },
+    /// A space closed inside a window that stayed open (`close_space`).
+    Space {
+        window: WindowId,
+        closed: ClosedSpace,
+        panes: Vec<(PaneId, ClosedPane)>,
+    },
     /// A whole window closed (either via `close_window` or via closing its last tab/pane).
     Window {
         window: Window,
@@ -183,7 +189,9 @@ impl UndoEntry {
     fn close_sessions(self) {
         match self.kind {
             UndoKind::Pane { pane, .. } | UndoKind::PinnedPane { pane, .. } => pane.close(),
-            UndoKind::Tab { panes, .. } | UndoKind::Window { panes, .. } => {
+            UndoKind::Tab { panes, .. }
+            | UndoKind::Space { panes, .. }
+            | UndoKind::Window { panes, .. } => {
                 for (_, pane) in panes {
                     pane.close();
                 }
@@ -267,7 +275,8 @@ impl UndoClose {
             match &mut entry.kind {
                 UndoKind::Pane { window, .. }
                 | UndoKind::PinnedPane { window, .. }
-                | UndoKind::Tab { window, .. } => {
+                | UndoKind::Tab { window, .. }
+                | UndoKind::Space { window, .. } => {
                     if *window == old {
                         *window = new;
                     }
@@ -586,6 +595,66 @@ impl Workspace {
         }
     }
 
+    /// `close_space`: close the tabs of the space of the tab that shows `target`, and with
+    /// `timeout` keep their panes alive for Undo Close. The last space closes its window.
+    /// tmux closes its own tabs, as for `close_tab`: their space stays until tmux did.
+    pub(super) fn close_space_showing(&mut self, target: PaneId, timeout: Option<Duration>) {
+        let Some(window) = self.window_of(target) else {
+            return;
+        };
+        let space = self.window(window).and_then(|w| {
+            let at = w.layout.place_showing(target)?;
+            Some((at.space, w.layout.spaces().len()))
+        });
+        let Some((space, spaces)) = space else {
+            return;
+        };
+        if spaces == 1 {
+            return match timeout {
+                Some(timeout) => self.close_window_undoable(window, timeout),
+                None => self.close_window(window),
+            };
+        }
+        let tmux_tabs = self.kill_tmux_tabs(window, space);
+        let before = self.keyboard_focus(&[window]);
+        let closed = self.window_mut(window).and_then(|w| {
+            let stays = |tab: &Tab| tmux_tabs.contains(&tab.id());
+            w.layout.take_space(space, stays)
+        });
+        let Some(closed) = closed else {
+            return;
+        };
+        let mut panes = Vec::new();
+        for pane in closed.tabs.iter().flat_map(Tab::panes) {
+            if timeout.is_none() {
+                self.drop_pane(pane);
+            } else if let Some(parked) = self.park_pane(pane) {
+                panes.push((pane, parked));
+            }
+        }
+        if let Some(w) = self.window_mut(window) {
+            w.prune_broadcast();
+        }
+        self.sync_broadcast(window);
+        self.sync_focus(&before, &[window]);
+        self.layout_changed(window);
+        if let Some(timeout) = timeout
+            && !panes.is_empty()
+        {
+            self.undo.push(
+                UndoEntry {
+                    expires_at: Instant::now() + timeout,
+                    kind: UndoKind::Space {
+                        window,
+                        closed,
+                        panes,
+                    },
+                },
+                &self.notifier,
+            );
+        }
+    }
+
     /// Close a window, keeping its non-tmux panes alive for `timeout`.
     pub(super) fn close_window_undoable(&mut self, window: WindowId, timeout: Duration) {
         if self.hotkey_window == Some(window) {
@@ -723,9 +792,26 @@ impl Workspace {
                     });
                     self.push(WorkspaceEvent::ActivateWindow(window));
                 } else {
-                    let layout =
-                        WindowLayout::from_tabs(vec![tab], 0).expect("closed tab is non-empty");
-                    self.restore_as_new_window(layout, panes);
+                    self.restore_as_new_window(WindowLayout::from_closed_tab(home, tab), panes);
+                }
+            }
+            UndoKind::Space {
+                window,
+                closed,
+                panes,
+            } => {
+                if self.window(window).is_some() {
+                    for (pane_id, pane) in panes {
+                        self.unpark_pane(pane_id, pane, window);
+                    }
+                    let mut closed = Some(closed);
+                    self.change_layout(window, |layout| {
+                        layout.restore_space(closed.take().unwrap());
+                        true
+                    });
+                    self.push(WorkspaceEvent::ActivateWindow(window));
+                } else {
+                    self.restore_as_new_window(WindowLayout::from_closed_space(closed), panes);
                 }
             }
             UndoKind::Window { mut window, panes } => {

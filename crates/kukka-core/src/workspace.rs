@@ -43,8 +43,8 @@ use crate::config::{
     ProfileRule, TabOrder,
 };
 use crate::layout::{
-    Axis, LayoutRects, PaneId, PinnedRects, Rect, SplitId, Tab, TabId, TabPlace, TabSnapshot,
-    WindowId, WindowLayout,
+    Axis, LayoutRects, PaneId, PinnedRects, Rect, Space, SpaceId, SplitId, Tab, TabId, TabPlace,
+    TabSnapshot, WindowId, WindowLayout,
 };
 use crate::links::{self, Hit};
 use crate::session::{Cwd, Error, Event, MouseOutcome, PasteOutcome, Result, Session};
@@ -201,7 +201,7 @@ pub use restore::{
     SavedNode, SavedPane, SavedPinned, SavedSession, SavedSpace, SavedTab, SavedWindow,
     default_state_dir,
 };
-pub use spaces::{SpaceSnapshot, WindowSpaces};
+pub use spaces::{OpenedTab, SpaceSnapshot, WindowSpaces};
 pub use tmux::TmuxCells;
 
 /// Platform UI an action asks for ([`WorkspaceEvent::Ui`]).
@@ -234,12 +234,15 @@ pub enum AppUi {
     /// The Insert Path list at the cursor of this pane (`insert_path`): start it with
     /// [`Workspace::insert_path_start`], which can say why there is no list.
     InsertPath(PaneId),
+    /// A text field for the name of this space (`rename_space`). [`Workspace::spaces`] has
+    /// the name of now; answer with [`Workspace::rename_space`].
+    RenameSpace(SpaceId),
 }
 
 /// A close waiting for the user's answer ([`AppUi::ConfirmClose`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CloseRequest {
-    /// `ClosePane`, `CloseTab`, `CloseWindow`, `Quit` or `QuitAndEndPrograms`.
+    /// `ClosePane`, `CloseTab`, `CloseSpace`, `CloseWindow`, `Quit` or `QuitAndEndPrograms`.
     pub action: Action,
     /// The pane it was performed on.
     pub pane: PaneId,
@@ -275,6 +278,8 @@ const MAX_CLOSE_REQUESTS: usize = 16;
 pub enum PaneScope {
     All,
     Window(WindowId),
+    /// The tabs of one space, without the pinned pane of its window.
+    Space(SpaceId),
     Tab(TabId),
 }
 
@@ -380,6 +385,19 @@ pub enum Unavailable {
     NotNow,
     /// Send Prefix Key: `[keys] prefix` is empty, or a shortcut has its key.
     NoPrefix,
+    /// The space actions: the frontend does not show spaces
+    /// ([`Workspace::set_shows_spaces`]).
+    NoSpaces,
+    /// The space actions: the hotkey window has no spaces.
+    HotkeyWindow,
+    /// The window has one space.
+    OneSpace,
+    /// Select Space n and Move Tab to Space n: the window has fewer than n spaces.
+    FewerSpaces(u8),
+    /// Move Tab to Space n: the tab is in space n.
+    SameSpace,
+    /// Move Tab to Space: a tab of tmux stays in the space of its client.
+    TmuxTab,
 }
 
 impl fmt::Display for Unavailable {
@@ -411,6 +429,12 @@ impl fmt::Display for Unavailable {
             Self::NoNewerBuild => "Needs a newer installed build",
             Self::NoPrefix => "Needs a prefix key",
             Self::NoLastPane => "Needs a pane that had the focus before",
+            Self::NoSpaces => "Not available yet",
+            Self::HotkeyWindow => "Not for the hotkey window",
+            Self::OneSpace => "Needs two or more spaces",
+            Self::FewerSpaces(n) => return write!(f, "Needs {n} or more spaces"),
+            Self::SameSpace => "The tab is in this space",
+            Self::TmuxTab => "Not for a tmux tab",
             Self::NotNow => "Not available now",
         };
         f.write_str(text)
@@ -1309,7 +1333,33 @@ impl Workspace {
         spawn: &SpawnOptions,
         at_start: bool,
     ) -> Result<Option<PaneId>> {
-        let (Some(window), Some(session)) = (self.window_of(pane), self.session(pane)) else {
+        let Some(window) = self.window_of(pane) else {
+            return Ok(None);
+        };
+        let Some((tab, opened)) = self.spawn_tab(window, pane, spawn)? else {
+            return Ok(None);
+        };
+        self.change_layout(window, |layout| {
+            // The pinned pane is in no space: its new tab goes to the space on screen.
+            let space = layout.space_of(pane).unwrap_or(layout.active_space_index());
+            let end = layout.spaces()[space].tabs().len();
+            let index = if at_start { 0 } else { end };
+            layout.insert_tab(TabPlace { space, tab: index }, tab);
+            true
+        });
+        Ok(Some(opened))
+    }
+
+    /// The tab that `new_tab` makes for `window`, with its first pane: one pane, or the two
+    /// panes of `window.new_tab_split`, in the directory of `pane` when `spawn` has none.
+    /// The tab is in no layout yet. `None` when `pane` is gone.
+    fn spawn_tab(
+        &mut self,
+        window: WindowId,
+        pane: PaneId,
+        spawn: &SpawnOptions,
+    ) -> Result<Option<(Tab, PaneId)>> {
+        let Some(session) = self.session(pane) else {
             return Ok(None);
         };
         let size = session.pane_size();
@@ -1338,15 +1388,7 @@ impl Workspace {
             },
             None => Tab::new(opened),
         };
-        self.change_layout(window, |layout| {
-            // The pinned pane is in no space: its new tab goes to the space on screen.
-            let space = layout.space_of(pane).unwrap_or(layout.active_space_index());
-            let end = layout.spaces()[space].tabs().len();
-            let index = if at_start { 0 } else { end };
-            layout.insert_tab(TabPlace { space, tab: index }, tab);
-            true
-        });
-        Ok(Some(opened))
+        Ok(Some((tab, opened)))
     }
 
     /// Remember where a window is (call when it moves or resizes); saved with the session as
@@ -1918,9 +1960,12 @@ impl Workspace {
 
     // ---- input --------------------------------------------------------------------
 
-    /// The action a key event is bound to, if any.
+    /// The action a key event is bound to, if any. A key of a space action is not bound
+    /// while the frontend does not show spaces ([`Workspace::set_shows_spaces`]): the key
+    /// goes to the program, because the action can do nothing.
     pub fn lookup_key(&self, event: &KeyEvent) -> Option<Action> {
-        self.bindings.lookup(event)
+        let action = self.bindings.lookup(event)?;
+        (self.shows_spaces || !action.needs_spaces()).then_some(action)
     }
 
     /// Whether `event` is a repeat of a held shortcut whose action acts once per press
@@ -2499,17 +2544,18 @@ impl Workspace {
     /// Panes where a program other than the shell runs, in window, tab and split order:
     /// "N programs are still running" before closing a window, a tab or quitting.
     pub fn busy_panes(&self, scope: PaneScope) -> Vec<PaneId> {
-        let in_scope = |window: &Window, tab: &Tab| match scope {
+        let in_scope = |window: &Window, space: &Space, tab: &Tab| match scope {
             PaneScope::All => true,
             PaneScope::Window(id) => window.id == id,
+            PaneScope::Space(id) => space.id() == id,
             PaneScope::Tab(id) => tab.id() == id,
         };
-        // A pinned pane closes with its window, not with a tab.
+        // A pinned pane closes with its window, not with a tab or a space.
         let pinned = |w: &Window| {
             let in_scope = match scope {
                 PaneScope::All => true,
                 PaneScope::Window(id) => w.id == id,
-                PaneScope::Tab(_) => false,
+                PaneScope::Space(_) | PaneScope::Tab(_) => false,
             };
             w.layout
                 .pinned()
@@ -2520,7 +2566,11 @@ impl Workspace {
         self.windows
             .iter()
             .flat_map(|w| {
-                let tabs = w.layout.all_tabs().filter(move |t| in_scope(w, t));
+                let spaces = w.layout.spaces().iter();
+                let tabs = spaces.flat_map(move |space| {
+                    let tabs = space.tabs().iter();
+                    tabs.filter(move |tab| in_scope(w, space, tab))
+                });
                 tabs.flat_map(Tab::panes).chain(pinned(w))
             })
             .filter(|&pane| self.session(pane).is_some_and(Session::is_busy))
@@ -2588,6 +2638,10 @@ impl Workspace {
                 .window(window)
                 .and_then(|w| w.layout.tab(w.layout.place_showing(target)?))
                 .map(|tab| PaneScope::Tab(tab.id())),
+            Action::CloseSpace => self
+                .window(window)
+                .and_then(|w| Some(w.layout.spaces()[w.layout.place_showing(target)?.space].id()))
+                .map(PaneScope::Space),
             Action::CloseWindow => Some(PaneScope::Window(window)),
             Action::Quit | Action::QuitAndEndPrograms | Action::RelaunchToUpdate => {
                 Some(PaneScope::All)
@@ -2631,8 +2685,8 @@ impl Workspace {
         true
     }
 
-    /// Close what `action` (`ClosePane`, `CloseTab`, `CloseWindow`, `Quit`) closes for
-    /// `target`, without asking.
+    /// Close what `action` (`ClosePane`, `CloseTab`, `CloseSpace`, `CloseWindow`, `Quit`)
+    /// closes for `target`, without asking.
     fn close(&mut self, action: Action, target: PaneId) {
         if self.close_tmux(action, target) {
             return;
@@ -2657,6 +2711,7 @@ impl Workspace {
                     }
                 }
             },
+            Action::CloseSpace => self.close_space_showing(target, undo_timeout),
             Action::CloseWindow => {
                 if let Some(window) = window {
                     match undo_timeout {
@@ -2741,6 +2796,8 @@ impl Workspace {
         let split = layout.zip(index).is_some_and(|(l, i)| l.is_split(i));
         let need = |ok: bool, why: Unavailable| (!ok).then_some(why);
         let has_session = need(session.is_some(), Unavailable::NotNow);
+        let spaces = layout.map_or(0, |l| l.spaces().len());
+        let no_spaces = window.and_then(|w| self.spaces_unavailable(w.id));
         match action {
             Action::Copy => (
                 need(
@@ -2818,6 +2875,31 @@ impl Workspace {
                     need(index.is_some_and(|i| i < tabs), Unavailable::FewerTabs(n)),
                     index.is_some() && index == active,
                 )
+            }
+            Action::NewSpace | Action::CloseSpace | Action::RenameSpace => {
+                (no_spaces.or(has_session), false)
+            }
+            Action::NextSpace | Action::PreviousSpace | Action::MoveSpace(_) => {
+                (no_spaces.or(need(spaces > 1, Unavailable::OneSpace)), false)
+            }
+            Action::SelectSpace(n) => {
+                let index = usize::from(n).checked_sub(1);
+                let few = need(
+                    index.is_some_and(|i| i < spaces),
+                    Unavailable::FewerSpaces(n),
+                );
+                let active = layout.map(|l| l.active_space_index());
+                (no_spaces.or(few), index.is_some() && index == active)
+            }
+            Action::MoveTabToSpace(n) => {
+                let to = usize::from(n).checked_sub(1);
+                let few = need(to.is_some_and(|i| i < spaces), Unavailable::FewerSpaces(n));
+                let same = need(to != index.map(|at| at.space), Unavailable::SameSpace);
+                let tmux = need(
+                    !tab.is_some_and(|tab| self.is_tmux_tab(tab.id())),
+                    Unavailable::TmuxTab,
+                );
+                (no_spaces.or(few).or(same).or(tmux), false)
             }
             Action::OpenConfig | Action::ReloadConfig => (
                 need(self.config_file.is_some(), Unavailable::NoConfigFile),
@@ -2897,6 +2979,9 @@ impl Workspace {
         let Some(window) = self.window_of(target) else {
             return Ok(false);
         };
+        if action.needs_spaces() && self.spaces_unavailable(window).is_some() {
+            return Ok(false);
+        }
         if self.perform_tmux(action, target) {
             return Ok(true);
         }
@@ -2925,6 +3010,7 @@ impl Workspace {
             Action::PinPane => return self.set_pane_pinned(target, None),
             Action::ClosePane
             | Action::CloseTab
+            | Action::CloseSpace
             | Action::CloseWindow
             | Action::Quit
             | Action::QuitAndEndPrograms
@@ -2932,6 +3018,14 @@ impl Workspace {
                 if action == Action::RelaunchToUpdate && !self.update_waits() {
                     return Ok(false);
                 }
+                // The last space closes its window: the question is that of the window.
+                let one_space = self
+                    .window(window)
+                    .is_some_and(|w| w.layout.spaces().len() == 1);
+                let action = match action {
+                    Action::CloseSpace if one_space => Action::CloseWindow,
+                    action => action,
+                };
                 if !self.ask_before_closing(action, target, window) {
                     self.close(action, target);
                 }
@@ -2974,6 +3068,50 @@ impl Workspace {
                     layout.move_tab(isize::from(delta));
                     layout.tabs().len() > 1
                 }));
+            }
+            Action::NewSpace => return Ok(self.new_space(target, spawn, None)?.is_some()),
+            Action::RenameSpace => {
+                let space = self.window(window).and_then(|w| {
+                    let at = w.layout.place_showing(target)?;
+                    Some(w.layout.spaces()[at.space].id())
+                });
+                let Some(space) = space else {
+                    return Ok(false);
+                };
+                self.push(WorkspaceEvent::Ui {
+                    window,
+                    ui: AppUi::RenameSpace(space),
+                });
+            }
+            Action::NextSpace | Action::PreviousSpace => {
+                let forward = action == Action::NextSpace;
+                return Ok(self.change_layout(window, |layout| {
+                    layout.cycle_space(forward);
+                    layout.spaces().len() > 1
+                }));
+            }
+            Action::SelectSpace(n) => {
+                return Ok(self.change_layout(window, |layout| layout.select_space_number(n)));
+            }
+            Action::MoveSpace(delta) => {
+                return Ok(self.change_layout(window, |layout| {
+                    layout.move_space(isize::from(delta));
+                    layout.spaces().len() > 1
+                }));
+            }
+            Action::MoveTabToSpace(n) => {
+                let tab = self
+                    .window(window)
+                    .and_then(|w| w.layout.tab(w.layout.place_showing(target)?))
+                    .map(Tab::id);
+                let space = self.window(window).and_then(|w| {
+                    let index = usize::from(n).checked_sub(1)?;
+                    w.layout.spaces().get(index).map(Space::id)
+                });
+                let (Some(tab), Some(space)) = (tab, space) else {
+                    return Ok(false);
+                };
+                return Ok(self.move_tab_to_space(tab, space));
             }
             Action::Copy => {
                 let Some(text) = session.selected_text().filter(|t| !t.is_empty()) else {
@@ -4050,6 +4188,15 @@ fn format_close_prompt(
             if mac { "Close this tab?" } else { "Close Tab?" },
             format!("{running} Closing this tab will end {pronoun}."),
             "Close Tab",
+        ),
+        Action::CloseSpace => (
+            if mac {
+                "Close this space?"
+            } else {
+                "Close Space?"
+            },
+            format!("{running} Closing this space will end {pronoun}."),
+            "Close Space",
         ),
         _ => (
             if mac {
@@ -6020,6 +6167,22 @@ mod tests {
             plain_quit.body,
             "1 program is still running: vim. Quitting will end it."
         );
+
+        let close_space = format_close_prompt(
+            Platform::Linux,
+            Action::CloseSpace,
+            &["vim".into(), "top".into()],
+            2,
+            true,
+        );
+        assert_eq!(close_space.heading, "Close Space?");
+        assert_eq!(close_space.confirm, "Close Space");
+        assert_eq!(
+            close_space.body,
+            "2 programs are still running: vim, top. Closing this space will end them."
+        );
+        let mac = format_close_prompt(Platform::MacOs, Action::CloseSpace, &[], 1, false);
+        assert_eq!(mac.heading, "Close this space?");
 
         let close_tab = format_close_prompt(Platform::Linux, Action::CloseTab, &[], 2, true);
         assert_eq!(close_tab.heading, "Close Tab?");
