@@ -187,6 +187,18 @@ key. On the other platforms, add key sequences in the config file.
 | Select Tab 7 | `⌘7` | `Alt+7` | `Alt+7` | - |
 | Select Tab 8 | `⌘8` | `Alt+8` | `Alt+8` | - |
 | Select Last Tab | `⌘9` | `Alt+9` | `Alt+9` | - |
+| New Space | - | - | `Ctrl+Shift+S` | - |
+| Next Space | - | - | `Alt+Down` | - |
+| Previous Space | - | - | `Alt+Up` | - |
+| Select Space 1 | - | - | `Ctrl+1` | - |
+| Select Space 2 | - | - | `Ctrl+2` | - |
+| Select Space 3 | - | - | `Ctrl+3` | - |
+| Select Space 4 | - | - | `Ctrl+4` | - |
+| Select Space 5 | - | - | `Ctrl+5` | - |
+| Select Space 6 | - | - | `Ctrl+6` | - |
+| Select Space 7 | - | - | `Ctrl+7` | - |
+| Select Space 8 | - | - | `Ctrl+8` | - |
+| Select Space 9 | - | - | `Ctrl+9` | - |
 | Focus Pane Left | `⌥⌘←` | `Ctrl+Alt+Left` | `Ctrl+Alt+Left` | - |
 | Focus Pane Right | `⌥⌘→` | `Ctrl+Alt+Right` | `Ctrl+Alt+Right` | - |
 | Focus Pane Up | `⌥⌘↑` | `Ctrl+Alt+Up` | `Ctrl+Alt+Up` | - |
@@ -752,6 +764,35 @@ because kukka does not know when they were written.
 A new window has the configured size (Columns and Rows in the preferences, `window.columns`
 and `window.rows`) whether or not it shows times; the times then take their 10 columns from
 the configured columns.
+
+## Spaces
+
+A space is a group of tabs in a window, for example one space for each project. A window
+shows the tabs of one space at a time, and the other spaces keep their tabs and their
+programs. A space has the name that you give it. Without one, its name is the name of the
+git repository of its first tab, or the name of the directory.
+
+kukka does not show spaces yet: each window has one space. The space actions are in the
+command palette, in the Window menu of the menu bar on Linux and in the keyboard shortcut
+settings. They are dimmed and tell "Not available yet". The Linux shortcuts of the table
+above (`Ctrl+Shift+S`, `Alt+Down`, `Alt+Up`, and `Ctrl+1` through `Ctrl+9`) do nothing
+until then: the program in the pane gets these keys.
+
+When a version of kukka shows spaces, the actions do this:
+
+- **New Space** opens a space after the other spaces of the window and shows it. The
+  space has one new tab, which starts in the directory of the pane that had the focus.
+- **Next Space**, **Previous Space** and **Select Space 1** through **Select Space 9**
+  show another space of the window.
+- **Move Space Up** and **Move Space Down** change the order of the spaces.
+- **Rename Space** asks for a name. An empty name follows the directory again.
+- **Move Tab to Space 1** through **Move Tab to Space 9** move the tab to another space
+  of the window. The window keeps the space that it shows. A tab of tmux does not move.
+- **Close Space** closes all tabs of the space. When programs still run in them, kukka
+  asks first. Undo Close brings the space back with its name, its position and its tabs.
+- A space closes when its last tab closes or moves out. The last space closes its window.
+
+The hotkey window has one space and no space actions.
 
 ## Last focused pane
 

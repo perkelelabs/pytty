@@ -144,6 +144,78 @@ fn repeat(event: KeyEvent) -> KeyEvent {
     }
 }
 
+/// A frontend that does not show spaces: the key of a space action goes to the program,
+/// because the action can do nothing. The shortcut stays in the list of the shortcuts.
+#[cfg(unix)]
+#[test]
+fn a_shortcut_of_a_space_action_goes_to_the_program_without_spaces() {
+    let mut config = Config::default();
+    config.terminal.command = script("read x", "")
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    for (shortcut, action) in [("alt+s", "new_space"), ("alt+t", "new_tab")] {
+        config
+            .keybindings
+            .insert(shortcut.to_owned(), action.to_owned());
+    }
+    let (wake, woken) = mpsc::channel();
+    let (ws, problems) = Workspace::new(
+        config,
+        Arc::new(move |_: Notify| {
+            let _ = wake.send(());
+        }),
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    let mut h = Harness { ws, woken };
+    let (window, pane) = h.window();
+    let alt_s = KeyEvent::text(KeyCode::KeyS, Mods::ALT, "s");
+    let release = KeyEvent {
+        action: KeyAction::Release,
+        ..alt_s.clone()
+    };
+
+    assert_eq!(h.ws.lookup_key(&alt_s), None);
+    assert!(!h.ws.key_is_bound(&alt_s));
+    // The program gets the key (Alt as ESC) and its release.
+    assert!(h.event(pane, alt_s.clone()));
+    h.wait_for(pane, "^[s");
+    h.event(pane, release.clone());
+    assert_eq!(h.ws.spaces(window).unwrap().spaces.len(), 1);
+    let info = h.ws.action_info(Action::NewSpace, pane);
+    assert_eq!(info.unavailable, Some(Unavailable::NoSpaces));
+    assert!(info.shortcuts.contains(&"alt+s".parse().unwrap()));
+    // The default shortcuts of Linux for the spaces: their keys go to the program too.
+    let defaults = [
+        KeyEvent::text(KeyCode::Digit1, Mods::CTRL, "1"),
+        KeyEvent::text(KeyCode::Digit9, Mods::CTRL, "9"),
+        KeyEvent::text(KeyCode::ArrowDown, Mods::ALT, ""),
+        KeyEvent::text(KeyCode::ArrowUp, Mods::ALT, ""),
+        KeyEvent::text(KeyCode::KeyS, Mods::CTRL | Mods::SHIFT, "S"),
+    ];
+    for event in &defaults {
+        assert_eq!(h.ws.lookup_key(event), None, "{event:?}");
+        assert!(!h.ws.key_is_bound(event), "{event:?}");
+    }
+    // A shortcut of another action is not changed.
+    let alt_t = KeyEvent::text(KeyCode::KeyT, Mods::ALT, "t");
+    assert_eq!(h.ws.lookup_key(&alt_t), Some(Action::NewTab));
+
+    // A frontend that shows spaces: the key is the shortcut.
+    h.ws.set_shows_spaces(true);
+    assert_eq!(h.ws.lookup_key(&alt_s), Some(Action::NewSpace));
+    if cfg!(target_os = "linux") {
+        assert_eq!(h.ws.lookup_key(&defaults[0]), Some(Action::SelectSpace(1)));
+        assert_eq!(h.ws.lookup_key(&defaults[2]), Some(Action::NextSpace));
+        assert_eq!(h.ws.lookup_key(&defaults[4]), Some(Action::NewSpace));
+    }
+    assert!(h.ws.key_is_bound(&alt_s));
+    assert!(h.event(pane, alt_s));
+    assert!(h.event(pane, release), "the release goes with its press");
+    assert_eq!(h.ws.spaces(window).unwrap().spaces.len(), 2);
+    assert!(!h.screen(pane).contains("^[s^[s"));
+}
+
 #[test]
 fn a_prefix_waits_for_one_key_and_shows_an_indicator() {
     let mut h = Harness::new();

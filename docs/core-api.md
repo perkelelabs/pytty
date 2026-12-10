@@ -408,7 +408,11 @@ Default shortcuts are Cmd-based on macOS (iTerm2 style: `cmd+t`, `cmd+d`, `cmd+s
 keys keep reaching the shell. Linux adds `super+d`/`super+shift+d` to split (Cmd+D on an
 Apple keyboard), `super+alt+left/right` for tabs and `ctrl+super+arrows` to resize
 panes; menus show these first. Windows does not, because the shell owns Win+D and
-Ctrl+Win+arrows (virtual desktops). `increase_font_size` has `cmd+plus` / `ctrl+plus`
+Ctrl+Win+arrows (virtual desktops). Linux also has the direct shortcuts of the spaces:
+`ctrl+shift+s` (`new_space`), `alt+down` / `alt+up` (`next_space` / `previous_space`) and
+`ctrl+1..9` (`select_space:N`). They are in `LINUX_DEFAULTS` until the other frontends
+show spaces, and they take their keys from the programs only where the frontend shows
+spaces (`lookup_key`). `increase_font_size` has `cmd+plus` / `ctrl+plus`
 first (the `+` key, which needs no Shift on Nordic and German layouts), then `=` and
 `shift+=` for US layouts. The full tables are `MAC_DEFAULTS`,
 `PC_DEFAULTS` and `LINUX_DEFAULTS` (Linux uses it before `PC_DEFAULTS`) in
