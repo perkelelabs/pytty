@@ -947,6 +947,10 @@ the bell (the debug step `bells` counts the sounds), the two dialogs and the ind
   `\e[98;6u` and not as nothing. `TerminalWidget::commit_text` calls `text_without_key`
   first: it ends the wait, and in navigation mode the text does not go to the program. The
   focus leave of a terminal (a click on the find bar or a button) calls `end_key_sequence`.
+  While a text field has the keyboard (`gtk::Editable`: the find field, a dialog), the
+  window controller sends only a chord shortcut (`lookup_key`) to the core, so a key there
+  does not start a sequence: the field would take the key that ends the wait (preset
+  `find-keys`).
   On `PrefixPending` the window shows the first key ("Ctrl+F …", an `osd` label at the top right of
   `KukkaWindow::popup_layer`, so also without the top row) and announces it to screen
   readers. The Keyboard Shortcuts page has the group "Key Sequences" with the row of

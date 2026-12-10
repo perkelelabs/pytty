@@ -1349,7 +1349,9 @@ impl KukkaWindow {
         self.track_tab_drags(&overview, &top_row.tab_bar);
         Self::show_selected_tab(&top_row.tab_bar);
 
-        // Shortcuts while focus is outside a terminal (buttons and tabs of the top row).
+        // Shortcuts while focus is outside a terminal (buttons and tabs of the top row, text
+        // fields). A text field keeps the keys that are no shortcut: a key there must not
+        // start a key sequence, because the field takes the keys that would end its wait.
         let keys = gtk::EventControllerKey::new();
         keys.connect_key_pressed(glib::clone!(
             #[weak(rename_to = win)]
@@ -1365,9 +1367,13 @@ impl KukkaWindow {
                     return glib::Propagation::Proceed;
                 };
                 let key = keys::key_event(&event, KeyAction::Press);
-                if with_ws(|ws| ws.key_is_bound(&key))
-                    && with_ws(|ws| ws.key(pane, &key)).unwrap_or(false)
-                {
+                let in_text = gtk::prelude::GtkWindowExt::focus(&win)
+                    .is_some_and(|focus| focus.is::<gtk::Editable>());
+                let bound = match in_text {
+                    true => with_ws(|ws| ws.lookup_key(&key).is_some()),
+                    false => with_ws(|ws| ws.key_is_bound(&key)),
+                };
+                if bound && with_ws(|ws| ws.key(pane, &key)).unwrap_or(false) {
                     glib::Propagation::Stop
                 } else {
                     glib::Propagation::Proceed

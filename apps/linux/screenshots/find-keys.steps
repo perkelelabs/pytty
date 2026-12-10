@@ -29,3 +29,21 @@ focus in-pane pane
 exec /src/docker/input.sh key Control_L+Shift_L+f
 focus from-pane-focus find
 find-field from-pane selected world
+# With the prefix ctrl+f, Ctrl+F in the find field does not start the wait of a key
+# sequence: the field has the keyboard, so the wait would stay, and a later key in the
+# terminal would run an action (c: a new tab).
+exec mkdir -p ~/.config/kukka && printf '[keys]\nprefix = "ctrl+f"\n\n[keybindings]\n"prefix+c" = "new_tab"\n' > ~/.config/kukka/config.toml
+do reload_config
+exec /src/docker/input.sh key Control_L+Shift_L+f
+focus prefix-find find
+exec xdotool key ctrl+f
+exec sleep 0.5
+key-sequence prefix-in-find hidden tabs=1
+shot prefix-in-find
+exec /src/docker/input.sh key h e l l o
+key-sequence prefix-after-typing hidden tabs=1
+exec /src/docker/input.sh key Escape
+focus prefix-closed pane
+exec xdotool key c
+exec sleep 0.5
+key-sequence prefix-after-c hidden tabs=1
