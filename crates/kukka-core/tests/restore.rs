@@ -712,6 +712,20 @@ fn a_file_with_spaces_restores_the_spaces() {
     assert_eq!(next.spaces(restored[0]).unwrap().active_space, 1);
 }
 
+/// The override of Toggle Sidebar comes back: a window with two spaces keeps its hidden
+/// sidebar.
+#[test]
+fn a_restore_keeps_the_override_of_the_sidebar() {
+    let mut h = Harness::new("sidebar-override", "read x", |_| {});
+    h.ws.set_shows_spaces(true);
+    std::fs::create_dir_all(&h.dir).unwrap();
+    let hidden = WITH_SPACES.replace("sidebar = true", "sidebar = false");
+    std::fs::write(h.dir.join("session.toml"), hidden).unwrap();
+    let restored = h.ws.restore_session(&h.dir).unwrap();
+    assert_eq!(h.ws.spaces(restored[0]).unwrap().spaces.len(), 2);
+    assert!(!h.ws.sidebar_shown(restored[0]));
+}
+
 /// A frontend that does not show spaces has no control that reaches a space that is not on
 /// screen, so all tabs of the file open in one space, as in an older kukka.
 #[test]

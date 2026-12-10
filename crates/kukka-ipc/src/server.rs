@@ -493,6 +493,7 @@ fn list(ws: &Workspace) -> Vec<WindowInfo> {
             WindowInfo {
                 id: snapshot.id.get(),
                 focused: focused_window == Some(snapshot.id),
+                sidebar: ws.sidebar_shown(snapshot.id),
                 tabs: tabs.collect(),
                 spaces: spaces
                     .map(|(at, space)| SpaceInfo {

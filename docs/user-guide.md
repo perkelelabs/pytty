@@ -199,6 +199,7 @@ key. On the other platforms, add key sequences in the config file.
 | Select Space 7 | - | - | `Ctrl+7` | - |
 | Select Space 8 | - | - | `Ctrl+8` | - |
 | Select Space 9 | - | - | `Ctrl+9` | - |
+| Show Sidebar | - | - | `Ctrl+Shift+B` | - |
 | Focus Pane Left | `⌥⌘←` | `Ctrl+Alt+Left` | `Ctrl+Alt+Left` | - |
 | Focus Pane Right | `⌥⌘→` | `Ctrl+Alt+Right` | `Ctrl+Alt+Right` | - |
 | Focus Pane Up | `⌥⌘↑` | `Ctrl+Alt+Up` | `Ctrl+Alt+Up` | - |
@@ -795,6 +796,9 @@ When a version of kukka shows spaces, the actions do this:
   also has tabs in another space, its tabs in the closed space close as with Close Tab,
   and tmux ends the programs in them.
 - A space closes when its last tab closes or moves out. The last space closes its window.
+- **Show Sidebar** shows or hides the list of the spaces of the window. Without it, the
+  list shows when the window has two or more spaces. The choice stays with the window,
+  also after a restart.
 
 The hotkey window has one space and no space actions. The program in its pane gets the
 keys of the space shortcuts.

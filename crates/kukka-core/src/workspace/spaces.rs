@@ -75,6 +75,17 @@ impl Workspace {
         }
     }
 
+    /// Whether `window` shows its sidebar: the override of `toggle_sidebar` when the user
+    /// set one, else when the window has two or more spaces. Never where the window cannot
+    /// have a second space (the hotkey window, a frontend that does not show spaces).
+    pub fn sidebar_shown(&self, window: WindowId) -> bool {
+        let Some(w) = self.window(window) else {
+            return false;
+        };
+        self.spaces_unavailable(window).is_none()
+            && w.sidebar.unwrap_or(w.layout.spaces().len() > 1)
+    }
+
     /// The window that has `space`.
     pub fn window_of_space(&self, space: SpaceId) -> Option<WindowId> {
         let has = |w: &&super::Window| w.layout.space_index(space).is_some();
@@ -428,7 +439,7 @@ mod tests {
         let a = ws.focused_pane(window).unwrap();
         ws.poll_events();
         let actions = space_actions();
-        assert_eq!(actions.len(), 25);
+        assert_eq!(actions.len(), 26);
         for action in actions {
             assert_eq!(
                 unavailable(&ws, action, a),
@@ -449,7 +460,8 @@ mod tests {
 
         // The frontend shows spaces: the actions that need one space are available.
         ws.set_shows_spaces(true);
-        assert_eq!(listed_space_actions(&ws), [25, 25, 25, 25]);
+        // The search for "space" does not find Show Sidebar.
+        assert_eq!(listed_space_actions(&ws), [26, 26, 26, 25]);
         assert_eq!(unavailable(&ws, Action::NewSpace, a), None);
         assert_eq!(unavailable(&ws, Action::RenameSpace, a), None);
         assert_eq!(unavailable(&ws, Action::CloseSpace, a), None);
@@ -489,6 +501,63 @@ mod tests {
         let spawn = SpawnOptions::default();
         assert_eq!(ws.new_space(a, &spawn, None).unwrap(), None);
         assert_eq!(ws.spaces(window).unwrap().spaces.len(), 1);
+    }
+
+    #[test]
+    fn the_sidebar_shows_with_two_or_more_spaces() {
+        let mut ws = workspace();
+        let window = ws.open_window(None).unwrap();
+        let a = ws.focused_pane(window).unwrap();
+        assert!(!ws.sidebar_shown(window));
+        assert!(ws.perform(Action::NewSpace, a).unwrap());
+        assert!(ws.sidebar_shown(window));
+        let b = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::CloseSpace, b).unwrap());
+        assert_eq!(ws.spaces(window).unwrap().spaces.len(), 1);
+        assert!(!ws.sidebar_shown(window));
+
+        // Not where the frontend does not show spaces, and not in the hotkey window.
+        let window = ws.open_window(None).unwrap();
+        let c = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::NewSpace, c).unwrap());
+        ws.set_shows_spaces(false);
+        assert!(!ws.sidebar_shown(window));
+        ws.set_shows_spaces(true);
+        let hotkey = ws.open_hotkey_window().unwrap();
+        assert!(!ws.sidebar_shown(hotkey));
+    }
+
+    #[test]
+    fn toggle_sidebar_overrides_the_number_of_spaces() {
+        let mut ws = workspace();
+        let window = ws.open_window(None).unwrap();
+        let a = ws.focused_pane(window).unwrap();
+        ws.poll_events();
+        let before = ws.spaces_revision();
+        let checked = |ws: &Workspace| ws.action_info(Action::ToggleSidebar, a).checked;
+        assert_eq!(unavailable(&ws, Action::ToggleSidebar, a), None);
+        assert!(!checked(&ws));
+
+        // One space: the sidebar shows.
+        assert!(ws.perform(Action::ToggleSidebar, a).unwrap());
+        assert!(ws.sidebar_shown(window));
+        assert!(checked(&ws));
+        assert_eq!(ws.poll_events(), [WorkspaceEvent::LayoutChanged(window)]);
+        assert_ne!(ws.spaces_revision(), before);
+
+        // Hidden, and it stays hidden when a second space opens.
+        assert!(ws.perform(Action::ToggleSidebar, a).unwrap());
+        assert!(!ws.sidebar_shown(window));
+        assert!(ws.perform(Action::NewSpace, a).unwrap());
+        assert!(!ws.sidebar_shown(window));
+        assert!(!checked(&ws));
+
+        // The override is of the window: another window follows its spaces.
+        let other = ws.open_window(None).unwrap();
+        let b = ws.focused_pane(other).unwrap();
+        assert!(ws.perform(Action::NewSpace, b).unwrap());
+        assert!(ws.sidebar_shown(other));
+        assert!(!ws.sidebar_shown(window));
     }
 
     #[test]

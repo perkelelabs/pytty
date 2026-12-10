@@ -418,6 +418,7 @@ fn a_window_with_one_space_lists_its_space() {
         let windows = list(&mut c);
         let window = &windows[0];
         assert_eq!(window.spaces.len(), 1);
+        assert!(!window.sidebar, "one space has no sidebar");
         let space = &window.spaces[0];
         assert_eq!((space.number, space.active), (1, true));
         assert!(!space.name.is_empty());
@@ -443,6 +444,7 @@ fn lists_the_tabs_of_all_spaces_in_one_list() {
             .map(|space| (space.name.as_str(), space.number, space.active))
             .collect();
         assert_eq!(spaces, [("kukka", 1, false), ("logs", 2, true)]);
+        assert!(window.sidebar, "two spaces show the sidebar");
         let [kukka, logs] = [window.spaces[0].id, window.spaces[1].id];
         assert_ne!(kukka, logs);
         let tabs: Vec<_> = window

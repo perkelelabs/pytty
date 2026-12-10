@@ -87,6 +87,8 @@ pub enum Action {
     RenameSpace,
     /// Move the current tab to the space with this number (1-based).
     MoveTabToSpace(u8),
+    /// Show or hide the sidebar of the window, whatever the number of spaces.
+    ToggleSidebar,
     Copy,
     /// Copy the last command and its output to the clipboard (OSC 133).
     CopyLastCommand,
@@ -212,6 +214,7 @@ impl Action {
         ("next_space", Action::NextSpace, "Next Space"),
         ("previous_space", Action::PreviousSpace, "Previous Space"),
         ("rename_space", Action::RenameSpace, "Rename Space"),
+        ("toggle_sidebar", Action::ToggleSidebar, "Show Sidebar"),
         ("copy", Action::Copy, "Copy"),
         (
             "copy_last_command",
@@ -403,6 +406,7 @@ impl Action {
         ]);
         all.extend((1..=9).map(Action::SelectSpace));
         all.extend((1..=9).map(Action::MoveTabToSpace));
+        all.push(Action::ToggleSidebar);
         all.extend([
             Action::FocusPane(Left),
             Action::FocusPane(Right),
@@ -513,6 +517,7 @@ impl Action {
                 | Action::MoveSpace(_)
                 | Action::RenameSpace
                 | Action::MoveTabToSpace(_)
+                | Action::ToggleSidebar
         )
     }
 
@@ -1413,6 +1418,7 @@ const LINUX_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+7", Action::SelectSpace(7)),
     ("ctrl+8", Action::SelectSpace(8)),
     ("ctrl+9", Action::SelectSpace(9)),
+    ("ctrl+shift+b", Action::ToggleSidebar),
 ];
 
 const PC_DEFAULTS: &[(&str, Action)] = &[
@@ -1706,6 +1712,10 @@ mod tests {
         assert_eq!(linux.chords_for(Action::NextSpace), [chord("alt+down")]);
         assert_eq!(linux.chords_for(Action::PreviousSpace), [chord("alt+up")]);
         assert_eq!(linux.chords_for(Action::NewSpace), [chord("ctrl+shift+s")]);
+        assert_eq!(
+            linux.chords_for(Action::ToggleSidebar),
+            [chord("ctrl+shift+b")]
+        );
         for n in 1..=9 {
             let digit = chord(&format!("ctrl+{n}"));
             assert_eq!(linux.chords_for(Action::SelectSpace(n)), [digit]);

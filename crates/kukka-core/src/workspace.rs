@@ -2884,6 +2884,7 @@ impl Workspace {
                 let active = layout.map(|l| l.active_space_index());
                 (no_spaces.or(few), index.is_some() && index == active)
             }
+            Action::ToggleSidebar => (no_spaces, window.is_some_and(|w| self.sidebar_shown(w.id))),
             Action::MoveTabToSpace(n) => {
                 let to = usize::from(n).checked_sub(1);
                 let few = need(to.is_some_and(|i| i < spaces), Unavailable::FewerSpaces(n));
@@ -3063,6 +3064,13 @@ impl Workspace {
                 }));
             }
             Action::NewSpace => return Ok(self.new_space(target, spawn, None)?.is_some()),
+            Action::ToggleSidebar => {
+                let shown = self.sidebar_shown(window);
+                if let Some(w) = self.window_mut(window) {
+                    w.sidebar = Some(!shown);
+                }
+                self.push(WorkspaceEvent::LayoutChanged(window));
+            }
             Action::RenameSpace => {
                 let space = self.window(window).and_then(|w| {
                     let at = w.layout.place_showing(target)?;

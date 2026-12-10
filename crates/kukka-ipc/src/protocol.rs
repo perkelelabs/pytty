@@ -229,6 +229,10 @@ pub struct WindowInfo {
     /// The spaces of the window in their order. An app from before the spaces sends none.
     #[serde(default)]
     pub spaces: Vec<SpaceInfo>,
+    /// The window shows its sidebar: with two or more spaces, or after `toggle_sidebar`. An
+    /// app from before the sidebar sends none.
+    #[serde(default)]
+    pub sidebar: bool,
     /// The tabs of all spaces in one flat list, space by space (ADR 0030).
     pub tabs: Vec<TabInfo>,
 }
