@@ -59,8 +59,21 @@ impl Harness {
             command: Some(command.iter().map(|&arg| arg.to_owned()).collect()),
             ..SpawnOptions::default()
         };
+        let before = self.tab_panes(window);
         assert!(self.ws.perform_with(Action::NewTab, after, &spawn).unwrap());
-        self.ws.focused_pane(window).unwrap()
+        // The new tab, also in a space that does not show.
+        let made = self
+            .tab_panes(window)
+            .into_iter()
+            .find(|p| !before.contains(p));
+        made.expect("a new tab")
+    }
+
+    /// The focused pane of each tab of all spaces of `window`.
+    fn tab_panes(&self, window: WindowId) -> Vec<PaneId> {
+        let spaces = self.ws.spaces(window).unwrap().spaces;
+        let tabs = spaces.into_iter().flat_map(|space| space.tabs);
+        tabs.map(|tab| tab.focused).collect()
     }
 
     /// A new tab after `after` whose sh prints the OSC `sequence`, then waits.
@@ -277,4 +290,107 @@ fn without_program_names_only_reports_make_agent_panes() {
     std::thread::sleep(Duration::from_millis(300));
     h.ws.poll_events();
     assert_eq!(h.rows(window), [reporting]);
+}
+
+/// A window with the spaces `kukka` (tabs `one`, `two`) and `logs` (tab `three`, on
+/// screen).
+const WITH_SPACES: &str = r#"
+version = 1
+
+[[windows]]
+active_tab = 2
+font_size = 13.0
+active_space = 1
+
+[[windows.spaces]]
+name = "kukka"
+active_tab = 1
+
+[[windows.spaces]]
+name = "logs"
+
+[[windows.tabs]]
+title = "one"
+
+[[windows.tabs.nodes]]
+kind = "pane"
+focused = true
+
+[[windows.tabs]]
+title = "two"
+
+[[windows.tabs.nodes]]
+kind = "pane"
+focused = true
+
+[[windows.tabs]]
+title = "three"
+space = 1
+
+[[windows.tabs.nodes]]
+kind = "pane"
+focused = true
+"#;
+
+/// A harness whose panes run `sleep`, an agent program, with the window of [`WITH_SPACES`].
+fn with_spaces(name: &str, sort: AgentsSort) -> (Harness, WindowId) {
+    let mut h = Harness::new(|config| {
+        config.terminal.command = vec!["sleep".into(), "30".into()];
+        config.sidebar.agents_sort = sort;
+    });
+    let dir = std::env::temp_dir().join(format!("kukka-agents-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("session.toml"), WITH_SPACES).unwrap();
+    h.ws.set_shows_spaces(true);
+    let window = h.ws.restore_session(&dir).unwrap()[0];
+    std::fs::remove_dir_all(&dir).unwrap();
+    h.wait_until("three agent panes", |ws| ws.agent_panes(window).len() == 3);
+    (h, window)
+}
+
+/// With two spaces in the window, a row names the space of its tab, and the tab number is
+/// the number in its space. The `spaces` order is space by space, also for a space that
+/// does not show.
+#[test]
+fn a_row_names_the_space_of_its_tab() {
+    let (h, window) = with_spaces("rows", AgentsSort::Spaces);
+    let all = h.ws.spaces(window).unwrap();
+    let [kukka, logs] = [all.spaces[0].id, all.spaces[1].id];
+    let rows: Vec<_> =
+        h.ws.agent_panes(window)
+            .into_iter()
+            .map(|row| (row.heading, row.space))
+            .collect();
+    assert_eq!(
+        rows,
+        [
+            ("kukka \u{b7} 1 one".to_owned(), Some(kukka)),
+            ("kukka \u{b7} 2 two".to_owned(), Some(kukka)),
+            ("logs \u{b7} 1 three".to_owned(), Some(logs)),
+        ]
+    );
+}
+
+/// The status of a space is the most urgent state of its panes; a space whose panes report
+/// no state has none.
+#[test]
+fn a_space_has_the_most_urgent_state_of_its_panes() {
+    let (mut h, window) = with_spaces("state", AgentsSort::Priority);
+    let all = h.ws.spaces(window).unwrap();
+    let [kukka, logs] = [all.spaces[0].id, all.spaces[1].id];
+    let hidden = all.spaces[0].tabs[0].focused;
+    let working = h.tab_printing(hidden, "7501;state=working");
+    let blocked = h.tab_printing(working, "7501;state=blocked");
+    h.wait_until("the reports", |ws| {
+        ws.space_state(window, kukka) == Some(AgentPaneState::Blocked)
+    });
+    assert_eq!(h.ws.space_state(window, logs), None);
+    // The new tabs are at the end of the space `kukka`, which does not show.
+    let first = &h.ws.agent_panes(window)[0];
+    assert_eq!((first.pane, first.space), (blocked, Some(kukka)));
+    assert!(
+        first.heading.starts_with("kukka \u{b7} 4 "),
+        "{}",
+        first.heading
+    );
 }

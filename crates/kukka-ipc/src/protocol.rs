@@ -248,6 +248,10 @@ pub struct SpaceInfo {
     pub number: usize,
     /// The space on screen: one space in each window.
     pub active: bool,
+    /// The most urgent state of its panes: `blocked`, `error`, `done`, `working` or `idle`.
+    /// Not there when no pane of the space reports a state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]

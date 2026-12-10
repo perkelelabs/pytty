@@ -134,7 +134,7 @@ numbers `list` returns; a missing `pane` means the focused pane of the focused w
 | `cmd` | Fields | Result |
 |---|---|---|
 | `hello` | | `{version, protocol, pid, capabilities}`; `version` is a text for people ([version](building.md#version)), do not compare it. `capabilities` is a list of names: `"spaces"` when the app knows the space commands and the `space` fields below. An app from before the spaces sends no `capabilities`, and it ignores a `space` field: check the name before you send one |
-| `list` | | `[{id, focused, sidebar, spaces: [{id, name, number, active}], tabs: [{id, title, active, space, active_in_space, panes: [{id, title, focused, pinned?, cwd?, pid, columns, rows, profile?, badge?, prompt_marks, agent?, agent_state?}]}]}]`; each pinned member is listed under every tab of its window with `pinned: true`. Splitting one with `kukka split` adds the new pane to that group. See [Spaces in `list`](#spaces-in-list) for `sidebar`, `spaces`, `space` and `active_in_space`. `agent` and `agent_state` are only in a pane of the agents list (see [the user guide](user-guide.md#agents)): the name of the agent program, and `blocked`, `error`, `done`, `working`, `idle` or `unknown` |
+| `list` | | `[{id, focused, sidebar, spaces: [{id, name, number, active, status?}], tabs: [{id, title, active, space, active_in_space, panes: [{id, title, focused, pinned?, cwd?, pid, columns, rows, profile?, badge?, prompt_marks, agent?, agent_state?}]}]}]`; each pinned member is listed under every tab of its window with `pinned: true`. Splitting one with `kukka split` adds the new pane to that group. See [Spaces in `list`](#spaces-in-list) for `sidebar`, `spaces`, `space` and `active_in_space`. `agent` and `agent_state` are only in a pane of the agents list (see [the user guide](user-guide.md#agents)): the name of the agent program, and `blocked`, `error`, `done`, `working`, `idle` or `unknown` |
 | `activity` | | `[{pane, window, tab, space, group, title, subtitle, cwd?}]`, in the order of the activity list; `group` is `blocked`, `error`, `done`, `working` or `notifications`; `tab` and `space` (the id of the space of the tab) are `null` for a pinned pane; `subtitle` is the text of the list, with `~` for the home folder (`Needs you · Tab 3 · ~/src`; in a window with two or more spaces it names the space: `Needs you · Tab 3 of kukka · ~/src`); `cwd` is the full path. An app older than this command answers `bad request`, and an app from before the spaces sends no `space` |
 | `new-window` | `cwd?`, `command?`, `profile?` | `{window, pane}` |
 | `new-tab` | `pane?`, `space?`, `cwd?`, `command?`, `profile?` | `{space, tab, pane}`; the tab opens at the end of `space`, else of the space of `pane`, and is the active tab of that space. When that space is not on screen, the space on screen stays. The directory is that of `pane` without `cwd`. From a pane of tmux, tmux makes the tab without `space`, and the answer then has the tab on screen. With `space`, the tab is a tab of kukka |
@@ -177,13 +177,17 @@ platform.
 - `spaces` of a window has the spaces in their order. `name` is the name for people: the
   name that the user gave, else the name of the git repository of the directory of the
   first tab, else the name of that directory, else `Space N`. `number` is the position of
-  the space in the window, from 1. `active` is true for the space on screen.
+  the space in the window, from 1. `active` is true for the space on screen. `status` is
+  the most urgent state of the panes of the space: `blocked`, `error`, `done`, `working`
+  or `idle`, as `agent_state` of a pane. It is not there when no pane of the space reports
+  a state.
 - `sidebar` of a window is true when the window shows its sidebar: with two or more
   spaces, or after the Show Sidebar action (`toggle_sidebar`) showed it.
 - The `id` of a space is new at each start of the app, as the ids of windows, tabs and
   panes are. After a restart, find a space by its `name` or its `number`.
 - An app from before the spaces sends no `spaces`, no `space` and no `active_in_space`,
-  and an app from before the sidebar sends no `sidebar`.
+  and an app from before the sidebar sends no `sidebar`. An app from before the agents
+  list sends no `status`.
 
 ## In a frontend
 

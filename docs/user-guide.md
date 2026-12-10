@@ -593,7 +593,7 @@ does not read the screen of a pane.
 
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
 Idle, or Unknown when the program reports no state. **Order of agents** (`agents_sort`)
-puts the list in the order of the windows and tabs (`spaces`, the default) or puts the
+puts the list in the order of the windows, spaces and tabs (`spaces`, the default) or puts the
 panes that need you first (`priority`). **Agents of** (`agents_scope`) selects the agent
 panes of all windows (the default) or of the window only.
 

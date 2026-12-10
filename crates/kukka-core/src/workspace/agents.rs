@@ -25,7 +25,7 @@ use super::restore::program_matches;
 use super::{Notify, Workspace, WorkspaceEvent};
 use crate::config::{AgentsScope, AgentsSort};
 use crate::diagnostics::{self, Op};
-use crate::layout::{PaneId, Pinned, TabId, WindowId};
+use crate::layout::{PaneId, Pinned, SpaceId, TabId, WindowId};
 use crate::session::{Event, Session};
 use crate::status::PaneStatus;
 
@@ -111,30 +111,37 @@ pub struct AgentPane {
 pub struct AgentPaneRow {
     pub pane: PaneId,
     pub window: WindowId,
+    /// The space of the tab; `None` for a pinned pane.
+    pub space: Option<SpaceId>,
     /// The tab of the pane; `None` for a pinned pane, which shows in every tab of its window.
     pub tab: Option<TabId>,
-    /// The first line of the row: `<tab number> <tab title>`, or `Pinned`, after
-    /// `Window <number> · ` when two or more windows are open.
+    /// The first line of the row ([`heading`]): `<space> · <tab number> <tab title>`, as in
+    /// herdr.
     pub heading: String,
     pub agent: AgentPane,
 }
 
-/// The first line of a row ([`AgentPaneRow::heading`]). `tab` is the index of the tab and
-/// its title, `None` for a pinned pane; `window` is the index of the window of `windows`.
-//
-// Spaces (step 3a): the space takes the place of the window, so that the line is
-// `<space> · <tab number> <tab title>` as in herdr, the tab number is the number in its
-// space, and the row gets the id of the space.
-fn heading(tab: Option<(usize, &str)>, window: usize, windows: usize) -> String {
+/// The first line of a row ([`AgentPaneRow::heading`]): `<tab number> <tab title>`, or
+/// `Pinned`; before it the name of the space when the window has two or more spaces, and
+/// before that `Window <number>` when two or more windows are open. `tab` is the index of
+/// the tab in its space and its title, `None` for a pinned pane; `window` is the index of
+/// the window of `windows`. The parts follow the place texts of the palette.
+fn heading(
+    tab: Option<(usize, &str)>,
+    space: Option<&str>,
+    window: usize,
+    windows: usize,
+) -> String {
     let tab = match tab {
         Some((index, title)) => format!("{} {title}", index + 1),
         None => "Pinned".to_owned(),
     };
-    if windows > 1 {
-        format!("Window {} \u{b7} {tab}", window + 1)
-    } else {
-        tab
-    }
+    let window = (windows > 1).then(|| format!("Window {}", window + 1));
+    let parts: Vec<&str> = [window.as_deref(), space, Some(tab.as_str())]
+        .into_iter()
+        .flatten()
+        .collect();
+    parts.join(" \u{b7} ")
 }
 
 /// The agent pane that `status` and the foreground `program` make, with no name when only
@@ -388,8 +395,9 @@ fn asks_for_program(event: &WorkspaceEvent) -> Option<PaneId> {
 impl Workspace {
     /// The rows of the agents list of `window`: the agent panes of all windows, or of
     /// `window` only (`[sidebar] agents_scope`). Order (`[sidebar] agents_sort`):
-    /// `spaces` is window by window, the tabs in the order of the tab bar, the panes of a
-    /// tab in layout order, and the pinned panes of a window after its tabs; `priority`
+    /// `spaces` is window by window, the spaces of a window in their order, the tabs of a
+    /// space in the order of the tab bar, the panes of a tab in layout order, and the
+    /// pinned panes of a window after its tabs; `priority`
     /// orders by [`AgentPaneState`] first. It never asks the PTY.
     pub fn agent_panes(&self, window: WindowId) -> Vec<AgentPaneRow> {
         let sidebar = &self.config.sidebar;
@@ -399,35 +407,34 @@ impl Workspace {
             if sidebar.agents_scope == AgentsScope::Window && w.id != window {
                 continue;
             }
-            let tabs = w.layout.tabs().iter().enumerate().flat_map(|(index, tab)| {
-                tab.panes()
-                    .into_iter()
-                    .map(move |pane| (pane, Some((index, tab))))
-            });
-            let pinned = w
-                .layout
-                .pinned()
-                .into_iter()
-                .flat_map(Pinned::panes)
-                .map(|pane| (pane, None));
-            for (pane, tab) in tabs.chain(pinned) {
-                let Some(agent) = self.agent_pane(pane) else {
-                    continue;
-                };
-                let title = tab.map(|(index, tab)| (index, self.tab_title(tab)));
-                rows.push(AgentPaneRow {
+            let spaces = w.layout.spaces();
+            for (at, space) in spaces.iter().enumerate() {
+                let name = (spaces.len() > 1).then(|| self.name_of_space(space, at));
+                for (index, tab) in space.tabs().iter().enumerate() {
+                    let title = self.tab_title(tab);
+                    let heading = heading(Some((index, &title)), name.as_deref(), number, windows);
+                    for pane in tab.panes() {
+                        rows.extend(self.agent_pane(pane).map(|agent| AgentPaneRow {
+                            pane,
+                            window: w.id,
+                            space: Some(space.id()),
+                            tab: Some(tab.id()),
+                            heading: heading.clone(),
+                            agent,
+                        }));
+                    }
+                }
+            }
+            let heading = heading(None, None, number, windows);
+            for pane in w.layout.pinned().into_iter().flat_map(Pinned::panes) {
+                rows.extend(self.agent_pane(pane).map(|agent| AgentPaneRow {
                     pane,
                     window: w.id,
-                    tab: tab.map(|(_, tab)| tab.id()),
-                    heading: heading(
-                        title
-                            .as_ref()
-                            .map(|(index, title)| (*index, title.as_str())),
-                        number,
-                        windows,
-                    ),
+                    space: None,
+                    tab: None,
+                    heading: heading.clone(),
                     agent,
-                });
+                }));
             }
         }
         if sidebar.agents_sort == AgentsSort::Priority {
@@ -435,6 +442,22 @@ impl Workspace {
             rows.sort_by_key(|row| row.agent.state);
         }
         rows
+    }
+
+    /// The status of the space `space` of `window`: the most urgent state of its panes, in
+    /// the order of [`AgentPaneState`]. The state of a pane is that of a row of the agents
+    /// list, also for a pane that is not an agent pane. `None` when no pane of the space
+    /// reports a state.
+    pub fn space_state(&self, window: WindowId, space: SpaceId) -> Option<AgentPaneState> {
+        let layout = &self.window(window)?.layout;
+        let space = layout.spaces().iter().find(|s| s.id() == space)?;
+        space
+            .tabs()
+            .iter()
+            .flat_map(|tab| tab.panes())
+            .filter_map(|pane| Some(AgentPaneState::of(&self.session(pane)?.status())))
+            .filter(|&state| state != AgentPaneState::Unknown)
+            .min()
     }
 
     /// A number that changes each time the agents list can change: what changes the
@@ -697,13 +720,25 @@ mod tests {
 
     #[test]
     fn the_heading_names_the_tab_and_with_two_windows_the_window() {
-        assert_eq!(heading(Some((2, "build")), 0, 1), "3 build");
-        assert_eq!(heading(None, 0, 1), "Pinned");
+        assert_eq!(heading(Some((2, "build")), None, 0, 1), "3 build");
+        assert_eq!(heading(None, None, 0, 1), "Pinned");
         assert_eq!(
-            heading(Some((0, "claude")), 1, 2),
+            heading(Some((0, "claude")), None, 1, 2),
             "Window 2 \u{b7} 1 claude"
         );
-        assert_eq!(heading(None, 1, 3), "Window 2 \u{b7} Pinned");
+        assert_eq!(heading(None, None, 1, 3), "Window 2 \u{b7} Pinned");
+    }
+
+    #[test]
+    fn with_two_spaces_the_heading_names_the_space() {
+        assert_eq!(
+            heading(Some((2, "build")), Some("kukka"), 0, 1),
+            "kukka \u{b7} 3 build"
+        );
+        assert_eq!(
+            heading(Some((0, "claude")), Some("logs"), 1, 2),
+            "Window 2 \u{b7} logs \u{b7} 1 claude"
+        );
     }
 
     #[test]

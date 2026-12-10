@@ -745,3 +745,30 @@ fn lists_the_agent_of_an_agent_pane() {
         assert_eq!(listed["agent_state"], json!("done"));
     });
 }
+
+#[test]
+fn lists_the_status_of_each_space() {
+    with_spaces("space-status", |socket| {
+        let mut c = Client::connect_to(&socket).unwrap();
+        let windows = list(&mut c);
+        assert_eq!(windows[0].spaces[0].status, None);
+        let hidden = windows[0].tabs[0].panes[0].id;
+        c.call(Command::SendText {
+            pane: Some(hidden),
+            text: "printf '\\033]7501;state=error\\033\\\\'\n".into(),
+            paste: false,
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let windows = loop {
+            let windows = list(&mut c);
+            if windows[0].spaces[0].status.is_some() {
+                break windows;
+            }
+            assert!(Instant::now() < deadline, "no status");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(windows[0].spaces[0].status.as_deref(), Some("error"));
+        assert_eq!(windows[0].spaces[1].status, None);
+    });
+}

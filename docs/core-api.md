@@ -92,7 +92,7 @@ Rules:
 | `open_window_with(size, &SpawnOptions)`, `perform_with(action, pane, &SpawnOptions)` | Like `open_window` / `perform`, but `new_window`, `new_tab` and `split:*` start their session with `SpawnOptions { cwd, command, profile }` (scripting). Sessions get `KUKKA_PANE` (their pane id) and whatever `set_session_env` added (`KUKKA_SOCKET`). |
 | `activate_pane(pane)`, `focused_window()` | Focus a pane and emit `ActivateWindow`; the window with keyboard focus. |
 | `last_pane(current) -> Option<PaneId>`, `set_focus_history_paused(paused)` | The focus history of the app: each pane that gets the keyboard focus by any path (key, click, `focus_pane`, `activate_pane`, window activation) goes in, in all windows and the hotkey window. The pane that a window activation (`set_window_focused`) records is provisional: the next focus change in that window replaces it, unless a key press (`key`) or a click (`mouse`) went to it first. So a click that activates a window records only the clicked pane. It keeps 16 panes, each once, and drops a pane that closes or waits for Undo Close. `last_pane` is the most recent other pane, where `focus_last_pane` goes. While paused, focus changes do not go in; the end of the pause records the pane with the keyboard focus then. A mode that moves the focus through panes the user only passes (navigation mode) pauses it. |
-| `agent_panes(window) -> Vec<AgentPaneRow>`, `agent_pane(pane) -> Option<AgentPane>`, `agent_panes_revision()` | The agents list. See [Agents list](#agents-list). |
+| `agent_panes(window) -> Vec<AgentPaneRow>`, `agent_pane(pane) -> Option<AgentPane>`, `space_state(window, space) -> Option<AgentPaneState>`, `agent_panes_revision()` | The agents list. See [Agents list](#agents-list). |
 | `pane_in_view(pane)`, `register_notification(pane) -> Option<NotificationId>`, `take_notifications()` | Desktop notifications of a pane (ADR 0002). In view: its window has the keyboard focus (`set_window_focused`), its tab is selected and it is the focused pane; post a desktop notification only for a pane that is not in view. Before a post, `register_notification` gives the id to post it with (`None`: the pane is gone, post nothing); each notification has its own id. The core emits `WithdrawNotifications(ids)` when the pane gets the keyboard focus or closes. When the app ends, remove the ids of `take_notifications()`. |
 | `pane_profile(pane)`, `pane_font_config(pane)`, `pane_badge(pane)`, `set_pane_badge(pane, badge)` | Per-pane profile (automatic switching, see [scripting.md](scripting.md#automatic-profile-switching)), its renderer font, and the badge to draw (set by scripting or by the program with OSC 1337 SetBadgeFormat, else the profile's). Changes emit `PaneAppearanceChanged { pane }`. Frames carry the badge themselves (`Frame::badge`), with iTerm2's interpolations filled in: `\(session.hostname)`, `\(session.username)`, `\(session.path)`, `\(session.name)` (the title), `\(session.jobName)`, `\(session.columns)`, `\(session.rows)` and `\(user.<variable>)`; unknown ones are empty. |
 | `session(pane) -> &Session` | The terminal behind a pane: rendering, resize, direct input. |
@@ -705,8 +705,9 @@ agents and of the programs that report their state (ADR 0031). Next Agent and Pr
 Agent go through it, and `kukka list --json` gives the agent of each pane.
 
 ```rust
-ws.agent_panes(window) -> Vec<AgentPaneRow { pane, window, tab, heading, agent }>
+ws.agent_panes(window) -> Vec<AgentPaneRow { pane, window, space, tab, heading, agent }>
 ws.agent_pane(pane) -> Option<AgentPane { name, state, label }>
+ws.space_state(window, space) -> Option<AgentPaneState>
 ws.agent_panes_revision() -> u64   // changes when the list can change
 ```
 
@@ -731,11 +732,18 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   label.
 - `agent_panes(window)` lists the agent panes of all windows, or of `window` only with
   `[sidebar] agents_scope = "window"`. With `agents_sort = "spaces"` (default) the order is
-  window by window, the tabs in the order of the tab bar, the panes of a tab in layout
-  order, and the pinned panes of a window after its tabs. `priority` orders by state first
-  and keeps that order in each state. `heading` is the first line of the row:
-  `<tab number> <tab title>` or `Pinned`, after `Window <number> · ` with two or more
-  windows. `tab` is `None` for a pinned pane.
+  window by window, the spaces of a window in their order, the tabs of a space in the
+  order of the tab bar, the panes of a tab in layout order, and the pinned panes of a
+  window after its tabs. `priority` orders by state first and keeps that order in each
+  state. `heading` is the first line of the row: `<tab number> <tab title>` or `Pinned`
+  (the tab number is the number in its space); before it `<space> · ` when the window has
+  two or more spaces, and before that `Window <number> · ` with two or more windows. The
+  parts follow the place texts of the palette and the activity list. `space` and `tab` are
+  `None` for a pinned pane.
+- `space_state(window, space)` is the status of a space: the most urgent `AgentPaneState`
+  of its panes, also of the panes that are not agent panes, with no `Unknown`. `None` when
+  no pane of the space reports a state. `kukka list --json` gives it as `status` of a
+  space.
 - A read never asks the PTY. The core keeps the foreground program of each pane, and a
   worker thread reads it (ADR 0019): at once for a new pane and at an OSC 133 mark, a title
   or a status of the pane, and every 2 s for a pane with no shell integration or with a
