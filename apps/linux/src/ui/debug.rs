@@ -98,6 +98,8 @@
 //! | `notice-click <label>` | Click the button labelled `label` of the notice (`Dismiss Reminder`: "Dismiss" of the reminder). For "Relaunch to Update" it saves `<stem>.before-relaunch.png` first |
 //! | `sidebar <what> hidden` / `sidebar <what> <rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar of this window is hidden, or shows the rows `rows` (`<number> <name>`, then ` (<status icon>)` when a space has a status), separated by `\|`, with the row of the space on screen in brackets (`[1 kukka]\|2 logs`) |
 //! | `tab-indicators <what> <icons>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the tabs of the space on screen have the indicator icons `icons`, in tab order, separated by `\|`, with `-` for a tab without one |
+//! | `bells <what> <n>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the bell rang the sound `n` times since the start |
+//! | `toplevel <what> <title>` | Print `<stem>-check <what>: ok\|FAIL` (with the titles of all windows): ok within 15 s when a window of the app has the title `title`; then close that window (the Save Download dialog) |
 //! | `overview <what> open\|closed` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the tab overview of this window is open or closed and shows the tabs of the space on screen; else it shows ` (other view)` after the state |
 //! | `space-click <n>` / `space-menu <n> [<item>]` | Click the row of space `n` (from 1) of the sidebar of this window, or open its context menu (Rename Space…, Close Space); with `item`, run the item with this label as a click on it does |
 //! | `space-menu-shot <name>` | Save the open context menu of the sidebar as `<stem>-<name>.png` (X11 with no compositor does not draw a popup that is fully inside the window) |
@@ -140,6 +142,8 @@ const MAX_FRAME_INTERVAL: Duration = Duration::from_millis(250);
 thread_local! {
     /// Times GTK drew a pane with no frame of its terminal (`switch-time`).
     static BLANKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Times a bell rang the sound (`bells`).
+    static BELLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// The popover of `menu-open`, until `menu-close`.
     static MENU_POPOVER: RefCell<Option<gtk::PopoverMenu>> = const { RefCell::new(None) };
     /// Rendered frames (pane, start, UI-thread time) while a script runs, for `stats`.
@@ -153,6 +157,11 @@ pub fn record_frame(pane: PaneId, start: Instant) {
             frames.push((pane, start, start.elapsed()));
         }
     });
+}
+
+/// A bell rang the sound.
+pub fn record_bell() {
+    BELLS.set(BELLS.get() + 1);
 }
 
 /// GTK drew a pane that has no frame of its terminal yet: it shows only the background.
@@ -551,6 +560,39 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     glib::timeout_future(POLL).await;
                 }
                 check(screenshot, what, shown() == want, &shown());
+            }
+            "bells" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shown = || BELLS.get().to_string();
+                let start = Instant::now();
+                while shown() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == want, &shown());
+            }
+            "toplevel" => {
+                let (what, title) = arg.split_once(' ').unwrap_or((arg, ""));
+                let find = || {
+                    let all = gtk::Window::list_toplevels();
+                    let mut windows = all.iter().filter_map(|w| w.downcast_ref::<gtk::Window>());
+                    windows
+                        .find(|w| w.title().as_deref() == Some(title))
+                        .cloned()
+                };
+                let start = Instant::now();
+                while find().is_none() && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                let found = find();
+                let titles: Vec<String> = gtk::Window::list_toplevels()
+                    .iter()
+                    .filter_map(|w| w.downcast_ref::<gtk::Window>()?.title())
+                    .map(Into::into)
+                    .collect();
+                check(screenshot, what, found.is_some(), &titles.join("|"));
+                if let Some(window) = found {
+                    window.close();
+                }
             }
             "overview" => {
                 let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));

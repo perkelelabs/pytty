@@ -51,6 +51,19 @@ tab-indicators hidden-progress-end -|-
 do next_tab
 do close_tab
 sidebar one-tab-again [1 alpha]|2 logs
+# Pane events of a space that does not show: the bell rings, and the clipboard question
+# and the Save Download dialog name the place of the pane.
+do select_space:2
+type sleep 2; printf '\\a'; printf '\\e]52;c;?\\a'\n
+do select_space:1
+bells hidden-bell 1
+expect-dialog clipboard-place = (Tab 1 of logs) asks to read your clipboard
+shot clipboard-question
+dialog-response deny
+do select_space:2
+type sleep 2; printf '\\e]1337;File=name=%s;size=11;inline=0:%s\\a' "$(printf hello.txt | base64)" "$(printf 'downloaded!' | base64)"\n
+do select_space:1
+toplevel download-place Save Download from Tab 1 of logs
 # A program of the space that does not show reports progress: its row shows the status.
 do select_space:2
 type sleep 1; printf '\\e]9;4;3\\a'; sleep 30\n

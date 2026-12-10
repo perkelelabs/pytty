@@ -1470,6 +1470,28 @@ done
     }
 
     #[test]
+    fn the_place_of_a_pane_names_its_tab_and_its_space() {
+        let mut ws = workspace();
+        let (window, [a, b, c]) = two_spaces(&mut ws);
+        ws.name_space(window, 1, "logs");
+        let first = ws.spaces(window).unwrap().spaces[0].name.clone();
+        assert_eq!(ws.pane_place(a), Some(format!("Tab 1 of {first}")));
+        assert_eq!(ws.pane_place(b), Some(format!("Tab 2 of {first}")));
+        assert_eq!(ws.pane_place(c).as_deref(), Some("Tab 1 of logs"));
+        assert!(ws.perform(Action::PinPane, b).unwrap());
+        assert_eq!(ws.pane_place(b).as_deref(), Some("Pinned"));
+        let other = ws.open_window(None).unwrap();
+        let d = ws.focused_pane(other).unwrap();
+        assert_eq!(ws.pane_place(d).as_deref(), Some("Tab 1 in window 2"));
+        assert_eq!(
+            ws.pane_place(c).as_deref(),
+            Some("Tab 1 of logs in window 1")
+        );
+        assert!(ws.perform(Action::ClosePane, d).unwrap());
+        assert_eq!(ws.pane_place(d), None);
+    }
+
+    #[test]
     fn the_activity_list_names_the_space_of_a_pane() {
         let mut ws = workspace();
         let (window, [a, _, c]) = two_spaces(&mut ws);

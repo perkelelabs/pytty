@@ -625,8 +625,9 @@ of the core), also not on "Other" or in search.
   task manager show on the app icon.
 - **Clipboard** (`[clipboard]`): the core enforces `osc52_write`, `copy_on_select` and
   `confirm_paste`. OSC 52 reads arrive as `ClipboardReadRequest { target, confirm }`; with
-  `confirm` (`osc52_read = "ask"`) an `AdwAlertDialog` asks first, then the clipboard text
-  (or nothing on Deny) goes back through `answer_clipboard_read`.
+  `confirm` (`osc52_read = "ask"`) an `AdwAlertDialog` asks first (with the title and the
+  place of the pane, `Workspace::pane_place`), then the clipboard text (or nothing on
+  Deny) goes back through `answer_clipboard_read`.
 - **Closing with programs running** (`window.confirm_close`): every close goes through the
   core: the `close_pane` / `close_tab` / `close_window` / `quit` / `quit_and_end_programs`
   actions, the window close button (`close_window`) and tab close buttons (`close_tab`). On
@@ -806,11 +807,13 @@ from another window goes into the view of the space on screen.
 ### Pane events in a hidden space
 
 The panes of a hidden space keep their views, so the pane events that need a
-`TerminalWidget` (the sound of the bell) operate as in a space on screen. A pane with no
-view rings the bell of its window. A status (OSC 7501, OSC 21337, OSC 9;4 progress) shows
-in the row of the space. The clipboard question and the download ask in the window of the
-pane. A notification asks for attention when the pane is not in view
-(`Workspace::pane_in_view`).
+`TerminalWidget` (the sound of the bell) operate as in a space on screen. A status (OSC
+7501, OSC 21337, OSC 9;4 progress) shows in the row of the space and in the indicator of
+its tab. The clipboard question and the Save Download dialog open in the window of the
+pane, and name its place (`Workspace::pane_place`, "Tab 1 of logs"), because the pane
+can be in a tab or a space that does not show. A notification asks for attention when
+the pane is not in view (`Workspace::pane_in_view`). The preset `spaces-sidebar` checks
+the bell (the debug step `bells` counts the sounds), the two dialogs and the indicator.
 
 ## Actions, keyboard and menus
 

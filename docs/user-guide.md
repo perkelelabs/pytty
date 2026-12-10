@@ -1076,5 +1076,7 @@ Programs can read the clipboard through OSC 52 only after you allow it
 program that would run each line at once (`clipboard.confirm_paste`). zsh, fish and most
 editors turn on bracketed paste and take the text without running it, so kukka does not
 ask there. Files a program sends for download (iTerm2's `it2dl`) are never saved without
-asking (`images.downloads`). The config warns about environment variables that look like
+asking (`images.downloads`). The clipboard question and the Save Download dialog name the
+tab of the program, for example "Tab 1 of logs", because the program can be in a tab or a
+space that does not show. The config warns about environment variables that look like
 secrets: keep tokens in your shell profile or a keychain instead.

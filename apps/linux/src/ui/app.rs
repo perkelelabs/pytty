@@ -903,16 +903,12 @@ impl KukkaApplication {
                     )
                 });
                 // The visual part (`Frame::flash`) is the core's and the renderer's. A pane of
-                // a space that does not show has no view: its window rings.
-                if matches!(style, BellStyle::Sound | BellStyle::Both) {
-                    match self.terminal(pane) {
-                        Some(term) => term.error_bell(),
-                        None => {
-                            if let Some(win) = self.window_of(pane) {
-                                win.error_bell();
-                            }
-                        }
-                    }
+                // a space that does not show keeps its view, so it rings too.
+                if matches!(style, BellStyle::Sound | BellStyle::Both)
+                    && let Some(term) = self.terminal(pane)
+                {
+                    term.error_bell();
+                    super::debug::record_bell();
                 }
                 // GTK 4 has no urgency hint; a notification is how a background window asks.
                 if attention && !with_ws(|ws| ws.pane_in_view(pane)) {
@@ -1076,11 +1072,14 @@ impl KukkaApplication {
             read();
             return;
         }
-        let title = with_ws(|ws| ws.pane_title(pane));
+        // The place: the pane can be in a tab or a space that does not show.
+        let (title, place) = with_ws(|ws| (ws.pane_title(pane), ws.pane_place(pane)));
+        let place = place.map(|p| format!(" ({p})")).unwrap_or_default();
         let dialog = adw::AlertDialog::builder()
             .heading("Allow Reading the Clipboard?")
             .body(format!(
-                "The program in \u{201c}{title}\u{201d} asks to read your clipboard (OSC 52)."
+                "The program in \u{201c}{title}\u{201d}{place} asks to read your clipboard \
+                 (OSC 52)."
             ))
             .close_response("deny")
             .default_response("deny")
@@ -1245,8 +1244,13 @@ impl KukkaApplication {
     /// in Downloads, named as the program suggested, is the user's yes or no.
     fn offer_download(&self, pane: PaneId, name: String, data: Vec<u8>) {
         glib::g_info!("kukka", "download offered: {name} ({} bytes)", data.len());
+        // The place: the pane can be in a tab or a space that does not show.
+        let title = match with_ws(|ws| ws.pane_place(pane)) {
+            Some(place) => format!("Save Download from {place}"),
+            None => "Save Download".to_owned(),
+        };
         let dialog = gtk::FileDialog::builder()
-            .title("Save Download")
+            .title(title.as_str())
             .modal(true)
             .build();
         // Only the last path component: a program must not pick the directory.

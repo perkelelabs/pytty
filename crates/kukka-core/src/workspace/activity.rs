@@ -147,6 +147,42 @@ impl Workspace {
         entries
     }
 
+    /// The place of `pane` for people, as the activity list writes it: `Tab 3`, then the
+    /// name of its space when its window has two or more spaces (`Tab 3 of kukka`, with
+    /// the number of the tab in its space), then ` in window 2` when two or more windows
+    /// are open; `Pinned` for a pinned pane. `None` when the pane is gone. A question
+    /// about a pane names it with this text, because the pane can be in a space or a tab
+    /// that does not show.
+    pub fn pane_place(&self, pane: PaneId) -> Option<String> {
+        let windows = self.windows.len();
+        for (number, window) in self.windows.iter().enumerate() {
+            let layout = &window.layout;
+            let spaces = layout.spaces();
+            for (at, space) in spaces.iter().enumerate() {
+                let Some(index) = space.tabs().iter().position(|t| t.panes().contains(&pane))
+                else {
+                    continue;
+                };
+                let name = (spaces.len() > 1).then(|| self.name_of_space(space, at));
+                return Some(palette::place(
+                    Some(index),
+                    name.as_deref(),
+                    number,
+                    windows,
+                ));
+            }
+            if layout
+                .pinned()
+                .into_iter()
+                .flat_map(Pinned::panes)
+                .any(|p| p == pane)
+            {
+                return Some(palette::place(None, None, number, windows));
+            }
+        }
+        None
+    }
+
     /// The activity list as rows of the palette popup that `show_activity` asks for
     /// ([`crate::workspace::AppUi::Activity`]): id `pane:<id>`
     /// ([`Workspace::run_palette_item`] goes to the pane), kind [`PaletteKind::Pane`], the
