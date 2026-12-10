@@ -6,8 +6,7 @@ A window gets a level above its tabs: the space. In the core each space owns its
 (`WindowLayout { spaces, active_space, pinned }`, `Space { id, name, tabs, active }`), so
 that a space can move to another window as one value. The two forms that programs outside
 this build read, `session.toml` and the JSON of `kukka list`, keep one flat list of tabs
-for each window and get the spaces as added keys. An older kukka that reads a nested form
-of the session file reads it as "no session" and writes its own file over it.
+for each window and get the spaces as added keys.
 
 ## Decision
 
@@ -20,9 +19,6 @@ of the session file reads it as "no session" and writes its own file over it.
 - A space with no tabs closes. A window has one space or more.
 - `Workspace::snapshot(window)` gives the tabs of the active space, as before. A frontend
   that does not show spaces needs no change. `Workspace::spaces(window)` gives all spaces.
-- An index of a tab is for the tabs of the active space. The core names a tab of another
-  space with a `TabPlace` (space, tab). The functions of `WindowLayout` take the two forms
-  (`TabRef`).
 - `session.toml`: `tabs` stays one flat list and `active_tab` stays the index of the tab on
   screen. The added keys have defaults: `spaces` (name, active tab) and `active_space` and
   `sidebar` in the window, `space` (an index of `spaces`) in each tab. `version` stays 1.
