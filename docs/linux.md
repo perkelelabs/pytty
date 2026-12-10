@@ -813,7 +813,12 @@ and gives it the new view only when the close is over: the part of the overview 
 does not hold the window content is no longer child-visible (`overview_busy`). A view of
 a closed space that the overview still has stays in the stack, with its pages but
 without their pane views, until then. While the overview waits, its button does not open
-it.
+it. A limit: at the end of the close, libadwaita gives the focus back to the terminal that
+had it at the open, which is in the space that no longer shows, and kukka gives the focus
+to the terminal of the new space at the next check of the wait (at most 50 ms later). So
+when the user changes the space while the overview is open and types at once, one or two
+keys at the end of the close do not arrive. A close of the overview with no change of the
+space loses more keys in libadwaita itself.
 
 The other choice was one tab view that `sync` fills again at each change of the space.
 Then each change closes all pages and makes new pane views, and a new pane view draws one
