@@ -4,9 +4,9 @@ Status: accepted.
 
 Navigation mode (`navigate_sidebar`) lets the keyboard select a space or an agent pane in
 the sidebar of a window. The mode is in the core, as copy mode is: the core keeps the
-selection and gets the keys of the mode in `Workspace::key` before the program does. The
-sidebar of the frontend never gets the keyboard focus. The reason: one behaviour on three
-platforms, and `CLAUDE.md` says that the frontends stay thin.
+selection and gets the keys of the mode in `Workspace::key`, and the sidebar of the
+frontend never gets the keyboard focus. The reason: one behaviour on three platforms, and
+frontends that stay thin (`CLAUDE.md`).
 
 ## Decision
 

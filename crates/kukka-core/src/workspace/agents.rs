@@ -116,8 +116,8 @@ pub struct AgentPaneRow {
     /// The tab of the pane; `None` for a pinned pane, which shows in every tab of its window.
     pub tab: Option<TabId>,
     /// The first line of the row ([`heading`]): `<space> · <tab number> <tab title>`, as in
-    /// herdr, with `Window <number> · ` before it when the rows of the list are of two or
-    /// more windows that are not the hotkey window.
+    /// herdr, with `Window <number> · ` before it when two or more normal windows (not the
+    /// hotkey window) are open.
     pub heading: String,
     pub agent: AgentPane,
 }
@@ -415,9 +415,9 @@ impl Workspace {
     /// orders by [`AgentPaneState`] first. It never asks the PTY.
     pub fn agent_panes(&self, window: WindowId) -> Vec<AgentPaneRow> {
         let sidebar = &self.config.sidebar;
-        // The rows name their windows when that tells them apart: rows of two or more
-        // windows that are not the hotkey window. The hotkey window keeps its number, as in
-        // the place texts of the palette.
+        // The rows name their windows when two or more normal windows (not the hotkey
+        // window) are open. The hotkey window keeps its number, as in the place texts of the
+        // palette.
         let normal = self
             .windows
             .iter()

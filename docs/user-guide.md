@@ -599,9 +599,10 @@ does not read the screen of a pane.
 On Linux the agents list is in the sidebar, below the spaces, so it shows when the
 sidebar shows: with two or more spaces, or after Show Sidebar. Each row has an icon of the
 state of the pane, the place of the pane (the space, the number and the title of its tab,
-and the window when the list shows panes of two or more windows), and below it the name of the agent
-program. Click a row to go to its pane, also in a space that does not show or in another
-window. macOS and Windows do not show the list yet: use Next Agent and Previous Agent.
+and the window when two or more windows are open, not counting the hotkey window), and
+below it the name of the agent program. Click a row to go to its pane, also in a space
+that does not show or in another window. macOS and Windows do not show the list yet: use
+Next Agent and Previous Agent.
 
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
 Idle, or Unknown when the program reports no state. **Order of agents** (`agents_sort`)

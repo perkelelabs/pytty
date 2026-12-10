@@ -741,11 +741,10 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   window after its tabs. `priority` orders by state first and keeps that order in each
   state. `heading` is the first line of the row: `<tab number> <tab title>` or `Pinned`
   (the tab number is the number in its space); before it `<space> · ` when the window has
-  two or more spaces, and before that `Window <number> · ` when the list has the rows of
-  two or more windows that are not the hotkey window (so never with `agents_scope =
-  "window"`). The hotkey window keeps its number then. The parts follow the place texts
-  of the palette and the activity list. `space` and `tab` are
-  `None` for a pinned pane.
+  two or more spaces, and before that `Window <number> · ` when two or more normal windows
+  are open (so never with `agents_scope = "window"`). The hotkey window keeps its number
+  then. The parts follow the place texts of the palette and the activity list. `space` and
+  `tab` are `None` for a pinned pane.
 - `space_state(window, space)` is the status of a space: the most urgent `AgentPaneState`
   of the panes of `panes_of_space(space)`, also of the panes that are not agent panes, with
   no `Unknown`. A pinned pane is in no space, so it gives no state. `None` when no pane of
