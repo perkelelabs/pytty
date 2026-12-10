@@ -597,7 +597,8 @@ impl Workspace {
 
     /// `close_space`: close the tabs of the space of the tab that shows `target`, and with
     /// `timeout` keep their panes alive for Undo Close. The last space closes its window.
-    /// tmux closes its own tabs, as for `close_tab`: their space stays until tmux did.
+    /// tmux closes its own tabs ([`Workspace::close_tmux_tabs`]): their space stays until
+    /// tmux did.
     pub(super) fn close_space_showing(&mut self, target: PaneId, timeout: Option<Duration>) {
         let Some(window) = self.window_of(target) else {
             return;
@@ -615,7 +616,7 @@ impl Workspace {
                 None => self.close_window(window),
             };
         }
-        let tmux_tabs = self.kill_tmux_tabs(window, space);
+        let tmux_tabs = self.close_tmux_tabs(window, space);
         let before = self.keyboard_focus(&[window]);
         let closed = self.window_mut(window).and_then(|w| {
             let stays = |tab: &Tab| tmux_tabs.contains(&tab.id());

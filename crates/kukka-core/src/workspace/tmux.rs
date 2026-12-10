@@ -647,27 +647,38 @@ impl Workspace {
         true
     }
 
-    /// `close_space`: tmux is asked to kill the window of each of its tabs in space `space`
-    /// of `window`, as `close_tab` does for one. Returns those tabs: they stay until tmux
-    /// reports that the windows are gone.
-    pub(super) fn kill_tmux_tabs(&self, window: WindowId, space: usize) -> Vec<TabId> {
+    /// `close_space`: tmux closes its own tabs in space `space` of `window`. A client that
+    /// has all its tabs in the space detaches, as for `close_window`: its session goes on.
+    /// A client that also has tabs in another space is asked to kill the window of each
+    /// tab of the space, as `close_tab` does for one. Returns the tabs of tmux in the
+    /// space: they stay until tmux reports that they are gone.
+    pub(super) fn close_tmux_tabs(&self, window: WindowId, space: usize) -> Vec<TabId> {
         let Some(space) = self
             .window(window)
             .and_then(|w| w.layout.spaces().get(space))
         else {
             return Vec::new();
         };
-        let mut killed = Vec::new();
+        let in_space = |tab: TabId| space.tabs().iter().any(|t| t.id() == tab);
+        let mut closing = Vec::new();
         for client in &self.tmux {
-            for (tmux_window, tab) in &client.tabs {
-                if space.tabs().iter().any(|t| t.id() == *tab) {
+            let (here, elsewhere): (Vec<_>, Vec<_>) =
+                client.tabs.iter().partition(|(_, tab)| in_space(**tab));
+            if here.is_empty() {
+                continue;
+            }
+            if elsewhere.is_empty() {
+                client.gateway.send("detach-client", Request::Ignore);
+            }
+            for (tmux_window, tab) in here {
+                if !elsewhere.is_empty() {
                     let command = format!("kill-window -t @{tmux_window}");
                     client.gateway.send(&command, Request::Ignore);
-                    killed.push(*tab);
                 }
+                closing.push(*tab);
             }
         }
-        killed
+        closing
     }
 
     /// A tab title set here names the tmux window too.

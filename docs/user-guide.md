@@ -790,6 +790,10 @@ When a version of kukka shows spaces, the actions do this:
   of the window. The window keeps the space that it shows. A tab of tmux does not move.
 - **Close Space** closes all tabs of the space. When programs still run in them, kukka
   asks first. Undo Close brings the space back with its name, its position and its tabs.
+  When all tabs of a tmux session (`tmux -CC`) are in the space, kukka detaches from
+  tmux, as Close Window does: the session and its programs continue. When the session
+  also has tabs in another space, its tabs in the closed space close as with Close Tab,
+  and tmux ends the programs in them.
 - A space closes when its last tab closes or moves out. The last space closes its window.
 
 The hotkey window has one space and no space actions.

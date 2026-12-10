@@ -1010,7 +1010,8 @@ mod tests {
     /// The stand-in for `tmux -CC` of `tests/tmux.rs`, with what these tests need: one
     /// window `@1`, and one more window for each `new-window`. The key `1` in the pane `%1`
     /// makes `@2` the current window of the session, and the key `2` makes `%1` the active
-    /// pane of `@1`, as another client of the session can do.
+    /// pane of `@1`, as another client of the session can do. `detach-client` ends control
+    /// mode and prints `detached`.
     const FAKE_TMUX: &str = r#"
 stty raw -echo
 printf '\033P1000p%%begin 1 1 0\n%%end 1 1 0\n'
@@ -1026,6 +1027,7 @@ while IFS= read -r line; do
     capture-pane*) reply 'hello' ;;
     new-window) reply ''; printf '%%window-add @2\n' ;;
     "kill-window -t @"*) reply ''; printf '%%window-close @%s\n' "${line#*-t @}" ;;
+    detach-client) reply ''; printf '%%exit\n\033\\'; stty sane; echo detached; read x ;;
     "send-keys -H -t %1 31") reply ''; printf '%%session-window-changed $0 @2\n' ;;
     "send-keys -H -t %1 32") reply ''; printf '%%window-pane-changed @1 %%1\n' ;;
     *) reply '' ;;
@@ -1098,6 +1100,11 @@ done
             }
         }
 
+        fn gateway_text(&self) -> String {
+            let session = self.ws.session(self.gateway).expect("the gateway pane");
+            session.accessibility_text().text
+        }
+
         /// Type `key` in the first tmux pane, and wait until the first space has the
         /// active tab `active_tab`.
         fn key(&mut self, key: &str, active_tab: usize) {
@@ -1113,8 +1120,9 @@ done
         }
     }
 
+    /// As `close_window`: the session of tmux and its programs continue.
     #[test]
-    fn close_space_asks_tmux_to_close_its_tabs() {
+    fn close_space_detaches_a_tmux_client_that_has_all_its_tabs_there() {
         let mut tmux = TmuxInAHiddenSpace::new();
         let (window, tmux_pane, gateway) = (tmux.window, tmux.tmux_pane, tmux.gateway);
         assert_eq!(
@@ -1129,13 +1137,44 @@ done
         );
 
         assert!(tmux.ws.perform(Action::CloseSpace, tmux_pane).unwrap());
-        // tmux closes its two windows, and the space closes with its last tab.
+        // The client detaches. Its tabs close when tmux says so, and the space closes with
+        // its last tab.
         assert_eq!(tmux.ws.spaces(window).unwrap().spaces.len(), 2);
-        tmux.wait("tmux to close its tabs", &|ws| {
+        tmux.wait("the client to detach", &|ws| {
             ws.spaces(window).unwrap().spaces.len() == 1
         });
         assert_eq!(space_panes(&tmux.ws, window), [[[gateway]]]);
         assert!(!tmux.ws.can_undo_close(), "tmux has no Undo Close");
+        tmux.wait("the end of control mode", &|ws| {
+            let text = ws.session(gateway).unwrap().accessibility_text().text;
+            text.contains("detached")
+        });
+    }
+
+    /// As `close_tab` for each tab: the client keeps its tabs of the other space.
+    #[test]
+    fn close_space_closes_the_tmux_tabs_of_a_client_with_tabs_in_another_space() {
+        let mut tmux = TmuxInAHiddenSpace::new();
+        let (window, tmux_pane, gateway) = (tmux.window, tmux.tmux_pane, tmux.gateway);
+        // The second tab of tmux goes to the space of the gateway. No action of the user
+        // moves a tab of tmux, but a restore or a later rule can.
+        let second = TabPlace { space: 0, tab: 1 };
+        assert!(
+            tmux.ws
+                .change_layout(window, |l| l.move_tab_to_space(second, 1))
+        );
+        let other = tmux.ws.spaces(window).unwrap().spaces[1].tabs[1].clone();
+
+        assert!(tmux.ws.perform(Action::CloseSpace, tmux_pane).unwrap());
+        tmux.wait("tmux to close its window", &|ws| {
+            ws.spaces(window).unwrap().spaces.len() == 1
+        });
+        assert_eq!(
+            space_panes(&tmux.ws, window),
+            [[[gateway], [other.focused]]]
+        );
+        assert!(tmux.ws.is_tmux_tab(other.id), "the client is attached");
+        assert!(!tmux.gateway_text().contains("detached"));
     }
 
     #[test]

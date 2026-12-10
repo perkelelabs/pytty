@@ -359,7 +359,7 @@ which has one space.
 | `next_tab` `previous_tab` `move_tab:-1` `move_tab:1` | Next Tab... | `LayoutChanged` |
 | `select_tab:1`...`select_tab:9`, `select_tab:0` (last) | Select Tab N | `LayoutChanged` |
 | `new_space` | New Space | `LayoutChanged`: a new space after the other spaces of the window, on screen, with the tab that `new_tab` makes. It starts in the directory of the source pane. From a pane of tmux it is a tab of kukka |
-| `close_space` | Close Space | Closes all tabs of the space of the pane (`LayoutChanged`), and the window shows the next space. It asks first (`AppUi::ConfirmClose`, "Close Space?") when programs would end, and `undo_close` brings the space back with its name, its position and its tabs. The last space closes its window, as `close_window` does. tmux closes its own tabs (`kill-window` for each), and their space stays until tmux did |
+| `close_space` | Close Space | Closes all tabs of the space of the pane (`LayoutChanged`), and the window shows the next space. It asks first (`AppUi::ConfirmClose`, "Close Space?") when programs would end, and `undo_close` brings the space back with its name, its position and its tabs. The last space closes its window, as `close_window` does. tmux closes its own tabs, and their space stays until tmux did: a tmux client that has all its tabs in the space detaches (`detach-client`, as for `close_window`, and tmux keeps running), and a client that also has tabs in another space gets `kill-window` for each tab of the space, as for `close_tab` |
 | `next_space` `previous_space` `select_space:1`...`select_space:9` | Next Space... | `LayoutChanged`: the window shows another space, with the focus in its active tab. Next and previous wrap around |
 | `move_space:-1` `move_space:1` | Move Space Up / Down | `LayoutChanged`: the space on screen moves in the order of the spaces |
 | `rename_space` | Rename Space | `Ui { .., ui: AppUi::RenameSpace(space) }`: the frontend shows a text field and answers with `rename_space` |
@@ -1449,7 +1449,9 @@ typing; Esc in it detaches. Frontends need nothing new: the window arrives as
   `resize_pane:*`, `equalize_panes` and `toggle_zoom` (`resize-pane -Z`); a divider drag
   (`set_split_ratio`) resizes the panes before it (`resize-pane -x/-y`), and renaming a tab
   renames its window. `close_window`, closing the window natively
-  (`Workspace::close_window`) and closing the gateway pane detach; tmux keeps running. (A
+  (`Workspace::close_window`) and closing the gateway pane detach; tmux keeps running.
+  `close_space` detaches a client that has all its tabs in the space, and for another
+  client it kills the tmux windows of the space. (A
   control client that is hung up instead can leave the tmux server stuck reading its
   terminal; the gateway is hung up only if it is still there 3 s after `detach-client`.)
 - Typing, pastes and mouse and focus reports reach the program through `send-keys` (raw
