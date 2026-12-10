@@ -422,6 +422,25 @@ fn a_space_has_the_most_urgent_state_of_its_panes() {
     );
 }
 
+/// A pinned pane is in no tab, so its state is not the status of a space. The panes of a
+/// space are those of `Workspace::panes_of_space`, as for the sidebar of Linux.
+#[test]
+fn a_pinned_pane_gives_no_state_to_a_space() {
+    let (mut h, window) = with_spaces("pinned", AgentsSort::Priority);
+    let all = h.ws.spaces(window).unwrap();
+    let [kukka, logs] = [all.spaces[0].id, all.spaces[1].id];
+    let shown = all.spaces[1].tabs[0].focused;
+    let blocked = h.tab_printing(shown, "7501;state=blocked");
+    h.wait_until("the report", |ws| {
+        ws.space_state(window, logs) == Some(AgentPaneState::Blocked)
+    });
+    assert!(h.ws.perform(Action::PinPane, blocked).unwrap());
+    let first = &h.ws.agent_panes(window)[0];
+    assert_eq!((first.pane, first.space), (blocked, None));
+    assert_eq!(h.ws.space_state(window, kukka), None);
+    assert_eq!(h.ws.space_state(window, logs), None);
+}
+
 /// Undo Close brings a pane back with the same id, before the worker wakes for its next
 /// poll: the pane is in the list again.
 #[test]

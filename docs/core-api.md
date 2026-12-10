@@ -741,9 +741,9 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   parts follow the place texts of the palette and the activity list. `space` and `tab` are
   `None` for a pinned pane.
 - `space_state(window, space)` is the status of a space: the most urgent `AgentPaneState`
-  of its panes, also of the panes that are not agent panes, with no `Unknown`. `None` when
-  no pane of the space reports a state. `kukka list --json` gives it as `status` of a
-  space.
+  of the panes of `panes_of_space(space)`, also of the panes that are not agent panes, with
+  no `Unknown`. A pinned pane is in no space, so it gives no state. `None` when no pane of
+  the space reports a state. `kukka list --json` gives it as `status` of a space.
 - A read never asks the PTY. The core keeps the foreground program of each pane, and a
   worker thread reads it (ADR 0019): at once for a new pane and at an OSC 133 mark, a title
   or a status of the pane, and every 2 s for a pane with no shell integration or with a

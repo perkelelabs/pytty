@@ -464,15 +464,15 @@ impl Workspace {
 
     /// The status of the space `space` of `window`: the most urgent state of its panes, in
     /// the order of [`AgentPaneState`]. The state of a pane is that of a row of the agents
-    /// list, also for a pane that is not an agent pane. `None` when no pane of the space
-    /// reports a state.
+    /// list, also for a pane that is not an agent pane. The panes are those of
+    /// [`Workspace::panes_of_space`], so a pinned pane gives no state. `None` when no pane of
+    /// the space reports a state, or when `space` is not a space of `window`.
     pub fn space_state(&self, window: WindowId, space: SpaceId) -> Option<AgentPaneState> {
-        let layout = &self.window(window)?.layout;
-        let space = layout.spaces().iter().find(|s| s.id() == space)?;
-        space
-            .tabs()
-            .iter()
-            .flat_map(|tab| tab.panes())
+        if self.window_of_space(space)? != window {
+            return None;
+        }
+        self.panes_of_space(space)
+            .into_iter()
             .filter_map(|pane| Some(AgentPaneState::of(&self.session(pane)?.status())))
             .filter(|&state| state != AgentPaneState::Unknown)
             .min()
