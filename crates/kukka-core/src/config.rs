@@ -661,7 +661,7 @@ choice! {
 choice! {
     /// The order of the rows of the agents list.
     pub enum AgentsSort {
-        Spaces => "spaces", "Tab order";
+        Spaces => "spaces", "Spaces and tabs";
         Priority => "priority", "Needs you first";
     }
 }
