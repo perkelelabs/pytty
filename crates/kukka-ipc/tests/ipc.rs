@@ -177,11 +177,16 @@ fn drives_the_workspace() {
         let tab = c
             .call(Command::NewTab {
                 pane: None,
+                space: None,
                 spawn: Spawn::default(),
             })
             .unwrap();
         assert!(tab["tab"].as_u64().is_some());
-        c.call(Command::Focus { pane: Some(first) }).unwrap();
+        c.call(Command::Focus {
+            pane: Some(first),
+            space: None,
+        })
+        .unwrap();
         assert_eq!(list(&mut c)[0].tabs.iter().filter(|t| t.active).count(), 1);
 
         c.call(Command::Perform {
@@ -230,7 +235,8 @@ fn drives_the_workspace() {
         assert!(matches!(bad, Err(ClientError::Failed(_))), "{bad:?}");
         assert!(matches!(
             c.call(Command::Focus {
-                pane: Some(999_999)
+                pane: Some(999_999),
+                space: None,
             }),
             Err(ClientError::Failed(_))
         ));
@@ -405,6 +411,7 @@ fn a_window_with_one_space_lists_its_space() {
         let first = list(&mut c)[0].tabs[0].panes[0].id;
         c.call(Command::NewTab {
             pane: Some(first),
+            space: None,
             spawn: Spawn::default(),
         })
         .unwrap();
@@ -483,6 +490,7 @@ fn commands_find_a_pane_of_a_space_that_does_not_show() {
         let made = c
             .call(Command::NewTab {
                 pane: Some(hidden),
+                space: None,
                 spawn: Spawn::default(),
             })
             .unwrap();
@@ -492,6 +500,7 @@ fn commands_find_a_pane_of_a_space_that_does_not_show() {
         let new = window.tabs.iter().find(|tab| made["tab"] == json!(tab.id));
         let new = new.expect("the answer names a tab of the list");
         assert_eq!(made["pane"], json!(new.panes[0].id));
+        assert_eq!(made["space"], json!(kukka));
         assert_ne!(new.panes[0].id, hidden);
         assert_eq!(new.space, Some(kukka));
         assert!(new.active_in_space && !new.active);
@@ -527,5 +536,177 @@ fn commands_find_a_pane_of_a_space_that_does_not_show() {
             "{}",
             listed[0].subtitle
         );
+    });
+}
+
+#[test]
+fn the_server_reports_that_it_knows_spaces() {
+    with_server("capability", |socket| {
+        let mut c = Client::connect_to(&socket).unwrap();
+        let hello = c.call(Command::Hello).unwrap();
+        assert_eq!(hello["capabilities"], json!(["spaces"]));
+    });
+}
+
+/// No frontend shows spaces yet: the space commands tell that, and make no space.
+#[test]
+fn the_space_commands_are_not_available_without_a_frontend_that_shows_spaces() {
+    with_server("no-spaces", |socket| {
+        let mut c = Client::connect_to(&socket).unwrap();
+        let window = &list(&mut c)[0];
+        let space = window.spaces[0].id;
+        let commands = [
+            Command::NewSpace {
+                pane: None,
+                name: None,
+                spawn: Spawn::default(),
+            },
+            Command::NewTab {
+                pane: None,
+                space: Some(space),
+                spawn: Spawn::default(),
+            },
+            Command::RenameSpace {
+                pane: None,
+                space: None,
+                name: Some("logs".into()),
+            },
+            Command::Focus {
+                pane: None,
+                space: Some(space),
+            },
+        ];
+        for command in commands {
+            let text = format!("{command:?}");
+            match c.call(command) {
+                Err(ClientError::Failed(error)) => {
+                    assert!(error.starts_with("not available"), "{text}: {error}")
+                }
+                other => panic!("{text}: {other:?}"),
+            }
+        }
+        let performed = c
+            .call(Command::Perform {
+                pane: None,
+                action: "new_space".into(),
+            })
+            .unwrap();
+        assert_eq!(performed["performed"], json!(false));
+        let window = &list(&mut c)[0];
+        assert_eq!((window.spaces.len(), window.tabs.len()), (1, 1));
+        assert_ne!(window.spaces[0].name, "logs");
+    });
+}
+
+#[test]
+fn the_space_commands_make_name_and_show_spaces() {
+    with_spaces("space-commands", |socket| {
+        let mut c = Client::connect_to(&socket).unwrap();
+        let windows = list(&mut c);
+        let [kukka, logs] = [windows[0].spaces[0].id, windows[0].spaces[1].id];
+        let shown = windows[0].tabs[2].panes[0].id;
+
+        // A new space: on screen, with a name, and the answer has its ids.
+        let made = c
+            .call(Command::NewSpace {
+                pane: Some(shown),
+                name: Some("build".into()),
+                spawn: Spawn {
+                    cwd: Some("/".into()),
+                    ..Spawn::default()
+                },
+            })
+            .unwrap();
+        let windows = list(&mut c);
+        let window = &windows[0];
+        let names: Vec<_> = window.spaces.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["kukka", "logs", "build"]);
+        let build = &window.spaces[2];
+        assert!(build.active);
+        assert_eq!(made["space"], json!(build.id));
+        let tab = window.tabs.last().unwrap();
+        assert_eq!(made["tab"], json!(tab.id));
+        assert_eq!(made["pane"], json!(tab.panes[0].id));
+        assert!(tab.active);
+        let build = build.id;
+
+        // A new tab in a space that does not show: the screen stays.
+        let made = c
+            .call(Command::NewTab {
+                pane: Some(shown),
+                space: Some(kukka),
+                spawn: Spawn::default(),
+            })
+            .unwrap();
+        assert_eq!(made["space"], json!(kukka));
+        let windows = list(&mut c);
+        let window = &windows[0];
+        let new = window.tabs.iter().find(|tab| made["tab"] == json!(tab.id));
+        let new = new.expect("the answer names a tab of the list");
+        assert_eq!(new.space, Some(kukka));
+        assert!(new.active_in_space && !new.active);
+        assert!(window.spaces[2].active);
+
+        // The name of a space by its id, and of the space of a pane. No name follows the
+        // directory again.
+        c.call(Command::RenameSpace {
+            pane: None,
+            space: Some(kukka),
+            name: Some("core".into()),
+        })
+        .unwrap();
+        c.call(Command::RenameSpace {
+            pane: Some(shown),
+            space: None,
+            name: Some("output".into()),
+        })
+        .unwrap();
+        c.call(Command::RenameSpace {
+            pane: None,
+            space: Some(build),
+            name: None,
+        })
+        .unwrap();
+        let windows = list(&mut c);
+        let names: Vec<_> = windows[0].spaces.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names[..2], ["core", "output"]);
+        assert_ne!(names[2], "build");
+
+        // Focus shows a space, with the focus in its active tab.
+        c.call(Command::Focus {
+            pane: None,
+            space: Some(logs),
+        })
+        .unwrap();
+        let windows = list(&mut c);
+        let window = &windows[0];
+        assert!(window.spaces[1].active);
+        let on_screen = window.tabs.iter().find(|tab| tab.active).unwrap();
+        assert_eq!(on_screen.panes[0].id, shown);
+
+        // A space that the app does not have.
+        for command in [
+            Command::Focus {
+                pane: None,
+                space: Some(u64::MAX),
+            },
+            Command::NewTab {
+                pane: None,
+                space: Some(u64::MAX),
+                spawn: Spawn::default(),
+            },
+            Command::RenameSpace {
+                pane: None,
+                space: Some(u64::MAX),
+                name: None,
+            },
+        ] {
+            match c.call(command) {
+                Err(ClientError::Failed(error)) => {
+                    assert!(error.starts_with("no space"), "{error}")
+                }
+                other => panic!("{other:?}"),
+            }
+        }
     });
 }

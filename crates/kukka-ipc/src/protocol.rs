@@ -10,6 +10,11 @@ use serde::{Deserialize, Serialize};
 /// The protocol version this build speaks. Servers reject other versions.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// The name in `capabilities` of `hello` of a server that knows the space commands
+/// (`new-space`, `rename-space`) and the `space` field of `new-tab` and `focus`. An older
+/// server ignores a field that it does not know, so a client checks this name first.
+pub const SPACES_CAPABILITY: &str = "spaces";
+
 /// One request line.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Request {
@@ -27,7 +32,8 @@ pub struct Request {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "cmd", rename_all = "kebab-case")]
 pub enum Command {
-    /// Server and protocol version.
+    /// Server and protocol version, and `capabilities`: the names of what the server
+    /// knows past the first protocol ([`SPACES_CAPABILITY`]).
     Hello,
     /// Every window, tab and pane.
     List,
@@ -38,12 +44,34 @@ pub enum Command {
         #[serde(flatten)]
         spawn: Spawn,
     },
-    /// A new tab in the window of `pane`.
+    /// A new tab in the space of `pane`, or in `space`. It is the active tab of its space,
+    /// and the window shows the same space as before.
     NewTab {
         #[serde(default)]
         pane: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<u64>,
         #[serde(flatten)]
         spawn: Spawn,
+    },
+    /// A new space in the window of `pane`, with one tab, on screen. `name` is the name of
+    /// the user; without it the name follows the directory.
+    NewSpace {
+        #[serde(default)]
+        pane: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(flatten)]
+        spawn: Spawn,
+    },
+    /// Set the name of `space`, or of the space of `pane`; `null` follows the directory
+    /// again.
+    RenameSpace {
+        #[serde(default)]
+        pane: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<u64>,
+        name: Option<String>,
     },
     /// Split `pane`; `direction` is where the new pane goes (default right).
     Split {
@@ -62,10 +90,13 @@ pub enum Command {
         #[serde(default)]
         paste: bool,
     },
-    /// Focus a pane (selecting its tab) and raise its window.
+    /// Focus a pane (selecting its tab and its space) and raise its window. With `space`:
+    /// show that space, with the focus in the pane that had it there.
     Focus {
         #[serde(default)]
         pane: Option<u64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<u64>,
     },
     /// Set the title of the pane's tab; `null` follows the terminal title again.
     SetTitle {

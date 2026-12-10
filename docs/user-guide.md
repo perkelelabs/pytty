@@ -794,6 +794,11 @@ When a version of kukka shows spaces, the actions do this:
 
 The hotkey window has one space and no space actions.
 
+Scripts have `kukka new-space`, `kukka rename-space`, `kukka new-tab --space` and
+`kukka focus --space`, and `kukka list` shows the spaces of each window (see
+[scripting.md](scripting.md)). These commands tell "not available" until kukka shows
+spaces.
+
 ## Last focused pane
 
 Last Focused Pane goes back to the pane that had the focus before, in any tab or window,

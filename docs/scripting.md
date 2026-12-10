@@ -9,6 +9,10 @@ kukka list                                  # windows, tabs, panes (--json for s
 kukka activity                              # panes that need you, as JSON lines
 kukka new-tab --cwd ~/src/kukka -- nvim     # program after `--`
 kukka new-tab --env FOO=bar --unset BAZ -- cmd  # per-pane environment overrides
+kukka new-space --name logs --cwd /var/log   # a space with one tab; prints the ids of space, tab and pane
+kukka new-tab --space 7                     # a tab in the space with this id; the window keeps its space
+kukka rename-space build                    # the space of this pane (or --space N); no argument follows the directory
+kukka focus --space 7                       # show a space
 kukka split --direction down -- htop
 kukka send-text 'make test\n'               # typed into this pane (or the focused one)
 kukka send-text --paste < notes.txt         # pasted (bracketed), from stdin
@@ -34,6 +38,26 @@ kukka doctor                                # check config, fonts, shell integra
 (every session gets `KUKKA_PANE`), else on the focused pane of the focused window. Relative
 `--cwd` directories are resolved by the CLI. Errors go to stderr with exit status 1; usage
 errors exit with 2.
+
+`--space N` takes the id of a space from `kukka list`. The space commands (`new-space`,
+`rename-space`, and `--space` of `new-tab` and `focus`) need an app that shows spaces. No
+version of kukka shows spaces yet, so these commands fail with "not available: this kukka
+does not show spaces yet". They also fail when the app that runs is an older build that
+has no spaces (after an update, before you start kukka again): the CLI asks the app first,
+because an older app does not read `--space`. The text of `kukka list` shows the spaces of
+a window that has two or more:
+
+```text
+window 1 (focused)
+  space 5: kukka
+    tab 2 (active): nvim
+      pane 12*: nvim [120x40, pid 4242] /home/me/src/kukka
+  space 6 (active): logs
+    tab 4 (active): tail
+      pane 14*: tail [120x40, pid 4250] /var/log
+```
+
+`(active)` marks the space on screen, and in each space the tab that the space shows.
 
 `kukka activity` prints the [activity list](core-api.md#activity-list) of the app, one JSON
 object for each pane, in the order of the list: first the panes whose program waits for you,
@@ -109,14 +133,16 @@ numbers `list` returns; a missing `pane` means the focused pane of the focused w
 
 | `cmd` | Fields | Result |
 |---|---|---|
-| `hello` | | `{version, protocol, pid}`; `version` is a text for people ([version](building.md#version)), do not compare it |
+| `hello` | | `{version, protocol, pid, capabilities}`; `version` is a text for people ([version](building.md#version)), do not compare it. `capabilities` is a list of names: `"spaces"` when the app knows the space commands and the `space` fields below. An app from before the spaces sends no `capabilities`, and it ignores a `space` field: check the name before you send one |
 | `list` | | `[{id, focused, spaces: [{id, name, number, active}], tabs: [{id, title, active, space, active_in_space, panes: [{id, title, focused, pinned?, cwd?, pid, columns, rows, profile?, badge?, prompt_marks}]}]}]`; each pinned member is listed under every tab of its window with `pinned: true`. Splitting one with `kukka split` adds the new pane to that group. See [Spaces in `list`](#spaces-in-list) for `spaces`, `space` and `active_in_space` |
 | `activity` | | `[{pane, window, tab, space, group, title, subtitle, cwd?}]`, in the order of the activity list; `group` is `blocked`, `error`, `done`, `working` or `notifications`; `tab` and `space` (the id of the space of the tab) are `null` for a pinned pane; `subtitle` is the text of the list, with `~` for the home folder (`Needs you · Tab 3 · ~/src`; in a window with two or more spaces it names the space: `Needs you · Tab 3 of kukka · ~/src`); `cwd` is the full path. An app older than this command answers `bad request`, and an app from before the spaces sends no `space` |
 | `new-window` | `cwd?`, `command?`, `profile?` | `{window, pane}` |
-| `new-tab` | `pane?`, `cwd?`, `command?`, `profile?` | `{tab, pane}`; the tab opens in the space of `pane`. When that space is not on screen, the space on screen stays |
+| `new-tab` | `pane?`, `space?`, `cwd?`, `command?`, `profile?` | `{space, tab, pane}`; the tab opens at the end of `space`, else of the space of `pane`, and is the active tab of that space. When that space is not on screen, the space on screen stays. The directory is that of `pane` without `cwd` |
+| `new-space` | `pane?`, `name?`, `cwd?`, `command?`, `profile?` | `{space, tab, pane}`; a new space after the other spaces of the window of `pane`, on screen, with one tab. Without `name` the name follows the directory |
+| `rename-space` | `pane?`, `space?`, `name` (`null` follows the directory) | `null`; the space with the id `space`, else the space of `pane` |
 | `split` | `pane?`, `direction?` (`right` default, `down`, `left`, `up`), `cwd?`, `command?`, `profile?` | `{pane}` |
 | `send-text` | `pane?`, `text`, `paste?` (bracketed paste instead of typing); only into that pane, also while it broadcasts input | `null` |
-| `focus` | `pane?` | `null`; selects the tab and raises the window |
+| `focus` | `pane?`, `space?` | `null`; selects the tab and the space of the pane and raises the window. With `space`: shows that space, with the focus in the pane that had it there |
 | `set-title` | `pane?`, `title` (`null` follows the terminal title) | `null`; the pane can be in a space that is not on screen |
 | `set-badge` | `pane?`, `badge` (`null` removes it, showing the profile's badge if any) | `null` |
 | `set-restore-command` | `pane?`, `command?` (`null` or `[]` clears), `pid?` (optional owning process id; expires when that process leaves the pane) | `null` |
@@ -134,7 +160,13 @@ it (e.g. while a modal dialog is open) before failing.
 ### Spaces in `list`
 
 A window has one or more spaces, and each space owns its tabs. A window shows the tabs of
-one space. Each window has one space until an action makes a second one.
+one space. Each window has one space until `new-space` or the `new_space` action makes a
+second one.
+
+The space commands and each `space` field of a request need a frontend that shows spaces.
+Without one, they fail with an error that starts with `not available`, and
+`perform new_space` gives `{"performed": false}`. The hotkey window has one space on each
+platform.
 
 - `tabs` of a window is one flat list with the tabs of all spaces, space by space. A script
   from before the spaces reads all tabs with no change.

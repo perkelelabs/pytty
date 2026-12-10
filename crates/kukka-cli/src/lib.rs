@@ -13,7 +13,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
-use kukka_ipc::protocol::{Command, PaneInfo, Spawn, SplitDirection, WindowInfo};
+use kukka_ipc::protocol::{
+    Command, PaneInfo, SPACES_CAPABILITY, Spawn, SplitDirection, TabInfo, WindowInfo,
+};
 use kukka_ipc::{Client, ClientError, PANE_ENV};
 use serde_json::Value;
 
@@ -72,12 +74,34 @@ enum Cmd {
     Activity,
     /// Open a window
     NewWindow(SpawnArgs),
-    /// Open a tab next to a pane
+    /// Open a tab next to a pane, or in a space
     NewTab {
         #[command(flatten)]
         pane: PaneArg,
+        /// Space id from `kukka list` [default: the space of the pane]
+        #[arg(long)]
+        space: Option<u64>,
         #[command(flatten)]
         spawn: SpawnArgs,
+    },
+    /// Open a space with one tab in the window of a pane
+    NewSpace {
+        #[command(flatten)]
+        pane: PaneArg,
+        /// Name of the space [default: the name follows the directory]
+        #[arg(long)]
+        name: Option<String>,
+        #[command(flatten)]
+        spawn: SpawnArgs,
+    },
+    /// Set the name of a space (none: follow the directory again)
+    RenameSpace {
+        #[command(flatten)]
+        pane: PaneArg,
+        /// Space id from `kukka list` [default: the space of the pane]
+        #[arg(long)]
+        space: Option<u64>,
+        name: Option<String>,
     },
     /// Split a pane
     Split {
@@ -102,6 +126,9 @@ enum Cmd {
     Focus {
         #[command(flatten)]
         pane: PaneArg,
+        /// Show this space (id from `kukka list`) with the pane that had the focus there
+        #[arg(long)]
+        space: Option<u64>,
     },
     /// Set the title of a pane's tab (none: follow the terminal title again)
     SetTitle {
@@ -336,16 +363,27 @@ fn execute(cmd: Cmd) -> Result<(), ClientError> {
             } else {
                 let windows: Vec<WindowInfo> = serde_json::from_value(value)
                     .map_err(|e| ClientError::Protocol(e.to_string()))?;
-                print_tree(&windows);
+                print!("{}", tree(&windows));
             }
             return Ok(());
         }
         Cmd::NewWindow(spawn) => Command::NewWindow {
             spawn: spawn_of(spawn)?,
         },
-        Cmd::NewTab { pane, spawn } => Command::NewTab {
+        Cmd::NewTab { pane, space, spawn } => Command::NewTab {
             pane: pane.pane,
+            space,
             spawn: spawn_of(spawn)?,
+        },
+        Cmd::NewSpace { pane, name, spawn } => Command::NewSpace {
+            pane: pane.pane,
+            name,
+            spawn: spawn_of(spawn)?,
+        },
+        Cmd::RenameSpace { pane, space, name } => Command::RenameSpace {
+            pane: pane.pane,
+            space,
+            name,
         },
         Cmd::Split {
             pane,
@@ -376,7 +414,10 @@ fn execute(cmd: Cmd) -> Result<(), ClientError> {
                 paste,
             }
         }
-        Cmd::Focus { pane } => Command::Focus { pane: pane.pane },
+        Cmd::Focus { pane, space } => Command::Focus {
+            pane: pane.pane,
+            space,
+        },
         Cmd::SetTitle { pane, title } => Command::SetTitle {
             pane: pane.pane,
             title,
@@ -443,11 +484,35 @@ fn execute(cmd: Cmd) -> Result<(), ClientError> {
             return run_diagnostics(json, reset, log);
         }
     };
-    let value = Client::connect()?.call(request)?;
+    let mut client = Client::connect()?;
+    if needs_spaces(&request) && !knows_spaces(&client.call(Command::Hello)?) {
+        return Err(ClientError::Failed(
+            "the kukka that runs is an older build and has no spaces: relaunch kukka".into(),
+        ));
+    }
+    let value = client.call(request)?;
     if !value.is_null() {
         print_json(&value);
     }
     Ok(())
+}
+
+/// Whether `request` is for an app that knows spaces. An older app ignores a `space`
+/// field: `focus` would then focus another pane.
+fn needs_spaces(request: &Command) -> bool {
+    matches!(
+        request,
+        Command::NewSpace { .. }
+            | Command::RenameSpace { .. }
+            | Command::NewTab { space: Some(_), .. }
+            | Command::Focus { space: Some(_), .. }
+    )
+}
+
+/// Whether the answer of `hello` says that the app knows spaces.
+fn knows_spaces(hello: &Value) -> bool {
+    let capabilities = hello.get("capabilities").and_then(Value::as_array);
+    capabilities.is_some_and(|all| all.iter().any(|name| name == SPACES_CAPABILITY))
 }
 
 fn import(from: ImportFrom) -> Result<(), String> {
@@ -572,25 +637,37 @@ fn print_json(value: &Value) {
     );
 }
 
-fn print_tree(windows: &[WindowInfo]) {
+/// The text of `kukka list`: windows, tabs and panes. A window with two or more spaces
+/// shows its spaces, each with its tabs.
+fn tree(windows: &[WindowInfo]) -> String {
+    let mut out = String::new();
+    let mark = |on: bool, text: &'static str| if on { text } else { "" };
+    let tab_lines = |out: &mut String, tab: &TabInfo, active: bool, indent: &str| {
+        let active = mark(active, " (active)");
+        out.push_str(&format!("{indent}tab {}{active}: {}\n", tab.id, tab.title));
+        for pane in &tab.panes {
+            out.push_str(&format!("{indent}  pane {}\n", describe(pane)));
+        }
+    };
     for window in windows {
-        println!(
-            "window {}{}",
-            window.id,
-            if window.focused { " (focused)" } else { "" }
-        );
-        for tab in &window.tabs {
-            println!(
-                "  tab {}{}: {}",
-                tab.id,
-                if tab.active { " (active)" } else { "" },
-                tab.title
-            );
-            for pane in &tab.panes {
-                println!("    pane {}", describe(pane));
+        let focused = mark(window.focused, " (focused)");
+        out.push_str(&format!("window {}{focused}\n", window.id));
+        if window.spaces.len() < 2 {
+            for tab in &window.tabs {
+                tab_lines(&mut out, tab, tab.active, "  ");
+            }
+            continue;
+        }
+        for space in &window.spaces {
+            let active = mark(space.active, " (active)");
+            out.push_str(&format!("  space {}{active}: {}\n", space.id, space.name));
+            let tabs = window.tabs.iter();
+            for tab in tabs.filter(|tab| tab.space == Some(space.id)) {
+                tab_lines(&mut out, tab, tab.active_in_space, "    ");
             }
         }
     }
+    out
 }
 
 fn describe(pane: &PaneInfo) -> String {
@@ -842,6 +919,156 @@ mod tests {
         let cli = Cli::try_parse_from(["kukka", "activity"]).unwrap();
         assert!(matches!(cli.command, Cmd::Activity));
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn parses_the_space_commands() {
+        let cli = Cli::try_parse_from([
+            "kukka",
+            "new-space",
+            "--name",
+            "logs",
+            "--cwd",
+            "/tmp",
+            "--",
+            "tail",
+            "-f",
+            "x",
+        ]);
+        let Cmd::NewSpace { name, spawn, .. } = cli.unwrap().command else {
+            panic!()
+        };
+        assert_eq!(name.as_deref(), Some("logs"));
+        assert_eq!(spawn.cwd, Some(PathBuf::from("/tmp")));
+        assert_eq!(spawn.command, ["tail", "-f", "x"]);
+
+        let cli = Cli::try_parse_from(["kukka", "rename-space", "--space", "7", "build"]);
+        let Cmd::RenameSpace { space, name, .. } = cli.unwrap().command else {
+            panic!()
+        };
+        assert_eq!((space, name.as_deref()), (Some(7), Some("build")));
+        let cli = Cli::try_parse_from(["kukka", "rename-space"]);
+        assert!(matches!(
+            cli.unwrap().command,
+            Cmd::RenameSpace { name: None, .. }
+        ));
+
+        let cli = Cli::try_parse_from(["kukka", "focus", "--space", "7"]);
+        assert!(matches!(
+            cli.unwrap().command,
+            Cmd::Focus { space: Some(7), .. }
+        ));
+        let cli = Cli::try_parse_from(["kukka", "new-tab", "--space", "7"]);
+        assert!(matches!(
+            cli.unwrap().command,
+            Cmd::NewTab { space: Some(7), .. }
+        ));
+    }
+
+    /// An app from before the spaces ignores a `space` field, so the CLI asks first.
+    #[test]
+    fn the_space_requests_need_an_app_that_knows_spaces() {
+        let spawn = Spawn::default;
+        let with_space = [
+            Command::NewSpace {
+                pane: None,
+                name: None,
+                spawn: spawn(),
+            },
+            Command::RenameSpace {
+                pane: None,
+                space: None,
+                name: None,
+            },
+            Command::NewTab {
+                pane: None,
+                space: Some(7),
+                spawn: spawn(),
+            },
+            Command::Focus {
+                pane: None,
+                space: Some(7),
+            },
+        ];
+        for request in &with_space {
+            assert!(needs_spaces(request), "{request:?}");
+        }
+        let without = [
+            Command::NewTab {
+                pane: Some(3),
+                space: None,
+                spawn: spawn(),
+            },
+            Command::Focus {
+                pane: Some(3),
+                space: None,
+            },
+            Command::List,
+        ];
+        for request in &without {
+            assert!(!needs_spaces(request), "{request:?}");
+        }
+
+        let old = serde_json::json!({"version": "0.1.0", "protocol": 1, "pid": 7});
+        assert!(!knows_spaces(&old));
+        let new = serde_json::json!({"protocol": 1, "capabilities": ["spaces"]});
+        assert!(knows_spaces(&new));
+        let other = serde_json::json!({"protocol": 1, "capabilities": ["agents"]});
+        assert!(!knows_spaces(&other));
+    }
+
+    #[test]
+    fn the_list_shows_the_spaces_of_a_window_that_has_two() {
+        let pane = |id: u64, focused: bool| {
+            serde_json::json!({
+                "id": id, "title": "sh", "focused": focused, "pid": 10 + id,
+                "columns": 80, "rows": 24,
+            })
+        };
+        let tab = |id: u64, space: u64, active: bool, active_in_space: bool| {
+            serde_json::json!({
+                "id": id, "title": format!("tab{id}"), "active": active, "space": space,
+                "active_in_space": active_in_space, "panes": [pane(id + 10, true)],
+            })
+        };
+        let list = serde_json::json!([
+            {
+                "id": 1, "focused": true,
+                "spaces": [
+                    {"id": 5, "name": "kukka", "number": 1, "active": false},
+                    {"id": 6, "name": "logs", "number": 2, "active": true},
+                ],
+                "tabs": [tab(2, 5, false, true), tab(3, 6, false, false), tab(4, 6, true, true)],
+            },
+            {
+                "id": 7, "focused": false,
+                "spaces": [{"id": 8, "name": "~", "number": 1, "active": true}],
+                "tabs": [tab(9, 8, true, true)],
+            },
+            // An app from before the spaces.
+            {"id": 20, "focused": false, "tabs": [
+                {"id": 21, "title": "old", "active": true, "panes": [pane(22, true)]},
+            ]},
+        ]);
+        let windows: Vec<WindowInfo> = serde_json::from_value(list).unwrap();
+        let expected = "\
+window 1 (focused)
+  space 5: kukka
+    tab 2 (active): tab2
+      pane 12*: sh [80x24, pid 22]
+  space 6 (active): logs
+    tab 3: tab3
+      pane 13*: sh [80x24, pid 23]
+    tab 4 (active): tab4
+      pane 14*: sh [80x24, pid 24]
+window 7
+  tab 9 (active): tab9
+    pane 19*: sh [80x24, pid 29]
+window 20
+  tab 21 (active): old
+    pane 22*: sh [80x24, pid 32]
+";
+        assert_eq!(tree(&windows), expected);
     }
 
     #[test]

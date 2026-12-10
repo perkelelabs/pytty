@@ -11,13 +11,14 @@ use std::time::Duration;
 use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{GenericFilePath, Listener, ListenerOptions, Stream};
 use kukka_core::{
-    Action, ConfigValue, Direction, Notifier, Notify, PaneId, SpawnOptions, WindowId, Workspace,
+    Action, ConfigValue, Direction, Notifier, Notify, OpenedTab, PaneId, SpaceId, SpawnOptions,
+    Unavailable, Workspace,
 };
 use serde_json::{Value, json};
 
 use crate::protocol::{
-    ActivityInfo, Command, PROTOCOL_VERSION, PaneInfo, Request, Response, SpaceInfo, Spawn,
-    SplitDirection, TabInfo, WindowInfo,
+    ActivityInfo, Command, PROTOCOL_VERSION, PaneInfo, Request, Response, SPACES_CAPABILITY,
+    SpaceInfo, Spawn, SplitDirection, TabInfo, WindowInfo,
 };
 
 /// How long a connection waits for the UI thread before giving up on a request.
@@ -218,6 +219,7 @@ fn execute(
             "version": kukka_version::VERSION,
             "protocol": PROTOCOL_VERSION,
             "pid": std::process::id(),
+            "capabilities": [SPACES_CAPABILITY],
         })),
         Command::List => Ok(serde_json::to_value(list(ws)).map_err(|e| e.to_string())?),
         Command::Activity => Ok(serde_json::to_value(activity(ws)).map_err(|e| e.to_string())?),
@@ -227,27 +229,56 @@ fn execute(
                 .map_err(err)?;
             Ok(json!({ "window": window.get(), "pane": ws.focused_pane(window).map(PaneId::get) }))
         }
-        Command::NewTab { pane, spawn } => {
+        Command::NewTab { pane, space, spawn } => {
             let target = target(ws, pane)?;
-            let window = ws.window_of(target);
-            let before = window.map(|w| all_tabs(ws, w)).unwrap_or_default();
-            ws.perform_with(Action::NewTab, target, &spawn_options(spawn))
+            if space.is_some() {
+                shows_spaces(ws)?;
+            }
+            // The new tab can be in a space that does not show: then it is not the tab on
+            // screen.
+            let space_id = space.map(SpaceId::from_raw);
+            let opened = ws
+                .new_tab(target, space_id, &spawn_options(spawn))
                 .map_err(err)?;
-            // The new tab is in the space of `target`, which can be a space that does not
-            // show: then it is not the tab on screen.
-            let after = window.map(|w| all_tabs(ws, w)).unwrap_or_default();
-            let new = after
-                .iter()
-                .find(|tab| before.iter().all(|old| old.id != tab.id));
-            if let Some(new) = new {
-                return Ok(json!({ "tab": new.id.get(), "pane": new.focused.get() }));
+            if let Some(opened) = opened {
+                return Ok(opened_json(opened));
+            }
+            if let Some(space) = space {
+                return Err(format!("no space {space}"));
             }
             // tmux makes the tab of its pane later: the answer is the tab on screen.
+            let window = ws.window_of(target);
             let pane = window.and_then(|w| ws.focused_pane(w));
-            let tab = window
-                .and_then(|w| ws.snapshot(w))
-                .and_then(|s| s.tabs.get(s.active_tab).map(|t| t.id.get()));
-            Ok(json!({ "tab": tab, "pane": pane.map(PaneId::get) }))
+            let tab = pane.and_then(|pane| ws.tab_of(pane));
+            Ok(json!({
+                "space": pane.and_then(|pane| ws.space_of(pane)).map(SpaceId::get),
+                "tab": tab.map(kukka_core::TabId::get),
+                "pane": pane.map(PaneId::get),
+            }))
+        }
+        Command::NewSpace { pane, name, spawn } => {
+            let target = target(ws, pane)?;
+            if let Some(why) = ws.action_info(Action::NewSpace, target).unavailable {
+                return Err(not_available(why));
+            }
+            let opened = ws
+                .new_space(target, &spawn_options(spawn), name)
+                .map_err(err)?;
+            opened
+                .map(opened_json)
+                .ok_or_else(|| "could not open the space".into())
+        }
+        Command::RenameSpace { pane, space, name } => {
+            shows_spaces(ws)?;
+            let space = match space {
+                Some(space) => SpaceId::from_raw(space),
+                None => ws.space_of(target(ws, pane)?).ok_or("no such pane")?,
+            };
+            if ws.window_of_space(space).is_none() {
+                return Err(format!("no space {}", space.get()));
+            }
+            ws.rename_space(space, name);
+            Ok(Value::Null)
         }
         Command::Split {
             pane,
@@ -281,14 +312,21 @@ fn execute(
             }
             Ok(Value::Null)
         }
-        Command::Focus { pane } => {
-            let target = target(ws, pane)?;
+        Command::Focus { pane, space } => {
+            let target = match space {
+                Some(space) => {
+                    shows_spaces(ws)?;
+                    ws.space_pane(SpaceId::from_raw(space))
+                        .ok_or_else(|| format!("no space {space}"))?
+                }
+                None => target(ws, pane)?,
+            };
             ws.activate_pane(target);
             Ok(Value::Null)
         }
         Command::SetTitle { pane, title } => {
             let target = target(ws, pane)?;
-            let tab = tab_of(ws, target).ok_or("no such pane")?;
+            let tab = ws.tab_of(target).ok_or("no such pane")?;
             ws.set_tab_title(tab, title);
             Ok(Value::Null)
         }
@@ -374,25 +412,30 @@ fn target(ws: &Workspace, pane: Option<u64>) -> Result<PaneId, String> {
     }
 }
 
-/// The tab of `pane`, which can be in a space that does not show.
-fn tab_of(ws: &Workspace, pane: PaneId) -> Option<kukka_core::TabId> {
-    let window = ws.window_of(pane)?;
-    let snapshot = ws.snapshot(window)?;
-    let spaces = ws.spaces(window)?.spaces;
-    // The tab on screen first: a pinned pane is in every tab.
-    let active = snapshot.tabs.get(snapshot.active_tab);
-    active
-        .into_iter()
-        .chain(spaces.iter().flat_map(|space| &space.tabs))
-        .find(|tab| panes_of(tab).contains(&pane))
-        .map(|tab| tab.id)
+/// The answer of `new-tab` and `new-space`: the ids of what opened.
+fn opened_json(opened: OpenedTab) -> Value {
+    json!({
+        "space": opened.space.get(),
+        "tab": opened.tab.get(),
+        "pane": opened.pane.get(),
+    })
 }
 
-/// The tabs of all spaces of `window`.
-fn all_tabs(ws: &Workspace, window: WindowId) -> Vec<kukka_core::TabSnapshot> {
-    let spaces = ws.spaces(window).map(|all| all.spaces);
-    let spaces = spaces.into_iter().flatten();
-    spaces.flat_map(|space| space.tabs).collect()
+/// The error of a space command that cannot run.
+fn not_available(why: Unavailable) -> String {
+    match why {
+        Unavailable::NoSpaces => "not available: this kukka does not show spaces yet".into(),
+        why => format!("not available: {why}"),
+    }
+}
+
+/// The space commands need a frontend that shows spaces.
+fn shows_spaces(ws: &Workspace) -> Result<(), String> {
+    if ws.shows_spaces() {
+        Ok(())
+    } else {
+        Err(not_available(Unavailable::NoSpaces))
+    }
 }
 
 fn panes_of(tab: &kukka_core::TabSnapshot) -> Vec<PaneId> {
