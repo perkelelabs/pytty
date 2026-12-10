@@ -211,6 +211,45 @@ fn the_priority_order_puts_the_pane_that_needs_you_first() {
     }
 }
 
+/// A heading names the window only when two or more windows that are not the hotkey window
+/// are open, and never with `agents_scope = "window"`: then all rows are of one window.
+#[test]
+fn a_heading_names_the_window_only_when_it_tells_the_windows_apart() {
+    let dir = std::env::temp_dir().join(format!("kukka-agents-heading-{}", std::process::id()));
+    let config = "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n";
+    let mut h = Harness::with_config_file(&dir, config);
+    let first = h.ws.open_window(None).unwrap();
+    h.tab_printing(h.ws.focused_pane(first).unwrap(), "7501;state=working");
+    let hotkey = h.ws.open_hotkey_window().unwrap();
+    h.tab_printing(h.ws.focused_pane(hotkey).unwrap(), "7501;state=done");
+    h.wait_until("two reports", |ws| ws.agent_panes(first).len() == 2);
+    let windows = |h: &Harness, window| -> Vec<Option<String>> {
+        let rows = h.ws.agent_panes(window);
+        let part = |heading: &str| {
+            let (part, _) = heading.split_once(" \u{b7} ")?;
+            part.starts_with("Window ").then(|| part.to_owned())
+        };
+        rows.iter().map(|row| part(&row.heading)).collect()
+    };
+    // One window and the hotkey window: no row names a window.
+    assert_eq!(windows(&h, first), [None, None]);
+
+    // A second window: the rows name their windows, the hotkey window with its number, as
+    // the place texts of the palette do.
+    let second = h.ws.open_window(None).unwrap();
+    h.tab_printing(h.ws.focused_pane(second).unwrap(), "7501;state=done");
+    h.wait_until("three reports", |ws| ws.agent_panes(first).len() == 3);
+    let named = |n: u32| Some(format!("Window {n}"));
+    assert_eq!(windows(&h, first), [named(1), named(2), named(3)]);
+
+    // Agents of = This window: the rows of one window name no window.
+    h.ws.set_config("sidebar.agents_scope", "window").unwrap();
+    h.ws.poll_events();
+    assert_eq!(windows(&h, first), [None]);
+    assert_eq!(windows(&h, second), [None]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Next Agent goes through the list in its order, to the pane of another window too; with
 /// `agents_scope = "window"` it stays in the window.
 #[test]

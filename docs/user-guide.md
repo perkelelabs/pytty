@@ -599,7 +599,7 @@ does not read the screen of a pane.
 On Linux the agents list is in the sidebar, below the spaces, so it shows when the
 sidebar shows: with two or more spaces, or after Show Sidebar. Each row has an icon of the
 state of the pane, the place of the pane (the space, the number and the title of its tab,
-and the window when two or more windows are open), and below it the name of the agent
+and the window when the list shows panes of two or more windows), and below it the name of the agent
 program. Click a row to go to its pane, also in a space that does not show or in another
 window. macOS and Windows do not show the list yet: use Next Agent and Previous Agent.
 

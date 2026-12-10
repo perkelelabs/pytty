@@ -47,20 +47,21 @@ exec sleep 1
 prefs other
 prefs-choose Order of agents=Needs you first
 agents priority Window 2 · 1 sh / codex (dialog-question-symbolic)|Window 1 · beta · 1 beta / pi (weather-clear-night-symbolic)|Window 1 · alpha · 1 alpha / claude
+# This window: all rows are of this window, so no heading names a window.
 prefs-choose Agents of=This window
-agents this-window Window 1 · beta · 1 beta / pi (weather-clear-night-symbolic)|Window 1 · alpha · 1 alpha / claude
+agents this-window beta · 1 beta / pi (weather-clear-night-symbolic)|alpha · 1 alpha / claude
 exec grep -A3 '^\[sidebar\]' ~/.config/kukka/config.toml
 prefs-focus Agents of
 shot this-window
 prefs-close
 # The agent program ends: its pane leaves the list.
 exec pkill -x claude
-agents claude-ended Window 1 · beta · 1 beta / pi (weather-clear-night-symbolic)
+agents claude-ended beta · 1 beta / pi (weather-clear-night-symbolic)
 # The shell of that pane sends an OSC 21337 status: the pane is an agent pane again, with
 # the name of its program, the label after the name, and no state icon (state unknown).
 # Order of agents is still Needs you first: idle comes before unknown.
 do select_space:1
 type printf '\\e]21337;status=Waiting\\a'\n
-agents status-label Window 1 · beta · 1 beta / pi (weather-clear-night-symbolic)|Window 1 · alpha · 1 alpha / bash · Waiting
-agent-label status-label-a11y 2 bash, Waiting, Window 1 · alpha · 1 alpha
+agents status-label beta · 1 beta / pi (weather-clear-night-symbolic)|alpha · 1 alpha / bash · Waiting
+agent-label status-label-a11y 2 bash, Waiting, alpha · 1 alpha
 shot status-label

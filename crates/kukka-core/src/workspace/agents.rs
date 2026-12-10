@@ -116,27 +116,23 @@ pub struct AgentPaneRow {
     /// The tab of the pane; `None` for a pinned pane, which shows in every tab of its window.
     pub tab: Option<TabId>,
     /// The first line of the row ([`heading`]): `<space> · <tab number> <tab title>`, as in
-    /// herdr.
+    /// herdr, with `Window <number> · ` before it when the rows of the list are of two or
+    /// more windows that are not the hotkey window.
     pub heading: String,
     pub agent: AgentPane,
 }
 
 /// The first line of a row ([`AgentPaneRow::heading`]): `<tab number> <tab title>`, or
 /// `Pinned`; before it the name of the space when the window has two or more spaces, and
-/// before that `Window <number>` when two or more windows are open. `tab` is the index of
-/// the tab in its space and its title, `None` for a pinned pane; `window` is the index of
-/// the window of `windows`. The parts follow the place texts of the palette.
-fn heading(
-    tab: Option<(usize, &str)>,
-    space: Option<&str>,
-    window: usize,
-    windows: usize,
-) -> String {
+/// before that `Window <number>` when `window` is the index of the window (the rows name
+/// their windows). `tab` is the index of the tab in its space and its title, `None` for a
+/// pinned pane. The parts follow the place texts of the palette.
+fn heading(tab: Option<(usize, &str)>, space: Option<&str>, window: Option<usize>) -> String {
     let tab = match tab {
         Some((index, title)) => format!("{} {title}", index + 1),
         None => "Pinned".to_owned(),
     };
-    let window = (windows > 1).then(|| format!("Window {}", window + 1));
+    let window = window.map(|window| format!("Window {}", window + 1));
     let parts: Vec<&str> = [window.as_deref(), space, Some(tab.as_str())]
         .into_iter()
         .flatten()
@@ -419,18 +415,26 @@ impl Workspace {
     /// orders by [`AgentPaneState`] first. It never asks the PTY.
     pub fn agent_panes(&self, window: WindowId) -> Vec<AgentPaneRow> {
         let sidebar = &self.config.sidebar;
-        let windows = self.windows.len();
+        // The rows name their windows when that tells them apart: rows of two or more
+        // windows that are not the hotkey window. The hotkey window keeps its number, as in
+        // the place texts of the palette.
+        let normal = self
+            .windows
+            .iter()
+            .filter(|w| Some(w.id) != self.hotkey_window);
+        let named = sidebar.agents_scope == AgentsScope::All && normal.count() > 1;
         let mut rows = Vec::new();
         for (number, w) in self.windows.iter().enumerate() {
             if sidebar.agents_scope == AgentsScope::Window && w.id != window {
                 continue;
             }
+            let number = named.then_some(number);
             let spaces = w.layout.spaces();
             for (at, space) in spaces.iter().enumerate() {
                 let name = (spaces.len() > 1).then(|| self.name_of_space(space, at));
                 for (index, tab) in space.tabs().iter().enumerate() {
                     let title = self.tab_title(tab);
-                    let heading = heading(Some((index, &title)), name.as_deref(), number, windows);
+                    let heading = heading(Some((index, &title)), name.as_deref(), number);
                     for pane in tab.panes() {
                         rows.extend(self.agent_pane(pane).map(|agent| AgentPaneRow {
                             pane,
@@ -443,7 +447,7 @@ impl Workspace {
                     }
                 }
             }
-            let heading = heading(None, None, number, windows);
+            let heading = heading(None, None, number);
             for pane in w.layout.pinned().into_iter().flat_map(Pinned::panes) {
                 rows.extend(self.agent_pane(pane).map(|agent| AgentPaneRow {
                     pane,
@@ -740,23 +744,23 @@ mod tests {
 
     #[test]
     fn the_heading_names_the_tab_and_with_two_windows_the_window() {
-        assert_eq!(heading(Some((2, "build")), None, 0, 1), "3 build");
-        assert_eq!(heading(None, None, 0, 1), "Pinned");
+        assert_eq!(heading(Some((2, "build")), None, None), "3 build");
+        assert_eq!(heading(None, None, None), "Pinned");
         assert_eq!(
-            heading(Some((0, "claude")), None, 1, 2),
+            heading(Some((0, "claude")), None, Some(1)),
             "Window 2 \u{b7} 1 claude"
         );
-        assert_eq!(heading(None, None, 1, 3), "Window 2 \u{b7} Pinned");
+        assert_eq!(heading(None, None, Some(1)), "Window 2 \u{b7} Pinned");
     }
 
     #[test]
     fn with_two_spaces_the_heading_names_the_space() {
         assert_eq!(
-            heading(Some((2, "build")), Some("kukka"), 0, 1),
+            heading(Some((2, "build")), Some("kukka"), None),
             "kukka \u{b7} 3 build"
         );
         assert_eq!(
-            heading(Some((0, "claude")), Some("logs"), 1, 2),
+            heading(Some((0, "claude")), Some("logs"), Some(1)),
             "Window 2 \u{b7} logs \u{b7} 1 claude"
         );
     }

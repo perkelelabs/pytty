@@ -790,9 +790,9 @@ With no agent pane it shows "No agents".
 
 - **Row**: the state icon (`pane_status::state_icon`; an unknown state has no icon, and
   the place of the icon stays empty), the heading of the core on at most two lines
-  (`<space> · <tab number> <tab title>`, with `Window N` before it when two or more
-  windows are open), and below it the name of the agent program, with the OSC 21337
-  label after it when a program sends one.
+  (`<space> · <tab number> <tab title>`, with `Window N` before it when the list has rows
+  of two or more windows that are not the hotkey window), and below it the name of the
+  agent program, with the OSC 21337 label after it when a program sends one.
 - **Tooltip and accessible label**: the name, the state in words (the OSC 21337 label
   when the state is unknown) and the heading, for example "codex, Needs you, Window 2 ·
   1 sh".
