@@ -300,7 +300,10 @@ fn a_prefix_waits_for_one_key_and_shows_an_indicator() {
 
     h.prefix(pane);
     assert_eq!(h.indicator(), [(pane, true)]);
-    assert_eq!(h.ws.pending_sequence_label().as_deref(), Some("Ctrl+F"));
+    assert_eq!(
+        h.ws.pending_sequence_label().as_deref(),
+        Some(h.label("ctrl+f").as_str())
+    );
     // The release of the prefix does not end the wait, and does not reach the program.
     assert!(h.event(
         pane,
@@ -777,7 +780,10 @@ fn a_sequence_without_the_prefix_works_and_needs_no_prefix() {
     let (window, pane) = h.window();
     assert!(h.press(pane, KeyCode::KeyG, Mods::CTRL, "g"));
     assert!(h.ws.prefix_pending());
-    assert_eq!(h.ws.pending_sequence_label().as_deref(), Some("Ctrl+G"));
+    assert_eq!(
+        h.ws.pending_sequence_label().as_deref(),
+        Some(h.label("ctrl+g").as_str())
+    );
     assert!(h.press(pane, KeyCode::KeyT, Mods::empty(), "t"));
     assert_eq!(h.tabs(window), 2);
 }
