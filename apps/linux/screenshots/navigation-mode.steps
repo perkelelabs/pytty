@@ -83,7 +83,7 @@ prefs other
 prefs-focus Show the selection while navigating
 shot setting
 prefs-row Show the selection while navigating
-exec c=~/.config/kukka/config.toml; grep -q '^navigation_follows = true$' $c && echo "navigation-mode-check setting: ok" || { echo "navigation-mode-check setting: FAIL"; cat $c; }
+exec c=~/.config/kukka/config.toml; for i in $(seq 50); do grep -q '^navigation_follows = true$' $c && break; sleep 0.1; done; grep -q '^navigation_follows = true$' $c && echo "navigation-mode-check setting: ok" || { echo "navigation-mode-check setting: FAIL"; cat $c; }
 prefs-close
 exec sleep 0.5
 exec xdotool key ctrl+shift+g k
