@@ -824,7 +824,8 @@ before the input method (`key_is_bound` is true while the mode is on).
   "codex, Needs you, beta · 1 beta"); at the start of the mode, after "Navigate the
   sidebar:", with a hint for Enter and Escape.
 - **Mouse**: a click on a row ends the mode (`end_sidebar_navigation`) before it shows the
-  row. A click in a pane ends it in the core.
+  row. A click in a pane or on a tab ends it in the core. Rename Space in the context menu
+  of a row is the action `rename_space`, so it also ends the mode.
 - **Sidebar**: it shows while the mode is on, also in a window with one space
   (`sidebar_shown`), so the panes of the window get a resize at the start and at the end of
   the mode in such a window.

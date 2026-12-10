@@ -955,10 +955,11 @@ the program in the pane does not get your keys until the mode ends.
 - **1** through **9** go to the space with that number and end the mode.
 - **Escape** ends the mode and goes back to the pane where it started.
 
-Other keys do nothing while the mode is on. A click in a pane or on a row of the sidebar,
-a menu item and the command palette also end the mode, and the window stays as it is.
-When you hold the key that ends the mode, the program in the pane where you go does not
-get it.
+Keyboard shortcuts work while the mode is on: a shortcut ends the mode, and the shortcut
+of Navigate Sidebar ends it as Escape does. Other keys do nothing. A click in a pane, on a
+tab or on a row of the sidebar, a menu item and the command palette also end the mode, and
+the window stays as it is. When you hold the key that ends the mode, the program in the
+pane where you go does not get it.
 
 By default the window changes only at Enter. With **Show the selection while navigating**
 in the settings window (`navigation_follows` in `[sidebar]`), the window shows each space

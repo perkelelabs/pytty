@@ -8,7 +8,9 @@
 //! Keys: Up and Down or `k` and `j` move the selection in its list, Tab goes to the other
 //! list, Enter goes to the selected space or agent pane, 1 to 9 go to that space, and Esc
 //! goes back to the pane where the mode started. The three keys that go somewhere end the
-//! mode. Other keys do nothing while the mode is on.
+//! mode. Shortcuts and key sequences run while the mode is on, and their action ends it.
+//! Other keys do nothing. A change of the focus that does not come from the mode (a click
+//! on a tab, `kukka focus`) ends the mode with no return.
 //!
 //! With `[sidebar] navigation_follows` the window shows each space or agent pane while the
 //! selection moves. The focus history does not record the panes that the mode only passes:
@@ -19,7 +21,6 @@
 use kukka_vt::{KeyAction, KeyCode, KeyEvent, Mods};
 
 use super::{Workspace, WorkspaceEvent};
-use crate::action::is_modifier;
 use crate::layout::{PaneId, SpaceId, WindowId};
 
 /// A row of the sidebar that navigation mode can select.
@@ -51,6 +52,11 @@ pub(super) struct Navigation {
     start_pane: PaneId,
     /// `[sidebar] navigation_follows` when the mode started.
     follows: bool,
+    /// The space and the focused pane of the window as the mode shows them. When they
+    /// change and the mode did not change them, something else moved the focus.
+    on_screen: (SpaceId, PaneId),
+    /// The mode changes the space or the focus of the window now.
+    moving: bool,
 }
 
 /// What a key does in navigation mode.
@@ -64,25 +70,24 @@ enum ModeKey {
     Escape,
     /// Go to the space with this number (1 to 9).
     Space(u8),
-    /// A key that is not a key of the mode.
-    Other,
 }
 
 impl ModeKey {
-    fn of(event: &KeyEvent) -> Self {
+    /// What `event` does in the mode; `None` for a key that is not a key of the mode.
+    fn of(event: &KeyEvent) -> Option<Self> {
         let held = event.mods & (Mods::CTRL | Mods::ALT | Mods::SUPER);
         match event.code {
-            KeyCode::ArrowUp if held.is_empty() => return Self::Up,
-            KeyCode::ArrowDown if held.is_empty() => return Self::Down,
-            KeyCode::Tab if held.is_empty() => return Self::OtherList,
-            KeyCode::Enter | KeyCode::NumpadEnter if held.is_empty() => return Self::Enter,
-            KeyCode::Escape if held.is_empty() => return Self::Escape,
+            KeyCode::ArrowUp if held.is_empty() => return Some(Self::Up),
+            KeyCode::ArrowDown if held.is_empty() => return Some(Self::Down),
+            KeyCode::Tab if held.is_empty() => return Some(Self::OtherList),
+            KeyCode::Enter | KeyCode::NumpadEnter if held.is_empty() => return Some(Self::Enter),
+            KeyCode::Escape if held.is_empty() => return Some(Self::Escape),
             // Ctrl+[ is Esc in a terminal.
-            KeyCode::BracketLeft if held == Mods::CTRL => return Self::Escape,
+            KeyCode::BracketLeft if held == Mods::CTRL => return Some(Self::Escape),
             _ => {}
         }
         if !held.is_empty() {
-            return Self::Other;
+            return None;
         }
         // The character of the layout: `k` on each keyboard where the key types `k`.
         let typed = event.text.as_deref().and_then(|text| {
@@ -93,10 +98,10 @@ impl ModeKey {
             .unshifted
             .filter(|_| !event.mods.contains(Mods::SHIFT));
         match typed.or(unshifted) {
-            Some('k') => Self::Up,
-            Some('j') => Self::Down,
-            Some(digit @ '1'..='9') => Self::Space(digit as u8 - b'0'),
-            _ => Self::Other,
+            Some('k') => Some(Self::Up),
+            Some('j') => Some(Self::Down),
+            Some(digit @ '1'..='9') => Some(Self::Space(digit as u8 - b'0')),
+            _ => None,
         }
     }
 }
@@ -114,8 +119,9 @@ impl Workspace {
     /// End navigation mode where the window is now, if the mode is on: the space or the
     /// pane on screen stays. A frontend calls it at a click on a row of the sidebar, before
     /// it shows the row. The core ends the mode itself at a mouse press in a pane, at an
-    /// action from a menu, the palette or a script, at a key in another window, and when the
-    /// window loses the keyboard focus or closes.
+    /// action from a shortcut, a menu, the palette or a script, at a key in another window,
+    /// at a change of the focus that does not come from the mode, and when the window loses
+    /// the keyboard focus or closes.
     pub fn end_sidebar_navigation(&mut self) {
         let Some(navigation) = self.navigation.take() else {
             return;
@@ -154,6 +160,8 @@ impl Workspace {
             start_space,
             start_pane,
             follows,
+            on_screen: (start_space, start_pane),
+            moving: false,
         });
         self.push(WorkspaceEvent::SidebarNavigation(window));
         true
@@ -176,6 +184,42 @@ impl Workspace {
         self.navigation.is_some()
     }
 
+    /// The layout or the focus of `window` changed: the mode ends where the window is when
+    /// its space or its focused pane changed and the mode did not change them. A tab click,
+    /// a shortcut, `kukka focus` or a pane that closes can do that.
+    pub(super) fn navigation_focus_check(&mut self, window: WindowId) {
+        let Some(navigation) = self.navigation.as_ref() else {
+            return;
+        };
+        if navigation.window == window
+            && !navigation.moving
+            && self.screen(window) != Some(navigation.on_screen)
+        {
+            self.end_sidebar_navigation();
+        }
+    }
+
+    /// The space on screen and the focused pane of `window`.
+    fn screen(&self, window: WindowId) -> Option<(SpaceId, PaneId)> {
+        Some((self.space_on_screen(window)?, self.focused_pane(window)?))
+    }
+
+    /// Let the mode change the space or the focus of `window` with `change`, and keep
+    /// what shows then ([`Workspace::navigation_focus_check`]).
+    fn move_window(&mut self, window: WindowId, change: impl FnOnce(&mut Self)) {
+        if let Some(navigation) = self.navigation.as_mut() {
+            navigation.moving = true;
+        }
+        change(self);
+        let screen = self.screen(window);
+        if let Some(navigation) = self.navigation.as_mut() {
+            navigation.moving = false;
+            if let Some(screen) = screen {
+                navigation.on_screen = screen;
+            }
+        }
+    }
+
     /// `window` closed: the mode of that window ends with it.
     pub(super) fn navigation_window_closed(&mut self, window: WindowId) {
         if self.navigating(window) {
@@ -183,9 +227,10 @@ impl Workspace {
         }
     }
 
-    /// The keys of navigation mode, before shortcuts, key sequences and the program. A key
-    /// in another window ends the mode and goes on as usual. Returns whether the key was
-    /// used here.
+    /// The keys of navigation mode, after a key sequence that waits and before the shortcuts
+    /// and the program. Another key goes on to the shortcuts; with no shortcut it does
+    /// nothing ([`Workspace::key`]). A key in another window ends the mode and goes on as
+    /// usual. Returns whether the key was used here.
     pub(super) fn navigation_key(&mut self, pane: PaneId, event: &KeyEvent) -> bool {
         let Some(window) = self.navigation.as_ref().map(|n| n.window) else {
             return false;
@@ -196,16 +241,12 @@ impl Workspace {
         }
         // The release of a key that was down before the mode started goes to the program,
         // which got its press. `key` swallows the releases of the keys that the mode took.
-        if event.action == KeyAction::Release {
+        let Some(key) = ModeKey::of(event).filter(|_| event.action != KeyAction::Release) else {
             return false;
-        }
+        };
         if event.action == KeyAction::Press {
             self.consumed_keys.insert(event.code);
         }
-        if is_modifier(event.code) {
-            return true;
-        }
-        let key = ModeKey::of(event);
         // A held arrow moves on; a held Enter must not go to the next thing.
         if event.action == KeyAction::Repeat && !matches!(key, ModeKey::Up | ModeKey::Down) {
             return true;
@@ -217,7 +258,6 @@ impl Workspace {
             ModeKey::Enter => self.go_to_selection(),
             ModeKey::Escape => self.cancel_navigation(),
             ModeKey::Space(number) => self.go_to_space_number(window, number),
-            ModeKey::Other => {}
         }
         true
     }
@@ -286,15 +326,15 @@ impl Workspace {
     /// Show `item` in `window`: its space, or the space and the tab of its pane with the
     /// focus in the pane. A pane of another window does not show.
     fn show_item(&mut self, window: WindowId, item: SidebarItem) {
-        match item {
+        self.move_window(window, |ws| match item {
             SidebarItem::Space(space) => {
-                self.select_space(space);
+                ws.select_space(space);
             }
-            SidebarItem::AgentPane(pane) if self.window_of(pane) == Some(window) => {
-                self.focus_pane(pane);
+            SidebarItem::AgentPane(pane) if ws.window_of(pane) == Some(window) => {
+                ws.focus_pane(pane);
             }
             SidebarItem::AgentPane(_) => {}
-        }
+        });
     }
 
     /// Up or Down in the list of the selection. It stops at the ends of the list.
@@ -408,10 +448,12 @@ impl Workspace {
             navigation.start_space,
             navigation.start_pane,
         );
-        self.select_space(space);
-        if self.window_of(pane) == Some(window) {
-            self.focus_pane(pane);
-        }
+        self.move_window(window, |ws| {
+            ws.select_space(space);
+            if ws.window_of(pane) == Some(window) {
+                ws.focus_pane(pane);
+            }
+        });
     }
 }
 
@@ -428,11 +470,21 @@ mod tests {
     use crate::workspace::{Notifier, Unavailable, Workspace, WorkspaceEvent};
 
     fn workspace(follows: bool) -> Workspace {
+        workspace_with(follows, &[])
+    }
+
+    /// [`workspace`] with the shortcuts and key sequences `bindings`.
+    fn workspace_with(follows: bool, bindings: &[(&str, &str)]) -> Workspace {
         let notifier: Notifier = Arc::new(|_| {});
         let mut config = Config::default();
         config.window.confirm_close = false;
         config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
         config.sidebar.navigation_follows = follows;
+        for (keys, action) in bindings {
+            config
+                .keybindings
+                .insert((*keys).to_owned(), (*action).to_owned());
+        }
         let (mut ws, warnings) = Workspace::new(config, notifier);
         assert!(warnings.is_empty(), "{warnings:?}");
         ws.set_shows_spaces(true);
@@ -755,5 +807,94 @@ mod tests {
         assert_eq!(info.unavailable, Some(Unavailable::NoSpaces));
         assert!(!ws.perform(Action::NavigateSidebar, pane).unwrap());
         assert_eq!(selected(&ws, window), None);
+    }
+
+    /// The key press of the shortcut of `action`.
+    fn shortcut(ws: &Workspace, action: Action) -> KeyEvent {
+        let chord = ws.keybindings().chord_for(action).expect("a shortcut");
+        chord.key_event()
+    }
+
+    fn release(event: &KeyEvent) -> KeyEvent {
+        KeyEvent {
+            action: KeyAction::Release,
+            ..event.clone()
+        }
+    }
+
+    #[test]
+    fn the_shortcut_of_navigate_sidebar_ends_the_mode_as_esc_does() {
+        let mut ws = workspace_with(true, &[("ctrl+shift+g", "navigate_sidebar")]);
+        let (window, _, [first, second, _]) = three_spaces(&mut ws);
+        let navigate = shortcut(&ws, Action::NavigateSidebar);
+        assert!(ws.key(first, &navigate).unwrap());
+        assert!(
+            selected(&ws, window).is_some(),
+            "the shortcut starts the mode"
+        );
+        assert!(ws.key(first, &release(&navigate)).unwrap());
+        assert!(key(&mut ws, first, KeyCode::KeyJ));
+        assert_eq!(ws.focused_pane(window), Some(second));
+
+        assert!(ws.key(second, &navigate).unwrap());
+        assert_eq!(selected(&ws, window), None);
+        assert_eq!(ws.focused_pane(window), Some(first), "back as with Esc");
+    }
+
+    #[test]
+    fn shortcuts_and_key_sequences_run_in_the_mode_and_end_it_where_the_window_is() {
+        let bindings = [("ctrl+shift+y", "new_tab"), ("ctrl+g j", "new_tab")];
+        let mut ws = workspace_with(true, &bindings);
+        let (window, _, [first, second, _]) = three_spaces(&mut ws);
+        let new_tab = shortcut(&ws, Action::NewTab);
+        assert!(ws.perform(Action::NavigateSidebar, first).unwrap());
+        assert!(key(&mut ws, first, KeyCode::KeyJ));
+
+        assert!(ws.key(second, &new_tab).unwrap());
+        assert_eq!(selected(&ws, window), None);
+        assert_eq!(active_space(&ws, window), 1, "no return");
+        let tab = ws.focused_pane(window).unwrap();
+        assert_ne!(tab, second, "the shortcut made a new tab");
+
+        // The second key of a sequence goes to the sequence, not to the mode.
+        assert!(ws.perform(Action::NavigateSidebar, tab).unwrap());
+        let ctrl_g = KeyEvent::text(KeyCode::KeyG, Mods::CTRL, "g");
+        assert!(ws.key(tab, &ctrl_g).unwrap());
+        assert!(selected(&ws, window).is_some(), "the sequence waits");
+        assert!(key(&mut ws, tab, KeyCode::KeyJ));
+        assert_eq!(selected(&ws, window), None);
+        assert_ne!(
+            ws.focused_pane(window),
+            Some(tab),
+            "the sequence made a new tab"
+        );
+    }
+
+    #[test]
+    fn a_change_of_the_focus_from_elsewhere_ends_the_mode_with_no_return() {
+        let mut ws = workspace(true);
+        let (window, spaces, [first, _, third]) = three_spaces(&mut ws);
+        let tab_of_first = ws.tab_showing(first).unwrap();
+        assert!(ws.perform(Action::NewTab, first).unwrap());
+        let other_tab = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::NavigateSidebar, other_tab).unwrap());
+
+        // A change that keeps the focus: the mode stays.
+        assert!(ws.rename_space(spaces[2], Some("logs".into())));
+        assert!(selected(&ws, window).is_some());
+
+        // A click on a tab of the tab bar.
+        assert!(ws.select_tab(window, tab_of_first));
+        assert_eq!(selected(&ws, window), None);
+        assert!(key(&mut ws, first, KeyCode::Escape));
+        assert_eq!(ws.focused_pane(window), Some(first), "no return");
+
+        // A pane that gets the focus from a script (`kukka focus --pane`).
+        assert!(ws.perform(Action::NavigateSidebar, first).unwrap());
+        assert!(key(&mut ws, first, KeyCode::KeyJ));
+        assert!(ws.activate_pane(third));
+        assert_eq!(selected(&ws, window), None);
+        assert_eq!(ws.focused_pane(window), Some(third));
+        assert_eq!(ws.last_pane(third), Some(first), "the history records it");
     }
 }

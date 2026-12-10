@@ -2065,10 +2065,11 @@ impl Workspace {
 
     /// [`Workspace::key`] after the releases and the keys held after navigation mode.
     fn key_in_pane(&mut self, pane: PaneId, event: &KeyEvent) -> Result<bool> {
-        if self.navigation_key(pane, event) {
+        // A key sequence that waits gets its second key before navigation mode does.
+        if self.sequence_key(pane, event)? {
             return Ok(true);
         }
-        if self.sequence_key(pane, event)? {
+        if self.navigation_key(pane, event) {
             return Ok(true);
         }
         if self.key_held(pane, event) {
@@ -2078,6 +2079,11 @@ impl Workspace {
         if let Some(action) = self.shortcut_in(pane, event) {
             self.consumed_keys.insert(event.code);
             self.perform(action, pane)?;
+            return Ok(true);
+        }
+        // In navigation mode a key that has no shortcut does nothing.
+        if self.navigating_in(pane) && event.action != KeyAction::Release {
+            self.consumed_keys.insert(event.code);
             return Ok(true);
         }
         if self.ended_pane_key(pane, event) {
@@ -3545,8 +3551,10 @@ impl Workspace {
                 | WorkspaceEvent::LayoutChanged(_)
                 | WorkspaceEvent::FontSizeChanged { .. }
         );
-        if let WorkspaceEvent::WindowClosed(window) = event {
-            self.navigation_window_closed(window);
+        match event {
+            WorkspaceEvent::WindowClosed(window) => self.navigation_window_closed(window),
+            WorkspaceEvent::LayoutChanged(window) => self.navigation_focus_check(window),
+            _ => {}
         }
         self.events.push(event);
         if checkpoint && self.checkpoint.has_dir() && self.config.restore.enabled {
@@ -3619,6 +3627,10 @@ impl Workspace {
     /// Tell sessions that gained or lost keyboard focus since `before`. A pane that gained
     /// it came into view: its desktop notifications go, and it goes into the focus history.
     fn sync_focus(&mut self, before: &[PaneId], windows: &[WindowId]) {
+        // Before the focus history records the new focus: the mode pauses it.
+        for &window in windows {
+            self.navigation_focus_check(window);
+        }
         let after = self.keyboard_focus(windows);
         if self
             .pending_sequence

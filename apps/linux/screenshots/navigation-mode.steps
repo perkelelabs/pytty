@@ -18,6 +18,12 @@ exec xdotool key x Escape
 navigation escape none
 sidebar escape-hidden hidden
 check-no-text no-x $ x
+# Shortcuts run in the mode: the shortcut of the mode again ends it, as Escape does.
+exec xdotool key ctrl+shift+g
+navigation again-start space 1: Navigate the sidebar: Space 1, alpha. Enter goes there, Escape goes back
+exec xdotool key ctrl+shift+g
+navigation again none
+sidebar again-hidden hidden
 # Three spaces; a program in space 2 reports that it waits for the user (codex).
 do new_space
 type PS1='$ '; cd ~/beta; clear\n

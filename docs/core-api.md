@@ -191,9 +191,9 @@ gives the size the frontend gave. New panes start with an estimate (the source p
 
 | Call | Does |
 |---|---|
-| `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too), on key repeats only when the action repeats ([Held shortcuts](#held-shortcuts)); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt). A key press or repeat that sends bytes to the program scrolls to the bottom and clears the selection. A modifier key alone and a key release do not clear the selection. Also typed into the rest of the pane's [broadcast group](#broadcast-input). In [copy mode](#copy-mode) keys move its cursor instead. In [navigation mode](#navigation-mode) the mode gets each key first, before the shortcuts. |
+| `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too), on key repeats only when the action repeats ([Held shortcuts](#held-shortcuts)); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt). A key press or repeat that sends bytes to the program scrolls to the bottom and clears the selection. A modifier key alone and a key release do not clear the selection. Also typed into the rest of the pane's [broadcast group](#broadcast-input). In [copy mode](#copy-mode) keys move its cursor instead. In [navigation mode](#navigation-mode) a key sequence that waits gets its second key first, then the mode gets its keys; another key goes to the shortcuts, and without a shortcut it does nothing. |
 | `lookup_key(&KeyEvent) -> Option<Action>` | Just the lookup of a shortcut of one chord. A shortcut of a space action is not found while the frontend does not show spaces (`set_shows_spaces`), so `key` sends the key to the program and `key_is_bound` is false. The action stays in the list of `actions` (for a menu), but not in `shortcuts`. In the hotkey window, which has one space, `key` and `key_held` also do not use a shortcut of a space action, and the program gets the key. `lookup_key` and `key_is_bound` get no pane and do not know this: after `key_is_bound`, give the key to `key` and use what it returns. |
-| `key_is_bound(&KeyEvent) -> bool` | Whether a key press goes to `key` before the input method: it has a shortcut, it starts a [key sequence](#key-sequences), a key sequence waits for it, it repeats the held second key of a sequence, or [navigation mode](#navigation-mode) is on. |
+| `key_is_bound(&KeyEvent) -> bool` | Whether a key press goes to `key` before the input method: it has a shortcut, it starts a [key sequence](#key-sequences), a key sequence waits for it, it repeats the held second key of a sequence, [navigation mode](#navigation-mode) is on, or it is the held key that ended navigation mode. |
 | `prefix_pending() -> bool` / `pending_sequence_label() -> Option<String>` / `end_key_sequence()` | A [key sequence](#key-sequences) waits for its second key; the label of its first key (`Ctrl+F`, `⌃F`) for the indicator; end the wait with no action (call it before text goes to a pane past `key`, such as an input method commit that goes to `Session::key`). |
 | `key_held(pane, &KeyEvent) -> bool` | For a frontend whose menus run shortcuts (macOS), asked before the menu sees a key repeat: `true` when the key is bound to an action that acts once per press. The core did what holding means and the event must go nowhere else ([Held shortcuts](#held-shortcuts)). `key` checks this itself. |
 | `mouse(pane, &MouseEvent) -> MouseOutcome` | Reported to the program when it enabled mouse reporting (Shift overrides), otherwise selection (left button, double/triple click, Alt for block) and wheel scrolling (arrow keys on the alternate screen with DECSET 1007). A press of the left, middle or right button that is reported to the program clears the selection. A press focuses the pane. A finished selection emits `CopyToClipboard` for the Linux primary selection and, with `clipboard.copy_on_select`, the clipboard. Returns `Reported`, `Selection`, `Scrolled` or `Ignored` (right/middle clicks: the frontend's context menu or primary paste). |
@@ -771,8 +771,8 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
 The keyboard selects a row of the sidebar of a window: a space of the spaces list or a
 pane of the agents list (ADR 0032). The action `navigate_sidebar` starts the mode. The mode
 is in the core, as [copy mode](#copy-mode) is: the core keeps the selection, and `key` gives
-each key to the mode first, before the shortcuts, the key sequences and the program. The
-keyboard focus stays in the terminal; the sidebar of the frontend never gets it.
+the keys of the mode to the mode, after a key sequence that waits and before the shortcuts
+and the program. The keyboard focus stays in the terminal; the sidebar of the frontend never gets it.
 
 ```rust
 ws.sidebar_navigation(window) -> Option<SidebarNavigation { item, row }>
@@ -789,10 +789,13 @@ ws.end_sidebar_navigation()
 | `1` to `9` | Go to the space with this number and end the mode. Nothing when the window has fewer spaces |
 | Esc, Ctrl+[ | End the mode; with `navigation_follows` the window shows the space and the pane where the mode started again |
 
-- Other keys do nothing while the mode is on: the program does not get them, nor the
-  releases of the keys that the mode took. `key_is_bound` is `true` for each key while the
+- Shortcuts and key sequences run while the mode is on. Their action ends the mode where
+  the window is (`perform`); the shortcut of `navigate_sidebar` ends it as Esc does. While
+  a key sequence waits, its second key goes to the sequence, also `j` or a digit. Other
+  keys do nothing: the program does not get them, nor the releases of the keys that the
+  mode took. `key_is_bound` is `true` for each key while the
   mode is on, so the keys go to the core before an input method.
-- The key that ends the mode (Enter, a digit, Esc) does not go to a program while the user
+- The key that ends the mode (Enter, a digit, Esc, a shortcut) does not go to a program while the user
   holds it: `key` swallows its repeats and each new press of it until its release, or until
   a press of another key. A new press is the first repeat in a frontend whose terminal
   views keep their own held keys, after the focus went to another view. `key_is_bound` is
@@ -812,9 +815,12 @@ ws.end_sidebar_navigation()
   ends goes in, and Esc leaves the history as it was. A tab or a split that the selection
   passed keeps the pane that it showed last.
 - The mode ends where the window is now, with no return, at a mouse press in a pane, at an
-  action from a menu, the palette or a script (`perform`), at a key in a pane of another
-  window (the key then goes on as usual), when the window loses the keyboard focus, and at
-  `end_sidebar_navigation`. It ends with its window.
+  action from a shortcut, a menu, the palette or a script (`perform`), at a key in a pane of
+  another window (the key then goes on as usual), when the window loses the keyboard focus,
+  and at `end_sidebar_navigation`. It also ends when the space on screen or the focused
+  pane of the window changes and the mode did not change them: a click on a tab
+  (`select_tab`), `focus_pane` or `activate_pane` from a script, a pane that closes. It
+  ends with its window.
 - The frontend draws the selection and tells it to the screen reader, because a screen
   reader does not read the selection of a list that has no keyboard focus. Linux: see
   [linux.md](linux.md#navigation-mode). macOS and Windows show no sidebar yet, so the mode

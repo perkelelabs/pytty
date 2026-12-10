@@ -2566,8 +2566,10 @@ impl KukkaWindow {
             Entry::builder("space-rename")
                 .parameter_type(Some(glib::VariantTy::UINT64))
                 .activate(|win: &Self, _, param| {
-                    if let Some(space) = param.and_then(|p| p.get::<u64>()) {
-                        win.rename_space(SpaceId::from_raw(space));
+                    let space = param.and_then(|p| p.get::<u64>()).map(SpaceId::from_raw);
+                    // The action, as from the menu bar: it ends navigation mode.
+                    if let Some(pane) = space.and_then(|s| with_ws(|ws| ws.space_pane(s))) {
+                        win.perform("rename_space", Some(pane));
                     }
                 })
                 .build(),
