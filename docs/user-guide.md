@@ -158,7 +158,8 @@ the config file gives the prefix key to an action, the action keeps it and the p
 off; the problem banner has the button "Turn the Prefix Off". To send the prefix key to
 the program (for example Ctrl+B to tmux in the terminal), use Send Prefix Key: from the
 Edit menu, from the command palette, or from your own key sequence such as
-`"prefix+b" = "send_prefix"`. On Linux, the "Add a Key Sequence" button of an action on
+`"prefix+b" = "send_prefix"`. While the pane is in copy mode, Send Prefix Key does
+nothing. On Linux, the "Add a Key Sequence" button of an action on
 the Keyboard Shortcuts page records a key sequence: press the first key, then the second
 key. On the other platforms, add key sequences in the config file.
 
@@ -838,7 +839,10 @@ cursor where you type, and vim keys move it over the screen and the history: `h`
 bottom, Ctrl-U and Ctrl-D by half a page, `[` and `]` between prompts, `/` to find and `n`
 `N` for the matches. `v` selects text, `V` lines and Ctrl-V a block; `y` or Enter copies
 and leaves copy mode, Escape or `q` leaves without copying. In copy mode these keys come
-before a key sequence: when the prefix is `ctrl+f`, Ctrl-F still goes down one page.
+before a key sequence: when the prefix is `ctrl+f`, Ctrl-F still goes down one page. So
+when the prefix is a copy mode key (`ctrl+f`, `ctrl+b`), leave copy mode first to start a
+key sequence. In navigation mode the prefix starts its key sequence also when the pane is
+in copy mode.
 
 ## Timestamps
 
