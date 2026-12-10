@@ -754,7 +754,8 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   the reads.
 - Read the list again when `agent_panes_revision()` is different after `poll_events` and
   the handling of its events. It changes when the activity revision changes for an event,
-  when the foreground program of a pane changes, and when `[sidebar]` changes.
+  when the foreground program of a pane changes, when `[sidebar]` changes, and when
+  `spaces_revision()` changes (a row names its space).
 - The C ABI has no functions for the list yet: the macOS app has no agents list.
 
 ## Quoting of dropped paths

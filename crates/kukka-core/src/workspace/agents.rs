@@ -480,10 +480,12 @@ impl Workspace {
 
     /// A number that changes each time the agents list can change: what changes the
     /// activity list ([`Workspace::activity_revision`]), the foreground program of a pane,
-    /// or `[sidebar]`. While the list shows, read it again when this number is different
-    /// after [`Workspace::poll_events`] and the handling of its events.
+    /// `[sidebar]`, or the spaces ([`Workspace::spaces_revision`]: a row names its space).
+    /// While the list shows, read it again when this number is different after
+    /// [`Workspace::poll_events`] and the handling of its events.
     pub fn agent_panes_revision(&self) -> u64 {
-        self.agent_panes.revision
+        // Two counters that only grow: the sum changes when one of them changes.
+        self.agent_panes.revision + self.spaces_revision()
     }
 
     /// What makes `pane` an agent pane, `None` when it is not an agent pane. It never asks the PTY: the
@@ -757,6 +759,44 @@ mod tests {
             heading(Some((0, "claude")), Some("logs"), 1, 2),
             "Window 2 \u{b7} logs \u{b7} 1 claude"
         );
+    }
+
+    /// The rows name the spaces, and the name of a space can change with no event (the
+    /// answer of a repository search): the revision of the list changes with the revision of
+    /// the spaces.
+    #[test]
+    fn the_revision_changes_when_a_space_gets_another_name() {
+        let mut config = crate::Config::default();
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+        let (mut ws, _) = Workspace::new(config, std::sync::Arc::new(|_| {}));
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(crate::Action::NewTab, pane).unwrap());
+        ws.split_off_space(window, 1);
+        // The worker reads the programs of the new panes first.
+        ws.poll_events();
+        std::thread::sleep(Duration::from_millis(300));
+        ws.poll_events();
+        let root = std::env::temp_dir().join(format!("kukka-agents-name-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("kukka/.git")).unwrap();
+        std::fs::create_dir_all(root.join("kukka/docs")).unwrap();
+        let url = format!("\x1b]7;file://{}\x07", root.join("kukka/docs").display());
+        ws.session(pane).unwrap().output_sink().feed(url.as_bytes());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let (spaces, agents) = (ws.spaces_revision(), ws.agent_panes_revision());
+            ws.poll_events();
+            if ws.spaces_revision() != spaces {
+                assert_ne!(ws.agent_panes_revision(), agents);
+            }
+            let space = ws.spaces(window).unwrap().spaces[0].id;
+            if ws.space_name(window, space).as_deref() == Some("kukka") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no name from the repository");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
