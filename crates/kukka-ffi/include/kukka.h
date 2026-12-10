@@ -2121,6 +2121,17 @@ void kukka_app_set_window_minimized(KukkaApp *app, uint64_t window, bool minimiz
 bool kukka_app_window_minimized(KukkaApp *app, uint64_t window);
 
 /**
+ * The frontend shows the spaces of a window: it has a control that selects a space. Call
+ * it one time at start, before `kukka_app_restore_on_launch`. Without it, each window has
+ * one space: the space actions are not available, their shortcuts go to the program, and
+ * a restore puts all tabs of a window into one space.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_set_shows_spaces(KukkaApp *app, bool shows);
+
+/**
  * At launch: reopens the last session from the state directory (`$XDG_STATE_HOME/kukka`)
  * when `[restore] enabled`. Returns how many windows came back (`WINDOW_OPENED` follows
  * for each); 0 means open a fresh window.

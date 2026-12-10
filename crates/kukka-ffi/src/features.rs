@@ -425,6 +425,18 @@ pub unsafe extern "C" fn kukka_app_window_minimized(app: *mut KukkaApp, window: 
         .is_some_and(|home| home.minimized)
 }
 
+/// The frontend shows the spaces of a window: it has a control that selects a space. Call
+/// it one time at start, before `kukka_app_restore_on_launch`. Without it, each window has
+/// one space: the space actions are not available, their shortcuts go to the program, and
+/// a restore puts all tabs of a window into one space.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_shows_spaces(app: *mut KukkaApp, shows: bool) {
+    unsafe { self::app(app) }.ws.set_shows_spaces(shows);
+}
+
 /// At launch: reopens the last session from the state directory (`$XDG_STATE_HOME/kukka`)
 /// when `[restore] enabled`. Returns how many windows came back (`WINDOW_OPENED` follows
 /// for each); 0 means open a fresh window.
@@ -1175,5 +1187,36 @@ pub unsafe extern "C" fn kukka_app_tmux_cells(
         row: 0,
         cols: cells.cols,
         rows: cells.rows,
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_space_actions_need_the_flag_of_the_frontend() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-spaces-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let config = "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n";
+        std::fs::write(&path, config).unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let raw = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let window = unsafe { crate::kukka_app_open_window(raw) };
+        let pane = unsafe { crate::kukka_app_focused_pane(raw, window) };
+        let spaces = |raw: *mut KukkaApp| -> usize {
+            let ws = &unsafe { app(raw) }.ws;
+            ws.spaces(WindowId::from_raw(window)).unwrap().spaces.len()
+        };
+
+        assert!(!unsafe { crate::kukka_app_perform(raw, c"new_space".as_ptr(), pane) });
+        assert_eq!(spaces(raw), 1);
+        unsafe { kukka_app_set_shows_spaces(raw, true) };
+        assert!(unsafe { crate::kukka_app_perform(raw, c"new_space".as_ptr(), pane) });
+        assert_eq!(spaces(raw), 2);
+
+        unsafe { crate::kukka_app_free(raw) };
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
