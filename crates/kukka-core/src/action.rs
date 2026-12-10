@@ -75,7 +75,7 @@ pub enum Action {
     MoveTab(i8),
     /// A new space after the other spaces of the window, with one tab as `new_tab` makes.
     NewSpace,
-    /// Close all tabs of the space on screen. The last space closes its window.
+    /// Close all tabs of the space of the pane. The last space closes its window.
     CloseSpace,
     NextSpace,
     PreviousSpace,
@@ -83,7 +83,7 @@ pub enum Action {
     SelectSpace(u8),
     /// Move the space on screen up (negative) or down in the list of spaces.
     MoveSpace(i8),
-    /// Ask for a name of the space on screen.
+    /// Ask for a name of the space of the pane.
     RenameSpace,
     /// Move the current tab to the space with this number (1-based).
     MoveTabToSpace(u8),

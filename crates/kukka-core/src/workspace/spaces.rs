@@ -43,6 +43,11 @@ pub struct OpenedTab {
     pub pane: PaneId,
 }
 
+/// A name that the user gave for a space: an empty name is no name.
+fn user_name(name: Option<String>) -> Option<String> {
+    name.filter(|name| !name.trim().is_empty())
+}
+
 impl Workspace {
     /// The frontend shows the spaces of a window: it has a control that selects a space.
     /// Call it one time at start, before a restore. Without it, each window has one space:
@@ -142,9 +147,9 @@ impl Workspace {
     /// `new_space`: a new space after the other spaces of the window of `pane`, on screen.
     /// Its one tab is the tab that `new_tab` makes, in the directory of `pane` when `spawn`
     /// has none; from a pane of tmux it is a tab of kukka. `name` is the name of the user,
-    /// and without it the name follows the directory. `None` when the window cannot have
-    /// a second space ([`Workspace::set_shows_spaces`], the hotkey window) or `pane` is
-    /// gone.
+    /// and without it, or with an empty one, the name follows the directory. `None` when
+    /// the window cannot have a second space ([`Workspace::set_shows_spaces`], the hotkey
+    /// window) or `pane` is gone.
     pub fn new_space(
         &mut self,
         pane: PaneId,
@@ -161,6 +166,7 @@ impl Workspace {
             return Ok(None);
         };
         let tab_id = tab.id();
+        let name = user_name(name);
         let mut space = None;
         self.change_layout(window, |layout| {
             let index = layout.add_space(tab);
@@ -182,7 +188,7 @@ impl Workspace {
         let Some(window) = self.window_of_space(space) else {
             return false;
         };
-        let name = name.filter(|name| !name.trim().is_empty());
+        let name = user_name(name);
         self.change_layout(window, |layout| {
             let index = layout.space_index(space).expect("the space of the window");
             let space = layout.space_mut(index).expect("the space");
@@ -485,6 +491,23 @@ mod tests {
         assert_eq!(ws.tab_of(opened.pane), Some(opened.tab));
         assert_eq!(ws.window_of_space(opened.space), Some(window));
         assert_eq!(ws.space_pane(opened.space), Some(opened.pane));
+    }
+
+    /// `kukka new-space --name "$NAME"` with an empty variable.
+    #[test]
+    fn a_new_space_with_an_empty_name_follows_the_directory() {
+        let mut ws = workspace();
+        let window = ws.open_window(None).unwrap();
+        let a = ws.focused_pane(window).unwrap();
+        let spawn = SpawnOptions::default();
+        for name in ["", "  "] {
+            let opened = ws.new_space(a, &spawn, Some(name.into())).unwrap();
+            let opened = opened.expect("a space");
+            let all = ws.spaces(window).unwrap();
+            let space = all.spaces.iter().find(|s| s.id == opened.space).unwrap();
+            assert_eq!(space.custom_name, None, "{name:?}");
+            assert!(!space.name.trim().is_empty());
+        }
     }
 
     #[test]
