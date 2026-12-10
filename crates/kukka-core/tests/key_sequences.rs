@@ -23,8 +23,8 @@ impl Harness {
     /// The prefix `ctrl+f` with `prefix+n` (new tab), `prefix+shift+n` (split down),
     /// `prefix+prefix` (new window), `prefix+plus` (bigger text, which repeats),
     /// `prefix+s` (send the prefix), `prefix+x` (close the pane), `prefix+g` (find, which
-    /// takes the focus to the find bar of the frontend) and the sequence `ctrl+g t` (new
-    /// tab). Panes run `unix` (or `windows`).
+    /// takes the focus to the find bar of the frontend), `prefix+l` (last pane), `prefix+j`
+    /// (next agent) and the sequence `ctrl+g t` (new tab). Panes run `unix` (or `windows`).
     fn with(unix: &str, windows: &str) -> Self {
         let mut config = Config::default();
         config.terminal.command = script(unix, windows)
@@ -41,6 +41,8 @@ impl Harness {
             ("prefix+s", "send_prefix"),
             ("prefix+x", "close_pane"),
             ("prefix+g", "find"),
+            ("prefix+l", "focus_last_pane"),
+            ("prefix+j", "next_agent"),
         ] {
             config
                 .keybindings
@@ -406,6 +408,16 @@ fn a_held_second_key_does_not_reach_the_pane_that_the_action_focused() {
     assert!(h.event(new, repeat(n.clone())));
     assert!(h.event(new, release(n.clone())));
     assert_eq!(h.tabs(window), 2, "one tab, however long the n stays down");
+    // `prefix+prefix` opens a window: the held prefix starts no wait there.
+    h.prefix(new);
+    let f = KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f");
+    assert!(h.event(new, f.clone()));
+    let other = h.ws.windows()[1];
+    let there = h.ws.focused_pane(other).unwrap();
+    assert!(h.event(there, f.clone()), "the first repeat as a new press");
+    assert!(!h.ws.prefix_pending(), "the held prefix started a wait");
+    assert!(h.event(there, release(f)));
+    assert_eq!(h.ws.windows().len(), 2, "one window");
     // `prefix+x` closes the pane: the focus goes back to the first one.
     h.prefix(new);
     let x = KeyEvent::text(KeyCode::KeyX, Mods::empty(), "x");
@@ -421,6 +433,97 @@ fn a_held_second_key_does_not_reach_the_pane_that_the_action_focused() {
     h.wait_for(pane, "Zx");
     assert!(!h.screen(pane).contains("xZ"), "{}", h.screen(pane));
     assert!(!h.screen(pane).contains('n'), "{}", h.screen(pane));
+}
+
+/// Two windows; window 1 has the keyboard, and the focus history has the pane of window 2
+/// before the pane of window 1.
+fn two_windows(h: &mut Harness) -> ((WindowId, PaneId), (WindowId, PaneId)) {
+    let (w1, p1) = h.window();
+    let (w2, p2) = h.window();
+    for (from, to) in [(w1, w2), (w2, w1)] {
+        h.ws.set_window_focused(from, false);
+        h.ws.set_window_focused(to, true);
+        h.ws.poll_events();
+    }
+    ((w1, p1), (w2, p2))
+}
+
+/// Hold the second key `key` of a sequence whose action brought window `to` to the front:
+/// the first repeat comes to pane `there` as a press (Linux), then a repeat and the
+/// release. Then text, so the screen of `there` shows what reached its program.
+fn hold_into(h: &mut Harness, (from, to): (WindowId, WindowId), there: PaneId, key: &KeyEvent) {
+    let events = h.ws.poll_events();
+    assert!(
+        events.contains(&WorkspaceEvent::ActivateWindow(to)),
+        "{events:?}"
+    );
+    h.ws.set_window_focused(from, false);
+    h.ws.set_window_focused(to, true);
+    assert!(h.ws.key_is_bound(key), "the press goes to the core first");
+    assert!(
+        h.event(there, key.clone()),
+        "the first repeat as a new press"
+    );
+    assert!(h.event(there, repeat(key.clone())));
+    assert!(h.event(there, release(key.clone())));
+    assert!(h.type_text(there, "Z"));
+    h.wait_for(there, "Z");
+}
+
+/// `prefix+l` (last pane) gives the keyboard to a pane of another window that is open: the
+/// held l does not reach the program there.
+#[test]
+fn a_held_second_key_does_not_reach_a_pane_of_another_open_window() {
+    let mut h = Harness::new();
+    let ((w1, p1), (w2, p2)) = two_windows(&mut h);
+    h.prefix(p1);
+    let l = KeyEvent::text(KeyCode::KeyL, Mods::empty(), "l");
+    assert!(h.event(p1, l.clone()));
+    hold_into(&mut h, (w1, w2), p2, &l);
+    assert!(!h.screen(p2).contains('l'), "{}", h.screen(p2));
+}
+
+/// `prefix+j` (next agent) goes to the agent pane of another window: the held j does not
+/// reach the program there. Each pane is an agent pane (OSC 7501).
+#[cfg(unix)]
+#[test]
+fn a_held_second_key_does_not_reach_the_agent_pane_of_another_window() {
+    let mut h = Harness::with("printf '\\033]7501;state=done\\007'; read x", "");
+    let ((w1, p1), (w2, p2)) = two_windows(&mut h);
+    let deadline = Instant::now() + TIMEOUT;
+    while h.ws.agent_panes(w1).len() < 2 {
+        assert!(Instant::now() < deadline, "no two agent panes");
+        h.ws.poll_events();
+        let _ = h.woken.recv_timeout(Duration::from_millis(20));
+    }
+    h.prefix(p1);
+    let j = KeyEvent::text(KeyCode::KeyJ, Mods::empty(), "j");
+    assert!(h.event(p1, j.clone()));
+    hold_into(&mut h, (w1, w2), p2, &j);
+    assert!(!h.screen(p2).contains('j'), "{}", h.screen(p2));
+}
+
+/// A press of a modifier while the second key is down does not end the hold: the repeats
+/// with Shift do not reach the program of the new pane.
+#[test]
+fn a_modifier_does_not_end_the_hold_of_the_second_key() {
+    let mut h = Harness::new();
+    let (window, pane) = h.window();
+    h.prefix(pane);
+    let n = KeyEvent::text(KeyCode::KeyN, Mods::empty(), "n");
+    assert!(h.event(pane, n.clone()));
+    let new = h.ws.focused_pane(window).unwrap();
+    assert!(h.event(new, n.clone()), "the first repeat as a new press");
+    let shift = KeyEvent::press(KeyCode::ShiftLeft, Mods::SHIFT);
+    h.event(new, shift.clone());
+    let big = KeyEvent::text(KeyCode::KeyN, Mods::SHIFT, "N");
+    assert!(h.event(new, repeat(big.clone())));
+    assert!(h.event(new, release(big)));
+    h.event(new, release(shift));
+    assert!(h.type_text(new, "Z"));
+    h.wait_for(new, "Z");
+    assert!(!h.screen(new).contains('N'), "{}", h.screen(new));
+    assert_eq!(h.tabs(window), 2);
 }
 
 /// A press of another key ends the hold of the second key, also when its release went to a

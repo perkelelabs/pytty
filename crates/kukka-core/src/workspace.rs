@@ -566,8 +566,9 @@ struct HeldSequence {
     code: KeyCode,
     /// The action of the sequence: a repeat runs it again when it repeats.
     action: Action,
-    /// The action gave the keyboard to another pane. A frontend whose terminal views keep
-    /// their own held keys (Linux) sends the first repeat to the new view as a press.
+    /// The action gave the keyboard to another pane, also of another window. A frontend
+    /// whose terminal views keep their own held keys (Linux) sends the first repeat to the
+    /// new view as a press.
     other_pane: bool,
 }
 
@@ -2187,8 +2188,8 @@ impl Workspace {
             return Ok(true);
         }
         // A press of another key ends the hold, also when the release went elsewhere (an
-        // action that moved the focus to a text field of the frontend).
-        if event.action == KeyAction::Press {
+        // action that moved the focus to a text field of the frontend). A modifier does not.
+        if event.action == KeyAction::Press && !is_modifier(event.code) {
             self.held_sequence = None;
         }
         let Some(pending) = self.pending_sequence else {
@@ -2247,24 +2248,40 @@ impl Workspace {
             return Ok(true);
         }
         if let Some(action) = self.bindings.lookup_sequence_end(pending.first, event) {
-            let windows = self.windows.len();
+            let window = self.window_of(pane);
+            let events = self.events.len();
             self.held_sequence = Some(HeldSequence {
                 code: event.code,
                 action,
                 other_pane: false,
             });
             self.perform(action, pane)?;
-            // A new window, or another focused pane in this window (a new tab, a closed
-            // pane). An action that gives the keyboard to a text field of the frontend keeps
-            // the focused pane: the release of the key can go to the field, so a later press
-            // of the key in the terminal is a new key.
-            let focused = self.window_of(pane).and_then(|w| self.focused_pane(w));
-            let other_pane = self.windows.len() > windows || focused != Some(pane);
+            // An action that gives the keyboard to a text field of the frontend keeps the
+            // pane: the release of the key can go to the field, so a later press of the key
+            // in the terminal is a new key.
+            let other_pane = self.keyboard_pane_after(window, events) != Some(pane);
             if let Some(held) = &mut self.held_sequence {
                 held.other_pane = other_pane;
             }
         }
         Ok(true)
+    }
+
+    /// The pane that gets the keyboard after an action on a pane of `window`, with the events
+    /// from index `since` on: the focused pane of the window that the action brings to the
+    /// front (a new window, another open window, the hotkey window), else of `window` (a
+    /// new tab, a closed pane, the last pane of the window). `None` when that window closed.
+    fn keyboard_pane_after(&self, window: Option<WindowId>, since: usize) -> Option<PaneId> {
+        let events = self.events.get(since..).unwrap_or_default();
+        let front = events.iter().rev().find_map(|event| match event {
+            WorkspaceEvent::ActivateWindow(w) | WorkspaceEvent::WindowOpened(w) => Some(*w),
+            WorkspaceEvent::Ui {
+                ui: AppUi::ToggleHotkeyWindow,
+                ..
+            } => self.hotkey_window,
+            _ => None,
+        });
+        self.focused_pane(front.or(window)?)
     }
 
     /// Whether a key sequence waits for its second key (ADR 0029): the prefix, or another
@@ -2307,8 +2324,8 @@ impl Workspace {
 
     /// Whether a key press goes to the core before an input method: it has a shortcut, it
     /// starts a key sequence, a key sequence waits for it, or it repeats the held second key
-    /// of a sequence (also as a press in the pane that the action focused). Also each key while navigation mode is on, and the held key that ended
-    /// the mode.
+    /// of a sequence (also as a press in the pane that the action focused). Also each key
+    /// while navigation mode is on, and the held key that ended the mode.
     pub fn key_is_bound(&self, event: &KeyEvent) -> bool {
         self.prefix_pending()
             || self.navigation_on()
