@@ -42,6 +42,46 @@ type sleep 1; printf '\\e]9;4;3\\a'; sleep 30\n
 do select_space:1
 sidebar status [1 alpha]|2 logs (content-loading-symbolic)
 shot status
+# The space changes while the tab overview is open (Ctrl+2, then a script): the overview
+# closes, and then it shows the tabs of the new space. libadwaita aborts when the view of
+# an overview changes between its open and the end of its close.
+gaction win.tab-overview
+overview opened open
+exec sleep 1
+exec xdotool key ctrl+2
+sidebar overview-ctrl-2 1 alpha|[2 logs (content-loading-symbolic)]
+overview closed-by-ctrl-2 closed
+gaction win.tab-overview
+overview reopened open
+exec sleep 1
+do select_space:1
+overview closed-by-select closed
+gaction win.tab-overview
+overview opened-again open
+gaction win.tab-overview
+overview closed-again closed
+# A space change while the overview closes (its animation runs).
+gaction win.tab-overview
+overview opened-for-closing open
+exec sleep 1
+gaction win.tab-overview
+do select_space:2
+overview closed-while-closing closed
+do select_space:1
+sidebar overview-end [1 alpha]|2 logs (content-loading-symbolic)
+# The space on screen closes while the overview is open: its view goes away.
+gaction win.tab-overview
+overview opened-for-close-space open
+exec sleep 1
+do close_space
+overview closed-by-close-space closed
+do undo_close
+sidebar overview-undo [1 alpha]|2 logs (content-loading-symbolic)
+gaction win.tab-overview
+overview opened-after-undo open
+shot overview
+gaction win.tab-overview
+overview closed-after-undo closed
 # Show Sidebar hides the sidebar with two spaces, and shows it again (Ctrl+Shift+B).
 do toggle_sidebar
 sidebar toggled-off hidden

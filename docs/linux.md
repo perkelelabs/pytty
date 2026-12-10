@@ -774,6 +774,17 @@ A window keeps one `AdwTabView` for each space in a `GtkStack`, and the stack sh
 view of the space on screen. The tab bar, the tab button and the tab overview follow that
 view. The views of the hidden spaces keep their pages and their `TerminalWidget` views.
 
+The tab overview cannot change its view while it is open or while its close animation
+runs: libadwaita counts the open overviews of each tab view, on the view of the open and
+on the view of the end of the close, and aborts the app when a count goes below zero. It
+also aborts when the view of the overview is not inside the overview. So when the space
+on screen changes while the overview is open or closes, `show_overview_view` closes it
+and gives it the new view only when the close is over: the part of the overview that
+does not hold the window content is no longer child-visible (`overview_busy`). A view of
+a closed space that the overview still has stays in the stack, with its pages but
+without their pane views, until then. While the overview waits, its button does not open
+it.
+
 The other choice was one tab view that `sync` fills again at each change of the space.
 Then each change closes all pages and makes new pane views, and a new pane view draws one
 frame with no text. The preset `spaces-sidebar` measures both (`switch-time`: 20 changes

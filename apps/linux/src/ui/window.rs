@@ -71,6 +71,11 @@ mod imp {
         /// A core layout sync arrived while `AdwTabView` had a tab detached mid-drag; run it
         /// once the transfer ends so we never create ghost views for the in-flight tab.
         pub sync_deferred: Cell<bool>,
+        /// The tab overview waits for the end of its close to get the view of the space on
+        /// screen (`KukkaWindow::show_overview_view`).
+        pub overview_waits: Cell<bool>,
+        /// The views of closed spaces that the waiting overview still has.
+        pub retired_views: RefCell<Vec<adw::TabView>>,
         /// The tab strip or overview is tracking a press or transferring a page.
         pub tab_dragging: Cell<bool>,
         /// The core already closed this window (or was told to).
@@ -571,7 +576,7 @@ impl KukkaWindow {
         let top_row = self.top_row();
         top_row.tab_bar.set_view(Some(view));
         top_row.overview_button.set_view(Some(view));
-        imp.overview.get().expect("built").set_view(Some(view));
+        self.show_overview_view();
         // The tab bar scrolls to the selected tab on this signal, after its new tabs have
         // their places.
         glib::idle_add_local_once(glib::clone!(
@@ -583,6 +588,52 @@ impl KukkaWindow {
                 win.imp().syncing.set(false);
             }
         ));
+    }
+
+    /// Gives the tab overview the view of the space on screen. libadwaita counts the open
+    /// overviews of each tab view: an open counts on the view of that moment, the end of a
+    /// close animation on the view of that later moment, and a count below zero aborts the
+    /// app. So an overview that is open or closes keeps its view: it closes, and gets the
+    /// new view when the close is over.
+    fn show_overview_view(&self) {
+        let overview = self.imp().overview.get().expect("built");
+        if !overview_busy(overview) {
+            overview.set_view(Some(&self.tab_view()));
+            return;
+        }
+        overview.set_open(false);
+        if self.imp().overview_waits.replace(true) {
+            return;
+        }
+        glib::timeout_add_local(
+            std::time::Duration::from_millis(50),
+            glib::clone!(
+                #[weak(rename_to = win)]
+                self,
+                #[upgrade_or]
+                glib::ControlFlow::Break,
+                move || {
+                    let overview = win.imp().overview.get().expect("built");
+                    if overview_busy(overview) {
+                        return glib::ControlFlow::Continue;
+                    }
+                    win.imp().overview_waits.set(false);
+                    overview.set_view(Some(&win.tab_view()));
+                    let stack = win.imp().view_stack.get().expect("built");
+                    for view in win.imp().retired_views.take() {
+                        win.imp().syncing.set(true);
+                        for page in pages_of(&view) {
+                            view.close_page(&page);
+                        }
+                        win.imp().syncing.set(false);
+                        stack.remove(&view);
+                    }
+                    // The close gave the focus back to a terminal of the old space.
+                    win.focus_terminal();
+                    glib::ControlFlow::Break
+                }
+            ),
+        );
     }
 
     /// Mirrors the core: the spaces, their tabs, the order of the tabs, titles, panes and
@@ -696,7 +747,25 @@ impl KukkaWindow {
             *list = keep;
             gone.into_iter().map(|v: SpaceView| v.view).collect()
         };
+        let overview_view = imp.overview.get().and_then(adw::TabOverview::view);
         for view in gone {
+            if overview_view.as_ref() == Some(&view) {
+                // The overview closes and still has this view: libadwaita aborts when the
+                // view is not inside it, and its close animation shows a page. The pages
+                // stay without their pane views until the overview lets the view go.
+                for content in pages_of(&view)
+                    .iter()
+                    .filter_map(|p| p.child().downcast::<TabContent>().ok())
+                {
+                    for pane in content.terminals().iter().filter_map(TerminalWidget::pane) {
+                        if let Some(pane_view) = content.take_pane(pane) {
+                            pane_view.detach();
+                        }
+                    }
+                }
+                imp.retired_views.borrow_mut().push(view);
+                continue;
+            }
             for page in pages_of(&view) {
                 view.close_page(&page);
             }
@@ -820,6 +889,11 @@ impl KukkaWindow {
     /// The row at the top: window controls, buttons, and the title or the tabs.
     pub fn top_row(&self) -> &TopRow {
         self.imp().top_row.get().expect("built")
+    }
+
+    /// The tab overview (debug scripts).
+    pub fn debug_overview(&self) -> adw::TabOverview {
+        self.imp().overview.get().expect("built").clone()
     }
 
     /// The sidebar with the list of the spaces.
@@ -2537,7 +2611,10 @@ impl KukkaWindow {
             Entry::builder("tab-overview")
                 .activate(|win: &Self, _, _| {
                     let overview = win.imp().overview.get().expect("built");
-                    overview.set_open(!overview.is_open());
+                    // While it waits for its view, it would open with the old space.
+                    if !win.imp().overview_waits.get() {
+                        overview.set_open(!overview.is_open());
+                    }
                 })
                 .build(),
         ]);
@@ -2584,6 +2661,25 @@ fn size_report((width, height): (i32, i32)) -> PlaceReport {
         width: width.into(),
         height: height.into(),
     }
+}
+
+/// Whether the tab overview is open or its close animation runs. Until the end of the close,
+/// libadwaita keeps its own part (the child that does not hold the window content)
+/// child-visible, and right after it calls `adw_tab_view_close_overview` for its view
+/// (`open_animation_done_cb` in `adw-tab-overview.c`).
+fn overview_busy(overview: &adw::TabOverview) -> bool {
+    let content = overview.child();
+    let mut child = overview.first_child();
+    while let Some(widget) = child {
+        let holds_content = content
+            .as_ref()
+            .is_some_and(|c| c == &widget || c.is_ancestor(&widget));
+        if !holds_content && widget.is_child_visible() {
+            return true;
+        }
+        child = widget.next_sibling();
+    }
+    overview.is_open()
 }
 
 fn pages_of(view: &adw::TabView) -> Vec<adw::TabPage> {
