@@ -248,7 +248,12 @@ While a sequence waits:
 - The second press runs the action of the sequence, or with no action ends the wait and
   does nothing. Its repeats run an action that repeats again (`Action::repeats`) and go
   nowhere for other actions, until the release or the press of another key; the releases
-  of the two keys go nowhere.
+  of the two keys go nowhere. When the action gives the keyboard to another pane (a new
+  window, a new tab, a closed pane), a new press of the same key is a repeat too: a frontend
+  whose terminal views keep their own held keys (Linux) sends the first repeat to the new
+  view as a press. `key_is_bound` is `true` for it. An action that keeps the focused pane
+  (Find gives the keyboard to a text field, which can get the release) does not hold a new
+  press: the next press of the key in the terminal is a key again.
 - An event with only text (`KeyCode::Unidentified`) ends the wait and goes to the program.
 - A key for another pane, a mouse press, a paste, `set_window_focused(window, false)`, a
   change of the focused pane, a config reload and `perform` (menus, the palette, scripts)

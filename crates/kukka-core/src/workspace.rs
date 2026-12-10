@@ -560,6 +560,29 @@ struct PendingSequence {
     first: KeyChord,
 }
 
+/// The second key of the last key sequence while it is held.
+#[derive(Clone, Copy, Debug)]
+struct HeldSequence {
+    code: KeyCode,
+    /// The action of the sequence: a repeat runs it again when it repeats.
+    action: Action,
+    /// The action gave the keyboard to another pane. A frontend whose terminal views keep
+    /// their own held keys (Linux) sends the first repeat to the new view as a press.
+    other_pane: bool,
+}
+
+impl HeldSequence {
+    /// Whether `event` is a repeat of the key, also as a press in the other pane.
+    fn repeats(&self, event: &KeyEvent) -> bool {
+        event.code == self.code
+            && match event.action {
+                KeyAction::Repeat => true,
+                KeyAction::Press => self.other_pane,
+                KeyAction::Release => false,
+            }
+    }
+}
+
 /// How far one `resize_pane` step moves a divider, as a share of the split.
 const RESIZE_STEP: f32 = 0.05;
 const FONT_SIZE_RANGE: (f32, f32) = (6.0, 72.0);
@@ -581,10 +604,9 @@ pub struct Workspace {
     consumed_keys: HashSet<KeyCode>,
     /// The key sequence that waits for its second key (ADR 0029).
     pending_sequence: Option<PendingSequence>,
-    /// The second key of the last key sequence while it is held, and the action of the
-    /// sequence: a repeat of the key runs the action again when it repeats, and never goes
-    /// to the program.
-    held_sequence: Option<(KeyCode, Action)>,
+    /// The second key of the last key sequence while it is held: a repeat of the key runs
+    /// the action again when it repeats, and never goes to the program.
+    held_sequence: Option<HeldSequence>,
     /// The key of the mode or the shortcut of `navigate_sidebar` that ended navigation mode,
     /// while it is held: its repeats and a new press of it (the first repeat in another
     /// terminal view of a frontend) never go to a program.
@@ -2022,10 +2044,10 @@ impl Workspace {
         if self.pending_sequence.is_some() {
             return true;
         }
-        if let Some((code, action)) = self.held_sequence
-            && code == event.code
+        if let Some(held) = self.held_sequence
+            && held.code == event.code
         {
-            return !action.repeats();
+            return !held.action.repeats();
         }
         match self.shortcut_in(pane, event) {
             Some(action) if !action.repeats() => {
@@ -2049,7 +2071,7 @@ impl Workspace {
             self.broadcast_released();
             if self
                 .held_sequence
-                .is_some_and(|(code, _)| code == event.code)
+                .is_some_and(|held| held.code == event.code)
             {
                 self.held_sequence = None;
             }
@@ -2155,12 +2177,12 @@ impl Workspace {
     /// repeats change nothing, and text without a key (an input method) ends the wait and
     /// goes to the program. Returns whether the event was used here.
     fn sequence_key(&mut self, pane: PaneId, event: &KeyEvent) -> Result<bool> {
-        if event.action == KeyAction::Repeat
-            && let Some((code, action)) = self.held_sequence
-            && code == event.code
+        if let Some(held) = self.held_sequence
+            && held.repeats(event)
         {
-            if action.repeats() {
-                self.perform(action, pane)?;
+            self.consumed_keys.insert(held.code);
+            if held.action.repeats() {
+                self.perform(held.action, pane)?;
             }
             return Ok(true);
         }
@@ -2225,8 +2247,22 @@ impl Workspace {
             return Ok(true);
         }
         if let Some(action) = self.bindings.lookup_sequence_end(pending.first, event) {
-            self.held_sequence = Some((event.code, action));
+            let windows = self.windows.len();
+            self.held_sequence = Some(HeldSequence {
+                code: event.code,
+                action,
+                other_pane: false,
+            });
             self.perform(action, pane)?;
+            // A new window, or another focused pane in this window (a new tab, a closed
+            // pane). An action that gives the keyboard to a text field of the frontend keeps
+            // the focused pane: the release of the key can go to the field, so a later press
+            // of the key in the terminal is a new key.
+            let focused = self.window_of(pane).and_then(|w| self.focused_pane(w));
+            let other_pane = self.windows.len() > windows || focused != Some(pane);
+            if let Some(held) = &mut self.held_sequence {
+                held.other_pane = other_pane;
+            }
         }
         Ok(true)
     }
@@ -2271,7 +2307,7 @@ impl Workspace {
 
     /// Whether a key press goes to the core before an input method: it has a shortcut, it
     /// starts a key sequence, a key sequence waits for it, or it repeats the held second key
-    /// of a sequence. Also each key while navigation mode is on, and the held key that ended
+    /// of a sequence (also as a press in the pane that the action focused). Also each key while navigation mode is on, and the held key that ended
     /// the mode.
     pub fn key_is_bound(&self, event: &KeyEvent) -> bool {
         self.prefix_pending()
@@ -2279,9 +2315,7 @@ impl Workspace {
             || self.navigation_end_key == Some(event.code)
             || self.lookup_key(event).is_some()
             || self.bindings.lookup_sequence_start(event).is_some()
-            || self
-                .held_sequence
-                .is_some_and(|(code, _)| code == event.code && event.action == KeyAction::Repeat)
+            || self.held_sequence.is_some_and(|held| held.repeats(event))
     }
 
     /// `send_prefix`: the key event of the last press of the prefix again, to `pane` and the

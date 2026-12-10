@@ -20,6 +20,12 @@ do split:right
 exec sleep 0.3
 exec xdotool key ctrl+b x
 key-sequence close-pane hidden tabs=2
+# A held second key that opens a tab: the terminal view of the new tab gets the first
+# repeat as a press, and no repeat reaches its shell, which then runs the echo.
+exec xdotool key ctrl+b; xdotool keydown c; sleep 1.5; xdotool keyup c
+key-sequence held-new-tab hidden tabs=3
+type echo HELD-$((2+3))\n
+check-text held-new-tab-text HELD-5
 # Send Prefix Key: Ctrl+B reaches the program (cat -v shows ^B).
 type cat -v\n
 exec xdotool key ctrl+b b Return

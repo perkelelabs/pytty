@@ -389,6 +389,40 @@ fn a_held_second_key_repeats_only_an_action_that_repeats() {
     assert!(!h.screen(new).contains('n'), "{}", h.screen(new));
 }
 
+/// On Linux the first repeat of a held key comes as a new press when the action of the
+/// sequence gave the keyboard to another terminal view (`prefix+n`: the new tab). That press
+/// and its repeats do not reach the program of the new pane.
+#[test]
+fn a_held_second_key_does_not_reach_the_pane_that_the_action_focused() {
+    let mut h = Harness::new();
+    let (window, pane) = h.window();
+    h.prefix(pane);
+    let n = KeyEvent::text(KeyCode::KeyN, Mods::empty(), "n");
+    assert!(h.event(pane, n.clone()));
+    let new = h.ws.focused_pane(window).unwrap();
+    assert_ne!(new, pane);
+    assert!(h.ws.key_is_bound(&n), "the press goes to the core first");
+    assert!(h.event(new, n.clone()), "the first repeat as a new press");
+    assert!(h.event(new, repeat(n.clone())));
+    assert!(h.event(new, release(n.clone())));
+    assert_eq!(h.tabs(window), 2, "one tab, however long the n stays down");
+    // `prefix+x` closes the pane: the focus goes back to the first one.
+    h.prefix(new);
+    let x = KeyEvent::text(KeyCode::KeyX, Mods::empty(), "x");
+    assert!(h.event(new, x.clone()));
+    assert_eq!(h.ws.focused_pane(window), Some(pane));
+    assert!(h.event(pane, x.clone()));
+    // Another key ends the hold, also when the release of x went elsewhere.
+    assert!(h.type_text(pane, "Z"));
+    h.wait_for(pane, "Z");
+    assert!(!h.ws.key_is_bound(&x));
+    // A new press of x after another key goes to the program.
+    assert!(h.event(pane, x));
+    h.wait_for(pane, "Zx");
+    assert!(!h.screen(pane).contains("xZ"), "{}", h.screen(pane));
+    assert!(!h.screen(pane).contains('n'), "{}", h.screen(pane));
+}
+
 /// A press of another key ends the hold of the second key, also when its release went to a
 /// text field of the frontend (here: no release comes after Find).
 #[test]
