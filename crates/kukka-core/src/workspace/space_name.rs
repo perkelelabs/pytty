@@ -453,6 +453,9 @@ mod workspace_tests {
             changed |= events.contains(&WorkspaceEvent::LayoutChanged(window));
             let now = name(ws, window, 0);
             if now == wanted {
+                // The answer can come after the poll above: this poll takes it.
+                let events = ws.poll_events();
+                changed |= events.contains(&WorkspaceEvent::LayoutChanged(window));
                 return changed;
             }
             assert!(Instant::now() < deadline, "the name stays {now:?}");
