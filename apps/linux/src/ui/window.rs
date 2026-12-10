@@ -23,6 +23,7 @@ use super::config_banner::{BannerActions, ConfigBanner};
 use super::find_panel::FindPanel;
 use super::menu_bar::{self, MenuBar};
 use super::notice_rows::{NoticeRows, RowActions};
+use super::pane::PaneView;
 use super::pane_status::{self, StatusMark};
 use super::pinned::PinnedSplit;
 use super::sidebar::Sidebar;
@@ -688,24 +689,33 @@ impl KukkaWindow {
         group.sync(active, nodes, true, &mut spare);
         let views = self.views_for(&all);
         // A tab that moved to another space: its page closes, and the page in the view of
-        // its new space gets its pane views.
+        // its new space gets its pane views. The view of a space that closed has such a
+        // page too, when the only tab of the space moved; that view goes below.
+        let moved = |page: &adw::TabPage| {
+            let tab = tab_of(page);
+            all.spaces
+                .iter()
+                .any(|s| s.tabs.iter().any(|t| Some(t.id) == tab))
+        };
+        let closed: Vec<adw::TabView> = imp
+            .views
+            .borrow()
+            .iter()
+            .filter(|v| !views.contains(&v.view))
+            .map(|v| v.view.clone())
+            .collect();
+        for page in closed.iter().flat_map(pages_of) {
+            if moved(&page) {
+                take_pane_views(&page, &mut spare);
+            }
+        }
         for (view, space) in views.iter().zip(&all.spaces) {
             for page in pages_of(view) {
-                let tab = tab_of(&page);
-                if space.tabs.iter().any(|t| Some(t.id) == tab) {
+                if space.tabs.iter().any(|t| Some(t.id) == tab_of(&page)) {
                     continue;
                 }
-                let moved = all
-                    .spaces
-                    .iter()
-                    .any(|s| s.tabs.iter().any(|t| Some(t.id) == tab));
-                if moved && let Ok(content) = page.child().downcast::<TabContent>() {
-                    for pane in content.terminals().iter().filter_map(TerminalWidget::pane) {
-                        if let Some(pane_view) = content.take_pane(pane) {
-                            pane_view.detach();
-                            spare.push(pane_view);
-                        }
-                    }
+                if moved(&page) {
+                    take_pane_views(&page, &mut spare);
                 }
                 view.close_page(&page);
             }
@@ -2705,6 +2715,20 @@ fn pages_of(view: &adw::TabView) -> Vec<adw::TabPage> {
 
 fn tab_of(page: &adw::TabPage) -> Option<TabId> {
     page.child().downcast::<TabContent>().ok()?.tab()
+}
+
+/// Takes the pane views out of the tab of `page` into `spare`, for the page of the tab in
+/// another view.
+fn take_pane_views(page: &adw::TabPage, spare: &mut Vec<PaneView>) {
+    let Ok(content) = page.child().downcast::<TabContent>() else {
+        return;
+    };
+    for pane in content.terminals().iter().filter_map(TerminalWidget::pane) {
+        if let Some(pane_view) = content.take_pane(pane) {
+            pane_view.detach();
+            spare.push(pane_view);
+        }
+    }
 }
 
 /// Drains workspace events on the next main-loop turn (from inside view signal handlers).

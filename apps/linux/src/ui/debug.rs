@@ -99,6 +99,7 @@
 //! | `sidebar <what> hidden` / `sidebar <what> <rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar of this window is hidden, or shows the rows `rows` (`<number> <name>`, then ` (<status icon>)` when a space has a status), separated by `\|`, with the row of the space on screen in brackets (`[1 kukka]\|2 logs`) |
 //! | `agents <what> hidden\|none\|<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the agents list of the sidebar of this window is hidden, has no rows (`none`), or shows the rows `rows` (`<first line> / <second line>`, then ` (<state icon>)` when the row has one), separated by `\|` |
 //! | `agent-label <what> <n> <label>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when row `n` (from 1) of the agents list of this window has the accessible label `label` |
+//! | `view-mark` / `view-same <what>` | Remember the pane view of the focused pane of this window; then print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when that pane still has the same `TerminalWidget` (a pane that got a new view fails) |
 //! | `agent-click <n>` | Click row `n` (from 1) of the agents list of the sidebar of this window |
 //! | `tab-indicators <what> <icons>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the tabs of the space on screen have the indicator icons `icons`, in tab order, separated by `\|`, with `-` for a tab without one |
 //! | `bells <what> <n>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the bell rang the sound `n` times since the start |
@@ -147,6 +148,8 @@ thread_local! {
     static BLANKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     /// Times a bell rang the sound (`bells`).
     static BELLS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// The pane view of `view-mark`, for `view-same`.
+    static MARKED_VIEW: RefCell<Option<(PaneId, TerminalWidget)>> = const { RefCell::new(None) };
     /// The popover of `menu-open`, until `menu-close`.
     static MENU_POPOVER: RefCell<Option<gtk::PopoverMenu>> = const { RefCell::new(None) };
     /// Rendered frames (pane, start, UI-thread time) while a script runs, for `stats`.
@@ -581,6 +584,28 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     glib::timeout_future(POLL).await;
                 }
                 check(screenshot, what, shown() == want, &shown());
+            }
+            "view-mark" => {
+                let marked = win
+                    .focused_pane()
+                    .and_then(|pane| Some((pane, app.terminal(pane)?)));
+                MARKED_VIEW.set(marked);
+            }
+            "view-same" => {
+                let what = arg.trim();
+                let same = || {
+                    MARKED_VIEW.with_borrow(|marked| {
+                        marked
+                            .as_ref()
+                            .is_some_and(|(pane, view)| app.terminal(*pane).as_ref() == Some(view))
+                    })
+                };
+                let start = Instant::now();
+                while !same() && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                let pane = MARKED_VIEW.with_borrow(|m| m.as_ref().map(|(p, _)| *p));
+                check(screenshot, what, same(), &format!("pane {pane:?}"));
             }
             "agent-click" => {
                 let number = arg.trim().parse().unwrap_or(0);

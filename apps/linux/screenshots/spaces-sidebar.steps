@@ -130,9 +130,11 @@ switch-time tabs previous_tab next_tab 10
 # Move Tab to Space: the tab keeps its programs and its text in the other space.
 type echo moved-tab\n
 expect moved-tab
+view-mark
 do move_tab_to_space:2
 do select_space:2
 check-text moved moved-tab
+view-same moved-view
 panes
 do select_space:1
 # Close Space from the context menu: kukka asks, because sleep runs in the space.
@@ -149,6 +151,15 @@ do close_space
 expect-dialog close-asks-again = Closing this space will end it
 dialog-response close
 sidebar closed-again [1 alpha]
+# The only tab of a space moves to another space: the space closes, and the tab keeps its
+# pane views too.
+do new_space
+type echo only-tab\n
+expect only-tab
+view-mark
+do move_tab_to_space:1
+sidebar only-tab-moved [1 alpha]
+view-same only-tab-view
 # The pinned pane reports progress: no row shows it, as no tab indicator does, because it
 # is in no tab.
 do pin_pane

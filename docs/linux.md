@@ -829,7 +829,8 @@ again, five runs with one view for each space):
 
 The cost of one view for each space is the memory of the views that do not show: their
 renderers and textures stay. A tab that moves to another space keeps its pane views: its
-page closes, and the page in the view of the new space gets them. A tab that is dropped
+page closes, and the page in the view of the new space gets them. This is also true for
+the only tab of a space, whose space closes with the move. A tab that is dropped
 from another window goes into the view of the space on screen.
 
 ### Pane events in a hidden space
@@ -2703,6 +2704,7 @@ open|closed` (the Insert Path popup at the cursor with the focus, or closed with
 in the pane), `expect-insert-path <what> = <text>` (what the popup shows),
 `sidebar <what> hidden|<rows>`, `space-click <n>`, `space-menu <n> [<item>]`,
 `agents <what> hidden|none|<rows>`, `agent-label <what> <n> <label>`, `agent-click <n>`,
+`view-mark` / `view-same <what>` (a pane keeps its `TerminalWidget`),
 `space-menu-shot <name>`, `new-space-button` and `switch-time <what> <action> <back>
 <times>` (the sidebar, its agents list and the time of a change of the space, see the table in
 `ui/debug.rs`), `close-window` (the close button; saves the final screenshot first), `close-all` (every
