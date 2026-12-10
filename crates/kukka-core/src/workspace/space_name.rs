@@ -11,7 +11,11 @@
 //!
 //! The repository search reads the file system, and in the Flatpak the host agent answers
 //! (ADR 0021). So it runs on a thread, and the core keeps the answer for each directory.
-//! Until the answer comes, the name is that of the directory.
+//! Until the answer comes, the name is the answer of the nearest parent directory that has
+//! one, else the name of the directory.
+//!
+//! The search ends before the home folder: a home folder that is a repository (dotfiles)
+//! does not give its name to the directories in it.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -35,15 +39,24 @@ const REFRESH: Duration = Duration::from_secs(30);
 /// The answers that the core keeps. At this number it forgets all of them.
 const MAX_KNOWN: usize = 512;
 
-/// The name of the git repository that has `dir`: the name of the nearest directory, of
-/// `dir` and its parents, that has `.git`. In a worktree `.git` is a file, so a worktree
-/// gives the name of its own directory. `kind` tells what is at a path; its error ends the
-/// search with no answer.
+/// The directories that can be the repository of `dir`: `dir` and its parents, nearest
+/// first, [`SEARCH_DEPTH`] at most. The list ends before the folder `home`: a home folder
+/// that is a repository (dotfiles) would give its name to each directory in it.
+fn search_path<'a>(dir: &'a Path, home: Option<&'a Path>) -> impl Iterator<Item = &'a Path> {
+    let below_home = dir.ancestors().take_while(move |dir| Some(*dir) != home);
+    below_home.take(SEARCH_DEPTH)
+}
+
+/// The name of the git repository that has `dir`: the name of the nearest directory of
+/// [`search_path`] that has `.git`. In a worktree `.git` is a file, so a worktree gives the
+/// name of its own directory. `kind` tells what is at a path; its error ends the search
+/// with no answer.
 fn repository_name(
     dir: &Path,
+    home: Option<&Path>,
     kind: impl Fn(&Path) -> io::Result<PathKind>,
 ) -> io::Result<Option<String>> {
-    for ancestor in dir.ancestors().take(SEARCH_DEPTH) {
+    for ancestor in search_path(dir, home) {
         if kind(&ancestor.join(".git"))? != PathKind::Missing {
             return Ok(ancestor.file_name().map(lossy));
         }
@@ -75,18 +88,36 @@ struct Answers {
     changed: Vec<PathBuf>,
 }
 
+impl Answers {
+    /// The repository name of `dir` as far as it is known: its answer, else the answer of
+    /// its nearest parent that has one. A directory in a repository is in that repository
+    /// also before its own answer comes, so a `cd` in a repository does not change the
+    /// name for a moment.
+    fn lookup(&self, dir: &Path, home: Option<&Path>) -> Option<String> {
+        let (name, _) = search_path(dir, home).find_map(|dir| self.known.get(dir))?;
+        name.clone()
+    }
+}
+
 /// The repository names of directories, which a thread finds.
 #[derive(Clone, Default)]
 pub(super) struct RepositoryNames(Arc<Mutex<Answers>>);
 
 impl RepositoryNames {
-    /// The repository name of `dir` (absolute) as far as it is known. A directory with no
-    /// answer, or with an old one, starts a search; `wake` runs when its answer is new.
-    fn name(&self, dir: &Path, wake: impl FnOnce() + Send + 'static) -> Option<String> {
+    /// The repository name of `dir` (absolute) as far as it is known
+    /// ([`Answers::lookup`]). A directory with no answer, or with an old one, starts a
+    /// search; `wake` runs when its answer changes the name. `home` is the home folder,
+    /// where the search ends.
+    fn name(
+        &self,
+        dir: &Path,
+        home: Option<&Path>,
+        wake: impl FnOnce() + Send + 'static,
+    ) -> Option<String> {
         let mut answers = self.0.lock();
-        let known = answers.known.get(dir);
-        let name = known.and_then(|(name, _)| name.clone());
-        let fresh = known.is_some_and(|(_, found)| found.elapsed() < REFRESH);
+        let name = answers.lookup(dir, home);
+        let found = answers.known.get(dir).map(|(_, found)| found);
+        let fresh = found.is_some_and(|found| found.elapsed() < REFRESH);
         if fresh || answers.searching.contains(dir) {
             return name;
         }
@@ -96,9 +127,10 @@ impl RepositoryNames {
         let dir = dir.to_owned();
         let search = {
             let dir = dir.clone();
+            let home = home.map(Path::to_owned);
             move || {
-                let found = repository_name(&dir, kukka_pty::path_kind);
-                if shared.finish(dir, found) {
+                let found = repository_name(&dir, home.as_deref(), kukka_pty::path_kind);
+                if shared.finish(dir, home.as_deref(), found) {
                     wake();
                 }
             }
@@ -110,21 +142,22 @@ impl RepositoryNames {
         name
     }
 
-    /// Keep the result of a search; whether it changes the name. A search with no answer
-    /// (the host agent did not answer in time) keeps nothing, so the next read asks again.
-    fn finish(&self, dir: PathBuf, found: io::Result<Option<String>>) -> bool {
+    /// Keep the result of a search; whether it changes the name that a read gave before
+    /// it. A search with no answer (the host agent did not answer in time) keeps nothing,
+    /// so the next read asks again.
+    fn finish(&self, dir: PathBuf, home: Option<&Path>, found: io::Result<Option<String>>) -> bool {
         let mut answers = self.0.lock();
         answers.searching.remove(&dir);
         let Ok(name) = found else {
             return false;
         };
+        let before = answers.lookup(&dir, home);
         if answers.known.len() >= MAX_KNOWN {
             answers.known.clear();
         }
-        let old = answers
-            .known
-            .insert(dir.clone(), (name.clone(), Instant::now()));
-        let changed = old.map_or(name.is_some(), |(old, _)| old != name);
+        let found = (name.clone(), Instant::now());
+        answers.known.insert(dir.clone(), found);
+        let changed = before != name;
         if changed {
             answers.changed.push(dir);
         }
@@ -159,13 +192,13 @@ impl Workspace {
     pub(super) fn name_of_space(&self, space: &Space, index: usize) -> String {
         let automatic = || {
             let cwd = self.space_directory(space)?;
+            let home = etcetera::home_dir().ok().filter(|_| cwd.is_local());
             let repository = (cwd.is_local() && cwd.path.is_absolute()).then(|| {
                 let notifier = self.notifier.clone();
                 let pending = self.notify_pending.clone();
-                self.repository_names
-                    .name(&cwd.path, move || wake(&notifier, &pending))
+                let wake = move || wake(&notifier, &pending);
+                self.repository_names.name(&cwd.path, home.as_deref(), wake)
             });
-            let home = etcetera::home_dir().ok().filter(|_| cwd.is_local());
             Some(
                 repository
                     .flatten()
@@ -192,18 +225,23 @@ impl Workspace {
     }
 
     /// Take the answers of the repository searches: a window whose space gets another
-    /// name has a layout change.
+    /// name has a layout change. A window with one space has none, because nothing shows
+    /// the name of its space.
     pub(super) fn take_space_names(&mut self) {
         let changed = self.repository_names.take_changed();
         if changed.is_empty() {
             return;
         }
+        // An answer is also the name of the directories in its directory that have no
+        // answer of their own.
         let renamed = |space: &Space| {
             let directory = self.space_directory(space);
-            space.name.is_none() && directory.is_some_and(|cwd| changed.contains(&cwd.path))
+            let has_answer = |cwd: Cwd| changed.iter().any(|dir| cwd.path.starts_with(dir));
+            space.name.is_none() && directory.is_some_and(has_answer)
         };
         let windows = self.windows.iter();
         let windows: Vec<WindowId> = windows
+            .filter(|window| window.layout.spaces().len() > 1)
             .filter(|window| window.layout.spaces().iter().any(renamed))
             .map(|window| window.id)
             .collect();
@@ -230,7 +268,7 @@ mod tests {
     }
 
     fn repository(dir: &str, present: &[&str]) -> Option<String> {
-        repository_name(Path::new(dir), kind_in(present)).unwrap()
+        repository_name(Path::new(dir), None, kind_in(present)).unwrap()
     }
 
     #[test]
@@ -272,12 +310,13 @@ mod tests {
     #[test]
     fn a_path_with_no_answer_ends_the_search_with_no_answer() {
         let no_answer = |_: &Path| Err(io::ErrorKind::TimedOut.into());
-        assert!(repository_name(Path::new("/src/kukka"), no_answer).is_err());
+        assert!(repository_name(Path::new("/src/kukka"), None, no_answer).is_err());
 
         // Nothing is kept, so the next read asks again.
         let names = RepositoryNames::default();
         names.0.lock().searching.insert("/src/kukka".into());
-        assert!(!names.finish("/src/kukka".into(), Err(io::ErrorKind::TimedOut.into())));
+        let no_answer = Err(io::ErrorKind::TimedOut.into());
+        assert!(!names.finish("/src/kukka".into(), None, no_answer));
         let answers = names.0.lock();
         assert!(answers.known.is_empty() && answers.searching.is_empty());
     }
@@ -287,12 +326,68 @@ mod tests {
         let names = RepositoryNames::default();
         let dir = || PathBuf::from("/src/kukka");
         // "Not in a repository" is what the name showed before the answer.
-        assert!(!names.finish(dir(), Ok(None)));
-        assert!(names.finish(dir(), Ok(Some("kukka".into()))));
-        assert!(!names.finish(dir(), Ok(Some("kukka".into()))));
-        assert!(names.finish(dir(), Ok(None)));
+        assert!(!names.finish(dir(), None, Ok(None)));
+        assert!(names.finish(dir(), None, Ok(Some("kukka".into()))));
+        assert!(!names.finish(dir(), None, Ok(Some("kukka".into()))));
+        assert!(names.finish(dir(), None, Ok(None)));
         assert_eq!(names.take_changed(), [dir(), dir()]);
         assert!(names.take_changed().is_empty());
+    }
+
+    #[test]
+    fn the_search_ends_before_the_home_folder() {
+        let home = Some(Path::new("/home/me"));
+        let in_home = |dir: &str, present: &[&str]| {
+            repository_name(Path::new(dir), home, kind_in(present)).unwrap()
+        };
+        // The home folder is a repository (dotfiles): its name tells nothing about a
+        // directory in it.
+        let dotfiles = ["/home/me/.git"];
+        assert_eq!(in_home("/home/me/Downloads", &dotfiles), None);
+        assert_eq!(in_home("/home/me/tmp/x", &dotfiles), None);
+        assert_eq!(in_home("/home/me", &dotfiles), None);
+        // Nor is a directory above the home folder read.
+        assert_eq!(in_home("/home/me/src", &["/home/.git"]), None);
+        // A repository in the home folder has its name.
+        let present = ["/home/me/.git", "/home/me/src/kukka/.git"];
+        assert_eq!(
+            in_home("/home/me/src/kukka/docs", &present).as_deref(),
+            Some("kukka")
+        );
+        // A directory that is not in the home folder is not changed by the rule.
+        assert_eq!(
+            in_home("/srv/kukka", &["/srv/.git"]).as_deref(),
+            Some("srv")
+        );
+    }
+
+    #[test]
+    fn a_directory_with_no_answer_uses_the_answer_of_its_nearest_parent() {
+        let names = RepositoryNames::default();
+        let known = |dir: &str| names.0.lock().lookup(Path::new(dir), None);
+        let finish = |dir: &str, name: Option<&str>| {
+            names.finish(dir.into(), None, Ok(name.map(str::to_owned)))
+        };
+        assert_eq!(known("/src/kukka/crates/core"), None);
+        assert!(!finish("/src", None));
+        assert!(finish("/src/kukka", Some("kukka")));
+        assert_eq!(known("/src/kukka/crates/core").as_deref(), Some("kukka"));
+        // The nearest parent with an answer: `/src` is not in a repository.
+        assert_eq!(known("/src/other/docs"), None);
+        // An answer that agrees with the parent changes no name.
+        assert!(!finish("/src/kukka/crates/core", Some("kukka")));
+        // A repository in a repository gets its own name from its answer.
+        assert!(finish("/src/kukka/third_party/vt", Some("vt")));
+        assert_eq!(
+            known("/src/kukka/third_party/vt/src").as_deref(),
+            Some("vt")
+        );
+        // The answers of the home folder and above are not used for a directory in it.
+        let home = Some(Path::new("/src/kukka"));
+        assert_eq!(
+            names.0.lock().lookup(Path::new("/src/kukka/docs"), home),
+            None
+        );
     }
 
     #[test]
@@ -365,6 +460,24 @@ mod workspace_tests {
         }
     }
 
+    /// Poll until the search for `dir` has an answer; whether the window got a layout
+    /// change. The name of the space is read, as a frontend does.
+    fn wait_for_answer(ws: &mut Workspace, window: WindowId, dir: &Path) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut changed = false;
+        loop {
+            name(ws, window, 0);
+            let known = ws.repository_names.0.lock().known.contains_key(dir);
+            let events = ws.poll_events();
+            changed |= events.contains(&WorkspaceEvent::LayoutChanged(window));
+            if known {
+                return changed;
+            }
+            assert!(Instant::now() < deadline, "no answer for {dir:?}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
     fn a_space_with_no_directory_has_its_number() {
         let (mut ws, window, pane) = workspace();
@@ -397,11 +510,8 @@ mod workspace_tests {
         // The name of the directory shows until the search answers.
         let first = name(&ws, window, 0);
         assert!(first == "core" || first == "kukka", "{first}");
-        let changed = wait_for_name(&mut ws, window, "kukka");
-        assert!(
-            changed || first == "kukka",
-            "the window must show the new name"
-        );
+        // Nothing shows the name of the one space of a window: no layout change.
+        assert!(!wait_for_name(&mut ws, window, "kukka"));
         // The answer is kept: the next read starts no search.
         assert_eq!(name(&ws, window, 0), "kukka");
         assert!(ws.repository_names.0.lock().searching.is_empty());
@@ -413,6 +523,35 @@ mod workspace_tests {
         for root in [root, other] {
             let _ = std::fs::remove_dir_all(root);
         }
+    }
+
+    #[test]
+    fn a_window_with_two_spaces_gets_a_layout_change_for_a_new_name() {
+        let (mut ws, window, pane) = workspace();
+        assert!(ws.perform(Action::NewTab, pane).unwrap());
+        ws.split_off_space(window, 1);
+        let root = folder("space-event", &["kukka/.git", "kukka/docs", "kukka/src"]);
+        let dir = root.join("kukka/docs");
+        report_directory(&mut ws, pane, &format!("file://{}", dir.display()));
+        let first = name(&ws, window, 0);
+        let changed = wait_for_name(&mut ws, window, "kukka");
+        assert!(
+            changed || first == "kukka",
+            "the window must show the new name"
+        );
+
+        // The answer of the repository directory is known after a read of its name. A
+        // directory in it then has the name of the repository from the first read, and
+        // its own answer changes nothing.
+        let repository = root.join("kukka");
+        report_directory(&mut ws, pane, &format!("file://{}", repository.display()));
+        wait_for_answer(&mut ws, window, &repository);
+        let src = root.join("kukka/src");
+        report_directory(&mut ws, pane, &format!("file://{}", src.display()));
+        assert_eq!(name(&ws, window, 0), "kukka");
+        assert!(!wait_for_answer(&mut ws, window, &src));
+        assert_eq!(name(&ws, window, 0), "kukka");
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]
