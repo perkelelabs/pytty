@@ -1010,16 +1010,24 @@ fn sequence(text: &str) -> KeySequence {
 }
 
 #[test]
-fn the_prefix_is_off_by_default_and_its_sequences_wait_for_it() {
-    let config = parsed("[keybindings]\n\"prefix+c\" = \"new_tab\"\n");
+fn the_prefix_is_ctrl_f_by_default_on_each_platform() {
+    for platform in [Platform::MacOs, Platform::Windows, Platform::Linux] {
+        let (bindings, problems) = Config::default().keybindings(platform);
+        assert!(problems.is_empty(), "{platform:?}: {problems:?}");
+        assert_eq!(bindings.prefix(), Some(chord("ctrl+f")), "{platform:?}");
+        assert!(bindings.starts_sequence(&chord("ctrl+f")), "{platform:?}");
+        assert_eq!(bindings.action_for(&chord("ctrl+f")), None, "{platform:?}");
+    }
+}
+
+#[test]
+fn an_empty_prefix_turns_the_prefix_off_and_its_sequences_wait_for_one() {
+    let config = parsed("[keys]\nprefix = \"\"\n[keybindings]\n\"prefix+t\" = \"copy\"\n");
     let (bindings, problems) = config.keybindings(Platform::Linux);
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(bindings.prefix(), None);
     assert!(!bindings.starts_sequence(&chord("ctrl+f")));
-    assert_eq!(
-        bindings.sequences_for(Action::NewTab),
-        [sequence("prefix+c")]
-    );
+    assert_eq!(bindings.sequences_for(Action::Copy), [sequence("prefix+t")]);
 
     let config = parsed("[keys]\nprefix = \"ctrl+b\"\n[keybindings]\n\"prefix+c\" = \"new_tab\"\n");
     let (bindings, problems) = config.keybindings(Platform::Linux);
@@ -1046,6 +1054,37 @@ fn a_shortcut_on_the_prefix_wins_and_its_problem_turns_the_prefix_off() {
     let config = parsed(&format!("{text}\"Ctrl+F\" = \"unbind\"\n"));
     let (bindings, problems) = config.keybindings(Platform::Linux);
     assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(bindings.prefix(), Some(chord("ctrl+f")));
+}
+
+/// A config from before the default prefix can give `ctrl+f` to an action: the action
+/// keeps it, and the fix of the problem turns the prefix off.
+#[test]
+fn a_shortcut_on_the_default_prefix_wins_and_its_problem_turns_the_prefix_off() {
+    let config = parsed("[keybindings]\n\"ctrl+f\" = \"find\"\n");
+    for platform in [Platform::MacOs, Platform::Windows, Platform::Linux] {
+        let (bindings, problems) = config.keybindings(platform);
+        assert_eq!(bindings.prefix(), None, "{platform:?}");
+        assert_eq!(bindings.action_for(&chord("ctrl+f")), Some(Action::Find));
+        assert_eq!(problems.len(), 1, "{platform:?}: {problems:?}");
+        let fix = config.problem(&problems[0]).fix.expect("a fix");
+        assert_eq!(fix.label, "Turn the Prefix Off");
+    }
+}
+
+/// `unbind` gives a key of the default prefix table, or a direct default, back to the
+/// programs; the other defaults stay.
+#[test]
+fn unbind_gives_one_key_of_the_default_tables_back() {
+    let config = parsed("[keybindings]\n\"prefix+x\" = \"unbind\"\n\"ctrl+1\" = \"unbind\"\n");
+    let (bindings, problems) = config.keybindings(Platform::Linux);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert!(bindings.sequences_for(Action::ClosePane).is_empty());
+    assert_eq!(
+        bindings.sequences_for(Action::NewTab),
+        [sequence("prefix+c")]
+    );
+    assert_eq!(bindings.action_for(&chord("ctrl+1")), None);
     assert_eq!(bindings.prefix(), Some(chord("ctrl+f")));
 }
 

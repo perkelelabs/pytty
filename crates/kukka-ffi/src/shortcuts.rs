@@ -478,16 +478,17 @@ mod tests {
             out
         };
         let mut error: *mut c_char = std::ptr::null_mut();
-        // The prefix chord is written as the `prefix` symbol.
+        // The prefix chord is written as the `prefix` symbol. `y` is not in the default
+        // prefix table, so the removal leaves no `unbind` entry.
         assert!(unsafe {
-            kukka_app_add_sequence(app, c"copy".as_ptr(), c"ctrl+b c".as_ptr(), &mut error)
+            kukka_app_add_sequence(app, c"copy".as_ptr(), c"ctrl+b y".as_ptr(), &mut error)
         });
-        assert_eq!(sequences(app), ["prefix+c"]);
-        let owner = unsafe { kukka_app_sequence_owner(app, c"ctrl+b c".as_ptr()) };
+        assert_eq!(sequences(app), ["prefix+y"]);
+        let owner = unsafe { kukka_app_sequence_owner(app, c"ctrl+b y".as_ptr()) };
         assert_eq!(text(owner), "copy");
         unsafe { crate::kukka_string_free(owner) };
-        let label = unsafe { kukka_app_sequence_label(app, c"prefix+c".as_ptr()) };
-        assert_eq!(text(label), "\u{2303}B, C");
+        let label = unsafe { kukka_app_sequence_label(app, c"prefix+y".as_ptr()) };
+        assert_eq!(text(label), "\u{2303}B, Y");
         unsafe { crate::kukka_string_free(label) };
         assert!(unsafe { kukka_app_sequence_label(app, c"nope".as_ptr()) }.is_null());
         let chord_use =
@@ -504,7 +505,7 @@ mod tests {
             kukka_app_remove_sequence(
                 app,
                 c"copy".as_ptr(),
-                c"prefix+c".as_ptr(),
+                c"prefix+y".as_ptr(),
                 std::ptr::null_mut(),
             )
         });
@@ -512,7 +513,7 @@ mod tests {
         unsafe { crate::kukka_app_free(app) };
         let written = std::fs::read_to_string(&path).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(!written.contains("prefix+c"), "{written}");
+        assert!(!written.contains("prefix+y"), "{written}");
     }
 
     unsafe extern "C" fn collect_ids(userdata: *mut c_void, info: *const KukkaShortcutInfo) {

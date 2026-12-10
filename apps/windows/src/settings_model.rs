@@ -1941,10 +1941,11 @@ mod tests {
     fn a_shortcut_row_changes_adds_and_removes_each_shortcut() {
         let config = Config::default();
         let infos = config.shortcuts(Platform::Windows);
-        let info = infos.iter().find(|i| i.id == "new_tab").unwrap();
+        // New Window has no default key sequence.
+        let info = infos.iter().find(|i| i.id == "new_window").unwrap();
         let rows = shortcut_rows(std::slice::from_ref(info));
-        assert_eq!(rows[0].key, "#shortcut:new_tab");
-        assert_eq!(shortcut_label(&rows[0]), "Ctrl+Shift+T");
+        assert_eq!(rows[0].key, "#shortcut:new_window");
+        assert_eq!(shortcut_label(&rows[0]), "Ctrl+Shift+N");
         assert_eq!(shortcut_titles(&infos[..0]).len(), 0);
         let choices: Vec<ShortcutChoice> =
             shortcut_choices(info).into_iter().map(|c| c.0).collect();
@@ -1979,16 +1980,18 @@ mod tests {
     fn a_shortcut_row_names_and_removes_its_key_sequences() {
         let config = Config::default();
         let infos = config.shortcuts(Platform::Windows);
-        let mut info = infos.iter().find(|i| i.id == "new_tab").unwrap().clone();
+        // The default key sequence of New Tab.
+        let info = infos.iter().find(|i| i.id == "new_tab").unwrap();
         let sequence: KeySequence = "prefix+c".parse().unwrap();
-        info.sequences.push(sequence);
-        let row = &shortcut_rows(std::slice::from_ref(&info))[0];
+        assert_eq!(info.sequences, [sequence]);
+        let row = &shortcut_rows(std::slice::from_ref(info))[0];
         assert!(
             row.help.contains("Key sequences: prefix+c."),
             "{}",
             row.help
         );
-        let choices = shortcut_choices(&info);
+        assert!(!row.help.contains("Changed"), "{}", row.help);
+        let choices = shortcut_choices(info);
         assert!(choices.contains(&(
             ShortcutChoice::RemoveSequence(sequence),
             "Remove the key sequence prefix+c".to_owned()

@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 
 use common::{script, without_pty};
 use kukka_core::{
-    Action, Config, Direction, KeyAction, KeyCode, KeyEvent, Mods, MouseAction, MouseButton,
-    MouseEvent, Notify, PaneId, Unavailable, WindowId, Workspace, WorkspaceEvent,
+    Action, Config, Direction, KeyAction, KeyChord, KeyCode, KeyEvent, Mods, MouseAction,
+    MouseButton, MouseEvent, Notify, PaneId, Unavailable, WindowId, Workspace, WorkspaceEvent,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -69,6 +69,24 @@ impl Harness {
         Self::with("read x", "set /p x=")
     }
 
+    /// The default shortcuts and the default prefix. Panes run `unix` (or `windows`).
+    fn defaults(unix: &str, windows: &str) -> Self {
+        let mut config = Config::default();
+        config.terminal.command = script(unix, windows)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let (wake, woken) = mpsc::channel();
+        let (ws, problems) = Workspace::new(
+            config,
+            Arc::new(move |_: Notify| {
+                let _ = wake.send(());
+            }),
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        Self { ws, woken }
+    }
+
     /// `alt+s` is the shortcut of `new_space` and `alt+t` that of `new_tab`. Panes read a
     /// line.
     #[cfg(unix)]
@@ -112,6 +130,11 @@ impl Harness {
     fn prefix(&mut self, pane: PaneId) {
         assert!(self.press(pane, KeyCode::KeyF, Mods::CTRL, "f"));
         assert!(self.ws.prefix_pending());
+    }
+
+    /// The label of `chord` as the indicator of this platform shows it (`Ctrl+F`, `⌃F`).
+    fn label(&self, chord: &str) -> String {
+        chord.parse::<KeyChord>().unwrap().label(self.ws.platform())
     }
 
     fn tabs(&self, window: WindowId) -> usize {
@@ -791,6 +814,96 @@ fn send_prefix_types_the_prefix_key() {
     h.wait_for(b, "06 06");
 }
 
+/// With the default config, `ctrl+f` is the prefix (ADR 0033): `prefix+f` types `ctrl+f`
+/// in the program.
+#[cfg(unix)]
+#[test]
+fn the_default_prefix_is_ctrl_f_and_prefix_f_types_it() {
+    let mut h = Harness::defaults("stty raw -echo; head -c 1 | od -An -tx1; read x", "");
+    let (_, pane) = h.window();
+    let ctrl_f = KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f");
+    assert!(h.ws.key_is_bound(&ctrl_f));
+    assert!(h.ws.action_info(Action::SendPrefix, pane).enabled);
+    h.prefix(pane);
+    assert_eq!(
+        h.ws.pending_sequence_label().as_deref(),
+        Some(h.label("ctrl+f").as_str())
+    );
+    assert!(h.press(pane, KeyCode::KeyF, Mods::empty(), "f"));
+    assert!(!h.ws.prefix_pending());
+    h.wait_for(pane, "06");
+}
+
+/// With the default config, `prefix prefix` goes back to the pane that had the focus
+/// before, and `prefix+c` opens a tab.
+#[test]
+fn prefix_prefix_goes_to_the_last_pane_by_default() {
+    let mut h = Harness::defaults("read x", "set /p x=");
+    let (window, left) = h.window();
+    assert!(h.ws.perform(Action::Split(Direction::Right), left).unwrap());
+    let right = h.ws.focused_pane(window).unwrap();
+    assert_ne!(right, left);
+    let ctrl_f = KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f");
+    h.prefix(right);
+    assert!(h.event(right, release(ctrl_f.clone())));
+    assert!(h.event(right, ctrl_f.clone()));
+    assert!(!h.ws.prefix_pending());
+    assert_eq!(h.ws.focused_pane(window), Some(left));
+    assert!(h.event(left, release(ctrl_f)));
+    h.prefix(left);
+    assert!(h.press(left, KeyCode::KeyC, Mods::empty(), "c"));
+    assert_eq!(h.tabs(window), 2);
+}
+
+/// The default `prefix prefix` with the second Ctrl+F held: the pane where the focus goes
+/// gets the first repeat as a press (Linux), then repeats. None of them reaches its program,
+/// and none starts a new wait for a second key.
+#[cfg(unix)]
+#[test]
+fn a_held_prefix_prefix_does_not_reach_the_last_pane() {
+    let mut h = Harness::defaults("stty -echoctl; cat -v", "");
+    let (window, left) = h.window();
+    assert!(h.ws.perform(Action::Split(Direction::Right), left).unwrap());
+    let right = h.ws.focused_pane(window).unwrap();
+    let ctrl_f = KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f");
+    h.prefix(right);
+    assert!(h.event(right, release(ctrl_f.clone())));
+    assert!(h.event(right, ctrl_f.clone()));
+    assert_eq!(h.ws.focused_pane(window), Some(left));
+
+    assert!(
+        h.ws.key_is_bound(&ctrl_f),
+        "the press in the new pane is held"
+    );
+    assert!(h.event(left, ctrl_f.clone()));
+    assert!(h.event(left, repeat(ctrl_f.clone())));
+    assert!(!h.ws.prefix_pending());
+    assert!(h.event(left, release(ctrl_f.clone())));
+    assert_eq!(h.ws.focused_pane(window), Some(left));
+    assert!(h.press(left, KeyCode::KeyQ, Mods::empty(), "q"));
+    assert!(h.event(left, KeyEvent::press(KeyCode::Enter, Mods::empty())));
+    h.wait_for(left, "q");
+    assert!(!h.screen(left).contains("^F"), "{}", h.screen(left));
+    // After the release, Ctrl+F is the prefix again.
+    h.prefix(left);
+}
+
+/// A frontend that does not show spaces (macOS and Windows now): a default key sequence of
+/// a space action does nothing, and its second key does not reach the program.
+#[cfg(unix)]
+#[test]
+fn a_default_sequence_of_a_space_action_does_nothing_without_spaces() {
+    let mut h = Harness::defaults("read x", "");
+    let (window, pane) = h.window();
+    h.prefix(pane);
+    assert!(h.press(pane, KeyCode::KeyN, Mods::SHIFT, "N"));
+    assert!(!h.ws.prefix_pending());
+    assert_eq!(h.ws.spaces(window).unwrap().spaces.len(), 1);
+    assert!(h.press(pane, KeyCode::KeyQ, Mods::empty(), "q"));
+    h.wait_for(pane, "q");
+    assert!(!h.screen(pane).contains('N'), "{}", h.screen(pane));
+}
+
 #[test]
 fn send_prefix_needs_a_prefix() {
     let (mut ws, _) = Workspace::new(
@@ -800,6 +913,7 @@ fn send_prefix_needs_a_prefix() {
                 .into_iter()
                 .map(str::to_owned)
                 .collect();
+            config.keys.prefix = String::new();
             config
         },
         Arc::new(|_| {}),

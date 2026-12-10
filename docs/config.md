@@ -349,7 +349,7 @@ program = "glow -p {path}"
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `prefix` | shortcut | `""` | A key that starts key sequences, as in tmux: `prefix+a` in `[keybindings]` means this key, then `a`. kukka waits for the second key with no time limit; Esc cancels. Empty: no prefix, and the `prefix+` sequences are off. |
+| `prefix` | shortcut | `"ctrl+f"` | A key that starts key sequences, as in tmux and herdr: `prefix+a` in `[keybindings]` means this key, then `a`. kukka waits for the second key with no time limit; Esc cancels. The prefix key does not go to the program: `prefix+f` types it there. Empty: no prefix, the `prefix+` sequences are off, and the key goes to the program. |
 
 ## `[sidebar]` Sidebar
 

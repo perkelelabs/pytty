@@ -193,13 +193,14 @@
 # profile = "prod"            # only in panes with this profile
 
 [keys]
-# prefix = "ctrl+b"           # starts key sequences ("prefix+c" below); empty (default): off
+# prefix = "ctrl+f"           # starts key sequences ("prefix+t" below); "": off, ctrl+f goes to the program
 
 [keybindings]
-# Layered over the platform defaults (Cmd on macOS, Ctrl+Shift elsewhere).
+# Layered over the platform defaults (Cmd on macOS, Ctrl+Shift elsewhere, prefix+c and more).
 # "cmd+alt+t" = "new_tab"
 # "cmd+k" = "unbind"
-# "prefix+c" = "new_tab"      # a key sequence: the prefix of [keys], then c
+# "prefix+t" = "new_tab"      # a key sequence: the prefix of [keys], then t
+# "prefix+x" = "unbind"       # remove a default key sequence
 # "ctrl+g t" = "new_tab"      # a key sequence of two chords
 # Actions: new_window new_tab new_tab_at_start close_pane close_tab close_window undo_close split:right split:down
 #   split:left split:up focus_pane:left|right|up|down focus_next_pane focus_previous_pane

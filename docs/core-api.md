@@ -234,7 +234,9 @@ A shortcut of `[keybindings]` can be two chords, one after the other (ADR 0029):
 `"ctrl+g t"`, or `"prefix+t"` with the chord of `[keys] prefix`. `KeySequence { first,
 second }` has two `SequenceKey`s (`Prefix` or `Chord(KeyChord)`); `Shortcut` parses a key
 of `[keybindings]` as a chord or a sequence. `KeyBindings::prefix()` is the prefix in
-effect (`None`: off, and the sequences of the prefix are off too).
+effect (`None`: off, and the sequences of the prefix are off too). The default prefix is
+`ctrl+f` on each platform (`config::DEFAULT_PREFIX`), with the default key sequences of
+`action::PREFIX_DEFAULTS` (ADR 0033).
 
 `key` keeps the waiting sequence. The press of a chord that starts a sequence emits
 `PrefixPending { window, pane, pending: true }`; the frontend shows an indicator in
@@ -263,7 +265,7 @@ While a sequence waits:
 
 `send_prefix` types the key event of the last press of the prefix (before the first
 press: an event made from the chord, US layout) in the pane and its broadcast group. It is
-unavailable (`Unavailable::NoPrefix`) with no prefix.
+unavailable (`Unavailable::NoPrefix`) with no prefix. Its default shortcut is `prefix+f`.
 
 ### Mouse events
 
@@ -382,10 +384,10 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `move_space:-1` `move_space:1` | Move Space Up / Down | `LayoutChanged`: the space on screen moves in the order of the spaces. Not past an end of the list (`FirstSpace`, `LastSpace`) |
 | `rename_space` | Rename Space | `Ui { .., ui: AppUi::RenameSpace(space) }`: the frontend shows a text field and answers with `rename_space` |
 | `move_tab_to_space:1`...`move_tab_to_space:9` | Move Tab to Space N | `LayoutChanged`: the tab of the pane moves to the end of space N and is its active tab. The window shows the same space as before. A space left without tabs closes. Not for a tab of tmux (`TmuxTab`) |
-| `navigate_sidebar` | Navigate Sidebar | Starts [navigation mode](#navigation-mode) in the window of the pane (`SidebarNavigation`), or ends it as Esc does when it is on there (`ActionInfo::checked`). It shows the sidebar while the mode is on. A space action: not in the hotkey window, and only where the frontend shows spaces. No default shortcut |
+| `navigate_sidebar` | Navigate Sidebar | Starts [navigation mode](#navigation-mode) in the window of the pane (`SidebarNavigation`), or ends it as Esc does when it is on there (`ActionInfo::checked`). It shows the sidebar while the mode is on. A space action: not in the hotkey window, and only where the frontend shows spaces. `prefix+w` |
 | `focus_pane:left/right/up/down` `focus_next_pane` `focus_previous_pane` | Focus Pane Left... | `LayoutChanged` |
-| `focus_last_pane` | Last Focused Pane | The pane that had the focus before (`last_pane`), in any tab or window: a second use comes back. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoLastPane` when no other open pane had the focus. No default shortcut |
-| `next_agent` `previous_agent` | Next Agent, Previous Agent | The next (previous) pane of the agents list of the window of the pane (`agent_panes`), round the end of the list; from a pane that is not in the list, the first (last) row. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no other pane is in the list. `alt+shift+down` / `alt+shift+up` on Linux and Windows, none on macOS |
+| `focus_last_pane` | Last Focused Pane | The pane that had the focus before (`last_pane`), in any tab or window: a second use comes back. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoLastPane` when no other open pane had the focus. `prefix+prefix` |
+| `next_agent` `previous_agent` | Next Agent, Previous Agent | The next (previous) pane of the agents list of the window of the pane (`agent_panes`), round the end of the list; from a pane that is not in the list, the first (last) row. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no other pane is in the list. `prefix+a` / `prefix+shift+a`; also `alt+shift+down` / `alt+shift+up` on Linux and Windows |
 | `resize_pane:left/right/up/down` `equalize_panes` `toggle_zoom` | Resize Pane Left... | `LayoutChanged` |
 | `pin_pane` | Show Pane in All Tabs | `LayoutChanged`; toggles (checked on each pinned member), see [Pinned pane](#pinned-pane); `cmd+alt+p` / `ctrl+shift+alt+p` |
 | `copy` | Copy | `CopyToClipboard` (disabled without a selection) |
@@ -406,7 +408,7 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `broadcast_off` | Stop Broadcasting Input | `LayoutChanged` (disabled while the window does not broadcast) |
 | `clear_scrollback` | Clear Scrollback | at a prompt also clears the screen and has the shell redraw it |
 | `reset_terminal` | Reset Terminal | RIS |
-| `send_prefix` | Send Prefix Key | types the prefix key in the program and its broadcast group (see [Key sequences](#key-sequences)); nothing while the pane is in copy mode |
+| `send_prefix` | Send Prefix Key | types the prefix key in the program and its broadcast group (see [Key sequences](#key-sequences)); nothing while the pane is in copy mode; `prefix+f` |
 | `increase_font_size` `decrease_font_size` `reset_font_size` | Make Text Bigger, Make Text Smaller, Make Text Normal Size | `PaneAppearanceChanged { pane }` (per pane, 6..72) |
 | `toggle_timestamps` | Show Timestamps | per pane, see [Timestamps](#timestamps); `cmd+shift+e` on macOS |
 | `toggle_fullscreen` | Toggle Full Screen | `ToggleFullscreen(window)` |
@@ -423,21 +425,25 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `relaunch_to_update` | Relaunch to Update | `Quit`, and `restarting()` is true: after the normal shutdown the frontend starts the installed build (see [Relaunch to Update](#relaunch-to-update)). Asks first only about the programs that the relaunch ends. Unavailable, and not in the palette, while no newer build is installed (`update_waits()`) |
 
 Default shortcuts are Cmd-based on macOS (iTerm2 style: `cmd+t`, `cmd+d`, `cmd+shift+d`,
-`cmd+left/right` for tabs, `cmd+alt+arrows`, `cmd+shift+up/down` for prompts,
-`cmd+1..9`) and Ctrl+Shift-based on Windows and Linux (`ctrl+shift+t`,
-`ctrl+shift+o`/`e` to split, `ctrl+alt+arrows`, `alt+1..9`, `f3`, `f11`), so plain Ctrl
-keys keep reaching the shell. Linux adds `super+d`/`super+shift+d` to split (Cmd+D on an
-Apple keyboard), `super+alt+left/right` for tabs and `ctrl+super+arrows` to resize
+`cmd+left/right` for tabs, `cmd+alt+arrows`, `cmd+shift+up/down` for prompts, `cmd+1..9`)
+and Ctrl+Shift-based on Windows and Linux (`ctrl+shift+t`, `ctrl+shift+o`/`e` to
+split, `ctrl+alt+arrows`, `alt+1..9`, `f3`, `f11`), so most plain Ctrl keys reach the
+shell. The exceptions (ADR 0033) are the default prefix `ctrl+f` on each platform,
+`alt+shift+up/down` for the agent panes on Windows and Linux and, on Linux, `ctrl+1..9`
+and `alt+up/down` for the spaces. Linux adds `super+d`/`super+shift+d` to split (Cmd+D on
+an Apple keyboard), `super+alt+left/right` for tabs and `ctrl+super+arrows` to resize
 panes; menus show these first. Windows does not, because the shell owns Win+D and
 Ctrl+Win+arrows (virtual desktops). Linux also has the direct shortcuts of the spaces:
 `ctrl+shift+s` (`new_space`), `alt+down` / `alt+up` (`next_space` / `previous_space`),
-`ctrl+1..9` (`select_space:N`) and `ctrl+shift+b` (`toggle_sidebar`). They are in `LINUX_DEFAULTS` until the other frontends
-show spaces, and they take their keys from the programs only where the frontend shows
-spaces (`lookup_key`), and not in the hotkey window (`key`). `increase_font_size` has `cmd+plus` / `ctrl+plus`
-first (the `+` key, which needs no Shift on Nordic and German layouts), then `=` and
-`shift+=` for US layouts. The full tables are `MAC_DEFAULTS`,
-`PC_DEFAULTS` and `LINUX_DEFAULTS` (Linux uses it before `PC_DEFAULTS`) in
-`crates/kukka-core/src/action.rs`; `[keybindings]` in the config overrides them.
+`ctrl+1..9` (`select_space:N`) and `ctrl+shift+b` (`toggle_sidebar`). They are in
+`LINUX_DEFAULTS` until the other frontends show spaces, and they take their keys
+from the programs only where the frontend shows spaces (`lookup_key`), and not in the
+hotkey window (`key`). `increase_font_size` has `cmd+plus` / `ctrl+plus` first (the
+`+` key, which needs no Shift on Nordic and German layouts), then `=` and `shift+=`
+for US layouts. The full tables are `MAC_DEFAULTS`, `PC_DEFAULTS` and `LINUX_DEFAULTS`
+(Linux uses it before `PC_DEFAULTS`) in `crates/kukka-core/src/action.rs`, and
+`PREFIX_DEFAULTS` for the key sequences of the prefix (the same on each platform);
+`[keybindings]` in the config overrides them.
 
 ## Events
 

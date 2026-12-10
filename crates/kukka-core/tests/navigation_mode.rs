@@ -444,3 +444,18 @@ fn the_tmux_report_of_a_move_of_the_mode_does_not_end_the_mode() {
     );
     assert_eq!(h.ws.focused_pane(window), Some(first));
 }
+
+/// The default `prefix+w` (ADR 0033) starts the mode, and in the mode it ends it.
+#[test]
+fn the_default_prefix_w_starts_and_ends_the_mode() {
+    let mut h = Harness::new(false);
+    let window = h.ws.open_window(None).unwrap();
+    let pane = h.ws.focused_pane(window).unwrap();
+    let prefix = KeyEvent::text(KeyCode::KeyF, Mods::CTRL, "f");
+    assert!(h.ws.key(pane, &prefix).unwrap());
+    h.key(pane, KeyCode::KeyW, "w");
+    assert!(h.selected(window).is_some(), "the mode is on");
+    assert!(h.ws.key(pane, &prefix).unwrap());
+    h.key(pane, KeyCode::KeyW, "w");
+    assert_eq!(h.selected(window), None, "the mode is off");
+}

@@ -591,7 +591,8 @@ mod tests {
             let items = ws.palette_items("send prefix key");
             items[0].shortcut_label.clone()
         };
-        assert_eq!(label(config), None, "the prefix is off");
+        let off = format!("[keys]\nprefix = \"\"\n{config}");
+        assert_eq!(label(&off), None, "the prefix is off");
         let with_prefix = format!("[keys]\nprefix = \"ctrl+b\"\n{config}");
         let expected = match crate::action::Platform::current() {
             crate::action::Platform::MacOs => "\u{2303}B, B",

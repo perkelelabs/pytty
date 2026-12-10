@@ -638,14 +638,15 @@ section! {
     }
 }
 
-/// The default of `[keys] prefix`: empty, so no prefix key. The default key sequences
-/// ([`crate::action::PREFIX_DEFAULTS`]) apply when the user sets a prefix.
-pub const DEFAULT_PREFIX: &str = "";
+/// The default of `[keys] prefix` on each platform (ADR 0033): the choice of the owner, not
+/// the `ctrl+b` of tmux and herdr. It starts the default key sequences
+/// ([`crate::action::PREFIX_DEFAULTS`]).
+pub const DEFAULT_PREFIX: &str = "ctrl+f";
 
 section! {
     /// `[keys]`: the prefix key of key sequences (ADR 0029).
     pub struct KeysConfig {
-        /// A key that starts key sequences, as in tmux: `prefix+a` in `[keybindings]` means this key, then `a`. kukka waits for the second key with no time limit; Esc cancels. Empty: no prefix, and the `prefix+` sequences are off.
+        /// A key that starts key sequences, as in tmux and herdr: `prefix+a` in `[keybindings]` means this key, then `a`. kukka waits for the second key with no time limit; Esc cancels. The prefix key does not go to the program: `prefix+f` types it there. Empty: no prefix, the `prefix+` sequences are off, and the key goes to the program.
         prefix: String = DEFAULT_PREFIX.to_owned(), "Prefix key", OptionKind::Shortcut;
     }
 }

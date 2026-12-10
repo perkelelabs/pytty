@@ -681,39 +681,42 @@ mod tests {
         text.parse().unwrap()
     }
 
-    /// `entries` with `[keys] prefix = "ctrl+f"`.
-    fn with_prefix(entries: &Entries) -> Config {
-        let mut with = config(entries);
-        with.keys.prefix = "ctrl+f".to_owned();
-        with
+    /// `entries` with `[keys] prefix = ""`.
+    fn without_prefix(entries: &Entries) -> Config {
+        let mut without = config(entries);
+        without.keys.prefix = String::new();
+        without
     }
 
+    /// The default prefix is `ctrl+f`.
     #[test]
     fn a_sequence_with_the_prefix_chord_is_written_as_a_sequence_of_the_prefix() {
         let mut e = Entries::new();
-        let edits = add_sequence_edits(
-            &with_prefix(&e),
-            LINUX,
-            Action::NewTab,
-            sequence("ctrl+f c"),
-        );
+        let edits = add_sequence_edits(&config(&e), LINUX, Action::Copy, sequence("ctrl+f y"));
         apply(&mut e, &edits);
-        assert_eq!(e, entries(&[("prefix+c", "new_tab")]));
-        let tab = info(&e, Action::NewTab);
-        assert_eq!(tab.sequences, [sequence("prefix+c")]);
-        assert!(tab.is_overridden());
+        assert_eq!(e, entries(&[("prefix+y", "copy")]));
+        let copy = info(&e, Action::Copy);
+        assert_eq!(copy.sequences, [sequence("prefix+y")]);
+        assert!(copy.is_overridden());
         // The same sequence again changes nothing; another action takes it.
-        let prefixed = with_prefix(&e);
         assert!(
-            add_sequence_edits(&prefixed, LINUX, Action::NewTab, sequence("prefix+c")).is_empty()
+            add_sequence_edits(&config(&e), LINUX, Action::Copy, sequence("prefix+y")).is_empty()
         );
-        let edits = add_sequence_edits(&prefixed, LINUX, Action::Copy, sequence("Prefix+C"));
+        let edits = add_sequence_edits(&config(&e), LINUX, Action::Paste, sequence("Prefix+Y"));
         apply(&mut e, &edits);
-        assert_eq!(e, entries(&[("prefix+c", "copy")]));
+        assert_eq!(e, entries(&[("prefix+y", "paste")]));
         // Without a prefix, a recorded chord stays a chord.
-        let edits = add_sequence_edits(&config(&e), LINUX, Action::Paste, sequence("ctrl+f v"));
+        let edits = add_sequence_edits(
+            &without_prefix(&e),
+            LINUX,
+            Action::SelectAll,
+            sequence("ctrl+f v"),
+        );
         apply(&mut e, &edits);
-        assert_eq!(e, entries(&[("prefix+c", "copy"), ("ctrl+f v", "paste")]));
+        assert_eq!(
+            e,
+            entries(&[("prefix+y", "paste"), ("ctrl+f v", "select_all")])
+        );
     }
 
     #[test]

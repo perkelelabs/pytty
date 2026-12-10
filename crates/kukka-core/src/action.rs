@@ -1104,10 +1104,12 @@ pub struct KeyBindings {
 }
 
 impl KeyBindings {
-    /// The default shortcuts: Cmd-based on macOS (iTerm2 style), Ctrl+Shift-based elsewhere
-    /// so plain Ctrl combinations keep reaching the shell. The default key sequences
-    /// ([`PREFIX_DEFAULTS`]) are the same on each platform; they have no prefix chord
-    /// until [`KeyBindings::set_prefix`].
+    /// The default shortcuts: Cmd-based on macOS (iTerm2 style), Ctrl+Shift-based elsewhere.
+    /// Most plain Ctrl and Alt combinations reach the shell, but not all (ADR 0033): the
+    /// default prefix `ctrl+f` (`[keys] prefix`), `alt+shift` with the up and down arrows for
+    /// agent panes and, on Linux, `ctrl+1` to `ctrl+9` and `alt` with the up and down arrows
+    /// for spaces. The default key sequences ([`PREFIX_DEFAULTS`]) are the same on each
+    /// platform; they have no prefix chord until [`KeyBindings::set_prefix`].
     pub fn defaults(platform: Platform) -> Self {
         let mut bindings = Self::default();
         for (chord, action) in default_tables(platform).iter().copied().flatten() {
@@ -1330,7 +1332,39 @@ fn default_tables(platform: Platform) -> &'static [&'static [(&'static str, Acti
 
 /// The default key sequences, the same on each platform. They use the `prefix` symbol, so
 /// they apply only while `[keys] prefix` has a chord ([`crate::config::DEFAULT_PREFIX`]).
-pub const PREFIX_DEFAULTS: &[(&str, Action)] = &[];
+/// The table of herdr, with `prefix+prefix` for the last pane (not "send the prefix" as in
+/// tmux), `prefix+f` to type the prefix key, and the spaces and agents (ADR 0033).
+pub const PREFIX_DEFAULTS: &[(&str, Action)] = &[
+    ("prefix+prefix", Action::FocusLastPane),
+    ("prefix+f", Action::SendPrefix),
+    ("prefix+c", Action::NewTab),
+    ("prefix+n", Action::NextTab),
+    ("prefix+p", Action::PreviousTab),
+    ("prefix+h", Action::FocusPane(Direction::Left)),
+    ("prefix+j", Action::FocusPane(Direction::Down)),
+    ("prefix+k", Action::FocusPane(Direction::Up)),
+    ("prefix+l", Action::FocusPane(Direction::Right)),
+    ("prefix+v", Action::Split(Direction::Right)),
+    ("prefix+minus", Action::Split(Direction::Down)),
+    ("prefix+z", Action::ToggleZoom),
+    ("prefix+x", Action::ClosePane),
+    ("prefix+shift+n", Action::NewSpace),
+    ("prefix+1", Action::SelectSpace(1)),
+    ("prefix+2", Action::SelectSpace(2)),
+    ("prefix+3", Action::SelectSpace(3)),
+    ("prefix+4", Action::SelectSpace(4)),
+    ("prefix+5", Action::SelectSpace(5)),
+    ("prefix+6", Action::SelectSpace(6)),
+    ("prefix+7", Action::SelectSpace(7)),
+    ("prefix+8", Action::SelectSpace(8)),
+    ("prefix+9", Action::SelectSpace(9)),
+    ("prefix+shift+w", Action::RenameSpace),
+    ("prefix+shift+d", Action::CloseSpace),
+    ("prefix+b", Action::ToggleSidebar),
+    ("prefix+w", Action::NavigateSidebar),
+    ("prefix+a", Action::NextAgent),
+    ("prefix+shift+a", Action::PreviousAgent),
+];
 
 const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+n", Action::NewWindow),
@@ -2162,6 +2196,51 @@ mod tests {
         for (text, _) in PREFIX_DEFAULTS {
             let sequence: KeySequence = text.parse().unwrap();
             assert_eq!(sequence.first, SequenceKey::Prefix, "{text}");
+        }
+    }
+
+    /// The default prefix table (ADR 0033) is the same on each platform: the table of
+    /// herdr, `prefix+prefix` for the last pane, `prefix+f` to type the prefix key, the
+    /// space numbers and the agents.
+    #[test]
+    fn the_default_prefix_table_is_the_same_on_each_platform() {
+        use Direction::{Down, Left, Right, Up};
+        let mut expected: Vec<(String, Action)> = [
+            ("prefix+prefix", Action::FocusLastPane),
+            ("prefix+f", Action::SendPrefix),
+            ("prefix+a", Action::NextAgent),
+            ("prefix+shift+a", Action::PreviousAgent),
+            ("prefix+shift+n", Action::NewSpace),
+            ("prefix+b", Action::ToggleSidebar),
+            ("prefix+w", Action::NavigateSidebar),
+            ("prefix+shift+w", Action::RenameSpace),
+            ("prefix+shift+d", Action::CloseSpace),
+            ("prefix+c", Action::NewTab),
+            ("prefix+n", Action::NextTab),
+            ("prefix+p", Action::PreviousTab),
+            ("prefix+h", Action::FocusPane(Left)),
+            ("prefix+j", Action::FocusPane(Down)),
+            ("prefix+k", Action::FocusPane(Up)),
+            ("prefix+l", Action::FocusPane(Right)),
+            ("prefix+v", Action::Split(Right)),
+            ("prefix+minus", Action::Split(Down)),
+            ("prefix+z", Action::ToggleZoom),
+            ("prefix+x", Action::ClosePane),
+        ]
+        .into_iter()
+        .map(|(text, action)| (text.to_owned(), action))
+        .collect();
+        expected.extend((1..=9).map(|n| (format!("prefix+{n}"), Action::SelectSpace(n))));
+        for platform in [Platform::MacOs, Platform::Windows, Platform::Linux] {
+            let bindings = KeyBindings::defaults(platform);
+            for (text, action) in &expected {
+                let sequence: KeySequence = text.parse().unwrap();
+                assert!(
+                    bindings.sequences_for(*action).contains(&sequence),
+                    "{platform:?}: {text} = {action}"
+                );
+            }
+            assert_eq!(bindings.sequences().count(), expected.len(), "{platform:?}");
         }
     }
 }

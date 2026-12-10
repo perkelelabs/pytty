@@ -966,7 +966,7 @@ the bell (the debug step `bells` counts the sounds), the two dialogs and the ind
   as `prefix+`. The dialog names the conflicts (`chord_use`, `sequence_owner`) and the GNOME
   shortcuts on the two keys. A row shows its key sequences after its chords, with a remove
   button; a sequence of the prefix is dim while the prefix is off. An action with no chord
-  shows its first key sequence in the menus after its title ("Send Prefix Key (Ctrl+B, B)"):
+  shows its first key sequence in the menus after its title ("Send Prefix Key (Ctrl+F, F)"):
   a GTK accelerator is one chord. The palette shows it as keycaps with "then" between.
   Debug step `key-sequence`; preset `key-sequences` (COMPOSITOR=x11).
 - **Broadcast chooser.** Holding the broadcast shortcut (Ctrl+Shift+I) makes the core emit

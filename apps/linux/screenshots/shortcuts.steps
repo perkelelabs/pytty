@@ -95,4 +95,14 @@ shortcut-drop copy 1
 exec sleep 0.5
 exec c=~/.config/kukka/config.toml; grep -q '^"ctrl+shift+c" = "unbind"' $c && grep -q '^"ctrl+alt+k" = "copy"' $c && echo "shortcuts-check drop-default: ok" || { echo "shortcuts-check drop-default: FAIL"; cat $c; }
 shot dropped
+# The prefix row shows the default prefix Ctrl+F (ADR 0033). Backspace in its recorder turns
+# the prefix off: the file gets `prefix = ""`, and the row shows "Off".
+prefs-focus Prefix key
+shot prefix-default
+prefs-row Prefix key
+exec sleep 0.3
+exec xdotool key BackSpace && sleep 0.5
+exec c=~/.config/kukka/config.toml; grep -q '^prefix = ""' $c && echo "shortcuts-check prefix-off: ok" || { echo "shortcuts-check prefix-off: FAIL"; cat $c; }
+prefs-focus Prefix key
+shot prefix-off
 exec echo "final config:"; cat ~/.config/kukka/config.toml

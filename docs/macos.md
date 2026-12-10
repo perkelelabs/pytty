@@ -192,6 +192,12 @@ config. The Swift side mirrors it and does platform work only:
   arrives in keyDown, where the core may still bind it (second chords such as cmd+=, next
   to the menu's ⌘+).
   Same approach as Ghostty's `SurfaceView_AppKit.swift`.
+- **Key sequences.** The default prefix `ctrl+f` (ADR 0033) and the key sequences reach the
+  core through `kukka_app_key` as other keys do (AppKit's `moveForward:` for Ctrl+F is
+  dropped in `doCommand(by:)`). The app does not handle `KUKKA_EVENT_KIND_PREFIX_PENDING`
+  yet, so it shows no indicator while a sequence waits, and an input method that composes
+  takes the second key before the core gets it (ADR 0029 asks for both). The menu has no
+  Send Prefix Key item; Ctrl+F, then F and the command palette send Ctrl+F.
 - **Held shortcuts.** AppKit matches every key repeat of a held shortcut against the menu
   bar again: the action ran once per repeat and the menu title (Window, for cmd+2)
   highlighted each time, blinking for as long as the key was down. The terminal windows

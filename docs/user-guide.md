@@ -95,7 +95,9 @@ the pane.
 ## Default shortcuts
 
 macOS shortcuts use Cmd, as in iTerm2. On Windows and Linux they use Ctrl+Shift (or Alt for
-tab numbers), so plain Ctrl keys keep reaching the shell. On Linux, Super+D and
+tab numbers), so most plain Ctrl keys reach the shell. Ctrl+F does not: on each platform it
+is the [prefix key](#key-sequences-and-the-prefix-key). On Linux, Ctrl+1 through Ctrl+9,
+Alt+Up and Alt+Down go to the [spaces](#spaces). On Linux, Super+D and
 Super+Shift+D also split, as Cmd+D does on macOS, and Super+Alt+Left/Right switch tabs.
 Ubuntu and KDE use Super+D to show the desktop: [Linux](linux.md#actions-keyboard-and-menus)
 tells how to free it. On Linux, Preferences > Keyboard Shortcuts (`Ctrl+Shift+/`) changes
@@ -138,45 +140,56 @@ Escape cannot be the second key of a sequence. A mouse click, a paste or a chang
 focus also ends the wait. A key sequence of an action with no other shortcut shows in the
 command palette, and on Linux also in the menus.
 
-The prefix key (`[keys] prefix`, empty by default) starts the key sequences of the
-"Prefix table" column below. Set it on Linux in Preferences > Keyboard Shortcuts > Key
-Sequences, on Windows and macOS in Settings > Keys, or in the config file:
+The prefix key (`[keys] prefix`) starts the key sequences of the "Prefix table" column
+below. It is Ctrl+F on each platform. The prefix table follows herdr, but the prefix of
+herdr and tmux is Ctrl+B by default, so a tmux or herdr in a pane keeps its prefix. Ctrl+F,
+then C opens a tab, and Ctrl+F two times goes to the [last focused
+pane](#last-focused-pane). The program in the pane does not get Ctrl+F. In a shell, Ctrl+F
+moves the cursor forward; in fish and with zsh-autosuggestions, it accepts the suggestion;
+in less and Vim, it goes one page down; in Emacs, `C-x C-f` opens a file. To send Ctrl+F to
+the program, press Ctrl+F, then F (Send Prefix Key, also in the command palette, and on
+Linux in the Edit menu).
+
+To turn the prefix off, so that Ctrl+F goes to the program again: on Linux, open
+Preferences > Keyboard Shortcuts > Key Sequences, click Prefix key and press Backspace; on
+Windows, Settings > Keys, Backspace in the recorder; on macOS, Settings > Keys, Delete in
+the recorder. Or write `prefix = ""` in the config file. The key sequences of the prefix
+are then off. To keep the prefix but give one key of its table back, or to set another
+prefix key:
 
 ```toml
 [keys]
-prefix = "ctrl+b"
+prefix = "ctrl+b"           # another prefix key; "" turns the prefix off
 
 [keybindings]
-"prefix+c" = "new_tab"      # Ctrl+B, then C
-"prefix+prefix" = "copy"    # Ctrl+B two times
+"prefix+x" = "unbind"       # Ctrl+B, then X does nothing
+"prefix+t" = "copy"         # Ctrl+B, then T
 "ctrl+g t" = "new_tab"      # a key sequence without the prefix
 ```
 
 A sequence of the prefix moves with the prefix: a new prefix key keeps all these key
 sequences. The prefix key and the first key of a key sequence are not shortcuts alone. If
-the config file gives the prefix key to an action, the action keeps it and the prefix is
-off; the problem banner has the button "Turn the Prefix Off". To send the prefix key to
-the program (for example Ctrl+B to tmux in the terminal), use Send Prefix Key: from the
-Edit menu, from the command palette, or from your own key sequence such as
-`"prefix+b" = "send_prefix"`. While the pane is in copy mode, Send Prefix Key does
-nothing. On Linux, the "Add a Key Sequence" button of an action on
-the Keyboard Shortcuts page records a key sequence: press the first key, then the second
-key. On the other platforms, add key sequences in the config file.
+the config file gives the prefix key to an action (for example a config from an older
+kukka with `"ctrl+f" = "find"`), the action keeps it and the prefix is off; the problem
+banner has the button "Turn the Prefix Off", which writes `prefix = ""`. While the pane is
+in copy mode, Send Prefix Key does nothing. On Linux, the "Add a Key Sequence" button of an
+action on the Keyboard Shortcuts page records a key sequence: press the first key, then the
+second key. On the other platforms, add key sequences in the config file.
 
 <!-- shortcuts:begin (generated, see config/reference.rs) -->
 | Action | macOS | Windows | Linux | Prefix table |
 |---|---|---|---|---|
 | New Window | `⌘N` | `Ctrl+Shift+N` | `Ctrl+Shift+N` | - |
-| New Tab | `⌘T` | `Ctrl+Shift+T` | `Ctrl+Shift+T` | - |
+| New Tab | `⌘T` | `Ctrl+Shift+T` | `Ctrl+Shift+T` | `prefix+c` |
 | New Tab at Start | `⇧⌘T` | - | - | - |
-| Split Right | `⌘D` | `Ctrl+Shift+O` | `Super+D`, `Ctrl+Shift+O` | - |
-| Split Down | `⇧⌘D` | `Ctrl+Shift+E` | `Shift+Super+D`, `Ctrl+Shift+E` | - |
-| Close Pane | `⌘W` | `Ctrl+Shift+W` | `Ctrl+Shift+W` | - |
+| Split Right | `⌘D` | `Ctrl+Shift+O` | `Super+D`, `Ctrl+Shift+O` | `prefix+v` |
+| Split Down | `⇧⌘D` | `Ctrl+Shift+E` | `Shift+Super+D`, `Ctrl+Shift+E` | `prefix+minus` |
+| Close Pane | `⌘W` | `Ctrl+Shift+W` | `Ctrl+Shift+W` | `prefix+x` |
 | Close Tab | `⇧⌘W` | - | - | - |
 | Close Window | `⌥⌘W` | `Ctrl+Shift+Q` | `Ctrl+Shift+Q` | - |
 | Undo Close | `⌘Z` | `Ctrl+Alt+Shift+Z` | `Ctrl+Alt+Shift+Z` | - |
-| Next Tab | `⇧⌘]`, `⌘→` | `Ctrl+Page Down`, `Ctrl+Tab` | `Alt+Super+Right`, `Ctrl+Page Down`, `Ctrl+Tab` | - |
-| Previous Tab | `⇧⌘[`, `⌘←` | `Ctrl+Page Up`, `Ctrl+Shift+Tab` | `Alt+Super+Left`, `Ctrl+Page Up`, `Ctrl+Shift+Tab` | - |
+| Next Tab | `⇧⌘]`, `⌘→` | `Ctrl+Page Down`, `Ctrl+Tab` | `Alt+Super+Right`, `Ctrl+Page Down`, `Ctrl+Tab` | `prefix+n` |
+| Previous Tab | `⇧⌘[`, `⌘←` | `Ctrl+Page Up`, `Ctrl+Shift+Tab` | `Alt+Super+Left`, `Ctrl+Page Up`, `Ctrl+Shift+Tab` | `prefix+p` |
 | Move Tab Left | - | `Ctrl+Shift+Page Up` | `Ctrl+Shift+Page Up` | - |
 | Move Tab Right | - | `Ctrl+Shift+Page Down` | `Ctrl+Shift+Page Down` | - |
 | Select Tab 1 | `⌘1` | `Alt+1` | `Alt+1` | - |
@@ -188,33 +201,37 @@ key. On the other platforms, add key sequences in the config file.
 | Select Tab 7 | `⌘7` | `Alt+7` | `Alt+7` | - |
 | Select Tab 8 | `⌘8` | `Alt+8` | `Alt+8` | - |
 | Select Last Tab | `⌘9` | `Alt+9` | `Alt+9` | - |
-| New Space | - | - | `Ctrl+Shift+S` | - |
+| New Space | - | - | `Ctrl+Shift+S` | `prefix+shift+n` |
+| Close Space | - | - | - | `prefix+shift+d` |
+| Rename Space | - | - | - | `prefix+shift+w` |
 | Next Space | - | - | `Alt+Down` | - |
 | Previous Space | - | - | `Alt+Up` | - |
-| Select Space 1 | - | - | `Ctrl+1` | - |
-| Select Space 2 | - | - | `Ctrl+2` | - |
-| Select Space 3 | - | - | `Ctrl+3` | - |
-| Select Space 4 | - | - | `Ctrl+4` | - |
-| Select Space 5 | - | - | `Ctrl+5` | - |
-| Select Space 6 | - | - | `Ctrl+6` | - |
-| Select Space 7 | - | - | `Ctrl+7` | - |
-| Select Space 8 | - | - | `Ctrl+8` | - |
-| Select Space 9 | - | - | `Ctrl+9` | - |
-| Show Sidebar | - | - | `Ctrl+Shift+B` | - |
-| Focus Pane Left | `⌥⌘←` | `Ctrl+Alt+Left` | `Ctrl+Alt+Left` | - |
-| Focus Pane Right | `⌥⌘→` | `Ctrl+Alt+Right` | `Ctrl+Alt+Right` | - |
-| Focus Pane Up | `⌥⌘↑` | `Ctrl+Alt+Up` | `Ctrl+Alt+Up` | - |
-| Focus Pane Down | `⌥⌘↓` | `Ctrl+Alt+Down` | `Ctrl+Alt+Down` | - |
+| Select Space 1 | - | - | `Ctrl+1` | `prefix+1` |
+| Select Space 2 | - | - | `Ctrl+2` | `prefix+2` |
+| Select Space 3 | - | - | `Ctrl+3` | `prefix+3` |
+| Select Space 4 | - | - | `Ctrl+4` | `prefix+4` |
+| Select Space 5 | - | - | `Ctrl+5` | `prefix+5` |
+| Select Space 6 | - | - | `Ctrl+6` | `prefix+6` |
+| Select Space 7 | - | - | `Ctrl+7` | `prefix+7` |
+| Select Space 8 | - | - | `Ctrl+8` | `prefix+8` |
+| Select Space 9 | - | - | `Ctrl+9` | `prefix+9` |
+| Show Sidebar | - | - | `Ctrl+Shift+B` | `prefix+b` |
+| Navigate Sidebar | - | - | - | `prefix+w` |
+| Focus Pane Left | `⌥⌘←` | `Ctrl+Alt+Left` | `Ctrl+Alt+Left` | `prefix+h` |
+| Focus Pane Right | `⌥⌘→` | `Ctrl+Alt+Right` | `Ctrl+Alt+Right` | `prefix+l` |
+| Focus Pane Up | `⌥⌘↑` | `Ctrl+Alt+Up` | `Ctrl+Alt+Up` | `prefix+k` |
+| Focus Pane Down | `⌥⌘↓` | `Ctrl+Alt+Down` | `Ctrl+Alt+Down` | `prefix+j` |
 | Next Pane | `⌘]` | `Ctrl+Shift+]` | `Ctrl+Shift+]` | - |
 | Previous Pane | `⌘[` | `Ctrl+Shift+[` | `Ctrl+Shift+[` | - |
-| Next Agent | - | `Alt+Shift+Down` | `Alt+Shift+Down` | - |
-| Previous Agent | - | `Alt+Shift+Up` | `Alt+Shift+Up` | - |
+| Last Focused Pane | - | - | - | `prefix+prefix` |
+| Next Agent | - | `Alt+Shift+Down` | `Alt+Shift+Down` | `prefix+a` |
+| Previous Agent | - | `Alt+Shift+Up` | `Alt+Shift+Up` | `prefix+shift+a` |
 | Resize Pane Left | `⌃⌘←` | `Ctrl+Alt+Shift+Left` | `Ctrl+Super+Left`, `Ctrl+Alt+Shift+Left` | - |
 | Resize Pane Right | `⌃⌘→` | `Ctrl+Alt+Shift+Right` | `Ctrl+Super+Right`, `Ctrl+Alt+Shift+Right` | - |
 | Resize Pane Up | `⌃⌘↑` | `Ctrl+Alt+Shift+Up` | `Ctrl+Super+Up`, `Ctrl+Alt+Shift+Up` | - |
 | Resize Pane Down | `⌃⌘↓` | `Ctrl+Alt+Shift+Down` | `Ctrl+Super+Down`, `Ctrl+Alt+Shift+Down` | - |
 | Equalize Panes | `⌃⌘=` | `Ctrl+Alt+Shift+=` | `Ctrl+Alt+Shift+=` | - |
-| Zoom Pane | `⇧⌘↩` | `Ctrl+Shift+Enter` | `Ctrl+Shift+Enter` | - |
+| Zoom Pane | `⇧⌘↩` | `Ctrl+Shift+Enter` | `Ctrl+Shift+Enter` | `prefix+z` |
 | Show Pane in All Tabs | `⌥⌘P` | `Ctrl+Alt+Shift+P` | `Ctrl+Alt+Shift+P` | - |
 | Broadcast Input | `⇧⌘I` | `Ctrl+Shift+I` | `Ctrl+Shift+I` | - |
 | Copy | `⌘C` | `Ctrl+Shift+C` | `Ctrl+Shift+C` | - |
@@ -238,6 +255,7 @@ key. On the other platforms, add key sequences in the config file.
 | Next Prompt | `⇧⌘↓` | `Ctrl+Shift+X` | `Ctrl+Shift+X` | - |
 | Select Output of Last Command | `⇧⌘A` | - | - | - |
 | Clear Scrollback | `⌘K` | `Ctrl+Shift+K` | `Ctrl+Shift+K` | - |
+| Send Prefix Key | - | - | - | `prefix+f` |
 | Make Text Bigger | `⌘+`, `⌘=`, `⇧⌘=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` | - |
 | Make Text Smaller | `⌘-` | `Ctrl+-` | `Ctrl+-` | - |
 | Make Text Normal Size | `⌘0` | `Ctrl+0` | `Ctrl+0` | - |
@@ -572,11 +590,12 @@ Scripts get the same list with `kukka activity` (see [scripting.md](scripting.md
 ## Agents
 
 kukka keeps a list of the panes where an agent program runs, the agent panes. **Next Agent**
-(Alt+Shift+Down on Linux and Windows) and **Previous Agent** (Alt+Shift+Up) go to the next
-or previous agent pane, also in another window. They are in the command palette, in the
-Window menu on macOS and in the Window menu of the menu bar on Linux. macOS has no default
-shortcut for them: give them one in the keyboard shortcut settings, or bind `next_agent`
-and `previous_agent` in `[keybindings]`.
+(Ctrl+F, then A; also Alt+Shift+Down on Linux and Windows) and **Previous Agent** (Ctrl+F,
+then Shift+A; also Alt+Shift+Up) go to the next or previous agent pane, also in another
+window. They are in the command palette, in the Window menu on macOS and in the Window menu
+of the menu bar on Linux. macOS has only the key sequences: give the actions a shortcut in
+the keyboard shortcut settings, or bind `next_agent` and `previous_agent` in
+`[keybindings]`.
 
 On Linux and Windows, programs in the terminal do not get Alt+Shift+Down and Alt+Shift+Up,
 also when no agent pane is open. To give the keys back to the programs, remove the two
@@ -839,9 +858,9 @@ cursor where you type, and vim keys move it over the screen and the history: `h`
 bottom, Ctrl-U and Ctrl-D by half a page, `[` and `]` between prompts, `/` to find and `n`
 `N` for the matches. `v` selects text, `V` lines and Ctrl-V a block; `y` or Enter copies
 and leaves copy mode, Escape or `q` leaves without copying. In copy mode these keys come
-before a key sequence: when the prefix is `ctrl+f`, Ctrl-F still goes down one page. So
-when the prefix is a copy mode key (`ctrl+f`, `ctrl+b`), leave copy mode first to start a
-key sequence. In navigation mode the prefix starts its key sequence also when the pane is
+before a key sequence: with the default prefix `ctrl+f`, Ctrl-F still goes down one page.
+So when the prefix is a copy mode key (`ctrl+f`, `ctrl+b`), leave copy mode first to start
+a key sequence. In navigation mode the prefix starts its key sequence also when the pane is
 in copy mode.
 
 ## Timestamps
@@ -912,8 +931,9 @@ The sidebar makes the panes of the window narrower, so the programs in them get 
 resize when the second space opens and when the last but one space closes.
 
 On macOS and Windows, kukka does not show spaces yet: each window has one space, the
-command palette and the keyboard shortcut settings do not list the space actions, and
-the scripts below tell "not available".
+command palette and the keyboard shortcut settings do not list the space actions, the key
+sequences of the space actions (for example Ctrl+F, then 1) do nothing, and the scripts
+below tell "not available".
 
 The Linux shortcuts of the table above (`Ctrl+Shift+S`, `Alt+Down`, `Alt+Up`, `Ctrl+1`
 through `Ctrl+9` and `Ctrl+Shift+B`) go to kukka, not to the program in the pane. To give
@@ -987,8 +1007,9 @@ pane of another window shows only at Enter. Last Focused Pane does not go to the
 that the mode only passed. A tab or a split that the selection passed keeps the pane that
 it showed last.
 
-Navigate Sidebar has no default shortcut: give it one in the keyboard shortcut settings
-(Spaces section), or bind `navigate_sidebar` in `[keybindings]`. It is also in the View
+The default shortcut of Navigate Sidebar is the key sequence Ctrl+F, then W
+(`prefix+w`). Change it in the keyboard shortcut settings (Spaces section), or bind
+`navigate_sidebar` in `[keybindings]`. It is also in the View
 menu of the menu bar and in the command palette. A screen reader reads each selected row.
 
 ## Last focused pane
@@ -998,8 +1019,9 @@ also in the hotkey window. Use it again to come back: it changes between two pan
 the pane that had the focus before is closed, it goes to the pane before that one. A click
 that brings a window to the front records only the pane that you click. It is in the
 command palette, in the Window menu on macOS and in the Window menu of the menu bar on
-Linux. It has no default shortcut: give it one in the keyboard shortcut settings, or bind
-`focus_last_pane` in `[keybindings]`. The import from Windows Terminal gives it the
+Linux. Its default shortcut is the prefix key two times: Ctrl+F, Ctrl+F (`prefix+prefix`).
+Change it in the keyboard shortcut settings, or bind `focus_last_pane` in `[keybindings]`.
+The import from Windows Terminal gives it the
 shortcut of `moveFocus` with the direction `previous`.
 
 ## Moving and zooming panes
