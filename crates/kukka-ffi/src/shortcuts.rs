@@ -547,7 +547,12 @@ mod tests {
                 "reset_font_size"
             ]
         );
-        let every: Vec<String> = Action::all().into_iter().map(Action::id).collect();
+        // No space action: this app does not show spaces.
+        let every = Action::all().into_iter();
+        let every: Vec<String> = every
+            .filter(|action| !action.needs_spaces())
+            .map(Action::id)
+            .collect();
         assert_eq!(all, every);
     }
 }

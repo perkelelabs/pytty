@@ -772,11 +772,11 @@ shows the tabs of one space at a time, and the other spaces keep their tabs and 
 programs. A space has the name that you give it. Without one, its name is the name of the
 git repository of its first tab, or the name of the directory.
 
-kukka does not show spaces yet: each window has one space. The space actions are in the
-command palette, in the Window menu of the menu bar on Linux and in the keyboard shortcut
-settings. They are dimmed and tell "Not available yet". The Linux shortcuts of the table
-above (`Ctrl+Shift+S`, `Alt+Down`, `Alt+Up`, and `Ctrl+1` through `Ctrl+9`) do nothing
-until then: the program in the pane gets these keys.
+kukka does not show spaces yet: each window has one space. The command palette and the
+keyboard shortcut settings do not list the space actions. On Linux, the Window menu of
+the menu bar shows them dimmed. The Linux shortcuts of the table above (`Ctrl+Shift+S`,
+`Alt+Down`, `Alt+Up`, and `Ctrl+1` through `Ctrl+9`) do nothing until then: the program
+in the pane gets these keys.
 
 When a version of kukka shows spaces, the actions do this:
 

@@ -59,7 +59,7 @@ Rules:
 | `windows()` | Open window ids. |
 | `snapshot(window) -> WindowSnapshot` | The window as plain data (below): the tabs that it shows, which are the tabs of its active space. |
 | `spaces(window) -> WindowSpaces` | All spaces of the window with their tabs as plain data (below), also the tabs that the window does not show. The palette, the activity list and scripting read it. Each window has one space until `new_space` makes a second one (ADR 0030). |
-| `set_shows_spaces(shows)`, `shows_spaces() -> bool` | The frontend shows the spaces of a window: it has a control that selects a space. Call it one time at start, before a restore. Without it, each window has one space, because the tabs of a space that is not on screen would have no tab button: the space actions are not available (`Unavailable::NoSpaces`), `lookup_key` finds no shortcut of a space action (the key goes to the program), and a restore puts all tabs of a window into one space. The C ABI has `kukka_app_set_shows_spaces`. No frontend calls it yet. |
+| `set_shows_spaces(shows)`, `shows_spaces() -> bool` | The frontend shows the spaces of a window: it has a control that selects a space. Call it one time at start, before a restore. Without it, each window has one space, because the tabs of a space that is not on screen would have no tab button: the space actions are not available (`Unavailable::NoSpaces`), `lookup_key` finds no shortcut of a space action (the key goes to the program), `palette_items`, `shortcuts` and `search_shortcuts` do not list the space actions, and a restore puts all tabs of a window into one space. The C ABI has `kukka_app_set_shows_spaces`. No frontend calls it yet. |
 | `new_space(pane, &SpawnOptions, name) -> Result<Option<OpenedTab { space, tab, pane }>>` | The `new_space` action with a result: a new space after the other spaces of the window of `pane`, on screen. Its one tab is the tab that `new_tab` makes (profile, `window.new_tab_split`), in the directory of `pane` when the options have none. From a pane of tmux it is a tab of kukka. `name` is the name of the user; `None` or an empty name follows the directory. `None` when the frontend does not show spaces, in the hotkey window, and when `pane` is gone. |
 | `new_tab(pane, space: Option<SpaceId>, &SpawnOptions) -> Result<Option<OpenedTab>>` | A new tab at the end of `space` (default: the space of `pane`), in the directory of `pane` when the options have none. The tab becomes the active tab of its space, and the window shows the same space as before. `None` when `pane` or `space` is gone, and when `pane` shows tmux and no `space` is given (tmux makes the tab later). With a `space`, the tab is always a tab of kukka. |
 | `rename_space(space, name: Option<String>) -> bool` | Set the name of a space. `None` or an empty name follows the directory again. The answer to `AppUi::RenameSpace`. |
@@ -187,7 +187,7 @@ gives the size the frontend gave. New panes start with an estimate (the source p
 | Call | Does |
 |---|---|
 | `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too), on key repeats only when the action repeats ([Held shortcuts](#held-shortcuts)); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt). A key press or repeat that sends bytes to the program scrolls to the bottom and clears the selection. A modifier key alone and a key release do not clear the selection. Also typed into the rest of the pane's [broadcast group](#broadcast-input). In [copy mode](#copy-mode) keys move its cursor instead. |
-| `lookup_key(&KeyEvent) -> Option<Action>` | Just the lookup of a shortcut of one chord. A shortcut of a space action is not found while the frontend does not show spaces (`set_shows_spaces`), so `key` sends the key to the program and `key_is_bound` is false. The shortcut stays in the lists of `actions` and the shortcut editors. In the hotkey window, which has one space, `key` and `key_held` also do not use a shortcut of a space action, and the program gets the key. `lookup_key` and `key_is_bound` get no pane and do not know this: after `key_is_bound`, give the key to `key` and use what it returns. |
+| `lookup_key(&KeyEvent) -> Option<Action>` | Just the lookup of a shortcut of one chord. A shortcut of a space action is not found while the frontend does not show spaces (`set_shows_spaces`), so `key` sends the key to the program and `key_is_bound` is false. The action stays in the list of `actions` (for a menu), but not in `shortcuts`. In the hotkey window, which has one space, `key` and `key_held` also do not use a shortcut of a space action, and the program gets the key. `lookup_key` and `key_is_bound` get no pane and do not know this: after `key_is_bound`, give the key to `key` and use what it returns. |
 | `key_is_bound(&KeyEvent) -> bool` | Whether a key press goes to `key` before the input method: it has a shortcut, it starts a [key sequence](#key-sequences), a key sequence waits for it, or it repeats the held second key of a sequence. |
 | `prefix_pending() -> bool` / `pending_sequence_label() -> Option<String>` / `end_key_sequence()` | A [key sequence](#key-sequences) waits for its second key; the label of its first key (`Ctrl+F`, `⌃F`) for the indicator; end the wait with no action (call it before text goes to a pane past `key`, such as an input method commit that goes to `Session::key`). |
 | `key_held(pane, &KeyEvent) -> bool` | For a frontend whose menus run shortcuts (macOS), asked before the menu sees a key repeat: `true` when the key is bound to an action that acts once per press. The core did what holding means and the event must go nowhere else ([Held shortcuts](#held-shortcuts)). `key` checks this itself. |
@@ -346,7 +346,10 @@ why (`OnePane`, `OneTab`, `NoSelection`, `PinnedPane` for `toggle_zoom` on a pin
 `TmuxPane` for `pin_pane` on a tmux pane...); its `to_string()` is a short English reason,
 for example "Needs two or more panes". The space actions give `NoSpaces` ("Not available
 yet") while the frontend does not show spaces, and `HotkeyWindow` in the hotkey window,
-which has one space.
+which has one space. While the frontend does not show spaces, the command palette and the
+lists of the shortcut editors (`shortcuts`, `search_shortcuts`) leave the space actions
+out, so that a user cannot give a shortcut to an action that cannot run. `actions` and
+`MENU_BAR` keep them, and `perform` returns `false`.
 
 | Id | Title | What happens |
 |---|---|---|
@@ -578,7 +581,9 @@ The tab rows are the tabs of all spaces of all windows, also the tabs that a win
 show; `run_palette_item` shows the space of the tab. The position is `Tab 3`, then the name
 of the space when the window has two or more spaces (`Tab 3 of kukka`, with the number of
 the tab in its space), then ` in window 2` when two or more windows are open.
-The palette also lists the actions that cannot run now, so that users see that they exist:
+The palette leaves out the space actions while the frontend does not show spaces
+(`set_shows_spaces`). It also lists the actions that cannot run now, so that users see
+that they exist:
 `enabled` is false, the subtitle adds the reason (`Pane · Needs two or more panes`, from
 `ActionInfo::unavailable`), and `run_palette_item` does nothing for them (`Ok(false)`).
 Frontends draw these rows dimmed, let the selection move onto them, and keep the palette

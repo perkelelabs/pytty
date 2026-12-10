@@ -994,7 +994,7 @@ impl Settings {
             return (Vec::new(), Vec::new());
         };
         let query = window_text(self.filter.get());
-        let infos = settings_model::search_shortcuts(app.ws().config(), &query);
+        let infos = app.ws().search_shortcuts(&query);
         let page = (
             settings_model::shortcut_rows(&infos),
             settings_model::shortcut_titles(&infos),
@@ -1851,7 +1851,7 @@ impl Settings {
             return false;
         };
         let query = window_text(self.filter.get());
-        let now = settings_model::search_shortcuts(app.ws().config(), &query);
+        let now = app.ws().search_shortcuts(&query);
         let shown = self.shortcut_infos.borrow();
         now.iter()
             .map(|i| &i.chords)

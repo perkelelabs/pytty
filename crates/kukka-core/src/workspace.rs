@@ -963,15 +963,22 @@ impl Workspace {
     }
 
     /// Every action with its shortcuts in effect and its platform defaults, for a shortcut
-    /// editor.
+    /// editor. The space actions are not in the list while the frontend does not show
+    /// spaces ([`Workspace::set_shows_spaces`]): their shortcuts would do nothing.
     pub fn shortcuts(&self) -> Vec<ShortcutInfo> {
-        self.config.shortcuts(self.platform)
+        self.without_hidden(self.config.shortcuts(self.platform))
     }
 
     /// The actions that the search of a Keyboard Shortcuts page finds for `query`, best
-    /// first ([`Config::search_shortcuts`]).
+    /// first ([`Config::search_shortcuts`]), without the actions that
+    /// [`Workspace::shortcuts`] leaves out.
     pub fn search_shortcuts(&self, query: &str) -> Vec<ShortcutInfo> {
-        self.config.search_shortcuts(self.platform, query)
+        self.without_hidden(self.config.search_shortcuts(self.platform, query))
+    }
+
+    fn without_hidden(&self, mut shortcuts: Vec<ShortcutInfo>) -> Vec<ShortcutInfo> {
+        shortcuts.retain(|info| self.shows_spaces || !info.action.needs_spaces());
+        shortcuts
     }
 
     /// The action that has `chord` now, if any: a shortcut editor shows it as a conflict.

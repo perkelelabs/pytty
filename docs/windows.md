@@ -388,7 +388,7 @@ that matched are not bold: the title of a card is a static label with one font. 
 search finds no shortcuts: the Keyboard Shortcuts page has its own search field (below).
 
 The Keyboard Shortcuts page (`settings_model::shortcut_rows`) has a search field at the top
-("Find a shortcut") and a card for each action that `settings_model::search_shortcuts`
+("Find a shortcut") and a card for each action that `Workspace::search_shortcuts`
 (`Config::search_shortcuts`) finds, in its order: the words in the title, then in the title or
 the id ("font size" finds the three font size actions), the same order as on Linux and macOS;
 an empty field lists every action, and Escape empties the field. Each key press builds the

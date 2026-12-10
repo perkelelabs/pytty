@@ -357,6 +357,27 @@ mod tests {
         ws.action_info(action, pane).unavailable
     }
 
+    /// The number of space actions in the command palette, in the list of a shortcut
+    /// editor, and in its search with no text and with the text "space".
+    fn listed_space_actions(ws: &Workspace) -> [usize; 4] {
+        let ids: Vec<String> = space_actions().into_iter().map(Action::id).collect();
+        let palette = ws.palette_items("").into_iter();
+        let palette = palette.filter(|item| {
+            let id = item.id.strip_prefix("action:");
+            id.is_some_and(|id| ids.iter().any(|space| space == id))
+        });
+        let count = |all: Vec<crate::ShortcutInfo>| {
+            let all = all.into_iter();
+            all.filter(|info| info.action.needs_spaces()).count()
+        };
+        [
+            palette.count(),
+            count(ws.shortcuts()),
+            count(ws.search_shortcuts("")),
+            count(ws.search_shortcuts("space")),
+        ]
+    }
+
     fn workspace() -> Workspace {
         workspace_with(10)
     }
@@ -417,6 +438,9 @@ mod tests {
             assert!(!ws.perform(action, a).unwrap(), "{action}");
         }
         assert_eq!(Unavailable::NoSpaces.to_string(), "Not available yet");
+        // The lists for the user do not have the actions: the palette and the shortcut
+        // editors.
+        assert_eq!(listed_space_actions(&ws), [0, 0, 0, 0]);
         let spawn = SpawnOptions::default();
         assert_eq!(ws.new_space(a, &spawn, None).unwrap(), None);
         // No second space, no question for a name, and `close_space` closed nothing.
@@ -425,6 +449,7 @@ mod tests {
 
         // The frontend shows spaces: the actions that need one space are available.
         ws.set_shows_spaces(true);
+        assert_eq!(listed_space_actions(&ws), [25, 25, 25, 25]);
         assert_eq!(unavailable(&ws, Action::NewSpace, a), None);
         assert_eq!(unavailable(&ws, Action::RenameSpace, a), None);
         assert_eq!(unavailable(&ws, Action::CloseSpace, a), None);

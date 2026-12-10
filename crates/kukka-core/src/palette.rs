@@ -168,6 +168,7 @@ impl Workspace {
             for info in self.actions(target) {
                 if info.action == Action::QuitAndEndPrograms && !self.keeps_programs()
                     || info.action == Action::RelaunchToUpdate && !self.update_waits()
+                    || info.action.needs_spaces() && !self.shows_spaces()
                 {
                     continue;
                 }

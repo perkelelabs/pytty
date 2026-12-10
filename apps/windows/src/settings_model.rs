@@ -1196,13 +1196,6 @@ pub fn result_name(row: &ConfigOption) -> String {
     format!("{}: {}", value_text(&row.value), row.title)
 }
 
-/// The actions of the Keyboard Shortcuts page for the text of its search field, in the order
-/// of `Config::search_shortcuts` (every action for an empty field). The page and the tests
-/// take this one way to the core.
-pub fn search_shortcuts(config: &Config, query: &str) -> Vec<ShortcutInfo> {
-    config.search_shortcuts(Platform::Windows, query)
-}
-
 fn format_float(f: f64) -> String {
     let text = format!("{f}");
     if text.contains('.') || text.contains('e') {
@@ -2134,7 +2127,7 @@ mod tests {
     fn the_shortcut_search_keeps_the_order_of_the_core() {
         let config = Config::default();
         let ids = |query: &str| -> Vec<String> {
-            shortcut_rows(&search_shortcuts(&config, query))
+            shortcut_rows(&config.search_shortcuts(Platform::Windows, query))
                 .into_iter()
                 .map(|row| row.key.replace(SHORTCUT_ROW, ""))
                 .collect()
