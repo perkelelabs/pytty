@@ -552,20 +552,52 @@ pub fn pane_bar_context(pane: PaneId) -> (gio::Menu, gio::SimpleActionGroup) {
     (menu(&[s1, s2]), actions)
 }
 
-pub fn tab_context() -> gio::Menu {
+/// The context menu of a tab. `move_to_space` is the submenu "Move to Space", which the
+/// window fills when the menu opens ([`fill_move_to_space`]).
+pub fn tab_context(move_to_space: &gio::Menu) -> gio::Menu {
     use Entry::*;
+    let moves = section(
+        &[
+            Core("move_tab:-1"),
+            Core("move_tab:1"),
+            Ui("Move to New _Window", "win.tab-move-new"),
+        ],
+        "win.tab-do",
+    );
+    moves.insert_submenu(2, Some("Move to _Space"), move_to_space);
     menu(&[
         section(&[Ui("_Rename Tab…", "win.tab-rename")], "win.tab-do"),
-        section(
-            &[
-                Core("move_tab:-1"),
-                Core("move_tab:1"),
-                Ui("Move to New _Window", "win.tab-move-new"),
-            ],
-            "win.tab-do",
-        ),
+        moves,
         section(&[Core("close_tab"), Core("undo_close")], "win.tab-do"),
     ])
+}
+
+/// The window action of an item of "Move to Space": its target is the id of the space.
+pub const TAB_TO_SPACE: &str = "tab-to-space";
+/// A window action that is never enabled: the item that gives the reason why the tab
+/// cannot move.
+pub const NOT_AVAILABLE: &str = "not-available";
+
+/// Fills the submenu "Move to Space" of the tab context menu: an item for each space in
+/// `spaces` (the label and the id), or, when `reason` says why the tab cannot move, one
+/// dimmed item with the reason.
+pub fn fill_move_to_space(menu: &gio::Menu, spaces: &[(String, u64)], reason: Option<&str>) {
+    menu.remove_all();
+    if let Some(reason) = reason {
+        menu.append(
+            Some(&menu_label(reason)),
+            Some(&format!("win.{NOT_AVAILABLE}")),
+        );
+        return;
+    }
+    for (label, space) in spaces {
+        let item = gio::MenuItem::new(Some(&menu_label(label)), None);
+        item.set_action_and_target_value(
+            Some(&format!("win.{TAB_TO_SPACE}")),
+            Some(&space.to_variant()),
+        );
+        menu.append_item(&item);
+    }
 }
 
 #[cfg(test)]

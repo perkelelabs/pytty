@@ -1,0 +1,6 @@
+# Second launch: the spaces come back in the order of the first launch, with the tabs
+# that moved.
+expect-windows 1
+sidebar restored 1 beta|[2 gamma]|3 alpha
+views restored-views 2|3|1 tabs, same as the core
+shot restored

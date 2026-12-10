@@ -23,6 +23,7 @@ use kukka_core::{
     Workspace, WorkspaceEvent,
 };
 
+use super::sidebar::SpaceDrop;
 use super::terminal::TerminalWidget;
 use super::window::KukkaWindow;
 use super::{debug, file_manager, gnome_extension, hotkey, preferences, quick, relaunch};
@@ -69,6 +70,9 @@ mod imp {
         pub recommend_extension: Cell<bool>,
         /// The reminder to log out after an update of the GNOME Shell extension shows.
         pub reminder: Cell<bool>,
+        /// A tab that the user dropped on a space row, until its page lands
+        /// (`KukkaApplication::space_drop`).
+        pub space_drop: RefCell<Option<SpaceDrop>>,
     }
 
     impl Default for KukkaApplication {
@@ -91,6 +95,7 @@ mod imp {
                 closing: RefCell::default(),
                 recommend_extension: Cell::default(),
                 reminder: Cell::default(),
+                space_drop: RefCell::default(),
             }
         }
     }
@@ -620,6 +625,29 @@ impl KukkaApplication {
 
     pub fn window(&self, id: WindowId) -> Option<KukkaWindow> {
         self.imp().windows.borrow().get(&id)?.upgrade()
+    }
+
+    /// The tab that the user dropped on a space row (`sidebar.rs`). It is on the app and not
+    /// on a window: libadwaita then asks the tab view where the drag started for a view
+    /// (`create-window`), and that view can be in another window than the row. The page
+    /// lands in that view (`page-attached`), which takes the drop
+    /// ([`KukkaApplication::take_space_drop`]). A new drag forgets a drop that did not land.
+    pub fn space_drop(&self) -> Option<SpaceDrop> {
+        self.imp().space_drop.borrow().clone()
+    }
+
+    pub fn set_space_drop(&self, drop: Option<SpaceDrop>) {
+        self.imp().space_drop.replace(drop);
+    }
+
+    /// The drop of `page`, when it is the page that landed.
+    pub fn take_space_drop(&self, page: &adw::TabPage) -> Option<SpaceDrop> {
+        let mut drop = self.imp().space_drop.borrow_mut();
+        if drop.as_ref().is_some_and(|d| d.page == *page) {
+            drop.take()
+        } else {
+            None
+        }
     }
 
     /// The user or the desktop asks to close window `id` (close button, Alt+F4, "Quit" in

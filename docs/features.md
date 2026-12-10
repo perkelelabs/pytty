@@ -113,6 +113,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   (ADR 0030). A space has a name that the user gives, or the name of its git repository or
   directory. On Linux a sidebar at the left edge of the window shows the spaces, with the
   status of each space, when the window has two or more spaces (or after Show Sidebar).
+  A drag of a row or Move Up and Move Down change the order of the spaces. A tab moves to
+  another space with "Move to Space" in its context menu or with a drop on a row.
   Below the spaces, the sidebar shows the agents list: one row for each agent pane, with
   its state, its place and the name of its program; a click goes to the pane. Navigation
   mode (`navigate_sidebar`) selects a space or an agent pane of the sidebar with the

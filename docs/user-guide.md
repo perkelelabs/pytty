@@ -887,9 +887,13 @@ git repository of its first tab, or the name of the directory.
 On Linux, a window with two or more spaces shows a sidebar at its left edge. Each row
 of the sidebar is a space: an icon when a program in the space reports a status (working,
 done, failed, waiting for you, idle), the number of the space (1 to 9) and its name. A
-moon is the icon of idle: a program waits for work. Click a row to show its space. Right-click a row for Rename Space… and Close Space. The New
-Space button is next to the New Tab button at the top of the window. New Space is also
-in the main menu and in the Window menu of the menu bar, with the other space actions.
+moon is the icon of idle: a program waits for work. Click a row to show its space.
+Right-click a row for Rename Space…, Move Up, Move Down and Close Space. Drag a row to
+change the order of the spaces. To move a tab to another space, right-click the tab and
+select the space in "Move to Space", or drag the tab onto the row of the space. A tab
+that you drop beside the rows goes back to its place. The New Space button is next to the
+New Tab button at the top of the window. New Space is also in the main menu and in the
+Window menu of the menu bar, with the other space actions.
 The Keyboard Shortcuts page of the settings has a Spaces section.
 
 Below the spaces, the sidebar shows the agents list (see [Agents](#agents)).
@@ -922,6 +926,7 @@ The actions do this:
 - **Rename Space** asks for a name. An empty name follows the directory again.
 - **Move Tab to Space 1** through **Move Tab to Space 9** move the tab to another space
   of the window. The window keeps the space that it shows. A tab of tmux does not move.
+  The order of the spaces and the tabs that moved come back after a restart.
 - **Close Space** closes all tabs of the space. When programs still run in them, kukka
   asks first. Undo Close brings the space back with its name, its position and its tabs.
   When all tabs of a tmux session (`tmux -CC`) are in the space, kukka detaches from

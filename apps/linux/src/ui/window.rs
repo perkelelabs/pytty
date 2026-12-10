@@ -26,7 +26,7 @@ use super::notice_rows::{NoticeRows, RowActions};
 use super::pane::PaneView;
 use super::pane_status::{self, StatusMark};
 use super::pinned::PinnedSplit;
-use super::sidebar::Sidebar;
+use super::sidebar::{Sidebar, SpaceDrop};
 use super::split::{GAP, allocation};
 use super::swipe_overlay::{PaneVisual, SwipeOverlay, TabVisual};
 use super::tab::TabContent;
@@ -83,6 +83,9 @@ mod imp {
         pub core_closed: Cell<bool>,
         /// Page whose tab context menu is open; `None` means the selected page.
         pub menu_page: RefCell<Option<adw::TabPage>>,
+        /// The submenu "Move to Space" of the tab context menu of all tab views. It gets
+        /// its items when the menu opens (`fill_move_to_space`).
+        pub move_to_space: OnceCell<gio::Menu>,
         /// The size of the session when the window was made, for the log at the map.
         pub saved_size: Cell<Option<(f64, f64)>>,
         /// GPU-composited overlay sliding current and neighbor tabs 1:1 with finger swipes.
@@ -531,12 +534,24 @@ impl KukkaWindow {
         let view = adw::TabView::new();
         // Tab shortcuts are the core's (next_tab, select_tab:N, move_tab...).
         view.set_shortcuts(adw::TabViewShortcuts::empty());
-        view.set_menu_model(Some(&menus::tab_context()));
+        view.set_menu_model(Some(&self.tab_menu()));
         self.connect_view(&view);
         if let Some(stack) = self.imp().view_stack.get() {
             stack.add_child(&view);
         }
         view
+    }
+
+    /// The context menu of a tab, with the shortcuts of the config.
+    fn tab_menu(&self) -> gio::Menu {
+        menus::tab_context(self.imp().move_to_space.get_or_init(gio::Menu::new))
+    }
+
+    /// The tab view of `space`.
+    pub fn view_of_space(&self, space: SpaceId) -> Option<adw::TabView> {
+        let views = self.imp().views.borrow();
+        let view = views.iter().find(|v| v.space == Some(space));
+        view.map(|v| v.view.clone())
     }
 
     /// The tab view of each space of `all`, in its order: the view that the space has, the
@@ -914,6 +929,101 @@ impl KukkaWindow {
             .collect()
     }
 
+    /// The point of `widget` at the fractions `fx`, `fy` of its size, in the coordinates of
+    /// the surface of this window (debug scripts that move the pointer with xdotool).
+    pub fn debug_surface_point(
+        &self,
+        widget: &gtk::Widget,
+        fx: f32,
+        fy: f32,
+    ) -> Option<(f64, f64)> {
+        let bounds = widget.compute_bounds(self)?;
+        let (sx, sy) = self.native()?.surface_transform();
+        let x = f64::from(bounds.x() + bounds.width() * fx) + sx;
+        let y = f64::from(bounds.y() + bounds.height() * fy) + sy;
+        Some((x, y))
+    }
+
+    /// The tab `number` (from 1) of the tab bar as it shows, from left to right (debug
+    /// scripts).
+    pub fn debug_tab_widget(&self, number: usize) -> Option<gtk::Widget> {
+        fn tabs(widget: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
+            let mut child = widget.first_child();
+            while let Some(widget) = child {
+                if widget.type_().name() == "AdwTab" && widget.is_mapped() {
+                    out.push(widget.clone());
+                }
+                tabs(&widget, out);
+                child = widget.next_sibling();
+            }
+        }
+        let mut all = Vec::new();
+        tabs(self.top_row().tab_bar.upcast_ref(), &mut all);
+        let x = |w: &gtk::Widget| w.compute_bounds(self).map_or(0.0, |b| b.x());
+        all.sort_by(|a, b| x(a).total_cmp(&x(b)));
+        all.into_iter().nth(number.checked_sub(1)?)
+    }
+
+    /// Prepares the tab context menu for tab `number` (from 1) of the space on screen, as a
+    /// right click on it does, and with `item` runs the item of "Move to Space" with this
+    /// label (debug scripts). `false` when there is no such tab or enabled item.
+    pub fn debug_tab_menu(&self, number: usize, item: Option<&str>) -> bool {
+        let Some(page) = number
+            .checked_sub(1)
+            .and_then(|i| self.pages().into_iter().nth(i))
+        else {
+            return false;
+        };
+        self.fill_move_to_space(&page);
+        self.imp().menu_page.replace(Some(page));
+        let done = match item {
+            Some(label) => {
+                let menu = self.imp().move_to_space.get_or_init(gio::Menu::new);
+                super::sidebar::activate_item(self, menu.upcast_ref(), label)
+            }
+            None => true,
+        };
+        self.imp().menu_page.replace(None);
+        done
+    }
+
+    /// The items of "Move to Space" of the tab context menu, as the last open filled them:
+    /// a dimmed item in brackets (debug scripts).
+    pub fn debug_move_to_space_items(&self) -> Vec<String> {
+        let menu = self.imp().move_to_space.get_or_init(gio::Menu::new);
+        super::sidebar::item_labels(self, menu.upcast_ref())
+    }
+
+    /// The tabs of each space as the tab views show them, `|` between the spaces, and
+    /// `same as the core` when the core has the same tabs in the same order (debug scripts).
+    pub fn debug_views(&self) -> String {
+        let Some(all) = self.id().and_then(|id| with_ws(|ws| ws.spaces(id))) else {
+            return "no window".to_owned();
+        };
+        let views = self.imp().views.borrow();
+        let shown: Vec<Vec<Option<TabId>>> = all
+            .spaces
+            .iter()
+            .map(|space| {
+                let view = views.iter().find(|v| v.space == Some(space.id));
+                view.map(|v| pages_of(&v.view).iter().map(tab_of).collect())
+                    .unwrap_or_default()
+            })
+            .collect();
+        let core: Vec<Vec<Option<TabId>>> = all
+            .spaces
+            .iter()
+            .map(|space| space.tabs.iter().map(|t| Some(t.id)).collect())
+            .collect();
+        let counts: Vec<String> = shown.iter().map(|tabs| tabs.len().to_string()).collect();
+        let order = if shown == core && views.len() == all.spaces.len() {
+            "same as the core"
+        } else {
+            "not as the core"
+        };
+        format!("{} tabs, {order}", counts.join("|"))
+    }
+
     /// The tab overview (debug scripts).
     pub fn debug_overview(&self) -> adw::TabOverview {
         self.imp().overview.get().expect("built").clone()
@@ -1005,7 +1115,7 @@ impl KukkaWindow {
         self.update_menus();
         self.apply_menu_bar();
         for view in self.views() {
-            view.set_menu_model(Some(&menus::tab_context()));
+            view.set_menu_model(Some(&self.tab_menu()));
         }
         self.terminals()
             .iter()
@@ -1363,8 +1473,11 @@ impl KukkaWindow {
             self,
             #[upgrade_or]
             None,
-            move |_| {
+            move |view| {
                 let app = win.application().and_downcast::<KukkaApplication>()?;
+                if let Some(drop) = app.space_drop() {
+                    return Some(drop_view(&app, view, drop));
+                }
                 let target = KukkaWindow::new_pending(&app);
                 target.present_for_tab();
                 Some(target.tab_view())
@@ -1374,6 +1487,9 @@ impl KukkaWindow {
             #[weak(rename_to = win)]
             self,
             move |_, page| {
+                if let Some(page) = page {
+                    win.fill_move_to_space(page);
+                }
                 win.imp().menu_page.replace(page.cloned());
             }
         ));
@@ -1384,6 +1500,10 @@ impl KukkaWindow {
             move |view| {
                 if view.is_transferring_page() {
                     win.set_tab_dragging(true);
+                    // A drop on a space row of an earlier drag that did not land.
+                    if let Some(app) = KukkaApplication::get() {
+                        app.set_space_drop(None);
+                    }
                     // Reconcile selection and any layout updates once the transfer ends,
                     // including a cancelled drag that leaves no core LayoutChanged event.
                     win.imp().sync_deferred.set(true);
@@ -2344,7 +2464,15 @@ impl KukkaWindow {
         let Some(app) = KukkaApplication::get() else {
             return;
         };
+        let drop = app.take_space_drop(page);
         match self.id() {
+            // A drop on a space row: the page is at position 0 of this view, and the sync
+            // at the end of the drag puts it at its place.
+            Some(_) if drop.is_some() => {
+                if let Some(space) = drop.and_then(|d| d.to) {
+                    with_ws(|ws| ws.move_tab_to_space(tab, space));
+                }
+            }
             Some(id) => {
                 with_ws(|ws| ws.move_tab_to(tab, Some(id), position.max(0) as usize));
             }
@@ -2479,6 +2607,71 @@ impl KukkaWindow {
         }
     }
 
+    /// Fills the submenu "Move to Space" of the tab context menu for the tab of `page`: an
+    /// item for each other space of the window, or the reason why the tab cannot move.
+    pub fn fill_move_to_space(&self, page: &adw::TabPage) {
+        let content = page.child().downcast::<TabContent>().ok();
+        let (Some(id), Some(tab), Some(pane)) = (
+            self.id(),
+            content.as_ref().and_then(TabContent::tab),
+            content.as_ref().and_then(TabContent::focused_pane),
+        ) else {
+            return;
+        };
+        let (spaces, reason) = with_ws(|ws| {
+            let all = ws.spaces(id)?;
+            let others: Vec<(String, u64)> = all
+                .spaces
+                .iter()
+                .enumerate()
+                .filter(|(_, space)| space.tabs.iter().all(|t| t.id != tab))
+                .map(|(index, space)| (format!("{} {}", index + 1, space.name), space.id.get()))
+                .collect();
+            // With one space, the reason of Move Tab to Space 2: the window needs a second
+            // space, or cannot have one (the hotkey window).
+            let reason = match others.first() {
+                Some(&(_, space)) => {
+                    ws.move_tab_to_space_unavailable(tab, SpaceId::from_raw(space))
+                }
+                None => ws.action_info(Action::MoveTabToSpace(2), pane).unavailable,
+            };
+            Some((others, reason.map(|r| r.to_string())))
+        })
+        .unwrap_or_default();
+        let menu = self.imp().move_to_space.get_or_init(gio::Menu::new);
+        menus::fill_move_to_space(menu, &spaces, reason.as_deref());
+    }
+
+    /// The tab of the open tab context menu (else of the selected page) goes to the end of
+    /// `space`.
+    fn move_menu_tab_to_space(&self, space: SpaceId) {
+        let page = self.imp().menu_page.borrow().clone();
+        let page = page.or_else(|| self.tab_view().selected_page());
+        if let Some(tab) = page.as_ref().and_then(tab_of)
+            && with_ws(|ws| ws.move_tab_to_space(tab, space))
+            && let Some(app) = KukkaApplication::get()
+        {
+            app.pump();
+        }
+    }
+
+    /// Moves `space` one place up (`delta` -1) or down (1) in the list of the spaces
+    /// (Move Up and Move Down of the context menu of its row).
+    fn move_space(&self, space: SpaceId, delta: isize) {
+        let Some(id) = self.id() else { return };
+        let moved = with_ws(|ws| {
+            let all = ws.spaces(id)?;
+            let index = all.spaces.iter().position(|s| s.id == space)?;
+            let to = index.checked_add_signed(delta)?;
+            Some(ws.move_space_to(space, to))
+        });
+        if moved == Some(true)
+            && let Some(app) = KukkaApplication::get()
+        {
+            app.pump();
+        }
+    }
+
     pub(crate) fn perform(&self, id: &str, pane: Option<PaneId>) {
         if let Some(app) = KukkaApplication::get() {
             app.perform(id, pane.or_else(|| self.focused_pane()));
@@ -2573,6 +2766,31 @@ impl KukkaWindow {
                     }
                 })
                 .build(),
+            Entry::builder("space-move-up")
+                .parameter_type(Some(glib::VariantTy::UINT64))
+                .activate(|win: &Self, _, param| {
+                    if let Some(space) = param.and_then(|p| p.get::<u64>()) {
+                        win.move_space(SpaceId::from_raw(space), -1);
+                    }
+                })
+                .build(),
+            Entry::builder("space-move-down")
+                .parameter_type(Some(glib::VariantTy::UINT64))
+                .activate(|win: &Self, _, param| {
+                    if let Some(space) = param.and_then(|p| p.get::<u64>()) {
+                        win.move_space(SpaceId::from_raw(space), 1);
+                    }
+                })
+                .build(),
+            // The items of "Move to Space" of the tab context menu.
+            Entry::builder(menus::TAB_TO_SPACE)
+                .parameter_type(Some(glib::VariantTy::UINT64))
+                .activate(|win: &Self, _, param| {
+                    if let Some(space) = param.and_then(|p| p.get::<u64>()) {
+                        win.move_menu_tab_to_space(SpaceId::from_raw(space));
+                    }
+                })
+                .build(),
             Entry::builder("space-close")
                 .parameter_type(Some(glib::VariantTy::UINT64))
                 .activate(|win: &Self, _, param| {
@@ -2644,6 +2862,23 @@ impl KukkaWindow {
                 })
                 .build(),
         ]);
+        // The dimmed item of a menu that gives the reason why its action cannot run.
+        let not_available = gio::SimpleAction::new(menus::NOT_AVAILABLE, None);
+        not_available.set_enabled(false);
+        self.add_action(&not_available);
+    }
+
+    /// Enables Move Up and Move Down of the context menu of a space row for the row at
+    /// `index` of `count` rows.
+    pub fn enable_space_moves(&self, index: usize, count: usize) {
+        for (name, enabled) in [
+            ("space-move-up", index > 0),
+            ("space-move-down", index + 1 < count),
+        ] {
+            if let Some(action) = self.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+                action.set_enabled(enabled);
+            }
+        }
     }
 }
 
@@ -2729,6 +2964,26 @@ fn take_pane_views(page: &adw::TabPage, spare: &mut Vec<PaneView>) {
         if let Some(pane_view) = content.take_pane(pane) {
             pane_view.detach();
             spare.push(pane_view);
+        }
+    }
+}
+
+/// The view where the page of `drop` lands, for `create-window` of the tab view `source`
+/// where the drag started: the view of the space of the drop, or `source` again for a drop
+/// that does not move the tab. A view that is not a new window is not in the documentation
+/// of `create-window`: libadwaita only checks that it is a tab view, and attaches the page
+/// at position 0 (`detach_into_new_window` in `adw-tab-box.c`, the same from 1.5 to 1.9).
+/// Check this hook when the libadwaita of the Flatpak runtime changes.
+fn drop_view(app: &KukkaApplication, source: &adw::TabView, drop: SpaceDrop) -> adw::TabView {
+    let target = drop.to.and_then(|space| {
+        let window = with_ws(|ws| ws.window_of_space(space))?;
+        app.window(window)?.view_of_space(space)
+    });
+    match target {
+        Some(view) => view,
+        None => {
+            app.set_space_drop(Some(SpaceDrop { to: None, ..drop }));
+            source.clone()
         }
     }
 }

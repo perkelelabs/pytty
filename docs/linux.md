@@ -29,7 +29,7 @@ config; GTK mirrors it:
 | `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal toggle |
 | `src/ui/window.rs` | `KukkaWindow`: one `AdwTabView` for each space (in a `GtkStack`) and the `AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
 | `src/ui/top_row.rs` | `TopRow`: the row at the top of a window: window controls, buttons, and the title or the `AdwTabBar` |
-| `src/ui/sidebar.rs` | `Sidebar`: the list of the spaces of a window and the agents list, at its left edge, and the selection of navigation mode (see "Spaces") |
+| `src/ui/sidebar.rs` | `Sidebar`: the list of the spaces of a window and the agents list, at its left edge, the selection of navigation mode, the drag of a row and the drop of a tab on a row (see "Spaces") |
 | `src/ui/pane_status.rs` | The most urgent status of the panes of a tab (its indicator), and the icon of a state of the core (`state_icon`) for the rows of the sidebar, with the same icons |
 | `src/ui/find_panel.rs` | `FindPanel`: the find field and its controls in one row; drops controls in a narrow pane |
 | `src/ui/insert_path.rs` | Insert Path: the list of the shell's folder at the text cursor of a pane, or why there is none |
@@ -43,7 +43,7 @@ config; GTK mirrors it:
 | `src/ui/terminal.rs` | `TerminalWidget`: one pane; keys through the IME, mouse, scroll, drop, frame-clock rendering, pre-edit |
 | `src/ui/render.rs` | `PaneRenderer`: `kukka-render` dmabuf target into `GdkDmabufTexture`, offscreen + `GdkMemoryTexture` fallback |
 | `src/ui/keys.rs` | GDK key event to core `KeyEvent`; core `KeyChord` to GTK accelerator strings (display only) |
-| `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts; the profile submenus of the primary menu; the menu bar from the core's `menu_bar::MENU_BAR` |
+| `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts, with "Move to Space" of the tab menu; the profile submenus of the primary menu; the menu bar from the core's `menu_bar::MENU_BAR` |
 | `src/ui/menu_bar.rs` | The menu bar widget: the tap of Alt that shows it (`AltTap`), its place over the top row or in a row of its own, the titles and the one menu that they share (ADR 0024) |
 | `src/ui/preferences.rs` | Preferences window generated from the config schema: sidebar of pages, search, scheme pickers |
 | `src/ui/problems_page.rs` | Problems page of the preferences: each config problem with the button of its fix (`ConfigProblem`); the question before a fix that removes settings without a fault |
@@ -729,6 +729,8 @@ socket when an instance is running and falls back to GApplication activation oth
 | Drag to reorder | `move_tab_to(tab, Some(this window), index)` |
 | Drop on another window's tab bar | `page-attached` there: `move_tab_to(tab, Some(that window), index)` |
 | Tab menu "Rename Tab" | `set_tab_title(tab, Some(title))`, or `None` when left empty |
+| Tab menu "Move to Space" | `move_tab_to_space(tab, space)` for the space of the item (see "Spaces") |
+| Drop on a space row of the sidebar | `page-attached` in the view of that space: `move_tab_to_space(tab, space)` (see "Spaces") |
 | Drag out / "Move to New Window" | a pending `KukkaWindow` receives the page, calls `move_tab_to(tab, None, 0)` and adopts the window id the core returns |
 | Overview "New Tab" | `new_tab`, then the pump runs synchronously to return the new page |
 | Window close button | `close_windows`: `close_window`, or `quit` for the last window when programs are kept |
@@ -761,8 +763,12 @@ and no sidebar.
   912x582 the tab area goes from 912 to 711 px). It has no resize handle.
 - **Mouse**: a click on a row runs `select_space`; a click on the row of the space on
   screen gives the focus back to its terminal. The right-click menu of a row has Rename
-  Space… and Close Space (the window actions `space-rename` and `space-close`, with the id
-  of the space). Close Space runs `close_space` for the focused pane of that space
+  Space…, Move Up, Move Down and Close Space (the window actions `space-rename`,
+  `space-move-up`, `space-move-down` and `space-close`, with the id of the space). Move Up
+  is dimmed in the first row and Move Down in the last row: the menu sets the enabled state
+  of the two actions for its row when it opens. They are the way to change the order with
+  the keyboard (the Window menu of the menu bar, Alt then the arrows) and with a screen
+  reader. Close Space runs `close_space` for the focused pane of that space
   (`space_pane`), so the core asks before it closes running programs. Rename Space and
   the `AppUi::RenameSpace` of the `rename_space` action open an `AdwAlertDialog` with a
   text field; an empty name follows the directory again. One `GtkPopoverMenu`, parented
@@ -780,6 +786,34 @@ and no sidebar.
   window again at each `set_icon_name`.
 - **New Space**: the button in the top row, the main menu and the Window menu of the menu
   bar. The Keyboard Shortcuts page has a "Spaces" section.
+- **Order of the spaces**: a drag of a row (a `GtkDragSource` on the list) carries the id
+  of the space as a private boxed type (`KukkaSpaceDrag`), so no other drop target takes
+  it. A drop on a row runs `move_space_to(space, index of that row)`; the window keeps the
+  space on screen. Only a space of the same window moves.
+- **Move a tab to another space**: the tab context menu has the submenu "Move to Space".
+  The window fills it when the menu opens (`AdwTabView::setup-menu`): one item for each
+  other space of the window (`<number> <name>`, the window action `tab-to-space` with the id
+  of the space), or one dimmed item with the reason from the core
+  (`move_tab_to_space_unavailable`: "Not for a tmux tab"; with one space, "Needs 2 or more
+  spaces"). The tab goes to the end of the space and keeps its pane views: `sync` moves
+  them to the page in the view of the new space.
+- **Drop of a tab on a space row**: a `GtkDropTarget` for `AdwTabPage` on the content of
+  the sidebar. libadwaita detaches the page at the start of the drag, and its public API
+  cannot attach a detached page. So the drop handler only writes the drop on the app
+  (`KukkaApplication::space_drop`: the page and the space, or no space) and returns true.
+  libadwaita then emits `create-window` on the tab view where the drag started, and the
+  handler returns the view of the space of the drop (also in another window, or a view
+  that does not show). libadwaita attaches the page at position 0 there, and
+  `page-attached` runs `move_tab_to_space`. A drop that does not move the tab (on the row
+  of its own space, beside the rows, a tab of tmux) returns the view where the drag
+  started, and the sync at the end of the drag puts the page back at its place. The drop
+  target accepts each tab, because a refused drop makes libadwaita open a new window.
+  This uses behaviour that libadwaita does not document: `create-window` documents only a
+  new window, and libadwaita only checks that the result is a tab view
+  (`detach_into_new_window` in `adw-tab-box.c`; tested with 1.5 and 1.9, the same code up
+  to 1.10). Check the drop when the libadwaita of the Flatpak runtime changes. A space with one tab
+  has no tab bar (`autohide`), so its only tab cannot be dragged: use the menu. A new drag
+  forgets a drop that did not land.
 
 ### Agents list
 
@@ -2389,6 +2423,12 @@ COMPOSITOR=x11 scripts/linux.sh screenshot navigation-mode  # navigation mode wi
                                              # setting in the settings window and the window
                                              # that follows the selection, a click on a row;
                                              # prints "navigation-mode-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot spaces-order  # Move Up and Move Down of a row,
+                                             # a drag of a row, "Move to Space" after a right
+                                             # click on a tab, a tab dropped on a row (xdotool),
+                                             # drops that put the tab back, and the order after
+                                             # a restart (spaces-order.steps2); prints
+                                             # "spaces-order<-relaunch>-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot spaces-restore  # two spaces, a name and Show
                                              # Sidebar off come back after a restart
                                              # (spaces-restore.steps2); prints

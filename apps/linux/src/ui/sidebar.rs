@@ -4,9 +4,12 @@
 //!
 //! The core decides when the sidebar shows (`Workspace::sidebar_shown`: two or more spaces,
 //! or the override of `toggle_sidebar`). A click on a space row shows its space. The context
-//! menu of a space row has Rename Space and Close Space (the window actions `space-rename`
-//! and `space-close`). A click on an agent row gives the focus to its pane, also in another
-//! space or window. The rows do not take the keyboard focus: it stays in the terminal.
+//! menu of a space row has Rename Space, Move Up, Move Down and Close Space (the window
+//! actions `space-rename`, `space-move-up`, `space-move-down` and `space-close`). A drag of a
+//! space row changes the order of the spaces. A tab that the user drops on a space row moves
+//! to that space ([`SpaceDrop`]). A click on an agent row gives the focus to its pane, also in
+//! another space or window. The rows do not take the keyboard focus: it stays in the
+//! terminal.
 //!
 //! Navigation mode (`navigate_sidebar`, ADR 0032) is in the core: the core gets its keys and
 //! keeps its selection (`Workspace::sidebar_navigation`). The sidebar draws the selected row
@@ -25,6 +28,8 @@ use kukka_core::{
 
 use super::app::{KukkaApplication, with_ws};
 use super::pane_status;
+use super::tab::TabContent;
+use super::window::KukkaWindow;
 
 /// The width of the sidebar in logical pixels. The panes of the window get narrower by this
 /// width (and the separator) when the sidebar shows.
@@ -32,6 +37,29 @@ const WIDTH: i32 = 200;
 
 /// The CSS class of the row that navigation mode selects (the frame of `app.rs`).
 const NAVIGATION_CLASS: &str = "kukka-navigation";
+
+/// A tab that the user dropped on a space row, until its page lands in a tab view
+/// ([`KukkaApplication::space_drop`]).
+///
+/// libadwaita detaches the page at the start of the drag, and the public API cannot attach
+/// it again. After a drop that the row accepts, libadwaita asks the tab view where the drag
+/// started for the view of a new window (`create-window`). The window gives it the view of
+/// the space of the drop, or the view where the drag started for a drop that does not move
+/// the tab (`window.rs`, `drop_view`). A drop that the row refuses would open a new window,
+/// so the row accepts each tab.
+#[derive(Clone, Debug)]
+pub struct SpaceDrop {
+    pub page: adw::TabPage,
+    /// The space of the row, when the tab can move there
+    /// (`Workspace::move_tab_to_space_unavailable`).
+    pub to: Option<SpaceId>,
+}
+
+/// The content of the drag of a space row: the id of its space. It is a type of its own, so
+/// that no other drop target takes it (a terminal takes text).
+#[derive(Clone, Copy, Debug, glib::Boxed)]
+#[boxed_type(name = "KukkaSpaceDrag")]
+struct SpaceDrag(u64);
 
 /// The widgets of one row.
 struct Row {
@@ -166,11 +194,13 @@ impl Sidebar {
                     .and_then(|i| spaces.borrow().get(i).copied());
                 if let Some(space) = space {
                     gesture.set_state(gtk::EventSequenceState::Claimed);
-                    show_menu(&menu, &list, space, x, y);
+                    show_menu(&menu, &list, (space, &spaces.borrow()), x, y);
                 }
             }
         ));
         list.add_controller(menu_click);
+        list.add_controller(drag_source(&spaces));
+        content.add_controller(drop_target(&spaces, &list));
         Self {
             root,
             list,
@@ -320,13 +350,15 @@ impl Sidebar {
             return false;
         };
         if let Some(label) = item {
-            return activate_item(&self.list, &row_menu(space), label);
+            enable_moves(&self.list, space, &self.spaces.borrow());
+            return activate_item(&self.list, row_menu(space).upcast_ref(), label);
         }
         let Some(bounds) = row.compute_bounds(&self.list) else {
             return false;
         };
         let y = bounds.y() + bounds.height() / 2.0;
-        show_menu(&self.menu, &self.list, space, 40.0, f64::from(y));
+        let spaces = self.spaces.borrow().clone();
+        show_menu(&self.menu, &self.list, (space, &spaces), 40.0, f64::from(y));
         true
     }
 
@@ -362,6 +394,26 @@ impl Sidebar {
             .checked_sub(1)
             .and_then(|i| Some(self.agents.rows.borrow().get(i)?.row.clone()));
         row.is_some_and(|row| row.activate())
+    }
+
+    /// The items of the context menu of the row of space `number` (from 1), a dimmed item in
+    /// brackets (debug scripts).
+    pub fn debug_menu_items(&self, number: usize) -> Vec<String> {
+        let spaces = self.spaces.borrow().clone();
+        let Some(&space) = number.checked_sub(1).and_then(|i| spaces.get(i)) else {
+            return Vec::new();
+        };
+        enable_moves(&self.list, space, &spaces);
+        item_labels(&self.list, row_menu(space).upcast_ref())
+    }
+
+    /// The row of space `number` (from 1), or the heading of the agents list for `0`, for a
+    /// drag of a debug script.
+    pub fn debug_row(&self, number: usize) -> Option<gtk::Widget> {
+        match number.checked_sub(1) {
+            Some(i) => Some(self.rows.borrow().get(i)?.row.clone().upcast()),
+            None => self.agents.list.prev_sibling(),
+        }
     }
 
     /// The context menu while it is open (debug scripts).
@@ -652,27 +704,61 @@ fn select(space: SpaceId) {
     }
 }
 
-/// The items of the context menu of the row of `space`.
+/// The items of the context menu of the row of `space`. Move Up and Move Down are the
+/// way to change the order without a drag (keyboard, screen reader).
 fn row_menu(space: SpaceId) -> gio::Menu {
     let target = space.get().to_variant();
+    let section = |items: &[(&str, &str)]| {
+        let section = gio::Menu::new();
+        for (label, action) in items {
+            let item = gio::MenuItem::new(Some(label), None);
+            item.set_action_and_target_value(Some(action), Some(&target));
+            section.append_item(&item);
+        }
+        section
+    };
     let menu = gio::Menu::new();
-    let rename = gio::MenuItem::new(Some("Rename Space…"), None);
-    rename.set_action_and_target_value(Some("win.space-rename"), Some(&target));
-    menu.append_item(&rename);
-    let close = gio::MenuItem::new(Some("Close Space"), None);
-    close.set_action_and_target_value(Some("win.space-close"), Some(&target));
-    menu.append_item(&close);
+    menu.append_section(None, &section(&[("Rename Space…", "win.space-rename")]));
+    menu.append_section(
+        None,
+        &section(&[
+            ("Move Up", "win.space-move-up"),
+            ("Move Down", "win.space-move-down"),
+        ]),
+    );
+    menu.append_section(None, &section(&[("Close Space", "win.space-close")]));
     menu
 }
 
-/// Runs the action of the item of `menu` with the label `label`, as a click on it does.
-fn activate_item(widget: &impl IsA<gtk::Widget>, menu: &gio::Menu, label: &str) -> bool {
+/// Enables Move Up and Move Down for the row of `space` in the rows of `spaces`.
+fn enable_moves(list: &gtk::ListBox, space: SpaceId, spaces: &[SpaceId]) {
+    let window = list.root().and_downcast::<KukkaWindow>();
+    if let (Some(window), Some(index)) = (window, spaces.iter().position(|&s| s == space)) {
+        window.enable_space_moves(index, spaces.len());
+    }
+}
+
+/// Whether the window of `widget` enables `action` (`win.<name>`). Other groups count as
+/// enabled.
+fn action_enabled(widget: &impl IsA<gtk::Widget>, action: &str) -> bool {
+    let (group, name) = action.split_once('.').unwrap_or(("", action));
+    let window = widget.as_ref().root().and_downcast::<KukkaWindow>();
+    group != "win" || window.is_some_and(|w| w.is_action_enabled(name))
+}
+
+/// Runs the action of the item of `menu` (or of a section of it) with the label `label`, as
+/// a click on it does (debug scripts). `false` when there is no such item or its action is
+/// not enabled.
+pub fn activate_item(widget: &impl IsA<gtk::Widget>, menu: &gio::MenuModel, label: &str) -> bool {
     let attribute = |i: i32, name: &str| menu.item_attribute_value(i, name, None);
     (0..menu.n_items()).any(|i| {
+        if let Some(section) = menu.item_link(i, gio::MENU_LINK_SECTION) {
+            return activate_item(widget, &section, label);
+        }
         let found = attribute(i, "label").and_then(|l| l.get::<String>()) == Some(label.into());
         let action = attribute(i, "action").and_then(|a| a.get::<String>());
         match (found, action) {
-            (true, Some(action)) => widget
+            (true, Some(action)) if action_enabled(widget, &action) => widget
                 .activate_action(&action, attribute(i, "target").as_ref())
                 .is_ok(),
             _ => false,
@@ -680,14 +766,170 @@ fn activate_item(widget: &impl IsA<gtk::Widget>, menu: &gio::Menu, label: &str) 
     })
 }
 
-/// Opens `menu` for the row of `space`, at `x`, `y` of `list`.
-fn show_menu(menu: &gtk::PopoverMenu, list: &gtk::ListBox, space: SpaceId, x: f64, y: f64) {
+/// The labels of the items of `menu` and of its sections, a dimmed item in brackets (debug
+/// scripts).
+pub fn item_labels(widget: &impl IsA<gtk::Widget>, menu: &gio::MenuModel) -> Vec<String> {
+    let attribute = |i: i32, name: &str| menu.item_attribute_value(i, name, None);
+    let mut labels = Vec::new();
+    for i in 0..menu.n_items() {
+        if let Some(section) = menu.item_link(i, gio::MENU_LINK_SECTION) {
+            labels.extend(item_labels(widget, &section));
+            continue;
+        }
+        let label = attribute(i, "label").and_then(|l| l.get::<String>());
+        let action = attribute(i, "action").and_then(|a| a.get::<String>());
+        let label = label.unwrap_or_default();
+        match action {
+            Some(action) if action_enabled(widget, &action) => labels.push(label),
+            _ => labels.push(format!("({label})")),
+        }
+    }
+    labels
+}
+
+/// The space of the row at `y` of `list`, and the index of the row.
+fn row_at(list: &gtk::ListBox, spaces: &[SpaceId], y: f64) -> Option<(usize, SpaceId)> {
+    let index = usize::try_from(list.row_at_y(y as i32)?.index()).ok()?;
+    Some((index, *spaces.get(index)?))
+}
+
+/// The drag of a space row: its content is the space ([`SpaceDrag`]), and its icon is the
+/// row.
+fn drag_source(spaces: &Rc<RefCell<Vec<SpaceId>>>) -> gtk::DragSource {
+    let source = gtk::DragSource::builder()
+        .actions(gdk::DragAction::MOVE)
+        .build();
+    source.connect_prepare(glib::clone!(
+        #[strong]
+        spaces,
+        move |source, x, y| {
+            let list = source.widget().and_downcast::<gtk::ListBox>()?;
+            let (_, space) = row_at(&list, &spaces.borrow(), y)?;
+            let row = list.row_at_y(y as i32)?;
+            let at = row.compute_bounds(&list)?;
+            let paintable = gtk::WidgetPaintable::new(Some(&row));
+            source.set_icon(
+                Some(&paintable),
+                x as i32 - at.x() as i32,
+                y as i32 - at.y() as i32,
+            );
+            let value = SpaceDrag(space.get()).to_value();
+            Some(gdk::ContentProvider::for_value(&value))
+        }
+    ));
+    source
+}
+
+/// The drop target of the sidebar: a space row of this window goes to the place of the
+/// row under the pointer, and a tab moves to the space of that row. A tab that the user
+/// drops elsewhere on the sidebar goes back to its place, and opens no new window.
+fn drop_target(spaces: &Rc<RefCell<Vec<SpaceId>>>, list: &gtk::ListBox) -> gtk::DropTarget {
+    let target = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::MOVE);
+    target.set_types(&[adw::TabPage::static_type(), SpaceDrag::static_type()]);
+    // The row of the spaces list under the point `x`, `y` of the sidebar.
+    let row_under = |target: &gtk::DropTarget, list: &gtk::ListBox, x: f64, y: f64| {
+        let widget = target.widget()?;
+        let point = gtk::graphene::Point::new(x as f32, y as f32);
+        let at = widget.compute_point(list, &point)?;
+        (at.x() >= 0.0 && at.x() <= list.width() as f32)
+            .then(|| list.row_at_y(at.y() as i32))
+            .flatten()
+    };
+    target.connect_motion(glib::clone!(
+        #[weak]
+        list,
+        #[upgrade_or]
+        gdk::DragAction::empty(),
+        move |target, x, y| {
+            match row_under(target, &list, x, y) {
+                Some(row) => list.drag_highlight_row(&row),
+                None => list.drag_unhighlight_row(),
+            }
+            gdk::DragAction::MOVE
+        }
+    ));
+    target.connect_leave(glib::clone!(
+        #[weak]
+        list,
+        move |_| list.drag_unhighlight_row()
+    ));
+    target.connect_drop(glib::clone!(
+        #[strong]
+        spaces,
+        #[weak]
+        list,
+        #[upgrade_or]
+        false,
+        move |target, value, x, y| {
+            list.drag_unhighlight_row();
+            let row = row_under(target, &list, x, y)
+                .and_then(|row| usize::try_from(row.index()).ok())
+                .and_then(|i| Some((i, *spaces.borrow().get(i)?)));
+            if let Ok(page) = value.get::<adw::TabPage>() {
+                drop_tab(page, row.map(|(_, space)| space));
+                return true;
+            }
+            match (value.get::<SpaceDrag>(), row) {
+                (Ok(SpaceDrag(space)), Some((index, _))) => {
+                    drop_space(SpaceId::from_raw(space), index, &list)
+                }
+                _ => false,
+            }
+        }
+    ));
+    target
+}
+
+/// A tab dropped on the row of `space` (`None`: not on a row). The page lands where
+/// [`SpaceDrop`] says.
+fn drop_tab(page: adw::TabPage, space: Option<SpaceId>) {
+    let Some(app) = KukkaApplication::get() else {
+        return;
+    };
+    let tab = page
+        .child()
+        .downcast::<TabContent>()
+        .ok()
+        .and_then(|c| c.tab());
+    let to = space.filter(|&space| {
+        tab.is_some_and(|tab| with_ws(|ws| ws.move_tab_to_space_unavailable(tab, space)).is_none())
+    });
+    app.set_space_drop(Some(SpaceDrop { page, to }));
+}
+
+/// A space row dropped on row `index` of `list`: the space goes to that place. Only a space
+/// of the window of the list moves.
+fn drop_space(space: SpaceId, index: usize, list: &gtk::ListBox) -> bool {
+    let window = list
+        .root()
+        .and_downcast::<KukkaWindow>()
+        .and_then(|w| w.id());
+    if window.is_none() || with_ws(|ws| ws.window_of_space(space)) != window {
+        return false;
+    }
+    if with_ws(|ws| ws.move_space_to(space, index))
+        && let Some(app) = KukkaApplication::get()
+    {
+        app.pump();
+    }
+    true
+}
+
+/// Opens `menu` for the row of `space` of the rows of `spaces`, at `x`, `y` of `list`.
+fn show_menu(
+    menu: &gtk::PopoverMenu,
+    list: &gtk::ListBox,
+    (space, spaces): (SpaceId, &[SpaceId]),
+    x: f64,
+    y: f64,
+) {
     let Some(parent) = menu.parent() else {
         return;
     };
     let at = list
         .compute_point(&parent, &gtk::graphene::Point::new(x as f32, y as f32))
         .unwrap_or_else(|| gtk::graphene::Point::new(x as f32, y as f32));
+    enable_moves(list, space, spaces);
     menu.set_menu_model(Some(&row_menu(space)));
     let rect = gdk::Rectangle::new(at.x() as i32, at.y() as i32, 1, 1);
     menu.set_pointing_to(Some(&rect));

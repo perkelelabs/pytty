@@ -106,7 +106,13 @@
 //! | `bells <what> <n>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the bell rang the sound `n` times since the start |
 //! | `toplevel <what> <title>` | Print `<stem>-check <what>: ok\|FAIL` (with the titles of all windows): ok within 15 s when a window of the app has the title `title`; then close that window (the Save Download dialog) |
 //! | `overview <what> open\|closed` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the tab overview of this window is open or closed and shows the tabs of the space on screen; else it shows ` (other view)` after the state |
-//! | `space-click <n>` / `space-menu <n> [<item>]` | Click the row of space `n` (from 1) of the sidebar of this window, or open its context menu (Rename Space…, Close Space); with `item`, run the item with this label as a click on it does |
+//! | `space-click <n>` / `space-menu <n> [<item>]` | Click the row of space `n` (from 1) of the sidebar of this window, or open its context menu (Rename Space…, Move Up, Move Down, Close Space); with `item`, run the item with this label as a click on it does |
+//! | `space-menu-items <what> <n> = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the context menu of the row of space `n` (from 1) has the item labels `items`, separated by `\|`, with a dimmed item in brackets (`(Move Up)`) |
+//! | `tab-click <n> <button>` | Click tab `n` (from 1, as the tab bar shows them) with the mouse button `button` (3: right) through `docker/mouse-click.sh` (COMPOSITOR=x11) |
+//! | `tab-menu <n> [<item>]` | Fill the tab context menu for tab `n` (from 1) of the space on screen, as a right click does; with `item`, run the item of its submenu "Move to Space" with this label |
+//! | `tab-menu-items <what> = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the submenu "Move to Space" of the tab context menu, as it was filled last, has the item labels `items`, as `space-menu-items` writes them |
+//! | `drag tab\|space <n> space <m>` | Drag tab `n` (from 1) of the tab bar or the row of space `n` with the mouse onto the row of space `m` (`0`: the heading of the agents list) through `docker/mouse-drag.sh` (COMPOSITOR=x11) |
+//! | `views <what> <tabs>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the tab views of this window show `tabs`: the number of tabs of each space, separated by `\|`, then `tabs, same as the core` (each view has the tabs of its space in the order of the core) or `tabs, not as the core` |
 //! | `space-menu-shot <name>` | Save the open context menu of the sidebar as `<stem>-<name>.png` (X11 with no compositor does not draw a popup that is fully inside the window) |
 //! | `new-space-button` | Click the New Space button of the top row of this window |
 //! | `switch-time <what> <action> <back> <times>` | Perform core action `action`, then `back`, `times` times each, as a shortcut does (`select_space:2 select_space:1`, `next_tab previous_tab`), and print `<stem>-switch-time <what>: ...`: for each action the time until the window shows the result (`sync_ms`), the time until each shown pane has drawn (`drawn_ms`), and the number of times GTK drew a pane with no frame of its terminal (`blank`) |
@@ -696,6 +702,71 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 };
                 if !done {
                     eprintln!("KUKKA_DEBUG_SCRIPT: {step} {arg:?}: no such row");
+                }
+            }
+            "views" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shown = || win.debug_views();
+                let start = Instant::now();
+                while shown() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == want, &shown());
+            }
+            "space-menu-items" | "tab-menu-items" => {
+                let (head, want) = arg.split_once(" = ").unwrap_or((arg, ""));
+                let (what, number) = head.split_once(' ').unwrap_or((head, ""));
+                let number = number.trim().parse().unwrap_or(0);
+                let shown = || match step {
+                    "space-menu-items" => win.sidebar().debug_menu_items(number).join("|"),
+                    _ => win.debug_move_to_space_items().join("|"),
+                };
+                let start = Instant::now();
+                while shown() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == want, &shown());
+            }
+            "tab-menu" => {
+                let (number, item) = match arg.split_once(' ') {
+                    Some((number, item)) => (number, Some(item)),
+                    None => (arg, None),
+                };
+                let number = number.trim().parse().unwrap_or(0);
+                if win.debug_tab_menu(number, item) {
+                    app.pump();
+                } else {
+                    eprintln!("KUKKA_DEBUG_SCRIPT: {step} {arg:?}: no such tab or item");
+                }
+            }
+            "tab-click" | "drag" => {
+                // The two scripts take points in the content of the window, inside the frame
+                // of 5 pixels that GTK draws around it (X11 without a compositor).
+                const FRAME: f64 = 5.0;
+                let words: Vec<&str> = arg.split_whitespace().collect();
+                let widget = |kind: &str, number: &str| {
+                    let number = number.parse().unwrap_or(usize::MAX);
+                    match kind {
+                        "tab" => win.debug_tab_widget(number),
+                        "space" => win.sidebar().debug_row(number),
+                        _ => None,
+                    }
+                };
+                let point = |widget: Option<gtk::Widget>| {
+                    let (x, y) = win.debug_surface_point(&widget?, 0.5, 0.5)?;
+                    Some(format!("{} {}", (x - FRAME).round(), (y - FRAME).round()))
+                };
+                let command = match (step, words.as_slice()) {
+                    ("tab-click", [number, button]) => point(widget("tab", number))
+                        .map(|at| format!("/src/docker/mouse-click.sh {at} {button}")),
+                    ("drag", [kind, number, to_kind, to_number]) => point(widget(kind, number))
+                        .zip(point(widget(to_kind, to_number)))
+                        .map(|(from, to)| format!("/src/docker/mouse-drag.sh {from} {to} 0.5")),
+                    _ => None,
+                };
+                match command {
+                    Some(command) => exec(&command).await,
+                    None => eprintln!("KUKKA_DEBUG_SCRIPT: {step} {arg:?}: no such tab or row"),
                 }
             }
             // X11 with no compositor (Xvfb, openbox) does not draw a popup that is fully inside the

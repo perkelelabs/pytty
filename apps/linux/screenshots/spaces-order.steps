@@ -1,0 +1,83 @@
+# The order of the spaces and the move of a tab to another space: Move Up and Move Down
+# in the context menu of a row, a drag of a row, "Move to Space" in the tab context menu,
+# and a tab that the user drops on a space row (the `create-window` hook of libadwaita). A
+# drop that does not move the tab puts it back and opens no window. The second launch
+# (spaces-order.steps2) checks that the order comes back. Run with COMPOSITOR=x11: the
+# drags and the right click are X pointer events (xdotool). Checks print
+# "spaces-order<-relaunch n>-check <name>: ok|FAIL".
+type PS1='$ '; clear\n
+exec mkdir -p ~/alpha ~/beta ~/gamma
+type cd ~/alpha; clear\n
+# One space: "Move to Space" gives the reason.
+do new_tab
+type PS1='$ '; cd ~/alpha; clear\n
+tab-menu 2
+tab-menu-items one-space = (Needs 2 or more spaces)
+do close_tab
+do new_space
+type PS1='$ '; cd ~/beta; clear\n
+do new_space
+type PS1='$ '; cd ~/gamma; clear\n
+do select_space:1
+sidebar three [1 alpha]|2 beta|3 gamma
+# Move Up and Move Down: not for the first row and the last row.
+space-menu-items first-row 1 = Rename Space…|(Move Up)|Move Down|Close Space
+space-menu-items last-row 3 = Rename Space…|Move Up|(Move Down)|Close Space
+space-menu 3 Move Up
+sidebar move-up [1 alpha]|2 gamma|3 beta
+space-menu 1 Move Down
+sidebar move-down 1 gamma|[2 alpha]|3 beta
+space-menu 2
+space-menu-shot row-menu
+exec xdotool key Escape
+# A drag of a row: the space goes to the place of the row under the pointer.
+drag space 3 space 1
+sidebar drag-row 1 beta|2 gamma|[3 alpha]
+views drag-row-views 1|1|1 tabs, same as the core
+# A drag of a row onto itself changes nothing.
+drag space 2 space 2
+sidebar drag-same 1 beta|2 gamma|[3 alpha]
+# The tab context menu (a real right click on the second tab): a row for each other space.
+do new_tab
+type PS1='$ '; clear; echo tab-two\n
+expect tab-two
+tab-click 2 3
+tab-menu-items menu = 1 beta|2 gamma
+exec xdotool key Escape
+# Move to Space: the tab goes to the end of beta and keeps its pane view.
+view-mark
+tab-menu 2 1 beta
+sidebar menu-moved 1 beta|2 gamma|[3 alpha]
+views menu-moved-views 2|1|1 tabs, same as the core
+do select_space:1
+check-text menu-moved-text tab-two
+view-same menu-moved-view
+# A tab dropped on a space row moves there and keeps its pane view.
+do select_space:3
+do new_tab
+type PS1='$ '; clear; echo tab-three\n
+expect tab-three
+view-mark
+shot before-drop
+drag tab 2 space 2
+sidebar drop-moved 1 beta|2 gamma|[3 alpha]
+views drop-moved-views 2|2|1 tabs, same as the core
+expect-windows 1
+windows
+do select_space:2
+check-text drop-moved-text tab-three
+view-same drop-moved-view
+shot after-drop
+# A drop on the row of its own space, and a drop beside the rows: the tab goes back to its
+# place, and no window opens.
+do new_tab
+type PS1='$ '; clear; echo tab-four\n
+expect tab-four
+do previous_tab
+drag tab 3 space 2
+views own-row 2|3|1 tabs, same as the core
+sidebar own-row-rows 1 beta|[2 gamma]|3 alpha
+drag tab 3 space 0
+views beside 2|3|1 tabs, same as the core
+windows
+shot after-refused
