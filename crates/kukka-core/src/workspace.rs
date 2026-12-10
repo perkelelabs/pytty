@@ -408,6 +408,10 @@ pub enum Unavailable {
     SameSpace,
     /// Move Tab to Space: a tab of tmux stays in the space of its client.
     TmuxTab,
+    /// Move Space Up: the space is the first one of its window.
+    FirstSpace,
+    /// Move Space Down: the space is the last one of its window.
+    LastSpace,
 }
 
 impl fmt::Display for Unavailable {
@@ -445,6 +449,8 @@ impl fmt::Display for Unavailable {
             Self::FewerSpaces(n) => return write!(f, "Needs {n} or more spaces"),
             Self::SameSpace => "The tab is in this space",
             Self::TmuxTab => "Not for a tmux tab",
+            Self::FirstSpace => "The space is first",
+            Self::LastSpace => "The space is last",
             Self::NoAgentPane => "Needs another pane in the Agents list",
             Self::NotNow => "Not available now",
         };
@@ -2974,8 +2980,15 @@ impl Workspace {
             Action::NewSpace | Action::CloseSpace | Action::RenameSpace => {
                 (no_spaces.or(has_session), false)
             }
-            Action::NextSpace | Action::PreviousSpace | Action::MoveSpace(_) => {
+            Action::NextSpace | Action::PreviousSpace => {
                 (no_spaces.or(need(spaces > 1, Unavailable::OneSpace)), false)
+            }
+            Action::MoveSpace(delta) => {
+                let shown = layout.map(|l| l.active_space().id());
+                let why = shown.map_or(Some(Unavailable::NotNow), |space| {
+                    self.move_space_unavailable(space, isize::from(delta))
+                });
+                (no_spaces.or(why), false)
             }
             Action::SelectSpace(n) => {
                 let index = usize::from(n).checked_sub(1);
@@ -2991,12 +3004,12 @@ impl Workspace {
             Action::MoveTabToSpace(n) => {
                 let to = usize::from(n).checked_sub(1);
                 let few = need(to.is_some_and(|i| i < spaces), Unavailable::FewerSpaces(n));
-                let same = need(to != index.map(|at| at.space), Unavailable::SameSpace);
-                let tmux = need(
-                    !tab.is_some_and(|tab| self.is_tmux_tab(tab.id())),
-                    Unavailable::TmuxTab,
-                );
-                (no_spaces.or(few).or(same).or(tmux), false)
+                let space = layout
+                    .zip(to)
+                    .and_then(|(l, i)| l.spaces().get(i))
+                    .map(Space::id);
+                let why = || self.move_tab_to_space_unavailable(tab?.id(), space?);
+                (no_spaces.or(few).or_else(why), false)
             }
             Action::OpenConfig | Action::ReloadConfig => (
                 need(self.config_file.is_some(), Unavailable::NoConfigFile),
@@ -3211,10 +3224,8 @@ impl Workspace {
                 return Ok(self.change_layout(window, |layout| layout.select_space_number(n)));
             }
             Action::MoveSpace(delta) => {
-                return Ok(self.change_layout(window, |layout| {
-                    layout.move_space(isize::from(delta));
-                    layout.spaces().len() > 1
-                }));
+                let shown = self.window(window).map(|w| w.layout.active_space().id());
+                return Ok(shown.is_some_and(|space| self.move_space_by(space, delta.into())));
             }
             Action::MoveTabToSpace(n) => {
                 let tab = self

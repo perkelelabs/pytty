@@ -291,6 +291,48 @@ impl Workspace {
         (here == Some(space)).then_some(Unavailable::SameSpace)
     }
 
+    /// Why `space` cannot move by `delta` places in the list of its window (`None`: it can):
+    /// the window cannot have spaces or has one, the space is first (`delta` below 0) or
+    /// last (above 0), or it is gone ([`Unavailable::NotNow`]). The actions `move_space:-1`
+    /// and `move_space:1` give this reason for the space on screen.
+    pub fn move_space_unavailable(&self, space: SpaceId, delta: isize) -> Option<Unavailable> {
+        let Some(window) = self.window_of_space(space) else {
+            return Some(Unavailable::NotNow);
+        };
+        if let Some(reason) = self.spaces_unavailable(window) {
+            return Some(reason);
+        }
+        let layout = self.window(window).map(|w| &w.layout);
+        let count = layout.map_or(0, |l| l.spaces().len());
+        let index = layout.and_then(|l| l.space_index(space)).unwrap_or(0);
+        if count < 2 {
+            Some(Unavailable::OneSpace)
+        } else if delta < 0 && index == 0 {
+            Some(Unavailable::FirstSpace)
+        } else if delta > 0 && index + 1 == count {
+            Some(Unavailable::LastSpace)
+        } else {
+            None
+        }
+    }
+
+    /// Move `space` by `delta` places in the list of its window, at most to an end (Move
+    /// Up and Move Down of a row). The window shows the same space as before. `false` when
+    /// [`Workspace::move_space_unavailable`] gives a reason.
+    pub fn move_space_by(&mut self, space: SpaceId, delta: isize) -> bool {
+        if self.move_space_unavailable(space, delta).is_some() {
+            return false;
+        }
+        let Some(window) = self.window_of_space(space) else {
+            return false;
+        };
+        let layout = self.window(window).map(|w| &w.layout);
+        let Some(index) = layout.and_then(|l| l.space_index(space)) else {
+            return false;
+        };
+        self.move_space_to(space, index.saturating_add_signed(delta))
+    }
+
     /// Move `tab` to the end of `space` and make it the active tab there. The window of
     /// `space` shows the same space as before. The tab can come from another window (a
     /// drop on a row of the sidebar of this window). A space left without tabs closes, and
@@ -749,6 +791,58 @@ mod tests {
             [vec![vec![c]], vec![vec![a], vec![b]]]
         );
         assert_eq!(active_space(&ws, window), 0);
+    }
+
+    /// Move Space Up and Move Space Down of the menu bar, and Move Up and Move Down of the
+    /// context menu of a row, have one rule for the ends of the list.
+    #[test]
+    fn a_space_at_an_end_of_the_list_does_not_move_past_it() {
+        let mut ws = workspace();
+        let (window, [a, b, c]) = two_spaces(&mut ws);
+        let all = ws.spaces(window).unwrap();
+        let (first, second) = (all.spaces[0].id, all.spaces[1].id);
+        // The space on screen is the first one.
+        assert_eq!(
+            unavailable(&ws, Action::MoveSpace(-1), b),
+            Some(Unavailable::FirstSpace)
+        );
+        assert_eq!(unavailable(&ws, Action::MoveSpace(1), b), None);
+        assert!(!ws.perform(Action::MoveSpace(-1), b).unwrap());
+        assert_eq!(Unavailable::FirstSpace.to_string(), "The space is first");
+        assert_eq!(Unavailable::LastSpace.to_string(), "The space is last");
+
+        assert_eq!(
+            ws.move_space_unavailable(first, -1),
+            Some(Unavailable::FirstSpace)
+        );
+        assert_eq!(ws.move_space_unavailable(first, 1), None);
+        assert_eq!(
+            ws.move_space_unavailable(second, 1),
+            Some(Unavailable::LastSpace)
+        );
+        assert!(!ws.move_space_by(second, 1));
+        // A space that does not show moves too, and the window keeps the space on screen.
+        assert!(ws.move_space_by(second, -1));
+        assert_eq!(
+            space_panes(&ws, window),
+            [vec![vec![c]], vec![vec![a], vec![b]]]
+        );
+        assert_eq!(active_space(&ws, window), 1);
+        assert_eq!(
+            unavailable(&ws, Action::MoveSpace(1), b),
+            Some(Unavailable::LastSpace)
+        );
+
+        // One space: the reason of one space.
+        assert!(ws.perform(Action::CloseSpace, c).unwrap());
+        assert_eq!(
+            ws.move_space_unavailable(first, 1),
+            Some(Unavailable::OneSpace)
+        );
+        assert_eq!(
+            ws.move_space_unavailable(second, 1),
+            Some(Unavailable::NotNow)
+        );
     }
 
     #[test]
@@ -1436,6 +1530,11 @@ done
                 .ws
                 .perform(Action::MoveTabToSpace(2), tmux_pane)
                 .unwrap()
+        );
+        // A tab of tmux has the same reason in its own space: one function gives both.
+        assert_eq!(
+            unavailable(&tmux.ws, Action::MoveTabToSpace(1), tmux_pane),
+            Some(Unavailable::TmuxTab)
         );
         let tab = tmux.ws.tab_showing(tmux_pane).unwrap();
         let second = tmux.ws.spaces(window).unwrap().spaces[1].id;
