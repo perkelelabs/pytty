@@ -145,16 +145,24 @@ impl Workspace {
                     self.title_tab(tab, Some(name));
                 }
             }
+            // tmux changed its current window or its active pane, and the user did not do
+            // it here: the tab and the pane are selected in their space, and a space that
+            // is not on screen does not show.
             Message::SessionWindowChanged { window, .. } => {
                 if let Some(&tab) = self.tmux[client].tabs.get(&window)
                     && let Some(w) = self.window_of_tab(tab)
                 {
-                    self.select_tab(w, tab);
+                    self.change_layout(w, |layout| {
+                        let at = layout.tab_index(tab);
+                        at.is_some_and(|at| layout.select_tab_in_space(at))
+                    });
                 }
             }
             Message::WindowPaneChanged { pane, .. } => {
-                if let Some(pane) = self.tmux_pane_id(client, pane) {
-                    self.focus_pane(pane);
+                if let Some(pane) = self.tmux_pane_id(client, pane)
+                    && let Some(w) = self.window_of(pane)
+                {
+                    self.change_layout(w, |layout| layout.focus_in_space(pane));
                 }
             }
             // Switched to another session: show its windows instead. (The first one is the

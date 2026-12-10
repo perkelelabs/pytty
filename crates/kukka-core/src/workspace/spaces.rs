@@ -350,8 +350,10 @@ mod tests {
         assert!(!ws.is_broadcasting(a));
     }
 
-    /// The stand-in for `tmux -CC` of `tests/tmux.rs`, with what this test needs: one
-    /// window `@1`, and one more window for each `new-window`.
+    /// The stand-in for `tmux -CC` of `tests/tmux.rs`, with what these tests need: one
+    /// window `@1`, and one more window for each `new-window`. The key `1` in the pane `%1`
+    /// makes `@2` the current window of the session, and the key `2` makes `%1` the active
+    /// pane of `@1`, as another client of the session can do.
     const FAKE_TMUX: &str = r#"
 stty raw -echo
 printf '\033P1000p%%begin 1 1 0\n%%end 1 1 0\n'
@@ -366,55 +368,128 @@ while IFS= read -r line; do
     "display-message -p -t %"*) reply '%0 6 1 0 0 9 0 0 1 0 0 0 0 0' ;;
     capture-pane*) reply 'hello' ;;
     new-window) reply ''; printf '%%window-add @2\n' ;;
+    "send-keys -H -t %1 31") reply ''; printf '%%session-window-changed $0 @2\n' ;;
+    "send-keys -H -t %1 32") reply ''; printf '%%window-pane-changed @1 %%1\n' ;;
     *) reply '' ;;
   esac
 done
 "#;
 
-    #[test]
-    fn a_new_tmux_window_opens_in_the_space_of_the_other_tabs_of_its_client() {
-        let mut config = Config::default();
-        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), FAKE_TMUX.into()];
-        let (wake, woken) = mpsc::channel();
-        let (mut ws, _) = Workspace::new(
-            config,
-            Arc::new(move |_| {
-                let _ = wake.send(());
-            }),
-        );
-        let wait = |ws: &mut Workspace, what: &str, done: &dyn Fn(&Workspace) -> bool| {
+    /// A window with the two tabs of a tmux client in its first space, and a tab of kukka
+    /// (the gateway pane) in its second space, which is on screen.
+    struct TmuxInAHiddenSpace {
+        ws: Workspace,
+        woken: mpsc::Receiver<()>,
+        window: WindowId,
+        tmux_pane: PaneId,
+        gateway: PaneId,
+    }
+
+    impl TmuxInAHiddenSpace {
+        fn new() -> Self {
+            let mut config = Config::default();
+            config.terminal.command = vec!["/bin/sh".into(), "-c".into(), FAKE_TMUX.into()];
+            let (wake, woken) = mpsc::channel();
+            let (mut ws, _) = Workspace::new(
+                config,
+                Arc::new(move |_| {
+                    let _ = wake.send(());
+                }),
+            );
+            let gateway_window = ws.open_window(None).unwrap();
+            let gateway = ws.focused_pane(gateway_window).unwrap();
+            let window = WindowId::from_raw(0);
+            let mut tmux = Self {
+                ws,
+                woken,
+                window,
+                tmux_pane: gateway,
+                gateway,
+            };
+            tmux.wait("the tmux window", &|ws| ws.windows().len() == 2);
+            let ws = &mut tmux.ws;
+            let window = ws.windows()[1];
+            let tmux_pane = ws.focused_pane(window).unwrap();
+
+            // The window of tmux gets a second space with a tab of kukka, and shows it.
+            let local = ws.snapshot(gateway_window).unwrap().tabs[0].id;
+            assert_eq!(ws.move_tab_to(local, Some(window), 1), Some(window));
+            ws.split_off_space(window, 1);
+            assert!(ws.show_space(window, 1));
+            assert_eq!(space_panes(ws, window), [[[tmux_pane]], [[gateway]]]);
+
+            assert!(ws.perform(Action::NewTab, tmux_pane).unwrap());
+            (tmux.window, tmux.tmux_pane) = (window, tmux_pane);
+            tmux.wait("the second tmux window", &|ws| {
+                ws.spaces(window).unwrap().spaces[0].tabs.len() == 2
+            });
+            tmux
+        }
+
+        fn wait(&mut self, what: &str, done: &dyn Fn(&Workspace) -> bool) {
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
-                ws.poll_events();
-                if done(ws) {
+                self.ws.poll_events();
+                if done(&self.ws) {
                     return;
                 }
                 assert!(Instant::now() < deadline, "timed out waiting for {what}");
-                let _ = woken.recv_timeout(Duration::from_millis(50));
+                let _ = self.woken.recv_timeout(Duration::from_millis(50));
             }
-        };
-        let gateway_window = ws.open_window(None).unwrap();
-        let gateway = ws.focused_pane(gateway_window).unwrap();
-        wait(&mut ws, "the tmux window", &|ws| ws.windows().len() == 2);
-        let window = ws.windows()[1];
-        let tmux_pane = ws.focused_pane(window).unwrap();
+        }
 
-        // The window of tmux gets a second space with a tab of kukka, and shows it.
-        let local = ws.snapshot(gateway_window).unwrap().tabs[0].id;
-        assert_eq!(ws.move_tab_to(local, Some(window), 1), Some(window));
-        ws.split_off_space(window, 1);
-        assert!(ws.show_space(window, 1));
-        assert_eq!(space_panes(&ws, window), [[[tmux_pane]], [[gateway]]]);
+        /// Type `key` in the first tmux pane, and wait until the first space has the
+        /// active tab `active_tab`.
+        fn key(&mut self, key: &str, active_tab: usize) {
+            self.ws
+                .session(self.tmux_pane)
+                .unwrap()
+                .write(key.as_bytes());
+            let window = self.window;
+            self.wait(
+                &format!("the tab {active_tab} after the key {key}"),
+                &|ws| ws.spaces(window).unwrap().spaces[0].active_tab == active_tab,
+            );
+        }
+    }
 
-        assert!(ws.perform(Action::NewTab, tmux_pane).unwrap());
-        wait(&mut ws, "the second tmux window", &|ws| {
-            ws.spaces(window).unwrap().spaces[0].tabs.len() == 2
-        });
+    #[test]
+    fn a_new_tmux_window_opens_in_the_space_of_the_other_tabs_of_its_client() {
+        let TmuxInAHiddenSpace {
+            ws,
+            window,
+            gateway,
+            ..
+        } = TmuxInAHiddenSpace::new();
         let all = ws.spaces(window).unwrap();
         assert_eq!(all.spaces[0].tabs[1].title, "win2");
         assert_eq!(panes(&all.spaces[1].tabs), [[gateway]]);
         assert_eq!(all.active_space, 1, "the space on screen stays");
         assert_eq!(ws.focused_pane(window), Some(gateway));
+    }
+
+    #[test]
+    fn a_tmux_event_does_not_show_a_space_that_is_not_on_screen() {
+        let mut tmux = TmuxInAHiddenSpace::new();
+        let (window, gateway) = (tmux.window, tmux.gateway);
+        assert_eq!(tmux.ws.spaces(window).unwrap().spaces[0].active_tab, 0);
+        // tmux makes its second window the current one: the tab is the active tab of its
+        // space, and the user stays where they type.
+        tmux.key("1", 1);
+        assert_eq!(active_space(&tmux.ws, window), 1);
+        assert_eq!(tmux.ws.focused_pane(window), Some(gateway));
+        // tmux makes the pane of its first window the active one: the same rule.
+        tmux.key("2", 0);
+        assert_eq!(active_space(&tmux.ws, window), 1);
+        assert_eq!(tmux.ws.focused_pane(window), Some(gateway));
+
+        // In the space on screen, the two events select the tab, as before.
+        assert!(tmux.ws.show_space(window, 0));
+        tmux.key("1", 1);
+        assert_eq!(active_space(&tmux.ws, window), 0);
+        assert_ne!(tmux.ws.focused_pane(window), Some(tmux.tmux_pane));
+        tmux.key("2", 0);
+        assert_eq!(tmux.ws.focused_pane(window), Some(tmux.tmux_pane));
     }
 
     fn report(ws: &Workspace, pane: PaneId, state: &str) {

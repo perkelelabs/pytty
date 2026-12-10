@@ -1800,6 +1800,19 @@ impl WindowLayout {
         self.tab_at_mut(at).focus(pane)
     }
 
+    /// Focus a pane in its tab and select the tab in its space, as [`WindowLayout::focus`]
+    /// does, but the space on screen stays. A pane of a space that does not show gets the
+    /// focus when its space shows. For an event that the user did not cause.
+    pub fn focus_in_space(&mut self, pane: PaneId) -> bool {
+        match self.tab_of(pane) {
+            Some(at) if at.space != self.active_space => {
+                self.spaces[at.space].active = at.tab;
+                self.tab_at_mut(at).focus(pane)
+            }
+            _ => self.focus(pane),
+        }
+    }
+
     /// Make tab `at` the tab on screen, with the focus in it.
     fn show(&mut self, at: TabPlace) {
         self.active_space = at.space;
@@ -3263,6 +3276,31 @@ mod tests {
         assert!(layout.select_tab(place(1, 1)));
         assert_eq!(layout.active_space_index(), 1);
         assert_eq!(layout.focused(), e);
+    }
+
+    #[test]
+    fn a_focus_in_a_space_does_not_show_the_space() {
+        let (mut layout, [a, b, c]) = two_spaces();
+        let d = PaneId::new();
+        assert!(layout.split(c, Direction::Right, d));
+        assert!(layout.focus_in_space(c));
+        assert_eq!(layout.active_space_index(), 0);
+        assert_eq!(layout.focused(), b);
+        assert!(layout.select_space(1));
+        assert_eq!(
+            layout.focused(),
+            c,
+            "the pane has the focus when its space shows"
+        );
+
+        // It selects the tab of the pane in its space.
+        assert!(layout.focus_in_space(a));
+        assert_eq!(layout.active_space_index(), 1);
+        assert_eq!(layout.spaces()[0].active_index(), 0);
+        // In the space on screen it is `focus`.
+        assert!(layout.focus_in_space(d));
+        assert_eq!(layout.focused(), d);
+        assert!(!layout.focus_in_space(PaneId::new()));
     }
 
     #[test]
