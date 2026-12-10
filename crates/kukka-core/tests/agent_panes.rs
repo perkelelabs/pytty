@@ -394,3 +394,23 @@ fn a_space_has_the_most_urgent_state_of_its_panes() {
         first.heading
     );
 }
+
+/// Undo Close brings a pane back with the same id, before the worker wakes for its next
+/// poll: the pane is in the list again.
+#[test]
+fn an_agent_pane_is_in_the_list_again_after_undo_close() {
+    let mut h = Harness::new(|_| {});
+    let window = h.ws.open_window(None).unwrap();
+    let shell = h.ws.focused_pane(window).unwrap();
+    let agent = h.tab_with(shell, &["sleep", "30"]);
+    h.wait_until("the name of the program", |ws| {
+        ws.agent_pane(agent).is_some()
+    });
+    assert!(h.ws.perform(Action::CloseTab, agent).unwrap());
+    h.ws.poll_events();
+    assert_eq!(h.ws.agent_pane(agent), None, "the pane is closed");
+    assert!(h.ws.perform(Action::UndoClose, shell).unwrap());
+    h.wait_until("the pane after Undo Close", |ws| {
+        ws.agent_pane(agent).is_some()
+    });
+}

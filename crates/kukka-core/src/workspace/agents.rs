@@ -247,6 +247,9 @@ struct Watched {
     /// The shell reports prompts (OSC 133): while no command runs, the shell is the
     /// foreground program, and the next mark asks for the pane.
     prompts: bool,
+    /// The name that the worker gave to the UI thread last. It goes with the entry when the
+    /// pane closes, so a pane that Undo Close brings back gets its name again.
+    posted: Option<String>,
 }
 
 impl Watcher {
@@ -279,7 +282,11 @@ impl Watcher {
             match inbox.panes.entry(pane) {
                 Entry::Occupied(mut entry) => entry.get_mut().prompts = prompts,
                 Entry::Vacant(entry) => {
-                    entry.insert(Watched { session, prompts });
+                    entry.insert(Watched {
+                        session,
+                        prompts,
+                        posted: None,
+                    });
                     inbox.asked.push(pane);
                 }
             }
@@ -315,7 +322,6 @@ impl Drop for Watcher {
 /// to give the names, never while it asks the PTY.
 fn watch(shared: &Shared, notify: &dyn Fn()) {
     let stopped = || shared.stop.load(Ordering::Acquire);
-    let mut last: HashMap<PaneId, Option<String>> = HashMap::new();
     let mut next_poll = Instant::now() + POLL_INTERVAL;
     loop {
         let work: Vec<(PaneId, Weak<Session>, bool)> = {
@@ -330,7 +336,6 @@ fn watch(shared: &Shared, notify: &dyn Fn()) {
             if due {
                 next_poll = Instant::now() + POLL_INTERVAL;
             }
-            last.retain(|pane, _| inbox.panes.contains_key(pane));
             let asked = std::mem::take(&mut inbox.asked);
             // An asked pane is read; at the poll, a pane with no shell integration or with
             // a running command is read too.
@@ -357,17 +362,29 @@ fn watch(shared: &Shared, notify: &dyn Fn()) {
             if !always && !session.command_running() {
                 continue;
             }
-            let name = foreground_program(pane, &session);
-            if last.get(&pane) != Some(&name) {
-                last.insert(pane, name.clone());
-                read.push((pane, name));
-            }
+            read.push((pane, foreground_program(pane, &session)));
         }
-        if !read.is_empty() {
-            shared.inbox.lock().read.extend(read);
+        if post(shared, read) {
             notify();
         }
     }
+}
+
+/// Give the UI thread the names of `read` that changed; false when none changed.
+fn post(shared: &Shared, read: Vec<(PaneId, Option<String>)>) -> bool {
+    let mut inbox = shared.inbox.lock();
+    let inbox = &mut *inbox;
+    let before = inbox.read.len();
+    for (pane, name) in read {
+        // A pane that closed during the reads has no entry.
+        if let Some(watched) = inbox.panes.get_mut(&pane)
+            && watched.posted != name
+        {
+            watched.posted.clone_from(&name);
+            inbox.read.push((pane, name));
+        }
+    }
+    inbox.read.len() != before
 }
 
 /// The name of the foreground program of `session`. On Windows the direct child of the
