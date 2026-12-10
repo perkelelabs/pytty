@@ -69,10 +69,10 @@ do select_space:1
 exec xdotool key ctrl+shift+g Down Down
 navigation held-select space 3: Space 3, gamma
 exec xdotool keydown Return; sleep 1.5; xdotool keyup Return
-navigation held-enter none
+navigation held-enter-end none
 sidebar held-enter-space 1 alpha|2 beta (dialog-question-symbolic)|[3 gamma]
 exec sleep 0.5
-check-no-text held-enter HELD-3
+check-no-text held-enter-program HELD-3
 shot held-enter
 type \n
 expect HELD-3

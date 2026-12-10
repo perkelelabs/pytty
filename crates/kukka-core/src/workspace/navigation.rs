@@ -1004,4 +1004,39 @@ mod tests {
         );
         assert!(selected(&ws, window).is_some());
     }
+
+    #[test]
+    fn the_held_key_that_ended_the_mode_goes_to_the_core_before_an_input_method() {
+        let mut ws = workspace(false);
+        let (window, _, [first, second, _]) = three_spaces(&mut ws);
+        let enter = KeyEvent::press(KeyCode::Enter, Mods::empty());
+        assert!(!ws.key_is_bound(&enter));
+        assert!(ws.perform(Action::NavigateSidebar, first).unwrap());
+        assert!(key(&mut ws, first, KeyCode::KeyJ));
+
+        assert!(ws.key(first, &enter).unwrap());
+        assert_eq!(selected(&ws, window), None);
+        assert!(
+            ws.key_is_bound(&enter),
+            "the first repeat can come as a press"
+        );
+        assert!(ws.key(second, &release(&enter)).unwrap());
+        assert!(!ws.key_is_bound(&enter));
+    }
+
+    #[test]
+    fn shift_with_a_key_of_the_mode_is_that_key_also_when_it_is_a_shortcut() {
+        let bindings = [("shift+enter", "new_tab"), ("shift+down", "new_tab")];
+        let mut ws = workspace_with(false, &bindings);
+        let (window, _, [first, second, _]) = three_spaces(&mut ws);
+        assert!(ws.perform(Action::NavigateSidebar, first).unwrap());
+
+        let shift_down = KeyEvent::press(KeyCode::ArrowDown, Mods::SHIFT);
+        assert!(ws.key(first, &shift_down).unwrap());
+        assert_eq!(selected(&ws, window).map(|s| s.row), Some(1));
+        let shift_enter = KeyEvent::press(KeyCode::Enter, Mods::SHIFT);
+        assert!(ws.key(first, &shift_enter).unwrap());
+        assert_eq!(selected(&ws, window), None);
+        assert_eq!(ws.focused_pane(window), Some(second), "no new tab");
+    }
 }

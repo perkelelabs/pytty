@@ -3642,10 +3642,6 @@ impl Workspace {
     /// Tell sessions that gained or lost keyboard focus since `before`. A pane that gained
     /// it came into view: its desktop notifications go, and it goes into the focus history.
     fn sync_focus(&mut self, before: &[PaneId], windows: &[WindowId]) {
-        // Before the focus history records the new focus: the mode pauses it.
-        for &window in windows {
-            self.navigation_focus_check(window);
-        }
         let after = self.keyboard_focus(windows);
         if self
             .pending_sequence

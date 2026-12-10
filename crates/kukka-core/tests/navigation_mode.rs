@@ -296,8 +296,13 @@ fn when_the_selected_row_leaves_the_list_the_row_at_its_place_is_selected() {
     let leave = |h: &mut Harness, pane: PaneId| {
         let (_, file) = files.iter().find(|(p, _)| *p == pane).unwrap();
         std::fs::write(file, "").unwrap();
-        h.wait_until("the row leaves", |ws| {
-            ws.agent_panes(window).iter().all(|row| row.pane != pane)
+        // The window follows in the `poll_events` after the change of the list: wait for it.
+        h.wait_until("the row leaves and the window follows", |ws| {
+            let left = ws.agent_panes(window).iter().all(|row| row.pane != pane);
+            let shown = ws.sidebar_navigation(window).is_some_and(|s| {
+                matches!(s.item, SidebarItem::AgentPane(p) if ws.focused_pane(window) == Some(p))
+            });
+            left && shown
         })
     };
     assert!(h.ws.perform(Action::NavigateSidebar, first).unwrap());
