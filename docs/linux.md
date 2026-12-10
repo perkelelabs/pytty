@@ -29,8 +29,8 @@ config; GTK mirrors it:
 | `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal toggle |
 | `src/ui/window.rs` | `KukkaWindow`: one `AdwTabView` for each space (in a `GtkStack`) and the `AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
 | `src/ui/top_row.rs` | `TopRow`: the row at the top of a window: window controls, buttons, and the title or the `AdwTabBar` |
-| `src/ui/sidebar.rs` | `Sidebar`: the list of the spaces of a window at its left edge (see "Spaces") |
-| `src/ui/pane_status.rs` | The most urgent status of some panes: the indicator of a tab and the icon of a space row use the same rule |
+| `src/ui/sidebar.rs` | `Sidebar`: the list of the spaces of a window and the agents list, at its left edge (see "Spaces") |
+| `src/ui/pane_status.rs` | The most urgent status of the panes of a tab (its indicator), and the icon of a state of the core (`state_icon`) for the rows of the sidebar, with the same icons |
 | `src/ui/find_panel.rs` | `FindPanel`: the find field and its controls in one row; drops controls in a narrow pane |
 | `src/ui/insert_path.rs` | Insert Path: the list of the shell's folder at the text cursor of a pane, or why there is none |
 | `src/ui/swipe_overlay.rs` | `SwipeOverlay`: GPU-composited finger-following slide preview overlay over `AdwTabView` during horizontal tab swipes |
@@ -89,8 +89,9 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
             AdwTabBar                          two tabs or more; drag to reorder, between windows, or out
         ConfigBanner                           while the config has problems
         GtkBox (horizontal)
-          GtkBox .kukka-sidebar (Sidebar)      the list of the spaces and a separator; hidden while
-                                               Workspace::sidebar_shown is false (see "Spaces")
+          GtkBox .kukka-sidebar (Sidebar)      the list of the spaces, the agents list and a
+                                               separator; hidden while Workspace::sidebar_shown
+                                               is false (see "Spaces")
           AdwToastOverlay
             GtkOverlay (popup_layer)           the Insert Path popup over the panes, at the cursor
               PinnedSplit                      the tab views + the window's pinned pane, at pinned_rects
@@ -749,10 +750,12 @@ and no sidebar.
   spaces, or as the override of Show Sidebar (`toggle_sidebar`) says. A row has the status
   icon of the space, its number (1 to 9; a space after the ninth has no number, because no
   shortcut selects it) and its name. The tooltip and the accessible label of a row give
-  the name and the status. The rows do not take the keyboard focus: it stays in the
-  terminal. The sidebar reads its rows again when `spaces_revision` changes, at each sync
-  and each pump (a new directory changes a name with no layout event), and when a pane
-  reports a status.
+  the name and the status. The agents list is below the spaces (see "Agents list"). The
+  rows do not take the keyboard focus: it stays in the terminal. The sidebar reads the
+  rows of the two lists again when `agent_panes_revision` changes, at each sync and each
+  pump. That number changes with the spaces (`spaces_revision`: also a new directory,
+  which changes a name with no layout event), with a status of a pane, and when the
+  worker of the core finds another program in a pane. A read never asks the PTY.
 - **Width**: the sidebar is 200 px wide, and a separator follows it. When it shows, the
   panes of the window get narrower by this width and their programs get a resize (at
   912x582 the tab area goes from 912 to 711 px). It has no resize handle.
@@ -764,11 +767,36 @@ and no sidebar.
   the `AppUi::RenameSpace` of the `rename_space` action open an `AdwAlertDialog` with a
   text field; an empty name follows the directory again. One `GtkPopoverMenu`, parented
   to the sidebar, gets the menu of the row at each right click.
-- **Status of a space**: the most urgent status of the panes of all its tabs
-  (`Workspace::panes_of_space`, `pane_status.rs`), the same rule as the indicator of a
-  tab. The pinned pane is in no tab, so its status shows in no row.
+- **Status of a space**: `Workspace::space_state`, the most urgent state of the panes of
+  all its tabs, the same rule as the `status` of a space in `kukka list --json`. The pinned
+  pane is in no tab, so its status shows in no row. `pane_status::state_icon` gives the
+  icon: the icon of the tab indicator for blocked, error, done and working, and
+  `weather-clear-night-symbolic` for idle (OSC 7501 `idle`). The tab indicator has no
+  idle icon, so a tab of an idle pane shows none.
 - **New Space**: the button in the top row, the main menu and the Window menu of the menu
   bar. The Keyboard Shortcuts page has a "Spaces" section.
+
+### Agents list
+
+The agents list is the lower part of the sidebar, under the title "Agents". It shows the
+rows of `Workspace::agent_panes` for the window, so `[sidebar] agents_scope` (Agents of)
+and `agents_sort` (Order of agents) decide which panes and which order. It is in the
+sidebar, so it shows only while the sidebar shows (two or more spaces, or Show Sidebar).
+With no agent pane it shows "No agents".
+
+- **Row**: the state icon (`pane_status::state_icon`; an unknown state has no icon, and
+  the place of the icon stays empty), the heading of the core on at most two lines
+  (`<space> · <tab number> <tab title>`, with `Window N` before it when two or more
+  windows are open), and below it the name of the agent program, with the OSC 21337
+  label after it when a program sends one.
+- **Tooltip and accessible label**: the name, the state in words (the OSC 21337 label
+  when the state is unknown) and the heading, for example "codex, Needs you, Window 2 ·
+  1 sh".
+- **Click**: `Workspace::activate_pane`, the path of `kukka focus --pane`. The space and
+  the tab of the pane show, the pane gets the focus, and its window comes to the front,
+  also the hotkey window. The rows have no selection and do not take the keyboard focus.
+- **Settings**: Preferences > Other > Agents has Agents of, Order of agents and Agent
+  programs (the rows that the schema of `[sidebar]` makes).
 
 ### One tab view for each space
 
@@ -2306,6 +2334,14 @@ COMPOSITOR=x11 scripts/linux.sh screenshot spaces-sidebar  # spaces: the New Spa
                                              # that is fully inside the window, so
                                              # `space-menu-shot` saves the open context menu by
                                              # itself (spaces-sidebar-row-menu.png)
+COMPOSITOR=x11 scripts/linux.sh screenshot agents-sidebar  # the agents list: rows of two
+                                             # spaces and two windows with their state icons,
+                                             # the idle icon of a space, a click that goes to a
+                                             # pane in a hidden space and in another window,
+                                             # the accessible label, Order of agents and Agents
+                                             # of in the settings window, a program that ends,
+                                             # an OSC 21337 label;
+                                             # prints "agents-sidebar-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot spaces-restore  # two spaces, a name and Show
                                              # Sidebar off come back after a restart
                                              # (spaces-restore.steps2); prints
@@ -2666,8 +2702,9 @@ focused pane's texture as PNG), `expect-windows <n>`,
 open|closed` (the Insert Path popup at the cursor with the focus, or closed with the focus
 in the pane), `expect-insert-path <what> = <text>` (what the popup shows),
 `sidebar <what> hidden|<rows>`, `space-click <n>`, `space-menu <n> [<item>]`,
+`agents <what> hidden|none|<rows>`, `agent-label <what> <n> <label>`, `agent-click <n>`,
 `space-menu-shot <name>`, `new-space-button` and `switch-time <what> <action> <back>
-<times>` (the sidebar and the time of a change of the space, see the table in
+<times>` (the sidebar, its agents list and the time of a change of the space, see the table in
 `ui/debug.rs`), `close-window` (the close button; saves the final screenshot first), `close-all` (every
 window asked to close at once, as the GNOME dock's "Quit" does), `extension-restarting`
 (the signal `Restarting` to the GNOME Shell extension), `window-state

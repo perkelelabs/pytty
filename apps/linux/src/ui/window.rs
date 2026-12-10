@@ -850,7 +850,8 @@ impl KukkaWindow {
     }
 
     /// `pane`'s status changed: its tab shows it. The pinned pane is in no tab (and always
-    /// in view), so it marks none.
+    /// in view), so it marks none. The sidebar shows it at the end of the pump: a status
+    /// changes `agent_panes_revision`.
     pub fn refresh_pane_status(&self, pane: PaneId) {
         // In all spaces: the tab of a hidden space shows the status when its space comes back.
         let page = self.all_pages().into_iter().find(|p| {
@@ -861,9 +862,6 @@ impl KukkaWindow {
         });
         if let Some(page) = page {
             self.refresh_page_status(&page);
-        }
-        if let Some(id) = self.id() {
-            self.sidebar().refresh_status(id);
         }
     }
 
@@ -911,12 +909,13 @@ impl KukkaWindow {
         self.imp().overview.get().expect("built").clone()
     }
 
-    /// The sidebar with the list of the spaces.
+    /// The sidebar with the list of the spaces and the agents list.
     pub fn sidebar(&self) -> &Sidebar {
         self.imp().sidebar.get().expect("built")
     }
 
-    /// Shows or hides the sidebar, and reads its rows again when the spaces changed.
+    /// Shows or hides the sidebar, and reads its rows again when the spaces or the agent
+    /// panes changed.
     pub fn refresh_sidebar(&self) {
         if let Some(id) = self.id() {
             self.sidebar().refresh(id);

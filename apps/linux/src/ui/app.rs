@@ -537,7 +537,7 @@ impl KukkaApplication {
         }
         super::palette::refresh_activity();
         // A new directory or repository name changes the name of a space with no layout
-        // event.
+        // event, and the worker of the agents list finds a program with no event.
         for win in self.kukka_windows() {
             win.refresh_sidebar();
         }

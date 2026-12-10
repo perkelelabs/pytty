@@ -97,6 +97,9 @@
 //! | `notice-decline` | Turn on the check box "Do not show again for this version" of the notice of this window |
 //! | `notice-click <label>` | Click the button labelled `label` of the notice (`Dismiss Reminder`: "Dismiss" of the reminder). For "Relaunch to Update" it saves `<stem>.before-relaunch.png` first |
 //! | `sidebar <what> hidden` / `sidebar <what> <rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar of this window is hidden, or shows the rows `rows` (`<number> <name>`, then ` (<status icon>)` when a space has a status), separated by `\|`, with the row of the space on screen in brackets (`[1 kukka]\|2 logs`) |
+//! | `agents <what> hidden\|none\|<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the agents list of the sidebar of this window is hidden, has no rows (`none`), or shows the rows `rows` (`<first line> / <second line>`, then ` (<state icon>)` when the row has one), separated by `\|` |
+//! | `agent-label <what> <n> <label>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when row `n` (from 1) of the agents list of this window has the accessible label `label` |
+//! | `agent-click <n>` | Click row `n` (from 1) of the agents list of the sidebar of this window |
 //! | `tab-indicators <what> <icons>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the tabs of the space on screen have the indicator icons `icons`, in tab order, separated by `\|`, with `-` for a tab without one |
 //! | `bells <what> <n>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the bell rang the sound `n` times since the start |
 //! | `toplevel <what> <title>` | Print `<stem>-check <what>: ok\|FAIL` (with the titles of all windows): ok within 15 s when a window of the app has the title `title`; then close that window (the Save Download dialog) |
@@ -551,6 +554,39 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     glib::timeout_future(POLL).await;
                 }
                 check(screenshot, what, shown() == want, &shown());
+            }
+            "agents" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shown = || match win.sidebar().debug_agent_rows() {
+                    None => "hidden".to_owned(),
+                    Some(rows) if rows.is_empty() => "none".to_owned(),
+                    Some(rows) => rows.join("|"),
+                };
+                let start = Instant::now();
+                while shown() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == want, &shown());
+            }
+            "agent-label" => {
+                let mut parts = arg.splitn(3, ' ');
+                let (what, number, want) = (
+                    parts.next().unwrap_or_default(),
+                    parts.next().and_then(|n| n.parse().ok()).unwrap_or(0),
+                    parts.next().unwrap_or_default(),
+                );
+                let shown = || win.sidebar().debug_agent_label(number).unwrap_or_default();
+                let start = Instant::now();
+                while shown() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == want, &shown());
+            }
+            "agent-click" => {
+                let number = arg.trim().parse().unwrap_or(0);
+                if !win.sidebar().debug_agent_activate(number) {
+                    eprintln!("KUKKA_DEBUG_SCRIPT: {step} {arg:?}: no such row");
+                }
             }
             "tab-indicators" => {
                 let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));

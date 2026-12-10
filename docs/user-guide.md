@@ -596,6 +596,13 @@ A pane is an agent pane when one of these is true:
 Progress alone (OSC 9;4, for example of a build tool) does not make an agent pane. kukka
 does not read the screen of a pane.
 
+On Linux the agents list is in the sidebar, below the spaces, so it shows when the
+sidebar shows: with two or more spaces, or after Show Sidebar. Each row has an icon of the
+state of the pane, the place of the pane (the space, the number and the title of its tab,
+and the window when two or more windows are open), and below it the name of the agent
+program. Click a row to go to its pane, also in a space that does not show or in another
+window. macOS and Windows do not show the list yet: use Next Agent and Previous Agent.
+
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
 Idle, or Unknown when the program reports no state. **Order of agents** (`agents_sort`)
 puts the list in the order of the windows, spaces and tabs (`spaces`, the default) or puts the
@@ -878,11 +885,13 @@ git repository of its first tab, or the name of the directory.
 
 On Linux, a window with two or more spaces shows a sidebar at its left edge. Each row
 of the sidebar is a space: an icon when a program in the space reports a status (working,
-done, failed, waiting for you), the number of the space (1 to 9) and its name. Click a
-row to show its space. Right-click a row for Rename Space… and Close Space. The New
+done, failed, waiting for you, idle), the number of the space (1 to 9) and its name. A
+moon is the icon of idle: a program waits for work. Click a row to show its space. Right-click a row for Rename Space… and Close Space. The New
 Space button is next to the New Tab button at the top of the window. New Space is also
 in the main menu and in the Window menu of the menu bar, with the other space actions.
 The Keyboard Shortcuts page of the settings has a Spaces section.
+
+Below the spaces, the sidebar shows the agents list (see [Agents](#agents)).
 
 The sidebar makes the panes of the window narrower, so the programs in them get a
 resize when the second space opens and when the last but one space closes.

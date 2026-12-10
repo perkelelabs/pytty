@@ -756,6 +756,9 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   the handling of its events. It changes when the activity revision changes for an event,
   when the foreground program of a pane changes, when `[sidebar]` changes, and when
   `spaces_revision()` changes (a row names its space).
+- The Linux sidebar shows the rows and reads them again when this number changes. Its
+  space rows take their status from `space_state`, so a space row, the agents list and
+  `kukka list --json` agree ([linux.md](linux.md#agents-list)).
 - The C ABI has no functions for the list yet: the macOS app has no agents list.
 
 ## Quoting of dropped paths

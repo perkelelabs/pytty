@@ -1,0 +1,66 @@
+# The agents list in the sidebar: the agent panes of two spaces and two windows, with the
+# state icon of each row; the icon of a space whose pane reports `idle`; a click on a row,
+# which goes to its pane in a space that does not show and in another window; the
+# accessible label of a row; Order of agents and Agents of in the settings window; a pane
+# leaves the list when its agent program ends; an OSC 21337 status label. Run with
+# COMPOSITOR=x11: xdotool activates the first window again and finds the active window.
+# Checks print "agents-sidebar-check <name>: ok|FAIL".
+exec mkdir -p ~/alpha ~/beta ~/bin ~/.config/kukka && cp "$(command -v sleep)" ~/bin/claude && printf '# my config\n' > ~/.config/kukka/config.toml
+do reload_config
+# Space 1 (alpha): the program claude, which is in the list of agent programs.
+type PS1='$ '; cd ~/alpha; clear\n
+type echo pane-claude; ~/bin/claude 600\n
+expect pane-claude
+# One space: the sidebar and its agents list do not show.
+agents one-space hidden
+# Space 2 (beta): a program reports `idle` (OSC 7501) with the name pi.
+do new_space
+type PS1='$ '; cd ~/beta; clear\n
+type printf '\\e]7501;state=idle:app=pi\\e\\\\'; echo pane-pi; sleep 600\n
+expect pane-pi
+do select_space:1
+# The row of a space has the icon of the most urgent state of its panes, also of `idle`.
+sidebar idle-space [1 alpha]|2 beta (weather-clear-night-symbolic)
+# Window 2: a program reports that it waits for the user, with the name codex.
+exec printf '%s\n' 'printf "\033]7501;state=blocked:app=codex\033\\\\"' 'echo pane-codex' 'exec sleep 600' > /tmp/codex.sh
+exec /target/debug/kukka-linux new-window -- sh /tmp/codex.sh
+expect-windows 2
+exec sleep 2; timeout 5 xdotool windowactivate --sync "$(xdotool search --onlyvisible --class kukka | sort -n | head -1)"; sleep 0.5
+windows
+exec /target/debug/kukka-linux list
+# Agents of: all windows (the default). Order of agents: the order of the windows, spaces
+# and tabs (the default).
+agents all-windows Window 1 · alpha · 1 alpha / claude|Window 1 · beta · 1 beta / pi (weather-clear-night-symbolic)|Window 2 · 1 sh / codex (dialog-question-symbolic)
+agent-label a11y 3 codex, Needs you, Window 2 · 1 sh
+shot all-windows
+# A click on the row of pi shows its space and gives the focus to its pane.
+agent-click 2
+sidebar click-space 1 alpha|[2 beta (weather-clear-night-symbolic)]
+check-text click-pane pane-pi
+# A click on the row of codex brings window 2 to the front.
+agent-click 3
+exec w=$(xdotool search --onlyvisible --class kukka | sort -n | tail -1); for i in $(seq 100); do a=$(xdotool getactivewindow); [ "$a" = "$w" ] && break; sleep 0.1; done; [ "$a" = "$w" ] && r=ok || r=FAIL; echo "agents-sidebar-check click-window: $r (active $a, window 2 $w)"
+exec timeout 5 xdotool windowactivate --sync "$(xdotool search --onlyvisible --class kukka | sort -n | head -1)"; sleep 0.5
+# The settings window: Needs you first, then This window.
+do preferences
+exec sleep 1
+prefs other
+prefs-choose Order of agents=Needs you first
+agents priority Window 2 · 1 sh / codex (dialog-question-symbolic)|Window 1 · beta · 1 beta / pi (weather-clear-night-symbolic)|Window 1 · alpha · 1 alpha / claude
+prefs-choose Agents of=This window
+agents this-window Window 1 · beta · 1 beta / pi (weather-clear-night-symbolic)|Window 1 · alpha · 1 alpha / claude
+exec grep -A3 '^\[sidebar\]' ~/.config/kukka/config.toml
+prefs-focus Agents of
+shot this-window
+prefs-close
+# The agent program ends: its pane leaves the list.
+exec pkill -x claude
+agents claude-ended Window 1 · beta · 1 beta / pi (weather-clear-night-symbolic)
+# The shell of that pane sends an OSC 21337 status: the pane is an agent pane again, with
+# the name of its program, the label after the name, and no state icon (state unknown).
+# Order of agents is still Needs you first: idle comes before unknown.
+do select_space:1
+type printf '\\e]21337;status=Waiting\\a'\n
+agents status-label Window 1 · beta · 1 beta / pi (weather-clear-night-symbolic)|Window 1 · alpha · 1 alpha / bash · Waiting
+agent-label status-label-a11y 2 bash, Waiting, Window 1 · alpha · 1 alpha
+shot status-label

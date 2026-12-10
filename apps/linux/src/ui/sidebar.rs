@@ -1,21 +1,22 @@
 //! The sidebar at the left edge of a window, for all tabs of the window: the list of its
-//! spaces, one row for each space with its status, its number and its name. The agents
-//! list goes below the spaces list.
+//! spaces, one row for each space with its status, its number and its name, and below it
+//! the agents list, one row for each agent pane (`Workspace::agent_panes`).
 //!
 //! The core decides when the sidebar shows (`Workspace::sidebar_shown`: two or more spaces,
-//! or the override of `toggle_sidebar`). A click on a row shows its space. The context menu
-//! of a row has Rename Space and Close Space (the window actions `space-rename` and
-//! `space-close`). The rows do not take the keyboard focus: it stays in the terminal.
+//! or the override of `toggle_sidebar`). A click on a space row shows its space. The context
+//! menu of a space row has Rename Space and Close Space (the window actions `space-rename`
+//! and `space-close`). A click on an agent row gives the focus to its pane, also in another
+//! space or window. The rows do not take the keyboard focus: it stays in the terminal.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use kukka_core::{SpaceId, WindowId, Workspace};
+use kukka_core::{AgentPaneRow, AgentPaneState, PaneId, SpaceId, WindowId, Workspace};
 
 use super::app::{KukkaApplication, with_ws};
-use super::pane_status::{self, StatusMark};
+use super::pane_status;
 
 /// The width of the sidebar in logical pixels. The panes of the window get narrower by this
 /// width (and the separator) when the sidebar shows.
@@ -27,6 +28,8 @@ struct Row {
     status: gtk::Image,
     number: gtk::Label,
     name: gtk::Label,
+    /// The accessible label of the row.
+    label: RefCell<String>,
 }
 
 /// What a row shows: the data of a space as plain values.
@@ -35,7 +38,28 @@ pub struct RowData {
     pub space: SpaceId,
     pub number: usize,
     pub name: String,
-    pub status: Option<StatusMark>,
+    /// The state of the space from the core (`Workspace::space_state`).
+    pub status: Option<AgentPaneState>,
+}
+
+/// The widgets of one row of the agents list.
+struct AgentRow {
+    row: gtk::ListBoxRow,
+    state: gtk::Image,
+    /// `<space> · <tab number> <tab title>`.
+    heading: gtk::Label,
+    /// The name of the agent program, and the OSC 21337 label when a program sends one.
+    name: gtk::Label,
+    /// The accessible label of the row (debug scripts read it).
+    label: RefCell<String>,
+}
+
+/// The agents list below the spaces list.
+struct Agents {
+    list: gtk::ListBox,
+    rows: RefCell<Vec<AgentRow>>,
+    /// The pane of each row, in the order of the rows; the click reads it.
+    panes: Rc<RefCell<Vec<PaneId>>>,
 }
 
 pub struct Sidebar {
@@ -48,32 +72,29 @@ pub struct Sidebar {
     /// The space of each row, in the order of the rows; the click and the context menu
     /// read it.
     spaces: Rc<RefCell<Vec<SpaceId>>>,
-    /// The `spaces_revision` of the rows that show.
+    agents: Agents,
+    /// The `agent_panes_revision` of the rows that show. It changes also when the spaces
+    /// change and when a pane reports a status, so it is the revision of the two lists.
     revision: Cell<Option<u64>>,
 }
 
 impl Sidebar {
     pub fn new() -> Self {
-        let heading = gtk::Label::builder()
-            .label("Spaces")
-            .xalign(0.0)
-            .margin_start(12)
-            .margin_top(8)
-            .margin_bottom(2)
-            .css_classes(["heading", "dim-label"])
-            .build();
+        let heading = section_heading("Spaces");
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::Single)
             .focusable(false)
             .css_classes(["navigation-sidebar"])
             .build();
         list.update_property(&[gtk::accessible::Property::Label("Spaces")]);
-        // The agents list comes here, below the spaces.
+        let agents = Agents::new();
         let content = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .build();
         content.append(&heading);
         content.append(&list);
+        content.append(&section_heading("Agents"));
+        content.append(&agents.list);
         let scrolled = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .width_request(WIDTH)
@@ -135,30 +156,26 @@ impl Sidebar {
             menu,
             rows: RefCell::default(),
             spaces,
+            agents,
             revision: Cell::default(),
         }
     }
 
     /// Shows or hides the sidebar of `window` as the core says, and reads the rows again
-    /// when the spaces changed since the last read (`spaces_revision`).
+    /// when the spaces or the agent panes changed since the last read
+    /// (`agent_panes_revision`). It never asks the PTY.
     pub fn refresh(&self, window: WindowId) {
-        let (shown, revision) = with_ws(|ws| (ws.sidebar_shown(window), ws.spaces_revision()));
+        let (shown, revision) = with_ws(|ws| (ws.sidebar_shown(window), ws.agent_panes_revision()));
         self.root.set_visible(shown);
         if !shown {
-            // A hidden sidebar does not follow the spaces: it reads them when it shows.
+            // A hidden sidebar does not follow the lists: it reads them when it shows.
             self.revision.set(None);
             return;
         }
         if self.revision.get() != Some(revision) {
             self.revision.set(Some(revision));
             self.update(window);
-        }
-    }
-
-    /// Reads the status of the spaces again: a pane of `window` reported a new status.
-    pub fn refresh_status(&self, window: WindowId) {
-        if self.root.get_visible() {
-            self.update(window);
+            self.agents.update(window);
         }
     }
 
@@ -217,6 +234,40 @@ impl Sidebar {
         true
     }
 
+    /// The rows of the agents list as it shows them (debug scripts): `None` while the sidebar
+    /// is hidden.
+    pub fn debug_agent_rows(&self) -> Option<Vec<String>> {
+        if !self.root.get_visible() {
+            return None;
+        }
+        let rows = self.agents.rows.borrow();
+        let texts = rows.iter().map(|r| {
+            let state = r.state.icon_name().map(|i| format!(" ({i})"));
+            format!(
+                "{} / {}{}",
+                r.heading.label(),
+                r.name.label(),
+                state.unwrap_or_default()
+            )
+        });
+        Some(texts.collect())
+    }
+
+    /// The accessible label of row `number` (from 1) of the agents list (debug scripts).
+    pub fn debug_agent_label(&self, number: usize) -> Option<String> {
+        let rows = self.agents.rows.borrow();
+        Some(rows.get(number.checked_sub(1)?)?.label.borrow().clone())
+    }
+
+    /// Clicks row `number` (from 1) of the agents list, for a debug script.
+    pub fn debug_agent_activate(&self, number: usize) -> bool {
+        // Not borrowed while the click runs: it reads the rows again.
+        let row = number
+            .checked_sub(1)
+            .and_then(|i| Some(self.agents.rows.borrow().get(i)?.row.clone()));
+        row.is_some_and(|row| row.activate())
+    }
+
     /// The context menu while it is open (debug scripts).
     pub fn debug_open_menu(&self) -> Option<gtk::PopoverMenu> {
         Some(self.menu.clone()).filter(|m| m.is_mapped())
@@ -259,8 +310,7 @@ pub fn rows_of(ws: &Workspace, window: WindowId) -> Option<(Vec<RowData>, usize)
             space: space.id,
             number: index + 1,
             name: space.name.clone(),
-            // Without the pinned pane, as the indicator of a tab.
-            status: pane_status::most_urgent(ws, &ws.panes_of_space(space.id)),
+            status: ws.space_state(window, space.id),
         })
         .collect();
     Some((rows, all.active_space))
@@ -290,6 +340,7 @@ fn new_row() -> Row {
         status,
         number,
         name,
+        label: RefCell::default(),
     }
 }
 
@@ -303,18 +354,184 @@ fn fill_row(row: &Row, data: &RowData) {
     row.number.set_label(&number);
     row.name.set_label(&data.name);
     row.status
-        .set_icon_name(data.status.as_ref().map(|status| status.icon));
-    let tooltip = match &data.status {
-        Some(status) => format!("{}\n{}", data.name, status.tooltip),
+        .set_icon_name(data.status.and_then(pane_status::state_icon));
+    let tooltip = match data.status {
+        Some(status) => format!("{}\n{}", data.name, status.title()),
         None => data.name.clone(),
     };
     row.row.set_tooltip_text(Some(&tooltip));
-    let label = match &data.status {
-        Some(status) => format!("Space {}, {}, {}", data.number, data.name, status.tooltip),
+    let label = match data.status {
+        Some(status) => format!("Space {}, {}, {}", data.number, data.name, status.title()),
         None => format!("Space {}, {}", data.number, data.name),
     };
-    row.row
-        .update_property(&[gtk::accessible::Property::Label(&label)]);
+    set_label(&row.row, &row.label, label);
+}
+
+impl Agents {
+    fn new() -> Self {
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::None)
+            .focusable(false)
+            .css_classes(["navigation-sidebar"])
+            .build();
+        list.update_property(&[gtk::accessible::Property::Label("Agents")]);
+        list.set_placeholder(Some(
+            &gtk::Label::builder()
+                .label("No agents")
+                .xalign(0.0)
+                .margin_start(12)
+                .margin_top(4)
+                .css_classes(["dim-label"])
+                .build(),
+        ));
+        let panes = Rc::new(RefCell::new(Vec::<PaneId>::new()));
+        list.connect_row_activated(glib::clone!(
+            #[strong]
+            panes,
+            move |_, row| {
+                let Some(pane) = usize::try_from(row.index())
+                    .ok()
+                    .and_then(|i| panes.borrow().get(i).copied())
+                else {
+                    return;
+                };
+                go_to(pane);
+            }
+        ));
+        Self {
+            list,
+            rows: RefCell::default(),
+            panes,
+        }
+    }
+
+    /// Reads the rows of the agents list of `window` again (`[sidebar] agents_scope` and
+    /// `agents_sort` decide them).
+    fn update(&self, window: WindowId) {
+        let data = with_ws(|ws| ws.agent_panes(window));
+        let mut rows = self.rows.borrow_mut();
+        while rows.len() > data.len() {
+            if let Some(row) = rows.pop() {
+                self.list.remove(&row.row);
+            }
+        }
+        while rows.len() < data.len() {
+            let row = new_agent_row();
+            self.list.append(&row.row);
+            rows.push(row);
+        }
+        for (row, data) in rows.iter().zip(&data) {
+            fill_agent_row(row, data);
+        }
+        *self.panes.borrow_mut() = data.iter().map(|d| d.pane).collect();
+    }
+}
+
+/// The title above a list of the sidebar.
+fn section_heading(title: &str) -> gtk::Label {
+    gtk::Label::builder()
+        .label(title)
+        .xalign(0.0)
+        .margin_start(12)
+        .margin_top(8)
+        .margin_bottom(2)
+        .css_classes(["heading", "dim-label"])
+        .build()
+}
+
+fn new_agent_row() -> AgentRow {
+    // A row with no icon keeps the place of the icon, so the texts of all rows align.
+    let state = gtk::Image::builder()
+        .pixel_size(16)
+        .width_request(16)
+        .valign(gtk::Align::Start)
+        .build();
+    let label = |classes: &[&str]| {
+        gtk::Label::builder()
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(classes)
+            .build()
+    };
+    // Two lines at most: with two windows and two spaces the heading is long.
+    let heading = label(&[]);
+    heading.set_wrap(true);
+    heading.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    heading.set_lines(2);
+    let name = label(&["dim-label", "caption"]);
+    let texts = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .hexpand(true)
+        .build();
+    texts.append(&heading);
+    texts.append(&name);
+    let content = gtk::Box::builder().spacing(8).build();
+    content.append(&state);
+    content.append(&texts);
+    let row = gtk::ListBoxRow::builder()
+        .child(&content)
+        .focusable(false)
+        .build();
+    AgentRow {
+        row,
+        state,
+        heading,
+        name,
+        label: RefCell::default(),
+    }
+}
+
+fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow) {
+    let agent = &data.agent;
+    let name = match &agent.label {
+        Some(label) => format!("{} \u{b7} {label}", agent.name),
+        None => agent.name.clone(),
+    };
+    row.heading.set_label(&data.heading);
+    row.name.set_label(&name);
+    row.state
+        .set_icon_name(pane_status::state_icon(agent.state));
+    // The state in words; an OSC 21337 label says more than "Unknown".
+    let state = match (&agent.label, agent.state) {
+        (Some(label), AgentPaneState::Unknown) => Some(label.as_str()),
+        (_, AgentPaneState::Unknown) => None,
+        (_, state) => Some(state.title()),
+    };
+    let tooltip = match state {
+        Some(state) => format!("{}\n{}\n{state}", data.heading, agent.name),
+        None => format!("{}\n{}", data.heading, agent.name),
+    };
+    row.row.set_tooltip_text(Some(&tooltip));
+    // The name first: it is what the user looks for.
+    let label = match state {
+        Some(state) => format!("{}, {state}, {}", agent.name, data.heading),
+        None => format!("{}, {}", agent.name, data.heading),
+    };
+    set_label(&row.row, &row.label, label);
+}
+
+/// Gives `row` the accessible label `label`, only when it changed: the rows are filled
+/// again at each title change, and a screen reader does not need the same label again.
+fn set_label(row: &gtk::ListBoxRow, shown: &RefCell<String>, label: String) {
+    if *shown.borrow() != label {
+        row.update_property(&[gtk::accessible::Property::Label(&label)]);
+        *shown.borrow_mut() = label;
+    }
+}
+
+/// A click on an agent row: the pane gets the focus, its tab and its space show, and its
+/// window comes to the front, as with `kukka focus --pane`.
+fn go_to(pane: PaneId) {
+    if !with_ws(|ws| ws.activate_pane(pane)) {
+        return;
+    }
+    if let Some(app) = KukkaApplication::get() {
+        app.pump();
+        // The pane had the focus already: the focus goes back to its terminal.
+        if let Some(win) = with_ws(|ws| ws.window_of(pane)).and_then(|w| app.window(w)) {
+            win.focus_terminal();
+        }
+    }
 }
 
 /// A click on a row: the space shows in its window, and the focus goes to its pane.
