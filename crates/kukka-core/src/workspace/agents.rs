@@ -1,0 +1,725 @@
+//! The agents list: the agent panes of all windows, or of one window (`[sidebar]
+//! agents_scope`). A pane is an agent pane while its foreground program has a name of
+//! `[sidebar] agent_programs`, or while a program in it reports its state (OSC 7501) or a
+//! status (OSC 21337). OSC 9;4 progress alone does not make an agent pane: each program can
+//! send it, a build tool too. kukka does not read the screen (ADR 0031).
+//!
+//! No event tells the core that the foreground program of a pane changed. So the core keeps
+//! the program name of each pane, and a worker thread reads it: at once for a new pane and
+//! for a pane that gave a prompt mark (OSC 133), a title or a status, and every
+//! [`POLL_INTERVAL`] for a pane with no shell integration or with a running command. A read
+//! of the list never asks the PTY, and the UI thread never waits for the worker: in the
+//! Flatpak each question is a call to the host agent with no time limit (ADR 0019, ADR 0021).
+
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak};
+use std::time::{Duration, Instant};
+
+use kukka_vt::ProgramState;
+use parking_lot::{Condvar, Mutex};
+
+use super::activity::{self, ActivityGroup};
+use super::restore::program_matches;
+use super::{Notify, Workspace, WorkspaceEvent};
+use crate::config::{AgentsScope, AgentsSort};
+use crate::diagnostics::{self, Op};
+use crate::layout::{PaneId, Pinned, TabId, WindowId};
+use crate::session::{Event, Session};
+use crate::status::PaneStatus;
+
+/// How often the worker reads the foreground program of the panes that give no event when
+/// it changes.
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+/// The state of an agent pane. The order is the order of `agents_sort = "priority"`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AgentPaneState {
+    /// The program waits for the user (OSC 7501 `blocked`).
+    Blocked,
+    /// The program failed (`error`), or its progress shows an error (OSC 9;4).
+    Error,
+    /// The program finished, and the user did not type in the pane after that (`done`).
+    Done,
+    /// The program works (`working`), or it shows progress (OSC 9;4).
+    Working,
+    /// The program reports that it waits for work (`idle`).
+    Idle,
+    /// No program reports a state: the pane is an agent pane through the name of its
+    /// program or through an OSC 21337 status.
+    Unknown,
+}
+
+impl AgentPaneState {
+    /// The state of a pane with `status`: the group of the activity list, else `Idle` for
+    /// an OSC 7501 record, else `Unknown`.
+    fn of(status: &PaneStatus) -> Self {
+        match ActivityGroup::of(status, false) {
+            Some(ActivityGroup::NeedsYou) => Self::Blocked,
+            Some(ActivityGroup::Failed) => Self::Error,
+            Some(ActivityGroup::Finished) => Self::Done,
+            Some(ActivityGroup::Working) => Self::Working,
+            Some(ActivityGroup::Notifications) | None
+                if status.records.iter().any(|r| r.state == ProgramState::Idle) =>
+            {
+                Self::Idle
+            }
+            Some(ActivityGroup::Notifications) | None => Self::Unknown,
+        }
+    }
+
+    /// For scripts: `blocked`, `error`, `done`, `working`, `idle` or `unknown`.
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Blocked => "blocked",
+            Self::Error => "error",
+            Self::Done => "done",
+            Self::Working => "working",
+            Self::Idle => "idle",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    /// For people: the titles of the groups of the activity list, and "Idle", "Unknown".
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Blocked => "Needs you",
+            Self::Error => "Failed",
+            Self::Done => "Finished",
+            Self::Working => "Working",
+            Self::Idle => "Idle",
+            Self::Unknown => "Unknown",
+        }
+    }
+}
+
+/// What makes a pane an agent pane, and what the list shows about it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentPane {
+    /// The name of the agent: the name of `agent_programs` that the foreground program
+    /// has, else the `app` of an OSC 7501 record, else the foreground program, else the
+    /// title of the pane.
+    pub name: String,
+    pub state: AgentPaneState,
+    /// The OSC 21337 status label (`Working`, `Waiting`...), when a program sends one.
+    pub label: Option<String>,
+}
+
+/// One row of the agents list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentPaneRow {
+    pub pane: PaneId,
+    pub window: WindowId,
+    /// The tab of the pane; `None` for a pinned pane, which shows in every tab of its window.
+    pub tab: Option<TabId>,
+    /// The first line of the row: `<tab number> <tab title>`, or `Pinned`, after
+    /// `Window <number> · ` when two or more windows are open.
+    pub heading: String,
+    pub agent: AgentPane,
+}
+
+/// The first line of a row ([`AgentPaneRow::heading`]). `tab` is the index of the tab and
+/// its title, `None` for a pinned pane; `window` is the index of the window of `windows`.
+//
+// Spaces (step 3a): the space takes the place of the window, so that the line is
+// `<space> · <tab number> <tab title>` as in herdr, the tab number is the number in its
+// space, and the row gets the id of the space.
+fn heading(tab: Option<(usize, &str)>, window: usize, windows: usize) -> String {
+    let tab = match tab {
+        Some((index, title)) => format!("{} {title}", index + 1),
+        None => "Pinned".to_owned(),
+    };
+    if windows > 1 {
+        format!("Window {} \u{b7} {tab}", window + 1)
+    } else {
+        tab
+    }
+}
+
+/// The agent pane that `status` and the foreground `program` make, with no name when only
+/// the title of the pane can give one; `None` when the pane is not an agent pane.
+fn detect(
+    programs: &[String],
+    program: Option<&str>,
+    status: &PaneStatus,
+) -> Option<(Option<String>, AgentPaneState)> {
+    let configured = program.and_then(|program| {
+        programs
+            .iter()
+            .find(|configured| program_matches(configured, program))
+    });
+    let reports =
+        !status.records.is_empty() || status.label.is_some() || status.indicator.is_some();
+    if configured.is_none() && !reports {
+        return None;
+    }
+    let app = || status.attention().and_then(|record| record.app.clone());
+    let name = configured
+        .cloned()
+        .or_else(app)
+        .or_else(|| program.map(str::to_owned));
+    Some((name, AgentPaneState::of(status)))
+}
+
+/// The pane after `current` in `rows` (before it, when not `forward`), round the end of the
+/// list; the first (last) row when `current` is not in the list. `None` when no other pane
+/// is in the list.
+fn cycle(rows: &[PaneId], current: PaneId, forward: bool) -> Option<PaneId> {
+    if rows.iter().all(|&pane| pane == current) {
+        return None;
+    }
+    let count = rows.len();
+    let index = match rows.iter().position(|&pane| pane == current) {
+        Some(index) if forward => (index + 1) % count,
+        Some(index) => (index + count - 1) % count,
+        None if forward => 0,
+        None => count - 1,
+    };
+    Some(rows[index])
+}
+
+/// The program names of the panes, and the worker that reads them.
+#[derive(Default)]
+pub(super) struct AgentPanes {
+    /// The foreground program of each pane, as the worker read it last.
+    programs: HashMap<PaneId, String>,
+    /// Counts the changes of the list ([`Workspace::agent_panes_revision`]).
+    revision: u64,
+    watcher: Option<Watcher>,
+    /// The worker thread did not start: the list has only the panes that report a state.
+    no_thread: bool,
+}
+
+impl AgentPanes {
+    /// The config of the list changed.
+    pub(super) fn config_changed(&mut self) {
+        self.revision += 1;
+    }
+
+    /// Stop the worker before the workspace closes its sessions, and wait a short time
+    /// for a read in progress. Then no session of the workspace lives on in the worker: a
+    /// session that lives on keeps its connection to the pty daemon, and the daemon does
+    /// not replace itself while a session is attached (ADR 0023).
+    pub(super) fn stop(&mut self) {
+        if let Some(watcher) = self.watcher.take() {
+            watcher.stop();
+            drop(watcher.shared.busy.try_lock_for(STOP_WAIT));
+        }
+    }
+}
+
+/// How long [`AgentPanes::stop`] waits for a read in progress. A read through the Flatpak
+/// host agent has no time limit.
+const STOP_WAIT: Duration = Duration::from_millis(500);
+
+/// The side of the worker thread that the UI thread keeps. The worker stops when it drops.
+struct Watcher {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    inbox: Mutex<Inbox>,
+    wake: Condvar,
+    stop: AtomicBool,
+    /// Held while the worker reads a program name, with the session that it reads.
+    busy: Mutex<()>,
+}
+
+#[derive(Default)]
+struct Inbox {
+    panes: HashMap<PaneId, Watched>,
+    /// Panes to read at once.
+    asked: Vec<PaneId>,
+    /// The program names that changed since the UI thread took them; `None`: not known.
+    read: Vec<(PaneId, Option<String>)>,
+}
+
+struct Watched {
+    session: Weak<Session>,
+    /// The shell reports prompts (OSC 133): while no command runs, the shell is the
+    /// foreground program, and the next mark asks for the pane.
+    prompts: bool,
+}
+
+impl Watcher {
+    fn start(notify: impl Fn() + Send + 'static) -> std::io::Result<Self> {
+        let shared = Arc::new(Shared {
+            inbox: Mutex::new(Inbox::default()),
+            wake: Condvar::new(),
+            stop: AtomicBool::new(false),
+            busy: Mutex::new(()),
+        });
+        let worker = shared.clone();
+        std::thread::Builder::new()
+            .name("kukka-agent-panes".into())
+            .spawn(move || watch(&worker, &notify))?;
+        Ok(Self { shared })
+    }
+
+    /// Give the worker the panes of the workspace and the panes to read at once (a new pane
+    /// is read at once), and take the program names that changed.
+    fn sync(
+        &self,
+        panes: impl Iterator<Item = (PaneId, Weak<Session>, bool)>,
+        asked: &[PaneId],
+    ) -> Vec<(PaneId, Option<String>)> {
+        let mut inbox = self.shared.inbox.lock();
+        let inbox = &mut *inbox;
+        let mut seen = Vec::new();
+        for (pane, session, prompts) in panes {
+            seen.push(pane);
+            match inbox.panes.entry(pane) {
+                Entry::Occupied(mut entry) => entry.get_mut().prompts = prompts,
+                Entry::Vacant(entry) => {
+                    entry.insert(Watched { session, prompts });
+                    inbox.asked.push(pane);
+                }
+            }
+        }
+        inbox.panes.retain(|pane, _| seen.contains(pane));
+        inbox.asked.extend(
+            asked
+                .iter()
+                .filter(|pane| inbox.panes.contains_key(pane))
+                .copied(),
+        );
+        if !inbox.asked.is_empty() {
+            self.shared.wake.notify_one();
+        }
+        std::mem::take(&mut inbox.read)
+    }
+
+    /// Tell the worker to end, with no wait.
+    fn stop(&self) {
+        let _inbox = self.shared.inbox.lock();
+        self.shared.stop.store(true, Ordering::Release);
+        self.shared.wake.notify_one();
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// The loop of the worker thread. It holds the lock of the inbox only to take its work and
+/// to give the names, never while it asks the PTY.
+fn watch(shared: &Shared, notify: &dyn Fn()) {
+    let stopped = || shared.stop.load(Ordering::Acquire);
+    let mut last: HashMap<PaneId, Option<String>> = HashMap::new();
+    let mut next_poll = Instant::now() + POLL_INTERVAL;
+    loop {
+        let work: Vec<(PaneId, Weak<Session>, bool)> = {
+            let mut inbox = shared.inbox.lock();
+            while inbox.asked.is_empty() && !stopped() && Instant::now() < next_poll {
+                shared.wake.wait_until(&mut inbox, next_poll);
+            }
+            if stopped() {
+                return;
+            }
+            let due = Instant::now() >= next_poll;
+            if due {
+                next_poll = Instant::now() + POLL_INTERVAL;
+            }
+            last.retain(|pane, _| inbox.panes.contains_key(pane));
+            let asked = std::mem::take(&mut inbox.asked);
+            // An asked pane is read; at the poll, a pane with no shell integration or with
+            // a running command is read too.
+            inbox
+                .panes
+                .iter()
+                .filter(|(pane, _)| due || asked.contains(pane))
+                .map(|(&pane, watched)| {
+                    let always = !watched.prompts || asked.contains(&pane);
+                    (pane, watched.session.clone(), always)
+                })
+                .collect()
+        };
+        let mut read = Vec::new();
+        for (pane, session, always) in work {
+            let _busy = shared.busy.lock();
+            if stopped() {
+                return;
+            }
+            // Dropped before `_busy`: the session never outlives a wait of `stop`.
+            let Some(session) = session.upgrade() else {
+                continue;
+            };
+            if !always && !session.command_running() {
+                continue;
+            }
+            let name = foreground_program(pane, &session);
+            if last.get(&pane) != Some(&name) {
+                last.insert(pane, name.clone());
+                read.push((pane, name));
+            }
+        }
+        if !read.is_empty() {
+            shared.inbox.lock().read.extend(read);
+            notify();
+        }
+    }
+}
+
+/// The name of the foreground program of `session`. On Windows the direct child of the
+/// shell: the end of the chain can be a tool or a server that the agent started.
+fn foreground_program(pane: PaneId, session: &Session) -> Option<String> {
+    let start = Instant::now();
+    let process = session.foreground_command_process();
+    diagnostics::record_op(Op::PtyForeground, start.elapsed(), Some(pane), || {
+        "agent pane: foreground_process query on the worker thread".to_owned()
+    });
+    process.map(|process| process.name)
+}
+
+/// Whether `event` can change the foreground program of its pane: ask the worker at once.
+fn asks_for_program(event: &WorkspaceEvent) -> Option<PaneId> {
+    match event {
+        WorkspaceEvent::Pane {
+            pane,
+            event: Event::Semantic(_) | Event::TitleChanged(_) | Event::StatusChanged(_),
+        } => Some(*pane),
+        _ => None,
+    }
+}
+
+impl Workspace {
+    /// The rows of the agents list of `window`: the agent panes of all windows, or of
+    /// `window` only (`[sidebar] agents_scope`). Order (`[sidebar] agents_sort`):
+    /// `spaces` is window by window, the tabs in the order of the tab bar, the panes of a
+    /// tab in layout order, and the pinned panes of a window after its tabs; `priority`
+    /// orders by [`AgentPaneState`] first. It never asks the PTY.
+    pub fn agent_panes(&self, window: WindowId) -> Vec<AgentPaneRow> {
+        let sidebar = &self.config.sidebar;
+        let windows = self.windows.len();
+        let mut rows = Vec::new();
+        for (number, w) in self.windows.iter().enumerate() {
+            if sidebar.agents_scope == AgentsScope::Window && w.id != window {
+                continue;
+            }
+            let tabs = w.layout.tabs().iter().enumerate().flat_map(|(index, tab)| {
+                tab.panes()
+                    .into_iter()
+                    .map(move |pane| (pane, Some((index, tab))))
+            });
+            let pinned = w
+                .layout
+                .pinned()
+                .into_iter()
+                .flat_map(Pinned::panes)
+                .map(|pane| (pane, None));
+            for (pane, tab) in tabs.chain(pinned) {
+                let Some(agent) = self.agent_pane(pane) else {
+                    continue;
+                };
+                let title = tab.map(|(index, tab)| (index, self.tab_title(tab)));
+                rows.push(AgentPaneRow {
+                    pane,
+                    window: w.id,
+                    tab: tab.map(|(_, tab)| tab.id()),
+                    heading: heading(
+                        title
+                            .as_ref()
+                            .map(|(index, title)| (*index, title.as_str())),
+                        number,
+                        windows,
+                    ),
+                    agent,
+                });
+            }
+        }
+        if sidebar.agents_sort == AgentsSort::Priority {
+            // A stable sort: in a state, the rows keep the order of the windows and tabs.
+            rows.sort_by_key(|row| row.agent.state);
+        }
+        rows
+    }
+
+    /// A number that changes each time the agents list can change: what changes the
+    /// activity list ([`Workspace::activity_revision`]), the foreground program of a pane,
+    /// or `[sidebar]`. While the list shows, read it again when this number is different
+    /// after [`Workspace::poll_events`] and the handling of its events.
+    pub fn agent_panes_revision(&self) -> u64 {
+        self.agent_panes.revision
+    }
+
+    /// The agent of `pane`, `None` when it is not an agent pane. It never asks the PTY: the
+    /// foreground program is the name the worker thread read last.
+    pub fn agent_pane(&self, pane: PaneId) -> Option<AgentPane> {
+        let status = self.session(pane)?.status();
+        let program = self.agent_panes.programs.get(&pane).map(String::as_str);
+        let (name, state) = detect(&self.config.sidebar.agent_programs, program, &status)?;
+        Some(AgentPane {
+            name: name.unwrap_or_else(|| self.pane_title(pane)),
+            state,
+            label: status.label,
+        })
+    }
+
+    /// The pane where `next_agent` (`previous_agent` when not `forward`) goes from
+    /// `current`, in the order of the agents list of its window.
+    pub(super) fn next_agent_pane(&self, current: PaneId, forward: bool) -> Option<PaneId> {
+        let window = self.window_of(current)?;
+        let rows: Vec<PaneId> = self
+            .agent_panes(window)
+            .iter()
+            .map(|row| row.pane)
+            .collect();
+        cycle(&rows, current, forward)
+    }
+
+    /// `next_agent` or `previous_agent` on `current`. A pane in another window gets the
+    /// focus as with `kukka focus --pane`: its window comes to the front
+    /// ([`Workspace::activate_pane`]).
+    pub(super) fn go_to_agent_pane(&mut self, current: PaneId, forward: bool) -> bool {
+        let Some(pane) = self.next_agent_pane(current, forward) else {
+            return false;
+        };
+        if self.window_of(pane) == self.window_of(current) {
+            self.focus_pane(pane)
+        } else {
+            self.activate_pane(pane)
+        }
+    }
+
+    /// In `poll_events`, after the events of the panes: give the worker the panes and the
+    /// panes to read at once, take the program names it read, and count the changes of the
+    /// list.
+    pub(super) fn update_agent_panes(&mut self) {
+        let mut changed = self.events.iter().any(activity::changes_list);
+        if self.config.sidebar.agent_programs.is_empty() {
+            // No name can match: the worker has no work.
+            self.agent_panes.watcher = None;
+            changed |= !self.agent_panes.programs.is_empty();
+            self.agent_panes.programs.clear();
+        } else if self.start_agent_panes_watcher()
+            && let Some(watcher) = &self.agent_panes.watcher
+        {
+            let asked: Vec<PaneId> = self.events.iter().filter_map(asks_for_program).collect();
+            let panes = self.panes.iter().map(|(&pane, state)| {
+                let prompts = self.prompt_panes.contains(&pane);
+                (pane, Arc::downgrade(&state.session), prompts)
+            });
+            let read = watcher.sync(panes, &asked);
+            let programs = &mut self.agent_panes.programs;
+            for (pane, name) in read {
+                changed = true;
+                match name {
+                    Some(name) => programs.insert(pane, name),
+                    None => programs.remove(&pane),
+                };
+            }
+            programs.retain(|pane, _| self.panes.contains_key(pane));
+        }
+        if changed {
+            self.agent_panes.revision += 1;
+        }
+    }
+
+    /// Start the worker at the first use; false when its thread cannot start.
+    fn start_agent_panes_watcher(&mut self) -> bool {
+        let agent_panes = &mut self.agent_panes;
+        if agent_panes.watcher.is_none() && !agent_panes.no_thread {
+            let notifier = self.notifier.clone();
+            let pending = self.notify_pending.clone();
+            let notify = move || {
+                if !pending.swap(true, Ordering::AcqRel) {
+                    notifier(Notify::Workspace);
+                }
+            };
+            match Watcher::start(notify) {
+                Ok(watcher) => agent_panes.watcher = Some(watcher),
+                Err(err) => {
+                    log::warn!("the agents list knows no program names: {err}");
+                    agent_panes.no_thread = true;
+                }
+            }
+        }
+        agent_panes.watcher.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::status::ProgramRecord;
+
+    fn record(state: ProgramState, app: Option<&str>) -> ProgramRecord {
+        ProgramRecord {
+            id: None,
+            state,
+            kind: None,
+            progress: None,
+            app: app.map(str::to_owned),
+            title: None,
+            msg: None,
+        }
+    }
+
+    fn status(records: Vec<ProgramRecord>) -> PaneStatus {
+        PaneStatus {
+            records,
+            ..PaneStatus::default()
+        }
+    }
+
+    fn programs() -> Vec<String> {
+        crate::config::default_agent_programs()
+    }
+
+    #[test]
+    fn a_program_of_the_list_makes_an_agent_pane_with_an_unknown_state() {
+        let found = detect(&programs(), Some("claude"), &PaneStatus::default());
+        assert_eq!(
+            found,
+            Some((Some("claude".to_owned()), AgentPaneState::Unknown))
+        );
+        assert_eq!(
+            detect(&programs(), Some("zsh"), &PaneStatus::default()),
+            None
+        );
+        assert_eq!(detect(&programs(), None, &PaneStatus::default()), None);
+        // The user can add names; an empty list matches no program.
+        let mine = vec!["aider".to_owned()];
+        assert!(detect(&mine, Some("aider"), &PaneStatus::default()).is_some());
+        assert_eq!(detect(&[], Some("claude"), &PaneStatus::default()), None);
+    }
+
+    #[test]
+    fn program_names_match_as_session_restore_matches_them() {
+        // Only Windows ignores the case and a final `.exe`.
+        let windows = cfg!(windows);
+        let found = |program| detect(&programs(), Some(program), &PaneStatus::default());
+        assert!(found("claude").is_some());
+        assert_eq!(found("Claude").is_some(), windows);
+        assert_eq!(found("claude.exe").is_some(), windows);
+        // The name of the list shows, not the spelling of the process.
+        if windows {
+            assert_eq!(found("Codex.EXE").unwrap().0.as_deref(), Some("codex"));
+        }
+        assert!(found("claude-code").is_none(), "only whole names");
+    }
+
+    #[test]
+    fn an_osc_7501_report_makes_an_agent_pane_named_by_its_app() {
+        let blocked = status(vec![
+            record(ProgramState::Working, Some("deploy")),
+            record(ProgramState::Blocked, Some("deploy")),
+        ]);
+        assert_eq!(
+            detect(&programs(), Some("sh"), &blocked),
+            Some((Some("deploy".to_owned()), AgentPaneState::Blocked))
+        );
+        // Without `app`: the foreground program, else (`None`) the title of the pane.
+        let working = status(vec![record(ProgramState::Working, None)]);
+        assert_eq!(
+            detect(&programs(), Some("sh"), &working),
+            Some((Some("sh".to_owned()), AgentPaneState::Working))
+        );
+        assert_eq!(
+            detect(&programs(), None, &working),
+            Some((None, AgentPaneState::Working))
+        );
+        // A program of the list keeps its name over the app of its report.
+        let named = status(vec![record(ProgramState::Done, Some("Claude Code"))]);
+        assert_eq!(
+            detect(&programs(), Some("claude"), &named),
+            Some((Some("claude".to_owned()), AgentPaneState::Done))
+        );
+    }
+
+    #[test]
+    fn an_osc_21337_status_makes_an_agent_pane_with_an_unknown_state() {
+        let label = PaneStatus {
+            label: Some("Waiting".to_owned()),
+            ..PaneStatus::default()
+        };
+        assert_eq!(
+            detect(&programs(), Some("k3"), &label),
+            Some((Some("k3".to_owned()), AgentPaneState::Unknown))
+        );
+        let dot = PaneStatus {
+            indicator: Some(kukka_frame::Rgb::new(0xff, 0xa5, 0x00)),
+            ..PaneStatus::default()
+        };
+        assert!(detect(&programs(), Some("k3"), &dot).is_some());
+    }
+
+    #[test]
+    fn osc_9_4_progress_alone_makes_no_agent_pane() {
+        let progress = PaneStatus {
+            progress: Some(kukka_vt::Progress::Set(40)),
+            ..PaneStatus::default()
+        };
+        assert_eq!(detect(&programs(), Some("cargo"), &progress), None);
+        // An agent pane with progress works.
+        assert_eq!(
+            detect(&programs(), Some("codex"), &progress),
+            Some((Some("codex".to_owned()), AgentPaneState::Working))
+        );
+    }
+
+    #[test]
+    fn the_state_follows_the_activity_groups_plus_idle_and_unknown() {
+        use ProgramState::{Blocked, Done, Error, Idle, Working};
+        let of = |states: &[ProgramState]| {
+            AgentPaneState::of(&status(states.iter().map(|&s| record(s, None)).collect()))
+        };
+        assert_eq!(of(&[Working, Blocked]), AgentPaneState::Blocked);
+        assert_eq!(of(&[Done, Error]), AgentPaneState::Error);
+        assert_eq!(of(&[Idle, Done]), AgentPaneState::Done);
+        assert_eq!(of(&[Idle, Working]), AgentPaneState::Working);
+        assert_eq!(of(&[Idle]), AgentPaneState::Idle);
+        assert_eq!(of(&[]), AgentPaneState::Unknown);
+        let failed = PaneStatus {
+            progress: Some(kukka_vt::Progress::Error(None)),
+            ..status(vec![record(Idle, None)])
+        };
+        assert_eq!(AgentPaneState::of(&failed), AgentPaneState::Error);
+        // The order of `priority`.
+        let mut states = [
+            AgentPaneState::Unknown,
+            AgentPaneState::Idle,
+            AgentPaneState::Working,
+            AgentPaneState::Done,
+            AgentPaneState::Error,
+            AgentPaneState::Blocked,
+        ];
+        states.sort();
+        let ids: Vec<_> = states.iter().map(|s| s.id()).collect();
+        assert_eq!(
+            ids,
+            ["blocked", "error", "done", "working", "idle", "unknown"]
+        );
+    }
+
+    #[test]
+    fn the_heading_names_the_tab_and_with_two_windows_the_window() {
+        assert_eq!(heading(Some((2, "build")), 0, 1), "3 build");
+        assert_eq!(heading(None, 0, 1), "Pinned");
+        assert_eq!(
+            heading(Some((0, "claude")), 1, 2),
+            "Window 2 \u{b7} 1 claude"
+        );
+        assert_eq!(heading(None, 1, 3), "Window 2 \u{b7} Pinned");
+    }
+
+    #[test]
+    fn next_and_previous_go_round_the_list() {
+        let pane = PaneId::from_raw;
+        let rows = [pane(1), pane(2), pane(3)];
+        assert_eq!(cycle(&rows, pane(1), true), Some(pane(2)));
+        assert_eq!(cycle(&rows, pane(3), true), Some(pane(1)));
+        assert_eq!(cycle(&rows, pane(1), false), Some(pane(3)));
+        assert_eq!(cycle(&rows, pane(2), false), Some(pane(1)));
+        // From a pane that is not in the list: the first row, or the last one.
+        assert_eq!(cycle(&rows, pane(9), true), Some(pane(1)));
+        assert_eq!(cycle(&rows, pane(9), false), Some(pane(3)));
+        // No other agent pane.
+        assert_eq!(cycle(&[pane(1)], pane(1), true), None);
+        assert_eq!(cycle(&[], pane(1), false), None);
+        assert_eq!(cycle(&[pane(1)], pane(2), true), Some(pane(1)));
+    }
+}

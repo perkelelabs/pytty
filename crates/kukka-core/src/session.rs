@@ -2392,6 +2392,11 @@ impl Session {
         }
     }
 
+    /// The shell reported that a command started (OSC 133 `C`) and did not report its end.
+    pub(crate) fn command_running(&self) -> bool {
+        self.shared.commands.lock().running.is_some()
+    }
+
     /// Where the pane is: the directory the shell reported (OSC 7) when it is on this
     /// machine, else the working directory of the foreground process or the shell (macOS,
     /// Linux). New tabs and splits start here.

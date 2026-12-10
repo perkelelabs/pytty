@@ -351,6 +351,14 @@ program = "glow -p {path}"
 |---|---|---|---|
 | `prefix` | shortcut | `""` | A key that starts key sequences, as in tmux: `prefix+a` in `[keybindings]` means this key, then `a`. kukka waits for the second key with no time limit; Esc cancels. Empty: no prefix, and the `prefix+` sequences are off. |
 
+## `[sidebar]` Agents
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `agents_scope` | `all`, `window` | `"all"` | The agent panes of `all` windows, or of the `window` only. Next Agent and Previous Agent follow it. |
+| `agents_sort` | `spaces`, `priority` | `"spaces"` | `spaces`: the order of the windows and tabs. `priority`: needs you, failed, finished, working, idle, unknown. |
+| `agent_programs` | list of strings | `["claude", "codex", "agy", "pi", "opencode"]` | Foreground program names that make a pane an agent pane. A pane whose program reports its state (OSC 7501) or a status (OSC 21337) is an agent pane also without its name here. Names match exactly (on Windows, case and a final `.exe` are optional). Linux keeps only the first 15 characters of a program name, so a longer name never matches there. Empty: only the reports make agent panes. |
+
 ## Commands
 
 `terminal.command` and the `command` of a profile are lists: the program, then its

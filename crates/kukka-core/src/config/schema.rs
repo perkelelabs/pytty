@@ -418,6 +418,7 @@ impl ListLabels {
             "font.features" | "shell_integration.features" => "Feature",
             "font.files" => "File",
             "font.variations" => "Variation",
+            "sidebar.agent_programs" => "Program",
             _ => "Item",
         };
         Self { item, first: None }
@@ -821,6 +822,9 @@ mod tests {
             ListLabels::of("shell_integration.features").title(0),
             "Feature 1"
         );
+        let programs = ListLabels::of("sidebar.agent_programs");
+        assert_eq!(programs.title(0), "Program 1");
+        assert_eq!(programs.add(5), "Add Program");
         assert_eq!(ListLabels::of("profiles.work.cwd").title(0), "Item 1");
     }
 

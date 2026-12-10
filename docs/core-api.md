@@ -92,6 +92,7 @@ Rules:
 | `open_window_with(size, &SpawnOptions)`, `perform_with(action, pane, &SpawnOptions)` | Like `open_window` / `perform`, but `new_window`, `new_tab` and `split:*` start their session with `SpawnOptions { cwd, command, profile }` (scripting). Sessions get `KUKKA_PANE` (their pane id) and whatever `set_session_env` added (`KUKKA_SOCKET`). |
 | `activate_pane(pane)`, `focused_window()` | Focus a pane and emit `ActivateWindow`; the window with keyboard focus. |
 | `last_pane(current) -> Option<PaneId>`, `set_focus_history_paused(paused)` | The focus history of the app: each pane that gets the keyboard focus by any path (key, click, `focus_pane`, `activate_pane`, window activation) goes in, in all windows and the hotkey window. The pane that a window activation (`set_window_focused`) records is provisional: the next focus change in that window replaces it, unless a key press (`key`) or a click (`mouse`) went to it first. So a click that activates a window records only the clicked pane. It keeps 16 panes, each once, and drops a pane that closes or waits for Undo Close. `last_pane` is the most recent other pane, where `focus_last_pane` goes. While paused, focus changes do not go in; the end of the pause records the pane with the keyboard focus then. A mode that moves the focus through panes the user only passes (navigation mode) pauses it. |
+| `agent_panes(window) -> Vec<AgentPaneRow>`, `agent_pane(pane) -> Option<AgentPane>`, `agent_panes_revision()` | The agents list. See [Agents list](#agents-list). |
 | `pane_in_view(pane)`, `register_notification(pane) -> Option<NotificationId>`, `take_notifications()` | Desktop notifications of a pane (ADR 0002). In view: its window has the keyboard focus (`set_window_focused`), its tab is selected and it is the focused pane; post a desktop notification only for a pane that is not in view. Before a post, `register_notification` gives the id to post it with (`None`: the pane is gone, post nothing); each notification has its own id. The core emits `WithdrawNotifications(ids)` when the pane gets the keyboard focus or closes. When the app ends, remove the ids of `take_notifications()`. |
 | `pane_profile(pane)`, `pane_font_config(pane)`, `pane_badge(pane)`, `set_pane_badge(pane, badge)` | Per-pane profile (automatic switching, see [scripting.md](scripting.md#automatic-profile-switching)), its renderer font, and the badge to draw (set by scripting or by the program with OSC 1337 SetBadgeFormat, else the profile's). Changes emit `PaneAppearanceChanged { pane }`. Frames carry the badge themselves (`Frame::badge`), with iTerm2's interpolations filled in: `\(session.hostname)`, `\(session.username)`, `\(session.path)`, `\(session.name)` (the title), `\(session.jobName)`, `\(session.columns)`, `\(session.rows)` and `\(user.<variable>)`; unknown ones are empty. |
 | `session(pane) -> &Session` | The terminal behind a pane: rendering, resize, direct input. |
@@ -372,6 +373,7 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `move_tab_to_space:1`...`move_tab_to_space:9` | Move Tab to Space N | `LayoutChanged`: the tab of the pane moves to the end of space N and is its active tab. The window shows the same space as before. A space left without tabs closes. Not for a tab of tmux (`TmuxTab`) |
 | `focus_pane:left/right/up/down` `focus_next_pane` `focus_previous_pane` | Focus Pane Left... | `LayoutChanged` |
 | `focus_last_pane` | Last Focused Pane | The pane that had the focus before (`last_pane`), in any tab or window: a second use comes back. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoLastPane` when no other open pane had the focus. No default shortcut |
+| `next_agent` `previous_agent` | Next Agent, Previous Agent | The next (previous) pane of the agents list of the window of the pane (`agent_panes`), round the end of the list; from a pane that is not in the list, the first (last) row. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no other pane is in the list. `alt+shift+down` / `alt+shift+up` on Linux and Windows, none on macOS |
 | `resize_pane:left/right/up/down` `equalize_panes` `toggle_zoom` | Resize Pane Left... | `LayoutChanged` |
 | `pin_pane` | Show Pane in All Tabs | `LayoutChanged`; toggles (checked on each pinned member), see [Pinned pane](#pinned-pane); `cmd+alt+p` / `ctrl+shift+alt+p` |
 | `copy` | Copy | `CopyToClipboard` (disabled without a selection) |
@@ -695,6 +697,57 @@ userdata)` gives the rows as `KukkaPaletteItem`s (kind `KUKKA_PALETTE_KIND_PANE`
 `kukka_app_run_palette_item` goes to the pane. While the popup shows, compare
 `kukka_app_activity_revision(app)` after `kukka_app_poll_events` and the handling of its
 events, and read the rows again when it is different.
+
+## Agents list
+
+The agents list shows the agent panes of all windows, or of one window: the panes of coding
+agents and of the programs that report their state (ADR 0031). Next Agent and Previous
+Agent go through it, and `kukka list --json` gives the agent of each pane.
+
+```rust
+ws.agent_panes(window) -> Vec<AgentPaneRow { pane, window, tab, heading, agent }>
+ws.agent_pane(pane) -> Option<AgentPane { name, state, label }>
+ws.agent_panes_revision() -> u64   // changes when the list can change
+```
+
+- A pane is an agent pane while one of these is true: the name of its foreground program is
+  in `[sidebar] agent_programs` (by default `claude`, `codex`, `agy`, `pi`, `opencode`;
+  names match as `[restore] skip` matches them: exactly, and on Windows with no case and
+  an optional `.exe`); a program in it has an OSC 7501 record; a program in it has an
+  OSC 21337 status (a label or an indicator). OSC 9;4 progress alone does not make an
+  agent pane. A record lives as long as the protocol says (see
+  [Shell integration and program status](#shell-integration-and-program-status)): `working` and `blocked` end at the next prompt,
+  `done` and `error` when the user types, `idle` only when the program clears it. An
+  OSC 21337 status stays until the program clears it.
+- `AgentPaneState` is `Blocked`, `Error`, `Done`, `Working` (the groups of the activity
+  list, so OSC 9;4 progress counts), `Idle` (an OSC 7501 `idle` record and nothing more
+  urgent) or `Unknown` (no OSC 7501 record and no progress: a pane of a program of the
+  list, or with only an OSC 21337 status). `id()` gives `blocked`, `error`, `done`,
+  `working`, `idle` or `unknown` for scripts; `title()` gives the texts of the activity
+  list and "Idle", "Unknown". The order of the values is the order of `priority`.
+- `AgentPane::name` is the name of the list that the program has (the spelling of the
+  list, not of the process), else the `app` of the OSC 7501 record that needs the user
+  most, else the foreground program, else the title of the pane. `label` is the OSC 21337
+  label.
+- `agent_panes(window)` lists the agent panes of all windows, or of `window` only with
+  `[sidebar] agents_scope = "window"`. With `agents_sort = "spaces"` (default) the order is
+  window by window, the tabs in the order of the tab bar, the panes of a tab in layout
+  order, and the pinned panes of a window after its tabs. `priority` orders by state first
+  and keeps that order in each state. `heading` is the first line of the row:
+  `<tab number> <tab title>` or `Pinned`, after `Window <number> · ` with two or more
+  windows. `tab` is `None` for a pinned pane.
+- A read never asks the PTY. The core keeps the foreground program of each pane, and a
+  worker thread reads it (ADR 0019): at once for a new pane and at an OSC 133 mark, a title
+  or a status of the pane, and every 2 s for a pane with no shell integration or with a
+  running command. Windows reads the direct child of the shell
+  (`foreground_command_process`), not the end of the chain, which can be a tool that the
+  agent started. The worker posts a `Notify::Workspace` when a name changes. Each read is
+  counted as `pty.foreground_process` in `diagnostics()`. An empty `agent_programs` stops
+  the reads.
+- Read the list again when `agent_panes_revision()` is different after `poll_events` and
+  the handling of its events. It changes when the activity revision changes for an event,
+  when the foreground program of a pane changes, and when `[sidebar]` changes.
+- The C ABI has no functions for the list yet: the macOS app has no agents list.
 
 ## Quoting of dropped paths
 

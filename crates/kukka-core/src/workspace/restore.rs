@@ -2020,7 +2020,7 @@ fn is_host_path_kind(path: &Path, expected: kukka_pty::PathKind) -> bool {
 }
 
 /// Match the foreground executable name reported by the PTY.
-fn program_matches(configured: &str, foreground: &str) -> bool {
+pub(super) fn program_matches(configured: &str, foreground: &str) -> bool {
     #[cfg(windows)]
     {
         fn stem(name: &str) -> &str {

@@ -61,6 +61,10 @@ pub enum Action {
     FocusPreviousPane,
     /// Go back to the pane that had the focus before, in any tab or window.
     FocusLastPane,
+    /// Go to the next pane of the agents list, also in another window.
+    NextAgent,
+    /// Go to the previous pane of the agents list, also in another window.
+    PreviousAgent,
     /// Move the focused pane's edge in this direction by one step.
     ResizePane(Direction),
     EqualizePanes,
@@ -204,6 +208,8 @@ impl Action {
             Action::FocusLastPane,
             "Last Focused Pane",
         ),
+        ("next_agent", Action::NextAgent, "Next Agent"),
+        ("previous_agent", Action::PreviousAgent, "Previous Agent"),
         ("equalize_panes", Action::EqualizePanes, "Equalize Panes"),
         ("toggle_zoom", Action::ToggleZoom, "Zoom Pane"),
         ("pin_pane", Action::PinPane, "Show Pane in All Tabs"),
@@ -415,6 +421,8 @@ impl Action {
             Action::FocusNextPane,
             Action::FocusPreviousPane,
             Action::FocusLastPane,
+            Action::NextAgent,
+            Action::PreviousAgent,
             Action::ResizePane(Left),
             Action::ResizePane(Right),
             Action::ResizePane(Up),
@@ -1435,6 +1443,8 @@ const PC_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+alt+down", Action::FocusPane(Direction::Down)),
     ("ctrl+shift+]", Action::FocusNextPane),
     ("ctrl+shift+[", Action::FocusPreviousPane),
+    ("alt+shift+down", Action::NextAgent),
+    ("alt+shift+up", Action::PreviousAgent),
     ("ctrl+shift+alt+left", Action::ResizePane(Direction::Left)),
     ("ctrl+shift+alt+right", Action::ResizePane(Direction::Right)),
     ("ctrl+shift+alt+up", Action::ResizePane(Direction::Up)),

@@ -1,0 +1,280 @@
+//! The agents list with real programs: which panes are agent panes (a program name of
+//! `[sidebar] agent_programs`, an OSC 7501 or OSC 21337 report), their state, the order and
+//! scope of the list, and where `next_agent` and `previous_agent` go. sh only: cmd.exe
+//! cannot print these sequences, and `sleep` is the program of the name tests.
+#![cfg(unix)]
+
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use kukka_core::{
+    Action, AgentPaneState, AgentsScope, AgentsSort, Config, KeyBindings, Notify, PaneId, Platform,
+    SpawnOptions, Unavailable, WindowId, Workspace, WorkspaceEvent,
+};
+
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+struct Harness {
+    ws: Workspace,
+    woken: mpsc::Receiver<()>,
+}
+
+impl Harness {
+    /// Panes run sh with a program that waits for a line, so they stay open. `sleep` is an
+    /// agent program in addition to the default ones.
+    fn new(change: impl FnOnce(&mut Config)) -> Self {
+        let mut config = Config::default();
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+        config.sidebar.agent_programs.push("sleep".into());
+        change(&mut config);
+        let (wake, woken) = mpsc::channel();
+        let (ws, problems) = Workspace::new(
+            config,
+            Arc::new(move |_: Notify| {
+                let _ = wake.send(());
+            }),
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        Self { ws, woken }
+    }
+
+    /// Poll as a frontend does until `done` is true.
+    fn wait_until(&mut self, what: &str, done: impl Fn(&Workspace) -> bool) -> Vec<WorkspaceEvent> {
+        let deadline = Instant::now() + TIMEOUT;
+        let mut events = Vec::new();
+        loop {
+            events.extend(self.ws.poll_events());
+            if done(&self.ws) {
+                return events;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            let _ = self.woken.recv_timeout(Duration::from_millis(20));
+        }
+    }
+
+    /// A new tab after `after` whose program is `command`.
+    fn tab_with(&mut self, after: PaneId, command: &[&str]) -> PaneId {
+        let window = self.ws.window_of(after).unwrap();
+        let spawn = SpawnOptions {
+            command: Some(command.iter().map(|&arg| arg.to_owned()).collect()),
+            ..SpawnOptions::default()
+        };
+        assert!(self.ws.perform_with(Action::NewTab, after, &spawn).unwrap());
+        self.ws.focused_pane(window).unwrap()
+    }
+
+    /// A new tab after `after` whose sh prints the OSC `sequence`, then waits.
+    fn tab_printing(&mut self, after: PaneId, sequence: &str) -> PaneId {
+        let script = format!("printf '\\033]{sequence}\\033\\\\'; read x");
+        self.tab_with(after, &["/bin/sh", "-c", &script])
+    }
+
+    /// The panes of the agents list of `window`, in its order.
+    fn rows(&self, window: WindowId) -> Vec<PaneId> {
+        self.ws
+            .agent_panes(window)
+            .iter()
+            .map(|row| row.pane)
+            .collect()
+    }
+}
+
+#[test]
+fn a_pane_of_an_agent_program_is_an_agent_pane() {
+    let mut h = Harness::new(|_| {});
+    let window = h.ws.open_window(None).unwrap();
+    let shell = h.ws.focused_pane(window).unwrap();
+    h.ws.poll_events();
+    let revision = h.ws.agent_panes_revision();
+    let agent = h.tab_with(shell, &["sleep", "30"]);
+    h.wait_until("the name of the program", |ws| {
+        ws.agent_pane(agent).is_some()
+    });
+
+    let rows = h.ws.agent_panes(window);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let row = &rows[0];
+    assert_eq!((row.pane, row.window), (agent, window));
+    assert_eq!(row.agent.name, "sleep");
+    assert_eq!(row.agent.state, AgentPaneState::Unknown);
+    assert_eq!(row.agent.label, None);
+    let tab = h.ws.snapshot(window).unwrap().tabs[1].clone();
+    assert_eq!(row.tab, Some(tab.id));
+    assert_eq!(row.heading, format!("2 {}", tab.title));
+    assert_eq!(h.ws.agent_pane(shell), None, "sh is no agent program");
+    assert_ne!(h.ws.agent_panes_revision(), revision);
+}
+
+/// A program that becomes an agent program with no event (no shell integration, no
+/// output): the worker thread finds it at its next read.
+#[test]
+fn the_worker_finds_a_program_that_starts_later() {
+    let mut h = Harness::new(|_| {});
+    let window = h.ws.open_window(None).unwrap();
+    let shell = h.ws.focused_pane(window).unwrap();
+    let later = h.tab_with(shell, &["/bin/sh", "-c", "sleep 0.3; exec sleep 30"]);
+    h.wait_until("the program after exec", |ws| {
+        ws.agent_pane(later)
+            .is_some_and(|agent| agent.name == "sleep")
+    });
+}
+
+/// OSC 7501 and OSC 21337 make agent panes while the report exists; OSC 9;4 progress alone
+/// does not. The activity list does not take the pane with only an OSC 21337 status.
+#[test]
+fn reports_make_agent_panes_and_progress_alone_does_not() {
+    let mut h = Harness::new(|_| {});
+    let window = h.ws.open_window(None).unwrap();
+    let quiet = h.ws.focused_pane(window).unwrap();
+    let blocked = h.tab_printing(quiet, "7501;state=blocked:kind=permission:app=deploy");
+    let label = h.tab_printing(blocked, "21337;status=Waiting;indicator=#ffa500");
+    let progress = h.tab_printing(label, "9;4;1;40");
+    let idle = h.tab_printing(progress, "7501;state=idle:app=helper");
+    h.wait_until("four reports", |ws| {
+        ws.agent_panes(window).len() == 3
+            && ws.activity().iter().any(|entry| entry.pane == progress)
+    });
+
+    assert_eq!(h.rows(window), [blocked, label, idle]);
+    let agent = |pane| h.ws.agent_pane(pane).unwrap();
+    assert_eq!(agent(blocked).name, "deploy");
+    assert_eq!(agent(blocked).state, AgentPaneState::Blocked);
+    assert_eq!(agent(label).label.as_deref(), Some("Waiting"));
+    assert_eq!(agent(label).state, AgentPaneState::Unknown);
+    assert_eq!(agent(idle).state, AgentPaneState::Idle);
+    assert_eq!(h.ws.agent_pane(progress), None);
+    let activity: Vec<PaneId> = h.ws.activity().iter().map(|e| e.pane).collect();
+    assert!(!activity.contains(&label), "{activity:?}");
+
+    // A `working` or `blocked` report ends at the next prompt or when the program exits.
+    h.ws.session(blocked).unwrap().write(b"\n");
+    h.wait_until("the end of the report", |ws| {
+        ws.agent_pane(blocked).is_none()
+    });
+}
+
+#[test]
+fn the_priority_order_puts_the_pane_that_needs_you_first() {
+    for (sort, expected) in [
+        (AgentsSort::Spaces, [0, 1, 2]),
+        (AgentsSort::Priority, [2, 1, 0]),
+    ] {
+        let mut h = Harness::new(|config| config.sidebar.agents_sort = sort);
+        let window = h.ws.open_window(None).unwrap();
+        let quiet = h.ws.focused_pane(window).unwrap();
+        let working = h.tab_printing(quiet, "7501;state=working");
+        let done = h.tab_printing(working, "7501;state=done");
+        let blocked = h.tab_printing(done, "7501;state=blocked:kind=question");
+        h.wait_until("three reports", |ws| ws.agent_panes(window).len() == 3);
+        let panes = [working, done, blocked];
+        assert_eq!(h.rows(window), expected.map(|i| panes[i]), "{sort:?}");
+    }
+}
+
+/// Next Agent goes through the list in its order, to the pane of another window too; with
+/// `agents_scope = "window"` it stays in the window.
+#[test]
+fn next_agent_goes_round_the_list_and_to_other_windows() {
+    let mut h = Harness::new(|_| {});
+    let first = h.ws.open_window(None).unwrap();
+    let shell = h.ws.focused_pane(first).unwrap();
+    let here = h.tab_printing(shell, "7501;state=working");
+    let second = h.ws.open_window(None).unwrap();
+    let there = h.tab_printing(h.ws.focused_pane(second).unwrap(), "7501;state=done");
+    h.wait_until("two reports", |ws| ws.agent_panes(first).len() == 2);
+    let heading = h.ws.agent_panes(first)[1].heading.clone();
+    assert!(heading.starts_with("Window 2 \u{b7} 2 "), "{heading}");
+
+    // From a pane that is not in the list: the first row.
+    assert!(h.ws.focus_pane(shell));
+    assert!(h.ws.perform(Action::NextAgent, shell).unwrap());
+    assert_eq!(h.ws.focused_pane(first), Some(here));
+    h.ws.poll_events();
+    assert!(h.ws.perform(Action::NextAgent, here).unwrap());
+    assert_eq!(h.ws.focused_pane(second), Some(there));
+    assert!(
+        h.ws.poll_events()
+            .contains(&WorkspaceEvent::ActivateWindow(second))
+    );
+    // Round the end, and back.
+    assert!(h.ws.perform(Action::NextAgent, there).unwrap());
+    assert_eq!(h.ws.focused_pane(first), Some(here));
+    assert!(h.ws.perform(Action::PreviousAgent, here).unwrap());
+    assert_eq!(h.ws.focused_pane(second), Some(there));
+
+    // The scope of the window: the only agent pane of the window has no other to go to.
+    let mut h = Harness::new(|config| config.sidebar.agents_scope = AgentsScope::Window);
+    let first = h.ws.open_window(None).unwrap();
+    let shell = h.ws.focused_pane(first).unwrap();
+    let here = h.tab_printing(shell, "7501;state=working");
+    let second = h.ws.open_window(None).unwrap();
+    let there = h.tab_printing(h.ws.focused_pane(second).unwrap(), "7501;state=done");
+    h.wait_until("two reports", |ws| {
+        ws.agent_pane(here).is_some() && ws.agent_pane(there).is_some()
+    });
+    assert_eq!(h.rows(first), [here]);
+    assert_eq!(h.rows(second), [there]);
+    let info = h.ws.action_info(Action::NextAgent, here);
+    assert_eq!(info.unavailable, Some(Unavailable::NoAgentPane));
+    assert!(!h.ws.perform(Action::PreviousAgent, here).unwrap());
+    assert!(h.ws.action_info(Action::NextAgent, shell).enabled);
+}
+
+#[test]
+fn without_another_agent_pane_the_actions_tell_why() {
+    let mut h = Harness::new(|_| {});
+    let window = h.ws.open_window(None).unwrap();
+    let pane = h.ws.focused_pane(window).unwrap();
+    h.ws.poll_events();
+    for action in [Action::NextAgent, Action::PreviousAgent] {
+        let info = h.ws.action_info(action, pane);
+        assert!(!info.enabled, "{action:?}");
+        assert_eq!(info.unavailable, Some(Unavailable::NoAgentPane));
+        assert!(!h.ws.perform(action, pane).unwrap());
+    }
+    assert_eq!(
+        Unavailable::NoAgentPane.to_string(),
+        "Needs another pane in the Agents list"
+    );
+    // The command palette has the actions in the category of the panes.
+    let items = h.ws.palette_items("agent");
+    let item = items.iter().find(|i| i.id == "action:next_agent").unwrap();
+    assert_eq!(
+        (item.title.as_str(), item.subtitle.as_str()),
+        (
+            "Next Agent",
+            "Pane \u{b7} Needs another pane in the Agents list"
+        )
+    );
+}
+
+/// The direct chords need no UI, so Windows and Linux have them. The macOS defaults are a
+/// subject of the macOS issue.
+#[test]
+fn next_and_previous_agent_have_default_chords_on_pc_keyboards() {
+    for platform in [Platform::Windows, Platform::Linux] {
+        let bindings = KeyBindings::defaults(platform);
+        let chord = |action| bindings.chord_for(action).map(|c| c.to_string());
+        assert_eq!(chord(Action::NextAgent).as_deref(), Some("alt+shift+down"));
+        assert_eq!(
+            chord(Action::PreviousAgent).as_deref(),
+            Some("alt+shift+up")
+        );
+    }
+    let mac = KeyBindings::defaults(Platform::MacOs);
+    assert_eq!(mac.chord_for(Action::NextAgent), None);
+}
+
+/// An empty `agent_programs` turns the names off; the reports still make agent panes.
+#[test]
+fn without_program_names_only_reports_make_agent_panes() {
+    let mut h = Harness::new(|config| config.sidebar.agent_programs.clear());
+    let window = h.ws.open_window(None).unwrap();
+    let shell = h.ws.focused_pane(window).unwrap();
+    let named = h.tab_with(shell, &["sleep", "30"]);
+    let reporting = h.tab_printing(named, "7501;state=working");
+    h.wait_until("the report", |ws| ws.agent_pane(reporting).is_some());
+    std::thread::sleep(Duration::from_millis(300));
+    h.ws.poll_events();
+    assert_eq!(h.rows(window), [reporting]);
+}

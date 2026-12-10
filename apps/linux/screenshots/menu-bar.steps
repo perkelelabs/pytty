@@ -25,7 +25,7 @@ menu-bar-items broadcast Edit > Broadcast Input = On|-|All Panes in Tab|Also Oth
 menu-bar-items view View = Menu Bar|Show Sidebar|-|Copy Mode|Show Timestamps|-|Zoom Pane|Show Pane in All Tabs|Equalize Panes|Resize Pane|-|Make Text Bigger|Make Text Smaller|Make Text Normal Size|Color Scheme|-|Scroll|-|Toggle Full Screen
 menu-bar-items profiles Profiles = home|my__work|-|New Window with Profile|-|Manage Profiles…
 menu-bar-items new-window-profiles Profiles > New Window with Profile = home|my__work
-menu-bar-items window Window = Previous Tab|Next Tab|Move Tab Left|Move Tab Right|Select Tab|Activity|-|New Space|Rename Space|Close Space|Previous Space|Next Space|Move Space Up|Move Space Down|Select Space|Move Tab to Space|-|Previous Pane|Next Pane|Last Focused Pane|Focus Pane Up|Focus Pane Down|Focus Pane Left|Focus Pane Right|-|Hotkey Window
+menu-bar-items window Window = Previous Tab|Next Tab|Move Tab Left|Move Tab Right|Select Tab|Activity|Previous Agent|Next Agent|-|New Space|Rename Space|Close Space|Previous Space|Next Space|Move Space Up|Move Space Down|Select Space|Move Tab to Space|-|Previous Pane|Next Pane|Last Focused Pane|Focus Pane Up|Focus Pane Down|Focus Pane Left|Focus Pane Right|-|Hotkey Window
 menu-bar-items help Help = Keyboard Shortcuts|Command Palette|-|About kukka
 main-menu-items main-menu = New Window|New Tab|New Window with Profile|New Tab with Profile|New Space|-|Split Right|Split Down|Zoom Pane|Show Pane in All Tabs|-|Find|Find in All Panes|Activity|Command Palette|Toggle Full Screen|Show Sidebar|Menu Bar|-|Settings|Keyboard Shortcuts|_About kukka|-|Quit (Keep Programs)|Quit and End Programs
 # A program in the pane notes each resize while the bar shows and hides.

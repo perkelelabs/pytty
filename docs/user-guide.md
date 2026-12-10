@@ -206,6 +206,8 @@ key. On the other platforms, add key sequences in the config file.
 | Focus Pane Down | `⌥⌘↓` | `Ctrl+Alt+Down` | `Ctrl+Alt+Down` | - |
 | Next Pane | `⌘]` | `Ctrl+Shift+]` | `Ctrl+Shift+]` | - |
 | Previous Pane | `⌘[` | `Ctrl+Shift+[` | `Ctrl+Shift+[` | - |
+| Next Agent | - | `Alt+Shift+Down` | `Alt+Shift+Down` | - |
+| Previous Agent | - | `Alt+Shift+Up` | `Alt+Shift+Up` | - |
 | Resize Pane Left | `⌃⌘←` | `Ctrl+Alt+Shift+Left` | `Ctrl+Super+Left`, `Ctrl+Alt+Shift+Left` | - |
 | Resize Pane Right | `⌃⌘→` | `Ctrl+Alt+Shift+Right` | `Ctrl+Super+Right`, `Ctrl+Alt+Shift+Right` | - |
 | Resize Pane Up | `⌃⌘↑` | `Ctrl+Alt+Shift+Up` | `Ctrl+Super+Up`, `Ctrl+Alt+Shift+Up` | - |
@@ -565,6 +567,76 @@ the list shows, it changes when a pane changes. When no pane is in the list, it 
 pane needs you".
 
 Scripts get the same list with `kukka activity` (see [scripting.md](scripting.md)).
+
+## Agents
+
+kukka keeps a list of the panes where a coding agent runs, the agent panes. **Next Agent**
+(Alt+Shift+Down on Linux and Windows) and **Previous Agent** (Alt+Shift+Up) go to the next
+or previous agent pane, also in another window. They are in the command palette, in the
+Window menu on macOS and in the Window menu of the menu bar on Linux. macOS has no default
+shortcut for them: give them one in the keyboard shortcut settings, or bind `next_agent`
+and `previous_agent` in `[keybindings]`.
+
+A pane is an agent pane when one of these is true:
+
+- The name of the program that runs in it is in the list of agent programs. The default
+  list is `claude`, `codex`, `agy`, `pi` and `opencode`. To add a name, edit **Agent
+  programs** in the settings window (in the group Agents, on the page Other on Linux), or
+  `agent_programs` in `[sidebar]`.
+- A program in it reports its state (OSC 7501) or a status (OSC 21337), while the report
+  stays: a report of work or of a question ends at the next prompt, a report of a result
+  when you type in the pane. A report of `idle` and an OSC 21337 status stay until the
+  program removes them.
+
+Progress alone (OSC 9;4, for example of a build tool) does not make an agent pane. kukka
+does not read the screen of a pane.
+
+The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
+Idle, or Unknown when the program reports no state. **Order of agents** (`agents_sort`)
+puts the list in the order of the windows and tabs (`spaces`, the default) or puts the
+panes that need you first (`priority`). **Agents of** (`agents_scope`) selects the agent
+panes of all windows (the default) or of the window only.
+
+The name of the program has limits:
+
+- On Linux the system keeps only the first 15 characters of the name of a program, so a
+  longer name in the list never matches. A program that node runs has the name `node`,
+  unless it changes its process title.
+- On Windows the name is the program that the shell started. A program that the shell
+  starts through a `.cmd` file has the name `cmd.exe`.
+- A program in ssh, tmux, herdr or another wrapper has the name of that program. A tmux
+  pane of `tmux -CC` has no program on this machine. Such an agent is an agent pane only
+  when it reports its state.
+- kukka usually finds a new program at once in a shell with shell integration, else in at
+  most two seconds.
+
+An agent that reports no state by itself can report it with a hook. kukka does not
+install hooks: add them yourself. For example, these hooks of Claude Code (in
+`~/.claude/settings.json`) report "working" when you send a prompt, "needs you" when Claude
+Code sends a notification (for example, it asks for a permission), and "finished" when it
+stops:
+
+```json
+{
+  "hooks": {
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command",
+      "command": "printf '\\033]7501;state=working:app=claude\\033\\\\' > /dev/tty" }] }],
+    "Notification": [{ "hooks": [{ "type": "command",
+      "command": "printf '\\033]7501;state=blocked:kind=permission:app=claude\\033\\\\' > /dev/tty" }] }],
+    "Stop": [{ "hooks": [{ "type": "command",
+      "command": "printf '\\033]7501;state=done:app=claude\\033\\\\' > /dev/tty" }] }]
+  }
+}
+```
+
+The hook writes to `/dev/tty`, because the agent reads the normal output of its hooks.
+Each report replaces the one before it. The same `printf` works in a hook of each program
+that runs a shell command at an event. `app` gives the name that the list shows. The
+protocol also has `idle` and `error`, a `title` and a `msg` (both base64), and `kind=question`
+for a question; see [core-api.md](core-api.md#shell-integration-and-program-status).
+
+Scripts get the agent of each pane and its state with `kukka list --json` (see
+[scripting.md](scripting.md)).
 
 ## Hotkey window
 

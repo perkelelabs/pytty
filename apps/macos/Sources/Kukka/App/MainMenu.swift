@@ -137,6 +137,8 @@ enum MainMenu {
             item("Merge All Windows", #selector(NSWindow.mergeAllWindows(_:))),
             submenuItem("Select Tab", menu("Select Tab", (1...9).map { action("select_tab:\($0)") } + [action("select_tab:0")])),
             action("show_activity"),
+            action("previous_agent"),
+            action("next_agent"),
             .separator(),
             action("focus_previous_pane"),
             action("focus_next_pane"),

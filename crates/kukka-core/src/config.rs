@@ -96,6 +96,7 @@ pub struct Config {
     pub shell_integration: ShellIntegrationConfig,
     pub images: ImagesConfig,
     pub keys: KeysConfig,
+    pub sidebar: SidebarConfig,
     pub profiles: BTreeMap<String, Profile>,
     /// `"shortcut" = "action"`, layered over the platform defaults. `"unbind"` removes one.
     pub keybindings: BTreeMap<String, String>,
@@ -649,6 +650,42 @@ section! {
     }
 }
 
+choice! {
+    /// Which panes the agents list of a window shows.
+    pub enum AgentsScope {
+        All => "all", "All windows";
+        Window => "window", "This window";
+    }
+}
+
+choice! {
+    /// The order of the rows of the agents list.
+    pub enum AgentsSort {
+        Spaces => "spaces", "Tab order";
+        Priority => "priority", "Needs you first";
+    }
+}
+
+section! {
+    /// `[sidebar]`: the agents list, which shows the agent panes.
+    pub struct SidebarConfig {
+        /// The agent panes of `all` windows, or of the `window` only. Next Agent and Previous Agent follow it.
+        agents_scope: AgentsScope = AgentsScope::All, "Agents of";
+        /// `spaces`: the order of the windows and tabs. `priority`: needs you, failed, finished, working, idle, unknown.
+        agents_sort: AgentsSort = AgentsSort::Spaces, "Order of agents";
+        /// Foreground program names that make a pane an agent pane. A pane whose program reports its state (OSC 7501) or a status (OSC 21337) is an agent pane also without its name here. Names match exactly (on Windows, case and a final `.exe` are optional). Linux keeps only the first 15 characters of a program name, so a longer name never matches there. Empty: only the reports make agent panes.
+        agent_programs: Vec<String> = default_agent_programs(), "Agent programs";
+    }
+}
+
+/// The foreground program names of the agents list by default.
+pub fn default_agent_programs() -> Vec<String> {
+    ["claude", "codex", "agy", "pi", "opencode"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
 /// A pane's background image, resolved from the config.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BackgroundImage {
@@ -989,6 +1026,7 @@ impl Config {
             shell_integration,
             images,
             keys,
+            sidebar,
             profiles: _,
             keybindings: _,
             triggers: _,
@@ -1067,6 +1105,7 @@ impl Config {
         );
         images.collect_options(&defaults.images, section("images", "Images"), &mut out);
         keys.collect_options(&defaults.keys, section("keys", "Keys"), &mut out);
+        sidebar.collect_options(&defaults.sidebar, section("sidebar", "Agents"), &mut out);
         out
     }
 

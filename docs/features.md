@@ -104,6 +104,11 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   no default shortcut) shows the panes of all windows that need you, failed, finished or
   work, or that have desktop notifications that you did not see; Enter goes to the pane.
   `kukka activity` prints it for scripts.
+  Agent panes: the panes of agent programs (`claude`, `codex`, `agy`, `pi`, `opencode` and
+  the names in `[sidebar] agent_programs`) and the panes whose program reports a state
+  (OSC 7501, OSC 21337). Next Agent and Previous Agent (Alt+Shift+Down and Alt+Shift+Up on
+  Linux and Windows) go through them in all windows; `kukka list --json` gives the agent of
+  each pane. kukka does not read the screen (ADR 0031).
 - Scripting via a small CLI + local IPC (no Python runtime download)
 
 ## P2: nice to have

@@ -712,3 +712,36 @@ fn the_space_commands_make_name_and_show_spaces() {
         }
     });
 }
+
+#[test]
+fn lists_the_agent_of_an_agent_pane() {
+    with_server("agents", |socket| {
+        let mut c = Client::connect_to(&socket).unwrap();
+        let panes = |c: &mut Client| -> Vec<Value> {
+            let list = c.call(Command::List).unwrap();
+            list[0]["tabs"][0]["panes"].as_array().unwrap().clone()
+        };
+        let pane = panes(&mut c)[0]["id"].as_u64().unwrap();
+        assert_eq!(panes(&mut c)[0].get("agent"), None, "sh is no agent");
+        assert_eq!(panes(&mut c)[0].get("agent_state"), None);
+        // A program that finished reports it (OSC 7501): `done` stays until the user types
+        // in the pane, also after the next prompt.
+        c.call(Command::SendText {
+            pane: Some(pane),
+            text: "printf '\\033]7501;state=done:app=deploy\\033\\\\'\n".into(),
+            paste: false,
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let listed = loop {
+            let listed = panes(&mut c).remove(0);
+            if listed.get("agent").is_some() {
+                break listed;
+            }
+            assert!(Instant::now() < deadline, "no agent pane");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(listed["agent"], json!("deploy"));
+        assert_eq!(listed["agent_state"], json!("done"));
+    });
+}

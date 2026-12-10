@@ -457,6 +457,7 @@ fn list(ws: &Workspace) -> Vec<WindowInfo> {
             let pane_info = |tab: &kukka_core::TabSnapshot, pane: PaneId| {
                 let session = ws.session(pane)?;
                 let size = session.size();
+                let agent = ws.agent_pane(pane);
                 Some(PaneInfo {
                     id: pane.get(),
                     title: ws.pane_title(pane),
@@ -469,6 +470,8 @@ fn list(ws: &Workspace) -> Vec<WindowInfo> {
                     profile: ws.pane_profile(pane).map(str::to_owned),
                     badge: ws.pane_badge(pane).map(str::to_owned),
                     prompt_marks: ws.pane_reports_prompts(pane),
+                    agent_state: agent.as_ref().map(|a| a.state.id().to_owned()),
+                    agent: agent.map(|a| a.name),
                 })
             };
             let spaces = all.spaces.iter().enumerate();

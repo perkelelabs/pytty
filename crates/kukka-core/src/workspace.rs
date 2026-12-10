@@ -10,6 +10,7 @@
 //! the workspace directly.
 
 mod activity;
+mod agents;
 mod broadcast;
 mod command_check;
 mod ended;
@@ -195,6 +196,7 @@ pub struct SpawnOptions {
 }
 
 pub use activity::{ActivityEntry, ActivityGroup};
+pub use agents::{AgentPane, AgentPaneRow, AgentPaneState};
 pub use broadcast::Broadcast;
 pub use insert_path::{InsertPath, MAX_PATH_ITEMS, PathItem, PathItemKind, PathList};
 pub use restore::{
@@ -381,6 +383,8 @@ pub enum Unavailable {
     NoNewerBuild,
     /// Last Focused Pane: no other open pane had the focus.
     NoLastPane,
+    /// Next Agent, Previous Agent: no other pane is in the agents list.
+    NoAgentPane,
     /// The pane has no terminal, or the action never runs (`unbind`).
     NotNow,
     /// Send Prefix Key: `[keys] prefix` is empty, or a shortcut has its key.
@@ -435,6 +439,7 @@ impl fmt::Display for Unavailable {
             Self::FewerSpaces(n) => return write!(f, "Needs {n} or more spaces"),
             Self::SameSpace => "The tab is in this space",
             Self::TmuxTab => "Not for a tmux tab",
+            Self::NoAgentPane => "Needs another pane in the Agents list",
             Self::NotNow => "Not available now",
         };
         f.write_str(text)
@@ -625,6 +630,8 @@ pub struct Workspace {
     repository_names: space_name::RepositoryNames,
     /// The frontend shows spaces ([`Workspace::set_shows_spaces`]).
     shows_spaces: bool,
+    /// The program names of the panes, for the agents list.
+    agent_panes: agents::AgentPanes,
     /// Debounced background writer that keeps `session.toml` current while running.
     checkpoint: restore::Checkpointer,
     /// Set whenever saved session state changes; drained once at the end of `poll_events`
@@ -710,6 +717,7 @@ impl Workspace {
             focus_history: Default::default(),
             repository_names: Default::default(),
             shows_spaces: false,
+            agent_panes: Default::default(),
             checkpoint: restore::Checkpointer::default(),
             checkpoint_dirty: false,
             undo: undo::UndoClose::default(),
@@ -2934,6 +2942,11 @@ impl Workspace {
                 need(self.last_pane(target).is_some(), Unavailable::NoLastPane),
                 false,
             ),
+            Action::NextAgent | Action::PreviousAgent => {
+                let forward = action == Action::NextAgent;
+                let other = self.next_agent_pane(target, forward).is_some();
+                (need(other, Unavailable::NoAgentPane), false)
+            }
             Action::Unbind => (Some(Unavailable::NotNow), false),
             Action::SendPrefix => (
                 need(self.bindings.prefix().is_some(), Unavailable::NoPrefix).or(has_session),
@@ -3034,6 +3047,9 @@ impl Workspace {
                 return Ok(self.change_tab(target, |layout, tab| layout.focus_next(tab, forward)));
             }
             Action::FocusLastPane => return Ok(self.focus_last_pane(target)),
+            Action::NextAgent | Action::PreviousAgent => {
+                return Ok(self.go_to_agent_pane(target, action == Action::NextAgent));
+            }
             Action::ResizePane(dir) => {
                 return Ok(
                     self.change_tab(target, |layout, tab| layout.resize(tab, dir, RESIZE_STEP))
@@ -3380,6 +3396,7 @@ impl Workspace {
         for window in regroup {
             self.refresh_tab_order(window);
         }
+        self.update_agent_panes();
         if self.events.iter().any(activity::changes_list) {
             self.activity_revision += 1;
         }
@@ -3891,6 +3908,9 @@ impl Workspace {
                 let old_size = old.font.size;
                 let bars_changed = old.window.pane_title_bars != self.config.window.pane_title_bars;
                 let order_changed = old.window.tab_order != self.config.window.tab_order;
+                if old.sidebar != self.config.sidebar {
+                    self.agent_panes.config_changed();
+                }
                 for window in self.windows() {
                     if (order_changed && self.order_tabs(window)) || bars_changed {
                         self.push(WorkspaceEvent::LayoutChanged(window));
@@ -4037,6 +4057,7 @@ impl Drop for Workspace {
     fn drop(&mut self) {
         // Hang up every child and stop notifications, even for sessions a render thread
         // still holds.
+        self.agent_panes.stop();
         self.undo.close_all();
         for pane in self.panes.values() {
             pane.session.close();

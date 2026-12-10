@@ -34,7 +34,7 @@ impl ActivityGroup {
     /// from the ranking that `window.tab_order = "attention"` uses. One difference: that
     /// ranking does not use OSC 9;4 progress, but here progress in the error state is
     /// `Failed`, as the tab indicator shows it.
-    fn of(status: &PaneStatus, notifications: bool) -> Option<Self> {
+    pub(super) fn of(status: &PaneStatus, notifications: bool) -> Option<Self> {
         let working = status
             .attention()
             .is_some_and(|r| r.state == ProgramState::Working)

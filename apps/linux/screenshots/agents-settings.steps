@@ -1,0 +1,18 @@
+# The settings of the agents list (`[sidebar]`) in the preferences: the group Agents on the
+# page Other, with the list of agent programs. Run with COMPOSITOR=x11: xdotool sends real X
+# key events to the item rows. Checks print "agents-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && printf '# my config\n' > ~/.config/kukka/config.toml
+do reload_config
+do preferences
+exec sleep 1
+prefs other
+prefs-focus Agent programs
+shot agents
+# A program name added in the settings window goes into `[sidebar] agent_programs`, after
+# the default names.
+prefs-row Add Program
+exec xdotool type --delay 5 'aider' && xdotool key Return && sleep 0.3
+exec c=~/.config/kukka/config.toml; grep -q '^agent_programs = \["claude", "codex", "agy", "pi", "opencode", "aider"\]$' $c && echo "agents-check add-program: ok" || { echo "agents-check add-program: FAIL"; cat $c; }
+prefs-focus Agent programs
+shot agents-added
+exec echo "final config:"; cat ~/.config/kukka/config.toml

@@ -233,6 +233,8 @@ pub const MENU_BAR: &[Menu] = &[
                     ]],
                 ),
                 action("show_activity"),
+                action("previous_agent"),
+                action("next_agent"),
             ],
             &[
                 action("new_space"),

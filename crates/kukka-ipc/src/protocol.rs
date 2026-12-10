@@ -287,6 +287,13 @@ pub struct PaneInfo {
     /// The shell reported a prompt (OSC 133): shell integration works in this pane.
     #[serde(default)]
     pub prompt_marks: bool,
+    /// The name of the agent, when the pane is an agent pane (it is in the agents list).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    /// The state of the agent pane: `blocked`, `error`, `done`, `working`, `idle` or
+    /// `unknown`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_state: Option<String>,
 }
 
 /// One pane of the `activity` result.

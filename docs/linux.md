@@ -2328,6 +2328,9 @@ scripts/linux.sh screenshot prefs "" light   # preferences window: Appearance, C
 scripts/linux.sh screenshot prefs-search     # search of the preferences: the option rows in
                                              # the order of the core search, page rows; prints
                                              # "prefs-search-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot agents-settings  # the group Agents on the page
+                                             # Other: a program name added to the agent
+                                             # programs; prints "agents-check <name>: ok|FAIL"
 scripts/linux.sh screenshot config-error     # syntax error -> banner, old config stays
 COMPOSITOR=x11 scripts/linux.sh screenshot config-skip  # faulty entries skipped, the rest
                                              # applies; banner in each window and the quick

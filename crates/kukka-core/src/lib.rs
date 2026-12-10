@@ -37,8 +37,9 @@ pub use action::{
     Action, Direction, KeyBindings, KeyChord, KeySequence, Platform, SequenceKey, Shortcut,
 };
 pub use config::{
-    Appearance, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigOption, ConfigValue,
-    ConfigWatcher, MenuBarMode, NewTabSplit, OptionKind, PaneContext, PaneTitleBars, TabOrder,
+    AgentsScope, AgentsSort, Appearance, Config, ConfigDiagnostic, ConfigError, ConfigFile,
+    ConfigOption, ConfigValue, ConfigWatcher, MenuBarMode, NewTabSplit, OptionKind, PaneContext,
+    PaneTitleBars, TabOrder,
 };
 pub use diagnostics::{
     ActivePhase, DiagnosticsSnapshot, Op, OpSnapshot, PaneDiagnostics, ProcessMetrics, StallEvent,
@@ -67,9 +68,9 @@ pub use shortcuts::ShortcutInfo;
 pub use status::{PaneStatus, ProgramRecord};
 pub use theme::Theme;
 pub use workspace::{
-    ActionInfo, ActivityEntry, ActivityGroup, AppUi, Broadcast, ChordUse, ClosePrompt,
-    CloseRequest, CloseRequestId, InsertPath, NotificationId, Notifier, Notify, OpenedTab,
-    PaneMatches, PaneScope, PathItem, PathItemKind, PathList, SavedSession, SpaceSnapshot,
-    SpawnOptions, TmuxCells, Unavailable, WindowFrame, WindowSnapshot, WindowSpaces, Workspace,
-    WorkspaceEvent, default_state_dir,
+    ActionInfo, ActivityEntry, ActivityGroup, AgentPane, AgentPaneRow, AgentPaneState, AppUi,
+    Broadcast, ChordUse, ClosePrompt, CloseRequest, CloseRequestId, InsertPath, NotificationId,
+    Notifier, Notify, OpenedTab, PaneMatches, PaneScope, PathItem, PathItemKind, PathList,
+    SavedSession, SpaceSnapshot, SpawnOptions, TmuxCells, Unavailable, WindowFrame, WindowSnapshot,
+    WindowSpaces, Workspace, WorkspaceEvent, default_state_dir,
 };
