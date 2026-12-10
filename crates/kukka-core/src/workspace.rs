@@ -592,6 +592,8 @@ pub struct Workspace {
     next_notification: u64,
     /// Counts the changes of what the activity list can show ([`Workspace::activity_revision`]).
     activity_revision: u64,
+    /// [`Workspace::spaces_revision`].
+    spaces_revision: u64,
     /// tmux clients in control mode (`tmux -CC`).
     tmux: Vec<tmux::TmuxClient>,
     /// Every pane of every window types together ([`Workspace::set_broadcast_all`]).
@@ -692,6 +694,7 @@ impl Workspace {
             notifications: HashMap::new(),
             next_notification: 0,
             activity_revision: 0,
+            spaces_revision: 0,
             tmux: Vec::new(),
             broadcast_all: false,
             broadcast_source: None,
@@ -3381,6 +3384,9 @@ impl Workspace {
         }
         if self.events.iter().any(activity::changes_list) {
             self.activity_revision += 1;
+        }
+        if self.events.iter().any(Self::changes_spaces) {
+            self.spaces_revision += 1;
         }
         if std::mem::take(&mut self.checkpoint_dirty) {
             self.schedule_checkpoint();

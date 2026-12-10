@@ -29,7 +29,7 @@ use parking_lot::Mutex;
 
 use super::{Notifier, Notify, Workspace, WorkspaceEvent};
 use crate::layout::{Space, SpaceId, WindowId};
-use crate::session::{Cwd, Session};
+use crate::session::{Cwd, Event, Session};
 
 /// The directories that a search reads: the directory of the space and its parents.
 const SEARCH_DEPTH: usize = 10;
@@ -180,8 +180,8 @@ impl Workspace {
     /// The name of a space for people: the name that the user gave, else the name of the
     /// git repository of its directory, else the name of the directory (`~` for the home
     /// folder), else `Space N`. See the module documentation for the rules. A name from a
-    /// repository can come later than the first read: the window then gets
-    /// [`WorkspaceEvent::LayoutChanged`].
+    /// repository can come later than the first read, and a `cd` changes the name with no
+    /// layout event: [`Workspace::spaces_revision`] changes then.
     pub fn space_name(&self, window: WindowId, space: SpaceId) -> Option<String> {
         let layout = &self.window(window)?.layout;
         let index = layout.space_index(space)?;
@@ -224,9 +224,33 @@ impl Workspace {
         })
     }
 
-    /// Take the answers of the repository searches: a window whose space gets another
-    /// name has a layout change. A window with one space has none, because nothing shows
-    /// the name of its space.
+    /// A number that changes each time the list of the spaces of a window can change: a
+    /// layout change (a space opens, closes, moves, shows or gets a name, and each change
+    /// of its tabs and panes), a new directory of a pane (the name of a space follows it),
+    /// and the answer of a search for a repository. While a list of spaces shows, read
+    /// [`Workspace::spaces`] again when this number is different after
+    /// [`Workspace::poll_events`] and the handling of its events.
+    pub fn spaces_revision(&self) -> u64 {
+        self.spaces_revision
+    }
+
+    /// Whether `event` can change a list of spaces ([`Workspace::spaces_revision`]).
+    pub(super) fn changes_spaces(event: &WorkspaceEvent) -> bool {
+        matches!(
+            event,
+            WorkspaceEvent::LayoutChanged(_)
+                | WorkspaceEvent::WindowOpened(_)
+                | WorkspaceEvent::WindowClosed(_)
+                | WorkspaceEvent::Pane {
+                    event: Event::CwdChanged(_),
+                    ..
+                }
+        )
+    }
+
+    /// Take the answers of the repository searches: a space that gets another name changes
+    /// the revision of the spaces. A window with one space changes nothing, because
+    /// nothing shows the name of its space.
     pub(super) fn take_space_names(&mut self) {
         let changed = self.repository_names.take_changed();
         if changed.is_empty() {
@@ -239,14 +263,14 @@ impl Workspace {
             let has_answer = |cwd: Cwd| changed.iter().any(|dir| cwd.path.starts_with(dir));
             space.name.is_none() && directory.is_some_and(has_answer)
         };
-        let windows = self.windows.iter();
-        let windows: Vec<WindowId> = windows
-            .filter(|window| window.layout.spaces().len() > 1)
-            .filter(|window| window.layout.spaces().iter().any(renamed))
-            .map(|window| window.id)
-            .collect();
-        let events = windows.into_iter().map(WorkspaceEvent::LayoutChanged);
-        self.events.extend(events);
+        let mut windows = self.windows.iter();
+        let shown = windows.any(|window| {
+            let spaces = window.layout.spaces();
+            spaces.len() > 1 && spaces.iter().any(renamed)
+        });
+        if shown {
+            self.spaces_revision += 1;
+        }
     }
 }
 
@@ -444,37 +468,35 @@ mod workspace_tests {
         root
     }
 
-    /// Poll until the space has the name `wanted`; whether the window got a layout change.
+    /// Poll until the space has the name `wanted`; whether the revision of the spaces
+    /// changed. No event tells a frontend about the name.
     fn wait_for_name(ws: &mut Workspace, window: WindowId, wanted: &str) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
-        let mut changed = false;
+        let before = ws.spaces_revision();
         loop {
-            let events = ws.poll_events();
-            changed |= events.contains(&WorkspaceEvent::LayoutChanged(window));
+            assert_eq!(ws.poll_events(), []);
             let now = name(ws, window, 0);
             if now == wanted {
-                // The answer can come after the poll above: this poll takes it.
-                let events = ws.poll_events();
-                changed |= events.contains(&WorkspaceEvent::LayoutChanged(window));
-                return changed;
+                // The answer came after the poll above: this poll takes it.
+                ws.poll_events();
+                return ws.spaces_revision() != before;
             }
             assert!(Instant::now() < deadline, "the name stays {now:?}");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
 
-    /// Poll until the search for `dir` has an answer; whether the window got a layout
-    /// change. The name of the space is read, as a frontend does.
+    /// Poll until the search for `dir` has an answer; whether the revision of the spaces
+    /// changed. The name of the space is read, as a frontend does.
     fn wait_for_answer(ws: &mut Workspace, window: WindowId, dir: &Path) -> bool {
         let deadline = Instant::now() + Duration::from_secs(5);
-        let mut changed = false;
+        let before = ws.spaces_revision();
         loop {
             name(ws, window, 0);
             let known = ws.repository_names.0.lock().known.contains_key(dir);
-            let events = ws.poll_events();
-            changed |= events.contains(&WorkspaceEvent::LayoutChanged(window));
+            assert_eq!(ws.poll_events(), []);
             if known {
-                return changed;
+                return ws.spaces_revision() != before;
             }
             assert!(Instant::now() < deadline, "no answer for {dir:?}");
             std::thread::sleep(Duration::from_millis(5));
@@ -513,7 +535,7 @@ mod workspace_tests {
         // The name of the directory shows until the search answers.
         let first = name(&ws, window, 0);
         assert!(first == "core" || first == "kukka", "{first}");
-        // Nothing shows the name of the one space of a window: no layout change.
+        // Nothing shows the name of the one space of a window: the revision stays.
         assert!(!wait_for_name(&mut ws, window, "kukka"));
         // The answer is kept: the next read starts no search.
         assert_eq!(name(&ws, window, 0), "kukka");
@@ -529,7 +551,33 @@ mod workspace_tests {
     }
 
     #[test]
-    fn a_window_with_two_spaces_gets_a_layout_change_for_a_new_name() {
+    fn the_revision_changes_with_the_directory_and_the_layout() {
+        let (mut ws, window, pane) = workspace();
+        ws.poll_events();
+        let mut revision = ws.spaces_revision();
+        let mut changed = |ws: &mut Workspace| {
+            ws.poll_events();
+            let before = std::mem::replace(&mut revision, ws.spaces_revision());
+            revision != before
+        };
+        assert!(!changed(&mut ws), "nothing happened");
+        // A `cd` changes the name of a space, and sends no layout event.
+        let sink = ws.session(pane).unwrap().output_sink();
+        sink.feed(b"\x1b]7;file:///usr/share\x07");
+        let events = ws.poll_events();
+        assert!(!events.contains(&WorkspaceEvent::LayoutChanged(window)));
+        assert!(changed(&mut ws));
+        assert!(ws.perform(Action::NewTab, pane).unwrap());
+        assert!(changed(&mut ws));
+        ws.set_shows_spaces(true);
+        let space = ws.spaces(window).unwrap().spaces[0].id;
+        assert!(ws.rename_space(space, Some("logs".into())));
+        assert!(changed(&mut ws));
+        assert!(!changed(&mut ws));
+    }
+
+    #[test]
+    fn a_window_with_two_spaces_gets_a_new_revision_for_a_new_name() {
         let (mut ws, window, pane) = workspace();
         assert!(ws.perform(Action::NewTab, pane).unwrap());
         ws.split_off_space(window, 1);
