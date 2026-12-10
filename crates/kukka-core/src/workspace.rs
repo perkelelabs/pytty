@@ -2194,8 +2194,10 @@ impl Workspace {
             self.held_sequence = None;
         }
         let Some(pending) = self.pending_sequence else {
-            // In copy mode its keys come first: Ctrl-F is a page down there.
+            // In copy mode its keys come first: Ctrl-F is a page down there. Navigation mode
+            // takes the keys before copy mode, so there the prefix starts its wait.
             let copy_mode = self.session(pane).is_some_and(|s| s.copy_mode())
+                && !self.navigating_in(pane)
                 && kukka_vt::is_copy_mode_command(event);
             let Some(first) = self
                 .bindings
@@ -2366,7 +2368,8 @@ impl Workspace {
 
     /// `send_prefix`: the key event of the last press of the prefix again, to `pane` and the
     /// rest of its broadcast group, as typed input. Before the first press, an event made
-    /// from the prefix chord. Nothing without a prefix.
+    /// from the prefix chord. Nothing without a prefix, and nothing while `pane` is in copy
+    /// mode.
     fn send_prefix(&mut self, pane: PaneId) -> Result<bool> {
         let Some(prefix) = self.bindings.prefix() else {
             return Ok(false);
@@ -2379,7 +2382,8 @@ impl Workspace {
             action: KeyAction::Release,
             ..press.clone()
         };
-        let Some(session) = self.session(pane) else {
+        // The program below copy mode does not get it: the user does not see its effect.
+        let Some(session) = self.session(pane).filter(|s| !s.copy_mode()) else {
             return Ok(false);
         };
         session.key(&press)?;

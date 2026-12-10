@@ -407,7 +407,7 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `broadcast_off` | Stop Broadcasting Input | `LayoutChanged` (disabled while the window does not broadcast) |
 | `clear_scrollback` | Clear Scrollback | at a prompt also clears the screen and has the shell redraw it |
 | `reset_terminal` | Reset Terminal | RIS |
-| `send_prefix` | Send Prefix Key | types the prefix key in the program and its broadcast group (see [Key sequences](#key-sequences)) |
+| `send_prefix` | Send Prefix Key | types the prefix key in the program and its broadcast group (see [Key sequences](#key-sequences)); nothing while the pane is in copy mode |
 | `increase_font_size` `decrease_font_size` `reset_font_size` | Make Text Bigger, Make Text Smaller, Make Text Normal Size | `PaneAppearanceChanged { pane }` (per pane, 6..72) |
 | `toggle_timestamps` | Show Timestamps | per pane, see [Timestamps](#timestamps); `cmd+shift+e` on macOS |
 | `toggle_fullscreen` | Toggle Full Screen | `ToggleFullscreen(window)` |
@@ -1763,10 +1763,12 @@ cursor stays on its text as output scrolls it.
 Other keys are swallowed. Shortcuts come before copy mode. A key of the table does not
 start a [key sequence](#key-sequences) while copy mode is on
 (`kukka_vt::is_copy_mode_command`): with the prefix `ctrl+f`, Ctrl-F is a page down there.
-Another first key of a sequence (Ctrl-G of `ctrl+g t`) starts the wait as usual. Input that
-goes to the program while copy mode is on (a key from the broadcast group, a reported mouse
-press) does not clear the selection. Pasting ends copy mode, as does the program switching
-between the normal and the alternate screen.
+Another first key of a sequence (Ctrl-G of `ctrl+g t`) starts the wait as usual, and so
+does each first key in [navigation mode](#navigation-mode), which takes the keys before
+copy mode. Send Prefix Key types nothing while the pane is in copy mode. Input that goes to
+the program while copy mode is on (a key from the broadcast group, a reported mouse press)
+does not clear the selection. Pasting ends copy mode, as does the program switching between
+the normal and the alternate screen.
 `Session::copy_mode()` tells whether it is on (also the `checked` state of the action);
 `Vt::copy_mode_cursor()` gives its position.
 

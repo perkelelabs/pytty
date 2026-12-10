@@ -26,12 +26,17 @@ impl Harness {
     /// takes the focus to the find bar of the frontend), `prefix+l` (last pane), `prefix+j`
     /// (next agent) and the sequence `ctrl+g t` (new tab). Panes run `unix` (or `windows`).
     fn with(unix: &str, windows: &str) -> Self {
+        Self::with_prefix(unix, windows, "ctrl+f")
+    }
+
+    /// [`Harness::with`] with another prefix.
+    fn with_prefix(unix: &str, windows: &str, prefix: &str) -> Self {
         let mut config = Config::default();
         config.terminal.command = script(unix, windows)
             .into_iter()
             .map(str::to_owned)
             .collect();
-        config.keys.prefix = "ctrl+f".to_owned();
+        config.keys.prefix = prefix.to_owned();
         for (shortcut, action) in [
             ("prefix+n", "new_tab"),
             ("prefix+shift+n", "split:down"),
@@ -579,6 +584,49 @@ fn copy_mode_keys_come_before_a_key_sequence() {
     assert!(h.press(pane, KeyCode::KeyZ, Mods::empty(), "Z"));
     h.wait_for(pane, "5a");
     assert!(!h.screen(pane).contains("06"), "{}", h.screen(pane));
+}
+
+/// In navigation mode copy mode gets no keys, so the prefix starts its wait also in a pane in
+/// copy mode, as without copy mode.
+#[test]
+fn navigation_mode_takes_the_prefix_also_in_copy_mode() {
+    let mut h = Harness::new();
+    h.ws.set_shows_spaces(true);
+    let (window, pane) = h.window();
+    assert!(h.ws.perform(Action::CopyMode, pane).unwrap());
+    assert!(h.ws.perform(Action::NavigateSidebar, pane).unwrap());
+    assert!(h.ws.sidebar_navigation(window).is_some());
+    h.prefix(pane);
+    assert!(h.press(pane, KeyCode::KeyN, Mods::empty(), "n"));
+    assert_eq!(h.tabs(window), 2);
+}
+
+/// Send Prefix Key types nothing in the program while its pane is in copy mode: from a key
+/// sequence (the prefix `ctrl+a`, which copy mode does not use) and from a menu.
+#[cfg(unix)]
+#[test]
+fn send_prefix_types_nothing_below_copy_mode() {
+    let program = "stty raw -echo; head -c 1 | od -An -tx1; read x";
+    let first_byte_is_z = |h: &mut Harness, pane: PaneId| {
+        assert!(h.press(pane, KeyCode::Escape, Mods::empty(), ""));
+        assert!(!h.ws.session(pane).unwrap().copy_mode());
+        assert!(h.press(pane, KeyCode::KeyZ, Mods::empty(), "Z"));
+        h.wait_for(pane, "5a");
+    };
+    let mut h = Harness::with_prefix(program, "", "ctrl+a");
+    let (_, pane) = h.window();
+    assert!(h.ws.perform(Action::CopyMode, pane).unwrap());
+    assert!(h.press(pane, KeyCode::KeyA, Mods::CTRL, "a"));
+    assert!(h.ws.prefix_pending());
+    assert!(h.press(pane, KeyCode::KeyS, Mods::empty(), "s"));
+    assert!(h.ws.session(pane).unwrap().copy_mode());
+    first_byte_is_z(&mut h, pane);
+
+    let mut h = Harness::with(program, "");
+    let (_, pane) = h.window();
+    assert!(h.ws.perform(Action::CopyMode, pane).unwrap());
+    assert!(!h.ws.perform(Action::SendPrefix, pane).unwrap());
+    first_byte_is_z(&mut h, pane);
 }
 
 /// A press of another key ends the hold of the second key, also when its release went to a
