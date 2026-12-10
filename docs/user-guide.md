@@ -611,29 +611,55 @@ The name of the program has limits:
   most two seconds.
 
 An agent that reports no state by itself can report it with a hook. kukka does not
-install hooks: add them yourself. For example, these hooks of Claude Code (in
-`~/.claude/settings.json`) report "working" when you send a prompt, "needs you" when Claude
-Code sends a notification (for example, it asks for a permission), and "finished" when it
-stops:
+install hooks: add them yourself. This example for Claude Code is not tested with Claude
+Code yet. A hook of Claude Code has no controlling terminal, so it cannot write to
+`/dev/tty`, and the `terminalSequence` output of a hook does not accept OSC 7501. So this
+script writes the report to the terminal of the first parent process that has one. Save
+it as `~/.claude/kukka-status` and make it executable (`chmod +x`):
+
+```sh
+#!/bin/sh
+# Send an OSC 7501 report to the terminal of the agent, for example
+# `kukka-status state=working`. A hook has no controlling terminal, so the
+# script writes to the terminal of the first parent process that has one.
+pid=$PPID
+while [ "${pid:-1}" -gt 1 ]; do
+  tty=$(ps -o tty= -p "$pid" | tr -d ' ')
+  case $tty in
+    '' | '?' | '??') pid=$(ps -o ppid= -p "$pid" | tr -d ' ') ;;
+    *) printf '\033]7501;%s:app=claude\033\\' "$1" > "/dev/$tty"; exit ;;
+  esac
+done
+```
+
+These hooks (in `~/.claude/settings.json`) report "working" when you send a prompt and
+after each tool, "needs you" when Claude Code asks for a permission, "finished" when it
+stops, and remove the report when the session ends:
 
 ```json
 {
   "hooks": {
     "UserPromptSubmit": [{ "hooks": [{ "type": "command",
-      "command": "printf '\\033]7501;state=working:app=claude\\033\\\\' > /dev/tty" }] }],
-    "Notification": [{ "hooks": [{ "type": "command",
-      "command": "printf '\\033]7501;state=blocked:kind=permission:app=claude\\033\\\\' > /dev/tty" }] }],
+      "command": "~/.claude/kukka-status state=working" }] }],
+    "PostToolUse": [{ "hooks": [{ "type": "command",
+      "command": "~/.claude/kukka-status state=working" }] }],
+    "Notification": [{ "matcher": "permission_prompt", "hooks": [{ "type": "command",
+      "command": "~/.claude/kukka-status state=blocked:kind=permission" }] }],
     "Stop": [{ "hooks": [{ "type": "command",
-      "command": "printf '\\033]7501;state=done:app=claude\\033\\\\' > /dev/tty" }] }]
+      "command": "~/.claude/kukka-status state=done" }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command",
+      "command": "~/.claude/kukka-status state=clear" }] }]
   }
 }
 ```
 
-The hook writes to `/dev/tty`, because the agent reads the normal output of its hooks.
-Each report replaces the one before it. The same `printf` works in a hook of each program
-that runs a shell command at an event. `app` gives the name that the list shows. The
-protocol also has `idle` and `error`, a `title` and a `msg` (both base64), and `kind=question`
-for a question; see [core-api.md](core-api.md#shell-integration-and-program-status).
+Each report replaces the one before it. A `blocked` report ends only at the next prompt of
+the shell, so the `PostToolUse` hook replaces it with "working" after you answer the
+question. The `SessionEnd` hook removes the report when Claude Code ends, also in a shell
+with no shell integration. The same script works in a hook of each program that runs a
+shell command at an event: change `app` to the name that the list must show. The protocol
+also has `idle` and `error`, a `title` and a `msg` (both base64), and `kind=question` for a
+question; see [core-api.md](core-api.md#shell-integration-and-program-status).
 
 Scripts get the agent of each pane and its state with `kukka list --json` (see
 [scripting.md](scripting.md)).
