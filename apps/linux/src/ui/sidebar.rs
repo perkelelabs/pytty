@@ -7,13 +7,21 @@
 //! menu of a space row has Rename Space and Close Space (the window actions `space-rename`
 //! and `space-close`). A click on an agent row gives the focus to its pane, also in another
 //! space or window. The rows do not take the keyboard focus: it stays in the terminal.
+//!
+//! Navigation mode (`navigate_sidebar`, ADR 0032) is in the core: the core gets its keys and
+//! keeps its selection (`Workspace::sidebar_navigation`). The sidebar draws the selected row
+//! with a frame and tells it to the screen reader, which does not read the selection of a
+//! list that has no keyboard focus.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use kukka_core::{AgentPaneRow, AgentPaneState, PaneId, SpaceId, WindowId, Workspace};
+use kukka_core::{
+    AgentPaneRow, AgentPaneState, PaneId, SidebarItem, SidebarNavigation, SpaceId, WindowId,
+    Workspace,
+};
 
 use super::app::{KukkaApplication, with_ws};
 use super::pane_status;
@@ -21,6 +29,9 @@ use super::pane_status;
 /// The width of the sidebar in logical pixels. The panes of the window get narrower by this
 /// width (and the separator) when the sidebar shows.
 const WIDTH: i32 = 200;
+
+/// The CSS class of the row that navigation mode selects (the frame of `app.rs`).
+const NAVIGATION_CLASS: &str = "kukka-navigation";
 
 /// The widgets of one row.
 struct Row {
@@ -76,6 +87,14 @@ pub struct Sidebar {
     /// The `agent_panes_revision` of the rows that show. It changes also when the spaces
     /// change and when a pane reports a status, so it is the revision of the two lists.
     revision: Cell<Option<u64>>,
+    /// The lists in the scrolled window: a selected row scrolls into view in it.
+    content: gtk::Box,
+    scrolled: gtk::ScrolledWindow,
+    /// The selection of navigation mode that the sidebar draws, with the accessible label
+    /// of its row. `None` while the mode is off.
+    navigation: RefCell<Option<(SidebarItem, String)>>,
+    /// The last text that the screen reader got for the selection (debug scripts).
+    announced: RefCell<String>,
 }
 
 impl Sidebar {
@@ -101,6 +120,7 @@ impl Sidebar {
             .vexpand(true)
             .child(&content)
             .build();
+        let scrolled_window = scrolled.clone();
         let root = gtk::Box::builder()
             .css_classes(["kukka-sidebar"])
             .visible(false)
@@ -124,6 +144,7 @@ impl Sidebar {
                 else {
                     return;
                 };
+                with_ws(Workspace::end_sidebar_navigation);
                 select(space);
             }
         ));
@@ -158,6 +179,10 @@ impl Sidebar {
             spaces,
             agents,
             revision: Cell::default(),
+            content,
+            scrolled: scrolled_window,
+            navigation: RefCell::default(),
+            announced: RefCell::default(),
         }
     }
 
@@ -170,12 +195,82 @@ impl Sidebar {
         if !shown {
             // A hidden sidebar does not follow the lists: it reads them when it shows.
             self.revision.set(None);
+            self.draw_navigation(None);
             return;
         }
         if self.revision.get() != Some(revision) {
             self.revision.set(Some(revision));
             self.update(window);
             self.agents.update(window);
+        }
+        self.draw_navigation(with_ws(|ws| ws.sidebar_navigation(window)));
+    }
+
+    /// Draws the selection of navigation mode, and tells a new selection to the screen
+    /// reader: the accessible label of its row, after a hint at the start of the mode.
+    fn draw_navigation(&self, navigation: Option<SidebarNavigation>) {
+        let rows = self.rows.borrow();
+        let agent_rows = self.agents.rows.borrow();
+        let selected = navigation.and_then(|n| match n.item {
+            SidebarItem::Space(_) => rows.get(n.row).map(|r| (&r.row, &r.label)),
+            SidebarItem::AgentPane(_) => agent_rows.get(n.row).map(|r| (&r.row, &r.label)),
+        });
+        let all = rows.iter().map(|r| &r.row);
+        for row in all.chain(agent_rows.iter().map(|r| &r.row)) {
+            if Some(row) == selected.map(|(row, _)| row) {
+                row.add_css_class(NAVIGATION_CLASS);
+            } else {
+                row.remove_css_class(NAVIGATION_CLASS);
+            }
+        }
+        let (Some(navigation), Some((row, label))) = (navigation, selected) else {
+            self.navigation.replace(None);
+            return;
+        };
+        let now = (navigation.item, label.borrow().clone());
+        let before = self.navigation.replace(Some(now.clone()));
+        if before.as_ref() == Some(&now) {
+            return;
+        }
+        let (_, label) = now;
+        let text = match before {
+            Some(_) => label,
+            None => format!("Navigate the sidebar: {label}. Enter goes there, Escape goes back"),
+        };
+        self.scroll_to(row);
+        row.announce(&text, gtk::AccessibleAnnouncementPriority::Medium);
+        self.announced.replace(text);
+    }
+
+    /// Scrolls the lists so that `row` shows.
+    fn scroll_to(&self, row: &gtk::ListBoxRow) {
+        let Some(bounds) = row.compute_bounds(&self.content) else {
+            return;
+        };
+        let adjustment = self.scrolled.vadjustment();
+        let top = f64::from(bounds.y());
+        let bottom = top + f64::from(bounds.height());
+        if top < adjustment.value() {
+            adjustment.set_value(top);
+        } else if bottom > adjustment.value() + adjustment.page_size() {
+            adjustment.set_value(bottom - adjustment.page_size());
+        }
+    }
+
+    /// The selection of navigation mode as the sidebar draws it (debug scripts): `space N`
+    /// or `agent N` (rows from 1) and the text of the screen reader, or `none`.
+    pub fn debug_navigation(&self) -> String {
+        let rows = self.rows.borrow();
+        let agent_rows = self.agents.rows.borrow();
+        let framed = |row: &gtk::ListBoxRow| row.has_css_class(NAVIGATION_CLASS);
+        let space = rows.iter().position(|r| framed(&r.row));
+        let agent = agent_rows.iter().position(|r| framed(&r.row));
+        let text = self.announced.borrow().clone();
+        match (space, agent) {
+            (Some(n), None) => format!("space {}: {text}", n + 1),
+            (None, Some(n)) => format!("agent {}: {text}", n + 1),
+            (None, None) => "none".to_owned(),
+            _ => "two rows".to_owned(),
         }
     }
 
@@ -529,6 +624,7 @@ fn set_label(row: &gtk::ListBoxRow, shown: &RefCell<String>, label: String) {
 /// A click on an agent row: the pane gets the focus, its tab and its space show, and its
 /// window comes to the front, as with `kukka focus --pane`.
 fn go_to(pane: PaneId) {
+    with_ws(Workspace::end_sidebar_navigation);
     if !with_ws(|ws| ws.activate_pane(pane)) {
         return;
     }

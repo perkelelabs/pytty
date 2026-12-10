@@ -1,0 +1,79 @@
+# Navigation mode (`navigate_sidebar`, ADR 0032): the keyboard selects a space or an agent
+# pane in the sidebar while the keyboard focus stays in the terminal. The sidebar draws the
+# selection with a frame and tells it to the screen reader; the program does not get the
+# keys of the mode. The setting "Show the selection while navigating" makes the window
+# follow the selection. Run with COMPOSITOR=x11: xdotool sends real X key events, so the
+# keys go through the key path of the terminal. Checks print
+# "navigation-mode-check <name>: ok|FAIL".
+exec mkdir -p ~/alpha ~/beta ~/gamma ~/.config/kukka && printf '[keybindings]\n"ctrl+shift+g" = "navigate_sidebar"\n' > ~/.config/kukka/config.toml
+do reload_config
+type PS1='$ '; cd ~/alpha; clear\n
+# One space: no sidebar until the mode starts, and none after it.
+sidebar one-space hidden
+exec xdotool key ctrl+shift+g
+navigation start space 1: Navigate the sidebar: Space 1, alpha. Enter goes there, Escape goes back
+sidebar start-shown [1 alpha]
+shot one-space
+exec xdotool key x Escape
+navigation escape none
+sidebar escape-hidden hidden
+check-no-text no-x $ x
+# Three spaces; a program in space 2 reports that it waits for the user (codex).
+do new_space
+type PS1='$ '; cd ~/beta; clear\n
+type printf '\\e]7501;state=blocked:app=codex\\e\\\\'; echo pane-codex; sleep 600\n
+expect pane-codex
+do new_space
+type PS1='$ '; cd ~/gamma; clear\n
+do select_space:1
+sidebar three [1 alpha]|2 beta (dialog-question-symbolic)|3 gamma
+agents codex beta · 1 beta / codex (dialog-question-symbolic)
+# Down and j move the frame; the window shows space 1 until Enter.
+exec xdotool key ctrl+shift+g
+exec xdotool key Down
+navigation down space 2: Space 2, beta, Needs you
+exec xdotool key j
+navigation j space 3: Space 3, gamma
+exec xdotool key j
+navigation last-row space 3: Space 3, gamma
+exec xdotool key k
+navigation k space 2: Space 2, beta, Needs you
+sidebar waits [1 alpha]|2 beta (dialog-question-symbolic)|3 gamma
+shot space-selected
+# Tab goes to the agents list; Enter goes to the agent pane in space 2.
+exec xdotool key Tab
+navigation tab agent 1: codex, Needs you, beta · 1 beta
+shot agent-selected
+exec xdotool key Return
+navigation enter none
+sidebar enter-space 1 alpha|[2 beta (dialog-question-symbolic)]|3 gamma
+check-text enter-pane pane-codex
+# A digit goes to that space at once.
+exec xdotool key ctrl+shift+g 3
+navigation digit none
+sidebar digit-space 1 alpha|2 beta (dialog-question-symbolic)|[3 gamma]
+# The setting in the settings window: the window follows the selection.
+do preferences
+exec sleep 1
+prefs other
+prefs-focus Show the selection while navigating
+shot setting
+prefs-row Show the selection while navigating
+exec c=~/.config/kukka/config.toml; grep -q '^navigation_follows = true$' $c && echo "navigation-mode-check setting: ok" || { echo "navigation-mode-check setting: FAIL"; cat $c; }
+prefs-close
+exec sleep 0.5
+exec xdotool key ctrl+shift+g k
+navigation follow-k space 2: Space 2, beta, Needs you
+sidebar follow-shows 1 alpha|[2 beta (dialog-question-symbolic)]|3 gamma
+exec xdotool key k
+sidebar follow-shows-1 [1 alpha]|2 beta (dialog-question-symbolic)|3 gamma
+shot follow
+# Escape goes back to the space where the mode started.
+exec xdotool key Escape
+navigation follow-escape none
+sidebar follow-escape-space 1 alpha|2 beta (dialog-question-symbolic)|[3 gamma]
+# A click on a row ends the mode and shows that space.
+exec xdotool key ctrl+shift+g j
+space-click 1
+navigation click none
+sidebar click-space [1 alpha]|2 beta (dialog-question-symbolic)|3 gamma

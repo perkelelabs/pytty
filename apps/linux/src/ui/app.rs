@@ -413,6 +413,8 @@ impl KukkaApplication {
             "background: color-mix(in srgb, var(--headerbar-bg-color) 88%, currentColor 12%); }\n",
             ".kukka-pane-title > button { min-width: 20px; min-height: 20px; padding: 0; margin: 2px 0; }\n",
             ".kukka-pane-title > button image { -gtk-icon-size: 12px; }\n",
+            // The row that navigation mode selects in the sidebar (ui/sidebar.rs).
+            ".kukka-sidebar row.kukka-navigation { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }\n",
             // Where a dragged pane would land.
             ".kukka-pane-drop { background: color-mix(in srgb, var(--accent-bg-color) 25%, transparent); ",
             "border: 2px solid var(--accent-bg-color); }\n",

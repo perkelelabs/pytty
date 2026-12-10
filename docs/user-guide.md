@@ -966,7 +966,7 @@ that the mode only passed.
 
 Navigate Sidebar has no default shortcut: give it one in the keyboard shortcut settings
 (Spaces section), or bind `navigate_sidebar` in `[keybindings]`. It is also in the View
-menu of the menu bar and in the command palette.
+menu of the menu bar and in the command palette. A screen reader reads each selected row.
 
 ## Last focused pane
 

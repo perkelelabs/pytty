@@ -98,6 +98,7 @@
 //! | `notice-click <label>` | Click the button labelled `label` of the notice (`Dismiss Reminder`: "Dismiss" of the reminder). For "Relaunch to Update" it saves `<stem>.before-relaunch.png` first |
 //! | `sidebar <what> hidden` / `sidebar <what> <rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar of this window is hidden, or shows the rows `rows` (`<number> <name>`, then ` (<status icon>)` when a space has a status), separated by `\|`, with the row of the space on screen in brackets (`[1 kukka]\|2 logs`) |
 //! | `agents <what> hidden\|none\|<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the agents list of the sidebar of this window is hidden, has no rows (`none`), or shows the rows `rows` (`<first line> / <second line>`, then ` (<state icon>)` when the row has one), separated by `\|` |
+//! | `navigation <what> none\|space <n>: <text>\|agent <n>: <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar draws no selection of navigation mode (`none`), or draws it on row `n` (from 1) of the spaces list or of the agents list, and `text` is the last text that the screen reader got for the selection |
 //! | `agent-label <what> <n> <label>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when row `n` (from 1) of the agents list of this window has the accessible label `label` |
 //! | `view-mark` / `view-same <what>` | Remember the pane view of the focused pane of this window; then print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when that pane still has the same `TerminalWidget` (a pane that got a new view fails) |
 //! | `agent-click <n>` | Click row `n` (from 1) of the agents list of the sidebar of this window |
@@ -552,6 +553,15 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                         .collect::<Vec<_>>()
                         .join("|"),
                 };
+                let start = Instant::now();
+                while shown() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == want, &shown());
+            }
+            "navigation" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shown = || win.sidebar().debug_navigation();
                 let start = Instant::now();
                 while shown() != want && start.elapsed() < EXPECT_TIMEOUT {
                     glib::timeout_future(POLL).await;

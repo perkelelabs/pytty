@@ -29,7 +29,7 @@ config; GTK mirrors it:
 | `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal toggle |
 | `src/ui/window.rs` | `KukkaWindow`: one `AdwTabView` for each space (in a `GtkStack`) and the `AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
 | `src/ui/top_row.rs` | `TopRow`: the row at the top of a window: window controls, buttons, and the title or the `AdwTabBar` |
-| `src/ui/sidebar.rs` | `Sidebar`: the list of the spaces of a window and the agents list, at its left edge (see "Spaces") |
+| `src/ui/sidebar.rs` | `Sidebar`: the list of the spaces of a window and the agents list, at its left edge, and the selection of navigation mode (see "Spaces") |
 | `src/ui/pane_status.rs` | The most urgent status of the panes of a tab (its indicator), and the icon of a state of the core (`state_icon`) for the rows of the sidebar, with the same icons |
 | `src/ui/find_panel.rs` | `FindPanel`: the find field and its controls in one row; drops controls in a narrow pane |
 | `src/ui/insert_path.rs` | Insert Path: the list of the shell's folder at the text cursor of a pane, or why there is none |
@@ -805,6 +805,29 @@ With no agent pane it shows "No agents".
 - **Settings**: Preferences > Other > Sidebar has Agents of, Order of agents, Agent
   programs and Show the selection while navigating (the rows that the schema of
   `[sidebar]` makes).
+
+### Navigation mode
+
+Navigation mode (`navigate_sidebar`, ADR 0032) is in the core: `Workspace::key` gives it
+each key, and the core keeps the selection (`docs/core-api.md`, "Navigation mode"). The
+keyboard focus stays in the terminal, so the terminal sends each key press to the core
+before the input method (`key_is_bound` is true while the mode is on).
+
+- **Drawing**: at each refresh (the end of each pump, after the event
+  `SidebarNavigation`) the sidebar reads `Workspace::sidebar_navigation` and gives the
+  selected row the CSS class `kukka-navigation`: a frame of 2 px in the accent colour.
+  The row of the space on screen keeps its selection colour, so the two can differ. The
+  selected row scrolls into view.
+- **Screen reader**: the lists have no keyboard focus, so a screen reader does not read
+  their selection. The sidebar announces each new selection with
+  `gtk_accessible_announce`: the accessible label of the row ("Space 2, beta, Needs you",
+  "codex, Needs you, beta · 1 beta"); at the start of the mode, after "Navigate the
+  sidebar:", with a hint for Enter and Escape.
+- **Mouse**: a click on a row ends the mode (`end_sidebar_navigation`) before it shows the
+  row. A click in a pane ends it in the core.
+- **Sidebar**: it shows while the mode is on, also in a window with one space
+  (`sidebar_shown`), so the panes of the window get a resize at the start and at the end of
+  the mode in such a window.
 
 ### One tab view for each space
 
@@ -2356,6 +2379,13 @@ COMPOSITOR=x11 scripts/linux.sh screenshot agents-sidebar  # the agents list: ro
                                              # of in the settings window, a program that ends,
                                              # an OSC 21337 label;
                                              # prints "agents-sidebar-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot navigation-mode  # navigation mode with real
+                                             # keys: the sidebar of one space, the frame of the
+                                             # selection and the text of the screen reader,
+                                             # Down, j, k, Tab, Enter, a digit, Escape, the
+                                             # setting in the settings window and the window
+                                             # that follows the selection, a click on a row;
+                                             # prints "navigation-mode-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot spaces-restore  # two spaces, a name and Show
                                              # Sidebar off come back after a restart
                                              # (spaces-restore.steps2); prints
@@ -2717,6 +2747,8 @@ open|closed` (the Insert Path popup at the cursor with the focus, or closed with
 in the pane), `expect-insert-path <what> = <text>` (what the popup shows),
 `sidebar <what> hidden|<rows>`, `space-click <n>`, `space-menu <n> [<item>]`,
 `agents <what> hidden|none|<rows>`, `agent-label <what> <n> <label>`, `agent-click <n>`,
+`navigation <what> none|space <n>: <text>|agent <n>: <text>` (the selection of navigation
+mode that the sidebar draws, and the text of the screen reader),
 `view-mark` / `view-same <what>` (a pane keeps its `TerminalWidget`),
 `space-menu-shot <name>`, `new-space-button` and `switch-time <what> <action> <back>
 <times>` (the sidebar, its agents list and the time of a change of the space, see the table in
