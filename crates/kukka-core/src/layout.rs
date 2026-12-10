@@ -1738,7 +1738,7 @@ impl WindowLayout {
         }
         let target = self.spaces[space].id;
         let on_screen = self.active_space().id;
-        let from_screen = from.space == self.active_space;
+        let shown = self.active_tab().id;
         let tab = self.spaces[from.space].take(from.tab);
         if self.spaces[from.space].tabs.is_empty() {
             self.spaces.remove(from.space);
@@ -1747,10 +1747,7 @@ impl WindowLayout {
         let end = self.spaces[target].tabs.len();
         self.spaces[target].insert(end, tab);
         self.active_space = self.space_index(on_screen).unwrap_or(target);
-        if from_screen || self.active_space == target {
-            // The tab on screen changed.
-            self.focus_tabs();
-        }
+        self.focus_new_tab(shown);
         true
     }
 
@@ -1766,6 +1763,7 @@ impl WindowLayout {
         if self.spaces.len() < 2 {
             return None;
         }
+        let shown = self.active_tab().id;
         let space = self.spaces.get_mut(index)?;
         let active = space.active_tab().id;
         // In the order of the user, which is not the order on screen with
@@ -1784,13 +1782,10 @@ impl WindowLayout {
             active: tabs.iter().position(|tab| tab.id == active).unwrap_or(0),
             tabs,
         };
-        let empty = space.tabs.is_empty();
-        if empty {
+        if space.tabs.is_empty() {
             self.remove_space(index);
         }
-        if empty || index == self.active_space {
-            self.focus_tabs();
-        }
+        self.focus_new_tab(shown);
         Some(closed)
     }
 
@@ -1997,6 +1992,15 @@ impl WindowLayout {
     fn focus_tabs(&mut self) {
         if let Some(p) = &mut self.pinned {
             p.focused = false;
+        }
+    }
+
+    /// After a change of the spaces: when the tab on screen is not `shown`, the tab that
+    /// was there before, the focus goes to the new one. A change that the screen does not
+    /// show leaves the focus in the pinned pane.
+    fn focus_new_tab(&mut self, shown: TabId) {
+        if self.active_tab().id != shown {
+            self.focus_tabs();
         }
     }
 
@@ -3601,6 +3605,43 @@ mod tests {
         layout.restore_space(closed);
         assert_eq!(manual(&layout), [a, b, c]);
         assert_eq!(layout.focused(), a);
+    }
+
+    /// The keyboard focus stays in the pinned pane when a change in a space that does not
+    /// show leaves the tab on screen as it was.
+    #[test]
+    fn a_change_off_screen_keeps_the_focus_of_the_pinned_pane() {
+        let (mut layout, [a, b, c]) = two_spaces();
+        let pinned = PaneId::new();
+        assert!(layout.split(b, Direction::Right, pinned));
+        assert!(layout.pin(pinned, None));
+        assert!(layout.focus(pinned));
+
+        // The space that is not on screen closes and comes back.
+        let closed = layout.take_space(1, |_| false).unwrap();
+        assert_eq!(space_tabs(&layout), [vec![a, b]]);
+        assert_eq!(layout.focused(), pinned);
+        layout.restore_space(closed);
+        assert_eq!(layout.focused(), c, "Undo Close shows the space");
+
+        // A tab that is not the tab on screen moves out of the space on screen.
+        assert!(layout.select_space(0));
+        assert!(layout.focus(pinned));
+        assert!(layout.move_tab_to_space(place(0, 0), 1));
+        assert_eq!(space_tabs(&layout), [vec![b], vec![c, a]]);
+        assert_eq!(layout.focused(), pinned);
+
+        // The tab on screen moves out: the focus goes to the tab that shows now.
+        assert!(layout.move_tab_to_space(place(1, 0), 0));
+        assert!(layout.focus(pinned));
+        assert!(layout.move_tab_to_space(place(0, 1), 1));
+        assert_eq!(space_tabs(&layout), [vec![b], vec![a, c]]);
+        assert_eq!(layout.focused(), b);
+
+        // The space on screen closes: the focus goes to the space that shows now.
+        assert!(layout.focus(pinned));
+        layout.take_space(0, |_| false).unwrap();
+        assert_eq!(layout.focused(), c);
     }
 
     #[test]

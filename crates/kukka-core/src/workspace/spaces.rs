@@ -732,6 +732,15 @@ mod tests {
         assert_eq!(ws.snapshot(window).unwrap().pinned, [a]);
         assert!(ws.undo_close());
         assert_eq!(space_panes(&ws, window), [[[b, a]], [[c, a]]]);
+
+        // A space that is not on screen closes (from its row in a list of spaces): the
+        // keyboard focus stays in the pinned pane.
+        ws.activate_pane(a);
+        assert_eq!(ws.focused_pane(window), Some(a));
+        let hidden = ws.space_pane(spaces[1].id).unwrap();
+        assert!(ws.perform(Action::CloseSpace, hidden).unwrap());
+        assert_eq!(space_panes(&ws, window), [[[b, a]]]);
+        assert_eq!(ws.focused_pane(window), Some(a));
     }
 
     #[test]
