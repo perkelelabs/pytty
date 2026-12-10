@@ -137,7 +137,7 @@ panes
 do select_space:1
 # Close Space from the context menu: kukka asks, because sleep runs in the space.
 space-menu 2 Close Space
-exec sleep 0.5
+expect-dialog close-asks = Closing this space will end it
 shot close-question
 dialog-response close
 # One space, and the sidebar shows: Show Sidebar showed it above (the override).
@@ -146,6 +146,7 @@ sidebar closed [1 alpha]
 do undo_close
 sidebar undo 1 alpha|[2 logs (content-loading-symbolic)]
 do close_space
+expect-dialog close-asks-again = Closing this space will end it
 dialog-response close
 sidebar closed-again [1 alpha]
 # The pinned pane reports progress: no row shows it, as no tab indicator does, because it
@@ -158,9 +159,6 @@ sidebar pinned-status 1 alpha|[2 alpha]
 do close_space
 sidebar pinned-status-closed [1 alpha]
 panes
-do toggle_sidebar
-sidebar one-space-hidden hidden
-windows
 # The Keyboard Shortcuts page has a section for the spaces.
 do show_shortcuts
 exec sleep 1
@@ -169,7 +167,7 @@ shot shortcuts-page
 prefs-close
 # The hotkey window has no spaces: the space shortcuts go to its program (`cat -v` writes
 # them), as the keys that have no shortcut do (Ctrl+Shift+B as `\e[98;6u`, not nothing),
-# and the main window keeps its one space.
+# and the main window keeps its one space (its sidebar shows: the override of Show Sidebar).
 exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/kukka/config.toml
 do reload_config
 exec xdotool key ctrl+grave
@@ -177,4 +175,9 @@ expect-windows 2
 exec sleep 0.5; xdotool type 'cat -v > /tmp/hotkey-keys'; xdotool key Return; sleep 0.3; xdotool key ctrl+1 alt+Down ctrl+shift+b ctrl+shift+s Return ctrl+d; sleep 0.5
 exec if [ "$(head -1 /tmp/hotkey-keys)" = '1^[[1;3B^[[98;6u^[[115;6u' ]; then r=ok; else r=FAIL; fi; echo "spaces-sidebar-check hotkey-keys: $r ($(cat -A /tmp/hotkey-keys | head -1))"
 expect-windows 2
-sidebar hotkey-main-window hidden
+sidebar hotkey-main-window [1 alpha]
+exec xdotool key ctrl+grave; sleep 1
+# Show Sidebar hides the sidebar of the one space again.
+do toggle_sidebar
+sidebar one-space-hidden hidden
+windows

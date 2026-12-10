@@ -2295,14 +2295,21 @@ COMPOSITOR=x11 scripts/linux.sh screenshot spaces-sidebar  # spaces: the New Spa
                                              # sidebar with two spaces, a click on a row, Alt+Down
                                              # and Ctrl+1, Rename Space and Close Space of the
                                              # context menu of a row, the status of a hidden
-                                             # space, Show Sidebar, Undo Close, Move Tab to
-                                             # Space, the time of a change of the space
+                                             # space and of its tabs, the bell, clipboard
+                                             # question and download of a hidden pane, the
+                                             # pinned pane in no row, a space change in the
+                                             # tab overview, Show Sidebar, Undo Close, Move Tab
+                                             # to Space, the time of a change of the space
                                              # (`switch-time`), the hotkey window without
                                              # spaces; prints "spaces-sidebar-check <name>:
                                              # ok|FAIL". Xvfb with openbox does not draw a popup
                                              # that is fully inside the window, so
                                              # `space-menu-shot` saves the open context menu by
                                              # itself (spaces-sidebar-row-menu.png)
+COMPOSITOR=x11 scripts/linux.sh screenshot spaces-restore  # two spaces, a name and Show
+                                             # Sidebar off come back after a restart
+                                             # (spaces-restore.steps2); prints
+                                             # "spaces-restore<-relaunch>-check <name>: ok|FAIL"
 just linux gtk-libs                          # GTK of the Flatpak runtime -> build/gtk-libs;
                                              # KUKKA_GTK_LIBS=$PWD/build/gtk-libs runs the
                                              # presets with it
