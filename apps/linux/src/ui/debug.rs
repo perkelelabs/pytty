@@ -606,6 +606,8 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 let pane = MARKED_VIEW.with_borrow(|m| m.as_ref().map(|(p, _)| *p));
                 check(screenshot, what, same(), &format!("pane {pane:?}"));
+                // The mark keeps the view alive: a later close of the pane must drop it.
+                MARKED_VIEW.set(None);
             }
             "agent-click" => {
                 let number = arg.trim().parse().unwrap_or(0);

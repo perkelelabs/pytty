@@ -2,17 +2,21 @@
 # state icon of each row; the icon of a space whose pane reports `idle`; a click on a row,
 # which goes to its pane in a space that does not show and in another window; the
 # accessible label of a row; Order of agents and Agents of in the settings window; a pane
-# leaves the list when its agent program ends; an OSC 21337 status label. Run with
-# COMPOSITOR=x11: xdotool activates the first window again and finds the active window.
-# Checks print "agents-sidebar-check <name>: ok|FAIL".
+# leaves the list when its agent program ends; an OSC 21337 status label; Show Sidebar with
+# one space; a window that closes; a pane of the hotkey window and a click on its row. Run
+# with COMPOSITOR=x11: xdotool activates the first window again, finds the active window
+# and presses the hotkey. Checks print "agents-sidebar-check <name>: ok|FAIL".
 exec mkdir -p ~/alpha ~/beta ~/bin ~/.config/kukka && cp "$(command -v sleep)" ~/bin/claude && printf '# my config\n' > ~/.config/kukka/config.toml
 do reload_config
 # Space 1 (alpha): the program claude, which is in the list of agent programs.
 type PS1='$ '; cd ~/alpha; clear\n
 type echo pane-claude; ~/bin/claude 600\n
 expect pane-claude
-# One space: the sidebar and its agents list do not show.
+# One space: the sidebar and its agents list do not show. Show Sidebar shows them. The
+# override stays on, and the sidebar shows anyway with two spaces.
 agents one-space hidden
+do toggle_sidebar
+agents shown-by-override 1 alpha / claude
 # Space 2 (beta): a program reports `idle` (OSC 7501) with the name pi.
 do new_space
 type PS1='$ '; cd ~/beta; clear\n
@@ -22,7 +26,7 @@ do select_space:1
 # The row of a space has the icon of the most urgent state of its panes, also of `idle`.
 sidebar idle-space [1 alpha]|2 beta (weather-clear-night-symbolic)
 # Window 2: a program reports that it waits for the user, with the name codex.
-exec printf '%s\n' 'printf "\033]7501;state=blocked:app=codex\033\\\\"' 'echo pane-codex' 'exec sleep 600' > /tmp/codex.sh
+exec printf '%s\n' 'printf "\033]7501;state=blocked:app=codex\033\\\\"' 'echo pane-codex' 'exec sleep 601' > /tmp/codex.sh
 exec /target/debug/kukka-linux new-window -- sh /tmp/codex.sh
 expect-windows 2
 exec sleep 2; timeout 5 xdotool windowactivate --sync "$(xdotool search --onlyvisible --class kukka | sort -n | head -1)"; sleep 0.5
@@ -65,3 +69,28 @@ type printf '\\e]21337;status=Waiting\\a'\n
 agents status-label beta · 1 beta / pi (weather-clear-night-symbolic)|alpha · 1 alpha / bash · Waiting
 agent-label status-label-a11y 2 bash, Waiting, alpha · 1 alpha
 shot status-label
+# Agents of = all windows and Order of agents = Spaces and tabs again (the config file).
+exec sed -i '/^agents_scope/d; /^agents_sort/d' ~/.config/kukka/config.toml
+do reload_config
+agents all-again Window 1 · alpha · 1 alpha / bash · Waiting|Window 1 · beta · 1 beta / pi (weather-clear-night-symbolic)|Window 2 · 1 sh / codex (dialog-question-symbolic)
+# The program of window 2 ends: its window closes, and its row goes. One window is left, so
+# no heading names a window.
+exec pkill -f 'sleep 601'
+expect-windows 1
+agents window-closed alpha · 1 alpha / bash · Waiting|beta · 1 beta / pi (weather-clear-night-symbolic)
+# A pane of the hotkey window is in the list. The hotkey window does not count as a second
+# window, so no heading names a window. A click on its row while the hotkey window is hidden
+# shows it.
+exec printf '\n[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n' >> ~/.config/kukka/config.toml
+do reload_config
+exec xdotool key ctrl+grave
+expect-windows 2
+expect-quick quick-shown shown
+exec sleep 0.5; xdotool type 'echo pane-quick; ~/bin/claude 600'; xdotool key Return; sleep 1
+exec xdotool key ctrl+grave; sleep 1
+expect-quick quick-hidden hidden
+agents with-hotkey alpha · 1 alpha / bash · Waiting|beta · 1 beta / pi (weather-clear-night-symbolic)|1 ~ / claude
+shot with-hotkey
+agent-click 3
+expect-quick click-shows-hotkey shown
+exec xdotool key ctrl+grave; sleep 1
