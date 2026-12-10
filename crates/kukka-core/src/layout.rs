@@ -1738,6 +1738,7 @@ impl WindowLayout {
         }
         let target = self.spaces[space].id;
         let on_screen = self.active_space().id;
+        let from_screen = from.space == self.active_space;
         let tab = self.spaces[from.space].take(from.tab);
         if self.spaces[from.space].tabs.is_empty() {
             self.spaces.remove(from.space);
@@ -1746,7 +1747,7 @@ impl WindowLayout {
         let end = self.spaces[target].tabs.len();
         self.spaces[target].insert(end, tab);
         self.active_space = self.space_index(on_screen).unwrap_or(target);
-        if from.space == self.active_space || self.active_space == target {
+        if from_screen || self.active_space == target {
             // The tab on screen changed.
             self.focus_tabs();
         }
@@ -3529,12 +3530,26 @@ mod tests {
         assert_eq!(layout.active_space_index(), 0);
         assert_eq!(layout.focused(), a);
 
-        // A tab of a space that does not show moves to the space on screen: the tab on
-        // screen stays.
+        // A tab of a space that does not show moves to the space on screen: it is the
+        // active tab there, so it shows.
         let (mut layout, [a, b, c]) = two_spaces();
         assert!(layout.move_tab_to_space(place(1, 0), 0));
         assert_eq!(space_tabs(&layout), [vec![a, b, c]]);
         assert_eq!(layout.focused(), c);
+
+        // A move between two spaces that do not show leaves the focus in the pinned pane.
+        let (mut layout, [a, b, c]) = two_spaces();
+        let (d, pinned) = (PaneId::new(), PaneId::new());
+        layout.insert_space(usize::MAX, Space::new(Tab::new(d)));
+        assert!(layout.select_space(2));
+        assert!(layout.split(d, Direction::Right, pinned));
+        assert!(layout.pin(pinned, None));
+        assert!(layout.focus(pinned));
+        // The space of the tab closes, and the space on screen gets its index.
+        assert!(layout.move_tab_to_space(place(1, 0), 0));
+        assert_eq!(space_tabs(&layout), [vec![a, b, c], vec![d]]);
+        assert_eq!(layout.active_space_index(), 1);
+        assert_eq!(layout.focused(), pinned);
     }
 
     #[test]
