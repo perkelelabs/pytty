@@ -2231,6 +2231,15 @@ impl Workspace {
         }
     }
 
+    /// A frontend calls it before it sends text with no key to `pane` past
+    /// [`Workspace::key`] (an input method). It ends the wait of a key sequence, and returns
+    /// whether the text may go to the program: not while navigation mode is on in the window
+    /// of the pane.
+    pub fn text_without_key(&mut self, pane: PaneId) -> bool {
+        self.end_key_sequence();
+        !self.navigating_in(pane)
+    }
+
     /// Whether a key press goes to the core before an input method: it has a shortcut, it
     /// starts a key sequence, a key sequence waits for it, or it repeats the held second key
     /// of a sequence. Also each key while navigation mode is on, and the held key that ended
@@ -2954,7 +2963,7 @@ impl Workspace {
                 let active = layout.map(|l| l.active_space_index());
                 (no_spaces.or(few), index.is_some() && index == active)
             }
-            Action::ToggleSidebar => (no_spaces, window.is_some_and(|w| self.sidebar_shown(w.id))),
+            Action::ToggleSidebar => (no_spaces, window.is_some_and(|w| self.sidebar_on(w.id))),
             Action::NavigateSidebar => (no_spaces, window.is_some_and(|w| self.navigating(w.id))),
             Action::MoveTabToSpace(n) => {
                 let to = usize::from(n).checked_sub(1);
@@ -3148,7 +3157,7 @@ impl Workspace {
             }
             Action::NewSpace => return Ok(self.new_space(target, spawn, None)?.is_some()),
             Action::ToggleSidebar => {
-                let shown = self.sidebar_shown(window);
+                let shown = self.sidebar_on(window);
                 if let Some(w) = self.window_mut(window) {
                     w.sidebar = Some(!shown);
                 }
@@ -3465,6 +3474,7 @@ impl Workspace {
             self.refresh_tab_order(window);
         }
         self.update_agent_panes();
+        self.navigation_rows_check();
         if self.events.iter().any(activity::changes_list) {
             self.activity_revision += 1;
         }

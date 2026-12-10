@@ -759,12 +759,15 @@ impl TerminalWidget {
 
     /// Simulates an input method commit (debug hooks) or forwards one from the IM: typed
     /// text without a key, so that it scrolls to the bottom and ends the selection as typing.
-    /// The text goes past `Workspace::key`, so it ends the wait of a key sequence first.
+    /// The text goes past `Workspace::key`, so it ends the wait of a key sequence first, and
+    /// it does not go to the program while navigation mode is on.
     pub fn commit_text(&self, text: &str) {
-        let Some(session) = self.session() else {
+        let (Some(pane), Some(session)) = (self.pane(), self.session()) else {
             return;
         };
-        with_ws(kukka_core::Workspace::end_key_sequence);
+        if !with_ws(|ws| ws.text_without_key(pane)) {
+            return;
+        }
         let event = KeyEvent {
             text: Some(text.to_owned()),
             ..KeyEvent::default()

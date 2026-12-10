@@ -14,10 +14,13 @@ exec xdotool key ctrl+shift+g
 navigation start space 1: Navigate the sidebar: Space 1, alpha. Enter goes there, Escape goes back
 sidebar start-shown [1 alpha]
 shot one-space
+# A key and text from an input method do not go to the program.
+commit zz
 exec xdotool key x Escape
 navigation escape none
 sidebar escape-hidden hidden
 check-no-text no-x $ x
+check-no-text no-commit zz
 # Shortcuts run in the mode: the shortcut of the mode again ends it, as Escape does.
 exec xdotool key ctrl+shift+g
 navigation again-start space 1: Navigate the sidebar: Space 1, alpha. Enter goes there, Escape goes back
@@ -98,3 +101,16 @@ exec xdotool key ctrl+shift+g j
 space-click 1
 navigation click none
 sidebar click-space [1 alpha]|2 beta (dialog-question-symbolic)|3 gamma
+# The selected agent row gets a new title: the screen reader does not get the row again.
+do new_tab
+type printf '\\e]7501;state=working:app=aider\\e\\\\'; echo pane-aider; while [ ! -e ~/title-go ]; do sleep 0.2; done; printf '\\e]2;spin-2\\e\\\\'; sleep 600\n
+expect pane-aider
+exec xdotool key ctrl+shift+g Tab
+navigation title-before agent 1: aider, Working, alpha · 2 alpha
+exec touch ~/title-go
+exec sleep 1
+agents title-row alpha · 2 alpha: spin-2 / aider (content-loading-symbolic)|beta · 1 beta / codex (dialog-question-symbolic)
+navigation title-after agent 1: aider, Working, alpha · 2 alpha
+shot title-change
+exec xdotool key Escape
+navigation title-escape none

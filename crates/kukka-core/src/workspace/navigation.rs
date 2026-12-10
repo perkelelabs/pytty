@@ -44,9 +44,11 @@ pub struct SidebarNavigation {
 /// Navigation mode while it is on.
 pub(super) struct Navigation {
     window: WindowId,
-    /// What the user selected. When it is gone (a closed space, a pane that left the agents
-    /// list), the selection is the space on screen, or the first agent row.
+    /// What the user selected.
     item: SidebarItem,
+    /// The row of `item` in its list when the mode selected it. When `item` leaves the list,
+    /// the selection is the row at this place, or the last row.
+    row: usize,
     /// The space and the pane on screen when the mode started: Esc shows them again.
     start_space: SpaceId,
     start_pane: PaneId,
@@ -86,7 +88,8 @@ impl ModeKey {
             KeyCode::BracketLeft if held == Mods::CTRL => return Some(Self::Escape),
             _ => {}
         }
-        if !held.is_empty() {
+        // Text with no key (an input method) is not a key of the mode.
+        if !held.is_empty() || event.code == KeyCode::Unidentified {
             return None;
         }
         // The character of the layout: `k` on each keyboard where the key types `k`.
@@ -97,7 +100,8 @@ impl ModeKey {
         let unshifted = event
             .unshifted
             .filter(|_| !event.mods.contains(Mods::SHIFT));
-        match typed.or(unshifted) {
+        // `K` and `J` with Caps Lock too.
+        match typed.or(unshifted).map(|c| c.to_ascii_lowercase()) {
             Some('k') => Some(Self::Up),
             Some('j') => Some(Self::Down),
             Some(digit @ '1'..='9') => Some(Self::Space(digit as u8 - b'0')),
@@ -111,8 +115,8 @@ impl Workspace {
     /// again at [`WorkspaceEvent::SidebarNavigation`]. The sidebar of the window shows while
     /// the mode is on ([`Workspace::sidebar_shown`]).
     pub fn sidebar_navigation(&self, window: WindowId) -> Option<SidebarNavigation> {
-        let navigation = self.navigation.as_ref().filter(|n| n.window == window)?;
-        let (item, row) = self.resolve_selection(navigation.window, navigation.item)?;
+        self.navigation.as_ref().filter(|n| n.window == window)?;
+        let (item, row) = self.resolve_selection()?;
         Some(SidebarNavigation { item, row })
     }
 
@@ -150,6 +154,8 @@ impl Workspace {
         let Some(start_space) = self.space_on_screen(window) else {
             return false;
         };
+        let (spaces, _) = self.sidebar_rows(window);
+        let row = spaces.iter().position(|&s| s == start_space).unwrap_or(0);
         let follows = self.config.sidebar.navigation_follows;
         if follows {
             self.set_focus_history_paused(true);
@@ -157,6 +163,7 @@ impl Workspace {
         self.navigation = Some(Navigation {
             window,
             item: SidebarItem::Space(start_space),
+            row,
             start_space,
             start_pane,
             follows,
@@ -281,32 +288,56 @@ impl Workspace {
         (spaces, agents)
     }
 
-    /// The selected item and its row. A space that is gone gives the space on screen; a
-    /// pane that left the agents list gives the first agent row, or the space on screen
-    /// when the list is empty.
-    fn resolve_selection(
-        &self,
-        window: WindowId,
-        item: SidebarItem,
-    ) -> Option<(SidebarItem, usize)> {
+    /// The selected item and its row, while the mode is on. When the item left its list,
+    /// the row at its place, or the last row; when the agents list is empty, the space on
+    /// screen.
+    fn resolve_selection(&self) -> Option<(SidebarItem, usize)> {
+        let navigation = self.navigation.as_ref()?;
+        let window = navigation.window;
         let (spaces, agents) = self.sidebar_rows(window);
-        let on_screen = || {
-            let space = self.space_on_screen(window)?;
-            let row = spaces.iter().position(|&s| s == space)?;
-            Some((SidebarItem::Space(space), row))
+        // The row of `item` in `list`, else the row at the place of the selection.
+        fn row_in<T: PartialEq>(list: &[T], item: &T, place: usize) -> Option<usize> {
+            let last = list.len().checked_sub(1)?;
+            Some(
+                list.iter()
+                    .position(|i| i == item)
+                    .unwrap_or(place.min(last)),
+            )
+        }
+        match navigation.item {
+            SidebarItem::Space(space) => {
+                let row = row_in(&spaces, &space, navigation.row)?;
+                Some((SidebarItem::Space(spaces[row]), row))
+            }
+            SidebarItem::AgentPane(pane) => match row_in(&agents, &pane, navigation.row) {
+                Some(row) => Some((SidebarItem::AgentPane(agents[row]), row)),
+                None => {
+                    let space = self.space_on_screen(window)?;
+                    let row = spaces.iter().position(|&s| s == space)?;
+                    Some((SidebarItem::Space(space), row))
+                }
+            },
+        }
+    }
+
+    /// The lists of the sidebar changed (after [`Workspace::poll_events`]): when the
+    /// selected row left its list, select the row at its place. The frontend gets
+    /// [`WorkspaceEvent::SidebarNavigation`] when the selection or its row changed.
+    pub(super) fn navigation_rows_check(&mut self) {
+        let Some((window, item, row)) = self.navigation.as_ref().map(|n| (n.window, n.item, n.row))
+        else {
+            return;
         };
-        match item {
-            SidebarItem::Space(space) => match spaces.iter().position(|&s| s == space) {
-                Some(row) => Some((item, row)),
-                None => on_screen(),
-            },
-            SidebarItem::AgentPane(pane) => match agents.iter().position(|&p| p == pane) {
-                Some(row) => Some((item, row)),
-                None => match agents.first() {
-                    Some(&first) => Some((SidebarItem::AgentPane(first), 0)),
-                    None => on_screen(),
-                },
-            },
+        let Some((now, now_row)) = self.resolve_selection() else {
+            return;
+        };
+        if now != item {
+            self.select_item(window, now);
+        } else if now_row != row {
+            if let Some(navigation) = self.navigation.as_mut() {
+                navigation.row = now_row;
+            }
+            self.push(WorkspaceEvent::SidebarNavigation(window));
         }
     }
 
@@ -317,7 +348,13 @@ impl Workspace {
             return;
         };
         navigation.item = item;
-        if navigation.follows {
+        let follows = navigation.follows;
+        if let Some((_, row)) = self.resolve_selection()
+            && let Some(navigation) = self.navigation.as_mut()
+        {
+            navigation.row = row;
+        }
+        if follows {
             self.show_item(window, item);
         }
         self.push(WorkspaceEvent::SidebarNavigation(window));
@@ -339,10 +376,7 @@ impl Workspace {
 
     /// Up or Down in the list of the selection. It stops at the ends of the list.
     fn move_selection(&mut self, window: WindowId, down: bool) {
-        let Some(item) = self.navigation.as_ref().map(|n| n.item) else {
-            return;
-        };
-        let Some((item, row)) = self.resolve_selection(window, item) else {
+        let Some((item, row)) = self.resolve_selection() else {
             return;
         };
         let (spaces, agents) = self.sidebar_rows(window);
@@ -366,10 +400,7 @@ impl Workspace {
     /// Tab: from the spaces list to the first row of the agents list, and from the agents
     /// list to the space on screen. Nothing when the agents list is empty.
     fn other_list(&mut self, window: WindowId) {
-        let Some(item) = self.navigation.as_ref().map(|n| n.item) else {
-            return;
-        };
-        let Some((item, _)) = self.resolve_selection(window, item) else {
+        let Some((item, _)) = self.resolve_selection() else {
             return;
         };
         let next = match item {
@@ -400,7 +431,7 @@ impl Workspace {
             return;
         };
         let window = navigation.window;
-        let Some((item, _)) = self.resolve_selection(window, navigation.item) else {
+        let Some((item, _)) = self.resolve_selection() else {
             self.end_sidebar_navigation();
             return;
         };
@@ -427,6 +458,7 @@ impl Workspace {
         };
         if let Some(navigation) = self.navigation.as_mut() {
             navigation.item = SidebarItem::Space(space);
+            navigation.row = usize::from(number) - 1;
         }
         self.go_to_selection();
     }
@@ -896,5 +928,55 @@ mod tests {
         assert_eq!(selected(&ws, window), None);
         assert_eq!(ws.focused_pane(window), Some(third));
         assert_eq!(ws.last_pane(third), Some(first), "the history records it");
+    }
+
+    #[test]
+    fn show_sidebar_has_no_check_mark_for_the_sidebar_of_the_mode() {
+        let mut ws = workspace(false);
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::NavigateSidebar, pane).unwrap());
+        assert!(ws.sidebar_shown(window));
+        assert!(!ws.action_info(Action::ToggleSidebar, pane).checked);
+
+        // Show Sidebar ends the mode and shows the sidebar.
+        assert!(ws.perform(Action::ToggleSidebar, pane).unwrap());
+        assert!(ws.sidebar_shown(window));
+        assert!(ws.perform(Action::NavigateSidebar, pane).unwrap());
+        assert!(ws.action_info(Action::ToggleSidebar, pane).checked);
+    }
+
+    #[test]
+    fn caps_lock_k_and_j_move_the_selection() {
+        let mut ws = workspace(false);
+        let (window, _, [pane, ..]) = three_spaces(&mut ws);
+        assert!(ws.perform(Action::NavigateSidebar, pane).unwrap());
+        let row = |ws: &Workspace| selected(ws, window).map(|s| s.row);
+
+        assert!(ws.key(pane, &press(KeyCode::KeyJ, "J")).unwrap());
+        assert_eq!(row(&ws), Some(1));
+        assert!(ws.key(pane, &press(KeyCode::KeyK, "K")).unwrap());
+        assert_eq!(row(&ws), Some(0));
+    }
+
+    #[test]
+    fn text_with_no_key_does_nothing_in_the_mode() {
+        let mut ws = workspace(false);
+        let (window, _, [pane, ..]) = three_spaces(&mut ws);
+        assert!(ws.text_without_key(pane), "the text goes to the program");
+        assert!(ws.perform(Action::NavigateSidebar, pane).unwrap());
+
+        // An input method that commits `j`: a key event with text and no key.
+        let committed = KeyEvent {
+            text: Some("j".into()),
+            ..KeyEvent::default()
+        };
+        assert!(ws.key(pane, &committed).unwrap());
+        assert_eq!(selected(&ws, window).map(|s| s.row), Some(0));
+        assert!(
+            !ws.text_without_key(pane),
+            "the text does not go to the program"
+        );
+        assert!(selected(&ws, window).is_some());
     }
 }

@@ -259,3 +259,69 @@ fn a_held_key_that_ends_the_mode_does_not_go_to_a_program() {
         assert!(h.titled_within(now, "GOT-KEY", TIMEOUT));
     }
 }
+
+/// When the selected agent pane leaves the agents list, the selection goes to the row at
+/// the same position, or to the last row. The frontend gets `SidebarNavigation`, and with
+/// `navigation_follows` the window shows the new selection.
+#[test]
+fn when_the_selected_row_leaves_the_list_the_row_at_its_place_is_selected() {
+    let mut h = Harness::new(true);
+    let window = h.ws.open_window(None).unwrap();
+    let first = h.ws.focused_pane(window).unwrap();
+    assert!(h.ws.perform(Action::NewSpace, first).unwrap());
+    let mut after = h.ws.focused_pane(window).unwrap();
+    // Each agent pane reports `working` and clears its state when its file is there.
+    let dir = std::env::temp_dir().join(format!("kukka-navigation-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut files = Vec::new();
+    for n in 0..3 {
+        let file = dir.join(format!("leave-{n}"));
+        let script = format!(
+            "printf '\\033]7501;state=working\\033\\\\'; while [ ! -e '{}' ]; do sleep 0.05; \
+             done; printf '\\033]7501;state=clear\\033\\\\'; read x",
+            file.display()
+        );
+        let spawn = SpawnOptions {
+            command: Some(vec!["/bin/sh".into(), "-c".into(), script]),
+            ..SpawnOptions::default()
+        };
+        assert!(h.ws.perform_with(Action::NewTab, after, &spawn).unwrap());
+        after = h.ws.focused_pane(window).unwrap();
+        files.push((after, file));
+    }
+    let space = h.ws.spaces(window).unwrap().spaces[0].id;
+    assert!(h.ws.select_space(space));
+    h.wait_until("three agent panes", |ws| ws.agent_panes(window).len() == 3);
+    let rows = h.rows(window);
+    let leave = |h: &mut Harness, pane: PaneId| {
+        let (_, file) = files.iter().find(|(p, _)| *p == pane).unwrap();
+        std::fs::write(file, "").unwrap();
+        h.wait_until("the row leaves", |ws| {
+            ws.agent_panes(window).iter().all(|row| row.pane != pane)
+        })
+    };
+    assert!(h.ws.perform(Action::NavigateSidebar, first).unwrap());
+    h.key(first, KeyCode::Tab, "");
+    h.key(rows[0], KeyCode::KeyJ, "j");
+    assert_eq!(h.selected(window), Some(SidebarItem::AgentPane(rows[1])));
+    h.ws.poll_events();
+
+    let events = leave(&mut h, rows[1]);
+    assert_eq!(h.selected(window), Some(SidebarItem::AgentPane(rows[2])));
+    assert_eq!(h.ws.sidebar_navigation(window).unwrap().row, 1);
+    assert!(events.contains(&WorkspaceEvent::SidebarNavigation(window)));
+    assert_eq!(
+        h.ws.focused_pane(window),
+        Some(rows[2]),
+        "the window follows"
+    );
+
+    leave(&mut h, rows[2]);
+    assert_eq!(
+        h.selected(window),
+        Some(SidebarItem::AgentPane(rows[0])),
+        "the last row"
+    );
+    assert_eq!(h.ws.focused_pane(window), Some(rows[0]));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

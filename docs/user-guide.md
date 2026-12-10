@@ -948,7 +948,8 @@ Navigate Sidebar starts navigation mode: the sidebar shows, also in a window wit
 space, and its space on screen is selected. The keyboard focus stays in the terminal, but
 the program in the pane does not get your keys until the mode ends.
 
-- **Up** and **Down**, or **k** and **j**, move the selection.
+- **Up** and **Down**, or **k** and **j**, move the selection. With a keyboard layout that
+  has no Latin letters, use the arrows.
 - **Tab** goes from the spaces to the agents list and back.
 - **Enter** goes to the selected space or agent pane, also in another window, and ends the
   mode.
@@ -956,16 +957,17 @@ the program in the pane does not get your keys until the mode ends.
 - **Escape** ends the mode and goes back to the pane where it started.
 
 Keyboard shortcuts work while the mode is on: a shortcut ends the mode, and the shortcut
-of Navigate Sidebar ends it as Escape does. Other keys do nothing. A click in a pane, on a
-tab or on a row of the sidebar, a menu item and the command palette also end the mode, and
-the window stays as it is. When you hold the key that ends the mode, the program in the
-pane where you go does not get it.
+of Navigate Sidebar ends it as Escape does. Other keys and the text of an input method do
+nothing. A click in a pane, on a tab or on a row of the sidebar, a menu item and the
+command palette also end the mode, and the window stays as it is. When you hold the key
+that ends the mode, the program in the pane where you go does not get it.
 
 By default the window changes only at Enter. With **Show the selection while navigating**
 in the settings window (`navigation_follows` in `[sidebar]`), the window shows each space
 or agent pane while the selection moves, and Escape shows the first pane again. An agent
 pane of another window shows only at Enter. Last Focused Pane does not go to the panes
-that the mode only passed.
+that the mode only passed. A tab or a split that the selection passed keeps the pane that
+it showed last.
 
 Navigate Sidebar has no default shortcut: give it one in the keyboard shortcut settings
 (Spaces section), or bind `navigate_sidebar` in `[keybindings]`. It is also in the View

@@ -819,8 +819,9 @@ before the input method (`key_is_bound` is true while the mode is on).
   The row of the space on screen keeps its selection colour, so the two can differ. The
   selected row scrolls into view.
 - **Screen reader**: the lists have no keyboard focus, so a screen reader does not read
-  their selection. The sidebar announces each new selection with
-  `gtk_accessible_announce`: the accessible label of the row ("Space 2, beta, Needs you",
+  their selection. The sidebar announces each newly selected item with
+  `gtk_accessible_announce`, and not again when the label of its row changes (a new tab
+  title): the accessible label of the row ("Space 2, beta, Needs you",
   "codex, Needs you, beta · 1 beta"); at the start of the mode, after "Navigate the
   sidebar:", with a hint for Enter and Escape.
 - **Mouse**: a click on a row ends the mode (`end_sidebar_navigation`) before it shows the
@@ -898,9 +899,10 @@ the bell (the debug step `bells` counts the sounds), the two dialogs and the ind
   while a sequence waits. So the second key of a sequence never goes to the input method.
   The terminal gives such a key its text (`keys::typed_text`), because the core can give it
   to the program: a space shortcut in the hotkey window, where Ctrl+Shift+B must arrive as
-  `\e[98;6u` and not as nothing. `TerminalWidget::commit_text` calls `end_key_sequence` first, and so does the focus
-  leave of a terminal (a click on the find bar or a button). On `PrefixPending` the window
-  shows the first key ("Ctrl+F …", an `osd` label at the top right of
+  `\e[98;6u` and not as nothing. `TerminalWidget::commit_text` calls `text_without_key`
+  first: it ends the wait, and in navigation mode the text does not go to the program. The
+  focus leave of a terminal (a click on the find bar or a button) calls `end_key_sequence`.
+  On `PrefixPending` the window shows the first key ("Ctrl+F …", an `osd` label at the top right of
   `KukkaWindow::popup_layer`, so also without the top row) and announces it to screen
   readers. The Keyboard Shortcuts page has the group "Key Sequences" with the row of
   `keys.prefix` (the same recorder as the hotkey, but it writes `keys.prefix`; Backspace

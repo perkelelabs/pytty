@@ -90,9 +90,9 @@ pub struct Sidebar {
     /// The lists in the scrolled window: a selected row scrolls into view in it.
     content: gtk::Box,
     scrolled: gtk::ScrolledWindow,
-    /// The selection of navigation mode that the sidebar draws, with the accessible label
-    /// of its row. `None` while the mode is off.
-    navigation: RefCell<Option<(SidebarItem, String)>>,
+    /// The selection of navigation mode that the sidebar draws. `None` while the mode is
+    /// off.
+    navigation: Cell<Option<SidebarItem>>,
     /// The last text that the screen reader got for the selection (debug scripts).
     announced: RefCell<String>,
 }
@@ -181,7 +181,7 @@ impl Sidebar {
             revision: Cell::default(),
             content,
             scrolled: scrolled_window,
-            navigation: RefCell::default(),
+            navigation: Cell::default(),
             announced: RefCell::default(),
         }
     }
@@ -206,8 +206,8 @@ impl Sidebar {
         self.draw_navigation(with_ws(|ws| ws.sidebar_navigation(window)));
     }
 
-    /// Draws the selection of navigation mode, and tells a new selection to the screen
-    /// reader: the accessible label of its row, after a hint at the start of the mode.
+    /// Draws the selection of navigation mode, and tells each newly selected item to the
+    /// screen reader: the accessible label of its row, after a hint at the start of the mode.
     fn draw_navigation(&self, navigation: Option<SidebarNavigation>) {
         let rows = self.rows.borrow();
         let agent_rows = self.agents.rows.borrow();
@@ -227,12 +227,13 @@ impl Sidebar {
             self.navigation.replace(None);
             return;
         };
-        let now = (navigation.item, label.borrow().clone());
-        let before = self.navigation.replace(Some(now.clone()));
-        if before.as_ref() == Some(&now) {
+        // Only a new item: the label of a row changes with the title of its tab, and the
+        // screen reader must not read the same row again at each change.
+        let before = self.navigation.replace(Some(navigation.item));
+        if before == Some(navigation.item) {
             return;
         }
-        let (_, label) = now;
+        let label = label.borrow().clone();
         let text = match before {
             Some(_) => label,
             None => format!("Navigate the sidebar: {label}. Enter goes there, Escape goes back"),

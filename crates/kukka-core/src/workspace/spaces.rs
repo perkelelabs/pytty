@@ -80,11 +80,18 @@ impl Workspace {
     /// else when the window has two or more spaces. Never where the window cannot have a
     /// second space (the hotkey window, a frontend that does not show spaces).
     pub fn sidebar_shown(&self, window: WindowId) -> bool {
+        self.sidebar_on(window)
+            || (self.navigating(window) && self.spaces_unavailable(window).is_none())
+    }
+
+    /// Whether `window` shows its sidebar when navigation mode is off: the check mark of
+    /// `toggle_sidebar`.
+    pub(super) fn sidebar_on(&self, window: WindowId) -> bool {
         let Some(w) = self.window(window) else {
             return false;
         };
         self.spaces_unavailable(window).is_none()
-            && (self.navigating(window) || w.sidebar.unwrap_or(w.layout.spaces().len() > 1))
+            && w.sidebar.unwrap_or(w.layout.spaces().len() > 1)
     }
 
     /// The window that has `space`.

@@ -68,7 +68,7 @@ Rules:
 | `space_showing(pane) -> Option<SpaceId>`, `tab_showing(pane) -> Option<TabId>`, `space_pane(space) -> Option<PaneId>`, `window_of_space(space) -> Option<WindowId>` | Lookups in all spaces: the space and the tab that show a pane (for a pinned pane: the ones on screen), the pane that gets the focus when a space shows (`activate_pane` with it shows the space and raises the window), and the window of a space. |
 | `panes_of_space(space) -> Vec<PaneId>` | The panes of all tabs of a space, tab by tab, without the pinned panes: they show in each tab, but they are in no tab. The status of a space in a sidebar uses these panes, as the indicator of a tab uses the panes of the tab. Empty when the space is gone. |
 | `space_name(window, space) -> Option<String>` | The name of a space for people (`SpaceSnapshot::name` has the same text): the name that the user gave (`custom_name`); else the name of the git repository of the directory of the space; else the name of that directory (`~` for the home folder); else `Space N`. The directory of a space is that of the focused pane of its first tab in the order of the user (not the attention order): the directory that the shell reported (OSC 7), else the one that the pane started in. The repository is the nearest directory, of that directory and its 9 parents, that has `.git`; a git worktree (`.git` is a file) gives the name of its own directory. The search ends before the home folder: a home folder that is a repository (dotfiles) does not give its name to the directories in it. The search runs on a thread through `kukka_pty::path_kind` (ADR 0021), the core keeps each answer and asks again when a read finds it older than 30 seconds. Until the first answer the name is the answer of the nearest parent directory that has one (so a `cd` in a repository keeps the name), else that of the directory. An answer that changes a name of a window with two or more spaces changes `spaces_revision()`; nothing shows the name of the one space of a window. A directory on another machine gives its last path component, with no search. |
-| `sidebar_shown(window) -> bool` | Whether the window shows its sidebar (the list of its spaces): while [navigation mode](#navigation-mode) is on in the window, else the override of the `toggle_sidebar` action when the user set one, else when the window has two or more spaces. Always `false` in the hotkey window and while the frontend does not show spaces. The session file keeps the override (`sidebar` of a window). The `toggle_sidebar` action sends `LayoutChanged`, and its `ActionInfo::checked` is this value. |
+| `sidebar_shown(window) -> bool` | Whether the window shows its sidebar (the list of its spaces): while [navigation mode](#navigation-mode) is on in the window, else the override of the `toggle_sidebar` action when the user set one, else when the window has two or more spaces. Always `false` in the hotkey window and while the frontend does not show spaces. The session file keeps the override (`sidebar` of a window). The `toggle_sidebar` action sends `LayoutChanged`, and its `ActionInfo::checked` is this value without navigation mode. |
 | `spaces_revision() -> u64` | A number that changes each time the list of the spaces of a window can change: a layout change (a space opens, closes, moves, shows or gets a name, and each change of its tabs and panes), a new directory of a pane (the name of a space follows it, and a `cd` sends no layout event), and the answer of a repository search. While a list of spaces shows, read `spaces(window)` again when the number is different after `poll_events` and the handling of its events, as for `activity_revision()`. The read does not wait for the PTY. |
 | `layout_rects(tab, area, gap, strip) -> LayoutRects` | Pane and divider rectangles for a tab inside `area` (any unit), `gap` between panes and `strip` units for sibling panes collapsed by zoom. Zoomed tabs keep sibling panes as thin strips (`PaneRect::collapsed = Some(axis)`) with non-draggable dividers (`DividerRect::draggable = false`). The window's pinned subtree and all its dividers are part of every tab, zoomed or not. |
 | `pinned_panes(window)`, `set_pane_pinned(pane, Some(true/false) or None)` | Members of the pinned group in visual order, and pinning, unpinning or toggling a pane (the `pin_pane` action). See [Pinned pane](#pinned-pane). |
@@ -195,6 +195,7 @@ gives the size the frontend gave. New panes start with an estimate (the source p
 | `lookup_key(&KeyEvent) -> Option<Action>` | Just the lookup of a shortcut of one chord. A shortcut of a space action is not found while the frontend does not show spaces (`set_shows_spaces`), so `key` sends the key to the program and `key_is_bound` is false. The action stays in the list of `actions` (for a menu), but not in `shortcuts`. In the hotkey window, which has one space, `key` and `key_held` also do not use a shortcut of a space action, and the program gets the key. `lookup_key` and `key_is_bound` get no pane and do not know this: after `key_is_bound`, give the key to `key` and use what it returns. |
 | `key_is_bound(&KeyEvent) -> bool` | Whether a key press goes to `key` before the input method: it has a shortcut, it starts a [key sequence](#key-sequences), a key sequence waits for it, it repeats the held second key of a sequence, [navigation mode](#navigation-mode) is on, or it is the held key that ended navigation mode. |
 | `prefix_pending() -> bool` / `pending_sequence_label() -> Option<String>` / `end_key_sequence()` | A [key sequence](#key-sequences) waits for its second key; the label of its first key (`Ctrl+F`, `⌃F`) for the indicator; end the wait with no action (call it before text goes to a pane past `key`, such as an input method commit that goes to `Session::key`). |
+| `text_without_key(pane) -> bool` | Call it before text with no key goes to `pane` past `key` (an input method commit): it ends the wait of a key sequence, and is `false` while [navigation mode](#navigation-mode) is on in the window of the pane. Then the text must not go to the program. |
 | `key_held(pane, &KeyEvent) -> bool` | For a frontend whose menus run shortcuts (macOS), asked before the menu sees a key repeat: `true` when the key is bound to an action that acts once per press. The core did what holding means and the event must go nowhere else ([Held shortcuts](#held-shortcuts)). `key` checks this itself. |
 | `mouse(pane, &MouseEvent) -> MouseOutcome` | Reported to the program when it enabled mouse reporting (Shift overrides), otherwise selection (left button, double/triple click, Alt for block) and wheel scrolling (arrow keys on the alternate screen with DECSET 1007). A press of the left, middle or right button that is reported to the program clears the selection. A press focuses the pane. A finished selection emits `CopyToClipboard` for the Linux primary selection and, with `clipboard.copy_on_select`, the clipboard. Returns `Reported`, `Selection`, `Scrolled` or `Ignored` (right/middle clicks: the frontend's context menu or primary paste). |
 | `paste(pane, text) -> PasteOutcome` | Bracketed when the program asked, newlines as CR otherwise, unsafe control bytes stripped; without bracketed paste any control character except tab (and DEL) needs confirmation. With `clipboard.confirm_paste` (default on) text that could run commands returns `NeedsConfirmation`: ask, then `paste_unchecked`. Also pasted into the rest of the pane's broadcast group; then it asks when the text could run commands in any of them. |
@@ -783,7 +784,7 @@ ws.end_sidebar_navigation()
 
 | Keys | Do |
 |---|---|
-| Up, Down, `k`, `j` | The row before or after in the list of the selection; they stop at the ends. Held arrows move on |
+| Up, Down, `k`, `j` (also `K`, `J`) | The row before or after in the list of the selection; they stop at the ends. Held arrows move on |
 | Tab, Shift+Tab | From the spaces list to the first row of the agents list; from the agents list to the space on screen. Nothing while the agents list is empty |
 | Enter | Go to the selected space or agent pane and end the mode. A pane of another window gets the focus as with `activate_pane` (`ActivateWindow`) |
 | `1` to `9` | Go to the space with this number and end the mode. Nothing when the window has fewer spaces |
@@ -793,7 +794,9 @@ ws.end_sidebar_navigation()
   the window is (`perform`); the shortcut of `navigate_sidebar` ends it as Esc does. While
   a key sequence waits, its second key goes to the sequence, also `j` or a digit. Other
   keys do nothing: the program does not get them, nor the releases of the keys that the
-  mode took. `key_is_bound` is `true` for each key while the
+  mode took. Text with no key (an input method) does nothing too: the frontend asks
+  `text_without_key` first. On a layout with no Latin letters, use the arrows: `k` and
+  `j` are the characters that the key types. `key_is_bound` is `true` for each key while the
   mode is on, so the keys go to the core before an input method.
 - The key that ends the mode (Enter, a digit, Esc, a shortcut) does not go to a program while the user
   holds it: `key` swallows its repeats and each new press of it until its release, or until
@@ -804,9 +807,11 @@ ws.end_sidebar_navigation()
   on (`sidebar_shown`), also in a window with one space; the override of `toggle_sidebar`
   does not change. `SidebarNavigation(window)` comes at the start, at each move of the
   selection and at the end.
-- The selection is a space or a pane, not a row number. When the selected space closes,
-  the selection is the space on screen; when the selected pane leaves the agents list, it
-  is the first agent row, or the space on screen when the list is empty.
+- The selection is a space or a pane, not a row number. When the selected row leaves its
+  list (a space closes, a pane leaves the agents list), the selection is the row at its
+  place, or the last row; when the agents list is empty, the space on screen. The core
+  then sends `SidebarNavigation` from `poll_events`, and with `navigation_follows` the
+  window shows the new selection.
 - `[sidebar] navigation_follows` (off by default): the window shows each selected space,
   or the space and the tab of each selected agent pane with the focus in it, while the
   selection moves. An agent pane of another window shows only at Enter: the mode does not
