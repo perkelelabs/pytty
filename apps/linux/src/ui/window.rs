@@ -23,6 +23,7 @@ use super::config_banner::{BannerActions, ConfigBanner};
 use super::find_panel::FindPanel;
 use super::menu_bar::{self, MenuBar};
 use super::notice_rows::{NoticeRows, RowActions};
+use super::pane_status::{self, StatusMark};
 use super::pinned::PinnedSplit;
 use super::split::{GAP, allocation};
 use super::swipe_overlay::{PaneVisual, SwipeOverlay, TabVisual};
@@ -668,11 +669,9 @@ impl KukkaWindow {
         }
     }
 
-    /// A tab's indicator, from its panes' status (OSC 7501 / 21337 records and OSC 9;4
-    /// progress): the most urgent wins. Blocked and done tabs also ask for attention while
-    /// not selected.
+    /// A tab's indicator, from its panes' status (`pane_status`): the most urgent wins.
+    /// Blocked and done tabs also ask for attention while not selected.
     fn refresh_page_status(&self, page: &adw::TabPage) {
-        use kukka_core::{ProgramState, Progress};
         let Ok(content) = page.child().downcast::<TabContent>() else {
             return;
         };
@@ -681,70 +680,13 @@ impl KukkaWindow {
             .iter()
             .filter_map(TerminalWidget::pane)
             .collect();
-        let statuses: Vec<kukka_core::PaneStatus> = with_ws(|ws| {
-            panes
-                .iter()
-                .filter_map(|p| ws.session(*p).map(|s| s.status()))
-                .collect()
-        });
-        // (rank, icon, tooltip): lower rank is more urgent.
-        // Working and progress states use a static symbolic icon rather than
-        // `AdwTabPage::set_loading(true)`: libadwaita's `AdwSpinnerPaintable` ticks
-        // at the display refresh rate (60-120 Hz) for every busy tab, forcing full
-        // GSK repaints and Wayland commits even when terminals are idle.
-        let mut best: Option<(u8, &'static str, String)> = None;
-        for status in &statuses {
-            let describe = |r: &kukka_core::ProgramRecord, fallback: &str| {
-                let parts: Vec<&str> = [r.app.as_deref(), r.title.as_deref(), r.msg.as_deref()]
-                    .into_iter()
-                    .flatten()
-                    .collect();
-                if parts.is_empty() {
-                    fallback.to_owned()
-                } else {
-                    parts.join(": ")
-                }
-            };
-            let candidate = match (status.attention(), status.progress) {
-                (Some(r), _) if r.state == ProgramState::Blocked => Some((
-                    0,
-                    "dialog-question-symbolic",
-                    describe(r, "Waiting for you"),
-                )),
-                (Some(r), _) if r.state == ProgramState::Error => {
-                    Some((1, "dialog-error-symbolic", describe(r, "Failed")))
-                }
-                (_, Some(Progress::Error(_))) => {
-                    Some((1, "dialog-error-symbolic", "Failed".to_owned()))
-                }
-                (Some(r), _) if r.state == ProgramState::Done => {
-                    Some((2, "emblem-ok-symbolic", describe(r, "Done")))
-                }
-                (Some(r), _) if r.state == ProgramState::Working => {
-                    Some((3, "content-loading-symbolic", describe(r, "Working")))
-                }
-                (_, Some(Progress::Set(n))) => {
-                    Some((3, "content-loading-symbolic", format!("{n}%")))
-                }
-                (_, Some(Progress::Indeterminate)) => {
-                    Some((3, "content-loading-symbolic", "Working".to_owned()))
-                }
-                _ => None,
-            };
-            if let Some(c) = candidate
-                && best.as_ref().is_none_or(|b| c.0 < b.0)
-            {
-                best = Some(c);
-            }
-        }
-        let (rank, icon, tooltip) = match best {
-            Some((rank, icon, tooltip)) => (rank, Some(icon), tooltip),
-            None => (u8::MAX, None, String::new()),
-        };
+        let mark = with_ws(|ws| pane_status::most_urgent(ws, &panes));
         page.set_loading(false);
-        page.set_indicator_icon(icon.map(gio::ThemedIcon::new).as_ref());
-        page.set_indicator_tooltip(&tooltip);
-        page.set_needs_attention(rank <= 2 && !page.is_selected());
+        page.set_indicator_icon(mark.as_ref().map(|m| gio::ThemedIcon::new(m.icon)).as_ref());
+        page.set_indicator_tooltip(mark.as_ref().map_or("", |m| m.tooltip.as_str()));
+        page.set_needs_attention(
+            mark.as_ref().is_some_and(StatusMark::needs_attention) && !page.is_selected(),
+        );
     }
 
     /// The row at the top: window controls, buttons, and the title or the tabs.

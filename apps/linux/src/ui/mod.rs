@@ -23,6 +23,7 @@ mod menus;
 mod notice_rows;
 mod palette;
 mod pane;
+mod pane_status;
 mod pinned;
 mod preferences;
 mod problems_page;
