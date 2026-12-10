@@ -109,6 +109,13 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   (OSC 7501, OSC 21337). Next Agent and Previous Agent (Alt+Shift+Down and Alt+Shift+Up on
   Linux and Windows) go through them in all windows; `kukka list --json` gives the agent
   program of each agent pane. kukka does not read the screen (ADR 0031).
+- Spaces: a level of groups of tabs in a window, for example one space for each project
+  (ADR 0030). A space has a name that the user gives, or the name of its git repository or
+  directory. On Linux a sidebar at the left edge of the window shows the spaces, with the
+  status of each space, when the window has two or more spaces (or after Show Sidebar).
+  Below the spaces, the sidebar shows the agents list: one row for each agent pane, with
+  its state, its place and the name of its program; a click goes to the pane. macOS and
+  Windows do not show spaces and the agents list yet.
 - Scripting via a small CLI + local IPC (no Python runtime download)
 
 ## P2: nice to have

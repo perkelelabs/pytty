@@ -794,9 +794,11 @@ With no agent pane it shows "No agents".
   (`<space> · <tab number> <tab title>`, with `Window N` before it when the list has rows
   of two or more windows that are not the hotkey window), and below it the name of the
   agent program, with the OSC 21337 label after it when a program sends one.
-- **Tooltip and accessible label**: the name, the state in words (the OSC 21337 label
-  when the state is unknown) and the heading, for example "codex, Needs you, Window 2 ·
-  1 sh".
+- **Tooltip and accessible label**: the same three parts in two orders. The accessible
+  label has the name first, then the state in words (the OSC 21337 label when the state
+  is unknown), then the heading, for example "codex, Needs you, Window 2 · 1 sh". The
+  tooltip has the heading, the name and the state on three lines, in the order of the
+  row.
 - **Click**: `Workspace::activate_pane`, the path of `kukka focus --pane`. The space and
   the tab of the pane show, the pane gets the focus, and its window comes to the front,
   also the hotkey window. The rows have no selection and do not take the keyboard focus.
