@@ -350,3 +350,37 @@ fn builtin_ids_map_to_kukka_actions() {
     }
     assert!(builtin_command("Terminal.OpenTabColorPicker").is_none());
 }
+
+/// Windows Terminal gives Ctrl+F to Find, as many users have it. The import writes the
+/// binding; kukka keeps it, the default prefix is off, and the problem has the fix that
+/// turns the prefix off (ADR 0033).
+#[test]
+fn an_imported_binding_on_ctrl_f_turns_the_default_prefix_off_with_a_problem() {
+    let dir = temp_dir("ctrl-f");
+    let settings = dir.join("settings.json");
+    std::fs::write(
+        &settings,
+        "{\"profiles\": {\"list\": [{\"name\": \"cmd\", \"commandline\": \"cmd.exe\"}]},\
+         \"actions\": [{\"command\": \"find\", \"keys\": \"ctrl+f\"}]}",
+    )
+    .unwrap();
+    let sources = Sources {
+        settings: Some(settings),
+    };
+    let plan = plan_with_env(&sources, &dir.join("config.toml"), &env).unwrap();
+    assert!(
+        plan.new_text.contains("\"ctrl+f\" = \"find\""),
+        "{}",
+        plan.new_text
+    );
+    let config = Config::parse(&plan.new_text, None).unwrap();
+    let (bindings, problems) = config.keybindings(crate::action::Platform::Windows);
+    assert_eq!(bindings.prefix(), None);
+    assert_eq!(
+        bindings.action_for(&"ctrl+f".parse().unwrap()),
+        Some(crate::action::Action::Find)
+    );
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let fix = config.problem(&problems[0]).fix.expect("a fix");
+    assert_eq!(fix.label, "Turn the Prefix Off");
+}

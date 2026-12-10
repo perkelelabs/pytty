@@ -735,4 +735,34 @@ mod tests {
         assert!(e.is_empty(), "{e:?}");
         assert!(!info(&e, Action::Copy).is_overridden());
     }
+
+    /// A default key sequence (`prefix+c` of New Tab): its removal writes `unbind`, another
+    /// action can take it, and a revert of New Tab gives it back.
+    #[test]
+    fn a_default_sequence_is_removed_moved_and_reverted() {
+        let tab = sequence("prefix+c");
+        let mut e = Entries::new();
+        assert_eq!(info(&e, Action::NewTab).sequences, [tab]);
+
+        let edits = remove_sequence_edits(&config(&e), LINUX, Action::NewTab, tab);
+        apply(&mut e, &edits);
+        assert_eq!(e, entries(&[("prefix+c", "unbind")]));
+        assert!(info(&e, Action::NewTab).sequences.is_empty());
+        assert!(info(&e, Action::NewTab).is_overridden());
+
+        let edits = add_sequence_edits(&config(&e), LINUX, Action::Copy, sequence("ctrl+f c"));
+        apply(&mut e, &edits);
+        assert_eq!(e, entries(&[("prefix+c", "copy")]));
+        assert_eq!(info(&e, Action::Copy).sequences, [tab]);
+
+        let edits = remove_sequence_edits(&config(&e), LINUX, Action::Copy, tab);
+        apply(&mut e, &edits);
+        assert_eq!(e, entries(&[("prefix+c", "unbind")]));
+
+        let edits = revert_shortcut_edits(&config(&e), LINUX, Action::NewTab);
+        apply(&mut e, &edits);
+        assert!(e.is_empty(), "{e:?}");
+        assert_eq!(info(&e, Action::NewTab).sequences, [tab]);
+        assert!(!info(&e, Action::NewTab).is_overridden());
+    }
 }
