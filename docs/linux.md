@@ -765,10 +765,13 @@ and no sidebar.
   screen gives the focus back to its terminal. The right-click menu of a row has Rename
   Space…, Move Up, Move Down and Close Space (the window actions `space-rename`,
   `space-move-up`, `space-move-down` and `space-close`, with the id of the space). Move Up
-  is dimmed in the first row and Move Down in the last row: the menu sets the enabled state
-  of the two actions for its row when it opens. They are the way to change the order with
-  the keyboard (the Window menu of the menu bar, Alt then the arrows) and with a screen
-  reader. Close Space runs `close_space` for the focused pane of that space
+  and Move Down run `move_space_by(space, -1 or 1)`. The menu sets the enabled state of the
+  two actions for its row when it opens, from `move_space_unavailable`: Move Up is dimmed in
+  the first row and Move Down in the last row. They are for the mouse, without a drag. The
+  rows cannot get the keyboard focus, so the keyboard and a screen reader do not open this
+  menu: they use Move Space Up and Move Space Down of the Window menu of the menu bar (Alt
+  then the arrows), the command palette or a shortcut. These move the space on screen, and
+  the core dims them at the ends of the list in the same way. Close Space runs `close_space` for the focused pane of that space
   (`space_pane`), so the core asks before it closes running programs. Rename Space and
   the `AppUi::RenameSpace` of the `rename_space` action open an `AdwAlertDialog` with a
   text field; an empty name follows the directory again. One `GtkPopoverMenu`, parented
@@ -789,7 +792,10 @@ and no sidebar.
 - **Order of the spaces**: a drag of a row (a `GtkDragSource` on the list) carries the id
   of the space as a private boxed type (`KukkaSpaceDrag`), so no other drop target takes
   it. A drop on a row runs `move_space_to(space, index of that row)`; the window keeps the
-  space on screen. Only a space of the same window moves.
+  space on screen. Only a space of the same window moves. During a drag, a row highlights
+  only when the drop on it does something: a space row of the same window, or a tab that
+  `move_tab_to_space_unavailable` lets move to that space (the drop target preloads the
+  value of the drag, so `motion` can read it).
 - **Move a tab to another space**: the tab context menu has the submenu "Move to Space".
   The window fills it when the menu opens (`AdwTabView::setup-menu`): one item for each
   other space of the window (`<number> <name>`, the window action `tab-to-space` with the id
@@ -808,12 +814,16 @@ and no sidebar.
   of its own space, beside the rows, a tab of tmux) returns the view where the drag
   started, and the sync at the end of the drag puts the page back at its place. The drop
   target accepts each tab, because a refused drop makes libadwaita open a new window.
+  A drop with no move gives no reason text; the row did not highlight.
   This uses behaviour that libadwaita does not document: `create-window` documents only a
   new window, and libadwaita only checks that the result is a tab view
   (`detach_into_new_window` in `adw-tab-box.c`; tested with 1.5 and 1.9, the same code up
-  to 1.10). Check the drop when the libadwaita of the Flatpak runtime changes. A space with one tab
-  has no tab bar (`autohide`), so its only tab cannot be dragged: use the menu. A new drag
+  to 1.10). Check the drop when the libadwaita of the Flatpak runtime changes. A new drag
   forgets a drop that did not land.
+- **The only tab of a space**: a space with one tab has no tab bar (`autohide`), so its
+  tab has no place to drag and no place for a right click. Move Tab to Space of the Window
+  menu of the menu bar (a tap of Alt shows the bar) and the command palette
+  (`move_tab_to_space:N`) move it.
 
 ### Agents list
 
@@ -2426,8 +2436,11 @@ COMPOSITOR=x11 scripts/linux.sh screenshot navigation-mode  # navigation mode wi
 COMPOSITOR=x11 scripts/linux.sh screenshot spaces-order  # Move Up and Move Down of a row,
                                              # a drag of a row, "Move to Space" after a right
                                              # click on a tab, a tab dropped on a row (xdotool),
-                                             # drops that put the tab back, and the order after
-                                             # a restart (spaces-order.steps2); prints
+                                             # drops that put the tab back, the rows that take
+                                             # a drop, tabs of a second window dropped on rows,
+                                             # and the order after a restart
+                                             # (spaces-order.steps2); each drag checks that the
+                                             # window did not move; prints
                                              # "spaces-order<-relaunch>-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot spaces-restore  # two spaces, a name and Show
                                              # Sidebar off come back after a restart

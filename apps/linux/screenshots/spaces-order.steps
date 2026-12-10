@@ -1,8 +1,9 @@
 # The order of the spaces and the move of a tab to another space: Move Up and Move Down
 # in the context menu of a row, a drag of a row, "Move to Space" in the tab context menu,
 # and a tab that the user drops on a space row (the `create-window` hook of libadwaita). A
-# drop that does not move the tab puts it back and opens no window. The second launch
-# (spaces-order.steps2) checks that the order comes back. Run with COMPOSITOR=x11: the
+# drop that does not move the tab puts it back and opens no window, and only a row that
+# takes the drop highlights. Tabs of a second window drop on the rows of the first. The
+# second launch (spaces-order.steps2) checks that the order comes back. Run with COMPOSITOR=x11: the
 # drags and the right click are X pointer events (xdotool). Checks print
 # "spaces-order<-relaunch n>-check <name>: ok|FAIL".
 type PS1='$ '; clear\n
@@ -30,12 +31,13 @@ sidebar move-down 1 gamma|[2 alpha]|3 beta
 space-menu 2
 space-menu-shot row-menu
 exec xdotool key Escape
-# A drag of a row: the space goes to the place of the row under the pointer.
-drag space 3 space 1
+# A drag of a row: the space goes to the place of the row under the pointer. Each drag
+# also checks that the window did not move (the press did not drag the window).
+drag drag-row space 3 space 1
 sidebar drag-row 1 beta|2 gamma|[3 alpha]
 views drag-row-views 1|1|1 tabs, same as the core
 # A drag of a row onto itself changes nothing.
-drag space 2 space 2
+drag drag-same space 2 space 2
 sidebar drag-same 1 beta|2 gamma|[3 alpha]
 # The tab context menu (a real right click on the second tab): a row for each other space.
 do new_tab
@@ -52,14 +54,17 @@ views menu-moved-views 2|1|1 tabs, same as the core
 do select_space:1
 check-text menu-moved-text tab-two
 view-same menu-moved-view
-# A tab dropped on a space row moves there and keeps its pane view.
+# A tab dropped on a space row moves there and keeps its pane view. After a drag that
+# leaves the tab bar, the next press on a tab of the same bar moves the window (also before
+# the spaces; a hand check for the owner), so a click on a tab comes before each tab drag.
 do select_space:3
 do new_tab
 type PS1='$ '; clear; echo tab-three\n
 expect tab-three
+tab-click 2 1
 view-mark
 shot before-drop
-drag tab 2 space 2
+drag drop tab 2 space 2
 sidebar drop-moved 1 beta|2 gamma|[3 alpha]
 views drop-moved-views 2|2|1 tabs, same as the core
 expect-windows 1
@@ -69,15 +74,51 @@ check-text drop-moved-text tab-three
 view-same drop-moved-view
 shot after-drop
 # A drop on the row of its own space, and a drop beside the rows: the tab goes back to its
-# place, and no window opens.
+# place, and no window opens. Only a row that takes the drop highlights.
 do new_tab
 type PS1='$ '; clear; echo tab-four\n
 expect tab-four
-do previous_tab
-drag tab 3 space 2
+row-accepts accepts-own tab 3 space 2 = no
+row-accepts accepts-other tab 3 space 1 = yes
+tab-click 2 1
+drag own-row tab 3 space 2
 views own-row 2|3|1 tabs, same as the core
 sidebar own-row-rows 1 beta|[2 gamma]|3 alpha
-drag tab 3 space 0
+tab-click 2 1
+drag beside tab 3 space 0
 views beside 2|3|1 tabs, same as the core
 windows
 shot after-refused
+# A tab of a second window dropped on a space row of the first window. The drag scripts
+# put the two windows on top of each other, so this part comes after the drags in one
+# window.
+do new_window
+expect-windows 2
+in-newest type PS1='$ '; clear; echo cross-zero\n
+in-newest do new_tab
+in-newest type PS1='$ '; clear; echo cross-one\n
+in-newest do new_tab
+in-newest type PS1='$ '; clear; echo cross-two\n
+in-newest expect cross-two
+in-newest views cross-before-newest 3 tabs, same as the core
+# The selected tab of the second window onto the row of a space that is not on screen.
+drag-from-newest cross-hidden tab 3 space 3
+views cross-hidden 2|3|2 tabs, same as the core
+in-newest views cross-hidden-newest 2 tabs, same as the core
+sidebar cross-hidden-rows 1 beta|[2 gamma]|3 alpha
+expect-windows 2
+do select_space:3
+check-text cross-hidden-text cross-two
+type echo alive-$((7*7))\n
+check-text cross-hidden-alive alive-49
+# A tab of the second window that is not selected onto the row of the space on screen.
+# The step clicks the selected tab first.
+drag-from-newest cross-shown tab 1 space 3
+views cross-shown 2|3|3 tabs, same as the core
+expect-windows 2
+check-text cross-shown-text cross-zero
+shot after-cross
+# The shell of the last tab of the second window ends, and the window closes.
+in-newest type exit\n
+expect-windows 1
+do select_space:2

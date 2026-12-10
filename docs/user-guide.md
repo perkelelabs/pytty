@@ -889,9 +889,14 @@ of the sidebar is a space: an icon when a program in the space reports a status 
 done, failed, waiting for you, idle), the number of the space (1 to 9) and its name. A
 moon is the icon of idle: a program waits for work. Click a row to show its space.
 Right-click a row for Rename Space…, Move Up, Move Down and Close Space. Drag a row to
-change the order of the spaces. To move a tab to another space, right-click the tab and
-select the space in "Move to Space", or drag the tab onto the row of the space. A tab
-that you drop beside the rows goes back to its place. The New Space button is next to the
+change the order of the spaces. With the keyboard, use Move Space Up and Move Space Down
+in the Window menu of the menu bar (press Alt to show the bar) or in the command palette.
+To move a tab to another space, right-click the tab and select the space in "Move to
+Space", or drag the tab onto the row of the space. The tab can also come from the tab bar
+of another window. A row highlights only when the tab can go there. A tab that you drop
+beside the rows goes back to its place. A space with one tab shows no tab bar: to move
+that tab, use Move Tab to Space in the Window menu of the menu bar or in the command
+palette. The New Space button is next to the
 New Tab button at the top of the window. New Space is also in the main menu and in the
 Window menu of the menu bar, with the other space actions.
 The Keyboard Shortcuts page of the settings has a Spaces section.
@@ -922,7 +927,8 @@ The actions do this:
   space has one new tab, which starts in the directory of the pane that had the focus.
 - **Next Space**, **Previous Space** and **Select Space 1** through **Select Space 9**
   show another space of the window.
-- **Move Space Up** and **Move Space Down** change the order of the spaces.
+- **Move Space Up** and **Move Space Down** change the order of the spaces. They are not
+  available for the first space and for the last space.
 - **Rename Space** asks for a name. An empty name follows the directory again.
 - **Move Tab to Space 1** through **Move Tab to Space 9** move the tab to another space
   of the window. The window keeps the space that it shows. A tab of tmux does not move.

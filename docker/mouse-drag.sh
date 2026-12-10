@@ -6,6 +6,7 @@
 #   mouse-drag.sh --check <stem> <name> moves|stays <x1> <y1> <x2> <y2>
 #                 prints "<stem>-check <name>: ok|FAIL": ok when the window moves with the
 #                 pointer (moves) or keeps its place (stays)
+# With SHOT=<file>, it saves a screenshot of the screen before the release.
 set -uo pipefail
 
 # GTK draws a frame of 5 pixels around the content (X11 without a compositor).
@@ -30,6 +31,7 @@ for i in $(seq 20); do
     xdotool mousemove $((x1 + (x2 - x1) * i / 20)) $((y1 + (y2 - y1) * i / 20))
 done
 sleep "${5:-0.3}"
+[[ -z "${SHOT:-}" ]] || xwd -root -silent | magick xwd:- "png:$SHOT"
 xdotool mouseup 1
 sleep 0.5
 [[ -n "$check" ]] || exit 0

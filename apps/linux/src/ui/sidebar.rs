@@ -194,7 +194,7 @@ impl Sidebar {
                     .and_then(|i| spaces.borrow().get(i).copied());
                 if let Some(space) = space {
                     gesture.set_state(gtk::EventSequenceState::Claimed);
-                    show_menu(&menu, &list, (space, &spaces.borrow()), x, y);
+                    show_menu(&menu, &list, space, x, y);
                 }
             }
         ));
@@ -350,15 +350,14 @@ impl Sidebar {
             return false;
         };
         if let Some(label) = item {
-            enable_moves(&self.list, space, &self.spaces.borrow());
+            enable_moves(&self.list, space);
             return activate_item(&self.list, row_menu(space).upcast_ref(), label);
         }
         let Some(bounds) = row.compute_bounds(&self.list) else {
             return false;
         };
         let y = bounds.y() + bounds.height() / 2.0;
-        let spaces = self.spaces.borrow().clone();
-        show_menu(&self.menu, &self.list, (space, &spaces), 40.0, f64::from(y));
+        show_menu(&self.menu, &self.list, space, 40.0, f64::from(y));
         true
     }
 
@@ -403,8 +402,17 @@ impl Sidebar {
         let Some(&space) = number.checked_sub(1).and_then(|i| spaces.get(i)) else {
             return Vec::new();
         };
-        enable_moves(&self.list, space, &spaces);
+        enable_moves(&self.list, space);
         item_labels(&self.list, row_menu(space).upcast_ref())
+    }
+
+    /// Whether the row of space `number` (from 1) takes a drop of `page`: the row highlights
+    /// during the drag only then (debug scripts).
+    pub fn debug_accepts(&self, page: &adw::TabPage, number: usize) -> bool {
+        let space = number
+            .checked_sub(1)
+            .and_then(|i| self.spaces.borrow().get(i).copied());
+        space.is_some_and(|space| accepts_drop(&page.to_value(), space))
     }
 
     /// The row of space `number` (from 1), or the heading of the agents list for `0`, for a
@@ -704,8 +712,9 @@ fn select(space: SpaceId) {
     }
 }
 
-/// The items of the context menu of the row of `space`. Move Up and Move Down are the
-/// way to change the order without a drag (keyboard, screen reader).
+/// The items of the context menu of the row of `space`. Move Up and Move Down change the
+/// order with the mouse, without a drag. Only a right click opens this menu: the keyboard
+/// and a screen reader use Move Space Up and Move Space Down of the Window menu.
 fn row_menu(space: SpaceId) -> gio::Menu {
     let target = space.get().to_variant();
     let section = |items: &[(&str, &str)]| {
@@ -730,11 +739,10 @@ fn row_menu(space: SpaceId) -> gio::Menu {
     menu
 }
 
-/// Enables Move Up and Move Down for the row of `space` in the rows of `spaces`.
-fn enable_moves(list: &gtk::ListBox, space: SpaceId, spaces: &[SpaceId]) {
-    let window = list.root().and_downcast::<KukkaWindow>();
-    if let (Some(window), Some(index)) = (window, spaces.iter().position(|&s| s == space)) {
-        window.enable_space_moves(index, spaces.len());
+/// Enables Move Up and Move Down for the row of `space`.
+fn enable_moves(list: &gtk::ListBox, space: SpaceId) {
+    if let Some(window) = list.root().and_downcast::<KukkaWindow>() {
+        window.enable_space_moves(space);
     }
 }
 
@@ -835,16 +843,31 @@ fn drop_target(spaces: &Rc<RefCell<Vec<SpaceId>>>, list: &gtk::ListBox) -> gtk::
             .then(|| list.row_at_y(at.y() as i32))
             .flatten()
     };
+    // The value of a local drag is there during the motion, so the row can ask the core.
+    target.set_preload(true);
     target.connect_motion(glib::clone!(
+        #[strong]
+        spaces,
         #[weak]
         list,
         #[upgrade_or]
         gdk::DragAction::empty(),
         move |target, x, y| {
-            match row_under(target, &list, x, y) {
+            let row = row_under(target, &list, x, y);
+            let space = row.as_ref().and_then(|row| {
+                let index = usize::try_from(row.index()).ok()?;
+                spaces.borrow().get(index).copied()
+            });
+            let value = target.value();
+            let accepts = space.is_some_and(|space| match &value {
+                Some(value) => accepts_drop(value, space),
+                None => false,
+            });
+            match row.filter(|_| accepts) {
                 Some(row) => list.drag_highlight_row(&row),
                 None => list.drag_unhighlight_row(),
             }
+            // Also a drop that does nothing: a refused drop makes libadwaita open a window.
             gdk::DragAction::MOVE
         }
     ));
@@ -878,6 +901,25 @@ fn drop_target(spaces: &Rc<RefCell<Vec<SpaceId>>>, list: &gtk::ListBox) -> gtk::
         }
     ));
     target
+}
+
+/// Whether a drop of `value` on the row of `space` does something: a tab that can move to
+/// the space, or a space row of the same window.
+fn accepts_drop(value: &glib::Value, space: SpaceId) -> bool {
+    if let Ok(page) = value.get::<adw::TabPage>() {
+        let tab = page
+            .child()
+            .downcast::<TabContent>()
+            .ok()
+            .and_then(|c| c.tab());
+        return tab.is_some_and(|tab| {
+            with_ws(|ws| ws.move_tab_to_space_unavailable(tab, space)).is_none()
+        });
+    }
+    value.get::<SpaceDrag>().is_ok_and(|SpaceDrag(dragged)| {
+        let dragged = SpaceId::from_raw(dragged);
+        dragged != space && with_ws(|ws| ws.window_of_space(dragged) == ws.window_of_space(space))
+    })
 }
 
 /// A tab dropped on the row of `space` (`None`: not on a row). The page lands where
@@ -915,21 +957,15 @@ fn drop_space(space: SpaceId, index: usize, list: &gtk::ListBox) -> bool {
     true
 }
 
-/// Opens `menu` for the row of `space` of the rows of `spaces`, at `x`, `y` of `list`.
-fn show_menu(
-    menu: &gtk::PopoverMenu,
-    list: &gtk::ListBox,
-    (space, spaces): (SpaceId, &[SpaceId]),
-    x: f64,
-    y: f64,
-) {
+/// Opens `menu` for the row of `space`, at `x`, `y` of `list`.
+fn show_menu(menu: &gtk::PopoverMenu, list: &gtk::ListBox, space: SpaceId, x: f64, y: f64) {
     let Some(parent) = menu.parent() else {
         return;
     };
     let at = list
         .compute_point(&parent, &gtk::graphene::Point::new(x as f32, y as f32))
         .unwrap_or_else(|| gtk::graphene::Point::new(x as f32, y as f32));
-    enable_moves(list, space, spaces);
+    enable_moves(list, space);
     menu.set_menu_model(Some(&row_menu(space)));
     let rect = gdk::Rectangle::new(at.x() as i32, at.y() as i32, 1, 1);
     menu.set_pointing_to(Some(&rect));

@@ -505,7 +505,7 @@ impl KukkaWindow {
     }
 
     /// The pages of the space on screen.
-    fn pages(&self) -> Vec<adw::TabPage> {
+    pub fn pages(&self) -> Vec<adw::TabPage> {
         pages_of(&self.tab_view())
     }
 
@@ -962,6 +962,15 @@ impl KukkaWindow {
         let x = |w: &gtk::Widget| w.compute_bounds(self).map_or(0.0, |b| b.x());
         all.sort_by(|a, b| x(a).total_cmp(&x(b)));
         all.into_iter().nth(number.checked_sub(1)?)
+    }
+
+    /// The X window id of this window and the number (from 1) of its selected tab (debug
+    /// scripts that use xdotool).
+    pub fn debug_x11(&self) -> Option<(u64, usize)> {
+        let xid = self.surface().and_downcast::<gdk4_x11::X11Surface>()?.xid();
+        let view = self.tab_view();
+        let selected = view.selected_page().map(|page| view.page_position(&page))?;
+        Some((xid, usize::try_from(selected).ok()? + 1))
     }
 
     /// Prepares the tab context menu for tab `number` (from 1) of the space on screen, as a
@@ -2658,14 +2667,7 @@ impl KukkaWindow {
     /// Moves `space` one place up (`delta` -1) or down (1) in the list of the spaces
     /// (Move Up and Move Down of the context menu of its row).
     fn move_space(&self, space: SpaceId, delta: isize) {
-        let Some(id) = self.id() else { return };
-        let moved = with_ws(|ws| {
-            let all = ws.spaces(id)?;
-            let index = all.spaces.iter().position(|s| s.id == space)?;
-            let to = index.checked_add_signed(delta)?;
-            Some(ws.move_space_to(space, to))
-        });
-        if moved == Some(true)
+        if with_ws(|ws| ws.move_space_by(space, delta))
             && let Some(app) = KukkaApplication::get()
         {
             app.pump();
@@ -2868,13 +2870,11 @@ impl KukkaWindow {
         self.add_action(&not_available);
     }
 
-    /// Enables Move Up and Move Down of the context menu of a space row for the row at
-    /// `index` of `count` rows.
-    pub fn enable_space_moves(&self, index: usize, count: usize) {
-        for (name, enabled) in [
-            ("space-move-up", index > 0),
-            ("space-move-down", index + 1 < count),
-        ] {
+    /// Enables Move Up and Move Down of the context menu of the row of `space` as the core
+    /// says (`move_space_unavailable`: not past an end of the list).
+    pub fn enable_space_moves(&self, space: SpaceId) {
+        let can = |delta| with_ws(|ws| ws.move_space_unavailable(space, delta)).is_none();
+        for (name, enabled) in [("space-move-up", can(-1)), ("space-move-down", can(1))] {
             if let Some(action) = self.lookup_action(name).and_downcast::<gio::SimpleAction>() {
                 action.set_enabled(enabled);
             }

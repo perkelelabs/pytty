@@ -111,7 +111,10 @@
 //! | `tab-click <n> <button>` | Click tab `n` (from 1, as the tab bar shows them) with the mouse button `button` (3: right) through `docker/mouse-click.sh` (COMPOSITOR=x11) |
 //! | `tab-menu <n> [<item>]` | Fill the tab context menu for tab `n` (from 1) of the space on screen, as a right click does; with `item`, run the item of its submenu "Move to Space" with this label |
 //! | `tab-menu-items <what> = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the submenu "Move to Space" of the tab context menu, as it was filled last, has the item labels `items`, as `space-menu-items` writes them |
-//! | `drag tab\|space <n> space <m>` | Drag tab `n` (from 1) of the tab bar or the row of space `n` with the mouse onto the row of space `m` (`0`: the heading of the agents list) through `docker/mouse-drag.sh` (COMPOSITOR=x11) |
+//! | `drag <what> tab\|space <n> space <m>` | Drag tab `n` (from 1) of the tab bar or the row of space `n` with the mouse onto the row of space `m` (`0`: the heading of the agents list) through `docker/mouse-drag.sh` (COMPOSITOR=x11), and print `<stem>-check <what>: ok\|FAIL`: ok when the window kept its place (the press did not drag the window) |
+//! | `drag-from-newest <what> tab <n> space <m>` | Put the newest window over this one, click its selected tab, drag its tab `n` with the mouse onto the row of space `m` of this window (`docker/mouse-drag-windows.sh`, COMPOSITOR=x11), and print `<stem>-check <what>: ok\|FAIL`: ok when the newest window kept its place |
+//! | `row-accepts <what> tab <n> space <m> = yes\|no` | Whether the row of space `m` takes a drop of tab `n` (from 1) of the space on screen: the core can move the tab there. The row highlights during a drag only then |
+//! | `in-newest <step>` | Run `step` on the newest terminal window that the core made, in place of the first window |
 //! | `views <what> <tabs>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the tab views of this window show `tabs`: the number of tabs of each space, separated by `\|`, then `tabs, same as the core` (each view has the tabs of its space in the order of the core) or `tabs, not as the core` |
 //! | `space-menu-shot <name>` | Save the open context menu of the sidebar as `<stem>-<name>.png` (X11 with no compositor does not draw a popup that is fully inside the window) |
 //! | `new-space-button` | Click the New Space button of the top row of this window |
@@ -250,6 +253,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 continue;
             }
             "in-quick" => app.quick_window(),
+            "in-newest" => newest_window(&app),
             _ => None,
         };
         let (win, (step, arg)) = match &quick {
@@ -727,6 +731,29 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 check(screenshot, what, shown() == want, &shown());
             }
+            "row-accepts" => {
+                let (head, want) = arg.split_once(" = ").unwrap_or((arg, ""));
+                let words: Vec<&str> = head.split_whitespace().collect();
+                let [what, "tab", tab, "space", row] = words.as_slice() else {
+                    eprintln!(
+                        "KUKKA_DEBUG_SCRIPT: {line:?}: row-accepts <what> tab <n> space <m> = yes|no"
+                    );
+                    continue;
+                };
+                let page = tab
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| win.pages().into_iter().nth(n.checked_sub(1)?));
+                let accepts = page
+                    .zip(row.parse().ok())
+                    .map(|(page, row)| win.sidebar().debug_accepts(&page, row));
+                let shown = match accepts {
+                    Some(true) => "yes",
+                    Some(false) => "no",
+                    None => "no such tab or row",
+                };
+                check(screenshot, what, shown == want, shown);
+            }
             "tab-menu" => {
                 let (number, item) = match arg.split_once(' ') {
                     Some((number, item)) => (number, Some(item)),
@@ -739,29 +766,53 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     eprintln!("KUKKA_DEBUG_SCRIPT: {step} {arg:?}: no such tab or item");
                 }
             }
-            "tab-click" | "drag" => {
-                // The two scripts take points in the content of the window, inside the frame
-                // of 5 pixels that GTK draws around it (X11 without a compositor).
+            "tab-click" | "drag" | "drag-from-newest" => {
+                // The scripts take points in the content of the window, inside the frame of
+                // 5 pixels that GTK draws around it (X11 without a compositor).
                 const FRAME: f64 = 5.0;
                 let words: Vec<&str> = arg.split_whitespace().collect();
-                let widget = |kind: &str, number: &str| {
+                let newest = newest_window(&app);
+                let widget = |win: &KukkaWindow, kind: &str, number: &str| {
                     let number = number.parse().unwrap_or(usize::MAX);
-                    match kind {
+                    let widget = match kind {
                         "tab" => win.debug_tab_widget(number),
                         "space" => win.sidebar().debug_row(number),
                         _ => None,
-                    }
-                };
-                let point = |widget: Option<gtk::Widget>| {
-                    let (x, y) = win.debug_surface_point(&widget?, 0.5, 0.5)?;
+                    }?;
+                    let (x, y) = win.debug_surface_point(&widget, 0.5, 0.5)?;
                     Some(format!("{} {}", (x - FRAME).round(), (y - FRAME).round()))
                 };
+                let check = |what: &str| format!("{}-check {what}", stem(screenshot));
                 let command = match (step, words.as_slice()) {
-                    ("tab-click", [number, button]) => point(widget("tab", number))
+                    ("tab-click", [number, button]) => widget(win, "tab", number)
                         .map(|at| format!("/src/docker/mouse-click.sh {at} {button}")),
-                    ("drag", [kind, number, to_kind, to_number]) => point(widget(kind, number))
-                        .zip(point(widget(to_kind, to_number)))
-                        .map(|(from, to)| format!("/src/docker/mouse-drag.sh {from} {to} 0.5")),
+                    ("drag", [what, kind, number, to_kind, to_number]) => {
+                        let from = widget(win, kind, number);
+                        from.zip(widget(win, to_kind, to_number)).map(|(from, to)| {
+                            let check = format!("{} {what}", stem(screenshot));
+                            // A screenshot before the release shows the row that highlights.
+                            let shot = screenshot.map(|base| {
+                                let name = format!("{}-drag-{what}.png", stem(screenshot));
+                                format!("SHOT='{}' ", base.with_file_name(name).display())
+                            });
+                            let shot = shot.unwrap_or_default();
+                            let script = "/src/docker/mouse-drag.sh";
+                            format!("{shot}{script} --check {check} stays {from} {to} 0.5")
+                        })
+                    }
+                    ("drag-from-newest", [what, "tab", number, "space", to]) => (|| {
+                        let newest = newest.as_ref()?;
+                        let (from_xid, selected) = newest.debug_x11()?;
+                        let (to_xid, _) = win.debug_x11()?;
+                        let click = widget(newest, "tab", &selected.to_string())?;
+                        let from = widget(newest, "tab", number)?;
+                        let to = widget(win, "space", to)?;
+                        let check = check(what);
+                        let ids = format!("{from_xid} {to_xid}");
+                        let script = "/src/docker/mouse-drag-windows.sh";
+                        Some(format!("{script} '{check}' {ids} {click} {from} {to}"))
+                    })(
+                    ),
                     _ => None,
                 };
                 match command {
@@ -2063,6 +2114,16 @@ fn shown_text(row: &gtk::Widget) -> String {
     let mut parts: Vec<String> = row.css_classes().iter().map(|c| format!(".{c}")).collect();
     labels(row, &mut parts);
     parts.join(" | ")
+}
+
+/// The kukka window that the core made last (not the hotkey window), for `in-newest`.
+fn newest_window(app: &KukkaApplication) -> Option<KukkaWindow> {
+    let quick = app.quick_window();
+    let windows = app.kukka_windows().into_iter();
+    let windows = windows.filter(|w| Some(w) != quick.as_ref());
+    windows
+        .filter(|w| w.id().is_some())
+        .max_by_key(|w| w.id().map(|id| id.get()))
 }
 
 async fn exec(command: &str) {
