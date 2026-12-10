@@ -18,6 +18,8 @@
 //! pane of another window does not show until Enter, because the mode does not bring a
 //! window to the front for a row that the user only passes.
 
+use std::collections::HashSet;
+
 use kukka_vt::{KeyAction, KeyCode, KeyEvent, Mods};
 
 use super::{Workspace, WorkspaceEvent};
@@ -59,6 +61,9 @@ pub(super) struct Navigation {
     on_screen: (SpaceId, PaneId),
     /// The mode changes the space or the focus of the window now.
     moving: bool,
+    /// The panes that the mode gave the focus (`navigation_follows`). A tmux pane of them
+    /// told tmux, and tmux reports the change back later.
+    shown: HashSet<PaneId>,
 }
 
 /// What a key does in navigation mode.
@@ -169,6 +174,7 @@ impl Workspace {
             follows,
             on_screen: (start_space, start_pane),
             moving: false,
+            shown: HashSet::new(),
         });
         self.push(WorkspaceEvent::SidebarNavigation(window));
         true
@@ -177,6 +183,13 @@ impl Workspace {
     /// Whether navigation mode is on in `window`.
     pub(super) fn navigating(&self, window: WindowId) -> bool {
         self.navigation.as_ref().is_some_and(|n| n.window == window)
+    }
+
+    /// Whether `event` is a key of the mode or the shortcut of `navigate_sidebar`: when it
+    /// ends the mode, the keyboard stays in a terminal.
+    pub(super) fn ends_navigation_in_terminal(&self, event: &KeyEvent) -> bool {
+        ModeKey::of(event).is_some()
+            || self.lookup_key(event) == Some(crate::action::Action::NavigateSidebar)
     }
 
     /// Whether navigation mode is on in the window of `pane`.
@@ -206,6 +219,17 @@ impl Workspace {
         }
     }
 
+    /// Whether a focus report of tmux for `panes` (a tmux window, or one pane) in `window`
+    /// is the late answer to a move of the mode: one of them is a pane that the mode gave the
+    /// focus. While the mode is on, such a report does not move the focus, so it does not end
+    /// the mode or show a pane that the selection left.
+    pub(super) fn navigation_echo(&self, window: WindowId, panes: &[PaneId]) -> bool {
+        self.navigation
+            .as_ref()
+            .filter(|n| n.window == window)
+            .is_some_and(|n| panes.iter().any(|pane| n.shown.contains(pane)))
+    }
+
     /// The space on screen and the focused pane of `window`.
     fn screen(&self, window: WindowId) -> Option<(SpaceId, PaneId)> {
         Some((self.space_on_screen(window)?, self.focused_pane(window)?))
@@ -223,6 +247,7 @@ impl Workspace {
             navigation.moving = false;
             if let Some(screen) = screen {
                 navigation.on_screen = screen;
+                navigation.shown.insert(screen.1);
             }
         }
     }

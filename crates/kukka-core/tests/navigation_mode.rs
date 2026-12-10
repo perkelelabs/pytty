@@ -325,3 +325,117 @@ fn when_the_selected_row_leaves_the_list_the_row_at_its_place_is_selected() {
     assert_eq!(h.ws.focused_pane(window), Some(rows[0]));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A shortcut that ends the mode can give the keyboard to a text field (Find), so the
+/// release of its key never comes to `key`. Only a key of the mode and the shortcut of
+/// `navigate_sidebar` are held after the mode: the next press of the letter goes to the
+/// program, and the next press of the shortcut runs it again.
+#[test]
+fn a_shortcut_that_ends_the_mode_does_not_hold_its_key() {
+    let mut h = Harness::with(false, &[("ctrl+shift+y", "new_tab")], READ_ONE_KEY);
+    let window = h.ws.open_window(None).unwrap();
+    let pane = h.ws.focused_pane(window).unwrap();
+    assert!(h.titled_within(pane, "READY", TIMEOUT));
+    let find =
+        h.ws.keybindings()
+            .chord_for(Action::Find)
+            .unwrap()
+            .key_event();
+    assert!(h.ws.perform(Action::NavigateSidebar, pane).unwrap());
+    assert!(h.ws.key(pane, &find).unwrap());
+    assert_eq!(h.selected(window), None, "the shortcut ends the mode");
+
+    // No release: the find bar got it. The user types the letter in the terminal.
+    let letter = KeyEvent::text(find.code, Mods::empty(), "f");
+    assert!(!h.ws.key_is_bound(&letter));
+    let _ = h.ws.key(pane, &letter).unwrap();
+    assert!(
+        h.titled_within(pane, "GOT-KEY", TIMEOUT),
+        "the program got it"
+    );
+
+    // The same shortcut again, with no release between.
+    let new_tab =
+        h.ws.keybindings()
+            .chord_for(Action::NewTab)
+            .unwrap()
+            .key_event();
+    let tabs = |ws: &Workspace| ws.snapshot(window).unwrap().tabs.len();
+    assert!(h.ws.perform(Action::NavigateSidebar, pane).unwrap());
+    assert!(h.ws.key(pane, &new_tab).unwrap());
+    assert_eq!(tabs(&h.ws), 2);
+    let now = h.ws.focused_pane(window).unwrap();
+    assert!(h.ws.key(now, &new_tab).unwrap());
+    assert_eq!(tabs(&h.ws), 3, "the second press of the shortcut runs");
+}
+
+/// A stand-in for `tmux -CC` with the window `@1` (pane `%1`) and, after `new-window`, the
+/// window `@2` (pane `%2`). Each pane reports the OSC 7501 state `working`. As tmux 3.8
+/// does, it sends `%session-window-changed` after the answer to each `select-window`, also
+/// to the client that sent the command.
+const TMUX_WITH_ECHO: &str = r#"
+stty raw -echo
+printf '\033P1000p%%begin 1 1 0\n%%end 1 1 0\n'
+n=1
+reply() { printf '%%begin 1 %d 1\n' "$n"; if [ -n "$1" ]; then printf '%s\n' "$1"; fi; printf '%%end 1 %d 1\n' "$n"; }
+while IFS= read -r line; do
+  n=$((n+1))
+  case "$line" in
+    "display-message -p '#{version}'") reply 3.4 ;;
+    list-windows*) reply '@1 1 b25d,40x10,0,0,1 b25d,40x10,0,0,1 0 first' ;;
+    "display-message -p -t @"*) w=${line#*-t @}; w=${w%% *}; reply "@$w 0 b25d,40x10,0,0,$w b25d,40x10,0,0,$w 0 win$w" ;;
+    "display-message -p -t %"*) reply '%0 6 1 0 0 9 0 0 1 0 0 0 0 0' ;;
+    capture-pane*) p=${line#*-t %}; p=${p%% *}; printf '%%begin 1 %d 1\nhello pane %s\n%%end 1 %d 1\n' "$n" "$p" "$n"; printf '%%output %%%s \\033]7501;state=working\\033\\134\n' "$p" ;;
+    new-window) reply ''; printf '%%window-add @2\n' ;;
+    "select-window -t %"*) w=${line#*-t %}; reply ''; printf '%%session-window-changed $1 @%s\n' "$w" ;;
+    detach-client) reply ''; printf '%%exit\n\033\\'; stty sane; echo detached; read x ;;
+    *) reply '' ;;
+  esac
+done
+"#;
+
+/// With `navigation_follows` the mode tells tmux each pane that it shows, and tmux reports
+/// each change back. Two moves before the frontend reads the output of tmux (a held key,
+/// a tmux on another machine): the report of the first move comes after the second move.
+/// It is the echo of a move of the mode, so it does not move the focus or end the mode.
+#[test]
+fn the_tmux_report_of_a_move_of_the_mode_does_not_end_the_mode() {
+    let mut h = Harness::with(true, &[], TMUX_WITH_ECHO);
+    let gateway = h.ws.open_window(None).unwrap();
+    let tmux_window = |ws: &Workspace| ws.windows().into_iter().find(|&w| w != gateway);
+    h.wait_until("the tmux window", |ws| tmux_window(ws).is_some());
+    let window = tmux_window(&h.ws).unwrap();
+    let first = h.ws.focused_pane(window).unwrap();
+    assert!(h.ws.perform(Action::NewTab, first).unwrap());
+    h.wait_until("two tmux agent panes", |ws| {
+        ws.agent_panes(window).len() == 2
+    });
+    let rows = h.rows(window);
+    assert_eq!(rows[0], first);
+    let second = rows[1];
+    h.ws.set_window_focused(gateway, false);
+    h.ws.set_window_focused(window, true);
+    assert!(h.ws.focus_pane(first) || h.ws.focused_pane(window) == Some(first));
+    h.titled_within(first, "never", Duration::from_millis(500));
+    assert_eq!(h.ws.focused_pane(window), Some(first));
+
+    assert!(h.ws.perform(Action::NavigateSidebar, first).unwrap());
+    h.key(first, KeyCode::Tab, "");
+    h.key(first, KeyCode::KeyJ, "j");
+    assert_eq!(
+        h.ws.focused_pane(window),
+        Some(second),
+        "the window follows"
+    );
+    h.key(second, KeyCode::KeyK, "k");
+    assert_eq!(h.ws.focused_pane(window), Some(first));
+
+    // The frontend reads the reports of tmux: for `second`, then for `first`.
+    h.titled_within(first, "never", Duration::from_secs(1));
+    assert_eq!(
+        h.selected(window),
+        Some(SidebarItem::AgentPane(first)),
+        "the mode is on"
+    );
+    assert_eq!(h.ws.focused_pane(window), Some(first));
+}

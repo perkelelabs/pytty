@@ -579,8 +579,9 @@ pub struct Workspace {
     /// sequence: a repeat of the key runs the action again when it repeats, and never goes
     /// to the program.
     held_sequence: Option<(KeyCode, Action)>,
-    /// The key that ended navigation mode, while it is held: its repeats and a new press of
-    /// it (the first repeat in another terminal view of a frontend) never go to a program.
+    /// The key of the mode or the shortcut of `navigate_sidebar` that ended navigation mode,
+    /// while it is held: its repeats and a new press of it (the first repeat in another
+    /// terminal view of a frontend) never go to a program.
     navigation_end_key: Option<KeyCode>,
     /// The last press of the prefix key, for `send_prefix`.
     prefix_press: Option<(KeyChord, KeyEvent)>,
@@ -2038,9 +2039,13 @@ impl Workspace {
         if self.held_after_navigation(event) {
             return Ok(true);
         }
-        let navigating = self.navigating_in(pane);
+        // Only a key that keeps the keyboard in a terminal is held after the mode: its
+        // release comes back to `key`. A shortcut can give the keyboard to a text field.
+        let holds = self.navigating_in(pane)
+            && self.pending_sequence.is_none()
+            && self.ends_navigation_in_terminal(event);
         let used = self.key_in_pane(pane, event)?;
-        if navigating && !self.navigating_in(pane) && event.action == KeyAction::Press {
+        if holds && !self.navigating_in(pane) && event.action == KeyAction::Press {
             self.navigation_end_key = Some(event.code);
         }
         Ok(used)

@@ -791,17 +791,21 @@ ws.end_sidebar_navigation()
 
 - Shortcuts and key sequences run while the mode is on. Their action ends the mode where
   the window is (`perform`); the shortcut of `navigate_sidebar` ends it as Esc does. While
-  a key sequence waits, its second key goes to the sequence, also `j` or a digit. Other
-  keys do nothing: the program does not get them, nor the releases of the keys that the
-  mode took. Text with no key (an input method) does nothing too: the frontend asks
-  `text_without_key` first. On a layout with no Latin letters, use the arrows: `k` and
-  `j` are the characters that the key types. `key_is_bound` is `true` for each key while the
-  mode is on, so the keys go to the core before an input method.
-- The key that ends the mode (Enter, a digit, Esc, a shortcut) does not go to a program while the user
-  holds it: `key` swallows its repeats and each new press of it until its release, or until
-  a press of another key. A new press is the first repeat in a frontend whose terminal
-  views keep their own held keys, after the focus went to another view. `key_is_bound` is
-  `true` for it.
+  a key sequence waits, its second key goes to the sequence, also `j` or a digit. Shift
+  with a key of the mode is that key: a shortcut on Shift+Enter or Shift+Down does not run
+  while the mode is on. Other keys do nothing: the program does not get them, nor the
+  releases of the keys that the mode took. Text with no key (an input method) does nothing
+  too: the frontend asks `text_without_key` first. On a layout with no Latin letters, use
+  the arrows: `k` and `j` are the characters that the key types. `key_is_bound` is `true`
+  for each key while the mode is on, so the keys go to the core before an input method.
+- A key of the mode that ends it (Enter, a digit, Esc), and the shortcut of
+  `navigate_sidebar`, do not go to a program while the user holds them: `key` swallows the
+  repeats and each new press of the key until its release, or until a press of another
+  key. A new press is the first repeat in a frontend whose terminal views keep their own
+  held keys, after the focus went to another view. `key_is_bound` is `true` for the key.
+  These keys keep the keyboard in a terminal, so their release comes back to `key`. Another
+  shortcut is not held: it can give the keyboard to a text field (Find), which then gets
+  the release.
 - The mode starts with the space on screen selected. The sidebar shows while the mode is
   on (`sidebar_shown`), also in a window with one space; the override of `toggle_sidebar`
   does not change. `SidebarNavigation(window)` comes at the start, at each move of the
@@ -823,8 +827,9 @@ ws.end_sidebar_navigation()
   another window (the key then goes on as usual), when the window loses the keyboard focus,
   and at `end_sidebar_navigation`. It also ends when the space on screen or the focused
   pane of the window changes and the mode did not change them: a click on a tab
-  (`select_tab`), `focus_pane` or `activate_pane` from a script, a pane that closes. It
-  ends with its window.
+  (`select_tab`), `focus_pane` or `activate_pane` from a script, a pane that closes. A
+  report of tmux for a pane that the mode gave the focus (the late answer to its
+  `select-window`) changes nothing while the mode is on. It ends with its window.
 - The frontend draws the selection and tells it to the screen reader, because a screen
   reader does not read the selection of a list that has no keyboard focus. Linux: see
   [linux.md](linux.md#navigation-mode). macOS and Windows show no sidebar yet, so the mode

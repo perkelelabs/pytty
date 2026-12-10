@@ -147,10 +147,13 @@ impl Workspace {
             }
             // tmux changed its current window or its active pane, and the user did not do
             // it here: the tab and the pane are selected in their space, and a space that
-            // is not on screen does not show.
+            // is not on screen does not show. The late answer to a move of navigation mode
+            // changes nothing.
             Message::SessionWindowChanged { window, .. } => {
                 if let Some(&tab) = self.tmux[client].tabs.get(&window)
                     && let Some(w) = self.window_of_tab(tab)
+                    && !self
+                        .navigation_echo(w, &self.find_tab(tab).map_or_else(Vec::new, Tab::panes))
                 {
                     self.change_layout(w, |layout| {
                         let at = layout.tab_index(tab);
@@ -161,6 +164,7 @@ impl Workspace {
             Message::WindowPaneChanged { pane, .. } => {
                 if let Some(pane) = self.tmux_pane_id(client, pane)
                     && let Some(w) = self.window_of(pane)
+                    && !self.navigation_echo(w, &[pane])
                 {
                     self.change_layout(w, |layout| layout.focus_in_space(pane));
                 }
