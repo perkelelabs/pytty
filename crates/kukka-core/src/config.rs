@@ -955,7 +955,7 @@ impl Config {
             .position(|problem| problem == diagnostic)
             .map(|index| ProblemFix::new(self.source.removals[index].clone()))
             .or_else(|| {
-                (self.prefix_conflict().as_ref() == Some(diagnostic))
+                (self.prefix_problem().as_ref() == Some(diagnostic))
                     .then(ProblemFix::turn_prefix_off)
             });
         ConfigProblem {
@@ -1378,8 +1378,8 @@ impl Config {
             },
         };
         let conflict = self.prefix_conflict();
-        if let Some(diagnostic) = &conflict {
-            problems.push(diagnostic.clone());
+        if let Some(diagnostic) = self.prefix_problem() {
+            problems.push(diagnostic);
         }
         bindings.set_prefix(prefix.filter(|_| conflict.is_none()));
         let direct = self.direct_entries();
@@ -1447,6 +1447,36 @@ impl Config {
             &["keybindings", key],
             format!(
                 "`{chord}` is the prefix key and the shortcut of `{action}`: the shortcut applies, and the prefix and its key sequences are off"
+            ),
+        ))
+    }
+
+    /// The problem of the prefix chord whose fix turns the prefix off: a shortcut on the
+    /// chord ([`Config::prefix_conflict`]), or an `unbind` entry on the chord that takes back
+    /// no entry of the file. `unbind` does not turn the prefix off, so the key stays the
+    /// prefix, and the problem tells the user to write `prefix = ""`.
+    pub(crate) fn prefix_problem(&self) -> Option<ConfigDiagnostic> {
+        if let Some(conflict) = self.prefix_conflict() {
+            return Some(conflict);
+        }
+        let prefix = self.keys.prefix.trim().parse::<KeyChord>().ok()?;
+        let mut bound = false;
+        let mut unbind = None;
+        for (key, value) in self.keybinding_entries() {
+            if key.parse::<KeyChord>().ok() != Some(prefix) {
+                continue;
+            }
+            match value.parse::<Action>() {
+                Ok(Action::Unbind) if !bound => unbind = Some(key),
+                Ok(action) => bound = action != Action::Unbind,
+                Err(_) => {}
+            }
+        }
+        let key = unbind?;
+        Some(self.diagnostic(
+            &["keybindings", key],
+            format!(
+                "`{prefix}` is the prefix key, and `unbind` does not turn it off: write `prefix = \"\"` in [keys] to give the key to the program"
             ),
         ))
     }

@@ -542,7 +542,8 @@ sequence ends the wait and does nothing, so Escape cannot be a second key. A key
 alone: a default shortcut on it gives way to the sequence, and an entry of the file wins over
 a sequence that starts with its key (the sequence is off, and kukka reports it). An entry on
 the prefix key itself turns the prefix off, and the problem has the fix "Turn the Prefix
-Off". `send_prefix` sends the prefix key to the program.
+Off". `"unbind"` on the prefix key does not turn the prefix off: kukka reports it, with the
+same fix. `send_prefix` sends the prefix key to the program.
 
 The Keyboard Shortcuts page of the Linux preferences edits this table. A new shortcut
 replaces only the shortcut that the action shows: it writes `"<shortcut>" = "<action>"`

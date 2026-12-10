@@ -1072,6 +1072,32 @@ fn a_shortcut_on_the_default_prefix_wins_and_its_problem_turns_the_prefix_off() 
     }
 }
 
+/// `unbind` on the prefix chord does not turn the prefix off: the problem tells it, and
+/// its fix turns the prefix off. An `unbind` that takes back an entry of the file on the
+/// chord is no problem.
+#[test]
+fn unbind_of_the_prefix_chord_is_a_problem_whose_fix_turns_the_prefix_off() {
+    let config = parsed("[keybindings]\n\"ctrl+f\" = \"unbind\"\n");
+    let (bindings, problems) = config.keybindings(Platform::Linux);
+    assert_eq!(bindings.prefix(), Some(chord("ctrl+f")), "the prefix stays");
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].key.as_deref(), Some("keybindings.\"ctrl+f\""));
+    assert!(
+        problems[0].message.contains("prefix = \"\""),
+        "{problems:?}"
+    );
+    let fix = config.problem(&problems[0]).fix.expect("a fix");
+    assert_eq!(fix.label, "Turn the Prefix Off");
+
+    let config = parsed("[keys]\nprefix = \"\"\n[keybindings]\n\"ctrl+f\" = \"unbind\"\n");
+    let (_, problems) = config.keybindings(Platform::Linux);
+    assert!(problems.is_empty(), "{problems:?}");
+    let config = parsed("[keybindings]\n\"ctrl+f\" = \"find\"\n\"Ctrl+F\" = \"unbind\"\n");
+    let (bindings, problems) = config.keybindings(Platform::Linux);
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(bindings.prefix(), Some(chord("ctrl+f")));
+}
+
 /// `unbind` gives a key of the default prefix table, or a direct default, back to the
 /// programs; the other defaults stay.
 #[test]

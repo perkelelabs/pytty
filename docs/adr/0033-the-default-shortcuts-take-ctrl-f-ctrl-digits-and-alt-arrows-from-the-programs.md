@@ -27,7 +27,8 @@ some keys from the programs: the prefix key `ctrl+f` on each platform, `alt+shif
 - A user gets a key back with `prefix = ""` (all of the prefix table), with `"unbind"` for
   one key of the table or one direct chord, or with a shortcut of the config file on the
   key. An entry of the file on the prefix chord keeps the key, turns the prefix off and
-  shows a problem with the fix "Turn the Prefix Off" (ADR 0029).
+  shows a problem with the fix "Turn the Prefix Off" (ADR 0029). An `"unbind"` entry on
+  the prefix chord does not turn the prefix off; it shows a problem with the same fix.
 
 ## Considered Options
 

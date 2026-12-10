@@ -176,7 +176,7 @@ impl ConfigFile {
             FixChange::Remove(removal) => removal,
             FixChange::TurnPrefixOff => {
                 let now = self.parse(self.read()?.as_deref())?;
-                if now.prefix_conflict().is_none() {
+                if now.prefix_problem().is_none() {
                     return Err(ConfigError::Changed);
                 }
                 return self.set("keys.prefix", ConfigValue::Text(String::new()));

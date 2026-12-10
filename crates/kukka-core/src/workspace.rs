@@ -5850,6 +5850,33 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// `"ctrl+f" = "unbind"` leaves the default prefix on: the problem has the fix that
+    /// writes `prefix = ""`, and then the key goes to the program.
+    #[test]
+    fn the_fix_of_an_unbind_of_the_prefix_turns_the_prefix_off() {
+        let dir =
+            std::env::temp_dir().join(format!("kukka-unbind-prefix-fix-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[keybindings]\n\"ctrl+f\" = \"unbind\"\n").unwrap();
+        let (mut ws, _) = Workspace::load(Some(path.clone()), Arc::new(|_| {}));
+        let ctrl_f: KeyChord = "ctrl+f".parse().unwrap();
+        assert_eq!(ws.chord_use(&ctrl_f), Some(ChordUse::Prefix));
+        let problems = ws.config_problems();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        let fix = problems[0].fix.clone().unwrap();
+        assert_eq!(fix.label, "Turn the Prefix Off");
+
+        ws.fix_config_problem(&fix).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("prefix = \"\""), "{text}");
+        assert!(ws.config_problems().is_empty());
+        assert_eq!(ws.chord_use(&ctrl_f), None);
+        drop(ws);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// While the file has a syntax error, the banner and the problem list show only that
     /// error, without a fix: kukka reads none of the file.
     #[test]

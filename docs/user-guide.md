@@ -154,8 +154,9 @@ To turn the prefix off, so that Ctrl+F goes to the program again: on Linux, open
 Preferences > Keyboard Shortcuts > Key Sequences, click Prefix key and press Backspace; on
 Windows, Settings > Keys, Backspace in the recorder; on macOS, Settings > Keys, Delete in
 the recorder. Or write `prefix = ""` in the config file. The key sequences of the prefix
-are then off. To keep the prefix but give one key of its table back, or to set another
-prefix key:
+are then off. `"ctrl+f" = "unbind"` in `[keybindings]` does not turn the prefix off: kukka
+reports it, and the button "Turn the Prefix Off" of the problem writes `prefix = ""`. To
+keep the prefix but give one key of its table back, or to set another prefix key:
 
 ```toml
 [keys]
