@@ -1971,6 +1971,15 @@ impl Workspace {
         (self.shows_spaces || !action.needs_spaces()).then_some(action)
     }
 
+    /// [`Workspace::lookup_key`] for a key in `pane`. A key of a space action is also not
+    /// bound in a window that cannot have a second space (the hotkey window).
+    fn shortcut_in(&self, pane: PaneId, event: &KeyEvent) -> Option<Action> {
+        let action = self.lookup_key(event)?;
+        let window = self.window_of(pane).filter(|_| action.needs_spaces());
+        let unavailable = window.and_then(|window| self.spaces_unavailable(window));
+        unavailable.is_none().then_some(action)
+    }
+
     /// Whether `event` is a repeat of a held shortcut whose action acts once per press
     /// ([`Action::repeats`]); the core then did all there is to do (the first repeat of
     /// `broadcast_toggle` asks for its chooser) and nothing may perform the action again.
@@ -1988,7 +1997,7 @@ impl Workspace {
         {
             return !action.repeats();
         }
-        match self.lookup_key(event) {
+        match self.shortcut_in(pane, event) {
             Some(action) if !action.repeats() => {
                 if action == Action::BroadcastToggle {
                     self.broadcast_held(pane);
@@ -2025,7 +2034,7 @@ impl Workspace {
             self.consumed_keys.insert(event.code);
             return Ok(true);
         }
-        if let Some(action) = self.lookup_key(event) {
+        if let Some(action) = self.shortcut_in(pane, event) {
             self.consumed_keys.insert(event.code);
             self.perform(action, pane)?;
             return Ok(true);

@@ -796,7 +796,8 @@ When a version of kukka shows spaces, the actions do this:
   and tmux ends the programs in them.
 - A space closes when its last tab closes or moves out. The last space closes its window.
 
-The hotkey window has one space and no space actions.
+The hotkey window has one space and no space actions. The program in its pane gets the
+keys of the space shortcuts.
 
 Scripts have `kukka new-space`, `kukka rename-space`, `kukka new-tab --space` and
 `kukka focus --space`, and `kukka list` shows the spaces of each window (see

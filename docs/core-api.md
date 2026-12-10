@@ -187,7 +187,7 @@ gives the size the frontend gave. New panes start with an estimate (the source p
 | Call | Does |
 |---|---|
 | `key(pane, &KeyEvent) -> bool` | Shortcut lookup first: a bound key performs its action (and its release is swallowed too), on key repeats only when the action repeats ([Held shortcuts](#held-shortcuts)); anything else is encoded for the terminal (kitty keyboard protocol, cursor/keypad modes, Option-as-Alt). A key press or repeat that sends bytes to the program scrolls to the bottom and clears the selection. A modifier key alone and a key release do not clear the selection. Also typed into the rest of the pane's [broadcast group](#broadcast-input). In [copy mode](#copy-mode) keys move its cursor instead. |
-| `lookup_key(&KeyEvent) -> Option<Action>` | Just the lookup of a shortcut of one chord. A shortcut of a space action is not found while the frontend does not show spaces (`set_shows_spaces`), so `key` sends the key to the program and `key_is_bound` is false. The shortcut stays in the lists of `actions` and the shortcut editors. |
+| `lookup_key(&KeyEvent) -> Option<Action>` | Just the lookup of a shortcut of one chord. A shortcut of a space action is not found while the frontend does not show spaces (`set_shows_spaces`), so `key` sends the key to the program and `key_is_bound` is false. The shortcut stays in the lists of `actions` and the shortcut editors. In the hotkey window, which has one space, `key` and `key_held` also do not use a shortcut of a space action, and the program gets the key. `lookup_key` and `key_is_bound` get no pane and do not know this: after `key_is_bound`, give the key to `key` and use what it returns. |
 | `key_is_bound(&KeyEvent) -> bool` | Whether a key press goes to `key` before the input method: it has a shortcut, it starts a [key sequence](#key-sequences), a key sequence waits for it, or it repeats the held second key of a sequence. |
 | `prefix_pending() -> bool` / `pending_sequence_label() -> Option<String>` / `end_key_sequence()` | A [key sequence](#key-sequences) waits for its second key; the label of its first key (`Ctrl+F`, `⌃F`) for the indicator; end the wait with no action (call it before text goes to a pane past `key`, such as an input method commit that goes to `Session::key`). |
 | `key_held(pane, &KeyEvent) -> bool` | For a frontend whose menus run shortcuts (macOS), asked before the menu sees a key repeat: `true` when the key is bound to an action that acts once per press. The core did what holding means and the event must go nowhere else ([Held shortcuts](#held-shortcuts)). `key` checks this itself. |
@@ -413,7 +413,7 @@ Ctrl+Win+arrows (virtual desktops). Linux also has the direct shortcuts of the s
 `ctrl+shift+s` (`new_space`), `alt+down` / `alt+up` (`next_space` / `previous_space`) and
 `ctrl+1..9` (`select_space:N`). They are in `LINUX_DEFAULTS` until the other frontends
 show spaces, and they take their keys from the programs only where the frontend shows
-spaces (`lookup_key`). `increase_font_size` has `cmd+plus` / `ctrl+plus`
+spaces (`lookup_key`), and not in the hotkey window (`key`). `increase_font_size` has `cmd+plus` / `ctrl+plus`
 first (the `+` key, which needs no Shift on Nordic and German layouts), then `=` and
 `shift+=` for US layouts. The full tables are `MAC_DEFAULTS`,
 `PC_DEFAULTS` and `LINUX_DEFAULTS` (Linux uses it before `PC_DEFAULTS`) in

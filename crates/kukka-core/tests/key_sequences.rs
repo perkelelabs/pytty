@@ -62,6 +62,31 @@ impl Harness {
         Self::with("read x", "set /p x=")
     }
 
+    /// `alt+s` is the shortcut of `new_space` and `alt+t` that of `new_tab`. Panes read a
+    /// line.
+    #[cfg(unix)]
+    fn with_a_space_shortcut() -> Self {
+        let mut config = Config::default();
+        config.terminal.command = script("read x", "")
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        for (shortcut, action) in [("alt+s", "new_space"), ("alt+t", "new_tab")] {
+            config
+                .keybindings
+                .insert(shortcut.to_owned(), action.to_owned());
+        }
+        let (wake, woken) = mpsc::channel();
+        let (ws, problems) = Workspace::new(
+            config,
+            Arc::new(move |_: Notify| {
+                let _ = wake.send(());
+            }),
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        Self { ws, woken }
+    }
+
     fn window(&mut self) -> (WindowId, PaneId) {
         let window = self.ws.open_window(None).unwrap();
         let pane = self.ws.focused_pane(window).unwrap();
@@ -149,25 +174,7 @@ fn repeat(event: KeyEvent) -> KeyEvent {
 #[cfg(unix)]
 #[test]
 fn a_shortcut_of_a_space_action_goes_to_the_program_without_spaces() {
-    let mut config = Config::default();
-    config.terminal.command = script("read x", "")
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    for (shortcut, action) in [("alt+s", "new_space"), ("alt+t", "new_tab")] {
-        config
-            .keybindings
-            .insert(shortcut.to_owned(), action.to_owned());
-    }
-    let (wake, woken) = mpsc::channel();
-    let (ws, problems) = Workspace::new(
-        config,
-        Arc::new(move |_: Notify| {
-            let _ = wake.send(());
-        }),
-    );
-    assert!(problems.is_empty(), "{problems:?}");
-    let mut h = Harness { ws, woken };
+    let mut h = Harness::with_a_space_shortcut();
     let (window, pane) = h.window();
     let alt_s = KeyEvent::text(KeyCode::KeyS, Mods::ALT, "s");
     let release = KeyEvent {
@@ -214,6 +221,44 @@ fn a_shortcut_of_a_space_action_goes_to_the_program_without_spaces() {
     assert!(h.event(pane, release), "the release goes with its press");
     assert_eq!(h.ws.spaces(window).unwrap().spaces.len(), 2);
     assert!(!h.screen(pane).contains("^[s^[s"));
+}
+
+/// The hotkey window has one space also where the frontend shows spaces: no space action
+/// can run there, so the program gets the keys.
+#[cfg(unix)]
+#[test]
+fn a_shortcut_of_a_space_action_goes_to_the_program_in_the_hotkey_window() {
+    let mut h = Harness::with_a_space_shortcut();
+    h.ws.set_shows_spaces(true);
+    let window = h.ws.open_hotkey_window().unwrap();
+    let pane = h.ws.focused_pane(window).unwrap();
+    let alt_s = KeyEvent::text(KeyCode::KeyS, Mods::ALT, "s");
+    let with_action = |action| KeyEvent {
+        action,
+        ..alt_s.clone()
+    };
+
+    assert!(h.event(pane, alt_s.clone()));
+    h.wait_for(pane, "^[s");
+    assert!(
+        !h.ws.key_held(pane, &with_action(KeyAction::Repeat)),
+        "a repeat is for the program too"
+    );
+    assert!(h.event(pane, with_action(KeyAction::Repeat)));
+    h.wait_for(pane, "^[s^[s");
+    h.event(pane, with_action(KeyAction::Release));
+    assert_eq!(h.ws.spaces(window).unwrap().spaces.len(), 1);
+    let info = h.ws.action_info(Action::NewSpace, pane);
+    assert_eq!(info.unavailable, Some(Unavailable::HotkeyWindow));
+
+    // A shortcut of another action works there, and the space shortcut works in a
+    // normal window.
+    let tabs = h.tabs(window);
+    assert!(h.press(pane, KeyCode::KeyT, Mods::ALT, "t"));
+    assert_eq!(h.tabs(window), tabs + 1);
+    let (normal, pane) = h.window();
+    assert!(h.event(pane, alt_s));
+    assert_eq!(h.ws.spaces(normal).unwrap().spaces.len(), 2);
 }
 
 #[test]
