@@ -1,7 +1,7 @@
 # Key sequences and the prefix key (ADR 0029). Run with COMPOSITOR=x11: xdotool sends real
 # X key events, so the keys go through the input method path of the terminal. Checks print
 # "key-sequences-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[keys]\nprefix = "ctrl+b"\n\n[keybindings]\n"prefix+c" = "new_tab"\n"prefix+b" = "send_prefix"\n"prefix+x" = "close_pane"\n"prefix+r" = "rename_space"\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/kukka && printf '[keys]\nprefix = "ctrl+b"\n\n[keybindings]\n"prefix+c" = "new_tab"\n"prefix+b" = "send_prefix"\n"prefix+x" = "close_pane"\n"prefix+r" = "rename_space"\n"prefix+o" = "preferences"\n' > ~/.config/kukka/config.toml
 do reload_config
 type PS1='$ '; clear\n
 exec xdotool key ctrl+b
@@ -37,6 +37,14 @@ dialog-response rename
 exec sleep 0.3
 sidebar held-rename 1 ~|[2 ~]
 do close_space
+# A held second key that opens the settings window: its repeats do not start the search
+# of that window.
+exec xdotool key ctrl+b; xdotool keydown o; sleep 1.5; xdotool keyup o
+exec sleep 0.8
+prefs-search held-prefs closed
+shot held-prefs
+prefs-close
+exec sleep 0.5
 # Send Prefix Key: Ctrl+B reaches the program (cat -v shows ^B).
 type cat -v\n
 exec xdotool key ctrl+b b Return

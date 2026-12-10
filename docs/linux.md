@@ -950,9 +950,9 @@ the bell (the debug step `bells` counts the sounds), the two dialogs and the ind
   While a text field has the keyboard (`gtk::Editable`: the find field, a dialog), the
   window controller sends only a chord shortcut (`lookup_key`) to the core, so a key there
   does not start a sequence: the field would take the key that ends the wait (preset
-  `find-keys`). A capture key controller (`keep_held_key_from_fields`) on the window and on
-  each dialog with a text field (Rename Space, Rename Tab, the palette and Find in All
-  Panes) stops each press of `Workspace::held_key` outside a terminal, and gives its
+  `find-keys`). A capture key controller (`keep_held_key_from_fields`) on the window, on
+  the settings window (typing there starts its search) and on each dialog with a text
+  field (Rename Space, Rename Tab, the palette and Find in All Panes) stops each press of `Workspace::held_key` outside a terminal, and gives its
   release to `held_key_released`: GTK gives the repeats of a held key to the widget with
   the focus, so a held `prefix+r` (Rename Space) would type r in the name.
   On `PrefixPending` the window shows the first key ("Ctrl+F …", an `osd` label at the top right of

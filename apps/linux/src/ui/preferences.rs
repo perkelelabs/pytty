@@ -298,6 +298,9 @@ impl Prefs {
                 .width_request(360)
                 .height_request(294)
                 .build();
+            // Before the key capture of the search: a held second key of a sequence that
+            // opens the settings must not start a search with its repeats.
+            super::window::keep_held_key_from_fields(&window);
             let stack = adw::ViewStack::new();
             let schemes_page = SchemesPage::new(weak.clone());
             let profiles_page = ProfilesPage::new(weak.clone());
