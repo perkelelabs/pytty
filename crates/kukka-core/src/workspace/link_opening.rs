@@ -108,7 +108,9 @@ impl Workspace {
             OpenPlace::Window => self
                 .open_window_with(None, &spawn)
                 .map(|window| self.focused_pane(window)),
-            OpenPlace::Tab => self.open_tab(pane, &spawn, false),
+            OpenPlace::Tab => self
+                .open_tab(pane, None, &spawn, false)
+                .map(|opened| opened.map(|tab| tab.pane)),
         };
         match opened {
             Ok(opened) => {

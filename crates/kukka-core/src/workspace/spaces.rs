@@ -83,14 +83,14 @@ impl Workspace {
 
     /// The space of the tab that shows `pane`. For a pinned pane, it is the space on
     /// screen.
-    pub fn space_of(&self, pane: PaneId) -> Option<SpaceId> {
+    pub fn space_showing(&self, pane: PaneId) -> Option<SpaceId> {
         let layout = &self.window(self.window_of(pane)?)?.layout;
         let at = layout.place_showing(pane)?;
         Some(layout.spaces()[at.space].id())
     }
 
     /// The tab that shows `pane`, in any space. For a pinned pane, it is the tab on screen.
-    pub fn tab_of(&self, pane: PaneId) -> Option<TabId> {
+    pub fn tab_showing(&self, pane: PaneId) -> Option<TabId> {
         let layout = &self.window(self.window_of(pane)?)?.layout;
         Some(layout.tab(layout.place_showing(pane)?)?.id())
     }
@@ -114,15 +114,29 @@ impl Workspace {
         space: Option<SpaceId>,
         spawn: &SpawnOptions,
     ) -> Result<Option<OpenedTab>> {
-        let named = space.is_some();
-        let space = space.or_else(|| self.space_of(pane));
+        self.end_key_sequence();
+        if space.is_none() && self.perform_tmux(crate::Action::NewTab, pane) {
+            return Ok(None);
+        }
+        self.open_tab(pane, space, spawn, false)
+    }
+
+    /// A tab of kukka (also from a pane of tmux) at the end of `space`, or at its start
+    /// with `at_start`, in the directory of `pane` when `spawn` has none. Without `space`
+    /// it is the space of `pane`, and for a pinned pane the space on screen. The tab
+    /// becomes the active tab of its space, and a space that does not show stays so.
+    /// `None` when `pane` or `space` is gone.
+    pub(super) fn open_tab(
+        &mut self,
+        pane: PaneId,
+        space: Option<SpaceId>,
+        spawn: &SpawnOptions,
+        at_start: bool,
+    ) -> Result<Option<OpenedTab>> {
+        let space = space.or_else(|| self.space_showing(pane));
         let Some((space, window)) = space.and_then(|s| Some((s, self.window_of_space(s)?))) else {
             return Ok(None);
         };
-        self.end_key_sequence();
-        if !named && self.perform_tmux(crate::Action::NewTab, pane) {
-            return Ok(None);
-        }
         let Some((tab, pane)) = self.spawn_tab(window, pane, spawn)? else {
             return Ok(None);
         };
@@ -133,7 +147,8 @@ impl Workspace {
         };
         self.change_layout(window, |layout| {
             let space = layout.space_index(space).expect("the space of the window");
-            let tab_index = layout.spaces()[space].tabs().len();
+            let end = layout.spaces()[space].tabs().len();
+            let tab_index = if at_start { 0 } else { end };
             let at = TabPlace {
                 space,
                 tab: tab_index,
@@ -487,8 +502,8 @@ mod tests {
         assert_eq!(all.spaces[2].tabs[0].id, opened.tab);
         assert_eq!(panes(&all.spaces[2].tabs), [[opened.pane]]);
         assert_eq!(directory(&ws, opened.pane), Some("/".into()));
-        assert_eq!(ws.space_of(opened.pane), Some(opened.space));
-        assert_eq!(ws.tab_of(opened.pane), Some(opened.tab));
+        assert_eq!(ws.space_showing(opened.pane), Some(opened.space));
+        assert_eq!(ws.tab_showing(opened.pane), Some(opened.tab));
         assert_eq!(ws.window_of_space(opened.space), Some(window));
         assert_eq!(ws.space_pane(opened.space), Some(opened.pane));
     }
@@ -1234,7 +1249,7 @@ done
             command: Some(vec!["/bin/sh".into(), "-c".into(), "read x".into()]),
             ..SpawnOptions::default()
         };
-        let own = ws.space_of(tmux_pane).unwrap();
+        let own = ws.space_showing(tmux_pane).unwrap();
         let opened = ws.new_tab(tmux_pane, Some(own), &spawn).unwrap();
         let opened = opened.expect("a tab of kukka");
         assert_eq!(opened.space, own);

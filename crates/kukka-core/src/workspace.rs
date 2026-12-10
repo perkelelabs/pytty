@@ -1327,32 +1327,6 @@ impl Workspace {
         Ok(window)
     }
 
-    /// A new tab in the window and the space of `pane`, in the directory of `pane` when
-    /// `spawn` has none. A space that does not show stays so (a script opened the tab).
-    /// Also in a window of tmux's it is a tab of kukka. `None` when `pane` is gone.
-    fn open_tab(
-        &mut self,
-        pane: PaneId,
-        spawn: &SpawnOptions,
-        at_start: bool,
-    ) -> Result<Option<PaneId>> {
-        let Some(window) = self.window_of(pane) else {
-            return Ok(None);
-        };
-        let Some((tab, opened)) = self.spawn_tab(window, pane, spawn)? else {
-            return Ok(None);
-        };
-        self.change_layout(window, |layout| {
-            // The pinned pane is in no space: its new tab goes to the space on screen.
-            let space = layout.space_of(pane).unwrap_or(layout.active_space_index());
-            let end = layout.spaces()[space].tabs().len();
-            let index = if at_start { 0 } else { end };
-            layout.insert_tab(TabPlace { space, tab: index }, tab);
-            true
-        });
-        Ok(Some(opened))
-    }
-
     /// The tab that `new_tab` makes for `window`, with its first pane: one pane, or the two
     /// panes of `window.new_tab_split`, in the directory of `pane` when `spawn` has none.
     /// The tab is in no layout yet. `None` when `pane` is gone.
@@ -3007,7 +2981,7 @@ impl Workspace {
             }
             Action::NewTab | Action::NewTabAtStart => {
                 let at_start = action == Action::NewTabAtStart;
-                return Ok(self.open_tab(target, spawn, at_start)?.is_some());
+                return Ok(self.open_tab(target, None, spawn, at_start)?.is_some());
             }
             Action::Split(dir) => {
                 if !self

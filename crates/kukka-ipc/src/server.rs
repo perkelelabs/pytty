@@ -249,9 +249,9 @@ fn execute(
             // tmux makes the tab of its pane later: the answer is the tab on screen.
             let window = ws.window_of(target);
             let pane = window.and_then(|w| ws.focused_pane(w));
-            let tab = pane.and_then(|pane| ws.tab_of(pane));
+            let tab = pane.and_then(|pane| ws.tab_showing(pane));
             Ok(json!({
-                "space": pane.and_then(|pane| ws.space_of(pane)).map(SpaceId::get),
+                "space": pane.and_then(|pane| ws.space_showing(pane)).map(SpaceId::get),
                 "tab": tab.map(kukka_core::TabId::get),
                 "pane": pane.map(PaneId::get),
             }))
@@ -272,7 +272,7 @@ fn execute(
             shows_spaces(ws)?;
             let space = match space {
                 Some(space) => SpaceId::from_raw(space),
-                None => ws.space_of(target(ws, pane)?).ok_or("no such pane")?,
+                None => ws.space_showing(target(ws, pane)?).ok_or("no such pane")?,
             };
             if ws.window_of_space(space).is_none() {
                 return Err(format!("no space {}", space.get()));
@@ -326,7 +326,7 @@ fn execute(
         }
         Command::SetTitle { pane, title } => {
             let target = target(ws, pane)?;
-            let tab = ws.tab_of(target).ok_or("no such pane")?;
+            let tab = ws.tab_showing(target).ok_or("no such pane")?;
             ws.set_tab_title(tab, title);
             Ok(Value::Null)
         }
