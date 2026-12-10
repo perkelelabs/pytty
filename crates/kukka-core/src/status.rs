@@ -145,11 +145,15 @@ impl StatusTracker {
         self.iterm != before
     }
 
-    /// A new prompt or the program's exit ends what was working or blocked.
+    /// A new prompt or the program's exit ends what was working, blocked or idle.
     pub(crate) fn program_ended(&mut self) -> bool {
         let before = self.records.len();
-        self.records
-            .retain(|(_, r)| !matches!(r.state, ProgramState::Working | ProgramState::Blocked));
+        self.records.retain(|(_, r)| {
+            !matches!(
+                r.state,
+                ProgramState::Working | ProgramState::Blocked | ProgramState::Idle
+            )
+        });
         self.records.len() != before
     }
 
@@ -260,6 +264,17 @@ mod tests {
             .collect();
         assert_eq!(left, [ProgramState::Done]);
         assert!(status.seen());
+        assert!(status.snapshot().records.is_empty());
+    }
+
+    /// A program that waited for work and ended leaves no `idle` record: else its pane
+    /// stays in the agents list after the program ends.
+    #[test]
+    fn a_new_prompt_ends_an_idle_record() {
+        let mut status = StatusTracker::default();
+        assert!(status.apply(&report(None, ProgramState::Idle, Some("claude"))));
+        let prompt = VtEvent::Semantic(SemanticMark::PromptStart { aid: None });
+        assert!(status.apply(&prompt));
         assert!(status.snapshot().records.is_empty());
     }
 

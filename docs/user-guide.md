@@ -584,9 +584,9 @@ A pane is an agent pane when one of these is true:
   programs** in the settings window (in the group Agents, on the page Other on Linux), or
   `agent_programs` in `[sidebar]`.
 - A program in it reports its state (OSC 7501) or a status (OSC 21337), while the report
-  stays: a report of work or of a question ends at the next prompt, a report of a result
-  when you type in the pane. A report of `idle` and an OSC 21337 status stay until the
-  program removes them.
+  stays: a report of work, of a question or of `idle` ends at the next prompt, a report of
+  a result when you type in the pane. An OSC 21337 status stays until the program removes
+  it.
 
 Progress alone (OSC 9;4, for example of a build tool) does not make an agent pane. kukka
 does not read the screen of a pane.

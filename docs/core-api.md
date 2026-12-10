@@ -717,9 +717,9 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   an optional `.exe`); a program in it has an OSC 7501 record; a program in it has an
   OSC 21337 status (a label or an indicator). OSC 9;4 progress alone does not make an
   agent pane. A record lives as long as the protocol says (see
-  [Shell integration and program status](#shell-integration-and-program-status)): `working` and `blocked` end at the next prompt,
-  `done` and `error` when the user types, `idle` only when the program clears it. An
-  OSC 21337 status stays until the program clears it.
+  [Shell integration and program status](#shell-integration-and-program-status)): `working`, `blocked` and `idle` end at the next
+  prompt, `done` and `error` when the user types. An OSC 21337 status stays until the
+  program clears it, as in iTerm2.
 - `AgentPaneState` is `Blocked`, `Error`, `Done`, `Working` (the groups of the activity
   list, so OSC 9;4 progress counts), `Idle` (an OSC 7501 `idle` record and nothing more
   urgent) or `Unknown` (no OSC 7501 record and no progress: a pane of a program of the
@@ -1074,8 +1074,9 @@ Programs report their own state, the "which pane waits for me" of agent workflow
   `working`, `done`, `blocked` with a `kind`: `permission`, `question`, `auth`, `error`),
   `progress`, `app`, `title`, `msg`, and `id` paths for several records. Reports are
   validated as the specification says (limits, base64, no control characters) and feature
-  detection (`OSC 7501 ; ?`) is answered. `working` and `blocked` end at the next prompt or
-  when the program exits; `done` and `error` stay until the user types in the pane.
+  detection (`OSC 7501 ; ?`) is answered. `working`, `blocked` and `idle` end at the next
+  prompt or when the program exits; `done` and `error` stay until the user types in the
+  pane.
 - OSC 21337, iTerm2's session status: `status` (a label), `indicator` (dot colour),
   `status-color`, `detail`.
 - OSC 9;4 progress, also as `Event::Progress`.
