@@ -539,7 +539,15 @@ fn a_held_second_key_without_a_sequence_reaches_no_program() {
     assert!(h.ws.key_is_bound(&repeat(q.clone())));
     assert!(h.event(pane, repeat(q.clone())));
     assert!(h.event(pane, repeat(q.clone())));
-    assert!(h.event(pane, release(q)));
+    assert_eq!(h.ws.held_key(), Some(KeyCode::KeyQ));
+    assert!(h.event(pane, release(q.clone())));
+    assert_eq!(h.ws.held_key(), None);
+    // The release in a text field of the frontend ends the hold too.
+    h.prefix(pane);
+    assert!(h.event(pane, q.clone()));
+    h.ws.held_key_released(KeyCode::KeyQ);
+    assert_eq!(h.ws.held_key(), None);
+    assert!(!h.ws.key_is_bound(&repeat(q)));
     assert!(h.type_text(pane, "Z"));
     h.wait_for(pane, "Z");
     assert!(!h.screen(pane).contains('q'), "{}", h.screen(pane));

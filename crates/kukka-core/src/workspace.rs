@@ -2330,6 +2330,27 @@ impl Workspace {
         !self.navigating_in(pane)
     }
 
+    /// The key that the core holds until its release: the second key of the last key
+    /// sequence, or the key that ended navigation mode. Its repeats go to no program. When
+    /// its action opened a text field (Rename Space), the frontend keeps the repeats from
+    /// the field and tells the release with [`Workspace::held_key_released`].
+    pub fn held_key(&self) -> Option<KeyCode> {
+        let sequence = self.held_sequence.map(|held| held.code);
+        sequence.or(self.navigation_end_key)
+    }
+
+    /// The release of `code` came to a widget of the frontend that is not a terminal: the
+    /// hold of [`Workspace::held_key`] ends.
+    pub fn held_key_released(&mut self, code: KeyCode) {
+        if self.held_sequence.is_some_and(|held| held.code == code) {
+            self.held_sequence = None;
+        }
+        if self.navigation_end_key == Some(code) {
+            self.navigation_end_key = None;
+        }
+        self.consumed_keys.remove(&code);
+    }
+
     /// Whether a key press goes to the core before an input method: it has a shortcut, it
     /// starts a key sequence, a key sequence waits for it, or it repeats the held second key
     /// of a sequence (also as a press in the pane that the action focused). Also each key

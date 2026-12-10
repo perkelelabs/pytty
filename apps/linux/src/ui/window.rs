@@ -1381,6 +1381,7 @@ impl KukkaWindow {
             }
         ));
         self.add_controller(keys);
+        keep_held_key_from_fields(self);
         self.watch_alt_taps(self);
         self.handle_f10();
 
@@ -2542,6 +2543,7 @@ impl KukkaWindow {
             entry.set_text(title);
         }
         dialog.set_extra_child(Some(&entry));
+        keep_held_key_from_fields(&dialog);
         dialog.connect_response(
             None,
             glib::clone!(
@@ -2596,6 +2598,7 @@ impl KukkaWindow {
             entry.set_text(custom);
         }
         dialog.set_extra_child(Some(&entry));
+        keep_held_key_from_fields(&dialog);
         dialog.connect_response(
             None,
             glib::clone!(
@@ -3001,6 +3004,36 @@ fn idle_pump() {
             app.pump();
         }
     });
+}
+
+/// Keeps the key that the core holds (`Workspace::held_key`) from the widgets of `widget`
+/// that are no terminal: GTK gives the repeats of a held key to the widget with the focus,
+/// so a held second key of a sequence that opens a text field (Rename Space, the palette)
+/// would type its letter there. The release of the key ends the hold in the core. On the
+/// window, and on each dialog with a text field: a dialog can get its keys apart from the
+/// window.
+pub fn keep_held_key_from_fields(widget: &impl IsA<gtk::Widget>) {
+    fn held(ctl: &gtk::EventControllerKey) -> Option<kukka_core::KeyCode> {
+        let event = ctl.current_event()?.downcast::<gdk::KeyEvent>().ok()?;
+        let focus = ctl.widget()?.root()?.focus();
+        if focus.is_some_and(|f| f.ancestor(TerminalWidget::static_type()).is_some()) {
+            return None;
+        }
+        let code = keys::key_event(&event, KeyAction::Press).code;
+        (with_ws(|ws| ws.held_key()) == Some(code)).then_some(code)
+    }
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(|ctl, _, _, _| match held(ctl) {
+        Some(_) => glib::Propagation::Stop,
+        None => glib::Propagation::Proceed,
+    });
+    keys.connect_key_released(|ctl, _, _, _| {
+        if let Some(code) = held(ctl) {
+            with_ws(|ws| ws.held_key_released(code));
+        }
+    });
+    widget.add_controller(keys);
 }
 
 #[cfg(test)]
