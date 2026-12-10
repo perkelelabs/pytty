@@ -570,12 +570,17 @@ Scripts get the same list with `kukka activity` (see [scripting.md](scripting.md
 
 ## Agents
 
-kukka keeps a list of the panes where a coding agent runs, the agent panes. **Next Agent**
+kukka keeps a list of the panes where an agent program runs, the agent panes. **Next Agent**
 (Alt+Shift+Down on Linux and Windows) and **Previous Agent** (Alt+Shift+Up) go to the next
 or previous agent pane, also in another window. They are in the command palette, in the
 Window menu on macOS and in the Window menu of the menu bar on Linux. macOS has no default
 shortcut for them: give them one in the keyboard shortcut settings, or bind `next_agent`
 and `previous_agent` in `[keybindings]`.
+
+On Linux and Windows, programs in the terminal do not get Alt+Shift+Down and Alt+Shift+Up,
+also when no agent pane is open. To give the keys back to the programs, remove the two
+shortcuts in the keyboard shortcut settings, or add `"alt+shift+down" = "unbind"` and
+`"alt+shift+up" = "unbind"` to `[keybindings]`.
 
 A pane is an agent pane when one of these is true:
 
@@ -605,12 +610,12 @@ The name of the program has limits:
 - On Windows the name is the program that the shell started. A program that the shell
   starts through a `.cmd` file has the name `cmd.exe`.
 - A program in ssh, tmux, herdr or another wrapper has the name of that program. A tmux
-  pane of `tmux -CC` has no program on this machine. Such an agent is an agent pane only
+  pane of `tmux -CC` has no program on this machine. Such a pane is an agent pane only
   when it reports its state.
 - kukka usually finds a new program at once in a shell with shell integration, else in at
   most two seconds.
 
-An agent that reports no state by itself can report it with a hook. kukka does not
+An agent program that reports no state by itself can report it with a hook. kukka does not
 install hooks: add them yourself. This example for Claude Code is not tested with Claude
 Code yet. A hook of Claude Code has no controlling terminal, so it cannot write to
 `/dev/tty`, and the `terminalSequence` output of a hook does not accept OSC 7501. So this
@@ -619,7 +624,7 @@ it as `~/.claude/kukka-status` and make it executable (`chmod +x`):
 
 ```sh
 #!/bin/sh
-# Send an OSC 7501 report to the terminal of the agent, for example
+# Send an OSC 7501 report to the terminal of the agent program, for example
 # `kukka-status state=working`. A hook has no controlling terminal, so the
 # script writes to the terminal of the first parent process that has one.
 pid=$PPID
@@ -661,7 +666,7 @@ shell command at an event: change `app` to the name that the list must show. The
 also has `idle` and `error`, a `title` and a `msg` (both base64), and `kind=question` for a
 question; see [core-api.md](core-api.md#shell-integration-and-program-status).
 
-Scripts get the agent of each pane and its state with `kukka list --json` (see
+Scripts get the agent program of each agent pane and its state with `kukka list --json` (see
 [scripting.md](scripting.md)).
 
 ## Hotkey window

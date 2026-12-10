@@ -97,7 +97,7 @@ impl AgentPaneState {
 /// What makes a pane an agent pane, and what the list shows about it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentPane {
-    /// The name of the agent: the name of `agent_programs` that the foreground program
+    /// The name of the agent program: the name of `agent_programs` that the foreground program
     /// has, else the `app` of an OSC 7501 record, else the foreground program, else the
     /// title of the pane.
     pub name: String,
@@ -388,7 +388,8 @@ fn post(shared: &Shared, read: Vec<(PaneId, Option<String>)>) -> bool {
 }
 
 /// The name of the foreground program of `session`. On Windows the direct child of the
-/// shell: the end of the chain can be a tool or a server that the agent started.
+/// shell: the end of the chain can be a tool or a server that the agent program
+/// started.
 fn foreground_program(pane: PaneId, session: &Session) -> Option<String> {
     let start = Instant::now();
     let process = session.foreground_command_process();
@@ -485,7 +486,7 @@ impl Workspace {
         self.agent_panes.revision
     }
 
-    /// The agent of `pane`, `None` when it is not an agent pane. It never asks the PTY: the
+    /// What makes `pane` an agent pane, `None` when it is not an agent pane. It never asks the PTY: the
     /// foreground program is the name the worker thread read last.
     pub fn agent_pane(&self, pane: PaneId) -> Option<AgentPane> {
         let status = self.session(pane)?.status();

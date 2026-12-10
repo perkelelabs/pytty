@@ -107,8 +107,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   Agent panes: the panes of agent programs (`claude`, `codex`, `agy`, `pi`, `opencode` and
   the names in `[sidebar] agent_programs`) and the panes whose program reports a state
   (OSC 7501, OSC 21337). Next Agent and Previous Agent (Alt+Shift+Down and Alt+Shift+Up on
-  Linux and Windows) go through them in all windows; `kukka list --json` gives the agent of
-  each pane. kukka does not read the screen (ADR 0031).
+  Linux and Windows) go through them in all windows; `kukka list --json` gives the agent
+  program of each agent pane. kukka does not read the screen (ADR 0031).
 - Scripting via a small CLI + local IPC (no Python runtime download)
 
 ## P2: nice to have

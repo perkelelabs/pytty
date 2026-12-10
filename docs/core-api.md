@@ -700,9 +700,9 @@ events, and read the rows again when it is different.
 
 ## Agents list
 
-The agents list shows the agent panes of all windows, or of one window: the panes of coding
-agents and of the programs that report their state (ADR 0031). Next Agent and Previous
-Agent go through it, and `kukka list --json` gives the agent of each pane.
+The agents list shows the agent panes of all windows, or of one window: the panes of agent
+programs and of the programs that report their state (ADR 0031). Next Agent and Previous
+Agent go through it, and `kukka list --json` gives the agent program of each agent pane.
 
 ```rust
 ws.agent_panes(window) -> Vec<AgentPaneRow { pane, window, space, tab, heading, agent }>
@@ -749,7 +749,7 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   or a status of the pane, and every 2 s for a pane with no shell integration or with a
   running command. Windows reads the direct child of the shell
   (`foreground_command_process`), not the end of the chain, which can be a tool that the
-  agent started. The worker posts a `Notify::Workspace` when a name changes. Each read is
+  agent program started. The worker posts a `Notify::Workspace` when a name changes. Each read is
   counted as `pty.foreground_process` in `diagnostics()`. An empty `agent_programs` stops
   the reads.
 - Read the list again when `agent_panes_revision()` is different after `poll_events` and
