@@ -3,8 +3,8 @@
 # and a tab that the user drops on a space row (the `create-window` hook of libadwaita). A
 # drop that does not move the tab puts it back and opens no window, and only a row that
 # takes the drop highlights. Tabs of a second window drop on the rows of the first. The
-# second launch (spaces-order.steps2) checks that the order comes back. Run with COMPOSITOR=x11: the
-# drags and the right click are X pointer events (xdotool). Checks print
+# second launch (spaces-order.steps2) checks that the order comes back. Run with
+# COMPOSITOR=x11: the drags and the right click are X pointer events (xdotool). Checks print
 # "spaces-order<-relaunch n>-check <name>: ok|FAIL".
 type PS1='$ '; clear\n
 exec mkdir -p ~/alpha ~/beta ~/gamma

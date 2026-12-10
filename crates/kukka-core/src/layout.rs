@@ -1721,13 +1721,6 @@ impl WindowLayout {
         true
     }
 
-    /// Move the active space by `delta` places, clamped to the ends.
-    pub fn move_space(&mut self, delta: isize) {
-        let last = self.spaces.len() - 1;
-        let target = self.active_space.saturating_add_signed(delta).min(last);
-        self.place_space(self.active_space, target);
-    }
-
     /// Move tab `from` to the end of space `space` and make it the active tab there. The
     /// window shows the same space as before. A space left without tabs closes, and when
     /// that was the space on screen, the window shows the space of the tab.
@@ -3493,14 +3486,12 @@ mod tests {
         let d = PaneId::new();
         layout.insert_space(usize::MAX, Space::new(Tab::new(d)));
         // The space on screen is the first one.
-        layout.move_space(1);
+        assert!(layout.place_space(0, 1));
         assert_eq!(space_tabs(&layout), [vec![c], vec![a, b], vec![d]]);
         assert_eq!(layout.active_space_index(), 1);
-        layout.move_space(5);
+        assert!(layout.place_space(1, 5), "clamped to the end");
         assert_eq!(space_tabs(&layout), [vec![c], vec![d], vec![a, b]]);
-        layout.move_space(-1);
-        layout.move_space(-1);
-        layout.move_space(-1);
+        assert!(layout.place_space(2, 0));
         assert_eq!(space_tabs(&layout), [vec![a, b], vec![c], vec![d]]);
         assert_eq!(layout.focused(), b);
         // A space that is not on screen moves, and the screen stays.

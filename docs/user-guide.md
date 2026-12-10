@@ -927,8 +927,9 @@ The actions do this:
   space has one new tab, which starts in the directory of the pane that had the focus.
 - **Next Space**, **Previous Space** and **Select Space 1** through **Select Space 9**
   show another space of the window.
-- **Move Space Up** and **Move Space Down** change the order of the spaces. They are not
-  available for the first space and for the last space.
+- **Move Space Up** and **Move Space Down** change the order of the spaces. Move Space Up
+  is not available for the first space, and Move Space Down is not available for the last
+  space.
 - **Rename Space** asks for a name. An empty name follows the directory again.
 - **Move Tab to Space 1** through **Move Tab to Space 9** move the tab to another space
   of the window. The window keeps the space that it shows. A tab of tmux does not move.

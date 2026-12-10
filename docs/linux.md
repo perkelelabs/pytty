@@ -771,11 +771,12 @@ and no sidebar.
   rows cannot get the keyboard focus, so the keyboard and a screen reader do not open this
   menu: they use Move Space Up and Move Space Down of the Window menu of the menu bar (Alt
   then the arrows), the command palette or a shortcut. These move the space on screen, and
-  the core dims them at the ends of the list in the same way. Close Space runs `close_space` for the focused pane of that space
-  (`space_pane`), so the core asks before it closes running programs. Rename Space and
-  the `AppUi::RenameSpace` of the `rename_space` action open an `AdwAlertDialog` with a
-  text field; an empty name follows the directory again. One `GtkPopoverMenu`, parented
-  to the sidebar, gets the menu of the row at each right click.
+  the core dims them at the ends of the list in the same way. Close Space runs
+  `close_space` for the focused pane of that space (`space_pane`), so the core asks before
+  it closes running programs. Rename Space and the `AppUi::RenameSpace` of the
+  `rename_space` action open an `AdwAlertDialog` with a text field; an empty name follows
+  the directory again. One `GtkPopoverMenu`, parented to the sidebar, gets the menu of the
+  row at each right click.
 - **Status of a space**: `Workspace::space_state`, the most urgent state of the panes of
   all its tabs, the same rule as the `status` of a space in `kukka list --json`. The pinned
   pane is in no tab, so its status shows in no row. `pane_status::state_icon` gives the
