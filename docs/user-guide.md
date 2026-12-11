@@ -624,9 +624,9 @@ does not read the screen of a pane.
 
 On Linux and macOS the agents list is in the sidebar, below the spaces, so it shows when
 the sidebar shows: with two or more spaces, or after Show Sidebar. With no agent pane it
-shows "No agents". Each row has the state of the pane (on Linux a symbol, on macOS an
-icon), the place of the pane (the space, the number and the title of its tab,
-and the window when two or more windows are open, not counting the hotkey window), and
+shows "No agents" (on Linux "no agents"). Each row has the state of the pane (on Linux a
+symbol, on macOS an icon), the place of the pane (the space, the number and the title of
+its tab, and the window when two or more windows are open, not counting the hotkey window), and
 below it the name of the agent program. In the Grouped order, a heading row with the name
 of the space (and of the window) comes before the rows of each space, and the rows below
 it show only the number and the title of the tab. The heading of the hotkey window is
