@@ -927,8 +927,8 @@ variable elsewhere, and `smoke.sh` refuses it there, also with `KUKKA_ALLOW_HOST
 turns down the activation of an app started in the background (`NSApp.activate()` and
 `NSWorkspace.openApplication` on itself did nothing), so `smoke.sh` runs `open -a` on the
 bundle once Launch Services lists the app's pid (`lsappinfo find pid=`; earlier, `open`
-would start a second app), again while it fails (error -600 right after the check-in), and
-the script waits with `until:key:<window class>`. Its keys
+would start a second app), again while it fails (error -600 right after the check-in; it shows
+only the error of the last try), and the script waits with `until:key:<window class>`. Its keys
 go through `NSApp.sendEvent` to the key window (`apptype:`, `appkey:`), as the window server
 delivers them; `ui-ax click` clicks through the window server; `focus:` writes who has the
 keyboard. `smoke.sh` does not compare the frontmost app after a keyboard run.
@@ -1168,17 +1168,20 @@ change that makes a new tab window key (one tab, then three tabs with the last o
 ends neither a key sequence that waits after it nor the mode, nor a wait in the mode, and
 Esc shows the start space and pane again. `navigation-agents`: Tab and Shift+Tab go from
 the space on screen to the agent row (a link named `claude`) and back, VoiceOver gets the
-`accessible_label` of the agent row, and Enter on it goes to the pane of the agent.
-`navigation-resize`: a full-screen program (a
-Perl script that prints `stty size` at each SIGWINCH) gets one resize of the size of the
-grid at the start and one at the end, in a window with one space. `navigation-voiceover`:
-with VoiceOver on in the guest the mode works and posts its announcements (the log of the
-app). It changes the guest: it mutes the sound first (`set volume output muted true`; the
+`accessible_label` of the agent row, not again when the title of the agent changes, and Enter
+on it goes to the pane of the agent. `navigation-resize`: a full-screen program (a Perl script
+that prints `stty size` at each SIGWINCH) gets one resize of the size of the grid at the
+start and one at the end, in a window with one space (two resizes close together can come as
+one signal; nothing logs a resize of the PTY to count instead). `navigation-voiceover`: with
+VoiceOver on in the guest, `j`, `k` and a digit through the window server go to the mode, and
+it posts its announcements (the log of the app); the keys wait 3 s, because VoiceOver drops
+the keys of its first seconds. It changes the guest: it mutes the sound first (`set volume output muted true`; the
 VM plays on the speakers of the host, and the guest stays muted), sets
 `com.apple.VoiceOverTraining doNotShowSplashScreen` while VoiceOver runs, and at the end,
-also after a failure of the app, quits VoiceOver, sets `com.apple.universalaccess
-voiceOverOnOffKey` to false (else VoiceOver starts again at the next login) and removes the
-default again; `vm.sh` quits a VoiceOver that a run left on before each run. What VoiceOver
+also after a failure of the app and when `checks.sh` exits early (Ctrl-C, the time limit),
+quits VoiceOver, sets `com.apple.universalaccess voiceOverOnOffKey` to false (else VoiceOver
+starts again at the next login) and removes the default again; before each run `vm.sh` quits
+a VoiceOver that a run left on and does the same to the two defaults. What VoiceOver
 says is not checked: its AppleScript (`content of last phrase`) needs an Automation grant
 that the image does not have, and with the grant (tried on 2026-12-11) it gave no phrase
 (a time-out, or error -1728).

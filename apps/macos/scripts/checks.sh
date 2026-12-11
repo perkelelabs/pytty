@@ -2669,8 +2669,10 @@ fi
 
 tmp=$(mktemp -d)
 __current=
+__voiceover= # set while VoiceOver runs (checks-keys.sh)
 __on_exit() {
   local status=$?
+  [[ -z $__voiceover ]] || voiceover off
   # A failed check can leave a driver or a file watcher waiting for the app that is gone
   # (`until [[ -e $tmp/... ]]`): it would hold the VM's SSH session open until its time limit.
   local jobs

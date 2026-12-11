@@ -146,12 +146,15 @@ fi
 
 # Notification banners and windows restored at login (Terminal, System Settings), and system
 # dialogs (UserNotificationCenter, e.g. a screen-capture consent), must not sit over the test
-# windows; VoiceOver, which a check turns on, must not stay on after a run that did not end.
+# windows; VoiceOver, which a check turns on, must not stay on (or start at the next login)
+# after a run that did not end.
 ssh_vm "$gui osascript $(printf %q "$repo/apps/macos/scripts/vm-clear-notifications.applescript")" >/dev/null 2>&1 || true
 ssh_vm "$gui"' bash -c '"'"'defaults write com.apple.Terminal NSQuitAlwaysKeepsWindows -bool false
   defaults write NSGlobalDomain NSQuitAlwaysKeepsWindows -bool false
   for app in Terminal "System Settings" Photos; do osascript -e "tell application \"$app\" to if it is running then close every window"; done
   killall Terminal "System Settings" Photos UserNotificationCenter VoiceOver 2>/dev/null
+  defaults write com.apple.universalaccess voiceOverOnOffKey -bool false
+  defaults delete com.apple.VoiceOverTraining doNotShowSplashScreen 2>/dev/null
   pkill -x Kukka'"'" >/dev/null 2>&1 || true # a timed-out earlier run can leave its app behind
 # A fixed display mode, so runs are comparable (render cost scales with the pixels).
 display=$(ssh_vm "$gui $(printf %q "$display_tool") ${KUKKA_VM_DISPLAY:-1504x940}")

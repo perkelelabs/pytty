@@ -1008,8 +1008,8 @@ STEPS
 
 # Tab and Shift+Tab go between the spaces list and the agents list (a link named claude, from
 # checks-agents.sh): from the space on screen to the first agent row and back, and VoiceOver
-# gets the accessible label of the agent row from the core; Enter on it shows its space with
-# the focus in its pane.
+# gets the accessible label of the agent row from the core, and not again when the title of
+# the selected agent changes; Enter on it shows its space with the focus in its pane.
 check navigation navigation-agents
 check_navigation_agents() {
   keyboard_vm navigation-agents || return 0
@@ -1018,7 +1018,7 @@ check_navigation_agents() {
   KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
 until:prompt
 until:key:TerminalWindow
-apptype:cd $tmp/ag/alpha; clear; printf '\033]0;claude-a\007'; $tmp/ag/claude 600
+apptype:cd $tmp/ag/alpha; clear; printf '\033]0;claude-a\007'; (until [ -e $tmp/na-title ]; do sleep 0.1; done; printf '\033]0;claude-b\007') & $tmp/ag/claude 600
 appkey:enter
 core:new_space
 wait:0.5
@@ -1028,6 +1028,9 @@ appkey:ctrl+f
 appkey:w
 appkey:tab
 sidebar:$tmp/na-rows1.txt
+mark:$tmp/na-title
+wait:1
+sidebar:$tmp/na-rows5.txt
 appkey:tab
 sidebar:$tmp/na-rows2.txt
 appkey:shift+tab
@@ -1049,7 +1052,9 @@ STEPS
     || fail "navigation, agents: Tab and Shift+Tab did not go back to space 2: $(cat "$tmp/na-rows2.txt" "$tmp/na-rows4.txt")"
   grep -q '^agent | .* | selected | ' "$tmp/na-rows3.txt" || fail "navigation, agents: Shift+Tab did not select the agent row: $(cat "$tmp/na-rows3.txt")"
   [[ $(nv_announced "$log") == "S2 A 2 A 2 A " ]] || fail "navigation, agents: VoiceOver got '$(nv_announced "$log")': $(grep announces "$log")"
-  grep -qx "sidebar announces $(sed -n 's/^agent | [^|]* | [^|]* | [^|]* | selected | \([^|]*\) | .*/\1/p' "$tmp/na-rows1.txt")" "$log" \
+  grep -q '^agent | .*claude-b | claude | [^|]* | selected | ' "$tmp/na-rows5.txt" \
+    || fail "navigation, agents: the title of the selected agent did not change: $(cat "$tmp/na-rows5.txt")"
+  grep -qxF "sidebar announces $(sed -n 's/^agent | [^|]* | [^|]* | [^|]* | selected | \([^|]*\) | .*/\1/p' "$tmp/na-rows1.txt")" "$log" \
     || fail "navigation, agents: the announcement is not the label of the row: $(grep announces "$log")"
   block "$tmp/na-layout.txt" 1 | grep -q 'focus pane1 responder pane1' && grep -qx 'responder pane pane1' "$tmp/na-focus.txt" \
     || fail "navigation, agents: Enter did not go to the pane of claude: $(block "$tmp/na-layout.txt" 1) $(cat "$tmp/na-focus.txt")"
@@ -1057,7 +1062,9 @@ STEPS
 }
 
 # A full-screen program in a window with one space gets one resize to the right size when the
-# mode starts (the sidebar takes its width) and one when it ends.
+# mode starts (the sidebar takes its width) and one when it ends. The program counts SIGWINCH,
+# and two resizes close together can come as one signal: the check then misses a wrong size
+# before the right one. Neither the app nor the core logs a resize of the PTY to count instead.
 check navigation navigation-resize
 check_navigation_resize() {
   keyboard_vm navigation-resize || return 0
@@ -1096,10 +1103,13 @@ STEPS
 }
 # VoiceOver in the guest (keyboard runs are only in the VM): `on` mutes the sound (the VM plays
 # on the speakers of the host) and starts it with no welcome window; `off` quits it, keeps it from
-# starting again at the next login, and removes what `on` set. The guest stays muted.
+# starting again at the next login, and removes what `on` set. The guest stays muted. Between the
+# two, checks.sh calls `off` when it exits (`__on_exit`: a failure, Ctrl-C, the time limit of
+# vm.sh), and vm.sh clears the defaults before each run.
 voiceover() {
   local n=0
   if [[ $1 == on ]]; then
+    __voiceover=1
     osascript -e 'set volume output muted true'
     defaults write com.apple.VoiceOverTraining doNotShowSplashScreen -bool true
     /System/Library/CoreServices/VoiceOver.app/Contents/MacOS/VoiceOverStarter > /dev/null 2>&1
@@ -1109,12 +1119,16 @@ voiceover() {
     until ! pgrep -qx VoiceOver || ((++n > 50)); do sleep 0.2; done
     defaults write com.apple.universalaccess voiceOverOnOffKey -bool false
     defaults delete com.apple.VoiceOverTraining doNotShowSplashScreen 2> /dev/null || true
+    __voiceover=
   fi
 }
 
 # With VoiceOver on, the mode posts its announcements (the app's log; what VoiceOver then says is
 # not read: its AppleScript needs an Automation grant that the image does not have) and works as
-# without it. VoiceOver is off again after the run, also after a failure of the app.
+# without it: the keys go through the window server (ui-ax), so VoiceOver could take j, k and the
+# digits before the app. VoiceOver drops the keys of its first seconds (the keys of the mode and
+# text alike; seen in the VM), so the keys wait 3 s. VoiceOver is off again after the run, also
+# after a failure of the app.
 check navigation navigation-voiceover
 check_navigation_voiceover() {
   keyboard_vm navigation-voiceover || return 0
@@ -1123,29 +1137,43 @@ check_navigation_voiceover() {
   local status=0
   voiceover on
   pgrep -qx VoiceOver || { voiceover off; fail "voiceover: VoiceOver did not start"; }
+  (
+    keys() {
+      until [[ -e $tmp/nvo-ready$1 ]]; do sleep 0.1; done
+      "$ui_tool" keys "${@:2}" >> "$tmp/nvo-driver.txt" 2>&1
+      touch "$tmp/nvo-done$1"
+    }
+    keys 1 ctrl+f w j k
+    keys 2 2
+  ) &
+  local driver=$!
   KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || status=$?
 until:prompt
 until:key:TerminalWindow
 core:new_space
 until:prompt
 core:select_space:1
-wait:0.5
-appkey:ctrl+f
-appkey:w
-appkey:j
-appkey:k
+wait:3
+mark:$tmp/nvo-ready1
+waitfile:$tmp/nvo-done1
+wait:0.3
 sidebar:$tmp/nvo-rows.txt
-appkey:2
+mark:$tmp/nvo-ready2
+waitfile:$tmp/nvo-done2
 wait:0.3
 layout:$tmp/nv.txt
+focus:$tmp/nvo-focus.txt
+ax:$tmp/nvo-ax.txt
 notifications:$tmp/nvo-log.txt
 quit
 STEPS
+  kill "$driver" 2>/dev/null || true
   voiceover off
   ((status == 0)) || exit "$status"
   ! pgrep -qx VoiceOver || fail "voiceover: VoiceOver is still on"
+  [[ $(grep -c '^ok$' "$tmp/nvo-driver.txt") == 2 ]] || fail "voiceover: ui-ax did not type: $(cat "$tmp/nvo-driver.txt")"
   [[ $(nv_selected "$tmp/nvo-rows.txt") == 1 ]] && block "$tmp/nv.txt" 1 | grep -q 'core tabs \[2\]' \
-    || fail "voiceover: the mode did not move and go to space 2: $(cat "$tmp/nvo-rows.txt") $(block "$tmp/nv.txt" 1)"
+    || fail "voiceover: the mode did not move and go to space 2: $(cat "$tmp/nvo-rows.txt") $(block "$tmp/nv.txt" 1) $(cat "$tmp/nvo-driver.txt" "$tmp/nvo-focus.txt" "$tmp/nvo-ax.txt" "$tmp/nvo-log.txt")"
   [[ $(nv_announced "$tmp/nvo-log.txt") == "S1 2 1 " ]] \
     || fail "voiceover: the announcements were '$(nv_announced "$tmp/nvo-log.txt")': $(cat "$tmp/nvo-log.txt")"
   echo "checks: navigation mode with VoiceOver on ok"
