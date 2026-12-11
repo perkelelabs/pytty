@@ -1097,18 +1097,15 @@ fn drag_source(spaces: &Rc<RefCell<Vec<SpaceId>>>) -> gtk::DragSource {
 
 /// The drop target of the sidebar: a space row of this window goes to the place of the
 /// row under the pointer, and a tab moves to the space of that row. A tab that the user
-/// drops elsewhere on the sidebar goes back to its place, and opens no new window.
+/// drops elsewhere on the sidebar (also over a space row that is scrolled out) goes back to
+/// its place, and opens no new window.
 fn drop_target(spaces: &Rc<RefCell<Vec<SpaceId>>>, list: &gtk::ListBox) -> gtk::DropTarget {
     let target = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::MOVE);
     target.set_types(&[adw::TabPage::static_type(), SpaceDrag::static_type()]);
-    // The row of the spaces list under the point `x`, `y` of the sidebar.
-    let row_under = |target: &gtk::DropTarget, list: &gtk::ListBox, x: f64, y: f64| {
-        let widget = target.widget()?;
-        let point = gtk::graphene::Point::new(x as f32, y as f32);
-        let at = widget.compute_point(list, &point)?;
-        (at.x() >= 0.0 && at.x() <= list.width() as f32)
-            .then(|| list.row_at_y(at.y() as i32))
-            .flatten()
+    // The row of the spaces list under the point `x`, `y` of the lists.
+    let row_under = |target: &gtk::DropTarget, x: f64, y: f64| {
+        let lists = target.widget().and_downcast::<SidebarLists>()?;
+        lists.spaces_row_at(x, y)
     };
     // The value of a local drag is there during the motion, so the row can ask the core.
     target.set_preload(true);
@@ -1120,7 +1117,7 @@ fn drop_target(spaces: &Rc<RefCell<Vec<SpaceId>>>, list: &gtk::ListBox) -> gtk::
         #[upgrade_or]
         gdk::DragAction::empty(),
         move |target, x, y| {
-            let row = row_under(target, &list, x, y);
+            let row = row_under(target, x, y);
             let space = row.as_ref().and_then(|row| {
                 let index = usize::try_from(row.index()).ok()?;
                 spaces.borrow().get(index).copied()
@@ -1152,7 +1149,7 @@ fn drop_target(spaces: &Rc<RefCell<Vec<SpaceId>>>, list: &gtk::ListBox) -> gtk::
         false,
         move |target, value, x, y| {
             list.drag_unhighlight_row();
-            let row = row_under(target, &list, x, y)
+            let row = row_under(target, x, y)
                 .and_then(|row| usize::try_from(row.index()).ok())
                 .and_then(|i| Some((i, *spaces.borrow().get(i)?)));
             if let Ok(page) = value.get::<adw::TabPage>() {

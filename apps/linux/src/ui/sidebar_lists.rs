@@ -274,6 +274,23 @@ impl SidebarLists {
         share_of(height, y)
     }
 
+    /// The row of the spaces list at the point `x`, `y` of the lists: none where the
+    /// scrolled window of the spaces list does not show the list (over the other list, or
+    /// over a row that is scrolled out).
+    pub fn spaces_row_at(&self, x: f64, y: f64) -> Option<gtk::ListBoxRow> {
+        let top = self.imp().top();
+        let point = graphene::Point::new(x as f32, y as f32);
+        let in_view = self.compute_point(&top.scrolled, &point)?;
+        if !top
+            .scrolled
+            .contains(f64::from(in_view.x()), f64::from(in_view.y()))
+        {
+            return None;
+        }
+        let at = self.compute_point(&top.list, &point)?;
+        top.list.row_at_y(at.y() as i32)
+    }
+
     /// Scrolls the list of `row` so that `row` shows.
     pub fn scroll_to(&self, row: &gtk::ListBoxRow) {
         let imp = self.imp();

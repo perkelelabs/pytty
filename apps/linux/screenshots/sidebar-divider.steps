@@ -41,6 +41,11 @@ sidebar-divider dragged spaces 3/3 agents 6/6 divider=144 core=261
 sidebar-divider-drag -500
 sidebar-divider least-spaces spaces 2/3 agents 6/6 divider=65 core=118
 shot least-spaces
+# A tab dropped on the agents heading, over the space row that is scrolled out (3 gamma),
+# stays in its space, and no row highlights (sidebar-divider-drag-hidden-row.png).
+tab-click 2 1
+drag hidden-row tab 2 space 0
+views hidden-row 5|1|1 tabs, same as the core
 sidebar-divider-drag 1000
 sidebar-divider least-agents spaces 3/3 agents 2/6 divider=467 core=848
 shot least-agents
