@@ -222,10 +222,10 @@ check_hotkey_animation() {
   echo "checks: animation help ok (A12)"
 }
 # ADR 0001: the number fields of height and width write a percentage as a string when the
-# row shows a share (the default at the top: 40 % high, 100 % wide).
+# row shows a share (the default: 80 % both ways, ADR 0025; typing it writes nothing).
 bh() {
   ui type 0 30; cfg height > "$tmp/h-height.txt"
-  ui type 1 80; cfg width > "$tmp/h-width.txt"
+  ui type 1 60; cfg width > "$tmp/h-width.txt"
 }
 check round2 hotkey-percent
 check_hotkey_percent() {
@@ -233,7 +233,7 @@ check_hotkey_percent() {
   drive bh
   settings_run hotkey
   [[ $(cat "$tmp/h-height.txt") == 'height = "30%"' ]] || fail "hotkey height row: $(cat "$tmp/h-height.txt")"
-  [[ $(cat "$tmp/h-width.txt") == 'width = "80%"' ]] || fail "hotkey width row: $(cat "$tmp/h-width.txt")"
+  [[ $(cat "$tmp/h-width.txt") == 'width = "60%"' ]] || fail "hotkey width row: $(cat "$tmp/h-width.txt")"
   echo "checks: hotkey height and width rows write a percentage (ADR 0001)"
 }
 b7() { ui toggle 3; cfg timestamp_repeat_mark > "$tmp/mark.txt"; }
@@ -268,6 +268,7 @@ STEPS
 }
 
 # --- B16: the frame of the hotkey window is a share of the visible frame ------------------
+# ADR 0025: 80 % both ways at the centre of its edge, rounded half up like the core.
 check round2 hotkey-frame
 check_hotkey_frame() {
   export KUKKA_STATE_DIR=$tmp/state-hotkey-frame
@@ -288,11 +289,12 @@ windowinfo:$tmp/hf-center.txt
 quit
 STEPS
   read -r fx fy fw fh vx vy vw vh < <(frames "$tmp/hf-top.txt")
-  want_h=$(awk -v v="$vh" 'BEGIN { printf "%d", int(v * 0.4 + 0.5) }')
-  { num_eq "$fh" "$want_h" && num_eq "$fw" "$vw" && num_eq "$fx" "$vx"; } || fail "B16: top frame $fx,$fy ${fw}x$fh, visible $vx,$vy ${vw}x$vh"
+  read -r want_w want_h want_x < <(awk -v x="$vx" -v w="$vw" -v h="$vh" \
+    'BEGIN { ww = int(w * 0.8 + 0.5); print ww, int(h * 0.8 + 0.5), x + int((w - ww) / 2 + 0.5) }')
+  { num_eq "$fh" "$want_h" && num_eq "$fw" "$want_w" && num_eq "$fx" "$want_x"; } || fail "B16: top frame $fx,$fy ${fw}x$fh, visible $vx,$vy ${vw}x$vh"
   num_eq "$(awk -v y="$fy" -v h="$fh" 'BEGIN { print y + h }')" "$(awk -v y="$vy" -v h="$vh" 'BEGIN { print y + h }')" \
     || fail "B16: the top edge is not the top of the visible frame: $fx,$fy ${fw}x$fh, visible $vx,$vy ${vw}x$vh"
-  echo "checks: B16 hotkey frame at the top, size 40 %: panel $fx,$fy ${fw}x$fh in the visible frame $vx,$vy ${vw}x$vh"
+  echo "checks: B16 hotkey frame at the top, size 80 %: panel $fx,$fy ${fw}x$fh in the visible frame $vx,$vy ${vw}x$vh"
   echo "checks: B16 bottom: $(frames "$tmp/hf-bottom.txt"); center: $(frames "$tmp/hf-center.txt")"
 }
 
@@ -398,8 +400,9 @@ windowinfo:$tmp/restore-after.txt
 layout:$tmp/restore-layout-after.txt
 quit
 STEPS
-  grep -q 'Quit Kukka?.*sleep' "$tmp/restore-err.txt" || fail "A4: Quit did not ask with sleep: $(grep -i 'confirm' "$tmp/restore-err.txt")"
-  [[ $(grep -c 'Quit Kukka?' "$tmp/restore-err.txt") == 1 ]] || fail "A4: Quit asked more than once: $(grep -i 'confirm' "$tmp/restore-err.txt")"
+  # The smoke run's quit is Quit and End Programs.
+  grep -q 'Quit Kukka and end programs?.*sleep' "$tmp/restore-err.txt" || fail "A4: Quit did not ask with sleep: $(grep -i 'confirm' "$tmp/restore-err.txt")"
+  [[ $(grep -c 'Quit Kukka' "$tmp/restore-err.txt") == 1 ]] || fail "A4: Quit asked more than once: $(grep -i 'confirm' "$tmp/restore-err.txt")"
   [[ $(layout_windows "$tmp/restore-layout-after.txt") == 2 ]] || fail "A4: the windows did not come back: $(cat "$tmp/restore-layout-after.txt")"
   grep -q 'core tabs \[[0-9]*, [0-9]*\]' "$tmp/restore-layout-after.txt" || fail "A4: the tabs did not come back: $(cat "$tmp/restore-layout-after.txt")"
   [[ $(grep -o 'NSWindow frame ([^)]*)' "$tmp/restore-before.txt" | sort) == $(grep -o 'NSWindow frame ([^)]*)' "$tmp/restore-after.txt" | sort) ]] \

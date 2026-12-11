@@ -512,7 +512,7 @@ config. The Swift side mirrors it and does platform work only:
   a panel that is visible on another screen jumps to the target screen, it does not
   animate across. Settings shows `height` and `width` as a number and a unit (%, or rows
   or columns): a percentage is written as `"40%"`, a count as an integer; a row that is
-  not set shows the default of the position. `animation_ms` the
+  not set shows the default, 80 % (ADR 0025). `animation_ms` the
   slide, `all_workspaces` whether it joins every Space and full-screen apps,
   `hide_on_focus_loss` whether it hides when another window gets focus, returning focus to
   the previous app. It looks at the window that has the keyboard once AppKit chose it:
