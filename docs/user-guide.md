@@ -1000,7 +1000,8 @@ The actions do this:
 - A space closes when its last tab closes or moves out. The last space closes its window.
 - **Show Sidebar** shows or hides the list of the spaces of the window. Without it, the
   list shows when the window has two or more spaces. The choice stays with the window,
-  also after a restart.
+  also after a restart. New Space shows a sidebar that you hid, so that you see the new
+  space.
 - **Navigate Sidebar** lets you select a space or an agent pane with the keyboard (see
   [Navigation mode](#navigation-mode)).
 

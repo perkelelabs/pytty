@@ -270,7 +270,9 @@ impl Workspace {
     /// `new_space`: a new space after the other spaces of the window of `pane`, on screen.
     /// Its one tab is the tab that `new_tab` makes, in the directory of `pane` when `spawn`
     /// has none; from a pane of tmux it is a tab of kukka. `name` is the name of the user,
-    /// and without it, or with an empty one, the name follows the directory. `None` when
+    /// and without it, or with an empty one, the name follows the directory. It clears an
+    /// override of `toggle_sidebar` that hides the sidebar, so the new space shows in the
+    /// sidebar; an override that shows it stays. `None` when
     /// the window cannot have a second space ([`Workspace::set_shows_spaces`], the hotkey
     /// window) or `pane` is gone.
     pub fn new_space(
@@ -290,6 +292,12 @@ impl Workspace {
         };
         let tab_id = tab.id();
         let name = user_name(name);
+        // A sidebar that the user hid shows again: else the new space is in no list.
+        if let Some(w) = self.window_mut(window)
+            && w.sidebar == Some(false)
+        {
+            w.sidebar = None;
+        }
         let mut space = None;
         self.change_layout(window, |layout| {
             let index = layout.add_space(tab);
@@ -772,10 +780,11 @@ mod tests {
         assert_eq!(ws.poll_events(), [WorkspaceEvent::LayoutChanged(window)]);
         assert_ne!(ws.spaces_revision(), before);
 
-        // Hidden, and it stays hidden when a second space opens.
+        // Hidden, and it stays hidden when a second space comes by a move of a tab.
+        assert!(ws.perform(Action::NewTab, a).unwrap());
         assert!(ws.perform(Action::ToggleSidebar, a).unwrap());
         assert!(!ws.sidebar_shown(window));
-        assert!(ws.perform(Action::NewSpace, a).unwrap());
+        ws.split_off_space(window, 1);
         assert!(!ws.sidebar_shown(window));
         assert!(!checked(&ws));
 
@@ -785,6 +794,33 @@ mod tests {
         assert!(ws.perform(Action::NewSpace, b).unwrap());
         assert!(ws.sidebar_shown(other));
         assert!(!ws.sidebar_shown(window));
+    }
+
+    /// New Space shows the sidebar that the user hid, else the new space is in no list
+    /// that the user sees. The rule is in the core, so each source of New Space (the
+    /// shortcut, a menu, the button, `kukka new-space`) does the same.
+    #[test]
+    fn new_space_clears_only_a_hidden_override_of_the_sidebar() {
+        let mut ws = workspace();
+        let window = ws.open_window(None).unwrap();
+        let a = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::ToggleSidebar, a).unwrap());
+        assert!(ws.perform(Action::ToggleSidebar, a).unwrap());
+        assert!(!ws.sidebar_shown(window), "hidden");
+        let spawn = SpawnOptions::default();
+        assert!(ws.new_space(a, &spawn, None).unwrap().is_some());
+        assert!(ws.sidebar_shown(window), "two spaces and no override");
+        assert_eq!(ws.window(window).unwrap().sidebar, None);
+
+        // A shown override stays: the sidebar stays when the spaces close again.
+        let other = ws.open_window(None).unwrap();
+        let b = ws.focused_pane(other).unwrap();
+        assert!(ws.perform(Action::ToggleSidebar, b).unwrap());
+        assert!(ws.perform(Action::NewSpace, b).unwrap());
+        assert_eq!(ws.window(other).unwrap().sidebar, Some(true));
+        let c = ws.focused_pane(other).unwrap();
+        assert!(ws.perform(Action::CloseSpace, c).unwrap());
+        assert!(ws.sidebar_shown(other), "one space, shown by the override");
     }
 
     #[test]
