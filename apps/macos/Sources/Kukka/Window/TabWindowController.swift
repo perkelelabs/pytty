@@ -89,11 +89,20 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
 
     /// Shows the sidebar slot at the left edge with the width that the core keeps (narrower
     /// in a narrow window), or hides it with nil. Each tab of the window has the slot, so
-    /// that a tab change does not resize the panes; the tab on screen hosts the sidebar.
+    /// that a tab change does not resize the panes; the tab on screen hosts the sidebar. A
+    /// window narrower than the minimum with the sidebar grows to it (not in full screen),
+    /// so the panes keep 240 pt.
     func setSidebar(width: CGFloat?) {
         guard root.sidebarWidth != width else { return }
         root.sidebarWidth = width
-        window?.contentMinSize.width = width == nil ? 200 : CGFloat(SidebarWidth.minimum + SidebarWidth.separator + SidebarWidth.panes)
+        let minimum: CGFloat = width == nil ? 200 : CGFloat(SidebarWidth.minimum + SidebarWidth.separator + SidebarWidth.panes)
+        guard let window else { return }
+        window.contentMinSize.width = minimum
+        let content = window.contentRect(forFrameRect: window.frame)
+        guard content.width < minimum, !window.styleMask.contains(.fullScreen) else { return }
+        var frame = window.frame
+        frame.size.width += minimum - content.width
+        window.setFrame(frame, display: true)
     }
 
     /// This tab is the one on screen: the sidebar moves here. False when it was here already.
