@@ -634,6 +634,22 @@ pub struct ProcessInfo {
     pub name: String,
 }
 
+impl ProcessInfo {
+    /// The names that a program name of the config matches: [`Self::name`], then on macOS
+    /// the last component of `argv[0]` when it is another one. `name` is there the file
+    /// that the kernel ran after it resolved the symlinks (`2.1.345` for `claude`), and
+    /// it stays `node` when the program sets its title (`pi`); `argv[0]` has the name
+    /// that started the program and the title. On Linux `name` (`comm`) already is that
+    /// name or the title. On macOS each call asks the system (`KERN_PROCARGS2`, ADR 0034).
+    pub fn names(&self) -> Vec<String> {
+        #[cfg_attr(not(target_vendor = "apple"), allow(unused_mut))]
+        let mut names = vec![self.name.clone()];
+        #[cfg(target_vendor = "apple")]
+        names.extend(unix::process_argv0_name(self.pid).filter(|name| *name != self.name));
+        names
+    }
+}
+
 /// The working directory of process `pid` (macOS, Linux); `None` on Windows and where it
 /// cannot be read (another user's process).
 pub fn process_cwd(pid: u32) -> Option<PathBuf> {

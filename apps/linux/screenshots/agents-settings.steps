@@ -12,7 +12,7 @@ shot agents
 # the default names.
 prefs-row Add Program
 exec xdotool type --delay 5 'aider' && xdotool key Return && sleep 0.3
-exec c=~/.config/kukka/config.toml; grep -q '^agent_programs = \["claude", "codex", "agy", "pi", "opencode", "aider"\]$' $c && echo "agents-check add-program: ok" || { echo "agents-check add-program: FAIL"; cat $c; }
+exec c=~/.config/kukka/config.toml; grep -q '^agent_programs = \["claude", "codex", "agy", "antigravity", "pi", "opencode", "aider"\]$' $c && echo "agents-check add-program: ok" || { echo "agents-check add-program: FAIL"; cat $c; }
 prefs-focus Agent programs
 shot agents-added
 exec echo "final config:"; cat ~/.config/kukka/config.toml

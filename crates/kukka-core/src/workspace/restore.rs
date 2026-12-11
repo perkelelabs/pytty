@@ -452,9 +452,8 @@ fn resolve_checkpoint_job(
             return None;
         }
         let skipped = !skip.is_empty()
-            && entry.session.foreground_process().is_some_and(|process| {
-                skip.iter().any(|name| program_matches(name, &process.name))
-            });
+            && (entry.session.foreground_process())
+                .is_some_and(|process| matching_program(&skip, &process.names()).is_some());
         let ready = if skipped {
             PreparedPane {
                 skipped: true,
@@ -1201,7 +1200,7 @@ impl Workspace {
             && self
                 .session(pane)
                 .and_then(|session| session.foreground_process())
-                .is_some_and(|process| skip.iter().any(|name| program_matches(name, &process.name)))
+                .is_some_and(|process| matching_program(skip, &process.names()).is_some())
     }
 
     /// The windows that a save writes, in the order of their focus: the window that had the
@@ -2034,6 +2033,15 @@ fn is_host_path_kind(path: &Path, expected: kukka_pty::PathKind) -> bool {
     }
 }
 
+/// The name of `configured` that one of the `names` of a foreground program
+/// ([`kukka_pty::ProcessInfo::names`]) matches.
+pub(super) fn matching_program<'a>(
+    configured: &'a [String],
+    names: &[impl AsRef<str>],
+) -> Option<&'a String> {
+    (configured.iter()).find(|c| names.iter().any(|name| program_matches(c, name.as_ref())))
+}
+
 /// Match the foreground executable name reported by the PTY.
 pub(super) fn program_matches(configured: &str, foreground: &str) -> bool {
     #[cfg(windows)]
@@ -2685,6 +2693,44 @@ mod tests {
         assert!(!program_matches("mon", "monitor"));
         assert!(!program_matches("mon*", "monitor"));
         assert_eq!(program_matches("monitor", "MONITOR.Exe"), cfg!(windows));
+    }
+
+    /// `[restore] skip` matches each name of the foreground program (ADR 0034).
+    #[test]
+    fn skip_matches_either_name_of_the_program() {
+        let skip = vec!["claude".to_owned()];
+        assert_eq!(
+            matching_program(&skip, &["2.1.345", "claude"]),
+            Some(&skip[0])
+        );
+        assert_eq!(matching_program(&skip, &["2.1.345"]), None);
+    }
+
+    /// On macOS a save skips a program by the name of the symlink that started it: the
+    /// `proc_name` of a symlink `claude` to `sleep` is `sleep`.
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn a_save_skips_a_program_by_the_name_of_its_symlink() {
+        let dir = std::env::temp_dir().join(format!("kukka-skip-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = dir.join("claude");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink("/bin/sleep", &link).unwrap();
+        let mut config = crate::Config::default();
+        config.terminal.command = vec![link.to_str().unwrap().to_owned(), "30".to_owned()];
+        config.restore.skip = vec!["claude".to_owned()];
+        let (mut ws, _) = Workspace::new(config, Arc::new(|_| {}));
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        // The exec helper holds the terminal for a moment before it runs the program.
+        while !(ws.session(pane).unwrap().foreground_process()).is_some_and(|p| p.name == "sleep") {
+            assert!(Instant::now() < deadline, "sleep did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ws.skipped_on_save(pane));
+        drop(ws);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

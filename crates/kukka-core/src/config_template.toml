@@ -152,7 +152,7 @@
 # The agents list: the panes of agent programs, and the panes whose program reports a state.
 # agents_scope = "all"        # agent panes of all windows, or of this window only
 # agents_sort = "spaces"      # spaces (windows and tabs), priority (needs you first)
-# agent_programs = ["claude", "codex", "agy", "pi", "opencode"]  # foreground program names
+# agent_programs = ["claude", "codex", "agy", "antigravity", "pi", "opencode"]  # foreground program names
 # navigation_follows = false  # navigation mode shows the selected space or pane at once
 
 [startup]

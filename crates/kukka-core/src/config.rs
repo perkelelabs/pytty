@@ -601,7 +601,7 @@ section! {
         contents: bool = false, "Restore terminal contents";
         /// Keep the programs in the panes running when the app quits, crashes or is updated, and show them again at the next launch (macOS and Linux; needs `enabled`). A small daemon (`kukka-ptyd`) owns the terminals and outlives the app; while no app runs it keeps the end of each program's output (4 MiB) and, after a quit, each screen and scrollback, in memory only. Closing a pane, tab or window ends its programs as always, except the close button (or Alt+F4) of the last window on Linux, which quits as Quit does; `quit_and_end_programs` quits and ends them all. Off: programs end with the app.
         processes: bool = true, "Keep programs running";
-        /// Omit panes running these foreground program names at save time, including their scrollback. Names match exactly (on Windows, case and a final `.exe` are optional). An unknown foreground program is kept.
+        /// Omit panes running these foreground program names at save time, including their scrollback. Names match exactly (on Windows, case and a final `.exe` are optional). On macOS a program has two names, and either one matches: the name of the file that runs (`2.1.345` for the `claude` of the installer, `node` for `pi`) and the name that started it (`argv[0]`: `claude`, or the title that `pi` sets). An unknown foreground program is kept.
         skip: Vec<String> = Vec::new(), "Skip foreground programs";
         /// Restart each pane's command and environment when its process is no longer running (for example after a restart of the computer). Both panes started with a custom command or environment and foreground programs running inside a shell are saved unencrypted in the private state directory (0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows) with their non-ephemeral environment changes. Turn this off if you do not want command lines or per-pane environment variables saved to disk. Commands listed in `skip_commands` are not restarted, and neither are the programs that `quit_and_end_programs` ended.
         commands: bool = true, "Restore running commands";
@@ -674,7 +674,7 @@ section! {
         agents_scope: AgentsScope = AgentsScope::All, "Agents of";
         /// `spaces`: the order of the windows and tabs. `priority`: needs you, failed, finished, working, idle, unknown.
         agents_sort: AgentsSort = AgentsSort::Spaces, "Order of agents";
-        /// Foreground program names that make a pane an agent pane. A pane whose program reports its state (OSC 7501) or a status (OSC 21337) is an agent pane also without its name here. Names match exactly (on Windows, case and a final `.exe` are optional). Linux keeps only the first 15 characters of a program name, so a longer name never matches there. Empty: only the reports make agent panes.
+        /// Foreground program names that make a pane an agent pane. A pane whose program reports its state (OSC 7501) or a status (OSC 21337) is an agent pane also without its name here. Names match exactly (on Windows, case and a final `.exe` are optional), and on macOS the name of the file that runs or the name that started the program (the `claude` of the installer runs a file `2.1.345`; the Homebrew cask of `agy` runs `antigravity`). Linux keeps only the first 15 characters of a program name, so a longer name never matches there. Empty: only the reports make agent panes.
         agent_programs: Vec<String> = default_agent_programs(), "Agent programs";
         /// In navigation mode (`navigate_sidebar`), show each space and agent pane while the selection moves; Esc goes back to the pane where the mode started. Off: the window changes only at Enter. An agent pane of another window shows only at Enter.
         navigation_follows: bool = false, "Show the selection while navigating";
@@ -683,7 +683,7 @@ section! {
 
 /// The foreground program names of the agents list by default.
 pub fn default_agent_programs() -> Vec<String> {
-    ["claude", "codex", "agy", "pi", "opencode"]
+    ["claude", "codex", "agy", "antigravity", "pi", "opencode"]
         .into_iter()
         .map(str::to_owned)
         .collect()

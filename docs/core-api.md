@@ -749,10 +749,11 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
 ```
 
 - A pane is an agent pane while one of these is true: the name of its foreground program is
-  in `[sidebar] agent_programs` (by default `claude`, `codex`, `agy`, `pi`, `opencode`;
-  names match as `[restore] skip` matches them: exactly, and on Windows with no case and
-  an optional `.exe`); a program in it has an OSC 7501 record; a program in it has an
-  OSC 21337 status (a label or an indicator). OSC 9;4 progress alone does not make an
+  in `[sidebar] agent_programs` (by default `claude`, `codex`, `agy`, `antigravity`, `pi`,
+  `opencode`; names match as `[restore] skip` matches them: exactly, on Windows with no
+  case and an optional `.exe`, and on macOS each name of `ProcessInfo::names` (ADR 0034));
+  a program in it has an OSC 7501 record; a program in it has an OSC 21337 status (a
+  label or an indicator). OSC 9;4 progress alone does not make an
   agent pane. A record lives as long as the protocol says (see
   [Shell integration and program status](#shell-integration-and-program-status)): `working`, `blocked` and `idle` end at the next
   prompt, `done` and `error` when the user types. An OSC 21337 status stays until the
@@ -785,7 +786,10 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
 - A read never asks the PTY. The core keeps the foreground program of each pane, and a
   worker thread reads it (ADR 0019): at once for a new pane and at an OSC 133 mark, a title
   or a status of the pane, and every 2 s for a pane with no shell integration or with a
-  running command. Windows reads the direct child of the shell
+  running command. On macOS a read gives two names (`ProcessInfo::names`): `proc_name`,
+  the file that the kernel ran after it resolved the symlinks (`2.1.345` for the `claude`
+  of the installer, `node` for `pi`), and the name in `argv[0]` (`KERN_PROCARGS2`:
+  `claude`, the title `pi`; the last part only of a path). Windows reads the direct child of the shell
   (`foreground_command_process`), not the end of the chain, which can be a tool that the
   agent program started. The worker posts a `Notify::Workspace` when a name changes. Each read is
   counted as `pty.foreground_process` in `diagnostics()`. An empty `agent_programs` stops
@@ -1930,7 +1934,7 @@ off until the next one.
 | `search_query`, `search`, `search_next(older)`, `search_status`, `search_active`, `set_search_cover`, `search_match_covered` | [Search](#search). |
 | `hyperlink_at(x, y)` | OSC 8 link under a surface position (cells carry `Attrs::HYPERLINK`). |
 | `title`, `cwd`, `child_pid`, `exit_status`, `hangup` | Session facts; dropping the session hangs up the child. |
-| `foreground_process() -> Option<ProcessInfo { pid, name }>` | The program in front: on Unix the leader of the terminal's foreground process group, on Windows the newest process at the end of the chain started under the shell; the shell itself when nothing else runs. |
+| `foreground_process() -> Option<ProcessInfo { pid, name }>` | The program in front: on Unix the leader of the terminal's foreground process group, on Windows the newest process at the end of the chain started under the shell; the shell itself when nothing else runs. `ProcessInfo::names()` adds on macOS the name in `argv[0]` (the last part of a path) when it is another name (it asks the system); the agents list and `[restore] skip` match each name. |
 | `is_busy()` | A program other than the shell runs (in front, or a command the shell reported started with OSC 133 `C` and not finished): confirm before closing. |
 | `working_directory()` | Where the pane is: the OSC 7 directory when its host is this machine (empty, `localhost` or this host's name), else the foreground process's or the shell's working directory (macOS, Linux; Windows has only OSC 7 and OSC 9;9). New tabs and splits start here. |
 | `set_theme(Theme)`, `clear_scrollback`, `reset` | Used by the workspace for config reloads and actions. |

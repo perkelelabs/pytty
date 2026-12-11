@@ -21,7 +21,7 @@ use kukka_vt::ProgramState;
 use parking_lot::{Condvar, Mutex};
 
 use super::activity::{self, ActivityGroup};
-use super::restore::program_matches;
+use super::restore::matching_program;
 use super::{Notify, Workspace, WorkspaceEvent};
 use crate::config::{AgentsScope, AgentsSort};
 use crate::diagnostics::{self, Op};
@@ -173,18 +173,15 @@ fn heading(tab: Option<(usize, &str)>, space: Option<&str>, window: Option<usize
     parts.join(" \u{b7} ")
 }
 
-/// The agent pane that `status` and the foreground `program` make, with no name when only
-/// the title of the pane can give one; `None` when the pane is not an agent pane.
+/// The agent pane that `status` and the `names` of the foreground program
+/// ([`kukka_pty::ProcessInfo::names`], none when not known) make, with no name when only the
+/// title of the pane can give one; `None` when the pane is not an agent pane.
 fn detect(
     programs: &[String],
-    program: Option<&str>,
+    names: &[impl AsRef<str>],
     status: &PaneStatus,
 ) -> Option<(Option<String>, AgentPaneState)> {
-    let configured = program.and_then(|program| {
-        programs
-            .iter()
-            .find(|configured| program_matches(configured, program))
-    });
+    let configured = matching_program(programs, names);
     let reports =
         !status.records.is_empty() || status.label.is_some() || status.indicator.is_some();
     if configured.is_none() && !reports {
@@ -194,7 +191,7 @@ fn detect(
     let name = configured
         .cloned()
         .or_else(app)
-        .or_else(|| program.map(str::to_owned));
+        .or_else(|| names.first().map(|name| name.as_ref().to_owned()));
     Some((name, AgentPaneState::of(status)))
 }
 
@@ -218,8 +215,8 @@ fn cycle(rows: &[PaneId], current: PaneId, forward: bool) -> Option<PaneId> {
 /// The program names of the panes, and the worker that reads them.
 #[derive(Default)]
 pub(super) struct AgentPanes {
-    /// The foreground program of each pane, as the worker read it last.
-    programs: HashMap<PaneId, String>,
+    /// The names of the foreground program of each pane, as the worker read them last.
+    programs: HashMap<PaneId, Vec<String>>,
     /// Counts the changes of the list ([`Workspace::agent_panes_revision`]).
     revision: u64,
     watcher: Option<Watcher>,
@@ -268,7 +265,7 @@ struct Inbox {
     /// Panes to read at once.
     asked: Vec<PaneId>,
     /// The program names that changed since the UI thread took them; `None`: not known.
-    read: Vec<(PaneId, Option<String>)>,
+    read: Vec<(PaneId, Option<Vec<String>>)>,
 }
 
 struct Watched {
@@ -276,9 +273,9 @@ struct Watched {
     /// The shell reports prompts (OSC 133): while no command runs, the shell is the
     /// foreground program, and the next mark asks for the pane.
     prompts: bool,
-    /// The name that the worker gave to the UI thread last. It goes with the entry when the
-    /// pane closes, so a pane that Undo Close brings back gets its name again.
-    posted: Option<String>,
+    /// The names that the worker gave to the UI thread last. They go with the entry when
+    /// the pane closes, so a pane that Undo Close brings back gets its names again.
+    posted: Option<Vec<String>>,
 }
 
 impl Watcher {
@@ -302,7 +299,7 @@ impl Watcher {
         &self,
         panes: impl Iterator<Item = (PaneId, Weak<Session>, bool)>,
         asked: &[PaneId],
-    ) -> Vec<(PaneId, Option<String>)> {
+    ) -> Vec<(PaneId, Option<Vec<String>>)> {
         let mut inbox = self.shared.inbox.lock();
         let inbox = &mut *inbox;
         let mut seen = Vec::new();
@@ -400,7 +397,7 @@ fn watch(shared: &Shared, notify: &dyn Fn()) {
 }
 
 /// Give the UI thread the names of `read` that changed; false when none changed.
-fn post(shared: &Shared, read: Vec<(PaneId, Option<String>)>) -> bool {
+fn post(shared: &Shared, read: Vec<(PaneId, Option<Vec<String>>)>) -> bool {
     let mut inbox = shared.inbox.lock();
     let inbox = &mut *inbox;
     let before = inbox.read.len();
@@ -416,16 +413,16 @@ fn post(shared: &Shared, read: Vec<(PaneId, Option<String>)>) -> bool {
     inbox.read.len() != before
 }
 
-/// The name of the foreground program of `session`. On Windows the direct child of the
+/// The names of the foreground program of `session`. On Windows the direct child of the
 /// shell: the end of the chain can be a tool or a server that the agent program
 /// started.
-fn foreground_program(pane: PaneId, session: &Session) -> Option<String> {
+fn foreground_program(pane: PaneId, session: &Session) -> Option<Vec<String>> {
     let start = Instant::now();
-    let process = session.foreground_command_process();
+    let names = (session.foreground_command_process()).map(|process| process.names());
     diagnostics::record_op(Op::PtyForeground, start.elapsed(), Some(pane), || {
         "agent pane: foreground_process query on the worker thread".to_owned()
     });
-    process.map(|process| process.name)
+    names
 }
 
 /// Whether `event` can change the foreground program of its pane: ask the worker at once.
@@ -529,8 +526,12 @@ impl Workspace {
     /// foreground program is the name the worker thread read last.
     pub fn agent_pane(&self, pane: PaneId) -> Option<AgentPane> {
         let status = self.session(pane)?.status();
-        let program = self.agent_panes.programs.get(&pane).map(String::as_str);
-        let (name, state) = detect(&self.config.sidebar.agent_programs, program, &status)?;
+        let names = self
+            .agent_panes
+            .programs
+            .get(&pane)
+            .map_or(&[][..], Vec::as_slice);
+        let (name, state) = detect(&self.config.sidebar.agent_programs, names, &status)?;
         Some(AgentPane {
             name: name.unwrap_or_else(|| self.pane_title(pane)),
             state,
@@ -649,22 +650,22 @@ mod tests {
         crate::config::default_agent_programs()
     }
 
+    /// The names of a pane whose foreground program is not known.
+    const NONE: &[&str] = &[];
+
     #[test]
     fn a_program_of_the_list_makes_an_agent_pane_with_an_unknown_state() {
-        let found = detect(&programs(), Some("claude"), &PaneStatus::default());
+        let found = detect(&programs(), &["claude"], &PaneStatus::default());
         assert_eq!(
             found,
             Some((Some("claude".to_owned()), AgentPaneState::Unknown))
         );
-        assert_eq!(
-            detect(&programs(), Some("zsh"), &PaneStatus::default()),
-            None
-        );
-        assert_eq!(detect(&programs(), None, &PaneStatus::default()), None);
+        assert_eq!(detect(&programs(), &["zsh"], &PaneStatus::default()), None);
+        assert_eq!(detect(&programs(), NONE, &PaneStatus::default()), None);
         // The user can add names; an empty list matches no program.
         let mine = vec!["aider".to_owned()];
-        assert!(detect(&mine, Some("aider"), &PaneStatus::default()).is_some());
-        assert_eq!(detect(&[], Some("claude"), &PaneStatus::default()), None);
+        assert!(detect(&mine, &["aider"], &PaneStatus::default()).is_some());
+        assert_eq!(detect(&[], &["claude"], &PaneStatus::default()), None);
     }
 
     /// The texts of a row, which each frontend shows and gives the screen reader.
@@ -697,7 +698,7 @@ mod tests {
     fn program_names_match_as_session_restore_matches_them() {
         // Only Windows ignores the case and a final `.exe`.
         let windows = cfg!(windows);
-        let found = |program| detect(&programs(), Some(program), &PaneStatus::default());
+        let found = |program| detect(&programs(), &[program], &PaneStatus::default());
         assert!(found("claude").is_some());
         assert_eq!(found("Claude").is_some(), windows);
         assert_eq!(found("claude.exe").is_some(), windows);
@@ -708,6 +709,34 @@ mod tests {
         assert!(found("claude-code").is_none(), "only whole names");
     }
 
+    /// The names that macOS gives (`proc_name`, then `argv[0]` when it is another name):
+    /// one of them is enough, and the name of the list shows.
+    #[test]
+    fn either_name_of_the_program_matches() {
+        let found = |names: &[&str]| detect(&programs(), names, &PaneStatus::default());
+        let name = |names: &[&str]| found(names).and_then(|(name, _)| name);
+        // The official installer of claude: a symlink to `versions/2.1.345`.
+        assert_eq!(name(&["2.1.345", "claude"]).as_deref(), Some("claude"));
+        // npm: a symlink to `bin/claude.exe`, `bin/opencode.exe`.
+        assert_eq!(name(&["claude.exe", "claude"]).as_deref(), Some("claude"));
+        assert_eq!(
+            name(&["opencode.exe", "opencode"]).as_deref(),
+            Some("opencode")
+        );
+        // pi, which node runs, after it sets its process title.
+        assert_eq!(name(&["node", "pi"]).as_deref(), Some("pi"));
+        assert_eq!(found(&["node"]), None, "before the title");
+        // A title with a slash in its text is one name (`argv0_name` of kukka-pty).
+        assert_eq!(found(&["node", "pi - fix /tmp/claude"]), None);
+        // The Homebrew cask of agy.
+        assert_eq!(name(&["antigravity"]).as_deref(), Some("antigravity"));
+        // Matches as before: codex of npm, the official installers of opencode and agy.
+        for program in ["codex", "opencode", "agy"] {
+            assert_eq!(name(&[program]).as_deref(), Some(program));
+        }
+        assert_eq!(found(&["zsh", "-zsh"]), None);
+    }
+
     #[test]
     fn an_osc_7501_report_makes_an_agent_pane_named_by_its_app() {
         let blocked = status(vec![
@@ -715,23 +744,23 @@ mod tests {
             record(ProgramState::Blocked, Some("deploy")),
         ]);
         assert_eq!(
-            detect(&programs(), Some("sh"), &blocked),
+            detect(&programs(), &["sh"], &blocked),
             Some((Some("deploy".to_owned()), AgentPaneState::Blocked))
         );
         // Without `app`: the foreground program, else (`None`) the title of the pane.
         let working = status(vec![record(ProgramState::Working, None)]);
         assert_eq!(
-            detect(&programs(), Some("sh"), &working),
+            detect(&programs(), &["sh"], &working),
             Some((Some("sh".to_owned()), AgentPaneState::Working))
         );
         assert_eq!(
-            detect(&programs(), None, &working),
+            detect(&programs(), NONE, &working),
             Some((None, AgentPaneState::Working))
         );
         // A program of the list keeps its name over the app of its report.
         let named = status(vec![record(ProgramState::Done, Some("Claude Code"))]);
         assert_eq!(
-            detect(&programs(), Some("claude"), &named),
+            detect(&programs(), &["claude"], &named),
             Some((Some("claude".to_owned()), AgentPaneState::Done))
         );
     }
@@ -743,14 +772,14 @@ mod tests {
             ..PaneStatus::default()
         };
         assert_eq!(
-            detect(&programs(), Some("k3"), &label),
+            detect(&programs(), &["k3"], &label),
             Some((Some("k3".to_owned()), AgentPaneState::Unknown))
         );
         let dot = PaneStatus {
             indicator: Some(kukka_frame::Rgb::new(0xff, 0xa5, 0x00)),
             ..PaneStatus::default()
         };
-        assert!(detect(&programs(), Some("k3"), &dot).is_some());
+        assert!(detect(&programs(), &["k3"], &dot).is_some());
     }
 
     #[test]
@@ -759,10 +788,10 @@ mod tests {
             progress: Some(kukka_vt::Progress::Set(40)),
             ..PaneStatus::default()
         };
-        assert_eq!(detect(&programs(), Some("cargo"), &progress), None);
+        assert_eq!(detect(&programs(), &["cargo"], &progress), None);
         // An agent pane with progress works.
         assert_eq!(
-            detect(&programs(), Some("codex"), &progress),
+            detect(&programs(), &["codex"], &progress),
             Some((Some("codex".to_owned()), AgentPaneState::Working))
         );
     }

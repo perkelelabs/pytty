@@ -761,6 +761,46 @@ impl Master {
 /// host agent and persistent daemon).
 #[cfg(target_vendor = "apple")]
 pub(crate) fn process_command(pid: u32) -> Option<ProcessCommand> {
+    let buf = procargs2(pid)?;
+    let parsed = process_env::parse_procargs2(&buf)?;
+    let baseline = process_env::current_env_baseline();
+    let (env, mut env_remove) = process_env::diff_env(&parsed.env, &baseline, false);
+    // If the 1 MiB sysctl buffer truncated the environment block, missing keys may have
+    // fallen past the cutoff rather than being explicitly unset.
+    if !parsed.env_terminated && buf.len() >= (1 << 20) {
+        env_remove.clear();
+    }
+    Some(ProcessCommand {
+        argv: parsed.argv,
+        exe: parsed.exe,
+        env,
+        env_remove,
+    })
+}
+
+/// The name in `argv[0]` of process `pid` ([`argv0_name`]): the name that it was started
+/// by (a symlink's own name) or the title that it set (`pi` that node runs).
+#[cfg(target_vendor = "apple")]
+pub(crate) fn process_argv0_name(pid: u32) -> Option<String> {
+    let argv = process_env::parse_procargs2(&procargs2(pid)?)?.argv;
+    let name = argv0_name(argv.first()?);
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// The last component of `argv0` when it is a path (it starts with `/` or `.`), else all
+/// of it: a process title can have a `/` in its text (`pi - fix /tmp/claude`).
+#[cfg(target_vendor = "apple")]
+fn argv0_name(argv0: &str) -> &str {
+    if argv0.starts_with(['/', '.']) {
+        argv0.rsplit('/').next().unwrap_or(argv0)
+    } else {
+        argv0
+    }
+}
+
+/// The `sysctl(CTL_KERN, KERN_PROCARGS2, pid)` buffer of process `pid`, at most 1 MiB.
+#[cfg(target_vendor = "apple")]
+fn procargs2(pid: u32) -> Option<Vec<u8>> {
     let pid = libc::c_int::try_from(pid).ok()?;
     let mut argmax: libc::c_int = 0;
     let mut argmax_size = std::mem::size_of::<libc::c_int>();
@@ -812,21 +852,8 @@ pub(crate) fn process_command(pid: u32) -> Option<ProcessCommand> {
         }
         return None;
     };
-
-    let parsed = process_env::parse_procargs2(&buf[..len])?;
-    let baseline = process_env::current_env_baseline();
-    let (env, mut env_remove) = process_env::diff_env(&parsed.env, &baseline, false);
-    // If the 1 MiB sysctl buffer truncated the environment block, missing keys may have
-    // fallen past the cutoff rather than being explicitly unset.
-    if !parsed.env_terminated && len >= (1 << 20) {
-        env_remove.clear();
-    }
-    Some(ProcessCommand {
-        argv: parsed.argv,
-        exe: parsed.exe,
-        env,
-        env_remove,
-    })
+    buf.truncate(len);
+    Some(buf)
 }
 
 /// How process `pid` was started on this machine, with its environment diffed against
@@ -1057,6 +1084,16 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn the_name_in_argv0_is_the_last_component_of_a_path_only() {
+        assert_eq!(argv0_name("/opt/homebrew/bin/antigravity"), "antigravity");
+        assert_eq!(argv0_name("./claude"), "claude");
+        assert_eq!(argv0_name("claude"), "claude");
+        // A title with a slash in its text stays whole.
+        assert_eq!(argv0_name("pi - fix /tmp/claude"), "pi - fix /tmp/claude");
+    }
 
     #[test]
     fn login_shell_argv0() {

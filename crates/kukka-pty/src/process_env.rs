@@ -264,7 +264,8 @@ pub fn parse_procargs2(bytes: &[u8]) -> Option<ParsedProcArgs> {
         .map(PathBuf::from);
     pos += end + 1;
 
-    // 2. Skip NUL alignment padding between exec_path and argv[0].
+    // 2. Skip NUL alignment padding between exec_path and argv[0]. So an empty argv[0] is
+    // taken as padding.
     while pos < bytes.len() && bytes[pos] == 0 {
         pos += 1;
     }

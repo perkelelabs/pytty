@@ -216,6 +216,40 @@ fn reports_the_foreground_process_and_its_directory() {
     reader.join().unwrap();
 }
 
+/// On macOS the name of a program is the file that the kernel ran: through a symlink
+/// `claude` (the installer of Claude Code links it to `versions/<version>`) the name is
+/// that of the file, and `names` adds the name of the symlink from `argv[0]`.
+#[cfg(target_vendor = "apple")]
+#[test]
+fn names_have_the_name_of_the_symlink_that_started_the_program() {
+    use std::time::{Duration, Instant};
+
+    let dir = std::env::temp_dir().join(format!("kukka-names-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let link = dir.join("claude");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink("/bin/sleep", &link).unwrap();
+    let pty = spawn(&Command::new(&link).arg("30"), PtySize::new(80, 24)).unwrap();
+    let reader = std::thread::spawn(move || read_to_end(pty.reader));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    // The exec helper holds the terminal for a moment before it runs the program.
+    let process = loop {
+        if let Some(process) = pty.master.foreground_process(&pty.child)
+            && process.name == "sleep"
+        {
+            break process;
+        }
+        assert!(Instant::now() < deadline, "sleep never had the terminal");
+        std::thread::yield_now();
+    };
+    assert_eq!(process.names(), ["sleep", "claude"]);
+    pty.child.hangup().unwrap();
+    pty.child.wait().unwrap();
+    drop((pty.writer, pty.master));
+    reader.join().unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// The PTY is the controlling terminal of the program itself, not only of shells that take
 /// one (interactive shells may claim it themselves): the terminal knows `sleep` as its
 /// foreground process group from the start.

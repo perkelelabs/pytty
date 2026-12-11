@@ -104,11 +104,11 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   no default shortcut) shows the panes of all windows that need you, failed, finished or
   work, or that have desktop notifications that you did not see; Enter goes to the pane.
   `kukka activity` prints it for scripts.
-  Agent panes: the panes of agent programs (`claude`, `codex`, `agy`, `pi`, `opencode` and
-  the names in `[sidebar] agent_programs`) and the panes whose program reports a state
-  (OSC 7501, OSC 21337). Next Agent and Previous Agent (Alt+Shift+Down and Alt+Shift+Up,
-  ⌥⇧↓ and ⌥⇧↑ on macOS) go through them in all windows; `kukka list --json` gives the agent
-  program of each agent pane. kukka does not read the screen (ADR 0031).
+  Agent panes: the panes of agent programs (`claude`, `codex`, `agy`, `antigravity`, `pi`,
+  `opencode` and the names in `[sidebar] agent_programs`) and the panes whose program
+  reports a state (OSC 7501, OSC 21337). Next Agent and Previous Agent (Alt+Shift+Down and
+  Alt+Shift+Up, ⌥⇧↓ and ⌥⇧↑ on macOS) go through them in all windows; `kukka list --json`
+  gives the agent program of each agent pane. kukka does not read the screen (ADR 0031).
 - Spaces: a level of groups of tabs in a window, for example one space for each project
   (ADR 0030). A space has a name that the user gives, or the name of its git repository or
   directory. On Linux a sidebar at the left edge of the window shows the spaces, with the

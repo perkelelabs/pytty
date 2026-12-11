@@ -1,6 +1,7 @@
 # The agents list shows programs by their name and their reported status
 
-Status: accepted.
+Status: accepted. ADR 0034 extends it: on macOS a name of the list also matches the name
+that started the program (`argv[0]`), and `antigravity` is in the default list.
 
 The agents list shows the panes of coding agents, so that the user can go from one agent pane
 to the next. kukka finds such a pane from the name of its foreground program
