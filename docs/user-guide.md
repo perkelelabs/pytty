@@ -154,10 +154,11 @@ Edit menu).
 
 To turn the prefix off, so that Ctrl+F goes to the program again: on Linux, open
 Preferences > Keyboard Shortcuts > Key Sequences, click Prefix key and press Backspace; on
-Windows, Settings > Keys, Backspace in the recorder; on macOS, Settings > Keys, Delete in
-the recorder. Or write `prefix = ""` in the config file. The key sequences of the prefix
-are then off. `"ctrl+f" = "unbind"` in `[keybindings]` does not turn the prefix off: kukka
-reports it, and the button "Turn the Prefix Off" of the problem writes `prefix = ""`. To
+Windows, Settings > Keys, Backspace in the recorder; on macOS, Settings > Keys, click the
+recorder and press Delete (the row says so). Or write `prefix = ""` in the config file. The
+key sequences of the prefix are then off. `"ctrl+f" = "unbind"` in `[keybindings]` does
+not turn the prefix off: kukka reports it, and the button "Turn the Prefix Off" of the
+problem writes `prefix = ""`. To
 keep the prefix but give one key of its table back, or to set another prefix key:
 
 ```toml
@@ -176,8 +177,9 @@ the config file gives the prefix key to an action (for example a config from an 
 kukka with `"ctrl+f" = "find"`), the action keeps it and the prefix is off; the problem
 banner has the button "Turn the Prefix Off", which writes `prefix = ""`. While the pane is
 in copy mode, Send Prefix Key does nothing. On Linux, the "Add a Key Sequence" button of an
-action on the Keyboard Shortcuts page records a key sequence: press the first key, then the
-second key. On the other platforms, add key sequences in the config file.
+action on the Keyboard Shortcuts page records a key sequence, and on macOS the "Add
+Sequence" button: press the first key, then the second key. On Windows, add key sequences
+in the config file.
 
 <!-- shortcuts:begin (generated, see config/reference.rs) -->
 | Action | macOS | Windows | Linux | Prefix table |

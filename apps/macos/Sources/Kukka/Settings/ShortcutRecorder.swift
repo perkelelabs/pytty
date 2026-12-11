@@ -3,15 +3,19 @@ import Carbon.HIToolbox
 import SwiftUI
 
 /// A shortcut field: click, press the keys, and it reports the shortcut in the config's
-/// syntax (`ctrl+grave`, `cmd+shift+t`). Escape cancels, Delete clears.
+/// syntax (`ctrl+grave`, `cmd+shift+t`). Escape cancels, Delete clears. With `sequence` it
+/// records a key sequence of two keys (`ctrl+g a`): Escape with any modifier cancels, as it
+/// cancels a key sequence that waits, so it is never a key of one.
 struct ShortcutRecorder: NSViewRepresentable {
     var shortcut: String
     var placeholder = "None"
+    var sequence = false
     var onChange: (String) -> Void
 
     func makeNSView(context: Context) -> RecorderButton {
         let button = RecorderButton()
         button.onChange = onChange
+        button.sequence = sequence
         return button
     }
 
@@ -26,6 +30,9 @@ struct ShortcutRecorder: NSViewRepresentable {
         var shortcut = "" { didSet { updateTitle() } }
         /// The title while there is no shortcut.
         var placeholder = "None" { didSet { updateTitle() } }
+        var sequence = false
+        /// The first key of a key sequence, while the recorder waits for the second.
+        private var first: String?
         private var monitor: Any?
 
         init() {
@@ -42,7 +49,9 @@ struct ShortcutRecorder: NSViewRepresentable {
         private var recording: Bool { monitor != nil }
 
         private func updateTitle() {
-            title = recording ? "Type Shortcut…" : (shortcut.isEmpty ? placeholder : Self.display(shortcut))
+            title = first.map { "\(Self.display($0)) \u{2026}" }
+                ?? (recording ? (sequence ? "Type Two Keys…" : "Type Shortcut…")
+                    : (shortcut.isEmpty ? placeholder : Self.display(shortcut)))
         }
 
         @objc private func startRecording() {
@@ -63,16 +72,17 @@ struct ShortcutRecorder: NSViewRepresentable {
         private func stop() {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
+            first = nil
             updateTitle()
         }
 
         private func record(_ event: NSEvent) {
             let mods = event.modifierFlags.intersection([.control, .option, .shift, .command])
             switch Int(event.keyCode) {
-            case kVK_Escape where mods.isEmpty:
+            case kVK_Escape where mods.isEmpty || sequence:
                 stop()
                 return
-            case kVK_Delete where mods.isEmpty, kVK_ForwardDelete where mods.isEmpty:
+            case kVK_Delete where mods.isEmpty && !sequence, kVK_ForwardDelete where mods.isEmpty && !sequence:
                 stop()
                 onChange?("")
                 return
@@ -86,8 +96,16 @@ struct ShortcutRecorder: NSViewRepresentable {
             if mods.contains(.shift) { parts.append("shift") }
             if mods.contains(.command) { parts.append("cmd") }
             parts.append(key)
+            var chord = parts.joined(separator: "+")
+            if sequence {
+                guard let first else {
+                    first = chord
+                    return updateTitle()
+                }
+                chord = "\(first) \(chord)"
+            }
             stop()
-            onChange?(parts.joined(separator: "+"))
+            onChange?(chord)
         }
 
         /// The key in the config syntax: named keys by name, others as typed without Shift.

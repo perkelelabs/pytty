@@ -87,6 +87,8 @@ struct ShortcutInfo: Identifiable {
     var chords: [String]
     var defaults: [String]
     var overridden: Bool
+    /// Key sequences in the config's syntax (`prefix+c`, `ctrl+g a`), the last one added first.
+    var sequences: [String]
 
     var id: String { action }
 }
@@ -244,7 +246,7 @@ extension Core {
                     ShortcutInfo(
                         action: String(cString: i.action), title: String(cString: i.title),
                         chords: strings(i.chords, i.chord_count), defaults: strings(i.defaults, i.default_count),
-                        overridden: i.overridden))
+                        overridden: i.overridden, sequences: strings(i.sequences, i.sequence_count)))
             }, sink)
         }
         return result
@@ -267,6 +269,25 @@ extension Core {
 
     func revertShortcut(_ action: String) -> String? {
         write { kukka_app_revert_shortcut(handle, action, $0) }
+    }
+
+    /// What `chord` does now: a shortcut, the prefix, the first key of a key sequence.
+    func chordUse(_ chord: String) -> KukkaChordUse { kukka_app_chord_use(handle, chord) }
+
+    /// The action that has key sequence `sequence` now, as `ShortcutInfo.action`; nil when none.
+    func sequenceOwner(_ sequence: String) -> String? { Core.owned(kukka_app_sequence_owner(handle, sequence)) }
+
+    /// `prefix+c` as a list shows it: `⌃F, C` (`Prefix, C` while the prefix is off).
+    func sequenceLabel(_ sequence: String) -> String {
+        Core.owned(kukka_app_sequence_label(handle, sequence)) ?? sequence
+    }
+
+    func addSequence(_ action: String, _ sequence: String) -> String? {
+        write { kukka_app_add_sequence(handle, action, sequence, $0) }
+    }
+
+    func removeSequence(_ action: String, _ sequence: String) -> String? {
+        write { kukka_app_remove_sequence(handle, action, sequence, $0) }
     }
 
     // MARK: Automatic switching rules of a profile

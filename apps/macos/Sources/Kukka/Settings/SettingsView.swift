@@ -98,8 +98,12 @@ struct OptionRow: View {
             if let message = model.rejection(for: option.key) {
                 Text(message).font(.caption).foregroundStyle(.red)
             }
-            if option.kind == KUKKA_OPTION_KIND_SHORTCUT, let problem = model.hotkeyProblem {
+            if option.key == "hotkey.shortcut", let problem = model.hotkeyProblem {
                 Text(problem).font(.caption).foregroundStyle(.red)
+            }
+            if option.key == "keys.prefix" {
+                Text("Delete in the recorder turns the prefix and its key sequences off.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
         }
         .help(option.help)

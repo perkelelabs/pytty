@@ -178,10 +178,24 @@ final class SettingsModel {
         return query.isEmpty ? all : core.searchShortcuts(query)
     }
 
-    /// The title of the action that has `chord` now, nil when none.
-    func shortcutOwner(_ chord: String) -> (action: String, title: String)? {
-        guard let action = core.shortcutOwner(chord) else { return nil }
-        return (action, shortcuts.first { $0.action == action }?.title ?? action)
+    /// The action that has `chord` now, nil when none or when the page does not list it (a
+    /// space action while the app shows no spaces).
+    func shortcutOwner(_ chord: String) -> ShortcutInfo? {
+        core.shortcutOwner(chord).flatMap(listed)
+    }
+
+    /// The action that has key sequence `sequence` now, as `shortcutOwner`.
+    func sequenceOwner(_ sequence: String) -> ShortcutInfo? {
+        core.sequenceOwner(sequence).flatMap(listed)
+    }
+
+    private func listed(_ action: String) -> ShortcutInfo? { shortcuts.first { $0.action == action } }
+
+    func chordUse(_ chord: String) -> KukkaChordUse { core.chordUse(chord) }
+    func sequenceLabel(_ sequence: String) -> String { core.sequenceLabel(sequence) }
+    func addSequence(_ action: String, _ sequence: String) -> String? { entryEdit(core.addSequence(action, sequence)) }
+    func removeSequence(_ action: String, _ sequence: String) -> String? {
+        entryEdit(core.removeSequence(action, sequence))
     }
 
     private func entryEdit(_ error: String?) -> String? {

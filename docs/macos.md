@@ -215,7 +215,11 @@ config. The Swift side mirrors it and does platform work only:
   window. A local key monitor of the app (`keepHeldKeyFromFields`) keeps the repeats of
   `kukka_app_held_key` from a text field that the action opened (the palette, Find,
   Settings), and gives the release, or a new press, to `kukka_app_held_key_released`. Send
-  Prefix Key is in the Edit menu (disabled with no prefix; Ctrl+F, then F).
+  Prefix Key is in the Edit menu (disabled with no prefix; Ctrl+F, then F). Settings >
+  Keys records the prefix (Delete turns it off: `prefix = ""`); the Keyboard Shortcuts page
+  lists the key sequences of each action after its shortcuts, with a remove button, and
+  Add Sequence records one (a first key with Control, Option or Command, or a function
+  key; Escape cancels). Its questions name only actions that the page lists.
 - **Default chords of spaces and agents.** macOS has the direct chords of Linux (ADR 0033):
   ⌃1 to ⌃9 Select Space, ⌥↑ and ⌥↓ Previous and Next Space, ⌃⇧S New Space, ⌃⇧B Show
   Sidebar, and ⌥⇧↑ and ⌥⇧↓ Previous and Next Agent. None of them was a macOS default
