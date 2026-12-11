@@ -1,0 +1,64 @@
+# The look of the sidebar: the background, the foreground and the font of the terminal,
+# rows of one line, the state symbol of each row in the colour of its state, a bold first
+# line for an agent that needs the user, the dim heading rows and numbers, the frame of
+# navigation mode. The default dark scheme, a light built-in scheme (solarized-light), a
+# family that is not installed, and a family from `[font] files`. Run with
+# COMPOSITOR=x11. Checks print "sidebar-look-check <name>: ok|FAIL".
+exec mkdir -p ~/alpha ~/beta ~/gamma ~/bin ~/.config/kukka && cp "$(command -v sleep)" ~/bin/claude && printf '[theme]\nappearance = "dark"\n' > ~/.config/kukka/config.toml
+do reload_config
+# Space 1 (alpha): working (claude), blocked (codex) and error (aider).
+type PS1='$ '; cd ~/alpha; clear\n
+type printf '\\e]7501;state=working:app=claude\\e\\\\'; echo pane-working; sleep 600\n
+expect pane-working
+do new_tab
+type PS1='$ '; cd ~/alpha; clear\n
+type printf '\\e]7501;state=blocked:app=codex\\e\\\\'; echo pane-blocked; sleep 600\n
+expect pane-blocked
+do new_tab
+type PS1='$ '; cd ~/alpha; clear\n
+type printf '\\e]7501;state=error:app=aider\\e\\\\'; echo pane-error; sleep 600\n
+expect pane-error
+# Space 2 (beta): done (claude) after its tab goes out of view, so it is not seen; idle
+# (pi); the agent program claude with no report (unknown).
+do new_space
+type PS1='$ '; cd ~/beta; clear\n
+type sleep 5; printf '\\e]7501;state=done:app=claude\\e\\\\'; echo pane-done; sleep 600\n
+do new_tab
+type PS1='$ '; cd ~/beta; clear\n
+type printf '\\e]7501;state=idle:app=pi\\e\\\\'; echo pane-idle; sleep 600\n
+expect pane-idle
+do new_tab
+type PS1='$ '; cd ~/beta; clear; ~/bin/claude 600\n
+# Space 3 (gamma): no agent, so no symbol; its name aligns with the other names.
+do new_space
+type PS1='$ '; cd ~/gamma; clear\n
+do select_space:1
+sidebar spaces [1 alpha (blocked)]|2 beta (done)|3 gamma
+agents rows # alpha|1 alpha / claude (working)|2 alpha / codex (blocked, bold)|3 alpha / aider (error, bold)|# beta|1 beta / claude (done, bold)|2 beta / pi (idle)|3 beta / claude (unknown)
+agent-label a11y 3 codex, Needs you, alpha · 2 alpha
+# The default dark scheme (kukka-dark) and the monospace font of the platform.
+sidebar-look dark Adwaita Mono #1c1e24
+shot dark
+# Navigation mode: the frame of the selected row shows on the terminal background.
+do navigate_sidebar
+exec xdotool key Down
+navigation down space 2: Space 2, beta, Finished
+shot navigation
+exec xdotool key Escape
+navigation escape none
+# A light built-in scheme: the background, the text and the state colours change at a
+# config reload.
+exec printf '[theme]\nappearance = "light"\nlight = "solarized-light"\n' > ~/.config/kukka/config.toml
+do reload_config
+sidebar-look light Adwaita Mono #fdf6e3
+shot light
+# A family that is not installed: the sidebar uses the monospace font of the platform.
+exec printf '[theme]\nappearance = "dark"\n\n[font]\nfamily = "No Such Mono"\nsize = 13\n' > ~/.config/kukka/config.toml
+do reload_config
+sidebar-look not-installed Adwaita Mono #1c1e24
+# A family from `[font] files` (not installed in the container): kukka gives the file to
+# Pango too. Pango keeps the fonts that it found for a family, so this family is new here.
+exec printf '[theme]\nappearance = "dark"\n\n[font]\nfamily = "JetBrains Mono"\nsize = 13\nfiles = ["/src/crates/kukka-text/testdata/fonts/JetBrainsMono-wght.ttf"]\n' > ~/.config/kukka/config.toml
+do reload_config
+sidebar-look font-file JetBrains Mono #1c1e24
+shot font-file
