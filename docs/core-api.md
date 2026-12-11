@@ -801,7 +801,7 @@ ws.end_sidebar_navigation()
 
 | Keys | Do |
 |---|---|
-| Up, Down, `k`, `j` (also `K`, `J`) | The row before or after in the list of the selection. A new press wraps at the ends: after the last row, the first row; before the first row, the last row. A held key moves on and stops at the ends, so it does not go round the list again and again: its repeats, and a press of it before its release (the first repeat in another terminal view on Linux). In a list of one row the selection stays |
+| Up, Down, `k`, `j` (also `K`, `J`) | The row before or after in the list of the selection. A press after the release of the key wraps at the ends: after the last row, the first row; before the first row, the last row. A held key moves on and stops at the ends. A key is held when the event is a repeat, and also when it is a press with no release since the last press of the key: on Linux the first repeat in another terminal view is a press. In a list of one row the selection stays |
 | Tab, Shift+Tab | From the spaces list to the first row of the agents list; from the agents list to the space on screen. Nothing while the agents list is empty. A held Tab goes to the other list one time |
 | Enter | Go to the selected space or agent pane and end the mode. A pane of another window gets the focus as with `activate_pane` (`ActivateWindow`) |
 | `1` to `9` | Go to the space with this number and end the mode. Nothing when the window has fewer spaces |
@@ -818,8 +818,8 @@ ws.end_sidebar_navigation()
   for each key while the mode is on, so the keys go to the core before an input method.
 - A key of the mode that ends it (Enter, a digit, Esc), and the shortcut of
   `navigate_sidebar`, do not go to a program while the user holds them: `key` swallows the
-  repeats and each new press of the key until its release, or until a press of another
-  key. A new press is the first repeat in a frontend whose terminal views keep their own
+  repeats and each press of the key before its release, or until a press of another
+  key. Such a press is the first repeat in a frontend whose terminal views keep their own
   held keys, after the focus went to another view. `key_is_bound` is `true` for the key.
   These keys keep the keyboard in a terminal, so their release comes back to `key`. Another
   shortcut is not held: it can give the keyboard to a text field (Find), which then gets

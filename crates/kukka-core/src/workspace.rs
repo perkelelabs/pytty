@@ -602,7 +602,8 @@ pub struct Workspace {
     /// The last saved window, as the user closed it ([`Workspace::save_session`]).
     closed_window: Option<restore::ClosedWindow>,
     panes: HashMap<PaneId, Pane>,
-    /// Keys whose press ran a shortcut; their releases are swallowed too.
+    /// Keys that the core took at their press and that have had no release yet: `key`
+    /// swallows their release. Navigation mode takes a press of a key in the set as a repeat.
     consumed_keys: HashSet<KeyCode>,
     /// The key sequence that waits for its second key (ADR 0029).
     pending_sequence: Option<PendingSequence>,
