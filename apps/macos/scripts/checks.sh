@@ -535,9 +535,9 @@ notifications:$tmp/held-log.txt
 find:x
 wait:0.3
 layout:$tmp/held.txt
+hold:cmd+z
 hold:cmd+2
 hold:cmd+g
-hold:cmd+z
 wait:0.2
 layout:$tmp/held.txt
 notifications:$tmp/held-find-log.txt
@@ -562,8 +562,9 @@ STEPS
     || fail "held cmd+2 in the find bar: the repeats were not swallowed before the menu: $(cat "$tmp/held-find.txt")"
   [[ $(grep -c '^key cmd+g repeat: menu Find Next$' "$tmp/held-find.txt") -eq 3 ]] \
     || fail "held cmd+g does not repeat through the menu: $(cat "$tmp/held-find.txt")"
-  # The window leaves the press and every repeat to the menu (its Undo is disabled here,
-  # with nothing to undo in the field).
+  # Held first, while the field has the keyboard (Select Tab 2 gives it to the terminal):
+  # the window leaves the press and every repeat to the menu, whose Undo is the field's
+  # (disabled here, with nothing to undo), although the core binds cmd+z to Undo Close.
   [[ $(grep -c '^key cmd+z press: menu' "$tmp/held-find.txt") -eq 1 \
     && $(grep -c '^key cmd+z repeat: menu' "$tmp/held-find.txt") -eq 3 ]] \
     || fail "held cmd+z in the find bar does not repeat: $(cat "$tmp/held-find.txt")"
