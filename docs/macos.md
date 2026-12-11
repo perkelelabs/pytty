@@ -138,9 +138,7 @@ config. The Swift side mirrors it and does platform work only:
   Space; Rename and Close perform `rename_space` and `close_space` on
   `kukka_app_space_pane`. A drag of a row (4 pt or more) onto another row moves the space to
   the place of that row (`kukka_app_move_space_to`); the row under the pointer highlights,
-  and a release beside the rows changes nothing. Navigation mode draws a 2 pt frame in the
-  accent colour on its selected row (`kukka_app_sidebar_navigation`), a space row or an
-  agent row, and scrolls a newly selected row into view.
+  and a release beside the rows changes nothing.
 - **Agents list** (ADR 0031): the rows of `kukka_app_agent_panes` for the window, so
   `[sidebar] agents_scope` and `agents_sort` decide them, or "No agents". A row
   (`SidebarListRow` with two lines) has the state icon of a space row (none for unknown),
@@ -159,6 +157,18 @@ config. The Swift side mirrors it and does platform work only:
   Settings in front they start from the frontmost terminal window.
   Settings > Sidebar has Agents of, Order of agents, Agent programs (Add Program) and Show
   the selection while navigating, made from the schema.
+- **Navigation mode** (`navigate_sidebar`, ADR 0032) is in the core; the keys of the mode go
+  past the input method (see Key sequences). At `SIDEBAR_NAVIGATION` the window reads
+  `kukka_app_sidebar_navigation` and `kukka_app_sidebar_shown`, shows or hides the sidebar,
+  draws a 2 pt frame in the accent colour on the selected row, a space row or an agent row,
+  and scrolls a newly selected row into view. While the mode is on, the terminal of the
+  focused pane gets the keyboard back (from the find field), because the core needs each
+  key and its release. VoiceOver does not read the selection of a list that has no keyboard
+  focus, so `WindowGroup.announce` posts an announcement (`NSAccessibility.post`,
+  `.announcementRequested`, high priority) on the window for each newly selected row, and
+  not again when only its label changes: the accessible label of the row, at the start
+  "Navigate the sidebar: Space 1, alpha. Enter goes there, Escape goes back", as on Linux.
+  Smoke runs log it (`sidebar announces <text>`).
 - **Width of the sidebar.** The core keeps it for each window (`kukka_app_sidebar_width`,
   200 pt for a new window, 140 to 480 pt, saved with the session). The sidebar shows at most
   the width that leaves the panes 240 pt next to the 1 pt line, and at least 140 pt

@@ -51,6 +51,8 @@ final class WindowGroup {
     /// them when the sidebar shows; a hidden sidebar does not read them).
     private(set) var agentRows: [AgentPaneInfo] = []
     private var agentRowsRevision: UInt64?
+    /// The row of navigation mode that VoiceOver heard last, nil while the mode is off.
+    private var announced: KukkaSidebarNavigation?
 
     var core: Core { windows.core }
 
@@ -329,6 +331,7 @@ final class WindowGroup {
         // another group must not keep it.
         guard sidebarWidth != nil, let spaces else {
             agentRowsRevision = nil
+            announce(nil, label: nil)
             if madeSidebar { sidebar.removeFromSuperview() }
             return
         }
@@ -339,7 +342,7 @@ final class WindowGroup {
             agentRowsRevision = revision
             agentRows = core.agentPanes(id)
         }
-        sidebar.show(spaces.spaces.enumerated().map { index, space in
+        let spaceRows = spaces.spaces.enumerated().map { index, space in
             let state = core.spaceState(window: id, space: space.id)
             let words = Core.title(of: state)
             return SidebarListRow.Data(
@@ -352,7 +355,8 @@ final class WindowGroup {
                 toolTip: ([space.name] + [words].compactMap(\.self)).joined(separator: "\n"),
                 isCurrent: space.id == spaces.active,
                 isSelected: navigation.map { $0.kind == KUKKA_SIDEBAR_ITEM_KIND_SPACE && $0.id == space.id } ?? false)
-        }, agents: agentRows.map { row in
+        }
+        let agentData = agentRows.map { row in
             SidebarListRow.Data(
                 item: .agent(row.pane),
                 number: "",
@@ -363,7 +367,25 @@ final class WindowGroup {
                 isCurrent: false,
                 isSelected: navigation.map { $0.kind == KUKKA_SIDEBAR_ITEM_KIND_AGENT_PANE && $0.id == row.pane.raw } ?? false,
                 subtitle: row.subtitle)
-        })
+        }
+        sidebar.show(spaceRows, agents: agentData)
+        announce(navigation, label: (spaceRows + agentData).first(where: \.isSelected)?.label)
+    }
+
+    /// Tells VoiceOver each newly selected row of navigation mode (ADR 0032): it does not
+    /// read the selection of a list that has no keyboard focus. The accessible label of the
+    /// row, after a hint at the start of the mode; not again when only the label changes (a
+    /// title), as on Linux.
+    private func announce(_ navigation: KukkaSidebarNavigation?, label: String?) {
+        let before = announced
+        announced = navigation
+        guard let navigation, let label else { return }
+        if let before, before.kind == navigation.kind, before.id == navigation.id { return }
+        let text = before == nil ? "Navigate the sidebar: \(label). Enter goes there, Escape goes back" : label
+        windows.smokeLog("sidebar announces \(text)")
+        NSAccessibility.post(element: activeWindow ?? sidebar, notification: .announcementRequested, userInfo: [
+            .announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue,
+        ])
     }
 
     /// The grip was dragged to `x` (points from the left edge of a tab window `width` wide):

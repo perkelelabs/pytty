@@ -882,8 +882,8 @@ ws.end_sidebar_navigation()
 - The frontend draws the selection and tells it to the screen reader, because a screen
   reader does not read the selection of a list that has no keyboard focus. Linux: see
   [linux.md](linux.md#navigation-mode). macOS draws the frame of the selection on the space
-  and agent rows and scrolls it into view ([macos.md](macos.md)); it does not tell the
-  selection to VoiceOver yet. Windows
+  and agent rows, scrolls it into view and tells each new row to VoiceOver with an
+  announcement ([macos.md](macos.md)). Windows
   shows no sidebar yet, so the mode cannot start there. The C ABI has the event `KUKKA_EVENT_KIND_SIDEBAR_NAVIGATION`,
   `kukka_app_sidebar_navigation(app, window)` (a `KukkaSidebarNavigation`: `on`, the
   `kind` of the row, the `id` of its space or pane, and `row`) and

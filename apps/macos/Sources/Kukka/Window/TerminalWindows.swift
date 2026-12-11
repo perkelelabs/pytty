@@ -317,7 +317,14 @@ final class TerminalWindows: CoreDelegate {
             attention.notifyFromScript(title: event.title, body: event.text ?? "")
         case KUKKA_EVENT_KIND_SIDEBAR_NAVIGATION:
             // Navigation mode started, moved or ended: it shows the sidebar and the selection.
-            groups[event.window]?.refreshSidebar()
+            guard let group = groups[event.window] else { return }
+            group.refreshSidebar()
+            // The mode needs each key and its release in the terminal, also when the find
+            // field had the keyboard as the mode started (docs/core-api.md).
+            if core.sidebarNavigation(event.window) != nil, let view = group.focusedView,
+               let controller = view.window?.windowController as? TabWindowController {
+                controller.focus(view)
+            }
         case KUKKA_EVENT_KIND_ACTIVATE_WINDOW:
             guard let group = groups[event.window], let window = group.activeWindow else { return }
             if case .panel = group.presentation {
