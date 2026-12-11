@@ -66,14 +66,20 @@ impl Rgb {
     /// Moved towards black or white, whichever reaches it, until it has at least `min_ratio`
     /// contrast with `bg`. Keeps the hue as long as possible (like iTerm2).
     pub fn ensure_contrast(self, bg: Rgb, min_ratio: f32) -> Rgb {
-        if min_ratio <= 1.0 || self.contrast(bg) >= min_ratio {
-            return self;
-        }
         let target = if Rgb::WHITE.contrast(bg) >= Rgb::BLACK.contrast(bg) {
             Rgb::WHITE
         } else {
             Rgb::BLACK
         };
+        self.ensure_contrast_toward(target, bg, min_ratio)
+    }
+
+    /// Moved towards `target` until it has at least `min_ratio` contrast with `bg`; `target`
+    /// itself when that has less.
+    pub fn ensure_contrast_toward(self, target: Rgb, bg: Rgb, min_ratio: f32) -> Rgb {
+        if min_ratio <= 1.0 || self.contrast(bg) >= min_ratio {
+            return self;
+        }
         if target.contrast(bg) < min_ratio {
             return target;
         }
@@ -443,6 +449,26 @@ mod tests {
             below.contrast(Rgb::new(60, 60, 60)) >= 4.5 && below.luminance() > 0.2,
             "{below:?}"
         );
+    }
+
+    #[test]
+    fn raises_contrast_towards_a_given_colour() {
+        let (bg, toward) = (Rgb::new(30, 30, 30), Rgb::new(200, 220, 255));
+        let dim = Rgb::new(40, 40, 90);
+        let fixed = dim.ensure_contrast_toward(toward, bg, 3.0);
+        assert!(
+            fixed.contrast(bg) >= 3.0 && fixed.contrast(bg) < 3.5,
+            "{fixed:?}"
+        );
+        assert!(
+            fixed.b > fixed.r,
+            "keeps the hue of both colours: {fixed:?}"
+        );
+        let fine = Rgb::new(200, 200, 200);
+        assert_eq!(fine.ensure_contrast_toward(toward, bg, 3.0), fine);
+        // `toward` itself is too close to the background: it is the best there is.
+        let grey = Rgb::new(60, 60, 60);
+        assert_eq!(dim.ensure_contrast_toward(grey, bg, 3.0), grey);
     }
 
     #[test]

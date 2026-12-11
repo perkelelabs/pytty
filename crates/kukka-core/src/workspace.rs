@@ -21,6 +21,7 @@ mod navigation;
 mod processes;
 mod relaunch;
 mod restore;
+mod sidebar_look;
 mod space_name;
 mod spaces;
 mod tmux;
@@ -209,6 +210,7 @@ pub use restore::{
     SavedNode, SavedPane, SavedPinned, SavedSession, SavedSpace, SavedTab, SavedWindow,
     default_state_dir,
 };
+pub use sidebar_look::{STATE_CONTRAST, SidebarLook};
 pub use spaces::{
     OpenedTab, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, SpaceSnapshot, WindowSpaces,
 };
