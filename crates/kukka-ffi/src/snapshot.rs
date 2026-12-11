@@ -2,7 +2,7 @@
 
 use std::ffi::{CString, c_char};
 
-use kukka_core::{Axis, LayoutNodeKind, PaneId, WindowId};
+use kukka_core::{Axis, LayoutNode, LayoutNodeKind, PaneId, TabSnapshot, WindowId};
 
 use crate::app::{KukkaApp, app};
 use crate::c_string;
@@ -66,15 +66,82 @@ pub struct KukkaWindowSnapshot {
     pub tab_count: usize,
 }
 
+/// C tabs plus the storage they point into. Moving it keeps the pointers: they point into
+/// the heap buffers of the vectors.
+pub(crate) struct Tabs {
+    pub(crate) c: Vec<KukkaTabSnapshot>,
+    _nodes: Vec<Vec<KukkaLayoutNode>>,
+    _titles: Vec<CString>,
+}
+
+/// The C form of `tabs`.
+pub(crate) fn tabs(tabs: &[TabSnapshot]) -> Tabs {
+    let nodes: Vec<Vec<KukkaLayoutNode>> = tabs
+        .iter()
+        .map(|tab| tab.nodes.iter().map(node).collect())
+        .collect();
+    let titles: Vec<CString> = tabs.iter().map(|t| c_string(&t.title)).collect();
+    let c = tabs
+        .iter()
+        .zip(&nodes)
+        .zip(&titles)
+        .map(|((tab, nodes), title)| KukkaTabSnapshot {
+            id: tab.id.get(),
+            title: title.as_ptr(),
+            focused_pane: tab.focused.get(),
+            zoomed: tab.zoomed,
+            zoomed_pane: tab.zoomed_pane.map_or(0, PaneId::get),
+            title_bars: tab.title_bars,
+            nodes: nodes.as_ptr(),
+            node_count: nodes.len(),
+        })
+        .collect();
+    Tabs {
+        c,
+        _nodes: nodes,
+        _titles: titles,
+    }
+}
+
+fn node(node: &LayoutNode) -> KukkaLayoutNode {
+    let mut c = KukkaLayoutNode {
+        parent: node.parent.unwrap_or(KUKKA_NO_PARENT),
+        pane: 0,
+        split: 0,
+        axis: KukkaAxis::Horizontal,
+        ratio: 0.5,
+        first: 0,
+        second: 0,
+    };
+    match node.kind {
+        LayoutNodeKind::Pane(pane) => c.pane = pane.get(),
+        LayoutNodeKind::Split {
+            id,
+            axis,
+            ratio,
+            first,
+            second,
+        } => {
+            c.split = id.get();
+            c.axis = match axis {
+                Axis::Horizontal => KukkaAxis::Horizontal,
+                Axis::Vertical => KukkaAxis::Vertical,
+            };
+            c.ratio = ratio;
+            c.first = first;
+            c.second = second;
+        }
+    }
+    c
+}
+
 /// The C view plus the storage it points into. `c` must stay first: the pointer handed out
 /// is a pointer to it.
 #[repr(C)]
 struct Owned {
     c: KukkaWindowSnapshot,
     pinned: Vec<u64>,
-    tabs: Vec<KukkaTabSnapshot>,
-    nodes: Vec<Vec<KukkaLayoutNode>>,
-    titles: Vec<CString>,
+    tabs: Tabs,
 }
 
 /// The window's tabs and split trees, or NULL for an unknown window. Free with
@@ -91,63 +158,7 @@ pub unsafe extern "C" fn kukka_app_snapshot(
     let Some(snapshot) = app.ws.snapshot(WindowId::from_raw(window)) else {
         return std::ptr::null_mut();
     };
-    let nodes: Vec<Vec<KukkaLayoutNode>> = snapshot
-        .tabs
-        .iter()
-        .map(|tab| {
-            tab.nodes
-                .iter()
-                .map(|node| {
-                    let mut c = KukkaLayoutNode {
-                        parent: node.parent.unwrap_or(KUKKA_NO_PARENT),
-                        pane: 0,
-                        split: 0,
-                        axis: KukkaAxis::Horizontal,
-                        ratio: 0.5,
-                        first: 0,
-                        second: 0,
-                    };
-                    match node.kind {
-                        LayoutNodeKind::Pane(pane) => c.pane = pane.get(),
-                        LayoutNodeKind::Split {
-                            id,
-                            axis,
-                            ratio,
-                            first,
-                            second,
-                        } => {
-                            c.split = id.get();
-                            c.axis = match axis {
-                                Axis::Horizontal => KukkaAxis::Horizontal,
-                                Axis::Vertical => KukkaAxis::Vertical,
-                            };
-                            c.ratio = ratio;
-                            c.first = first;
-                            c.second = second;
-                        }
-                    }
-                    c
-                })
-                .collect()
-        })
-        .collect();
-    let titles: Vec<CString> = snapshot.tabs.iter().map(|t| c_string(&t.title)).collect();
-    let tabs: Vec<KukkaTabSnapshot> = snapshot
-        .tabs
-        .iter()
-        .zip(&nodes)
-        .zip(&titles)
-        .map(|((tab, nodes), title)| KukkaTabSnapshot {
-            id: tab.id.get(),
-            title: title.as_ptr(),
-            focused_pane: tab.focused.get(),
-            zoomed: tab.zoomed,
-            zoomed_pane: tab.zoomed_pane.map_or(0, PaneId::get),
-            title_bars: tab.title_bars,
-            nodes: nodes.as_ptr(),
-            node_count: nodes.len(),
-        })
-        .collect();
+    let tabs = tabs(&snapshot.tabs);
     let pinned: Vec<u64> = snapshot.pinned.into_iter().map(PaneId::get).collect();
     let owned = Box::new(Owned {
         c: KukkaWindowSnapshot {
@@ -156,13 +167,11 @@ pub unsafe extern "C" fn kukka_app_snapshot(
             font_size: snapshot.font_size,
             pinned_panes: pinned.as_ptr(),
             pinned_count: pinned.len(),
-            tabs: tabs.as_ptr(),
-            tab_count: tabs.len(),
+            tabs: tabs.c.as_ptr(),
+            tab_count: tabs.c.len(),
         },
         pinned,
         tabs,
-        nodes,
-        titles,
     });
     Box::into_raw(owned).cast()
 }

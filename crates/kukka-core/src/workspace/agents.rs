@@ -106,6 +106,27 @@ pub struct AgentPane {
     pub label: Option<String>,
 }
 
+impl AgentPane {
+    /// The second line of a row: the name, with ` · <label>` when a program sends an
+    /// OSC 21337 label.
+    pub fn subtitle(&self) -> String {
+        match &self.label {
+            Some(label) => format!("{} \u{b7} {label}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
+    /// The state in words: the title of the state, and for `Unknown` the OSC 21337 label,
+    /// which says more. `None` for `Unknown` with no label.
+    pub fn state_text(&self) -> Option<&str> {
+        match (&self.label, self.state) {
+            (Some(label), AgentPaneState::Unknown) => Some(label),
+            (None, AgentPaneState::Unknown) => None,
+            (_, state) => Some(state.title()),
+        }
+    }
+}
+
 /// One row of the agents list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentPaneRow {
@@ -120,6 +141,18 @@ pub struct AgentPaneRow {
     /// hotkey window) are open.
     pub heading: String,
     pub agent: AgentPane,
+}
+
+impl AgentPaneRow {
+    /// The accessible label of the row: `<name>, <state>, <heading>`, the name first
+    /// because it is what the user looks for. No state part without
+    /// [`AgentPane::state_text`].
+    pub fn accessible_label(&self) -> String {
+        match self.agent.state_text() {
+            Some(state) => format!("{}, {state}, {}", self.agent.name, self.heading),
+            None => format!("{}, {}", self.agent.name, self.heading),
+        }
+    }
 }
 
 /// The first line of a row ([`AgentPaneRow::heading`]): `<tab number> <tab title>`, or
@@ -632,6 +665,32 @@ mod tests {
         let mine = vec!["aider".to_owned()];
         assert!(detect(&mine, Some("aider"), &PaneStatus::default()).is_some());
         assert_eq!(detect(&[], Some("claude"), &PaneStatus::default()), None);
+    }
+
+    /// The texts of a row, which each frontend shows and gives the screen reader.
+    #[test]
+    fn a_row_says_its_state_in_words_and_an_osc_21337_label_for_unknown() {
+        let row = |state, label: Option<&str>| AgentPaneRow {
+            pane: PaneId::from_raw(1),
+            window: WindowId::from_raw(1),
+            space: None,
+            tab: None,
+            heading: "1 zsh".to_owned(),
+            agent: AgentPane {
+                name: "claude".to_owned(),
+                state,
+                label: label.map(str::to_owned),
+            },
+        };
+        let working = row(AgentPaneState::Working, Some("Thinking"));
+        assert_eq!(working.agent.subtitle(), "claude \u{b7} Thinking");
+        assert_eq!(working.accessible_label(), "claude, Working, 1 zsh");
+        let labelled = row(AgentPaneState::Unknown, Some("Thinking"));
+        assert_eq!(labelled.accessible_label(), "claude, Thinking, 1 zsh");
+        let unknown = row(AgentPaneState::Unknown, None);
+        assert_eq!(unknown.agent.subtitle(), "claude");
+        assert_eq!(unknown.agent.state_text(), None);
+        assert_eq!(unknown.accessible_label(), "claude, 1 zsh");
     }
 
     #[test]

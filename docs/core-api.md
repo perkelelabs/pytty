@@ -122,6 +122,20 @@ its first subtree, then its second; `first`/`second`/`parent` are indices into `
 stacks them. `ratio` is the first child's share. The tab title is the user-set title or
 the focused pane's terminal title.
 
+The C ABI (`crates/kukka-ffi/src/spaces.rs`) gives the spaces as `kukka_app_spaces(app,
+window)` (a `KukkaWindowSpaces`, free with `kukka_spaces_free`; each `KukkaSpaceSnapshot`
+has its tabs as `KukkaTabSnapshot`s, `custom_name` is NULL for a name that follows the
+directory), `kukka_app_spaces_revision`, `kukka_app_sidebar_shown`,
+`kukka_app_space_state` (a `KukkaProgramState`, `NONE` for no state),
+`kukka_app_panes_of_space`, `kukka_app_pane_place` (owned), `kukka_app_space_pane` and
+`kukka_app_activate_pane`. The calls of a row: `kukka_app_select_space`,
+`kukka_app_rename_space` (NULL or empty: the directory again), `kukka_app_move_space_by`,
+`kukka_app_move_space_to` and `kukka_app_move_tab_to_space`; `kukka_app_move_space_unavailable`
+and `kukka_app_move_tab_to_space_unavailable` give the reason as owned text, NULL when the
+call can run. `KUKKA_UI_RENAME_SPACE` (the space in `count`) asks for the rename field,
+`KUKKA_CLOSE_ACTION_SPACE` is the close question of a space, and
+`kukka_program_state_title` gives a state in words ("Needs you").
+
 `LayoutRects { panes: Vec<PaneRect { pane, rect, collapsed }>, dividers: Vec<DividerRect {
 split, axis, rect, split_rect, draggable }> }`: `rect` of a divider is the gap (hit
 testing, drawing), `split_rect` the whole split (for `ratio_at`), and `draggable` is
@@ -780,7 +794,12 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
 - The Linux sidebar shows the rows and reads them again when this number changes. Its
   space rows take their status from `space_state`, so a space row, the agents list and
   `kukka list --json` agree ([linux.md](linux.md#agents-list)).
-- The C ABI has no functions for the list yet: the macOS app has no agents list.
+- The C ABI: `kukka_app_agent_panes(app, window, callback, userdata)` gives a
+  `KukkaAgentPaneRow` for each row (the fields of `AgentPaneRow`, the `name`, `state` and
+  `label` of the agent, and the texts of a row from the core: `subtitle`
+  (`AgentPane::subtitle`), `state_text` (`AgentPane::state_text`) and `accessible_label`
+  (`AgentPaneRow::accessible_label`)), and `kukka_app_agent_panes_revision`. The state
+  `Unknown` is `KUKKA_PROGRAM_STATE_UNKNOWN`. The macOS app has no agents list yet.
 
 ## Navigation mode
 
@@ -852,8 +871,10 @@ ws.end_sidebar_navigation()
 - The frontend draws the selection and tells it to the screen reader, because a screen
   reader does not read the selection of a list that has no keyboard focus. Linux: see
   [linux.md](linux.md#navigation-mode). macOS and Windows show no sidebar yet, so the mode
-  cannot start there; the C ABI has the event `KUKKA_EVENT_KIND_SIDEBAR_NAVIGATION`, but
-  no read of the selection yet.
+  cannot start there. The C ABI has the event `KUKKA_EVENT_KIND_SIDEBAR_NAVIGATION`,
+  `kukka_app_sidebar_navigation(app, window)` (a `KukkaSidebarNavigation`: `on`, the
+  `kind` of the row, the `id` of its space or pane, and `row`) and
+  `kukka_app_end_sidebar_navigation`.
 
 ## Quoting of dropped paths
 

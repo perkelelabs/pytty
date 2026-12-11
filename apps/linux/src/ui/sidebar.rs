@@ -724,30 +724,15 @@ fn new_agent_row() -> AgentRow {
 
 fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow) {
     let agent = &data.agent;
-    let name = match &agent.label {
-        Some(label) => format!("{} \u{b7} {label}", agent.name),
-        None => agent.name.clone(),
-    };
     row.heading.set_label(&data.heading);
-    row.name.set_label(&name);
+    row.name.set_label(&agent.subtitle());
     set_icon(&row.state, pane_status::state_icon(agent.state));
-    // The state in words; an OSC 21337 label says more than "Unknown".
-    let state = match (&agent.label, agent.state) {
-        (Some(label), AgentPaneState::Unknown) => Some(label.as_str()),
-        (_, AgentPaneState::Unknown) => None,
-        (_, state) => Some(state.title()),
-    };
-    let tooltip = match state {
+    let tooltip = match agent.state_text() {
         Some(state) => format!("{}\n{}\n{state}", data.heading, agent.name),
         None => format!("{}\n{}", data.heading, agent.name),
     };
     row.row.set_tooltip_text(Some(&tooltip));
-    // The name first: it is what the user looks for.
-    let label = match state {
-        Some(state) => format!("{}, {state}, {}", agent.name, data.heading),
-        None => format!("{}, {}", agent.name, data.heading),
-    };
-    set_label(&row.row, &row.label, label);
+    set_label(&row.row, &row.label, data.accessible_label());
 }
 
 /// Gives `image` the icon `icon`, only when it changed: GTK draws the window again at each

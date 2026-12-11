@@ -431,6 +431,10 @@ typedef enum {
    * Relaunch to Update.
    */
   KUKKA_CLOSE_ACTION_RELAUNCH_TO_UPDATE,
+  /**
+   * Close Space: the space of the pane.
+   */
+  KUKKA_CLOSE_ACTION_SPACE,
 } KukkaCloseAction;
 
 typedef enum {
@@ -524,6 +528,41 @@ typedef enum {
   KUKKA_AXIS_VERTICAL,
 } KukkaAxis;
 
+/**
+ * The state a tab indicator shows (`StatusChanged`).
+ */
+typedef enum {
+  /**
+   * Nothing reported.
+   */
+  KUKKA_PROGRAM_STATE_NONE,
+  KUKKA_PROGRAM_STATE_IDLE,
+  KUKKA_PROGRAM_STATE_WORKING,
+  KUKKA_PROGRAM_STATE_DONE,
+  KUKKA_PROGRAM_STATE_BLOCKED,
+  KUKKA_PROGRAM_STATE_ERROR,
+  /**
+   * An agent pane where no program reports a state (`kukka_app_agent_panes`): the pane is
+   * an agent pane through the name of its program or an OSC 21337 status. Events never
+   * carry it.
+   */
+  KUKKA_PROGRAM_STATE_UNKNOWN,
+} KukkaProgramState;
+
+/**
+ * The list of the row that navigation mode selects.
+ */
+typedef enum {
+  /**
+   * A row of the spaces list: `id` is a space.
+   */
+  KUKKA_SIDEBAR_ITEM_KIND_SPACE,
+  /**
+   * A row of the agents list: `id` is a pane.
+   */
+  KUKKA_SIDEBAR_ITEM_KIND_AGENT_PANE,
+} KukkaSidebarItemKind;
+
 typedef enum {
   /**
    * No progress any more.
@@ -581,22 +620,12 @@ typedef enum {
    * Something newer than this library knows.
    */
   KUKKA_UI_OTHER,
-} KukkaUi;
-
-/**
- * The state a tab indicator shows (`StatusChanged`).
- */
-typedef enum {
   /**
-   * Nothing reported.
+   * A text field for the name of the space `count` (`rename_space`), with the name of
+   * now (`kukka_app_spaces`); answer with `kukka_app_rename_space`.
    */
-  KUKKA_PROGRAM_STATE_NONE,
-  KUKKA_PROGRAM_STATE_IDLE,
-  KUKKA_PROGRAM_STATE_WORKING,
-  KUKKA_PROGRAM_STATE_DONE,
-  KUKKA_PROGRAM_STATE_BLOCKED,
-  KUKKA_PROGRAM_STATE_ERROR,
-} KukkaProgramState;
+  KUKKA_UI_RENAME_SPACE,
+} KukkaUi;
 
 /**
  * The app model. Opaque; main thread only.
@@ -1341,6 +1370,111 @@ typedef struct {
   const KukkaTabSnapshot *tabs;
   size_t tab_count;
 } KukkaWindowSnapshot;
+
+/**
+ * A space of a window (`kukka_app_spaces`).
+ */
+typedef struct {
+  uint64_t id;
+  /**
+   * The name for people: the name that the user gave, else the directory of its first tab.
+   */
+  const char *name;
+  /**
+   * The name that the user gave; NULL when `name` follows the directory.
+   */
+  const char *custom_name;
+  /**
+   * The index of its active tab in `tabs`.
+   */
+  size_t active_tab;
+  const KukkaTabSnapshot *tabs;
+  size_t tab_count;
+} KukkaSpaceSnapshot;
+
+/**
+ * All spaces of a window, in their order (`kukka_app_spaces`).
+ */
+typedef struct {
+  uint64_t id;
+  /**
+   * The index of the space on screen: `kukka_app_snapshot` has its tabs.
+   */
+  size_t active_space;
+  const KukkaSpaceSnapshot *spaces;
+  size_t space_count;
+} KukkaWindowSpaces;
+
+typedef void (*KukkaPaneIdCallback)(void *userdata, uint64_t pane);
+
+/**
+ * One row of the agents list. Strings valid during the callback.
+ */
+typedef struct {
+  uint64_t pane;
+  uint64_t window;
+  /**
+   * The space of its tab; 0 for a pinned pane.
+   */
+  uint64_t space;
+  /**
+   * Its tab; 0 for a pinned pane, which shows in each tab of its window.
+   */
+  uint64_t tab;
+  /**
+   * The first line: `<tab number> <tab title>` or `Pinned`, with `<space> · ` before it
+   * when the window has two or more spaces, and `Window <number> · ` before that when the
+   * rows name their windows. At most two lines on screen.
+   */
+  const char *heading;
+  /**
+   * The name of the agent program.
+   */
+  const char *name;
+  /**
+   * The icon; `KUKKA_PROGRAM_STATE_UNKNOWN` has none.
+   */
+  KukkaProgramState state;
+  /**
+   * The OSC 21337 label, NULL without one.
+   */
+  const char *label;
+  /**
+   * The second line: `name`, with ` · <label>` when there is a label.
+   */
+  const char *subtitle;
+  /**
+   * The state in words (`kukka_program_state_title`; for an unknown state the label),
+   * NULL when there is none.
+   */
+  const char *state_text;
+  /**
+   * The accessible label: `<name>, <state>, <heading>`.
+   */
+  const char *accessible_label;
+} KukkaAgentPaneRow;
+
+typedef void (*KukkaAgentPaneRowCallback)(void *userdata, const KukkaAgentPaneRow *row);
+
+/**
+ * The selection of navigation mode in a window (`kukka_app_sidebar_navigation`).
+ */
+typedef struct {
+  /**
+   * The mode is on in the window; the other fields are 0 when it is off.
+   */
+  bool on;
+  KukkaSidebarItemKind kind;
+  /**
+   * The space or the pane of the selected row.
+   */
+  uint64_t id;
+  /**
+   * The index of the selected row in its list: in the spaces of `kukka_app_spaces`, or
+   * in the rows of `kukka_app_agent_panes`.
+   */
+  size_t row;
+} KukkaSidebarNavigation;
 
 typedef struct {
   uint16_t cols;
@@ -3052,6 +3186,212 @@ KukkaWindowSnapshot *kukka_app_snapshot(KukkaApp *app, uint64_t window);
  * `snapshot` comes from `kukka_app_snapshot` (or is NULL) and is not used afterwards.
  */
 void kukka_snapshot_free(KukkaWindowSnapshot *snapshot);
+
+/**
+ * All spaces of a window with their tabs and split trees, also the tabs of the spaces that
+ * do not show (`Workspace::spaces`), or NULL for an unknown window. A frontend keeps the
+ * views of the tabs and panes that it lists. Free with `kukka_spaces_free`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+KukkaWindowSpaces *kukka_app_spaces(KukkaApp *app, uint64_t window);
+
+/**
+ * # Safety
+ * `spaces` comes from `kukka_app_spaces` (or is NULL) and is not used afterwards.
+ */
+void kukka_spaces_free(KukkaWindowSpaces *spaces);
+
+/**
+ * A number that changes each time a space changes: a space opens, closes, moves, gets a
+ * name or shows, or a tab moves to another space. Compare it after
+ * `kukka_app_poll_events` and the handling of its events, and read the spaces again when
+ * it is different.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint64_t kukka_app_spaces_revision(KukkaApp *app);
+
+/**
+ * Whether `window` shows its sidebar: while navigation mode is on there, else the override
+ * of Show Sidebar (`toggle_sidebar`), else with two or more spaces. Never in the hotkey
+ * window and before `kukka_app_set_shows_spaces`. Read it again at `LAYOUT_CHANGED`, at
+ * `SIDEBAR_NAVIGATION` and when `kukka_app_spaces_revision` changes.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_sidebar_shown(KukkaApp *app, uint64_t window);
+
+/**
+ * The status icon of the row of `space` in `window`: the most urgent state of the panes of
+ * its tabs (not the pinned panes). `KUKKA_PROGRAM_STATE_NONE` when no pane reports a state.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+KukkaProgramState kukka_app_space_state(KukkaApp *app, uint64_t window, uint64_t space);
+
+/**
+ * The state in words for people ("Needs you", "Working", "Idle"), as the activity list and
+ * the agents list say it (`AgentPaneState::title`); static, never free it. NULL for
+ * `KUKKA_PROGRAM_STATE_NONE`.
+ */
+const char *kukka_program_state_title(KukkaProgramState state);
+
+/**
+ * Calls `callback` with each pane of the tabs of `space`, tab by tab, without the pinned
+ * panes. Nothing when the space is gone.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_panes_of_space(KukkaApp *app,
+                              uint64_t space,
+                              KukkaPaneIdCallback callback,
+                              void *userdata);
+
+/**
+ * The place of `pane` for people: "Tab 3", "Tab 1 of logs" when its window has two or more
+ * spaces, with " in window 2" when two or more windows are open, "Pinned" for a pinned
+ * pane. A question about a pane in a space or a tab that does not show names it with this
+ * text. Owned (`kukka_string_free`); NULL when the pane is gone.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+char *kukka_app_pane_place(KukkaApp *app, uint64_t pane);
+
+/**
+ * A click on a space row: the space shows in its window (`LAYOUT_CHANGED`). Call
+ * `kukka_app_end_sidebar_navigation` first. False when it showed already or is gone.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_select_space(KukkaApp *app, uint64_t space);
+
+/**
+ * The answer of the rename field (`KUKKA_UI_RENAME_SPACE`): the name of `space`. NULL or
+ * an empty name follows the directory of its first tab again. False when nothing changed.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `name` is NULL or a valid string.
+ */
+bool kukka_app_rename_space(KukkaApp *app, uint64_t space, const char *name);
+
+/**
+ * The pane that gets the focus when `space` shows (the focused pane of its active tab), or
+ * 0 when it is gone. Perform an action of the context menu of a row on it, for example
+ * `close_space` or `rename_space`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint64_t kukka_app_space_pane(KukkaApp *app, uint64_t space);
+
+/**
+ * Why `space` cannot move by `delta` places (Move Up with -1, Move Down with 1): owned text
+ * for people ("the first space"), or NULL when it can.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+char *kukka_app_move_space_unavailable(KukkaApp *app, uint64_t space, int32_t delta);
+
+/**
+ * Move Up (-1) and Move Down (1) of a row: `space` moves by `delta` places, at most to an
+ * end. The space on screen stays. False when `kukka_app_move_space_unavailable` gives a
+ * reason.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_move_space_by(KukkaApp *app, uint64_t space, int32_t delta);
+
+/**
+ * A drop of the row of `space` on the row `index` of the same window: the space takes that
+ * place (clamped to the end). The space on screen stays. False when nothing changed.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_move_space_to(KukkaApp *app, uint64_t space, size_t index);
+
+/**
+ * Why `tab` cannot move to `space` (owned text for people, for example "Not for a tmux
+ * tab"), or NULL when it can. The tab can be in another window. A space row is a drop
+ * target for a tab only when this is NULL.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+char *kukka_app_move_tab_to_space_unavailable(KukkaApp *app, uint64_t tab, uint64_t space);
+
+/**
+ * Moves `tab` to the end of `space`, also from another window, and makes it the active tab
+ * there. The window of `space` shows the same space as before. A space left with no tabs
+ * closes, and so does a window. False when `kukka_app_move_tab_to_space_unavailable` gives
+ * a reason. `LAYOUT_CHANGED` follows for both windows.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_move_tab_to_space(KukkaApp *app, uint64_t tab, uint64_t space);
+
+/**
+ * A click on an agent row: `pane` gets the focus, its space and its tab show, and
+ * `ACTIVATE_WINDOW` brings its window to the front (also the hotkey window). Call
+ * `kukka_app_end_sidebar_navigation` first. False when the pane is gone.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_activate_pane(KukkaApp *app, uint64_t pane);
+
+/**
+ * Calls `callback` with each row of the agents list of `window`, in the order of the list
+ * (`[sidebar] agents_scope`, `agents_sort`). It never asks the PTY. Read the rows again
+ * when `kukka_app_agent_panes_revision` changes.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_agent_panes(KukkaApp *app,
+                           uint64_t window,
+                           KukkaAgentPaneRowCallback callback,
+                           void *userdata);
+
+/**
+ * A number that changes each time the agents list can change, the spaces included
+ * (`kukka_app_spaces_revision`). Compare it after `kukka_app_poll_events` and the handling
+ * of its events, and read the rows again when it is different. It changes at each title
+ * change of a pane: set only what changed in a row.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint64_t kukka_app_agent_panes_revision(KukkaApp *app);
+
+/**
+ * The selection of navigation mode in `window`. Read it again at
+ * `KUKKA_EVENT_KIND_SIDEBAR_NAVIGATION`: draw it, and tell it to the screen reader.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+KukkaSidebarNavigation kukka_app_sidebar_navigation(KukkaApp *app, uint64_t window);
+
+/**
+ * Ends navigation mode where the window is now, if it is on: the space and the pane on
+ * screen stay. Call it at a click on a row of the sidebar, before the click shows the row.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_end_sidebar_navigation(KukkaApp *app);
 
 /**
  * The grid a new window should show: the pane's current size in cells (the config's

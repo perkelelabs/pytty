@@ -33,6 +33,7 @@ mod profiles;
 mod search;
 mod shortcuts;
 mod snapshot;
+mod spaces;
 mod surface;
 mod update;
 
@@ -54,6 +55,7 @@ pub use problems::*;
 pub use search::*;
 pub use shortcuts::*;
 pub use snapshot::*;
+pub use spaces::*;
 pub use surface::*;
 
 /// Bumped on every breaking change to `kukka.h`; Swift checks it at startup.

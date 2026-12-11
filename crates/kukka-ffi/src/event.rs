@@ -123,6 +123,10 @@ pub enum KukkaProgramState {
     Done,
     Blocked,
     Error,
+    /// An agent pane where no program reports a state (`kukka_app_agent_panes`): the pane is
+    /// an agent pane through the name of its program or an OSC 21337 status. Events never
+    /// carry it.
+    Unknown,
 }
 
 /// The app UI a `SHOW_UI` event asks for.
@@ -153,6 +157,9 @@ pub enum KukkaUi {
     InsertPath,
     /// Something newer than this library knows.
     Other,
+    /// A text field for the name of the space `count` (`rename_space`), with the name of
+    /// now (`kukka_app_spaces`); answer with `kukka_app_rename_space`.
+    RenameSpace,
 }
 
 #[repr(C)]
@@ -430,6 +437,10 @@ pub unsafe extern "C" fn kukka_app_poll_events(
                     AppUi::InsertPath(pane) => {
                         e.pane = pane.get();
                         KukkaUi::InsertPath
+                    }
+                    AppUi::RenameSpace(space) => {
+                        e.count = space.get();
+                        KukkaUi::RenameSpace
                     }
                     _ => KukkaUi::Other,
                 } as i32;

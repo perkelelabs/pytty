@@ -1,0 +1,774 @@
+//! Spaces, the sidebar, the agents list and navigation mode (ADR 0030 to ADR 0032): the
+//! reads of the sidebar rows and the calls of their clicks, menus and drags.
+
+use std::ffi::{CString, c_char, c_void};
+use std::sync::LazyLock;
+
+use kukka_core::{AgentPaneState, PaneId, SidebarItem, SpaceId, TabId, Unavailable, WindowId};
+
+use crate::app::{KukkaApp, app, pane};
+use crate::event::KukkaProgramState;
+use crate::snapshot::{KukkaTabSnapshot, Tabs, tabs};
+use crate::{c_string, owned_string, read_str};
+
+/// A space of a window (`kukka_app_spaces`).
+#[repr(C)]
+pub struct KukkaSpaceSnapshot {
+    pub id: u64,
+    /// The name for people: the name that the user gave, else the directory of its first tab.
+    pub name: *const c_char,
+    /// The name that the user gave; NULL when `name` follows the directory.
+    pub custom_name: *const c_char,
+    /// The index of its active tab in `tabs`.
+    pub active_tab: usize,
+    pub tabs: *const KukkaTabSnapshot,
+    pub tab_count: usize,
+}
+
+/// All spaces of a window, in their order (`kukka_app_spaces`).
+#[repr(C)]
+pub struct KukkaWindowSpaces {
+    pub id: u64,
+    /// The index of the space on screen: `kukka_app_snapshot` has its tabs.
+    pub active_space: usize,
+    pub spaces: *const KukkaSpaceSnapshot,
+    pub space_count: usize,
+}
+
+/// The C view plus the storage it points into. `c` must stay first: the pointer handed out
+/// is a pointer to it.
+#[repr(C)]
+struct Owned {
+    c: KukkaWindowSpaces,
+    spaces: Vec<KukkaSpaceSnapshot>,
+    names: Vec<(CString, Option<CString>)>,
+    tabs: Vec<Tabs>,
+}
+
+/// All spaces of a window with their tabs and split trees, also the tabs of the spaces that
+/// do not show (`Workspace::spaces`), or NULL for an unknown window. A frontend keeps the
+/// views of the tabs and panes that it lists. Free with `kukka_spaces_free`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_spaces(
+    app: *mut KukkaApp,
+    window: u64,
+) -> *mut KukkaWindowSpaces {
+    let app = unsafe { self::app(app) };
+    let Some(all) = app.ws.spaces(WindowId::from_raw(window)) else {
+        return std::ptr::null_mut();
+    };
+    let names: Vec<(CString, Option<CString>)> = all
+        .spaces
+        .iter()
+        .map(|s| (c_string(&s.name), s.custom_name.as_deref().map(c_string)))
+        .collect();
+    let tabs: Vec<Tabs> = all.spaces.iter().map(|s| tabs(&s.tabs)).collect();
+    let spaces: Vec<KukkaSpaceSnapshot> = all
+        .spaces
+        .iter()
+        .zip(&names)
+        .zip(&tabs)
+        .map(|((space, (name, custom)), tabs)| KukkaSpaceSnapshot {
+            id: space.id.get(),
+            name: name.as_ptr(),
+            custom_name: custom.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+            active_tab: space.active_tab,
+            tabs: tabs.c.as_ptr(),
+            tab_count: tabs.c.len(),
+        })
+        .collect();
+    let owned = Box::new(Owned {
+        c: KukkaWindowSpaces {
+            id: all.id.get(),
+            active_space: all.active_space,
+            spaces: spaces.as_ptr(),
+            space_count: spaces.len(),
+        },
+        spaces,
+        names,
+        tabs,
+    });
+    Box::into_raw(owned).cast()
+}
+
+/// # Safety
+/// `spaces` comes from `kukka_app_spaces` (or is NULL) and is not used afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_spaces_free(spaces: *mut KukkaWindowSpaces) {
+    if !spaces.is_null() {
+        // SAFETY: it points to the `c` field at offset 0 of a boxed `Owned`.
+        drop(unsafe { Box::from_raw(spaces.cast::<Owned>()) });
+    }
+}
+
+/// A number that changes each time a space changes: a space opens, closes, moves, gets a
+/// name or shows, or a tab moves to another space. Compare it after
+/// `kukka_app_poll_events` and the handling of its events, and read the spaces again when
+/// it is different.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_spaces_revision(app: *mut KukkaApp) -> u64 {
+    unsafe { self::app(app) }.ws.spaces_revision()
+}
+
+/// Whether `window` shows its sidebar: while navigation mode is on there, else the override
+/// of Show Sidebar (`toggle_sidebar`), else with two or more spaces. Never in the hotkey
+/// window and before `kukka_app_set_shows_spaces`. Read it again at `LAYOUT_CHANGED`, at
+/// `SIDEBAR_NAVIGATION` and when `kukka_app_spaces_revision` changes.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_sidebar_shown(app: *mut KukkaApp, window: u64) -> bool {
+    unsafe { self::app(app) }
+        .ws
+        .sidebar_shown(WindowId::from_raw(window))
+}
+
+fn program_state(state: Option<AgentPaneState>) -> KukkaProgramState {
+    match state {
+        None => KukkaProgramState::None,
+        Some(AgentPaneState::Blocked) => KukkaProgramState::Blocked,
+        Some(AgentPaneState::Error) => KukkaProgramState::Error,
+        Some(AgentPaneState::Done) => KukkaProgramState::Done,
+        Some(AgentPaneState::Working) => KukkaProgramState::Working,
+        Some(AgentPaneState::Idle) => KukkaProgramState::Idle,
+        Some(AgentPaneState::Unknown) => KukkaProgramState::Unknown,
+    }
+}
+
+/// The status icon of the row of `space` in `window`: the most urgent state of the panes of
+/// its tabs (not the pinned panes). `KUKKA_PROGRAM_STATE_NONE` when no pane reports a state.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_space_state(
+    app: *mut KukkaApp,
+    window: u64,
+    space: u64,
+) -> KukkaProgramState {
+    let ws = &unsafe { self::app(app) }.ws;
+    program_state(ws.space_state(WindowId::from_raw(window), SpaceId::from_raw(space)))
+}
+
+/// The state in words for people ("Needs you", "Working", "Idle"), as the activity list and
+/// the agents list say it (`AgentPaneState::title`); static, never free it. NULL for
+/// `KUKKA_PROGRAM_STATE_NONE`.
+#[unsafe(no_mangle)]
+pub extern "C" fn kukka_program_state_title(state: KukkaProgramState) -> *const c_char {
+    use AgentPaneState::*;
+    const STATES: [AgentPaneState; 6] = [Blocked, Error, Done, Working, Idle, Unknown];
+    static TITLES: LazyLock<[CString; 6]> = LazyLock::new(|| STATES.map(|s| c_string(s.title())));
+    STATES
+        .iter()
+        .position(|&s| program_state(Some(s)) == state)
+        .map_or(std::ptr::null(), |i| TITLES[i].as_ptr())
+}
+
+pub type KukkaPaneIdCallback = Option<unsafe extern "C" fn(userdata: *mut c_void, pane: u64)>;
+
+/// Calls `callback` with each pane of the tabs of `space`, tab by tab, without the pinned
+/// panes. Nothing when the space is gone.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `callback` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_panes_of_space(
+    app: *mut KukkaApp,
+    space: u64,
+    callback: KukkaPaneIdCallback,
+    userdata: *mut c_void,
+) {
+    let Some(callback) = callback else { return };
+    for pane in unsafe { self::app(app) }
+        .ws
+        .panes_of_space(SpaceId::from_raw(space))
+    {
+        // SAFETY: guaranteed by the caller.
+        unsafe { callback(userdata, pane.get()) };
+    }
+}
+
+/// The place of `pane` for people: "Tab 3", "Tab 1 of logs" when its window has two or more
+/// spaces, with " in window 2" when two or more windows are open, "Pinned" for a pinned
+/// pane. A question about a pane in a space or a tab that does not show names it with this
+/// text. Owned (`kukka_string_free`); NULL when the pane is gone.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_pane_place(app: *mut KukkaApp, pane: u64) -> *mut c_char {
+    unsafe { self::app(app) }
+        .ws
+        .pane_place(self::pane(pane))
+        .map_or(std::ptr::null_mut(), |place| owned_string(&place))
+}
+
+/// A reason as its text for people (owned, `kukka_string_free`), NULL for none.
+fn reason(why: Option<Unavailable>) -> *mut c_char {
+    why.map_or(std::ptr::null_mut(), |why| owned_string(&why.to_string()))
+}
+
+/// A click on a space row: the space shows in its window (`LAYOUT_CHANGED`). Call
+/// `kukka_app_end_sidebar_navigation` first. False when it showed already or is gone.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_select_space(app: *mut KukkaApp, space: u64) -> bool {
+    unsafe { self::app(app) }
+        .ws
+        .select_space(SpaceId::from_raw(space))
+}
+
+/// The answer of the rename field (`KUKKA_UI_RENAME_SPACE`): the name of `space`. NULL or
+/// an empty name follows the directory of its first tab again. False when nothing changed.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `name` is NULL or a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_rename_space(
+    app: *mut KukkaApp,
+    space: u64,
+    name: *const c_char,
+) -> bool {
+    let name = unsafe { read_str(name) }.map(str::to_owned);
+    unsafe { self::app(app) }
+        .ws
+        .rename_space(SpaceId::from_raw(space), name)
+}
+
+/// The pane that gets the focus when `space` shows (the focused pane of its active tab), or
+/// 0 when it is gone. Perform an action of the context menu of a row on it, for example
+/// `close_space` or `rename_space`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_space_pane(app: *mut KukkaApp, space: u64) -> u64 {
+    unsafe { self::app(app) }
+        .ws
+        .space_pane(SpaceId::from_raw(space))
+        .map_or(0, PaneId::get)
+}
+
+/// Why `space` cannot move by `delta` places (Move Up with -1, Move Down with 1): owned text
+/// for people ("the first space"), or NULL when it can.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_move_space_unavailable(
+    app: *mut KukkaApp,
+    space: u64,
+    delta: i32,
+) -> *mut c_char {
+    let ws = &unsafe { self::app(app) }.ws;
+    reason(ws.move_space_unavailable(SpaceId::from_raw(space), delta as isize))
+}
+
+/// Move Up (-1) and Move Down (1) of a row: `space` moves by `delta` places, at most to an
+/// end. The space on screen stays. False when `kukka_app_move_space_unavailable` gives a
+/// reason.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_move_space_by(
+    app: *mut KukkaApp,
+    space: u64,
+    delta: i32,
+) -> bool {
+    unsafe { self::app(app) }
+        .ws
+        .move_space_by(SpaceId::from_raw(space), delta as isize)
+}
+
+/// A drop of the row of `space` on the row `index` of the same window: the space takes that
+/// place (clamped to the end). The space on screen stays. False when nothing changed.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_move_space_to(
+    app: *mut KukkaApp,
+    space: u64,
+    index: usize,
+) -> bool {
+    unsafe { self::app(app) }
+        .ws
+        .move_space_to(SpaceId::from_raw(space), index)
+}
+
+/// Why `tab` cannot move to `space` (owned text for people, for example "Not for a tmux
+/// tab"), or NULL when it can. The tab can be in another window. A space row is a drop
+/// target for a tab only when this is NULL.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_move_tab_to_space_unavailable(
+    app: *mut KukkaApp,
+    tab: u64,
+    space: u64,
+) -> *mut c_char {
+    let ws = &unsafe { self::app(app) }.ws;
+    reason(ws.move_tab_to_space_unavailable(TabId::from_raw(tab), SpaceId::from_raw(space)))
+}
+
+/// Moves `tab` to the end of `space`, also from another window, and makes it the active tab
+/// there. The window of `space` shows the same space as before. A space left with no tabs
+/// closes, and so does a window. False when `kukka_app_move_tab_to_space_unavailable` gives
+/// a reason. `LAYOUT_CHANGED` follows for both windows.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_move_tab_to_space(
+    app: *mut KukkaApp,
+    tab: u64,
+    space: u64,
+) -> bool {
+    unsafe { self::app(app) }
+        .ws
+        .move_tab_to_space(TabId::from_raw(tab), SpaceId::from_raw(space))
+}
+
+/// A click on an agent row: `pane` gets the focus, its space and its tab show, and
+/// `ACTIVATE_WINDOW` brings its window to the front (also the hotkey window). Call
+/// `kukka_app_end_sidebar_navigation` first. False when the pane is gone.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_activate_pane(app: *mut KukkaApp, pane: u64) -> bool {
+    unsafe { self::app(app) }.ws.activate_pane(self::pane(pane))
+}
+
+// ---- agents list ----------------------------------------------------------------------
+
+/// One row of the agents list. Strings valid during the callback.
+#[repr(C)]
+pub struct KukkaAgentPaneRow {
+    pub pane: u64,
+    pub window: u64,
+    /// The space of its tab; 0 for a pinned pane.
+    pub space: u64,
+    /// Its tab; 0 for a pinned pane, which shows in each tab of its window.
+    pub tab: u64,
+    /// The first line: `<tab number> <tab title>` or `Pinned`, with `<space> · ` before it
+    /// when the window has two or more spaces, and `Window <number> · ` before that when the
+    /// rows name their windows. At most two lines on screen.
+    pub heading: *const c_char,
+    /// The name of the agent program.
+    pub name: *const c_char,
+    /// The icon; `KUKKA_PROGRAM_STATE_UNKNOWN` has none.
+    pub state: KukkaProgramState,
+    /// The OSC 21337 label, NULL without one.
+    pub label: *const c_char,
+    /// The second line: `name`, with ` · <label>` when there is a label.
+    pub subtitle: *const c_char,
+    /// The state in words (`kukka_program_state_title`; for an unknown state the label),
+    /// NULL when there is none.
+    pub state_text: *const c_char,
+    /// The accessible label: `<name>, <state>, <heading>`.
+    pub accessible_label: *const c_char,
+}
+
+pub type KukkaAgentPaneRowCallback =
+    Option<unsafe extern "C" fn(userdata: *mut c_void, row: *const KukkaAgentPaneRow)>;
+
+/// Calls `callback` with each row of the agents list of `window`, in the order of the list
+/// (`[sidebar] agents_scope`, `agents_sort`). It never asks the PTY. Read the rows again
+/// when `kukka_app_agent_panes_revision` changes.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `callback` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_agent_panes(
+    app: *mut KukkaApp,
+    window: u64,
+    callback: KukkaAgentPaneRowCallback,
+    userdata: *mut c_void,
+) {
+    let Some(callback) = callback else { return };
+    let ws = &unsafe { self::app(app) }.ws;
+    let ptr = |s: &Option<CString>| s.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
+    for row in ws.agent_panes(WindowId::from_raw(window)) {
+        let agent = &row.agent;
+        let heading = c_string(&row.heading);
+        let name = c_string(&agent.name);
+        let label = agent.label.as_deref().map(c_string);
+        let subtitle = c_string(&agent.subtitle());
+        let state_text = agent.state_text().map(c_string);
+        let accessible = c_string(&row.accessible_label());
+        let c = KukkaAgentPaneRow {
+            pane: row.pane.get(),
+            window: row.window.get(),
+            space: row.space.map_or(0, SpaceId::get),
+            tab: row.tab.map_or(0, TabId::get),
+            heading: heading.as_ptr(),
+            name: name.as_ptr(),
+            state: program_state(Some(agent.state)),
+            label: ptr(&label),
+            subtitle: subtitle.as_ptr(),
+            state_text: ptr(&state_text),
+            accessible_label: accessible.as_ptr(),
+        };
+        // SAFETY: guaranteed by the caller.
+        unsafe { callback(userdata, &c) };
+    }
+}
+
+/// A number that changes each time the agents list can change, the spaces included
+/// (`kukka_app_spaces_revision`). Compare it after `kukka_app_poll_events` and the handling
+/// of its events, and read the rows again when it is different. It changes at each title
+/// change of a pane: set only what changed in a row.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_agent_panes_revision(app: *mut KukkaApp) -> u64 {
+    unsafe { self::app(app) }.ws.agent_panes_revision()
+}
+
+// ---- navigation mode ------------------------------------------------------------------
+
+/// The list of the row that navigation mode selects.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaSidebarItemKind {
+    /// A row of the spaces list: `id` is a space.
+    Space,
+    /// A row of the agents list: `id` is a pane.
+    AgentPane,
+}
+
+/// The selection of navigation mode in a window (`kukka_app_sidebar_navigation`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct KukkaSidebarNavigation {
+    /// The mode is on in the window; the other fields are 0 when it is off.
+    pub on: bool,
+    pub kind: KukkaSidebarItemKind,
+    /// The space or the pane of the selected row.
+    pub id: u64,
+    /// The index of the selected row in its list: in the spaces of `kukka_app_spaces`, or
+    /// in the rows of `kukka_app_agent_panes`.
+    pub row: usize,
+}
+
+/// The selection of navigation mode in `window`. Read it again at
+/// `KUKKA_EVENT_KIND_SIDEBAR_NAVIGATION`: draw it, and tell it to the screen reader.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_sidebar_navigation(
+    app: *mut KukkaApp,
+    window: u64,
+) -> KukkaSidebarNavigation {
+    let ws = &unsafe { self::app(app) }.ws;
+    let Some(navigation) = ws.sidebar_navigation(WindowId::from_raw(window)) else {
+        return KukkaSidebarNavigation {
+            on: false,
+            kind: KukkaSidebarItemKind::Space,
+            id: 0,
+            row: 0,
+        };
+    };
+    let (kind, id) = match navigation.item {
+        SidebarItem::Space(space) => (KukkaSidebarItemKind::Space, space.get()),
+        SidebarItem::AgentPane(pane) => (KukkaSidebarItemKind::AgentPane, pane.get()),
+    };
+    KukkaSidebarNavigation {
+        on: true,
+        kind,
+        id,
+        row: navigation.row,
+    }
+}
+
+/// Ends navigation mode where the window is now, if it is on: the space and the pane on
+/// screen stay. Call it at a click on a row of the sidebar, before the click shows the row.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_end_sidebar_navigation(app: *mut KukkaApp) {
+    unsafe { self::app(app) }.ws.end_sidebar_navigation();
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::ffi::CStr;
+
+    use super::*;
+    use crate::event::{KukkaEvent, KukkaEventKind, KukkaUi};
+
+    fn text(s: *const c_char) -> Option<String> {
+        (!s.is_null()).then(|| unsafe { CStr::from_ptr(s) }.to_string_lossy().into_owned())
+    }
+
+    /// Reads and frees an owned string.
+    fn owned(s: *mut c_char) -> Option<String> {
+        let found = text(s);
+        unsafe { crate::kukka_string_free(s) };
+        found
+    }
+
+    /// A space as the test reads it: id, name, custom name, tab ids.
+    type Row = (u64, String, Option<String>, Vec<u64>);
+
+    /// The spaces of `window`, and the space on screen.
+    fn spaces(app: *mut KukkaApp, window: u64) -> (Vec<Row>, usize) {
+        let raw = unsafe { kukka_app_spaces(app, window) };
+        let all = unsafe { &*raw };
+        let spaces = unsafe { std::slice::from_raw_parts(all.spaces, all.space_count) };
+        let rows = spaces
+            .iter()
+            .map(|s| {
+                let tabs = unsafe { std::slice::from_raw_parts(s.tabs, s.tab_count) };
+                assert!(s.active_tab < s.tab_count);
+                let tabs = tabs.iter().map(|t| t.id).collect();
+                (s.id, text(s.name).unwrap(), text(s.custom_name), tabs)
+            })
+            .collect();
+        let active = all.active_space;
+        unsafe { kukka_spaces_free(raw) };
+        (rows, active)
+    }
+
+    unsafe extern "C" fn collect_ui(userdata: *mut c_void, event: *const KukkaEvent) {
+        let out = unsafe { &mut *userdata.cast::<Vec<(i32, u64)>>() };
+        let e = unsafe { &*event };
+        if e.kind == KukkaEventKind::ShowUi {
+            out.push((e.code, e.count));
+        }
+    }
+
+    fn poll_ui(app: *mut KukkaApp) -> Vec<(i32, u64)> {
+        let mut out: Vec<(i32, u64)> = Vec::new();
+        unsafe { crate::kukka_app_poll_events(app, Some(collect_ui), (&raw mut out).cast()) };
+        out
+    }
+
+    unsafe extern "C" fn collect_pane(userdata: *mut c_void, pane: u64) {
+        unsafe { &mut *userdata.cast::<Vec<u64>>() }.push(pane);
+    }
+
+    unsafe extern "C" fn collect_close(
+        userdata: *mut c_void,
+        request: *const crate::KukkaCloseRequest,
+    ) {
+        let out = unsafe { &mut *userdata.cast::<Option<crate::KukkaCloseAction>>() };
+        *out = Some(unsafe { &*request }.action);
+    }
+
+    /// The reads and calls of the sidebar rows, from a frontend that shows spaces.
+    #[test]
+    fn the_rows_of_the_sidebar_read_and_change_the_spaces() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-rows-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        // A command that runs (OSC 133 C): Close Space asks first.
+        let script = "printf '\\033]133;C\\007'; read x";
+        let config = format!("[terminal]\ncommand = [\"/bin/sh\", \"-c\", {script:?}]\n");
+        std::fs::write(&path, config).unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        unsafe { crate::kukka_app_set_shows_spaces(app, true) };
+        let window = unsafe { crate::kukka_app_open_window(app) };
+        let first_pane = unsafe { crate::kukka_app_focused_pane(app, window) };
+        assert!(
+            !unsafe { kukka_app_sidebar_shown(app, window) },
+            "one space"
+        );
+        poll_ui(app);
+        let revision = unsafe { kukka_app_spaces_revision(app) };
+        assert!(unsafe { crate::kukka_app_perform(app, c"new_space".as_ptr(), first_pane) });
+        poll_ui(app);
+        assert_ne!(unsafe { kukka_app_spaces_revision(app) }, revision);
+        assert!(
+            unsafe { kukka_app_sidebar_shown(app, window) },
+            "two spaces"
+        );
+
+        let (rows, active) = spaces(app, window);
+        assert_eq!((rows.len(), active), (2, 1), "the new space shows");
+        let (first, second) = (rows[0].0, rows[1].0);
+        assert_eq!(rows[0].2, None, "the name follows the directory");
+        assert!(!rows[0].1.is_empty());
+        let first_tab = rows[0].3[0];
+        assert_eq!(unsafe { kukka_app_space_pane(app, first) }, first_pane);
+        let mut panes: Vec<u64> = Vec::new();
+        unsafe {
+            kukka_app_panes_of_space(app, first, Some(collect_pane), (&raw mut panes).cast())
+        };
+        assert_eq!(panes, [first_pane]);
+        let place = owned(unsafe { kukka_app_pane_place(app, first_pane) });
+        assert_eq!(place, Some(format!("Tab 1 of {}", rows[0].1)));
+        assert_eq!(
+            unsafe { kukka_app_space_state(app, window, first) },
+            KukkaProgramState::None
+        );
+        assert_eq!(
+            text(kukka_program_state_title(KukkaProgramState::None)),
+            None
+        );
+        let title = kukka_program_state_title(KukkaProgramState::Blocked);
+        assert_eq!(text(title).as_deref(), Some("Needs you"));
+
+        // Move Up and Move Down of a row, and a drag.
+        let up = owned(unsafe { kukka_app_move_space_unavailable(app, first, -1) });
+        assert_eq!(up.as_deref(), Some("The space is first"));
+        assert_eq!(
+            owned(unsafe { kukka_app_move_space_unavailable(app, first, 1) }),
+            None
+        );
+        assert!(unsafe { kukka_app_move_space_by(app, first, 1) });
+        let (rows, active) = spaces(app, window);
+        assert_eq!(
+            (rows[0].0, rows[1].0, active),
+            (second, first, 0),
+            "the same space shows"
+        );
+        assert!(unsafe { kukka_app_move_space_to(app, first, 0) });
+        assert!(
+            !unsafe { kukka_app_move_space_to(app, first, 0) },
+            "no change"
+        );
+
+        // A click on a row, and the rename field.
+        assert!(unsafe { kukka_app_select_space(app, first) });
+        assert_eq!(spaces(app, window).1, 0);
+        poll_ui(app);
+        assert!(unsafe { crate::kukka_app_perform(app, c"rename_space".as_ptr(), first_pane) });
+        let ui = poll_ui(app);
+        assert!(ui.contains(&(KukkaUi::RenameSpace as i32, first)), "{ui:?}");
+        assert!(unsafe { kukka_app_rename_space(app, first, c"logs".as_ptr()) });
+        assert_eq!(spaces(app, window).0[0].2.as_deref(), Some("logs"));
+        assert!(unsafe { kukka_app_rename_space(app, first, c"".as_ptr()) });
+        assert_eq!(
+            spaces(app, window).0[0].2,
+            None,
+            "an empty name follows the directory"
+        );
+
+        // Navigation mode is off.
+        let navigation = unsafe { kukka_app_sidebar_navigation(app, window) };
+        assert!(!navigation.on);
+        assert!(unsafe { crate::kukka_app_perform(app, c"navigate_sidebar".as_ptr(), first_pane) });
+        let navigation = unsafe { kukka_app_sidebar_navigation(app, window) };
+        assert!(navigation.on);
+        assert_eq!(
+            (navigation.kind, navigation.id, navigation.row),
+            (KukkaSidebarItemKind::Space, first, 0)
+        );
+        unsafe { kukka_app_end_sidebar_navigation(app) };
+        assert!(!unsafe { kukka_app_sidebar_navigation(app, window) }.on);
+
+        // Close Space asks first while a command runs.
+        let ws = &unsafe { crate::app::app(app) }.ws;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let scope = kukka_core::workspace::PaneScope::Space(SpaceId::from_raw(second));
+        while ws.busy_panes(scope).is_empty() {
+            assert!(std::time::Instant::now() < deadline, "no running command");
+            poll_ui(app);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let second_pane = unsafe { kukka_app_space_pane(app, second) };
+        assert!(unsafe { crate::kukka_app_perform(app, c"close_space".as_ptr(), second_pane) });
+        let ui = poll_ui(app);
+        let &(_, request) = ui
+            .iter()
+            .find(|(code, _)| *code == KukkaUi::ConfirmClose as i32)
+            .expect("a close question");
+        let mut action = None;
+        let found = unsafe {
+            crate::kukka_app_close_request(
+                app,
+                request,
+                Some(collect_close),
+                (&raw mut action).cast(),
+            )
+        };
+        assert!(found);
+        assert_eq!(action, Some(crate::KukkaCloseAction::Space));
+        unsafe { crate::kukka_app_confirm_close(app, request, false) };
+
+        // Move Tab to Space: the space that loses its only tab closes.
+        let same = owned(unsafe { kukka_app_move_tab_to_space_unavailable(app, first_tab, first) });
+        assert_eq!(same.as_deref(), Some("The tab is in this space"));
+        assert_eq!(
+            owned(unsafe { kukka_app_move_tab_to_space_unavailable(app, first_tab, second) }),
+            None
+        );
+        assert!(unsafe { kukka_app_move_tab_to_space(app, first_tab, second) });
+        let (rows, _) = spaces(app, window);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, second);
+        assert!(rows[0].3.contains(&first_tab));
+        assert!(unsafe { kukka_app_activate_pane(app, first_pane) });
+
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    unsafe extern "C" fn collect_agents(userdata: *mut c_void, row: *const KukkaAgentPaneRow) {
+        let out = unsafe { &mut *userdata.cast::<Vec<[Option<String>; 5]>>() };
+        let row = unsafe { &*row };
+        assert_eq!(row.state, KukkaProgramState::Working);
+        out.push([
+            text(row.heading),
+            text(row.name),
+            text(row.subtitle),
+            text(row.state_text),
+            text(row.accessible_label),
+        ]);
+    }
+
+    /// A pane whose program reports its state (OSC 7501) is a row of the agents list.
+    #[test]
+    fn a_program_that_reports_its_state_is_a_row_of_the_agents_list() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-agents-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let script = "printf '\\033]7501;state=working:app=deploy\\007'; read x";
+        let config = format!("[terminal]\ncommand = [\"/bin/sh\", \"-c\", {script:?}]\n");
+        std::fs::write(&path, config).unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let window = unsafe { crate::kukka_app_open_window(app) };
+        let read = || {
+            let mut rows: Vec<[Option<String>; 5]> = Vec::new();
+            unsafe {
+                kukka_app_agent_panes(app, window, Some(collect_agents), (&raw mut rows).cast())
+            };
+            rows
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let before = unsafe { kukka_app_agent_panes_revision(app) };
+        while read().is_empty() {
+            assert!(std::time::Instant::now() < deadline, "no agent row");
+            poll_ui(app);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_ne!(unsafe { kukka_app_agent_panes_revision(app) }, before);
+        let [heading, name, subtitle, state, label] = read().remove(0);
+        let heading = heading.unwrap();
+        assert!(heading.starts_with("1 "), "{heading}");
+        assert_eq!(name.as_deref(), Some("deploy"));
+        assert_eq!(subtitle.as_deref(), Some("deploy"));
+        assert_eq!(state.as_deref(), Some("Working"));
+        assert_eq!(label, Some(format!("deploy, Working, {heading}")));
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
