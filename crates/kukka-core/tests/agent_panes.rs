@@ -497,20 +497,76 @@ fn the_grouped_list_has_a_heading_row_for_each_space() {
     assert_eq!(agents, h.rows(window));
 }
 
-/// The `priority` order has no heading rows: each agent row starts with the name of its
-/// space.
+/// The `priority` order has no heading rows: the first line of each agent row has its
+/// window, the number of its tab and its space, and the title of the tab is a line of its
+/// own. The place and the accessible label keep the space before the number and the title.
 #[test]
-fn the_priority_list_names_the_space_in_each_row() {
-    let (h, window) = with_spaces("priority-rows", AgentsSort::Priority);
-    let rows: Vec<String> = h.ws.agents_list(window).iter().map(text).collect();
+fn the_priority_list_has_the_place_and_the_title_on_two_lines() {
+    let (mut h, window) = with_spaces("priority-rows", AgentsSort::Priority);
+    let rows = |h: &Harness| -> Vec<String> {
+        let list = h.ws.agents_list(window);
+        list.iter().take(3).map(text).collect()
+    };
     assert_eq!(
-        rows,
+        rows(&h),
         [
-            "kukka \u{b7} 1 one",
-            "kukka \u{b7} 2 two",
-            "logs \u{b7} 1 three"
+            "1 \u{b7} kukka / one",
+            "2 \u{b7} kukka / two",
+            "1 \u{b7} logs / three"
         ]
     );
+    let first = &h.ws.agent_panes(window)[0];
+    assert_eq!(first.place, "kukka \u{b7} 1 one");
+    assert_eq!(first.accessible_label(), "sleep, kukka \u{b7} 1 one");
+
+    // Two windows; the second one has one space.
+    let other = h.ws.open_window(None).unwrap();
+    h.wait_until("four agent panes", |ws| ws.agent_panes(window).len() == 4);
+    assert_eq!(
+        rows(&h),
+        [
+            "Window 1 \u{b7} 1 \u{b7} kukka / one",
+            "Window 1 \u{b7} 2 \u{b7} kukka / two",
+            "Window 1 \u{b7} 1 \u{b7} logs / three"
+        ]
+    );
+    let last = h.ws.agent_panes(window)[3].clone();
+    let title = h.ws.snapshot(other).unwrap().tabs[0].title.clone();
+    assert_eq!(last.heading, "Window 2 \u{b7} 1");
+    assert_eq!(last.title, Some(title));
+}
+
+/// In the `priority` order a pinned pane has its title below `Pinned`.
+#[test]
+fn the_priority_list_has_the_title_of_a_pinned_pane_on_the_second_line() {
+    let (mut h, window) = with_spaces("priority-pinned", AgentsSort::Priority);
+    let shown = h.ws.spaces(window).unwrap().spaces[1].tabs[0].focused;
+    let pinned = h.tab_with(shown, &["sleep", "30"]);
+    assert!(h.ws.perform(Action::PinPane, pinned).unwrap());
+    h.wait_until("four agent panes", |ws| ws.agent_panes(window).len() == 4);
+    let row = |h: &Harness| {
+        let mut rows = h.ws.agent_panes(window).into_iter();
+        rows.find(|row| row.pane == pinned).unwrap()
+    };
+    assert_eq!(row(&h).heading, "Pinned");
+    assert_eq!(row(&h).title, Some(h.ws.pane_title(pinned)));
+    h.ws.open_window(None).unwrap();
+    assert_eq!(row(&h).heading, "Window 1 \u{b7} Pinned");
+    assert_eq!(row(&h).title, Some(h.ws.pane_title(pinned)));
+}
+
+/// With one window and one space the first line would be only a number, so it keeps the
+/// title of the tab.
+#[test]
+fn the_priority_list_of_one_space_has_no_separate_title() {
+    let mut h = Harness::new(|config| config.sidebar.agents_sort = AgentsSort::Priority);
+    let window = h.ws.open_window(None).unwrap();
+    let agent = h.tab_printing(h.ws.focused_pane(window).unwrap(), "7501;state=working");
+    h.wait_until("the report", |ws| ws.agent_pane(agent).is_some());
+    let title = h.ws.snapshot(window).unwrap().tabs[1].title.clone();
+    let row = &h.ws.agent_panes(window)[0];
+    assert_eq!(row.heading, format!("2 {title}"));
+    assert_eq!(row.title, None);
 }
 
 /// The headings of two windows name the window, and the pinned panes of a window have the
@@ -547,15 +603,19 @@ fn the_headings_name_the_window_and_the_pinned_panes() {
     });
     let row = row.expect("the row of the pinned pane");
     assert_eq!(row.heading, h.ws.pane_title(pinned));
+    assert_eq!(row.title, None);
     assert_eq!(row.place, "Window 1 \u{b7} Pinned");
 }
 
 /// A row of [`Workspace::agents_list`] as text: `# <title>` for a heading, else the first
-/// line of the agent row.
+/// line of the agent row, with ` / <title>` when the title has its own line.
 fn text(row: &AgentsListRow) -> String {
     match row {
         AgentsListRow::Heading(heading) => format!("# {}", heading.title),
-        AgentsListRow::Agent(row) => row.heading.clone(),
+        AgentsListRow::Agent(row) => match &row.title {
+            Some(title) => format!("{} / {title}", row.heading),
+            None => row.heading.clone(),
+        },
     }
 }
 
@@ -576,11 +636,7 @@ fn a_space_has_the_most_urgent_state_of_its_panes() {
     // The new tabs are at the end of the space `kukka`, which does not show.
     let first = &h.ws.agent_panes(window)[0];
     assert_eq!((first.pane, first.space), (blocked, Some(kukka)));
-    assert!(
-        first.heading.starts_with("kukka \u{b7} 4 "),
-        "{}",
-        first.heading
-    );
+    assert_eq!(first.heading, "4 \u{b7} kukka");
 }
 
 /// A pinned pane is in no tab, so its state is not the status of a space. The panes of a

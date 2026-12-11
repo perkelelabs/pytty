@@ -760,7 +760,7 @@ Agent go through it, and `kukka list --json` gives the agent program of each age
 
 ```rust
 ws.agents_list(window) -> Vec<AgentsListRow>  // Heading(AgentsHeading { window, space, title }) or Agent(row)
-ws.agent_panes(window) -> Vec<AgentPaneRow { pane, window, space, tab, heading, place, agent }>
+ws.agent_panes(window) -> Vec<AgentPaneRow { pane, window, space, tab, heading, title, place, agent }>
 ws.agents_sort(window) -> AgentsSort
 ws.agent_pane(pane) -> Option<AgentPane { name, state, label }>
 ws.pane_state(pane) -> Option<AgentPaneState>
@@ -814,10 +814,16 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   more spaces, and before that `Window <number> · ` when two or more normal windows are
   open (so never with `agents_scope = "window"`). The hotkey window keeps its number then.
   The parts follow the place texts of the palette and the activity list. `heading` is the
-  first line of the row: in the order `priority` it is `place`, and in the order `spaces`
+  first line of the row and `title` the second line, or `None` when the row has no such
+  line. In the order `priority`, `heading` is `<tab number> · <space>` with the window
+  before it (`Window 3 · 2 · kukka`), or `Pinned`, and `title` is the title of the tab or of
+  the pinned pane. The window and the space are there when `place` has them. The space is
+  last, so that a narrow sidebar cuts its name and not the number of the tab. When `place`
+  names no window and no space, `heading` would be only a number: then it is
+  `<tab number> <tab title>`, and `title` is `None`. In the order `spaces`, `heading` is
   only `<tab number> <tab title>`, or the title of a pinned pane, because a heading row
-  names the space and the window. `accessible_label` always has `place`. `space` and `tab` are `None` for a
-  pinned pane.
+  names the space and the window, and `title` is `None`.
+  `accessible_label` always has `place`. `space` and `tab` are `None` for a pinned pane.
 - `agents_list(window)` is the list as the frontends show it, so the three frontends show
   the same rows. In the order `priority` it has the rows of `agent_panes`. In the order
   `spaces` (Grouped) it has a heading row (`AgentsListRow::Heading`) before the rows of
@@ -870,14 +876,15 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   [macos.md](macos.md)).
 - The C ABI: `kukka_app_agent_panes(app, window, callback, userdata)` gives a
   `KukkaAgentPaneRow` for each row of `agent_panes`, with `place` as its first line
-  (`heading`). `kukka_app_agents_list` gives the rows of `agents_list` as the sidebar shows
-  them, with `kind` (`KUKKA_AGENT_ROW_KIND_AGENT` or `KUKKA_AGENT_ROW_KIND_HEADING`; a
-  heading row has `pane` 0, its title in `heading` and `accessible_label`, and
-  `KUKKA_PROGRAM_STATE_NONE`). A row has the fields of `AgentPaneRow`, the `name`,
-  `state` and `label` of the agent, and the texts of a row from the core: `subtitle`
-  (`AgentPane::subtitle`), `state_text` (`AgentPane::state_text`) and `accessible_label`
-  (`AgentPaneRow::accessible_label`). `kukka_app_agent_panes_revision` gives
-  `agent_panes_revision()`. The field
+  (`heading`) and a NULL `title`. `kukka_app_agents_list` gives the rows of `agents_list` as
+  the sidebar shows them, with the `heading` and the `title` of the order (`title` is NULL
+  for none), and with `kind` (`KUKKA_AGENT_ROW_KIND_AGENT` or
+  `KUKKA_AGENT_ROW_KIND_HEADING`; a heading row has `pane` 0, its title in `heading` and
+  `accessible_label`, and `KUKKA_PROGRAM_STATE_NONE`). A row has the fields of
+  `AgentPaneRow`, the `name`, `state` and `label` of the agent, and the texts of a row from
+  the core: `subtitle` (`AgentPane::subtitle`), `state_text` (`AgentPane::state_text`) and
+  `accessible_label` (`AgentPaneRow::accessible_label`). `kukka_app_agent_panes_revision`
+  gives `agent_panes_revision()`. The field
   `attention` is `needs_attention()` of the state (`false` for a heading row): show the row
   in bold. The state `Unknown` is `KUKKA_PROGRAM_STATE_UNKNOWN`.
   `kukka_program_state_symbol(state)` gives the symbol of a state (`symbol()`) as a static

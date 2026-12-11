@@ -1,5 +1,5 @@
 # The look of the sidebar: the background, the foreground and the font of the terminal,
-# rows of one line, the state symbol of each row in the colour of its state, a bold first
+# compact rows, the state symbol of each row in the colour of its state, a bold first
 # line for an agent that needs the user, the dim heading rows and numbers, the frame of
 # navigation mode. The default dark scheme, a light built-in scheme (solarized-light), a
 # family that is not installed, and a family from `[font] files`. Run with

@@ -4,9 +4,9 @@
 //! each space (`Workspace::agents_list`).
 //!
 //! The sidebar has the look of the terminal, as the sidebar of herdr: its colours and its
-//! font (`ui/sidebar_look.rs`), rows of one line of text, and at the start of a row the
-//! state symbol of the core (`AgentPaneState::symbol`) in the colour of the state. An agent
-//! row that needs the user has a bold first line.
+//! font (`ui/sidebar_look.rs`), compact rows, and at the start of a row the state
+//! symbol of the core (`AgentPaneState::symbol`) in the colour of the state. An agent row has
+//! two or three lines, and the first line is bold when the agent needs the user.
 //!
 //! The core decides when the sidebar shows (`Workspace::sidebar_shown`: two or more spaces,
 //! or the override of `toggle_sidebar`). A click on a space row shows its space. The context
@@ -105,6 +105,8 @@ struct AgentRow {
     state: StateSymbol,
     /// The first line of the row (`AgentPaneRow::heading`), or the title of a heading row.
     heading: gtk::Label,
+    /// The title of the tab (`AgentPaneRow::title`), hidden when the row has none.
+    title: gtk::Label,
     /// The name of the agent program, and the OSC 21337 label when a program sends one.
     name: gtk::Label,
     /// The accessible label of the row (debug scripts read it).
@@ -551,8 +553,9 @@ impl Sidebar {
     }
 
     /// The rows of the agents list as it shows them (debug scripts), a heading row as
-    /// `# <title>`, an agent row as `<first line> / <name> (<state id>)`, with `, bold` after
-    /// the state id when the first line is bold: `None` while the sidebar is hidden.
+    /// `# <title>`, an agent row as `<first line> / <name> (<state id>)`, with `<title> / `
+    /// before the name when the title line shows, and `, bold` after the state id when the
+    /// first line is bold: `None` while the sidebar is hidden.
     pub fn debug_agent_rows(&self) -> Option<Vec<String>> {
         if !self.root.get_visible() {
             return None;
@@ -564,7 +567,12 @@ impl Sidebar {
                 return format!("# {}", r.heading.label());
             }
             let marks = debug_marks(r.state.state.get(), r.heading.has_css_class(BOLD_CLASS));
-            format!("{} / {}{marks}", r.heading.label(), r.name.label())
+            let title = if r.title.get_visible() {
+                format!("{} / ", r.title.label())
+            } else {
+                String::new()
+            };
+            format!("{} / {title}{}{marks}", r.heading.label(), r.name.label())
         });
         Some(texts.collect())
     }
@@ -966,12 +974,14 @@ fn new_agent_row() -> AgentRow {
             .build()
     };
     let heading = label(&[]);
+    let title = label(&[]);
     let name = label(&[DIM_CLASS]);
     let texts = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .hexpand(true)
         .build();
     texts.append(&heading);
+    texts.append(&title);
     texts.append(&name);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     content.append(&state.label);
@@ -984,6 +994,7 @@ fn new_agent_row() -> AgentRow {
         row,
         state,
         heading,
+        title,
         name,
         label: RefCell::default(),
     }
@@ -995,6 +1006,9 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow) {
     row.heading.remove_css_class(DIM_CLASS);
     set_class(&row.heading, BOLD_CLASS, agent.state.needs_attention());
     row.row.set_activatable(true);
+    row.title.set_visible(data.title.is_some());
+    row.title
+        .set_label(data.title.as_deref().unwrap_or_default());
     row.name.set_visible(true);
     row.name.set_label(&agent.subtitle());
     row.state.label.set_visible(true);
@@ -1008,13 +1022,14 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow) {
 }
 
 /// A heading row in the widgets of an agent row: the title in the dim colour at the start of
-/// the row, with no symbol and no second line. The row of the space has the state already.
+/// the row, with no symbol and no other line. The row of the space has the state already.
 fn fill_heading_row(row: &AgentRow, data: &AgentsHeading) {
     row.heading.set_label(&data.title);
     row.heading.add_css_class(DIM_CLASS);
     row.heading.remove_css_class(BOLD_CLASS);
     // The heading of the pinned panes has no space to show.
     row.row.set_activatable(data.space.is_some());
+    row.title.set_visible(false);
     row.name.set_visible(false);
     row.state.label.set_visible(false);
     row.state.set(None);

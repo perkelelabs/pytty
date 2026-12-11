@@ -434,8 +434,8 @@ impl KukkaApplication {
             "background: color-mix(in srgb, var(--headerbar-bg-color) 88%, currentColor 12%); }\n",
             ".kukka-pane-title > button { min-width: 20px; min-height: 20px; padding: 0; margin: 2px 0; }\n",
             ".kukka-pane-title > button image { -gtk-icon-size: 12px; }\n",
-            // The sidebar (ui/sidebar.rs) in the look of a terminal: rows of one line of text,
-            // no round corners. The colours and the font are in ui/sidebar_look.rs.
+            // The sidebar (ui/sidebar.rs) in the look of a terminal: rows with no room between
+            // them, no round corners. The colours and the font are in ui/sidebar_look.rs.
             ".kukka-sidebar list { background: none; color: inherit; }\n",
             ".kukka-sidebar row { min-height: 0; padding: 0 6px; margin: 0; border-radius: 0; }\n",
             ".kukka-sidebar .kukka-bold { font-weight: bold; }\n",

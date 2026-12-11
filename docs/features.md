@@ -123,7 +123,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   another space with Move Tab to Space, and on Linux also with "Move to Space" in its
   context menu or with a drop on a row.
   Below the spaces, the sidebar shows the agents list: one row for each agent pane, with
-  its state, its place and the name of its program, grouped under a heading row for each
+  its state, its place (on Linux the title of the tab has its own line in the priority
+  order) and the name of its program, grouped under a heading row for each
   space or with the panes that need you first (for each window with Sort Agents by
   Priority); a click goes to the pane. On Linux the sidebar has the colours and the font
   of the terminal, compact rows, a state symbol in the colour of the state and a bold row

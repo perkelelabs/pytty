@@ -803,13 +803,14 @@ and no sidebar.
   fontique scans them) to Pango (`pango_font_map_add_font_file`, Pango 1.56). Pango keeps the fonts that it found for a family: a family that the sidebar used
   before its file came into `[font] files` keeps the fallback font until kukka starts
   again. The size is in pixels (`size` times 96/72), as the terminal has it: the text
-  scale of the desktop does not change it, and a window zoom does not change it either. The layout of the rows is
-  in the static CSS of `KukkaApplication::load_css`: the lists have no `navigation-sidebar`
-  class, a row is one line of text with 0 px above and below it and 6 px at the sides, and
-  has no round corners. The headings `spaces` and `agents` are lower case, bold and dim;
-  the accessible names of the lists stay "Spaces" and "Agents". The selected row (the
-  space on screen) has the selection colours of the scheme; the dim text in it has the
-  text colour of the selection.
+  scale of the desktop does not change it, and a window zoom does not change it either. The
+  layout of the rows is in the static CSS of `KukkaApplication::load_css`: the lists have no
+  `navigation-sidebar` class, and a row has 0 px above and below it, 6 px at the sides and
+  no round corners. A space row has one line of text. An agent row has two lines, or three
+  when the title of the tab has its own line (see "Agents list"). The headings `spaces` and
+  `agents` are lower case, bold and dim; the accessible names of the lists stay "Spaces"
+  and "Agents". The selected row (the space on screen) has the selection colours of the
+  scheme; the dim text in it has the text colour of the selection.
 - **State symbol**: a label at the start of a row with `AgentPaneState::symbol` (`×`
   blocked, `!` error, `✓` done, `●` working, `○` idle, `·` unknown) in the colour of the
   state (the CSS class `kukka-state-<id>`). Its column is two cells of the font wide (the
@@ -944,12 +945,17 @@ decide which panes and which order. It is in the sidebar, so it shows only while
 sidebar shows (two or more spaces, or Show Sidebar). With no agent pane it shows "no
 agents" in the dim colour.
 
-- **Row**: the state symbol (an unknown state has `·`), the heading of the core on one
-  line with an ellipsis, and below it, in the dim colour, the name of the agent program,
-  with the OSC 21337 label after it when a program sends one. The first line is bold when
-  the state needs the user (`AgentPaneState::needs_attention`: blocked, error, done). In the priority order the heading is the place of the pane
-  (`<space> · <tab number> <tab title>`, with `Window N` before it when two or more normal
-  windows are open). In the grouped order it is only `<tab number> <tab title>`.
+- **Row**: the state symbol (an unknown state has `·`) and two or three lines, each with an
+  ellipsis: the heading of the core, the title (`AgentPaneRow::title`) when the row has
+  one, and in the dim colour the name of the agent program, with the OSC 21337 label after
+  it when a program sends one. The first line is bold when the state needs the user
+  (`AgentPaneState::needs_attention`: blocked, error, done). In the priority order the
+  heading is the number of the tab and the space (`<tab number> · <space>`, with `Window N`
+  before it when two or more normal windows are open), and the title of the tab is the
+  second line. With one window and one space the row has two lines, and its heading is
+  `<tab number> <tab title>`, as in the grouped order. A narrow sidebar cuts the end of a
+  line ("…"): in the first line of a priority row this is the end of the name of the space.
+  The tooltip has the whole place.
 - **Heading row**: in the grouped order only, one row before the agent rows of each
   space (and of the pinned panes, `Pinned`): the name of the space in the dim colour, with
   `Window N` before it when two or more normal windows are open. It has no symbol and
@@ -3003,8 +3009,9 @@ divider is `y` px below the top of the lists, the core has this share), `sidebar
 click on the sort label with the X pointer, xdotool), `sidebar-button <what>
 none|pressed|released <tooltip>` (the Show Spaces button of the top row),
 `sidebar-button-click` (a click on it with the X pointer), `space-click <n>`, `space-menu <n> [<item>]`,
-`agents <what> hidden|none|<rows>` (an agent row ends with the state id, and `bold` when
-its first line is bold: `(blocked, bold)`), `agent-label <what> <n> <label>`, `agent-click <n>`,
+`agents <what> hidden|none|<rows>` (an agent row has its lines with ` / ` between them,
+and ends with the state id, and `bold` when its first line is bold:
+`2 · alpha / zsh / codex (blocked, bold)`), `agent-label <what> <n> <label>`, `agent-click <n>`,
 `navigation <what> none|space <n>: <text>|agent <n>: <text>` (the selection of navigation
 mode that the sidebar draws, and the text of the screen reader),
 `view-mark` / `view-same <what>` (a pane keeps its `TerminalWidget`),

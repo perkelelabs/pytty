@@ -1461,14 +1461,23 @@ typedef struct {
    */
   uint64_t tab;
   /**
-   * The first line. From `kukka_app_agent_panes`, and in the priority order: the place of
-   * the pane, `<tab number> <tab title>` or `Pinned`, with `<space> · ` before it when the
-   * window has two or more spaces, and `Window <number> · ` before that when the rows name
-   * their windows. In the grouped order of `kukka_app_agents_list` a heading row names the
-   * space and the window, so an agent row has only `<tab number> <tab title>`, or the
-   * title of a pinned pane; a heading row has its title.
+   * The first line. From `kukka_app_agent_panes`: the place of the pane,
+   * `<tab number> <tab title>` or `Pinned`, with `<space> · ` before it when the window has
+   * two or more spaces, and `Window <number> · ` before that when the rows name their
+   * windows. In the priority order of `kukka_app_agents_list`: `<tab number> · <space>` or
+   * `Pinned`, with the space and the window under the same conditions; the tab title is in
+   * `title`. In the grouped order of `kukka_app_agents_list` a heading row names the space
+   * and the window, so an agent row has only `<tab number> <tab title>`, or the title of a
+   * pinned pane; a heading row has its title.
    */
   const char *heading;
+  /**
+   * A line of its own between `heading` and `subtitle`, in the priority order of
+   * `kukka_app_agents_list` only: the title of the tab, or of a pinned pane. NULL when the
+   * row has no such line: in the grouped order, for a tab whose place names no window and
+   * no space (`heading` has the title), and always from `kukka_app_agent_panes`.
+   */
+  const char *title;
   /**
    * The name of the agent program.
    */
@@ -1482,7 +1491,7 @@ typedef struct {
    */
   const char *label;
   /**
-   * The second line: `name`, with ` · <label>` when there is a label.
+   * The last line: `name`, with ` · <label>` when there is a label.
    */
   const char *subtitle;
   /**
@@ -3499,8 +3508,8 @@ bool kukka_app_activate_pane(KukkaApp *app, uint64_t pane);
 /**
  * Calls `callback` with each agent pane of the agents list of `window`, in the order of
  * the list (`[sidebar] agents_scope`, `kukka_app_agents_sort`), with no heading row. The
- * first line of each row is the place of its pane. It never asks the PTY. Read the rows
- * again when `kukka_app_agent_panes_revision` changes.
+ * first line of each row is the whole place of its pane, so `title` is always NULL. It
+ * never asks the PTY. Read the rows again when `kukka_app_agent_panes_revision` changes.
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread); `callback` is valid.

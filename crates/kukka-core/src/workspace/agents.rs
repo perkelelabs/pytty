@@ -156,10 +156,16 @@ pub struct AgentPaneRow {
     pub space: Option<SpaceId>,
     /// The tab of the pane; `None` for a pinned pane, which shows in every tab of its window.
     pub tab: Option<TabId>,
-    /// The first line of the row. In the `priority` order it is [`AgentPaneRow::place`]. In
-    /// the `spaces` order a heading row above names the space and the window, so it is only
-    /// `<tab number> <tab title>`, or the title of a pinned pane.
+    /// The first line of the row. In the `priority` order it is `<tab number> · <space>`, or
+    /// `Pinned`, with the window and the space under the conditions of
+    /// [`AgentPaneRow::place`]. The space is last, so that a narrow sidebar cuts its name and
+    /// not the number. In the `spaces` order a heading row above names the space and the
+    /// window, so it is only `<tab number> <tab title>`, or the title of a pinned pane.
     pub heading: String,
+    /// The second line of the row, in the `priority` order only: the title of the tab, or of
+    /// a pinned pane. `None` for a tab whose place names no window and no space: the first
+    /// line would be only a number, so it stays `<tab number> <tab title>`.
+    pub title: Option<String>,
     /// Where the pane is: `<space> · <tab number> <tab title>`, as in herdr,
     /// with `Window <number> · ` before it when two or more normal windows (not the hotkey
     /// window) are open.
@@ -207,18 +213,11 @@ struct Group {
     rows: Vec<AgentPaneRow>,
 }
 
-/// The place of a row ([`AgentPaneRow::place`]): `<tab number> <tab title>`, or
-/// `Pinned`; before it the name of the space when the window has two or more spaces, and
-/// before that `Window <number>` when `window` is the index of the window (the rows name
-/// their windows). `tab` is the index of the tab in its space and its title, `None` for a
-/// pinned pane. The parts follow the place texts of the palette.
-fn heading(tab: Option<(usize, &str)>, space: Option<&str>, window: Option<usize>) -> String {
-    let tab = match tab {
-        Some((index, title)) => format!("{} {title}", index + 1),
-        None => "Pinned".to_owned(),
-    };
+/// The text of a place: the `parts` that are there, and before them `Window <number>` when
+/// `window` is the index of the window (the rows name their windows).
+fn place_text(window: Option<usize>, parts: [Option<&str>; 2]) -> String {
     let window = window.map(|window| format!("Window {}", window + 1));
-    let parts: Vec<&str> = [window.as_deref(), space, Some(tab.as_str())]
+    let parts: Vec<&str> = [window.as_deref(), parts[0], parts[1]]
         .into_iter()
         .flatten()
         .collect();
@@ -593,14 +592,8 @@ impl Workspace {
     pub fn agents_list(&self, window: WindowId) -> Vec<AgentsListRow> {
         let groups = self.agent_groups(window);
         if self.agents_sort(window) == AgentsSort::Priority {
-            let mut rows: Vec<AgentPaneRow> = groups
-                .into_iter()
-                .flat_map(|group| group.rows)
-                .map(|row| AgentPaneRow {
-                    heading: row.place.clone(),
-                    ..row
-                })
-                .collect();
+            let mut rows: Vec<AgentPaneRow> =
+                groups.into_iter().flat_map(|group| group.rows).collect();
             // A stable sort: in a state, the rows keep the order of the windows and tabs.
             rows.sort_by_key(|row| row.agent.state);
             return rows.into_iter().map(AgentsListRow::Agent).collect();
@@ -628,9 +621,11 @@ impl Workspace {
         .collect()
     }
 
-    /// The agent panes of [`Workspace::agents_list`] in the `spaces` order, space by space.
+    /// The agent panes of [`Workspace::agents_list`] in the `spaces` order, space by space,
+    /// with the lines of the order of `window`.
     fn agent_groups(&self, window: WindowId) -> Vec<Group> {
         let sidebar = &self.config.sidebar;
+        let priority = self.agents_sort(window) == AgentsSort::Priority;
         // The rows name their windows when two or more normal windows (not the hotkey
         // window) are open. The hotkey window keeps its number, as in the place texts of the
         // palette.
@@ -660,10 +655,18 @@ impl Workspace {
                     rows: Vec::new(),
                 };
                 for (index, tab) in space.tabs().iter().enumerate() {
-                    let title = self.tab_title(tab);
-                    let tab_part = Some((index, title.as_str()));
-                    let place = heading(tab_part, name, number);
-                    let line = heading(tab_part, None, None);
+                    let tab_number = (index + 1).to_string();
+                    let tab_title = self.tab_title(tab);
+                    let numbered = format!("{tab_number} {tab_title}");
+                    let place = place_text(number, [name, Some(&numbered)]);
+                    let (line, title) = if priority && (name.is_some() || number.is_some()) {
+                        (
+                            place_text(number, [Some(&tab_number), name]),
+                            Some(tab_title),
+                        )
+                    } else {
+                        (numbered, None)
+                    };
                     for pane in tab.panes() {
                         group
                             .rows
@@ -673,6 +676,7 @@ impl Workspace {
                                 space: Some(space.id()),
                                 tab: Some(tab.id()),
                                 heading: line.clone(),
+                                title: title.clone(),
                                 place: place.clone(),
                                 agent,
                             }));
@@ -680,7 +684,7 @@ impl Workspace {
                 }
                 groups.push(group);
             }
-            let place = heading(None, None, number);
+            let place = place_text(number, [None, Some("Pinned")]);
             let mut pinned = Group {
                 heading: AgentsHeading {
                     window: w.id,
@@ -690,6 +694,12 @@ impl Workspace {
                 rows: Vec::new(),
             };
             for pane in w.layout.pinned().into_iter().flat_map(Pinned::panes) {
+                let title = self.pane_title(pane);
+                let (line, title) = if priority {
+                    (place.clone(), Some(title))
+                } else {
+                    (title, None)
+                };
                 pinned
                     .rows
                     .extend(self.agent_pane(pane).map(|agent| AgentPaneRow {
@@ -697,7 +707,8 @@ impl Workspace {
                         window: w.id,
                         space: None,
                         tab: None,
-                        heading: self.pane_title(pane),
+                        heading: line,
+                        title,
                         place: place.clone(),
                         agent,
                     }));
@@ -936,6 +947,7 @@ mod tests {
             space: None,
             tab: None,
             heading: "1 zsh".to_owned(),
+            title: None,
             place: "kukka \u{b7} 1 zsh".to_owned(),
             agent: AgentPane {
                 name: "claude".to_owned(),
@@ -1229,25 +1241,19 @@ mod tests {
     }
 
     #[test]
-    fn the_heading_names_the_tab_and_with_two_windows_the_window() {
-        assert_eq!(heading(Some((2, "build")), None, None), "3 build");
-        assert_eq!(heading(None, None, None), "Pinned");
+    fn a_place_has_the_parts_that_are_there_after_the_window() {
+        assert_eq!(place_text(None, [None, Some("3 build")]), "3 build");
         assert_eq!(
-            heading(Some((0, "claude")), None, Some(1)),
-            "Window 2 \u{b7} 1 claude"
+            place_text(Some(1), [None, Some("Pinned")]),
+            "Window 2 \u{b7} Pinned"
         );
-        assert_eq!(heading(None, None, Some(1)), "Window 2 \u{b7} Pinned");
-    }
-
-    #[test]
-    fn with_two_spaces_the_heading_names_the_space() {
         assert_eq!(
-            heading(Some((2, "build")), Some("kukka"), None),
+            place_text(None, [Some("kukka"), Some("3 build")]),
             "kukka \u{b7} 3 build"
         );
         assert_eq!(
-            heading(Some((0, "claude")), Some("logs"), Some(1)),
-            "Window 2 \u{b7} logs \u{b7} 1 claude"
+            place_text(Some(1), [Some("1"), Some("logs")]),
+            "Window 2 \u{b7} 1 \u{b7} logs"
         );
     }
 

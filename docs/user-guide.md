@@ -628,7 +628,10 @@ the sidebar shows: with two or more spaces, or after Show Sidebar. With no agent
 shows "No agents" (on Linux "no agents"). Each row has the state of the pane (on Linux a
 symbol, on macOS an icon), the place of the pane (the space, the number and the title of
 its tab, and the window when two or more windows are open, not counting the hotkey window), and
-below it the name of the agent program. In the Grouped order, a heading row with the name
+below it the name of the agent program. On Linux, a row of the Priority order has three
+lines: the window, the number of the tab and the space (`Window 3 · 2 · kukka`), the title
+of the tab, and the name of the program. With one window and one space, the number and the
+title of the tab are on one line. In the Grouped order, a heading row with the name
 of the space (and of the window) comes before the rows of each space, and the rows below
 it show only the number and the title of the tab. The heading of the hotkey window is
 Hotkey Window. Under the heading Pinned, a row shows the title of its pinned pane. Click a
@@ -949,7 +952,7 @@ The Keyboard Shortcuts page of the settings has a Spaces section.
 Below the spaces, the sidebar shows the agents list (see [Agents](#agents)).
 
 On Linux the sidebar looks like a part of the terminal: it has the background, the text
-colour and the font (family and size of `[font]`) of the terminal, and each row is one
+colour and the font (family and size of `[font]`) of the terminal, and each space is one
 line of text. The colours follow the colour scheme of the terminal for the appearance in
 use (with `default_profile`, the scheme of that profile) and change when the appearance
 changes. The text has the size of the terminal text: the text scale of the desktop and a
