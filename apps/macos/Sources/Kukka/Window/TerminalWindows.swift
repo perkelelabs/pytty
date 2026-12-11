@@ -316,6 +316,7 @@ final class TerminalWindows: CoreDelegate {
                 onShowHotkeyWindow?()
                 return
             }
+            smokeLog("activate window \(event.window)")
             FocusPolicy.show(window)
             FocusPolicy.activate()
         case KUKKA_EVENT_KIND_QUIT:

@@ -98,7 +98,8 @@ import ScreenCaptureKit
 ///                       n tabs), log:<text> (a line of what notifications: writes contains
 ///                       the text), logs:<n>:<text> (n such lines or more), sheet:<text>
 ///                       (a sheet on a window has a text that contains it), nosheet (no
-///                       window has a sheet), palette:<text> (a row of the palette or
+///                       window has a sheet), agents:<n> (the agents list of the focused
+///                       window has n rows), palette:<text> (a row of the palette or
 ///                       the activity list has a title or subtitle that contains it),
 ///                       nopalette:<text> (no row has), path:<text> (a row of the Insert
 ///                       Path list has a name that contains it; path: any row), key:<class>
@@ -113,9 +114,14 @@ import ScreenCaptureKit
 ///                       each window's spaces (id, name, tab ids), the space on screen and
 ///                       its sidebar (shown, saved width, shown width, the tab that hosts it)
 ///   sidebar:<path>      the rows of the sidebar of the focused window: number | title |
-///                       state | current | selected | accessible label
+///                       state | current | selected (navigation mode; "selected out of view"
+///                       while the row is not all in view) | accessible label; then each row of the
+///                       agents list: agent | heading | subtitle | state | selected |
+///                       accessible label | tool tip (its lines joined with " / "), or
+///                       "agents none" while it shows "No agents"
 ///   sidebarclick:<n>    click row n (from 1) of that sidebar: mouse events to its window,
 ///                       which hit-tests them
+///   agentclick:<n>      the same on row n of its agents list
 ///   sidebarmenu:<n>:<path>  the menu of row n (what a right click on it gets): its items,
 ///                       "(disabled)" after a dimmed one
 ///   sidebarpick:<n>:<title>  choose that item of the menu of row n
@@ -328,6 +334,9 @@ enum DebugAutomation {
             return { windows.attention.smokeLog.filter { $0.contains(text) }.count >= n }
         case "nosheet":
             return { NSApp.windows.allSatisfy { $0.attachedSheet == nil } }
+        case "agents":
+            guard let count else { return nil }
+            return { focusedGroup?.sidebar.agentRows.count == count }
         case "key":
             // The window that has the keyboard, by its class (a keyboard run).
             return { NSApp.isActive && NSApp.keyWindow.map { "\(Swift.type(of: $0))" == value } == true }
@@ -838,14 +847,30 @@ enum DebugAutomation {
                 field.stringValue = arg
             }
         case "sidebar":
-            let rows = focusedGroup?.sidebar.rows.compactMap(\.data) ?? []
-            let out = rows.map { r in
-                "\(r.number) | \(r.title) | \(Core.title(of: r.state) ?? "-") | \(r.isCurrent ? "current" : "-") | "
-                    + "\(r.isSelected ? "selected" : "-") | \(r.label)\n"
+            let sidebar = focusedGroup?.sidebar
+            // The selection of navigation mode, and whether all of its row is in view.
+            func selected(_ row: SidebarListRow) -> String {
+                guard row.data?.isSelected == true else { return "-" }
+                return row.visibleRect.height < row.bounds.height ? "selected out of view" : "selected"
+            }
+            var out = (sidebar?.rows ?? []).compactMap { row in
+                row.data.map { r in
+                    "\(r.number) | \(r.title) | \(Core.title(of: r.state) ?? "-") | \(r.isCurrent ? "current" : "-") | "
+                        + "\(selected(row)) | \(r.label)\n"
+                }
             }.joined()
+            out += (sidebar?.agentRows ?? []).compactMap { row in
+                row.data.map { r in
+                    "agent | \(r.title) | \(r.subtitle) | \(Core.title(of: r.state) ?? "-") | \(selected(row)) | "
+                        + "\(r.label) | \(r.toolTip.replacingOccurrences(of: "\n", with: " / "))\n"
+                }
+            }.joined()
+            if sidebar?.showsNoAgents == true { out += "agents none\n" }
             try? out.write(toFile: arg, atomically: true, encoding: .utf8)
         case "sidebarclick":
             if let row = sidebarRow(arg) { dragRow(from: row, to: row) }
+        case "agentclick":
+            if let row = Int(arg).flatMap({ focusedGroup?.sidebar.agentRows[safe: $0 - 1] }) { dragRow(from: row, to: row) }
         case "sidebarmenu", "sidebarpick":
             let (n, rest) = split(arg)
             guard let row = sidebarRow(n), let window = row.window,
