@@ -42,3 +42,7 @@ all.
   the hotkey panel. Code that keeps a tab window must look it up by tab id after a layout.
 - The pane view of a hidden pane is in no window: a question about it, a find bar or a
   menu at it needs the window of its space.
+- A pane of a hidden space keeps the size it had until its space shows; its program then
+  gets one resize. A tab that never showed (a restore, `kukka new-tab --space`) runs at the
+  core's default size until then. On Linux, where the views of all spaces are in the window,
+  all spaces resize with the window.
