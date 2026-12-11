@@ -14,7 +14,10 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
-use super::{PaneStart, SpawnOptions, Window, WindowFrame, WindowState, Workspace, WorkspaceEvent};
+use super::{
+    PaneStart, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, SpawnOptions, Window, WindowFrame,
+    WindowState, Workspace, WorkspaceEvent,
+};
 use crate::action::{Action, Direction, Platform};
 use crate::config::RestoredFrame;
 use crate::layout::{Axis, Node, PaneId, Pinned, Space, SplitId, Tab, WindowId, WindowLayout};
@@ -113,6 +116,7 @@ struct CheckpointWindow {
     font_size: f32,
     places: WindowPlaces,
     sidebar: Option<bool>,
+    sidebar_width: Option<u32>,
     spaces: Vec<CheckpointSpace>,
     pinned: Option<CheckpointPinned>,
 }
@@ -606,6 +610,7 @@ fn resolve_checkpoint_job(
             minimized: places.home.minimized,
             active_space,
             sidebar: window.sidebar,
+            sidebar_width: window.sidebar_width,
             away: places.away,
             pinned,
             spaces,
@@ -697,6 +702,11 @@ pub struct SavedWindow {
     /// none: it follows the number of spaces.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar: Option<bool>,
+    /// The width of the sidebar in logical pixels, when the user changed it
+    /// ([`Workspace::set_sidebar_width`]); none: the default width. A restore puts a width
+    /// out of the limits back in them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<u32>,
     /// The temporary place: where the window was while its home screen was not connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub away: Option<WindowPlace>,
@@ -1064,6 +1074,7 @@ impl Workspace {
                 font_size: window.font_size,
                 places: window.places.clone(),
                 sidebar: window.sidebar,
+                sidebar_width: window.sidebar_width,
                 spaces,
                 pinned,
             });
@@ -1501,6 +1512,7 @@ impl Workspace {
             minimized: places.home.minimized,
             active_space,
             sidebar: window.sidebar,
+            sidebar_width: window.sidebar_width,
             away: places.away.clone(),
             pinned,
             spaces,
@@ -1888,6 +1900,9 @@ impl Workspace {
         self.windows.push(Window {
             places: WindowPlaces::new(home, away),
             sidebar: window.sidebar,
+            sidebar_width: window
+                .sidebar_width
+                .map(|width| width.clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX)),
             ..Window::new(id, layout, window.font_size)
         });
         self.sync_broadcast(id);
@@ -2712,6 +2727,7 @@ mod tests {
             }),
             active_space: 0,
             sidebar: None,
+            sidebar_width: None,
             spaces: Vec::new(),
             tabs: vec![SavedTab {
                 title: None,
@@ -2883,6 +2899,20 @@ mod tests {
             assert!(
                 Instant::now() < deadline,
                 "checkpoint did not resume after cancel_and_wait"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+
+        // A new width of the sidebar (a drag) is written with no other change.
+        assert!(ws.set_sidebar_width(window, 260));
+        let _ = ws.poll_events();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !std::fs::read_to_string(&state_file)
+            .is_ok_and(|text| text.contains("sidebar_width = 260"))
+        {
+            assert!(
+                Instant::now() < deadline,
+                "a new sidebar width did not start a checkpoint"
             );
             std::thread::sleep(Duration::from_millis(15));
         }
@@ -3233,6 +3263,7 @@ mod tests {
             minimized: false,
             active_space: flat.active_space,
             sidebar: None,
+            sidebar_width: None,
             away: None,
             pinned: None,
             spaces: flat.spaces,
@@ -3286,6 +3317,7 @@ mod tests {
         ws.name_space(window, 1, "logs");
         assert!(ws.focus_pane(third));
         ws.window_mut(window).unwrap().sidebar = Some(false);
+        assert!(ws.set_sidebar_width(window, 260));
 
         let job = ws.build_checkpoint_job().unwrap();
         let checkpoint = resolve_checkpoint_job(job, &mut HashMap::new(), &|| false).unwrap();
@@ -3302,6 +3334,7 @@ mod tests {
             assert_eq!(window.active_tab, 2);
             assert_eq!(window.active_space, 1);
             assert_eq!(window.sidebar, Some(false));
+            assert_eq!(window.sidebar_width, Some(260));
             assert_eq!(window.spaces.len(), 2);
             assert_eq!(window.spaces[0].name, None);
             assert_eq!(window.spaces[1].name.as_deref(), Some("logs"));

@@ -437,6 +437,36 @@ pub unsafe extern "C" fn kukka_app_set_shows_spaces(app: *mut KukkaApp, shows: b
     unsafe { self::app(app) }.ws.set_shows_spaces(shows);
 }
 
+/// The width of the sidebar of a window in points: the width that the user set
+/// (`kukka_app_set_sidebar_width`, also from a restore), else 200. Read it when the sidebar
+/// shows.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_sidebar_width(app: *mut KukkaApp, window: u64) -> u32 {
+    unsafe { self::app(app) }
+        .ws
+        .sidebar_width(WindowId::from_raw(window))
+}
+
+/// Remembers the width of the sidebar of a window, in points, after the user dragged its
+/// edge; the session saves it with the window. The core puts it in its limits (140 to 480):
+/// read `kukka_app_sidebar_width` for the width to show. Returns false when nothing changed.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_sidebar_width(
+    app: *mut KukkaApp,
+    window: u64,
+    width: u32,
+) -> bool {
+    unsafe { self::app(app) }
+        .ws
+        .set_sidebar_width(WindowId::from_raw(window), width)
+}
+
 /// At launch: reopens the last session from the state directory (`$XDG_STATE_HOME/kukka`)
 /// when `[restore] enabled`. Returns how many windows came back (`WINDOW_OPENED` follows
 /// for each); 0 means open a fresh window.

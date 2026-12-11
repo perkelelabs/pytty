@@ -11,8 +11,8 @@ use kukka_core::config::RestoredFrame;
 use kukka_core::window_placement::{PlaceReport, Stack, WindowPlace, WindowScreen, WindowTarget};
 use kukka_core::workspace::{AppUi, SavedPinned, SavedTab, WindowFrame, WindowState};
 use kukka_core::{
-    Action, Config, Direction, Frame, LayoutNodeKind, Notify, PaneId, WindowId, Workspace,
-    WorkspaceEvent,
+    Action, Config, Direction, Frame, LayoutNodeKind, Notify, PaneId, SIDEBAR_WIDTH,
+    SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, WindowId, Workspace, WorkspaceEvent,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -760,6 +760,51 @@ fn a_restore_keeps_the_override_of_the_sidebar() {
     let restored = h.ws.restore_session(&h.dir).unwrap();
     assert_eq!(h.ws.spaces(restored[0]).unwrap().spaces.len(), 2);
     assert!(!h.ws.sidebar_shown(restored[0]));
+}
+
+/// The width of the sidebar comes back with its window. A file with no width (from before
+/// the width) gives the default width, and a width out of the limits comes back in them.
+#[test]
+fn a_restore_keeps_the_width_of_the_sidebar_of_each_window() {
+    let mut h = Harness::new("sidebar-width", "read x", |_| {});
+    h.ws.set_shows_spaces(true);
+    let (first, _) = h.window(1);
+    let (second, _) = h.window(1);
+    assert!(h.ws.set_sidebar_width(first, 320));
+    h.ws.set_window_focused(second, true);
+    h.ws.set_window_focused(first, true);
+    h.ws.save_session(&h.dir, false).unwrap();
+    let text = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
+    assert_eq!(text.matches("sidebar_width = 320").count(), 1, "{text}");
+    assert!(!text.contains("sidebar_width = 200"), "{text}");
+
+    let (mut next, _) = workspace("read x", |_| {});
+    next.set_shows_spaces(true);
+    let restored = next.restore_session(&h.dir).unwrap();
+    let widths: Vec<u32> = restored.iter().map(|&w| next.sidebar_width(w)).collect();
+    assert_eq!(widths, [SIDEBAR_WIDTH, 320], "in the order of their focus");
+
+    for (file, width) in [
+        (WITH_SPACES.to_owned(), SIDEBAR_WIDTH),
+        (
+            WITH_SPACES.replace("sidebar = true", "sidebar = true\nsidebar_width = 260"),
+            260,
+        ),
+        (
+            WITH_SPACES.replace("sidebar = true", "sidebar = true\nsidebar_width = 9999"),
+            SIDEBAR_WIDTH_MAX,
+        ),
+        (
+            WITH_SPACES.replace("sidebar = true", "sidebar = true\nsidebar_width = 1"),
+            SIDEBAR_WIDTH_MIN,
+        ),
+    ] {
+        std::fs::write(h.dir.join("session.toml"), file).unwrap();
+        let (mut next, _) = workspace("read x", |_| {});
+        next.set_shows_spaces(true);
+        let restored = next.restore_session(&h.dir).unwrap();
+        assert_eq!(next.sidebar_width(restored[0]), width);
+    }
 }
 
 /// A frontend that does not show spaces has no control that reaches a space that is not on

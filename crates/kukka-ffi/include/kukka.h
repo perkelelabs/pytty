@@ -2138,6 +2138,26 @@ bool kukka_app_window_minimized(KukkaApp *app, uint64_t window);
 void kukka_app_set_shows_spaces(KukkaApp *app, bool shows);
 
 /**
+ * The width of the sidebar of a window in points: the width that the user set
+ * (`kukka_app_set_sidebar_width`, also from a restore), else 200. Read it when the sidebar
+ * shows.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint32_t kukka_app_sidebar_width(KukkaApp *app, uint64_t window);
+
+/**
+ * Remembers the width of the sidebar of a window, in points, after the user dragged its
+ * edge; the session saves it with the window. The core puts it in its limits (140 to 480):
+ * read `kukka_app_sidebar_width` for the width to show. Returns false when nothing changed.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_set_sidebar_width(KukkaApp *app, uint64_t window, uint32_t width);
+
+/**
  * At launch: reopens the last session from the state directory (`$XDG_STATE_HOME/kukka`)
  * when `[restore] enabled`. Returns how many windows came back (`WINDOW_OPENED` follows
  * for each); 0 means open a fresh window.

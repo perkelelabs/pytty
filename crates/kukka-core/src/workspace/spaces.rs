@@ -43,6 +43,16 @@ pub struct OpenedTab {
     pub pane: PaneId,
 }
 
+/// The width of the sidebar of a window in logical pixels, until the user changes it
+/// ([`Workspace::set_sidebar_width`]).
+pub const SIDEBAR_WIDTH: u32 = 200;
+/// The smallest width of the sidebar: a row still shows its icon, its number and some
+/// letters of its name.
+pub const SIDEBAR_WIDTH_MIN: u32 = 140;
+/// The largest width of the sidebar, so that a window of normal size keeps room for its
+/// panes. A frontend can give a smaller limit for a narrow window.
+pub const SIDEBAR_WIDTH_MAX: u32 = 480;
+
 /// A name that the user gave for a space: an empty name is no name.
 fn user_name(name: Option<String>) -> Option<String> {
     name.filter(|name| !name.trim().is_empty())
@@ -92,6 +102,30 @@ impl Workspace {
         };
         self.spaces_unavailable(window).is_none()
             && w.sidebar.unwrap_or(w.layout.spaces().len() > 1)
+    }
+
+    /// The width of the sidebar of `window` in logical pixels: the width that the user set,
+    /// else [`SIDEBAR_WIDTH`]. It is state of the window, not a setting: the session file
+    /// keeps it (`sidebar_width` of a window).
+    pub fn sidebar_width(&self, window: WindowId) -> u32 {
+        self.window(window)
+            .and_then(|w| w.sidebar_width)
+            .unwrap_or(SIDEBAR_WIDTH)
+    }
+
+    /// Set the width of the sidebar of `window` (a drag of its edge), in the limits
+    /// [`SIDEBAR_WIDTH_MIN`] and [`SIDEBAR_WIDTH_MAX`]. `false` when it did not change.
+    pub fn set_sidebar_width(&mut self, window: WindowId, width: u32) -> bool {
+        let width = width.clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+        let Some(w) = self.window_mut(window) else {
+            return false;
+        };
+        if w.sidebar_width.unwrap_or(SIDEBAR_WIDTH) == width {
+            return false;
+        }
+        w.sidebar_width = Some(width);
+        self.mark_checkpoint_dirty();
+        true
     }
 
     /// The window that has `space`.
@@ -626,6 +660,28 @@ mod tests {
         ws.set_shows_spaces(true);
         let hotkey = ws.open_hotkey_window().unwrap();
         assert!(!ws.sidebar_shown(hotkey));
+    }
+
+    #[test]
+    fn the_width_of_the_sidebar_is_of_the_window_and_stays_in_its_limits() {
+        let mut ws = workspace();
+        let window = ws.open_window(None).unwrap();
+        assert_eq!(ws.sidebar_width(window), SIDEBAR_WIDTH);
+        assert_eq!(SIDEBAR_WIDTH, 200);
+
+        assert!(ws.set_sidebar_width(window, 320));
+        assert_eq!(ws.sidebar_width(window), 320);
+        assert!(!ws.set_sidebar_width(window, 320), "no change");
+        assert!(ws.set_sidebar_width(window, 10));
+        assert_eq!(ws.sidebar_width(window), SIDEBAR_WIDTH_MIN);
+        assert!(ws.set_sidebar_width(window, 5000));
+        assert_eq!(ws.sidebar_width(window), SIDEBAR_WIDTH_MAX);
+
+        // Each window has its own width; a new window starts at the default.
+        let other = ws.open_window(None).unwrap();
+        assert_eq!(ws.sidebar_width(other), SIDEBAR_WIDTH);
+        assert!(ws.set_sidebar_width(other, 250));
+        assert_eq!(ws.sidebar_width(window), SIDEBAR_WIDTH_MAX);
     }
 
     #[test]
