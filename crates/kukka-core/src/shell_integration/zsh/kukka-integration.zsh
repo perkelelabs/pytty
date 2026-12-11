@@ -52,7 +52,12 @@ _kukka_precmd() {
 _kukka_preexec() {
     builtin emulate -L zsh
     _kukka_running=1
-    _kukka_has marks && builtin print -rn -- $'\e]133;C\a'
+    # Report the command line: a theme that redraws the prompt on Enter (powerlevel10k's
+    # transient prompt) moves it away from where the screen reader looks for it.
+    if _kukka_has marks; then
+        _kukka_urlencode "$1"
+        builtin print -rn -- $'\e]133;C;cmdline_url='$REPLY$'\a'
+    fi
     _kukka_has title && builtin print -rn -- $'\e]2;'${1//[[:cntrl:]]/}$'\a'
 }
 

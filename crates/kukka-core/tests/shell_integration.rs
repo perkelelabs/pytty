@@ -259,6 +259,30 @@ fn zsh() {
     check("zsh", "zsh", "false", "cd /");
 }
 
+/// zsh reports the command line itself, so a theme that redraws the prompt on Enter
+/// (powerlevel10k's transient prompt) does not hide the command from the screen reader.
+#[test]
+fn zsh_transient_prompt() {
+    let zshrc = "precmd() { PS1=$'kukka-top\\n> ' }\n\
+                 zle-line-finish() { PS1='> '; zle .reset-prompt }\n\
+                 zle -N zle-line-finish\n";
+    let Some(mut pane) = Pane::start_with("zsh-transient", "zsh", &[(".zshrc", zshrc)]) else {
+        eprintln!("skipped: zsh is not installed");
+        return;
+    };
+    let prompt = |e: &Event| matches!(e, Event::Semantic(SemanticMark::PromptStart { .. }));
+    let input = |e: &Event| matches!(e, Event::Semantic(SemanticMark::CommandStart));
+    pane.wait("prompt", &[&prompt, &input]);
+    let line = "echo 'ä;%' ; false";
+    pane.run(line);
+    let finished = |e: &Event| matches!(e, Event::CommandFinished { .. });
+    let Event::CommandFinished { command_line, .. } = pane.take("finished command", finished)
+    else {
+        unreachable!()
+    };
+    assert_eq!(command_line.as_deref(), Some(line));
+}
+
 #[test]
 fn bash() {
     // macOS's bash 3.2 is left alone; a newer bash elsewhere on the PATH is not.

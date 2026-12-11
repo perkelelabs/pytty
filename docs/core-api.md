@@ -527,7 +527,9 @@ session_config)` right before each session starts; with `[shell_integration] ena
 The scripts emit `OSC 133;A` before and `133;B` after the prompt (zero-width, added after
 themes such as powerlevel10k and starship build theirs), `133;P;k=r` before a right prompt
 (zsh `RPROMPT`, nushell `PROMPT_COMMAND_RIGHT`, fish before 4; fish 4 strips it), so command
-lines stop before it, `133;C` when a command starts,
+lines stop before it, `133;C` when a command starts (zsh adds `cmdline_url=<command line>`,
+as fish 4 does, so a prompt redrawn on Enter, such as powerlevel10k's transient prompt, does
+not hide the command line),
 `133;D;<exit>` when it ends (only after a `C`, so an empty Enter reports nothing), OSC 7
 `file://host/path`, OSC 1337 `CurrentDir` and `RemoteHost=user@host` at every prompt, and
 OSC 2 titles (the directory at the prompt, the command while it runs), each per
