@@ -78,6 +78,8 @@ impl Harness {
         rows.iter().map(|row| row.pane).collect()
     }
 
+    /// A press of `code` with no release: the key stays held. A second press of the same key
+    /// is a repeat for navigation mode (no wrap, no second Tab); use [`Harness::tap`] for that.
     fn key(&mut self, pane: PaneId, code: KeyCode, text: &str) {
         let event = if text.is_empty() {
             KeyEvent::press(code, Mods::empty())
@@ -151,19 +153,57 @@ fn tab_goes_to_the_agents_list_and_enter_goes_to_the_agent_pane() {
     let space = h.ws.spaces(window).unwrap().spaces[0].id;
     assert!(h.ws.perform(Action::NavigateSidebar, first).unwrap());
 
-    h.key(first, KeyCode::Tab, "");
+    h.tap(first, KeyCode::Tab);
     assert_eq!(h.selected(window), Some(SidebarItem::AgentPane(agent)));
     assert_eq!(h.ws.sidebar_navigation(window).unwrap().row, 0);
     assert_eq!(h.active_space(window), 0, "the window waits for Enter");
-    h.key(first, KeyCode::Tab, "");
+    h.tap(first, KeyCode::Tab);
     assert_eq!(h.selected(window), Some(SidebarItem::Space(space)));
-    h.key(first, KeyCode::Tab, "");
+    h.tap(first, KeyCode::Tab);
 
     h.key(first, KeyCode::Enter, "");
     assert_eq!(h.selected(window), None);
     assert_eq!(h.active_space(window), 1);
     assert_eq!(h.ws.focused_pane(window), Some(agent));
     assert_eq!(h.ws.last_pane(agent), Some(first));
+}
+
+/// A held Tab goes to the other list one time. With `navigation_follows` the first Tab gives
+/// the focus to the agent pane, and a frontend whose terminal views keep their own held keys
+/// (Linux) sends the first repeat in that view as a press.
+#[test]
+fn a_held_tab_goes_to_the_other_list_one_time() {
+    let mut h = Harness::new(true);
+    let (window, first, agent) = window_with_an_agent_pane(&mut h);
+    assert!(h.ws.perform(Action::NavigateSidebar, first).unwrap());
+    let tab = KeyEvent::press(KeyCode::Tab, Mods::empty());
+
+    assert!(h.ws.key(first, &tab).unwrap());
+    assert_eq!(h.selected(window), Some(SidebarItem::AgentPane(agent)));
+    assert_eq!(h.ws.focused_pane(window), Some(agent), "the window follows");
+    for held in [KeyAction::Press, KeyAction::Repeat] {
+        let held = KeyEvent {
+            action: held,
+            ..tab.clone()
+        };
+        assert!(h.ws.key(agent, &held).unwrap());
+        assert_eq!(
+            h.selected(window),
+            Some(SidebarItem::AgentPane(agent)),
+            "a held Tab ({:?}) stays in the agents list",
+            held.action
+        );
+    }
+    h.ws.key(
+        agent,
+        &KeyEvent {
+            action: KeyAction::Release,
+            ..tab.clone()
+        },
+    )
+    .unwrap();
+    h.tap(agent, KeyCode::Tab);
+    assert!(matches!(h.selected(window), Some(SidebarItem::Space(_))));
 }
 
 /// Up and Down wrap at the ends of the agents list as in the spaces list. A list of one row
@@ -173,7 +213,7 @@ fn up_and_down_wrap_at_the_ends_of_the_agents_list() {
     let mut h = Harness::new(false);
     let (window, first, agent) = window_with_an_agent_pane(&mut h);
     assert!(h.ws.perform(Action::NavigateSidebar, first).unwrap());
-    h.key(first, KeyCode::Tab, "");
+    h.tap(first, KeyCode::Tab);
     for code in [KeyCode::ArrowDown, KeyCode::ArrowUp] {
         h.tap(first, code);
         assert_eq!(
@@ -191,7 +231,7 @@ fn up_and_down_wrap_at_the_ends_of_the_agents_list() {
     h.wait_until("two agent panes", |ws| ws.agent_panes(window).len() == 2);
     let rows = h.rows(window);
     assert!(h.ws.perform(Action::NavigateSidebar, first).unwrap());
-    h.key(first, KeyCode::Tab, "");
+    h.tap(first, KeyCode::Tab);
     assert_eq!(h.selected(window), Some(SidebarItem::AgentPane(rows[0])));
 
     h.tap(first, KeyCode::ArrowUp);

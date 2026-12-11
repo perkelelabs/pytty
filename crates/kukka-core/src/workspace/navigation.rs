@@ -284,6 +284,8 @@ impl Workspace {
             return true;
         }
         match key {
+            // A held Tab must not go back to the list where it started.
+            ModeKey::OtherList if !new_press => {}
             ModeKey::Up => self.move_selection(window, false, new_press),
             ModeKey::Down => self.move_selection(window, true, new_press),
             ModeKey::OtherList => self.other_list(window),
@@ -574,6 +576,8 @@ mod tests {
         KeyEvent::text(code, Mods::empty(), text)
     }
 
+    /// A press of `code` with no release: the key stays held. A second press of the same key
+    /// is a repeat for navigation mode, so it does not wrap; use [`tap`] for that.
     fn key(ws: &mut Workspace, pane: PaneId, code: KeyCode) -> bool {
         let text = match code {
             KeyCode::KeyJ => "j",
