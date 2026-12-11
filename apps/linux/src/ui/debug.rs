@@ -2086,7 +2086,6 @@ async fn switch_time(win: &KukkaWindow, screenshot: Option<&std::path::Path>, ar
     );
 }
 
-/// Prints `<KUKKA_SCREENSHOT stem>-check <what>: ok|FAIL (<detail>)`.
 /// A drag of `grip` of the window `win` by `dx`, `dy` pixels with the X pointer (xdotool),
 /// in four moves. No `--sync`, so that a move at the edge of the screen cannot hang.
 async fn drag_grip(win: &KukkaWindow, grip: &gtk::Box, dx: i32, dy: i32) {
@@ -2131,6 +2130,7 @@ fn check_grip(screenshot: Option<&std::path::Path>, what: &str, grip: &gtk::Box,
     check(screenshot, what, ok, &detail);
 }
 
+/// Prints `<KUKKA_SCREENSHOT stem>-check <what>: ok|FAIL (<detail>)`.
 fn check(screenshot: Option<&std::path::Path>, what: &str, ok: bool, detail: &str) {
     let stem = stem(screenshot);
     let result = if ok { "ok" } else { "FAIL" };
