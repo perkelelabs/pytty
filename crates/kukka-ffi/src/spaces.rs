@@ -508,7 +508,7 @@ pub unsafe extern "C" fn kukka_app_end_sidebar_navigation(app: *mut KukkaApp) {
 
 // ---- look -----------------------------------------------------------------------------
 
-/// The colours (0xRRGGBB) and the font of the sidebar (`kukka_app_sidebar_look`).
+/// The colours (0xRRGGBB) and the font size of the sidebar (`kukka_app_sidebar_look`).
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct KukkaSidebarLook {
@@ -518,6 +518,8 @@ pub struct KukkaSidebarLook {
     pub dim: u32,
     /// The background of a selected row.
     pub selected: u32,
+    /// The text of a selected row.
+    pub selected_foreground: u32,
     /// The colours of the state symbols.
     pub blocked: u32,
     pub error: u32,
@@ -525,42 +527,50 @@ pub struct KukkaSidebarLook {
     pub working: u32,
     pub idle: u32,
     pub unknown: u32,
-    /// `[font] family` (owned: free it with `kukka_string_free`); NULL: the monospace font of
-    /// the platform.
-    pub font_family: *mut c_char,
     /// `[font] size` in points.
     pub font_size: f32,
 }
 
-/// Writes the look of the sidebar to `out`: the colour scheme of the appearance and the
-/// font of `[font]`, with no profile and no window zoom (`Workspace::sidebar_look`). Each
-/// state colour has a contrast ratio of 3:1 or more with `background`. Read it again at
-/// `KUKKA_EVENT_KIND_CONFIG_RELOADED` and after `kukka_app_set_appearance`.
+/// The look of the sidebar (`Workspace::sidebar_look`), as a new pane with no profile of its
+/// own has it: the colours of the appearance and of `default_profile`, and the size of
+/// `[font]`, with no window zoom. Each state colour and `dim` have a contrast ratio of 3:1
+/// or more with `background`. The family is `kukka_app_sidebar_font_family`. Read both
+/// again at `KUKKA_EVENT_KIND_CONFIG_RELOADED` and after `kukka_app_set_appearance`.
 ///
 /// # Safety
-/// `app` is a live `KukkaApp` (main thread); `out` is valid for a write.
+/// `app` is a live `KukkaApp` (main thread).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn kukka_app_sidebar_look(app: *mut KukkaApp, out: *mut KukkaSidebarLook) {
+pub unsafe extern "C" fn kukka_app_sidebar_look(app: *mut KukkaApp) -> KukkaSidebarLook {
     let look = unsafe { self::app(app) }.ws.sidebar_look();
-    let look = KukkaSidebarLook {
+    KukkaSidebarLook {
         background: rgb(look.background),
         foreground: rgb(look.foreground),
         dim: rgb(look.dim),
         selected: rgb(look.selected),
+        selected_foreground: rgb(look.selected_foreground),
         blocked: rgb(look.blocked),
         error: rgb(look.error),
         done: rgb(look.done),
         working: rgb(look.working),
         idle: rgb(look.idle),
         unknown: rgb(look.unknown),
-        font_family: look
-            .font_family
-            .as_deref()
-            .map_or(std::ptr::null_mut(), owned_string),
         font_size: look.font_size,
-    };
-    // SAFETY: guaranteed by the caller.
-    unsafe { out.write(look) };
+    }
+}
+
+/// The font family of the sidebar, `[font] family` (owned); NULL: the monospace font of the
+/// platform.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_sidebar_font_family(app: *mut KukkaApp) -> *mut c_char {
+    unsafe { self::app(app) }
+        .ws
+        .sidebar_look()
+        .font_family
+        .as_deref()
+        .map_or(std::ptr::null_mut(), owned_string)
 }
 
 #[cfg(all(test, unix))]
@@ -840,14 +850,14 @@ mod tests {
         let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
         let core = unsafe { crate::app::app(app) }.ws.sidebar_look();
 
-        let mut look = std::mem::MaybeUninit::<KukkaSidebarLook>::uninit();
-        unsafe { kukka_app_sidebar_look(app, look.as_mut_ptr()) };
-        let look = unsafe { look.assume_init() };
+        let look = unsafe { kukka_app_sidebar_look(app) };
         assert_eq!(look.background, rgb(core.background));
         assert_eq!(look.working, rgb(core.foreground));
         assert_eq!(look.idle, rgb(core.idle));
-        assert_eq!(owned(look.font_family).as_deref(), Some("Iosevka"));
+        assert_eq!(look.selected_foreground, rgb(core.selected_foreground));
         assert_eq!(look.font_size, 15.0);
+        let family = unsafe { kukka_app_sidebar_font_family(app) };
+        assert_eq!(owned(family).as_deref(), Some("Iosevka"));
         unsafe { crate::kukka_app_free(app) };
         let _ = std::fs::remove_dir_all(&dir);
     }

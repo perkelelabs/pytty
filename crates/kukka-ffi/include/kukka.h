@@ -1478,7 +1478,7 @@ typedef struct {
 } KukkaSidebarNavigation;
 
 /**
- * The colours (0xRRGGBB) and the font of the sidebar (`kukka_app_sidebar_look`).
+ * The colours (0xRRGGBB) and the font size of the sidebar (`kukka_app_sidebar_look`).
  */
 typedef struct {
   uint32_t background;
@@ -1492,6 +1492,10 @@ typedef struct {
    */
   uint32_t selected;
   /**
+   * The text of a selected row.
+   */
+  uint32_t selected_foreground;
+  /**
    * The colours of the state symbols.
    */
   uint32_t blocked;
@@ -1500,11 +1504,6 @@ typedef struct {
   uint32_t working;
   uint32_t idle;
   uint32_t unknown;
-  /**
-   * `[font] family` (owned: free it with `kukka_string_free`); NULL: the monospace font of
-   * the platform.
-   */
-  char *font_family;
   /**
    * `[font] size` in points.
    */
@@ -3459,15 +3458,25 @@ KukkaSidebarNavigation kukka_app_sidebar_navigation(KukkaApp *app, uint64_t wind
 void kukka_app_end_sidebar_navigation(KukkaApp *app);
 
 /**
- * Writes the look of the sidebar to `out`: the colour scheme of the appearance and the
- * font of `[font]`, with no profile and no window zoom (`Workspace::sidebar_look`). Each
- * state colour has a contrast ratio of 3:1 or more with `background`. Read it again at
- * `KUKKA_EVENT_KIND_CONFIG_RELOADED` and after `kukka_app_set_appearance`.
+ * The look of the sidebar (`Workspace::sidebar_look`), as a new pane with no profile of its
+ * own has it: the colours of the appearance and of `default_profile`, and the size of
+ * `[font]`, with no window zoom. Each state colour and `dim` have a contrast ratio of 3:1
+ * or more with `background`. The family is `kukka_app_sidebar_font_family`. Read both
+ * again at `KUKKA_EVENT_KIND_CONFIG_RELOADED` and after `kukka_app_set_appearance`.
  *
  * # Safety
- * `app` is a live `KukkaApp` (main thread); `out` is valid for a write.
+ * `app` is a live `KukkaApp` (main thread).
  */
-void kukka_app_sidebar_look(KukkaApp *app, KukkaSidebarLook *out);
+KukkaSidebarLook kukka_app_sidebar_look(KukkaApp *app);
+
+/**
+ * The font family of the sidebar, `[font] family` (owned); NULL: the monospace font of the
+ * platform.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+char *kukka_app_sidebar_font_family(KukkaApp *app);
 
 /**
  * The grid a new window should show: the pane's current size in cells (the config's
