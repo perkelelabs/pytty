@@ -14,7 +14,8 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use kukka_ipc::protocol::{
-    Command, PaneInfo, SPACES_CAPABILITY, Spawn, SplitDirection, TabInfo, WindowInfo,
+    Command, PaneInfo, ReportKind, ReportState, SPACES_CAPABILITY, Spawn, SplitDirection, TabInfo,
+    WindowInfo,
 };
 use kukka_ipc::{Client, ClientError, PANE_ENV};
 use serde_json::Value;
@@ -191,6 +192,25 @@ enum Cmd {
         title: String,
         body: String,
     },
+    /// Report the state of the program in a pane, as OSC 7501 does (for a hook with no
+    /// terminal)
+    Report {
+        /// The state; `clear` removes the report
+        #[arg(long, value_enum)]
+        state: State,
+        /// What a blocked program waits for (only with `--state blocked`)
+        #[arg(long, value_enum)]
+        kind: Option<Kind>,
+        /// The program name in the agents list (1 to 32 letters, digits or `_.+-`)
+        #[arg(long)]
+        app: Option<String>,
+        /// One line: what the program does, waits for or finished
+        #[arg(long)]
+        msg: Option<String>,
+        /// Pane id from `kukka list` [default: the pane this runs in; never the focused pane]
+        #[arg(long, env = PANE_ENV)]
+        pane: Option<u64>,
+    },
     /// Print the running kukka's version and protocol
     Status,
     /// Print live runtime diagnostics: memory, CPU, slow operations, stalls and per-pane stats
@@ -258,6 +278,42 @@ enum Side {
     Up,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum State {
+    Blocked,
+    Error,
+    Done,
+    Working,
+    Idle,
+    Clear,
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum Kind {
+    Permission,
+    Question,
+    Auth,
+}
+
+impl Cli {
+    /// The usage rules that clap cannot state.
+    fn checked(self) -> Result<Self, clap::Error> {
+        if let Cmd::Report {
+            state,
+            kind: Some(_),
+            ..
+        } = &self.command
+            && *state != State::Blocked
+        {
+            return Err(Self::command().error(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--kind needs --state blocked",
+            ));
+        }
+        Ok(self)
+    }
+}
+
 /// Run the CLI when `args` (with the program name first) name a subcommand, `--help` or
 /// `--version` of the CLI; `None` means they are not for the CLI (start the app).
 pub fn run<I, T>(args: I) -> Option<ExitCode>
@@ -278,7 +334,7 @@ where
         return None;
     }
     attach_console();
-    let cli = match Cli::try_parse_from(&args) {
+    let cli = match Cli::try_parse_from(&args).and_then(Cli::checked) {
         Ok(cli) => cli,
         Err(err) => {
             let _ = err.print();
@@ -479,6 +535,32 @@ fn execute(cmd: Cmd) -> Result<(), ClientError> {
         },
         Cmd::ToggleHotkeyWindow => Command::ToggleHotkeyWindow,
         Cmd::Notify { title, body } => Command::Notify { title, body },
+        Cmd::Report {
+            state,
+            kind,
+            app,
+            msg,
+            pane,
+        } => Command::Report {
+            pane: pane.ok_or_else(|| {
+                ClientError::Failed("no pane: KUKKA_PANE is not set (use --pane)".into())
+            })?,
+            state: match state {
+                State::Blocked => ReportState::Blocked,
+                State::Error => ReportState::Error,
+                State::Done => ReportState::Done,
+                State::Working => ReportState::Working,
+                State::Idle => ReportState::Idle,
+                State::Clear => ReportState::Clear,
+            },
+            kind: kind.map(|kind| match kind {
+                Kind::Permission => ReportKind::Permission,
+                Kind::Question => ReportKind::Question,
+                Kind::Auth => ReportKind::Auth,
+            }),
+            app,
+            msg,
+        },
         Cmd::Status => Command::Hello,
         Cmd::Diagnostics { json, reset, log } => {
             return run_diagnostics(json, reset, log);
@@ -1015,6 +1097,51 @@ mod tests {
         assert!(knows_spaces(&new));
         let other = serde_json::json!({"protocol": 1, "capabilities": ["agents"]});
         assert!(!knows_spaces(&other));
+    }
+
+    #[test]
+    fn parses_a_report() {
+        let cli = Cli::try_parse_from([
+            "kukka",
+            "report",
+            "--state",
+            "blocked",
+            "--kind",
+            "permission",
+            "--app",
+            "codex",
+            "--msg",
+            "approve Bash: ls",
+            "--pane",
+            "3",
+        ])
+        .unwrap();
+        let Cmd::Report {
+            state,
+            kind,
+            app,
+            msg,
+            pane,
+        } = cli.command
+        else {
+            panic!()
+        };
+        assert!(matches!(state, State::Blocked));
+        assert!(matches!(kind, Some(Kind::Permission)));
+        assert_eq!(app.as_deref(), Some("codex"));
+        assert_eq!(msg.as_deref(), Some("approve Bash: ls"));
+        assert_eq!(pane, Some(3));
+        let usage = |args: &[&str]| {
+            let args = ["kukka", "report", "--pane", "3"].iter().chain(args);
+            Cli::try_parse_from(args).and_then(Cli::checked).is_err()
+        };
+        assert!(!usage(&["--state", "clear"]));
+        assert!(usage(&[]), "no state");
+        assert!(usage(&["--state", "busy"]));
+        assert!(
+            usage(&["--state", "done", "--kind", "auth"]),
+            "kind needs blocked"
+        );
     }
 
     #[test]
