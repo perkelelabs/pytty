@@ -834,8 +834,10 @@ and no sidebar.
   the line. With no share (a new window, or no drag yet), the line is directly below the
   last space row. Each list keeps its heading and its first two rows (or its placeholder):
   the line does not go nearer to a heading, also when the share says so, and the core
-  keeps the share between 100 and 900. The minimum height of the sidebar is the two
-  headings, the two times two rows and the line. The grip is a `GtkBox`, 7 px high (the
+  keeps the share between 100 and 900. The two rows limit only where the line can go,
+  not the height of the window: the minimum height of the lists is the two headings and
+  the line. In a window that is too short for two rows in each list, the spaces list
+  keeps its rows as far as the agents list keeps its heading. The grip is a `GtkBox`, 7 px high (the
   line and 6 px below it, the top margin of the heading `agents`), with the `row-resize`
   pointer, on top of the lists. Nothing of it is above the line, so it covers no space
   row and not the end of the scrollbar of the spaces list. At each

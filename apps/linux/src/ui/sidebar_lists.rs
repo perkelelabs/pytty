@@ -30,6 +30,8 @@ const LEAST_ROWS: i32 = 2;
 /// The heights of one list with its heading, in logical pixels.
 #[derive(Clone, Copy, Debug)]
 struct Extent {
+    /// The heading.
+    heading: i32,
     /// The heading and the first [`LEAST_ROWS`] rows.
     least: i32,
     /// The heading and all rows.
@@ -39,10 +41,13 @@ struct Extent {
 /// The height of the upper list (with its heading) in lists `height` high: the `share` of the
 /// core, or with no share the height of all its rows.
 fn divide(height: i32, share: Option<u32>, top: Extent, bottom: Extent) -> i32 {
-    let wanted = share.map_or(top.natural, |share| {
-        let room = height - SEPARATOR;
-        (room * share as i32 + 500) / 1000
-    });
+    let room = height - SEPARATOR;
+    if room < top.least + bottom.least {
+        // Too short for two rows in each list: the spaces list keeps its rows as far as the
+        // agents list keeps its heading.
+        return top.least.min(room - bottom.heading).max(0);
+    }
+    let wanted = share.map_or(top.natural, |share| (room * share as i32 + 500) / 1000);
     keep_least(height, wanted, top, bottom)
 }
 
@@ -95,6 +100,7 @@ impl Section {
                 .sum(),
         };
         Extent {
+            heading,
             least: heading + rows,
             natural: heading + list,
         }
@@ -104,6 +110,7 @@ impl Section {
     /// below the heading, also when it is less than the minimum height of its scrolled
     /// window.
     fn allocate(&self, width: i32, y: i32, height: i32) {
+        let height = height.max(0);
         let heading = self.heading_height().min(height);
         self.heading.allocate(width, heading, -1, Some(at(y)));
         self.scrolled
@@ -187,9 +194,11 @@ mod imp {
                     -1,
                 );
             }
+            // The rows of the lists do not make the window taller: they limit only where
+            // the divider can go.
             let (top, bottom) = (top.extent(), bottom.extent());
             (
-                top.least + SEPARATOR + bottom.least,
+                top.heading + SEPARATOR + bottom.heading,
                 top.natural + SEPARATOR + bottom.natural,
                 -1,
                 -1,
@@ -342,10 +351,12 @@ mod tests {
     use super::*;
 
     const SPACES: Extent = Extent {
+        heading: 20,
         least: 60,
         natural: 80,
     };
     const AGENTS: Extent = Extent {
+        heading: 25,
         least: 90,
         natural: 200,
     };
@@ -355,6 +366,7 @@ mod tests {
         assert_eq!(divide(501, None, SPACES, AGENTS), 80);
         // Many spaces: the agents list keeps its heading and two rows.
         let many = Extent {
+            heading: 20,
             least: 60,
             natural: 900,
         };
@@ -372,6 +384,19 @@ mod tests {
         assert_eq!(divide(1001, Some(900), SPACES, AGENTS), 900);
         // The least height of the window holds the two lists with their two rows.
         assert_eq!(divide(151, Some(500), SPACES, AGENTS), 60);
+    }
+
+    #[test]
+    fn a_short_window_keeps_the_heading_of_the_agents_list_before_the_space_rows() {
+        // Room for the two rows of the spaces list and the heading of the agents list.
+        assert_eq!(divide(101, Some(500), SPACES, AGENTS), 60);
+        assert_eq!(divide(101, None, SPACES, AGENTS), 60);
+        // Less room: the spaces list gets what the heading of the agents list leaves.
+        assert_eq!(divide(71, Some(900), SPACES, AGENTS), 45);
+        assert_eq!(divide(46, None, SPACES, AGENTS), 20);
+        // No room at all: no negative height.
+        assert_eq!(divide(20, None, SPACES, AGENTS), 0);
+        assert_eq!(divide(0, Some(100), SPACES, AGENTS), 0);
     }
 
     #[test]
