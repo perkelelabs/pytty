@@ -82,6 +82,25 @@ impl AgentPaneState {
         }
     }
 
+    /// The program needs the user: `Blocked`, `Error` or `Done`. A frontend shows such a
+    /// row in bold.
+    pub fn needs_attention(self) -> bool {
+        matches!(self, Self::Blocked | Self::Error | Self::Done)
+    }
+
+    /// The symbol at the left edge of a row, as in herdr: `×` Blocked, `!` Error, `✓` Done,
+    /// `●` Working, `○` Idle, `·` Unknown.
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::Blocked => "\u{d7}",
+            Self::Error => "!",
+            Self::Done => "\u{2713}",
+            Self::Working => "\u{25cf}",
+            Self::Idle => "\u{25cb}",
+            Self::Unknown => "\u{b7}",
+        }
+    }
+
     /// For people: the titles of the groups of the activity list, and "Idle", "Unknown".
     pub fn title(self) -> &'static str {
         match self {
@@ -1066,6 +1085,25 @@ mod tests {
             Some((Some("claude".to_owned()), AgentPaneState::Idle))
         );
         assert_eq!(detect(&programs(), &["sh"], &empty, seen), None);
+    }
+
+    #[test]
+    fn the_states_that_need_the_user_and_their_symbols() {
+        let all = [
+            AgentPaneState::Blocked,
+            AgentPaneState::Error,
+            AgentPaneState::Done,
+            AgentPaneState::Working,
+            AgentPaneState::Idle,
+            AgentPaneState::Unknown,
+        ];
+        let needs: Vec<bool> = all.iter().map(|s| s.needs_attention()).collect();
+        assert_eq!(needs, [true, true, true, false, false, false]);
+        let symbols: Vec<&str> = all.iter().map(|s| s.symbol()).collect();
+        assert_eq!(
+            symbols,
+            ["\u{d7}", "!", "\u{2713}", "\u{25cf}", "\u{25cb}", "\u{b7}"]
+        );
     }
 
     #[test]

@@ -768,6 +768,9 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   a pane of a program of the list, or with only an OSC 21337 status). `id()` gives `blocked`, `error`, `done`,
   `working`, `idle` or `unknown` for scripts; `title()` gives the texts of the activity
   list and "Idle", "Unknown". The order of the values is the order of `priority`.
+  `needs_attention()` is true for `Blocked`, `Error` and `Done`: a frontend shows such a
+  row in bold. `symbol()` is the symbol at the left edge of a row, as in herdr: `×`
+  Blocked, `!` Error, `✓` Done, `●` Working, `○` Idle, `·` Unknown.
 - `AgentPane::name` is the name of the list that the program has (the spelling of the
   list, not of the process), else the `app` of the OSC 7501 record that needs the user
   most, else the foreground program, else the title of the pane. `label` is the OSC 21337
