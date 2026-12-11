@@ -525,6 +525,7 @@ fn resolve_checkpoint_job(
                 }
                 let Some(root) = tab
                     .root
+                    .clone()
                     .retain_panes(&|pane| prepared.get(&pane).is_none_or(|(_, _, p)| !p.skipped))
                 else {
                     continue;
@@ -537,7 +538,7 @@ fn resolve_checkpoint_job(
                         pane: Box::new(saved_pane_from_prepared(profile, font_size, None, ready)),
                     }
                 });
-                let (zoomed, zoom_levels) = saved_zoom(&root, tab.focused, tab.zoom);
+                let (zoomed, zoom_levels) = saved_zoom(&tab.root, &root, tab.focused, tab.zoom);
                 tabs.push(SavedTab {
                     title: tab.title,
                     zoomed,
@@ -756,11 +757,15 @@ fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
-/// The zoom of a saved tab whose tree is `root` (the tab's tree without the panes that are
-/// not saved): whether it is zoomed, and its [`Tab::zoom_levels`].
-fn saved_zoom(root: &Node, focused: PaneId, zoom: Option<ZoomRoot>) -> (bool, u8) {
-    match zoom.filter(|_| root.contains(focused)) {
-        Some(zoom) => (true, root.zoom_levels(focused, zoom).unwrap_or(0)),
+/// The zoom of a saved tab: whether it is zoomed, and its [`Tab::zoom_levels`]. `root` is
+/// the tree of the tab, `kept` the same tree without the panes that are not saved.
+fn saved_zoom(root: &Node, kept: &Node, focused: PaneId, zoom: Option<ZoomRoot>) -> (bool, u8) {
+    let levels = zoom
+        .filter(|_| kept.contains(focused))
+        .and_then(|zoom| root.retained_zoom(zoom, kept))
+        .and_then(|zoom| kept.zoom_levels(focused, zoom));
+    match levels {
+        Some(levels) => (true, levels),
         None => (false, 0),
     }
 }
@@ -1475,7 +1480,8 @@ impl Workspace {
                 save_tree(&root, &mut nodes, &mut |pane| {
                     self.save_pane(pane, tab.focused() == pane, prepared, snapshots)
                 });
-                let (zoomed, zoom_levels) = saved_zoom(&root, tab.focused(), tab.zoom_root());
+                let (zoomed, zoom_levels) =
+                    saved_zoom(tab.root(), &root, tab.focused(), tab.zoom_root());
                 tabs.push(SavedTab {
                     title: tab.title.clone(),
                     zoomed,
@@ -3322,6 +3328,33 @@ mod tests {
         let tabs = flat.tabs.iter();
         tabs.map(|tab| (tab.space, tab.title.as_deref().unwrap()))
             .collect()
+    }
+
+    /// A pane that is not saved goes out of the tree as a close does: when the split of
+    /// the zoom root goes away, the child that stays is the zoom root.
+    #[test]
+    fn a_saved_zoom_keeps_what_stays_of_the_zoom_root() {
+        // `((a | b) | x) / c`, the zoom root `(a | b) | x`, and x is not saved.
+        let [a, b, c, x] = std::array::from_fn(|_| PaneId::new());
+        let mut tab = Tab::new(a);
+        tab.split(a, Direction::Down, c);
+        tab.split(a, Direction::Right, x);
+        tab.split(a, Direction::Right, b);
+        tab.focus(a);
+        tab.zoom_pane_group(a);
+        tab.zoom_pane_group(a);
+        let kept = tab.root().clone().retain_panes(&|pane| pane != x).unwrap();
+        assert_eq!(
+            saved_zoom(tab.root(), &kept, a, tab.zoom_root()),
+            (true, 1),
+            "the zoom root is (a | b)"
+        );
+        // When the focused pane is not saved, the tab is not zoomed.
+        let kept = tab.root().clone().retain_panes(&|pane| pane != a).unwrap();
+        assert_eq!(
+            saved_zoom(tab.root(), &kept, a, tab.zoom_root()),
+            (false, 0)
+        );
     }
 
     #[test]

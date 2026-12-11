@@ -452,6 +452,29 @@ impl Node {
         self.as_zoom_root() == zoom
     }
 
+    /// The zoom root `zoom` of this tree in `kept`, the tree that [`Node::retain_panes`]
+    /// made of this one. When its split went away, the child that stays is the zoom root,
+    /// as after a close. `None` when nothing of it stays or it is the root of `kept`.
+    pub(crate) fn retained_zoom(&self, zoom: ZoomRoot, kept: &Node) -> Option<ZoomRoot> {
+        self.zoom_node(zoom)?
+            .retained_part(kept)
+            .filter(|&zoom| !kept.is_zoom_root(zoom))
+    }
+
+    /// This node in `kept`, or else the part of it that stays there.
+    fn retained_part(&self, kept: &Node) -> Option<ZoomRoot> {
+        let node = self.as_zoom_root();
+        if kept.contains_zoom_root(node) {
+            return Some(node);
+        }
+        match self {
+            Node::Pane(_) => None,
+            Node::Split { first, second, .. } => first
+                .retained_part(kept)
+                .or_else(|| second.retained_part(kept)),
+        }
+    }
+
     fn contains_zoom_root(&self, zoom: ZoomRoot) -> bool {
         match zoom {
             ZoomRoot::Pane(pane) => self.contains(pane),
