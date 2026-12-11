@@ -82,7 +82,8 @@ impl Divider {
     }
 
     /// Allocates the line and its grip at `rect`; `None` hides them. Non-draggable dividers
-    /// (inside a zoomed tab) keep their separator line without the grab target.
+    /// (outside the zoom root of a zoomed tab) keep their separator line without the grab
+    /// target.
     pub fn place(&self, rect: Option<&DividerRect>) {
         self.line.set_child_visible(rect.is_some());
         self.grip

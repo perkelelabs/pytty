@@ -1,6 +1,6 @@
 //! Per-pane title bars (`TabSnapshot::title_bars`): a strip at the top of each pane's
 //! rectangle with the pane's title and a pin button, double-click to toggle zoom, and the
-//! handle to drag the pane by. Collapsed sibling panes in a zoomed tab fill their thin
+//! handle to drag the pane by. Panes outside the zoom root of a zoomed tab fill their thin
 //! strip as a horizontal bar (`Axis::Vertical`) or a vertical side strip
 //! (`Axis::Horizontal`), and clicking them expands them into zoom.
 //! Pure geometry, hit testing, click tracking and drag state; drawing is in `win::paint`,

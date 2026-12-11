@@ -5015,6 +5015,47 @@ mod tests {
         assert!(!ws.snapshot(window).unwrap().tabs[0].zoomed);
     }
 
+    /// Linux and Windows drag the dividers that `tab_rects` and `layout_rects` give as
+    /// draggable, with `set_split_ratio`.
+    #[test]
+    fn a_divider_in_a_zoomed_pane_group_can_be_dragged() {
+        let (mut ws, _) = workspace();
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        assert!(ws.perform_id("split:down", first).unwrap());
+        assert!(ws.perform_id("split:right", first).unwrap());
+        let second = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::ZoomPaneGroup, second).unwrap());
+        let snapshot = &ws.snapshot(window).unwrap().tabs[0];
+        let area = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let rects = ws.tab_rects(snapshot.id, area, 4.0, 24.0).unwrap();
+        assert_eq!(
+            ws.layout_rects(snapshot.id, area, 4.0, 24.0),
+            Some(rects.clone())
+        );
+        let draggable: Vec<_> = rects.dividers.iter().filter(|d| d.draggable).collect();
+        assert_eq!(draggable.len(), 1, "only the divider in the zoom root");
+        let divider = draggable[0];
+        assert_eq!(Some(divider.split), snapshot.zoomed_split);
+
+        assert!(ws.set_split_ratio(divider.split, divider.ratio_at(200.0, 10.0)));
+        assert!(
+            ws.snapshot(window).unwrap().tabs[0].zoomed,
+            "the zoom stays"
+        );
+        let rects = ws.tab_rects(snapshot.id, area, 4.0, 24.0).unwrap();
+        let width = |pane| {
+            rects
+                .panes
+                .iter()
+                .find(|p| p.pane == pane)
+                .unwrap()
+                .rect
+                .width
+        };
+        assert!(width(first) < width(second) / 2.0, "{rects:?}");
+    }
+
     #[test]
     fn moves_panes_and_shows_title_bars() {
         let (mut ws, _) = workspace();

@@ -1,7 +1,7 @@
 //! `PaneView`: the view of one pane. Its terminal (in a `GtkGraphicsOffload`) and, when the
 //! core says so (`TabSnapshot::title_bars`), a title bar above it: the pane's title, a pin
 //! button (`pin_pane`), double-click to zoom/unzoom, and the handle to drag the pane by.
-//! While another pane in the same tab is zoomed, this pane collapses to a thin strip (its
+//! While the zoom of its tab shows other panes, this pane collapses to a thin strip (its
 //! title bar for stacked panes, or a rotated vertical strip for side-by-side panes) and
 //! hides its terminal so its program is not resized down to a sliver.
 
