@@ -30,6 +30,7 @@ config; GTK mirrors it:
 | `src/ui/window.rs` | `KukkaWindow`: one `AdwTabView` for each space (in a `GtkStack`) and the `AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
 | `src/ui/top_row.rs` | `TopRow`: the row at the top of a window: window controls, buttons, and the title or the `AdwTabBar` |
 | `src/ui/sidebar_split.rs` | `SidebarSplit`: the sidebar, the panes next to it and the grip over the edge; the sidebar shows narrower in a narrow window, so that the panes keep 240 px |
+| `src/ui/sidebar_lists.rs` | `SidebarLists`: the spaces list above the agents list, each with its heading in its own scrolled window, and the divider between them; the place of the divider comes from `Workspace::sidebar_split` |
 | `src/ui/sidebar.rs` | `Sidebar`: the list of the spaces of a window and the agents list, at its left edge, the selection of navigation mode, the drag of a row and the drop of a tab on a row (see "Spaces") |
 | `src/ui/sidebar_look.rs` | `SidebarStyle`: the colours of the terminal, the colour of each state symbol and the terminal font for the sidebar (`Workspace::sidebar_look`), in one CSS provider; gives the `[font] files` to Pango |
 | `src/ui/pane_status.rs` | The most urgent status of the panes of a tab, for its indicator |
@@ -96,6 +97,15 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
                                                separator, in the colours and the font of the
                                                terminal; hidden while Workspace::sidebar_shown
                                                is false (see "Spaces")
+            SidebarLists                       the two lists and the divider between them
+                                               (a drag moves the divider)
+              GtkLabel                         the heading `spaces`
+              GtkScrolledWindow > GtkListBox   the spaces list
+              GtkSeparator                     the line of the divider
+              GtkLabel                         the heading `agents`
+              GtkScrolledWindow > GtkListBox   the agents list
+              GtkBox                           the grip: 7 px over the line, row-resize pointer
+            GtkSeparator                       the line at the right edge
           AdwToastOverlay
             GtkOverlay (popup_layer)           the Insert Path popup over the panes, at the cursor
               PinnedSplit                      the tab views + the window's pinned pane, at pinned_rects
@@ -813,6 +823,27 @@ and no sidebar.
   the window does not get wider. The core keeps its width, and the sidebar gets it again
   when the window is wide enough. A drag gives the core the width that shows. The
   minimum width of the window is the minimum width of the sidebar and of the panes.
+- **Divider**: the spaces list and the agents list each have a scrolled window, and a
+  1 px line is between them. `SidebarLists` (`sidebar_lists.rs`) allocates the two
+  headings, the two scrolled windows, the line and the grip itself, as `SidebarSplit`
+  does. It is not a `GtkPaned`, because a `GtkPaned` takes the keyboard focus and binds
+  F6 and F8. It does not put a heading and its list in a vertical `GtkBox`, because a box
+  does not give a scrolled window less than the minimum height of its scrollbar (about 57
+  px, more than two rows). The place comes from `Workspace::sidebar_split`, the share of
+  the spaces list (with its heading) in parts of 1000 of the height of the lists, less
+  the line. With no share (a new window, or no drag yet), the line is directly below the
+  last space row. Each list keeps its heading and its first two rows (or its placeholder):
+  the line does not go nearer to a heading, also when the share says so, and the core
+  keeps the share between 100 and 900. The minimum height of the sidebar is the two
+  headings, the two times two rows and the line. The grip is a `GtkBox`, 7 px high (3 px
+  above and below the line), with the `row-resize` pointer, on top of the lists. At each
+  motion of a drag the sidebar gives the core the share of the place where the line can
+  show (`Workspace::set_sidebar_split`), and shows the share that the core keeps. Each
+  window has its own share, the session saves it (`sidebar_split`), and the sidebar reads
+  it each time it shows, so Show Sidebar and a restore keep it. A taller or shorter window
+  moves the line with the share. The keyboard cannot move the line, and no action resets
+  it to "below the last space row". The grip takes no keyboard focus and has the generic
+  role, as the grip at the edge.
 - **Right to left**: the sidebar stays at the left edge of the window, and its box is
   always left to right, so the separator and the grip are at the edge next to the panes.
   The rows inside follow the locale.
@@ -931,7 +962,7 @@ window sends no releases; the mode needs the releases to wrap at the ends of a l
   `SidebarNavigation`) the sidebar reads `Workspace::sidebar_navigation` and gives the
   selected row the CSS class `kukka-navigation`: a frame of 2 px in the accent colour.
   The row of the space on screen keeps its selection colour, so the two can differ. The
-  selected row scrolls into view.
+  selected row scrolls into view in the scrolled window of its list.
 - **Screen reader**: the lists have no keyboard focus, so a screen reader does not read
   their selection. The sidebar announces each newly selected item with
   `gtk_accessible_announce`, and not again when the label of its row changes (a new tab
@@ -2537,6 +2568,15 @@ COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-width  # a drag of the edge o
                                              # scale 3, no change) and a terminal font of 28 pt;
                                              # prints
                                              # "sidebar-width-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-divider  # the divider between the
+                                             # lists: below the last space row with no drag,
+                                             # a drag (xdotool), two rows and a heading for
+                                             # each list, the limits 100 and 900 of the core
+                                             # in a tall window, navigation mode in a short
+                                             # agents list, Show Sidebar off and on, a new
+                                             # window and a restart
+                                             # (sidebar-divider.steps2); prints
+                                             # "sidebar-divider<-relaunch>-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-look  # the look of the sidebar: the
                                              # colours and the font of the terminal, the state
                                              # symbols, bold rows, the frame of navigation
@@ -2907,7 +2947,12 @@ size for the text of the sidebar, and the sidebar has this background below its 
 `sidebar-width <what> <px> [<core>]` (the lists show this wide and the core has the
 width `core`, by default `px`), `sidebar-drag <dx>` (a drag of the grip of this window
 with the X pointer, xdotool), `sidebar-grip <what>` (the grip has the `col-resize` pointer
-and takes no focus), `space-click <n>`, `space-menu <n> [<item>]`,
+and takes no focus), `sidebar-divider <what> spaces <a>/<n> agents <b>/<m> divider=<y>
+core=<share>|none` (`a` of `n` space rows and `b` of `m` agent rows show complete, the
+divider is `y` px below the top of the lists, the core has this share), `sidebar-divider-drag
+<dy>` (a drag of the divider with the X pointer, xdotool), `sidebar-divider-grip <what>`
+(the grip of the divider has the `row-resize` pointer and takes no focus),
+`sidebar-in-view <what> space|agent <n>` (row `n` shows complete in its list), `space-click <n>`, `space-menu <n> [<item>]`,
 `agents <what> hidden|none|<rows>` (an agent row ends with the state id, and `bold` when
 its first line is bold: `(blocked, bold)`), `agent-label <what> <n> <label>`, `agent-click <n>`,
 `navigation <what> none|space <n>: <text>|agent <n>: <text>` (the selection of navigation

@@ -976,6 +976,14 @@ a restart. A new window starts with a sidebar of 200 pixels. In a narrow window,
 sidebar shows narrower, so that the panes keep at least 240 pixels. It gets its width again when you
 make the window wider.
 
+On Linux a line divides the spaces from the agents list. When you have not moved it, it
+is directly below the last space. Drag it up or down to give more room to one list. Each
+list keeps its heading and two rows, and a list with more rows than its room scrolls.
+Each window keeps its own place of the line, also after a restart; a new window starts
+with the line below its last space. After a drag, the line keeps its part of the height
+when the window gets taller or shorter. In navigation mode, the selected row scrolls
+into view.
+
 On Windows, kukka does not show spaces yet: each window has one space, the
 command palette and the keyboard shortcut settings do not list the space actions, the key
 sequences of the space actions (for example Ctrl+F, then 1) do nothing, and the scripts
