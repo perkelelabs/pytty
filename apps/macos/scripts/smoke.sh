@@ -53,11 +53,13 @@ status=0
 if [[ -n $keyboard ]]; then
   # macOS turns down the activation of an app started in the background: Launch Services
   # activates it, as for a click in the Dock, once it has checked in (else `open` would
-  # start a second one). The script waits for it with until:key:<window class>.
+  # start a second one). Right after the check-in `open` can fail (error -600, seen once in
+  # a full run; under `set -e` that ended the run while the app went on): it tries again.
+  # The script waits for it with until:key:<window class>.
   KUKKA_DEBUG_SCRIPT="$script" "$app/Contents/MacOS/Kukka" &
   pid=$!
   for _ in $(seq 100); do
-    [[ -z $(lsappinfo find pid=$pid) ]] || { open -a "$app"; break; }
+    if [[ -n $(lsappinfo find pid=$pid) ]] && open -a "$app"; then break; fi
     sleep 0.1
   done
   wait "$pid" || status=$?

@@ -925,7 +925,8 @@ variable elsewhere, and `smoke.sh` refuses it there, also with `KUKKA_ALLOW_HOST
 turns down the activation of an app started in the background (`NSApp.activate()` and
 `NSWorkspace.openApplication` on itself did nothing), so `smoke.sh` runs `open -a` on the
 bundle once Launch Services lists the app's pid (`lsappinfo find pid=`; earlier, `open`
-would start a second app), and the script waits with `until:key:<window class>`. Its keys
+would start a second app), again while it fails (error -600 right after the check-in), and
+the script waits with `until:key:<window class>`. Its keys
 go through `NSApp.sendEvent` to the key window (`apptype:`, `appkey:`), as the window server
 delivers them; `ui-ax click` clicks through the window server; `focus:` writes who has the
 keyboard. `smoke.sh` does not compare the frontmost app after a keyboard run.
