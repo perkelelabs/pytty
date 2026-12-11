@@ -1923,7 +1923,10 @@ impl Workspace {
             sidebar_split: window
                 .sidebar_split
                 .map(|share| share.clamp(SIDEBAR_SPLIT_MIN, SIDEBAR_SPLIT_MAX)),
-            agents_sort: window.agents_sort,
+            // The same as the setting: no override.
+            agents_sort: window
+                .agents_sort
+                .filter(|&sort| sort != self.config.sidebar.agents_sort),
             ..Window::new(id, layout, window.font_size)
         });
         self.sync_broadcast(id);

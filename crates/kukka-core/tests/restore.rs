@@ -870,16 +870,25 @@ fn a_restore_keeps_the_sort_of_the_agents_list_of_each_window() {
     let sorts: Vec<AgentsSort> = restored.iter().map(|&w| next.agents_sort(w)).collect();
     assert_eq!(sorts, [AgentsSort::Spaces, AgentsSort::Priority]);
 
-    let spaces = WITH_SPACES.replace("sidebar = true", "sidebar = true\nagents_sort = \"spaces\"");
-    for (file, sort) in [
-        (WITH_SPACES.to_owned(), AgentsSort::Priority),
-        (spaces, AgentsSort::Spaces),
+    // The setting is `priority` now. A saved sort that is the same as the setting is no
+    // override any more: the next save does not write it.
+    let with = |sort: &str| {
+        let key = format!("sidebar = true\nagents_sort = \"{sort}\"");
+        WITH_SPACES.replace("sidebar = true", &key)
+    };
+    for (file, sort, kept) in [
+        (WITH_SPACES.to_owned(), AgentsSort::Priority, false),
+        (with("spaces"), AgentsSort::Spaces, true),
+        (with("priority"), AgentsSort::Priority, false),
     ] {
         std::fs::write(h.dir.join("session.toml"), file).unwrap();
         let (mut next, _) = workspace("read x", |c| c.sidebar.agents_sort = AgentsSort::Priority);
         next.set_shows_spaces(true);
         let restored = next.restore_session(&h.dir).unwrap();
         assert_eq!(next.agents_sort(restored[0]), sort);
+        next.save_session(&h.dir, false).unwrap();
+        let text = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
+        assert_eq!(text.contains("agents_sort"), kept, "{text}");
     }
 }
 

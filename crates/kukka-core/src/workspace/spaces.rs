@@ -850,6 +850,8 @@ mod tests {
         assert!(ws.perform(Action::ToggleAgentsSort, a).unwrap());
         assert_eq!(ws.agents_sort(window), AgentsSort::Spaces);
         assert!(!checked(&ws, a));
+        // Back at the value of the setting, the window has no override.
+        assert_eq!(ws.window_mut(window).unwrap().agents_sort, None);
 
         // Not in the hotkey window, which has no sidebar.
         let hotkey = ws.open_hotkey_window().unwrap();

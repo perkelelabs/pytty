@@ -783,8 +783,11 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
 - `agents_sort(window)` is the order of the agents list of a window: the order that the
   user chose there with the `toggle_agents_sort` action ("Sort Agents by Priority",
   checked while the window sorts by `priority`), else `[sidebar] agents_sort`. A change of
-  the setting clears the choice of each window, so the last change wins. The session file
-  keeps the choice (`agents_sort` of a window, only when it is set). The action changes
+  the setting clears the choice of each window, so the last change wins. A choice that is
+  the same as the setting is no choice: the action back to the order of the setting
+  clears it, and a restore drops a saved choice that is the same as the setting (the
+  setting changed while kukka was closed). The session file keeps the choice
+  (`agents_sort` of a window, only when it is set). The action changes
   `agent_panes_revision`. The C ABI has `kukka_app_agents_sort(app, window)`.
 - `agent_panes(window)` lists the agent panes of all windows, or of `window` only with
   `[sidebar] agents_scope = "window"`. With the order `spaces` (default) it is

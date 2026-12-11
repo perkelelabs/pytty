@@ -521,7 +521,8 @@ struct Window {
     /// Saved with the session.
     sidebar_split: Option<u32>,
     /// The order of the agents list that the user chose in this window
-    /// (`toggle_agents_sort`); none: `[sidebar] agents_sort`. Saved with the session.
+    /// (`toggle_agents_sort`), never the same as `[sidebar] agents_sort`; none: the setting.
+    /// Saved with the session.
     agents_sort: Option<AgentsSort>,
 }
 
@@ -3314,8 +3315,9 @@ impl Workspace {
                     AgentsSort::Spaces => AgentsSort::Priority,
                     AgentsSort::Priority => AgentsSort::Spaces,
                 };
+                let setting = self.config.sidebar.agents_sort;
                 if let Some(w) = self.window_mut(window) {
-                    w.agents_sort = Some(sort);
+                    w.agents_sort = (sort != setting).then_some(sort);
                 }
                 self.agent_panes.config_changed();
                 self.mark_checkpoint_dirty();

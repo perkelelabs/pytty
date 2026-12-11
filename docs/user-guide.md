@@ -639,7 +639,9 @@ Idle, or Unknown when the program reports no state. **Order of agents** (`agents
 puts the list in the order of the windows, spaces and tabs (Grouped, `spaces`, the default)
 or puts the panes that need you first (Priority, `priority`). **Sort Agents by Priority**
 (`toggle_agents_sort`) changes the order of the list of one window only. The window keeps
-this choice, also after a restart, until you change Order of agents. **Agents of**
+this choice, also after a restart, until you change Order of agents. When you change
+Order of agents while kukka is closed, all windows use the new order after the restart.
+**Agents of**
 (`agents_scope`) selects the agent panes of all windows (the default) or of the window
 only.
 
