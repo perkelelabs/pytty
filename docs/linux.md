@@ -31,7 +31,8 @@ config; GTK mirrors it:
 | `src/ui/top_row.rs` | `TopRow`: the row at the top of a window: window controls, buttons, and the title or the `AdwTabBar` |
 | `src/ui/sidebar_split.rs` | `SidebarSplit`: the sidebar, the panes next to it and the grip over the edge; the sidebar shows narrower in a narrow window, so that the panes keep 240 px |
 | `src/ui/sidebar.rs` | `Sidebar`: the list of the spaces of a window and the agents list, at its left edge, the selection of navigation mode, the drag of a row and the drop of a tab on a row (see "Spaces") |
-| `src/ui/pane_status.rs` | The most urgent status of the panes of a tab (its indicator), and the icon of a state of the core (`state_icon`) for the rows of the sidebar, with the same icons |
+| `src/ui/sidebar_look.rs` | `SidebarStyle`: the colours of the terminal, the colour of each state symbol and the terminal font for the sidebar (`Workspace::sidebar_look`), in one CSS provider; gives the `[font] files` to Pango |
+| `src/ui/pane_status.rs` | The most urgent status of the panes of a tab, for its indicator |
 | `src/ui/find_panel.rs` | `FindPanel`: the find field and its controls in one row; drops controls in a narrow pane |
 | `src/ui/insert_path.rs` | Insert Path: the list of the shell's folder at the text cursor of a pane, or why there is none |
 | `src/ui/swipe_overlay.rs` | `SwipeOverlay`: GPU-composited finger-following slide preview overlay over `AdwTabView` during horizontal tab swipes |
@@ -92,7 +93,8 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
         SidebarSplit                           the sidebar, the panes next to it, and the grip
                                                over the edge (a drag changes the width)
           GtkBox .kukka-sidebar (Sidebar)      the list of the spaces, the agents list and a
-                                               separator; hidden while Workspace::sidebar_shown
+                                               separator, in the colours and the font of the
+                                               terminal; hidden while Workspace::sidebar_shown
                                                is false (see "Spaces")
           AdwToastOverlay
             GtkOverlay (popup_layer)           the Insert Path popup over the panes, at the cursor
@@ -752,15 +754,40 @@ and no sidebar.
 
 - **Sidebar** (`sidebar.rs`): at the left edge of the window, below the top row, for all
   tabs of the window. It shows while `Workspace::sidebar_shown` is true: with two or more
-  spaces, or as the override of Show Sidebar (`toggle_sidebar`) says. A row has the status
-  icon of the space, its number (1 to 9; a space after the ninth has no number, because no
-  shortcut selects it) and its name. The tooltip and the accessible label of a row give
+  spaces, or as the override of Show Sidebar (`toggle_sidebar`) says. A row has the state
+  symbol of the space, its number in the dim colour (1 to 9; a space after the ninth has
+  no number, because no shortcut selects it) and its name. The tooltip and the accessible label of a row give
   the name and the status. The agents list is below the spaces (see "Agents list"). The
   rows do not take the keyboard focus: it stays in the terminal. The sidebar reads the
   rows of the two lists again when `agent_panes_revision` changes, at each sync and each
   pump. That number changes with the spaces (`spaces_revision`: also a new directory,
   which changes a name with no layout event), with a status of a pane, and when the
   worker of the core finds another program in a pane. A read never asks the PTY.
+- **Look**: the sidebar looks like a part of the terminal, as the sidebar of herdr. The
+  colours and the font come from `Workspace::sidebar_look` (`docs/core-api.md`): the
+  background with the opacity of the window (`window.opacity`), the text colour, a dim
+  colour, the colours of a selected row and of each state, and the family and the size of
+  `[font]` (no family: `monospace`). `SidebarStyle` (`sidebar_look.rs`) writes them in one
+  CSS provider for the class `.kukka-sidebar`, and loads it again at a config reload and
+  at a change of the system appearance. The font is a CSS font, not a Pango attribute list
+  on each label: a reload changes all labels at once, also the headings and the
+  placeholder. A family from `[font] files` is not known to GTK, so `SidebarStyle` gives
+  each file (each file of a directory) to Pango (`pango_font_map_add_font_file`, Pango
+  1.56). Pango keeps the fonts that it found for a family: a family that the sidebar used
+  before its file came into `[font] files` keeps the fallback font until kukka starts
+  again. A window zoom does not change the font of the sidebar. The layout of the rows is
+  in the static CSS of `KukkaApplication::load_css`: the lists have no `navigation-sidebar`
+  class, a row is one line of text with 0 px above and below it and 6 px at the sides, and
+  has no round corners. The headings `spaces` and `agents` are lower case, bold and dim;
+  the accessible names of the lists stay "Spaces" and "Agents". The selected row (the
+  space on screen) has the selection colours of the scheme; the dim text in it has the
+  text colour of the selection.
+- **State symbol**: a label at the start of a row with `AgentPaneState::symbol` (`×`
+  blocked, `!` error, `✓` done, `●` working, `○` idle, `·` unknown) in the colour of the
+  state (the CSS class `kukka-state-<id>`). Its column is two cells of the font wide (the
+  symbol and one cell of space), also in a row with no state, so the names align. A row
+  sets its symbol only when the state changes, because the rows are filled again at each
+  title change.
 - **Width**: the sidebar of a new window is 200 px wide, and a separator follows it. When
   it shows, the panes of the window get narrower by this width and the separator, and
   their programs get a resize (at 912x582 the tab area goes from 912 to 711 px).
@@ -779,7 +806,8 @@ and no sidebar.
   separator is not in these 240 px). `SidebarSplit` shows the lists at the width of the
   core and the 1 px separator after them, at most the width of the window less 240 px,
   and at least the minimum width of the sidebar: 140 px for the lists, more with large
-  text (at text scale 3 the lists need 205 px). So in a narrow window the sidebar shows
+  text (at text scale 3 the lists need 244 px: the placeholder "no agents" in the
+  terminal font does not get an ellipsis). So in a narrow window the sidebar shows
   narrower, also when it shows by Show Sidebar, by navigation mode or at a restore, and
   the window does not get wider. The core keeps its width, and the sidebar gets it again
   when the window is wide enough. A drag gives the core the width that shows. The
@@ -807,15 +835,13 @@ and no sidebar.
   row at each right click.
 - **Status of a space**: `Workspace::space_state`, the most urgent state of the panes of
   all its tabs, the same rule as the `status` of a space in `kukka list --json`. The pinned
-  pane is in no tab, so its status shows in no row. `pane_status::state_icon` gives the
-  icon: the icon of the tab indicator for blocked, error, done and working, and
-  `weather-clear-night-symbolic` for idle (OSC 7501 `idle`). The row of a space and the
-  indicators of its tabs agree, except for idle: the tab indicator has no idle icon, so a
-  tab of an idle pane shows none. An idle pane is an agent pane, so its row in the agents
-  list has the icon, and a click on it finds the pane. A paused progress (OSC 9;4 state
-  4) shows the working icon in the row and in the tab, with the tooltip "Paused" in the
-  tab. A row of the sidebar sets its icon only when it changes, because GTK draws the
-  window again at each `set_icon_name`.
+  pane is in no tab, so its status shows in no row. The row shows the state symbol; an
+  unknown state does not count for a space, so a space with no other state has no symbol.
+  The tab indicators show the same states with icons, except for idle: the tab indicator
+  has no idle icon, so a tab of an idle pane shows none. An idle pane is an agent pane, so
+  its row in the agents list has the symbol, and a click on it finds the pane. A paused
+  progress (OSC 9;4 state 4) shows as working in the row and in the tab, with the tooltip
+  "Paused" in the tab.
 - **New Space**: the button in the top row, the main menu and the Window menu of the menu
   bar. The Keyboard Shortcuts page has a "Spaces" section.
 - **Order of the spaces**: a drag of a row (a `GtkDragSource` on the list) carries the id
@@ -856,22 +882,23 @@ and no sidebar.
 
 ### Agents list
 
-The agents list is the lower part of the sidebar, under the title "Agents". It shows the
+The agents list is the lower part of the sidebar, under the title `agents`. It shows the
 rows of `Workspace::agents_list` for the window, so `[sidebar] agents_scope` (Agents of)
 and `Workspace::agents_sort` (Order of agents, or Sort Agents by Priority in the window)
 decide which panes and which order. It is in the sidebar, so it shows only while the
-sidebar shows (two or more spaces, or Show Sidebar). With no agent pane it shows "No
-agents".
+sidebar shows (two or more spaces, or Show Sidebar). With no agent pane it shows "no
+agents" in the dim colour.
 
-- **Row**: the state icon (`pane_status::state_icon`; an unknown state has no icon, and
-  the place of the icon stays empty), the heading of the core on at most two lines, and
-  below it the name of the agent program, with the OSC 21337 label after it when a
-  program sends one. In the priority order the heading is the place of the pane
+- **Row**: the state symbol (an unknown state has `·`), the heading of the core on one
+  line with an ellipsis, and below it, in the dim colour, the name of the agent program,
+  with the OSC 21337 label after it when a program sends one. The first line is bold when
+  the state needs the user (`AgentPaneState::needs_attention`: blocked, error, done). In the priority order the heading is the place of the pane
   (`<space> · <tab number> <tab title>`, with `Window N` before it when two or more normal
   windows are open). In the grouped order it is only `<tab number> <tab title>`.
 - **Heading row**: in the grouped order only, one row before the agent rows of each
   space (and of the pinned panes, `Pinned`): the name of the space in the dim colour, with
-  `Window N` before it when two or more normal windows are open, and no icon. The space
+  `Window N` before it when two or more normal windows are open. It has no symbol and
+  starts at the left edge of the row: the row of the space has the state. The space
   of the hotkey window is `Hotkey Window`. Under `Pinned` the first line of a row is the
   title of the pane.
 - **Tooltip and accessible label**: the same three parts in two orders. The accessible
@@ -2469,8 +2496,8 @@ COMPOSITOR=x11 scripts/linux.sh screenshot spaces-sidebar  # spaces: the New Spa
                                              # `space-menu-shot` saves the open context menu by
                                              # itself (spaces-sidebar-row-menu.png)
 COMPOSITOR=x11 scripts/linux.sh screenshot agents-sidebar  # the agents list: rows of two
-                                             # spaces and two windows with their state icons,
-                                             # the idle icon of a space, a click that goes to a
+                                             # spaces and two windows with their states,
+                                             # the idle state of a space, a click that goes to a
                                              # pane in a hidden space and in another window,
                                              # the accessible label, Order of agents and Agents
                                              # of in the settings window, a program that ends,
@@ -2508,6 +2535,14 @@ COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-width  # a drag of the edge o
                                              # a drag in a second window and large text (text
                                              # scale 3); prints
                                              # "sidebar-width-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-look  # the look of the sidebar: the
+                                             # colours and the font of the terminal, the state
+                                             # symbols, bold rows, the frame of navigation
+                                             # mode, with kukka-dark (sidebar-look-dark.png),
+                                             # solarized-light (sidebar-look-light.png) and a
+                                             # family from [font] files
+                                             # (sidebar-look-font-file.png); prints
+                                             # "sidebar-look-check <name>: ok|FAIL"
 just linux gtk-libs                          # GTK of the Flatpak runtime -> build/gtk-libs;
                                              # KUKKA_GTK_LIBS=$PWD/build/gtk-libs runs the
                                              # presets with it
@@ -2863,11 +2898,15 @@ focused pane's texture as PNG), `expect-windows <n>`,
 `clipboard <text>` (`\n` and `\t` are a line ending and a tab), `insert-path <what>
 open|closed` (the Insert Path popup at the cursor with the focus, or closed with the focus
 in the pane), `expect-insert-path <what> = <text>` (what the popup shows),
-`sidebar <what> hidden|<rows>`, `sidebar-width <what> <px> [<core>]` (the lists show this
+`sidebar <what> hidden|<rows>` (a row with a state ends with the state id, `(idle)`),
+`sidebar-look <what> <family> <#rrggbb>` (Pango finds this font family for the text of the
+sidebar, and the sidebar has this background below its lists),
+`sidebar-width <what> <px> [<core>]` (the lists show this
 wide and the core has the width `core`, by default `px`), `sidebar-drag <dx>` (a drag of
 the grip of this window with the X pointer, xdotool), `sidebar-grip <what>` (the grip has
 the `col-resize` pointer and takes no focus), `space-click <n>`, `space-menu <n> [<item>]`,
-`agents <what> hidden|none|<rows>`, `agent-label <what> <n> <label>`, `agent-click <n>`,
+`agents <what> hidden|none|<rows>` (an agent row ends with the state id, and `bold` when
+its first line is bold: `(blocked, bold)`), `agent-label <what> <n> <label>`, `agent-click <n>`,
 `navigation <what> none|space <n>: <text>|agent <n>: <text>` (the selection of navigation
 mode that the sidebar draws, and the text of the screen reader),
 `view-mark` / `view-same <what>` (a pane keeps its `TerminalWidget`),

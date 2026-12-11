@@ -624,8 +624,8 @@ does not read the screen of a pane.
 
 On Linux and macOS the agents list is in the sidebar, below the spaces, so it shows when
 the sidebar shows: with two or more spaces, or after Show Sidebar. With no agent pane it
-shows "No agents". Each row has an icon of the
-state of the pane, the place of the pane (the space, the number and the title of its tab,
+shows "No agents". Each row has the state of the pane (on Linux a symbol, on macOS an
+icon), the place of the pane (the space, the number and the title of its tab,
 and the window when two or more windows are open, not counting the hotkey window), and
 below it the name of the agent program. In the Grouped order, a heading row with the name
 of the space (and of the window) comes before the rows of each space, and the rows below
@@ -636,7 +636,10 @@ hotkey window. Click a heading row to show its space. Windows does not show the
 list yet: use Next Agent and Previous Agent.
 
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
-Idle, or Unknown when the program reports no state. **Order of agents** (`agents_sort`)
+Idle, or Unknown when the program reports no state. On Linux the symbols are `×` (Needs
+you, red), `!` (Failed, red), `✓` (Finished, yellow), `●` (Working, in the text colour),
+`○` (Idle, blue-grey) and `·` (Unknown, dim), and the first line of a row that needs you
+(Needs you, Failed, Finished) is bold. **Order of agents** (`agents_sort`)
 puts the list in the order of the windows, spaces and tabs (Grouped, `spaces`, the default)
 or puts the panes that need you first (Priority, `priority`). **Sort Agents by Priority**
 (`toggle_agents_sort`) changes the order of the list of one window only. The window keeps
@@ -936,9 +939,10 @@ programs. A space has the name that you give it. Without one, its name is the na
 git repository of its first tab, or the name of the directory.
 
 On Linux and macOS, a window with two or more spaces shows a sidebar at its left edge. Each row
-of the sidebar is a space: an icon when a program in the space reports a status (working,
-done, failed, waiting for you, idle), the number of the space (1 to 9) and its name. A
-moon is the icon of idle: a program waits for work. Click a row to show its space.
+of the sidebar is a space: the state when a program in the space reports a status (working,
+done, failed, waiting for you, idle), the number of the space (1 to 9) and its name. On
+Linux the state is a symbol, the same as in the agents list (see [Agents](#agents)); on
+macOS it is an icon, and a moon is the icon of idle: a program waits for work. Click a row to show its space.
 Right-click a row for Rename Space…, Move Up, Move Down and Close Space. Drag a row to
 change the order of the spaces. With the keyboard, use Move Space Up and Move Space Down
 in the Window menu of the menu bar (on Linux, press Alt to show the bar) or in the command
@@ -955,6 +959,12 @@ Window menu of the menu bar, with the other space actions.
 The Keyboard Shortcuts page of the settings has a Spaces section.
 
 Below the spaces, the sidebar shows the agents list (see [Agents](#agents)).
+
+On Linux the sidebar looks like a part of the terminal: it has the background, the text
+colour and the font (family and size of `[font]`) of the terminal, and each row is one
+line of text. The colours follow the colour scheme of the terminal for the appearance in
+use (with `default_profile`, the scheme of that profile) and change when the appearance
+changes. A zoom of the font of a window does not change the sidebar.
 
 The sidebar makes the panes of the window narrower, so the programs in them get a
 resize when the second space opens and when the last but one space closes.
