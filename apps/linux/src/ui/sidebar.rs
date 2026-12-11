@@ -114,12 +114,15 @@ struct StateSymbol {
 
 impl StateSymbol {
     fn new() -> Self {
+        let label = gtk::Label::builder()
+            .width_chars(2)
+            .xalign(0.0)
+            .valign(gtk::Align::Start)
+            .build();
+        // The accessible label of the row has the state in words.
+        label.update_state(&[gtk::accessible::State::Hidden(true)]);
         Self {
-            label: gtk::Label::builder()
-                .width_chars(2)
-                .xalign(0.0)
-                .valign(gtk::Align::Start)
-                .build(),
+            label,
             state: Cell::default(),
         }
     }
