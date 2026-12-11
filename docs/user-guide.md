@@ -189,7 +189,8 @@ in the config file.
 | New Tab at Start | `⇧⌘T` | - | - | - |
 | Split Right | `⌘D` | `Ctrl+Shift+O` | `Super+D`, `Ctrl+Shift+O` | `prefix+v` |
 | Split Down | `⇧⌘D` | `Ctrl+Shift+E` | `Shift+Super+D`, `Ctrl+Shift+E` | `prefix+minus` |
-| Close Pane | `⌘W` | `Ctrl+Shift+W` | `Ctrl+Shift+W` | `prefix+x` |
+| Close Pane | `⌘W` | `Ctrl+Shift+W` | `Ctrl+Shift+W` | - |
+| Close Pane Without Asking | - | - | - | `prefix+x` |
 | Close Tab | `⇧⌘W` | - | - | - |
 | Close Window | `⌥⌘W` | `Ctrl+Shift+Q` | `Ctrl+Shift+Q` | - |
 | Undo Close | `⌘Z` | `Ctrl+Alt+Shift+Z` | `Ctrl+Alt+Shift+Z` | - |

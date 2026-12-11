@@ -93,6 +93,7 @@ pub const MENU_BAR: &[Menu] = &[
             ],
             &[
                 action("close_pane"),
+                action("close_pane_now"),
                 action("close_tab"),
                 action("close_window"),
                 action("undo_close"),

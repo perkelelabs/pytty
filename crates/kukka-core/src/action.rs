@@ -50,6 +50,8 @@ pub enum Action {
     /// First in the tab bar.
     NewTabAtStart,
     ClosePane,
+    /// Close the pane without asking, also when a program still runs in it.
+    ClosePaneNow,
     CloseTab,
     CloseWindow,
     /// Reopen the most recently closed pane, tab or window while its undo timeout lasts.
@@ -199,6 +201,11 @@ impl Action {
             "New Tab at Start",
         ),
         ("close_pane", Action::ClosePane, "Close Pane"),
+        (
+            "close_pane_now",
+            Action::ClosePaneNow,
+            "Close Pane Without Asking",
+        ),
         ("close_tab", Action::CloseTab, "Close Tab"),
         ("close_window", Action::CloseWindow, "Close Window"),
         ("undo_close", Action::UndoClose, "Undo Close"),
@@ -406,6 +413,7 @@ impl Action {
             Action::Split(Left),
             Action::Split(Up),
             Action::ClosePane,
+            Action::ClosePaneNow,
             Action::CloseTab,
             Action::CloseWindow,
             Action::UndoClose,
@@ -1357,7 +1365,7 @@ pub const PREFIX_DEFAULTS: &[(&str, Action)] = &[
     ("prefix+v", Action::Split(Direction::Right)),
     ("prefix+minus", Action::Split(Direction::Down)),
     ("prefix+z", Action::ToggleZoom),
-    ("prefix+x", Action::ClosePane),
+    ("prefix+x", Action::ClosePaneNow),
     ("prefix+shift+n", Action::NewSpace),
     ("prefix+1", Action::SelectSpace(1)),
     ("prefix+2", Action::SelectSpace(2)),
@@ -2250,7 +2258,7 @@ mod tests {
             ("prefix+v", Action::Split(Right)),
             ("prefix+minus", Action::Split(Down)),
             ("prefix+z", Action::ToggleZoom),
-            ("prefix+x", Action::ClosePane),
+            ("prefix+x", Action::ClosePaneNow),
         ]
         .into_iter()
         .map(|(text, action)| (text.to_owned(), action))

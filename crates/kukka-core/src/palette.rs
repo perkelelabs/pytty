@@ -481,6 +481,7 @@ fn action_category(id: &str) -> &'static str {
     match name {
         "split"
         | "close_pane"
+        | "close_pane_now"
         | "focus_pane"
         | "focus_next_pane"
         | "focus_previous_pane"

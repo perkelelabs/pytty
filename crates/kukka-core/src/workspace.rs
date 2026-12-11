@@ -3238,6 +3238,7 @@ impl Workspace {
                 self.change_layout(window, |layout| layout.split(target, dir, pane));
             }
             Action::PinPane => return self.set_pane_pinned(target, None),
+            Action::ClosePaneNow => self.close(Action::ClosePane, target),
             Action::ClosePane
             | Action::CloseTab
             | Action::CloseSpace
@@ -5248,6 +5249,12 @@ mod tests {
         let id = asked(&mut ws).expect("a confirmation");
         assert!(ws.confirm_close(id, true));
         assert!(ws.session(second).is_none(), "closed");
+        // `close_pane_now` (prefix+x) does not ask.
+        assert!(ws.perform(Action::ClosePaneNow, first).unwrap());
+        assert!(asked(&mut ws).is_none());
+        assert!(ws.session(first).is_none());
+        assert!(ws.undo_close());
+        assert!(ws.session(first).is_some(), "reopened");
         // Without `window.confirm_close` nothing is asked.
         ws.config.window.confirm_close = false;
         assert!(ws.perform(Action::ClosePane, first).unwrap());

@@ -394,6 +394,7 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `new_tab_at_start` | New Tab at Start | Like `new_tab`, but the tab goes first (macOS `cmd+shift+t`; tmux: `new-window -b -t :^`) |
 | `split:right` `split:down` `split:left` `split:up` | Split Right... | `LayoutChanged`; new pane gets focus |
 | `close_pane` `close_tab` `close_window` | Close Pane... | `LayoutChanged` / `WindowClosed`; asks first (`Ui { ui: AppUi::ConfirmClose(id) }`) when programs would end |
+| `close_pane_now` | Close Pane Without Asking | Like `close_pane`, but never asks, also when a program still runs. Default `prefix+x` |
 | `undo_close` | Undo Close | Reopen the last closed pane, tab or window within `window.undo_close_seconds` (`LayoutChanged` / `WindowOpened` + `ActivateWindow`); works even with no open pane (`PaneId(0)`). `cmd+z` on macOS, `ctrl+shift+alt+z` elsewhere |
 | `next_tab` `previous_tab` `move_tab:-1` `move_tab:1` | Next Tab... | `LayoutChanged` |
 | `select_tab:1`...`select_tab:9`, `select_tab:0` (last) | Select Tab N | `LayoutChanged` |
