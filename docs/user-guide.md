@@ -964,7 +964,8 @@ On Linux the sidebar looks like a part of the terminal: it has the background, t
 colour and the font (family and size of `[font]`) of the terminal, and each row is one
 line of text. The colours follow the colour scheme of the terminal for the appearance in
 use (with `default_profile`, the scheme of that profile) and change when the appearance
-changes. A zoom of the font of a window does not change the sidebar.
+changes. The text has the size of the terminal text: the text scale of the desktop and a
+zoom of the font of a window do not change it.
 
 The sidebar makes the panes of the window narrower, so the programs in them get a
 resize when the second space opens and when the last but one space closes.

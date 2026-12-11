@@ -1,6 +1,7 @@
 # The width of the sidebar: a drag of its edge (xdotool), the limits 140 and 480 of the
 # core, a narrow window where the sidebar leaves the panes 240 px (also in navigation
-# mode and after Show Sidebar), Show Sidebar, the width of each window, and large text.
+# mode and after Show Sidebar), Show Sidebar, the width of each window, large text and a
+# large terminal font.
 # Run with COMPOSITOR=x11. Checks print "sidebar-width-check <name>: ok|FAIL".
 type PS1='$ '; clear\n
 resize 922 592
@@ -56,14 +57,25 @@ in-newest sidebar-width new-window 200
 in-newest sidebar-drag 60
 in-newest sidebar-width newest-dragged 260
 sidebar-width first-window-kept 280
-# Large text (scale 3): the lists need 244 px (the placeholder "no agents" in the terminal
-# font), more than the least width of 140. A drag to the least width gives the core the
-# width that shows, and a drag of 10 px adds 10 px.
+# Large text (scale 3) does not change the sidebar: its font has the pixel size of the
+# terminal font, as the terminal text has.
 gtk-setting gtk-xft-dpi 294912
 sidebar-width large-text 280
 sidebar-drag -300
-sidebar-width large-text-least 244
-sidebar-drag 10
-sidebar-width large-text-drag 254
+sidebar-width large-text-least 140
 gtk-setting gtk-xft-dpi 98304
-sidebar-width normal-text 254
+sidebar-drag 140
+sidebar-width normal-text 280
+# A large terminal font (28 pt): the lists need 208 px (the placeholder "no agents" has no
+# ellipsis), more than the least width of 140. A drag to the least width gives the core
+# the width that shows, and a drag of 10 px adds 10 px.
+exec mkdir -p ~/.config/kukka && printf '[font]\nsize = 28\n' > ~/.config/kukka/config.toml
+do reload_config
+sidebar-width large-font 280
+sidebar-drag -300
+sidebar-width large-font-least 208
+sidebar-drag 10
+sidebar-width large-font-drag 218
+exec rm ~/.config/kukka/config.toml
+do reload_config
+sidebar-width normal-font 218

@@ -331,16 +331,19 @@ impl Sidebar {
         self.root.get_visible().then(|| self.scrolled.width())
     }
 
-    /// The font family that Pango uses for the text of the sidebar, and the colour of the
-    /// sidebar at its bottom left corner, below the lists (debug scripts): `None` while it
-    /// is hidden.
-    pub fn debug_look(&self) -> Option<(String, String)> {
+    /// The font family that Pango uses for the text of the sidebar, the size of that text
+    /// in logical pixels, and the colour of the sidebar at its bottom left corner, below
+    /// the lists (debug scripts): `None` while it is hidden.
+    pub fn debug_look(&self) -> Option<(String, f64, String)> {
         if !self.root.is_mapped() {
             return None;
         }
         let context = self.content.first_child()?.pango_context();
-        let font = context.load_font(&context.font_description()?)?;
+        let description = context.font_description()?;
+        let font = context.load_font(&description)?;
         let family = font.describe().family()?.to_string();
+        // GTK gives a CSS font size to Pango as an absolute size.
+        let size = f64::from(description.size()) / f64::from(gtk::pango::SCALE);
         let paintable = gtk::WidgetPaintable::new(Some(&self.root));
         let snapshot = gtk::Snapshot::new();
         let (width, height) = (self.root.width(), self.root.height());
@@ -355,7 +358,7 @@ impl Sidebar {
         let (bytes, stride) = downloader.download_bytes();
         let at = (texture.height() as usize - 2) * stride + 4;
         let [r, g, b] = [bytes[at], bytes[at + 1], bytes[at + 2]];
-        Some((family, format!("#{r:02x}{g:02x}{b:02x}")))
+        Some((family, size, format!("#{r:02x}{g:02x}{b:02x}")))
     }
 
     /// The grip over the edge of the sidebar, for a drag of a debug script.

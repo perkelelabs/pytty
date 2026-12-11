@@ -37,8 +37,13 @@ sidebar spaces [1 alpha (blocked)]|2 beta (done)|3 gamma
 agents rows # alpha|1 alpha / claude (working)|2 alpha / codex (blocked, bold)|3 alpha / aider (error, bold)|# beta|1 beta / claude (done, bold)|2 beta / pi (idle)|3 beta / claude (unknown)
 agent-label a11y 3 codex, Needs you, alpha · 2 alpha
 # The default dark scheme (kukka-dark) and the monospace font of the platform.
-sidebar-look dark Adwaita Mono #1c1e24
+sidebar-look dark Adwaita Mono 14.7px #1c1e24
 shot dark
+# The text scale of the desktop does not change the size, as it does not change the
+# terminal text.
+gtk-setting gtk-xft-dpi 196608
+sidebar-look text-scale-2 Adwaita Mono 14.7px #1c1e24
+gtk-setting gtk-xft-dpi 98304
 # Navigation mode: the frame of the selected row shows on the terminal background.
 do navigate_sidebar
 exec xdotool key Down
@@ -50,15 +55,15 @@ navigation escape none
 # config reload.
 exec printf '[theme]\nappearance = "light"\nlight = "solarized-light"\n' > ~/.config/kukka/config.toml
 do reload_config
-sidebar-look light Adwaita Mono #fdf6e3
+sidebar-look light Adwaita Mono 14.7px #fdf6e3
 shot light
 # A family that is not installed: the sidebar uses the monospace font of the platform.
 exec printf '[theme]\nappearance = "dark"\n\n[font]\nfamily = "No Such Mono"\nsize = 13\n' > ~/.config/kukka/config.toml
 do reload_config
-sidebar-look not-installed Adwaita Mono #1c1e24
+sidebar-look not-installed Adwaita Mono 17.3px #1c1e24
 # A family from `[font] files` (not installed in the container): kukka gives the file to
 # Pango too. Pango keeps the fonts that it found for a family, so this family is new here.
 exec printf '[theme]\nappearance = "dark"\n\n[font]\nfamily = "JetBrains Mono"\nsize = 13\nfiles = ["/src/crates/kukka-text/testdata/fonts/JetBrainsMono-wght.ttf"]\n' > ~/.config/kukka/config.toml
 do reload_config
-sidebar-look font-file JetBrains Mono #1c1e24
+sidebar-look font-file JetBrains Mono 17.3px #1c1e24
 shot font-file

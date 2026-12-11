@@ -775,7 +775,8 @@ and no sidebar.
   each file (`kukka_text::font_files`: the files of a folder, 16 folders deep at most, as
   fontique scans them) to Pango (`pango_font_map_add_font_file`, Pango 1.56). Pango keeps the fonts that it found for a family: a family that the sidebar used
   before its file came into `[font] files` keeps the fallback font until kukka starts
-  again. A window zoom does not change the font of the sidebar. The layout of the rows is
+  again. The size is in pixels (`size` times 96/72), as the terminal has it: the text
+  scale of the desktop does not change it, and a window zoom does not change it either. The layout of the rows is
   in the static CSS of `KukkaApplication::load_css`: the lists have no `navigation-sidebar`
   class, a row is one line of text with 0 px above and below it and 6 px at the sides, and
   has no round corners. The headings `spaces` and `agents` are lower case, bold and dim;
@@ -805,9 +806,9 @@ and no sidebar.
 - **Room for the panes**: the sidebar never makes the panes narrower than 240 px (the
   separator is not in these 240 px). `SidebarSplit` shows the lists at the width of the
   core and the 1 px separator after them, at most the width of the window less 240 px,
-  and at least the minimum width of the sidebar: 140 px for the lists, more with large
-  text (at text scale 3 the lists need 244 px: the placeholder "no agents" in the
-  terminal font does not get an ellipsis). So in a narrow window the sidebar shows
+  and at least the minimum width of the sidebar: 140 px for the lists, more with a large
+  terminal font (at 28 pt the lists need 208 px: the placeholder "no agents" does not get
+  an ellipsis). So in a narrow window the sidebar shows
   narrower, also when it shows by Show Sidebar, by navigation mode or at a restore, and
   the window does not get wider. The core keeps its width, and the sidebar gets it again
   when the window is wide enough. A drag gives the core the width that shows. The
@@ -2532,13 +2533,15 @@ COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-width  # a drag of the edge o
                                              # sidebar (xdotool), the limits 140 and 480, a
                                              # narrow window (the panes keep 240 px, also with
                                              # Show Sidebar and navigation mode), a new window,
-                                             # a drag in a second window and large text (text
-                                             # scale 3); prints
+                                             # a drag in a second window, large text (text
+                                             # scale 3, no change) and a terminal font of 28 pt;
+                                             # prints
                                              # "sidebar-width-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-look  # the look of the sidebar: the
                                              # colours and the font of the terminal, the state
                                              # symbols, bold rows, the frame of navigation
-                                             # mode, with kukka-dark (sidebar-look-dark.png),
+                                             # mode, a size that the text scale does not
+                                             # change, with kukka-dark (sidebar-look-dark.png),
                                              # solarized-light (sidebar-look-light.png) and a
                                              # family from [font] files
                                              # (sidebar-look-font-file.png); prints
@@ -2899,12 +2902,12 @@ focused pane's texture as PNG), `expect-windows <n>`,
 open|closed` (the Insert Path popup at the cursor with the focus, or closed with the focus
 in the pane), `expect-insert-path <what> = <text>` (what the popup shows),
 `sidebar <what> hidden|<rows>` (a row with a state ends with the state id, `(idle)`),
-`sidebar-look <what> <family> <#rrggbb>` (Pango finds this font family for the text of the
-sidebar, and the sidebar has this background below its lists),
-`sidebar-width <what> <px> [<core>]` (the lists show this
-wide and the core has the width `core`, by default `px`), `sidebar-drag <dx>` (a drag of
-the grip of this window with the X pointer, xdotool), `sidebar-grip <what>` (the grip has
-the `col-resize` pointer and takes no focus), `space-click <n>`, `space-menu <n> [<item>]`,
+`sidebar-look <what> <family> <size>px <#rrggbb>` (Pango finds this font family and this
+size for the text of the sidebar, and the sidebar has this background below its lists),
+`sidebar-width <what> <px> [<core>]` (the lists show this wide and the core has the
+width `core`, by default `px`), `sidebar-drag <dx>` (a drag of the grip of this window
+with the X pointer, xdotool), `sidebar-grip <what>` (the grip has the `col-resize` pointer
+and takes no focus), `space-click <n>`, `space-menu <n> [<item>]`,
 `agents <what> hidden|none|<rows>` (an agent row ends with the state id, and `bold` when
 its first line is bold: `(blocked, bold)`), `agent-label <what> <n> <label>`, `agent-click <n>`,
 `navigation <what> none|space <n>: <text>|agent <n>: <text>` (the selection of navigation

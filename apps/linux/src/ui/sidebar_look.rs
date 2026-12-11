@@ -16,6 +16,7 @@ use adw::prelude::*;
 use gtk::gdk;
 use kukka_core::frame_types::Rgb;
 use kukka_core::{AgentPaneState, SidebarLook};
+use kukka_text::PX_PER_PT;
 use pango::prelude::FontMapExt;
 
 use super::app::with_ws;
@@ -90,7 +91,9 @@ impl SidebarStyle {
     }
 }
 
-/// The CSS of `look`; the background has the opacity of the window, as the panes have.
+/// The CSS of `look`; the background has the opacity of the window, as the panes have. The
+/// font size is in pixels, as the terminal has it: a size in points follows the text scale
+/// of the desktop, and the terminal text does not.
 fn css(look: &SidebarLook, opacity: f32) -> String {
     let Rgb { r, g, b } = look.background;
     let family = look
@@ -99,12 +102,12 @@ fn css(look: &SidebarLook, opacity: f32) -> String {
         .map_or_else(String::new, |family| format!("{}, ", css_string(family)));
     let mut css = format!(
         ".kukka-sidebar {{ background-color: rgba({r}, {g}, {b}, {opacity}); color: {}; \
-         font-family: {family}monospace; font-size: {}pt; }}\n\
+         font-family: {family}monospace; font-size: {:.2}px; }}\n\
          .kukka-sidebar .kukka-dim {{ color: {}; }}\n\
          .kukka-sidebar row:selected {{ background-color: {}; color: {}; }}\n\
          .kukka-sidebar row:selected .kukka-dim {{ color: inherit; }}\n",
         look.foreground.to_hex(),
-        look.font_size,
+        look.font_size * PX_PER_PT,
         look.dim.to_hex(),
         look.selected.to_hex(),
         look.selected_foreground.to_hex(),
@@ -172,7 +175,7 @@ mod tests {
         let css = css(&look(Some("MesloLGS NF")), 0.9);
         assert!(css.contains(
             ".kukka-sidebar { background-color: rgba(1, 2, 3, 0.9); color: #c8c8c8; \
-             font-family: \"MesloLGS NF\", monospace; font-size: 11.5pt; }"
+             font-family: \"MesloLGS NF\", monospace; font-size: 15.33px; }"
         ));
         assert!(css.contains(".kukka-sidebar .kukka-dim { color: #646464; }"));
         assert!(css.contains("row:selected { background-color: #323232; color: #fafafa; }"));

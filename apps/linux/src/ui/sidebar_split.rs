@@ -178,11 +178,12 @@ mod tests {
 
     #[test]
     fn with_large_text_the_sidebar_is_as_wide_as_its_lists_need() {
-        // At text scale 3 the lists need 205 px: the sidebar is 206 px wide for a smaller
-        // width of the core, and the width of the core when it is larger.
-        assert_eq!(fit(140, 912, 206), 206);
-        assert_eq!(fit(200, 912, 206), 206);
-        assert_eq!(fit(215, 912, 206), 216);
-        assert_eq!(fit(280, 912, 206), 281);
+        // With a terminal font of 28 pt the lists need 208 px (preset `sidebar-width`): the
+        // sidebar is 209 px wide for a smaller width of the core, and the width of the core
+        // when it is larger.
+        assert_eq!(fit(140, 912, 209), 209);
+        assert_eq!(fit(200, 912, 209), 209);
+        assert_eq!(fit(218, 912, 209), 219);
+        assert_eq!(fit(280, 912, 209), 281);
     }
 }
