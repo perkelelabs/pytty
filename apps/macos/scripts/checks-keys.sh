@@ -615,10 +615,11 @@ cat_lines() {
     END { for (i = 1; i <= last; i++) printf "%s|", a[i] }'
 }
 # The rows of navigation mode that VoiceOver was told, in a notifications: log: `S<n>` for the
-# start of the mode on Space n, `<n>` for a move to Space n.
+# start of the mode on Space n, `<n>` for a move to Space n, `A` for a move to an agent row.
 nv_announced() {
   sed -n 's/^sidebar announces Navigate the sidebar: Space \([0-9]\), .*\. Enter goes there, Escape goes back$/S\1/p
-    s/^sidebar announces Space \([0-9]\), .*/\1/p' "$1" | tr '\n' ' '
+    s/^sidebar announces Space \([0-9]\), .*/\1/p
+    s/^sidebar announces .*/A/p' "$1" | tr '\n' ' '
 }
 # The number of the selected row of a sidebar: dump, `-` for none.
 nv_selected() { awk -F' [|] ' '$5 == "selected" { print NR; f = 1 } END { if (!f) print "-" }' "$1"; }
@@ -1003,6 +1004,56 @@ STEPS
   [[ $(nv_announced "$log") == "S2 1 2 1 " ]] || fail "key window: VoiceOver got '$(nv_announced "$log")': $(cat "$log")"
   [[ $(cat_lines "$tmp/nk-pane4.txt") == "B4|B4|" ]] || fail "key window: cat -v got '$(cat_lines "$tmp/nk-pane4.txt")'"
   echo "checks: navigation mode and key sequences over a change of the key window ok"
+}
+
+# Tab and Shift+Tab go between the spaces list and the agents list (a link named claude, from
+# checks-agents.sh): from the space on screen to the first agent row and back, and VoiceOver
+# gets the accessible label of the agent row from the core; Enter on it shows its space with
+# the focus in its pane.
+check navigation navigation-agents
+check_navigation_agents() {
+  keyboard_vm navigation-agents || return 0
+  : > "$KUKKA_CONFIG"
+  agents_files
+  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
+until:prompt
+until:key:TerminalWindow
+apptype:cd $tmp/ag/alpha; clear; printf '\033]0;claude-a\007'; $tmp/ag/claude 600
+appkey:enter
+core:new_space
+wait:0.5
+until:prompt
+until:agents:1
+appkey:ctrl+f
+appkey:w
+appkey:tab
+sidebar:$tmp/na-rows1.txt
+appkey:tab
+sidebar:$tmp/na-rows2.txt
+appkey:shift+tab
+sidebar:$tmp/na-rows3.txt
+appkey:shift+tab
+sidebar:$tmp/na-rows4.txt
+appkey:tab
+appkey:enter
+wait:0.5
+layout:$tmp/na-layout.txt
+focus:$tmp/na-focus.txt
+notifications:$tmp/na-log.txt
+quit
+STEPS
+  local log=$tmp/na-log.txt
+  grep -q '^agent | .*claude-a | claude | [^|]* | selected | claude, ' "$tmp/na-rows1.txt" \
+    || fail "navigation, agents: Tab did not select the agent row: $(cat "$tmp/na-rows1.txt")"
+  [[ $(nv_selected "$tmp/na-rows2.txt") == 2 && $(nv_selected "$tmp/na-rows4.txt") == 2 ]] \
+    || fail "navigation, agents: Tab and Shift+Tab did not go back to space 2: $(cat "$tmp/na-rows2.txt" "$tmp/na-rows4.txt")"
+  grep -q '^agent | .* | selected | ' "$tmp/na-rows3.txt" || fail "navigation, agents: Shift+Tab did not select the agent row: $(cat "$tmp/na-rows3.txt")"
+  [[ $(nv_announced "$log") == "S2 A 2 A 2 A " ]] || fail "navigation, agents: VoiceOver got '$(nv_announced "$log")': $(grep announces "$log")"
+  grep -qx "sidebar announces $(sed -n 's/^agent | [^|]* | [^|]* | [^|]* | selected | \([^|]*\) | .*/\1/p' "$tmp/na-rows1.txt")" "$log" \
+    || fail "navigation, agents: the announcement is not the label of the row: $(grep announces "$log")"
+  block "$tmp/na-layout.txt" 1 | grep -q 'focus pane1 responder pane1' && grep -qx 'responder pane pane1' "$tmp/na-focus.txt" \
+    || fail "navigation, agents: Enter did not go to the pane of claude: $(block "$tmp/na-layout.txt" 1) $(cat "$tmp/na-focus.txt")"
+  echo "checks: Tab between the spaces and the agents in navigation mode ok"
 }
 
 # A full-screen program in a window with one space gets one resize to the right size when the

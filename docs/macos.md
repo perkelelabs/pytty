@@ -1164,7 +1164,10 @@ mode takes the keyboard from the find field; the log has each announcement.
 to the Japanese input method. `navigation-key-window`: with `navigation_follows`, a space
 change that makes a new tab window key (one tab, then three tabs with the last on screen)
 ends neither a key sequence that waits after it nor the mode, nor a wait in the mode, and
-Esc shows the start space and pane again. `navigation-resize`: a full-screen program (a
+Esc shows the start space and pane again. `navigation-agents`: Tab and Shift+Tab go from
+the space on screen to the agent row (a link named `claude`) and back, VoiceOver gets the
+`accessible_label` of the agent row, and Enter on it goes to the pane of the agent.
+`navigation-resize`: a full-screen program (a
 Perl script that prints `stty size` at each SIGWINCH) gets one resize of the size of the
 grid at the start and one at the end, in a window with one space. `navigation-voiceover`:
 with VoiceOver on in the guest the mode works and posts its announcements (the log of the
