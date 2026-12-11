@@ -648,9 +648,11 @@ impl Node {
         index
     }
 
-    fn split(&mut self, target: PaneId, dir: Direction, new: PaneId) -> bool {
+    /// Split the leaf `target`; returns the id of the new split.
+    fn split(&mut self, target: PaneId, dir: Direction, new: PaneId) -> Option<SplitId> {
         let axis = Axis::of(dir);
         let new_first = matches!(dir, Direction::Left | Direction::Up);
+        let id = SplitId::new();
         self.replace_leaf(target, &mut |leaf| {
             let (first, second) = if new_first {
                 (Node::Pane(new), leaf)
@@ -658,13 +660,14 @@ impl Node {
                 (leaf, Node::Pane(new))
             };
             Node::Split {
-                id: SplitId::new(),
+                id,
                 axis,
                 ratio: 0.5,
                 first: Box::new(first),
                 second: Box::new(second),
             }
         })
+        .then_some(id)
     }
 
     fn close(&mut self, pane: PaneId, focused: &mut PaneId) -> Option<Closed> {
@@ -1142,13 +1145,25 @@ impl Tab {
     }
 
     /// Split `target`, putting `new` on the `dir` side with half the space, and focus it.
+    /// A split in the zoom root keeps the zoom; a split of a hidden pane shows all panes.
     pub fn split(&mut self, target: PaneId, dir: Direction, new: PaneId) -> bool {
-        let found = self.root.split(target, dir, new);
-        if found {
-            self.focused = new;
-            self.zoom = None;
-        }
-        found
+        let in_zoom = self.zoom_holds(target);
+        let Some(split) = self.root.split(target, dir, new) else {
+            return false;
+        };
+        self.focused = new;
+        self.zoom = match self.zoom {
+            Some(ZoomRoot::Pane(pane)) if pane == target => Some(ZoomRoot::Split(split)),
+            zoom => zoom.filter(|_| in_zoom),
+        };
+        true
+    }
+
+    /// Whether the zoom root holds `pane`.
+    fn zoom_holds(&self, pane: PaneId) -> bool {
+        self.zoom
+            .and_then(|zoom| self.root.zoom_node(zoom))
+            .is_some_and(|node| node.contains(pane))
     }
 
     /// Put `new` in the place of `pane`; it has the focus if `pane` had it.
@@ -1197,12 +1212,7 @@ impl Tab {
             return false;
         }
         self.focused = pane;
-        if let Some(zoom) = self.zoom
-            && !self
-                .root
-                .zoom_node(zoom)
-                .is_some_and(|node| node.contains(pane))
-        {
+        if self.zoom.is_some() && !self.zoom_holds(pane) {
             self.zoom = Some(ZoomRoot::Pane(pane));
         }
         true
@@ -2173,7 +2183,7 @@ impl WindowLayout {
     /// Split in the tree that owns the target. A new pinned member takes the focus.
     pub fn split(&mut self, target: PaneId, dir: Direction, pane: PaneId) -> bool {
         if let Some(group) = &mut self.pinned
-            && group.root.split(target, dir, pane)
+            && group.root.split(target, dir, pane).is_some()
         {
             group.selected = pane;
             group.focused = true;
@@ -3302,6 +3312,39 @@ mod tests {
         );
         assert_eq!(alone.dividers.len(), 1);
         assert!(alone.dividers[0].draggable);
+    }
+
+    /// The panes that the zoom of `tab` shows in full size.
+    fn zoomed_panes(tab: &Tab) -> Vec<PaneId> {
+        tab.panes()
+            .into_iter()
+            .filter(|&pane| tab.collapsed_axis(pane).is_none())
+            .collect()
+    }
+
+    #[test]
+    fn a_split_in_the_zoom_root_keeps_the_zoom() {
+        let (mut tab, [a, b, c], _) = two_over_one();
+        tab.toggle_zoom();
+        let new = PaneId::new();
+        assert!(tab.split(a, Direction::Right, new));
+        assert_eq!(tab.focused(), new);
+        let Some(ZoomRoot::Split(split)) = tab.zoom_root() else {
+            panic!("the new split is the zoom root: {:?}", tab.zoom_root());
+        };
+        assert_eq!(zoomed_panes(&tab), vec![a, new]);
+        assert_eq!(tab.collapsed_axis(b), Some(Axis::Horizontal));
+        assert_eq!(tab.collapsed_axis(c), Some(Axis::Vertical));
+
+        // A split inside a split zoom root keeps that zoom root.
+        let below = PaneId::new();
+        assert!(tab.split(new, Direction::Down, below));
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Split(split)));
+        assert_eq!(zoomed_panes(&tab), vec![a, new, below]);
+
+        // A split of a hidden pane shows all panes again.
+        assert!(tab.split(c, Direction::Right, PaneId::new()));
+        assert!(!tab.is_zoomed());
     }
 
     #[test]
