@@ -241,9 +241,11 @@ config. The Swift side mirrors it and does platform work only:
   still repeat through the menu. It is done in the window, not in the terminal view, so
   it holds whatever has the keyboard focus: the find bar's field too. Only repeats of
   keys bound to a once-per-press core action are taken, so editing in a text field
-  repeats as before (arrow keys, delete, cmd+z); of the editing shortcuts only the
-  core's own `copy`, `paste` and `select_all` stop repeating there, as they do in the
-  terminal. Windows that show no terminal (Settings, the palette) are not touched.
+  repeats as before (arrow keys, delete). A key whose item of the menu bar is not a core
+  action (Undo, Redo, Cut) edits a text field, so in a field its repeats go to the menu
+  bar too: cmd+z is the Undo of the field there, though the core binds it to Undo Close.
+  Of the editing shortcuts only the core's own `copy`, `paste` and `select_all` stop
+  repeating there, as they do in the terminal. Windows that show no terminal (Settings, the palette) are not touched.
 - **IME preedit** goes to the core (`kukka_app_set_preedit`, caret as a UTF-8 byte offset)
   and the renderer draws it over the grid in the terminal font; the candidate window is
   placed with `firstRect` from the cursor rectangle (`kukka_surface_metrics`).

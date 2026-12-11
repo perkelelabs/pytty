@@ -255,15 +255,37 @@ final class TerminalWindow: NSWindow {
     }
 }
 
+extension NSMenu {
+    /// The item whose key equivalent is the key of `event`, in this menu or a submenu.
+    func item(for event: NSEvent) -> NSMenuItem? {
+        let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        for item in items {
+            if let found = item.submenu?.item(for: event) { return found }
+            if !item.keyEquivalent.isEmpty, item.keyEquivalent.lowercased() == key,
+               item.keyEquivalentModifierMask == mods {
+                return item
+            }
+        }
+        return nil
+    }
+}
+
 extension NSWindow {
     /// For `performKeyEquivalent` of a window that shows terminals, which AppKit asks
     /// before the menu bar: true for a key repeat of a held shortcut that acts once per
     /// press. The menu bar would run it again on every repeat and flash its title each
     /// time. Asked here, not in the terminal view, so it holds whatever has the keyboard
     /// focus (the find bar's field too); other keys, and so editing in a text field,
-    /// repeat as ever.
+    /// repeat as ever. In a text field the items of the menu bar that are not core actions
+    /// (Undo, Redo, Cut: the terminal makes Undo its Undo Close) edit the field, so their
+    /// repeats go to the menu bar too.
     func swallowsHeldShortcut(_ event: NSEvent) -> Bool {
-        (windowController as? TabWindowController)?.group?.focusedView?.isHeldShortcut(event) ?? false
+        if !(firstResponder is TerminalView), let item = NSApp.mainMenu?.item(for: event),
+           item.action != #selector(TerminalView.performCoreAction(_:)) {
+            return false
+        }
+        return (windowController as? TabWindowController)?.group?.focusedView?.isHeldShortcut(event) ?? false
     }
 
     /// For `performKeyEquivalent` too: while a key sequence waits, the terminal with the
