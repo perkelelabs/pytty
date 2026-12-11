@@ -120,6 +120,14 @@ pub(crate) enum ClosedPinned {
     WholeDock(Pinned),
 }
 
+/// The node of a tab's split tree that a zoom shows: one pane, or a split with all of its
+/// panes in their own layout. It always holds the focused pane of the tab.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ZoomRoot {
+    Pane(PaneId),
+    Split(SplitId),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Node {
     Pane(PaneId),
@@ -417,11 +425,39 @@ impl Node {
         }
     }
 
-    /// The axis along which `target` is collapsed when `zoomed` is zoomed in this tree:
+    fn is_zoom_root(&self, zoom: ZoomRoot) -> bool {
+        match (self, zoom) {
+            (Node::Pane(pane), ZoomRoot::Pane(target)) => *pane == target,
+            (Node::Split { id, .. }, ZoomRoot::Split(target)) => *id == target,
+            _ => false,
+        }
+    }
+
+    fn contains_zoom_root(&self, zoom: ZoomRoot) -> bool {
+        match zoom {
+            ZoomRoot::Pane(pane) => self.contains(pane),
+            ZoomRoot::Split(split) => self.has_split(split),
+        }
+    }
+
+    /// The subtree that is the zoom root.
+    fn zoom_node(&self, zoom: ZoomRoot) -> Option<&Node> {
+        if self.is_zoom_root(zoom) {
+            return Some(self);
+        }
+        match self {
+            Node::Pane(_) => None,
+            Node::Split { first, second, .. } => {
+                first.zoom_node(zoom).or_else(|| second.zoom_node(zoom))
+            }
+        }
+    }
+
+    /// The axis along which `target` is collapsed while `zoom` is zoomed in this tree:
     /// `Axis::Vertical` for a horizontal bar (stacked splits), `Axis::Horizontal` for a
-    /// vertical strip (side-by-side splits), or `None` for `zoomed` itself.
-    pub(crate) fn collapsed_axis(&self, zoomed: PaneId, target: PaneId) -> Option<Axis> {
-        if zoomed == target {
+    /// vertical strip (side-by-side splits), or `None` for a pane in the zoom root.
+    pub(crate) fn collapsed_axis(&self, zoom: ZoomRoot, target: PaneId) -> Option<Axis> {
+        if self.is_zoom_root(zoom) {
             return None;
         }
         let Node::Split {
@@ -433,25 +469,28 @@ impl Node {
         else {
             return None;
         };
-        if first.contains(zoomed) {
+        if first.contains_zoom_root(zoom) {
             if second.contains(target) {
                 Some(*axis)
             } else {
-                first.collapsed_axis(zoomed, target)
+                first.collapsed_axis(zoom, target)
             }
-        } else if second.contains(zoomed) {
+        } else if second.contains_zoom_root(zoom) {
             if first.contains(target) {
                 Some(*axis)
             } else {
-                second.collapsed_axis(zoomed, target)
+                second.collapsed_axis(zoom, target)
             }
         } else {
             None
         }
     }
 
-    /// How many collapsed pane layers sit outside `zoomed` along `axis`.
-    fn collapsed_weight(&self, zoomed: PaneId, axis: Axis) -> f32 {
+    /// How many collapsed pane layers sit outside the zoom root along `axis`.
+    fn collapsed_weight(&self, zoom: ZoomRoot, axis: Axis) -> f32 {
+        if self.is_zoom_root(zoom) {
+            return 0.0;
+        }
         let Node::Split {
             axis: split_axis,
             first,
@@ -461,80 +500,78 @@ impl Node {
         else {
             return 0.0;
         };
-        if first.contains(zoomed) {
+        if first.contains_zoom_root(zoom) {
             let own = if *split_axis == axis {
                 second.weight(axis)
             } else {
                 0.0
             };
-            own + first.collapsed_weight(zoomed, axis)
-        } else if second.contains(zoomed) {
+            own + first.collapsed_weight(zoom, axis)
+        } else if second.contains_zoom_root(zoom) {
             let own = if *split_axis == axis {
                 first.weight(axis)
             } else {
                 0.0
             };
-            own + second.collapsed_weight(zoomed, axis)
+            own + second.collapsed_weight(zoom, axis)
         } else {
             0.0
         }
     }
 
-    /// Lay out this tree with `zoomed` maximized and sibling subtrees collapsed to thin
-    /// strips (`strip_h` wide for horizontal splits, `strip_v` tall for vertical splits).
+    /// Lay out this tree with the zoom root in most of the area, in its own layout, and
+    /// the subtrees outside it collapsed to thin strips (`strip_h` wide for horizontal
+    /// splits, `strip_v` tall for vertical splits).
     fn rects_zoomed(
         &self,
         area: Rect,
         gap: f32,
         strip_h: f32,
         strip_v: f32,
-        zoomed: PaneId,
+        zoom: ZoomRoot,
         out: &mut LayoutRects,
     ) {
-        match self {
-            Node::Pane(pane) => out.panes.push(PaneRect {
-                pane: *pane,
-                rect: area,
-                collapsed: None,
-            }),
-            Node::Split {
-                id,
-                axis,
-                first,
-                second,
-                ..
-            } => {
-                let strip = match axis {
-                    Axis::Horizontal => strip_h,
-                    Axis::Vertical => strip_v,
-                };
-                let usable = (area.len(*axis) - gap).max(0.0);
-                let first_has_zoomed = first.contains(zoomed);
-                let collapsed_node = if first_has_zoomed { second } else { first };
-                let layers = collapsed_node.weight(*axis);
-                let collapsed_len =
-                    (layers * strip + (layers - 1.0).max(0.0) * gap).clamp(0.0, usable);
-                let first_len = if first_has_zoomed {
-                    (usable - collapsed_len).max(0.0)
-                } else {
-                    collapsed_len
-                };
-                let (a, b, divider) = area.split_at(*axis, first_len, gap);
-                out.dividers.push(DividerRect {
-                    split: *id,
-                    axis: *axis,
-                    rect: divider,
-                    split_rect: area,
-                    draggable: false,
-                });
-                if first_has_zoomed {
-                    first.rects_zoomed(a, gap, strip_h, strip_v, zoomed, out);
-                    second.rects_collapsed(b, gap, *axis, out);
-                } else {
-                    first.rects_collapsed(a, gap, *axis, out);
-                    second.rects_zoomed(b, gap, strip_h, strip_v, zoomed, out);
-                }
-            }
+        let Node::Split {
+            id,
+            axis,
+            first,
+            second,
+            ..
+        } = self
+        else {
+            return self.rects(area, gap, out);
+        };
+        if self.is_zoom_root(zoom) {
+            return self.rects(area, gap, out);
+        }
+        let strip = match axis {
+            Axis::Horizontal => strip_h,
+            Axis::Vertical => strip_v,
+        };
+        let usable = (area.len(*axis) - gap).max(0.0);
+        let first_has_zoom = first.contains_zoom_root(zoom);
+        let collapsed_node = if first_has_zoom { second } else { first };
+        let layers = collapsed_node.weight(*axis);
+        let collapsed_len = (layers * strip + (layers - 1.0).max(0.0) * gap).clamp(0.0, usable);
+        let first_len = if first_has_zoom {
+            (usable - collapsed_len).max(0.0)
+        } else {
+            collapsed_len
+        };
+        let (a, b, divider) = area.split_at(*axis, first_len, gap);
+        out.dividers.push(DividerRect {
+            split: *id,
+            axis: *axis,
+            rect: divider,
+            split_rect: area,
+            draggable: false,
+        });
+        if first_has_zoom {
+            first.rects_zoomed(a, gap, strip_h, strip_v, zoom, out);
+            second.rects_collapsed(b, gap, *axis, out);
+        } else {
+            first.rects_collapsed(a, gap, *axis, out);
+            second.rects_zoomed(b, gap, strip_h, strip_v, zoom, out);
         }
     }
 
@@ -942,7 +979,8 @@ pub struct Tab {
     id: TabId,
     root: Node,
     focused: PaneId,
-    zoomed: bool,
+    /// What the zoom shows; `None` shows every pane.
+    zoom: Option<ZoomRoot>,
     /// Title set by the user; `None` follows the focused session's title.
     pub title: Option<String>,
 }
@@ -963,7 +1001,7 @@ impl Tab {
             id: TabId::new(),
             root: Node::Pane(pane),
             focused: pane,
-            zoomed: false,
+            zoom: None,
             title: None,
         }
     }
@@ -985,12 +1023,12 @@ impl Tab {
     pub fn from_root(root: Node, focused: Option<PaneId>, zoomed: bool) -> Self {
         let mut panes = Vec::new();
         root.panes(&mut panes);
-        let first = panes[0];
+        let focused = focused.filter(|p| panes.contains(p)).unwrap_or(panes[0]);
         Self {
             manual_index: 0,
             id: TabId::new(),
-            focused: focused.filter(|p| panes.contains(p)).unwrap_or(first),
-            zoomed: zoomed && panes.len() > 1,
+            focused,
+            zoom: (zoomed && panes.len() > 1).then_some(ZoomRoot::Pane(focused)),
             root,
             title: None,
         }
@@ -1001,14 +1039,15 @@ impl Tab {
     }
 
     /// Replace the split tree (tmux laid the panes out anew); focus stays if its pane is
-    /// still there.
+    /// still there. A zoom stays on the focused pane.
     pub fn set_root(&mut self, root: Node) {
         let mut panes = Vec::new();
         root.panes(&mut panes);
         if !panes.contains(&self.focused) {
             self.focused = panes[0];
         }
-        self.zoomed &= panes.len() > 1;
+        self.zoom =
+            (self.zoom.is_some() && panes.len() > 1).then_some(ZoomRoot::Pane(self.focused));
         self.root = root;
     }
 
@@ -1021,7 +1060,11 @@ impl Tab {
     }
 
     pub fn is_zoomed(&self) -> bool {
-        self.zoomed
+        self.zoom.is_some()
+    }
+
+    pub fn zoom_root(&self) -> Option<ZoomRoot> {
+        self.zoom
     }
 
     pub fn is_split(&self) -> bool {
@@ -1051,56 +1094,51 @@ impl Tab {
             id: self.id,
             title,
             focused: self.focused,
-            zoomed: self.zoomed,
-            zoomed_pane: self.zoomed.then_some(self.focused),
+            zoomed: self.is_zoomed(),
+            zoomed_pane: self.is_zoomed().then_some(self.focused),
             title_bars: false,
             nodes,
         }
     }
 
     /// Pane and divider rectangles inside `area`, with `gap` units between neighbours.
-    /// While zoomed the focused pane takes most of the area and sibling panes collapse to
-    /// thin strips of `strip` units along their split axis (capped so the zoomed pane keeps
-    /// at least 55% of each dimension). With `strip <= 0.0`, only the zoomed pane is laid
-    /// out.
+    /// While zoomed the zoom root takes most of the area, in its own layout, and the other
+    /// panes collapse to thin strips of `strip` units along their split axis (capped so the
+    /// zoom root keeps at least 55% of each dimension). With `strip <= 0.0`, only the zoom
+    /// root is laid out.
     pub fn rects(&self, area: Rect, gap: f32, strip: f32) -> LayoutRects {
         let mut out = LayoutRects::default();
-        if self.zoomed && self.is_split() {
-            if strip <= 0.0 {
-                out.panes.push(PaneRect {
-                    pane: self.focused,
-                    rect: area,
-                    collapsed: None,
-                });
-            } else {
-                let strip_h = effective_strip(
-                    area.width,
-                    self.root.collapsed_weight(self.focused, Axis::Horizontal),
-                    gap,
-                    strip,
-                );
-                let strip_v = effective_strip(
-                    area.height,
-                    self.root.collapsed_weight(self.focused, Axis::Vertical),
-                    gap,
-                    strip,
-                );
-                self.root
-                    .rects_zoomed(area, gap, strip_h, strip_v, self.focused, &mut out);
+        let Some(zoom) = self.zoom else {
+            self.root.rects(area, gap, &mut out);
+            return out;
+        };
+        if strip <= 0.0 {
+            if let Some(node) = self.root.zoom_node(zoom) {
+                node.rects(area, gap, &mut out);
             }
         } else {
-            self.root.rects(area, gap, &mut out);
+            let strip_h = effective_strip(
+                area.width,
+                self.root.collapsed_weight(zoom, Axis::Horizontal),
+                gap,
+                strip,
+            );
+            let strip_v = effective_strip(
+                area.height,
+                self.root.collapsed_weight(zoom, Axis::Vertical),
+                gap,
+                strip,
+            );
+            self.root
+                .rects_zoomed(area, gap, strip_h, strip_v, zoom, &mut out);
         }
         out
     }
 
-    /// If `pane` is currently collapsed to a thin strip because another pane in this tab is
-    /// zoomed, returns the axis along which it is collapsed.
+    /// If `pane` is currently collapsed to a thin strip because it is outside the zoom
+    /// root, returns the axis along which it is collapsed.
     pub fn collapsed_axis(&self, pane: PaneId) -> Option<Axis> {
-        if !self.zoomed || !self.is_split() {
-            return None;
-        }
-        self.root.collapsed_axis(self.focused, pane)
+        self.root.collapsed_axis(self.zoom?, pane)
     }
 
     /// Split `target`, putting `new` on the `dir` side with half the space, and focus it.
@@ -1108,7 +1146,7 @@ impl Tab {
         let found = self.root.split(target, dir, new);
         if found {
             self.focused = new;
-            self.zoomed = false;
+            self.zoom = None;
         }
         found
     }
@@ -1119,13 +1157,16 @@ impl Tab {
         if found && self.focused == pane {
             self.focused = new;
         }
+        if found && self.zoom == Some(ZoomRoot::Pane(pane)) {
+            self.zoom = Some(ZoomRoot::Pane(new));
+        }
         found
     }
 
     /// Close `pane`. Focus moves to the nearest remaining pane in visual order.
     pub fn close(&mut self, pane: PaneId) -> Option<Closed> {
         let closed = self.root.close(pane, &mut self.focused)?;
-        self.zoomed = false;
+        self.zoom = None;
         Some(closed)
     }
 
@@ -1138,7 +1179,7 @@ impl Tab {
             return None;
         }
         let anchor = self.root.split_anchor(pane);
-        let was_zoomed = self.zoomed && self.focused == pane;
+        let was_zoomed = self.zoom == Some(ZoomRoot::Pane(pane));
         let closed = self.close(pane)?;
         Some((closed, anchor, was_zoomed))
     }
@@ -1147,14 +1188,23 @@ impl Tab {
     pub(crate) fn restore_pane(&mut self, pane: PaneId, anchor: &SplitAnchor, was_zoomed: bool) {
         self.root.restore_pane(pane, anchor);
         self.focused = pane;
-        self.zoomed = was_zoomed && self.is_split();
+        self.zoom = (was_zoomed && self.is_split()).then_some(ZoomRoot::Pane(pane));
     }
 
+    /// Focus `pane`. A zoom root that does not hold it changes to the pane.
     pub fn focus(&mut self, pane: PaneId) -> bool {
         if !self.contains(pane) {
             return false;
         }
         self.focused = pane;
+        if let Some(zoom) = self.zoom
+            && !self
+                .root
+                .zoom_node(zoom)
+                .is_some_and(|node| node.contains(pane))
+        {
+            self.zoom = Some(ZoomRoot::Pane(pane));
+        }
         true
     }
 
@@ -1227,7 +1277,7 @@ impl Tab {
         };
         let moved = self.root.resize(self.focused, Axis::of(dir), delta);
         if moved {
-            self.zoomed = false;
+            self.zoom = None;
         }
         moved
     }
@@ -1240,13 +1290,14 @@ impl Tab {
     /// Give every pane an equal share along each axis, unzooming so the equalized layout
     /// shows.
     pub fn equalize(&mut self) {
-        self.zoomed = false;
+        self.zoom = None;
         self.root.equalize();
     }
 
     pub fn toggle_zoom(&mut self) {
         // Zooming a lone pane would change nothing.
-        self.zoomed = !self.zoomed && self.is_split();
+        self.zoom =
+            (self.zoom.is_none() && self.is_split()).then_some(ZoomRoot::Pane(self.focused));
     }
 
     /// Where `pane` sits in the tab: the side of its split it is on and its share of the
@@ -1271,21 +1322,21 @@ impl Tab {
         let root = std::mem::replace(&mut self.root, Node::Pane(pinned.selected));
         self.root = pinned.wrap(root);
         self.focused = pinned.selected;
-        self.zoomed = false;
+        self.zoom = None;
     }
 
     /// Zoom `pane`, focusing it, or with `None` show every pane again (as tmux has its
     /// windows). Returns whether anything changed.
     pub fn set_zoom(&mut self, pane: Option<PaneId>) -> bool {
-        let before = (self.zoomed, self.focused);
+        let before = (self.zoom, self.focused);
         match pane.filter(|&p| self.contains(p)) {
             Some(pane) => {
                 self.focused = pane;
-                self.zoomed = self.is_split();
+                self.zoom = self.is_split().then_some(ZoomRoot::Pane(pane));
             }
-            None => self.zoomed = false,
+            None => self.zoom = None,
         }
-        (self.zoomed, self.focused) != before
+        (self.zoom, self.focused) != before
     }
 }
 
@@ -2015,7 +2066,7 @@ impl WindowLayout {
             id: tab.id,
             root: pinned.wrap(tab.root.clone()),
             focused: self.focused(),
-            zoomed: false,
+            zoom: None,
             title: None,
         })
     }
@@ -3189,6 +3240,68 @@ mod tests {
         assert!(grid.is_zoomed());
         grid.equalize();
         assert!(!grid.is_zoomed());
+    }
+
+    /// The tab `(a | b) / c` with the focus in `a`, and the split of `(a | b)`.
+    fn two_over_one() -> (Tab, [PaneId; 3], SplitId) {
+        let [a, b, c] = std::array::from_fn(|_| PaneId::new());
+        let mut tab = Tab::new(a);
+        tab.split(a, Direction::Down, c);
+        tab.split(a, Direction::Right, b);
+        tab.focus(a);
+        let group = split_ids(&tab)[1];
+        (tab, [a, b, c], group)
+    }
+
+    #[test]
+    fn a_split_zoom_root_keeps_its_layout_and_collapses_the_rest() {
+        let (mut tab, [a, b, c], group) = two_over_one();
+        tab.zoom = Some(ZoomRoot::Split(group));
+        let area = Rect::new(0.0, 0.0, 800.0, 600.0);
+        let rects = tab.rects(area, 1.0, 25.0);
+        assert_eq!(
+            rects.panes,
+            vec![
+                PaneRect {
+                    pane: a,
+                    rect: Rect::new(0.0, 0.0, 399.5, 574.0),
+                    collapsed: None,
+                },
+                PaneRect {
+                    pane: b,
+                    rect: Rect::new(400.5, 0.0, 399.5, 574.0),
+                    collapsed: None,
+                },
+                PaneRect {
+                    pane: c,
+                    rect: Rect::new(0.0, 575.0, 800.0, 25.0),
+                    collapsed: Some(Axis::Vertical),
+                },
+            ]
+        );
+        // The divider inside the zoom root stays draggable; the one outside does not.
+        let draggable: Vec<_> = rects
+            .dividers
+            .iter()
+            .map(|d| (d.split, d.draggable))
+            .collect();
+        assert_eq!(draggable, vec![(split_ids(&tab)[0], false), (group, true)]);
+        assert_eq!(tab.collapsed_axis(a), None);
+        assert_eq!(tab.collapsed_axis(b), None);
+        assert_eq!(tab.collapsed_axis(c), Some(Axis::Vertical));
+
+        // Without strips, only the zoom root shows, with its own layout.
+        let alone = tab.rects(area, 1.0, 0.0);
+        let shown: Vec<_> = alone.panes.iter().map(|p| (p.pane, p.rect)).collect();
+        assert_eq!(
+            shown,
+            vec![
+                (a, Rect::new(0.0, 0.0, 399.5, 600.0)),
+                (b, Rect::new(400.5, 0.0, 399.5, 600.0)),
+            ]
+        );
+        assert_eq!(alone.dividers.len(), 1);
+        assert!(alone.dividers[0].draggable);
     }
 
     #[test]
