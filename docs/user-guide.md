@@ -676,56 +676,33 @@ The name of the program has limits:
 - kukka usually finds a new program at once in a shell with shell integration, else in at
   most two seconds.
 
-An agent program that reports no state by itself can report it with a hook. kukka does not
-install hooks: add them yourself. This example for Claude Code is not tested with Claude
-Code yet. A hook of Claude Code has no controlling terminal, so it cannot write to
-`/dev/tty`, and the `terminalSequence` output of a hook does not accept OSC 7501. So this
-script writes the report to the terminal of the first parent process that has one. Save
-it as `~/.claude/kukka-status` and make it executable (`chmod +x`):
+Claude Code reports its state by itself, so it needs no hook. An agent program that does
+not report its state can report it with a hook: a command that the program runs at an
+event, for example when it finishes its work. A hook has no terminal, so it cannot write
+the report to the terminal. Use `kukka report` in the hook. It sends the report to the pane
+in `KUKKA_PANE`, which kukka sets for each program in a pane. kukka does not install hooks:
+add them yourself. For example, a hook that the program runs when it finishes its work:
 
 ```sh
-#!/bin/sh
-# Send an OSC 7501 report to the terminal of the agent program, for example
-# `kukka-status state=working`. A hook has no controlling terminal, so the
-# script writes to the terminal of the first parent process that has one.
-pid=$PPID
-while [ "${pid:-1}" -gt 1 ]; do
-  tty=$(ps -o tty= -p "$pid" | tr -d ' ')
-  case $tty in
-    '' | '?' | '??') pid=$(ps -o ppid= -p "$pid" | tr -d ' ') ;;
-    *) printf '\033]7501;%s:app=claude\033\\' "$1" > "/dev/$tty"; exit ;;
-  esac
-done
+kukka report --state done --app myagent
 ```
 
-These hooks (in `~/.claude/settings.json`) report "working" when you send a prompt and
-after each tool, "needs you" when Claude Code asks for a permission, "finished" when it
-stops, and remove the report when the session ends:
+The states are `working`, `blocked` (with `--kind permission`, `question` or `auth`),
+`done`, `error`, `idle` and `clear`, which removes the report. `--app` is the name in the
+list, and `--msg` is one line of text for the activity list. Each report replaces the
+report before it, also a report that the program wrote to the terminal. The end rules
+above apply: `working`, `blocked` and `idle` end at the next prompt of the shell or when
+the program ends, so `kukka report --state working` that you type at a prompt with shell
+integration ends at once. In tmux or herdr in a kukka pane, all programs have the same
+`KUKKA_PANE`, so their reports replace one report.
 
-```json
-{
-  "hooks": {
-    "UserPromptSubmit": [{ "hooks": [{ "type": "command",
-      "command": "~/.claude/kukka-status state=working" }] }],
-    "PostToolUse": [{ "hooks": [{ "type": "command",
-      "command": "~/.claude/kukka-status state=working" }] }],
-    "Notification": [{ "matcher": "permission_prompt", "hooks": [{ "type": "command",
-      "command": "~/.claude/kukka-status state=blocked:kind=permission" }] }],
-    "Stop": [{ "hooks": [{ "type": "command",
-      "command": "~/.claude/kukka-status state=done" }] }],
-    "SessionEnd": [{ "hooks": [{ "type": "command",
-      "command": "~/.claude/kukka-status state=clear" }] }]
-  }
-}
-```
-
-Each report replaces the one before it. A `blocked` report ends only at the next prompt of
-the shell, so the `PostToolUse` hook replaces it with "working" after you answer the
-question. The `SessionEnd` hook removes the report when Claude Code ends, also in a shell
-with no shell integration. The same script works in a hook of each program that runs a
-shell command at an event: change `app` to the name that the list must show. The protocol
-also has `idle` and `error`, a `title` and a `msg` (both base64), and `kind=question` for a
-question; see [core-api.md](core-api.md#shell-integration-and-program-status).
+Test the hook command in a shell of the pane first. `kukka report` exits with status 1 when
+`KUKKA_PANE` is not set (the program does not run in a kukka pane), when kukka does not run
+or when the pane is closed, and with 2 for an incorrect option. Some programs, for example
+Claude Code, give a special meaning to exit status 2 of a hook. See
+[scripting.md](scripting.md) for all options. A program that writes to its terminal can
+send the same report as an OSC 7501 sequence (see
+[core-api.md](core-api.md#shell-integration-and-program-status)).
 
 Scripts get the agent program of each agent pane and its state with `kukka list --json` (see
 [scripting.md](scripting.md)).

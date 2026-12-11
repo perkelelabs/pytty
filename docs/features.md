@@ -111,7 +111,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   Alt+Shift+Up, ⌥⇧↓ and ⌥⇧↑ on macOS) go through them in all windows; `kukka list --json`
   gives the agent program of each agent pane. kukka does not read the screen (ADR 0031).
   The state of an agent pane: Needs you, Failed, Finished, Working, Idle or Unknown. A
-  finished agent pane shows Idle after you saw it.
+  finished agent pane shows Idle after you saw it. A hook of an agent program, which has
+  no terminal, reports the state with `kukka report`.
 - Spaces: a level of groups of tabs in a window, for example one space for each project
   (ADR 0030). A space has a name that the user gives, or the name of its git repository or
   directory. On Linux and macOS a sidebar at the left edge of the window shows the spaces, with the

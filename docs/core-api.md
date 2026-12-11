@@ -1273,6 +1273,11 @@ Programs report their own state, the "which pane waits for me" of agent workflow
   prompt or when the program exits. `done` stays until the user sees it: the pane comes
   into view (ADR 0002), or the user types in it (see [Agents list](#agents-list)). `error`
   stays until the user types in the pane.
+- `session.report_status(ProgramStatusReport::new(state, kind, app, msg)?)` gives a report
+  that does not come from the terminal (`kukka report`, for a hook of an agent program).
+  `ProgramStatusReport::new` has the checks of an OSC 7501 report, with `msg` as plain
+  text, and gives an error that names the field that is not valid. The report replaces
+  the root record, and the same end rules apply.
 - OSC 21337, iTerm2's session status: `status` (a label), `indicator` (dot colour),
   `status-color`, `detail`.
 - OSC 9;4 progress, also as `Event::Progress`.
