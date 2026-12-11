@@ -1074,16 +1074,41 @@ shortcut of `moveFocus` with the direction `previous`.
 
 ## Moving and zooming panes
 
-With more than one pane in a tab, each has a title bar. Drag a pane by its bar onto
-another pane, in this tab, another tab or another window: the half of the pane you drop on
-lights up, and the dragged pane takes that half. Double-click a pane's title bar (or use
-Zoom Pane, `⇧⌘↩` on macOS, `Ctrl+Shift+Enter` elsewhere) to maximize it while leaving the
-other panes of the tab visible as thin strips (their title bars for stacked splits, or
-narrow side strips for side-by-side splits) without resizing their programs down to a
-sliver. Click a thin strip or move focus to another pane to zoom that pane instead;
-double-click the zoomed pane's title bar or trigger Zoom Pane again to restore all split
-sizes. The pin in the bar shows the pane in every tab (below). `window.pane_title_bars`
-shows the bars always or never.
+With more than one pane in a tab, each pane has a title bar. To move a pane, drag its bar
+onto another pane, in this tab, in another tab or in another window. The half of the pane
+that you drop on lights up, and the dragged pane goes into that half. The pin in the bar
+shows the pane in every tab (below). `window.pane_title_bars` shows the bars always or
+never.
+
+To make one pane large, double-click its title bar, or use Zoom Pane (`⇧⌘↩` on macOS,
+`Ctrl+Shift+Enter` elsewhere). The other panes of the tab stay visible as thin strips:
+their title bars for stacked panes, or narrow strips for side-by-side panes. Their
+programs keep their size. To zoom a different pane, click its strip or move the focus to
+it. To show all panes again, double-click the title bar of the zoomed pane, or use Zoom
+Pane again.
+
+A pane group is the panes of the split that holds the focused pane. For example, a tab has
+pane 1 and pane 2 side by side, and pane 3 below them. The pane group of pane 1 is pane 1
+and pane 2. Zoom Pane Group (`⌥⇧⌘↩` on macOS, `Ctrl+Alt+Shift+Enter` elsewhere) zooms the
+pane group: pane 1 and pane 2 stay side by side, and pane 3 becomes a thin strip. Use Zoom
+Pane Group again to zoom the next larger pane group, the split that holds the zoomed
+group. When the next larger group is the full tab, all panes show again. Zoom Pane after
+Zoom Pane Group zooms the focused pane alone. Zoom Pane Group is in the View menu, the
+command palette and the right-click menu of a pane (Linux and macOS). It is not available
+for a pinned pane or in a tmux tab, because tmux zooms one pane only.
+
+While a tab is zoomed:
+
+- When you split a zoomed pane, the new pane is in the zoom too. Thus, after a split of a
+  pane that is zoomed alone, the zoom shows the pane and the new pane. A split of a pane in
+  a thin strip shows all panes again.
+- You can move the focus between the zoomed panes, and drag the dividers between them. The
+  zoom stays.
+- When you close a pane, the zoom stays. All panes show again only when you close the pane
+  that is zoomed alone.
+- Zoom Pane has a check mark only when the focused pane is zoomed alone.
+
+A pane group is not the same as the group of pinned panes in the next section.
 
 ## A pane in every tab
 
@@ -1091,7 +1116,7 @@ Show Pane in All Tabs (`⌥⌘P`, elsewhere `Ctrl+Alt+Shift+P`) keeps one pane i
 tab you are in: start `ping 1.1.1.1`, a log tail or a monitor in a pane, pin it, and it
 docks at the edge of the window where it was (the bottom for a pane alone in its tab) while
 the tabs change beside it. Split the pinned pane to keep another terminal alongside it in every tab.
-Drag a divider inside the group to resize its panes, or the divider beside the tabs to
+Drag a divider inside the pinned group to resize its panes, or the divider beside the tabs to
 resize the whole group. You can move focus through the group with the usual pane shortcuts.
 
 Click the pin on any member to return the whole group to the current tab with its layout

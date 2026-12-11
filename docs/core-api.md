@@ -75,7 +75,7 @@ Rules:
 | `sidebar_look() -> SidebarLook` | The colours and the font of the sidebar, so that it looks like a part of the terminal. The sidebar looks like a new pane with no profile of its own: the colours come from `Config::theme(appearance, None)`, so they follow the colour scheme of the appearance and the colours of `default_profile`. The font is `[font]`, not the font of `default_profile`, and the zoom of a window does not change it. The colours: `background`, `foreground`, `dim` (text of less importance: the colour of faint text in the terminal, the foreground mixed half into the background), `selected` (the background of a selected row: the selection colour of the scheme, else the foreground mixed 20 % into the background), `selected_foreground` (the text of a selected row: the selection text colour of the scheme, else the foreground), and one colour for each `AgentPaneState` (`state_color(state)`): `blocked` and `error` are palette colour 1 (red), `done` is palette colour 3 (yellow), `working` is the foreground, `idle` is palette colour 12 (bright blue) mixed half with the foreground (a blue-grey) and `unknown` is `dim`. Each state colour and `dim` have a contrast ratio of at least `STATE_CONTRAST` (3:1) with `background`: a colour with less moves toward the foreground until it has 3:1 (`Rgb::ensure_contrast_toward`). When the foreground itself has less than 3:1, the colour moves toward black or white (`Rgb::ensure_contrast`). A light scheme thus gives a dark `working` colour. `font_family` is `[font] family` (`None`: the monospace font of the platform) and `font_size` is `[font] size`. It sends no event: read it again at `ConfigReloaded` and after `set_appearance`. The C ABI has `kukka_app_sidebar_look(app)`, which returns a `KukkaSidebarLook` with the colours as 0xRRGGBB and the font size, and `kukka_app_sidebar_font_family(app)`, which returns the family as an owned string (NULL: the monospace font of the platform; free it with `kukka_string_free`). No frontend uses the look yet. |
 | `sidebar_split(window) -> Option<u32>`, `set_sidebar_split(window, share) -> bool` | The place of the divider between the spaces list and the agents list of the sidebar of a window: the share of the spaces list in the height of the sidebar, in parts of 1000. `None` until the user drags the divider: then the frontend puts the divider directly below the last row of the spaces list. The frontend calls `set_sidebar_split` when the user drags the divider; the core puts the share in the limits `SIDEBAR_SPLIT_MIN` (100) and `SIDEBAR_SPLIT_MAX` (900), so read `sidebar_split` for the place to show. `None` puts the divider below the last row again. `false` when the share did not change. Each window has its own divider; a new window has none. It is state of the window, not a setting: the session file keeps it (`sidebar_split` of a window, only when it is set). It sends no event. The C ABI has `kukka_app_sidebar_split` and `kukka_app_set_sidebar_split`, with 0 for none. No frontend uses them yet. |
 | `spaces_revision() -> u64` | A number that changes each time the list of the spaces of a window can change: a layout change (a space opens, closes, moves, shows or gets a name, and each change of its tabs and panes), a new directory of a pane (the name of a space follows it, and a `cd` sends no layout event), and the answer of a repository search. While a list of spaces shows, read `spaces(window)` again when the number is different after `poll_events` and the handling of its events, as for `activity_revision()`. The read does not wait for the PTY. |
-| `layout_rects(tab, area, gap, strip) -> LayoutRects` | Pane and divider rectangles for a tab inside `area` (any unit), `gap` between panes and `strip` units for sibling panes collapsed by zoom. Zoomed tabs keep sibling panes as thin strips (`PaneRect::collapsed = Some(axis)`) with non-draggable dividers (`DividerRect::draggable = false`). The window's pinned subtree and all its dividers are part of every tab, zoomed or not. |
+| `layout_rects(tab, area, gap, strip) -> LayoutRects` | Pane and divider rectangles for a tab inside `area` (any unit), `gap` between panes and `strip` units for sibling panes collapsed by zoom. Zoomed tabs keep the panes outside the zoom root as thin strips (`PaneRect::collapsed = Some(axis)`) with non-draggable dividers (`DividerRect::draggable = false`); a split zoom root keeps its own layout and draggable dividers. The window's pinned subtree and all its dividers are part of every tab, zoomed or not. |
 | `pinned_panes(window)`, `set_pane_pinned(pane, Some(true/false) or None)` | Members of the pinned group in visual order, and pinning, unpinning or toggling a pane (the `pin_pane` action). See [Pinned pane](#pinned-pane). |
 | `focused_pane(window)`, `window_of(pane)`, `pane_title(pane)` | Lookups. |
 | `pane_place(pane) -> Option<String>` | The place of a pane for people, as the activity list writes it: `Tab 3`, then ` of <space>` when its window has two or more spaces (the number of the tab in its space), then ` in window 2` when two or more windows are open; `Pinned` for a pinned pane. `None` when the pane is gone. A question about a pane names it with this text, because the pane can be in a tab or a space that does not show. |
@@ -110,7 +110,7 @@ Rules:
 struct WindowSnapshot { id: WindowId, active_tab: usize, font_size: f32, pinned: Vec<PaneId>, tabs: Vec<TabSnapshot> }
 struct WindowSpaces { id: WindowId, active_space: usize, spaces: Vec<SpaceSnapshot> }
 struct SpaceSnapshot { id: SpaceId, name: String, custom_name: Option<String>, active_tab: usize, tabs: Vec<TabSnapshot> }
-struct TabSnapshot { id: TabId, title: String, focused: PaneId, zoomed: bool, zoomed_pane: Option<PaneId>, title_bars: bool, nodes: Vec<LayoutNode> }
+struct TabSnapshot { id: TabId, title: String, focused: PaneId, zoomed: bool, zoomed_pane: Option<PaneId>, zoomed_split: Option<SplitId>, title_bars: bool, nodes: Vec<LayoutNode> }
 struct LayoutNode { parent: Option<u32>, kind: LayoutNodeKind }
 enum LayoutNodeKind {
     Pane(PaneId),
@@ -123,6 +123,14 @@ its first subtree, then its second; `first`/`second`/`parent` are indices into `
 `Axis::Horizontal` puts the children side by side (vertical divider), `Axis::Vertical`
 stacks them. `ratio` is the first child's share. The tab title is the user-set title or
 the focused pane's terminal title.
+
+A zoomed tab (`zoomed`) shows its zoom root, a node of the split tree that holds the
+focused pane of the tab: a pane, or a split (Zoom Pane Group, `zoom_pane_group`). The zoom
+root keeps its own layout, and every subtree outside it collapses to thin strips.
+`zoomed_pane` is the focused pane of the tab while zoomed (not always `focused`, which can
+be a pinned pane); it is the zoom root when `zoomed_split` is `None`. `zoomed_split` is the
+split that is the zoom root. The C form (`KukkaTabSnapshot`) has the same fields, with 0
+for none.
 
 The C ABI (`crates/kukka-ffi/src/spaces.rs`) gives the spaces as `kukka_app_spaces(app,
 window)` (a `KukkaWindowSpaces`, free with `kukka_spaces_free`; each `KukkaSpaceSnapshot`
@@ -141,7 +149,8 @@ call can run. `KUKKA_UI_RENAME_SPACE` (the space in `count`) asks for the rename
 `LayoutRects { panes: Vec<PaneRect { pane, rect, collapsed }>, dividers: Vec<DividerRect {
 split, axis, rect, split_rect, draggable }> }`: `rect` of a divider is the gap (hit
 testing, drawing), `split_rect` the whole split (for `ratio_at`), and `draggable` is
-`false` for internal dividers of a zoomed tab. `collapsed` is `Some(Axis::Vertical)` for a
+`false` for the dividers outside the zoom root of a zoomed tab (the dividers inside a split
+zoom root stay draggable). `collapsed` is `Some(Axis::Vertical)` for a
 collapsed horizontal bar, `Some(Axis::Horizontal)` for a collapsed vertical strip, or
 `None` for a full-size pane (queried directly via `pane_collapsed(pane)`). Frontends
 either lay out native split views from the snapshot's ratios (and collapsed layout while
@@ -155,8 +164,8 @@ screen, including zoomed split tabs and tabs next to a pinned pane; `always`; `n
 The frontend draws the bar natively above the terminal, inside the pane's rectangle: the
 pane's title (`pane_title`), a pin button that performs `pin_pane` (lit for each member of
 `WindowSnapshot::pinned`, hidden when the action is disabled), double-click to perform
-`toggle_zoom`, and the whole bar as the handle to drag the pane by. While zoomed, collapsed
-sibling panes hide their terminals (keeping their PTY sizes unchanged) and show a thin
+`toggle_zoom`, and the whole bar as the handle to drag the pane by. While zoomed, the panes
+outside the zoom root hide their terminals (keeping their PTY sizes unchanged) and show a thin
 strip (a horizontal bar or a rotated vertical strip) that expands into zoom when clicked.
 While dragging, the pane under the pointer highlights the half the pane would take
 (`PaneRect::drop_side`); the drop calls `move_pane`. A change of the option emits
@@ -379,7 +388,7 @@ letter of its key.
 search for `find_next`, a split tab for pane navigation, the zoom toggle, the selected
 tab for `select_tab:N`). When `enabled` is false, `unavailable: Option<Unavailable>` tells
 why (`OnePane`, `OneTab`, `NoSelection`, `PinnedPane` for `toggle_zoom` on a pinned pane,
-`TmuxPane` for `pin_pane` on a tmux pane...); its `to_string()` is a short English reason,
+`TmuxPane` for `pin_pane` on a tmux pane, `TmuxTab` for `zoom_pane_group` in a tmux tab...); its `to_string()` is a short English reason,
 for example "Needs two or more panes". The space actions give `NoSpaces` ("Not available
 yet") while the frontend does not show spaces, and `HotkeyWindow` in the hotkey window,
 which has one space. While the frontend does not show spaces, the command palette and the
@@ -409,7 +418,9 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `focus_pane:left/right/up/down` `focus_next_pane` `focus_previous_pane` | Focus Pane Left... | `LayoutChanged` |
 | `focus_last_pane` | Last Focused Pane | The pane that had the focus before (`last_pane`), in any tab or window: a second use comes back. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoLastPane` when no other open pane had the focus. `prefix+prefix` |
 | `next_agent` `previous_agent` | Next Agent, Previous Agent | The next (previous) pane of the agents list of the window of the pane (`agent_panes`), round the end of the list; from a pane that is not in the list, the first (last) row. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no other pane is in the list. `prefix+a` / `prefix+shift+a`; also `alt+shift+down` / `alt+shift+up` |
-| `resize_pane:left/right/up/down` `equalize_panes` `toggle_zoom` | Resize Pane Left... | `LayoutChanged` |
+| `resize_pane:left/right/up/down` `equalize_panes` | Resize Pane Left... | `LayoutChanged`. A resize of a split outside the zoom root, and `equalize_panes`, end the zoom |
+| `toggle_zoom` | Zoom Pane | `LayoutChanged`: the pane is the zoom root, or, when it is the zoom root already, the zoom ends. With a split zoom root, the first use zooms the pane alone. Checked only while the pane is the zoom root |
+| `zoom_pane_group` | Zoom Pane Group | `LayoutChanged`: the zoom root changes to its parent split (from the pane when the tab is not zoomed, or when the zoom root does not hold the pane); at the root of the tab the zoom ends. Never checked. Disabled for a pinned pane (`PinnedPane`), in a tmux tab (`TmuxTab`) and in a tab with one pane (`OnePane`). `cmd+shift+alt+enter` / `ctrl+shift+alt+enter` |
 | `pin_pane` | Show Pane in All Tabs | `LayoutChanged`; toggles (checked on each pinned member), see [Pinned pane](#pinned-pane); `cmd+alt+p` / `ctrl+shift+alt+p` |
 | `copy` | Copy | `CopyToClipboard` (disabled without a selection) |
 | `copy_last_command` | Copy Last Command and Output | `CopyToClipboard` of the last command's prompt, command line and output (OSC 133; disabled until a command has run); `cmd+shift+l` on macOS, `ctrl+shift+l` elsewhere |
@@ -1353,7 +1364,8 @@ Which windows are saved:
   with its home place (normal frame, state and screen, and the workspace, `all_workspaces`
   and `minimized` where the desktop gives them), the temporary place, font size, active
   tab (see "Window places"), their
-  tabs (title, zoom) and each tab's split tree in pre-order with every pane's directory
+  tabs (title, zoom: `zoomed`, and `zoom_levels`, the number of splits from the focused
+  pane up to the zoom root) and each tab's split tree in pre-order with every pane's directory
   (`working_directory()`), profile, focus, and (when `restore.commands` is on) its saved
   command, executable fallback, and non-ephemeral environment diff (see "Command and
   environment restore"). Restored panes restart their saved command and environment when
@@ -1721,7 +1733,8 @@ typing; Esc in it detaches. Frontends need nothing new: the window arrives as
   it tmux's active pane and window. A zoomed tmux window shows as a zoomed tab.
 - Actions on a tmux pane are asked of tmux: `new_tab` (`new-window`), `split:*`
   (`split-window`), `close_pane` (`kill-pane`), `close_tab` (`kill-window`),
-  `resize_pane:*`, `equalize_panes` and `toggle_zoom` (`resize-pane -Z`); a divider drag
+  `resize_pane:*`, `equalize_panes` and `toggle_zoom` (`resize-pane -Z`;
+  `zoom_pane_group` is disabled, because tmux zooms one pane only); a divider drag
   (`set_split_ratio`) resizes the panes before it (`resize-pane -x/-y`), and renaming a tab
   renames its window. `close_window`, closing the window natively
   (`Workspace::close_window`) and closing the gateway pane detach; tmux keeps running.
@@ -2586,13 +2599,14 @@ through `Core.hotkeyFrame`. ADR 0001 has the reasons.
 `layout::Tab`, `layout::Space` and `layout::WindowLayout` are the data structures behind the
 workspace and usable on their own: `split(target, dir, new)`, `close(pane)`, `focus`,
 `neighbor(dir)`, `focus_direction(dir)`, `focus_next(forward)`, `resize(dir, amount)`,
-`set_ratio(split, ratio)`, `equalize()`, `toggle_zoom()`, `rects(area, gap, strip)`,
+`set_ratio(split, ratio)`, `equalize()`, `toggle_zoom()`, `toggle_zoom_pane(pane)`,
+`zoom_pane_group(pane)`, `zoom_root()`, `zoom_levels()`, `rects(area, gap, strip)`,
 `collapsed_axis(pane)`, `snapshot(title)`; and per window `add_tab`, `close_tab`,
 `close_pane`, `select_tab_number`, `cycle_tab`, `move_tab`. The pinned subtree
 (`layout::Pinned`) lives in `WindowLayout`. It supports `pin(pane, replacement)`, `unpin()`,
 `pinned()`, and window-level `focus(pane)`, `focused()`, `rects(tab, area, gap, strip)`,
 `snapshot(tab, title)`, `neighbor`, `focus_direction`, `focus_next`, `resize`, `set_ratio`,
-`toggle_zoom` and `toggle_zoom_pane` that take it into account.
+`toggle_zoom`, `toggle_zoom_pane` and `zoom_pane_group` that take it into account.
 
 A window has one space or more (`WindowLayout { spaces, active_space, pinned }`, ADR 0030).
 A `Space { id, name, tabs, active }` owns its tabs, and its `SpaceId` is unique in the app.
@@ -2611,8 +2625,14 @@ A space with no tabs closes: the last tab of the last space leaves the layout em
 space)` and `select_space(index)` are the space operations of this model. No action uses
 them yet: each window has one space.
 Directional focus picks, among panes on that side that overlap the focused one, the
-closest, then the one sharing the longest edge. Focusing another pane while zoomed moves
-the zoom to that pane; resizing or equalizing unzooms.
+closest, then the one sharing the longest edge. The zoom root (`ZoomRoot::Pane` or
+`ZoomRoot::Split`) always holds the focused pane. Focusing a pane inside the zoom root keeps
+it; focusing a pane outside it makes that pane the zoom root. A split of a pane in the zoom
+root keeps the zoom (a split of the zoom root pane makes the new split the zoom root); a
+split of a pane outside it ends the zoom. A close keeps the zoom unless the closed pane is
+the zoom root; when the split of the zoom root goes away, the child that stays is the zoom
+root. A resize of a split in the zoom root keeps the zoom; a resize outside it, equalizing
+and docking the pinned pane end it.
 
 ## Engine (`kukka-vt`)
 
