@@ -578,7 +578,8 @@ The list has these groups, in this order:
 
 - **Needs you**: the program waits for you, for example for a permission or an answer.
 - **Failed**: the program reported an error, or its progress shows an error.
-- **Finished**: the program reported that it is done.
+- **Finished**: the program reported that it is done, and you did not see the pane after
+  that.
 - **Working**: the program reported that it works, or it shows progress.
 - **Notifications**: the pane sent desktop notifications that are still on the desktop.
 
@@ -614,8 +615,8 @@ A pane is an agent pane when one of these is true:
   is enough: `claude` also when it is a link to a file `2.1.345`.
 - A program in it reports its state (OSC 7501) or a status (OSC 21337), while the report
   stays: a report of work, of a question or of `idle` ends at the next prompt, a report of
-  a result when you type in the pane. An OSC 21337 status stays until the program removes
-  it.
+  a result when you see it (see below), a report of an error when you type in the pane.
+  An OSC 21337 status stays until the program removes it.
 
 Progress alone (OSC 9;4, for example of a build tool) does not make an agent pane. kukka
 does not read the screen of a pane.
@@ -634,6 +635,17 @@ Idle, or Unknown when the program reports no state. **Order of agents** (`agents
 puts the list in the order of the windows, spaces and tabs (`spaces`, the default) or puts the
 panes that need you first (`priority`). **Agents of** (`agents_scope`) selects the agent
 panes of all windows (the default) or of the window only.
+
+When a result ends: a result (Finished) ends when you see it. You see it when the pane
+comes into view (its window is the active window, its tab shows and the pane has the
+keyboard focus), or when you type in the pane. A result that comes while the pane is in
+view ends at once. Then the pane of an agent program shows Idle until the program starts
+new work or ends. A pane that is an agent pane only through the report leaves the list.
+The tab indicator and the activity list show the result until it ends. A failure (Failed)
+stays until you type in the pane. In navigation mode with **Show the selection while
+navigating**, a result stays in the panes that you only move through: it ends in the
+pane where you end the mode. Text from a script (`kukka send-text`) does not end a
+result.
 
 The name of the program has limits:
 

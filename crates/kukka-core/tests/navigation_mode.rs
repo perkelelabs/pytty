@@ -7,8 +7,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use kukka_core::{
-    Action, Config, KeyAction, KeyCode, KeyEvent, Mods, Notify, PaneId, SidebarItem, SpawnOptions,
-    WindowId, Workspace, WorkspaceEvent,
+    Action, AgentPaneState, Config, KeyAction, KeyCode, KeyEvent, Mods, Notify, PaneId,
+    SidebarItem, SpawnOptions, WindowId, Workspace, WorkspaceEvent,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -253,7 +253,7 @@ fn enter_on_a_pane_of_another_window_gives_the_first_pane_its_focus_again() {
     let (window, first, agent) = window_with_an_agent_pane(&mut h);
     let other = h.ws.open_window(None).unwrap();
     let shell = h.ws.focused_pane(other).unwrap();
-    let there = h.agent_tab(shell, "done");
+    let there = h.agent_tab(shell, "blocked");
     h.ws.set_window_focused(other, false);
     h.ws.set_window_focused(window, true);
     h.wait_until("two agent panes", |ws| ws.agent_panes(window).len() == 2);
@@ -549,4 +549,71 @@ fn the_default_prefix_w_starts_and_ends_the_mode() {
     assert!(h.ws.key(pane, &prefix).unwrap());
     h.key(pane, KeyCode::KeyW, "w");
     assert_eq!(h.selected(window), None, "the mode is off");
+}
+
+/// While the window follows the selection, the user only passes the panes: a result in a
+/// pane that the mode shows stays. The pane where the mode ends is seen.
+#[test]
+fn only_the_pane_where_the_mode_ends_is_seen() {
+    let mut h = Harness::new(true);
+    let window = h.ws.open_window(None).unwrap();
+    let first = h.ws.focused_pane(window).unwrap();
+    // The result comes while the agent pane is not in view.
+    h.ws.set_window_focused(window, false);
+    assert!(h.ws.perform(Action::NewSpace, first).unwrap());
+    let second = h.ws.focused_pane(window).unwrap();
+    let agent = h.agent_tab(second, "done");
+    let space = h.ws.spaces(window).unwrap().spaces[0].id;
+    assert!(h.ws.select_space(space));
+    h.ws.set_window_focused(window, true);
+    h.wait_until("the result", |ws| {
+        ws.pane_state(agent) == Some(AgentPaneState::Done)
+    });
+
+    // Esc: the mode ends in the pane where it started.
+    assert!(h.ws.perform(Action::NavigateSidebar, first).unwrap());
+    h.tap(first, KeyCode::Tab);
+    assert_eq!(h.ws.focused_pane(window), Some(agent), "the window follows");
+    h.ws.poll_events();
+    assert_eq!(h.ws.pane_state(agent), Some(AgentPaneState::Done));
+    h.tap(agent, KeyCode::Escape);
+    assert_eq!(h.ws.focused_pane(window), Some(first));
+    h.ws.poll_events();
+    assert_eq!(h.ws.pane_state(agent), Some(AgentPaneState::Done));
+
+    // Enter: the mode ends in the agent pane.
+    assert!(h.ws.perform(Action::NavigateSidebar, first).unwrap());
+    h.tap(first, KeyCode::Tab);
+    h.key(agent, KeyCode::Enter, "");
+    assert_eq!(h.ws.focused_pane(window), Some(agent));
+    // The result ended. sh is no agent program, so the pane does not show Idle.
+    assert_eq!(h.ws.pane_state(agent), Some(AgentPaneState::Unknown));
+}
+
+/// The window loses the keyboard focus while the mode shows a pane: the mode ends there,
+/// but the user did not see that pane, so its result stays.
+#[test]
+fn a_mode_that_ends_with_the_focus_of_the_window_sees_no_pane() {
+    let mut h = Harness::new(true);
+    let window = h.ws.open_window(None).unwrap();
+    let first = h.ws.focused_pane(window).unwrap();
+    h.ws.set_window_focused(window, false);
+    assert!(h.ws.perform(Action::NewSpace, first).unwrap());
+    let second = h.ws.focused_pane(window).unwrap();
+    let agent = h.agent_tab(second, "done");
+    let space = h.ws.spaces(window).unwrap().spaces[0].id;
+    assert!(h.ws.select_space(space));
+    h.ws.set_window_focused(window, true);
+    h.wait_until("the result", |ws| {
+        ws.pane_state(agent) == Some(AgentPaneState::Done)
+    });
+
+    assert!(h.ws.perform(Action::NavigateSidebar, first).unwrap());
+    h.tap(first, KeyCode::Tab);
+    assert_eq!(h.ws.focused_pane(window), Some(agent), "the window follows");
+    h.ws.set_window_focused(window, false);
+    assert_eq!(h.selected(window), None, "the mode ended");
+    assert_eq!(h.ws.focused_pane(window), Some(agent));
+    h.ws.poll_events();
+    assert_eq!(h.ws.pane_state(agent), Some(AgentPaneState::Done));
 }

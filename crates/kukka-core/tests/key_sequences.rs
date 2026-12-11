@@ -523,7 +523,7 @@ fn a_held_second_key_does_not_reach_a_pane_of_another_open_window() {
 #[cfg(unix)]
 #[test]
 fn a_held_second_key_does_not_reach_the_agent_pane_of_another_window() {
-    let mut h = Harness::with("printf '\\033]7501;state=done\\007'; read x", "");
+    let mut h = Harness::with("printf '\\033]7501;state=blocked\\007'; read x", "");
     let ((w1, p1), (w2, p2)) = two_windows(&mut h);
     let deadline = Instant::now() + TIMEOUT;
     while h.ws.agent_panes(w1).len() < 2 {

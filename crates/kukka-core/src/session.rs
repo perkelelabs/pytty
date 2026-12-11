@@ -799,13 +799,15 @@ impl Shared {
     }
 
     /// Report the pane status after `change` if it changed anything.
-    fn update_status(&self, change: impl FnOnce(&mut StatusTracker) -> bool) {
+    fn update_status(&self, change: impl FnOnce(&mut StatusTracker) -> bool) -> bool {
         let mut status = self.status.lock();
-        if change(&mut status) {
+        let changed = change(&mut status);
+        if changed {
             let snapshot = status.snapshot();
             drop(status);
             self.push_latest(Event::StatusChanged(snapshot));
         }
+        changed
     }
 
     /// The session was closed: nobody is listening any more.
@@ -1982,6 +1984,12 @@ impl Session {
             .current
             .as_ref()
             .map(|(host, _)| host.clone())
+    }
+
+    /// The pane came into view: its `done` records end, `error` records stay until a key
+    /// press. Returns whether a `done` record ended.
+    pub(crate) fn viewed(&self) -> bool {
+        self.shared.update_status(StatusTracker::viewed)
     }
 
     /// What the pane's programs report about their state (see [`Event::StatusChanged`]).

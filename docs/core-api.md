@@ -746,6 +746,7 @@ Agent go through it, and `kukka list --json` gives the agent program of each age
 ```rust
 ws.agent_panes(window) -> Vec<AgentPaneRow { pane, window, space, tab, heading, agent }>
 ws.agent_pane(pane) -> Option<AgentPane { name, state, label }>
+ws.pane_state(pane) -> Option<AgentPaneState>
 ws.space_state(window, space) -> Option<AgentPaneState>
 ws.agent_panes_revision() -> u64   // changes when the list can change
 ```
@@ -758,12 +759,13 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   label or an indicator). OSC 9;4 progress alone does not make an
   agent pane. A record lives as long as the protocol says (see
   [Shell integration and program status](#shell-integration-and-program-status)): `working`, `blocked` and `idle` end at the next
-  prompt, `done` and `error` when the user types. An OSC 21337 status stays until the
-  program clears it, as in iTerm2.
+  prompt, `done` when the user sees it, `error` when the user types. An OSC 21337 status
+  stays until the program clears it, as in iTerm2. A seen `done` does not make an agent
+  pane: only a program of the list shows Idle after it (see `pane_state` below).
 - `AgentPaneState` is `Blocked`, `Error`, `Done`, `Working` (the groups of the activity
-  list, so OSC 9;4 progress counts), `Idle` (an OSC 7501 `idle` record and nothing more
-  urgent) or `Unknown` (no OSC 7501 record and no progress: a pane of a program of the
-  list, or with only an OSC 21337 status). `id()` gives `blocked`, `error`, `done`,
+  list, so OSC 9;4 progress counts), `Idle` (an OSC 7501 `idle` record or a seen result,
+  and nothing more urgent) or `Unknown` (no OSC 7501 record, no progress and no result:
+  a pane of a program of the list, or with only an OSC 21337 status). `id()` gives `blocked`, `error`, `done`,
   `working`, `idle` or `unknown` for scripts; `title()` gives the texts of the activity
   list and "Idle", "Unknown". The order of the values is the order of `priority`.
 - `AgentPane::name` is the name of the list that the program has (the spelling of the
@@ -781,6 +783,24 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   are open (so never with `agents_scope = "window"`). The hotkey window keeps its number
   then. The parts follow the place texts of the palette and the activity list. `space` and
   `tab` are `None` for a pinned pane.
+- `pane_state(pane)` is the state of a pane, also of a pane that is not an agent pane;
+  `None` when the pane is not open. `agent_pane` and `space_state` use it. The first match
+  gives the state: a `blocked` record; an `error` record or OSC 9;4 error; a `done` record
+  or a result that the user did not see; a `working` record or OSC 9;4 progress; an `idle`
+  record or a seen result; else `Unknown`. For each pane the core keeps whether a program
+  finished and whether the user saw the result. A `done` record sets it, new work (a
+  `working` record or progress) clears it, and it ends at the next prompt (OSC 133 A) and
+  when the name of the foreground program stops matching `agent_programs`. It counts only
+  while the foreground program matches `agent_programs`: a pane that only reports keeps
+  its reports alone, so it leaves the list when the user sees its result.
+- The user sees a result when the pane comes into view by the rule of ADR 0002 (its window
+  has the keyboard focus, its tab is selected and it is the focused pane of the tab), or
+  when the user types in the pane. Then the `done` records of the pane end, and the tab
+  indicator, the activity list and `tab_order = "attention"` change with them. A `done`
+  report that comes while the pane is in view is seen at once: `poll_events` gives no
+  `StatusChanged` with the `done` record. `error` records stay until the user types.
+  While navigation mode moves the focus through panes (`navigation_follows`), no pane is
+  seen, as the focus history pauses: the pane where the mode ends is seen.
 - `space_state(window, space)` is the status of a space: the most urgent `AgentPaneState`
   of the panes of `panes_of_space(space)`, also of the panes that are not agent panes, with
   no `Unknown`. A pinned pane is in no space, so it gives no state. `None` when no pane of
@@ -1207,8 +1227,9 @@ Programs report their own state, the "which pane waits for me" of agent workflow
   `progress`, `app`, `title`, `msg`, and `id` paths for several records. Reports are
   validated as the specification says (limits, base64, no control characters) and feature
   detection (`OSC 7501 ; ?`) is answered. `working`, `blocked` and `idle` end at the next
-  prompt or when the program exits; `done` and `error` stay until the user types in the
-  pane.
+  prompt or when the program exits. `done` stays until the user sees it: the pane comes
+  into view (ADR 0002), or the user types in it (see [Agents list](#agents-list)). `error`
+  stays until the user types in the pane.
 - OSC 21337, iTerm2's session status: `status` (a label), `indicator` (dot colour),
   `status-color`, `detail`.
 - OSC 9;4 progress, also as `Event::Progress`.

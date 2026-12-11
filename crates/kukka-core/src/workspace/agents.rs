@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
-use kukka_vt::ProgramState;
+use kukka_vt::{ProgramState, Progress, SemanticMark};
 use parking_lot::{Condvar, Mutex};
 
 use super::activity::{self, ActivityGroup};
@@ -40,11 +40,12 @@ pub enum AgentPaneState {
     Blocked,
     /// The program failed (`error`), or its progress shows an error (OSC 9;4).
     Error,
-    /// The program finished, and the user did not type in the pane after that (`done`).
+    /// The program finished, and the user did not see the result yet (`done`): the pane did
+    /// not come into view, and the user did not type in it.
     Done,
     /// The program works (`working`), or it shows progress (OSC 9;4).
     Working,
-    /// The program reports that it waits for work (`idle`).
+    /// The program reports that it waits for work (`idle`), or the user saw its result.
     Idle,
     /// No program reports a state: the pane is an agent pane through the name of its
     /// program or through an OSC 21337 status.
@@ -52,20 +53,20 @@ pub enum AgentPaneState {
 }
 
 impl AgentPaneState {
-    /// The state of a pane with `status`: the group of the activity list, else `Idle` for
-    /// an OSC 7501 record, else `Unknown`.
-    fn of(status: &PaneStatus) -> Self {
+    /// The state of a pane with `status` and the `finished` work that the core keeps for it
+    /// ([`PaneRecord::finished`]): the group of the activity list; else `Done` for finished
+    /// work that the user did not see; else `Working`; else `Idle` for an `idle` record or a
+    /// seen result; else `Unknown`.
+    fn of(status: &PaneStatus, finished: Option<Finished>) -> Self {
+        let idle = status.records.iter().any(|r| r.state == ProgramState::Idle);
         match ActivityGroup::of(status, false) {
             Some(ActivityGroup::NeedsYou) => Self::Blocked,
             Some(ActivityGroup::Failed) => Self::Error,
             Some(ActivityGroup::Finished) => Self::Done,
+            _ if finished == Some(Finished::Unseen) => Self::Done,
             Some(ActivityGroup::Working) => Self::Working,
-            Some(ActivityGroup::Notifications) | None
-                if status.records.iter().any(|r| r.state == ProgramState::Idle) =>
-            {
-                Self::Idle
-            }
-            Some(ActivityGroup::Notifications) | None => Self::Unknown,
+            _ if idle || finished == Some(Finished::Seen) => Self::Idle,
+            _ => Self::Unknown,
         }
     }
 
@@ -173,13 +174,15 @@ fn heading(tab: Option<(usize, &str)>, space: Option<&str>, window: Option<usize
     parts.join(" \u{b7} ")
 }
 
-/// The agent pane that `status` and the `names` of the foreground program
-/// ([`kukka_pty::ProcessInfo::names`], none when not known) make, with no name when only the
-/// title of the pane can give one; `None` when the pane is not an agent pane.
+/// The agent pane that `status`, the `finished` work of the pane and the `names` of the
+/// foreground program ([`kukka_pty::ProcessInfo::names`], none when not known) make, with no
+/// name when only the title of the pane can give one; `None` when the pane is not an agent
+/// pane.
 fn detect(
     programs: &[String],
     names: &[impl AsRef<str>],
     status: &PaneStatus,
+    finished: Option<Finished>,
 ) -> Option<(Option<String>, AgentPaneState)> {
     let configured = matching_program(programs, names);
     let reports =
@@ -192,7 +195,7 @@ fn detect(
         .cloned()
         .or_else(app)
         .or_else(|| names.first().map(|name| name.as_ref().to_owned()));
-    Some((name, AgentPaneState::of(status)))
+    Some((name, AgentPaneState::of(status, finished)))
 }
 
 /// The pane after `current` in `rows` (before it, when not `forward`), round the end of the
@@ -212,11 +215,30 @@ fn cycle(rows: &[PaneId], current: PaneId, forward: bool) -> Option<PaneId> {
     Some(rows[index])
 }
 
-/// The program names of the panes, and the worker that reads them.
+/// An agent program finished its work (a `done` report).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Finished {
+    /// The user did not see the result yet.
+    Unseen,
+    /// The user saw the result: the pane came into view, or the user typed in it.
+    Seen,
+}
+
+/// What the core keeps about the work in a pane, in addition to the reports of the program.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct PaneRecord {
+    /// It ends at the next prompt, at new work, and when the program stops being an agent
+    /// program. It counts only while an agent program runs in the pane
+    /// ([`Workspace::finished`]).
+    finished: Option<Finished>,
+}
+
+/// The program names of the panes, the worker that reads them, and the work in the panes.
 #[derive(Default)]
 pub(super) struct AgentPanes {
     /// The names of the foreground program of each pane, as the worker read them last.
     programs: HashMap<PaneId, Vec<String>>,
+    records: HashMap<PaneId, PaneRecord>,
     /// Counts the changes of the list ([`Workspace::agent_panes_revision`]).
     revision: u64,
     watcher: Option<Watcher>,
@@ -228,6 +250,62 @@ impl AgentPanes {
     /// The config of the list changed.
     pub(super) fn config_changed(&mut self) {
         self.revision += 1;
+    }
+
+    fn finished(&self, pane: PaneId) -> Option<Finished> {
+        self.records.get(&pane).and_then(|record| record.finished)
+    }
+
+    /// The user saw the result of `pane`.
+    fn saw(&mut self, pane: PaneId) {
+        self.records.entry(pane).or_default().finished = Some(Finished::Seen);
+    }
+
+    /// An event of the session of `pane`: a status, or a prompt (the program ended).
+    fn pane_event(&mut self, pane: PaneId, event: &Event) {
+        match event {
+            Event::StatusChanged(status) => self.status_changed(pane, status),
+            Event::Semantic(SemanticMark::PromptStart { .. }) => {
+                self.records.remove(&pane);
+            }
+            _ => {}
+        }
+    }
+
+    /// `pane` reports `status`. A `done` record is a result that the user did not see, and
+    /// new work ends the result. When the `done` record ends with no new work, the user saw
+    /// the result: a key press in the pane ended the record (or the program removed it).
+    fn status_changed(&mut self, pane: PaneId, status: &PaneStatus) {
+        let has = |state| status.records.iter().any(|r| r.state == state);
+        let working = has(ProgramState::Working)
+            || status
+                .progress
+                .is_some_and(|progress| !matches!(progress, Progress::Error(_)));
+        let finished = self.finished(pane);
+        let finished = if has(ProgramState::Done) {
+            Some(Finished::Unseen)
+        } else if working {
+            None
+        } else if finished == Some(Finished::Unseen) {
+            Some(Finished::Seen)
+        } else {
+            finished
+        };
+        self.records.entry(pane).or_default().finished = finished;
+    }
+
+    /// The worker read the `names` of the foreground program of `pane` (`None`: not known).
+    /// When the program stops being an agent program, its work ends.
+    fn program_read(&mut self, pane: PaneId, names: Option<Vec<String>>, programs: &[String]) {
+        let agent = |names: &[String]| matching_program(programs, names).is_some();
+        let was_agent = self.programs.get(&pane).is_some_and(|names| agent(names));
+        if was_agent && !names.as_deref().is_some_and(agent) {
+            self.records.remove(&pane);
+        }
+        match names {
+            Some(names) => self.programs.insert(pane, names),
+            None => self.programs.remove(&pane),
+        };
     }
 
     /// Stop the worker before the workspace closes its sessions, and wait a short time
@@ -507,9 +585,41 @@ impl Workspace {
         }
         self.panes_of_space(space)
             .into_iter()
-            .filter_map(|pane| Some(AgentPaneState::of(&self.session(pane)?.status())))
+            .filter_map(|pane| self.pane_state(pane))
             .filter(|&state| state != AgentPaneState::Unknown)
             .min()
+    }
+
+    /// The state of `pane` by its reports and by the result that the core keeps for it,
+    /// also for a pane that is not an agent pane. First match: a `blocked` record; an
+    /// `error` record or OSC 9;4 error; a `done` record or a result that the user did not
+    /// see; a `working` record or OSC 9;4 progress; an `idle` record or a seen result. Else
+    /// `Unknown`. `None` when the pane is not open.
+    pub fn pane_state(&self, pane: PaneId) -> Option<AgentPaneState> {
+        let status = self.session(pane)?.status();
+        Some(AgentPaneState::of(&status, self.finished(pane)))
+    }
+
+    /// The finished work that the core keeps for `pane`, only while the foreground program
+    /// is an agent program of `agent_programs`. A pane that only reports has its reports
+    /// alone: after the user saw its result, it is not an agent pane.
+    fn finished(&self, pane: PaneId) -> Option<Finished> {
+        let names = self.agent_panes.programs.get(&pane)?;
+        matching_program(&self.config.sidebar.agent_programs, names)?;
+        self.agent_panes.finished(pane)
+    }
+
+    /// `pane` came into view (ADR 0002): the user sees its result, so its `done` records end
+    /// and its row shows `Idle`. `error` records stay until a key press. Nothing is seen
+    /// while navigation mode moves the focus through the panes: the focus history pauses
+    /// then too.
+    pub(super) fn see_result(&mut self, pane: PaneId) {
+        if self.focus_history_paused() {
+            return;
+        }
+        if self.session(pane).is_some_and(Session::viewed) {
+            self.agent_panes.saw(pane);
+        }
     }
 
     /// A number that changes each time the agents list can change: what changes the
@@ -531,7 +641,12 @@ impl Workspace {
             .programs
             .get(&pane)
             .map_or(&[][..], Vec::as_slice);
-        let (name, state) = detect(&self.config.sidebar.agent_programs, names, &status)?;
+        let (name, state) = detect(
+            &self.config.sidebar.agent_programs,
+            names,
+            &status,
+            self.finished(pane),
+        )?;
         Some(AgentPane {
             name: name.unwrap_or_else(|| self.pane_title(pane)),
             state,
@@ -570,6 +685,11 @@ impl Workspace {
     /// list.
     pub(super) fn update_agent_panes(&mut self) {
         let mut changed = self.events.iter().any(activity::changes_list);
+        for event in &self.events {
+            if let WorkspaceEvent::Pane { pane, event } = event {
+                self.agent_panes.pane_event(*pane, event);
+            }
+        }
         if self.config.sidebar.agent_programs.is_empty() {
             // No name can match: the worker has no work.
             self.agent_panes.watcher = None;
@@ -584,16 +704,16 @@ impl Workspace {
                 (pane, Arc::downgrade(&state.session), prompts)
             });
             let read = watcher.sync(panes, &asked);
-            let programs = &mut self.agent_panes.programs;
-            for (pane, name) in read {
+            for (pane, names) in read {
                 changed = true;
-                match name {
-                    Some(name) => programs.insert(pane, name),
-                    None => programs.remove(&pane),
-                };
+                let programs = &self.config.sidebar.agent_programs;
+                self.agent_panes.program_read(pane, names, programs);
             }
+            let programs = &mut self.agent_panes.programs;
             programs.retain(|pane, _| self.panes.contains_key(pane));
         }
+        let records = &mut self.agent_panes.records;
+        records.retain(|pane, _| self.panes.contains_key(pane));
         if changed {
             self.agent_panes.revision += 1;
         }
@@ -655,17 +775,23 @@ mod tests {
 
     #[test]
     fn a_program_of_the_list_makes_an_agent_pane_with_an_unknown_state() {
-        let found = detect(&programs(), &["claude"], &PaneStatus::default());
+        let found = detect(&programs(), &["claude"], &PaneStatus::default(), None);
         assert_eq!(
             found,
             Some((Some("claude".to_owned()), AgentPaneState::Unknown))
         );
-        assert_eq!(detect(&programs(), &["zsh"], &PaneStatus::default()), None);
-        assert_eq!(detect(&programs(), NONE, &PaneStatus::default()), None);
+        assert_eq!(
+            detect(&programs(), &["zsh"], &PaneStatus::default(), None),
+            None
+        );
+        assert_eq!(
+            detect(&programs(), NONE, &PaneStatus::default(), None),
+            None
+        );
         // The user can add names; an empty list matches no program.
         let mine = vec!["aider".to_owned()];
-        assert!(detect(&mine, &["aider"], &PaneStatus::default()).is_some());
-        assert_eq!(detect(&[], &["claude"], &PaneStatus::default()), None);
+        assert!(detect(&mine, &["aider"], &PaneStatus::default(), None).is_some());
+        assert_eq!(detect(&[], &["claude"], &PaneStatus::default(), None), None);
     }
 
     /// The texts of a row, which each frontend shows and gives the screen reader.
@@ -698,7 +824,7 @@ mod tests {
     fn program_names_match_as_session_restore_matches_them() {
         // Only Windows ignores the case and a final `.exe`.
         let windows = cfg!(windows);
-        let found = |program| detect(&programs(), &[program], &PaneStatus::default());
+        let found = |program| detect(&programs(), &[program], &PaneStatus::default(), None);
         assert!(found("claude").is_some());
         assert_eq!(found("Claude").is_some(), windows);
         assert_eq!(found("claude.exe").is_some(), windows);
@@ -713,7 +839,7 @@ mod tests {
     /// one of them is enough, and the name of the list shows.
     #[test]
     fn either_name_of_the_program_matches() {
-        let found = |names: &[&str]| detect(&programs(), names, &PaneStatus::default());
+        let found = |names: &[&str]| detect(&programs(), names, &PaneStatus::default(), None);
         let name = |names: &[&str]| found(names).and_then(|(name, _)| name);
         // The official installer of claude: a symlink to `versions/2.1.345`.
         assert_eq!(name(&["2.1.345", "claude"]).as_deref(), Some("claude"));
@@ -744,23 +870,23 @@ mod tests {
             record(ProgramState::Blocked, Some("deploy")),
         ]);
         assert_eq!(
-            detect(&programs(), &["sh"], &blocked),
+            detect(&programs(), &["sh"], &blocked, None),
             Some((Some("deploy".to_owned()), AgentPaneState::Blocked))
         );
         // Without `app`: the foreground program, else (`None`) the title of the pane.
         let working = status(vec![record(ProgramState::Working, None)]);
         assert_eq!(
-            detect(&programs(), &["sh"], &working),
+            detect(&programs(), &["sh"], &working, None),
             Some((Some("sh".to_owned()), AgentPaneState::Working))
         );
         assert_eq!(
-            detect(&programs(), NONE, &working),
+            detect(&programs(), NONE, &working, None),
             Some((None, AgentPaneState::Working))
         );
         // A program of the list keeps its name over the app of its report.
         let named = status(vec![record(ProgramState::Done, Some("Claude Code"))]);
         assert_eq!(
-            detect(&programs(), &["claude"], &named),
+            detect(&programs(), &["claude"], &named, None),
             Some((Some("claude".to_owned()), AgentPaneState::Done))
         );
     }
@@ -772,14 +898,14 @@ mod tests {
             ..PaneStatus::default()
         };
         assert_eq!(
-            detect(&programs(), &["k3"], &label),
+            detect(&programs(), &["k3"], &label, None),
             Some((Some("k3".to_owned()), AgentPaneState::Unknown))
         );
         let dot = PaneStatus {
             indicator: Some(kukka_frame::Rgb::new(0xff, 0xa5, 0x00)),
             ..PaneStatus::default()
         };
-        assert!(detect(&programs(), &["k3"], &dot).is_some());
+        assert!(detect(&programs(), &["k3"], &dot, None).is_some());
     }
 
     #[test]
@@ -788,10 +914,10 @@ mod tests {
             progress: Some(kukka_vt::Progress::Set(40)),
             ..PaneStatus::default()
         };
-        assert_eq!(detect(&programs(), &["cargo"], &progress), None);
+        assert_eq!(detect(&programs(), &["cargo"], &progress, None), None);
         // An agent pane with progress works.
         assert_eq!(
-            detect(&programs(), &["codex"], &progress),
+            detect(&programs(), &["codex"], &progress, None),
             Some((Some("codex".to_owned()), AgentPaneState::Working))
         );
     }
@@ -800,7 +926,10 @@ mod tests {
     fn the_state_follows_the_activity_groups_plus_idle_and_unknown() {
         use ProgramState::{Blocked, Done, Error, Idle, Working};
         let of = |states: &[ProgramState]| {
-            AgentPaneState::of(&status(states.iter().map(|&s| record(s, None)).collect()))
+            AgentPaneState::of(
+                &status(states.iter().map(|&s| record(s, None)).collect()),
+                None,
+            )
         };
         assert_eq!(of(&[Working, Blocked]), AgentPaneState::Blocked);
         assert_eq!(of(&[Done, Error]), AgentPaneState::Error);
@@ -812,7 +941,7 @@ mod tests {
             progress: Some(kukka_vt::Progress::Error(None)),
             ..status(vec![record(Idle, None)])
         };
-        assert_eq!(AgentPaneState::of(&failed), AgentPaneState::Error);
+        assert_eq!(AgentPaneState::of(&failed, None), AgentPaneState::Error);
         // The order of `priority`.
         let mut states = [
             AgentPaneState::Unknown,
@@ -828,6 +957,115 @@ mod tests {
             ids,
             ["blocked", "error", "done", "working", "idle", "unknown"]
         );
+    }
+
+    /// The first match of the rule of `Workspace::pane_state`: the reports first, then the
+    /// finished work that the core keeps for the pane.
+    #[test]
+    fn the_state_of_a_pane_takes_the_first_match() {
+        use ProgramState::{Blocked, Done, Error, Idle, Working};
+        let of = |states: &[ProgramState], finished| {
+            let records = states.iter().map(|&s| record(s, None)).collect();
+            AgentPaneState::of(&status(records), finished)
+        };
+        let not_seen = Some(Finished::Unseen);
+        let seen = Some(Finished::Seen);
+        assert_eq!(of(&[Blocked], not_seen), AgentPaneState::Blocked);
+        assert_eq!(of(&[Error], not_seen), AgentPaneState::Error);
+        let failed = PaneStatus {
+            progress: Some(kukka_vt::Progress::Error(None)),
+            ..PaneStatus::default()
+        };
+        assert_eq!(AgentPaneState::of(&failed, seen), AgentPaneState::Error);
+        assert_eq!(of(&[Done], seen), AgentPaneState::Done);
+        assert_eq!(of(&[Working], not_seen), AgentPaneState::Done);
+        assert_eq!(of(&[], not_seen), AgentPaneState::Done);
+        assert_eq!(of(&[Working, Idle], seen), AgentPaneState::Working);
+        let progress = PaneStatus {
+            progress: Some(kukka_vt::Progress::Indeterminate),
+            ..PaneStatus::default()
+        };
+        assert_eq!(AgentPaneState::of(&progress, seen), AgentPaneState::Working);
+        assert_eq!(of(&[Idle], None), AgentPaneState::Idle);
+        assert_eq!(of(&[], seen), AgentPaneState::Idle);
+        assert_eq!(of(&[], None), AgentPaneState::Unknown);
+    }
+
+    /// A `done` report is finished work that the user did not see. It is seen when its
+    /// record ends with no new work (a key press, or the pane came into view), and new work
+    /// ends it.
+    #[test]
+    fn the_core_keeps_the_finished_work_of_a_pane() {
+        use ProgramState::{Done, Error, Working};
+        let pane = PaneId::from_raw(1);
+        let mut panes = AgentPanes::default();
+        let report = |panes: &mut AgentPanes, states: &[ProgramState]| {
+            let records = states.iter().map(|&s| record(s, None)).collect();
+            panes.status_changed(pane, &status(records));
+            panes.finished(pane)
+        };
+        let (unseen, seen) = (Some(Finished::Unseen), Some(Finished::Seen));
+        assert_eq!(report(&mut panes, &[Working]), None);
+        assert_eq!(report(&mut panes, &[Done]), unseen);
+        assert_eq!(report(&mut panes, &[Error, Done]), unseen);
+        assert_eq!(
+            report(&mut panes, &[Error]),
+            seen,
+            "the pane came into view"
+        );
+        assert_eq!(report(&mut panes, &[]), seen);
+        assert_eq!(report(&mut panes, &[Working]), None, "new work");
+        assert_eq!(report(&mut panes, &[Done]), unseen);
+        panes.saw(pane);
+        assert_eq!(panes.finished(pane), seen);
+        assert_eq!(panes.finished(PaneId::from_raw(2)), None);
+    }
+
+    /// The finished work of a pane ends at the next prompt, and when its program stops being
+    /// an agent program.
+    #[test]
+    fn the_finished_work_ends_with_the_program() {
+        let pane = PaneId::from_raw(1);
+        let names = |names: &[&str]| Some(names.iter().map(|&n| n.to_owned()).collect());
+        let done = Event::StatusChanged(status(vec![record(ProgramState::Done, None)]));
+        let prompt = Event::Semantic(kukka_vt::SemanticMark::PromptStart { aid: None });
+        let mut panes = AgentPanes::default();
+        panes.pane_event(pane, &done);
+        panes.saw(pane);
+        panes.pane_event(pane, &prompt);
+        assert_eq!(panes.finished(pane), None, "a prompt");
+
+        // A program of `sh` that reports: its name never matched, so a read keeps the work.
+        panes.pane_event(pane, &done);
+        panes.program_read(pane, names(&["sh"]), &programs());
+        assert_eq!(panes.finished(pane), Some(Finished::Unseen));
+        // The agent program starts, and another program follows it.
+        panes.program_read(pane, names(&["claude"]), &programs());
+        panes.program_read(pane, names(&["2.1.345", "claude"]), &programs());
+        assert_eq!(
+            panes.finished(pane),
+            Some(Finished::Unseen),
+            "the same agent program"
+        );
+        panes.program_read(pane, names(&["zsh"]), &programs());
+        assert_eq!(panes.finished(pane), None, "the name does not match");
+        panes.pane_event(pane, &done);
+        panes.program_read(pane, names(&["claude"]), &programs());
+        panes.program_read(pane, None, &programs());
+        assert_eq!(panes.finished(pane), None, "the program is not known");
+    }
+
+    /// A seen result shows an agent program as Idle. It does not make an agent pane: a
+    /// pane that only reported is not one after the user saw its result.
+    #[test]
+    fn a_seen_result_alone_makes_no_agent_pane() {
+        let empty = PaneStatus::default();
+        let seen = Some(Finished::Seen);
+        assert_eq!(
+            detect(&programs(), &["claude"], &empty, seen),
+            Some((Some("claude".to_owned()), AgentPaneState::Idle))
+        );
+        assert_eq!(detect(&programs(), &["sh"], &empty, seen), None);
     }
 
     #[test]

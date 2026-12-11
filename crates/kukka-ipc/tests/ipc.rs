@@ -315,11 +315,11 @@ fn lists_the_activity() {
             serde_json::from_value(c.call(Command::List).unwrap()).unwrap();
         let (window, tab) = (windows[0].id, &windows[0].tabs[0]);
         let pane = tab.panes[0].id;
-        // A program that finished: `done` stays until the user types in the pane. The title
-        // is "Deploy" in base64.
+        // A program that failed: `error` stays until the user types in the pane. (A `done`
+        // in this pane, which is in view, ends at once.) The title is "Deploy" in base64.
         c.call(Command::SendText {
             pane: Some(pane),
-            text: "printf '\\033]7501;state=done:title=RGVwbG95\\033\\\\'\n".into(),
+            text: "printf '\\033]7501;state=error:title=RGVwbG95\\033\\\\'\n".into(),
             paste: false,
         })
         .unwrap();
@@ -339,9 +339,9 @@ fn lists_the_activity() {
                 window,
                 tab: Some(tab.id),
                 space: tab.space,
-                group: "done".into(),
+                group: "error".into(),
                 title: "Deploy".into(),
-                subtitle: "Finished \u{b7} Tab 1".into(),
+                subtitle: "Failed \u{b7} Tab 1".into(),
                 cwd: None,
             }]
         );
@@ -724,11 +724,12 @@ fn lists_the_agent_of_an_agent_pane() {
         let pane = panes(&mut c)[0]["id"].as_u64().unwrap();
         assert_eq!(panes(&mut c)[0].get("agent"), None, "sh is no agent");
         assert_eq!(panes(&mut c)[0].get("agent_state"), None);
-        // A program that finished reports it (OSC 7501): `done` stays until the user types
-        // in the pane, also after the next prompt.
+        // A program that failed reports it (OSC 7501): `error` stays until the user types
+        // in the pane, also after the next prompt. (A `done` in this pane, which is in view,
+        // ends at once.)
         c.call(Command::SendText {
             pane: Some(pane),
-            text: "printf '\\033]7501;state=done:app=deploy\\033\\\\'\n".into(),
+            text: "printf '\\033]7501;state=error:app=deploy\\033\\\\'\n".into(),
             paste: false,
         })
         .unwrap();
@@ -742,7 +743,7 @@ fn lists_the_agent_of_an_agent_pane() {
             std::thread::sleep(Duration::from_millis(20));
         };
         assert_eq!(listed["agent"], json!("deploy"));
-        assert_eq!(listed["agent_state"], json!("done"));
+        assert_eq!(listed["agent_state"], json!("error"));
     });
 }
 

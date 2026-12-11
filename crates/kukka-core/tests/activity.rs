@@ -315,11 +315,13 @@ mod reports {
     }
 
     /// With `tab_order = "attention"` the tabs and the list put the same panes first, in the
-    /// same order: they use one ranking.
+    /// same order: they use one ranking. The window does not have the keyboard focus: the
+    /// user sees a result in the pane in view at once.
     #[test]
     fn the_list_and_the_attention_tab_order_agree() {
         let mut h = Harness::new(TabOrder::Attention);
         let window = h.ws.open_window(None).unwrap();
+        h.ws.set_window_focused(window, false);
         let quiet = h.ws.focused_pane(window).unwrap();
         let done = h.tab_printing(quiet, "7501;state=done");
         let working = h.tab_printing(done, "7501;state=working");

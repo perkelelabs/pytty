@@ -1,8 +1,8 @@
 //! What the programs in a pane say about their state, for tab indicators and "which pane
 //! waits for me": OSC 7501 Program Status Protocol records, iTerm2's OSC 21337 status and
 //! OSC 9;4 progress. Records live as long as the protocol says: `working` and `blocked`
-//! until the next prompt or the program's exit, `done` and `error` until the user has
-//! seen them (typed in the pane).
+//! until the next prompt or the program's exit, `done` until the user has seen it (the pane
+//! came into view, or the user typed in it), `error` until the user typed in the pane.
 
 use kukka_frame::Rgb;
 use kukka_vt::{
@@ -165,6 +165,14 @@ impl StatusTracker {
         self.records.len() != before
     }
 
+    /// The pane came into view: finished work has been seen. Failed work stays until the
+    /// user types in the pane.
+    pub(crate) fn viewed(&mut self) -> bool {
+        let before = self.records.len();
+        self.records.retain(|(_, r)| r.state != ProgramState::Done);
+        self.records.len() != before
+    }
+
     pub(crate) fn reset(&mut self) -> bool {
         let changed = !self.records.is_empty()
             || self.iterm != SessionStatusReport::default()
@@ -265,6 +273,31 @@ mod tests {
         assert_eq!(left, [ProgramState::Done]);
         assert!(status.seen());
         assert!(status.snapshot().records.is_empty());
+    }
+
+    /// A look at the pane ends a `done` record. An `error` record stays until a key press.
+    #[test]
+    fn a_look_ends_done_and_an_error_waits_for_a_key() {
+        let mut status = StatusTracker::default();
+        status.apply(&report(None, ProgramState::Done, Some("claude")));
+        status.apply(&report(Some("lint"), ProgramState::Error, None));
+        status.apply(&report(Some("test"), ProgramState::Working, None));
+        let states = |status: &StatusTracker| -> Vec<ProgramState> {
+            status
+                .snapshot()
+                .records
+                .into_iter()
+                .map(|r| r.state)
+                .collect()
+        };
+        assert!(status.viewed());
+        assert_eq!(
+            states(&status),
+            [ProgramState::Error, ProgramState::Working]
+        );
+        assert!(!status.viewed(), "no `done` record is left");
+        assert!(status.seen());
+        assert_eq!(states(&status), [ProgramState::Working]);
     }
 
     /// A program that waited for work and ended leaves no `idle` record: else its pane

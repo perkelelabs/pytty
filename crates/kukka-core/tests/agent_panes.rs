@@ -9,8 +9,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use kukka_core::{
-    Action, AgentPaneState, AgentsScope, AgentsSort, Config, KeyBindings, Notify, PaneId, Platform,
-    SpawnOptions, Unavailable, WindowId, Workspace, WorkspaceEvent,
+    Action, AgentPaneState, AgentsScope, AgentsSort, Config, Event, KeyBindings, KeyCode, KeyEvent,
+    Mods, Notify, PaneId, Platform, SpawnOptions, Unavailable, WindowId, Workspace, WorkspaceEvent,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -201,6 +201,8 @@ fn the_priority_order_puts_the_pane_that_needs_you_first() {
     ] {
         let mut h = Harness::new(|config| config.sidebar.agents_sort = sort);
         let window = h.ws.open_window(None).unwrap();
+        // No pane is in view: the user sees a result in the pane in view at once.
+        h.ws.set_window_focused(window, false);
         let quiet = h.ws.focused_pane(window).unwrap();
         let working = h.tab_printing(quiet, "7501;state=working");
         let done = h.tab_printing(working, "7501;state=done");
@@ -221,7 +223,7 @@ fn a_heading_names_the_window_only_when_it_tells_the_windows_apart() {
     let first = h.ws.open_window(None).unwrap();
     h.tab_printing(h.ws.focused_pane(first).unwrap(), "7501;state=working");
     let hotkey = h.ws.open_hotkey_window().unwrap();
-    h.tab_printing(h.ws.focused_pane(hotkey).unwrap(), "7501;state=done");
+    h.tab_printing(h.ws.focused_pane(hotkey).unwrap(), "7501;state=blocked");
     h.wait_until("two reports", |ws| ws.agent_panes(first).len() == 2);
     let windows = |h: &Harness, window| -> Vec<Option<String>> {
         let rows = h.ws.agent_panes(window);
@@ -237,7 +239,7 @@ fn a_heading_names_the_window_only_when_it_tells_the_windows_apart() {
     // A second window: the rows name their windows, the hotkey window with its number, as
     // the place texts of the palette do.
     let second = h.ws.open_window(None).unwrap();
-    h.tab_printing(h.ws.focused_pane(second).unwrap(), "7501;state=done");
+    h.tab_printing(h.ws.focused_pane(second).unwrap(), "7501;state=blocked");
     h.wait_until("three reports", |ws| ws.agent_panes(first).len() == 3);
     let named = |n: u32| Some(format!("Window {n}"));
     assert_eq!(windows(&h, first), [named(1), named(2), named(3)]);
@@ -259,7 +261,7 @@ fn next_agent_goes_round_the_list_and_to_other_windows() {
     let shell = h.ws.focused_pane(first).unwrap();
     let here = h.tab_printing(shell, "7501;state=working");
     let second = h.ws.open_window(None).unwrap();
-    let there = h.tab_printing(h.ws.focused_pane(second).unwrap(), "7501;state=done");
+    let there = h.tab_printing(h.ws.focused_pane(second).unwrap(), "7501;state=blocked");
     h.wait_until("two reports", |ws| ws.agent_panes(first).len() == 2);
     let heading = h.ws.agent_panes(first)[1].heading.clone();
     assert!(heading.starts_with("Window 2 \u{b7} 2 "), "{heading}");
@@ -287,7 +289,7 @@ fn next_agent_goes_round_the_list_and_to_other_windows() {
     let shell = h.ws.focused_pane(first).unwrap();
     let here = h.tab_printing(shell, "7501;state=working");
     let second = h.ws.open_window(None).unwrap();
-    let there = h.tab_printing(h.ws.focused_pane(second).unwrap(), "7501;state=done");
+    let there = h.tab_printing(h.ws.focused_pane(second).unwrap(), "7501;state=blocked");
     h.wait_until("two reports", |ws| {
         ws.agent_pane(here).is_some() && ws.agent_pane(there).is_some()
     });
@@ -551,4 +553,158 @@ fn the_poll_reads_a_pane_with_prompt_marks_only_while_a_command_runs() {
     std::thread::sleep(Duration::from_millis(4500));
     h.ws.poll_events();
     assert_eq!(h.ws.agent_pane(finished), None);
+}
+
+/// The sh of a tab that reports a result (OSC 7501 `done`) after `wait`, and then becomes
+/// `sleep`, an agent program.
+fn finishing(wait: &str) -> Vec<&'static str> {
+    let script = format!("{wait}printf '\\033]7501;state=done\\033\\\\'; exec sleep 30");
+    vec!["/bin/sh", "-c", Box::leak(script.into_boxed_str())]
+}
+
+impl Harness {
+    /// A new tab after `after` whose agent program reports a result at once.
+    fn tab_finishing(&mut self, after: PaneId) -> PaneId {
+        self.tab_with(after, &finishing(""))
+    }
+
+    /// Wait until the worker read the agent program of `pane` and the pane has `state`.
+    fn wait_for_state(&mut self, pane: PaneId, state: AgentPaneState) -> Vec<WorkspaceEvent> {
+        self.wait_until(&format!("{state:?}"), |ws| {
+            ws.agent_pane(pane)
+                .is_some_and(|agent| agent.name == "sleep" && agent.state == state)
+        })
+    }
+}
+
+/// Whether `events` give the frontends a status of `pane` with a `done` record.
+fn reports_done(events: &[WorkspaceEvent], pane: PaneId) -> bool {
+    events.iter().any(|event| match event {
+        WorkspaceEvent::Pane {
+            pane: from,
+            event: Event::StatusChanged(status),
+        } => *from == pane && status.attention().is_some(),
+        _ => false,
+    })
+}
+
+/// A result (`done`) in a pane that is not in view stays until the pane comes into view.
+/// Then the row of the agent program shows `idle`, and the activity list no longer has the
+/// pane. A failure (`error`) stays until a key press.
+#[test]
+fn a_result_ends_when_its_pane_comes_into_view() {
+    let mut h = Harness::new(|_| {});
+    let window = h.ws.open_window(None).unwrap();
+    let shell = h.ws.focused_pane(window).unwrap();
+    h.ws.set_window_focused(window, false);
+    let done = h.tab_finishing(shell);
+    h.wait_for_state(done, AgentPaneState::Done);
+    assert!(h.ws.activity().iter().any(|entry| entry.pane == done));
+
+    h.ws.set_window_focused(window, true);
+    assert_eq!(h.ws.pane_state(done), Some(AgentPaneState::Idle));
+    h.ws.poll_events();
+    assert_eq!(h.ws.agent_pane(done).unwrap().state, AgentPaneState::Idle);
+    assert!(!h.ws.activity().iter().any(|entry| entry.pane == done));
+
+    // A failure in another tab, then that tab comes into view.
+    let failed = h.tab_printing(done, "7501;state=error");
+    assert!(h.ws.focus_pane(done));
+    h.wait_until("the failure", |ws| {
+        ws.pane_state(failed) == Some(AgentPaneState::Error)
+    });
+    assert!(h.ws.focus_pane(failed));
+    h.ws.poll_events();
+    assert_eq!(h.ws.pane_state(failed), Some(AgentPaneState::Error));
+    let typed = KeyEvent::text(KeyCode::KeyA, Mods::empty(), "a");
+    assert!(h.ws.key(failed, &typed).unwrap());
+    h.wait_until("the key press", |ws| ws.agent_pane(failed).is_none());
+    assert!(h.ws.session(failed).is_some(), "the pane is open");
+}
+
+/// A result that comes while its pane is in view is seen at once: no event tells the
+/// frontends about the `done` record.
+#[test]
+fn a_result_in_a_pane_in_view_is_seen_at_once() {
+    let mut h = Harness::new(|_| {});
+    let window = h.ws.open_window(None).unwrap();
+    let shell = h.ws.focused_pane(window).unwrap();
+    let done = h.tab_with(shell, &finishing("read x; "));
+    // A line is no key press: it does not end a `done` record.
+    h.ws.session(done).unwrap().write(b"\n");
+    let events = h.wait_for_state(done, AgentPaneState::Idle);
+    assert!(!reports_done(&events, done), "{events:?}");
+}
+
+/// A pane that only reports (no agent program) keeps only its reports, as before the seen
+/// rule: after its program ended and the user saw the result, it is no agent pane. A key
+/// press ends its result too.
+#[test]
+fn a_pane_that_only_reports_leaves_the_list_when_its_result_is_seen() {
+    let mut h = Harness::new(|_| {});
+    let window = h.ws.open_window(None).unwrap();
+    let shell = h.ws.focused_pane(window).unwrap();
+    h.ws.set_window_focused(window, false);
+    let ended = h.tab_printing_then_prompt(shell, "7501;state=done");
+    let typed = h.tab_printing(ended, "7501;state=done");
+    h.wait_until("two results", |ws| {
+        [ended, typed]
+            .iter()
+            .all(|&pane| ws.pane_state(pane) == Some(AgentPaneState::Done))
+    });
+    // The program of `ended` ends (a prompt), then the pane comes into view.
+    h.ws.session(ended).unwrap().write(b"\n");
+    h.wait_until("the prompt", |ws| ws.pane_reports_prompts(ended));
+    assert!(h.ws.focus_pane(ended));
+    h.ws.set_window_focused(window, true);
+    h.ws.poll_events();
+    assert_eq!(h.ws.agent_pane(ended), None);
+
+    let key = KeyEvent::text(KeyCode::KeyA, Mods::empty(), "a");
+    assert!(h.ws.key(typed, &key).unwrap());
+    h.wait_until("the key press", |ws| ws.agent_pane(typed).is_none());
+    assert_eq!(h.ws.pane_state(typed), Some(AgentPaneState::Unknown));
+}
+
+/// Only the window with the keyboard focus shows a pane in view: a result in the focused
+/// pane of another window stays, and the frontends get its status.
+#[test]
+fn a_result_in_a_window_without_the_focus_stays() {
+    let mut h = Harness::new(|_| {});
+    let a = h.ws.open_window(None).unwrap();
+    let b = h.ws.open_window(None).unwrap();
+    h.ws.set_window_focused(b, false);
+    h.ws.set_window_focused(a, true);
+    let in_b = h.tab_finishing(h.ws.focused_pane(b).unwrap());
+    let events = h.wait_for_state(in_b, AgentPaneState::Done);
+    assert!(reports_done(&events, in_b), "{events:?}");
+
+    // B gets the focus: its pane comes into view. A result in A stays then.
+    h.ws.set_window_focused(a, false);
+    h.ws.set_window_focused(b, true);
+    assert_eq!(h.ws.pane_state(in_b), Some(AgentPaneState::Idle));
+    let in_a = h.tab_finishing(h.ws.focused_pane(a).unwrap());
+    h.wait_for_state(in_a, AgentPaneState::Done);
+    assert_eq!(h.ws.pane_state(in_b), Some(AgentPaneState::Idle));
+}
+
+/// In a split tab only the focused pane is in view: a result in the other pane stays until
+/// that pane gets the focus.
+#[test]
+fn a_result_in_the_other_pane_of_a_split_stays() {
+    let mut h = Harness::new(|_| {});
+    let window = h.ws.open_window(None).unwrap();
+    let shell = h.ws.focused_pane(window).unwrap();
+    h.ws.set_window_focused(window, false);
+    let done = h.tab_finishing(shell);
+    assert!(h.ws.perform_id("split:right", done).unwrap());
+    let other = h.ws.focused_pane(window).unwrap();
+    assert_ne!(other, done);
+    h.ws.set_window_focused(window, true);
+    h.wait_for_state(done, AgentPaneState::Done);
+    h.ws.poll_events();
+    assert_eq!(h.ws.pane_state(done), Some(AgentPaneState::Done));
+
+    assert!(h.ws.focus_pane(done));
+    assert_eq!(h.ws.pane_state(done), Some(AgentPaneState::Idle));
 }

@@ -97,7 +97,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   With `window.tab_order = "attention"`, numbered shortcuts (Cmd+1 through Cmd+9 on macOS)
   reach blocked tabs first, then errors, then unseen completions. Each tab uses its most
   urgent OSC 7501 record across all its panes. The pinned panes count in every tab of the
-  window. Typing in a pane clears its errors and completions. Groups keep your manual
+  window. A completion clears when its pane comes into view or when you type in it.
+  Typing in a pane clears its errors. Groups keep your manual
   order, including moves made while grouping is on. Regrouping waits until a drag ends
   and preserves the selected tab. Session restore uses the manual order. The default is
   `"manual"`. The activity list (`show_activity`, in the command palette and in the menus,
@@ -109,6 +110,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   reports a state (OSC 7501, OSC 21337). Next Agent and Previous Agent (Alt+Shift+Down and
   Alt+Shift+Up, ⌥⇧↓ and ⌥⇧↑ on macOS) go through them in all windows; `kukka list --json`
   gives the agent program of each agent pane. kukka does not read the screen (ADR 0031).
+  The state of an agent pane: Needs you, Failed, Finished, Working, Idle or Unknown. A
+  finished agent pane shows Idle after you saw it.
 - Spaces: a level of groups of tabs in a window, for example one space for each project
   (ADR 0030). A space has a name that the user gives, or the name of its git repository or
   directory. On Linux and macOS a sidebar at the left edge of the window shows the spaces, with the

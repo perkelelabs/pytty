@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use kukka_vt::{
     CellPoint, ClipboardTarget, CopyModeKey, GridSize, KeyAction, KeyCode, KeyEvent, MatchPreview,
-    Mods, MouseAction, MouseButton, MouseEvent, Scroll, SearchQuery, SearchStatus,
+    Mods, MouseAction, MouseButton, MouseEvent, ProgramState, Scroll, SearchQuery, SearchStatus,
 };
 use parking_lot::Mutex;
 
@@ -1745,9 +1745,6 @@ impl Workspace {
         {
             self.end_key_sequence();
         }
-        if !focused && self.navigating(window) {
-            self.end_sidebar_navigation();
-        }
         let last = self.focus_count;
         let Some(w) = self.window_mut(window) else {
             return;
@@ -1759,11 +1756,17 @@ impl Workspace {
             self.focus_count = last + 1;
             self.mark_checkpoint_dirty();
         }
+        // After the window lost the focus: the end of the mode does not see the pane that the
+        // mode only showed.
+        if !focused && self.navigating(window) {
+            self.end_sidebar_navigation();
+        }
         if let Some(pane) = self.focused_pane(window) {
             self.with_session(pane, |s| s.focus(focused));
             if focused {
                 self.withdraw_notifications(pane);
                 self.record_window_focus(pane);
+                self.see_result(pane);
             }
         }
     }
@@ -3527,6 +3530,12 @@ impl Workspace {
         let mut regroup = HashSet::new();
         let mut cwd_changed = false;
         let mut command_activity = false;
+        let in_view = if self.focus_history_paused() {
+            Vec::new()
+        } else {
+            self.keyboard_focus(&self.windows())
+        };
+        let mut seen = Vec::new();
         for (&pane, state) in &mut self.panes {
             for event in state.session.poll_events() {
                 if let Event::SearchUpdated(status) = event {
@@ -3539,6 +3548,16 @@ impl Workspace {
                     continue;
                 }
                 match &event {
+                    // A result that comes in a pane in view is seen at once (`see_result`
+                    // below). This status goes: the status without the `done` record comes
+                    // at the next poll.
+                    Event::StatusChanged(status)
+                        if in_view.contains(&pane)
+                            && status.records.iter().any(|r| r.state == ProgramState::Done) =>
+                    {
+                        seen.push(pane);
+                        continue;
+                    }
                     Event::StatusChanged(status) => {
                         let group = status.group();
                         if std::mem::replace(&mut state.attention, group) != group
@@ -3573,6 +3592,9 @@ impl Workspace {
                 }
                 self.events.push(WorkspaceEvent::Pane { pane, event });
             }
+        }
+        for pane in seen {
+            self.see_result(pane);
         }
         if cwd_changed || (command_activity && self.config.restore.commands) {
             self.checkpoint_dirty = true;
@@ -3777,6 +3799,7 @@ impl Workspace {
             self.select_tmux_pane(*pane);
             self.withdraw_notifications(*pane);
             self.record_focus(*pane);
+            self.see_result(*pane);
         }
     }
 
