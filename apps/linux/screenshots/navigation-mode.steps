@@ -37,6 +37,22 @@ type PS1='$ '; cd ~/gamma; clear\n
 do select_space:1
 sidebar three [1 alpha]|2 beta (dialog-question-symbolic)|3 gamma
 agents codex beta · 1 beta / codex (dialog-question-symbolic)
+# The keyboard focus is on the main menu button (a click opens its menu, Escape closes it).
+# The mode gives the keyboard to the terminal, so each key of the mode comes with its
+# release, and each new press of j wraps.
+exec printf '%s\n' 'W=$(xdotool search --onlyvisible --class kukka | sort -n | head -1); eval "$(xdotool getwindowgeometry --shell $W)"; xdotool mousemove $((X+$1)) $((Y+$2))' > /tmp/to.sh
+exec sh /tmp/to.sh 808 19; sleep 0.3; xdotool click 1; sleep 1
+exec xdotool key Escape; sleep 0.7
+focus button-focus other
+exec xdotool key ctrl+shift+g
+navigation button-start space 1: Navigate the sidebar: Space 1, alpha. Enter goes there, Escape goes back
+focus button-terminal pane
+exec xdotool key j j j
+navigation button-wrap space 1: Space 1, alpha
+exec xdotool key j j
+navigation button-taps space 3: Space 3, gamma
+exec xdotool key Escape
+navigation button-escape none
 # Down and j move the frame; the window shows space 1 until Enter.
 exec xdotool key ctrl+shift+g
 exec xdotool key Down
@@ -104,8 +120,19 @@ sidebar follow-shows-2 1 alpha|[2 beta (dialog-question-symbolic)]|3 gamma
 exec xdotool keydown j; sleep 1.5; xdotool keyup j
 navigation follow-held space 3: Space 3, gamma
 sidebar follow-held-shows 1 alpha|2 beta (dialog-question-symbolic)|[3 gamma]
+# The release of the held j came through the view of another space: a new press wraps.
+exec xdotool key j
+navigation follow-wrap space 1: Space 1, alpha
+exec xdotool key j j j j
+navigation follow-taps space 2: Space 2, beta, Needs you
+# A held Tab goes to the agents list and stays there: the first repeat in the view of the
+# agent pane comes as a press.
+exec xdotool keydown Tab; sleep 1.5; xdotool keyup Tab
+navigation follow-held-tab agent 1: codex, Needs you, beta · 1 beta
+exec xdotool key Tab
+navigation follow-tab-back space 2: Space 2, beta, Needs you
 exec xdotool key k
-sidebar follow-held-k 1 alpha|[2 beta (dialog-question-symbolic)]|3 gamma
+sidebar follow-held-k [1 alpha]|2 beta (dialog-question-symbolic)|3 gamma
 # Escape goes back to the space where the mode started.
 exec xdotool key Escape
 navigation follow-escape none

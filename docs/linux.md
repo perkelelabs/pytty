@@ -856,7 +856,10 @@ With no agent pane it shows "No agents".
 Navigation mode (`navigate_sidebar`, ADR 0032) is in the core: `Workspace::key` gives it
 each key, and the core keeps the selection (`docs/core-api.md`, "Navigation mode"). The
 keyboard focus stays in the terminal, so the terminal sends each key press to the core
-before the input method (`key_is_bound` is true while the mode is on).
+before the input method (`key_is_bound` is true while the mode is on). At each
+`SidebarNavigation` event while the mode is on, the window calls `focus_terminal`. A button
+of the top row can have the keyboard when the mode starts, and the key controller of the
+window sends no releases; the mode needs the releases to wrap at the ends of a list.
 
 - **Drawing**: at each refresh (the end of each pump, after the event
   `SidebarNavigation`) the sidebar reads `Workspace::sidebar_navigation` and gives the
@@ -2438,8 +2441,10 @@ COMPOSITOR=x11 scripts/linux.sh screenshot agents-sidebar  # the agents list: ro
 COMPOSITOR=x11 scripts/linux.sh screenshot navigation-mode  # navigation mode with real
                                              # keys: the sidebar of one space, the frame of the
                                              # selection and the text of the screen reader,
-                                             # Down, j, k, the wrap at the ends and a held key
-                                             # that stops there, Tab, Enter, a digit, Escape,
+                                             # Down, j, k, the wrap at the ends (also when a
+                                             # button had the keyboard) and a held key that
+                                             # stops there, Tab and a held Tab, Enter, a
+                                             # digit, Escape,
                                              # the setting in the settings window and the
                                              # window that follows the selection, a click on a
                                              # row;

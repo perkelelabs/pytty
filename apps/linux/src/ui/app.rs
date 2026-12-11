@@ -770,8 +770,17 @@ impl KukkaApplication {
                     win.show_key_sequence(first.as_deref());
                 }
             }
-            // The end of the pump draws the selection (`refresh_sidebar`).
-            WorkspaceEvent::SidebarNavigation(_) => {}
+            // The end of the pump draws the selection (`refresh_sidebar`). While the mode is
+            // on, the terminal has the keyboard (a button of the top row can have it before):
+            // the window-level key controller sends no releases, and the mode needs them to
+            // tell a new press from a held key.
+            WorkspaceEvent::SidebarNavigation(window) => {
+                if let Some(win) = self.window(window)
+                    && with_ws(|ws| ws.sidebar_navigation(window).is_some())
+                {
+                    win.focus_terminal();
+                }
+            }
             WorkspaceEvent::ShowFind { pane } => {
                 if let Some(win) = self.window_of(pane) {
                     win.show_find(pane);

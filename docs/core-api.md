@@ -787,7 +787,10 @@ The keyboard selects a row of the sidebar of a window: a space of the spaces lis
 pane of the agents list (ADR 0032). The action `navigate_sidebar` starts the mode. The mode
 is in the core, as [copy mode](#copy-mode) is: the core keeps the selection, and `key` gives
 the keys of the mode to the mode, after a key sequence that waits and before the shortcuts
-and the program. The keyboard focus stays in the terminal; the sidebar of the frontend never gets it.
+and the program. The keyboard focus stays in the terminal; the sidebar of the frontend never
+gets it. When another control has the keyboard as the mode starts (a button), the frontend
+gives the keyboard to the terminal of the focused pane: the mode needs the release of each
+key to tell a new press from a held key.
 
 ```rust
 ws.sidebar_navigation(window) -> Option<SidebarNavigation { item, row }>
