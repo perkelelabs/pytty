@@ -964,10 +964,11 @@ row), `key:<class>` the app is active and its key window is of that class (a key
 run); a script that
 starts with `until:` starts at once instead of after 1 s), `snapshot:<png>`
 (the app captures its own window and its sheet with ScreenCaptureKit, which gives a process its own
-windows without the Screen Recording permission, macOS 14.4 or later; the next step waits
+windows without the Screen Recording permission, macOS 14.4 or later; in full screen the whole
+screen with AppKit's bar of the title and the tabs, a window of its own; the next step waits
 for the file; in a busy VM the capture can show a frame older than the pane's last), `layout:<txt>` (core windows and
 tabs next to the native tab order, where a pinned pane's view is, and for each pane on
-screen its frame, title bar, pin button, terminal frame, grid and title; the spaces with their tab ids, the space on screen and the sidebar: shown, saved and shown width, the tab that hosts it), `screens:start` / `screens:<txt>` (record the text of every frame each pane presents from then on, then stop and write it: per frame `pane <n> frame <ns>` and a `|<row>` line per row; `checks.sh` requires every frame of a synchronized repaint to be complete), `frames:<txt>` (per pane the view's size and the size of the last frame presented, in device pixels; `checks.sh` closes panes under output and requires them equal, no skipped frame and no blocked main thread), `notifications:<txt>` (what would have been posted, removed (`withdraw <identifier>`) or
+screen its frame, title bar, pin button, terminal frame, grid, the address of its view and title; the spaces with their tab ids, the space on screen and the sidebar: shown, saved and shown width, the tab that hosts it), `screens:start` / `screens:<txt>` (record the text of every frame each pane presents from then on, then stop and write it: per frame `pane <n> frame <ns>` and a `|<row>` line per row; `checks.sh` requires every frame of a synchronized repaint to be complete), `frames:<txt>` (per pane the view's size and the size of the last frame presented, in device pixels; `checks.sh` closes panes under output and requires them equal, no skipped frame and no blocked main thread), `notifications:<txt>` (what would have been posted, removed (`withdraw <identifier>`) or
 opened; smoke runs never post, nor open a URL or file in its default app; the removals also go to stderr as `kukka smoke: withdraw ...`), `reveal:<n>` / `reveal:hotkey` (a click on a notification of pane n, or of the hotkey window's pane), `hotkey:hide` (slide the hotkey panel out), `ax:<txt>` (the
 focused pane's accessibility attributes), `searches:<txt>` (every pane with a search and its
 match count),
@@ -992,7 +993,7 @@ repeat or the release, each to the window that is key then: a held key),
 `inputsource:<id>` (enable and select an input source of the system, such as
 `com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese`; `inputsource:` selects the one from
 before again; only in a keyboard run), `focus:<txt>` (`active true|false`,
-`key <class of the key window>`, `responder pane <id> | <class>`), `key:<chord>` (a shortcut such as
+`key <class of the key window>`, `responder pane <id> | <class>`, then `window <id> selected <tab> order <n>` for each window: its selected native tab and its place front to back), `key:<chord>` (a shortcut such as
 `cmd+shift+i` or `cmd+2` pressed and released: modifiers `cmd`, `shift`, `alt`, `ctrl` and
 a letter or digit; each event is dispatched as `NSApplication.sendEvent` dispatches a key
 equivalent: the focused pane's window (`performKeyEquivalent`), then the main menu's own
@@ -1011,7 +1012,7 @@ broadcast chooser a held shortcut asked for, in the format of `menu:`; empty whe
 `launch:<path>`, `newpane:<action>:<path>`, `switch:<action>:<path>`,
 `scroll:<points>:<n>:<path>` (timings, docs/performance.md), `settings:<section>` (snapshots then capture the
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
-banner state: text, the banner in each terminal window and in the hotkey panel, the labels of its two buttons), `bannerfix` / `bannermore` (press them), `alert:<txt>` / `alertpress:<title>` (the sheet that asks before a fix: read it, press a button), `alertfield:<text>` (type into the text field of the sheet, as Rename Space has), `sidebar:<txt>` (the rows of the sidebar of the focused window, then the rows of its agents list, or `agents none`), `sidebarclick:<n>`, `agentclick:<n>` (the same on row n of the agents list), `sidebarmenu:<n>:<txt>` / `sidebarpick:<n>:<title>` (the menu of row n, as a right click gets it: read it, choose an item), `sidebardrag:<from>:<to>` (drag a row onto another; the click and the drag are mouse events to the window, which hit-tests them), `sidebarwidth:<pt>` (drag the grip there), `problems:<txt>` / `problemfix:<n>` (the rows of the Problems page, and the fix button of a row), `settingssearch:<query>` (type into the search field of the Settings sidebar; empty clears it), `settingsrows:<txt>` (the rows the sidebar shows: `page <id> | <title>`, or for a result `option <key> | <title> | <section>`), `settingsrow:<n>` (click row n of the sidebar; on the selected row it leads there again), `settingskey:<escape|up>` (press the key in the list of the sidebar), `window:<title>` (snapshots capture that window), `menu:<txt>` (the main menu and the focused pane's context menu, with enabled and checked states), `target:hotkey` / `target:default` (aim `type:`, `enter` and `ax:` at the hotkey panel, or back), `windowinfo:<file>` (frames, full screen state and the visible frame of the screen of each window), `texts:<file>` (the title and the text fields of each visible window, such as the About panel), `setframe:x,y,w,h` (set the frame of the focused window, in points, and post a move notification), `fullscreen` (toggle full screen of the focused window), `openprofile:<new_tab|new_window>:<name>` (the profile item of the Shell menu for the focused pane), `menuitem:<Menu>><Item>` (click that menu item by its titles, for example `menuitem:Shell>New Tab with Profile>work`), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
+banner state: text, the banner in each terminal window and in the hotkey panel, the labels of its two buttons), `bannerfix` / `bannermore` (press them), `alert:<txt>` / `alertpress:<title>` (the sheet that asks before a fix: read it, press a button), `alertfield:<text>` (type into the text field of the sheet, as Rename Space has), `sidebar:<txt>` (the rows of the sidebar of the focused window, then the rows of its agents list, or `agents none`), `sidebarclick:<n>`, `agentclick:<n>` (the same on row n of the agents list), `sidebarmenu:<n>:<txt>` / `sidebarpick:<n>:<title>` (the menu of row n, as a right click gets it: read it, choose an item), `sidebardrag:<from>:<to>` (drag a row onto another; the click and the drag are mouse events to the window, which hit-tests them), `sidebarwidth:<pt>` (drag the grip there), `problems:<txt>` / `problemfix:<n>` (the rows of the Problems page, and the fix button of a row), `settingssearch:<query>` (type into the search field of the Settings sidebar; empty clears it), `settingsrows:<txt>` (the rows the sidebar shows: `page <id> | <title>`, or for a result `option <key> | <title> | <section>`), `settingsrow:<n>` (click row n of the sidebar; on the selected row it leads there again), `settingskey:<escape|up>` (press the key in the list of the sidebar), `window:<title>` (snapshots capture that window), `menu:<txt>` (the main menu and the focused pane's context menu, with enabled and checked states), `target:hotkey` / `target:default` (aim `type:`, `enter` and `ax:` at the hotkey panel, or back), `windowinfo:<file>` (frames, full screen state, whether it is on the macOS Space on screen and the visible frame of the screen of each window, and the frame of the indicator of a key sequence that waits with the content area of its window, on the screen), `texts:<file>` (the title and the text fields of each visible window, such as the About panel), `setframe:x,y,w,h` (set the frame of the focused window, in points, and post a move notification), `fullscreen` (toggle full screen of the focused window), `openprofile:<new_tab|new_window>:<name>` (the profile item of the Shell menu for the focused pane), `menuitem:<Menu>><Item>` (click that menu item by its titles, for example `menuitem:Shell>New Tab with Profile>work`), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
 (into `KUKKA_CONFIG`), `options:<txt>` (what the Settings window shows: its tabs, the hotkey
 problem, the installed editors, the option that a page last led to with the number of leads
 (`revealed:`), and the value, choices and note of each option of the selected tab;
@@ -1148,6 +1149,35 @@ to Space "Not for a tmux tab"; Close Space detaches the client, and tmux keeps i
 It needs tmux in the VM, which the base image does not have: install it once over ssh
 (`brew install tmux` as admin, at the address of `tart ip kukka-vm`).
 
+Two more keyboard runs of group `main` check spaces with what a smoke run cannot do.
+`spaces-tab-drag` drags a native tab with the mouse (`ui-ax drag`) from a window with two
+spaces, where the tab is the only one of the space on screen (Show Tab Bar; the check removes
+the default that AppKit keeps for it), to the tab bar of a window with two spaces: the tab
+goes into the space on screen there, the space it left closes, its window shows the other
+space (two tabs, the second one active and selected) behind the other window, which keeps the
+keyboard (`focus:`), and the pane keeps its view (the same address in `layout:`), its text and its program. `spaces-fullscreen`
+takes a window with two spaces and two tabs to native full screen (`fullscreen`): the window
+fills the screen below the tab bar, the sidebar keeps its width, a full-screen program ends
+at the size of full screen, gets one resize per toggle of the sidebar and ends at its first
+size out of it (a toggle of full screen gives it two resizes each way: AppKit takes the title
+bar and the tab bar away before the frame grows, and brings them back before it shrinks),
+and the indicator of a waiting key sequence shows
+8 pt from the top right of the content, below the tab bar (`windowinfo:`). AppKit's bar of
+the title and the tabs in full screen is a window whose frame covers the top 72 pt; its
+title part is clear while the pointer is not at the top edge, so frames do not tell what it
+covers: a `snapshot:` in full screen shows it.
+
+The check `older-build` runs only with `KUKKA_OLDER_APP`, the path of a Kukka.app of
+another build, which `vm.sh` copies to the same path in the guest: the current build leaves
+two spaces with a program in each (`quit:keep`), then that build starts with the same state
+directory, and must show all tabs in one list with the same programs, which still read. For
+a build from before the space UI (main at 6707380, before the app set
+`kukka_app_set_shows_spaces`): `git worktree add --detach <dir> 6707380`, then
+`apps/macos/scripts/bundle.sh` there, and
+`KUKKA_OLDER_APP=<dir>/target/macos/app/debug/Kukka.app apps/macos/scripts/vm.sh checks older-build`.
+The pty daemon of the first build serves the second one: their protocol has the same major
+version (`ptyd-v<major>.sock`).
+
 `scripts/checks-agents.sh` (group `agents`) checks the agents list (issue 51, part 5) with a
 link named `claude` to `sleep` (ADR 0034) and programs that report with OSC 7501 and
 OSC 21337: "No agents", a row that goes when its
@@ -1215,9 +1245,12 @@ accessibility identifier `kukka-settings`); AXPress and AXConfirm do not take th
 element of another window that has one, as VoiceOver names it, `axpress <window title>
 <name>` presses it as VoiceOver's VO-Space does, and `click <window title> <name> [2]`
 clicks (or double-clicks) its middle through the window server, for keyboard runs
-(`insert-path-keyboard`); `keys <chord>...` presses keys through the window server, so that an
+(`insert-path-keyboard`); `drag <window title> <name> <window title> <name>` drags with the
+mouse through the window server from the middle of the first element (not a window) to the
+middle of the second, down out of the first one's bar first (a native tab into another
+window's tab bar, `spaces-tab-drag`); `keys <chord>...` presses keys through the window server, so that an
 input method gets them as from a keyboard (it does not get the app's own events of `appkey:`;
-`key-sequences-input-method`); `click` and `keys` refuse to run outside a virtual machine. It fetches a page's tree in
+`key-sequences-input-method`); `click`, `drag` and `keys` refuse to run outside a virtual machine. It fetches a page's tree in
 one pass (each element's attributes in one request, a page in about 0.2 s, where System Events
 took 2 to 9 s), waits (10 s at most) for the Settings window and for its tree to hold still,
 and returns from an action once the window shows its effect: the tree changed and held still
@@ -1228,7 +1261,7 @@ are indexes, so a control added to or removed from a Settings page moves the ind
 controls after it: correct the `ui` calls of `checks-round2.sh`, `checks-problems.sh`,
 `checks-editors.sh` and `checks-links.sh` for that page in the same change. The app waits for
 the driver with `mark:` and `waitfile:`. Not scriptable without focus or a display: a window
-in full screen (the transition activates the app), the slide of the hotkey panel (the VM
+in full screen outside a keyboard run (the transition activates the app), the slide of the hotkey panel (the VM
 does not animate it), a move or resize by the user (the delegate calls are only
 simulated with `setframe:`), and a click on a row of the command palette or the activity
 list: the panel of a smoke run is not key, so a click sent to it (`NSWindow.sendEvent`, or

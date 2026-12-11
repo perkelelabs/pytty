@@ -18,6 +18,11 @@
 //                                  window server, in the middle of the first element with that
 //                                  label in that window (a keyboard run: smoke runs' windows
 //                                  ignore the mouse); only in a virtual machine
+//   ui-ax drag <window title> <label> <window title> <label>   a drag of the mouse through the
+//                                  window server from the middle of the first element to the
+//                                  middle of the second (a native tab to another window's tab
+//                                  bar; a window is never the element), out of the first
+//                                  one's bar first; only in a virtual machine
 //   ui-ax axpress <window title> <label>   AXPress of that element (as VoiceOver's VO-Space)
 //   ui-ax keys <chord>...          each key pressed and released through the window server
 //                                  (k, return, ctrl+f, shift+n): an input method gets them as
@@ -207,7 +212,7 @@ func pages() -> String {
 
 let argv = CommandLine.arguments.dropFirst().map { $0 }
 guard let verb = argv.first else {
-    fail("usage: ui-ax dump | pages | press|toggle|items <index> | type|set|pick <index> <text> | labels <window> | click <window> <label> [2] | axpress <window> <label> | keys <chord>...")
+    fail("usage: ui-ax dump | pages | press|toggle|items <index> | type|set|pick <index> <text> | labels <window> | click <window> <label> [2] | drag <window> <label> <window> <label> | axpress <window> <label> | keys <chord>...")
 }
 /// Events of the mouse or the keyboard of the machine: only in a VM.
 func requireVM(_ what: String) {
@@ -269,6 +274,39 @@ if verb == "click", argv.count >= 3 {
             pause(0.03)
         }
     }
+    print("ok")
+    exit(0)
+}
+if verb == "drag", argv.count == 5 {
+    requireVM("drag moves the mouse")
+    func middle(_ title: String, _ label: String) -> CGPoint {
+        guard let element = labels(ofWindow: title).first(where: {
+            $0.line.hasSuffix(" | \(label)") && !$0.line.hasPrefix("AXWindow ")
+        })?.element, let box = frame(element) else { fail("no element \(label) in \(title)") }
+        return CGPoint(x: box.midX, y: box.midY)
+    }
+    let from = middle(argv[1], argv[2]), to = middle(argv[3], argv[4])
+    func post(_ type: CGEventType, _ at: CGPoint) {
+        CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
+    }
+    post(.mouseMoved, from)
+    pause(0.1)
+    post(.leftMouseDown, from)
+    pause(0.3)
+    // Down out of the tab bar, across and up into the other one: a tab that stays in its bar
+    // is only moved along it. Small steps, as a hand moves.
+    var at = from
+    for corner in [CGPoint(x: from.x, y: from.y + 80), CGPoint(x: to.x, y: to.y + 80), to] {
+        let start = at
+        for step in 1...20 {
+            let f = CGFloat(step) / 20
+            at = CGPoint(x: start.x + (corner.x - start.x) * f, y: start.y + (corner.y - start.y) * f)
+            post(.leftMouseDragged, at)
+            pause(0.02)
+        }
+    }
+    pause(0.8) // the other bar makes room for the tab
+    post(.leftMouseUp, to)
     print("ok")
     exit(0)
 }

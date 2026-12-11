@@ -2616,6 +2616,281 @@ STEPS
   echo "checks: spaces and native gestures ok"
 }
 
+# A drag of a native tab with the mouse (through the window server: a keyboard run) to the tab
+# bar of another window with two spaces: the tab goes into the space on screen there. The
+# space it leaves, whose only tab it was, closes, and its window shows its other space, of two
+# tabs with the second one active, behind the other window. The pane keeps its view (the same
+# object), its text and the keyboard, and its program reads.
+# The tab bar of a window with one tab shows with Show Tab Bar, which AppKit keeps in the
+# defaults of the app: removed again after the run.
+check main spaces-tab-drag
+check_spaces_tab_drag() {
+  keyboard_vm spaces-tab-drag || return 0
+  : > "$KUKKA_CONFIG"
+  rm -rf "$tmp/tab-drag-state" "$tmp"/td*
+  tab_bar_defaults() {
+    defaults read dev.kukka.Kukka 2> /dev/null | sed -n 's/^ *"\{0,1\}\(NSWindowTabbingShoudShowTabBarKey[^"=]*\)"\{0,1\} = .*/\1/p' \
+      | while IFS= read -r key; do defaults delete dev.kukka.Kukka "$key"; done
+  }
+  tab_bar_defaults
+  (
+    until [[ -e $tmp/td-ready ]]; do sleep 0.1; done
+    title() { sed -n "s/.* TerminalWindow visible true controller TabWindowController title \"\(.*$1.*\)\"$/\1/p" "$tmp/td-windows.txt" | head -1; }
+    local a b
+    a=$(title drag-a) b=$(title drag-b)
+    { "$ui_tool" labels "$a"; "$ui_tool" labels "$b"; } > "$tmp/td-labels.txt" 2>&1
+    "$ui_tool" drag "$a" "$a" "$b" "$b" > "$tmp/td-driver.txt" 2>&1
+    touch "$tmp/td-done"
+  ) &
+  local driver=$! status=0
+  # The waits after the drop and the typed line: AppKit's animation of the drop, and cat's
+  # copy of the line, which is the same text as the terminal's echo.
+  KUKKA_SMOKE_KEYBOARD=1 KUKKA_STATE_DIR=$tmp/tab-drag-state "$here/smoke.sh" - <<STEPS || status=$?
+until:prompt
+until:key:TerminalWindow
+setframe:40,300,640,420
+apptype:printf '\033]0;drag-a\007'; echo drag-\$((6*7)); cat
+appkey:enter
+until:text:drag-42
+core:new_space
+wait:0.5
+until:prompt
+core:new_tab
+until:tabs:2
+until:prompt
+core:select_space:1
+wait:0.5
+action:toggleTabBar:
+core:new_window
+until:windows:2
+until:prompt
+setframe:720,300,640,420
+core:new_space
+wait:0.5
+until:prompt
+core:new_tab
+until:tabs:2
+until:prompt
+apptype:printf '\033]0;drag-b\007'; cat
+appkey:enter
+wait:0.5
+layout:$tmp/td.txt
+mem:$tmp/td-mem.txt before
+windows:$tmp/td-windows.txt
+mark:$tmp/td-ready
+waitfile:$tmp/td-done
+wait:1.5
+layout:$tmp/td.txt
+mem:$tmp/td-mem.txt after
+focus:$tmp/td-focus.txt
+apptype:typed-after
+appkey:enter
+wait:0.5
+ax:$tmp/td-ax.txt
+notifications:$tmp/td-log.txt
+quit
+STEPS
+  kill "$driver" 2> /dev/null || true
+  tab_bar_defaults
+  ((status == 0)) || fail "tab drag: the run failed ($status; driver: $(cat "$tmp/td-driver.txt" 2> /dev/null))"
+  td() { block "$tmp/td.txt" "$1"; }
+  view() { td "$1" | sed -n 's/^  pane1 .* view \(0x[0-9a-f]*\) .*/\1/p'; }
+  td 1 | grep -q '^window 1: core tabs \[1\] ' && td 1 | grep -q '^  spaces [0-9]*:"[^"]*":\[1\] [0-9]*:"[^"]*":\[2, 3\] shown ' \
+    && td 1 | grep -q '^window 2: core tabs \[5, 6\] ' \
+    || fail "tab drag: two windows with two spaces: $(td 1)"
+  td 2 | grep -q '^window 2: core tabs \[\([156]\), \([156]\), \([156]\)\] .* native \[\1, \2, \3\] focus pane1 responder pane1' \
+    && td 2 | grep -q '^  spaces [0-9]*:"[^"]*":\[4\] [0-9]*:"[^"]*":\[[156], [156], [156]\] shown ' \
+    || fail "tab drag: the tab is not in the space on screen of the other window: $(td 2) (driver: $(cat "$tmp/td-driver.txt"); labels: $(cat "$tmp/td-labels.txt"))"
+  td 2 | grep -q '^window 1: core tabs \[2, 3\] .* active 1 native \[2, 3\] focus pane3 responder pane3' \
+    && td 2 | grep -q '^  spaces [0-9]*:"[^"]*":\[2, 3\] shown [0-9]* sidebar false' \
+    || fail "tab drag: the space that lost its only tab did not close, or its window has no tab window: $(td 2)"
+  [[ -n $(view 1) && $(view 1) == "$(view 2)" ]] || fail "tab drag: pane1 got another view: $(view 1) $(view 2)"
+  [[ $(sed -n 's/^before .* views \([0-9]*\).*/\1/p' "$tmp/td-mem.txt") == $(sed -n 's/^after .* views \([0-9]*\).*/\1/p' "$tmp/td-mem.txt") ]] \
+    || fail "tab drag: the views changed: $(cat "$tmp/td-mem.txt")"
+  # The keyboard stays with the tab where it was dropped, not with the window it left, whose
+  # active tab is selected behind it.
+  grep -qx 'key TerminalWindow' "$tmp/td-focus.txt" && grep -qx 'responder pane pane1' "$tmp/td-focus.txt" \
+    && sed -n 's/^window \([12]\) selected \([0-9]*\) order \([0-9]*\)$/\1 \2 \3/p' "$tmp/td-focus.txt" \
+      | awk '$1 == 1 { sel = $2; back = $3 } $1 == 2 { sel2 = $2; front = $3 } END { exit !(sel == 3 && sel2 == 1 && back > front) }' \
+    || fail "tab drag: the dropped tab does not have the keyboard: $(cat "$tmp/td-focus.txt") (log: $(cat "$tmp/td-log.txt"))"
+  local screen
+  screen=$(sed -n '/^value:/,$p' "$tmp/td-ax.txt")
+  grep -q '^drag-42' <<< "$screen" && [[ $(grep -c '^typed-after' <<< "$screen") == 2 ]] \
+    || fail "tab drag: the pane lost its text, or cat did not read: $(tr '\n' ' ' <<< "$screen")"
+  echo "checks: a tab dragged to a window with two spaces ok"
+}
+
+# A full-screen program that prints its size at each SIGWINCH (stty size), in $tmp/winch.pl.
+winch_script() {
+  cat > "$tmp/winch.pl" << 'PERL'
+$| = 1;
+print "\e[?1049h\e[H";
+$SIG{WINCH} = sub { print "WINCH ", `stty size` };
+print "SIZE ", `stty size`;
+sleep 1 while 1;
+PERL
+}
+# The sizes that winch.pl printed in an ax: dump, as "SIZE r c,WINCH r c,...".
+winch_sizes() { sed -En 's/^(SIZE|WINCH) ([0-9]+ [0-9]+) *$/\1 \2/p' "$1" | tr '\n' ','; }
+# "rows cols" of the grid of pane $3 in layout block $2 of file $1.
+grid_size() { block "$1" "$2" | awk -v p="$3" '$1 == p { for (i = 1; i < NF; i++) if ($i == "grid") { split($(i + 1), g, "x"); print g[2], g[1] } }'; }
+
+# Native full screen with two spaces and two tabs (a keyboard run: the transition activates
+# the app): the window fills the screen below its tab bar and the sidebar keeps its width; a
+# full-screen program ends at the size of full screen, gets one resize for each toggle of the
+# sidebar there and ends at its first size out of it; the indicator of a key sequence that waits shows at the top right of the
+# content, 8 pt in, so below the tab bar. (AppKit's bar of the title and the tabs is a window
+# of its own whose frame covers the top 72 pt, the title part clear while the pointer is not
+# at the top: `snapshot:` composites it.)
+check main spaces-fullscreen
+check_spaces_fullscreen() {
+  keyboard_vm spaces-fullscreen || return 0
+  : > "$KUKKA_CONFIG"
+  rm -rf "$tmp/fullscreen-state" "$tmp"/fs*
+  winch_script
+  # wait: the full screen animation, with nothing that marks its end.
+  KUKKA_SMOKE_KEYBOARD=1 KUKKA_STATE_DIR=$tmp/fullscreen-state "$here/smoke.sh" - <<STEPS
+until:prompt
+until:key:TerminalWindow
+core:new_space
+wait:0.5
+until:prompt
+core:new_tab
+until:tabs:2
+until:prompt
+apptype:perl $tmp/winch.pl
+appkey:enter
+until:text:SIZE
+layout:$tmp/fs.txt
+fullscreen
+wait:3
+layout:$tmp/fs.txt
+appkey:ctrl+f
+windowinfo:$tmp/fs-info.txt
+texts:$tmp/fs-texts.txt
+appkey:escape
+core:toggle_sidebar
+wait:0.5
+layout:$tmp/fs.txt
+core:toggle_sidebar
+wait:0.5
+layout:$tmp/fs.txt
+fullscreen
+wait:3
+layout:$tmp/fs.txt
+windowinfo:$tmp/fs-info-after.txt
+ax:$tmp/fs-ax.txt
+quit
+STEPS
+  # "TerminalWindow frame (0.0, 0.0, 1504.0, 912.0) fullscreen true ... screen (0.0, 0.0, 1504.0, 940.0)":
+  # the whole width, up to the tab bar.
+  sed -n 's/^TerminalWindow frame (\(.*\)) fullscreen true .* screen (\(.*\))$/\1, \2/p' "$tmp/fs-info.txt" | tr -d , \
+    | awk 'NF == 8 && $1 == $5 && $2 == $6 && $3 == $7 && $4 < $8 && $4 > $8 - 60 { ok = 1 } END { exit !ok }' \
+    || fail "full screen: the window does not fill the screen: $(cat "$tmp/fs-info.txt")"
+  grep -q '^TerminalWindow .* fullscreen false ' "$tmp/fs-info-after.txt" || fail "full screen: did not end: $(cat "$tmp/fs-info-after.txt")"
+  block "$tmp/fs.txt" 2 | grep -q ' sidebar true/200 width 200 ' && block "$tmp/fs.txt" 2 | grep -q '^  pane3 frame 201,0 ' \
+    && block "$tmp/fs.txt" 3 | grep -q ' sidebar false/200 width 0 ' \
+    || fail "full screen: the sidebar: $(block "$tmp/fs.txt" 2) $(block "$tmp/fs.txt" 3)"
+  grep -qx 'text "⌃F …"' "$tmp/fs-texts.txt" || fail "full screen: no indicator: $(cat "$tmp/fs-texts.txt")"
+  # "  sequence (x, y, w, h) hidden false content (x, y, w, h)" on the screen: 8 pt from the
+  # top and the right.
+  sed -n 's/^  sequence (\(.*\)) hidden false content (\(.*\))$/\1, \2/p' "$tmp/fs-info.txt" | tr -d , \
+    | awk 'NF == 8 && $1 + $3 == $5 + $7 - 8 && $2 + $4 == $6 + $8 - 8 && $1 > $5 + $7 / 2 { ok = 1 } END { exit !ok }' \
+    || fail "full screen: the indicator is not at the top right: $(cat "$tmp/fs-info.txt")"
+  local g=() i sizes
+  for i in 1 2 3 4 5; do g+=("$(grid_size "$tmp/fs.txt" "$i" pane3)"); done
+  sizes=$(winch_sizes "$tmp/fs-ax.txt")
+  # Any number of resizes at a toggle of full screen: AppKit takes the title bar and the tab
+  # bar away before the window grows, and brings them back before it shrinks (two each way).
+  local want="^SIZE ${g[0]},(WINCH [0-9]+ [0-9]+,)*WINCH ${g[1]},WINCH ${g[2]},WINCH ${g[3]},(WINCH [0-9]+ [0-9]+,)*WINCH ${g[4]},\$"
+  [[ $sizes =~ $want && ${g[1]} == "${g[3]}" && ${g[0]} == "${g[4]}" && ${g[0]} != "${g[1]}" && ${g[1]} != "${g[2]}" ]] \
+    || fail "full screen: the program got '$sizes', the grids were '${g[*]}': $(sed -n '/^value:/,$p' "$tmp/fs-ax.txt" | tr '\n' ' ')"
+  echo "checks: full screen with the sidebar and the indicator ok"
+}
+
+# A build from before the space UI (main at 6707380, before the app set
+# kukka_app_set_shows_spaces) with a state directory of two spaces: all tabs open in one list,
+# and the programs that this build left running (`quit:keep`) are the same processes and still
+# read. Only with KUKKA_OLDER_APP, the path of that build's Kukka.app, which vm.sh brings to
+# the same path in the guest (docs/macos.md).
+check main older-build
+check_older_build() {
+  [[ -n ${KUKKA_OLDER_APP:-} ]] || { echo "checks: older-build skipped: no KUKKA_OLDER_APP"; return 0; }
+  local state=$tmp/older-state
+  rm -rf "$state" "$tmp"/ob*
+  : > "$KUKKA_CONFIG"
+  sleeps() { pgrep -f 'sleep 105[12]' | sort -n | tr '\n' ' '; }
+  # The daemon and the programs of this check, also of a run that failed before the end.
+  older_end() {
+    pkill -f 'kukka-ptyd --ptyd --socket .*/older-state/' || true
+    pkill -f 'sleep 105[12]' || true
+  }
+  local driver=
+  older_fail() {
+    if [[ -n $driver ]]; then kill "$driver" 2> /dev/null || true; fi
+    older_end
+    fail "older build: $1"
+  }
+  older_end
+  KUKKA_STATE_DIR=$state "$here/smoke.sh" - <<STEPS || older_fail "the run of this build failed"
+until:prompt
+type:clear; echo "one-\$((6*7))-\$\$"; sleep 1051
+enter
+until:text:one-42-
+core:new_space
+wait:0.5
+until:prompt
+type:clear; echo "two-\$((6*7))-\$\$"; sleep 1052
+enter
+until:text:two-42-
+ax:$tmp/ob-ax2.txt
+core:select_space:1
+wait:0.5
+ax:$tmp/ob-ax1.txt
+quit:keep
+STEPS
+  local before one two
+  before=$(sleeps)
+  one=$(sed -n 's/^one-42-\([0-9][0-9]*\).*/\1/p' "$tmp/ob-ax1.txt" | head -1)
+  two=$(sed -n 's/^two-42-\([0-9][0-9]*\).*/\1/p' "$tmp/ob-ax2.txt" | head -1)
+  [[ $before =~ ^[0-9]+\ [0-9]+\ $ && -n $one && -n $two ]] || older_fail "no two programs: '$before' '$one' '$two'"
+  [[ $(grep -c '^\[\[windows.spaces\]\]' "$state/kukka/session.toml") == 2 ]] \
+    || older_fail "the state has no two spaces: $(cat "$state/kukka/session.toml")"
+  (
+    until [[ -e $tmp/ob-ready ]]; do sleep 0.1; done
+    sleeps > "$tmp/ob-sleeps.txt"
+    touch "$tmp/ob-done"
+  ) &
+  driver=$!
+  KUKKA_APP=$KUKKA_OLDER_APP KUKKA_STATE_DIR=$state "$here/smoke.sh" - <<STEPS || older_fail "the run of the older build failed"
+until:text:one-42-
+layout:$tmp/ob.txt
+mark:$tmp/ob-ready
+waitfile:$tmp/ob-done
+ctrl:c
+type:echo "again-\$\$"
+enter
+until:text:again-
+ax:$tmp/ob-again1.txt
+core:next_tab
+wait:0.5
+ctrl:c
+type:echo "again-\$\$"
+enter
+until:text:again-
+ax:$tmp/ob-again2.txt
+quit
+STEPS
+  wait
+  block "$tmp/ob.txt" 1 | grep -q '^window [0-9]*: core tabs \[[0-9]*, [0-9]*\] ' && [[ $(grep -c '^window ' "$tmp/ob.txt") == 1 ]] \
+    || older_fail "the tabs are not in one list: $(cat "$tmp/ob.txt")"
+  [[ $(cat "$tmp/ob-sleeps.txt") == "$before" ]] || older_fail "the programs changed: '$before' -> '$(cat "$tmp/ob-sleeps.txt")'"
+  grep -Eq "^again-$one *\$" "$tmp/ob-again1.txt" && grep -Eq "^again-$two *\$" "$tmp/ob-again2.txt" \
+    || older_fail "not the same shells $one and $two: $(sed -n '/^value:/,$p' "$tmp"/ob-again[12].txt | tr '\n' ' ')"
+  older_end
+  echo "checks: a build from before the space UI keeps the tabs and the programs ok"
+}
+
 # The checks of the settings round 2 (issue 8), the config problems: banner, fixes, the
 # Problems page (issue 10), the editors of triggers, link rules, shortcuts and environment
 # variables (issue 13), what opens a link, the key sequences, navigation mode and the agents

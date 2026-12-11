@@ -78,7 +78,8 @@ import ScreenCaptureKit
 ///                       that composes; only in a keyboard run); `inputsource:` selects the
 ///                       one from before the first such step again
 ///   focus:<path>        "active true|false", "key <class of the key window, none>",
-///                       "responder pane <pane> | <class> | none" (its first responder)
+///                       "responder pane <pane> | <class> | none" (its first responder),
+///                       "window <id> selected <tab> order <index front to back>" each
 ///   findregex:<pattern> the same as a regular expression
 ///   settings:<section> open the Settings window at a section; snapshots then capture it
 ///                       (settings:close closes it and snapshots go back to the terminal)
@@ -107,12 +108,17 @@ import ScreenCaptureKit
 ///                       run, after smoke.sh activated it). A script that
 ///                       starts with until:
 ///                       starts at once, not after the usual 1 s
-///   snapshot:<path>     PNG of the key window with its sheet (the app captures its own
-///                       windows, so no Screen Recording permission is needed)
+///   snapshot:<path>     PNG of the key window with its sheet, in full screen the whole
+///                       screen with AppKit's bar of the title and the tabs (the app captures
+///                       its own windows, so no Screen Recording permission is needed)
 ///   appearance:<dark|light>  the app's appearance (empty: the system's)
 ///   layout:<path>       append the core's windows and tabs (with native tab bar order), and
 ///                       each window's spaces (id, name, tab ids), the space on screen and
-///                       its sidebar (shown, saved width, shown width, the tab that hosts it)
+///                       its sidebar (shown, saved width, shown width, the tab that hosts it),
+///                       and each pane on screen (frames, title bar, grid, the address of
+///                       its view, title)
+///   windowinfo:<path>   each visible window's frame, full screen state, macOS Space and screen, and the
+///                       frame of the indicator of a key sequence that waits
 ///   sidebar:<path>      the rows of the sidebar of the focused window: number | title |
 ///                       state | current | selected (navigation mode; "selected out of view"
 ///                       while the row is not all in view) | accessible label; then each row of the
@@ -417,7 +423,8 @@ enum DebugAutomation {
             let pin = frame.pinButton.map { $0.isHidden ? "none" : $0.accessibilityValue() as? String ?? "?" } ?? "none"
             let grid = view.metrics.map { "\($0.cols)x\($0.rows)" } ?? "-"
             return "  \(pane) frame \(describeFrame(frame)) bar \(Int(frame.barDisplayHeight)) pin \(pin) "
-                + "terminal \(describeFrame(view)) grid \(grid) title \(frame.title.debugDescription)\n"
+                + "terminal \(describeFrame(view)) grid \(grid) view \(Unmanaged.passUnretained(view).toOpaque()) "
+                + "title \(frame.title.debugDescription)\n"
         }.joined()
     }
 
@@ -501,7 +508,15 @@ enum DebugAutomation {
             let key = NSApp.keyWindow
             let responder = (key?.firstResponder as? TerminalView).map { "pane \($0.pane)" }
                 ?? key?.firstResponder.map { "\(Swift.type(of: $0))" } ?? "none"
+            // Then for each window the selected native tab and its place in the stacking order.
+            let ordered = NSApp.orderedWindows
+            let selected = windows.groups.values.sorted { $0.id < $1.id }.compactMap { group -> String? in
+                guard let tab = group.tabWindows.first, let window = tab.tabGroup?.selectedWindow ?? Optional(tab) else { return nil }
+                return "window \(group.id) selected \(windows.tabID(of: window).map { "\($0)" } ?? "-")"
+                    + " order \(ordered.firstIndex(of: window).map { "\($0)" } ?? "-")\n"
+            }
             let out = "active \(NSApp.isActive)\nkey \(key.map { "\(Swift.type(of: $0))" } ?? "none")\nresponder \(responder)\n"
+                + selected.joined()
             try? out.write(toFile: arg, atomically: true, encoding: .utf8)
         case "enter":
             type("\n")
@@ -938,11 +953,19 @@ enum DebugAutomation {
             let context = focusedView.map { "Pane context menu\n" + describe($0.contextMenu(), depth: 1) } ?? ""
             try? (describe(NSApp.mainMenu, depth: 0) + context).write(toFile: arg, atomically: true, encoding: .utf8)
         case "windowinfo":
-            // Each visible window with its frame, its full screen state and the visible frame
-            // of its screen (AppKit coordinates, points).
+            // Each visible window with its frame, its full screen state, whether it is on the
+            // macOS Space on screen and the visible frame of its screen (AppKit coordinates,
+            // points); then the indicator of a key sequence
+            // that waits ("⌃F …") and the content area of the window, on the screen too.
             let out = NSApp.windows.filter(\.isVisible).map { w in
-                "\(Swift.type(of: w)) frame \(w.frame) fullscreen \(w.styleMask.contains(.fullScreen))"
-                    + " visible \(w.screen?.visibleFrame ?? .zero) screen \(w.screen?.frame ?? .zero)\n"
+                let sequences = (w.contentView?.subviews ?? []).filter {
+                    ($0.subviews.first as? NSTextField)?.stringValue.hasSuffix("\u{2026}") == true
+                }.map { box in
+                    "  sequence \(w.convertToScreen(box.convert(box.bounds, to: nil))) hidden \(box.isHiddenOrHasHiddenAncestor)"
+                        + " content \(w.convertToScreen(w.contentLayoutRect))\n"
+                }
+                return "\(Swift.type(of: w)) frame \(w.frame) fullscreen \(w.styleMask.contains(.fullScreen))"
+                    + " space \(w.isOnActiveSpace) visible \(w.screen?.visibleFrame ?? .zero) screen \(w.screen?.frame ?? .zero)\n" + sequences.joined()
             }.joined()
             try? out.write(toFile: arg, atomically: true, encoding: .utf8)
         case "setframe":
@@ -1596,10 +1619,13 @@ enum DebugAutomation {
             return done()
         }
         let id = CGWindowID(window.windowNumber)
-        // With its sheet on top, as the user sees it.
-        let sheetID = window.attachedSheet.map { CGWindowID($0.windowNumber) }
-        let frame = window.frame
+        // With its sheet on top, as the user sees it, and in full screen with the bar of its
+        // title and tabs that AppKit keeps in a window of its own.
+        let fullScreenBars = window.styleMask.contains(.fullScreen)
+            ? NSApp.windows.filter { "\(Swift.type(of: $0))" == "NSToolbarFullScreenWindow" && $0.isVisible } : []
+        let sheetIDs = ([window.attachedSheet].compactMap(\.self) + fullScreenBars).map { CGWindowID($0.windowNumber) }
         let screenFrame = (window.screen ?? NSScreen.main)?.frame ?? .zero
+        let frame = fullScreenBars.isEmpty ? window.frame : screenFrame
         Task {
             defer { done() }
             do {
@@ -1609,10 +1635,11 @@ enum DebugAutomation {
                 }
                 let filter: SCContentFilter
                 let config = SCStreamConfiguration()
-                if let sheetID, let sheet = content.windows.first(where: { $0.windowID == sheetID }),
+                let above = content.windows.filter { sheetIDs.contains($0.windowID) }
+                if !above.isEmpty,
                    let display = content.displays.first(where: { $0.frame.intersects(found.frame) }) ?? content.displays.first {
                     // The window and its sheet composited, cropped to the window (top-left origin).
-                    filter = SCContentFilter(display: display, including: [found, sheet])
+                    filter = SCContentFilter(display: display, including: [found] + above)
                     config.sourceRect = CGRect(x: frame.minX - screenFrame.minX, y: screenFrame.maxY - frame.maxY,
                                                width: frame.width, height: frame.height)
                     let scale = CGFloat(filter.pointPixelScale)

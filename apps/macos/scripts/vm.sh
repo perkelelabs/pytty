@@ -7,7 +7,8 @@
 #   apps/macos/scripts/vm.sh latency [samples]
 #   apps/macos/scripts/vm.sh paths steps.txt   (the output files of a step script; no VM)
 # Builds Kukka.app on the host (bundle.sh debug for smoke/checks, bench for bench/latency;
-# --no-build first reuses the existing bundle, KUKKA_APP=<path> ships another build), boots
+# --no-build first reuses the existing bundle, KUKKA_APP=<path> ships another build, and
+# KUKKA_OLDER_APP=<path> a second one for the check older-build), boots
 # the VM if needed, syncs the bundle and the scripts to the same path in the guest, runs the
 # script in the guest's logged-in GUI session and copies the results back to
 # target/macos/vm/<time>/. Files a smoke script writes (snapshot:, ax:, layout: ... paths)
@@ -134,6 +135,11 @@ echo "vm: syncing $(basename "$(dirname "$app")")/Kukka.app to $VM ($IP)"
 ssh_vm "[ -w '$repo' ] || { sudo -n mkdir -p '$repo' && sudo -n chown admin '$repo'; }"
 ssh_vm "mkdir -p '$guest_app' '$repo/apps/macos' '$repo/crates/kukka-core/tests' '$repo/target/macos/vm'"
 rsync_vm --delete "$app/" "admin@$IP:$guest_app/"
+# A second build for the check older-build (KUKKA_OLDER_APP), at the same path in the guest.
+if [[ -n ${KUKKA_OLDER_APP:-} ]]; then
+  ssh_vm "mkdir -p '$KUKKA_OLDER_APP'"
+  rsync_vm --delete "$KUKKA_OLDER_APP/" "admin@$IP:$KUKKA_OLDER_APP/"
+fi
 rsync_vm "$display_tool" "$repo/target/macos/vm/ui-ax" "admin@$IP:$repo/target/macos/vm/"
 rsync_vm --delete "$pkg/scripts" "admin@$IP:$repo/apps/macos/"
 rsync_vm --delete "$repo/crates/kukka-core/tests/fixtures" "admin@$IP:$repo/crates/kukka-core/tests/"

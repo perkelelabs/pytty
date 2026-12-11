@@ -1070,13 +1070,7 @@ check_navigation_resize() {
   keyboard_vm navigation-resize || return 0
   : > "$KUKKA_CONFIG"
   rm -rf "$KUKKA_STATE_DIR" "$tmp/nv.txt"
-  cat > "$tmp/winch.pl" <<'PERL'
-$| = 1;
-print "\e[?1049h\e[H";
-$SIG{WINCH} = sub { print "WINCH ", `stty size` };
-print "SIZE ", `stty size`;
-sleep 1 while 1;
-PERL
+  winch_script
   KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
 until:prompt
 until:key:TerminalWindow
@@ -1094,9 +1088,9 @@ layout:$tmp/nv.txt
 ax:$tmp/nr-ax.txt
 quit
 STEPS
-  grid() { block "$tmp/nv.txt" "$1" | awk '$1 == "pane1" { for (i = 1; i < NF; i++) if ($i == "grid") { split($(i + 1), g, "x"); print g[2], g[1] } }'; }
+  grid() { grid_size "$tmp/nv.txt" "$1" pane1; }
   local sizes
-  sizes=$(sed -En 's/^(SIZE|WINCH) ([0-9]+ [0-9]+) *$/\1 \2/p' "$tmp/nr-ax.txt" | tr '\n' ',')
+  sizes=$(winch_sizes "$tmp/nr-ax.txt")
   [[ $sizes == "SIZE $(grid 1),WINCH $(grid 2),WINCH $(grid 3)," && $(grid 1) == "$(grid 3)" && $(grid 1) != "$(grid 2)" ]] \
     || fail "navigation resize: the program got '$sizes', the grids were '$(grid 1)', '$(grid 2)', '$(grid 3)': $(cat "$tmp/nr-ax.txt")"
   echo "checks: one resize at the start and the end of navigation mode ok"
