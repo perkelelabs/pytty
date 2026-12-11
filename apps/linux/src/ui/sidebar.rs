@@ -20,6 +20,8 @@
 //! A drag of the line at the right edge of the sidebar (the grip) changes its width. The core
 //! keeps the width of each window (`Workspace::set_sidebar_width`), in its limits, and the
 //! session saves it. [`SidebarSplit`] puts the sidebar, the panes and the grip in the window.
+//! A drag of the divider between the two lists moves it ([`SidebarLists`]); the core keeps
+//! its place for each window (`Workspace::set_sidebar_split`).
 //!
 //! Navigation mode (`navigate_sidebar`, ADR 0032) is in the core: the core gets its keys and
 //! keeps its selection (`Workspace::sidebar_navigation`). The sidebar draws the selected row
@@ -37,6 +39,7 @@ use kukka_core::{
 };
 
 use super::app::{KukkaApplication, with_ws};
+use super::sidebar_lists::{Section, SidebarLists};
 use super::sidebar_look::state_class;
 use super::sidebar_split::SidebarSplit;
 use super::tab::TabContent;
@@ -181,6 +184,8 @@ pub struct Sidebar {
     root: gtk::Box,
     /// The grab area over the separator; a drag changes the width of the sidebar.
     grip: gtk::Box,
+    /// The grab area over the divider between the lists; a drag moves the divider.
+    divider_grip: gtk::Box,
     list: gtk::ListBox,
     /// The context menu of a row; it gets the menu of the row at each right click.
     menu: gtk::PopoverMenu,
@@ -192,9 +197,10 @@ pub struct Sidebar {
     /// The `agent_panes_revision` of the rows that show. It changes also when the spaces
     /// change and when a pane reports a status, so it is the revision of the two lists.
     revision: Cell<Option<u64>>,
-    /// The lists in the scrolled window: a selected row scrolls into view in it.
-    content: gtk::Box,
-    scrolled: gtk::ScrolledWindow,
+    /// The two lists, each in its scrolled window, and the divider between them.
+    lists: SidebarLists,
+    /// The heading of the agents list (debug scripts drag a row to it).
+    agents_heading: gtk::Label,
     /// The selection of navigation mode that the sidebar draws. `None` while the mode is
     /// off.
     navigation: Cell<Option<SidebarItem>>,
@@ -212,21 +218,17 @@ impl Sidebar {
             .build();
         list.update_property(&[gtk::accessible::Property::Label("Spaces")]);
         let agents = Agents::new();
-        let content = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .build();
-        content.append(&heading);
-        content.append(&list);
-        content.append(&section_heading("agents"));
-        content.append(&agents.list);
-        let scrolled = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .width_request(SIDEBAR_WIDTH_MIN as i32)
-            .hexpand(true)
-            .vexpand(true)
-            .child(&content)
-            .build();
-        let scrolled_window = scrolled.clone();
+        let agents_heading = section_heading("agents");
+        let divider_grip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        divider_grip.set_cursor_from_name(Some("row-resize"));
+        let lists = SidebarLists::new(
+            Section::new(&heading, &list),
+            Section::new(&agents_heading, &agents.list),
+            divider_grip.upcast_ref(),
+        );
+        lists.set_width_request(SIDEBAR_WIDTH_MIN as i32);
+        lists.set_hexpand(true);
+        divider_grip.add_controller(divider_drag());
         // Left to right also in a right-to-left locale: `SidebarSplit` keeps the sidebar at
         // the left, so the separator and the grip are at its right edge.
         let root = gtk::Box::builder()
@@ -234,7 +236,7 @@ impl Sidebar {
             .visible(false)
             .build();
         root.set_direction(gtk::TextDirection::Ltr);
-        root.append(&scrolled);
+        root.append(&lists);
         root.append(&gtk::Separator::new(gtk::Orientation::Vertical));
         let menu = gtk::PopoverMenu::builder()
             .has_arrow(false)
@@ -281,23 +283,24 @@ impl Sidebar {
         ));
         list.add_controller(menu_click);
         list.add_controller(drag_source(&spaces));
-        content.add_controller(drop_target(&spaces, &list));
+        lists.add_controller(drop_target(&spaces, &list));
         let grip = gtk::Box::builder().visible(false).build();
         grip.set_cursor_from_name(Some("col-resize"));
-        grip.add_controller(width_drag(&scrolled));
+        grip.add_controller(width_drag(&lists));
         let body = SidebarSplit::new(root.upcast_ref(), panes.upcast_ref(), grip.upcast_ref());
         Self {
             body,
             root,
             grip,
+            divider_grip,
             list,
             menu,
             rows: RefCell::default(),
             spaces,
             agents,
             revision: Cell::default(),
-            content,
-            scrolled: scrolled_window,
+            lists,
+            agents_heading,
             navigation: Cell::default(),
             announced: RefCell::default(),
         }
@@ -307,9 +310,14 @@ impl Sidebar {
     /// when the spaces or the agent panes changed since the last read
     /// (`agent_panes_revision`). It never asks the PTY.
     pub fn refresh(&self, window: WindowId) {
-        let (shown, width, revision) = with_ws(|ws| {
-            let width = ws.sidebar_width(window);
-            (ws.sidebar_shown(window), width, ws.agent_panes_revision())
+        let (shown, width, split, revision) = with_ws(|ws| {
+            let (width, split) = (ws.sidebar_width(window), ws.sidebar_split(window));
+            (
+                ws.sidebar_shown(window),
+                width,
+                split,
+                ws.agent_panes_revision(),
+            )
         });
         self.root.set_visible(shown);
         self.grip.set_visible(shown);
@@ -320,6 +328,7 @@ impl Sidebar {
             return;
         }
         self.body.set_list_width(width as i32);
+        self.lists.set_share(split);
         if self.revision.get() != Some(revision) {
             self.revision.set(Some(revision));
             self.update(window);
@@ -331,7 +340,7 @@ impl Sidebar {
     /// The width of the lists as the sidebar shows them (debug scripts): `None` while it is
     /// hidden.
     pub fn debug_width(&self) -> Option<i32> {
-        self.root.get_visible().then(|| self.scrolled.width())
+        self.root.get_visible().then(|| self.lists.width())
     }
 
     /// The font family that Pango uses for the text of the sidebar, the size of that text
@@ -341,7 +350,7 @@ impl Sidebar {
         if !self.root.is_mapped() {
             return None;
         }
-        let context = self.content.first_child()?.pango_context();
+        let context = self.list.pango_context();
         let description = context.font_description()?;
         let font = context.load_font(&description)?;
         let family = font.describe().family()?.to_string();
@@ -367,6 +376,28 @@ impl Sidebar {
     /// The grip over the edge of the sidebar, for a drag of a debug script.
     pub fn debug_grip(&self) -> &gtk::Box {
         &self.grip
+    }
+
+    /// The grip over the divider between the lists, for a drag of a debug script.
+    pub fn debug_divider_grip(&self) -> &gtk::Box {
+        &self.divider_grip
+    }
+
+    /// The rows in view in each list and the place of the divider
+    /// ([`SidebarLists::debug_state`]): `None` while the sidebar is hidden.
+    pub fn debug_divider(&self) -> Option<String> {
+        self.root.is_mapped().then(|| self.lists.debug_state())
+    }
+
+    /// Whether row `number` (from 1) of the spaces list, or of the agents list with
+    /// `agents`, shows complete in the scrolled window of its list (debug scripts).
+    pub fn debug_row_in_view(&self, agents: bool, number: usize) -> bool {
+        let i = number.wrapping_sub(1);
+        let row = match agents {
+            false => self.rows.borrow().get(i).map(|r| r.row.clone()),
+            true => self.agents.rows.borrow().get(i).map(|r| r.row.clone()),
+        };
+        row.is_some_and(|row| self.lists.debug_shows(&row))
     }
 
     /// Draws the selection of navigation mode, and tells each newly selected item to the
@@ -401,24 +432,9 @@ impl Sidebar {
             Some(_) => label,
             None => format!("Navigate the sidebar: {label}. Enter goes there, Escape goes back"),
         };
-        self.scroll_to(row);
+        self.lists.scroll_to(row);
         row.announce(&text, gtk::AccessibleAnnouncementPriority::Medium);
         self.announced.replace(text);
-    }
-
-    /// Scrolls the lists so that `row` shows.
-    fn scroll_to(&self, row: &gtk::ListBoxRow) {
-        let Some(bounds) = row.compute_bounds(&self.content) else {
-            return;
-        };
-        let adjustment = self.scrolled.vadjustment();
-        let top = f64::from(bounds.y());
-        let bottom = top + f64::from(bounds.height());
-        if top < adjustment.value() {
-            adjustment.set_value(top);
-        } else if bottom > adjustment.value() + adjustment.page_size() {
-            adjustment.set_value(bottom - adjustment.page_size());
-        }
     }
 
     /// The selection of navigation mode as the sidebar draws it (debug scripts): `space N`
@@ -552,7 +568,7 @@ impl Sidebar {
     pub fn debug_row(&self, number: usize) -> Option<gtk::Widget> {
         match number.checked_sub(1) {
             Some(i) => Some(self.rows.borrow().get(i)?.row.clone().upcast()),
-            None => self.agents.list.prev_sibling(),
+            None => Some(self.agents_heading.clone().upcast()),
         }
     }
 
@@ -587,29 +603,50 @@ impl Sidebar {
     }
 }
 
+/// The point `x`, `y` of the widget of `drag` (a grip) in its parent `P`, and that parent.
+/// GTK gives the points in the coordinates of the grip, and the grip moves with the line
+/// under it.
+fn drag_point<P: IsA<gtk::Widget>>(
+    drag: &gtk::GestureDrag,
+    x: f64,
+    y: f64,
+) -> Option<(graphene::Point, P)> {
+    let grip = drag.widget()?;
+    let parent = grip.parent().and_downcast::<P>()?;
+    let point = graphene::Point::new(x as f32, y as f32);
+    Some((grip.compute_point(&parent, &point)?, parent))
+}
+
+/// The point where the drag is now, in the parent `P` of its widget.
+fn drag_now<P: IsA<gtk::Widget>>(
+    drag: &gtk::GestureDrag,
+    dx: f64,
+    dy: f64,
+) -> Option<(graphene::Point, P)> {
+    let (x, y) = drag.start_point()?;
+    drag_point(drag, x + dx, y + dy)
+}
+
+/// The core window of the window of `widget`.
+fn window_of(widget: &impl IsA<gtk::Widget>) -> Option<WindowId> {
+    widget.root().and_downcast::<KukkaWindow>()?.id()
+}
+
 /// The drag of the grip: it moves the edge of the sidebar with the pointer and gives each
 /// new width to the core, which puts it in its limits and saves it with the window. The
 /// width leaves the panes at least `PANES_MIN_WIDTH` ([`SidebarSplit::fit`]).
-fn width_drag(scrolled: &gtk::ScrolledWindow) -> gtk::GestureDrag {
+fn width_drag(lists: &SidebarLists) -> gtk::GestureDrag {
     let drag = gtk::GestureDrag::new();
     // The pointer in the split minus the width of the lists, at the start.
     let grab = Rc::new(Cell::new(0.0));
-    // GTK gives the points in the coordinates of the grip, and the grip moves with the
-    // edge: each point goes to the coordinates of the split.
-    let pointer = |drag: &gtk::GestureDrag, x: f64, y: f64| {
-        let split = drag.widget()?.parent().and_downcast::<SidebarSplit>()?;
-        let point = graphene::Point::new(x as f32, y as f32);
-        let p = drag.widget()?.compute_point(&split, &point)?;
-        Some((f64::from(p.x()), split))
-    };
     drag.connect_drag_begin(glib::clone!(
         #[weak]
-        scrolled,
+        lists,
         #[strong]
         grab,
         move |drag, x, y| {
-            if let Some((x, _)) = pointer(drag, x, y) {
-                grab.set(x - f64::from(scrolled.width()));
+            if let Some((p, _)) = drag_point::<SidebarSplit>(drag, x, y) {
+                grab.set(f64::from(p.x()) - f64::from(lists.width()));
             }
         }
     ));
@@ -617,25 +654,56 @@ fn width_drag(scrolled: &gtk::ScrolledWindow) -> gtk::GestureDrag {
         #[strong]
         grab,
         move |drag, dx, dy| {
-            let Some((x, split)) = drag
-                .start_point()
-                .and_then(|(x, y)| pointer(drag, x + dx, y + dy))
-            else {
+            let Some((p, split)) = drag_now::<SidebarSplit>(drag, dx, dy) else {
                 return;
             };
-            let Some(window) = split
-                .root()
-                .and_downcast::<KukkaWindow>()
-                .and_then(|w| w.id())
-            else {
+            let Some(window) = window_of(&split) else {
                 return;
             };
-            let width = split.fit((x - grab.get()).round() as i32);
+            let width = split.fit((f64::from(p.x()) - grab.get()).round() as i32);
             let width = with_ws(|ws| {
                 ws.set_sidebar_width(window, width as u32);
                 ws.sidebar_width(window)
             });
             split.set_list_width(width as i32);
+        }
+    ));
+    drag
+}
+
+/// The drag of the divider between the lists: it moves the divider with the pointer and
+/// gives each new place to the core as a share of the height, which puts it in its limits
+/// and saves it with the window. Each list keeps its heading and two rows
+/// ([`SidebarLists::share_at`]).
+fn divider_drag() -> gtk::GestureDrag {
+    let drag = gtk::GestureDrag::new();
+    // The pointer in the lists minus the place of the divider, at the start.
+    let grab = Rc::new(Cell::new(0.0));
+    drag.connect_drag_begin(glib::clone!(
+        #[strong]
+        grab,
+        move |drag, x, y| {
+            if let Some((p, lists)) = drag_point::<SidebarLists>(drag, x, y) {
+                grab.set(f64::from(p.y()) - f64::from(lists.divider()));
+            }
+        }
+    ));
+    drag.connect_drag_update(glib::clone!(
+        #[strong]
+        grab,
+        move |drag, dx, dy| {
+            let Some((p, lists)) = drag_now::<SidebarLists>(drag, dx, dy) else {
+                return;
+            };
+            let Some(window) = window_of(&lists) else {
+                return;
+            };
+            let share = lists.share_at((f64::from(p.y()) - grab.get()).round() as i32);
+            let share = with_ws(|ws| {
+                ws.set_sidebar_split(window, Some(share));
+                ws.sidebar_split(window)
+            });
+            lists.set_share(share);
         }
     ));
     drag
@@ -721,6 +789,7 @@ impl Agents {
             &gtk::Label::builder()
                 .label("no agents")
                 .xalign(0.0)
+                .valign(gtk::Align::Start)
                 .margin_start(6)
                 .css_classes([DIM_CLASS])
                 .build(),

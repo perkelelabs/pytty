@@ -101,6 +101,10 @@
 //! | `sidebar-drag <dx>` | Drag the grip at the edge of the sidebar of this window by `dx` pixels with the X pointer (xdotool, X11 only), in four moves |
 //! | `sidebar-look <what> <family> <size>px <#rrggbb>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when Pango draws the text of the sidebar of this window in the font family `family` (the font that it finds, not the font that the CSS asks for) at `size` logical pixels (one decimal), and the sidebar has the background colour `#rrggbb` below its lists |
 //! | `sidebar-grip <what>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the grip at the edge of the sidebar shows, has the `col-resize` pointer and takes no keyboard focus |
+//! | `sidebar-divider <what> <state>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar of this window shows `spaces <a>/<n> agents <b>/<m> divider=<y> core=<share>`: `a` of the `n` space rows and `b` of the `m` rows of the agents list show complete in their scrolled windows, the divider is `y` logical pixels below the top of the lists, and the core has the share `share` (`none`: below the last space row) for the window (`Workspace::sidebar_split`) |
+//! | `sidebar-divider-drag <dy>` | Drag the divider between the two lists of the sidebar of this window by `dy` pixels with the X pointer (xdotool, X11 only), in four moves |
+//! | `sidebar-divider-grip <what>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the grip over the divider between the lists shows, has the `row-resize` pointer and takes no keyboard focus |
+//! | `sidebar-in-view <what> space\|agent <n>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when row `n` (from 1) of the spaces list or of the agents list shows complete in the scrolled window of its list |
 //! | `agents <what> hidden\|none\|<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the agents list of the sidebar of this window is hidden, has no rows (`none`), or shows the rows `rows` (`<first line> / <second line>`, then ` (<state id>)`, or ` (<state id>, bold)` when the first line is bold; a heading row as `# <title>`), separated by `\|` |
 //! | `navigation <what> none\|space <n>: <text>\|agent <n>: <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar draws no selection of navigation mode (`none`), or draws it on row `n` (from 1) of the spaces list or of the agents list, and `text` is the last text that the screen reader got for the selection |
 //! | `agent-label <what> <n> <label>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when row `n` (from 1) of the agents list of this window has the accessible label `label` |
@@ -593,47 +597,52 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             }
             // `sidebar-drag <dx>`: a drag of the grip at the edge of the sidebar of this
             // window by `dx` pixels, with the X pointer (xdotool) in four moves.
-            "sidebar-drag" => {
-                let grip = win.sidebar().debug_grip();
-                let point = grip
-                    .is_mapped()
-                    .then(|| win.debug_surface_point(grip.upcast_ref(), 0.5, 0.5))
-                    .flatten();
-                match (win.debug_x11(), point, arg.trim().parse::<i32>()) {
-                    (Some((xid, _)), Some((x, y)), Ok(dx)) => {
-                        let moves = (0..4).map(|i| dx * (i + 1) / 4 - dx * i / 4);
-                        let moves: Vec<String> = moves
-                            .map(|m| format!("xdotool mousemove_relative -- {m} 0; sleep 0.1"))
-                            .collect();
-                        exec(&format!(
-                            "xdotool windowraise {xid}; sleep 0.2; \
-                             xdotool mousemove --window {xid} {} {}; sleep 0.2; \
-                             xdotool mousedown 1; sleep 0.1; {}; xdotool mouseup 1",
-                            x.round(),
-                            y.round(),
-                            moves.join("; ")
-                        ))
-                        .await;
-                    }
-                    _ => eprintln!("KUKKA_DEBUG_SCRIPT: sidebar-drag <dx>: no grip on screen"),
-                }
-            }
+            "sidebar-drag" => match arg.trim().parse::<i32>() {
+                Ok(dx) => drag_grip(win, win.sidebar().debug_grip(), dx, 0).await,
+                Err(_) => eprintln!("KUKKA_DEBUG_SCRIPT: sidebar-drag <dx>: not a number"),
+            },
+            // `sidebar-divider-drag <dy>`: the same for the divider between the lists.
+            "sidebar-divider-drag" => match arg.trim().parse::<i32>() {
+                Ok(dy) => drag_grip(win, win.sidebar().debug_divider_grip(), 0, dy).await,
+                Err(_) => eprintln!("KUKKA_DEBUG_SCRIPT: sidebar-divider-drag <dy>: not a number"),
+            },
             // `sidebar-grip <name>`: the grip shows the resize pointer and takes no keyboard
             // focus.
-            "sidebar-grip" => {
-                let grip = win.sidebar().debug_grip();
-                let cursor = grip.cursor().and_then(|c| c.name());
-                let detail = format!(
-                    "visible={} cursor={} focusable={} role={:?}",
-                    grip.is_visible(),
-                    cursor.as_deref().unwrap_or("none"),
-                    grip.is_focusable(),
-                    grip.accessible_role(),
-                );
-                let ok = grip.is_visible()
-                    && cursor.as_deref() == Some("col-resize")
-                    && !grip.is_focusable();
-                check(screenshot, arg, ok, &detail);
+            "sidebar-grip" => check_grip(screenshot, arg, win.sidebar().debug_grip(), "col-resize"),
+            "sidebar-divider-grip" => {
+                let grip = win.sidebar().debug_divider_grip();
+                check_grip(screenshot, arg, grip, "row-resize");
+            }
+            // `sidebar-divider <name> <state>`: the rows in view of the two lists, the place
+            // of the divider, and the share of the core.
+            "sidebar-divider" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shown = || {
+                    let state = win.sidebar().debug_divider();
+                    let share = win.id().and_then(|w| with_ws(|ws| ws.sidebar_split(w)));
+                    let share = share.map_or_else(|| "none".to_owned(), |s| s.to_string());
+                    format!("{} core={share}", state.as_deref().unwrap_or("hidden"))
+                };
+                let start = Instant::now();
+                while shown() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == want, &shown());
+            }
+            // `sidebar-in-view <name> space|agent <n>`: the row shows complete in its list.
+            "sidebar-in-view" => {
+                let words: Vec<&str> = arg.split_whitespace().collect();
+                let (what, list, number) = match words.as_slice() {
+                    [what, list, number] => (*what, *list, number.parse().unwrap_or(0)),
+                    _ => (arg, "", 0),
+                };
+                let shows = || win.sidebar().debug_row_in_view(list == "agent", number);
+                let start = Instant::now();
+                while !shows() && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                let detail = win.sidebar().debug_divider().unwrap_or_default();
+                check(screenshot, what, shows(), &detail);
             }
             // `sidebar-look <name> <family> <size>px <#rrggbb>`: the text of the sidebar has
             // the font family and the size, and its background the colour.
@@ -2057,6 +2066,50 @@ async fn switch_time(win: &KukkaWindow, screenshot: Option<&std::path::Path>, ar
 }
 
 /// Prints `<KUKKA_SCREENSHOT stem>-check <what>: ok|FAIL (<detail>)`.
+/// A drag of `grip` of the window `win` by `dx`, `dy` pixels with the X pointer (xdotool),
+/// in four moves. No `--sync`, so that a move at the edge of the screen cannot hang.
+async fn drag_grip(win: &KukkaWindow, grip: &gtk::Box, dx: i32, dy: i32) {
+    let point = grip
+        .is_mapped()
+        .then(|| win.debug_surface_point(grip.upcast_ref(), 0.5, 0.5))
+        .flatten();
+    let (Some((xid, _)), Some((x, y))) = (win.debug_x11(), point) else {
+        eprintln!("KUKKA_DEBUG_SCRIPT: drag of a grip: no grip on screen");
+        return;
+    };
+    let part = |d: i32, i: i32| d * (i + 1) / 4 - d * i / 4;
+    let moves: Vec<String> = (0..4)
+        .map(|i| {
+            let (mx, my) = (part(dx, i), part(dy, i));
+            format!("xdotool mousemove_relative -- {mx} {my}; sleep 0.1")
+        })
+        .collect();
+    exec(&format!(
+        "xdotool windowraise {xid}; sleep 0.2; \
+         xdotool mousemove --window {xid} {} {}; sleep 0.2; \
+         xdotool mousedown 1; sleep 0.1; {}; xdotool mouseup 1",
+        x.round(),
+        y.round(),
+        moves.join("; ")
+    ))
+    .await;
+}
+
+/// Prints the check `what`: `grip` shows, has the pointer `cursor` and takes no keyboard
+/// focus.
+fn check_grip(screenshot: Option<&std::path::Path>, what: &str, grip: &gtk::Box, cursor: &str) {
+    let shown = grip.cursor().and_then(|c| c.name());
+    let detail = format!(
+        "visible={} cursor={} focusable={} role={:?}",
+        grip.is_visible(),
+        shown.as_deref().unwrap_or("none"),
+        grip.is_focusable(),
+        grip.accessible_role(),
+    );
+    let ok = grip.is_visible() && shown.as_deref() == Some(cursor) && !grip.is_focusable();
+    check(screenshot, what, ok, &detail);
+}
+
 fn check(screenshot: Option<&std::path::Path>, what: &str, ok: bool, detail: &str) {
     let stem = stem(screenshot);
     let result = if ok { "ok" } else { "FAIL" };
