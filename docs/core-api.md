@@ -800,15 +800,17 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   the handling of its events. It changes when the activity revision changes for an event,
   when the foreground program of a pane changes, when `[sidebar]` changes, and when
   `spaces_revision()` changes (a row names its space).
-- The Linux sidebar shows the rows and reads them again when this number changes. Its
-  space rows take their status from `space_state`, so a space row, the agents list and
-  `kukka list --json` agree ([linux.md](linux.md#agents-list)).
+- The sidebars of Linux and macOS show the rows and read them again when this number
+  changes. Their space rows take their status from `space_state`, so a space row, the
+  agents list and `kukka list --json` agree ([linux.md](linux.md#agents-list),
+  [macos.md](macos.md)).
 - The C ABI: `kukka_app_agent_panes(app, window, callback, userdata)` gives a
   `KukkaAgentPaneRow` for each row (the fields of `AgentPaneRow`, the `name`, `state` and
   `label` of the agent, and the texts of a row from the core: `subtitle`
   (`AgentPane::subtitle`), `state_text` (`AgentPane::state_text`) and `accessible_label`
   (`AgentPaneRow::accessible_label`)), and `kukka_app_agent_panes_revision`. The state
-  `Unknown` is `KUKKA_PROGRAM_STATE_UNKNOWN`. The macOS app has no agents list yet.
+  `Unknown` is `KUKKA_PROGRAM_STATE_UNKNOWN`. The worker can change the number in
+  `kukka_app_poll_events` with no event: compare it after each poll, also one with no events.
 
 ## Navigation mode
 
@@ -880,7 +882,8 @@ ws.end_sidebar_navigation()
 - The frontend draws the selection and tells it to the screen reader, because a screen
   reader does not read the selection of a list that has no keyboard focus. Linux: see
   [linux.md](linux.md#navigation-mode). macOS draws the frame of the selection on the space
-  rows ([macos.md](macos.md)); it does not tell the selection to VoiceOver yet. Windows
+  and agent rows and scrolls it into view ([macos.md](macos.md)); it does not tell the
+  selection to VoiceOver yet. Windows
   shows no sidebar yet, so the mode cannot start there. The C ABI has the event `KUKKA_EVENT_KIND_SIDEBAR_NAVIGATION`,
   `kukka_app_sidebar_navigation(app, window)` (a `KukkaSidebarNavigation`: `on`, the
   `kind` of the row, the `id` of its space or pane, and `row`) and

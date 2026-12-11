@@ -1,13 +1,16 @@
 import AppKit
 import KukkaCore
 
-/// The sidebar of a window (ADR 0030): the list of its spaces at the left edge. One for
-/// each `WindowGroup`; the tab window on screen hosts it (`TabWindowController.hostSidebar`).
-/// It never takes the keyboard: the terminal keeps it. A press on a row selects, a drag of a
-/// row onto another row moves it there, a right click opens the menu of the row.
+/// The sidebar of a window (ADR 0030, ADR 0031): the list of its spaces at the left edge, and
+/// below it the agents list. One for each `WindowGroup`; the tab window on screen hosts it
+/// (`TabWindowController.hostSidebar`). It never takes the keyboard: the terminal keeps it. A
+/// press on a row selects, a drag of a space row onto another row moves it there, a right
+/// click on a space row opens its menu.
 final class SidebarView: NSView {
-    /// A press (a click, or VoiceOver's press) on row `index`.
+    /// A press (a click, or VoiceOver's press) on space row `index`.
     var onPress: ((Int) -> Void)?
+    /// A press on agent row `index`.
+    var onPressAgent: ((Int) -> Void)?
     /// A row was dragged onto another row: from, to (indices).
     var onMove: ((Int, Int) -> Void)?
     /// The menu of row `index`, built at the click.
@@ -15,9 +18,16 @@ final class SidebarView: NSView {
 
     private let scroll = NSScrollView()
     private let stack = NSStackView()
+    private let agentStack = NSStackView()
+    private let noAgents = NSTextField(labelWithString: "No agents")
     private(set) var rows: [SidebarListRow] = []
-    /// The row a drag started on and where the pointer went down (window coordinates).
-    private var press: (row: Int, at: NSPoint)?
+    private(set) var agentRows: [SidebarListRow] = []
+    /// It shows "No agents" (debug runs).
+    var showsNoAgents: Bool { !noAgents.isHidden }
+    /// The row of the selection of navigation mode that was scrolled into view.
+    private weak var scrolledTo: SidebarListRow?
+    /// The row a press started on and where the pointer went down (window coordinates).
+    private var press: (row: SidebarListRow, at: NSPoint)?
     private var dragging = false
     /// Under 4 pt of motion a press is a click.
     private static let dragDistance: CGFloat = 4
@@ -32,22 +42,32 @@ final class SidebarView: NSView {
         let document = FlippedView()
         document.translatesAutoresizingMaskIntoConstraints = false
         scroll.documentView = document
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 2
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.setAccessibilityElement(true)
-        stack.setAccessibilityRole(.list)
-        stack.setAccessibilityLabel("Spaces")
-        document.addSubview(stack)
+        for (list, title) in [(stack, "Spaces"), (agentStack, "Agents")] {
+            list.orientation = .vertical
+            list.alignment = .leading
+            list.spacing = 2
+            list.setAccessibilityElement(true)
+            list.setAccessibilityRole(.list)
+            list.setAccessibilityLabel(title)
+        }
+        noAgents.textColor = .secondaryLabelColor
+        let content = NSStackView(views: [Self.heading("Spaces"), stack, Self.heading("Agents"), agentStack, noAgents])
+        content.orientation = .vertical
+        content.alignment = .leading
+        content.spacing = 4
+        content.setCustomSpacing(12, after: stack)
+        content.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(content)
         NSLayoutConstraint.activate([
             document.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
             document.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
             document.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 8),
-            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 8),
-            stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -8),
-            stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -8),
+            content.topAnchor.constraint(equalTo: document.topAnchor, constant: 8),
+            content.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 8),
+            content.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -8),
+            content.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -8),
+            stack.widthAnchor.constraint(equalTo: content.widthAnchor),
+            agentStack.widthAnchor.constraint(equalTo: content.widthAnchor),
         ])
         addSubview(scroll)
     }
@@ -57,12 +77,28 @@ final class SidebarView: NSView {
 
     override var acceptsFirstResponder: Bool { false }
 
-    /// Shows these rows; a row whose data did not change is not touched (the revision that
-    /// calls this changes at each title change).
-    func show(_ data: [SidebarListRow.Data]) {
+    /// The title over a list, as a source list has it.
+    private static func heading(_ title: String) -> NSTextField {
+        let label = NSTextField(labelWithString: title)
+        label.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
+        label.textColor = .secondaryLabelColor
+        return label
+    }
+
+    /// Shows these space rows and agent rows ("No agents" for none). A row whose data did not
+    /// change is not touched: the revision that calls this changes at each title change, and
+    /// Claude Code changes its title all the time while it works.
+    func show(_ spaces: [SidebarListRow.Data], agents: [SidebarListRow.Data]) {
+        fill(&rows, in: stack, spaces, twoLines: false)
+        fill(&agentRows, in: agentStack, agents, twoLines: true)
+        noAgents.isHidden = !agents.isEmpty
+        scrollToSelection()
+    }
+
+    private func fill(_ rows: inout [SidebarListRow], in stack: NSStackView, _ data: [SidebarListRow.Data], twoLines: Bool) {
         while rows.count > data.count { rows.removeLast().removeFromSuperview() }
         while rows.count < data.count {
-            let row = SidebarListRow()
+            let row = SidebarListRow(twoLines: twoLines)
             row.list = self
             stack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
@@ -71,11 +107,27 @@ final class SidebarView: NSView {
         for (row, data) in zip(rows, data) { row.set(data) }
     }
 
+    /// Scrolls a newly selected row of navigation mode into view (only a new one: the user
+    /// can scroll away from it).
+    private func scrollToSelection() {
+        let selected = (rows + agentRows).first { $0.data?.isSelected == true }
+        guard selected !== scrolledTo else { return }
+        scrolledTo = selected
+        guard let selected else { return }
+        scroll.documentView?.layoutSubtreeIfNeeded()
+        selected.scrollToVisible(selected.bounds)
+    }
+
+    /// The press of a row: a space row selects its space, an agent row goes to its pane.
+    func activate(_ row: SidebarListRow) {
+        if let index = rows.firstIndex(of: row) { onPress?(index) }
+        else if let index = agentRows.firstIndex(of: row) { onPressAgent?(index) }
+    }
+
     // MARK: Mouse (from the rows, which get the events)
 
     func pressed(_ row: SidebarListRow, at point: NSPoint) {
-        guard let index = rows.firstIndex(of: row) else { return }
-        press = (index, point)
+        press = (row, point)
         dragging = false
     }
 
@@ -83,8 +135,10 @@ final class SidebarView: NSView {
         guard let press else { return }
         if !dragging, hypot(point.x - press.at.x, point.y - press.at.y) < Self.dragDistance { return }
         dragging = true
+        // Only a space row moves.
+        guard let from = rows.firstIndex(of: press.row) else { return }
         let target = index(at: point)
-        for (index, row) in rows.enumerated() { row.isDropTarget = index == target && index != press.row }
+        for (index, row) in rows.enumerated() { row.isDropTarget = index == target && index != from }
     }
 
     func released(_ row: SidebarListRow, at point: NSPoint) {
@@ -94,9 +148,13 @@ final class SidebarView: NSView {
             rows.forEach { $0.isDropTarget = false }
         }
         guard let press else { return }
-        guard dragging else { return onPress?(press.row) ?? () }
+        guard dragging, let from = rows.firstIndex(of: press.row) else {
+            // A click; an agent row, which does not move, also takes a release in it after a slip.
+            if !dragging || press.row.bounds.contains(press.row.convert(point, from: nil)) { activate(press.row) }
+            return
+        }
         // A release beside the rows changes nothing.
-        if let target = index(at: point), target != press.row { onMove?(press.row, target) }
+        if let target = index(at: point), target != from { onMove?(from, target) }
     }
 
     func rowMenu(of row: SidebarListRow) -> NSMenu? {
@@ -109,9 +167,9 @@ final class SidebarView: NSView {
     }
 }
 
-/// A row of the sidebar: a status icon, a number and a title. Not specific to spaces (the
-/// agents list will use it too). It never takes the keyboard; VoiceOver reads it as a button
-/// with `label`, and its press is a click.
+/// A row of the sidebar: a status icon, then a number and a title (a space), or a title of at
+/// most two lines over a subtitle (an agent pane). It never takes the keyboard; VoiceOver
+/// reads it as a button with `label`, and its press is a click.
 final class SidebarListRow: NSView {
     struct Data: Equatable {
         var number: String
@@ -124,6 +182,8 @@ final class SidebarListRow: NSView {
         var isCurrent: Bool
         /// The selection of navigation mode: a 2 pt frame.
         var isSelected: Bool
+        /// The second line of an agent row.
+        var subtitle = ""
     }
 
     weak var list: SidebarView?
@@ -136,8 +196,10 @@ final class SidebarListRow: NSView {
     private let spinner = NSProgressIndicator()
     private let number = NSTextField(labelWithString: "")
     private let title = NSTextField(labelWithString: "")
+    private let subtitle = NSTextField(labelWithString: "")
 
-    init() {
+    /// `twoLines`: an agent row (no number; the title wraps to two lines, the subtitle under it).
+    init(twoLines: Bool = false) {
         super.init(frame: .zero)
         spinner.style = .spinning
         spinner.controlSize = .small
@@ -147,48 +209,79 @@ final class SidebarListRow: NSView {
         number.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
         title.lineBreakMode = .byTruncatingTail
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        for view in [icon, spinner, number, title] {
+        subtitle.textColor = .secondaryLabelColor
+        subtitle.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        subtitle.lineBreakMode = .byTruncatingTail
+        subtitle.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        let views = twoLines ? [icon, spinner, title, subtitle] : [icon, spinner, number, title]
+        for view in views {
             view.translatesAutoresizingMaskIntoConstraints = false
             view.setAccessibilityElement(false)
             addSubview(view)
         }
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 26),
             icon.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 16),
             icon.heightAnchor.constraint(equalToConstant: 16),
             spinner.centerXAnchor.constraint(equalTo: icon.centerXAnchor),
             spinner.centerYAnchor.constraint(equalTo: icon.centerYAnchor),
             spinner.widthAnchor.constraint(equalToConstant: 16),
             spinner.heightAnchor.constraint(equalToConstant: 16),
-            number.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
-            number.centerYAnchor.constraint(equalTo: centerYAnchor),
-            number.widthAnchor.constraint(equalToConstant: 12),
-            title.leadingAnchor.constraint(equalTo: number.trailingAnchor, constant: 6),
-            title.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
-            title.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        guard twoLines else {
+            NSLayoutConstraint.activate([
+                heightAnchor.constraint(equalToConstant: 26),
+                icon.centerYAnchor.constraint(equalTo: centerYAnchor),
+                number.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+                number.centerYAnchor.constraint(equalTo: centerYAnchor),
+                number.widthAnchor.constraint(equalToConstant: 12),
+                title.leadingAnchor.constraint(equalTo: number.trailingAnchor, constant: 6),
+                title.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
+                title.centerYAnchor.constraint(equalTo: centerYAnchor),
+            ])
+            return
+        }
+        // Two lines at most: with two windows and two spaces the heading is long.
+        title.maximumNumberOfLines = 2
+        title.cell?.wraps = true
+        title.cell?.truncatesLastVisibleLine = true
+        title.lineBreakMode = .byWordWrapping
+        title.setContentCompressionResistancePriority(.required, for: .vertical)
+        NSLayoutConstraint.activate([
+            // The icon at the middle of the first line.
+            icon.centerYAnchor.constraint(equalTo: title.firstBaselineAnchor, constant: -4),
+            title.topAnchor.constraint(equalTo: topAnchor, constant: 4),
+            title.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+            title.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            subtitle.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 1),
+            subtitle.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+            subtitle.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
+            subtitle.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
         ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("not supported") }
 
+    /// Sets only what changed: a label that gets the same text draws again all the same.
     func set(_ data: Data) {
         guard data != self.data else { return }
         let old = self.data
         self.data = data
-        number.stringValue = data.number
-        title.stringValue = data.title
-        toolTip = data.toolTip
+        if old?.number != data.number { number.stringValue = data.number }
+        if old?.title != data.title { title.stringValue = data.title }
+        if old?.subtitle != data.subtitle { subtitle.stringValue = data.subtitle }
+        if old?.toolTip != data.toolTip { toolTip = data.toolTip }
         if old?.state != data.state {
             let symbol = TabIndicator.symbol(for: data.state)
             icon.image = symbol.flatMap { NSImage(systemSymbolName: $0.name, accessibilityDescription: nil) }
             icon.contentTintColor = symbol?.color
             if data.state == KUKKA_PROGRAM_STATE_WORKING { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
         }
-        title.font = data.isCurrent ? .boldSystemFont(ofSize: NSFont.systemFontSize) : .systemFont(ofSize: NSFont.systemFontSize)
-        needsDisplay = true
+        if old?.isCurrent != data.isCurrent {
+            title.font = data.isCurrent ? .boldSystemFont(ofSize: NSFont.systemFontSize) : .systemFont(ofSize: NSFont.systemFontSize)
+        }
+        if old?.isCurrent != data.isCurrent || old?.isSelected != data.isSelected { needsDisplay = true }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -230,8 +323,8 @@ final class SidebarListRow: NSView {
     override func accessibilityLabel() -> String? { data?.label }
 
     override func accessibilityPerformPress() -> Bool {
-        guard let list, let index = list.rows.firstIndex(of: self) else { return false }
-        list.onPress?(index)
+        guard let list else { return false }
+        list.activate(self)
         return true
     }
 }

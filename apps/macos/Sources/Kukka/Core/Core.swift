@@ -72,6 +72,8 @@ final class Core {
 
     let handle: OpaquePointer
     weak var delegate: (any CoreDelegate)?
+    /// `agentPanesRevision` after the last poll.
+    private var polledAgentPanesRevision: UInt64 = 0
 
     /// Fails fast when the linked library was built from a different `kukka.h`.
     static func checkABI() {
@@ -127,7 +129,11 @@ final class Core {
             }, sink)
         }
         for event in events { delegate?.core(self, handle: event) }
-        if !events.isEmpty { delegate?.coreDidHandleEvents(self) }
+        // The worker of the agents list finds a program with no event: only the revision
+        // changes, in the poll.
+        let revision = agentPanesRevision
+        if !events.isEmpty || revision != polledAgentPanesRevision { delegate?.coreDidHandleEvents(self) }
+        polledAgentPanesRevision = revision
     }
 
     // MARK: Windows and layout
@@ -1199,4 +1205,41 @@ extension Core {
         return n.on ? n : nil
     }
     func endSidebarNavigation() { kukka_app_end_sidebar_navigation(handle) }
+
+    /// The rows of the agents list of the window (`[sidebar] agents_scope`, `agents_sort`).
+    /// It never asks the PTY; read it again when `agentPanesRevision` changes.
+    func agentPanes(_ window: UInt64) -> [AgentPaneInfo] {
+        var rows: [AgentPaneInfo] = []
+        withUnsafeMutablePointer(to: &rows) { sink in
+            kukka_app_agent_panes(handle, window, { userdata, row in
+                guard let userdata, let r = row?.pointee else { return }
+                userdata.assumingMemoryBound(to: [AgentPaneInfo].self).pointee.append(AgentPaneInfo(
+                    pane: PaneID(r.pane), heading: String(cString: r.heading), name: String(cString: r.name),
+                    state: r.state, subtitle: String(cString: r.subtitle),
+                    stateText: r.state_text.map { String(cString: $0) },
+                    accessibleLabel: String(cString: r.accessible_label)))
+            }, sink)
+        }
+        return rows
+    }
+
+    /// A click on an agent row: the pane shows and gets the focus, and the core sends
+    /// `ACTIVATE_WINDOW` for another window. End navigation mode first.
+    @discardableResult func activatePane(_ pane: PaneID) -> Bool { kukka_app_activate_pane(handle, pane.raw) }
+}
+
+/// A row of the agents list, with its texts from the core.
+struct AgentPaneInfo: Equatable {
+    var pane: PaneID
+    /// `<tab number> <tab title>` or `Pinned`, after its space and window when they count.
+    var heading: String
+    var name: String
+    /// UNKNOWN has no icon.
+    var state: KukkaProgramState
+    /// `<name>`, with ` · <label>` for an OSC 21337 label.
+    var subtitle: String
+    /// The state in words (the label for an unknown state), nil for none.
+    var stateText: String?
+    /// `<name>, <state>, <heading>`.
+    var accessibleLabel: String
 }

@@ -29,6 +29,7 @@ final class SettingsWindowController: NSWindowController {
         "font": "textformat", "window": "macwindow", "terminal": "terminal", "theme": "circle.lefthalf.filled",
         "hotkey": "keyboard", "notifications": "bell", "clipboard": "doc.on.clipboard", "links": "link.circle",
         "badge": "app.badge", "background": "photo", "startup": "power", "restore": "clock.arrow.circlepath",
+        "sidebar": "sidebar.left",
         "shell_integration": "chevron.left.forwardslash.chevron.right", "images": "photo.on.rectangle",
         SettingsWindowController.profilesPage: "person.2",
         SettingsWindowController.triggersPage: "bolt",

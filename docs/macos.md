@@ -118,7 +118,8 @@ config. The Swift side mirrors it and does platform work only:
   shows, and the Dock progress counts all panes (a smoke run logs `dock progress <panes>`
   when the number changes).
 - **Sidebar** (`SidebarView.swift`, ADR 0030). One `SidebarView` for each `WindowGroup`:
-  the list of its spaces, at the left edge of the tab window on screen. Each tab window has
+  the list of its spaces under the title "Spaces" and the agents list under "Agents", at
+  the left edge of the tab window on screen. Each tab window has
   the slot (`TabRootView`: an `NSVisualEffectView` with the material `.sidebar`, below the
   tab bar, also in full screen), so a tab change does not resize the panes; the tab on
   screen hosts the view, as it hosts the pinned pane (`hostShared`, also at a click on a
@@ -138,7 +139,25 @@ config. The Swift side mirrors it and does platform work only:
   `kukka_app_space_pane`. A drag of a row (4 pt or more) onto another row moves the space to
   the place of that row (`kukka_app_move_space_to`); the row under the pointer highlights,
   and a release beside the rows changes nothing. Navigation mode draws a 2 pt frame in the
-  accent colour on its selected row (`kukka_app_sidebar_navigation`).
+  accent colour on its selected row (`kukka_app_sidebar_navigation`), a space row or an
+  agent row, and scrolls a newly selected row into view.
+- **Agents list** (ADR 0031): the rows of `kukka_app_agent_panes` for the window, so
+  `[sidebar] agents_scope` and `agents_sort` decide them, or "No agents". A row
+  (`SidebarListRow` with two lines) has the state icon of a space row (none for unknown),
+  the `heading` of the core on at most two lines (the last one cut with "…") and under it
+  the `subtitle` (the name, with ` · <label>` for an OSC 21337 label); its tool tip is the
+  heading, the name and `state_text`, and VoiceOver reads it as a button with
+  `accessible_label` ("codex, Needs you, Window 2 · 1 sh"). A click (or VoiceOver's press)
+  ends navigation mode, then calls `kukka_app_activate_pane`: the space and the tab of the
+  pane show, the pane gets the focus, and the core sends `ACTIVATE_WINDOW` for another
+  window or the hidden hotkey panel. The rows are read only while the sidebar shows, and
+  again only when `kukka_app_agent_panes_revision` changed; a row sets each label, its icon
+  and its tool tip only when they changed (the revision changes at each title change, and
+  Claude Code animates its title while it works). The worker of the core finds a new
+  program with no event, so `Core.poll` also calls `coreDidHandleEvents` when only the
+  revision changed. Next Agent and Previous Agent are in the Window menu (⌥⇧↓, ⌥⇧↑).
+  Settings > Sidebar has Agents of, Order of agents, Agent programs (Add Program) and Show
+  the selection while navigating, made from the schema.
 - **Width of the sidebar.** The core keeps it for each window (`kukka_app_sidebar_width`,
   200 pt for a new window, 140 to 480 pt, saved with the session). The sidebar shows at most
   the width that leaves the panes 240 pt next to the 1 pt line, and at least 140 pt

@@ -610,7 +610,7 @@ A pane is an agent pane when one of these is true:
 - The name of the program that runs in it is in the list of agent programs. The default
   list is `claude`, `codex`, `agy`, `antigravity`, `pi` and `opencode`. To add a name, edit
   **Agent programs** in the settings window (in the group Sidebar, on the page Other on
-  Linux), or `agent_programs` in `[sidebar]`. On macOS the name that started the program
+  Linux; on the page Sidebar on macOS), or `agent_programs` in `[sidebar]`. On macOS the name that started the program
   is enough: `claude` also when it is a link to a file `2.1.345`.
 - A program in it reports its state (OSC 7501) or a status (OSC 21337), while the report
   stays: a report of work, of a question or of `idle` ends at the next prompt, a report of
@@ -620,13 +620,14 @@ A pane is an agent pane when one of these is true:
 Progress alone (OSC 9;4, for example of a build tool) does not make an agent pane. kukka
 does not read the screen of a pane.
 
-On Linux the agents list is in the sidebar, below the spaces, so it shows when the
-sidebar shows: with two or more spaces, or after Show Sidebar. Each row has an icon of the
+On Linux and macOS the agents list is in the sidebar, below the spaces, so it shows when
+the sidebar shows: with two or more spaces, or after Show Sidebar. With no agent pane it
+shows "No agents". Each row has an icon of the
 state of the pane, the place of the pane (the space, the number and the title of its tab,
 and the window when two or more windows are open, not counting the hotkey window), and
 below it the name of the agent program. Click a row to go to its pane, also in a space
-that does not show or in another window. macOS and Windows do not show the list yet: use
-Next Agent and Previous Agent.
+that does not show, in another window or in the hotkey window. Windows does not show the
+list yet: use Next Agent and Previous Agent.
 
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
 Idle, or Unknown when the program reports no state. **Order of agents** (`agents_sort`)

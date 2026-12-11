@@ -32,10 +32,12 @@ final class WindowGroup {
     private(set) var hiddenPanes: Set<PaneID> = []
     /// The space on screen at the last `apply`.
     private var shownSpace: UInt64?
-    /// The list of the spaces; the tab window on screen hosts it (`hostShared`).
+    /// The list of the spaces and the agents list; the tab window on screen hosts it
+    /// (`hostShared`).
     private(set) lazy var sidebar: SidebarView = {
         let view = SidebarView()
         view.onPress = { [weak self] index in self?.pressSpace(index) }
+        view.onPressAgent = { [weak self] index in self?.pressAgent(index) }
         view.onMove = { [weak self] from, to in self?.moveSpace(from, to: to) }
         view.menuOfRow = { [weak self] index in self?.spaceMenu(index) }
         madeSidebar = true
@@ -45,6 +47,10 @@ final class WindowGroup {
     /// The width of the sidebar that the core keeps, nil while it is hidden
     /// (`refreshSidebar`).
     private(set) var sidebarWidth: CGFloat?
+    /// The rows of the agents list, and the `agentPanesRevision` they were read at (nil: read
+    /// them when the sidebar shows; a hidden sidebar does not read them).
+    private(set) var agentRows: [AgentPaneInfo] = []
+    private var agentRowsRevision: UInt64?
 
     var core: Core { windows.core }
 
@@ -313,7 +319,8 @@ final class WindowGroup {
     /// Shows or hides the sidebar as the core says (`sidebar_shown`: navigation mode, the
     /// override of Show Sidebar, or two spaces or more) in each tab window, and fills its
     /// rows. Called at each layout, at `SIDEBAR_NAVIGATION` and when the spaces changed. Not
-    /// for the hotkey panel, which has one space.
+    /// for the hotkey panel, which has one space. The agent rows are read again only when
+    /// `agentPanesRevision` changed.
     func refreshSidebar() {
         guard case .tabs = presentation else { return }
         sidebarWidth = core.sidebarShown(id) ? core.sidebarWidth(id) : nil
@@ -321,11 +328,17 @@ final class WindowGroup {
         // A hidden sidebar leaves its tab window: a window that a native gesture takes to
         // another group must not keep it.
         guard sidebarWidth != nil, let spaces else {
+            agentRowsRevision = nil
             if madeSidebar { sidebar.removeFromSuperview() }
             return
         }
         if let active = activeTab, let controller = windows.tabs[active.id] { controller.hostSidebar(sidebar) }
         let navigation = core.sidebarNavigation(id)
+        let revision = core.agentPanesRevision
+        if revision != agentRowsRevision {
+            agentRowsRevision = revision
+            agentRows = core.agentPanes(id)
+        }
         sidebar.show(spaces.spaces.enumerated().map { index, space in
             let state = core.spaceState(window: id, space: space.id)
             let words = Core.title(of: state)
@@ -338,6 +351,16 @@ final class WindowGroup {
                 toolTip: ([space.name] + [words].compactMap(\.self)).joined(separator: "\n"),
                 isCurrent: space.id == spaces.active,
                 isSelected: navigation.map { $0.kind == KUKKA_SIDEBAR_ITEM_KIND_SPACE && $0.id == space.id } ?? false)
+        }, agents: agentRows.map { row in
+            SidebarListRow.Data(
+                number: "",
+                title: row.heading,
+                state: row.state,
+                label: row.accessibleLabel,
+                toolTip: ([row.heading, row.name] + [row.stateText].compactMap(\.self)).joined(separator: "\n"),
+                isCurrent: false,
+                isSelected: navigation.map { $0.kind == KUKKA_SIDEBAR_ITEM_KIND_AGENT_PANE && $0.id == row.pane.raw } ?? false,
+                subtitle: row.subtitle)
         })
     }
 
@@ -355,6 +378,14 @@ final class WindowGroup {
         guard let space = spaces?.spaces[safe: index] else { return }
         core.endSidebarNavigation()
         core.selectSpace(space.id)
+    }
+
+    /// A click on an agent row ends navigation mode, then shows the pane with the focus in
+    /// it; the core sends `ACTIVATE_WINDOW` for another window or the hotkey panel.
+    private func pressAgent(_ index: Int) {
+        guard let row = agentRows[safe: index] else { return }
+        core.endSidebarNavigation()
+        core.activatePane(row.pane)
     }
 
     /// A row dropped on another: the space takes the place of that row.
