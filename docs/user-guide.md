@@ -279,8 +279,8 @@ in the config file.
 ## The top of a window on Linux
 
 One row at the top of the window has the window controls, a button for a new tab, a button
-with the number of tabs (it shows all tabs) and the main menu (the button with three
-lines). Between them is the title of the window, or the tabs when the window has two tabs
+for a new space, a button with the number of tabs (it shows all tabs), the Show Spaces
+button (it shows and hides the sidebar) and the main menu (the button with three lines). Between them is the title of the window, or the tabs when the window has two tabs
 or more. When the tabs do not fit, the mouse wheel scrolls them. The selected tab is in view
 when a window opens or comes back, and at the end of full screen.
 
@@ -642,7 +642,10 @@ you, red), `!` (Failed, red), `✓` (Finished, yellow), `●` (Working, in the t
 (Needs you, Failed, Finished) is bold. **Order of agents** (`agents_sort`)
 puts the list in the order of the windows, spaces and tabs (Grouped, `spaces`, the default)
 or puts the panes that need you first (Priority, `priority`). **Sort Agents by Priority**
-(`toggle_agents_sort`) changes the order of the list of one window only. The window keeps
+(`toggle_agents_sort`) changes the order of the list of one window only. On Linux the
+label at the right of the `agents` heading shows the order of the window (`grouped` or
+`priority`): click it to change the order. Sort Agents by Priority is also in the main
+menu, in the View menu of the menu bar and in the command palette. The window keeps
 this choice, also after a restart, until you change Order of agents. When you change
 Order of agents while kukka is closed, all windows use the new order after the restart.
 **Agents of**
@@ -955,7 +958,10 @@ palette. On macOS, Move Tab to Space in the Window menu and the command palette 
 way for each tab: the tabs of macOS have no such item, and a tab dragged out of the tab bar
 opens a new window. On Linux, the New Space button is next to the New Tab button at the
 top of the window; on macOS, it is at the right end of the title bar. New Space is also in the main menu and in the
-Window menu of the menu bar, with the other space actions.
+Window menu of the menu bar, with the other space actions. On Linux, the Show Spaces
+button (the sidebar icon at the right of the button with the number of tabs) shows and
+hides the sidebar, also in a window with one space. It is pressed while the sidebar
+shows.
 The Keyboard Shortcuts page of the settings has a Spaces section.
 
 Below the spaces, the sidebar shows the agents list (see [Agents](#agents)).
@@ -1022,8 +1028,9 @@ The actions do this:
   also has tabs in another space, its tabs in the closed space close as with Close Tab,
   and tmux ends the programs in them.
 - A space closes when its last tab closes or moves out. The last space closes its window.
-- **Show Sidebar** shows or hides the list of the spaces of the window. Without it, the
-  list shows when the window has two or more spaces. The choice stays with the window,
+- **Show Sidebar** shows or hides the list of the spaces of the window (on Linux, also
+  the Show Spaces button). Without it, the list shows when the window has two or more
+  spaces. The choice stays with the window,
   also after a restart. New Space shows a sidebar that you hid, so that you see the new
   space.
 - **Navigate Sidebar** lets you select a space or an agent pane with the keyboard (see

@@ -28,7 +28,7 @@ config; GTK mirrors it:
 | `src/a11y_text.rs` | Accessible-text math: screen text, offsets, word/line boundaries, minimal diffs |
 | `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal toggle |
 | `src/ui/window.rs` | `KukkaWindow`: one `AdwTabView` for each space (in a `GtkStack`) and the `AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
-| `src/ui/top_row.rs` | `TopRow`: the row at the top of a window: window controls, buttons, and the title or the `AdwTabBar` |
+| `src/ui/top_row.rs` | `TopRow`: the row at the top of a window: window controls, buttons (with Show Spaces), and the title or the `AdwTabBar` |
 | `src/ui/sidebar_split.rs` | `SidebarSplit`: the sidebar, the panes next to it and the grip over the edge; the sidebar shows narrower in a narrow window, so that the panes keep 240 px |
 | `src/ui/sidebar_lists.rs` | `SidebarLists`: the spaces list above the agents list, each with its heading in its own scrolled window, and the divider between them; the place of the divider comes from `Workspace::sidebar_split` |
 | `src/ui/sidebar.rs` | `Sidebar`: the list of the spaces of a window and the agents list, at its left edge, the selection of navigation mode, the drag of a row and the drop of a tab on a row (see "Spaces") |
@@ -86,7 +86,8 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
           GtkWindowHandle .kukka-menu-row      (MenuBar) in this box or over the top row
             GtkBox .kukka-menu-bar             the titles File ... Help; their one GtkPopoverMenu
         GtkBox .kukka-top-row (TopRow)         window controls (start) | new tab | new space | GtkStack |
-                                               drag gap | AdwTabButton | primary menu | window controls (end)
+                                               drag gap | AdwTabButton | Show Spaces | primary menu |
+                                               window controls (end)
           GtkStack                             one of:
             AdwWindowTitle                     one tab: the active tab title
             AdwTabBar                          two tabs or more; drag to reorder, between windows, or out
@@ -102,7 +103,8 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
               GtkLabel                         the heading `spaces`
               GtkScrolledWindow > GtkListBox   the spaces list
               GtkSeparator                     the line of the divider
-              GtkLabel                         the heading `agents`
+              GtkBox                           the heading `agents` (GtkLabel) and the sort
+                                               label (GtkButton, `grouped` or `priority`)
               GtkScrolledWindow > GtkListBox   the agents list
               GtkBox                           the grip: 7 px from the line down, row-resize pointer
             GtkSeparator                       the line at the right edge
@@ -149,8 +151,18 @@ One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of 
 - **New Space**: the button after New Tab runs `new_space`. A window with one space has no
   sidebar, so this button is the control that makes the second space. The hotkey window
   has no spaces, and its row shows only its tabs.
+- **Show Spaces**: a `GtkToggleButton` with the icon `sidebar-show-symbolic` at the right of
+  the tab overview button, in each window that can have spaces. Its action is the stateful
+  window action of `toggle_sidebar` (`win.toggle-sidebar`, `menus::TOGGLES`), so a click
+  runs `toggle_sidebar`, and the button is pressed while `action_info(ToggleSidebar)` is
+  checked (the sidebar shows by the number of spaces or by the override). The window sets
+  the state of the action at each `sync` (each `LayoutChanged`: Show Sidebar from the
+  button, the chord, the menu or the palette, New Space, a space that closes) and when a
+  menu opens. The tooltip is "Show Spaces" or "Hide Spaces" (`notify::active`); it is also
+  the accessible name. Navigation mode shows the sidebar without the override, so the
+  button stays released then. The hotkey window has no spaces and no button.
 - **Moving the window**: the window handle of `AdwToolbarView` moves the window from the
-  title, the new tab, new space, overview and menu buttons, and the drag gap of 46 px, which
+  title, the new tab, new space, overview, Show Spaces and menu buttons, and the drag gap of 46 px, which
   is always empty. A drag on a tab moves the tab.
 - **Full screen** hides the row (`fullscreened`); the config problem banner, which is also a
   top bar, stays, as on Windows. F10 then goes to the program in the terminal (see "Menu
@@ -950,9 +962,18 @@ agents" in the dim colour.
   its space (`Workspace::space_pane`), so the space shows. The `Pinned` heading row is not
   activatable. The rows have no selection
   and do not take the keyboard focus.
-- **Settings**: Preferences > Other > Sidebar has Agents of, Order of agents, Agent
-  programs and Show the selection while navigating (the rows that the schema of
-  `[sidebar]` makes).
+- **Sort label**: at the right of the heading `agents`, a flat button with the text of
+  `AgentsSort::label` for the window (`grouped` or `priority`), in the dim colour and the
+  font of the sidebar. A click runs `toggle_agents_sort` (`win.do`), the same action as
+  Sort Agents by Priority in the main menu, the View menu of the menu bar and the command
+  palette. `Sidebar::refresh` reads `Workspace::agents_sort` at each pump, so the text
+  follows each source, also a change of Order of agents (which clears the order of each
+  window). The text is a child label, not the label of the button: GTK names a button by
+  its label, and the accessible name is "Order of agents". The button does not take the
+  keyboard focus, as the rows do not.
+- **Settings**: Preferences > Other > Sidebar has Agents of, Order of agents (Grouped or
+  Priority), Agent programs and Show the selection while navigating (the rows that the
+  schema of `[sidebar]` makes).
 
 ### Navigation mode
 
@@ -2586,6 +2607,13 @@ COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-divider  # the divider betwee
                                              # window and a restart
                                              # (sidebar-divider.steps2); prints
                                              # "sidebar-divider<-relaunch>-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-sort  # the sort label of the agents
+                                             # list (a click with xdotool, the palette, the
+                                             # main menu, the setting and its titles Grouped
+                                             # and Priority) and the Show Spaces button (a
+                                             # click, Show Sidebar, New Space with a hidden
+                                             # sidebar, a new window, the hotkey window);
+                                             # prints "sidebar-sort-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-look  # the look of the sidebar: the
                                              # colours and the font of the terminal, the state
                                              # symbols, bold rows, the frame of navigation
@@ -2628,6 +2656,7 @@ scripts/linux.sh screenshot config-file      # config file row: Copy Path (paste
                                              # container: the toast gives the error), Shortcuts page
 scripts/linux.sh screenshot progress         # OSC 9;4 tab spinner + build/linux/progress-dbus.txt
 GTK_A11Y=atspi scripts/linux.sh screenshot a11y      # pyatspi reads the terminal and finds the
+                                             # sort label, the Show Spaces button and the
                                              # Insert Path popups by name (docker/a11y-check.py)
 COMPOSITOR=sway scripts/linux.sh screenshot quick    # layer-shell quick terminal: slide, sizes per
                                              # position, notes (build/linux/quick-output*.png)
@@ -2962,7 +2991,11 @@ divider is `y` px below the top of the lists, the core has this share), `sidebar
 <dy>` (a drag of the divider with the X pointer, xdotool), `sidebar-divider-double-click`
 (a double click on the divider, xdotool), `sidebar-divider-grip <what>`
 (the grip of the divider has the `row-resize` pointer and takes no focus),
-`sidebar-in-view <what> space|agent <n>` (row `n` shows complete in its list), `space-click <n>`, `space-menu <n> [<item>]`,
+`sidebar-in-view <what> space|agent <n>` (row `n` shows complete in its list),
+`sidebar-sort <what> hidden|<text>` (the text of the sort label), `sidebar-sort-click` (a
+click on the sort label with the X pointer, xdotool), `sidebar-button <what>
+none|pressed|released <tooltip>` (the Show Spaces button of the top row),
+`sidebar-button-click` (a click on it with the X pointer), `space-click <n>`, `space-menu <n> [<item>]`,
 `agents <what> hidden|none|<rows>` (an agent row ends with the state id, and `bold` when
 its first line is bold: `(blocked, bold)`), `agent-label <what> <n> <label>`, `agent-click <n>`,
 `navigation <what> none|space <n>: <text>|agent <n>: <text>` (the selection of navigation
