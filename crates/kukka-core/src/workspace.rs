@@ -47,7 +47,7 @@ use crate::config::{
 };
 use crate::layout::{
     Axis, LayoutRects, PaneId, PinnedRects, Rect, Space, SpaceId, SplitId, Tab, TabId, TabPlace,
-    TabSnapshot, WindowId, WindowLayout,
+    TabSnapshot, WindowId, WindowLayout, ZoomRoot,
 };
 use crate::links::{self, Hit};
 use crate::session::{Cwd, Error, Event, MouseOutcome, PasteOutcome, Result, Session};
@@ -3040,7 +3040,7 @@ impl Workspace {
                 } else {
                     need(tab.is_some_and(Tab::is_split), Unavailable::OnePane)
                 },
-                tab.is_some_and(|t| t.is_zoomed() && t.focused() == target),
+                tab.is_some_and(|t| t.zoom_root() == Some(ZoomRoot::Pane(target))),
             ),
             Action::PinPane => (need(self.can_pin(target), Unavailable::TmuxPane), pinned),
             Action::FocusPane(dir) => {
@@ -4937,6 +4937,32 @@ mod tests {
         assert_eq!(ws.focused_pane(window), Some(first));
         ws.close_pane(first);
         assert!(ws.windows().is_empty());
+    }
+
+    #[test]
+    fn zoom_pane_has_a_check_mark_only_for_a_zoomed_pane() {
+        let (mut ws, _) = workspace();
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        assert!(ws.perform_id("split:right", first).unwrap());
+        let second = ws.focused_pane(window).unwrap();
+        ws.perform(Action::ToggleZoom, second).unwrap();
+        assert!(ws.action_info(Action::ToggleZoom, second).checked);
+
+        // A split of the zoomed pane makes the new split the zoom root.
+        assert!(ws.perform_id("split:down", second).unwrap());
+        let third = ws.focused_pane(window).unwrap();
+        assert!(ws.snapshot(window).unwrap().tabs[0].zoomed);
+        assert!(!ws.action_info(Action::ToggleZoom, third).checked);
+        assert_eq!(ws.pane_collapsed(first), Some(Axis::Horizontal));
+        assert_eq!(ws.pane_collapsed(second), None);
+
+        // The first press narrows the zoom to the pane, the second shows all panes.
+        assert!(ws.perform(Action::ToggleZoom, third).unwrap());
+        assert!(ws.action_info(Action::ToggleZoom, third).checked);
+        assert_eq!(ws.pane_collapsed(second), Some(Axis::Vertical));
+        assert!(ws.perform(Action::ToggleZoom, third).unwrap());
+        assert!(!ws.snapshot(window).unwrap().tabs[0].zoomed);
     }
 
     #[test]

@@ -425,6 +425,13 @@ impl Node {
         }
     }
 
+    fn as_zoom_root(&self) -> ZoomRoot {
+        match self {
+            Node::Pane(pane) => ZoomRoot::Pane(*pane),
+            Node::Split { id, .. } => ZoomRoot::Split(*id),
+        }
+    }
+
     fn is_zoom_root(&self, zoom: ZoomRoot) -> bool {
         match (self, zoom) {
             (Node::Pane(pane), ZoomRoot::Pane(target)) => *pane == target,
@@ -886,33 +893,33 @@ impl Node {
     }
 
     /// Move the divider of the innermost `axis` split above `pane` by `delta` (positive
-    /// moves right/down). Returns whether a split was found.
-    fn resize(&mut self, pane: PaneId, axis: Axis, delta: f32) -> bool {
+    /// moves right/down). Returns the split that moved.
+    fn resize(&mut self, pane: PaneId, axis: Axis, delta: f32) -> Option<SplitId> {
         let Node::Split {
+            id,
             axis: split_axis,
             ratio,
             first,
             second,
-            ..
         } = self
         else {
-            return false;
+            return None;
         };
         let child = if first.contains(pane) {
             first
         } else if second.contains(pane) {
             second
         } else {
-            return false;
+            return None;
         };
-        if child.resize(pane, axis, delta) {
-            return true;
+        if let Some(moved) = child.resize(pane, axis, delta) {
+            return Some(moved);
         }
         if *split_axis == axis {
             *ratio = clamp_ratio(*ratio + delta);
-            return true;
+            return Some(*id);
         }
-        false
+        None
     }
 
     fn set_ratio(&mut self, split: SplitId, value: f32) -> bool {
@@ -1178,11 +1185,36 @@ impl Tab {
         found
     }
 
-    /// Close `pane`. Focus moves to the nearest remaining pane in visual order.
+    /// Close `pane`. Focus moves to the nearest remaining pane in visual order, inside the
+    /// zoom root while zoomed. The zoom stays, unless `pane` was the zoom root.
     pub fn close(&mut self, pane: PaneId) -> Option<Closed> {
+        let zoom = self.zoom_after_close(pane);
         let closed = self.root.close(pane, &mut self.focused)?;
-        self.zoom = None;
+        self.zoom = zoom.filter(|&zoom| !self.root.is_zoom_root(zoom));
+        if let Some(node) = self.zoom.and_then(|zoom| self.root.zoom_node(zoom))
+            && !node.contains(self.focused)
+        {
+            self.focused = node.first_pane();
+        }
         Some(closed)
+    }
+
+    /// The zoom root after a close of `pane`: when its split goes away, the child that
+    /// stays.
+    fn zoom_after_close(&self, pane: PaneId) -> Option<ZoomRoot> {
+        let zoom = self.zoom?;
+        if zoom == ZoomRoot::Pane(pane) {
+            return None;
+        }
+        if let Some(Node::Split { first, second, .. }) = self.root.zoom_node(zoom) {
+            if **first == Node::Pane(pane) {
+                return Some(second.as_zoom_root());
+            }
+            if **second == Node::Pane(pane) {
+                return Some(first.as_zoom_root());
+            }
+        }
+        Some(zoom)
     }
 
     /// Like [`Tab::close`], also recording the split anchor and zoom state for Undo Close.
@@ -1279,17 +1311,24 @@ impl Tab {
     }
 
     /// Move the divider nearest the focused pane in `dir` by `amount` (a fraction of the
-    /// split's size). Unzooms if a split was moved so the change is visible.
+    /// split's size). Unzooms if a split outside the zoom root moved, so the change is
+    /// visible.
     pub fn resize(&mut self, dir: Direction, amount: f32) -> bool {
         let delta = match dir {
             Direction::Left | Direction::Up => -amount,
             Direction::Right | Direction::Down => amount,
         };
-        let moved = self.root.resize(self.focused, Axis::of(dir), delta);
-        if moved {
+        let Some(moved) = self.root.resize(self.focused, Axis::of(dir), delta) else {
+            return false;
+        };
+        let in_zoom = self
+            .zoom
+            .and_then(|zoom| self.root.zoom_node(zoom))
+            .is_some_and(|node| node.has_split(moved));
+        if !in_zoom {
             self.zoom = None;
         }
-        moved
+        true
     }
 
     /// Set a split's ratio (a divider drag). Clamped away from the edges.
@@ -1304,10 +1343,25 @@ impl Tab {
         self.root.equalize();
     }
 
+    /// Zoom Pane on the focused pane ([`Tab::toggle_zoom_pane`]).
     pub fn toggle_zoom(&mut self) {
-        // Zooming a lone pane would change nothing.
-        self.zoom =
-            (self.zoom.is_none() && self.is_split()).then_some(ZoomRoot::Pane(self.focused));
+        self.toggle_zoom_pane(self.focused);
+    }
+
+    /// Zoom Pane on `pane`, focusing it: remove the zoom when `pane` is the zoom root, else
+    /// make `pane` the zoom root (also when the zoom root is a split that holds it).
+    /// Returns false when the tab has one pane, which a zoom would not change.
+    pub fn toggle_zoom_pane(&mut self, pane: PaneId) -> bool {
+        if !self.is_split() || !self.contains(pane) {
+            return false;
+        }
+        self.focused = pane;
+        self.zoom = if self.zoom == Some(ZoomRoot::Pane(pane)) {
+            None
+        } else {
+            Some(ZoomRoot::Pane(pane))
+        };
+        true
     }
 
     /// Where `pane` sits in the tab: the side of its split it is on and its share of the
@@ -2247,7 +2301,7 @@ impl WindowLayout {
             && self
                 .pinned
                 .as_mut()
-                .is_some_and(|p| p.root.resize(p.selected, Axis::of(dir), delta))
+                .is_some_and(|p| p.root.resize(p.selected, Axis::of(dir), delta).is_some())
         {
             return true;
         }
@@ -2315,20 +2369,9 @@ impl WindowLayout {
         if self.is_pinned(target) {
             return false;
         }
-        let changed = self.tab_mut(at).is_some_and(|tab| {
-            if !tab.is_split() || !tab.contains(target) {
-                return false;
-            }
-            if tab.is_zoomed() && tab.focused() == target {
-                tab.toggle_zoom();
-            } else {
-                tab.focus(target);
-                if !tab.is_zoomed() {
-                    tab.toggle_zoom();
-                }
-            }
-            true
-        });
+        let changed = self
+            .tab_mut(at)
+            .is_some_and(|tab| tab.toggle_zoom_pane(target));
         if changed && at == self.active_place() {
             self.focus_tabs();
         }
@@ -3345,6 +3388,99 @@ mod tests {
         // A split of a hidden pane shows all panes again.
         assert!(tab.split(c, Direction::Right, PaneId::new()));
         assert!(!tab.is_zoomed());
+    }
+
+    #[test]
+    fn the_focus_keeps_a_zoom_root_that_holds_it() {
+        let (mut tab, [a, b, c], group) = two_over_one();
+        tab.zoom = Some(ZoomRoot::Split(group));
+        assert!(tab.focus(b));
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Split(group)));
+        assert_eq!(tab.focus_direction(Direction::Left), Some(a));
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Split(group)));
+        // Out of the zoom root (a key, or a click on a strip): the pane is the zoom root.
+        assert_eq!(tab.focus_direction(Direction::Down), Some(c));
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Pane(c)));
+    }
+
+    #[test]
+    fn zoom_pane_narrows_a_split_zoom_root_then_shows_all_panes() {
+        let (mut tab, [a, b, _], group) = two_over_one();
+        tab.zoom = Some(ZoomRoot::Split(group));
+        assert!(tab.toggle_zoom_pane(a));
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Pane(a)));
+        assert!(tab.toggle_zoom_pane(a));
+        assert_eq!(tab.zoom_root(), None);
+
+        // A double-click on the title bar of another pane of the zoom root zooms that pane.
+        tab.zoom = Some(ZoomRoot::Split(group));
+        assert!(tab.toggle_zoom_pane(b));
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Pane(b)));
+        assert_eq!(tab.focused(), b);
+    }
+
+    #[test]
+    fn a_close_keeps_the_zoom_unless_it_closes_the_zoom_root() {
+        // A pane outside the zoom root.
+        let (mut tab, [a, _, c], group) = two_over_one();
+        let d = PaneId::new();
+        tab.split(c, Direction::Right, d);
+        tab.focus(a);
+        tab.zoom = Some(ZoomRoot::Split(group));
+        tab.close(d);
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Split(group)));
+        assert_eq!(tab.focused(), a);
+        // When the zoom root is all that is left, all panes show.
+        tab.close(c);
+        assert_eq!(tab.zoom_root(), None);
+
+        // A pane in the zoom root: what is left of the zoom root stays zoomed.
+        let (mut tab, [a, b, c], group) = two_over_one();
+        tab.zoom = Some(ZoomRoot::Split(group));
+        let inner = PaneId::new();
+        tab.split(b, Direction::Down, inner);
+        tab.close(a);
+        let Some(ZoomRoot::Split(split)) = tab.zoom_root() else {
+            panic!("the split of b and inner is the zoom root");
+        };
+        assert_ne!(split, group);
+        assert_eq!(zoomed_panes(&tab), vec![b, inner]);
+        assert_eq!(tab.focused(), inner);
+        tab.close(inner);
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Pane(b)));
+        assert_eq!(tab.focused(), b);
+        assert_eq!(tab.collapsed_axis(c), Some(Axis::Vertical));
+
+        // The focus stays in the zoom root: `c / (a | b)`, close a.
+        let [a, b, c] = std::array::from_fn(|_| PaneId::new());
+        let mut tab = Tab::new(c);
+        tab.split(c, Direction::Down, a);
+        tab.split(a, Direction::Right, b);
+        tab.focus(a);
+        tab.zoom = Some(ZoomRoot::Split(split_ids(&tab)[1]));
+        tab.close(a);
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Pane(b)));
+        assert_eq!(tab.focused(), b);
+
+        // The pane that is the zoom root: all panes show.
+        let (mut tab, [a, ..], _) = two_over_one();
+        tab.toggle_zoom();
+        tab.close(a);
+        assert!(!tab.is_zoomed());
+    }
+
+    #[test]
+    fn a_resize_in_the_zoom_root_keeps_the_zoom() {
+        let (mut tab, [a, ..], group) = two_over_one();
+        tab.zoom = Some(ZoomRoot::Split(group));
+        // A divider drag and a resize key in the zoom root.
+        assert!(tab.set_ratio(group, 0.3));
+        assert!(tab.resize(Direction::Right, 0.1));
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Split(group)));
+        // A resize of a split outside the zoom root shows all panes.
+        assert!(tab.resize(Direction::Down, 0.1));
+        assert!(!tab.is_zoomed());
+        assert_eq!(tab.focused(), a);
     }
 
     #[test]
