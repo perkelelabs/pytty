@@ -12,7 +12,8 @@ apps/macos/
   Package.swift
   Sources/KukkaModel/     pure Swift, unit tested: the core's layout snapshot as Swift types
                           (PaneNode tree decoded from the flat pre-order array), PaneSide
-                          (where a dragged pane drops)
+                          (where a dragged pane drops), Sidebar (the tab windows a space
+                          change keeps, the width of the sidebar)
   Sources/Kukka/
     Core/                 Core: Swift wrapper over kukka.h (notify, events, snapshots, actions)
     App/                  AppDelegate, MainMenu, SecureInput, DebugAutomation
@@ -89,6 +90,26 @@ config. The Swift side mirrors it and does platform work only:
   terminal and a draggable divider inside that container. Clicking a native tab moves the
   entire container before AppKit reports the new selection to the core. Pane status and
   dimming use the selected tab for every pinned member.
+- **Spaces** (ADR 0030, ADR 0035). The snapshot has the tabs of the space on screen;
+  `WindowGroup.refreshSpaces` reads all spaces of the window (`kukka_app_spaces`) at each
+  layout and when `kukka_app_agent_panes_revision` changes after a batch of events (it
+  includes `kukka_app_spaces_revision`). A space that does not show has no tab windows, and
+  its pane views stay (`hiddenPanes`, from `kukka_app_panes_of_space`): `collectGarbage`
+  keeps them and closes only the tab windows that no snapshot shows. At a space change the
+  free tab windows (their tab is in no snapshot), in native order, take the tabs of the
+  new space that have no window (`adoptTabWindows` in `KukkaModel`; smoke runs log `tab
+  window of <old> to tab <new>`), and the window on screen is always one of them. With as
+  many tabs as before the native tab bar does not change: no tab is added or removed, the
+  key window stays, and the reconcile pass finds nothing to move. A tab with no window left
+  gets a new one after its predecessor; the windows that are left over close. A tab of a
+  hidden space that never showed (a restore, `kukka new-tab --space`, tmux) gets its window
+  and views when its space shows. The views that come back draw again (`redraw`), because
+  what changed while they were hidden never reached the screen. A question about a pane
+  of a hidden space (close, OSC 52 read, download, a program that did not start) is a
+  sheet on the window on screen (`TerminalWindows.questionWindow(for:)`), and the OSC 52
+  question and the Save panel name the place of the pane (`kukka_app_pane_place`, "Tab 1
+  of logs"). The bell, the progress and the status work by pane id; a tab gets the
+  indicator of now when its space shows, and the Dock progress counts all panes.
 - **Keyboard focus** follows the core only. A click, title bar click, drop or closed find
   bar calls `TerminalView.takeFocus` (`core.focus`, then first responder); each layout
   change makes the core's focused pane first responder. When AppKit picks a first
@@ -288,7 +309,8 @@ config. The Swift side mirrors it and does platform work only:
   sheet in ~/Downloads with the program's file name (last path component only); nothing is
   written unless the user saves. Smoke runs only log it.
 - **Clipboard reads** (OSC 52 query): `CLIPBOARD_READ` with confirmation shows an
-  Allow / Deny sheet naming the pane; the answer (pasteboard text or nothing) goes back
+  Allow / Deny sheet naming the place of the pane ("Allow the program in Tab 1 to read the
+  clipboard?"; smoke runs log it and deny); the answer (pasteboard text or nothing) goes back
   through `kukka_app_answer_clipboard_read`.
 - **Services as requestor**: the selection is offered to services (Look Up, Search with
   Google, ...) and service results are pasted.

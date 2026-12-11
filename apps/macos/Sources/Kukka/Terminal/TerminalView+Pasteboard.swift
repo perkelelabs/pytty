@@ -69,30 +69,6 @@ extension TerminalView {
         paste(text: quoted, dropped: true)
     }
 
-    /// A program asks to read the clipboard (OSC 52): with `confirm`, ask first.
-    func answerClipboardRead(primary: Bool, confirm: Bool) {
-        let text = NSPasteboard.general.string(forType: .string)
-        guard confirm else {
-            core.answerClipboardRead(pane, primary: primary, text: text)
-            return
-        }
-        guard let window, !FocusPolicy.isSmokeTest else {
-            core.answerClipboardRead(pane, primary: primary, text: nil)
-            return
-        }
-        let alert = NSAlert()
-        alert.messageText = "Allow the program in this terminal to read the clipboard?"
-        alert.informativeText = "It asked for the clipboard's contents with OSC 52. Only allow programs you trust, "
-            + "including over SSH. Set clipboard.osc52_read to always allow or deny."
-        alert.addButton(withTitle: "Allow Once")
-        alert.addButton(withTitle: "Deny")
-        alert.beginSheetModal(for: window) { [weak self] response in
-            guard let self else { return }
-            self.core.answerClipboardRead(self.pane, primary: primary,
-                                          text: response == .alertFirstButtonReturn ? text : nil)
-        }
-    }
-
     // MARK: Drag and drop
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {

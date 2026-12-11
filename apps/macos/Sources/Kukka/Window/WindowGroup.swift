@@ -26,6 +26,13 @@ final class WindowGroup {
     /// One live split tree travels between native tab windows, including its dividers.
     private var pinnedContent: PaneContainerView?
 
+    /// All spaces of the window (`refreshSpaces`); `layout` has the tabs of the one on screen.
+    private(set) var spaces: WindowSpaces?
+    /// The panes of the spaces that do not show: their views stay (ADR 0035).
+    private(set) var hiddenPanes: Set<PaneID> = []
+    /// The space on screen at the last `apply`.
+    private var shownSpace: UInt64?
+
     var core: Core { windows.core }
 
     init(id: UInt64, windows: TerminalWindows, presentation: Presentation) {
@@ -105,11 +112,20 @@ final class WindowGroup {
 
     // MARK: Core -> native
 
+    /// Reads the spaces of the window again: at each layout, and when they changed with no
+    /// layout event (`TerminalWindows.coreDidHandleEvents`).
+    func refreshSpaces() {
+        spaces = core.spaces(id)
+        let hidden = spaces.map { spaces in spaces.spaces.filter { $0.id != spaces.active } } ?? []
+        hiddenPanes = Set(hidden.flatMap { core.panes(ofSpace: $0.id) })
+    }
+
     func apply(_ layout: WindowLayout) {
         let isFirst = self.layout == nil
         applyingLayout = true
         defer { applyingLayout = false }
         self.layout = layout
+        refreshSpaces()
         let views = windows.views(for: layout)
         if let dock = layout.active?.visible(pinned: layout.pinned).dock {
             let content = pinnedContent ?? PaneContainerView()
@@ -124,6 +140,7 @@ final class WindowGroup {
         case .tabs: syncTabs(layout, views: views, isFirst: isFirst)
         case .panel(let panel): syncPanel(layout, panel, views: views)
         }
+        shownSpace = spaces?.active
         core.setWindowFocused(id, hasKeyWindow)
     }
 
@@ -135,6 +152,7 @@ final class WindowGroup {
     }
 
     private func syncTabs(_ layout: WindowLayout, views: [PaneID: TerminalView], isFirst: Bool) {
+        let adopted = shownSpace.map { $0 != spaces?.active } == true ? takeTabWindowsOfHiddenSpace(layout) : []
         let members = Set(layout.tabs.map(\.id))
         // A closed tab's window stays in the native tab bar until the batch ends
         // (`TerminalWindows.collectGarbage`); it must not count as out of order.
@@ -165,6 +183,8 @@ final class WindowGroup {
             controller.show(tab, pinned: layout.pinned, views: views,
                             tmux: tmuxLayout(tab, views: views, window: controller.window))
             LaunchTrace.mark("views_shown")
+            // Views back from a hidden space: what changed meanwhile never reached the screen.
+            if adopted.contains(tab.id) { tab.root.panes.forEach { views[$0]?.redraw() } }
             controller.applyWindowConfig(core)
             guard !sameGroup, let window = controller.window else { continue }
             if let previous {
@@ -208,6 +228,35 @@ final class WindowGroup {
             window.tabGroup?.selectedWindow = window
         }
         if let view = views[active.focused] { controller.focus(view) }
+    }
+
+    /// The space on screen changed: the tab windows of the space that hid take the tabs of
+    /// this one, in native order, the window on screen always (ADR 0035). With as many tabs
+    /// as before, the native tab bar does not change. A tab with no window left gets a new
+    /// one; `TerminalWindows.collectGarbage` closes the windows that are left over. The
+    /// tabs that took a window.
+    private func takeTabWindowsOfHiddenSpace(_ layout: WindowLayout) -> Set<UInt64> {
+        let live = windows.liveTabs
+        let free = windows.tabs.filter { $0.value.group === self && !live.contains($0.key) }
+        guard !free.isEmpty else { return [] }
+        func tab(of window: NSWindow?) -> UInt64? {
+            window.flatMap { window in free.first { $0.value.window === window }?.key }
+        }
+        let tabGroup = free.values.lazy.compactMap { $0.window?.tabGroup }.first
+        let inNative = (tabGroup?.windows ?? []).compactMap(tab(of:))
+        let ordered = inNative + free.keys.filter { !inNative.contains($0) }.sorted()
+        let selected = tab(of: tabGroup?.selectedWindow) ?? free.first { $0.value.window?.isVisible == true }?.key
+        let wanted = layout.tabs.map(\.id).filter { windows.tabs[$0] == nil }
+        var adopted = Set<UInt64>()
+        for (old, new) in zip(adoptTabWindows(free: ordered, selected: selected, count: wanted.count), wanted) {
+            guard let controller = windows.tabs.removeValue(forKey: old) else { continue }
+            // Now, so that the native order below counts it as the new tab.
+            controller.tabID = new
+            windows.tabs[new] = controller
+            adopted.insert(new)
+            windows.smokeLog("tab window of \(old) to tab \(new)")
+        }
+        return adopted
     }
 
     private func syncPanel(_ layout: WindowLayout, _ panel: NSWindow, views: [PaneID: TerminalView]) {

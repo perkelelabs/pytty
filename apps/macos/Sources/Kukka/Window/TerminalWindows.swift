@@ -36,6 +36,9 @@ final class TerminalWindows: CoreDelegate {
     /// of events.
     var onActivityChanged: (() -> Void)?
     private var activityRevision: UInt64 = 0
+    /// `Core.agentPanesRevision` after the last batch: the spaces (and the agent panes) to
+    /// read again when it changes.
+    private var agentPanesRevision: UInt64 = 0
     /// The core said quit (after asking about running programs, if any).
     private(set) var quitting = false
     /// The config was reloaded or edited (menus, hotkey, appearance, Settings follow).
@@ -90,8 +93,15 @@ final class TerminalWindows: CoreDelegate {
 
     var allViews: [TerminalView] { Array(paneViews.values) }
 
+    /// The window of a pane, also of a pane in a space that does not show.
     func group(of pane: PaneID) -> WindowGroup? {
-        groups.values.first { $0.layout?.panes.contains(pane) == true }
+        groups.values.first { $0.layout?.panes.contains(pane) == true || $0.hiddenPanes.contains(pane) }
+    }
+
+    /// The window for a question about a pane: its own, or the window of its space when the
+    /// pane is in a space that does not show (its view, if it has one, is in no window).
+    func questionWindow(for pane: PaneID) -> NSWindow? {
+        paneViews[pane]?.window ?? group(of: pane)?.activeWindow
     }
 
     /// Some pane, for actions that need a target but no particular one (open_config).
@@ -266,9 +276,9 @@ final class TerminalWindows: CoreDelegate {
         case KUKKA_EVENT_KIND_SHOW_IN_FILE_MANAGER:
             if let path = event.text { showInFinder(path, isFolder: event.code != 0) }
         case KUKKA_EVENT_KIND_PROGRAM_FAILED:
-            showProgramFailed(event.title ?? "", event.text ?? "", in: paneViews[event.pane]?.window)
+            showProgramFailed(event.title ?? "", event.text ?? "", in: questionWindow(for: event.pane))
         case KUKKA_EVENT_KIND_CLIPBOARD_READ:
-            paneViews[event.pane]?.answerClipboardRead(primary: event.primary, confirm: event.code != 0)
+            answerClipboardRead(event.pane, primary: event.primary, confirm: event.code != 0)
         case KUKKA_EVENT_KIND_DOWNLOAD:
             download(event.text ?? "", event.data ?? Data(), from: event.pane)
         case KUKKA_EVENT_KIND_SHOW_UI:
@@ -281,7 +291,7 @@ final class TerminalWindows: CoreDelegate {
                 if insertPath == nil { insertPath = InsertPathController(core: core) }
                 insertPath?.show(at: view)
             case KUKKA_UI_CONFIRM_CLOSE:
-                let window = core.closeRequest(event.count).flatMap { paneViews[$0.pane]?.window }
+                let window = core.closeRequest(event.count).flatMap { questionWindow(for: $0.pane) }
                 CloseGuard.ask(core, request: event.count, in: window) { attention.smokeLog.append($0) }
             default: onShowUi?(ui)
             }
@@ -385,6 +395,14 @@ final class TerminalWindows: CoreDelegate {
             setConfigBanner(core.configBanner())
         }
         insertPath?.paneMayHaveMoved()
+        // The spaces changed with no layout event of their window (a tab moved to a hidden
+        // space, a pane there closed): read them again before the views of their panes are
+        // collected.
+        let spacesRevision = core.agentPanesRevision
+        if spacesRevision != agentPanesRevision {
+            agentPanesRevision = spacesRevision
+            groups.values.forEach { $0.refreshSpaces() }
+        }
         collectGarbage()
         updateDimming()
         observeTabGroups()
@@ -413,18 +431,21 @@ final class TerminalWindows: CoreDelegate {
     }
 
     /// Frees pane views and closes tab windows that no core window shows any more. Runs after
-    /// a whole event batch, so a tab moving between windows is adopted, not closed.
+    /// a whole event batch, so a tab moving between windows is adopted, not closed. The views
+    /// of the panes of hidden spaces stay; their tabs have no windows (ADR 0035).
     private func collectGarbage() {
         let livePanes = Set(groups.values.compactMap(\.layout).flatMap(\.panes))
+            .union(groups.values.flatMap(\.hiddenPanes))
         let liveTabs = liveTabs
         // Windows first, so a closing tab never shows its panes being removed.
         for (tab, controller) in tabs where !liveTabs.contains(tab) {
             controller.closeFromCore()
             tabs[tab] = nil
         }
+        // Not with the views: a pane of a hidden space can end with no view.
+        progress = progress.filter { livePanes.contains($0.key) }
+        status = status.filter { livePanes.contains($0.key) }
         for (pane, view) in paneViews where !livePanes.contains(pane) {
-            progress[pane] = nil
-            status[pane] = nil
             Log.timed("closing pane \(pane.raw)") { view.teardown() }
             paneFrames.removeValue(forKey: pane)?.removeFromSuperview()
             paneTitles[pane] = nil
@@ -567,17 +588,43 @@ final class TerminalWindows: CoreDelegate {
         }
     }
 
+    /// A program asks to read the clipboard (OSC 52): with `confirm`, ask first, on the window
+    /// of the pane, which can be in a space that does not show.
+    private func answerClipboardRead(_ pane: PaneID, primary: Bool, confirm: Bool) {
+        let text = NSPasteboard.general.string(forType: .string)
+        guard confirm else {
+            core.answerClipboardRead(pane, primary: primary, text: text)
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = "Allow the program in \(core.panePlace(pane) ?? "this terminal") to read the clipboard?"
+        alert.informativeText = "It asked for the clipboard's contents with OSC 52. Only allow programs you trust, "
+            + "including over SSH. Set clipboard.osc52_read to always allow or deny."
+        alert.addButton(withTitle: "Allow Once")
+        alert.addButton(withTitle: "Deny")
+        guard let window = questionWindow(for: pane), !FocusPolicy.isSmokeTest else {
+            smokeLog("clipboard read: \(alert.messageText)")
+            core.answerClipboardRead(pane, primary: primary, text: nil)
+            return
+        }
+        alert.beginSheetModal(for: window) { [weak self] response in
+            self?.core.answerClipboardRead(pane, primary: primary, text: response == .alertFirstButtonReturn ? text : nil)
+        }
+    }
+
     /// A file a program sent (OSC 1337 File, `inline=0`): a save panel in ~/Downloads, as a
     /// sheet on the pane's window. Nothing is written without the user choosing to.
     private func download(_ name: String, _ data: Data, from pane: PaneID) {
         // Only the last path component: the name comes from the program.
         let suggested = URL(fileURLWithPath: name).lastPathComponent
+        // The pane can be in a tab or a space that does not show.
+        let place = core.panePlace(pane).map { "in \($0)" } ?? "in the terminal"
         if FocusPolicy.isSmokeTest {
-            attention.smokeLog.append("download \(suggested) \(data.count) bytes")
+            attention.smokeLog.append("download \(suggested) \(data.count) bytes \(place)")
             return
         }
         let panel = NSSavePanel()
-        panel.message = "A program in the terminal sent \"\(suggested)\" (\(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)))."
+        panel.message = "A program \(place) sent \"\(suggested)\" (\(ByteCountFormatter.string(fromByteCount: Int64(data.count), countStyle: .file)))."
         panel.nameFieldStringValue = suggested.isEmpty ? "download" : suggested
         panel.directoryURL = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         panel.canCreateDirectories = true
@@ -585,7 +632,7 @@ final class TerminalWindows: CoreDelegate {
             guard response == .OK, let url = panel.url else { return }
             do { try data.write(to: url) } catch { NSAlert(error: error).runModal() }
         }
-        if let window = paneViews[pane]?.window { panel.beginSheetModal(for: window, completionHandler: save) }
+        if let window = questionWindow(for: pane) { panel.beginSheetModal(for: window, completionHandler: save) }
         else { save(panel.runModal()) }
     }
 

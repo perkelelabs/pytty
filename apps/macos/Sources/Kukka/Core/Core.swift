@@ -1107,3 +1107,93 @@ extension Core {
         return .success(())
     }
 }
+
+// MARK: - Spaces and the sidebar (ADR 0030)
+
+/// A space of a window, as `kukka_app_spaces` gives it.
+struct SpaceInfo: Equatable {
+    var id: UInt64
+    /// The name that the user gave, else the directory of its first tab.
+    var name: String
+    /// Its tabs in order (the snapshot has only those of the space on screen).
+    var tabs: [UInt64]
+}
+
+/// All spaces of a window in their order, and the one on screen.
+struct WindowSpaces: Equatable {
+    var active: UInt64
+    var spaces: [SpaceInfo]
+}
+
+extension Core {
+    /// The frontend shows spaces: set once, before `restoreOnLaunch`.
+    func setShowsSpaces(_ shows: Bool) { kukka_app_set_shows_spaces(handle, shows) }
+
+    func spaces(_ window: UInt64) -> WindowSpaces? {
+        guard let s = kukka_app_spaces(handle, window) else { return nil }
+        defer { kukka_spaces_free(s) }
+        let w = s.pointee
+        let spaces = UnsafeBufferPointer(start: w.spaces, count: w.space_count).map { space in
+            SpaceInfo(id: space.id, name: String(cString: space.name),
+                      tabs: UnsafeBufferPointer(start: space.tabs, count: space.tab_count).map(\.id))
+        }
+        guard spaces.indices.contains(w.active_space) else { return nil }
+        return WindowSpaces(active: spaces[w.active_space].id, spaces: spaces)
+    }
+
+    /// Changes when the spaces, a status or an agent pane can have changed (it includes
+    /// `kukka_app_spaces_revision`): compare it after the events of a poll.
+    var agentPanesRevision: UInt64 { kukka_app_agent_panes_revision(handle) }
+
+    func sidebarShown(_ window: UInt64) -> Bool { kukka_app_sidebar_shown(handle, window) }
+    /// The width the user gave the sidebar of the window (points), 200 before.
+    func sidebarWidth(_ window: UInt64) -> CGFloat { CGFloat(kukka_app_sidebar_width(handle, window)) }
+    func setSidebarWidth(_ window: UInt64, _ width: CGFloat) {
+        kukka_app_set_sidebar_width(handle, window, UInt32(max(0, width.rounded())))
+    }
+
+    func spaceState(window: UInt64, space: UInt64) -> KukkaProgramState {
+        kukka_app_space_state(handle, window, space)
+    }
+
+    /// The state in words ("Working"); nil for no state.
+    static func title(of state: KukkaProgramState) -> String? {
+        kukka_program_state_title(state).map { String(cString: $0) }
+    }
+
+    /// The panes of all tabs of a space, not the pinned panes.
+    func panes(ofSpace space: UInt64) -> [PaneID] {
+        var panes: [PaneID] = []
+        withUnsafeMutablePointer(to: &panes) { sink in
+            kukka_app_panes_of_space(handle, space, { userdata, pane in
+                userdata?.assumingMemoryBound(to: [PaneID].self).pointee.append(PaneID(pane))
+            }, sink)
+        }
+        return panes
+    }
+
+    /// "Tab 1 of logs": where a pane is, for a question about a pane that can be hidden.
+    func panePlace(_ pane: PaneID) -> String? { Self.owned(kukka_app_pane_place(handle, pane.raw)) }
+
+    @discardableResult func selectSpace(_ space: UInt64) -> Bool { kukka_app_select_space(handle, space) }
+    /// An empty name follows the directory again.
+    func renameSpace(_ space: UInt64, _ name: String) { _ = kukka_app_rename_space(handle, space, name) }
+    /// A pane of the space, to perform a space action on it (`close_space`, `rename_space`).
+    func spacePane(_ space: UInt64) -> PaneID? {
+        let pane = kukka_app_space_pane(handle, space)
+        return pane == 0 ? nil : PaneID(pane)
+    }
+    /// Why the space cannot move by `delta` ("The space is first"), nil when it can.
+    func moveSpaceUnavailable(_ space: UInt64, by delta: Int) -> String? {
+        Self.owned(kukka_app_move_space_unavailable(handle, space, Int32(delta)))
+    }
+    func moveSpace(_ space: UInt64, by delta: Int) { _ = kukka_app_move_space_by(handle, space, Int32(delta)) }
+    func moveSpace(_ space: UInt64, to index: Int) { _ = kukka_app_move_space_to(handle, space, index) }
+
+    /// The selected row of navigation mode in the window, nil while the mode is off there.
+    func sidebarNavigation(_ window: UInt64) -> KukkaSidebarNavigation? {
+        let n = kukka_app_sidebar_navigation(handle, window)
+        return n.on ? n : nil
+    }
+    func endSidebarNavigation() { kukka_app_end_sidebar_navigation(handle) }
+}
