@@ -1294,25 +1294,38 @@ impl Tab {
         Some(zoom)
     }
 
-    /// Like [`Tab::close`], also recording the split anchor and zoom state for Undo Close.
+    /// Like [`Tab::close`], also recording the split anchor and the zoom root from before
+    /// the close, for Undo Close.
     pub(crate) fn close_with_anchor(
         &mut self,
         pane: PaneId,
-    ) -> Option<(Closed, Option<SplitAnchor>, bool)> {
+    ) -> Option<(Closed, Option<SplitAnchor>, Option<ZoomRoot>)> {
         if !self.contains(pane) {
             return None;
         }
         let anchor = self.root.split_anchor(pane);
-        let was_zoomed = self.zoom == Some(ZoomRoot::Pane(pane));
+        let zoom = self.zoom;
         let closed = self.close(pane)?;
-        Some((closed, anchor, was_zoomed))
+        Some((closed, anchor, zoom))
     }
 
-    /// Restore a previously closed split pane into this tab and focus it.
-    pub(crate) fn restore_pane(&mut self, pane: PaneId, anchor: &SplitAnchor, was_zoomed: bool) {
+    /// Restore a previously closed split pane into this tab, with `zoom`, the zoom root from
+    /// before the close ([`Tab::close_with_anchor`]). The pane gets the focus, unless it is
+    /// outside that zoom root: then the focus stays in the zoom root.
+    pub(crate) fn restore_pane(
+        &mut self,
+        pane: PaneId,
+        anchor: &SplitAnchor,
+        zoom: Option<ZoomRoot>,
+    ) {
         self.root.restore_pane(pane, anchor);
-        self.focused = pane;
-        self.zoom = (was_zoomed && self.is_split()).then_some(ZoomRoot::Pane(pane));
+        self.zoom = zoom
+            .filter(|&zoom| self.root.zoom_node(zoom).is_some() && !self.root.is_zoom_root(zoom));
+        if self.zoom.is_none() || self.zoom_holds(pane) {
+            self.focused = pane;
+        } else {
+            self.keep_focus_in_zoom();
+        }
     }
 
     /// Focus `pane`. A zoom root that does not hold it changes to the pane.
@@ -3688,6 +3701,36 @@ mod tests {
     }
 
     #[test]
+    fn undo_close_gives_back_the_zoom_from_before_the_close() {
+        // A pane of a zoomed group: the group is the zoom root again.
+        let (mut tab, [a, b, _], group) = two_over_one();
+        tab.zoom_pane_group(a);
+        let (_, anchor, zoom) = tab.close_with_anchor(b).unwrap();
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Pane(a)));
+        tab.restore_pane(b, &anchor.unwrap(), zoom);
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Split(group)));
+        assert_eq!(tab.focused(), b);
+
+        // A hidden pane: it comes back as a strip, and the zoom and the focus stay.
+        let (mut tab, [a, _, c], _) = two_over_one();
+        tab.toggle_zoom_pane(a);
+        let (_, anchor, zoom) = tab.close_with_anchor(c).unwrap();
+        tab.restore_pane(c, &anchor.unwrap(), zoom);
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Pane(a)));
+        assert_eq!(tab.focused(), a);
+        assert_eq!(tab.collapsed_axis(c), Some(Axis::Vertical));
+
+        // The pane zoomed alone: it is zoomed again.
+        let (mut tab, [a, ..], _) = two_over_one();
+        tab.toggle_zoom_pane(a);
+        let (_, anchor, zoom) = tab.close_with_anchor(a).unwrap();
+        assert!(!tab.is_zoomed());
+        tab.restore_pane(a, &anchor.unwrap(), zoom);
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Pane(a)));
+        assert_eq!(tab.focused(), a);
+    }
+
+    #[test]
     fn the_pinned_pane_has_no_pane_group_zoom() {
         let [a, b, c] = std::array::from_fn(|_| PaneId::new());
         let mut layout = WindowLayout::new(a);
@@ -3800,17 +3843,17 @@ mod tests {
         let original = tab.root().clone();
 
         // Close C, then close B, leaving only A.
-        let (Closed::Pane { .. }, Some(anchor_c), false) = tab.close_with_anchor(c).unwrap() else {
+        let (Closed::Pane { .. }, Some(anchor_c), None) = tab.close_with_anchor(c).unwrap() else {
             panic!("expected split pane close for c");
         };
-        let (Closed::Pane { .. }, Some(anchor_b), false) = tab.close_with_anchor(b).unwrap() else {
+        let (Closed::Pane { .. }, Some(anchor_b), None) = tab.close_with_anchor(b).unwrap() else {
             panic!("expected split pane close for b");
         };
         assert_eq!(tab.panes(), vec![a]);
 
         // Undo in LIFO order: B then C restores the exact original tree!
-        tab.restore_pane(b, &anchor_b, false);
-        tab.restore_pane(c, &anchor_c, false);
+        tab.restore_pane(b, &anchor_b, None);
+        tab.restore_pane(c, &anchor_c, None);
         assert_eq!(tab.root(), &original);
         assert_eq!(tab.focused(), c);
 
@@ -3819,7 +3862,7 @@ mod tests {
         let anchor_c2 = anchor_c2.unwrap();
         tab.close(b).unwrap();
         assert_eq!(tab.panes(), vec![a]);
-        tab.restore_pane(c, &anchor_c2, false);
+        tab.restore_pane(c, &anchor_c2, None);
         assert_eq!(tab.panes(), vec![a, c]);
         assert_eq!(tab.focused(), c);
     }

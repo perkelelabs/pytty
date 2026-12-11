@@ -18,7 +18,7 @@ use parking_lot::{Condvar, Mutex};
 use super::{Notifier, Notify, Pane, Window, Workspace, WorkspaceEvent};
 use crate::layout::{
     ClosedPinned, ClosedSpace, PaneId, PromotedPinned, SpaceId, SplitAnchor, Tab, TabHome, TabId,
-    TabPlace, WindowId, WindowLayout,
+    TabPlace, WindowId, WindowLayout, ZoomRoot,
 };
 use crate::session::Event;
 
@@ -148,7 +148,8 @@ enum UndoKind {
         space: SpaceId,
         tab: TabId,
         anchor: SplitAnchor,
-        was_zoomed: bool,
+        /// The zoom root of the tab before the close.
+        zoom: Option<ZoomRoot>,
         pane_id: PaneId,
         pane: ClosedPane,
     },
@@ -472,7 +473,7 @@ impl Workspace {
             .window_mut(window)
             .and_then(|w| w.layout.tab_mut(tab_index))
             .and_then(|tab| tab.close_with_anchor(pane));
-        let Some((_, Some(anchor), was_zoomed)) = closed else {
+        let Some((_, Some(anchor), zoom)) = closed else {
             return;
         };
         let Some(parked) = self.park_pane(pane) else {
@@ -492,7 +493,7 @@ impl Workspace {
                     space,
                     tab: tab_id,
                     anchor,
-                    was_zoomed,
+                    zoom,
                     pane_id: pane,
                     pane: parked,
                 },
@@ -714,7 +715,7 @@ impl Workspace {
                 space,
                 tab,
                 anchor,
-                was_zoomed,
+                zoom,
                 pane_id,
                 pane,
             } => {
@@ -732,7 +733,7 @@ impl Workspace {
                     self.change_layout(dest_window, |layout| {
                         layout.select_tab(tab_index);
                         if let Some(t) = layout.tab_mut(tab_index) {
-                            t.restore_pane(pane_id, &anchor, was_zoomed);
+                            t.restore_pane(pane_id, &anchor, zoom);
                             true
                         } else {
                             false
@@ -895,6 +896,26 @@ mod tests {
         let (ws, warnings) = Workspace::new(config, notifier);
         assert!(warnings.is_empty(), "{warnings:?}");
         (ws, signal)
+    }
+
+    #[test]
+    fn undo_close_gives_back_a_zoomed_pane_group() {
+        let (mut ws, _) = test_workspace(10);
+        let win = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(win).unwrap();
+        assert!(ws.perform(Action::Split(Direction::Down), first).unwrap());
+        assert!(ws.perform(Action::Split(Direction::Right), first).unwrap());
+        let second = ws.focused_pane(win).unwrap();
+        assert!(ws.perform(Action::ZoomPaneGroup, first).unwrap());
+        let group = ws.snapshot(win).unwrap().tabs[0].zoomed_split;
+        assert!(group.is_some());
+
+        assert!(ws.perform(Action::ClosePane, second).unwrap());
+        assert_eq!(ws.snapshot(win).unwrap().tabs[0].zoomed_split, None);
+        assert!(ws.perform(Action::UndoClose, first).unwrap());
+        let tab = &ws.snapshot(win).unwrap().tabs[0];
+        assert_eq!(tab.zoomed_split, group);
+        assert_eq!(tab.focused, second);
     }
 
     #[test]
