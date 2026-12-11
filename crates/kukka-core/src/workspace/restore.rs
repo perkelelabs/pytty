@@ -20,7 +20,9 @@ use super::{
 };
 use crate::action::{Action, Direction, Platform};
 use crate::config::{AgentsSort, RestoredFrame};
-use crate::layout::{Axis, Node, PaneId, Pinned, Space, SplitId, Tab, WindowId, WindowLayout};
+use crate::layout::{
+    Axis, Node, PaneId, Pinned, Space, SplitId, Tab, WindowId, WindowLayout, ZoomRoot,
+};
 use crate::session::{Result, Session};
 use crate::window_placement::{
     Stack, WindowPlace, WindowPlaces, WindowScreen, is_false, is_normal,
@@ -93,7 +95,7 @@ struct SavedCommand {
 struct CheckpointTab {
     title: Option<String>,
     focused: PaneId,
-    zoomed: bool,
+    zoom: Option<ZoomRoot>,
     root: Node,
 }
 
@@ -535,9 +537,11 @@ fn resolve_checkpoint_job(
                         pane: Box::new(saved_pane_from_prepared(profile, font_size, None, ready)),
                     }
                 });
+                let (zoomed, zoom_levels) = saved_zoom(&root, tab.focused, tab.zoom);
                 tabs.push(SavedTab {
                     title: tab.title,
-                    zoomed: tab.zoomed && root.contains(tab.focused),
+                    zoomed,
+                    zoom_levels,
                     nodes,
                     space: 0,
                 });
@@ -574,6 +578,7 @@ fn resolve_checkpoint_job(
                 tabs.push(SavedTab {
                     title: None,
                     zoomed: false,
+                    zoom_levels: 0,
                     nodes,
                     space: 0,
                 });
@@ -747,8 +752,17 @@ pub struct SavedSpace {
     pub active_tab: usize,
 }
 
-fn is_zero(value: &usize) -> bool {
-    *value == 0
+fn is_zero<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
+
+/// The zoom of a saved tab whose tree is `root` (the tab's tree without the panes that are
+/// not saved): whether it is zoomed, and its [`Tab::zoom_levels`].
+fn saved_zoom(root: &Node, focused: PaneId, zoom: Option<ZoomRoot>) -> (bool, u8) {
+    match zoom.filter(|_| root.contains(focused)) {
+        Some(zoom) => (true, root.zoom_levels(focused, zoom).unwrap_or(0)),
+        None => (false, 0),
+    }
 }
 
 /// A window's pinned pane (`pin_pane`).
@@ -836,6 +850,10 @@ pub struct SavedTab {
     pub title: Option<String>,
     #[serde(default)]
     pub zoomed: bool,
+    /// While `zoomed`: the zoom root is this number of splits above the focused pane
+    /// ([`Tab::zoom_levels`]); 0 zooms the focused pane.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub zoom_levels: u8,
     /// The index of its space in the `spaces` of the window.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub space: usize,
@@ -1060,7 +1078,7 @@ impl Workspace {
                     tabs.push(CheckpointTab {
                         title: tab.title.clone(),
                         focused: tab.focused(),
-                        zoomed: tab.is_zoomed(),
+                        zoom: tab.zoom_root(),
                         root: tab.root().clone(),
                     });
                 }
@@ -1457,9 +1475,11 @@ impl Workspace {
                 save_tree(&root, &mut nodes, &mut |pane| {
                     self.save_pane(pane, tab.focused() == pane, prepared, snapshots)
                 });
+                let (zoomed, zoom_levels) = saved_zoom(&root, tab.focused(), tab.zoom_root());
                 tabs.push(SavedTab {
                     title: tab.title.clone(),
-                    zoomed: tab.is_zoomed() && root.contains(tab.focused()),
+                    zoomed,
+                    zoom_levels,
                     nodes,
                     space: 0,
                 });
@@ -1493,6 +1513,7 @@ impl Workspace {
                 tabs.push(SavedTab {
                     title: None,
                     zoomed: false,
+                    zoom_levels: 0,
                     nodes,
                     space: 0,
                 });
@@ -1858,7 +1879,8 @@ impl Workspace {
             let Some(root) = self.restore_tree(&mut nodes, id, size, dir, &mut focused)? else {
                 continue;
             };
-            let mut tab = Tab::from_root(root, focused, saved_tab.zoomed);
+            let zoom_levels = saved_tab.zoomed.then_some(saved_tab.zoom_levels);
+            let mut tab = Tab::from_root(root, focused, zoom_levels);
             tab.title = saved_tab.title;
             tabs[saved_tab.space.min(count - 1)].push(tab);
         }
@@ -2805,6 +2827,7 @@ mod tests {
             tabs: vec![SavedTab {
                 title: None,
                 zoomed: false,
+                zoom_levels: 0,
                 space: 0,
                 nodes: vec![
                     SavedNode::Split {
@@ -3283,6 +3306,7 @@ mod tests {
         let tab = |title: &&str| SavedTab {
             title: Some((*title).to_owned()),
             zoomed: false,
+            zoom_levels: 0,
             space: 0,
             nodes: Vec::new(),
         };

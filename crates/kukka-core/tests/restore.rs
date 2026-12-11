@@ -1621,6 +1621,47 @@ fn the_temporary_place_keeps_its_workspace_only_after_a_relaunch() {
     );
 }
 
+/// A zoom of a pane group comes back as the same group: the file has the number of split
+/// levels from the focused pane up to the zoom root. A file without that number zooms the
+/// focused pane.
+#[test]
+fn a_zoom_of_a_pane_group_comes_back() {
+    let mut h = Harness::new("zoom-group", "read x", |_| {});
+    let (window, panes) = h.window(1);
+    assert!(
+        h.ws.perform(Action::Split(Direction::Down), panes[0])
+            .unwrap()
+    );
+    assert!(
+        h.ws.perform(Action::Split(Direction::Right), panes[0])
+            .unwrap()
+    );
+    let second = h.ws.focused_pane(window).unwrap();
+    assert!(h.ws.perform(Action::ZoomPaneGroup, second).unwrap());
+    h.ws.save_session(&h.dir, false).unwrap();
+    let text = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
+    assert!(text.contains("zoom_levels = 1"), "{text}");
+
+    let restored_tab = |text: &str| {
+        std::fs::write(h.dir.join("session.toml"), text).unwrap();
+        let (mut next, _) = workspace("read x", |_| {});
+        let restored = next.restore_session(&h.dir).unwrap();
+        next.snapshot(restored[0]).unwrap().tabs.remove(0)
+    };
+    // `(first | second) / third` in pre-order: the split of the group is the second node.
+    let tab = restored_tab(&text);
+    let LayoutNodeKind::Split { id: group, .. } = tab.nodes[1].kind else {
+        panic!("the group is a split: {:?}", tab.nodes);
+    };
+    assert!(tab.zoomed);
+    assert_eq!(tab.zoomed_split, Some(group));
+    assert_eq!(tab.zoomed_pane, Some(tab.focused));
+
+    let tab = restored_tab(&text.replace("zoom_levels = 1\n", ""));
+    assert!(tab.zoomed);
+    assert_eq!(tab.zoomed_split, None);
+}
+
 #[test]
 fn a_session_file_without_the_new_keys_restores() {
     let mut h = Harness::new("no-workspace-keys", "read x", |_| {});

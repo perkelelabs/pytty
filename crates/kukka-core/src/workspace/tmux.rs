@@ -211,7 +211,7 @@ impl Workspace {
                 return;
             };
             let root = cell.to_node(&mut |id| panes[&id]);
-            let mut tab = Tab::from_root(root, None, false);
+            let mut tab = Tab::from_root(root, None, None);
             tab.set_zoom(zoom.and_then(|(id, ..)| panes.get(&id).copied()));
             tab.title = Some(info.name.clone());
             let id = tab.id();

@@ -355,8 +355,12 @@ pub struct TabSnapshot {
     /// pinned pane.
     pub focused: PaneId,
     pub zoomed: bool,
-    /// While `zoomed`, the pane that fills the tab (the pinned pane stays next to it).
+    /// While `zoomed`, the focused pane of the tab: the pane that fills the tab when
+    /// `zoomed_split` is `None` (the pinned pane stays next to it).
     pub zoomed_pane: Option<PaneId>,
+    /// While a split is the zoom root: that split. It shows with its own layout, and the
+    /// panes outside it are thin strips.
+    pub zoomed_split: Option<SplitId>,
     /// Each pane shows its title bar (`window.pane_title_bars`): title, pin, and the
     /// handle to drag the pane by ([`crate::Workspace::move_pane`]).
     pub title_bars: bool,
@@ -432,6 +436,18 @@ impl Node {
         }
     }
 
+    /// [`Tab::zoom_levels`] in this tree; `None` when the zoom root does not hold `pane`.
+    pub(crate) fn zoom_levels(&self, pane: PaneId, zoom: ZoomRoot) -> Option<u8> {
+        match zoom {
+            ZoomRoot::Pane(zoomed) => (zoomed == pane).then_some(0),
+            ZoomRoot::Split(split) => {
+                let splits = self.splits_above(pane);
+                let at = splits.iter().position(|&id| id == split)?;
+                u8::try_from(splits.len() - at).ok()
+            }
+        }
+    }
+
     fn is_zoom_root(&self, zoom: ZoomRoot) -> bool {
         match (self, zoom) {
             (Node::Pane(pane), ZoomRoot::Pane(target)) => *pane == target,
@@ -444,6 +460,25 @@ impl Node {
         match zoom {
             ZoomRoot::Pane(pane) => self.contains(pane),
             ZoomRoot::Split(split) => self.has_split(split),
+        }
+    }
+
+    /// The splits from this node down to the leaf `pane`, outermost first. Empty when
+    /// `pane` is not in this tree.
+    fn splits_above(&self, pane: PaneId) -> Vec<SplitId> {
+        let mut path = Vec::new();
+        let mut node = self;
+        while let Node::Split {
+            id, first, second, ..
+        } = node
+        {
+            path.push(*id);
+            node = if first.contains(pane) { first } else { second };
+        }
+        if *node == Node::Pane(pane) {
+            path
+        } else {
+            Vec::new()
         }
     }
 
@@ -1041,20 +1076,28 @@ impl Tab {
             first: Box::new(Node::Pane(first)),
             second: Box::new(Node::Pane(second)),
         };
-        Self::from_root(root, Some(first), false)
+        Self::from_root(root, Some(first), None)
     }
 
     /// A tab with a whole split tree (a restored session). Focus falls back to the first
-    /// pane when `focused` is not in the tree.
-    pub fn from_root(root: Node, focused: Option<PaneId>, zoomed: bool) -> Self {
+    /// pane when `focused` is not in the tree. `zoom_levels` (from [`Tab::zoom_levels`]):
+    /// zoomed, with the zoom root that many splits above the focused pane.
+    pub fn from_root(root: Node, focused: Option<PaneId>, zoom_levels: Option<u8>) -> Self {
         let mut panes = Vec::new();
         root.panes(&mut panes);
         let focused = focused.filter(|p| panes.contains(p)).unwrap_or(panes[0]);
+        let zoom = zoom_levels.map(|levels| {
+            let splits = root.splits_above(focused);
+            match splits.len().checked_sub(usize::from(levels)) {
+                Some(at) if levels > 0 => ZoomRoot::Split(splits[at]),
+                _ => ZoomRoot::Pane(focused),
+            }
+        });
         Self {
             manual_index: 0,
             id: TabId::new(),
             focused,
-            zoom: (zoomed && panes.len() > 1).then_some(ZoomRoot::Pane(focused)),
+            zoom: zoom.filter(|&zoom| !root.is_zoom_root(zoom)),
             root,
             title: None,
         }
@@ -1093,6 +1136,12 @@ impl Tab {
         self.zoom
     }
 
+    /// The zoom root as the number of split levels from the focused pane up to it (0: the
+    /// focused pane), for the saved session, where split ids do not stay the same.
+    pub fn zoom_levels(&self) -> Option<u8> {
+        self.root.zoom_levels(self.focused, self.zoom?)
+    }
+
     pub fn is_split(&self) -> bool {
         matches!(self.root, Node::Split { .. })
     }
@@ -1122,6 +1171,10 @@ impl Tab {
             focused: self.focused,
             zoomed: self.is_zoomed(),
             zoomed_pane: self.is_zoomed().then_some(self.focused),
+            zoomed_split: match self.zoom {
+                Some(ZoomRoot::Split(split)) => Some(split),
+                _ => None,
+            },
             title_bars: false,
             nodes,
         }
@@ -2547,7 +2600,7 @@ impl WindowLayout {
         if self.spaces.len() > 1 {
             self.remove_space(at.space);
         } else if let Some(pinned) = self.pinned.take() {
-            let promoted_tab = Tab::from_root(pinned.root, Some(pinned.selected), false);
+            let promoted_tab = Tab::from_root(pinned.root, Some(pinned.selected), None);
             promoted = Some(PromotedPinned {
                 tab: promoted_tab.id(),
                 split: pinned.split,
@@ -3576,6 +3629,44 @@ mod tests {
         let mut lone = Tab::new(PaneId::new());
         assert!(!lone.zoom_pane_group(lone.focused()));
         assert!(!lone.is_zoomed());
+    }
+
+    #[test]
+    fn the_zoom_root_is_a_number_of_split_levels_above_the_focused_pane() {
+        let (mut tab, [a, b, _], group) = two_over_one();
+        let snapshot = tab.snapshot(String::new());
+        assert_eq!((snapshot.zoomed_pane, snapshot.zoomed_split), (None, None));
+        assert_eq!(tab.zoom_levels(), None);
+
+        tab.toggle_zoom_pane(b);
+        assert_eq!(tab.zoom_levels(), Some(0));
+        let snapshot = tab.snapshot(String::new());
+        assert_eq!(
+            (snapshot.zoomed_pane, snapshot.zoomed_split),
+            (Some(b), None)
+        );
+        let again = Tab::from_root(tab.root.clone(), Some(b), Some(0));
+        assert_eq!(again.zoom_root(), Some(ZoomRoot::Pane(b)));
+
+        tab.zoom_pane_group(a);
+        assert_eq!(tab.zoom_levels(), Some(1));
+        let snapshot = tab.snapshot(String::new());
+        assert_eq!(
+            (snapshot.zoomed_pane, snapshot.zoomed_split),
+            (Some(a), Some(group))
+        );
+        let again = Tab::from_root(tab.root.clone(), Some(a), Some(1));
+        assert_eq!(again.zoom_root(), Some(ZoomRoot::Split(group)));
+        // A level count that reaches the root of the tab shows all panes; one beyond it
+        // zooms the focused pane.
+        assert_eq!(
+            Tab::from_root(tab.root.clone(), Some(a), Some(2)).zoom_root(),
+            None
+        );
+        assert_eq!(
+            Tab::from_root(tab.root.clone(), Some(a), Some(3)).zoom_root(),
+            Some(ZoomRoot::Pane(a))
+        );
     }
 
     #[test]

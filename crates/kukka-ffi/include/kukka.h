@@ -10,7 +10,7 @@
 /**
  * Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
  */
-#define KUKKA_ABI_VERSION 14
+#define KUKKA_ABI_VERSION 15
 
 /**
  * `kind` of the entry functions: `[[triggers]]`.
@@ -1374,14 +1374,20 @@ typedef struct {
   const char *title;
   uint64_t focused_pane;
   /**
-   * One pane fills the tab: `zoomed_pane`. The window's pinned pane stays next to it.
+   * The tab shows its zoom root: `zoomed_split`, else the pane `zoomed_pane`. The panes
+   * outside the zoom root are thin strips; the window's pinned pane stays next to it.
    */
   bool zoomed;
   /**
-   * The pane that fills the tab while `zoomed`, else 0. Not always `focused_pane`: the
-   * focus can be in the pinned pane.
+   * The focused pane of the tab while `zoomed`, else 0: the zoom root when
+   * `zoomed_split` is 0. Not always `focused_pane`: the focus can be in the pinned pane.
    */
   uint64_t zoomed_pane;
+  /**
+   * The split that is the zoom root while `zoomed`, else 0. It shows with its own
+   * layout and draggable dividers; it holds `zoomed_pane`.
+   */
+  uint64_t zoomed_split;
   /**
    * Each pane shows its title bar (`window.pane_title_bars`): title, pin button
    * (`pin_pane`) and the handle to drag the pane by (`kukka_app_move_pane`).

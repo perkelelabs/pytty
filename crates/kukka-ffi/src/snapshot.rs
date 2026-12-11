@@ -2,7 +2,7 @@
 
 use std::ffi::{CString, c_char};
 
-use kukka_core::{Axis, LayoutNode, LayoutNodeKind, PaneId, TabSnapshot, WindowId};
+use kukka_core::{Axis, LayoutNode, LayoutNodeKind, PaneId, SplitId, TabSnapshot, WindowId};
 
 use crate::app::{KukkaApp, app};
 use crate::c_string;
@@ -42,11 +42,15 @@ pub struct KukkaTabSnapshot {
     /// User-set title or the focused pane's title.
     pub title: *const c_char,
     pub focused_pane: u64,
-    /// One pane fills the tab: `zoomed_pane`. The window's pinned pane stays next to it.
+    /// The tab shows its zoom root: `zoomed_split`, else the pane `zoomed_pane`. The panes
+    /// outside the zoom root are thin strips; the window's pinned pane stays next to it.
     pub zoomed: bool,
-    /// The pane that fills the tab while `zoomed`, else 0. Not always `focused_pane`: the
-    /// focus can be in the pinned pane.
+    /// The focused pane of the tab while `zoomed`, else 0: the zoom root when
+    /// `zoomed_split` is 0. Not always `focused_pane`: the focus can be in the pinned pane.
     pub zoomed_pane: u64,
+    /// The split that is the zoom root while `zoomed`, else 0. It shows with its own
+    /// layout and draggable dividers; it holds `zoomed_pane`.
+    pub zoomed_split: u64,
     /// Each pane shows its title bar (`window.pane_title_bars`): title, pin button
     /// (`pin_pane`) and the handle to drag the pane by (`kukka_app_move_pane`).
     pub title_bars: bool,
@@ -91,6 +95,7 @@ pub(crate) fn tabs(tabs: &[TabSnapshot]) -> Tabs {
             focused_pane: tab.focused.get(),
             zoomed: tab.zoomed,
             zoomed_pane: tab.zoomed_pane.map_or(0, PaneId::get),
+            zoomed_split: tab.zoomed_split.map_or(0, SplitId::get),
             title_bars: tab.title_bars,
             nodes: nodes.as_ptr(),
             node_count: nodes.len(),
@@ -183,5 +188,36 @@ pub unsafe extern "C" fn kukka_snapshot_free(snapshot: *mut KukkaWindowSnapshot)
     if !snapshot.is_null() {
         // SAFETY: it points to the `c` field at offset 0 of a boxed `Owned`.
         drop(unsafe { Box::from_raw(snapshot.cast::<Owned>()) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use kukka_core::TabId;
+
+    use super::*;
+
+    #[test]
+    fn a_split_zoom_root_is_the_zoomed_split() {
+        let pane = PaneId::new();
+        let split = SplitId::new();
+        let group = TabSnapshot {
+            id: TabId::new(),
+            title: "zoomed".into(),
+            focused: pane,
+            zoomed: true,
+            zoomed_pane: Some(pane),
+            zoomed_split: Some(split),
+            title_bars: true,
+            nodes: Vec::new(),
+        };
+        let alone = TabSnapshot {
+            zoomed_split: None,
+            ..group.clone()
+        };
+        let c = tabs(&[group, alone]);
+        assert_eq!(c.c[0].zoomed_split, split.get());
+        assert_eq!(c.c[0].zoomed_pane, pane.get());
+        assert_eq!(c.c[1].zoomed_split, 0);
     }
 }
