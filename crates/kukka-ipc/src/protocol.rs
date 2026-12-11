@@ -156,6 +156,44 @@ pub enum Command {
         #[serde(default)]
         reset: bool,
     },
+    /// The state of the program in `pane`, for a hook that has no terminal: the root record
+    /// of an OSC 7501 report, with the same checks and end rules. `pane` is necessary,
+    /// because a report to a wrong pane is worse than none: a report never goes to the
+    /// focused pane.
+    Report {
+        pane: u64,
+        state: ReportState,
+        /// With `blocked` only; dropped with another state.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<ReportKind>,
+        /// The program name for the agents list.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<String>,
+        /// One line of plain text: what the program does, waits for or finished.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        msg: Option<String>,
+    },
+}
+
+/// The `state` of `report`: the states of OSC 7501. `clear` removes the record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReportState {
+    Idle,
+    Working,
+    Done,
+    Blocked,
+    Error,
+    Clear,
+}
+
+/// What a blocked program waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReportKind {
+    Permission,
+    Question,
+    Auth,
 }
 
 /// How to start a new pane's program.
@@ -358,5 +396,33 @@ mod tests {
         let ok =
             serde_json::to_string(&Response::new(1, Ok(serde_json::json!({"pane": 2})))).unwrap();
         assert_eq!(ok, r#"{"v":1,"id":1,"ok":true,"result":{"pane":2}}"#);
+    }
+
+    #[test]
+    fn a_report_names_its_pane_and_a_known_state() {
+        let line = r#"{"v":1,"id":1,"cmd":"report","pane":12,"state":"blocked","kind":"permission","app":"codex","msg":"approve Bash: ls"}"#;
+        let request: Request = serde_json::from_str(line).unwrap();
+        assert_eq!(
+            request.command,
+            Command::Report {
+                pane: 12,
+                state: ReportState::Blocked,
+                kind: Some(ReportKind::Permission),
+                app: Some("codex".into()),
+                msg: Some("approve Bash: ls".into()),
+            }
+        );
+        assert_eq!(serde_json::to_string(&request).unwrap(), line);
+        let done = r#"{"v":1,"id":2,"cmd":"report","pane":3,"state":"done"}"#;
+        let request: Request = serde_json::from_str(done).unwrap();
+        assert_eq!(serde_json::to_string(&request).unwrap(), done);
+
+        let bad = |line: &str| serde_json::from_str::<Request>(line).is_err();
+        assert!(bad(r#"{"v":1,"cmd":"report","state":"done"}"#), "no pane");
+        assert!(bad(r#"{"v":1,"cmd":"report","pane":3,"state":"busy"}"#));
+        assert!(bad(r#"{"v":1,"cmd":"report","pane":3}"#), "no state");
+        assert!(bad(
+            r#"{"v":1,"cmd":"report","pane":3,"state":"blocked","kind":"later"}"#
+        ));
     }
 }

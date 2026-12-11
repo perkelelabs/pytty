@@ -8,7 +8,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use kukka_core::{Notify, Workspace};
-use kukka_ipc::protocol::{ActivityInfo, Command, Spawn, SplitDirection, WindowInfo};
+use kukka_ipc::protocol::{
+    ActivityInfo, Command, ReportKind, ReportState, Spawn, SplitDirection, WindowInfo,
+};
 use kukka_ipc::{AppRequest, Client, ClientError, Server};
 use serde_json::{Value, json};
 
@@ -771,5 +773,77 @@ fn lists_the_status_of_each_space() {
         };
         assert_eq!(windows[0].spaces[0].status.as_deref(), Some("error"));
         assert_eq!(windows[0].spaces[1].status, None);
+    });
+}
+
+/// `report` gives the same record as an OSC 7501 report from a program in the pane.
+#[test]
+fn a_report_sets_the_state_of_its_pane() {
+    with_server("report", |socket| {
+        let mut c = Client::connect_to(&socket).unwrap();
+        let pane = list(&mut c)[0].tabs[0].panes[0].id;
+        let listed = |c: &mut Client| list(c)[0].tabs[0].panes[0].clone();
+        let report = |state, app: Option<&str>| Command::Report {
+            pane,
+            state,
+            kind: None,
+            app: app.map(str::to_owned),
+            msg: None,
+        };
+
+        c.call(Command::Report {
+            pane,
+            state: ReportState::Blocked,
+            kind: Some(ReportKind::Permission),
+            app: Some("codex".into()),
+            msg: Some("approve Bash: ls".into()),
+        })
+        .unwrap();
+        let blocked = listed(&mut c);
+        assert_eq!(blocked.agent.as_deref(), Some("codex"));
+        assert_eq!(blocked.agent_state.as_deref(), Some("blocked"));
+        c.call(report(ReportState::Clear, None)).unwrap();
+        assert_eq!(listed(&mut c).agent, None, "clear removes the record");
+
+        // The value checks of OSC 7501, and no other pane.
+        let refused = |c: &mut Client, command| match c.call(command) {
+            Err(ClientError::Failed(error)) => error,
+            other => panic!("{other:?}"),
+        };
+        let error = refused(&mut c, report(ReportState::Idle, Some("my app")));
+        assert!(error.starts_with("app must have"), "{error}");
+        let error = refused(
+            &mut c,
+            Command::Report {
+                pane: u64::MAX,
+                state: ReportState::Done,
+                kind: None,
+                app: None,
+                msg: None,
+            },
+        );
+        assert_eq!(error, format!("no pane {}", u64::MAX));
+
+        // A prompt ends `working`, as it ends the record of a program that ended.
+        c.call(report(ReportState::Working, Some("codex"))).unwrap();
+        assert_eq!(listed(&mut c).agent_state.as_deref(), Some("working"));
+        c.call(Command::SendText {
+            pane: Some(pane),
+            text: "printf '\\033]133;A\\007'\n".into(),
+            paste: false,
+        })
+        .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while listed(&mut c).agent.is_some() {
+            assert!(
+                Instant::now() < deadline,
+                "the prompt did not end `working`"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // A result in the pane in view is seen at once.
+        c.call(report(ReportState::Done, Some("codex"))).unwrap();
+        assert_eq!(listed(&mut c).agent, None);
     });
 }

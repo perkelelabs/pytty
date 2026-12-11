@@ -11,14 +11,14 @@ use std::time::Duration;
 use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::{GenericFilePath, Listener, ListenerOptions, Stream};
 use kukka_core::{
-    Action, ConfigValue, Direction, Notifier, Notify, OpenedTab, PaneId, SpaceId, SpawnOptions,
-    Unavailable, Workspace,
+    Action, BlockedKind, ConfigValue, Direction, Notifier, Notify, OpenedTab, PaneId, ProgramState,
+    ProgramStatusReport, SpaceId, SpawnOptions, Unavailable, Workspace,
 };
 use serde_json::{Value, json};
 
 use crate::protocol::{
-    ActivityInfo, Command, PROTOCOL_VERSION, PaneInfo, Request, Response, SPACES_CAPABILITY,
-    SpaceInfo, Spawn, SplitDirection, TabInfo, WindowInfo,
+    ActivityInfo, Command, PROTOCOL_VERSION, PaneInfo, ReportKind, ReportState, Request, Response,
+    SPACES_CAPABILITY, SpaceInfo, Spawn, SplitDirection, TabInfo, WindowInfo,
 };
 
 /// How long a connection waits for the UI thread before giving up on a request.
@@ -391,6 +391,31 @@ fn execute(
         }
         Command::Diagnostics { reset } => {
             serde_json::to_value(ws.diagnostics(reset)).map_err(|e| e.to_string())
+        }
+        Command::Report {
+            pane,
+            state,
+            kind,
+            app,
+            msg,
+        } => {
+            let session = ws.session(target(ws, Some(pane))?).ok_or("no such pane")?;
+            let state = match state {
+                ReportState::Idle => ProgramState::Idle,
+                ReportState::Working => ProgramState::Working,
+                ReportState::Done => ProgramState::Done,
+                ReportState::Blocked => ProgramState::Blocked,
+                ReportState::Error => ProgramState::Error,
+                ReportState::Clear => ProgramState::Clear,
+            };
+            let kind = kind.map(|kind| match kind {
+                ReportKind::Permission => BlockedKind::Permission,
+                ReportKind::Question => BlockedKind::Question,
+                ReportKind::Auth => BlockedKind::Auth,
+            });
+            let report = ProgramStatusReport::new(state, kind, app.as_deref(), msg.as_deref())?;
+            session.report_status(report);
+            Ok(Value::Null)
         }
     }
 }
