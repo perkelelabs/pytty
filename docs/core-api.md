@@ -402,7 +402,7 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `navigate_sidebar` | Navigate Sidebar | Starts [navigation mode](#navigation-mode) in the window of the pane (`SidebarNavigation`), or ends it as Esc does when it is on there (`ActionInfo::checked`). It shows the sidebar while the mode is on. A space action: not in the hotkey window, and only where the frontend shows spaces. `prefix+w` |
 | `focus_pane:left/right/up/down` `focus_next_pane` `focus_previous_pane` | Focus Pane Left... | `LayoutChanged` |
 | `focus_last_pane` | Last Focused Pane | The pane that had the focus before (`last_pane`), in any tab or window: a second use comes back. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoLastPane` when no other open pane had the focus. `prefix+prefix` |
-| `next_agent` `previous_agent` | Next Agent, Previous Agent | The next (previous) pane of the agents list of the window of the pane (`agent_panes`), round the end of the list; from a pane that is not in the list, the first (last) row. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no other pane is in the list. `prefix+a` / `prefix+shift+a`; also `alt+shift+down` / `alt+shift+up` on Linux and Windows |
+| `next_agent` `previous_agent` | Next Agent, Previous Agent | The next (previous) pane of the agents list of the window of the pane (`agent_panes`), round the end of the list; from a pane that is not in the list, the first (last) row. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no other pane is in the list. `prefix+a` / `prefix+shift+a`; also `alt+shift+down` / `alt+shift+up` |
 | `resize_pane:left/right/up/down` `equalize_panes` `toggle_zoom` | Resize Pane Left... | `LayoutChanged` |
 | `pin_pane` | Show Pane in All Tabs | `LayoutChanged`; toggles (checked on each pinned member), see [Pinned pane](#pinned-pane); `cmd+alt+p` / `ctrl+shift+alt+p` |
 | `copy` | Copy | `CopyToClipboard` (disabled without a selection) |
@@ -443,20 +443,21 @@ Default shortcuts are Cmd-based on macOS (iTerm2 style: `cmd+t`, `cmd+d`, `cmd+s
 `cmd+left/right` for tabs, `cmd+alt+arrows`, `cmd+shift+up/down` for prompts, `cmd+1..9`)
 and Ctrl+Shift-based on Windows and Linux (`ctrl+shift+t`, `ctrl+shift+o`/`e` to
 split, `ctrl+alt+arrows`, `alt+1..9`, `f3`, `f11`), so most plain Ctrl keys reach the
-shell. The exceptions (ADR 0033) are the default prefix `ctrl+f` on each platform,
-`alt+shift+up/down` for the agent panes on Windows and Linux and, on Linux, `ctrl+1..9`
-and `alt+up/down` for the spaces. Linux adds `super+d`/`super+shift+d` to split (Cmd+D on
+shell. The exceptions (ADR 0033) are the default prefix `ctrl+f` and `alt+shift+up/down`
+for the agent panes on each platform and, on Linux and macOS, `ctrl+1..9` and
+`alt+up/down` for the spaces. Linux adds `super+d`/`super+shift+d` to split (Cmd+D on
 an Apple keyboard), `super+alt+left/right` for tabs and `ctrl+super+arrows` to resize
 panes; menus show these first. Windows does not, because the shell owns Win+D and
-Ctrl+Win+arrows (virtual desktops). Linux also has the direct shortcuts of the spaces:
-`ctrl+shift+s` (`new_space`), `alt+down` / `alt+up` (`next_space` / `previous_space`),
-`ctrl+1..9` (`select_space:N`) and `ctrl+shift+b` (`toggle_sidebar`). They are in
-`LINUX_DEFAULTS` until the other frontends show spaces, and they take their keys
-from the programs only where the frontend shows spaces (`lookup_key`), and not in the
-hotkey window (`key`). `increase_font_size` has `cmd+plus` / `ctrl+plus` first (the
+Ctrl+Win+arrows (virtual desktops). Linux and macOS also have the direct shortcuts of
+the spaces: `ctrl+shift+s` (`new_space`), `alt+down` / `alt+up` (`next_space` /
+`previous_space`), `ctrl+1..9` (`select_space:N`) and `ctrl+shift+b` (`toggle_sidebar`).
+They are in `SPACE_DEFAULTS` (Linux and macOS; Windows does not show spaces yet), and
+they take their keys from the programs only where the frontend shows spaces
+(`lookup_key`), and not in the hotkey window (`key`). `increase_font_size` has `cmd+plus` / `ctrl+plus` first (the
 `+` key, which needs no Shift on Nordic and German layouts), then `=` and `shift+=`
-for US layouts. The full tables are `MAC_DEFAULTS`, `PC_DEFAULTS` and `LINUX_DEFAULTS`
-(Linux uses it before `PC_DEFAULTS`) in `crates/kukka-core/src/action.rs`, and
+for US layouts. The full tables are `MAC_DEFAULTS`, `PC_DEFAULTS`, `LINUX_DEFAULTS` and
+`SPACE_DEFAULTS` (macOS uses `MAC_DEFAULTS`, then `SPACE_DEFAULTS`; Linux uses
+`LINUX_DEFAULTS`, `SPACE_DEFAULTS`, then `PC_DEFAULTS`) in `crates/kukka-core/src/action.rs`, and
 `PREFIX_DEFAULTS` for the key sequences of the prefix (the same on each platform);
 `[keybindings]` in the config overrides them.
 

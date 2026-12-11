@@ -96,8 +96,9 @@ the pane.
 
 macOS shortcuts use Cmd, as in iTerm2. On Windows and Linux they use Ctrl+Shift (or Alt for
 tab numbers), so most plain Ctrl keys reach the shell. Ctrl+F does not: on each platform it
-is the [prefix key](#key-sequences-and-the-prefix-key). On Linux, Ctrl+1 through Ctrl+9,
-Alt+Up and Alt+Down go to the [spaces](#spaces). On Linux, Super+D and
+is the [prefix key](#key-sequences-and-the-prefix-key). On Linux and macOS, Ctrl+1
+through Ctrl+9, Alt+Up and Alt+Down (⌃1 to ⌃9, ⌥↑ and ⌥↓ on macOS) go to the
+[spaces](#spaces). On Linux, Super+D and
 Super+Shift+D also split, as Cmd+D does on macOS, and Super+Alt+Left/Right switch tabs.
 Ubuntu and KDE use Super+D to show the desktop: [Linux](linux.md#actions-keyboard-and-menus)
 tells how to free it. On Linux, Preferences > Keyboard Shortcuts (`Ctrl+Shift+/`) changes
@@ -202,21 +203,21 @@ second key. On the other platforms, add key sequences in the config file.
 | Select Tab 7 | `⌘7` | `Alt+7` | `Alt+7` | - |
 | Select Tab 8 | `⌘8` | `Alt+8` | `Alt+8` | - |
 | Select Last Tab | `⌘9` | `Alt+9` | `Alt+9` | - |
-| New Space | - | - | `Ctrl+Shift+S` | `prefix+shift+n` |
+| New Space | `⌃⇧S` | - | `Ctrl+Shift+S` | `prefix+shift+n` |
 | Close Space | - | - | - | `prefix+shift+d` |
 | Rename Space | - | - | - | `prefix+shift+w` |
-| Next Space | - | - | `Alt+Down` | - |
-| Previous Space | - | - | `Alt+Up` | - |
-| Select Space 1 | - | - | `Ctrl+1` | `prefix+1` |
-| Select Space 2 | - | - | `Ctrl+2` | `prefix+2` |
-| Select Space 3 | - | - | `Ctrl+3` | `prefix+3` |
-| Select Space 4 | - | - | `Ctrl+4` | `prefix+4` |
-| Select Space 5 | - | - | `Ctrl+5` | `prefix+5` |
-| Select Space 6 | - | - | `Ctrl+6` | `prefix+6` |
-| Select Space 7 | - | - | `Ctrl+7` | `prefix+7` |
-| Select Space 8 | - | - | `Ctrl+8` | `prefix+8` |
-| Select Space 9 | - | - | `Ctrl+9` | `prefix+9` |
-| Show Sidebar | - | - | `Ctrl+Shift+B` | `prefix+b` |
+| Next Space | `⌥↓` | - | `Alt+Down` | - |
+| Previous Space | `⌥↑` | - | `Alt+Up` | - |
+| Select Space 1 | `⌃1` | - | `Ctrl+1` | `prefix+1` |
+| Select Space 2 | `⌃2` | - | `Ctrl+2` | `prefix+2` |
+| Select Space 3 | `⌃3` | - | `Ctrl+3` | `prefix+3` |
+| Select Space 4 | `⌃4` | - | `Ctrl+4` | `prefix+4` |
+| Select Space 5 | `⌃5` | - | `Ctrl+5` | `prefix+5` |
+| Select Space 6 | `⌃6` | - | `Ctrl+6` | `prefix+6` |
+| Select Space 7 | `⌃7` | - | `Ctrl+7` | `prefix+7` |
+| Select Space 8 | `⌃8` | - | `Ctrl+8` | `prefix+8` |
+| Select Space 9 | `⌃9` | - | `Ctrl+9` | `prefix+9` |
+| Show Sidebar | `⌃⇧B` | - | `Ctrl+Shift+B` | `prefix+b` |
 | Navigate Sidebar | - | - | - | `prefix+w` |
 | Focus Pane Left | `⌥⌘←` | `Ctrl+Alt+Left` | `Ctrl+Alt+Left` | `prefix+h` |
 | Focus Pane Right | `⌥⌘→` | `Ctrl+Alt+Right` | `Ctrl+Alt+Right` | `prefix+l` |
@@ -225,8 +226,8 @@ second key. On the other platforms, add key sequences in the config file.
 | Next Pane | `⌘]` | `Ctrl+Shift+]` | `Ctrl+Shift+]` | - |
 | Previous Pane | `⌘[` | `Ctrl+Shift+[` | `Ctrl+Shift+[` | - |
 | Last Focused Pane | - | - | - | `prefix+prefix` |
-| Next Agent | - | `Alt+Shift+Down` | `Alt+Shift+Down` | `prefix+a` |
-| Previous Agent | - | `Alt+Shift+Up` | `Alt+Shift+Up` | `prefix+shift+a` |
+| Next Agent | `⌥⇧↓` | `Alt+Shift+Down` | `Alt+Shift+Down` | `prefix+a` |
+| Previous Agent | `⌥⇧↑` | `Alt+Shift+Up` | `Alt+Shift+Up` | `prefix+shift+a` |
 | Resize Pane Left | `⌃⌘←` | `Ctrl+Alt+Shift+Left` | `Ctrl+Super+Left`, `Ctrl+Alt+Shift+Left` | - |
 | Resize Pane Right | `⌃⌘→` | `Ctrl+Alt+Shift+Right` | `Ctrl+Super+Right`, `Ctrl+Alt+Shift+Right` | - |
 | Resize Pane Up | `⌃⌘↑` | `Ctrl+Alt+Shift+Up` | `Ctrl+Super+Up`, `Ctrl+Alt+Shift+Up` | - |
@@ -591,15 +592,13 @@ Scripts get the same list with `kukka activity` (see [scripting.md](scripting.md
 ## Agents
 
 kukka keeps a list of the panes where an agent program runs, the agent panes. **Next Agent**
-(Ctrl+F, then A; also Alt+Shift+Down on Linux and Windows) and **Previous Agent** (Ctrl+F,
-then Shift+A; also Alt+Shift+Up) go to the next or previous agent pane, also in another
-window. They are in the command palette, in the Window menu on macOS and in the Window menu
-of the menu bar on Linux. macOS has only the key sequences: give the actions a shortcut in
-the keyboard shortcut settings, or bind `next_agent` and `previous_agent` in
-`[keybindings]`.
+(Ctrl+F, then A; also Alt+Shift+Down, ⌥⇧↓ on macOS) and **Previous Agent** (Ctrl+F,
+then Shift+A; also Alt+Shift+Up, ⌥⇧↑ on macOS) go to the next or previous agent pane, also
+in another window. They are in the command palette, in the Window menu on macOS and in the
+Window menu of the menu bar on Linux.
 
-On Linux and Windows, programs in the terminal do not get Alt+Shift+Down and Alt+Shift+Up,
-also when no agent pane is open. To give the keys back to the programs, remove the two
+Programs in the terminal do not get Alt+Shift+Down and Alt+Shift+Up, also when no agent
+pane is open. To give the keys back to the programs, remove the two
 shortcuts in the keyboard shortcut settings, or add `"alt+shift+down" = "unbind"` and
 `"alt+shift+up" = "unbind"` to `[keybindings]`.
 
@@ -942,8 +941,10 @@ command palette and the keyboard shortcut settings do not list the space actions
 sequences of the space actions (for example Ctrl+F, then 1) do nothing, and the scripts
 below tell "not available".
 
-The Linux shortcuts of the table above (`Ctrl+Shift+S`, `Alt+Down`, `Alt+Up`, `Ctrl+1`
-through `Ctrl+9` and `Ctrl+Shift+B`) go to kukka, not to the program in the pane. To give
+On Linux, the shortcuts of the table above (`Ctrl+Shift+S`, `Alt+Down`, `Alt+Up`,
+`Ctrl+1` through `Ctrl+9` and `Ctrl+Shift+B`) go to kukka, not to the program in the pane.
+macOS has the same shortcuts (`⌃⇧S`, `⌥↓`, `⌥↑`, `⌃1` through `⌃9` and `⌃⇧B`); they go
+to kukka when macOS shows spaces, and to the program until then. To give
 one of these keys back to your programs, remove its shortcut in the keyboard shortcut
 settings, or write `"unbind"` for it in `[keybindings]`:
 

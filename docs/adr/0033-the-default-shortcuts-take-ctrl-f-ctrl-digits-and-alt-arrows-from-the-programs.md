@@ -1,6 +1,9 @@
 # The default shortcuts take `ctrl+f`, `ctrl+1` to `ctrl+9` and `alt` with arrows from the programs
 
-Status: accepted.
+Status: accepted. On 2026-12-11 the owner gave macOS the direct space chords and the
+agent chords too, as the planned step for a second frontend that shows spaces (issue #51):
+the space chords moved from `LINUX_DEFAULTS` to `SPACE_DEFAULTS` (Linux and macOS), and
+`MAC_DEFAULTS` got `alt+shift+up` and `alt+shift+down`.
 
 Before this decision, the default shortcuts of Windows and Linux used Ctrl+Shift, Alt with a
 digit and function keys, so that all plain Ctrl keys went to the shell. To make spaces,

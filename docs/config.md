@@ -527,8 +527,11 @@ imported: a scheme or quake key you never set stays kukka's default.
 ## Keybindings
 
 `[keybindings]` maps shortcuts to action ids, layered over the platform defaults (Cmd on
-macOS, Ctrl+Shift elsewhere); `"unbind"` removes a default. Shortcut syntax and the action
-list are in [core-api.md](core-api.md#actions).
+macOS, Ctrl+Shift elsewhere, with the exceptions of ADR 0033: the prefix `ctrl+f`, the
+agent chords `alt+shift+up` and `alt+shift+down`, and on Linux and macOS the space chords
+`ctrl+1` to `ctrl+9`, `alt+up`, `alt+down`, `ctrl+shift+s` and `ctrl+shift+b`);
+`"unbind"` removes a default. Shortcut syntax and the action list are in
+[core-api.md](core-api.md#actions).
 
 Entries apply in file order (ADR 0009). Menus show the shortcut from the last entry of an action,
 before its defaults. To give an action more than one shortcut, add more entries.

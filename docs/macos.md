@@ -198,6 +198,15 @@ config. The Swift side mirrors it and does platform work only:
   yet, so it shows no indicator while a sequence waits, and an input method that composes
   takes the second key before the core gets it (ADR 0029 asks for both). The menu has no
   Send Prefix Key item; Ctrl+F, then F and the command palette send Ctrl+F.
+- **Default chords of spaces and agents.** macOS has the direct chords of Linux (ADR 0033):
+  ⌃1 to ⌃9 Select Space, ⌥↑ and ⌥↓ Previous and Next Space, ⌃⇧S New Space, ⌃⇧B Show
+  Sidebar, and ⌥⇧↑ and ⌥⇧↓ Previous and Next Agent. None of them was a macOS default
+  before. The space chords go to the program until the app shows spaces
+  (`kukka_app_set_shows_spaces`). ⌃1 to ⌃9 are also Mission Control's "Switch to Desktop
+  N" (System Settings > Keyboard > Keyboard Shortcuts > Mission Control) when the user
+  turned those on: macOS then takes the key before kukka gets it. ⌥↑ and ⌥↓ do not reach
+  the shell (fish and some editors use them); `"unbind"` in `[keybindings]` gives a key
+  back.
 - **Held shortcuts.** AppKit matches every key repeat of a held shortcut against the menu
   bar again: the action ran once per repeat and the menu title (Window, for cmd+2)
   highlighted each time, blinking for as long as the key was down. The terminal windows

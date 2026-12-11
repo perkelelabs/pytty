@@ -327,11 +327,10 @@ fn without_another_agent_pane_the_actions_tell_why() {
     );
 }
 
-/// The direct chords need no UI, so Windows and Linux have them. The macOS defaults are a
-/// subject of the macOS issue.
+/// The direct chords need no UI, so every platform has them (ADR 0033).
 #[test]
-fn next_and_previous_agent_have_default_chords_on_pc_keyboards() {
-    for platform in [Platform::Windows, Platform::Linux] {
+fn next_and_previous_agent_have_default_chords_on_every_platform() {
+    for platform in [Platform::Windows, Platform::Linux, Platform::MacOs] {
         let bindings = KeyBindings::defaults(platform);
         let chord = |action| bindings.chord_for(action).map(|c| c.to_string());
         assert_eq!(chord(Action::NextAgent).as_deref(), Some("alt+shift+down"));
@@ -340,8 +339,6 @@ fn next_and_previous_agent_have_default_chords_on_pc_keyboards() {
             Some("alt+shift+up")
         );
     }
-    let mac = KeyBindings::defaults(Platform::MacOs);
-    assert_eq!(mac.chord_for(Action::NextAgent), None);
 }
 
 /// An empty `agent_programs` turns the names off; the reports still make agent panes.

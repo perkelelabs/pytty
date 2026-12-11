@@ -1324,9 +1324,9 @@ impl KeyBindings {
 /// because [`KeyBindings::chord_for`] shows the first chord bound to an action.
 fn default_tables(platform: Platform) -> &'static [&'static [(&'static str, Action)]] {
     match platform {
-        Platform::MacOs => &[MAC_DEFAULTS],
+        Platform::MacOs => &[MAC_DEFAULTS, SPACE_DEFAULTS],
         Platform::Windows => &[PC_DEFAULTS],
-        Platform::Linux => &[LINUX_DEFAULTS, PC_DEFAULTS],
+        Platform::Linux => &[LINUX_DEFAULTS, SPACE_DEFAULTS, PC_DEFAULTS],
     }
 }
 
@@ -1440,14 +1440,13 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+shift+f", Action::FindGlobally),
     ("cmd+/", Action::ShowShortcuts),
     ("cmd+q", Action::Quit),
+    // The agent chords of `PC_DEFAULTS`: Option+Shift with the up and down arrows.
+    ("alt+shift+down", Action::NextAgent),
+    ("alt+shift+up", Action::PreviousAgent),
 ];
 
 /// Linux only: Super is Cmd on an Apple keyboard, so the splits match macOS. Windows
 /// reserves Win+D for the shell and Ctrl+Win+arrows for its virtual desktops.
-///
-/// The space shortcuts are here until the other frontends show spaces: a shortcut of a
-/// space action takes its key from the programs only where the frontend shows spaces
-/// ([`crate::Workspace::lookup_key`]).
 const LINUX_DEFAULTS: &[(&str, Action)] = &[
     ("super+d", Action::Split(Direction::Right)),
     ("super+shift+d", Action::Split(Direction::Down)),
@@ -1457,6 +1456,12 @@ const LINUX_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+super+right", Action::ResizePane(Direction::Right)),
     ("ctrl+super+up", Action::ResizePane(Direction::Up)),
     ("ctrl+super+down", Action::ResizePane(Direction::Down)),
+];
+
+/// The direct shortcuts of the spaces, on Linux and macOS: the frontends that show spaces
+/// (ADR 0033). A shortcut of a space action takes its key from the programs only where the
+/// frontend shows spaces ([`crate::Workspace::lookup_key`]).
+const SPACE_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+shift+s", Action::NewSpace),
     ("alt+down", Action::NextSpace),
     ("alt+up", Action::PreviousSpace),
@@ -1756,36 +1761,46 @@ mod tests {
         }
     }
 
-    /// The direct shortcuts of the spaces are defaults on Linux only: the other frontends
-    /// do not show spaces, and their programs keep these keys.
+    /// The direct shortcuts of the spaces are defaults on Linux and macOS, the frontends
+    /// that show spaces. Windows does not show spaces, and its programs keep these keys.
+    /// The agent chords are the same on each platform.
     #[test]
-    fn the_space_shortcuts_are_linux_defaults() {
+    fn the_space_shortcuts_are_linux_and_macos_defaults() {
         let chord = |text: &str| -> KeyChord { text.parse().unwrap() };
-        let linux = KeyBindings::defaults(Platform::Linux);
-        assert_eq!(linux.chords_for(Action::NextSpace), [chord("alt+down")]);
-        assert_eq!(linux.chords_for(Action::PreviousSpace), [chord("alt+up")]);
-        assert_eq!(linux.chords_for(Action::NewSpace), [chord("ctrl+shift+s")]);
-        assert_eq!(
-            linux.chords_for(Action::ToggleSidebar),
-            [chord("ctrl+shift+b")]
-        );
-        for n in 1..=9 {
-            let digit = chord(&format!("ctrl+{n}"));
-            assert_eq!(linux.chords_for(Action::SelectSpace(n)), [digit]);
-        }
-        // The plan gives these actions no direct shortcut.
-        for action in [
-            Action::CloseSpace,
-            Action::RenameSpace,
-            Action::MoveSpace(1),
-            Action::MoveTabToSpace(1),
-        ] {
-            assert_eq!(linux.chord_for(action), None, "{action}");
-        }
-        for platform in [Platform::MacOs, Platform::Windows] {
+        for platform in [Platform::Linux, Platform::MacOs] {
             let bindings = KeyBindings::defaults(platform);
-            for action in Action::all().into_iter().filter(|a| a.needs_spaces()) {
+            let chords = |action| bindings.chords_for(action);
+            assert_eq!(chords(Action::NextSpace), [chord("alt+down")]);
+            assert_eq!(chords(Action::PreviousSpace), [chord("alt+up")]);
+            assert_eq!(chords(Action::NewSpace), [chord("ctrl+shift+s")]);
+            assert_eq!(chords(Action::ToggleSidebar), [chord("ctrl+shift+b")]);
+            for n in 1..=9 {
+                let digit = chord(&format!("ctrl+{n}"));
+                assert_eq!(chords(Action::SelectSpace(n)), [digit], "{platform:?}");
+            }
+            // The plan gives these actions no direct shortcut.
+            for action in [
+                Action::CloseSpace,
+                Action::RenameSpace,
+                Action::MoveSpace(1),
+                Action::MoveTabToSpace(1),
+                Action::NavigateSidebar,
+            ] {
                 assert_eq!(bindings.chord_for(action), None, "{platform:?} {action}");
+            }
+        }
+        let windows = KeyBindings::defaults(Platform::Windows);
+        for action in Action::all().into_iter().filter(|a| a.needs_spaces()) {
+            assert_eq!(windows.chord_for(action), None, "{action}");
+        }
+        for platform in [Platform::MacOs, Platform::Windows, Platform::Linux] {
+            let bindings = KeyBindings::defaults(platform);
+            let agents = [
+                (Action::NextAgent, "alt+shift+down"),
+                (Action::PreviousAgent, "alt+shift+up"),
+            ];
+            for (action, text) in agents {
+                assert_eq!(bindings.chords_for(action), [chord(text)], "{platform:?}");
             }
         }
     }
