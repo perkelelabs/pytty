@@ -832,9 +832,13 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   `KukkaAgentPaneRow` for each row (the fields of `AgentPaneRow`, the `name`, `state` and
   `label` of the agent, and the texts of a row from the core: `subtitle`
   (`AgentPane::subtitle`), `state_text` (`AgentPane::state_text`) and `accessible_label`
-  (`AgentPaneRow::accessible_label`)), and `kukka_app_agent_panes_revision`. The state
-  `Unknown` is `KUKKA_PROGRAM_STATE_UNKNOWN`. The worker can change the number in
-  `kukka_app_poll_events` with no event: compare it after each poll, also one with no events.
+  (`AgentPaneRow::accessible_label`)), and `kukka_app_agent_panes_revision`. The last
+  field `attention` is `needs_attention()` of the state: show the row in bold. The state
+  `Unknown` is `KUKKA_PROGRAM_STATE_UNKNOWN`. `kukka_program_state_symbol(state)` gives the
+  symbol of a state (`symbol()`) as a static string: never free it. It is NULL for
+  `KUKKA_PROGRAM_STATE_NONE`, as `kukka_program_state_title` is. The worker can change the
+  number in `kukka_app_poll_events` with no event: compare it after each poll, also one with
+  no events.
 
 ## Navigation mode
 

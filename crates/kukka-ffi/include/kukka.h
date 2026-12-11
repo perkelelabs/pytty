@@ -1453,6 +1453,11 @@ typedef struct {
    * The accessible label: `<name>, <state>, <heading>`.
    */
   const char *accessible_label;
+  /**
+   * The program needs the user (`AgentPaneState::needs_attention`: blocked, error or
+   * done): show the row in bold.
+   */
+  bool attention;
 } KukkaAgentPaneRow;
 
 typedef void (*KukkaAgentPaneRowCallback)(void *userdata, const KukkaAgentPaneRow *row);
@@ -3304,6 +3309,13 @@ KukkaProgramState kukka_app_space_state(KukkaApp *app, uint64_t window, uint64_t
  * `KUKKA_PROGRAM_STATE_NONE`.
  */
 const char *kukka_program_state_title(KukkaProgramState state);
+
+/**
+ * The symbol at the left edge of a row, as in herdr (`AgentPaneState::symbol`): `×`
+ * Blocked, `!` Error, `✓` Done, `●` Working, `○` Idle, `·` Unknown. Static, never free
+ * it. NULL for `KUKKA_PROGRAM_STATE_NONE`.
+ */
+const char *kukka_program_state_symbol(KukkaProgramState state);
 
 /**
  * Calls `callback` with each pane of the tabs of `space`, tab by tab, without the pinned

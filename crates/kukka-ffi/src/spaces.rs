@@ -163,13 +163,31 @@ pub unsafe extern "C" fn kukka_app_space_state(
 /// `KUKKA_PROGRAM_STATE_NONE`.
 #[unsafe(no_mangle)]
 pub extern "C" fn kukka_program_state_title(state: KukkaProgramState) -> *const c_char {
-    use AgentPaneState::*;
-    const STATES: [AgentPaneState; 6] = [Blocked, Error, Done, Working, Idle, Unknown];
     static TITLES: LazyLock<[CString; 6]> = LazyLock::new(|| STATES.map(|s| c_string(s.title())));
-    STATES
-        .iter()
-        .position(|&s| program_state(Some(s)) == state)
-        .map_or(std::ptr::null(), |i| TITLES[i].as_ptr())
+    state_index(state).map_or(std::ptr::null(), |i| TITLES[i].as_ptr())
+}
+
+/// The symbol at the left edge of a row, as in herdr (`AgentPaneState::symbol`): `×`
+/// Blocked, `!` Error, `✓` Done, `●` Working, `○` Idle, `·` Unknown. Static, never free
+/// it. NULL for `KUKKA_PROGRAM_STATE_NONE`.
+#[unsafe(no_mangle)]
+pub extern "C" fn kukka_program_state_symbol(state: KukkaProgramState) -> *const c_char {
+    static SYMBOLS: LazyLock<[CString; 6]> = LazyLock::new(|| STATES.map(|s| c_string(s.symbol())));
+    state_index(state).map_or(std::ptr::null(), |i| SYMBOLS[i].as_ptr())
+}
+
+const STATES: [AgentPaneState; 6] = [
+    AgentPaneState::Blocked,
+    AgentPaneState::Error,
+    AgentPaneState::Done,
+    AgentPaneState::Working,
+    AgentPaneState::Idle,
+    AgentPaneState::Unknown,
+];
+
+/// The index of `state` in `STATES`; `None` for `KUKKA_PROGRAM_STATE_NONE`.
+fn state_index(state: KukkaProgramState) -> Option<usize> {
+    STATES.iter().position(|&s| program_state(Some(s)) == state)
 }
 
 pub type KukkaPaneIdCallback = Option<unsafe extern "C" fn(userdata: *mut c_void, pane: u64)>;
@@ -380,6 +398,9 @@ pub struct KukkaAgentPaneRow {
     pub state_text: *const c_char,
     /// The accessible label: `<name>, <state>, <heading>`.
     pub accessible_label: *const c_char,
+    /// The program needs the user (`AgentPaneState::needs_attention`: blocked, error or
+    /// done): show the row in bold.
+    pub attention: bool,
 }
 
 pub type KukkaAgentPaneRowCallback =
@@ -421,6 +442,7 @@ pub unsafe extern "C" fn kukka_app_agent_panes(
             subtitle: subtitle.as_ptr(),
             state_text: ptr(&state_text),
             accessible_label: accessible.as_ptr(),
+            attention: agent.state.needs_attention(),
         };
         // SAFETY: guaranteed by the caller.
         unsafe { callback(userdata, &c) };
@@ -692,6 +714,14 @@ mod tests {
         );
         let title = kukka_program_state_title(KukkaProgramState::Blocked);
         assert_eq!(text(title).as_deref(), Some("Needs you"));
+        assert_eq!(
+            text(kukka_program_state_symbol(KukkaProgramState::None)),
+            None
+        );
+        let symbol = kukka_program_state_symbol(KukkaProgramState::Blocked);
+        assert_eq!(text(symbol).as_deref(), Some("\u{d7}"));
+        let symbol = kukka_program_state_symbol(KukkaProgramState::Idle);
+        assert_eq!(text(symbol).as_deref(), Some("\u{25cb}"));
 
         // Move Up and Move Down of a row, and a drag.
         let up = owned(unsafe { kukka_app_move_space_unavailable(app, first, -1) });
@@ -793,6 +823,7 @@ mod tests {
         let out = unsafe { &mut *userdata.cast::<Vec<[Option<String>; 5]>>() };
         let row = unsafe { &*row };
         assert_eq!(row.state, KukkaProgramState::Working);
+        assert!(!row.attention, "a working program does not need the user");
         out.push([
             text(row.heading),
             text(row.name),
@@ -858,6 +889,42 @@ mod tests {
         assert_eq!(look.font_size, 15.0);
         let family = unsafe { kukka_app_sidebar_font_family(app) };
         assert_eq!(owned(family).as_deref(), Some("Iosevka"));
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    unsafe extern "C" fn collect_states(userdata: *mut c_void, row: *const KukkaAgentPaneRow) {
+        let out = unsafe { &mut *userdata.cast::<Vec<(KukkaProgramState, bool)>>() };
+        let row = unsafe { &*row };
+        out.push((row.state, row.attention));
+    }
+
+    /// A program that waits for the user gives a row with `attention`, to show in bold.
+    #[test]
+    fn a_row_that_needs_the_user_has_attention() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-attention-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let script = "printf '\\033]7501;state=blocked:app=deploy\\007'; read x";
+        let config = format!("[terminal]\ncommand = [\"/bin/sh\", \"-c\", {script:?}]\n");
+        std::fs::write(&path, config).unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let window = unsafe { crate::kukka_app_open_window(app) };
+        let read = || {
+            let mut rows: Vec<(KukkaProgramState, bool)> = Vec::new();
+            unsafe {
+                kukka_app_agent_panes(app, window, Some(collect_states), (&raw mut rows).cast())
+            };
+            rows
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while read().is_empty() {
+            assert!(std::time::Instant::now() < deadline, "no agent row");
+            poll_ui(app);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(read(), [(KukkaProgramState::Blocked, true)]);
         unsafe { crate::kukka_app_free(app) };
         let _ = std::fs::remove_dir_all(&dir);
     }
