@@ -849,7 +849,7 @@ screen its frame, title bar, pin button, terminal frame, grid and title), `scree
 opened; smoke runs never post, nor open a URL or file in its default app; the removals also go to stderr as `kukka smoke: withdraw ...`), `reveal:<n>` / `reveal:hotkey` (a click on a notification of pane n, or of the hotkey window's pane), `hotkey:hide` (slide the hotkey panel out), `ax:<txt>` (the
 focused pane's accessibility attributes), `searches:<txt>` (every pane with a search and its
 match count),
-`find:<pattern>` / `findregex:<pattern>`, `findbar:<txt>` (the find bar of the focused pane: its size, opacity, shown controls, and whether the core says the match is under it), `findall:<pattern>` (Find in All Panes),
+`find:<pattern>` / `findregex:<pattern>`, `findbar:<txt>` (the find bar of the focused pane: its size, opacity, shown controls, and whether the core says the match is under it), `findclick` (a click in its field), `findall:<pattern>` (Find in All Panes),
 `palette:<query>` (snapshots capture the palette), `activity:<query>` (the same for the
 activity list), `paletterun` (run the selected row of the palette), `paletterows:<txt>` (its
 rows: `title | subtitle | shortcut`, `(disabled)`, `* ` before the selected one),
@@ -864,7 +864,12 @@ field has it), then
 `reason <text>`, `loading`, `failed <text>` or a row per item, `* ` before the selected
 one, `/` after a folder, the matched characters in `[brackets]`), `apptype:<text>` and
 `appkey:<key>` (as `type:` and `pathkey:`, through `NSApp.sendEvent` to the key window, as
-the window server delivers keys: for keyboard runs), `focus:<txt>` (`active true|false`,
+the window server delivers keys: for keyboard runs; Control with a letter types its control
+character), `appdown:<key>` / `apprepeat:<key>` / `appup:<key>` (only the press, one key
+repeat or the release, each to the window that is key then: a held key),
+`inputsource:<id>` (enable and select an input source of the system, such as
+`com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese`; `inputsource:` selects the one from
+before again), `focus:<txt>` (`active true|false`,
 `key <class of the key window>`, `responder pane <id> | <class>`), `key:<chord>` (a shortcut such as
 `cmd+shift+i` or `cmd+2` pressed and released: modifiers `cmd`, `shift`, `alt`, `ctrl` and
 a letter or digit; each event is dispatched as `NSApplication.sendEvent` dispatches a key
@@ -890,6 +895,8 @@ problem, the installed editors, the option that a page last led to with the numb
 (`revealed:`), and the value, choices and note of each option of the selected tab;
 `settings:` with no section selects General), `record:<shortcut>` (click the
 Settings page's shortcut recorder and press the keys; `record:escape`, `record:backspace`),
+`recordsequence:<shortcut> <shortcut>` (the same with the first Add Sequence recorder and
+two keys),
 `pick:<title>` (choose that item of a Settings pop-up through its open menu),
 `appearance:dark` / `appearance:light` (the app's appearance; empty: the system's),
 `field:<text>` (type into the tab's first editable field and press Return),
@@ -977,7 +984,7 @@ the 67 other than `close-under-output`, which failed on `main` too, passed in 36
 `vm.sh checks <name|group>...` runs only those, in the order of the full run and with the check they need
 first (`title-bars-always` needs `title-bars`), so fixing one check costs one VM run of
 seconds, not the suite: `vm.sh checks --list [<name|group>...]` names them without the VM.
-The groups are `main` (`checks.sh`), `round2`, `problems`, `editors` and `links` (the files below).
+The groups are `main` (`checks.sh`), `round2`, `problems`, `editors`, `links` and `keys` (the files below).
 Each check prints its time (`checks: [ctrl-c] 4 s`); a failure names the check. The full run
 keeps the config file and the state directory from one check to the next (session restore
 brings back what the check before left, unless the check removes it); a selection starts
@@ -999,6 +1006,18 @@ a second and a third shortcut (`record:` on the Keyboard Shortcuts tab) and the 
 one, environment variables on Terminal and on a profile, and the automatic switching rules of a
 profile. In a sheet "Save" is the last
 button; the buttons of an `NSAlert` are in screen order (Cancel first).
+
+`scripts/checks-keys.sh` (group `keys`) checks the key sequences of the default prefix
+`ctrl+f` (issue 51). Four keyboard runs (skipped outside the VM) press each key of the prefix
+table and require that `cat -v` in the pane gets none of them; hold keys (`appdown:`,
+`apprepeat:`, `appup:`); end the wait with a click, a click in the find field, another app and
+a paste; go between two panes, two tabs, two windows and the hidden hotkey panel with Last
+Focused Pane, also after a click that activates a window; and repeat some of it with the
+Japanese input method (`inputsource:`, set back after the run; its keys come from
+`ui-ax keys`). The other checks hold a second key with `hold:` (its repeats stop at the
+window, not in the menu bar), check Settings > Keys,
+the problem of a shortcut on the prefix, Send Prefix Key in the Edit menu and the sequences on
+the Keyboard Shortcuts page (`recordsequence:`).
 
 `scripts/checks-links.sh` (group `links`) checks what opens a link: Cmd-click on a folder (Finder
 opens it), an app and a link to an app (Finder selects them, the app does not start), a file of a
@@ -1024,7 +1043,9 @@ accessibility identifier `kukka-settings`); AXPress and AXConfirm do not take th
 element of another window that has one, as VoiceOver names it, `axpress <window title>
 <name>` presses it as VoiceOver's VO-Space does, and `click <window title> <name> [2]`
 clicks (or double-clicks) its middle through the window server, for keyboard runs
-(`insert-path-keyboard`); `click` refuses to run outside a virtual machine. It fetches a page's tree in
+(`insert-path-keyboard`); `keys <chord>...` presses keys through the window server, so that an
+input method gets them as from a keyboard (it does not get the app's own events of `appkey:`;
+`key-sequences-input-method`); `click` and `keys` refuse to run outside a virtual machine. It fetches a page's tree in
 one pass (each element's attributes in one request, a page in about 0.2 s, where System Events
 took 2 to 9 s), waits (10 s at most) for the Settings window and for its tree to hold still,
 and returns from an action once the window shows its effect: the tree changed and held still

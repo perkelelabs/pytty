@@ -19,6 +19,10 @@
 //                                  label in that window (a keyboard run: smoke runs' windows
 //                                  ignore the mouse); only in a virtual machine
 //   ui-ax axpress <window title> <label>   AXPress of that element (as VoiceOver's VO-Space)
+//   ui-ax keys <chord>...          each key pressed and released through the window server
+//                                  (k, return, ctrl+f, shift+n): an input method gets them as
+//                                  from a keyboard, which it does not for the app's own key
+//                                  events (a keyboard run); only in a virtual machine
 //   ui-ax pages                    one line for each page the window navigates to (a sidebar row
 //                                  or a toolbar item): page | name | reachable, or
 //                                  page | name | hidden | why. Reachable: the item has an
@@ -205,6 +209,14 @@ let argv = CommandLine.arguments.dropFirst().map { $0 }
 guard let verb = argv.first else {
     fail("usage: ui-ax dump | pages | press|toggle|items <index> | type|set|pick <index> <text> | labels <window> | click <window> <label> [2] | axpress <window> <label>")
 }
+/// Events of the mouse or the keyboard of the machine: only in a VM.
+func requireVM(_ what: String) {
+    var present: Int32 = 0
+    var size = MemoryLayout<Int32>.size
+    guard sysctlbyname("kern.hv_vmm_present", &present, &size, nil, 0) == 0, present == 1 else {
+        fail("\(what): only in a virtual machine (kern.hv_vmm_present)")
+    }
+}
 guard AXIsProcessTrusted() else { fail("not trusted for accessibility (System Settings > Privacy & Security > Accessibility)") }
 
 /// The elements of a window (with the window) that have a label: role | label lines, once they
@@ -245,12 +257,7 @@ if verb == "axpress", argv.count == 3 {
     exit(0)
 }
 if verb == "click", argv.count >= 3 {
-    // It moves the pointer of the machine: only in a VM.
-    var present: Int32 = 0
-    var size = MemoryLayout<Int32>.size
-    guard sysctlbyname("kern.hv_vmm_present", &present, &size, nil, 0) == 0, present == 1 else {
-        fail("click moves the mouse: only in a virtual machine (kern.hv_vmm_present)")
-    }
+    requireVM("click moves the mouse")
     guard let box = frame(named(argv[2], inWindow: argv[1])) else { fail("\(argv[2]) in \(argv[1]) has no frame") }
     let at = CGPoint(x: box.midX, y: box.midY)
     CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: at, mouseButton: .left)?.post(tap: .cghidEventTap)
@@ -260,6 +267,31 @@ if verb == "click", argv.count >= 3 {
             event?.setIntegerValueField(.mouseEventClickState, value: Int64(count))
             event?.post(tap: .cghidEventTap)
             pause(0.03)
+        }
+    }
+    print("ok")
+    exit(0)
+}
+if verb == "keys", argv.count >= 2 {
+    requireVM("keys types on the keyboard")
+    // The keys of the US layout (the virtual key codes of Carbon's kVK_ANSI_*).
+    let codes: [String: CGKeyCode] = [
+        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12,
+        "w": 13, "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23,
+        "9": 25, "7": 26, "minus": 27, "8": 28, "0": 29, "o": 31, "u": 32, "i": 34, "p": 35, "return": 36,
+        "l": 37, "j": 38, "k": 40, "n": 45, "m": 46, "tab": 48, "space": 49, "escape": 53,
+    ]
+    let mods: [String: CGEventFlags] = ["ctrl": .maskControl, "alt": .maskAlternate, "shift": .maskShift,
+                                        "cmd": .maskCommand]
+    for chord in argv.dropFirst() {
+        let parts = chord.split(separator: "+").map(String.init)
+        guard let key = parts.last, let code = codes[key] else { fail("no key \(chord)") }
+        let flags = parts.dropLast().reduce(into: CGEventFlags()) { $0.insert(mods[$1] ?? []) }
+        for down in [true, false] {
+            let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)
+            event?.flags = flags
+            event?.post(tap: .cghidEventTap)
+            pause(0.05)
         }
     }
     print("ok")

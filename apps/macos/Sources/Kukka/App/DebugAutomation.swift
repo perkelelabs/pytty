@@ -47,6 +47,7 @@ import ScreenCaptureKit
 ///                       (drop it there), end (end the drag)
 ///   wheel:<lines>       a mouse wheel event over the focused pane (positive: up / history)
 ///   find:<pattern>      open the focused pane's find bar and search for the pattern
+///   findclick           click in the field of the focused pane's find bar
 ///   findall:<pattern>   Find in All Panes
 ///   palette:<query>     the command palette with a query (snapshots capture it)
 ///   activity:<query>    the activity list with a query (snapshots capture it)
@@ -70,6 +71,12 @@ import ScreenCaptureKit
 ///                       server delivers keys (a keyboard run, FocusPolicy.keyboard)
 ///   appkey:<key>        a key as pathkey: names it (escape, shift+tab, cmd+ctrl+i) through
 ///                       NSApp.sendEvent: key equivalents and the main menu, then the key window
+///   appdown:<key> / apprepeat:<key> / appup:<key>  the same, only its press, one key repeat
+///                       or its release, each to the window that is key then (a held key)
+///   inputsource:<id>    select that input source of the system, enabled first
+///                       (com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese: an input method
+///                       that composes; a keyboard run in the VM); `inputsource:` selects the
+///                       one from before the first such step again
 ///   focus:<path>        "active true|false", "key <class of the key window, none>",
 ///                       "responder pane <pane> | <class> | none" (its first responder)
 ///   findregex:<pattern> the same as a regular expression
@@ -166,6 +173,8 @@ import ScreenCaptureKit
 ///   problemfix:<n>      press the fix button of row n of the Problems page
 ///   record:<shortcut>   click the shortcut recorder of the Settings page shown and press the
 ///                       keys (record:alt+a; record:escape cancels, record:backspace clears)
+///   recordsequence:<shortcut> <shortcut>  the same with the first recorder of a key sequence
+///                       (Add Sequence on the Keyboard Shortcuts page) and two keys
 ///   pick:<title>        choose the item with that title in the first pop-up button of the
 ///                       Settings page shown that has it (pick:Vim), through its open menu
 ///   field:<text>        type text into the first editable field of the Settings page shown
@@ -442,16 +451,27 @@ enum DebugAutomation {
             type(arg)
         case "apptype":
             type(arg, app: true)
-        case "appkey":
+        case "appkey", "appdown", "apprepeat", "appup":
             // As the window server delivers a key to the app: key equivalents (the key window,
             // the main menu), then the key window.
-            guard let window = NSApp.keyWindow, let down = keyEvent(.keyDown, arg, in: window) else {
-                windows.smokeLog("appkey: \(arg) not sent (no key window or no such key)")
+            let type: NSEvent.EventType = verb == "appup" ? .keyUp : .keyDown
+            guard let window = NSApp.keyWindow,
+                  let event = keyEvent(type, arg, in: window, isARepeat: verb == "apprepeat") else {
+                windows.smokeLog("\(verb): \(arg) not sent (no key window or no such key)")
                 break
             }
-            NSApp.sendEvent(down)
+            NSApp.sendEvent(event)
             // AppKit delivers no key-up while Command is down.
-            if !down.modifierFlags.contains(.command), let up = keyEvent(.keyUp, arg, in: window) { NSApp.sendEvent(up) }
+            if verb == "appkey", !event.modifierFlags.contains(.command), let up = keyEvent(.keyUp, arg, in: window) {
+                NSApp.sendEvent(up)
+            }
+        case "inputsource":
+            if arg.isEmpty, let previous = inputSourceBefore {
+                selectInputSource(previous)
+            } else if !arg.isEmpty {
+                inputSourceBefore = inputSourceBefore ?? KeyboardLayout.id
+                selectInputSource(arg)
+            }
         case "focus":
             // Who has the keyboard: the app active or not, the key window, its first responder.
             let key = NSApp.keyWindow
@@ -615,6 +635,13 @@ enum DebugAutomation {
             view.showFindBar()
             view.findBar?.setOptions(regex: verb == "findregex", caseSensitive: false)
             view.findBar?.pattern = arg
+        case "findclick":
+            // A click in the field of the focused pane's find bar, through the window.
+            guard let field = focusedView?.findBar?.field, !field.isHiddenOrHasHiddenAncestor else {
+                windows.smokeLog("findclick: no find bar")
+                break
+            }
+            click(field, at: NSPoint(x: field.bounds.midX, y: field.bounds.midY))
         case "findbar":
             // The focused pane's find bar: its frame in the pane (points), its opacity, the
             // controls that show and whether the core says the match is under it.
@@ -892,27 +919,32 @@ enum DebugAutomation {
                     + "  note: \(option.note.replacingOccurrences(of: "\n", with: " | "))\n"
             }
             try? out.write(toFile: arg, atomically: true, encoding: .utf8)
-        case "record":
+        case "record", "recordsequence":
+            // `recordsequence:ctrl+g a`: the first recorder of a key sequence, and two keys.
+            let sequence = verb == "recordsequence"
             guard let window = AppDelegate.shared.settingsWindow.window,
-                  let button = subviews(of: ShortcutRecorder.RecorderButton.self, in: window).first else {
+                  let button = subviews(of: ShortcutRecorder.RecorderButton.self, in: window)
+                    .first(where: { $0.sequence == sequence }) else {
                 NSLog("kukka debug: no shortcut recorder")
                 break
             }
             button.performClick(nil)
-            let parsed = kukka_parse_shortcut(arg)
-            var flags: NSEvent.ModifierFlags = []
-            if parsed.mods & UInt16(KUKKA_MODS_CTRL) != 0 { flags.insert(.control) }
-            if parsed.mods & UInt16(KUKKA_MODS_ALT) != 0 { flags.insert(.option) }
-            if parsed.mods & UInt16(KUKKA_MODS_SHIFT) != 0 { flags.insert(.shift) }
-            if parsed.mods & UInt16(KUKKA_MODS_SUPER) != 0 { flags.insert(.command) }
-            let key = String(arg.split(separator: "+").last ?? "")
-            let chars = ["grave": "`", "escape": "\u{1b}", "backspace": "\u{7f}"][key] ?? key
-            // Through the event queue, so the recorder's local monitor sees it.
-            if parsed.valid, let event = NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: window.windowNumber, context: nil, characters: chars,
-                charactersIgnoringModifiers: chars, isARepeat: false, keyCode: parsed.keycode) {
-                NSApp.postEvent(event, atStart: false)
+            for chord in arg.split(separator: " ").map(String.init) {
+                let parsed = kukka_parse_shortcut(chord)
+                var flags: NSEvent.ModifierFlags = []
+                if parsed.mods & UInt16(KUKKA_MODS_CTRL) != 0 { flags.insert(.control) }
+                if parsed.mods & UInt16(KUKKA_MODS_ALT) != 0 { flags.insert(.option) }
+                if parsed.mods & UInt16(KUKKA_MODS_SHIFT) != 0 { flags.insert(.shift) }
+                if parsed.mods & UInt16(KUKKA_MODS_SUPER) != 0 { flags.insert(.command) }
+                let key = String(chord.split(separator: "+").last ?? "")
+                let chars = ["grave": "`", "escape": "\u{1b}", "backspace": "\u{7f}", "minus": "-"][key] ?? key
+                // Through the event queue, so the recorder's local monitor sees it.
+                if parsed.valid, let event = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: chars,
+                    charactersIgnoringModifiers: chars, isARepeat: false, keyCode: parsed.keycode) {
+                    NSApp.postEvent(event, atStart: false)
+                }
             }
         case "pick":
             // SwiftUI fills a picker's menu only while it is open: open each pop-up, and while
@@ -1067,6 +1099,27 @@ enum DebugAutomation {
         }
     }
 
+    /// The input source before the first `inputsource:` step.
+    private static var inputSourceBefore: String?
+
+    /// Enables the input source (and the input method of a mode first, as
+    /// `com.apple.inputmethod.Kotoeri.RomajiTyping` of its mode `….Japanese`) and selects it.
+    private static func selectInputSource(_ id: String) {
+        func sourceID(_ source: TISInputSource) -> String {
+            guard let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return "" }
+            return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+        }
+        let all = TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource] ?? []
+        guard let source = all.first(where: { sourceID($0) == id }) else {
+            return windows.smokeLog("inputsource: no \(id)")
+        }
+        for parent in all where id.hasPrefix(sourceID(parent) + ".") { TISEnableInputSource(parent) }
+        TISEnableInputSource(source)
+        let status = TISSelectInputSource(source)
+        let now = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()
+        windows.smokeLog("inputsource \(id) status \(status) now \(now.map(sourceID) ?? "-")")
+    }
+
     /// Keys by name for `pathkey:` and `appkey:`.
     private static let namedKeys: [String: (UInt16, String)] = [
         "tab": (UInt16(kVK_Tab), "\t"), "enter": (UInt16(kVK_Return), "\r"), "escape": (UInt16(kVK_Escape), "\u{1b}"),
@@ -1076,18 +1129,25 @@ enum DebugAutomation {
     ]
 
     /// A key event of a chord (`escape`, `shift+tab`, `cmd+ctrl+i`, `x`) for `window`, as a
-    /// keyboard has it: the characters typed with Shift, and without the modifiers.
-    private static func keyEvent(_ type: NSEvent.EventType, _ chord: String, in window: NSWindow) -> NSEvent? {
+    /// keyboard has it: the characters typed with Shift (with Control alone, the control
+    /// character of a letter), and without the modifiers.
+    private static func keyEvent(_ type: NSEvent.EventType, _ chord: String, in window: NSWindow,
+                                 isARepeat: Bool = false) -> NSEvent? {
         let parts = chord.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
         guard let key = parts.last, let named = namedKeys[key]
             ?? (key.count == 1 ? (key.lowercased().first.flatMap { keyCodes[$0] } ?? 0xFFFF, key) : nil) else { return nil }
         let (code, chars) = named
         let names: [String: NSEvent.ModifierFlags] = ["cmd": .command, "shift": .shift, "alt": .option, "ctrl": .control]
         let flags = parts.dropLast().reduce(into: NSEvent.ModifierFlags()) { $0.formUnion(names[$1] ?? []) }
+        var typed = flags.contains(.shift) ? chars.uppercased() : chars
+        if flags.contains(.control), !flags.contains(.command), let letter = chars.first, letter.isLetter,
+           let ascii = letter.asciiValue {
+            typed = String(UnicodeScalar(ascii & 0x1f))
+        }
         return NSEvent.keyEvent(
             with: type, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
-            windowNumber: window.windowNumber, context: nil, characters: flags.contains(.shift) ? chars.uppercased() : chars,
-            charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)
+            windowNumber: window.windowNumber, context: nil, characters: typed,
+            charactersIgnoringModifiers: chars, isARepeat: isARepeat, keyCode: code)
     }
 
     private static func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
@@ -1241,6 +1301,7 @@ enum DebugAutomation {
         "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
         "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45,
         "m": 46, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25, "0": 29,
+        "-": 27,
     ]
 
     /// `key:` and `hold:`: a shortcut as key events, dispatched as `NSApplication.sendEvent`
