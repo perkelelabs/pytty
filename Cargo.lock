@@ -1814,6 +1814,7 @@ dependencies = [
  "kukka-core",
  "kukka-ipc",
  "kukka-render",
+ "kukka-text",
  "kukka-version",
  "libadwaita",
  "libc",

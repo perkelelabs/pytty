@@ -772,8 +772,8 @@ and no sidebar.
   at a change of the system appearance. The font is a CSS font, not a Pango attribute list
   on each label: a reload changes all labels at once, also the headings and the
   placeholder. A family from `[font] files` is not known to GTK, so `SidebarStyle` gives
-  each file (each file of a directory) to Pango (`pango_font_map_add_font_file`, Pango
-  1.56). Pango keeps the fonts that it found for a family: a family that the sidebar used
+  each file (`kukka_text::font_files`: the files of a folder, 16 folders deep at most, as
+  fontique scans them) to Pango (`pango_font_map_add_font_file`, Pango 1.56). Pango keeps the fonts that it found for a family: a family that the sidebar used
   before its file came into `[font] files` keeps the fallback font until kukka starts
   again. A window zoom does not change the font of the sidebar. The layout of the rows is
   in the static CSS of `KukkaApplication::load_css`: the lists have no `navigation-sidebar`

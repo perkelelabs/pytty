@@ -10,7 +10,7 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use adw::prelude::*;
 use gtk::gdk;
@@ -79,26 +79,12 @@ impl SidebarStyle {
             return;
         };
         let mut known = self.font_files.borrow_mut();
-        for path in paths {
-            if known.insert(path.clone()) {
-                add_font_path(&font_map, path);
-            }
-        }
-    }
-}
-
-/// Adds the font file `path` to `font_map`, or each font file in the directory `path`.
-fn add_font_path(font_map: &pango::FontMap, path: &Path) {
-    match std::fs::read_dir(path) {
-        Ok(entries) => {
-            for entry in entries.flatten() {
-                add_font_path(font_map, &entry.path());
-            }
-        }
-        // Pango refuses a file that is not a font: kukka does not use it either.
-        Err(_) => {
-            if let Err(err) = font_map.add_font_file(path) {
-                log::debug!("sidebar font file {}: {err}", path.display());
+        for file in kukka_text::font_files(paths) {
+            // Pango refuses a file that is not a font: kukka does not use it either.
+            if known.insert(file.clone())
+                && let Err(err) = font_map.add_font_file(&file)
+            {
+                log::debug!("sidebar font file {}: {err}", file.display());
             }
         }
     }
