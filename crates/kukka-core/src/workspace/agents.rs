@@ -203,8 +203,8 @@ pub struct AgentsHeading {
 /// The agent panes of one space, or the pinned panes of one window, in the `spaces` order.
 struct Group {
     heading: AgentsHeading,
-    /// The rows, each with its first line under the heading.
-    rows: Vec<(AgentPaneRow, String)>,
+    /// The rows with the first line that they have under the heading.
+    rows: Vec<AgentPaneRow>,
 }
 
 /// The place of a row ([`AgentPaneRow::place`]): `<tab number> <tab title>`, or
@@ -586,7 +586,11 @@ impl Workspace {
         if self.agents_sort(window) == AgentsSort::Priority {
             let mut rows: Vec<AgentPaneRow> = groups
                 .into_iter()
-                .flat_map(|group| group.rows.into_iter().map(|(row, _)| row))
+                .flat_map(|group| group.rows)
+                .map(|row| AgentPaneRow {
+                    heading: row.place.clone(),
+                    ..row
+                })
                 .collect();
             // A stable sort: in a state, the rows keep the order of the windows and tabs.
             rows.sort_by_key(|row| row.agent.state);
@@ -595,12 +599,7 @@ impl Workspace {
         let mut list = Vec::new();
         for group in groups.into_iter().filter(|group| !group.rows.is_empty()) {
             list.push(AgentsListRow::Heading(group.heading));
-            for (row, line) in group.rows {
-                list.push(AgentsListRow::Agent(AgentPaneRow {
-                    heading: line,
-                    ..row
-                }));
-            }
+            list.extend(group.rows.into_iter().map(AgentsListRow::Agent));
         }
         list
     }
@@ -656,18 +655,17 @@ impl Workspace {
                     let place = heading(tab_part, name, number);
                     let line = heading(tab_part, None, None);
                     for pane in tab.panes() {
-                        group.rows.extend(self.agent_pane(pane).map(|agent| {
-                            let row = AgentPaneRow {
+                        group
+                            .rows
+                            .extend(self.agent_pane(pane).map(|agent| AgentPaneRow {
                                 pane,
                                 window: w.id,
                                 space: Some(space.id()),
                                 tab: Some(tab.id()),
-                                heading: place.clone(),
+                                heading: line.clone(),
                                 place: place.clone(),
                                 agent,
-                            };
-                            (row, line.clone())
-                        }));
+                            }));
                     }
                 }
                 groups.push(group);
@@ -682,18 +680,17 @@ impl Workspace {
                 rows: Vec::new(),
             };
             for pane in w.layout.pinned().into_iter().flat_map(Pinned::panes) {
-                pinned.rows.extend(self.agent_pane(pane).map(|agent| {
-                    let row = AgentPaneRow {
+                pinned
+                    .rows
+                    .extend(self.agent_pane(pane).map(|agent| AgentPaneRow {
                         pane,
                         window: w.id,
                         space: None,
                         tab: None,
-                        heading: place.clone(),
+                        heading: heading(None, None, None),
                         place: place.clone(),
                         agent,
-                    };
-                    (row, heading(None, None, None))
-                }));
+                    }));
             }
             groups.push(pinned);
         }

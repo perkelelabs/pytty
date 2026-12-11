@@ -409,8 +409,9 @@ impl Sidebar {
             return None;
         }
         let rows = self.agents.rows.borrow();
-        let texts = rows.iter().map(|r| {
-            if !r.name.is_visible() {
+        let targets = self.agents.targets.borrow();
+        let texts = rows.iter().zip(targets.iter()).map(|(r, target)| {
+            if let Target::Space(_) = target {
                 return format!("# {}", r.heading.label());
             }
             let state = r.state.icon_name().map(|i| format!(" ({i})"));
