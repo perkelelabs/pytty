@@ -110,12 +110,7 @@ fn css(look: &SidebarLook, opacity: f32) -> String {
     let family = look
         .font_family
         .as_deref()
-        .map_or_else(String::new, |family| {
-            format!(
-                "\"{}\", ",
-                family.replace('\\', "\\\\").replace('"', "\\\"")
-            )
-        });
+        .map_or_else(String::new, |family| format!("{}, ", css_string(family)));
     let mut css = format!(
         ".kukka-sidebar {{ background-color: rgba({r}, {g}, {b}, {opacity}); color: {}; \
          font-family: {family}monospace; font-size: {}pt; }}\n\
@@ -137,6 +132,26 @@ fn css(look: &SidebarLook, opacity: f32) -> String {
         );
     }
     css
+}
+
+/// `text` as a CSS string. A control character is a CSS escape (a line end is `\a `), so
+/// that it cannot end the string and the rule.
+fn css_string(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '\\' | '"' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if c.is_control() => {
+                let _ = write!(out, "\\{:x} ", u32::from(c));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 #[cfg(test)]
@@ -184,6 +199,10 @@ mod tests {
     fn a_family_is_a_css_string_and_no_family_is_the_monospace_font() {
         let quoted = css(&look(Some(r#"My "Mono" \ Font"#)), 1.0);
         assert!(quoted.contains(r#"font-family: "My \"Mono\" \\ Font", monospace;"#));
+        // A line end in the family must not end the string and add a rule for the app.
+        let line_end = css(&look(Some("Mono\n} * { color: red; }\r")), 1.0);
+        let first = line_end.lines().next().unwrap_or_default();
+        assert!(first.contains(r#"font-family: "Mono\a } * { color: red; }\d ", monospace;"#));
         let none = css(&look(None), 1.0);
         assert!(none.contains("font-family: monospace;"));
     }
