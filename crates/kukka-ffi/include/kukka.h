@@ -559,11 +559,11 @@ typedef enum {
    */
   KUKKA_AGENT_ROW_KIND_AGENT,
   /**
-   * In the grouped order only: the name of a space above its agent panes. It is no agent
-   * pane: navigation mode skips it. A click on it shows its space: `kukka_app_activate_pane`
-   * with `kukka_app_space_pane(space)`. `pane` and `tab` are 0, `name` and `subtitle` are
-   * empty, `state` is `KUKKA_PROGRAM_STATE_NONE` (no icon), and `heading` and
-   * `accessible_label` are its title.
+   * In the grouped order of `kukka_app_agents_list` only: the name of a space above its
+   * agent panes. It is no agent pane: navigation mode skips it. A click on it shows its
+   * space: `kukka_app_activate_pane` with `kukka_app_space_pane(space)`. `pane` and `tab`
+   * are 0, `name` and `subtitle` are empty, `state` is `KUKKA_PROGRAM_STATE_NONE` (no
+   * icon), and `heading` and `accessible_label` are its title.
    */
   KUKKA_AGENT_ROW_KIND_HEADING,
 } KukkaAgentRowKind;
@@ -1455,12 +1455,12 @@ typedef struct {
    */
   uint64_t tab;
   /**
-   * The first line. In the priority order: `<tab number> <tab title>` or `Pinned`, with
-   * `<space> · ` before it when the window has two or more spaces, and `Window <number> · `
-   * before that when the rows name their windows. In the grouped order a heading row
-   * names the space and the window, so the first line of an agent row is only
-   * `<tab number> <tab title>` or `Pinned`; a heading row has `<space>` or `Pinned`, with
-   * `Window <number> · ` before it when the rows name their windows.
+   * The first line. From `kukka_app_agent_panes`, and in the priority order: the place of
+   * the pane, `<tab number> <tab title>` or `Pinned`, with `<space> · ` before it when the
+   * window has two or more spaces, and `Window <number> · ` before that when the rows name
+   * their windows. In the grouped order of `kukka_app_agents_list` a heading row names the
+   * space and the window, so an agent row has only `<tab number> <tab title>`, or the
+   * title of a pinned pane; a heading row has its title.
    */
   const char *heading;
   /**
@@ -1517,7 +1517,7 @@ typedef struct {
   uint64_t id;
   /**
    * The index of the selected row in its list: in the spaces of `kukka_app_spaces`, or
-   * in the rows of `kukka_app_agent_panes`.
+   * in the rows of `kukka_app_agents_list` (heading rows included).
    */
   size_t row;
 } KukkaSidebarNavigation;
@@ -3491,15 +3491,31 @@ bool kukka_app_move_tab_to_space(KukkaApp *app, uint64_t tab, uint64_t space);
 bool kukka_app_activate_pane(KukkaApp *app, uint64_t pane);
 
 /**
- * Calls `callback` with each row of the agents list of `window`, in the order of the list
- * (`[sidebar] agents_scope`, `kukka_app_agents_sort`): the agent rows, and in the grouped
- * order a heading row before the rows of each space. It never asks the PTY. Read the rows
+ * Calls `callback` with each agent pane of the agents list of `window`, in the order of
+ * the list (`[sidebar] agents_scope`, `kukka_app_agents_sort`), with no heading row. The
+ * first line of each row is the place of its pane. It never asks the PTY. Read the rows
  * again when `kukka_app_agent_panes_revision` changes.
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread); `callback` is valid.
  */
 void kukka_app_agent_panes(KukkaApp *app,
+                           uint64_t window,
+                           KukkaAgentPaneRowCallback callback,
+                           void *userdata);
+
+/**
+ * Calls `callback` with each row of the agents list of `window` as the sidebar shows it:
+ * the rows of `kukka_app_agent_panes`, and in the grouped order a heading row
+ * (`KUKKA_AGENT_ROW_KIND_HEADING`) before the rows of each space; the agent rows under it
+ * do not repeat the space. The row of `kukka_app_sidebar_navigation` is an index in this
+ * list. It never asks the PTY. Read the rows again when `kukka_app_agent_panes_revision`
+ * changes.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_agents_list(KukkaApp *app,
                            uint64_t window,
                            KukkaAgentPaneRowCallback callback,
                            void *userdata);
