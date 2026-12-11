@@ -259,7 +259,7 @@ pub unsafe extern "C" fn kukka_app_space_pane(app: *mut KukkaApp, space: u64) ->
 }
 
 /// Why `space` cannot move by `delta` places (Move Up with -1, Move Down with 1): owned text
-/// for people ("the first space"), or NULL when it can.
+/// for people ("The space is first"), or NULL when it can.
 ///
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread).

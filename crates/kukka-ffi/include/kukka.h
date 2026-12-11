@@ -3324,7 +3324,7 @@ uint64_t kukka_app_space_pane(KukkaApp *app, uint64_t space);
 
 /**
  * Why `space` cannot move by `delta` places (Move Up with -1, Move Down with 1): owned text
- * for people ("the first space"), or NULL when it can.
+ * for people ("The space is first"), or NULL when it can.
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread).
