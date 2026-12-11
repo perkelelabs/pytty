@@ -121,7 +121,9 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   another space with Move Tab to Space, and on Linux also with "Move to Space" in its
   context menu or with a drop on a row.
   Below the spaces, the sidebar shows the agents list: one row for each agent pane, with
-  its state, its place and the name of its program; a click goes to the pane. Navigation
+  its state, its place and the name of its program, grouped under a heading row for each
+  space or with the panes that need you first (for each window with Sort Agents by
+  Priority); a click goes to the pane. Navigation
   mode (`navigate_sidebar`) selects a space or an agent pane of the sidebar with the
   keyboard (ADR 0032). Windows does not show spaces and the agents list yet.
 - Scripting via a small CLI + local IPC (no Python runtime download)

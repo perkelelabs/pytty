@@ -202,7 +202,7 @@ pub struct SpawnOptions {
 }
 
 pub use activity::{ActivityEntry, ActivityGroup};
-pub use agents::{AgentPane, AgentPaneRow, AgentPaneState};
+pub use agents::{AgentPane, AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow};
 pub use broadcast::Broadcast;
 pub use insert_path::{InsertPath, MAX_PATH_ITEMS, PathItem, PathItemKind, PathList};
 pub use navigation::{SidebarItem, SidebarNavigation};

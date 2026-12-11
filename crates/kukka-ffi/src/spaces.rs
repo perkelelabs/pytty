@@ -5,7 +5,8 @@ use std::ffi::{CString, c_char, c_void};
 use std::sync::LazyLock;
 
 use kukka_core::{
-    AgentPaneState, AgentsSort, PaneId, SidebarItem, SpaceId, TabId, Unavailable, WindowId,
+    AgentPaneState, AgentsListRow, AgentsSort, PaneId, SidebarItem, SpaceId, TabId, Unavailable,
+    WindowId,
 };
 
 use crate::app::{KukkaApp, app, pane};
@@ -374,18 +375,35 @@ pub unsafe extern "C" fn kukka_app_activate_pane(app: *mut KukkaApp, pane: u64) 
 
 // ---- agents list ----------------------------------------------------------------------
 
+/// The kind of a row of the agents list (`KukkaAgentPaneRow::kind`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaAgentRowKind {
+    /// An agent pane.
+    Agent,
+    /// In the grouped order only: the name of a space above its agent panes. It is no agent
+    /// pane: navigation mode skips it. A click on it shows its space: `kukka_app_activate_pane`
+    /// with `kukka_app_space_pane(space)`. `pane` and `tab` are 0, `name` and `subtitle` are
+    /// empty, `state` is `KUKKA_PROGRAM_STATE_NONE` (no icon), and `heading` and
+    /// `accessible_label` are its title.
+    Heading,
+}
+
 /// One row of the agents list. Strings valid during the callback.
 #[repr(C)]
 pub struct KukkaAgentPaneRow {
     pub pane: u64,
     pub window: u64,
-    /// The space of its tab; 0 for a pinned pane.
+    /// The space of its tab; 0 for a pinned pane, and for the heading of the pinned panes.
     pub space: u64,
     /// Its tab; 0 for a pinned pane, which shows in each tab of its window.
     pub tab: u64,
-    /// The first line: `<tab number> <tab title>` or `Pinned`, with `<space> · ` before it
-    /// when the window has two or more spaces, and `Window <number> · ` before that when the
-    /// rows name their windows. At most two lines on screen.
+    /// The first line. In the priority order: `<tab number> <tab title>` or `Pinned`, with
+    /// `<space> · ` before it when the window has two or more spaces, and `Window <number> · `
+    /// before that when the rows name their windows. In the grouped order a heading row
+    /// names the space and the window, so the first line of an agent row is only
+    /// `<tab number> <tab title>` or `Pinned`; a heading row has `<space>` or `Pinned`, with
+    /// `Window <number> · ` before it when the rows name their windows.
     pub heading: *const c_char,
     /// The name of the agent program.
     pub name: *const c_char,
@@ -398,19 +416,23 @@ pub struct KukkaAgentPaneRow {
     /// The state in words (`kukka_program_state_title`; for an unknown state the label),
     /// NULL when there is none.
     pub state_text: *const c_char,
-    /// The accessible label: `<name>, <state>, <heading>`.
+    /// The accessible label: `<name>, <state>, <place>`, with the whole place of the pane
+    /// also under a heading row.
     pub accessible_label: *const c_char,
     /// The program needs the user (`AgentPaneState::needs_attention`: blocked, error or
-    /// done): show the row in bold.
+    /// done): show the row in bold. `false` for a heading row.
     pub attention: bool,
+    /// An agent row or a heading row.
+    pub kind: KukkaAgentRowKind,
 }
 
 pub type KukkaAgentPaneRowCallback =
     Option<unsafe extern "C" fn(userdata: *mut c_void, row: *const KukkaAgentPaneRow)>;
 
 /// Calls `callback` with each row of the agents list of `window`, in the order of the list
-/// (`[sidebar] agents_scope`, `agents_sort`). It never asks the PTY. Read the rows again
-/// when `kukka_app_agent_panes_revision` changes.
+/// (`[sidebar] agents_scope`, `kukka_app_agents_sort`): the agent rows, and in the grouped
+/// order a heading row before the rows of each space. It never asks the PTY. Read the rows
+/// again when `kukka_app_agent_panes_revision` changes.
 ///
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `callback` is valid.
@@ -424,7 +446,32 @@ pub unsafe extern "C" fn kukka_app_agent_panes(
     let Some(callback) = callback else { return };
     let ws = &unsafe { self::app(app) }.ws;
     let ptr = |s: &Option<CString>| s.as_ref().map_or(std::ptr::null(), |s| s.as_ptr());
-    for row in ws.agent_panes(WindowId::from_raw(window)) {
+    for row in ws.agents_list(WindowId::from_raw(window)) {
+        let row = match row {
+            AgentsListRow::Agent(row) => row,
+            AgentsListRow::Heading(heading) => {
+                let title = c_string(&heading.title);
+                let empty = c_string("");
+                let c = KukkaAgentPaneRow {
+                    pane: 0,
+                    window: heading.window.get(),
+                    space: heading.space.map_or(0, SpaceId::get),
+                    tab: 0,
+                    heading: title.as_ptr(),
+                    name: empty.as_ptr(),
+                    state: program_state(None),
+                    label: std::ptr::null(),
+                    subtitle: empty.as_ptr(),
+                    state_text: std::ptr::null(),
+                    accessible_label: title.as_ptr(),
+                    attention: false,
+                    kind: KukkaAgentRowKind::Heading,
+                };
+                // SAFETY: guaranteed by the caller.
+                unsafe { callback(userdata, &c) };
+                continue;
+            }
+        };
         let agent = &row.agent;
         let heading = c_string(&row.heading);
         let name = c_string(&agent.name);
@@ -445,6 +492,7 @@ pub unsafe extern "C" fn kukka_app_agent_panes(
             state_text: ptr(&state_text),
             accessible_label: accessible.as_ptr(),
             attention: agent.state.needs_attention(),
+            kind: KukkaAgentRowKind::Agent,
         };
         // SAFETY: guaranteed by the caller.
         unsafe { callback(userdata, &c) };
@@ -848,18 +896,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The texts of the agent rows; a heading row is `None`.
+    type AgentRows = Vec<Option<[Option<String>; 5]>>;
+
     unsafe extern "C" fn collect_agents(userdata: *mut c_void, row: *const KukkaAgentPaneRow) {
-        let out = unsafe { &mut *userdata.cast::<Vec<[Option<String>; 5]>>() };
+        let out = unsafe { &mut *userdata.cast::<AgentRows>() };
         let row = unsafe { &*row };
+        if row.kind == KukkaAgentRowKind::Heading {
+            assert_eq!(
+                (row.pane, row.state, row.attention),
+                (0, KukkaProgramState::None, false)
+            );
+            out.push(None);
+            return;
+        }
         assert_eq!(row.state, KukkaProgramState::Working);
         assert!(!row.attention, "a working program does not need the user");
-        out.push([
+        out.push(Some([
             text(row.heading),
             text(row.name),
             text(row.subtitle),
             text(row.state_text),
             text(row.accessible_label),
-        ]);
+        ]));
     }
 
     /// A pane whose program reports its state (OSC 7501) is a row of the agents list.
@@ -875,7 +934,7 @@ mod tests {
         let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
         let window = unsafe { crate::kukka_app_open_window(app) };
         let read = || {
-            let mut rows: Vec<[Option<String>; 5]> = Vec::new();
+            let mut rows: AgentRows = Vec::new();
             unsafe {
                 kukka_app_agent_panes(app, window, Some(collect_agents), (&raw mut rows).cast())
             };
@@ -889,7 +948,11 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert_ne!(unsafe { kukka_app_agent_panes_revision(app) }, before);
-        let [heading, name, subtitle, state, label] = read().remove(0);
+        // The grouped order: the heading row of the space, then the agent row.
+        let mut rows = read();
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].is_none(), "a heading row first");
+        let [heading, name, subtitle, state, label] = rows.remove(1).unwrap();
         let heading = heading.unwrap();
         assert!(heading.starts_with("1 "), "{heading}");
         assert_eq!(name.as_deref(), Some("deploy"));

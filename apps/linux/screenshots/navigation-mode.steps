@@ -36,7 +36,7 @@ do new_space
 type PS1='$ '; cd ~/gamma; clear\n
 do select_space:1
 sidebar three [1 alpha]|2 beta (dialog-question-symbolic)|3 gamma
-agents codex beta · 1 beta / codex (dialog-question-symbolic)
+agents codex # beta|1 beta / codex (dialog-question-symbolic)
 # The keyboard focus is on the main menu button (a click opens its menu, Escape closes it).
 # The mode gives the keyboard to the terminal, so each key of the mode comes with its
 # release, and each new press of j wraps.
@@ -68,9 +68,10 @@ exec xdotool key k
 navigation k space 2: Space 2, beta, Needs you
 sidebar waits [1 alpha]|2 beta (dialog-question-symbolic)|3 gamma
 shot space-selected
-# Tab goes to the agents list; Enter goes to the agent pane in space 2.
+# Tab goes to the agents list, past the heading row of space 2; Enter goes to the agent
+# pane in space 2.
 exec xdotool key Tab
-navigation tab agent 1: codex, Needs you, beta · 1 beta
+navigation tab agent 2: codex, Needs you, beta · 1 beta
 shot agent-selected
 exec xdotool key Return
 navigation enter none
@@ -128,7 +129,7 @@ navigation follow-taps space 2: Space 2, beta, Needs you
 # A held Tab goes to the agents list and stays there: the first repeat in the view of the
 # agent pane comes as a press.
 exec xdotool keydown Tab; sleep 1.5; xdotool keyup Tab
-navigation follow-held-tab agent 1: codex, Needs you, beta · 1 beta
+navigation follow-held-tab agent 2: codex, Needs you, beta · 1 beta
 exec xdotool key Tab
 navigation follow-tab-back space 2: Space 2, beta, Needs you
 exec xdotool key k
@@ -147,11 +148,11 @@ do new_tab
 type printf '\\e]7501;state=working:app=aider\\e\\\\'; echo pane-aider; while [ ! -e ~/title-go ]; do sleep 0.2; done; printf '\\e]2;spin-2\\e\\\\'; sleep 600\n
 expect pane-aider
 exec xdotool key ctrl+shift+g Tab
-navigation title-before agent 1: aider, Working, alpha · 2 alpha
+navigation title-before agent 2: aider, Working, alpha · 2 alpha
 exec touch ~/title-go
 exec sleep 1
-agents title-row alpha · 2 alpha: spin-2 / aider (content-loading-symbolic)|beta · 1 beta / codex (dialog-question-symbolic)
-navigation title-after agent 1: aider, Working, alpha · 2 alpha
+agents title-row # alpha|2 alpha: spin-2 / aider (content-loading-symbolic)|# beta|1 beta / codex (dialog-question-symbolic)
+navigation title-after agent 2: aider, Working, alpha · 2 alpha
 shot title-change
 exec xdotool key Escape
 navigation title-escape none

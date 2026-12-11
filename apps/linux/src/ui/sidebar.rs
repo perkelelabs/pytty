@@ -1,6 +1,7 @@
 //! The sidebar at the left edge of a window, for all tabs of the window: the list of its
 //! spaces, one row for each space with its status, its number and its name, and below it
-//! the agents list, one row for each agent pane (`Workspace::agent_panes`).
+//! the agents list, one row for each agent pane and in the grouped order a heading row for
+//! each space (`Workspace::agents_list`).
 //!
 //! The core decides when the sidebar shows (`Workspace::sidebar_shown`: two or more spaces,
 //! or the override of `toggle_sidebar`). A click on a space row shows its space. The context
@@ -8,8 +9,8 @@
 //! actions `space-rename`, `space-move-up`, `space-move-down` and `space-close`). A drag of a
 //! space row changes the order of the spaces. A tab that the user drops on a space row moves
 //! to that space ([`SpaceDrop`]). A click on an agent row gives the focus to its pane, also in
-//! another space or window. The rows do not take the keyboard focus: it stays in the
-//! terminal.
+//! another space or window, and a click on a heading row shows its space. The rows do not
+//! take the keyboard focus: it stays in the terminal.
 //!
 //! A drag of the line at the right edge of the sidebar (the grip) changes its width. The core
 //! keeps the width of each window (`Workspace::set_sidebar_width`), in its limits, and the
@@ -26,8 +27,8 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 use kukka_core::{
-    AgentPaneRow, AgentPaneState, PaneId, SIDEBAR_WIDTH_MIN, SidebarItem, SidebarNavigation,
-    SpaceId, WindowId, Workspace,
+    AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, PaneId, SIDEBAR_WIDTH_MIN,
+    SidebarItem, SidebarNavigation, SpaceId, WindowId, Workspace,
 };
 
 use super::app::{KukkaApplication, with_ws};
@@ -94,12 +95,20 @@ struct AgentRow {
     label: RefCell<String>,
 }
 
+/// Where a click on a row of the agents list goes.
+#[derive(Clone, Copy)]
+enum Target {
+    Pane(PaneId),
+    /// A heading row: its space, none for the heading of the pinned panes.
+    Space(Option<SpaceId>),
+}
+
 /// The agents list below the spaces list.
 struct Agents {
     list: gtk::ListBox,
     rows: RefCell<Vec<AgentRow>>,
-    /// The pane of each row, in the order of the rows; the click reads it.
-    panes: Rc<RefCell<Vec<PaneId>>>,
+    /// The target of each row, in the order of the rows; the click reads it.
+    targets: Rc<RefCell<Vec<Target>>>,
 }
 
 pub struct Sidebar {
@@ -393,14 +402,17 @@ impl Sidebar {
         true
     }
 
-    /// The rows of the agents list as it shows them (debug scripts): `None` while the sidebar
-    /// is hidden.
+    /// The rows of the agents list as it shows them (debug scripts), a heading row as
+    /// `# <title>`: `None` while the sidebar is hidden.
     pub fn debug_agent_rows(&self) -> Option<Vec<String>> {
         if !self.root.get_visible() {
             return None;
         }
         let rows = self.agents.rows.borrow();
         let texts = rows.iter().map(|r| {
+            if !r.name.is_visible() {
+                return format!("# {}", r.heading.label());
+            }
             let state = r.state.icon_name().map(|i| format!(" ({i})"));
             format!(
                 "{} / {}{}",
@@ -625,31 +637,37 @@ impl Agents {
                 .css_classes(["dim-label"])
                 .build(),
         ));
-        let panes = Rc::new(RefCell::new(Vec::<PaneId>::new()));
+        let targets = Rc::new(RefCell::new(Vec::<Target>::new()));
         list.connect_row_activated(glib::clone!(
             #[strong]
-            panes,
+            targets,
             move |_, row| {
-                let Some(pane) = usize::try_from(row.index())
+                let target = usize::try_from(row.index())
                     .ok()
-                    .and_then(|i| panes.borrow().get(i).copied())
-                else {
-                    return;
-                };
-                go_to(pane);
+                    .and_then(|i| targets.borrow().get(i).copied());
+                match target {
+                    Some(Target::Pane(pane)) => go_to(pane),
+                    Some(Target::Space(Some(space))) => {
+                        // The window of the space comes to the front, as for an agent row.
+                        if let Some(pane) = with_ws(|ws| ws.space_pane(space)) {
+                            go_to(pane);
+                        }
+                    }
+                    Some(Target::Space(None)) | None => {}
+                }
             }
         ));
         Self {
             list,
             rows: RefCell::default(),
-            panes,
+            targets,
         }
     }
 
     /// Reads the rows of the agents list of `window` again (`[sidebar] agents_scope` and
     /// `agents_sort` decide them).
     fn update(&self, window: WindowId) {
-        let data = with_ws(|ws| ws.agent_panes(window));
+        let data = with_ws(|ws| ws.agents_list(window));
         let mut rows = self.rows.borrow_mut();
         while rows.len() > data.len() {
             if let Some(row) = rows.pop() {
@@ -662,9 +680,18 @@ impl Agents {
             rows.push(row);
         }
         for (row, data) in rows.iter().zip(&data) {
-            fill_agent_row(row, data);
+            match data {
+                AgentsListRow::Agent(data) => fill_agent_row(row, data),
+                AgentsListRow::Heading(data) => fill_heading_row(row, data),
+            }
         }
-        *self.panes.borrow_mut() = data.iter().map(|d| d.pane).collect();
+        *self.targets.borrow_mut() = data
+            .iter()
+            .map(|row| match row {
+                AgentsListRow::Agent(row) => Target::Pane(row.pane),
+                AgentsListRow::Heading(heading) => Target::Space(heading.space),
+            })
+            .collect();
     }
 }
 
@@ -725,14 +752,27 @@ fn new_agent_row() -> AgentRow {
 fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow) {
     let agent = &data.agent;
     row.heading.set_label(&data.heading);
+    row.heading.remove_css_class("dim-label");
+    row.name.set_visible(true);
     row.name.set_label(&agent.subtitle());
     set_icon(&row.state, pane_status::state_icon(agent.state));
     let tooltip = match agent.state_text() {
-        Some(state) => format!("{}\n{}\n{state}", data.heading, agent.name),
-        None => format!("{}\n{}", data.heading, agent.name),
+        Some(state) => format!("{}\n{}\n{state}", data.place, agent.name),
+        None => format!("{}\n{}", data.place, agent.name),
     };
     row.row.set_tooltip_text(Some(&tooltip));
     set_label(&row.row, &row.label, data.accessible_label());
+}
+
+/// A heading row in the widgets of an agent row: the title in the dim colour, with no icon
+/// and no second line.
+fn fill_heading_row(row: &AgentRow, data: &AgentsHeading) {
+    row.heading.set_label(&data.title);
+    row.heading.add_css_class("dim-label");
+    row.name.set_visible(false);
+    set_icon(&row.state, None);
+    row.row.set_tooltip_text(None);
+    set_label(&row.row, &row.label, data.title.clone());
 }
 
 /// Gives `image` the icon `icon`, only when it changed: GTK draws the window again at each

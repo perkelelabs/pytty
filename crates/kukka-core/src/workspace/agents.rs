@@ -156,26 +156,58 @@ pub struct AgentPaneRow {
     pub space: Option<SpaceId>,
     /// The tab of the pane; `None` for a pinned pane, which shows in every tab of its window.
     pub tab: Option<TabId>,
-    /// The first line of the row ([`heading`]): `<space> · <tab number> <tab title>`, as in
-    /// herdr, with `Window <number> · ` before it when two or more normal windows (not the
-    /// hotkey window) are open.
+    /// The first line of the row. In the `priority` order it is [`AgentPaneRow::place`]. In
+    /// the `spaces` order a heading row above names the space and the window, so it is only
+    /// `<tab number> <tab title>`, or `Pinned`.
     pub heading: String,
+    /// Where the pane is: `<space> · <tab number> <tab title>`, as in herdr,
+    /// with `Window <number> · ` before it when two or more normal windows (not the hotkey
+    /// window) are open.
+    pub place: String,
     pub agent: AgentPane,
 }
 
 impl AgentPaneRow {
-    /// The accessible label of the row: `<name>, <state>, <heading>`, the name first
+    /// The accessible label of the row: `<name>, <state>, <place>`, the name first
     /// because it is what the user looks for. No state part without
-    /// [`AgentPane::state_text`].
+    /// [`AgentPane::state_text`]. It has the whole place also under a heading row, because a
+    /// screen reader reads the row alone.
     pub fn accessible_label(&self) -> String {
         match self.agent.state_text() {
-            Some(state) => format!("{}, {state}, {}", self.agent.name, self.heading),
-            None => format!("{}, {}", self.agent.name, self.heading),
+            Some(state) => format!("{}, {state}, {}", self.agent.name, self.place),
+            None => format!("{}, {}", self.agent.name, self.place),
         }
     }
 }
 
-/// The first line of a row ([`AgentPaneRow::heading`]): `<tab number> <tab title>`, or
+/// One row of the agents list as the frontends show it ([`Workspace::agents_list`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AgentsListRow {
+    /// In the `spaces` order only: the name of a space, above its agent panes.
+    Heading(AgentsHeading),
+    Agent(AgentPaneRow),
+}
+
+/// A heading row of the agents list. It is not an agent pane: Next Agent and navigation
+/// mode skip it, and a click on it selects its space.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgentsHeading {
+    pub window: WindowId,
+    /// `None` for the heading of the pinned panes of a window.
+    pub space: Option<SpaceId>,
+    /// The name of the space, or `Pinned`, with `Window <number> · ` before it when the rows
+    /// name their windows.
+    pub title: String,
+}
+
+/// The agent panes of one space, or the pinned panes of one window, in the `spaces` order.
+struct Group {
+    heading: AgentsHeading,
+    /// The rows, each with its first line under the heading.
+    rows: Vec<(AgentPaneRow, String)>,
+}
+
+/// The place of a row ([`AgentPaneRow::place`]): `<tab number> <tab title>`, or
 /// `Pinned`; before it the name of the space when the window has two or more spaces, and
 /// before that `Window <number>` when `window` is the index of the window (the rows name
 /// their windows). `tab` is the index of the tab in its space and its title, `None` for a
@@ -187,6 +219,17 @@ fn heading(tab: Option<(usize, &str)>, space: Option<&str>, window: Option<usize
     };
     let window = window.map(|window| format!("Window {}", window + 1));
     let parts: Vec<&str> = [window.as_deref(), space, Some(tab.as_str())]
+        .into_iter()
+        .flatten()
+        .collect();
+    parts.join(" \u{b7} ")
+}
+
+/// The title of a heading row ([`AgentsHeading::title`]): `space`, or `Pinned` for `None`,
+/// and before it `Window <number>` when `window` is the index of the window.
+fn group_title(space: Option<&str>, window: Option<usize>) -> String {
+    let window = window.map(|window| format!("Window {}", window + 1));
+    let parts: Vec<&str> = [window.as_deref(), Some(space.unwrap_or("Pinned"))]
         .into_iter()
         .flatten()
         .collect();
@@ -534,13 +577,51 @@ fn asks_for_program(event: &WorkspaceEvent) -> Option<PaneId> {
 }
 
 impl Workspace {
-    /// The rows of the agents list of `window`: the agent panes of all windows, or of
-    /// `window` only (`[sidebar] agents_scope`). Order ([`Workspace::agents_sort`]):
-    /// `spaces` is window by window, the spaces of a window in their order, the tabs of a
-    /// space in the order of the tab bar, the panes of a tab in layout order, and the
-    /// pinned panes of a window after its tabs; `priority`
-    /// orders by [`AgentPaneState`] first. It never asks the PTY.
+    /// The rows of the agents list of `window` as the frontends show it: the rows of
+    /// [`Workspace::agent_panes`], and in the `spaces` order a heading row before the rows of
+    /// each space, and before the pinned panes of each window. A space with no agent pane
+    /// has no heading row. It never asks the PTY.
+    pub fn agents_list(&self, window: WindowId) -> Vec<AgentsListRow> {
+        let groups = self.agent_groups(window);
+        if self.agents_sort(window) == AgentsSort::Priority {
+            let mut rows: Vec<AgentPaneRow> = groups
+                .into_iter()
+                .flat_map(|group| group.rows.into_iter().map(|(row, _)| row))
+                .collect();
+            // A stable sort: in a state, the rows keep the order of the windows and tabs.
+            rows.sort_by_key(|row| row.agent.state);
+            return rows.into_iter().map(AgentsListRow::Agent).collect();
+        }
+        let mut list = Vec::new();
+        for group in groups.into_iter().filter(|group| !group.rows.is_empty()) {
+            list.push(AgentsListRow::Heading(group.heading));
+            for (row, line) in group.rows {
+                list.push(AgentsListRow::Agent(AgentPaneRow {
+                    heading: line,
+                    ..row
+                }));
+            }
+        }
+        list
+    }
+
+    /// The agent panes of the agents list of `window`, in its order, with no heading row:
+    /// the agent panes of all windows, or of `window` only (`[sidebar] agents_scope`). Order
+    /// ([`Workspace::agents_sort`]): `spaces` is window by window, the spaces of a window in
+    /// their order, the tabs of a space in the order of the tab bar, the panes of a tab in
+    /// layout order, and the pinned panes of a window after its tabs; `priority` orders by
+    /// [`AgentPaneState`] first. It never asks the PTY.
     pub fn agent_panes(&self, window: WindowId) -> Vec<AgentPaneRow> {
+        let rows = self.agents_list(window).into_iter();
+        rows.filter_map(|row| match row {
+            AgentsListRow::Agent(row) => Some(row),
+            AgentsListRow::Heading(_) => None,
+        })
+        .collect()
+    }
+
+    /// The agent panes of [`Workspace::agents_list`] in the `spaces` order, space by space.
+    fn agent_groups(&self, window: WindowId) -> Vec<Group> {
         let sidebar = &self.config.sidebar;
         // The rows name their windows when two or more normal windows (not the hotkey
         // window) are open. The hotkey window keeps its number, as in the place texts of the
@@ -550,7 +631,7 @@ impl Workspace {
             .iter()
             .filter(|w| Some(w.id) != self.hotkey_window);
         let named = sidebar.agents_scope == AgentsScope::All && normal.count() > 1;
-        let mut rows = Vec::new();
+        let mut groups = Vec::new();
         for (number, w) in self.windows.iter().enumerate() {
             if sidebar.agents_scope == AgentsScope::Window && w.id != window {
                 continue;
@@ -558,39 +639,65 @@ impl Workspace {
             let number = named.then_some(number);
             let spaces = w.layout.spaces();
             for (at, space) in spaces.iter().enumerate() {
-                let name = (spaces.len() > 1).then(|| self.name_of_space(space, at));
+                let space_name = self.name_of_space(space, at);
+                // The place names the space only when the window has two or more.
+                let name = (spaces.len() > 1).then_some(space_name.as_str());
+                let mut group = Group {
+                    heading: AgentsHeading {
+                        window: w.id,
+                        space: Some(space.id()),
+                        title: group_title(Some(&space_name), number),
+                    },
+                    rows: Vec::new(),
+                };
                 for (index, tab) in space.tabs().iter().enumerate() {
                     let title = self.tab_title(tab);
-                    let heading = heading(Some((index, &title)), name.as_deref(), number);
+                    let tab_part = Some((index, title.as_str()));
+                    let place = heading(tab_part, name, number);
+                    let line = heading(tab_part, None, None);
                     for pane in tab.panes() {
-                        rows.extend(self.agent_pane(pane).map(|agent| AgentPaneRow {
-                            pane,
-                            window: w.id,
-                            space: Some(space.id()),
-                            tab: Some(tab.id()),
-                            heading: heading.clone(),
-                            agent,
+                        group.rows.extend(self.agent_pane(pane).map(|agent| {
+                            let row = AgentPaneRow {
+                                pane,
+                                window: w.id,
+                                space: Some(space.id()),
+                                tab: Some(tab.id()),
+                                heading: place.clone(),
+                                place: place.clone(),
+                                agent,
+                            };
+                            (row, line.clone())
                         }));
                     }
                 }
+                groups.push(group);
             }
-            let heading = heading(None, None, number);
-            for pane in w.layout.pinned().into_iter().flat_map(Pinned::panes) {
-                rows.extend(self.agent_pane(pane).map(|agent| AgentPaneRow {
-                    pane,
+            let place = heading(None, None, number);
+            let mut pinned = Group {
+                heading: AgentsHeading {
                     window: w.id,
                     space: None,
-                    tab: None,
-                    heading: heading.clone(),
-                    agent,
+                    title: group_title(None, number),
+                },
+                rows: Vec::new(),
+            };
+            for pane in w.layout.pinned().into_iter().flat_map(Pinned::panes) {
+                pinned.rows.extend(self.agent_pane(pane).map(|agent| {
+                    let row = AgentPaneRow {
+                        pane,
+                        window: w.id,
+                        space: None,
+                        tab: None,
+                        heading: place.clone(),
+                        place: place.clone(),
+                        agent,
+                    };
+                    (row, heading(None, None, None))
                 }));
             }
+            groups.push(pinned);
         }
-        if self.agents_sort(window) == AgentsSort::Priority {
-            // A stable sort: in a state, the rows keep the order of the windows and tabs.
-            rows.sort_by_key(|row| row.agent.state);
-        }
-        rows
+        groups
     }
 
     /// The status of the space `space` of `window`: the most urgent state of its panes, in
@@ -822,6 +929,7 @@ mod tests {
             space: None,
             tab: None,
             heading: "1 zsh".to_owned(),
+            place: "kukka \u{b7} 1 zsh".to_owned(),
             agent: AgentPane {
                 name: "claude".to_owned(),
                 state,
@@ -830,13 +938,20 @@ mod tests {
         };
         let working = row(AgentPaneState::Working, Some("Thinking"));
         assert_eq!(working.agent.subtitle(), "claude \u{b7} Thinking");
-        assert_eq!(working.accessible_label(), "claude, Working, 1 zsh");
+        // The whole place, also under a heading row.
+        assert_eq!(
+            working.accessible_label(),
+            "claude, Working, kukka \u{b7} 1 zsh"
+        );
         let labelled = row(AgentPaneState::Unknown, Some("Thinking"));
-        assert_eq!(labelled.accessible_label(), "claude, Thinking, 1 zsh");
+        assert_eq!(
+            labelled.accessible_label(),
+            "claude, Thinking, kukka \u{b7} 1 zsh"
+        );
         let unknown = row(AgentPaneState::Unknown, None);
         assert_eq!(unknown.agent.subtitle(), "claude");
         assert_eq!(unknown.agent.state_text(), None);
-        assert_eq!(unknown.accessible_label(), "claude, 1 zsh");
+        assert_eq!(unknown.accessible_label(), "claude, kukka \u{b7} 1 zsh");
     }
 
     #[test]
@@ -1127,6 +1242,14 @@ mod tests {
             heading(Some((0, "claude")), Some("logs"), Some(1)),
             "Window 2 \u{b7} logs \u{b7} 1 claude"
         );
+    }
+
+    #[test]
+    fn a_heading_row_names_the_space_and_with_two_windows_the_window() {
+        assert_eq!(group_title(Some("kukka"), None), "kukka");
+        assert_eq!(group_title(None, None), "Pinned");
+        assert_eq!(group_title(Some("logs"), Some(1)), "Window 2 \u{b7} logs");
+        assert_eq!(group_title(None, Some(0)), "Window 1 \u{b7} Pinned");
     }
 
     /// The rows name the spaces, and the name of a space can change with no event (the

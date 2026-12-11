@@ -22,7 +22,7 @@ use std::collections::HashSet;
 
 use kukka_vt::{KeyAction, KeyCode, KeyEvent, Mods};
 
-use super::{Workspace, WorkspaceEvent};
+use super::{AgentsListRow, Workspace, WorkspaceEvent};
 use crate::layout::{PaneId, SpaceId, WindowId};
 
 /// A row of the sidebar that navigation mode can select.
@@ -30,7 +30,8 @@ use crate::layout::{PaneId, SpaceId, WindowId};
 pub enum SidebarItem {
     /// A row of the spaces list.
     Space(SpaceId),
-    /// A row of the agents list ([`Workspace::agent_panes`]).
+    /// An agent row of the agents list ([`Workspace::agent_panes`]). The mode does not
+    /// select a heading row.
     AgentPane(PaneId),
 }
 
@@ -39,7 +40,7 @@ pub enum SidebarItem {
 pub struct SidebarNavigation {
     pub item: SidebarItem,
     /// The index of the selected row in its list: in the spaces of [`Workspace::spaces`], or
-    /// in the rows of [`Workspace::agent_panes`].
+    /// in the rows of [`Workspace::agents_list`], the heading rows included.
     pub row: usize,
 }
 
@@ -113,6 +114,15 @@ impl ModeKey {
             _ => None,
         }
     }
+}
+
+/// The agent row of `pane` in `agents` (the rows of [`Workspace::sidebar_rows`]): its index
+/// in the list on screen and its pane. When `pane` is not in the list, the first agent row
+/// at `place` or after it, else the last agent row. `None` when the list has no agent row.
+fn agent_row(agents: &[(usize, PaneId)], pane: PaneId, place: usize) -> Option<(usize, PaneId)> {
+    let found = agents.iter().find(|&&(_, p)| p == pane);
+    let at_place = || agents.iter().find(|&&(row, _)| row >= place);
+    found.or_else(at_place).or(agents.last()).copied()
 }
 
 impl Workspace {
@@ -302,15 +312,19 @@ impl Workspace {
         Some(layout.spaces()[layout.active_space_index()].id())
     }
 
-    /// The spaces of `window` and the panes of its agents list, in the order of the rows.
-    fn sidebar_rows(&self, window: WindowId) -> (Vec<SpaceId>, Vec<PaneId>) {
+    /// The spaces of `window`, and the agent rows of its agents list: each with its index
+    /// in [`Workspace::agents_list`] and its pane. The heading rows are not in the list, so
+    /// the mode skips them.
+    fn sidebar_rows(&self, window: WindowId) -> (Vec<SpaceId>, Vec<(usize, PaneId)>) {
         let spaces = self.window(window).map_or_else(Vec::new, |w| {
             w.layout.spaces().iter().map(|space| space.id()).collect()
         });
-        let agents = self
-            .agent_panes(window)
-            .iter()
-            .map(|row| row.pane)
+        let agents = self.agents_list(window).into_iter().enumerate();
+        let agents = agents
+            .filter_map(|(row, item)| match item {
+                AgentsListRow::Agent(agent) => Some((row, agent.pane)),
+                AgentsListRow::Heading(_) => None,
+            })
             .collect();
         (spaces, agents)
     }
@@ -336,8 +350,8 @@ impl Workspace {
                 let row = row_in(&spaces, &space, navigation.row)?;
                 Some((SidebarItem::Space(spaces[row]), row))
             }
-            SidebarItem::AgentPane(pane) => match row_in(&agents, &pane, navigation.row) {
-                Some(row) => Some((SidebarItem::AgentPane(agents[row]), row)),
+            SidebarItem::AgentPane(pane) => match agent_row(&agents, pane, navigation.row) {
+                Some((row, pane)) => Some((SidebarItem::AgentPane(pane), row)),
                 None => {
                     let space = self.space_on_screen(window)?;
                     let row = spaces.iter().position(|&s| s == space)?;
@@ -408,9 +422,16 @@ impl Workspace {
             return;
         };
         let (spaces, agents) = self.sidebar_rows(window);
-        let rows = match item {
-            SidebarItem::Space(_) => spaces.len(),
-            SidebarItem::AgentPane(_) => agents.len(),
+        // `row` is the index in the list on screen; the agents list moves among its agent
+        // rows only.
+        let (row, rows) = match item {
+            SidebarItem::Space(_) => (row, spaces.len()),
+            SidebarItem::AgentPane(pane) => {
+                let Some(at) = agents.iter().position(|&(_, p)| p == pane) else {
+                    return;
+                };
+                (at, agents.len())
+            }
         };
         let next = match (down, wraps) {
             (true, _) if row + 1 < rows => row + 1,
@@ -424,7 +445,7 @@ impl Workspace {
         }
         let next = match item {
             SidebarItem::Space(_) => SidebarItem::Space(spaces[next]),
-            SidebarItem::AgentPane(_) => SidebarItem::AgentPane(agents[next]),
+            SidebarItem::AgentPane(_) => SidebarItem::AgentPane(agents[next].1),
         };
         self.select_item(window, next);
     }
@@ -438,7 +459,9 @@ impl Workspace {
         let next = match item {
             SidebarItem::Space(_) => {
                 let (_, agents) = self.sidebar_rows(window);
-                agents.first().copied().map(SidebarItem::AgentPane)
+                agents
+                    .first()
+                    .map(|&(_, pane)| SidebarItem::AgentPane(pane))
             }
             SidebarItem::AgentPane(_) => {
                 // With `navigation_follows` the space on screen is that of the agent pane.

@@ -857,24 +857,31 @@ and no sidebar.
 ### Agents list
 
 The agents list is the lower part of the sidebar, under the title "Agents". It shows the
-rows of `Workspace::agent_panes` for the window, so `[sidebar] agents_scope` (Agents of)
-and `agents_sort` (Order of agents) decide which panes and which order. It is in the
-sidebar, so it shows only while the sidebar shows (two or more spaces, or Show Sidebar).
-With no agent pane it shows "No agents".
+rows of `Workspace::agents_list` for the window, so `[sidebar] agents_scope` (Agents of)
+and `Workspace::agents_sort` (Order of agents, or Sort Agents by Priority in the window)
+decide which panes and which order. It is in the sidebar, so it shows only while the
+sidebar shows (two or more spaces, or Show Sidebar). With no agent pane it shows "No
+agents".
 
 - **Row**: the state icon (`pane_status::state_icon`; an unknown state has no icon, and
-  the place of the icon stays empty), the heading of the core on at most two lines
+  the place of the icon stays empty), the heading of the core on at most two lines, and
+  below it the name of the agent program, with the OSC 21337 label after it when a
+  program sends one. In the priority order the heading is the place of the pane
   (`<space> · <tab number> <tab title>`, with `Window N` before it when two or more normal
-  windows are open), and below it the name of the agent program, with the OSC 21337 label
-  after it when a program sends one.
+  windows are open). In the grouped order it is only `<tab number> <tab title>`.
+- **Heading row**: in the grouped order only, one row before the agent rows of each
+  space (and of the pinned panes): the name of the space in the dim colour, with
+  `Window N` before it when two or more normal windows are open, and no icon.
 - **Tooltip and accessible label**: the same three parts in two orders. The accessible
   label has the name first, then the state in words (the OSC 21337 label when the state
-  is unknown), then the heading, for example "codex, Needs you, Window 2 · 1 sh". The
-  tooltip has the heading, the name and the state on three lines, in the order of the
-  row.
+  is unknown), then the place, also under a heading row, for example "codex, Needs you,
+  Window 2 · 1 sh". The tooltip has the place, the name and the state on three lines. The
+  accessible label of a heading row is its text.
 - **Click**: `Workspace::activate_pane`, the path of `kukka focus --pane`. The space and
   the tab of the pane show, the pane gets the focus, and its window comes to the front,
-  also the hotkey window. The rows have no selection and do not take the keyboard focus.
+  also the hotkey window. A click on a heading row does the same with the focused pane of
+  its space (`Workspace::space_pane`), so the space shows. The rows have no selection
+  and do not take the keyboard focus.
 - **Settings**: Preferences > Other > Sidebar has Agents of, Order of agents, Agent
   programs and Show the selection while navigating (the rows that the schema of
   `[sidebar]` makes).

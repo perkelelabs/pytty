@@ -626,8 +626,11 @@ the sidebar shows: with two or more spaces, or after Show Sidebar. With no agent
 shows "No agents". Each row has an icon of the
 state of the pane, the place of the pane (the space, the number and the title of its tab,
 and the window when two or more windows are open, not counting the hotkey window), and
-below it the name of the agent program. Click a row to go to its pane, also in a space
-that does not show, in another window or in the hotkey window. Windows does not show the
+below it the name of the agent program. In the Grouped order, a heading row with the name
+of the space (and of the window) comes before the rows of each space, and the rows below
+it show only the number and the title of the tab. Click a row to go to its pane, also in a
+space that does not show, in another window or in the hotkey window. Click a heading row
+to show its space. Windows does not show the
 list yet: use Next Agent and Previous Agent.
 
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
@@ -1016,8 +1019,9 @@ space, and its space on screen is selected. The keyboard focus stays in the term
 the program in the pane does not get your keys until the mode ends.
 
 - **Up** and **Down**, or **k** and **j**, move the selection. At the end of the list, a
-  new press goes to the other end; a held key stops at the end. With a keyboard layout
-  that has no Latin letters, use the arrows.
+  new press goes to the other end; a held key stops at the end. The selection does not
+  stop on a heading row of the agents list. With a keyboard layout that has no Latin
+  letters, use the arrows.
 - **Tab** goes from the spaces to the agents list and back.
 - **Enter** goes to the selected space or agent pane, also in another window, and ends the
   mode.

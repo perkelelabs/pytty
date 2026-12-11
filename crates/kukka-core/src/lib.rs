@@ -68,11 +68,11 @@ pub use shortcuts::ShortcutInfo;
 pub use status::{PaneStatus, ProgramRecord};
 pub use theme::Theme;
 pub use workspace::{
-    ActionInfo, ActivityEntry, ActivityGroup, AgentPane, AgentPaneRow, AgentPaneState, AppUi,
-    Broadcast, ChordUse, ClosePrompt, CloseRequest, CloseRequestId, InsertPath, NotificationId,
-    Notifier, Notify, OpenedTab, PaneMatches, PaneScope, PathItem, PathItemKind, PathList,
-    SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
-    STATE_CONTRAST, SavedSession, SidebarItem, SidebarLook, SidebarNavigation, SpaceSnapshot,
-    SpawnOptions, TmuxCells, Unavailable, WindowFrame, WindowSnapshot, WindowSpaces, Workspace,
-    WorkspaceEvent, default_state_dir,
+    ActionInfo, ActivityEntry, ActivityGroup, AgentPane, AgentPaneRow, AgentPaneState,
+    AgentsHeading, AgentsListRow, AppUi, Broadcast, ChordUse, ClosePrompt, CloseRequest,
+    CloseRequestId, InsertPath, NotificationId, Notifier, Notify, OpenedTab, PaneMatches,
+    PaneScope, PathItem, PathItemKind, PathList, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN,
+    SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, STATE_CONTRAST, SavedSession, SidebarItem,
+    SidebarLook, SidebarNavigation, SpaceSnapshot, SpawnOptions, TmuxCells, Unavailable,
+    WindowFrame, WindowSnapshot, WindowSpaces, Workspace, WorkspaceEvent, default_state_dir,
 };

@@ -9,8 +9,9 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use kukka_core::{
-    Action, AgentPaneState, AgentsScope, AgentsSort, Config, Event, KeyBindings, KeyCode, KeyEvent,
-    Mods, Notify, PaneId, Platform, SpawnOptions, Unavailable, WindowId, Workspace, WorkspaceEvent,
+    Action, AgentPaneState, AgentsListRow, AgentsScope, AgentsSort, Config, Event, KeyBindings,
+    KeyCode, KeyEvent, Mods, Notify, PaneId, Platform, SpawnOptions, Unavailable, WindowId,
+    Workspace, WorkspaceEvent,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -235,10 +236,10 @@ fn the_sort_of_a_window_orders_its_list_and_next_agent() {
     assert_eq!(h.ws.focused_pane(window), Some(blocked));
 }
 
-/// A heading names the window only when two or more windows that are not the hotkey window
+/// A place names the window only when two or more windows that are not the hotkey window
 /// are open, and never with `agents_scope = "window"`: then all rows are of one window.
 #[test]
-fn a_heading_names_the_window_only_when_it_tells_the_windows_apart() {
+fn a_place_names_the_window_only_when_it_tells_the_windows_apart() {
     let dir = std::env::temp_dir().join(format!("kukka-agents-heading-{}", std::process::id()));
     let config = "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n";
     let mut h = Harness::with_config_file(&dir, config);
@@ -253,7 +254,7 @@ fn a_heading_names_the_window_only_when_it_tells_the_windows_apart() {
             let (part, _) = heading.split_once(" \u{b7} ")?;
             part.starts_with("Window ").then(|| part.to_owned())
         };
-        rows.iter().map(|row| part(&row.heading)).collect()
+        rows.iter().map(|row| part(&row.place)).collect()
     };
     // One window and the hotkey window: no row names a window.
     assert_eq!(windows(&h, first), [None, None]);
@@ -285,8 +286,8 @@ fn next_agent_goes_round_the_list_and_to_other_windows() {
     let second = h.ws.open_window(None).unwrap();
     let there = h.tab_printing(h.ws.focused_pane(second).unwrap(), "7501;state=blocked");
     h.wait_until("two reports", |ws| ws.agent_panes(first).len() == 2);
-    let heading = h.ws.agent_panes(first)[1].heading.clone();
-    assert!(heading.starts_with("Window 2 \u{b7} 2 "), "{heading}");
+    let place = h.ws.agent_panes(first)[1].place.clone();
+    assert!(place.starts_with("Window 2 \u{b7} 2 "), "{place}");
 
     // From a pane that is not in the list: the first row.
     assert!(h.ws.focus_pane(shell));
@@ -435,27 +436,94 @@ fn with_spaces(name: &str, sort: AgentsSort) -> (Harness, WindowId) {
     (h, window)
 }
 
-/// With two spaces in the window, a row names the space of its tab, and the tab number is
-/// the number in its space. The `spaces` order is space by space, also for a space that
-/// does not show.
+/// The `spaces` order (Grouped) has a heading row for each space with agent panes, and the
+/// agent rows below it do not repeat the name of the space. The tab number is the number in
+/// its space, and a space that does not show has its rows too. The accessible label keeps
+/// the name of the space.
 #[test]
-fn a_row_names_the_space_of_its_tab() {
+fn the_grouped_list_has_a_heading_row_for_each_space() {
     let (h, window) = with_spaces("rows", AgentsSort::Spaces);
     let all = h.ws.spaces(window).unwrap();
     let [kukka, logs] = [all.spaces[0].id, all.spaces[1].id];
-    let rows: Vec<_> =
-        h.ws.agent_panes(window)
-            .into_iter()
-            .map(|row| (row.heading, row.space))
-            .collect();
+    let rows: Vec<String> = h.ws.agents_list(window).iter().map(text).collect();
+    assert_eq!(
+        rows,
+        ["# kukka", "1 one", "2 two", "# logs", "1 three"],
+        "{rows:?}"
+    );
+    let list = h.ws.agents_list(window);
+    let AgentsListRow::Heading(heading) = &list[3] else {
+        panic!("a heading row: {:?}", list[3]);
+    };
+    assert_eq!((heading.window, heading.space), (window, Some(logs)));
+    let AgentsListRow::Agent(row) = &list[1] else {
+        panic!("an agent row: {:?}", list[1]);
+    };
+    assert_eq!(row.space, Some(kukka));
+    assert_eq!(row.accessible_label(), "sleep, kukka \u{b7} 1 one");
+
+    // The agent rows of the list are those of `agent_panes`, in the same order.
+    let agents: Vec<PaneId> = list
+        .iter()
+        .filter_map(|row| match row {
+            AgentsListRow::Agent(row) => Some(row.pane),
+            AgentsListRow::Heading(_) => None,
+        })
+        .collect();
+    assert_eq!(agents, h.rows(window));
+}
+
+/// The `priority` order has no heading rows: each agent row starts with the name of its
+/// space.
+#[test]
+fn the_priority_list_names_the_space_in_each_row() {
+    let (h, window) = with_spaces("priority-rows", AgentsSort::Priority);
+    let rows: Vec<String> = h.ws.agents_list(window).iter().map(text).collect();
     assert_eq!(
         rows,
         [
-            ("kukka \u{b7} 1 one".to_owned(), Some(kukka)),
-            ("kukka \u{b7} 2 two".to_owned(), Some(kukka)),
-            ("logs \u{b7} 1 three".to_owned(), Some(logs)),
+            "kukka \u{b7} 1 one",
+            "kukka \u{b7} 2 two",
+            "logs \u{b7} 1 three"
         ]
     );
+}
+
+/// The headings of two windows name the window, and the pinned panes of a window have the
+/// heading `Pinned`.
+#[test]
+fn the_headings_name_the_window_and_the_pinned_panes() {
+    let (mut h, window) = with_spaces("headings", AgentsSort::Spaces);
+    let shown = h.ws.spaces(window).unwrap().spaces[1].tabs[0].focused;
+    let pinned = h.tab_with(shown, &["sleep", "30"]);
+    assert!(h.ws.perform(Action::PinPane, pinned).unwrap());
+    let other = h.ws.open_window(None).unwrap();
+    h.wait_until("five agent panes", |ws| ws.agent_panes(other).len() == 5);
+    let headings: Vec<String> =
+        h.ws.agents_list(other)
+            .iter()
+            .map(text)
+            .filter(|row| row.starts_with('#'))
+            .collect();
+    let space = h.ws.spaces(other).unwrap().spaces[0].name.clone();
+    assert_eq!(
+        headings,
+        [
+            "# Window 1 \u{b7} kukka".to_owned(),
+            "# Window 1 \u{b7} logs".to_owned(),
+            "# Window 1 \u{b7} Pinned".to_owned(),
+            format!("# Window 2 \u{b7} {space}"),
+        ]
+    );
+}
+
+/// A row of [`Workspace::agents_list`] as text: `# <title>` for a heading, else the first
+/// line of the agent row.
+fn text(row: &AgentsListRow) -> String {
+    match row {
+        AgentsListRow::Heading(heading) => format!("# {}", heading.title),
+        AgentsListRow::Agent(row) => row.heading.clone(),
+    }
 }
 
 /// The status of a space is the most urgent state of its panes; a space whose panes report

@@ -155,7 +155,8 @@ fn tab_goes_to_the_agents_list_and_enter_goes_to_the_agent_pane() {
 
     h.tap(first, KeyCode::Tab);
     assert_eq!(h.selected(window), Some(SidebarItem::AgentPane(agent)));
-    assert_eq!(h.ws.sidebar_navigation(window).unwrap().row, 0);
+    // Row 0 is the heading row of space 2.
+    assert_eq!(h.ws.sidebar_navigation(window).unwrap().row, 1);
     assert_eq!(h.active_space(window), 0, "the window waits for Enter");
     h.tap(first, KeyCode::Tab);
     assert_eq!(h.selected(window), Some(SidebarItem::Space(space)));
@@ -242,6 +243,35 @@ fn up_and_down_wrap_at_the_ends_of_the_agents_list() {
     h.tap(first, KeyCode::ArrowDown);
     assert_eq!(h.selected(window), Some(SidebarItem::AgentPane(rows[0])));
     assert_eq!(h.active_space(window), 0, "the window waits for Enter");
+}
+
+/// The heading rows of the grouped agents list are no agent panes: Up and Down skip them,
+/// also when they wrap. The row of the selection counts them, as the frontend shows them.
+#[test]
+fn up_and_down_skip_the_heading_rows() {
+    let mut h = Harness::new(false);
+    let (window, first, agent) = window_with_an_agent_pane(&mut h);
+    let here = h.agent_tab(first, "blocked");
+    h.wait_until("two agent panes", |ws| ws.agent_panes(window).len() == 2);
+    assert_eq!(h.rows(window), [here, agent]);
+    let selection = |h: &Harness| {
+        let navigation = h.ws.sidebar_navigation(window).unwrap();
+        (navigation.item, navigation.row)
+    };
+    assert!(h.ws.perform(Action::NavigateSidebar, here).unwrap());
+    h.tap(here, KeyCode::Tab);
+    assert_eq!(selection(&h), (SidebarItem::AgentPane(here), 1));
+    h.tap(here, KeyCode::ArrowDown);
+    assert_eq!(selection(&h), (SidebarItem::AgentPane(agent), 3));
+    h.tap(here, KeyCode::ArrowDown);
+    assert_eq!(selection(&h), (SidebarItem::AgentPane(here), 1));
+    h.tap(here, KeyCode::ArrowUp);
+    assert_eq!(selection(&h), (SidebarItem::AgentPane(agent), 3));
+
+    // Next Agent skips them too.
+    h.ws.end_sidebar_navigation();
+    assert!(h.ws.perform(Action::NextAgent, here).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(agent));
 }
 
 /// Enter on an agent pane of another window, with the window that follows the selection:
@@ -404,7 +434,8 @@ fn when_the_selected_row_leaves_the_list_the_row_at_its_place_is_selected() {
 
     let events = leave(&mut h, rows[1]);
     assert_eq!(h.selected(window), Some(SidebarItem::AgentPane(rows[2])));
-    assert_eq!(h.ws.sidebar_navigation(window).unwrap().row, 1);
+    // Row 0 is the heading row of the space.
+    assert_eq!(h.ws.sidebar_navigation(window).unwrap().row, 2);
     assert!(events.contains(&WorkspaceEvent::SidebarNavigation(window)));
     assert_eq!(
         h.ws.focused_pane(window),

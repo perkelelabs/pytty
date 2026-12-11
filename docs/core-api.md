@@ -98,7 +98,7 @@ Rules:
 | `activate_pane(pane)`, `focused_window()` | Focus a pane and emit `ActivateWindow`; the window with keyboard focus. |
 | `last_pane(current) -> Option<PaneId>`, `set_focus_history_paused(paused)` | The focus history of the app: each pane that gets the keyboard focus by any path (key, click, `focus_pane`, `activate_pane`, window activation) goes in, in all windows and the hotkey window. The pane that a window activation (`set_window_focused`) records is provisional: the next focus change in that window replaces it, unless a key press (`key`) or a click (`mouse`) went to it first. So a click that activates a window records only the clicked pane. It keeps 16 panes, each once, and drops a pane that closes or waits for Undo Close. `last_pane` is the most recent other pane, where `focus_last_pane` goes. While paused, focus changes do not go in; the end of the pause records the pane with the keyboard focus then. A mode that moves the focus through panes the user only passes ([navigation mode](#navigation-mode) with `navigation_follows`) pauses it. When such a mode ends in another window, it gives the focus back to its first pane in the old window before the end of the pause: the old window keeps the keyboard focus until the other window comes to the front. |
 | `sidebar_navigation(window) -> Option<SidebarNavigation>`, `end_sidebar_navigation()` | [Navigation mode](#navigation-mode): the selection while the mode is on in the window; end the mode where the window is now (a click on a row of the sidebar). |
-| `agent_panes(window) -> Vec<AgentPaneRow>`, `agent_pane(pane) -> Option<AgentPane>`, `space_state(window, space) -> Option<AgentPaneState>`, `agent_panes_revision()` | The agents list. See [Agents list](#agents-list). |
+| `agents_list(window) -> Vec<AgentsListRow>`, `agent_panes(window) -> Vec<AgentPaneRow>`, `agents_sort(window) -> AgentsSort`, `agent_pane(pane) -> Option<AgentPane>`, `space_state(window, space) -> Option<AgentPaneState>`, `agent_panes_revision()` | The agents list. See [Agents list](#agents-list). |
 | `pane_in_view(pane)`, `register_notification(pane) -> Option<NotificationId>`, `take_notifications()` | Desktop notifications of a pane (ADR 0002). In view: its window has the keyboard focus (`set_window_focused`), its tab is selected and it is the focused pane; post a desktop notification only for a pane that is not in view. Before a post, `register_notification` gives the id to post it with (`None`: the pane is gone, post nothing); each notification has its own id. The core emits `WithdrawNotifications(ids)` when the pane gets the keyboard focus or closes. When the app ends, remove the ids of `take_notifications()`. |
 | `pane_profile(pane)`, `pane_font_config(pane)`, `pane_badge(pane)`, `set_pane_badge(pane, badge)` | Per-pane profile (automatic switching, see [scripting.md](scripting.md#automatic-profile-switching)), its renderer font, and the badge to draw (set by scripting or by the program with OSC 1337 SetBadgeFormat, else the profile's). Changes emit `PaneAppearanceChanged { pane }`. Frames carry the badge themselves (`Frame::badge`), with iTerm2's interpolations filled in: `\(session.hostname)`, `\(session.username)`, `\(session.path)`, `\(session.name)` (the title), `\(session.jobName)`, `\(session.columns)`, `\(session.rows)` and `\(user.<variable>)`; unknown ones are empty. |
 | `session(pane) -> &Session` | The terminal behind a pane: rendering, resize, direct input. |
@@ -747,7 +747,9 @@ programs and of the programs that report their state (ADR 0031). Next Agent and 
 Agent go through it, and `kukka list --json` gives the agent program of each agent pane.
 
 ```rust
-ws.agent_panes(window) -> Vec<AgentPaneRow { pane, window, space, tab, heading, agent }>
+ws.agents_list(window) -> Vec<AgentsListRow>  // Heading(AgentsHeading { window, space, title }) or Agent(row)
+ws.agent_panes(window) -> Vec<AgentPaneRow { pane, window, space, tab, heading, place, agent }>
+ws.agents_sort(window) -> AgentsSort
 ws.agent_pane(pane) -> Option<AgentPane { name, state, label }>
 ws.pane_state(pane) -> Option<AgentPaneState>
 ws.space_state(window, space) -> Option<AgentPaneState>
@@ -789,12 +791,23 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   window by window, the spaces of a window in their order, the tabs of a space in the
   order of the tab bar, the panes of a tab in layout order, and the pinned panes of a
   window after its tabs. `priority` orders by state first and keeps that order in each
-  state. `heading` is the first line of the row: `<tab number> <tab title>` or `Pinned`
-  (the tab number is the number in its space); before it `<space> · ` when the window has
-  two or more spaces, and before that `Window <number> · ` when two or more normal windows
-  are open (so never with `agents_scope = "window"`). The hotkey window keeps its number
-  then. The parts follow the place texts of the palette and the activity list. `space` and
-  `tab` are `None` for a pinned pane.
+  state. `place` is where the pane is: `<tab number> <tab title>` or `Pinned` (the tab
+  number is the number in its space); before it `<space> · ` when the window has two or
+  more spaces, and before that `Window <number> · ` when two or more normal windows are
+  open (so never with `agents_scope = "window"`). The hotkey window keeps its number then.
+  The parts follow the place texts of the palette and the activity list. `heading` is the
+  first line of the row: in the order `priority` it is `place`, and in the order `spaces`
+  only `<tab number> <tab title>` or `Pinned`, because a heading row names the space and
+  the window. `accessible_label` always has `place`. `space` and `tab` are `None` for a
+  pinned pane.
+- `agents_list(window)` is the list as the frontends show it, so the three frontends show
+  the same rows. In the order `priority` it has the rows of `agent_panes`. In the order
+  `spaces` (Grouped) it has a heading row (`AgentsListRow::Heading`) before the rows of
+  each space, and before the pinned panes of each window. A space with no agent pane has
+  no heading row. `AgentsHeading::title` is the name of the space, or `Pinned`, with
+  `Window <number> · ` before it when the rows name their windows; `space` is `None` for
+  the pinned panes. A heading row is not an agent pane: Next Agent and navigation mode
+  skip it, and a click on it shows its space (`activate_pane` with `space_pane`).
 - `pane_state(pane)` is the state of a pane, also of a pane that is not an agent pane;
   `None` when the pane is not open. `agent_pane` and `space_state` use it. The first match
   gives the state: a `blocked` record; an `error` record or OSC 9;4 error; a `done` record
@@ -837,11 +850,14 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   agents list and `kukka list --json` agree ([linux.md](linux.md#agents-list),
   [macos.md](macos.md)).
 - The C ABI: `kukka_app_agent_panes(app, window, callback, userdata)` gives a
-  `KukkaAgentPaneRow` for each row (the fields of `AgentPaneRow`, the `name`, `state` and
+  `KukkaAgentPaneRow` for each row of `agents_list`, with `kind` (`KUKKA_AGENT_ROW_KIND_AGENT`
+  or `KUKKA_AGENT_ROW_KIND_HEADING`; a heading row has `pane` 0, its title in `heading`
+  and `accessible_label`, and `KUKKA_PROGRAM_STATE_NONE`), the fields of `AgentPaneRow`, the `name`, `state` and
   `label` of the agent, and the texts of a row from the core: `subtitle`
   (`AgentPane::subtitle`), `state_text` (`AgentPane::state_text`) and `accessible_label`
-  (`AgentPaneRow::accessible_label`)), and `kukka_app_agent_panes_revision`. The last
-  field `attention` is `needs_attention()` of the state: show the row in bold. The state
+  (`AgentPaneRow::accessible_label`)), and `kukka_app_agent_panes_revision`. The field
+  `attention` is `needs_attention()` of the state (`false` for a heading row): show the row
+  in bold. The state
   `Unknown` is `KUKKA_PROGRAM_STATE_UNKNOWN`. `kukka_program_state_symbol(state)` gives the
   symbol of a state (`symbol()`) as a static string: never free it. It is NULL for
   `KUKKA_PROGRAM_STATE_NONE`, as `kukka_program_state_title` is. The worker can change the
@@ -862,14 +878,14 @@ key to tell a new press from a held key.
 ```rust
 ws.sidebar_navigation(window) -> Option<SidebarNavigation { item, row }>
 // item: SidebarItem::Space(SpaceId) or SidebarItem::AgentPane(PaneId)
-// row: the index in `spaces(window).spaces` or in `agent_panes(window)`
+// row: the index in `spaces(window).spaces` or in `agents_list(window)` (heading rows included)
 ws.end_sidebar_navigation()
 ```
 
 | Keys | Do |
 |---|---|
-| Up, Down, `k`, `j` (also `K`, `J`) | The row before or after in the list of the selection. A press after the release of the key wraps at the ends: after the last row, the first row; before the first row, the last row. A held key moves on and stops at the ends. A key is held when the event is a repeat, and also when it is a press with no release since the last press of the key: on Linux the first repeat in another terminal view is a press. In a list of one row the selection stays |
-| Tab, Shift+Tab | From the spaces list to the first row of the agents list; from the agents list to the space on screen. Nothing while the agents list is empty. A held Tab goes to the other list one time |
+| Up, Down, `k`, `j` (also `K`, `J`) | The row before or after in the list of the selection; the agents list skips its heading rows. A press after the release of the key wraps at the ends: after the last row, the first row; before the first row, the last row. A held key moves on and stops at the ends. A key is held when the event is a repeat, and also when it is a press with no release since the last press of the key: on Linux the first repeat in another terminal view is a press. In a list of one row the selection stays |
+| Tab, Shift+Tab | From the spaces list to the first agent row of the agents list; from the agents list to the space on screen. Nothing while the agents list is empty. A held Tab goes to the other list one time |
 | Enter | Go to the selected space or agent pane and end the mode. A pane of another window gets the focus as with `activate_pane` (`ActivateWindow`) |
 | `1` to `9` | Go to the space with this number and end the mode. Nothing when the window has fewer spaces |
 | Esc, Ctrl+[ | End the mode; with `navigation_follows` the window shows the space and the pane where the mode started again |

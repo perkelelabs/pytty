@@ -551,6 +551,24 @@ typedef enum {
 } KukkaProgramState;
 
 /**
+ * The kind of a row of the agents list (`KukkaAgentPaneRow::kind`).
+ */
+typedef enum {
+  /**
+   * An agent pane.
+   */
+  KUKKA_AGENT_ROW_KIND_AGENT,
+  /**
+   * In the grouped order only: the name of a space above its agent panes. It is no agent
+   * pane: navigation mode skips it. A click on it shows its space: `kukka_app_activate_pane`
+   * with `kukka_app_space_pane(space)`. `pane` and `tab` are 0, `name` and `subtitle` are
+   * empty, `state` is `KUKKA_PROGRAM_STATE_NONE` (no icon), and `heading` and
+   * `accessible_label` are its title.
+   */
+  KUKKA_AGENT_ROW_KIND_HEADING,
+} KukkaAgentRowKind;
+
+/**
  * The order of the agents list of a window (`kukka_app_agents_sort`).
  */
 typedef enum {
@@ -1429,7 +1447,7 @@ typedef struct {
   uint64_t pane;
   uint64_t window;
   /**
-   * The space of its tab; 0 for a pinned pane.
+   * The space of its tab; 0 for a pinned pane, and for the heading of the pinned panes.
    */
   uint64_t space;
   /**
@@ -1437,9 +1455,12 @@ typedef struct {
    */
   uint64_t tab;
   /**
-   * The first line: `<tab number> <tab title>` or `Pinned`, with `<space> · ` before it
-   * when the window has two or more spaces, and `Window <number> · ` before that when the
-   * rows name their windows. At most two lines on screen.
+   * The first line. In the priority order: `<tab number> <tab title>` or `Pinned`, with
+   * `<space> · ` before it when the window has two or more spaces, and `Window <number> · `
+   * before that when the rows name their windows. In the grouped order a heading row
+   * names the space and the window, so the first line of an agent row is only
+   * `<tab number> <tab title>` or `Pinned`; a heading row has `<space>` or `Pinned`, with
+   * `Window <number> · ` before it when the rows name their windows.
    */
   const char *heading;
   /**
@@ -1464,14 +1485,19 @@ typedef struct {
    */
   const char *state_text;
   /**
-   * The accessible label: `<name>, <state>, <heading>`.
+   * The accessible label: `<name>, <state>, <place>`, with the whole place of the pane
+   * also under a heading row.
    */
   const char *accessible_label;
   /**
    * The program needs the user (`AgentPaneState::needs_attention`: blocked, error or
-   * done): show the row in bold.
+   * done): show the row in bold. `false` for a heading row.
    */
   bool attention;
+  /**
+   * An agent row or a heading row.
+   */
+  KukkaAgentRowKind kind;
 } KukkaAgentPaneRow;
 
 typedef void (*KukkaAgentPaneRowCallback)(void *userdata, const KukkaAgentPaneRow *row);
@@ -3466,8 +3492,9 @@ bool kukka_app_activate_pane(KukkaApp *app, uint64_t pane);
 
 /**
  * Calls `callback` with each row of the agents list of `window`, in the order of the list
- * (`[sidebar] agents_scope`, `agents_sort`). It never asks the PTY. Read the rows again
- * when `kukka_app_agent_panes_revision` changes.
+ * (`[sidebar] agents_scope`, `kukka_app_agents_sort`): the agent rows, and in the grouped
+ * order a heading row before the rows of each space. It never asks the PTY. Read the rows
+ * again when `kukka_app_agent_panes_revision` changes.
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread); `callback` is valid.
