@@ -662,8 +662,8 @@ choice! {
 choice! {
     /// The order of the rows of the agents list.
     pub enum AgentsSort {
-        Spaces => "spaces", "Spaces and tabs";
-        Priority => "priority", "Needs you first";
+        Spaces => "spaces", "Grouped";
+        Priority => "priority", "Priority";
     }
 }
 
@@ -672,7 +672,7 @@ section! {
     pub struct SidebarConfig {
         /// The agent panes of `all` windows, or of the `window` only. Next Agent and Previous Agent follow it.
         agents_scope: AgentsScope = AgentsScope::All, "Agents of";
-        /// `spaces`: the order of the windows and tabs. `priority`: needs you, failed, finished, working, idle, unknown.
+        /// `spaces` (Grouped): the order of the windows, spaces and tabs. `priority` (Priority): needs you, failed, finished, working, idle, unknown. Sort Agents by Priority (`toggle_agents_sort`) changes the order of one window, until this setting changes.
         agents_sort: AgentsSort = AgentsSort::Spaces, "Order of agents";
         /// Foreground program names that make a pane an agent pane. A pane whose program reports its state (OSC 7501) or a status (OSC 21337) is an agent pane also without its name here. Names match exactly (on Windows, case and a final `.exe` are optional), and on macOS the name of the file that runs or the name that started the program (the `claude` of the installer runs a file `2.1.345`; the Homebrew cask of `agy` runs `antigravity`). Linux keeps only the first 15 characters of a program name, so a longer name never matches there. Empty: only the reports make agent panes.
         agent_programs: Vec<String> = default_agent_programs(), "Agent programs";

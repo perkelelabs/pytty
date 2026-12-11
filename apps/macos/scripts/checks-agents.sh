@@ -143,7 +143,7 @@ STEPS
     && grep 'HotkeyPanel' "$tmp/ag-hotkey-shown.txt" | grep -q 'visible true' \
     || fail "agents: the click did not show the hotkey panel: $(cat "$tmp/ag-hotkey-hidden.txt" "$tmp/ag-hotkey-shown.txt")"
   rows priority | head -1 | grep -q '^Window 1 · beta · 1 beta: codex-b|codex|Needs you$' \
-    || fail "agents: Needs you first did not put codex first: $(cat "$tmp/ag-priority.txt")"
+    || fail "agents: Priority did not put codex first: $(cat "$tmp/ag-priority.txt")"
   ! grep -q 'Window' "$tmp/ag-window.txt" || fail "agents: This window named the windows: $(cat "$tmp/ag-window.txt")"
   echo "checks: agents list ok"
 }
@@ -228,7 +228,7 @@ STEPS
 agents_settings() {
   dumped > "$tmp/ag-settings.txt"
   ui pick 0 'This window'
-  ui pick 1 'Needs you first'
+  ui pick 1 'Priority'
   ui press 6 # Add Program, after the six Remove buttons
   ui type 6 aider
   ui toggle 0

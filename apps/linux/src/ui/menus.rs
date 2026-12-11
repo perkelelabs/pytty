@@ -59,6 +59,7 @@ pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
             "select_space:",
             "move_tab_to_space:",
             "toggle_sidebar",
+            "toggle_agents_sort",
             "navigate_sidebar",
         ],
     ),
@@ -135,6 +136,7 @@ pub fn id_matches(id: &str, pattern: &str) -> bool {
 /// the states at each sync and when a menu opens.
 pub const TOGGLES: &[&str] = &[
     "toggle_sidebar",
+    "toggle_agents_sort",
     "toggle_zoom",
     "pin_pane",
     "copy_mode",

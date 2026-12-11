@@ -7,6 +7,7 @@
 //! hotkey window.
 
 use super::{SpawnOptions, Unavailable, Workspace};
+use crate::config::AgentsSort;
 use crate::layout::{PaneId, SpaceId, TabId, TabPlace, TabSnapshot, WindowId};
 use crate::session::Result;
 
@@ -157,6 +158,16 @@ impl Workspace {
         w.sidebar_split = share;
         self.mark_checkpoint_dirty();
         true
+    }
+
+    /// The order of the agents list of `window`: the order that the user chose there
+    /// (`toggle_agents_sort`), else `[sidebar] agents_sort`. A change of the setting clears
+    /// the choice of each window. The session file keeps the choice (`agents_sort` of a
+    /// window).
+    pub fn agents_sort(&self, window: WindowId) -> AgentsSort {
+        self.window(window)
+            .and_then(|w| w.agents_sort)
+            .unwrap_or(self.config.sidebar.agents_sort)
     }
 
     /// The window that has `space`.
@@ -500,8 +511,7 @@ mod tests {
 
     use super::*;
     use crate::action::{Action, Direction};
-    use crate::config::Config;
-    use crate::config::NewTabSplit;
+    use crate::config::{AgentsSort, Config, NewTabSplit};
     use crate::layout::{LayoutNodeKind, PaneId, Rect};
     use crate::workspace::{AppUi, Broadcast, CloseRequest, PaneScope, WorkspaceEvent};
 
@@ -605,7 +615,7 @@ mod tests {
         let a = ws.focused_pane(window).unwrap();
         ws.poll_events();
         let actions = space_actions();
-        assert_eq!(actions.len(), 27);
+        assert_eq!(actions.len(), 28);
         for action in actions {
             assert_eq!(
                 unavailable(&ws, action, a),
@@ -626,8 +636,9 @@ mod tests {
 
         // The frontend shows spaces: the actions that need one space are available.
         ws.set_shows_spaces(true);
-        // The search for "space" does not find Show Sidebar and Navigate Sidebar.
-        assert_eq!(listed_space_actions(&ws), [27, 27, 27, 25]);
+        // The search for "space" does not find Show Sidebar, Sort Agents by Priority and
+        // Navigate Sidebar.
+        assert_eq!(listed_space_actions(&ws), [28, 28, 28, 25]);
         assert_eq!(unavailable(&ws, Action::NewSpace, a), None);
         assert_eq!(unavailable(&ws, Action::RenameSpace, a), None);
         assert_eq!(unavailable(&ws, Action::CloseSpace, a), None);
@@ -774,6 +785,76 @@ mod tests {
         assert!(ws.perform(Action::NewSpace, b).unwrap());
         assert!(ws.sidebar_shown(other));
         assert!(!ws.sidebar_shown(window));
+    }
+
+    #[test]
+    fn toggle_agents_sort_overrides_the_setting_in_its_window() {
+        let mut ws = workspace();
+        let window = ws.open_window(None).unwrap();
+        let a = ws.focused_pane(window).unwrap();
+        ws.poll_events();
+        let checked = |ws: &Workspace, pane| ws.action_info(Action::ToggleAgentsSort, pane).checked;
+        assert_eq!(Action::ToggleAgentsSort.title(), "Sort Agents by Priority");
+        assert_eq!(unavailable(&ws, Action::ToggleAgentsSort, a), None);
+        assert_eq!(ws.agents_sort(window), AgentsSort::Spaces);
+        assert!(!checked(&ws, a));
+
+        let before = ws.agent_panes_revision();
+        assert!(ws.perform(Action::ToggleAgentsSort, a).unwrap());
+        assert_eq!(ws.agents_sort(window), AgentsSort::Priority);
+        assert!(checked(&ws, a));
+        assert_ne!(ws.agent_panes_revision(), before, "the list changes");
+
+        // The override is of the window: another window follows the setting.
+        let other = ws.open_window(None).unwrap();
+        let b = ws.focused_pane(other).unwrap();
+        assert_eq!(ws.agents_sort(other), AgentsSort::Spaces);
+        assert!(!checked(&ws, b));
+
+        assert!(ws.perform(Action::ToggleAgentsSort, a).unwrap());
+        assert_eq!(ws.agents_sort(window), AgentsSort::Spaces);
+        assert!(!checked(&ws, a));
+
+        // Not in the hotkey window, which has no sidebar.
+        let hotkey = ws.open_hotkey_window().unwrap();
+        let c = ws.focused_pane(hotkey).unwrap();
+        assert_eq!(
+            unavailable(&ws, Action::ToggleAgentsSort, c),
+            Some(Unavailable::HotkeyWindow)
+        );
+        assert!(!ws.perform(Action::ToggleAgentsSort, c).unwrap());
+    }
+
+    /// The last change wins: a change of `[sidebar] agents_sort` clears the override of each
+    /// window, and a reload that does not change it keeps the override.
+    #[test]
+    fn a_change_of_the_setting_clears_the_sort_of_each_window() {
+        let mut ws = workspace();
+        let window = ws.open_window(None).unwrap();
+        let a = ws.focused_pane(window).unwrap();
+        let other = ws.open_window(None).unwrap();
+        let b = ws.focused_pane(other).unwrap();
+        assert!(ws.perform(Action::ToggleAgentsSort, a).unwrap());
+        let with_sort = |sort| {
+            let mut config = config(10);
+            config.sidebar.agents_sort = sort;
+            config
+        };
+
+        let mut scope = with_sort(AgentsSort::Spaces);
+        scope.sidebar.agents_scope = crate::config::AgentsScope::Window;
+        ws.apply_config(Ok(scope));
+        assert_eq!(ws.agents_sort(window), AgentsSort::Priority, "no change");
+
+        ws.apply_config(Ok(with_sort(AgentsSort::Priority)));
+        assert!(ws.perform(Action::ToggleAgentsSort, b).unwrap());
+        assert_eq!(ws.agents_sort(other), AgentsSort::Spaces);
+        ws.apply_config(Ok(with_sort(AgentsSort::Spaces)));
+        assert_eq!(ws.agents_sort(window), AgentsSort::Spaces);
+        assert_eq!(ws.agents_sort(other), AgentsSort::Spaces);
+        ws.apply_config(Ok(with_sort(AgentsSort::Priority)));
+        assert_eq!(ws.agents_sort(window), AgentsSort::Priority);
+        assert_eq!(ws.agents_sort(other), AgentsSort::Priority);
     }
 
     #[test]

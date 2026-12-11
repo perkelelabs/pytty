@@ -11,9 +11,9 @@ use kukka_core::config::RestoredFrame;
 use kukka_core::window_placement::{PlaceReport, Stack, WindowPlace, WindowScreen, WindowTarget};
 use kukka_core::workspace::{AppUi, SavedPinned, SavedTab, WindowFrame, WindowState};
 use kukka_core::{
-    Action, Config, Direction, Frame, LayoutNodeKind, Notify, PaneId, SIDEBAR_SPLIT_MAX,
-    SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, WindowId, Workspace,
-    WorkspaceEvent,
+    Action, AgentsSort, Config, Direction, Frame, LayoutNodeKind, Notify, PaneId,
+    SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
+    WindowId, Workspace, WorkspaceEvent,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -844,6 +844,42 @@ fn a_restore_keeps_the_divider_of_the_sidebar_of_each_window() {
         next.set_shows_spaces(true);
         let restored = next.restore_session(&h.dir).unwrap();
         assert_eq!(next.sidebar_split(restored[0]), split);
+    }
+}
+
+/// The order of the agents list that the user chose in a window comes back with it; a
+/// window that follows the setting writes no key, and a file with no key follows the
+/// setting.
+#[test]
+fn a_restore_keeps_the_sort_of_the_agents_list_of_each_window() {
+    let mut h = Harness::new("agents-sort", "read x", |_| {});
+    h.ws.set_shows_spaces(true);
+    let (first, panes) = h.window(1);
+    let (second, _) = h.window(1);
+    assert!(h.ws.perform(Action::ToggleAgentsSort, panes[0]).unwrap());
+    h.ws.set_window_focused(second, true);
+    h.ws.set_window_focused(first, true);
+    h.ws.save_session(&h.dir, false).unwrap();
+    let text = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
+    assert_eq!(text.matches("agents_sort").count(), 1, "{text}");
+    assert!(text.contains("agents_sort = \"priority\""), "{text}");
+
+    let (mut next, _) = workspace("read x", |_| {});
+    next.set_shows_spaces(true);
+    let restored = next.restore_session(&h.dir).unwrap();
+    let sorts: Vec<AgentsSort> = restored.iter().map(|&w| next.agents_sort(w)).collect();
+    assert_eq!(sorts, [AgentsSort::Spaces, AgentsSort::Priority]);
+
+    let spaces = WITH_SPACES.replace("sidebar = true", "sidebar = true\nagents_sort = \"spaces\"");
+    for (file, sort) in [
+        (WITH_SPACES.to_owned(), AgentsSort::Priority),
+        (spaces, AgentsSort::Spaces),
+    ] {
+        std::fs::write(h.dir.join("session.toml"), file).unwrap();
+        let (mut next, _) = workspace("read x", |c| c.sidebar.agents_sort = AgentsSort::Priority);
+        next.set_shows_spaces(true);
+        let restored = next.restore_session(&h.dir).unwrap();
+        assert_eq!(next.agents_sort(restored[0]), sort);
     }
 }
 

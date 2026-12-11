@@ -535,7 +535,7 @@ fn asks_for_program(event: &WorkspaceEvent) -> Option<PaneId> {
 
 impl Workspace {
     /// The rows of the agents list of `window`: the agent panes of all windows, or of
-    /// `window` only (`[sidebar] agents_scope`). Order (`[sidebar] agents_sort`):
+    /// `window` only (`[sidebar] agents_scope`). Order ([`Workspace::agents_sort`]):
     /// `spaces` is window by window, the spaces of a window in their order, the tabs of a
     /// space in the order of the tab bar, the panes of a tab in layout order, and the
     /// pinned panes of a window after its tabs; `priority`
@@ -586,7 +586,7 @@ impl Workspace {
                 }));
             }
         }
-        if sidebar.agents_sort == AgentsSort::Priority {
+        if self.agents_sort(window) == AgentsSort::Priority {
             // A stable sort: in a state, the rows keep the order of the windows and tabs.
             rows.sort_by_key(|row| row.agent.state);
         }

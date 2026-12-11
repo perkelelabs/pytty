@@ -93,6 +93,9 @@ pub enum Action {
     MoveTabToSpace(u8),
     /// Show or hide the sidebar of the window, whatever the number of spaces.
     ToggleSidebar,
+    /// Sort the agents list of the window by priority or by spaces, whatever
+    /// `[sidebar] agents_sort` says.
+    ToggleAgentsSort,
     /// Navigation mode: the keyboard selects a space or an agent pane in the sidebar.
     NavigateSidebar,
     Copy,
@@ -223,6 +226,11 @@ impl Action {
         ("previous_space", Action::PreviousSpace, "Previous Space"),
         ("rename_space", Action::RenameSpace, "Rename Space"),
         ("toggle_sidebar", Action::ToggleSidebar, "Show Sidebar"),
+        (
+            "toggle_agents_sort",
+            Action::ToggleAgentsSort,
+            "Sort Agents by Priority",
+        ),
         (
             "navigate_sidebar",
             Action::NavigateSidebar,
@@ -420,6 +428,7 @@ impl Action {
         all.extend((1..=9).map(Action::SelectSpace));
         all.extend((1..=9).map(Action::MoveTabToSpace));
         all.push(Action::ToggleSidebar);
+        all.push(Action::ToggleAgentsSort);
         all.push(Action::NavigateSidebar);
         all.extend([
             Action::FocusPane(Left),
@@ -534,6 +543,7 @@ impl Action {
                 | Action::RenameSpace
                 | Action::MoveTabToSpace(_)
                 | Action::ToggleSidebar
+                | Action::ToggleAgentsSort
                 | Action::NavigateSidebar
         )
     }

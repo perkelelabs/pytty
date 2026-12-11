@@ -403,6 +403,7 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `move_space:-1` `move_space:1` | Move Space Up / Down | `LayoutChanged`: the space on screen moves in the order of the spaces. Not past an end of the list (`FirstSpace`, `LastSpace`) |
 | `rename_space` | Rename Space | `Ui { .., ui: AppUi::RenameSpace(space) }`: the frontend shows a text field and answers with `rename_space` |
 | `move_tab_to_space:1`...`move_tab_to_space:9` | Move Tab to Space N | `LayoutChanged`: the tab of the pane moves to the end of space N and is its active tab. The window shows the same space as before. A space left without tabs closes. Not for a tab of tmux (`TmuxTab`) |
+| `toggle_agents_sort` | Sort Agents by Priority | The agents list of the window of the pane changes between the orders `priority` and `spaces` (`agents_sort(window)`), whatever `[sidebar] agents_sort` says; checked while the window sorts by `priority`. It sends no event: `agent_panes_revision` changes. A space action (`NoSpaces`, `HotkeyWindow`) |
 | `navigate_sidebar` | Navigate Sidebar | Starts [navigation mode](#navigation-mode) in the window of the pane (`SidebarNavigation`), or ends it as Esc does when it is on there (`ActionInfo::checked`). It shows the sidebar while the mode is on. A space action: not in the hotkey window, and only where the frontend shows spaces. `prefix+w` |
 | `focus_pane:left/right/up/down` `focus_next_pane` `focus_previous_pane` | Focus Pane Left... | `LayoutChanged` |
 | `focus_last_pane` | Last Focused Pane | The pane that had the focus before (`last_pane`), in any tab or window: a second use comes back. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoLastPane` when no other open pane had the focus. `prefix+prefix` |
@@ -777,8 +778,14 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   list, not of the process), else the `app` of the OSC 7501 record that needs the user
   most, else the foreground program, else the title of the pane. `label` is the OSC 21337
   label.
+- `agents_sort(window)` is the order of the agents list of a window: the order that the
+  user chose there with the `toggle_agents_sort` action ("Sort Agents by Priority",
+  checked while the window sorts by `priority`), else `[sidebar] agents_sort`. A change of
+  the setting clears the choice of each window, so the last change wins. The session file
+  keeps the choice (`agents_sort` of a window, only when it is set). The action changes
+  `agent_panes_revision`. The C ABI has `kukka_app_agents_sort(app, window)`.
 - `agent_panes(window)` lists the agent panes of all windows, or of `window` only with
-  `[sidebar] agents_scope = "window"`. With `agents_sort = "spaces"` (default) the order is
+  `[sidebar] agents_scope = "window"`. With the order `spaces` (default) it is
   window by window, the spaces of a window in their order, the tabs of a space in the
   order of the tab bar, the panes of a tab in layout order, and the pinned panes of a
   window after its tabs. `priority` orders by state first and keeps that order in each
@@ -1325,8 +1332,10 @@ Which windows are saved:
   `active_tab` among the tabs of the space), `space` in each tab (an index of the spaces),
   `active_space`, `sidebar` (`true` or `false`: the sidebar is shown or hidden whatever
   the number of spaces), `sidebar_width` (the width that the user set; a restore puts a
-  width out of the limits back in them) and `sidebar_split` (the divider that the user
-  set, in parts of 1000; a restore puts a share out of the limits back in them). The keys are absent when they are zero or none, and a window with
+  width out of the limits back in them), `sidebar_split` (the divider that the user
+  set, in parts of 1000; a restore puts a share out of the limits back in them) and
+  `agents_sort` (`"spaces"` or `"priority"`: the order of the agents list that the user
+  chose in the window). The keys are absent when they are zero or none, and a window with
   one space that has no name has no `spaces`: its file has the form of a file from before
   the spaces. A file with no `spaces` restores as one space. A frontend that does not
   show spaces (`set_shows_spaces`) also gets all tabs of a window in one space, and its

@@ -162,6 +162,7 @@ pub const MENU_BAR: &[Menu] = &[
             &[
                 slot(Slot::MenuBar),
                 action("toggle_sidebar"),
+                action("toggle_agents_sort"),
                 action("navigate_sidebar"),
             ],
             &[action("copy_mode"), action("toggle_timestamps")],

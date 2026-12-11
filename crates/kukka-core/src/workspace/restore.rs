@@ -19,7 +19,7 @@ use super::{
     SpawnOptions, Window, WindowFrame, WindowState, Workspace, WorkspaceEvent,
 };
 use crate::action::{Action, Direction, Platform};
-use crate::config::RestoredFrame;
+use crate::config::{AgentsSort, RestoredFrame};
 use crate::layout::{Axis, Node, PaneId, Pinned, Space, SplitId, Tab, WindowId, WindowLayout};
 use crate::session::{Result, Session};
 use crate::window_placement::{
@@ -118,6 +118,7 @@ struct CheckpointWindow {
     sidebar: Option<bool>,
     sidebar_width: Option<u32>,
     sidebar_split: Option<u32>,
+    agents_sort: Option<AgentsSort>,
     spaces: Vec<CheckpointSpace>,
     pinned: Option<CheckpointPinned>,
 }
@@ -612,6 +613,7 @@ fn resolve_checkpoint_job(
             sidebar: window.sidebar,
             sidebar_width: window.sidebar_width,
             sidebar_split: window.sidebar_split,
+            agents_sort: window.agents_sort,
             away: places.away,
             pinned,
             spaces,
@@ -714,6 +716,10 @@ pub struct SavedWindow {
     /// restore puts a share out of the limits back in them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_split: Option<u32>,
+    /// The order of the agents list that the user chose in the window
+    /// (`toggle_agents_sort`); none: the setting `[sidebar] agents_sort`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents_sort: Option<AgentsSort>,
     /// The temporary place: where the window was while its home screen was not connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub away: Option<WindowPlace>,
@@ -1083,6 +1089,7 @@ impl Workspace {
                 sidebar: window.sidebar,
                 sidebar_width: window.sidebar_width,
                 sidebar_split: window.sidebar_split,
+                agents_sort: window.agents_sort,
                 spaces,
                 pinned,
             });
@@ -1522,6 +1529,7 @@ impl Workspace {
             sidebar: window.sidebar,
             sidebar_width: window.sidebar_width,
             sidebar_split: window.sidebar_split,
+            agents_sort: window.agents_sort,
             away: places.away.clone(),
             pinned,
             spaces,
@@ -1915,6 +1923,7 @@ impl Workspace {
             sidebar_split: window
                 .sidebar_split
                 .map(|share| share.clamp(SIDEBAR_SPLIT_MIN, SIDEBAR_SPLIT_MAX)),
+            agents_sort: window.agents_sort,
             ..Window::new(id, layout, window.font_size)
         });
         self.sync_broadcast(id);
@@ -2788,6 +2797,7 @@ mod tests {
             sidebar: None,
             sidebar_width: None,
             sidebar_split: None,
+            agents_sort: None,
             spaces: Vec::new(),
             tabs: vec![SavedTab {
                 title: None,
@@ -3325,6 +3335,7 @@ mod tests {
             sidebar: None,
             sidebar_width: None,
             sidebar_split: None,
+            agents_sort: None,
             away: None,
             pinned: None,
             spaces: flat.spaces,
@@ -3380,6 +3391,7 @@ mod tests {
         ws.window_mut(window).unwrap().sidebar = Some(false);
         assert!(ws.set_sidebar_width(window, 260));
         assert!(ws.set_sidebar_split(window, Some(350)));
+        ws.window_mut(window).unwrap().agents_sort = Some(AgentsSort::Priority);
 
         let job = ws.build_checkpoint_job().unwrap();
         let checkpoint = resolve_checkpoint_job(job, &mut HashMap::new(), &|| false).unwrap();
@@ -3398,6 +3410,7 @@ mod tests {
             assert_eq!(window.sidebar, Some(false));
             assert_eq!(window.sidebar_width, Some(260));
             assert_eq!(window.sidebar_split, Some(350));
+            assert_eq!(window.agents_sort, Some(AgentsSort::Priority));
             assert_eq!(window.spaces.len(), 2);
             assert_eq!(window.spaces[0].name, None);
             assert_eq!(window.spaces[1].name.as_deref(), Some("logs"));

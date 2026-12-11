@@ -41,9 +41,9 @@ use parking_lot::Mutex;
 
 use crate::action::{Action, Direction, KeyBindings, KeyChord, KeySequence, Platform, is_modifier};
 use crate::config::{
-    Appearance, AutoProfiles, Config, ConfigDiagnostic, ConfigError, ConfigFile, ConfigProblem,
-    ConfigValue, ConfigWatcher, EntryKind, NewTabSplit, PaneContext, PaneTitleBars, ProblemFix,
-    ProfileRule, TabOrder,
+    AgentsSort, Appearance, AutoProfiles, Config, ConfigDiagnostic, ConfigError, ConfigFile,
+    ConfigProblem, ConfigValue, ConfigWatcher, EntryKind, NewTabSplit, PaneContext, PaneTitleBars,
+    ProblemFix, ProfileRule, TabOrder,
 };
 use crate::layout::{
     Axis, LayoutRects, PaneId, PinnedRects, Rect, Space, SpaceId, SplitId, Tab, TabId, TabPlace,
@@ -520,6 +520,9 @@ struct Window {
     /// The divider of the sidebar that the user set ([`Workspace::set_sidebar_split`]).
     /// Saved with the session.
     sidebar_split: Option<u32>,
+    /// The order of the agents list that the user chose in this window
+    /// (`toggle_agents_sort`); none: `[sidebar] agents_sort`. Saved with the session.
+    agents_sort: Option<AgentsSort>,
 }
 
 impl Window {
@@ -537,6 +540,7 @@ impl Window {
             sidebar: None,
             sidebar_width: None,
             sidebar_split: None,
+            agents_sort: None,
         }
     }
 }
@@ -3101,6 +3105,11 @@ impl Workspace {
                 (no_spaces.or(few), index.is_some() && index == active)
             }
             Action::ToggleSidebar => (no_spaces, window.is_some_and(|w| self.sidebar_on(w.id))),
+            Action::ToggleAgentsSort => {
+                let priority =
+                    window.is_some_and(|w| self.agents_sort(w.id) == AgentsSort::Priority);
+                (no_spaces, priority)
+            }
             Action::NavigateSidebar => (no_spaces, window.is_some_and(|w| self.navigating(w.id))),
             Action::MoveTabToSpace(n) => {
                 let to = usize::from(n).checked_sub(1);
@@ -3299,6 +3308,17 @@ impl Workspace {
                     w.sidebar = Some(!shown);
                 }
                 self.push(WorkspaceEvent::LayoutChanged(window));
+            }
+            Action::ToggleAgentsSort => {
+                let sort = match self.agents_sort(window) {
+                    AgentsSort::Spaces => AgentsSort::Priority,
+                    AgentsSort::Priority => AgentsSort::Spaces,
+                };
+                if let Some(w) = self.window_mut(window) {
+                    w.agents_sort = Some(sort);
+                }
+                self.agent_panes.config_changed();
+                self.mark_checkpoint_dirty();
             }
             Action::NavigateSidebar => return Ok(self.navigate_sidebar(target)),
             Action::RenameSpace => {
@@ -4148,6 +4168,13 @@ impl Workspace {
                 let order_changed = old.window.tab_order != self.config.window.tab_order;
                 if old.sidebar != self.config.sidebar {
                     self.agent_panes.config_changed();
+                }
+                if old.sidebar.agents_sort != self.config.sidebar.agents_sort {
+                    // The last change wins over the choice of each window.
+                    for window in &mut self.windows {
+                        window.agents_sort = None;
+                    }
+                    self.mark_checkpoint_dirty();
                 }
                 for window in self.windows() {
                     if (order_changed && self.order_tabs(window)) || bars_changed {

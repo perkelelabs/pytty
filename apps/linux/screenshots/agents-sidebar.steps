@@ -45,11 +45,11 @@ check-text click-pane pane-pi
 agent-click 3
 exec w=$(xdotool search --onlyvisible --class kukka | sort -n | tail -1); for i in $(seq 100); do a=$(xdotool getactivewindow); [ "$a" = "$w" ] && break; sleep 0.1; done; [ "$a" = "$w" ] && r=ok || r=FAIL; echo "agents-sidebar-check click-window: $r (active $a, window 2 $w)"
 exec timeout 5 xdotool windowactivate --sync "$(xdotool search --onlyvisible --class kukka | sort -n | head -1)"; sleep 0.5
-# The settings window: Needs you first, then This window.
+# The settings window: Priority, then This window.
 do preferences
 exec sleep 1
 prefs other
-prefs-choose Order of agents=Needs you first
+prefs-choose Order of agents=Priority
 agents priority Window 2 · 1 sh / codex (dialog-question-symbolic)|Window 1 · beta · 1 beta / pi (weather-clear-night-symbolic)|Window 1 · alpha · 1 alpha / claude
 # This window: all rows are of this window, so no heading names a window.
 prefs-choose Agents of=This window
@@ -63,13 +63,13 @@ exec pkill -x claude
 agents claude-ended beta · 1 beta / pi (weather-clear-night-symbolic)
 # The shell of that pane sends an OSC 21337 status: the pane is an agent pane again, with
 # the name of its program, the label after the name, and no state icon (state unknown).
-# Order of agents is still Needs you first: idle comes before unknown.
+# Order of agents is still Priority: idle comes before unknown.
 do select_space:1
 type printf '\\e]21337;status=Waiting\\a'\n
 agents status-label beta · 1 beta / pi (weather-clear-night-symbolic)|alpha · 1 alpha / bash · Waiting
 agent-label status-label-a11y 2 bash, Waiting, alpha · 1 alpha
 shot status-label
-# Agents of = all windows and Order of agents = Spaces and tabs again (the config file).
+# Agents of = all windows and Order of agents = Grouped again (the config file).
 exec sed -i '/^agents_scope/d; /^agents_sort/d' ~/.config/kukka/config.toml
 do reload_config
 agents all-again Window 1 · alpha · 1 alpha / bash · Waiting|Window 1 · beta · 1 beta / pi (weather-clear-night-symbolic)|Window 2 · 1 sh / codex (dialog-question-symbolic)

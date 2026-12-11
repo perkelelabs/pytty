@@ -4,7 +4,9 @@
 use std::ffi::{CString, c_char, c_void};
 use std::sync::LazyLock;
 
-use kukka_core::{AgentPaneState, PaneId, SidebarItem, SpaceId, TabId, Unavailable, WindowId};
+use kukka_core::{
+    AgentPaneState, AgentsSort, PaneId, SidebarItem, SpaceId, TabId, Unavailable, WindowId,
+};
 
 use crate::app::{KukkaApp, app, pane};
 use crate::event::KukkaProgramState;
@@ -446,6 +448,33 @@ pub unsafe extern "C" fn kukka_app_agent_panes(
         };
         // SAFETY: guaranteed by the caller.
         unsafe { callback(userdata, &c) };
+    }
+}
+
+/// The order of the agents list of a window (`kukka_app_agents_sort`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaAgentsSort {
+    /// Grouped: the order of the windows, spaces and tabs.
+    Spaces,
+    /// Priority: the panes that need the user first.
+    Priority,
+}
+
+/// The order of the agents list of `window`: the order that the user chose there with the
+/// action `toggle_agents_sort`, else `[sidebar] agents_sort`. Read it with the rows, for a
+/// label that shows the order.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_agents_sort(app: *mut KukkaApp, window: u64) -> KukkaAgentsSort {
+    match unsafe { self::app(app) }
+        .ws
+        .agents_sort(WindowId::from_raw(window))
+    {
+        AgentsSort::Spaces => KukkaAgentsSort::Spaces,
+        AgentsSort::Priority => KukkaAgentsSort::Priority,
     }
 }
 

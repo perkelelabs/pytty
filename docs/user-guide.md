@@ -632,9 +632,12 @@ list yet: use Next Agent and Previous Agent.
 
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
 Idle, or Unknown when the program reports no state. **Order of agents** (`agents_sort`)
-puts the list in the order of the windows, spaces and tabs (`spaces`, the default) or puts the
-panes that need you first (`priority`). **Agents of** (`agents_scope`) selects the agent
-panes of all windows (the default) or of the window only.
+puts the list in the order of the windows, spaces and tabs (Grouped, `spaces`, the default)
+or puts the panes that need you first (Priority, `priority`). **Sort Agents by Priority**
+(`toggle_agents_sort`) changes the order of the list of one window only. The window keeps
+this choice, also after a restart, until you change Order of agents. **Agents of**
+(`agents_scope`) selects the agent panes of all windows (the default) or of the window
+only.
 
 When a result ends: a result (Finished) ends when you see it. You see it when the pane
 comes into view (its window is the active window, its tab shows and the pane has the

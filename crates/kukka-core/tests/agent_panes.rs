@@ -213,6 +213,28 @@ fn the_priority_order_puts_the_pane_that_needs_you_first() {
     }
 }
 
+/// The order that the user chose in a window (`toggle_agents_sort`) wins over the setting
+/// there: the list and Next Agent follow it. Another window keeps the setting.
+#[test]
+fn the_sort_of_a_window_orders_its_list_and_next_agent() {
+    let mut h = Harness::new(|_| {});
+    h.ws.set_shows_spaces(true);
+    let window = h.ws.open_window(None).unwrap();
+    let quiet = h.ws.focused_pane(window).unwrap();
+    let working = h.tab_printing(quiet, "7501;state=working");
+    let blocked = h.tab_printing(working, "7501;state=blocked:kind=question");
+    let other = h.ws.open_window(None).unwrap();
+    h.wait_until("two reports", |ws| ws.agent_panes(window).len() == 2);
+    assert_eq!(h.rows(window), [working, blocked]);
+
+    assert!(h.ws.perform(Action::ToggleAgentsSort, quiet).unwrap());
+    assert_eq!(h.rows(window), [blocked, working]);
+    assert_eq!(h.rows(other), [working, blocked]);
+    assert!(h.ws.focus_pane(quiet));
+    assert!(h.ws.perform(Action::NextAgent, quiet).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(blocked));
+}
+
 /// A heading names the window only when two or more windows that are not the hotkey window
 /// are open, and never with `agents_scope = "window"`: then all rows are of one window.
 #[test]

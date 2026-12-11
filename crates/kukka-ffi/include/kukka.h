@@ -551,6 +551,20 @@ typedef enum {
 } KukkaProgramState;
 
 /**
+ * The order of the agents list of a window (`kukka_app_agents_sort`).
+ */
+typedef enum {
+  /**
+   * Grouped: the order of the windows, spaces and tabs.
+   */
+  KUKKA_AGENTS_SORT_SPACES,
+  /**
+   * Priority: the panes that need the user first.
+   */
+  KUKKA_AGENTS_SORT_PRIORITY,
+} KukkaAgentsSort;
+
+/**
  * The list of the row that navigation mode selects.
  */
 typedef enum {
@@ -3462,6 +3476,16 @@ void kukka_app_agent_panes(KukkaApp *app,
                            uint64_t window,
                            KukkaAgentPaneRowCallback callback,
                            void *userdata);
+
+/**
+ * The order of the agents list of `window`: the order that the user chose there with the
+ * action `toggle_agents_sort`, else `[sidebar] agents_sort`. Read it with the rows, for a
+ * label that shows the order.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+KukkaAgentsSort kukka_app_agents_sort(KukkaApp *app, uint64_t window);
 
 /**
  * A number that changes each time the agents list can change, the spaces included
