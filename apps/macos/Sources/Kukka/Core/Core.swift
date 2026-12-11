@@ -1115,6 +1115,8 @@ struct SpaceInfo: Equatable {
     var id: UInt64
     /// The name that the user gave, else the directory of its first tab.
     var name: String
+    /// The name that the user gave; nil while the name follows the directory.
+    var customName: String?
     /// Its tabs in order (the snapshot has only those of the space on screen).
     var tabs: [UInt64]
 }
@@ -1135,6 +1137,7 @@ extension Core {
         let w = s.pointee
         let spaces = UnsafeBufferPointer(start: w.spaces, count: w.space_count).map { space in
             SpaceInfo(id: space.id, name: String(cString: space.name),
+                      customName: space.custom_name.map { String(cString: $0) },
                       tabs: UnsafeBufferPointer(start: space.tabs, count: space.tab_count).map(\.id))
         }
         guard spaces.indices.contains(w.active_space) else { return nil }

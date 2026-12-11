@@ -32,6 +32,17 @@ final class WindowGroup {
     private(set) var hiddenPanes: Set<PaneID> = []
     /// The space on screen at the last `apply`.
     private var shownSpace: UInt64?
+    /// The list of the spaces; the tab window on screen hosts it (`hostShared`).
+    private(set) lazy var sidebar: SidebarView = {
+        let view = SidebarView()
+        view.onPress = { [weak self] index in self?.pressSpace(index) }
+        view.onMove = { [weak self] from, to in self?.moveSpace(from, to: to) }
+        view.menuOfRow = { [weak self] index in self?.spaceMenu(index) }
+        return view
+    }()
+    /// The width of the sidebar that the core keeps, nil while it is hidden
+    /// (`refreshSidebar`).
+    private(set) var sidebarWidth: CGFloat?
 
     var core: Core { windows.core }
 
@@ -96,8 +107,8 @@ final class WindowGroup {
         if let active = activeTab, active.id != controller.tabID,
            layout?.tabs.contains(where: { $0.id == controller.tabID }) == true {
             // A click on a native tab. AppKit shows it before the core hears of it, so the
-            // pinned pane moves there now: its place is never empty on screen.
-            showPinned(in: controller, by: "native tab")
+            // pinned pane and the sidebar move there now: their place is never empty on screen.
+            hostShared(in: controller, by: "native tab")
             core.selectTab(window: id, tab: controller.tabID)
         }
     }
@@ -136,6 +147,7 @@ final class WindowGroup {
             pinnedContent?.removeFromSuperview()
             pinnedContent = nil
         }
+        refreshSidebar()
         switch presentation {
         case .tabs: syncTabs(layout, views: views, isFirst: isFirst)
         case .panel(let panel): syncPanel(layout, panel, views: views)
@@ -180,6 +192,7 @@ final class WindowGroup {
                 return controller
             }()
             controller.group = self
+            controller.setSidebar(width: sidebarWidth)
             controller.show(tab, pinned: layout.pinned, views: views,
                             tmux: tmuxLayout(tab, views: views, window: controller.window))
             LaunchTrace.mark("views_shown")
@@ -221,7 +234,7 @@ final class WindowGroup {
         }
         guard let active = activeTab, let controller = windows.tabs[active.id],
               let window = controller.window else { return }
-        showPinned(in: controller, by: "core")
+        hostShared(in: controller, by: "core")
         if !sameGroup && (isFirst || hasKeyWindow || !window.isVisible) {
             FocusPolicy.show(window)
         } else if window.tabGroup?.selectedWindow !== window {
@@ -269,17 +282,111 @@ final class WindowGroup {
         panelController = controller
         controller.group = self
         controller.show(active, pinned: layout.pinned, views: views, tmux: tmuxLayout(active, views: views, window: panel))
-        showPinned(in: controller, by: "core")
+        hostShared(in: controller, by: "core")
         if let view = views[active.focused] { controller.focus(view) }
     }
 
-    /// The pinned pane is in every tab's tree but has one view: the tab on screen (the
-    /// active one) holds it, other tabs keep its place empty.
-    private func showPinned(in controller: TabWindowController, by cause: String) {
+    /// The pinned pane and the sidebar are in every tab but have one view each: the tab on
+    /// screen (the active one) holds them, other tabs keep their place empty.
+    private func hostShared(in controller: TabWindowController, by cause: String) {
+        if case .tabs = presentation, sidebarWidth != nil { controller.hostSidebar(sidebar) }
         guard let content = pinnedContent, let layout, controller.hostPinned(content) else { return }
         for pane in layout.pinned {
             windows.view(for: pane)?.redraw()
             windows.smokeLog("pinned \(pane) to tab \(controller.tabID) (\(cause))")
+        }
+    }
+
+    // MARK: Sidebar
+
+    /// Shows or hides the sidebar as the core says (`sidebar_shown`: navigation mode, the
+    /// override of Show Sidebar, or two spaces or more) in each tab window, and fills its
+    /// rows. Called at each layout, at `SIDEBAR_NAVIGATION` and when the spaces changed. Not
+    /// for the hotkey panel, which has one space.
+    func refreshSidebar() {
+        guard case .tabs = presentation else { return }
+        sidebarWidth = core.sidebarShown(id) ? core.sidebarWidth(id) : nil
+        for tab in layout?.tabs ?? [] { windows.tabs[tab.id]?.setSidebar(width: sidebarWidth) }
+        // A hidden sidebar leaves its tab window: a window that a native gesture takes to
+        // another group must not keep it.
+        guard sidebarWidth != nil, let spaces else { return sidebar.removeFromSuperview() }
+        if let active = activeTab, let controller = windows.tabs[active.id] { controller.hostSidebar(sidebar) }
+        let navigation = core.sidebarNavigation(id)
+        sidebar.show(spaces.spaces.enumerated().map { index, space in
+            let state = core.spaceState(window: id, space: space.id)
+            let words = Core.title(of: state)
+            return SidebarListRow.Data(
+                // Only Select Space 1 to 9 have a shortcut.
+                number: index < 9 ? "\(index + 1)" : "",
+                title: space.name,
+                state: state,
+                label: (["Space \(index + 1)", space.name] + [words].compactMap(\.self)).joined(separator: ", "),
+                toolTip: ([space.name] + [words].compactMap(\.self)).joined(separator: "\n"),
+                isCurrent: space.id == spaces.active,
+                isSelected: navigation.map { $0.kind == KUKKA_SIDEBAR_ITEM_KIND_SPACE && $0.id == space.id } ?? false)
+        })
+    }
+
+    /// The grip was dragged to `x` (points from the left edge of a tab window `width` wide):
+    /// the core keeps the width in its limits; what shows is never more than leaves the
+    /// panes their width.
+    func sidebarDragged(to x: CGFloat, in width: CGFloat) {
+        let widest = width - CGFloat(SidebarWidth.separator + SidebarWidth.panes)
+        core.setSidebarWidth(id, min(x, widest))
+        refreshSidebar()
+    }
+
+    /// A click on a row (or VoiceOver's press) ends navigation mode, then shows the space.
+    private func pressSpace(_ index: Int) {
+        guard let space = spaces?.spaces[safe: index] else { return }
+        core.endSidebarNavigation()
+        core.selectSpace(space.id)
+    }
+
+    /// A row dropped on another: the space takes the place of that row.
+    private func moveSpace(_ from: Int, to: Int) {
+        guard let space = spaces?.spaces[safe: from] else { return }
+        core.moveSpace(space.id, to: to)
+    }
+
+    /// The menu of a row, built at the click: the actions on that space.
+    func spaceMenu(_ index: Int) -> NSMenu? {
+        guard let space = spaces?.spaces[safe: index] else { return nil }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let perform = { [weak self] (action: String) in
+            guard let self, let pane = self.core.spacePane(space.id) else { return }
+            self.core.perform(action, pane: pane)
+        }
+        menu.addItem(closureMenuItem("Rename Space\u{2026}") { perform("rename_space") })
+        menu.addItem(closureMenuItem("Move Up", enabled: core.moveSpaceUnavailable(space.id, by: -1) == nil) { [weak self] in
+            self?.core.moveSpace(space.id, by: -1)
+        })
+        menu.addItem(closureMenuItem("Move Down", enabled: core.moveSpaceUnavailable(space.id, by: 1) == nil) { [weak self] in
+            self?.core.moveSpace(space.id, by: 1)
+        })
+        menu.addItem(.separator())
+        menu.addItem(closureMenuItem("Close Space") { perform("close_space") })
+        return menu
+    }
+
+    /// Rename Space (`KUKKA_UI_RENAME_SPACE`): a sheet with the name that the user gave (the
+    /// name of now as the placeholder). An empty name follows the directory again.
+    func askSpaceName(_ space: UInt64) {
+        guard let info = spaces?.spaces.first(where: { $0.id == space }), let window = activeWindow else { return }
+        let alert = NSAlert()
+        alert.messageText = "Rename Space"
+        alert.informativeText = "Leave empty to follow the directory again."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        field.stringValue = info.customName ?? ""
+        field.placeholderString = info.name
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            self?.core.renameSpace(space, field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines))
         }
     }
 

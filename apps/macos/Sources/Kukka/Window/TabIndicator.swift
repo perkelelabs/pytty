@@ -41,15 +41,24 @@ enum TabIndicator: Equatable {
         return progress.first(where: \.isActive).map { .progress($0) }
     }
 
+    /// The icon of a state, the same in a tab and in a row of the sidebar; nil for working
+    /// (a spinner), for no state and for unknown.
+    static func symbol(for state: KukkaProgramState) -> (name: String, color: NSColor)? {
+        switch state {
+        case KUKKA_PROGRAM_STATE_BLOCKED: ("hand.raised.fill", .systemOrange)
+        case KUKKA_PROGRAM_STATE_ERROR: ("exclamationmark.triangle.fill", .systemRed)
+        case KUKKA_PROGRAM_STATE_DONE: ("checkmark.circle.fill", .systemGreen)
+        // Only a space row shows idle: a tab shows nothing then.
+        case KUKKA_PROGRAM_STATE_IDLE: ("moon.fill", .secondaryLabelColor)
+        default: nil
+        }
+    }
+
     var look: Look {
         switch self {
         case .status(let s):
-            switch s.state {
-            case KUKKA_PROGRAM_STATE_BLOCKED: .symbol("hand.raised.fill", .systemOrange)
-            case KUKKA_PROGRAM_STATE_ERROR: .symbol("exclamationmark.triangle.fill", .systemRed)
-            case KUKKA_PROGRAM_STATE_DONE: .symbol("checkmark.circle.fill", .systemGreen)
-            default: .progress(s.progress)
-            }
+            // `pick` keeps only blocked, error, done and working.
+            Self.symbol(for: s.state).map { .symbol($0.name, $0.color) } ?? .progress(s.progress)
         case .progress(let p):
             p.state == KUKKA_PROGRESS_STATE_ERROR ? .symbol("exclamationmark.triangle.fill", .systemRed)
                 : .progress(p.state == KUKKA_PROGRESS_STATE_INDETERMINATE ? nil : p.percent)

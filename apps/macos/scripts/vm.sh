@@ -32,7 +32,8 @@ output_paths() {
     case $verb in
       snapshot | layout | frames | screens | findbar | windows | texts | searches | notifications | ax | stats | problem | alert | problems \
         | menu | windowinfo | options | pbdump | launch | mark | waitfile | chooser | paletterows | settingsrows | pathrows \
-        | focus) p=$arg ;;
+        | focus | sidebar) p=$arg ;;
+      sidebarmenu) p=${arg#*:} ;;       # sidebarmenu:<n>:<path>
       mem) p=${arg%% *} ;;              # mem:<path> <label>
       latency) p=${arg#*:} ;;           # latency:<n>:<path>
       scroll) p=${arg#*:*:} ;;          # scroll:<points>:<count>:<path>

@@ -109,7 +109,16 @@ import ScreenCaptureKit
 ///   snapshot:<path>     PNG of the key window with its sheet (the app captures its own
 ///                       windows, so no Screen Recording permission is needed)
 ///   appearance:<dark|light>  the app's appearance (empty: the system's)
-///   layout:<path>       append the core's windows and tabs (with native tab bar order)
+///   layout:<path>       append the core's windows and tabs (with native tab bar order), and
+///                       each window's spaces (id, name, tab ids), the space on screen and
+///                       its sidebar (shown, saved width, shown width, the tab that hosts it)
+///   sidebar:<path>      the rows of the sidebar of the focused window: number | title |
+///                       state | current | selected | accessible label
+///   sidebarclick:<n>    click row n (from 1) of that sidebar
+///   sidebarmenu:<n>:<path>  the menu of row n: its items, "(disabled)" after a dimmed one
+///   sidebarpick:<n>:<title>  choose that item of the menu of row n
+///   sidebardrag:<from>:<to>  drag row <from> onto row <to> (rows from 1)
+///   sidebarwidth:<pt>   drag the grip of the sidebar to <pt> from the left edge
 ///   notifications:<path> notifications posted and URLs or files opened so far (smoke runs log
 ///                       instead)
 ///   screens:start       record the text of every frame each pane presents from now on
@@ -163,6 +172,7 @@ import ScreenCaptureKit
 ///   alert:<path>        the sheet of a window (the one that asks before a fix, a program
 ///                       that did not start): its texts and buttons
 ///   alertpress:<title>  press that button of the sheet
+///   alertfield:<text>   type text into the text field of the sheet (Rename Space)
 ///   problems:<path>     the rows of the Problems page (title | fix label)
 ///   settingssearch:<query>  type the query into the search field of the Settings sidebar
 ///                       (empty: clear it)
@@ -352,6 +362,9 @@ enum DebugAutomation {
             ?? groups.first
         return group?.focusedPane.flatMap(windows.view(for:))
     }
+
+    /// The window of the focused pane.
+    private static var focusedGroup: WindowGroup? { focusedView.flatMap { windows.group(of: $0.pane) } }
 
     /// `target:hotkey` aims the steps that type at the hotkey panel, `target:default` back.
     private static var aimAtHotkeyWindow = false
@@ -697,6 +710,13 @@ enum DebugAutomation {
                 if let layout = group.layout {
                     for pane in layout.pinned { out += describePinned(pane, in: group, layout) }
                 }
+                if let spaces = group.spaces {
+                    let list = spaces.spaces.map { "\($0.id):\($0.name.debugDescription):\($0.tabs)" }.joined(separator: " ")
+                    let host = group.sidebar.window.flatMap(windows.tabID(of:)).map { "\($0)" } ?? "-"
+                    let shown = group.activeWindow.flatMap { $0.windowController as? TabWindowController }?.shownSidebarWidth ?? 0
+                    out += "  spaces \(list) shown \(spaces.active) sidebar \(group.sidebarWidth != nil)/"
+                        + "\(Int(group.core.sidebarWidth(group.id))) width \(Int(shown)) host tab \(host)\n"
+                }
                 if let layout = group.layout { out += describePanes(of: group, layout) }
             }
             if let handle = FileHandle(forWritingAtPath: arg) {
@@ -810,6 +830,38 @@ enum DebugAutomation {
             let buttons = sheet.map { subviews(of: NSButton.self, in: $0).map(\.title) } ?? []
             try? "alert: \(sheet == nil ? "none" : "shown")\ntexts: \(text.joined(separator: " | "))\nbuttons: \(buttons.joined(separator: " | "))\n"
                 .write(toFile: arg, atomically: true, encoding: .utf8)
+        case "alertfield":
+            if let sheet = NSApp.windows.lazy.compactMap(\.attachedSheet).first,
+               let field = subviews(of: NSTextField.self, in: sheet).first(where: \.isEditable) {
+                field.stringValue = arg
+            }
+        case "sidebar":
+            let rows = focusedGroup?.sidebar.rows.compactMap(\.data) ?? []
+            let out = rows.map { r in
+                "\(r.number) | \(r.title) | \(Core.title(of: r.state) ?? "-") | \(r.isCurrent ? "current" : "-") | "
+                    + "\(r.isSelected ? "selected" : "-") | \(r.label)\n"
+            }.joined()
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
+        case "sidebarclick":
+            if let n = Int(arg) { focusedGroup?.sidebar.onPress?(n - 1) }
+        case "sidebarmenu", "sidebarpick":
+            let (n, rest) = split(arg)
+            guard let n = Int(n), let menu = focusedGroup?.spaceMenu(n - 1) else { break }
+            if verb == "sidebarpick" {
+                if let item = menu.items.first(where: { $0.title == rest }), item.isEnabled, let action = item.action {
+                    NSApp.sendAction(action, to: item.target, from: item)
+                }
+                break
+            }
+            let out = menu.items.map { $0.isSeparatorItem ? "-" : $0.title + ($0.isEnabled ? "" : " (disabled)") }
+            try? (out.joined(separator: "\n") + "\n").write(toFile: rest, atomically: true, encoding: .utf8)
+        case "sidebardrag":
+            let (from, to) = split(arg)
+            if let from = Int(from), let to = Int(to) { focusedGroup?.sidebar.onMove?(from - 1, to - 1) }
+        case "sidebarwidth":
+            if let x = Double(arg), let group = focusedGroup, let width = group.activeWindow?.contentView?.bounds.width {
+                group.sidebarDragged(to: x, in: width)
+            }
         case "alertpress":
             // Press the button with this title on the sheet of a window.
             if let sheet = NSApp.windows.lazy.compactMap(\.attachedSheet).first,

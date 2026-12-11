@@ -11,9 +11,8 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     var tabID: UInt64
     /// The core window the tab is in; tabs can move between windows.
     weak var group: WindowGroup?
-    private let container = PaneContainerView()
-    /// Blurs what is behind the window when the background is translucent.
-    private let blur = NSVisualEffectView()
+    private let root = TabRootView()
+    private var container: PaneContainerView { root.container }
     private var banner: ConfigBanner?
     private var sequenceIndicator: NSView?
     private var closingFromCore = false
@@ -22,19 +21,13 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         self.tabID = tabID
         super.init(window: window)
         window.delegate = self
-        let root = NSView()
-        blur.blendingMode = .behindWindow
-        blur.material = .underWindowBackground
-        blur.state = .followsWindowActiveState
-        blur.isHidden = true
-        for view in [blur, container] {
-            view.frame = root.bounds
-            view.autoresizingMask = [.width, .height]
-            root.addSubview(view)
-        }
         window.contentView = root
         window.isReleasedWhenClosed = false
         container.onRatioChange = { [weak self] split, ratio in self?.group?.core.setRatio(split, ratio) }
+        root.grip.onDrag = { [weak self] point in
+            guard let self, let group = self.group else { return }
+            group.sidebarDragged(to: self.root.convert(point, from: nil).x, in: self.root.bounds.width)
+        }
     }
 
     @available(*, unavailable)
@@ -55,7 +48,24 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         window.isRestorable = false
         // Tabs that are only ever selected, never shown on their own, too.
         FocusPolicy.shield(window)
+        window.addTitlebarAccessoryViewController(newSpaceButton())
         return window
+    }
+
+    /// New Space at the trailing end of the title bar, above the "+" of the tab bar (which
+    /// belongs to AppKit). Not in the hotkey panel, which has one space.
+    private static func newSpaceButton() -> NSTitlebarAccessoryViewController {
+        let button = NSButton(image: NSImage(systemSymbolName: "folder.badge.plus", accessibilityDescription: "New Space")!,
+                              target: nil, action: #selector(newSpace(_:)))
+        button.isBordered = false
+        button.toolTip = "New Space"
+        button.setAccessibilityLabel("New Space")
+        button.refusesFirstResponder = true
+        button.frame = NSRect(x: 0, y: 0, width: 30, height: 22)
+        let accessory = NSTitlebarAccessoryViewController()
+        accessory.layoutAttribute = .trailing
+        accessory.view = button
+        return accessory
     }
 
     /// Shows the tab's panes and a slot for the window's `pinned` pane; the view of that pane
@@ -77,6 +87,30 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         container.hostPinned(content)
     }
 
+    /// Shows the sidebar slot at the left edge with the width that the core keeps (narrower
+    /// in a narrow window), or hides it with nil. Each tab of the window has the slot, so
+    /// that a tab change does not resize the panes; the tab on screen hosts the sidebar.
+    func setSidebar(width: CGFloat?) {
+        guard root.sidebarWidth != width else { return }
+        root.sidebarWidth = width
+        window?.contentMinSize.width = width == nil ? 200 : CGFloat(SidebarWidth.minimum + SidebarWidth.separator + SidebarWidth.panes)
+    }
+
+    /// This tab is the one on screen: the sidebar moves here. False when it was here already.
+    @discardableResult
+    func hostSidebar(_ sidebar: SidebarView) -> Bool {
+        guard sidebar.superview !== root.sidebarSlot else { return false }
+        // The sidebar of the window this tab came from (a tab dragged to another window).
+        root.sidebarSlot.subviews.forEach { $0.removeFromSuperview() }
+        sidebar.frame = root.sidebarSlot.bounds
+        sidebar.autoresizingMask = [.width, .height]
+        root.sidebarSlot.addSubview(sidebar)
+        return true
+    }
+
+    /// The width of the sidebar on screen (0: hidden), for debug runs.
+    var shownSidebarWidth: CGFloat { root.sidebarWidth == nil ? 0 : root.sidebarSlot.frame.width }
+
     /// `[window] opacity` below 1: a non-opaque window (the renderer draws the background
     /// colour at that opacity), with vibrancy behind the terminal when `window.blur` is on.
     func applyWindowConfig(_ core: Core) {
@@ -84,7 +118,7 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         let translucent = core.windowOpacity < 1
         window.isOpaque = !translucent
         window.backgroundColor = translucent ? .clear : .windowBackgroundColor
-        blur.isHidden = !(translucent && core.windowBlur)
+        root.blur.isHidden = !(translucent && core.windowBlur)
     }
 
     /// The non-modal config problem banner at the top of the window; nil hides it.
@@ -244,6 +278,67 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     /// Shows the "+" button in the native tab bar.
     @IBAction override func newWindowForTab(_ sender: Any?) {
         group?.perform("new_tab")
+    }
+
+    /// The New Space button of the title bar.
+    @objc func newSpace(_ sender: Any?) {
+        group?.perform("new_space")
+    }
+}
+
+/// The content view of a tab window: the slot of the sidebar at the left edge while it
+/// shows, the panes right of it and the grip over the line between them, and the blur
+/// behind everything (translucent windows).
+final class TabRootView: NSView {
+    /// Blurs what is behind the window when the background is translucent.
+    let blur = NSVisualEffectView()
+    let sidebarSlot = NSVisualEffectView()
+    let container = PaneContainerView()
+    /// Takes no keyboard focus and is no accessibility element, as a split divider.
+    let grip = DividerView()
+    /// The width that the core keeps; nil hides the sidebar.
+    var sidebarWidth: CGFloat? {
+        didSet { if oldValue != sidebarWidth { place() } }
+    }
+
+    init() {
+        super.init(frame: NSRect(x: 0, y: 0, width: 740, height: 460))
+        blur.blendingMode = .behindWindow
+        blur.material = .underWindowBackground
+        blur.state = .followsWindowActiveState
+        blur.isHidden = true
+        sidebarSlot.blendingMode = .behindWindow
+        sidebarSlot.material = .sidebar
+        sidebarSlot.state = .followsWindowActiveState
+        grip.axis = .horizontal
+        for view in [blur, sidebarSlot, container, grip] { addSubview(view) }
+        place()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not supported") }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        super.resizeSubviews(withOldSize: oldSize)
+        place()
+    }
+
+    /// The saved width comes back when the window is wide again (`SidebarWidth.shown`).
+    private func place() {
+        blur.frame = bounds
+        sidebarSlot.isHidden = sidebarWidth == nil
+        grip.isHidden = sidebarWidth == nil
+        guard let saved = sidebarWidth else {
+            container.frame = bounds
+            return
+        }
+        let width = CGFloat(SidebarWidth.shown(saved: Double(saved), rootWidth: Double(bounds.width))).rounded()
+        let line = CGFloat(SidebarWidth.separator)
+        sidebarSlot.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
+        // The grip's line (`DividerView`) is the separator.
+        grip.frame = NSRect(x: width - PaneSplitView.grabSlop, y: 0,
+                            width: 2 * PaneSplitView.grabSlop + line, height: bounds.height)
+        container.frame = NSRect(x: width + line, y: 0, width: max(0, bounds.width - width - line), height: bounds.height)
     }
 }
 

@@ -110,6 +110,56 @@ config. The Swift side mirrors it and does platform work only:
   question and the Save panel name the place of the pane (`kukka_app_pane_place`, "Tab 1
   of logs"). The bell, the progress and the status work by pane id; a tab gets the
   indicator of now when its space shows, and the Dock progress counts all panes.
+- **Sidebar** (`SidebarView.swift`, ADR 0030). One `SidebarView` for each `WindowGroup`:
+  the list of its spaces, at the left edge of the tab window on screen. Each tab window has
+  the slot (`TabRootView`: an `NSVisualEffectView` with the material `.sidebar`, below the
+  tab bar, also in full screen), so a tab change does not resize the panes; the tab on
+  screen hosts the view, as it hosts the pinned pane (`hostShared`, also at a click on a
+  native tab). It shows while `kukka_app_sidebar_shown` is true (navigation mode, the
+  override of Show Sidebar, or two spaces or more), read at each layout, at
+  `SIDEBAR_NAVIGATION` and when `kukka_app_agent_panes_revision` changes; not in the hotkey
+  panel, which has one space. A row (`SidebarListRow`) has the icon of
+  `kukka_app_space_state` (the icons of the tab indicator, `moon.fill` for idle, a spinner
+  for working), the number 1 to 9 (none after the ninth space) and the name; the space on
+  screen has a grey background and a bold name. A row is set only when its data changed.
+  Rows never take the keyboard: VoiceOver reads each as a button, "Space 2, logs, Working"
+  (no state part without a state), and its press is a click. A click ends navigation mode
+  (`kukka_app_end_sidebar_navigation`) and selects the space (`kukka_app_select_space`). The
+  right-click menu of a row has Rename Space…, Move Up, Move Down (dimmed when
+  `kukka_app_move_space_unavailable` gives a reason: the first and the last row) and Close
+  Space; Rename and Close perform `rename_space` and `close_space` on
+  `kukka_app_space_pane`. A drag of a row (4 pt or more) onto another row moves the space to
+  the place of that row (`kukka_app_move_space_to`); the row under the pointer highlights,
+  and a release beside the rows changes nothing. Navigation mode draws a 2 pt frame in the
+  accent colour on its selected row (`kukka_app_sidebar_navigation`).
+- **Width of the sidebar.** The core keeps it for each window (`kukka_app_sidebar_width`,
+  200 pt for a new window, 140 to 480 pt, saved with the session). The sidebar shows at most
+  the width that leaves the panes 240 pt next to the 1 pt line, and at least 140 pt
+  (`SidebarWidth.shown` in `KukkaModel`), so in a narrow window it shows narrower and the
+  saved width comes back when the window is wide again; while it shows, the minimum width of
+  the window is 381 pt. The grip is a `DividerView` over the line (7 pt, the resize pointer,
+  no keyboard focus, no accessibility element); a drag gives the pointer's x, at most the
+  widest that shows, to `kukka_app_set_sidebar_width` and shows the width of the core. When
+  the sidebar opens or closes, the panes of each tab of the window get narrower or wider,
+  and their programs get a resize.
+- **New Space button**: an `NSTitlebarAccessoryViewController` at the trailing end of the
+  title bar of each tab window, above the "+" of the tab bar (which belongs to AppKit), also
+  with one tab: SF Symbol `folder.badge.plus`, tool tip and accessibility label "New
+  Space", no keyboard focus; it performs `new_space`. The hotkey panel has none.
+- **Rename Space** (`KUKKA_UI_RENAME_SPACE`, the space in `count`): a sheet with a text
+  field that has the name the user gave (the name of now as its placeholder), Rename and
+  Cancel; Rename gives the text to `kukka_app_rename_space`, and an empty text follows the
+  directory again. The key monitor of the app (`keepHeldKeyFromFields`) keeps the repeats
+  of a held second key of a key sequence out of the field.
+- **Menus of spaces.** View has Show Sidebar (`toggle_sidebar`, checked as the core says)
+  and Navigate Sidebar; the Window menu has New Space, Rename Space…, Close Space, Previous
+  Space, Next Space, Move Space Up, Move Space Down, and the submenus Select Space and Move
+  Tab to Space (1 to 9), as `MENU_BAR` has them. The core enables them (a space action needs
+  two spaces, or is not for the hotkey window). A tab goes to another space only with Move
+  Tab to Space of the Window menu or the command palette: an app cannot add items to the
+  context menu of a native tab, and a native tab drag that ends outside a tab bar makes a
+  new window. Close Space with running programs asks "Close this space?" (the heading of
+  the core, `KUKKA_CLOSE_ACTION_SPACE`).
 - **Keyboard focus** follows the core only. A click, title bar click, drop or closed find
   bar calls `TerminalView.takeFocus` (`core.focus`, then first responder); each layout
   change makes the core's focused pane first responder. When AppKit picks a first
@@ -868,7 +918,7 @@ starts with `until:` starts at once instead of after 1 s), `snapshot:<png>`
 windows without the Screen Recording permission, macOS 14.4 or later; the next step waits
 for the file; in a busy VM the capture can show a frame older than the pane's last), `layout:<txt>` (core windows and
 tabs next to the native tab order, where a pinned pane's view is, and for each pane on
-screen its frame, title bar, pin button, terminal frame, grid and title), `screens:start` / `screens:<txt>` (record the text of every frame each pane presents from then on, then stop and write it: per frame `pane <n> frame <ns>` and a `|<row>` line per row; `checks.sh` requires every frame of a synchronized repaint to be complete), `frames:<txt>` (per pane the view's size and the size of the last frame presented, in device pixels; `checks.sh` closes panes under output and requires them equal, no skipped frame and no blocked main thread), `notifications:<txt>` (what would have been posted, removed (`withdraw <identifier>`) or
+screen its frame, title bar, pin button, terminal frame, grid and title; the spaces with their tab ids, the space on screen and the sidebar: shown, saved and shown width, the tab that hosts it), `screens:start` / `screens:<txt>` (record the text of every frame each pane presents from then on, then stop and write it: per frame `pane <n> frame <ns>` and a `|<row>` line per row; `checks.sh` requires every frame of a synchronized repaint to be complete), `frames:<txt>` (per pane the view's size and the size of the last frame presented, in device pixels; `checks.sh` closes panes under output and requires them equal, no skipped frame and no blocked main thread), `notifications:<txt>` (what would have been posted, removed (`withdraw <identifier>`) or
 opened; smoke runs never post, nor open a URL or file in its default app; the removals also go to stderr as `kukka smoke: withdraw ...`), `reveal:<n>` / `reveal:hotkey` (a click on a notification of pane n, or of the hotkey window's pane), `hotkey:hide` (slide the hotkey panel out), `ax:<txt>` (the
 focused pane's accessibility attributes), `searches:<txt>` (every pane with a search and its
 match count),
@@ -912,7 +962,7 @@ broadcast chooser a held shortcut asked for, in the format of `menu:`; empty whe
 `launch:<path>`, `newpane:<action>:<path>`, `switch:<action>:<path>`,
 `scroll:<points>:<n>:<path>` (timings, docs/performance.md), `settings:<section>` (snapshots then capture the
 Settings window; `settings:close`), `setconfig:<key>=<literal>`, `problem:<txt>` (config
-banner state: text, the banner in each terminal window and in the hotkey panel, the labels of its two buttons), `bannerfix` / `bannermore` (press them), `alert:<txt>` / `alertpress:<title>` (the sheet that asks before a fix: read it, press a button), `problems:<txt>` / `problemfix:<n>` (the rows of the Problems page, and the fix button of a row), `settingssearch:<query>` (type into the search field of the Settings sidebar; empty clears it), `settingsrows:<txt>` (the rows the sidebar shows: `page <id> | <title>`, or for a result `option <key> | <title> | <section>`), `settingsrow:<n>` (click row n of the sidebar; on the selected row it leads there again), `settingskey:<escape|up>` (press the key in the list of the sidebar), `window:<title>` (snapshots capture that window), `menu:<txt>` (the main menu and the focused pane's context menu, with enabled and checked states), `target:hotkey` / `target:default` (aim `type:`, `enter` and `ax:` at the hotkey panel, or back), `windowinfo:<file>` (frames, full screen state and the visible frame of the screen of each window), `texts:<file>` (the title and the text fields of each visible window, such as the About panel), `setframe:x,y,w,h` (set the frame of the focused window, in points, and post a move notification), `fullscreen` (toggle full screen of the focused window), `openprofile:<new_tab|new_window>:<name>` (the profile item of the Shell menu for the focused pane), `menuitem:<Menu>><Item>` (click that menu item by its titles, for example `menuitem:Shell>New Tab with Profile>work`), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
+banner state: text, the banner in each terminal window and in the hotkey panel, the labels of its two buttons), `bannerfix` / `bannermore` (press them), `alert:<txt>` / `alertpress:<title>` (the sheet that asks before a fix: read it, press a button), `alertfield:<text>` (type into the text field of the sheet, as Rename Space has), `sidebar:<txt>` (the rows of the sidebar of the focused window), `sidebarclick:<n>`, `sidebarmenu:<n>:<txt>` / `sidebarpick:<n>:<title>` (the menu of row n: read it, choose an item), `sidebardrag:<from>:<to>` (drag a row onto another), `sidebarwidth:<pt>` (drag the grip there), `problems:<txt>` / `problemfix:<n>` (the rows of the Problems page, and the fix button of a row), `settingssearch:<query>` (type into the search field of the Settings sidebar; empty clears it), `settingsrows:<txt>` (the rows the sidebar shows: `page <id> | <title>`, or for a result `option <key> | <title> | <section>`), `settingsrow:<n>` (click row n of the sidebar; on the selected row it leads there again), `settingskey:<escape|up>` (press the key in the list of the sidebar), `window:<title>` (snapshots capture that window), `menu:<txt>` (the main menu and the focused pane's context menu, with enabled and checked states), `target:hotkey` / `target:default` (aim `type:`, `enter` and `ax:` at the hotkey panel, or back), `windowinfo:<file>` (frames, full screen state and the visible frame of the screen of each window), `texts:<file>` (the title and the text fields of each visible window, such as the About panel), `setframe:x,y,w,h` (set the frame of the focused window, in points, and post a move notification), `fullscreen` (toggle full screen of the focused window), `openprofile:<new_tab|new_window>:<name>` (the profile item of the Shell menu for the focused pane), `menuitem:<Menu>><Item>` (click that menu item by its titles, for example `menuitem:Shell>New Tab with Profile>work`), `import:iterm2` / `import:offer` / `import:details` / `import:skipped` / `import:apply`
 (into `KUKKA_CONFIG`), `options:<txt>` (what the Settings window shows: its tabs, the hotkey
 problem, the installed editors, the option that a page last led to with the number of leads
 (`revealed:`), and the value, choices and note of each option of the selected tab;

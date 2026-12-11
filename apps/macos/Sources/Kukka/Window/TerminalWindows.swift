@@ -290,6 +290,10 @@ final class TerminalWindows: CoreDelegate {
                 guard let view = paneViews[event.pane] else { return }
                 if insertPath == nil { insertPath = InsertPathController(core: core) }
                 insertPath?.show(at: view)
+            case KUKKA_UI_RENAME_SPACE:
+                // The space id is in `count`; the event names no window.
+                groups.values.first { $0.spaces?.spaces.contains { $0.id == event.count } == true }?
+                    .askSpaceName(event.count)
             case KUKKA_UI_CONFIRM_CLOSE:
                 let window = core.closeRequest(event.count).flatMap { questionWindow(for: $0.pane) }
                 CloseGuard.ask(core, request: event.count, in: window) { attention.smokeLog.append($0) }
@@ -300,6 +304,9 @@ final class TerminalWindows: CoreDelegate {
                                 in: event.window)
         case KUKKA_EVENT_KIND_APP_NOTIFICATION:
             attention.notifyFromScript(title: event.title, body: event.text ?? "")
+        case KUKKA_EVENT_KIND_SIDEBAR_NAVIGATION:
+            // Navigation mode started, moved or ended: it shows the sidebar and the selection.
+            groups[event.window]?.refreshSidebar()
         case KUKKA_EVENT_KIND_ACTIVATE_WINDOW:
             guard let group = groups[event.window], let window = group.activeWindow else { return }
             if case .panel = group.presentation {
@@ -401,7 +408,10 @@ final class TerminalWindows: CoreDelegate {
         let spacesRevision = core.agentPanesRevision
         if spacesRevision != agentPanesRevision {
             agentPanesRevision = spacesRevision
-            groups.values.forEach { $0.refreshSpaces() }
+            groups.values.forEach {
+                $0.refreshSpaces()
+                $0.refreshSidebar()
+            }
         }
         collectGarbage()
         updateDimming()
