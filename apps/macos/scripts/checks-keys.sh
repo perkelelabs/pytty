@@ -27,7 +27,7 @@ ks_cols() { block "$tmp/ks.txt" "$1" | awk -v p="$2" '$1 == p { for (i = 1; i < 
 ks_tabs() { block "$tmp/ks.txt" "$1" | grep '^window ' | sed -n "${2:-1}p" | sed -n 's/.*core tabs \[\([^]]*\)\].*/\1/p'; }
 
 # Each key of the default prefix table runs its action, and no key reaches `cat -v`: Ctrl+F, F
-# types ^F; Escape and a key with no sequence (1, the space keys without spaces, shift+n, shift+a
+# types ^F; 1 selects the space on screen; Escape and a key with no sequence (shift+c, shift+a
 # with no agent) end the wait and send nothing; Cmd+T while the wait is on goes to the core
 # (not to the menu bar), which ends the wait and opens no tab (ADR 0029). The window shows the
 # first key, also with one tab, and VoiceOver hears it in words.
@@ -117,7 +117,7 @@ layout:$tmp/ks.txt
 appkey:ctrl+f
 appkey:shift+a
 appkey:ctrl+f
-appkey:shift+n
+appkey:shift+c
 appkey:ctrl+f
 appkey:cmd+t
 wait:0.5
@@ -554,8 +554,7 @@ STEPS
 
 # The Keyboard Shortcuts page: Add Sequence records two keys (the first row: New Window) and the
 # row shows them; Escape as the second key cancels; a sequence of a listed action asks first;
-# one of an action that the page does not list (Select Space 1, until the app shows spaces) does
-# not; Remove takes the sequence away.
+# one that no action has (ctrl+f y) does not; Remove takes the sequence away.
 ksq1() {
   dumped > "$tmp/ksq-dump.txt"
   "$ui_tool" labels "Keyboard Shortcuts" > "$tmp/ksq-labels.txt"
@@ -582,7 +581,7 @@ until:sheet:Move
 alert:$tmp/ksq-alert.txt
 alertpress:Cancel
 until:nosheet
-recordsequence:ctrl+f 1
+recordsequence:ctrl+f y
 wait:1.5
 type:cp '$KUKKA_CONFIG' '$tmp/ksq-space.toml'
 enter
@@ -597,11 +596,11 @@ STEPS
   grep -q 'Move ⌃F, C to “New Window”' "$tmp/ksq-alert.txt" && grep -q 'New Tab' "$tmp/ksq-alert.txt" \
     || fail "sequence editor: no question about the sequence of New Tab: $(cat "$tmp/ksq-alert.txt")"
   ! grep -qE '^"(ctrl\+f c|prefix\+c)" = "new_window"' "$tmp/ksq-space.toml" || fail "sequence editor: Cancel added ctrl+f c: $(cat "$tmp/ksq-space.toml")"
-  grep -qE '^"(ctrl\+f 1|prefix\+1)" = "new_window"$' "$tmp/ksq-space.toml" \
-    || fail "sequence editor: a sequence of an action not on the page asked, or was not added: $(cat "$tmp/ksq-space.toml")"
+  grep -qE '^"(ctrl\+f y|prefix\+y)" = "new_window"$' "$tmp/ksq-space.toml" \
+    || fail "sequence editor: a sequence that no action has asked, or was not added: $(cat "$tmp/ksq-space.toml")"
   grep -q '⌃G, T' "$tmp/ksq-dump.txt" || fail "sequence editor: the row does not show ⌃G, T: $(cat "$tmp/ksq-dump.txt")"
   grep -q 'AXButton | Add Key Sequence to New Window' "$tmp/ksq-labels.txt" || fail "sequence editor: no Add Sequence: $(cat "$tmp/ksq-labels.txt")"
-  ! grep -q '"ctrl+g t"' "$tmp/ksq-removed.toml" && grep -qE '"(ctrl\+f 1|prefix\+1)"' "$tmp/ksq-removed.toml" \
+  ! grep -q '"ctrl+g t"' "$tmp/ksq-removed.toml" && grep -qE '"(ctrl\+f y|prefix\+y)"' "$tmp/ksq-removed.toml" \
     || fail "sequence editor: Remove: $(cat "$tmp/ksq-removed.toml")"
   echo "checks: key sequences on the Keyboard Shortcuts page ok"
 }

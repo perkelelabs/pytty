@@ -2198,6 +2198,85 @@ STEPS
   echo "checks: selection autoscroll below the pane ok ($lines lines copied)"
 }
 
+# Spaces (ADR 0030, ADR 0035) in a state directory of their own, so the checks after it keep
+# one space: a space change gives the tab windows of the space that hid to the tabs of the
+# new one and keeps the window on screen; the sidebar shows with two spaces, takes its
+# width from the panes, leaves them 240 pt in a narrow window and has a menu, a drag and
+# the selection of navigation mode on its rows; Rename Space is a sheet.
+check main spaces
+check_spaces() {
+  KUKKA_STATE_DIR=$tmp/spaces-state "$here/smoke.sh" - <<STEPS
+until:prompt
+layout:$tmp/sp.txt
+core:new_space
+wait:0.5
+until:prompt
+layout:$tmp/sp.txt
+sidebar:$tmp/sp-rows1.txt
+core:new_tab
+wait:0.8
+core:new_tab
+wait:0.8
+layout:$tmp/sp.txt
+core:select_space:1
+wait:0.6
+layout:$tmp/sp.txt
+windowinfo:$tmp/sp-windows.txt
+core:select_space:2
+wait:0.6
+layout:$tmp/sp.txt
+sidebarmenu:1:$tmp/sp-menu.txt
+sidebardrag:2:1
+wait:0.4
+sidebar:$tmp/sp-rows2.txt
+core:rename_space
+until:sheet:Rename Space
+alertfield:logs
+alertpress:Rename
+wait:0.4
+sidebar:$tmp/sp-rows3.txt
+core:toggle_sidebar
+wait:0.4
+layout:$tmp/sp.txt
+core:toggle_sidebar
+wait:0.4
+sidebarwidth:300
+setframe:100,100,420,400
+wait:0.6
+layout:$tmp/sp.txt
+core:navigate_sidebar
+wait:0.4
+sidebar:$tmp/sp-rows4.txt
+core:navigate_sidebar
+notifications:$tmp/sp-log.txt
+quit
+STEPS
+  state() { block "$tmp/sp.txt" "$1"; }
+  state 1 | grep -q ' sidebar false/200 width 0 ' || fail "one space showed a sidebar: $(state 1)"
+  state 2 | grep -q ' sidebar true/200 width 200 host tab 2' || fail "no sidebar with two spaces: $(state 2)"
+  state 2 | grep -q '^  pane2 frame 201,0 ' || fail "the sidebar did not take its width from the pane: $(state 2)"
+  state 3 | grep -q 'core tabs \[2, 3, 4\] .* native \[2, 3, 4\]' || fail "three tabs in the second space: $(state 3)"
+  state 4 | grep -q 'core tabs \[1\] panes \["pane1"\] active 0 native \[\] focus pane1 responder pane1' \
+    || fail "the first space did not show: $(state 4)"
+  # The window of the selected tab (4) took the tab of the first space; the others closed.
+  grep -qx 'tab window of 4 to tab 1' "$tmp/sp-log.txt" || fail "the window on screen did not stay: $(cat "$tmp/sp-log.txt")"
+  [[ $(grep -c '^TerminalWindow ' "$tmp/sp-windows.txt") == 1 ]] || fail "tab windows were left over: $(cat "$tmp/sp-windows.txt")"
+  state 5 | grep -q 'core tabs \[2, 3, 4\] .* native \[2, 3, 4\] focus pane4 responder pane4' \
+    || fail "the tabs of the second space did not come back: $(state 5)"
+  grep -q '^2 | [^|]* | - | current | - | Space 2, ' "$tmp/sp-rows1.txt" || fail "rows: $(cat "$tmp/sp-rows1.txt")"
+  grep -qx 'Move Up (disabled)' "$tmp/sp-menu.txt" && grep -qx 'Move Down' "$tmp/sp-menu.txt" \
+    || fail "the menu of the first row: $(cat "$tmp/sp-menu.txt")"
+  head -1 "$tmp/sp-rows2.txt" | grep -q '| current |' || fail "the drag did not move the space: $(cat "$tmp/sp-rows2.txt")"
+  head -1 "$tmp/sp-rows3.txt" | grep -q '| logs | .* | Space 1, logs$' || fail "Rename Space: $(cat "$tmp/sp-rows3.txt")"
+  state 6 | grep -q ' sidebar false/200 width 0 ' && state 6 | grep -q '^  pane4 frame 0,0 ' \
+    || fail "Show Sidebar did not hide it: $(state 6)"
+  # 420 - 1 - 240 = 179: the saved 300 stays.
+  state 7 | grep -q ' sidebar true/300 width 179 ' && state 7 | grep -q '^  pane4 frame 180,0 240x' \
+    || fail "a narrow window did not keep the panes 240 pt: $(state 7)"
+  head -1 "$tmp/sp-rows4.txt" | grep -q '| selected |' || fail "navigation mode drew no selection: $(cat "$tmp/sp-rows4.txt")"
+  echo "checks: spaces ok"
+}
+
 # The checks of the settings round 2 (issue 8), the config problems: banner, fixes, the
 # Problems page (issue 10), the editors of triggers, link rules, shortcuts and environment
 # variables (issue 13), what opens a link, and the key sequences (issue 51).

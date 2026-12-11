@@ -912,20 +912,22 @@ shows the tabs of one space at a time, and the other spaces keep their tabs and 
 programs. A space has the name that you give it. Without one, its name is the name of the
 git repository of its first tab, or the name of the directory.
 
-On Linux, a window with two or more spaces shows a sidebar at its left edge. Each row
+On Linux and macOS, a window with two or more spaces shows a sidebar at its left edge. Each row
 of the sidebar is a space: an icon when a program in the space reports a status (working,
 done, failed, waiting for you, idle), the number of the space (1 to 9) and its name. A
 moon is the icon of idle: a program waits for work. Click a row to show its space.
 Right-click a row for Rename Space…, Move Up, Move Down and Close Space. Drag a row to
 change the order of the spaces. With the keyboard, use Move Space Up and Move Space Down
-in the Window menu of the menu bar (press Alt to show the bar) or in the command palette.
-To move a tab to another space, right-click the tab and select the space in "Move to
-Space", or drag the tab onto the row of the space. The tab can also come from the tab bar
+in the Window menu of the menu bar (on Linux, press Alt to show the bar) or in the command
+palette. On Linux, to move a tab to another space, right-click the tab and select the
+space in "Move to Space", or drag the tab onto the row of the space. The tab can also come from the tab bar
 of another window. A row highlights only when the tab can go there. A tab that you drop
 beside the rows goes back to its place. A space with one tab shows no tab bar: to move
 that tab, use Move Tab to Space in the Window menu of the menu bar or in the command
-palette. The New Space button is next to the
-New Tab button at the top of the window. New Space is also in the main menu and in the
+palette. On macOS, Move Tab to Space in the Window menu and the command palette are the
+way for each tab: the tabs of macOS have no such item, and a tab dragged out of the tab bar
+opens a new window. On Linux, the New Space button is next to the New Tab button at the
+top of the window; on macOS, it is at the right end of the title bar. New Space is also in the main menu and in the
 Window menu of the menu bar, with the other space actions.
 The Keyboard Shortcuts page of the settings has a Spaces section.
 
@@ -935,20 +937,19 @@ The sidebar makes the panes of the window narrower, so the programs in them get 
 resize when the second space opens and when the last but one space closes.
 
 To change the width of the sidebar, drag the line at its right edge. The width is
-between 140 and 480 pixels. Each window keeps its own width, also after a restart. A new
-window starts with a sidebar of 200 pixels. In a narrow window, the sidebar shows
-narrower, so that the panes keep at least 240 pixels. It gets its width again when you
+between 140 and 480 pixels (points on macOS). Each window keeps its own width, also after
+a restart. A new window starts with a sidebar of 200 pixels. In a narrow window, the
+sidebar shows narrower, so that the panes keep at least 240 pixels. It gets its width again when you
 make the window wider.
 
-On macOS and Windows, kukka does not show spaces yet: each window has one space, the
+On Windows, kukka does not show spaces yet: each window has one space, the
 command palette and the keyboard shortcut settings do not list the space actions, the key
 sequences of the space actions (for example Ctrl+F, then 1) do nothing, and the scripts
 below tell "not available".
 
-On Linux, the shortcuts of the table above (`Ctrl+Shift+S`, `Alt+Down`, `Alt+Up`,
-`Ctrl+1` through `Ctrl+9` and `Ctrl+Shift+B`) go to kukka, not to the program in the pane.
-macOS has the same shortcuts (`⌃⇧S`, `⌥↓`, `⌥↑`, `⌃1` through `⌃9` and `⌃⇧B`); they go
-to kukka when macOS shows spaces, and to the program until then. To give
+On Linux and macOS, the shortcuts of the table above (`Ctrl+Shift+S`, `Alt+Down`,
+`Alt+Up`, `Ctrl+1` through `Ctrl+9` and `Ctrl+Shift+B`; on macOS `⌃⇧S`, `⌥↓`, `⌥↑`, `⌃1`
+through `⌃9` and `⌃⇧B`) go to kukka, not to the program in the pane. To give
 one of these keys back to your programs, remove its shortcut in the keyboard shortcut
 settings, or write `"unbind"` for it in `[keybindings]`:
 
@@ -989,8 +990,8 @@ keys of the space shortcuts.
 
 Scripts have `kukka new-space`, `kukka rename-space`, `kukka new-tab --space` and
 `kukka focus --space`, and `kukka list` shows the spaces of each window (see
-[scripting.md](scripting.md)). On macOS and Windows, these commands tell "not available"
-until kukka shows spaces there.
+[scripting.md](scripting.md)). On Windows, these commands tell "not available" until
+kukka shows spaces there.
 
 ### Navigation mode
 

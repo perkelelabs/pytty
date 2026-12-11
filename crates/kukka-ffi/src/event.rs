@@ -107,8 +107,9 @@ pub enum KukkaEventKind {
     /// each key press to `kukka_app_key` before the input method and the menu bar.
     PrefixPending,
     /// Navigation mode of `window` started, ended or moved its selection
-    /// (`navigate_sidebar`). The mode needs a frontend that shows spaces
-    /// (`kukka_app_set_shows_spaces`), so the macOS app does not get this event yet.
+    /// (`navigate_sidebar`): read `kukka_app_sidebar_navigation` and
+    /// `kukka_app_sidebar_shown` again. The mode needs a frontend that shows spaces
+    /// (`kukka_app_set_shows_spaces`).
     SidebarNavigation,
 }
 

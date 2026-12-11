@@ -295,8 +295,10 @@ config. The Swift side mirrors it and does platform work only:
 - **Default chords of spaces and agents.** macOS has the direct chords of Linux (ADR 0033):
   ⌃1 to ⌃9 Select Space, ⌥↑ and ⌥↓ Previous and Next Space, ⌃⇧S New Space, ⌃⇧B Show
   Sidebar, and ⌥⇧↑ and ⌥⇧↓ Previous and Next Agent. None of them was a macOS default
-  before. The space chords go to the program until the app shows spaces
-  (`kukka_app_set_shows_spaces`). ⌃1 to ⌃9 are also Mission Control's "Switch to Desktop
+  before. The space chords go to kukka because the app shows spaces: `AppDelegate` calls
+  `kukka_app_set_shows_spaces` before the restore, so the restore also keeps the spaces,
+  their order and the Show Sidebar override (not in the hotkey window, which has one
+  space: there they go to the program). ⌃1 to ⌃9 are also Mission Control's "Switch to Desktop
   N" (System Settings > Keyboard > Keyboard Shortcuts > Mission Control) when the user
   turned those on: macOS then takes the key before kukka gets it. ⌥↑ and ⌥↓ do not reach
   the shell (fish and some editors use them); `"unbind"` in `[keybindings]` gives a key

@@ -345,8 +345,9 @@ typedef enum {
   KUKKA_EVENT_KIND_PREFIX_PENDING,
   /**
    * Navigation mode of `window` started, ended or moved its selection
-   * (`navigate_sidebar`). The mode needs a frontend that shows spaces
-   * (`kukka_app_set_shows_spaces`), so the macOS app does not get this event yet.
+   * (`navigate_sidebar`): read `kukka_app_sidebar_navigation` and
+   * `kukka_app_sidebar_shown` again. The mode needs a frontend that shows spaces
+   * (`kukka_app_set_shows_spaces`).
    */
   KUKKA_EVENT_KIND_SIDEBAR_NAVIGATION,
 } KukkaEventKind;

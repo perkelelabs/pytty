@@ -111,15 +111,17 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   gives the agent program of each agent pane. kukka does not read the screen (ADR 0031).
 - Spaces: a level of groups of tabs in a window, for example one space for each project
   (ADR 0030). A space has a name that the user gives, or the name of its git repository or
-  directory. On Linux a sidebar at the left edge of the window shows the spaces, with the
+  directory. On Linux and macOS a sidebar at the left edge of the window shows the spaces, with the
   status of each space, when the window has two or more spaces (or after Show Sidebar).
   A drag of its edge changes its width; each window keeps its width after a restart.
   A drag of a row or Move Up and Move Down change the order of the spaces. A tab moves to
-  another space with "Move to Space" in its context menu or with a drop on a row.
+  another space with Move Tab to Space, and on Linux also with "Move to Space" in its
+  context menu or with a drop on a row.
   Below the spaces, the sidebar shows the agents list: one row for each agent pane, with
   its state, its place and the name of its program; a click goes to the pane. Navigation
   mode (`navigate_sidebar`) selects a space or an agent pane of the sidebar with the
-  keyboard (ADR 0032). macOS and Windows do not show spaces and the agents list yet.
+  keyboard (ADR 0032). macOS does not show the agents list yet; Windows does not show
+  spaces and the agents list yet.
 - Scripting via a small CLI + local IPC (no Python runtime download)
 
 ## P2: nice to have

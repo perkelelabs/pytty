@@ -55,6 +55,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windows.onConfigChanged = { [weak self] in self?.configChanged() }
         // The colour scheme follows the system appearance from the first frame.
         core.setAppearance(dark: systemIsDark)
+        // The app shows spaces (ADR 0030): before the restore, which then keeps them.
+        core.setShowsSpaces(true)
         // The last session comes back with `[restore] enabled`; otherwise a fresh window.
         if core.restoreOnLaunch() == 0 { newWindow() }
         LaunchTrace.mark("shell_spawned")
