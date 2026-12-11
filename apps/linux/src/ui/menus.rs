@@ -354,6 +354,7 @@ pub fn primary() -> gio::Menu {
                 Core("split:right"),
                 Core("split:down"),
                 Toggle("toggle_zoom"),
+                Core("zoom_pane_group"),
                 Toggle("pin_pane"),
             ],
             "win.do",

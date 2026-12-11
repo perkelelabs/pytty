@@ -298,8 +298,8 @@ and the session resizes with it.
   zoom to that pane on release (while still allowing drags). The dividers inside a split
   zoom root (`zoom_pane_group`) keep their grip. **Right click** opens a menu targeting
   that pane directly (Zoom Pane and Show Pane in All Tabs with their check marks, Zoom Pane
-  Group, Close Pane). The right-click menu of the terminal has Zoom Pane Group after Zoom
-  Pane too.
+  Group, Close Pane). The right-click menu of the terminal and the primary menu have Zoom
+  Pane Group after Zoom Pane too.
 - **Drag** moves the pane: a `GtkDragSource` on the bar carries the pane id as a private
   boxed type (`KukkaPaneDrag`, so only panes of this process take it, in any window), and
   every `PaneView` is a `GtkDropTarget`. While hovering, the half nearest the pointer
