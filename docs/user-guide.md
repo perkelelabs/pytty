@@ -1094,8 +1094,9 @@ pane group: pane 1 and pane 2 stay side by side, and pane 3 becomes a thin strip
 Pane Group again to zoom the next larger pane group, the split that holds the zoomed
 group. When the next larger group is the full tab, all panes show again. Zoom Pane after
 Zoom Pane Group zooms the focused pane alone. Zoom Pane Group is in the View menu, the
-command palette and the right-click menu of a pane (Linux and macOS). It is not available
-for a pinned pane or in a tmux tab, because tmux zooms one pane only.
+command palette, the main menu on Linux and the right-click menu of a pane (Linux and
+macOS). It is not available for a pinned pane or in a tmux tab, because tmux zooms one
+pane only.
 
 While a tab is zoomed:
 
@@ -1104,8 +1105,9 @@ While a tab is zoomed:
   a thin strip shows all panes again.
 - You can move the focus between the zoomed panes, and drag the dividers between them. The
   zoom stays.
-- When you close a pane, the zoom stays. All panes show again only when you close the pane
-  that is zoomed alone.
+- When you close a pane, the zoom stays. All panes show again when you close the pane that
+  is zoomed alone, or when after the close the zoom contains all the panes of the tab. For
+  example, zoom the group of panes 1 and 2 in a tab with three panes, then close pane 3.
 - Zoom Pane has a check mark only when the focused pane is zoomed alone.
 
 A pane group is not the same as the group of pinned panes in the next section.
