@@ -799,8 +799,14 @@ fn a_result_in_a_window_without_the_focus_stays() {
     h.ws.set_window_focused(b, false);
     h.ws.set_window_focused(a, true);
     let in_b = h.tab_finishing(h.ws.focused_pane(b).unwrap());
-    let events = h.wait_for_state(in_b, AgentPaneState::Done);
-    assert!(reports_done(&events, in_b), "{events:?}");
+    let mut events = h.wait_for_state(in_b, AgentPaneState::Done);
+    // agent_pane reads the status live; its StatusChanged event can come at a later poll.
+    let deadline = Instant::now() + TIMEOUT;
+    while !reports_done(&events, in_b) {
+        assert!(Instant::now() < deadline, "{events:?}");
+        let _ = h.woken.recv_timeout(Duration::from_millis(20));
+        events.extend(h.ws.poll_events());
+    }
 
     // B gets the focus: its pane comes into view. A result in A stays then.
     h.ws.set_window_focused(a, false);
