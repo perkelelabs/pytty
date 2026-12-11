@@ -90,6 +90,19 @@ impl Harness {
         );
     }
 
+    /// A press of `code` and its release: a key that the user does not hold.
+    fn tap(&mut self, pane: PaneId, code: KeyCode) {
+        self.key(pane, code, "");
+        let release = KeyEvent {
+            action: KeyAction::Release,
+            ..KeyEvent::press(code, Mods::empty())
+        };
+        assert!(
+            self.ws.key(pane, &release).unwrap(),
+            "the mode took {code:?}"
+        );
+    }
+
     /// Poll as a frontend does for `time`, or until the title of `pane` is `title`. Returns
     /// whether it is.
     fn titled_within(&mut self, pane: PaneId, title: &str, time: Duration) -> bool {
@@ -151,6 +164,44 @@ fn tab_goes_to_the_agents_list_and_enter_goes_to_the_agent_pane() {
     assert_eq!(h.active_space(window), 1);
     assert_eq!(h.ws.focused_pane(window), Some(agent));
     assert_eq!(h.ws.last_pane(agent), Some(first));
+}
+
+/// Up and Down wrap at the ends of the agents list as in the spaces list. A list of one row
+/// keeps its selection.
+#[test]
+fn up_and_down_wrap_at_the_ends_of_the_agents_list() {
+    let mut h = Harness::new(false);
+    let (window, first, agent) = window_with_an_agent_pane(&mut h);
+    assert!(h.ws.perform(Action::NavigateSidebar, first).unwrap());
+    h.key(first, KeyCode::Tab, "");
+    for code in [KeyCode::ArrowDown, KeyCode::ArrowUp] {
+        h.tap(first, code);
+        assert_eq!(
+            h.selected(window),
+            Some(SidebarItem::AgentPane(agent)),
+            "one row: {code:?} keeps the selection"
+        );
+    }
+    h.ws.end_sidebar_navigation();
+
+    h.agent_tab(agent, "blocked");
+    let space = h.ws.spaces(window).unwrap().spaces[0].id;
+    h.ws.select_space(space);
+    assert_eq!(h.active_space(window), 0);
+    h.wait_until("two agent panes", |ws| ws.agent_panes(window).len() == 2);
+    let rows = h.rows(window);
+    assert!(h.ws.perform(Action::NavigateSidebar, first).unwrap());
+    h.key(first, KeyCode::Tab, "");
+    assert_eq!(h.selected(window), Some(SidebarItem::AgentPane(rows[0])));
+
+    h.tap(first, KeyCode::ArrowUp);
+    assert_eq!(h.selected(window), Some(SidebarItem::AgentPane(rows[1])));
+    h.tap(first, KeyCode::ArrowDown);
+    assert_eq!(h.selected(window), Some(SidebarItem::AgentPane(rows[0])));
+    h.tap(first, KeyCode::ArrowDown);
+    h.tap(first, KeyCode::ArrowDown);
+    assert_eq!(h.selected(window), Some(SidebarItem::AgentPane(rows[0])));
+    assert_eq!(h.active_space(window), 0, "the window waits for Enter");
 }
 
 /// Enter on an agent pane of another window, with the window that follows the selection:

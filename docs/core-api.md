@@ -798,7 +798,7 @@ ws.end_sidebar_navigation()
 
 | Keys | Do |
 |---|---|
-| Up, Down, `k`, `j` (also `K`, `J`) | The row before or after in the list of the selection; they stop at the ends. Held arrows move on |
+| Up, Down, `k`, `j` (also `K`, `J`) | The row before or after in the list of the selection. A new press wraps at the ends: after the last row, the first row; before the first row, the last row. A held key moves on and stops at the ends, so it does not go round the list again and again: its repeats, and a press of it before its release (the first repeat in another terminal view on Linux). In a list of one row the selection stays |
 | Tab, Shift+Tab | From the spaces list to the first row of the agents list; from the agents list to the space on screen. Nothing while the agents list is empty |
 | Enter | Go to the selected space or agent pane and end the mode. A pane of another window gets the focus as with `activate_pane` (`ActivateWindow`) |
 | `1` to `9` | Go to the space with this number and end the mode. Nothing when the window has fewer spaces |

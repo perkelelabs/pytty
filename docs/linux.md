@@ -2438,9 +2438,11 @@ COMPOSITOR=x11 scripts/linux.sh screenshot agents-sidebar  # the agents list: ro
 COMPOSITOR=x11 scripts/linux.sh screenshot navigation-mode  # navigation mode with real
                                              # keys: the sidebar of one space, the frame of the
                                              # selection and the text of the screen reader,
-                                             # Down, j, k, Tab, Enter, a digit, Escape, the
-                                             # setting in the settings window and the window
-                                             # that follows the selection, a click on a row;
+                                             # Down, j, k, the wrap at the ends and a held key
+                                             # that stops there, Tab, Enter, a digit, Escape,
+                                             # the setting in the settings window and the
+                                             # window that follows the selection, a click on a
+                                             # row;
                                              # prints "navigation-mode-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot spaces-order  # Move Up and Move Down of a row,
                                              # a drag of a row, "Move to Space" after a right

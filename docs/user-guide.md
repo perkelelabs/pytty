@@ -987,8 +987,9 @@ Navigate Sidebar starts navigation mode: the sidebar shows, also in a window wit
 space, and its space on screen is selected. The keyboard focus stays in the terminal, but
 the program in the pane does not get your keys until the mode ends.
 
-- **Up** and **Down**, or **k** and **j**, move the selection. With a keyboard layout that
-  has no Latin letters, use the arrows.
+- **Up** and **Down**, or **k** and **j**, move the selection. At the end of the list, a
+  new press goes to the other end; a held key stops at the end. With a keyboard layout
+  that has no Latin letters, use the arrows.
 - **Tab** goes from the spaces to the agents list and back.
 - **Enter** goes to the selected space or agent pane, also in another window, and ends the
   mode.

@@ -43,8 +43,11 @@ exec xdotool key Down
 navigation down space 2: Space 2, beta, Needs you
 exec xdotool key j
 navigation j space 3: Space 3, gamma
+# At an end of the list a new press goes to the other end.
 exec xdotool key j
-navigation last-row space 3: Space 3, gamma
+navigation wrap-down space 1: Space 1, alpha
+exec xdotool key k
+navigation wrap-up space 3: Space 3, gamma
 exec xdotool key k
 navigation k space 2: Space 2, beta, Needs you
 sidebar waits [1 alpha]|2 beta (dialog-question-symbolic)|3 gamma
@@ -92,6 +95,17 @@ sidebar follow-shows 1 alpha|[2 beta (dialog-question-symbolic)]|3 gamma
 exec xdotool key k
 sidebar follow-shows-1 [1 alpha]|2 beta (dialog-question-symbolic)|3 gamma
 shot follow
+# A held j moves through the spaces and stops at the last one. Each terminal view gets its
+# first repeat as a press: that press does not go round to the first space again. Without
+# this rule the selection goes round the list, and from space 2 it stops at another space
+# for the usual number of repeats.
+exec xdotool key j
+sidebar follow-shows-2 1 alpha|[2 beta (dialog-question-symbolic)]|3 gamma
+exec xdotool keydown j; sleep 1.5; xdotool keyup j
+navigation follow-held space 3: Space 3, gamma
+sidebar follow-held-shows 1 alpha|2 beta (dialog-question-symbolic)|[3 gamma]
+exec xdotool key k
+sidebar follow-held-k 1 alpha|[2 beta (dialog-question-symbolic)]|3 gamma
 # Escape goes back to the space where the mode started.
 exec xdotool key Escape
 navigation follow-escape none

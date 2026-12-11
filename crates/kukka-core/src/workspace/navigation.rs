@@ -5,12 +5,12 @@
 //! never gets it. The frontend draws the selection ([`Workspace::sidebar_navigation`]) and
 //! tells it to the screen reader.
 //!
-//! Keys: Up and Down or `k` and `j` move the selection in its list, Tab goes to the other
-//! list, Enter goes to the selected space or agent pane, 1 to 9 go to that space, and Esc
-//! goes back to the pane where the mode started. The three keys that go somewhere end the
-//! mode. Shortcuts and key sequences run while the mode is on, and their action ends it.
-//! Other keys do nothing. A change of the focus that does not come from the mode (a click
-//! on a tab, `kukka focus`) ends the mode with no return.
+//! Keys: Up and Down or `k` and `j` move the selection in its list and wrap at its ends,
+//! Tab goes to the other list, Enter goes to the selected space or agent pane, 1 to 9 go to
+//! that space, and Esc goes back to the pane where the mode started. The three keys that go
+//! somewhere end the mode. Shortcuts and key sequences run while the mode is on, and their
+//! action ends it. Other keys do nothing. A change of the focus that does not come from the
+//! mode (a click on a tab, `kukka focus`) ends the mode with no return.
 //!
 //! With `[sidebar] navigation_follows` the window shows each space or agent pane while the
 //! selection moves. The focus history does not record the panes that the mode only passes:
@@ -276,16 +276,16 @@ impl Workspace {
         let Some(key) = ModeKey::of(event).filter(|_| event.action != KeyAction::Release) else {
             return false;
         };
-        if event.action == KeyAction::Press {
-            self.consumed_keys.insert(event.code);
-        }
+        // A press of a key that is still down is a repeat: a frontend whose terminal views
+        // keep their own held keys (Linux) sends the first repeat in a new view as a press.
+        let new_press = event.action == KeyAction::Press && self.consumed_keys.insert(event.code);
         // A held arrow moves on; a held Enter must not go to the next thing.
         if event.action == KeyAction::Repeat && !matches!(key, ModeKey::Up | ModeKey::Down) {
             return true;
         }
         match key {
-            ModeKey::Up => self.move_selection(window, false),
-            ModeKey::Down => self.move_selection(window, true),
+            ModeKey::Up => self.move_selection(window, false, new_press),
+            ModeKey::Down => self.move_selection(window, true, new_press),
             ModeKey::OtherList => self.other_list(window),
             ModeKey::Enter => self.go_to_selection(),
             ModeKey::Escape => self.cancel_navigation(),
@@ -399,27 +399,32 @@ impl Workspace {
         });
     }
 
-    /// Up or Down in the list of the selection. It stops at the ends of the list.
-    fn move_selection(&mut self, window: WindowId, down: bool) {
+    /// Up or Down in the list of the selection. A new press wraps at the ends of the list; a
+    /// held key stops there, so that it does not spin through the list.
+    fn move_selection(&mut self, window: WindowId, down: bool, wraps: bool) {
         let Some((item, row)) = self.resolve_selection() else {
             return;
         };
         let (spaces, agents) = self.sidebar_rows(window);
-        let next = if down {
-            row + 1
-        } else {
-            let Some(row) = row.checked_sub(1) else {
-                return;
-            };
-            row
+        let rows = match item {
+            SidebarItem::Space(_) => spaces.len(),
+            SidebarItem::AgentPane(_) => agents.len(),
         };
-        let next = match item {
-            SidebarItem::Space(_) => spaces.get(next).copied().map(SidebarItem::Space),
-            SidebarItem::AgentPane(_) => agents.get(next).copied().map(SidebarItem::AgentPane),
+        let next = match (down, wraps) {
+            (true, _) if row + 1 < rows => row + 1,
+            (false, _) if row > 0 => row - 1,
+            (true, true) => 0,
+            (false, true) => rows - 1,
+            (_, false) => return,
         };
-        if let Some(next) = next {
-            self.select_item(window, next);
+        if next == row {
+            return;
         }
+        let next = match item {
+            SidebarItem::Space(_) => SidebarItem::Space(spaces[next]),
+            SidebarItem::AgentPane(_) => SidebarItem::AgentPane(agents[next]),
+        };
+        self.select_item(window, next);
     }
 
     /// Tab: from the spaces list to the first row of the agents list, and from the agents
@@ -588,6 +593,14 @@ mod tests {
         ws.key(pane, &event).unwrap()
     }
 
+    /// A press of `code` and its release: a key that the user does not hold.
+    fn tap(ws: &mut Workspace, pane: PaneId, code: KeyCode) -> bool {
+        let used = key(ws, pane, code);
+        let up = release(&KeyEvent::press(code, Mods::empty()));
+        assert!(ws.key(pane, &up).unwrap(), "the mode took the press");
+        used
+    }
+
     fn selected(ws: &Workspace, window: WindowId) -> Option<SidebarNavigation> {
         ws.sidebar_navigation(window)
     }
@@ -628,34 +641,97 @@ mod tests {
     }
 
     #[test]
-    fn up_down_k_and_j_move_the_selection_and_stop_at_the_ends() {
+    fn up_down_k_and_j_move_the_selection_and_wrap_at_the_ends() {
         let mut ws = workspace(false);
         let (window, spaces, [pane, ..]) = three_spaces(&mut ws);
         assert!(ws.perform(Action::NavigateSidebar, pane).unwrap());
         let row = |ws: &Workspace| selected(ws, window).map(|s| s.row);
 
-        assert!(key(&mut ws, pane, KeyCode::ArrowDown));
+        assert!(tap(&mut ws, pane, KeyCode::ArrowDown));
         assert_eq!(row(&ws), Some(1));
-        assert!(key(&mut ws, pane, KeyCode::KeyJ));
+        assert!(tap(&mut ws, pane, KeyCode::KeyJ));
         assert_eq!(
             selected(&ws, window).map(|s| s.item),
             Some(SidebarItem::Space(spaces[2]))
         );
-        assert!(key(&mut ws, pane, KeyCode::KeyJ));
-        assert_eq!(row(&ws), Some(2), "the last row stays");
-        assert!(key(&mut ws, pane, KeyCode::KeyK));
+        assert!(tap(&mut ws, pane, KeyCode::KeyJ));
+        assert_eq!(row(&ws), Some(0), "after the last row, the first row");
+        assert!(tap(&mut ws, pane, KeyCode::KeyK));
+        assert_eq!(row(&ws), Some(2), "before the first row, the last row");
+        assert!(tap(&mut ws, pane, KeyCode::ArrowUp));
         assert_eq!(row(&ws), Some(1));
-        assert!(key(&mut ws, pane, KeyCode::ArrowUp));
-        assert!(key(&mut ws, pane, KeyCode::ArrowUp));
-        assert_eq!(row(&ws), Some(0), "the first row stays");
+        assert!(tap(&mut ws, pane, KeyCode::ArrowDown));
+        assert!(tap(&mut ws, pane, KeyCode::ArrowDown));
+        assert_eq!(row(&ws), Some(0), "the arrows wrap too");
+        assert!(tap(&mut ws, pane, KeyCode::ArrowUp));
+        assert_eq!(row(&ws), Some(2));
         // A held arrow moves on.
         let held = KeyEvent {
             action: KeyAction::Repeat,
-            ..KeyEvent::press(KeyCode::ArrowDown, Mods::empty())
+            ..KeyEvent::press(KeyCode::ArrowUp, Mods::empty())
         };
         assert!(ws.key(pane, &held).unwrap());
         assert_eq!(row(&ws), Some(1));
         assert_eq!(active_space(&ws, window), 0, "the window waits for Enter");
+    }
+
+    /// A held key moves the selection to the end of the list and stops there: it does not
+    /// spin through the list. With `navigation_follows` the focus goes to the pane of each
+    /// space, and a frontend whose terminal views keep their own held keys (Linux) sends the
+    /// first repeat in the new view as a press.
+    #[test]
+    fn a_held_key_stops_at_the_ends_of_the_list() {
+        for follows in [false, true] {
+            let mut ws = workspace(follows);
+            let (window, _, [first, ..]) = three_spaces(&mut ws);
+            assert!(ws.perform(Action::NavigateSidebar, first).unwrap());
+            let row = |ws: &Workspace| selected(ws, window).map(|s| s.row);
+            let focused = |ws: &Workspace| ws.focused_pane(window).unwrap();
+            let down = KeyEvent::press(KeyCode::ArrowDown, Mods::empty());
+            let held = KeyEvent {
+                action: if follows {
+                    KeyAction::Press
+                } else {
+                    KeyAction::Repeat
+                },
+                ..down.clone()
+            };
+
+            assert!(ws.key(first, &down).unwrap());
+            assert_eq!(row(&ws), Some(1));
+            for _ in 0..3 {
+                assert!(ws.key(focused(&ws), &held).unwrap());
+                assert_eq!(row(&ws), Some(2), "follows {follows}: the last row stays");
+            }
+            assert!(ws.key(focused(&ws), &release(&down)).unwrap());
+            let now = focused(&ws);
+            assert!(tap(&mut ws, now, KeyCode::ArrowDown));
+            assert_eq!(row(&ws), Some(0), "follows {follows}: a new press wraps");
+        }
+    }
+
+    #[test]
+    fn a_list_of_one_row_keeps_its_selection() {
+        let mut ws = workspace(false);
+        let window = ws.open_window(None).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::NavigateSidebar, pane).unwrap());
+        ws.poll_events();
+
+        for code in [
+            KeyCode::ArrowDown,
+            KeyCode::ArrowUp,
+            KeyCode::KeyJ,
+            KeyCode::KeyK,
+        ] {
+            assert!(tap(&mut ws, pane, code));
+            assert_eq!(selected(&ws, window).map(|s| s.row), Some(0));
+            assert!(
+                !ws.poll_events()
+                    .contains(&WorkspaceEvent::SidebarNavigation(window)),
+                "{code:?} does not move the selection"
+            );
+        }
     }
 
     #[test]
