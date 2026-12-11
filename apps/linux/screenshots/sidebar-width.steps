@@ -56,13 +56,14 @@ in-newest sidebar-width new-window 200
 in-newest sidebar-drag 60
 in-newest sidebar-width newest-dragged 260
 sidebar-width first-window-kept 280
-# Large text (scale 3): the lists need 205 px, more than the least width of 140. A drag to
-# the least width gives the core the width that shows, and a drag of 10 px adds 10 px.
+# Large text (scale 3): the lists need 244 px (the placeholder "no agents" in the terminal
+# font), more than the least width of 140. A drag to the least width gives the core the
+# width that shows, and a drag of 10 px adds 10 px.
 gtk-setting gtk-xft-dpi 294912
 sidebar-width large-text 280
 sidebar-drag -300
-sidebar-width large-text-least 205
+sidebar-width large-text-least 244
 sidebar-drag 10
-sidebar-width large-text-drag 215
+sidebar-width large-text-drag 254
 gtk-setting gtk-xft-dpi 98304
-sidebar-width normal-text 215
+sidebar-width normal-text 254

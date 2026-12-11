@@ -24,6 +24,7 @@ use kukka_core::{
 };
 
 use super::sidebar::SpaceDrop;
+use super::sidebar_look::SidebarStyle;
 use super::terminal::TerminalWidget;
 use super::window::KukkaWindow;
 use super::{debug, file_manager, gnome_extension, hotkey, preferences, quick, relaunch};
@@ -73,6 +74,8 @@ mod imp {
         /// A tab that the user dropped on a space row, until its page lands
         /// (`KukkaApplication::space_drop`).
         pub space_drop: RefCell<Option<SpaceDrop>>,
+        /// The colours and the font of the sidebars.
+        pub sidebar_style: OnceCell<SidebarStyle>,
     }
 
     impl Default for KukkaApplication {
@@ -96,6 +99,7 @@ mod imp {
                 recommend_extension: Cell::default(),
                 reminder: Cell::default(),
                 space_drop: RefCell::default(),
+                sidebar_style: OnceCell::new(),
             }
         }
     }
@@ -366,11 +370,23 @@ impl KukkaApplication {
         // The system appearance is only observable while `theme.appearance` follows it; when
         // the config forces one, the core ignores the system value anyway.
         style.connect_dark_notify(|style| {
-            if style.color_scheme() == adw::ColorScheme::Default {
+            if style.color_scheme() == adw::ColorScheme::Default
+                && let Some(app) = KukkaApplication::get()
+            {
                 with_ws(|ws| ws.set_appearance(system_appearance(style)));
+                app.load_sidebar_look();
             }
         });
         self.apply_config();
+        self.load_sidebar_look();
+    }
+
+    /// Loads the colours and the font of the sidebars for the config and the appearance.
+    fn load_sidebar_look(&self) {
+        self.imp()
+            .sidebar_style
+            .get_or_init(SidebarStyle::new)
+            .load();
     }
 
     fn load_css(&self) {
@@ -418,7 +434,12 @@ impl KukkaApplication {
             "background: color-mix(in srgb, var(--headerbar-bg-color) 88%, currentColor 12%); }\n",
             ".kukka-pane-title > button { min-width: 20px; min-height: 20px; padding: 0; margin: 2px 0; }\n",
             ".kukka-pane-title > button image { -gtk-icon-size: 12px; }\n",
-            // The row that navigation mode selects in the sidebar (ui/sidebar.rs).
+            // The sidebar (ui/sidebar.rs) in the look of a terminal: rows of one line of text,
+            // no round corners. The colours and the font are in ui/sidebar_look.rs.
+            ".kukka-sidebar list { background: none; color: inherit; }\n",
+            ".kukka-sidebar row { min-height: 0; padding: 0 6px; margin: 0; border-radius: 0; }\n",
+            ".kukka-sidebar .kukka-bold { font-weight: bold; }\n",
+            // The row that navigation mode selects in the sidebar.
             ".kukka-sidebar row.kukka-navigation { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }\n",
             // Where a dragged pane would land.
             ".kukka-pane-drop { background: color-mix(in srgb, var(--accent-bg-color) 25%, transparent); ",
@@ -819,6 +840,7 @@ impl KukkaApplication {
             WorkspaceEvent::OpenConfig(path) => self.open_config(path),
             WorkspaceEvent::ConfigReloaded { warnings } => {
                 self.apply_config();
+                self.load_sidebar_look();
                 for win in self.kukka_windows() {
                     win.config_changed();
                 }

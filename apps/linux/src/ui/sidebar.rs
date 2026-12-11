@@ -3,6 +3,11 @@
 //! the agents list, one row for each agent pane and in the grouped order a heading row for
 //! each space (`Workspace::agents_list`).
 //!
+//! The sidebar has the look of the terminal, as the sidebar of herdr: its colours and its
+//! font (`ui/sidebar_look.rs`), rows of one line of text, and at the start of a row the
+//! state symbol of the core (`AgentPaneState::symbol`) in the colour of the state. An agent
+//! row that needs the user has a bold first line.
+//!
 //! The core decides when the sidebar shows (`Workspace::sidebar_shown`: two or more spaces,
 //! or the override of `toggle_sidebar`). A click on a space row shows its space. The context
 //! menu of a space row has Rename Space, Move Up, Move Down and Close Space (the window
@@ -32,13 +37,18 @@ use kukka_core::{
 };
 
 use super::app::{KukkaApplication, with_ws};
-use super::pane_status;
+use super::sidebar_look::state_class;
 use super::sidebar_split::SidebarSplit;
 use super::tab::TabContent;
 use super::window::KukkaWindow;
 
 /// The CSS class of the row that navigation mode selects (the frame of `app.rs`).
 const NAVIGATION_CLASS: &str = "kukka-navigation";
+/// The CSS class of text of less importance: the dim colour of the sidebar.
+const DIM_CLASS: &str = "kukka-dim";
+/// The CSS class of bold text: the headings, and the first line of an agent row that needs
+/// the user.
+const BOLD_CLASS: &str = "kukka-bold";
 
 /// A tab that the user dropped on a space row, until its page lands in a tab view
 /// ([`KukkaApplication::space_drop`]).
@@ -66,7 +76,7 @@ struct SpaceDrag(u64);
 /// The widgets of one row.
 struct Row {
     row: gtk::ListBoxRow,
-    status: gtk::Image,
+    status: StateSymbol,
     number: gtk::Label,
     name: gtk::Label,
     /// The accessible label of the row.
@@ -86,13 +96,63 @@ pub struct RowData {
 /// The widgets of one row of the agents list.
 struct AgentRow {
     row: gtk::ListBoxRow,
-    state: gtk::Image,
+    state: StateSymbol,
     /// The first line of the row (`AgentPaneRow::heading`), or the title of a heading row.
     heading: gtk::Label,
     /// The name of the agent program, and the OSC 21337 label when a program sends one.
     name: gtk::Label,
     /// The accessible label of the row (debug scripts read it).
     label: RefCell<String>,
+}
+
+/// The state symbol at the start of a row, in the colour of the state. Its column is one
+/// cell and one cell of space wide, also with no state, so that the names of all rows align.
+struct StateSymbol {
+    label: gtk::Label,
+    state: Cell<Option<AgentPaneState>>,
+}
+
+impl StateSymbol {
+    fn new() -> Self {
+        Self {
+            label: gtk::Label::builder()
+                .width_chars(2)
+                .xalign(0.0)
+                .valign(gtk::Align::Start)
+                .build(),
+            state: Cell::default(),
+        }
+    }
+
+    /// Shows the symbol of `state`, only when it changed: the rows are filled again at each
+    /// title change.
+    fn set(&self, state: Option<AgentPaneState>) {
+        let before = self.state.replace(state);
+        if before == state {
+            return;
+        }
+        if let Some(before) = before {
+            self.label.remove_css_class(&state_class(before));
+        }
+        if let Some(state) = state {
+            self.label.add_css_class(&state_class(state));
+        }
+        self.label
+            .set_label(state.map_or("", AgentPaneState::symbol));
+    }
+}
+
+/// ` (<state id>)` and `, bold` in the brackets for bold text, or nothing (debug scripts).
+fn debug_marks(state: Option<AgentPaneState>, bold: bool) -> String {
+    let mut marks: Vec<&str> = state.map(AgentPaneState::id).into_iter().collect();
+    if bold {
+        marks.push("bold");
+    }
+    if marks.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", marks.join(", "))
+    }
 }
 
 /// Where a click on a row of the agents list goes.
@@ -142,11 +202,10 @@ pub struct Sidebar {
 impl Sidebar {
     /// The sidebar of a window, with `panes` (the terminal area) next to it in `body`.
     pub fn new(panes: &impl IsA<gtk::Widget>) -> Self {
-        let heading = section_heading("Spaces");
+        let heading = section_heading("spaces");
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::Single)
             .focusable(false)
-            .css_classes(["navigation-sidebar"])
             .build();
         list.update_property(&[gtk::accessible::Property::Label("Spaces")]);
         let agents = Agents::new();
@@ -155,7 +214,7 @@ impl Sidebar {
             .build();
         content.append(&heading);
         content.append(&list);
-        content.append(&section_heading("Agents"));
+        content.append(&section_heading("agents"));
         content.append(&agents.list);
         let scrolled = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -272,6 +331,33 @@ impl Sidebar {
         self.root.get_visible().then(|| self.scrolled.width())
     }
 
+    /// The font family that Pango uses for the text of the sidebar, and the colour of the
+    /// sidebar at its bottom left corner, below the lists (debug scripts): `None` while it
+    /// is hidden.
+    pub fn debug_look(&self) -> Option<(String, String)> {
+        if !self.root.is_mapped() {
+            return None;
+        }
+        let context = self.content.first_child()?.pango_context();
+        let font = context.load_font(&context.font_description()?)?;
+        let family = font.describe().family()?.to_string();
+        let paintable = gtk::WidgetPaintable::new(Some(&self.root));
+        let snapshot = gtk::Snapshot::new();
+        let (width, height) = (self.root.width(), self.root.height());
+        paintable.snapshot(&snapshot, f64::from(width), f64::from(height));
+        let texture = self
+            .root
+            .native()?
+            .renderer()?
+            .render_texture(snapshot.to_node()?, None);
+        let mut downloader = gdk::TextureDownloader::new(&texture);
+        downloader.set_format(gdk::MemoryFormat::R8g8b8a8);
+        let (bytes, stride) = downloader.download_bytes();
+        let at = (texture.height() as usize - 2) * stride + 4;
+        let [r, g, b] = [bytes[at], bytes[at + 1], bytes[at + 2]];
+        Some((family, format!("#{r:02x}{g:02x}{b:02x}")))
+    }
+
     /// The grip over the edge of the sidebar, for a drag of a debug script.
     pub fn debug_grip(&self) -> &gtk::Box {
         &self.grip
@@ -355,12 +441,11 @@ impl Sidebar {
         let texts = rows
             .iter()
             .map(|r| {
-                let status = r.status.icon_name().map(|i| format!(" ({i})"));
                 format!(
                     "{} {}{}",
                     r.number.label(),
                     r.name.label(),
-                    status.unwrap_or_default()
+                    debug_marks(r.status.state.get(), false)
                 )
             })
             .collect();
@@ -403,7 +488,8 @@ impl Sidebar {
     }
 
     /// The rows of the agents list as it shows them (debug scripts), a heading row as
-    /// `# <title>`: `None` while the sidebar is hidden.
+    /// `# <title>`, an agent row as `<first line> / <name> (<state id>)`, with `, bold` after
+    /// the state id when the first line is bold: `None` while the sidebar is hidden.
     pub fn debug_agent_rows(&self) -> Option<Vec<String>> {
         if !self.root.get_visible() {
             return None;
@@ -414,13 +500,8 @@ impl Sidebar {
             if let Target::Space(_) = target {
                 return format!("# {}", r.heading.label());
             }
-            let state = r.state.icon_name().map(|i| format!(" ({i})"));
-            format!(
-                "{} / {}{}",
-                r.heading.label(),
-                r.name.label(),
-                state.unwrap_or_default()
-            )
+            let marks = debug_marks(r.state.state.get(), r.heading.has_css_class(BOLD_CLASS));
+            format!("{} / {}{marks}", r.heading.label(), r.name.label())
         });
         Some(texts.collect())
     }
@@ -572,18 +653,20 @@ pub fn rows_of(ws: &Workspace, window: WindowId) -> Option<(Vec<RowData>, usize)
 }
 
 fn new_row() -> Row {
-    let status = gtk::Image::builder().pixel_size(16).build();
+    let status = StateSymbol::new();
+    // The number and one cell of space.
     let number = gtk::Label::builder()
-        .width_chars(1)
-        .css_classes(["dim-label", "numeric"])
+        .width_chars(2)
+        .xalign(0.0)
+        .css_classes([DIM_CLASS])
         .build();
     let name = gtk::Label::builder()
         .xalign(0.0)
         .hexpand(true)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
-    let content = gtk::Box::builder().spacing(8).build();
-    content.append(&status);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    content.append(&status.label);
     content.append(&number);
     content.append(&name);
     let row = gtk::ListBoxRow::builder()
@@ -608,7 +691,7 @@ fn fill_row(row: &Row, data: &RowData) {
     };
     row.number.set_label(&number);
     row.name.set_label(&data.name);
-    set_icon(&row.status, data.status.and_then(pane_status::state_icon));
+    row.status.set(data.status);
     let tooltip = match data.status {
         Some(status) => format!("{}\n{}", data.name, status.title()),
         None => data.name.clone(),
@@ -626,16 +709,14 @@ impl Agents {
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::None)
             .focusable(false)
-            .css_classes(["navigation-sidebar"])
             .build();
         list.update_property(&[gtk::accessible::Property::Label("Agents")]);
         list.set_placeholder(Some(
             &gtk::Label::builder()
-                .label("No agents")
+                .label("no agents")
                 .xalign(0.0)
-                .margin_start(12)
-                .margin_top(4)
-                .css_classes(["dim-label"])
+                .margin_start(6)
+                .css_classes([DIM_CLASS])
                 .build(),
         ));
         let targets = Rc::new(RefCell::new(Vec::<Target>::new()));
@@ -696,25 +777,21 @@ impl Agents {
     }
 }
 
-/// The title above a list of the sidebar.
+/// The title above a list of the sidebar, in lower case as in herdr. The accessible name
+/// of the list is the title with a capital letter.
 fn section_heading(title: &str) -> gtk::Label {
     gtk::Label::builder()
         .label(title)
         .xalign(0.0)
-        .margin_start(12)
-        .margin_top(8)
+        .margin_start(6)
+        .margin_top(6)
         .margin_bottom(2)
-        .css_classes(["heading", "dim-label"])
+        .css_classes([BOLD_CLASS, DIM_CLASS])
         .build()
 }
 
 fn new_agent_row() -> AgentRow {
-    // A row with no icon keeps the place of the icon, so the texts of all rows align.
-    let state = gtk::Image::builder()
-        .pixel_size(16)
-        .width_request(16)
-        .valign(gtk::Align::Start)
-        .build();
+    let state = StateSymbol::new();
     let label = |classes: &[&str]| {
         gtk::Label::builder()
             .xalign(0.0)
@@ -722,20 +799,16 @@ fn new_agent_row() -> AgentRow {
             .css_classes(classes)
             .build()
     };
-    // Two lines at most: with two windows and two spaces the heading is long.
     let heading = label(&[]);
-    heading.set_wrap(true);
-    heading.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    heading.set_lines(2);
-    let name = label(&["dim-label", "caption"]);
+    let name = label(&[DIM_CLASS]);
     let texts = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .hexpand(true)
         .build();
     texts.append(&heading);
     texts.append(&name);
-    let content = gtk::Box::builder().spacing(8).build();
-    content.append(&state);
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    content.append(&state.label);
     content.append(&texts);
     let row = gtk::ListBoxRow::builder()
         .child(&content)
@@ -753,11 +826,13 @@ fn new_agent_row() -> AgentRow {
 fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow) {
     let agent = &data.agent;
     row.heading.set_label(&data.heading);
-    row.heading.remove_css_class("dim-label");
+    row.heading.remove_css_class(DIM_CLASS);
+    set_class(&row.heading, BOLD_CLASS, agent.state.needs_attention());
     row.row.set_activatable(true);
     row.name.set_visible(true);
     row.name.set_label(&agent.subtitle());
-    set_icon(&row.state, pane_status::state_icon(agent.state));
+    row.state.label.set_visible(true);
+    row.state.set(Some(agent.state));
     let tooltip = match agent.state_text() {
         Some(state) => format!("{}\n{}\n{state}", data.place, agent.name),
         None => format!("{}\n{}", data.place, agent.name),
@@ -766,25 +841,27 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow) {
     set_label(&row.row, &row.label, data.accessible_label());
 }
 
-/// A heading row in the widgets of an agent row: the title in the dim colour, with no icon
-/// and no second line.
+/// A heading row in the widgets of an agent row: the title in the dim colour at the start of
+/// the row, with no symbol and no second line. The row of the space has the state already.
 fn fill_heading_row(row: &AgentRow, data: &AgentsHeading) {
     row.heading.set_label(&data.title);
-    row.heading.add_css_class("dim-label");
+    row.heading.add_css_class(DIM_CLASS);
+    row.heading.remove_css_class(BOLD_CLASS);
     // The heading of the pinned panes has no space to show.
     row.row.set_activatable(data.space.is_some());
     row.name.set_visible(false);
-    set_icon(&row.state, None);
+    row.state.label.set_visible(false);
+    row.state.set(None);
     row.row.set_tooltip_text(None);
     set_label(&row.row, &row.label, data.title.clone());
 }
 
-/// Gives `image` the icon `icon`, only when it changed: GTK draws the window again at each
-/// `set_icon_name`, also with the same name, and the rows are filled again at each title
-/// change.
-fn set_icon(image: &gtk::Image, icon: Option<&str>) {
-    if image.icon_name().as_deref() != icon {
-        image.set_icon_name(icon);
+/// Adds the CSS class `class` to `label` or removes it.
+fn set_class(label: &gtk::Label, class: &str, on: bool) {
+    if on {
+        label.add_css_class(class);
+    } else {
+        label.remove_css_class(class);
     }
 }
 

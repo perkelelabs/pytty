@@ -1,5 +1,5 @@
 # The agents list in the sidebar: the agent panes of two spaces and two windows, with the
-# state icon of each row and a heading row for each space; the icon of a space whose pane
+# state of each row and a heading row for each space; the state of a space whose pane
 # reports `idle`; a click on a heading row, which shows its space; a click on a row, which
 # goes to its pane in a space that does not show and in another window; the accessible
 # label of a row; Order of agents and Agents of in the settings window; Sort Agents by
@@ -18,15 +18,15 @@ expect pane-claude
 # override stays on, and the sidebar shows anyway with two spaces.
 agents one-space hidden
 do toggle_sidebar
-agents shown-by-override # alpha|1 alpha / claude
+agents shown-by-override # alpha|1 alpha / claude (unknown)
 # Space 2 (beta): a program reports `idle` (OSC 7501) with the name pi.
 do new_space
 type PS1='$ '; cd ~/beta; clear\n
 type printf '\\e]7501;state=idle:app=pi\\e\\\\'; echo pane-pi; sleep 600\n
 expect pane-pi
 do select_space:1
-# The row of a space has the icon of the most urgent state of its panes, also of `idle`.
-sidebar idle-space [1 alpha]|2 beta (weather-clear-night-symbolic)
+# The row of a space has the symbol of the most urgent state of its panes, also of `idle`.
+sidebar idle-space [1 alpha]|2 beta (idle)
 # Window 2: a program reports that it waits for the user, with the name codex.
 exec printf '%s\n' 'printf "\033]7501;state=blocked:app=codex\033\\\\"' 'echo pane-codex' 'exec sleep 601' > /tmp/codex.sh
 exec /target/debug/kukka-linux new-window -- sh /tmp/codex.sh
@@ -38,19 +38,19 @@ exec /target/debug/kukka-linux list
 # of the windows, spaces and tabs, with a heading row for each space. The heading row names
 # the space and the window, so the agent row does not. The accessible label has the whole
 # place.
-agents all-windows # Window 1 · alpha|1 alpha / claude|# Window 1 · beta|1 beta / pi (weather-clear-night-symbolic)|# Window 2 · Space 1|1 sh / codex (dialog-question-symbolic)
+agents all-windows # Window 1 · alpha|1 alpha / claude (unknown)|# Window 1 · beta|1 beta / pi (idle)|# Window 2 · Space 1|1 sh / codex (blocked, bold)
 agent-label a11y 6 codex, Needs you, Window 2 · 1 sh
 agent-label heading-a11y 3 Window 1 · beta
 shot all-windows
 # A click on the heading row of beta shows that space.
 agent-click 3
-sidebar click-heading 1 alpha|[2 beta (weather-clear-night-symbolic)]
+sidebar click-heading 1 alpha|[2 beta (idle)]
 check-text click-heading-pane pane-pi
 do select_space:1
-sidebar back-to-alpha [1 alpha]|2 beta (weather-clear-night-symbolic)
+sidebar back-to-alpha [1 alpha]|2 beta (idle)
 # A click on the row of pi shows its space and gives the focus to its pane.
 agent-click 4
-sidebar click-space 1 alpha|[2 beta (weather-clear-night-symbolic)]
+sidebar click-space 1 alpha|[2 beta (idle)]
 check-text click-pane pane-pi
 # A click on the row of codex brings window 2 to the front.
 agent-click 6
@@ -61,39 +61,39 @@ do preferences
 exec sleep 1
 prefs other
 prefs-choose Order of agents=Priority
-agents priority Window 2 · 1 sh / codex (dialog-question-symbolic)|Window 1 · beta · 1 beta / pi (weather-clear-night-symbolic)|Window 1 · alpha · 1 alpha / claude
+agents priority Window 2 · 1 sh / codex (blocked, bold)|Window 1 · beta · 1 beta / pi (idle)|Window 1 · alpha · 1 alpha / claude (unknown)
 # This window: all rows are of this window, so no heading names a window.
 prefs-choose Agents of=This window
-agents this-window beta · 1 beta / pi (weather-clear-night-symbolic)|alpha · 1 alpha / claude
+agents this-window beta · 1 beta / pi (idle)|alpha · 1 alpha / claude (unknown)
 exec grep -A3 '^\[sidebar\]' ~/.config/kukka/config.toml
 prefs-focus Agents of
 shot this-window
 prefs-close
 # The agent program ends: its pane leaves the list.
 exec pkill -x claude
-agents claude-ended beta · 1 beta / pi (weather-clear-night-symbolic)
+agents claude-ended beta · 1 beta / pi (idle)
 # The shell of that pane sends an OSC 21337 status: the pane is an agent pane again, with
-# the name of its program, the label after the name, and no state icon (state unknown).
+# the name of its program, the label after the name, and the symbol of the state unknown.
 # Order of agents is still Priority: idle comes before unknown.
 do select_space:1
 type printf '\\e]21337;status=Waiting\\a'\n
-agents status-label beta · 1 beta / pi (weather-clear-night-symbolic)|alpha · 1 alpha / bash · Waiting
+agents status-label beta · 1 beta / pi (idle)|alpha · 1 alpha / bash · Waiting (unknown)
 agent-label status-label-a11y 2 bash, Waiting, alpha · 1 alpha
 shot status-label
 # Agents of = all windows and Order of agents = Grouped again (the config file).
 exec sed -i '/^agents_scope/d; /^agents_sort/d' ~/.config/kukka/config.toml
 do reload_config
-agents all-again # Window 1 · alpha|1 alpha / bash · Waiting|# Window 1 · beta|1 beta / pi (weather-clear-night-symbolic)|# Window 2 · Space 1|1 sh / codex (dialog-question-symbolic)
+agents all-again # Window 1 · alpha|1 alpha / bash · Waiting (unknown)|# Window 1 · beta|1 beta / pi (idle)|# Window 2 · Space 1|1 sh / codex (blocked, bold)
 # Sort Agents by Priority changes the order of this window only, and back.
 do toggle_agents_sort
-agents sorted-in-window Window 2 · 1 sh / codex (dialog-question-symbolic)|Window 1 · beta · 1 beta / pi (weather-clear-night-symbolic)|Window 1 · alpha · 1 alpha / bash · Waiting
+agents sorted-in-window Window 2 · 1 sh / codex (blocked, bold)|Window 1 · beta · 1 beta / pi (idle)|Window 1 · alpha · 1 alpha / bash · Waiting (unknown)
 do toggle_agents_sort
-agents grouped-again # Window 1 · alpha|1 alpha / bash · Waiting|# Window 1 · beta|1 beta / pi (weather-clear-night-symbolic)|# Window 2 · Space 1|1 sh / codex (dialog-question-symbolic)
+agents grouped-again # Window 1 · alpha|1 alpha / bash · Waiting (unknown)|# Window 1 · beta|1 beta / pi (idle)|# Window 2 · Space 1|1 sh / codex (blocked, bold)
 # The program of window 2 ends: its window closes, and its row goes. One window is left, so
 # no heading names a window.
 exec pkill -f 'sleep 601'
 expect-windows 1
-agents window-closed # alpha|1 alpha / bash · Waiting|# beta|1 beta / pi (weather-clear-night-symbolic)
+agents window-closed # alpha|1 alpha / bash · Waiting (unknown)|# beta|1 beta / pi (idle)
 # A pane of the hotkey window is in the list. The hotkey window does not count as a second
 # window, so no heading names a window. A click on its row while the hotkey window is hidden
 # shows it.
@@ -105,7 +105,7 @@ expect-quick quick-shown shown
 exec sleep 0.5; xdotool type 'echo pane-quick; ~/bin/claude 600'; xdotool key Return; sleep 1
 exec xdotool key ctrl+grave; sleep 1
 expect-quick quick-hidden hidden
-agents with-hotkey # alpha|1 alpha / bash · Waiting|# beta|1 beta / pi (weather-clear-night-symbolic)|# Hotkey Window|1 ~ / claude
+agents with-hotkey # alpha|1 alpha / bash · Waiting (unknown)|# beta|1 beta / pi (idle)|# Hotkey Window|1 ~ / claude (unknown)
 shot with-hotkey
 agent-click 6
 expect-quick click-shows-hotkey shown

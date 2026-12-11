@@ -1818,6 +1818,7 @@ dependencies = [
  "libadwaita",
  "libc",
  "log",
+ "pango",
 ]
 
 [[package]]

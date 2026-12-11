@@ -51,7 +51,7 @@ tab-indicators hidden-progress-end -|-
 # A paused progress (OSC 9;4;4) shows in the tab as in the row of its space.
 type printf '\\e]9;4;4;50\\a'\n
 tab-indicators paused content-loading-symbolic|-
-sidebar paused-row [1 alpha (content-loading-symbolic)]|2 logs
+sidebar paused-row [1 alpha (working)]|2 logs
 type printf '\\e]9;4;0\\a'\n
 tab-indicators paused-end -|-
 do next_tab
@@ -74,7 +74,7 @@ toplevel download-place Save Download from Tab 1 of logs
 do select_space:2
 type sleep 1; printf '\\e]9;4;3\\a'; sleep 30\n
 do select_space:1
-sidebar status [1 alpha]|2 logs (content-loading-symbolic)
+sidebar status [1 alpha]|2 logs (working)
 shot status
 # The space changes while the tab overview is open (Ctrl+2, then a script): the overview
 # closes, and then it shows the tabs of the new space. libadwaita aborts when the view of
@@ -83,7 +83,7 @@ gaction win.tab-overview
 overview opened open
 exec sleep 1
 exec xdotool key ctrl+2
-sidebar overview-ctrl-2 1 alpha|[2 logs (content-loading-symbolic)]
+sidebar overview-ctrl-2 1 alpha|[2 logs (working)]
 overview closed-by-ctrl-2 closed
 gaction win.tab-overview
 overview reopened open
@@ -102,7 +102,7 @@ gaction win.tab-overview
 do select_space:2
 overview closed-while-closing closed
 do select_space:1
-sidebar overview-end [1 alpha]|2 logs (content-loading-symbolic)
+sidebar overview-end [1 alpha]|2 logs (working)
 # The space on screen closes while the overview is open: its view goes away.
 gaction win.tab-overview
 overview opened-for-close-space open
@@ -110,7 +110,7 @@ exec sleep 1
 do close_space
 overview closed-by-close-space closed
 do undo_close
-sidebar overview-undo [1 alpha]|2 logs (content-loading-symbolic)
+sidebar overview-undo [1 alpha]|2 logs (working)
 gaction win.tab-overview
 overview opened-after-undo open
 shot overview
@@ -122,7 +122,7 @@ sidebar toggled-off hidden
 windows
 shot toggled-off
 exec xdotool key ctrl+shift+b
-sidebar toggled-on [1 alpha]|2 logs (content-loading-symbolic)
+sidebar toggled-on [1 alpha]|2 logs (working)
 # The time of a change of the space on screen, with two panes in each space, and of a
 # change of the tab in a space with two tabs of two panes.
 do split:right
@@ -152,7 +152,7 @@ dialog-response close
 sidebar closed [1 alpha]
 # Undo Close brings the space back with its name.
 do undo_close
-sidebar undo 1 alpha|[2 logs (content-loading-symbolic)]
+sidebar undo 1 alpha|[2 logs (working)]
 do close_space
 expect-dialog close-asks-again = Closing this space will end it
 dialog-response close

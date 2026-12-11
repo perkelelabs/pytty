@@ -1,24 +1,8 @@
 //! The mark of the most urgent status of some panes, for the indicator of a tab. The status
 //! comes from OSC 7501 and OSC 21337 records and OSC 9;4 progress (`kukka_core::PaneStatus`).
-//! The rows of the sidebar take their state from the core (`AgentPaneState`) and show it
-//! with the same icons ([`state_icon`]).
+//! The rows of the sidebar show the state of the core with its symbol (`ui/sidebar.rs`).
 
-use kukka_core::{
-    AgentPaneState, PaneId, PaneStatus, ProgramRecord, ProgramState, Progress, Workspace,
-};
-
-/// The icon of a state of the core: the icon of the tab indicator for the same status, and
-/// for `Idle` an icon that the tab indicator does not have. `Unknown` has no icon.
-pub fn state_icon(state: AgentPaneState) -> Option<&'static str> {
-    match state {
-        AgentPaneState::Blocked => Some(BLOCKED),
-        AgentPaneState::Error => Some(ERROR),
-        AgentPaneState::Done => Some(DONE),
-        AgentPaneState::Working => Some(WORKING),
-        AgentPaneState::Idle => Some("weather-clear-night-symbolic"),
-        AgentPaneState::Unknown => None,
-    }
-}
+use kukka_core::{PaneId, PaneStatus, ProgramRecord, ProgramState, Progress, Workspace};
 
 const BLOCKED: &str = "dialog-question-symbolic";
 const ERROR: &str = "dialog-error-symbolic";

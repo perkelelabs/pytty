@@ -96,11 +96,12 @@
 //! | `notice-buttons <what> <labels>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the shown buttons of the notice and the reminder of this window have the labels `labels`, separated by `\|` (`none`: no button) |
 //! | `notice-decline` | Turn on the check box "Do not show again for this version" of the notice of this window |
 //! | `notice-click <label>` | Click the button labelled `label` of the notice (`Dismiss Reminder`: "Dismiss" of the reminder). For "Relaunch to Update" it saves `<stem>.before-relaunch.png` first |
-//! | `sidebar <what> hidden` / `sidebar <what> <rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar of this window is hidden, or shows the rows `rows` (`<number> <name>`, then ` (<status icon>)` when a space has a status), separated by `\|`, with the row of the space on screen in brackets (`[1 kukka]\|2 logs`) |
+//! | `sidebar <what> hidden` / `sidebar <what> <rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar of this window is hidden, or shows the rows `rows` (`<number> <name>`, then ` (<state id>)` when a space has a state symbol: `(blocked)`, `(idle)`), separated by `\|`, with the row of the space on screen in brackets (`[1 kukka]\|2 logs`) |
 //! | `sidebar-width <what> <px> [<core>]` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the lists of the sidebar of this window show `px` logical pixels wide and the core has the width `core` (default: `px`) for the window (`Workspace::sidebar_width`) |
 //! | `sidebar-drag <dx>` | Drag the grip at the edge of the sidebar of this window by `dx` pixels with the X pointer (xdotool, X11 only), in four moves |
+//! | `sidebar-look <what> <family> <#rrggbb>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when Pango draws the text of the sidebar of this window in the font family `family` (the font that it finds, not the font that the CSS asks for) and the sidebar has the background colour `#rrggbb` below its lists |
 //! | `sidebar-grip <what>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the grip at the edge of the sidebar shows, has the `col-resize` pointer and takes no keyboard focus |
-//! | `agents <what> hidden\|none\|<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the agents list of the sidebar of this window is hidden, has no rows (`none`), or shows the rows `rows` (`<first line> / <second line>`, then ` (<state icon>)` when the row has one; a heading row as `# <title>`), separated by `\|` |
+//! | `agents <what> hidden\|none\|<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the agents list of the sidebar of this window is hidden, has no rows (`none`), or shows the rows `rows` (`<first line> / <second line>`, then ` (<state id>)`, or ` (<state id>, bold)` when the first line is bold; a heading row as `# <title>`), separated by `\|` |
 //! | `navigation <what> none\|space <n>: <text>\|agent <n>: <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar draws no selection of navigation mode (`none`), or draws it on row `n` (from 1) of the spaces list or of the agents list, and `text` is the last text that the screen reader got for the selection |
 //! | `agent-label <what> <n> <label>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when row `n` (from 1) of the agents list of this window has the accessible label `label` |
 //! | `view-mark` / `view-same <what>` | Remember the pane view of the focused pane of this window; then print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when that pane still has the same `TerminalWidget` (a pane that got a new view fails) |
@@ -633,6 +634,20 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     && cursor.as_deref() == Some("col-resize")
                     && !grip.is_focusable();
                 check(screenshot, arg, ok, &detail);
+            }
+            // `sidebar-look <name> <family> <#rrggbb>`: the text of the sidebar has the font
+            // family, and its background the colour.
+            "sidebar-look" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shown = || match win.sidebar().debug_look() {
+                    None => "hidden".to_owned(),
+                    Some((family, background)) => format!("{family} {background}"),
+                };
+                let start = Instant::now();
+                while shown() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == want, &shown());
             }
             "navigation" => {
                 let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
