@@ -134,9 +134,10 @@ Cmd+9 and Alt+9 select the last tab.
 
 A shortcut can also be a key sequence: two keys, one after the other, as in tmux. After
 the first key, kukka waits for the second key with no time limit, and shows the first key
-in the window (Linux: at the top right of the terminal area; Windows: before the title of
-the selected tab). macOS does not show the first key yet, and on macOS an input method can
-take the second key. Escape, or a key with no key sequence, ends the wait and does nothing:
+in the window (Linux and macOS: at the top right of the terminal area; Windows: before the
+title of the selected tab). On Linux and macOS the second key does not go to an input
+method, so a key sequence works also while a Japanese, Chinese or Korean input source is
+on. Escape, or a key with no key sequence, ends the wait and does nothing:
 Escape cannot be the second key of a sequence. A mouse click, a paste or a change of the
 focus also ends the wait. A key sequence of an action with no other shortcut shows in the
 command palette, and on Linux also in the menus.
@@ -148,8 +149,8 @@ then C opens a tab, and Ctrl+F two times goes to the [last focused
 pane](#last-focused-pane). The program in the pane does not get Ctrl+F. In a shell, Ctrl+F
 moves the cursor forward; in fish and with zsh-autosuggestions, it accepts the suggestion;
 in less and Vim, it goes one page down; in Emacs, `C-x C-f` opens a file. To send Ctrl+F to
-the program, press Ctrl+F, then F (Send Prefix Key, also in the command palette, and on
-Linux in the Edit menu).
+the program, press Ctrl+F, then F (Send Prefix Key, also in the command palette and in the
+Edit menu).
 
 To turn the prefix off, so that Ctrl+F goes to the program again: on Linux, open
 Preferences > Keyboard Shortcuts > Key Sequences, click Prefix key and press Backspace; on

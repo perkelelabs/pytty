@@ -92,6 +92,7 @@ enum MainMenu {
                 action("broadcast_off", title: "Off"),
             ])),
             .separator(),
+            action("send_prefix"),
             action("clear_scrollback"),
         ]))
 

@@ -61,6 +61,15 @@ extension TerminalView {
         // The note of Insert Path closes; Escape, Return and Space in its pane only close it.
         if AppDelegate.shared.windows.insertPath?.keyInPane(pane, event) == true, !hasMarkedText() { return }
         let action = event.isARepeat ? KUKKA_KEY_ACTION_REPEAT : KUKKA_KEY_ACTION_PRESS
+        // Shortcuts and key sequences first, so a bound key never reaches the input method
+        // (the second key of a sequence, a held one, the keys of navigation mode). It keeps
+        // its text: the core gives it to the program where its shortcut cannot run (a space
+        // shortcut in the hotkey window).
+        var bound = coreEvent(event, action: action)
+        if kukka_app_key_is_bound(core.handle, &bound) {
+            sendKey(event, action: action, text: event.characters)
+            return
+        }
         let markedBefore = hasMarkedText()
         let layoutBefore = markedBefore ? nil : KeyboardLayout.id
 

@@ -285,6 +285,9 @@ final class TerminalWindows: CoreDelegate {
                 CloseGuard.ask(core, request: event.count, in: window) { attention.smokeLog.append($0) }
             default: onShowUi?(ui)
             }
+        case KUKKA_EVENT_KIND_PREFIX_PENDING:
+            showWaitingSequence(event.code != 0 ? Core.owned(kukka_app_pending_sequence_label(core.handle)) : nil,
+                                in: event.window)
         case KUKKA_EVENT_KIND_APP_NOTIFICATION:
             attention.notifyFromScript(title: event.title, body: event.text ?? "")
         case KUKKA_EVENT_KIND_ACTIVATE_WINDOW:
@@ -301,6 +304,26 @@ final class TerminalWindows: CoreDelegate {
             // Cwd, notifications, exits (the core closes exited panes itself), search updates.
             break
         }
+    }
+
+    /// A key sequence waits for its second key in core window `window` (`label`: its first
+    /// key), or no more (nil). One sequence waits at a time, so its end hides the label in
+    /// each window: the pane and the tab of the wait can be gone by then.
+    private func showWaitingSequence(_ label: String?, in window: UInt64) {
+        guard let label else {
+            tabs.values.forEach { $0.showWaitingSequence(nil) }
+            groups.values.forEach { $0.panelController?.showWaitingSequence(nil) }
+            return smokeLog("sequence ends")
+        }
+        guard let shown = groups[window]?.activeWindow,
+              let controller = shown.windowController as? TabWindowController else { return }
+        controller.showWaitingSequence(label)
+        // VoiceOver gets the keys as words, not the glyphs of the label (`⌃F`).
+        let announcement = "\(KeyLabel.spoken(label)): press the second key, or Escape to cancel"
+        smokeLog("sequence waits \(label) in tab \(controller.tabID): \(announcement)")
+        NSAccessibility.post(element: shown, notification: .announcementRequested, userInfo: [
+            .announcement: announcement, .priority: NSAccessibilityPriorityLevel.high.rawValue,
+        ])
     }
 
     /// The broadcast shortcut is held down: the core's chooser as a menu at the pane's

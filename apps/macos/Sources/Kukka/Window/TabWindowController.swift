@@ -15,6 +15,7 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     /// Blurs what is behind the window when the background is translucent.
     private let blur = NSVisualEffectView()
     private var banner: ConfigBanner?
+    private var sequenceIndicator: NSView?
     private var closingFromCore = false
 
     init(tabID: UInt64, window: NSWindow) {
@@ -106,6 +107,42 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
             ])
             banner = view
         }
+    }
+
+    /// The first key of a key sequence that waits for its second key (`⌃F …`), at the top
+    /// right of the terminal area: also with no tab bar, in full screen and in the hotkey
+    /// panel. Nil hides it.
+    func showWaitingSequence(_ label: String?) {
+        guard let label, let root = window?.contentView else {
+            sequenceIndicator?.removeFromSuperview()
+            sequenceIndicator = nil
+            return
+        }
+        let view = sequenceIndicator ?? {
+            let text = NSTextField(labelWithString: "")
+            text.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+            let box = NSVisualEffectView()
+            box.material = .popover
+            box.blendingMode = .withinWindow
+            box.state = .active
+            box.wantsLayer = true
+            box.layer?.cornerRadius = 6
+            box.translatesAutoresizingMaskIntoConstraints = false
+            text.translatesAutoresizingMaskIntoConstraints = false
+            box.addSubview(text)
+            root.addSubview(box)
+            NSLayoutConstraint.activate([
+                text.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10),
+                text.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
+                text.topAnchor.constraint(equalTo: box.topAnchor, constant: 4),
+                text.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -4),
+                box.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 8),
+                box.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),
+            ])
+            sequenceIndicator = box
+            return box
+        }()
+        (view.subviews.first as? NSTextField)?.stringValue = "\(label) \u{2026}"
     }
 
     /// The tab's indicator (`accessoryView` of the native tab): what a program reports
@@ -210,10 +247,11 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     }
 }
 
-/// A tab's window. Held shortcuts stop here, before the menu bar.
+/// A tab's window. Held shortcuts and the second key of a key sequence stop here, before the
+/// menu bar.
 final class TerminalWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        swallowsHeldShortcut(event) || super.performKeyEquivalent(with: event)
+        swallowsHeldShortcut(event) || sendsSequenceKey(event) || super.performKeyEquivalent(with: event)
     }
 }
 
@@ -226,5 +264,15 @@ extension NSWindow {
     /// repeat as ever.
     func swallowsHeldShortcut(_ event: NSEvent) -> Bool {
         (windowController as? TabWindowController)?.group?.focusedView?.isHeldShortcut(event) ?? false
+    }
+
+    /// For `performKeyEquivalent` too: while a key sequence waits, the terminal with the
+    /// keyboard gives the key to the core, so a menu key equivalent (cmd+t) does not take the
+    /// second key (ADR 0029: a key with no sequence ends the wait and does nothing).
+    func sendsSequenceKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, let view = firstResponder as? TerminalView,
+              kukka_app_prefix_pending(view.core.handle) else { return false }
+        view.keyDown(with: event)
+        return true
     }
 }

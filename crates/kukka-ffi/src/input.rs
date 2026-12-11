@@ -155,6 +155,30 @@ pub unsafe extern "C" fn kukka_app_end_key_sequence(app: *mut KukkaApp) {
     app.ws.end_key_sequence();
 }
 
+/// Whether the key of `keycode` (`NSEvent.keyCode`) is the key that the core holds until its
+/// release: the second key of a key sequence, or the key that ended navigation mode. Its
+/// repeats go to no program. A text field that the action of the key opened (the palette,
+/// Find) swallows them, and calls `kukka_app_held_key_released` at the release.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_held_key(app: *mut KukkaApp, keycode: u16) -> bool {
+    let app = unsafe { self::app(app) };
+    app.ws.held_key() == Some(KeyCode::from_macos(keycode))
+}
+
+/// The release of the key of `keycode` came to a view that is not a terminal (a text field):
+/// the hold of `kukka_app_held_key` ends.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_held_key_released(app: *mut KukkaApp, keycode: u16) {
+    let app = unsafe { self::app(app) };
+    app.ws.held_key_released(KeyCode::from_macos(keycode));
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KukkaMouseAction {

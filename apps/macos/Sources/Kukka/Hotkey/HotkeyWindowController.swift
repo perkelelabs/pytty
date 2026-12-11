@@ -184,6 +184,6 @@ private final class HotkeyPanel: NSPanel {
     override var canBecomeMain: Bool { true }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        swallowsHeldShortcut(event) || super.performKeyEquivalent(with: event)
+        swallowsHeldShortcut(event) || sendsSequenceKey(event) || super.performKeyEquivalent(with: event)
     }
 }

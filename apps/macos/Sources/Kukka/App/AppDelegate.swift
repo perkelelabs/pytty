@@ -73,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         LaunchTrace.mark("did_finish_launching")
         NSApp.registerServicesMenuSendTypes([.string], returnTypes: [.string])
         _ = SecureInput.shared
+        keepHeldKeyFromFields()
         followAppearance()
         registerHotKey()
         // The windows of the sessions started in init.
@@ -83,6 +84,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #if DEBUG || KUKKA_AUTOMATION
         DebugAutomation.runIfRequested()
         #endif
+    }
+
+    /// The action of a key sequence can open a text field (the palette, Find, Settings) while
+    /// its second key is still down. The core holds that key until its release, and its
+    /// repeats must not type in the field: they stop here, and the release (or a new press,
+    /// when the release went elsewhere) ends the hold. A terminal gives its keys to the core,
+    /// which does the same there.
+    private func keepHeldKeyFromFields() {
+        NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [core] event in
+            // Local monitors run on the main thread; the event never leaves it.
+            nonisolated(unsafe) let event = event
+            let swallowed = MainActor.assumeIsolated { () -> Bool in
+                guard !(event.window?.firstResponder is TerminalView),
+                      kukka_app_held_key(core.handle, event.keyCode) else { return false }
+                guard event.type == .keyDown, event.isARepeat else {
+                    kukka_app_held_key_released(core.handle, event.keyCode)
+                    return false
+                }
+                return true
+            }
+            return swallowed ? nil : event
+        }
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {

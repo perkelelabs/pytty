@@ -2651,6 +2651,26 @@ char *kukka_app_pending_sequence_label(KukkaApp *app);
 void kukka_app_end_key_sequence(KukkaApp *app);
 
 /**
+ * Whether the key of `keycode` (`NSEvent.keyCode`) is the key that the core holds until its
+ * release: the second key of a key sequence, or the key that ended navigation mode. Its
+ * repeats go to no program. A text field that the action of the key opened (the palette,
+ * Find) swallows them, and calls `kukka_app_held_key_released` at the release.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_held_key(KukkaApp *app, uint16_t keycode);
+
+/**
+ * The release of the key of `keycode` came to a view that is not a terminal (a text field):
+ * the hold of `kukka_app_held_key` ends.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_held_key_released(KukkaApp *app, uint16_t keycode);
+
+/**
  * Mouse input for `pane`: reporting, selection, wheel scrolling. A press focuses the pane.
  *
  * # Safety

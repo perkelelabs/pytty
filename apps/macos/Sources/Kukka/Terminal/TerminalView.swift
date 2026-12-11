@@ -268,6 +268,14 @@ final class TerminalView: NSView {
         return ok
     }
 
+    /// The keyboard goes to another view of the window (a click in the find field): a key
+    /// sequence that waits ends, as it ends at a click in a pane.
+    override func resignFirstResponder() -> Bool {
+        let ok = super.resignFirstResponder()
+        if ok { kukka_app_end_key_sequence(core.handle) }
+        return ok
+    }
+
     private func returnFocus() {
         guard let window, window.firstResponder === self,
               let focused = core.focusedPane(core.window(of: pane)), focused != pane,

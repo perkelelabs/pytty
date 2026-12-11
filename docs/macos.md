@@ -192,12 +192,30 @@ config. The Swift side mirrors it and does platform work only:
   arrives in keyDown, where the core may still bind it (second chords such as cmd+=, next
   to the menu's ⌘+).
   Same approach as Ghostty's `SurfaceView_AppKit.swift`.
-- **Key sequences.** The default prefix `ctrl+f` (ADR 0033) and the key sequences reach the
-  core through `kukka_app_key` as other keys do (AppKit's `moveForward:` for Ctrl+F is
-  dropped in `doCommand(by:)`). The app does not handle `KUKKA_EVENT_KIND_PREFIX_PENDING`
-  yet, so it shows no indicator while a sequence waits, and an input method that composes
-  takes the second key before the core gets it (ADR 0029 asks for both). The menu has no
-  Send Prefix Key item; Ctrl+F, then F and the command palette send Ctrl+F.
+- **Key sequences** (ADR 0029, ADR 0033: the default prefix `ctrl+f`). `keyDown` asks
+  `kukka_app_key_is_bound` before `interpretKeyEvents`: a shortcut, the first key of a
+  sequence, each key while a sequence waits, the repeats of a held second key and each key
+  of navigation mode go to `kukka_app_key` at once, with `event.characters` as their text
+  (the core gives it to the program where the shortcut cannot run, as in the hotkey
+  window). So an input method that composes never gets the second key; its marked text
+  stays. Text that an input method commits goes as an event with no key (`keycode`
+  0xFFFF): the core ends the wait and gives the text to the program. While
+  `kukka_app_prefix_pending`, `performKeyEquivalent` of the terminal windows and the hotkey
+  panel (`sendsSequenceKey`) gives the key to the terminal with the keyboard before the
+  menu bar, so a menu key equivalent never takes the second key: Ctrl+F, then Cmd+T ends
+  the wait and opens no tab, as Ctrl+F, then Ctrl+Shift+T on Linux. A menu item ends the
+  wait in the core (`kukka_app_perform`), and so does a terminal that gives up the keyboard
+  (`resignFirstResponder`: a click in the find field). At
+  `KUKKA_EVENT_KIND_PREFIX_PENDING` the active tab window of `event.window` shows the first
+  key (`⌃F …`, at the top right under the title bar or the tab bar: also with one tab, in
+  full screen and in the hotkey panel) and posts a VoiceOver announcement with the keys as
+  words ("Control F: press the second key, or Escape to cancel"; `KeyLabel.spoken`); the
+  end of the wait hides it in each window. Each release goes to `kukka_app_key` from the
+  `keyUp` of the view with the keyboard then, also when the action focused another pane or
+  window. A local key monitor of the app (`keepHeldKeyFromFields`) keeps the repeats of
+  `kukka_app_held_key` from a text field that the action opened (the palette, Find,
+  Settings), and gives the release, or a new press, to `kukka_app_held_key_released`. Send
+  Prefix Key is in the Edit menu (disabled with no prefix; Ctrl+F, then F).
 - **Default chords of spaces and agents.** macOS has the direct chords of Linux (ADR 0033):
   ⌃1 to ⌃9 Select Space, ⌥↑ and ⌥↓ Previous and Next Space, ⌃⇧S New Space, ⌃⇧B Show
   Sidebar, and ⌥⇧↑ and ⌥⇧↓ Previous and Next Agent. None of them was a macOS default
