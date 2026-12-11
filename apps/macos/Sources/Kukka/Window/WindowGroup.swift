@@ -422,10 +422,12 @@ final class WindowGroup {
     /// Sizes a new window to the configured grid and cascades it from the key window; a
     /// restored window goes back where it was. A restored full screen window is full screen
     /// again, also with no saved frame (`restore.window_frame = "default"`, a missing screen).
+    /// A saved frame narrower than the minimum with the sidebar grows to it.
     private func placeNewWindow(_ window: NSWindow, firstPane: PaneID, fontSize: Double) {
         defer { if core.windowWasFullScreen(id) { window.toggleFullScreen(nil) } }
         if let frame = core.windowFrame(id), NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
             window.setFrame(frame, display: false)
+            (window.windowController as? TabWindowController)?.growToMinimumWidth()
             FocusPolicy.show(window)
             return
         }

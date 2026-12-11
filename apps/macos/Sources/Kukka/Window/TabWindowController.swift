@@ -90,19 +90,31 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     /// Shows the sidebar slot at the left edge with the width that the core keeps (narrower
     /// in a narrow window), or hides it with nil. Each tab of the window has the slot, so
     /// that a tab change does not resize the panes; the tab on screen hosts the sidebar. A
-    /// window narrower than the minimum with the sidebar grows to it (not in full screen),
-    /// so the panes keep 240 pt.
+    /// window on screen that is narrower than the minimum with the sidebar grows to it, so
+    /// the panes keep 240 pt.
     func setSidebar(width: CGFloat?) {
         guard root.sidebarWidth != width else { return }
         root.sidebarWidth = width
         let minimum: CGFloat = width == nil ? 200 : CGFloat(SidebarWidth.minimum + SidebarWidth.separator + SidebarWidth.panes)
         guard let window else { return }
         window.contentMinSize.width = minimum
+        if window.isVisible { growToMinimumWidth() }
+    }
+
+    /// A window narrower than its minimum width (the sidebar opened, a saved frame) grows to
+    /// it, to the left where its screen ends, and the core keeps the new frame (a frame
+    /// set in code sends no move or live resize). Not in full screen.
+    func growToMinimumWidth() {
+        guard let window, !window.styleMask.contains(.fullScreen) else { return }
         let content = window.contentRect(forFrameRect: window.frame)
-        guard content.width < minimum, !window.styleMask.contains(.fullScreen) else { return }
+        guard content.width < window.contentMinSize.width else { return }
         var frame = window.frame
-        frame.size.width += minimum - content.width
-        window.setFrame(frame, display: true)
+        frame.size.width += window.contentMinSize.width - content.width
+        if let visible = (window.screen ?? NSScreen.main)?.visibleFrame, frame.maxX > visible.maxX {
+            frame.origin.x = max(visible.minX, visible.maxX - frame.width)
+        }
+        window.setFrame(frame, display: window.isVisible)
+        group?.windowDidMoveOrResize(window)
     }
 
     /// This tab is the one on screen: the sidebar moves here. False when it was here already.

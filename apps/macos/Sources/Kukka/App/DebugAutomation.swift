@@ -1510,8 +1510,6 @@ enum DebugAutomation {
         }
     }
 
-    /// A left-button event at a point of the view (view points, may be outside it), through
-    /// its window as AppKit delivers it.
     /// Row `n` (from 1) of the sidebar of the focused window.
     private static func sidebarRow(_ n: String) -> SidebarListRow? {
         Int(n).flatMap { focusedGroup?.sidebar.rows[safe: $0 - 1] }
@@ -1531,6 +1529,8 @@ enum DebugAutomation {
         }
     }
 
+    /// A left-button event at a point of the view (view points, may be outside it), through
+    /// its window as AppKit delivers it.
     private static func sendMouse(_ type: NSEvent.EventType, to view: NSView, at point: NSPoint) {
         guard let window = view.window, let event = NSEvent.mouseEvent(
             with: type, location: view.convert(point, to: nil), modifierFlags: [],

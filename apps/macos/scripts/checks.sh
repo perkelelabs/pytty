@@ -2202,7 +2202,7 @@ STEPS
 # one space: a space change gives the tab windows of the space that hid to the tabs of the
 # new one and keeps the window on screen; the sidebar shows with two spaces, takes its
 # width from the panes, leaves them 240 pt in a narrow window (and widens a window that is
-# too narrow) and has a menu, a drag, a click (as mouse events to the window) and the
+# too narrow, also a restored one) and has a menu, a drag, a click (as mouse events to the window) and the
 # selection of navigation mode on its rows; Rename Space is a sheet.
 check main spaces
 check_spaces() {
@@ -2254,7 +2254,7 @@ wait:0.6
 layout:$tmp/sp.txt
 core:toggle_sidebar
 wait:0.4
-setframe:100,100,300,400
+setframe:1200,100,300,400
 wait:0.6
 core:toggle_sidebar
 wait:0.6
@@ -2291,6 +2291,22 @@ STEPS
   grep -q '^TerminalWindow frame ([0-9.]*, [0-9.]*, 381.0, ' "$tmp/sp-narrow.txt" \
     && state 9 | grep -q ' sidebar true/300 width 140 ' && state 9 | grep -q '^  pane1 frame 141,0 240x' \
     || fail "a window too narrow for the sidebar did not grow: $(state 9) $(cat "$tmp/sp-narrow.txt")"
+  # It grew to the left where the screen ends, and the core keeps the frame.
+  sed -n 's/^TerminalWindow frame (\([0-9.]*\), [0-9.]*, \([0-9.]*\), .* visible (\([0-9.]*\), [0-9.]*, \([0-9.]*\), .*/\1 \2 \3 \4/p' \
+    "$tmp/sp-narrow.txt" | awk '{ exit !($1 + $2 <= $3 + $4) }' || fail "the window grew off its screen: $(cat "$tmp/sp-narrow.txt")"
+  local session=$tmp/spaces-state/kukka/session.toml
+  grep -Eq '(^|[ {,])width = 381(\.0)?([ },]|$)' "$session" || fail "the core did not get the grown frame: $(grep -n 'width' "$session")"
+  # A saved frame narrower than that (a session of an older version) grows at the restore.
+  sed -E -i '' 's/(^|[ {,])width = 381(\.0)?/\1width = 300.0/' "$session"
+  KUKKA_STATE_DIR=$tmp/spaces-state "$here/smoke.sh" - <<STEPS
+wait:2
+windowinfo:$tmp/sp-restored.txt
+layout:$tmp/sp-restored-layout.txt
+quit
+STEPS
+  grep -q '^TerminalWindow frame ([0-9.]*, [0-9.]*, 381.0, ' "$tmp/sp-restored.txt" \
+    && grep -q '^  pane[0-9]* frame 141,0 240x' "$tmp/sp-restored-layout.txt" \
+    || fail "a restored window too narrow for the sidebar did not grow: $(cat "$tmp/sp-restored.txt" "$tmp/sp-restored-layout.txt")"
   echo "checks: spaces ok"
 }
 
@@ -2426,6 +2442,9 @@ wait:0.2
 type:yes
 enter
 wait:0.5
+stats:$tmp/sh-stats0.txt
+wait:1
+stats:$tmp/sh-stats-shown.txt
 core:select_space:2
 wait:0.5
 stats:$tmp/sh-stats0.txt
@@ -2445,7 +2464,7 @@ type:printf '\\033]9;4;1;50\\007'; sleep 2; exit
 enter
 wait:0.5
 core:select_space:2
-wait:3
+until:log:dock progress 0
 layout:$tmp/sh.txt
 core:select_space:1
 wait:0.5
@@ -2453,7 +2472,7 @@ layout:$tmp/sh.txt
 type:sleep 2; printf '\\033]52;c;?\\007\\033]1337;File=name=dGVzdC50eHQ=;size=2;inline=0:aGk=\\007\\033]9;hidden-note\\007'; sleep 100
 enter
 core:select_space:2
-wait:4
+until:log:hidden-note
 sidebarpick:1:Close Space
 wait:1
 layout:$tmp/sh.txt
@@ -2470,8 +2489,9 @@ STEPS
       $(sed -n "s/^after .* $field \([0-9]*\).*/\1/p" "$tmp/sh-mem.txt") ]] \
       || fail "20 space changes changed the $field: $(cat "$tmp/sh-mem.txt")"
   done
+  head -1 "$tmp/sh-stats-shown.txt" | grep -q '^ticks [1-9]' || fail "yes on screen did not render: $(cat "$tmp/sh-stats-shown.txt")"
   head -1 "$tmp/sh-stats.txt" | grep -qx 'ticks 0' || fail "a pane of a space that does not show rendered: $(cat "$tmp/sh-stats.txt")"
-  awk '$1 == "pane" && $4 != $6 { bad = 1 } END { exit bad }' "$tmp/sh-frames.txt" \
+  awk '$1 == "pane" { n++; if ($4 != $6) bad = 1 } END { exit bad || !n }' "$tmp/sh-frames.txt" \
     || fail "a pane back on screen presents frames of another size: $(cat "$tmp/sh-frames.txt")"
   grep -qx 'dock progress 1' "$tmp/sh-log.txt" && grep -qx 'dock progress 0' "$tmp/sh-log.txt" \
     || fail "the Dock progress of a pane that ended in a hidden space stayed: $(cat "$tmp/sh-log.txt")"
