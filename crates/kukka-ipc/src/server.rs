@@ -400,6 +400,10 @@ fn execute(
             msg,
         } => {
             let session = ws.session(target(ws, Some(pane))?).ok_or("no such pane")?;
+            // No prompt and no program exit comes any more to end the record.
+            if session.exit_status().is_some() {
+                return Err(format!("pane {pane} has no running program"));
+            }
             let state = match state {
                 ReportState::Idle => ProgramState::Idle,
                 ReportState::Working => ProgramState::Working,

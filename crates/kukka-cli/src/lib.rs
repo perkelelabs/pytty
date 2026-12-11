@@ -207,8 +207,9 @@ enum Cmd {
         /// One line: what the program does, waits for or finished
         #[arg(long)]
         msg: Option<String>,
-        /// Pane id from `kukka list` [default: the pane this runs in; never the focused pane]
-        #[arg(long, env = PANE_ENV)]
+        /// Pane id from `kukka list` [default: KUKKA_PANE, the pane this runs in, but not in
+        /// tmux; never the focused pane]
+        #[arg(long)]
         pane: Option<u64>,
     },
     /// Print the running kukka's version and protocol
@@ -305,7 +306,12 @@ impl Cli {
         } = &self.command
             && *state != State::Blocked
         {
-            return Err(Self::command().error(
+            let mut command = Self::command();
+            command.build();
+            let report = command
+                .find_subcommand_mut("report")
+                .expect("report is a subcommand");
+            return Err(report.error(
                 clap::error::ErrorKind::ArgumentConflict,
                 "--kind needs --state blocked",
             ));
@@ -542,9 +548,7 @@ fn execute(cmd: Cmd) -> Result<(), ClientError> {
             msg,
             pane,
         } => Command::Report {
-            pane: pane.ok_or_else(|| {
-                ClientError::Failed("no pane: KUKKA_PANE is not set (use --pane)".into())
-            })?,
+            pane: report_pane(pane)?,
             state: match state {
                 State::Blocked => ReportState::Blocked,
                 State::Error => ReportState::Error,
@@ -577,6 +581,24 @@ fn execute(cmd: Cmd) -> Result<(), ClientError> {
         print_json(&value);
     }
     Ok(())
+}
+
+/// The pane of `kukka report`: `--pane`, else `KUKKA_PANE`, never the focused pane. In tmux,
+/// `KUKKA_PANE` is the pane where the tmux server started, which can be another pane.
+fn report_pane(option: Option<u64>) -> Result<u64, ClientError> {
+    let no_pane = |why: &str| ClientError::Failed(format!("no pane: {why} (use --pane)"));
+    if let Some(pane) = option {
+        return Ok(pane);
+    }
+    let Some(env) = std::env::var_os(PANE_ENV).filter(|env| !env.is_empty()) else {
+        return Err(no_pane("KUKKA_PANE is not set"));
+    };
+    if std::env::var_os("TMUX").is_some() {
+        return Err(no_pane("in tmux, KUKKA_PANE can name another pane"));
+    }
+    env.to_str()
+        .and_then(|env| env.parse().ok())
+        .ok_or_else(|| no_pane("KUKKA_PANE is not a pane id"))
 }
 
 /// Whether `request` is for an app that knows spaces. An older app ignores a `space`
@@ -1141,6 +1163,14 @@ mod tests {
         assert!(
             usage(&["--state", "done", "--kind", "auth"]),
             "kind needs blocked"
+        );
+        let args = ["kukka", "report", "--state", "done", "--kind", "auth"];
+        let error = Cli::try_parse_from(args)
+            .and_then(Cli::checked)
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("Usage: kukka report "),
+            "{error}"
         );
     }
 
