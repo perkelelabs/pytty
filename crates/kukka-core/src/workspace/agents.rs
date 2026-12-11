@@ -158,7 +158,7 @@ pub struct AgentPaneRow {
     pub tab: Option<TabId>,
     /// The first line of the row. In the `priority` order it is [`AgentPaneRow::place`]. In
     /// the `spaces` order a heading row above names the space and the window, so it is only
-    /// `<tab number> <tab title>`, or `Pinned`.
+    /// `<tab number> <tab title>`, or the title of a pinned pane.
     pub heading: String,
     /// Where the pane is: `<space> · <tab number> <tab title>`, as in herdr,
     /// with `Window <number> · ` before it when two or more normal windows (not the hotkey
@@ -196,7 +196,7 @@ pub struct AgentsHeading {
     /// `None` for the heading of the pinned panes of a window.
     pub space: Option<SpaceId>,
     /// The name of the space, or `Pinned`, with `Window <number> · ` before it when the rows
-    /// name their windows.
+    /// name their windows. The space of the hotkey window is `Hotkey Window`.
     pub title: String,
 }
 
@@ -226,8 +226,17 @@ fn heading(tab: Option<(usize, &str)>, space: Option<&str>, window: Option<usize
 }
 
 /// The title of a heading row ([`AgentsHeading::title`]): `space`, or `Pinned` for `None`,
-/// and before it `Window <number>` when `window` is the index of the window.
-fn group_title(space: Option<&str>, window: Option<usize>) -> String {
+/// and before it `Window <number>` when `window` is the index of the window. The hotkey
+/// window has one space: its title is `Hotkey Window` in place of the space and the number.
+fn group_title(space: Option<&str>, window: Option<usize>, hotkey: bool) -> String {
+    if hotkey {
+        let title = if space.is_some() {
+            ""
+        } else {
+            " \u{b7} Pinned"
+        };
+        return format!("Hotkey Window{title}");
+    }
     let window = window.map(|window| format!("Window {}", window + 1));
     let parts: Vec<&str> = [window.as_deref(), Some(space.unwrap_or("Pinned"))]
         .into_iter()
@@ -636,6 +645,7 @@ impl Workspace {
                 continue;
             }
             let number = named.then_some(number);
+            let hotkey = Some(w.id) == self.hotkey_window;
             let spaces = w.layout.spaces();
             for (at, space) in spaces.iter().enumerate() {
                 let space_name = self.name_of_space(space, at);
@@ -645,7 +655,7 @@ impl Workspace {
                     heading: AgentsHeading {
                         window: w.id,
                         space: Some(space.id()),
-                        title: group_title(Some(&space_name), number),
+                        title: group_title(Some(&space_name), number, hotkey),
                     },
                     rows: Vec::new(),
                 };
@@ -675,7 +685,7 @@ impl Workspace {
                 heading: AgentsHeading {
                     window: w.id,
                     space: None,
-                    title: group_title(None, number),
+                    title: group_title(None, number, hotkey),
                 },
                 rows: Vec::new(),
             };
@@ -687,7 +697,7 @@ impl Workspace {
                         window: w.id,
                         space: None,
                         tab: None,
-                        heading: heading(None, None, None),
+                        heading: self.pane_title(pane),
                         place: place.clone(),
                         agent,
                     }));
@@ -1243,10 +1253,16 @@ mod tests {
 
     #[test]
     fn a_heading_row_names_the_space_and_with_two_windows_the_window() {
-        assert_eq!(group_title(Some("kukka"), None), "kukka");
-        assert_eq!(group_title(None, None), "Pinned");
-        assert_eq!(group_title(Some("logs"), Some(1)), "Window 2 \u{b7} logs");
-        assert_eq!(group_title(None, Some(0)), "Window 1 \u{b7} Pinned");
+        assert_eq!(group_title(Some("kukka"), None, false), "kukka");
+        assert_eq!(group_title(None, None, false), "Pinned");
+        assert_eq!(
+            group_title(Some("logs"), Some(1), false),
+            "Window 2 \u{b7} logs"
+        );
+        assert_eq!(group_title(None, Some(0), false), "Window 1 \u{b7} Pinned");
+        // The hotkey window: no number and no space name.
+        assert_eq!(group_title(Some("~"), Some(1), true), "Hotkey Window");
+        assert_eq!(group_title(None, None, true), "Hotkey Window \u{b7} Pinned");
     }
 
     /// The rows name the spaces, and the name of a space can change with no event (the

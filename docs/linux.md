@@ -870,8 +870,10 @@ agents".
   (`<space> · <tab number> <tab title>`, with `Window N` before it when two or more normal
   windows are open). In the grouped order it is only `<tab number> <tab title>`.
 - **Heading row**: in the grouped order only, one row before the agent rows of each
-  space (and of the pinned panes): the name of the space in the dim colour, with
-  `Window N` before it when two or more normal windows are open, and no icon.
+  space (and of the pinned panes, `Pinned`): the name of the space in the dim colour, with
+  `Window N` before it when two or more normal windows are open, and no icon. The space
+  of the hotkey window is `Hotkey Window`. Under `Pinned` the first line of a row is the
+  title of the pane.
 - **Tooltip and accessible label**: the same three parts in two orders. The accessible
   label has the name first, then the state in words (the OSC 21337 label when the state
   is unknown), then the place, also under a heading row, for example "codex, Needs you,
@@ -880,7 +882,8 @@ agents".
 - **Click**: `Workspace::activate_pane`, the path of `kukka focus --pane`. The space and
   the tab of the pane show, the pane gets the focus, and its window comes to the front,
   also the hotkey window. A click on a heading row does the same with the focused pane of
-  its space (`Workspace::space_pane`), so the space shows. The rows have no selection
+  its space (`Workspace::space_pane`), so the space shows. The `Pinned` heading row is not
+  activatable. The rows have no selection
   and do not take the keyboard focus.
 - **Settings**: Preferences > Other > Sidebar has Agents of, Order of agents, Agent
   programs and Show the selection while navigating (the rows that the schema of

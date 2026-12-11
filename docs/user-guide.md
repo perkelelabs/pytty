@@ -628,9 +628,10 @@ state of the pane, the place of the pane (the space, the number and the title of
 and the window when two or more windows are open, not counting the hotkey window), and
 below it the name of the agent program. In the Grouped order, a heading row with the name
 of the space (and of the window) comes before the rows of each space, and the rows below
-it show only the number and the title of the tab. Click a row to go to its pane, also in a
-space that does not show, in another window or in the hotkey window. Click a heading row
-to show its space. Windows does not show the
+it show only the number and the title of the tab. The heading of the hotkey window is
+Hotkey Window. Under the heading Pinned, a row shows the title of its pinned pane. Click a
+row to go to its pane, also in a space that does not show, in another window or in the
+hotkey window. Click a heading row to show its space. Windows does not show the
 list yet: use Next Agent and Previous Agent.
 
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,

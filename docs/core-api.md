@@ -797,16 +797,17 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   open (so never with `agents_scope = "window"`). The hotkey window keeps its number then.
   The parts follow the place texts of the palette and the activity list. `heading` is the
   first line of the row: in the order `priority` it is `place`, and in the order `spaces`
-  only `<tab number> <tab title>` or `Pinned`, because a heading row names the space and
-  the window. `accessible_label` always has `place`. `space` and `tab` are `None` for a
+  only `<tab number> <tab title>`, or the title of a pinned pane, because a heading row
+  names the space and the window. `accessible_label` always has `place`. `space` and `tab` are `None` for a
   pinned pane.
 - `agents_list(window)` is the list as the frontends show it, so the three frontends show
   the same rows. In the order `priority` it has the rows of `agent_panes`. In the order
   `spaces` (Grouped) it has a heading row (`AgentsListRow::Heading`) before the rows of
   each space, and before the pinned panes of each window. A space with no agent pane has
   no heading row. `AgentsHeading::title` is the name of the space, or `Pinned`, with
-  `Window <number> · ` before it when the rows name their windows; `space` is `None` for
-  the pinned panes. A heading row is not an agent pane: Next Agent and navigation mode
+  `Window <number> · ` before it when the rows name their windows; the space of the hotkey
+  window is `Hotkey Window`. `space` is `None` for the pinned panes, and under that
+  heading the first line of a pinned pane is its title. A heading row is not an agent pane: Next Agent and navigation mode
   skip it, and a click on it shows its space (`activate_pane` with `space_pane`).
 - `pane_state(pane)` is the state of a pane, also of a pane that is not an agent pane;
   `None` when the pane is not open. `agent_pane` and `space_state` use it. The first match

@@ -105,7 +105,7 @@ expect-quick quick-shown shown
 exec sleep 0.5; xdotool type 'echo pane-quick; ~/bin/claude 600'; xdotool key Return; sleep 1
 exec xdotool key ctrl+grave; sleep 1
 expect-quick quick-hidden hidden
-agents with-hotkey # alpha|1 alpha / bash · Waiting|# beta|1 beta / pi (weather-clear-night-symbolic)|# ~|1 ~ / claude
+agents with-hotkey # alpha|1 alpha / bash · Waiting|# beta|1 beta / pi (weather-clear-night-symbolic)|# Hotkey Window|1 ~ / claude
 shot with-hotkey
 agent-click 6
 expect-quick click-shows-hotkey shown

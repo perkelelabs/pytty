@@ -258,6 +258,12 @@ fn a_place_names_the_window_only_when_it_tells_the_windows_apart() {
     };
     // One window and the hotkey window: no row names a window.
     assert_eq!(windows(&h, first), [None, None]);
+    // The heading of the hotkey window names the window, not its space.
+    let space = |h: &Harness, window| h.ws.spaces(window).unwrap().spaces[0].name.clone();
+    assert_eq!(
+        headings(&h, first),
+        [space(&h, first), "Hotkey Window".to_owned()]
+    );
 
     // A second window: the rows name their windows, the hotkey window with its number, as
     // the place texts of the palette do.
@@ -266,6 +272,14 @@ fn a_place_names_the_window_only_when_it_tells_the_windows_apart() {
     h.wait_until("three reports", |ws| ws.agent_panes(first).len() == 3);
     let named = |n: u32| Some(format!("Window {n}"));
     assert_eq!(windows(&h, first), [named(1), named(2), named(3)]);
+    assert_eq!(
+        headings(&h, first),
+        [
+            format!("Window 1 \u{b7} {}", space(&h, first)),
+            "Hotkey Window".to_owned(),
+            format!("Window 3 \u{b7} {}", space(&h, second)),
+        ]
+    );
 
     // Agents of = This window: the rows of one window name no window.
     h.ws.set_config("sidebar.agents_scope", "window").unwrap();
@@ -273,6 +287,16 @@ fn a_place_names_the_window_only_when_it_tells_the_windows_apart() {
     assert_eq!(windows(&h, first), [None]);
     assert_eq!(windows(&h, second), [None]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The titles of the heading rows of the agents list of `window`.
+fn headings(h: &Harness, window: WindowId) -> Vec<String> {
+    let list = h.ws.agents_list(window).into_iter();
+    list.filter_map(|row| match row {
+        AgentsListRow::Heading(heading) => Some(heading.title),
+        AgentsListRow::Agent(_) => None,
+    })
+    .collect()
 }
 
 /// Next Agent goes through the list in its order, to the pane of another window too; with
@@ -515,6 +539,15 @@ fn the_headings_name_the_window_and_the_pinned_panes() {
             format!("# Window 2 \u{b7} {space}"),
         ]
     );
+    // Under the heading `Pinned`, the first line of a pinned pane is its title.
+    let list = h.ws.agents_list(other);
+    let row = list.iter().find_map(|row| match row {
+        AgentsListRow::Agent(row) if row.pane == pinned => Some(row),
+        _ => None,
+    });
+    let row = row.expect("the row of the pinned pane");
+    assert_eq!(row.heading, h.ws.pane_title(pinned));
+    assert_eq!(row.place, "Window 1 \u{b7} Pinned");
 }
 
 /// A row of [`Workspace::agents_list`] as text: `# <title>` for a heading, else the first

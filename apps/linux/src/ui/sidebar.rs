@@ -87,7 +87,7 @@ pub struct RowData {
 struct AgentRow {
     row: gtk::ListBoxRow,
     state: gtk::Image,
-    /// `<space> · <tab number> <tab title>`.
+    /// The first line of the row (`AgentPaneRow::heading`), or the title of a heading row.
     heading: gtk::Label,
     /// The name of the agent program, and the OSC 21337 label when a program sends one.
     name: gtk::Label,
@@ -754,6 +754,7 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow) {
     let agent = &data.agent;
     row.heading.set_label(&data.heading);
     row.heading.remove_css_class("dim-label");
+    row.row.set_activatable(true);
     row.name.set_visible(true);
     row.name.set_label(&agent.subtitle());
     set_icon(&row.state, pane_status::state_icon(agent.state));
@@ -770,6 +771,8 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow) {
 fn fill_heading_row(row: &AgentRow, data: &AgentsHeading) {
     row.heading.set_label(&data.title);
     row.heading.add_css_class("dim-label");
+    // The heading of the pinned panes has no space to show.
+    row.row.set_activatable(data.space.is_some());
     row.name.set_visible(false);
     set_icon(&row.state, None);
     row.row.set_tooltip_text(None);
