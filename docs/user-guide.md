@@ -1028,9 +1028,9 @@ The actions do this:
   also has tabs in another space, its tabs in the closed space close as with Close Tab,
   and tmux ends the programs in them.
 - A space closes when its last tab closes or moves out. The last space closes its window.
-- **Show Sidebar** shows or hides the list of the spaces of the window (on Linux, also
-  the Show Spaces button). Without it, the list shows when the window has two or more
-  spaces. The choice stays with the window,
+- **Show Sidebar** shows or hides the list of the spaces of the window. On Linux, the
+  Show Spaces button does the same. Without it, the list shows when the window has two or
+  more spaces. The choice stays with the window,
   also after a restart. New Space shows a sidebar that you hid, so that you see the new
   space.
 - **Navigate Sidebar** lets you select a space or an agent pane with the keyboard (see

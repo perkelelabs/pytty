@@ -158,9 +158,11 @@ One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of 
   checked (the sidebar shows by the number of spaces or by the override). The window sets
   the state of the action at each `sync` (each `LayoutChanged`: Show Sidebar from the
   button, the chord, the menu or the palette, New Space, a space that closes) and when a
-  menu opens. The tooltip is "Show Spaces" or "Hide Spaces" (`notify::active`); it is also
-  the accessible name. Navigation mode shows the sidebar without the override, so the
-  button stays released then. The hotkey window has no spaces and no button.
+  menu opens. The tooltip is "Show Spaces" or "Hide Spaces" (`notify::active`). The
+  accessible name is always "Show Spaces"; the pressed state tells if the sidebar shows.
+  Navigation mode shows the sidebar without the override, so the button stays released
+  then, and in a window with one space the first click only presses it. The hotkey window
+  has no spaces and no button.
 - **Moving the window**: the window handle of `AdwToolbarView` moves the window from the
   title, the new tab, new space, overview, Show Spaces and menu buttons, and the drag gap of 46 px, which
   is always empty. A drag on a tab moves the tab.
@@ -969,8 +971,10 @@ agents" in the dim colour.
   palette. `Sidebar::refresh` reads `Workspace::agents_sort` at each pump, so the text
   follows each source, also a change of Order of agents (which clears the order of each
   window). The text is a child label, not the label of the button: GTK names a button by
-  its label, and the accessible name is "Order of agents". The button does not take the
-  keyboard focus, as the rows do not.
+  its label, and the accessible name is "Order of agents". The accessible description is
+  the order (`grouped`), and the tooltip is "Order of agents: grouped", because a narrow
+  sidebar can cut the text to "…". The button does not take the keyboard focus, as the
+  rows do not.
 - **Settings**: Preferences > Other > Sidebar has Agents of, Order of agents (Grouped or
   Priority), Agent programs and Show the selection while navigating (the rows that the
   schema of `[sidebar]` makes).
