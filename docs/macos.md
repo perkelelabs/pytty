@@ -548,7 +548,8 @@ config. The Swift side mirrors it and does platform work only:
   the window's size); `PANE_APPEARANCE_CHANGED` (automatic profile switching) reloads it.
   The pane's badge (`kukka set-badge`, a profile's badge, with iTerm2's `\(session.*)`
   interpolation) is in the core's frames (`Frame::badge`) and drawn by the renderer.
-  `ACTIVATE_WINDOW` (jump to a search match in another window) brings that window front.
+  `ACTIVATE_WINDOW` (jump to a search match in another window, Last Focused Pane) brings
+  that window front; for the hotkey window it slides the hidden panel in.
 - **Dim inactive panes** (`window.dim_inactive_panes`, the frontend's job by design): a
   veil layer of the pane's own background colour (`KukkaSurfaceMetrics.background`) at that
   opacity over every pane that is not its tab's focused pane (`WindowLayout.unfocusedPanes`);

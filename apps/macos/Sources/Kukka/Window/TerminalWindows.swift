@@ -291,7 +291,13 @@ final class TerminalWindows: CoreDelegate {
         case KUKKA_EVENT_KIND_APP_NOTIFICATION:
             attention.notifyFromScript(title: event.title, body: event.text ?? "")
         case KUKKA_EVENT_KIND_ACTIVATE_WINDOW:
-            guard let window = groups[event.window]?.activeWindow else { return }
+            guard let group = groups[event.window], let window = group.activeWindow else { return }
+            if case .panel = group.presentation {
+                // The hidden panel waits off the screen: only its controller slides it in.
+                smokeLog("show hotkey window")
+                onShowHotkeyWindow?()
+                return
+            }
             FocusPolicy.show(window)
             FocusPolicy.activate()
         case KUKKA_EVENT_KIND_QUIT:
