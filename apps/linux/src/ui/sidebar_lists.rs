@@ -18,9 +18,10 @@ use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{glib, graphene, gsk};
 
-/// The grab area of the grip above and below the line, in logical pixels (as the grip of a
-/// split divider).
-const GRIP: i32 = 3;
+/// The grab area of the grip below the line, in logical pixels: the top margin of the
+/// heading of the agents list. Nothing of the grip is above the line, so that it covers no
+/// space row and not the end of the scrollbar of the spaces list.
+const GRIP: i32 = 6;
 /// The height of the line between the lists.
 const SEPARATOR: i32 = 1;
 /// The number of rows that each list keeps in view.
@@ -204,7 +205,7 @@ mod imp {
             let below = y + SEPARATOR;
             bottom.allocate(width, below, height - below);
             let grip = self.grip.get().expect("built");
-            grip.allocate(width, SEPARATOR + 2 * GRIP, -1, Some(at(y - GRIP)));
+            grip.allocate(width, SEPARATOR + GRIP, -1, Some(at(y)));
         }
     }
 

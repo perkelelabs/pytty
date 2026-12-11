@@ -104,7 +104,7 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
               GtkSeparator                     the line of the divider
               GtkLabel                         the heading `agents`
               GtkScrolledWindow > GtkListBox   the agents list
-              GtkBox                           the grip: 7 px over the line, row-resize pointer
+              GtkBox                           the grip: 7 px from the line down, row-resize pointer
             GtkSeparator                       the line at the right edge
           AdwToastOverlay
             GtkOverlay (popup_layer)           the Insert Path popup over the panes, at the cursor
@@ -835,8 +835,10 @@ and no sidebar.
   last space row. Each list keeps its heading and its first two rows (or its placeholder):
   the line does not go nearer to a heading, also when the share says so, and the core
   keeps the share between 100 and 900. The minimum height of the sidebar is the two
-  headings, the two times two rows and the line. The grip is a `GtkBox`, 7 px high (3 px
-  above and below the line), with the `row-resize` pointer, on top of the lists. At each
+  headings, the two times two rows and the line. The grip is a `GtkBox`, 7 px high (the
+  line and 6 px below it, the top margin of the heading `agents`), with the `row-resize`
+  pointer, on top of the lists. Nothing of it is above the line, so it covers no space
+  row and not the end of the scrollbar of the spaces list. At each
   motion of a drag the sidebar gives the core the share of the place where the line can
   show (`Workspace::set_sidebar_split`), and shows the share that the core keeps. Each
   window has its own share, the session saves it (`sidebar_split`), and the sidebar reads
