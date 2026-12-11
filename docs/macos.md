@@ -870,7 +870,7 @@ character), `appdown:<key>` / `apprepeat:<key>` / `appup:<key>` (only the press,
 repeat or the release, each to the window that is key then: a held key),
 `inputsource:<id>` (enable and select an input source of the system, such as
 `com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese`; `inputsource:` selects the one from
-before again), `focus:<txt>` (`active true|false`,
+before again; only in a keyboard run), `focus:<txt>` (`active true|false`,
 `key <class of the key window>`, `responder pane <id> | <class>`), `key:<chord>` (a shortcut such as
 `cmd+shift+i` or `cmd+2` pressed and released: modifiers `cmd`, `shift`, `alt`, `ctrl` and
 a letter or digit; each event is dispatched as `NSApplication.sendEvent` dispatches a key

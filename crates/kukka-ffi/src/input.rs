@@ -338,6 +338,49 @@ mod tests {
         );
     }
 
+    /// The second key of a key sequence is held until its release, also when the release
+    /// comes to a text field of the frontend.
+    #[test]
+    fn the_second_key_of_a_sequence_is_held_until_its_release() {
+        use std::ffi::CString;
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n",
+        )
+        .unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let window = unsafe { crate::kukka_app_open_window(app) };
+        let pane = unsafe { crate::kukka_app_focused_pane(app, window) };
+        // kVK_ANSI_F and kVK_ANSI_H.
+        let (f, h) = (3, 4);
+        let press = |keycode, mods| KukkaKeyEvent {
+            action: KukkaKeyAction::Press,
+            keycode,
+            mods,
+            consumed_mods: 0,
+            text: std::ptr::null(),
+            unshifted: 'f'.into(),
+            composing: false,
+        };
+        // The default prefix ctrl+f, then f (Send Prefix Key).
+        assert!(unsafe { kukka_app_key(app, pane, &press(f, KUKKA_MODS_CTRL)) });
+        assert!(
+            !unsafe { kukka_app_held_key(app, f) },
+            "the wait holds no key"
+        );
+        assert!(unsafe { kukka_app_key(app, pane, &press(f, 0)) });
+        assert!(unsafe { kukka_app_held_key(app, f) });
+        assert!(!unsafe { kukka_app_held_key(app, h) });
+        unsafe { kukka_app_held_key_released(app, f) };
+        assert!(!unsafe { kukka_app_held_key(app, f) });
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn mod_bits_match_core() {
         assert_eq!(Mods::SHIFT.bits(), KUKKA_MODS_SHIFT);

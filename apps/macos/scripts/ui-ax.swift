@@ -207,7 +207,7 @@ func pages() -> String {
 
 let argv = CommandLine.arguments.dropFirst().map { $0 }
 guard let verb = argv.first else {
-    fail("usage: ui-ax dump | pages | press|toggle|items <index> | type|set|pick <index> <text> | labels <window> | click <window> <label> [2] | axpress <window> <label>")
+    fail("usage: ui-ax dump | pages | press|toggle|items <index> | type|set|pick <index> <text> | labels <window> | click <window> <label> [2] | axpress <window> <label> | keys <chord>...")
 }
 /// Events of the mouse or the keyboard of the machine: only in a VM.
 func requireVM(_ what: String) {

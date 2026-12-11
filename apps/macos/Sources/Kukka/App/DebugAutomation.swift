@@ -75,7 +75,7 @@ import ScreenCaptureKit
 ///                       or its release, each to the window that is key then (a held key)
 ///   inputsource:<id>    select that input source of the system, enabled first
 ///                       (com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese: an input method
-///                       that composes; a keyboard run in the VM); `inputsource:` selects the
+///                       that composes; only in a keyboard run); `inputsource:` selects the
 ///                       one from before the first such step again
 ///   focus:<path>        "active true|false", "key <class of the key window, none>",
 ///                       "responder pane <pane> | <class> | none" (its first responder)
@@ -1105,6 +1105,8 @@ enum DebugAutomation {
     /// Enables the input source (and the input method of a mode first, as
     /// `com.apple.inputmethod.Kotoeri.RomajiTyping` of its mode `….Japanese`) and selects it.
     private static func selectInputSource(_ id: String) {
+        // The input source belongs to the user of the machine: only in a VM.
+        guard FocusPolicy.keyboard else { return windows.smokeLog("inputsource: only in a keyboard run") }
         func sourceID(_ source: TISInputSource) -> String {
             guard let raw = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return "" }
             return Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
