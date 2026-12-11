@@ -375,11 +375,12 @@ final class WindowGroup {
     /// Tells VoiceOver each newly selected row of navigation mode (ADR 0032): it does not
     /// read the selection of a list that has no keyboard focus. The accessible label of the
     /// row, after a hint at the start of the mode; not again when only the label changes (a
-    /// title), as on Linux.
+    /// title), as on Linux. A selected row that is not in the rows yet is told when it is.
     private func announce(_ navigation: KukkaSidebarNavigation?, label: String?) {
+        guard let navigation else { return announced = nil }
+        guard let label else { return }
         let before = announced
         announced = navigation
-        guard let navigation, let label else { return }
         if let before, before.kind == navigation.kind, before.id == navigation.id { return }
         let text = before == nil ? "Navigate the sidebar: \(label). Enter goes there, Escape goes back" : label
         windows.smokeLog("sidebar announces \(text)")
