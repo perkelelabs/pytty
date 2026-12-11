@@ -1098,7 +1098,7 @@ the 67 other than `close-under-output`, which failed on `main` too, passed in 36
 `vm.sh checks <name|group>...` runs only those, in the order of the full run and with the check they need
 first (`title-bars-always` needs `title-bars`), so fixing one check costs one VM run of
 seconds, not the suite: `vm.sh checks --list [<name|group>...]` names them without the VM.
-The groups are `main` (`checks.sh`), `round2`, `problems`, `editors`, `links` and `keys` (the files below).
+The groups are `main` (`checks.sh`), `round2`, `problems`, `editors`, `links`, `keys`, `navigation` and `agents` (the files below).
 Each check prints its time (`checks: [ctrl-c] 4 s`); a failure names the check. The full run
 keeps the config file and the state directory from one check to the next (session restore
 brings back what the check before left, unless the check removes it); a selection starts
@@ -1150,6 +1150,32 @@ Next and Previous Agent of the Window menu across windows with no terminal windo
 Next Agent of the Window menu and ⌥⇧↑, a click through the window server and VoiceOver's
 press on rows (`ui-ax click`, `axpress`); a settings run uses Settings > Sidebar, and a
 program added there with Add Program makes an agent pane.
+
+The group `navigation` of `checks-keys.sh` checks navigation mode (issue 51, part 6) in keyboard
+runs. `navigation-keyboard`: prefix+w starts the mode also with one space (the sidebar
+shows, and hides at the end); there `j`, other keys, text with no key, Tab and Shift+Tab do
+nothing; Esc and Ctrl+[ end it; with three spaces Up, Down, `k` and `j` move, a new press
+wraps at the ends and a held key stops; Enter and a digit go to their space; ⌃1 and
+prefix+v run and end the mode, and so do a click in a pane, another app and a click on a
+row; a held Enter, digit, Esc and prefix+w reach no program (`cat -v` in each space); the
+mode takes the keyboard from the find field; the log has each announcement.
+`navigation-input-method`: `j`, `k` and a digit through the window server go to the mode, not
+to the Japanese input method. `navigation-key-window`: with `navigation_follows`, a space
+change that makes a new tab window key (one tab, then three tabs with the last on screen)
+ends neither a key sequence that waits after it nor the mode, nor a wait in the mode, and
+Esc shows the start space and pane again. `navigation-resize`: a full-screen program (a
+Perl script that prints `stty size` at each SIGWINCH) gets one resize of the size of the
+grid at the start and one at the end, in a window with one space. `navigation-voiceover`:
+with VoiceOver on in the guest the mode works and posts its announcements (the log of the
+app). It changes the guest: it mutes the sound first (`set volume output muted true`; the
+VM plays on the speakers of the host, and the guest stays muted), sets
+`com.apple.VoiceOverTraining doNotShowSplashScreen` while VoiceOver runs, and at the end,
+also after a failure of the app, quits VoiceOver, sets `com.apple.universalaccess
+voiceOverOnOffKey` to false (else VoiceOver starts again at the next login) and removes the
+default again; `vm.sh` quits a VoiceOver that a run left on before each run. What VoiceOver
+says is not checked: its AppleScript (`content of last phrase`) needs an Automation grant
+that the image does not have, and with the grant (tried on 2026-12-11) it gave no phrase
+(a time-out, or error -1728).
 
 `scripts/checks-links.sh` (group `links`) checks what opens a link: Cmd-click on a folder (Finder
 opens it), an app and a link to an app (Finder selects them, the app does not start), a file of a
@@ -1248,8 +1274,8 @@ those are removed in the guest first. `vm.sh paths steps.txt` lists them without
 per-VM lock (`/tmp/kukka-vm-<vm>.lock`) queues runs, a wall-clock limit (`KUKKA_VM_TIMEOUT`
 seconds; 15 min for smoke, 30 for checks and latency, 90 for bench) ends stuck ones, one shared ssh connection per run keeps it fast (a smoke run
 takes about 7 s once the VM is up; checks took 15 min on a loaded host, 2026-11-29), and notification banners
-(`vm-clear-notifications.applescript`), system dialogs and windows restored at login are
-cleared first. `KUKKA_VM=<name>` uses another VM; `KUKKA_VM_STOP=1` shuts it down afterwards.
+(`vm-clear-notifications.applescript`), system dialogs, windows restored at login and a
+VoiceOver that a run left on are cleared first. `KUKKA_VM=<name>` uses another VM; `KUKKA_VM_STOP=1` shuts it down afterwards.
 
 Display: before each run `vm-display.swift` (built on the host) sets the guest's display to
 a fixed mode, by default 1504x940 points at 2x (3008x1880 pixels), 60 Hz, close to a 14-inch

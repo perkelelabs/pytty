@@ -1216,7 +1216,7 @@ enum DebugAutomation {
 
     /// A key event of a chord (`escape`, `shift+tab`, `cmd+ctrl+i`, `x`) for `window`, as a
     /// keyboard has it: the characters typed with Shift (with Control alone, the control
-    /// character of a letter), and without the modifiers.
+    /// character of a letter or of `[`), and without the modifiers.
     private static func keyEvent(_ type: NSEvent.EventType, _ chord: String, in window: NSWindow,
                                  isARepeat: Bool = false) -> NSEvent? {
         let parts = chord.split(separator: "+", omittingEmptySubsequences: false).map(String.init)
@@ -1226,7 +1226,7 @@ enum DebugAutomation {
         let names: [String: NSEvent.ModifierFlags] = ["cmd": .command, "shift": .shift, "alt": .option, "ctrl": .control]
         let flags = parts.dropLast().reduce(into: NSEvent.ModifierFlags()) { $0.formUnion(names[$1] ?? []) }
         var typed = flags.contains(.shift) ? chars.uppercased() : chars
-        if flags.contains(.control), !flags.contains(.command), let letter = chars.first, letter.isLetter,
+        if flags.contains(.control), !flags.contains(.command), let letter = chars.first, letter.isLetter || letter == "[",
            let ascii = letter.asciiValue {
             typed = String(UnicodeScalar(ascii & 0x1f))
         }
@@ -1387,7 +1387,7 @@ enum DebugAutomation {
         "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
         "e": 14, "r": 15, "y": 16, "t": 17, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45,
         "m": 46, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23, "6": 22, "7": 26, "8": 28, "9": 25, "0": 29,
-        "-": 27,
+        "-": 27, "[": 33,
     ]
 
     /// `key:` and `hold:`: a shortcut as key events, dispatched as `NSApplication.sendEvent`

@@ -1,6 +1,7 @@
-# Checks of the key sequences and the prefix key (ADR 0029, ADR 0033; issue 51, part 2) and of
-# Last Focused Pane (part 3), with the default prefix ctrl+f. Sourced by checks.sh (group keys:
-# `apps/macos/scripts/vm.sh checks keys`). The keyboard checks are keyboard runs
+# Checks of the key sequences and the prefix key (ADR 0029, ADR 0033; issue 51, part 2), of
+# Last Focused Pane (part 3), with the default prefix ctrl+f, and of navigation mode (ADR 0032,
+# part 6). Sourced by checks.sh (groups keys and navigation:
+# `apps/macos/scripts/vm.sh checks keys navigation`). The keyboard checks are keyboard runs
 # (KUKKA_SMOKE_KEYBOARD, only in the VM; smoke.sh activates the app): their keys go through
 # NSApp.sendEvent to the key window (appkey:, apptype:, appdown:, apprepeat:, appup:), as the
 # window server delivers them, past the key equivalents and the main menu. In each pane `cat -v`
@@ -603,4 +604,498 @@ STEPS
   ! grep -q '"ctrl+g t"' "$tmp/ksq-removed.toml" && grep -qE '"(ctrl\+f y|prefix\+y)"' "$tmp/ksq-removed.toml" \
     || fail "sequence editor: Remove: $(cat "$tmp/ksq-removed.toml")"
   echo "checks: key sequences on the Keyboard Shortcuts page ok"
+}
+
+# --- Navigation mode (ADR 0032; issue 51, part 6): group navigation ----------------------------
+
+# The lines that `cat -v` (or `cat`) printed in an ax: dump after the line of the command, blank
+# ones too (a stray Enter), up to the last line with text; each line ends with `|`.
+cat_lines() {
+  sed -n '/^value:/,$p' "$1" | awk 'f { sub(/ +$/, ""); a[++n] = $0; if (NF) last = n } /% cat( -v)? *$/ { f = 1 }
+    END { for (i = 1; i <= last; i++) printf "%s|", a[i] }'
+}
+# The rows of navigation mode that VoiceOver was told, in a notifications: log: `S<n>` for the
+# start of the mode on Space n, `<n>` for a move to Space n.
+nv_announced() {
+  sed -n 's/^sidebar announces Navigate the sidebar: Space \([0-9]\), .*\. Enter goes there, Escape goes back$/S\1/p
+    s/^sidebar announces Space \([0-9]\), .*/\1/p' "$1" | tr '\n' ' '
+}
+# The number of the selected row of a sidebar: dump, `-` for none.
+nv_selected() { awk -F' [|] ' '$5 == "selected" { print NR; f = 1 } END { if (!f) print "-" }' "$1"; }
+# The id of the space on screen and whether the sidebar shows, in layout block $2 of file $1.
+nv_space() { block "$1" "$2" | sed -n 's/.* shown \([0-9]*\) sidebar \([a-z]*\)\/.*/\1 \2/p'; }
+
+# The keys of the mode with the keyboard: prefix+w starts it with one space too (the sidebar shows,
+# and hides at the end); in a list of one row j stays; other keys, text with no key, and Tab and
+# Shift+Tab with no agents do nothing; Esc and Ctrl+[ end it. With three spaces Up, Down, k and j
+# move, a new press wraps at the ends and a held key stops there; Enter and a digit go to that
+# space; a shortcut (⌃1) and a key sequence run and end the mode; it also ends at a click in a
+# pane, when another app becomes active, and at a click on a row (end_sidebar_navigation). A held
+# Enter, digit, Esc and prefix+w do not reach the program after they end the mode. The mode takes
+# the keyboard from the find field. VoiceOver gets each new row (the log of debug builds).
+check navigation navigation-keyboard
+check_navigation_keyboard() {
+  keyboard_vm navigation-keyboard || return 0
+  : > "$KUKKA_CONFIG"
+  rm -rf "$KUKKA_STATE_DIR" "$tmp/nv.txt" "$tmp/nv-ready" "$tmp/nv-done"
+  local app=${KUKKA_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/Kukka.app}
+  # The driver: another app becomes active, then Kukka again.
+  (
+    until [[ -e $tmp/nv-ready ]]; do sleep 0.1; done
+    open -a Finder
+    sleep 1
+    open -a "$app"
+    touch "$tmp/nv-done"
+  ) &
+  local driver=$! status
+  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || { status=$?; kill "$driver" 2>/dev/null; exit "$status"; }
+until:prompt
+until:key:TerminalWindow
+apptype:cat -v
+appkey:enter
+wait:0.3
+appkey:ctrl+f
+appkey:w
+layout:$tmp/nv.txt
+sidebar:$tmp/nv-one.txt
+appkey:j
+appkey:x
+commit:Q
+appkey:tab
+appkey:shift+tab
+sidebar:$tmp/nv-one-keys.txt
+appkey:escape
+layout:$tmp/nv.txt
+appkey:ctrl+f
+appkey:w
+layout:$tmp/nv.txt
+appkey:ctrl+[
+layout:$tmp/nv.txt
+apptype:N1
+appkey:enter
+until:text:N1
+core:new_space
+until:prompt
+apptype:cat -v
+appkey:enter
+core:new_space
+until:prompt
+apptype:cat -v
+appkey:enter
+core:select_space:1
+wait:0.5
+appkey:ctrl+f
+appkey:w
+appkey:j
+appkey:down
+appkey:j
+appkey:k
+appkey:up
+sidebar:$tmp/nv-moves.txt
+appdown:k
+apprepeat:k
+apprepeat:k
+appup:k
+sidebar:$tmp/nv-held-up.txt
+appdown:j
+apprepeat:j
+apprepeat:j
+appup:j
+sidebar:$tmp/nv-held-down.txt
+appkey:k
+appdown:enter
+apprepeat:enter
+apprepeat:enter
+appup:enter
+wait:0.3
+layout:$tmp/nv.txt
+sidebar:$tmp/nv-enter.txt
+apptype:N2
+appkey:enter
+until:text:N2
+appkey:ctrl+f
+appkey:w
+appdown:3
+apprepeat:3
+appup:3
+wait:0.3
+layout:$tmp/nv.txt
+apptype:N3
+appkey:enter
+until:text:N3
+appkey:ctrl+f
+appkey:w
+appdown:escape
+apprepeat:escape
+appup:escape
+sidebar:$tmp/nv-esc.txt
+appkey:ctrl+f
+appkey:w
+appkey:ctrl+f
+appdown:w
+apprepeat:w
+appup:w
+sidebar:$tmp/nv-shortcut.txt
+apptype:N3B
+appkey:enter
+until:text:N3B
+appkey:ctrl+f
+appkey:w
+appkey:ctrl+1
+wait:0.3
+layout:$tmp/nv.txt
+sidebar:$tmp/nv-chord.txt
+apptype:S1
+appkey:enter
+until:text:S1
+appkey:ctrl+f
+appkey:w
+appkey:ctrl+f
+appkey:v
+wait:0.5
+until:prompt
+layout:$tmp/nv.txt
+sidebar:$tmp/nv-sequence.txt
+appkey:ctrl+f
+appkey:x
+wait:0.5
+appkey:ctrl+f
+appkey:w
+click:1:0.5,0.5
+sidebar:$tmp/nv-click.txt
+apptype:C1
+appkey:enter
+until:text:C1
+appkey:ctrl+f
+appkey:w
+mark:$tmp/nv-ready
+waitfile:$tmp/nv-done
+until:key:TerminalWindow
+wait:0.3
+sidebar:$tmp/nv-focus.txt
+apptype:F1
+appkey:enter
+until:text:F1
+ax:$tmp/nv-pane1.txt
+appkey:ctrl+f
+appkey:w
+sidebarclick:2
+wait:0.3
+layout:$tmp/nv.txt
+sidebar:$tmp/nv-row.txt
+apptype:E2
+appkey:enter
+until:text:E2
+ax:$tmp/nv-pane2.txt
+find:zz
+findclick
+wait:0.3
+core:navigate_sidebar
+focus:$tmp/nv-find.txt
+appkey:j
+sidebar:$tmp/nv-find-rows.txt
+appkey:escape
+core:select_space:3
+wait:0.5
+ax:$tmp/nv-pane3.txt
+notifications:$tmp/nv-log.txt
+quit
+STEPS
+  wait "$driver" || true
+  local log=$tmp/nv-log.txt space1 space2 space3
+  read -r space1 _ <<<"$(nv_space "$tmp/nv.txt" 1)"
+  [[ $(nv_space "$tmp/nv.txt" 1) == "$space1 true" && $(nv_selected "$tmp/nv-one.txt") == 1 ]] \
+    || fail "navigation: prefix+w did not start the mode with one space: $(block "$tmp/nv.txt" 1) $(cat "$tmp/nv-one.txt" "$log")"
+  [[ $(nv_selected "$tmp/nv-one-keys.txt") == 1 ]] || fail "navigation: j, x, text or Tab moved the selection of one row: $(cat "$tmp/nv-one-keys.txt")"
+  [[ $(nv_space "$tmp/nv.txt" 2) == "$space1 false" ]] || fail "navigation: Esc did not end the mode and hide the sidebar: $(block "$tmp/nv.txt" 2)"
+  [[ $(nv_space "$tmp/nv.txt" 3) == "$space1 true" && $(nv_space "$tmp/nv.txt" 4) == "$space1 false" ]] \
+    || fail "navigation: ctrl+[ did not end the mode: $(block "$tmp/nv.txt" 3) $(block "$tmp/nv.txt" 4)"
+  [[ $(nv_selected "$tmp/nv-moves.txt") == 2 ]] || fail "navigation: j, Down, k and Up (with the wraps) did not end on row 2: $(cat "$tmp/nv-moves.txt")"
+  [[ $(nv_selected "$tmp/nv-held-up.txt") == 1 ]] || fail "navigation: a held k did not stop at the first row: $(cat "$tmp/nv-held-up.txt")"
+  [[ $(nv_selected "$tmp/nv-held-down.txt") == 3 ]] || fail "navigation: a held j did not stop at the last row: $(cat "$tmp/nv-held-down.txt")"
+  read -r space2 _ <<<"$(nv_space "$tmp/nv.txt" 5)"
+  read -r space3 _ <<<"$(nv_space "$tmp/nv.txt" 6)"
+  [[ $(nv_selected "$tmp/nv-enter.txt") == - && $space2 != "$space1" ]] || fail "navigation: Enter did not go to space 2 and end the mode: $(block "$tmp/nv.txt" 5) $(cat "$tmp/nv-enter.txt")"
+  [[ $space3 != "$space2" && $space3 != "$space1" ]] || fail "navigation: 3 did not go to space 3: $(block "$tmp/nv.txt" 6)"
+  [[ $(nv_selected "$tmp/nv-esc.txt") == - ]] || fail "navigation: a held Esc did not end the mode: $(cat "$tmp/nv-esc.txt")"
+  [[ $(nv_selected "$tmp/nv-shortcut.txt") == - ]] || fail "navigation: prefix+w did not end the mode: $(cat "$tmp/nv-shortcut.txt")"
+  [[ $(nv_space "$tmp/nv.txt" 7) == "$space1 true" && $(nv_selected "$tmp/nv-chord.txt") == - ]] \
+    || fail "navigation: ⌃1 did not run and end the mode: $(block "$tmp/nv.txt" 7) $(cat "$tmp/nv-chord.txt")"
+  [[ $(block "$tmp/nv.txt" 8 | grep -c '^  pane') == 2 && $(nv_selected "$tmp/nv-sequence.txt") == - ]] \
+    || fail "navigation: prefix+v did not split and end the mode: $(block "$tmp/nv.txt" 8) $(cat "$tmp/nv-sequence.txt")"
+  [[ $(nv_selected "$tmp/nv-click.txt") == - ]] || fail "navigation: a click in the pane did not end the mode: $(cat "$tmp/nv-click.txt")"
+  [[ $(nv_selected "$tmp/nv-focus.txt") == - ]] || fail "navigation: another app did not end the mode: $(cat "$tmp/nv-focus.txt")"
+  [[ $(nv_space "$tmp/nv.txt" 9) == "$space2 true" && $(nv_selected "$tmp/nv-row.txt") == - ]] \
+    || fail "navigation: a click on row 2 did not end the mode and show space 2: $(block "$tmp/nv.txt" 9) $(cat "$tmp/nv-row.txt")"
+  grep -qx 'responder pane pane2' "$tmp/nv-find.txt" && [[ $(nv_selected "$tmp/nv-find-rows.txt") == 3 ]] \
+    || fail "navigation: the mode did not take the keyboard from the find field: $(cat "$tmp/nv-find.txt" "$tmp/nv-find-rows.txt")"
+  local want got
+  for want in "1:N1|N1|S1|S1|C1|C1|F1|F1|" "2:N2|N2|E2|E2|" "3:N3|N3|N3B|N3B|"; do
+    got=$(cat_lines "$tmp/nv-pane${want%%:*}.txt")
+    [[ $got == "${want#*:}" ]] || fail "navigation: cat -v in pane${want%%:*} got '$got', not '${want#*:}'"
+  done
+  want="S1 S1 S1 2 3 1 3 2 1 2 3 2 S2 S3 S3 S3 S1 S1 S1 S1 S2 3 "
+  [[ $(nv_announced "$log") == "$want" ]] || fail "navigation: VoiceOver got '$(nv_announced "$log")', not '$want': $(grep announces "$log")"
+  echo "checks: the keys of navigation mode with the keyboard ok"
+}
+
+# With an input method that composes (Japanese, Romaji), typed through the window server: j, k
+# and the digits go to the mode, not to the input method, and nothing reaches the program; after
+# the mode the input method composes again.
+check navigation navigation-input-method
+check_navigation_input_method() {
+  keyboard_vm navigation-input-method || return 0
+  : > "$KUKKA_CONFIG"
+  rm -rf "$KUKKA_STATE_DIR" "$tmp/nv.txt" "$tmp"/ni-*
+  local before status=0
+  before=$(defaults read com.apple.HIToolbox AppleCurrentKeyboardLayoutInputSourceID 2>/dev/null || echo com.apple.keylayout.ABC)
+  (
+    keys() {
+      until [[ -e $tmp/ni-ready$1 ]]; do sleep 0.1; done
+      "$ui_tool" keys "${@:2}" >> "$tmp/ni-driver.txt" 2>&1
+      touch "$tmp/ni-done$1"
+    }
+    keys 1 ctrl+f w j k j
+    keys 2 k 2
+    keys 3 k a return return
+  ) &
+  local driver=$!
+  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || status=$?
+until:prompt
+until:key:TerminalWindow
+apptype:cat
+appkey:enter
+core:new_space
+until:prompt
+apptype:cat
+appkey:enter
+core:select_space:1
+wait:0.5
+inputsource:com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese
+wait:1
+mark:$tmp/ni-ready1
+waitfile:$tmp/ni-done1
+wait:0.3
+sidebar:$tmp/ni-rows.txt
+mark:$tmp/ni-ready2
+waitfile:$tmp/ni-done2
+wait:0.3
+layout:$tmp/nv.txt
+sidebar:$tmp/ni-end.txt
+mark:$tmp/ni-ready3
+waitfile:$tmp/ni-done3
+until:text:か
+ax:$tmp/ni-pane2.txt
+core:select_space:1
+wait:0.5
+ax:$tmp/ni-pane1.txt
+notifications:$tmp/ni-log.txt
+inputsource:
+quit
+STEPS
+  kill "$driver" 2>/dev/null || true
+  # Back to the layout of before, also after a failure: the next runs type through it.
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+inputsource:$before
+quit
+STEPS
+  ((status == 0)) || exit "$status"
+  [[ $(grep -c '^ok$' "$tmp/ni-driver.txt") == 3 ]] || fail "navigation, input method: ui-ax did not type: $(cat "$tmp/ni-driver.txt")"
+  [[ $(nv_selected "$tmp/ni-rows.txt") == 2 ]] || fail "navigation, input method: j and k did not move: $(cat "$tmp/ni-rows.txt" "$tmp/ni-log.txt")"
+  [[ $(nv_selected "$tmp/ni-end.txt") == - ]] && block "$tmp/nv.txt" 1 | grep -q 'core tabs \[2\]' \
+    || fail "navigation, input method: 2 did not go to space 2: $(block "$tmp/nv.txt" 1) $(cat "$tmp/ni-end.txt")"
+  [[ $(nv_announced "$tmp/ni-log.txt") == "S1 2 1 2 1 " ]] || fail "navigation, input method: VoiceOver got '$(nv_announced "$tmp/ni-log.txt")'"
+  [[ $(cat_lines "$tmp/ni-pane1.txt") == "" && $(cat_lines "$tmp/ni-pane2.txt") == "か|か|" ]] \
+    || fail "navigation, input method: cat got '$(cat_lines "$tmp/ni-pane1.txt")' and '$(cat_lines "$tmp/ni-pane2.txt")'"
+  echo "checks: navigation mode with an input method that composes ok"
+}
+
+# A space change can change the key window: from a space of one tab to one of three tabs whose
+# last tab shows, the window on screen takes the first tab, and the last tab gets a new window,
+# which becomes key. The focus reports of that do not end a key sequence that waits after it, nor
+# navigation mode with navigation_follows (each move shows its space), nor a wait in the mode; Esc
+# shows the start space and pane again.
+check navigation navigation-key-window
+check_navigation_key_window() {
+  keyboard_vm navigation-key-window || return 0
+  printf '[sidebar]\nnavigation_follows = true\n' > "$KUKKA_CONFIG"
+  rm -rf "$KUKKA_STATE_DIR" "$tmp/nv.txt" "$tmp"/nk-*
+  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
+until:prompt
+until:key:TerminalWindow
+core:new_space
+until:prompt
+core:new_tab
+until:tabs:2
+until:prompt
+core:new_tab
+until:tabs:3
+until:prompt
+apptype:cat -v
+appkey:enter
+wait:0.3
+layout:$tmp/nv.txt
+appkey:ctrl+f
+appkey:1
+wait:0.3
+appkey:ctrl+f
+appkey:2
+wait:0.3
+focus:$tmp/nk-focus1.txt
+appkey:ctrl+f
+texts:$tmp/nk-wait1.txt
+appkey:p
+wait:0.3
+layout:$tmp/nv.txt
+appkey:ctrl+f
+appkey:n
+wait:0.3
+appkey:ctrl+f
+appkey:w
+appkey:j
+wait:0.3
+layout:$tmp/nv.txt
+sidebar:$tmp/nk-rows1.txt
+appkey:k
+wait:0.3
+layout:$tmp/nv.txt
+focus:$tmp/nk-focus2.txt
+sidebar:$tmp/nk-rows2.txt
+appkey:ctrl+f
+texts:$tmp/nk-wait2.txt
+appkey:escape
+sidebar:$tmp/nk-rows3.txt
+appkey:j
+wait:0.3
+appkey:escape
+wait:0.3
+layout:$tmp/nv.txt
+focus:$tmp/nk-focus3.txt
+sidebar:$tmp/nk-rows4.txt
+apptype:B4
+appkey:enter
+until:text:B4
+ax:$tmp/nk-pane4.txt
+notifications:$tmp/nk-log.txt
+quit
+STEPS
+  local log=$tmp/nk-log.txt space1 space2
+  read -r space2 _ <<<"$(nv_space "$tmp/nv.txt" 1)"
+  read -r space1 _ <<<"$(nv_space "$tmp/nv.txt" 3)"
+  block "$tmp/nv.txt" 1 | grep -q 'core tabs \[2, 3, 4\] .* active 2 .* focus pane4' || fail "key window: setup: $(block "$tmp/nv.txt" 1)"
+  grep -qx 'tab window of 4 to tab 1' "$log" && grep -qx 'tab window of 1 to tab 2' "$log" \
+    || fail "key window: the window on screen did not take the first tab: $(cat "$log")"
+  grep -qx 'responder pane pane4' "$tmp/nk-focus1.txt" && grep -qx 'key TerminalWindow' "$tmp/nk-focus1.txt" \
+    || fail "key window: the new window of tab 4 did not get the keyboard: $(cat "$tmp/nk-focus1.txt")"
+  grep -qx 'text "⌃F …"' "$tmp/nk-wait1.txt" || fail "key window: no wait after the space change: $(cat "$tmp/nk-wait1.txt")"
+  block "$tmp/nv.txt" 2 | grep -q 'active 1 .* focus pane3' || fail "key window: prefix+p did not run: $(block "$tmp/nv.txt" 2)"
+  [[ $space1 != "$space2" && $(nv_selected "$tmp/nk-rows1.txt") == 1 ]] \
+    || fail "key window: j did not show space 1 in the mode: $(block "$tmp/nv.txt" 3) $(cat "$tmp/nk-rows1.txt")"
+  [[ $(nv_space "$tmp/nv.txt" 4) == "$space2 true" && $(nv_selected "$tmp/nk-rows2.txt") == 2 ]] \
+    && grep -qx 'responder pane pane4' "$tmp/nk-focus2.txt" \
+    || fail "key window: k did not show space 2 in the mode: $(block "$tmp/nv.txt" 4) $(cat "$tmp/nk-rows2.txt" "$tmp/nk-focus2.txt")"
+  grep -qx 'text "⌃F …"' "$tmp/nk-wait2.txt" && [[ $(nv_selected "$tmp/nk-rows3.txt") == 2 ]] \
+    || fail "key window: a wait in the mode: $(cat "$tmp/nk-wait2.txt" "$tmp/nk-rows3.txt")"
+  block "$tmp/nv.txt" 5 | grep -q 'active 2 .* focus pane4 responder pane4' && [[ $(nv_space "$tmp/nv.txt" 5) == "$space2 true" ]] \
+    && grep -qx 'responder pane pane4' "$tmp/nk-focus3.txt" && [[ $(nv_selected "$tmp/nk-rows4.txt") == - ]] \
+    || fail "key window: Esc did not show the start space and pane: $(block "$tmp/nv.txt" 5) $(cat "$tmp/nk-focus3.txt" "$tmp/nk-rows4.txt")"
+  [[ $(nv_announced "$log") == "S2 1 2 1 " ]] || fail "key window: VoiceOver got '$(nv_announced "$log")': $(cat "$log")"
+  [[ $(cat_lines "$tmp/nk-pane4.txt") == "B4|B4|" ]] || fail "key window: cat -v got '$(cat_lines "$tmp/nk-pane4.txt")'"
+  echo "checks: navigation mode and key sequences over a change of the key window ok"
+}
+
+# A full-screen program in a window with one space gets one resize to the right size when the
+# mode starts (the sidebar takes its width) and one when it ends.
+check navigation navigation-resize
+check_navigation_resize() {
+  keyboard_vm navigation-resize || return 0
+  : > "$KUKKA_CONFIG"
+  rm -rf "$KUKKA_STATE_DIR" "$tmp/nv.txt"
+  cat > "$tmp/winch.pl" <<'PERL'
+$| = 1;
+print "\e[?1049h\e[H";
+$SIG{WINCH} = sub { print "WINCH ", `stty size` };
+print "SIZE ", `stty size`;
+sleep 1 while 1;
+PERL
+  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
+until:prompt
+until:key:TerminalWindow
+apptype:perl $tmp/winch.pl
+appkey:enter
+until:text:SIZE
+layout:$tmp/nv.txt
+appkey:ctrl+f
+appkey:w
+wait:0.5
+layout:$tmp/nv.txt
+appkey:escape
+wait:0.5
+layout:$tmp/nv.txt
+ax:$tmp/nr-ax.txt
+quit
+STEPS
+  grid() { block "$tmp/nv.txt" "$1" | awk '$1 == "pane1" { for (i = 1; i < NF; i++) if ($i == "grid") { split($(i + 1), g, "x"); print g[2], g[1] } }'; }
+  local sizes
+  sizes=$(sed -En 's/^(SIZE|WINCH) ([0-9]+ [0-9]+) *$/\1 \2/p' "$tmp/nr-ax.txt" | tr '\n' ',')
+  [[ $sizes == "SIZE $(grid 1),WINCH $(grid 2),WINCH $(grid 3)," && $(grid 1) == "$(grid 3)" && $(grid 1) != "$(grid 2)" ]] \
+    || fail "navigation resize: the program got '$sizes', the grids were '$(grid 1)', '$(grid 2)', '$(grid 3)': $(cat "$tmp/nr-ax.txt")"
+  echo "checks: one resize at the start and the end of navigation mode ok"
+}
+# VoiceOver in the guest (keyboard runs are only in the VM): `on` mutes the sound (the VM plays
+# on the speakers of the host) and starts it with no welcome window; `off` quits it, keeps it from
+# starting again at the next login, and removes what `on` set. The guest stays muted.
+voiceover() {
+  local n=0
+  if [[ $1 == on ]]; then
+    osascript -e 'set volume output muted true'
+    defaults write com.apple.VoiceOverTraining doNotShowSplashScreen -bool true
+    /System/Library/CoreServices/VoiceOver.app/Contents/MacOS/VoiceOverStarter > /dev/null 2>&1
+    until pgrep -qx VoiceOver || ((++n > 50)); do sleep 0.2; done
+  else
+    killall VoiceOver 2> /dev/null || true
+    until ! pgrep -qx VoiceOver || ((++n > 50)); do sleep 0.2; done
+    defaults write com.apple.universalaccess voiceOverOnOffKey -bool false
+    defaults delete com.apple.VoiceOverTraining doNotShowSplashScreen 2> /dev/null || true
+  fi
+}
+
+# With VoiceOver on, the mode posts its announcements (the app's log; what VoiceOver then says is
+# not read: its AppleScript needs an Automation grant that the image does not have) and works as
+# without it. VoiceOver is off again after the run, also after a failure of the app.
+check navigation navigation-voiceover
+check_navigation_voiceover() {
+  keyboard_vm navigation-voiceover || return 0
+  : > "$KUKKA_CONFIG"
+  rm -rf "$KUKKA_STATE_DIR" "$tmp/nv.txt" "$tmp"/nvo-*
+  local status=0
+  voiceover on
+  pgrep -qx VoiceOver || { voiceover off; fail "voiceover: VoiceOver did not start"; }
+  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || status=$?
+until:prompt
+until:key:TerminalWindow
+core:new_space
+until:prompt
+core:select_space:1
+wait:0.5
+appkey:ctrl+f
+appkey:w
+appkey:j
+appkey:k
+sidebar:$tmp/nvo-rows.txt
+appkey:2
+wait:0.3
+layout:$tmp/nv.txt
+notifications:$tmp/nvo-log.txt
+quit
+STEPS
+  voiceover off
+  ((status == 0)) || exit "$status"
+  ! pgrep -qx VoiceOver || fail "voiceover: VoiceOver is still on"
+  [[ $(nv_selected "$tmp/nvo-rows.txt") == 1 ]] && block "$tmp/nv.txt" 1 | grep -q 'core tabs \[2\]' \
+    || fail "voiceover: the mode did not move and go to space 2: $(cat "$tmp/nvo-rows.txt") $(block "$tmp/nv.txt" 1)"
+  [[ $(nv_announced "$tmp/nvo-log.txt") == "S1 2 1 " ]] \
+    || fail "voiceover: the announcements were '$(nv_announced "$tmp/nvo-log.txt")': $(cat "$tmp/nvo-log.txt")"
+  echo "checks: navigation mode with VoiceOver on ok"
 }
