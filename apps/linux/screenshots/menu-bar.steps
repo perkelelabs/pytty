@@ -22,12 +22,12 @@ action-state scheme-in-use dark-scheme = 'kukka-dark'
 menu-bar-items file File = New Window|New Tab|New Tab at Start|-|Split Right|Split Down|Split Left|Split Up|-|Close Pane|Close Tab|Close Window|Undo Close|-|Reset Terminal|-|Quit (Keep Programs)|Quit and End Programs
 menu-bar-items edit Edit = Copy|Copy Last Command and Output|Paste|Paste Escaped|Insert Path|Paste Selection|Select All|Select Output of Last Command|Open Link|-|Find|-|Broadcast Input|-|Send Prefix Key (Ctrl+F, F)|Clear Scrollback|-|Settings|Open Configuration|Reload Configuration
 menu-bar-items broadcast Edit > Broadcast Input = On|-|All Panes in Tab|Also Other Tabs of Window|Also Pinned Panes|All Panes in Window|All Panes in All Windows|-|This Pane|Only From This Pane|-|Off
-menu-bar-items view View = Menu Bar|Show Sidebar|Navigate Sidebar (Ctrl+F, W)|-|Copy Mode|Show Timestamps|-|Zoom Pane|Show Pane in All Tabs|Equalize Panes|Resize Pane|-|Make Text Bigger|Make Text Smaller|Make Text Normal Size|Color Scheme|-|Scroll|-|Toggle Full Screen
+menu-bar-items view View = Menu Bar|Show Sidebar|Sort Agents by Priority|Navigate Sidebar (Ctrl+F, W)|-|Copy Mode|Show Timestamps|-|Zoom Pane|Show Pane in All Tabs|Equalize Panes|Resize Pane|-|Make Text Bigger|Make Text Smaller|Make Text Normal Size|Color Scheme|-|Scroll|-|Toggle Full Screen
 menu-bar-items profiles Profiles = home|my__work|-|New Window with Profile|-|Manage Profiles…
 menu-bar-items new-window-profiles Profiles > New Window with Profile = home|my__work
 menu-bar-items window Window = Previous Tab|Next Tab|Move Tab Left|Move Tab Right|Select Tab|Activity|Previous Agent|Next Agent|-|New Space|Rename Space (Ctrl+F, Shift+W)|Close Space (Ctrl+F, Shift+D)|Previous Space|Next Space|Move Space Up|Move Space Down|Select Space|Move Tab to Space|-|Previous Pane|Next Pane|Last Focused Pane (Ctrl+F, Ctrl+F)|Focus Pane Up|Focus Pane Down|Focus Pane Left|Focus Pane Right|-|Hotkey Window
 menu-bar-items help Help = Keyboard Shortcuts|Command Palette|-|About kukka
-main-menu-items main-menu = New Window|New Tab|New Window with Profile|New Tab with Profile|New Space|-|Split Right|Split Down|Zoom Pane|Show Pane in All Tabs|-|Find|Find in All Panes|Activity|Command Palette|Toggle Full Screen|Show Sidebar|Menu Bar|-|Settings|Keyboard Shortcuts|_About kukka|-|Quit (Keep Programs)|Quit and End Programs
+main-menu-items main-menu = New Window|New Tab|New Window with Profile|New Tab with Profile|New Space|-|Split Right|Split Down|Zoom Pane|Show Pane in All Tabs|-|Find|Find in All Panes|Activity|Command Palette|Toggle Full Screen|Show Sidebar|Sort Agents by Priority|Menu Bar|-|Settings|Keyboard Shortcuts|_About kukka|-|Quit (Keep Programs)|Quit and End Programs
 # A program in the pane notes each resize while the bar shows and hides.
 type sh -c 'trap "echo resize >> /tmp/resizes" WINCH; while [ ! -e /tmp/stop ]; do sleep 0.1; done'\n
 exec sleep 0.5

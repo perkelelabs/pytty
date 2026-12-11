@@ -1,0 +1,106 @@
+# The sort label of the agents list and the Show Spaces button of the top row. A click on
+# the label changes the order of the rows of this window and the text of the label; the
+# command palette, the main menu and the setting Order of agents change it too, and a change
+# of the setting clears the order that the label gave the window. The button shows and hides
+# the sidebar, also with one space; it is pressed while the sidebar shows, also after Show
+# Sidebar from another source; New Space shows a hidden sidebar; a new window has the
+# button, the hotkey window has none. Run with COMPOSITOR=x11: xdotool clicks the label and
+# the button and presses the hotkey. Checks print "sidebar-sort-check <name>: ok|FAIL".
+exec mkdir -p ~/alpha ~/beta ~/.config/kukka && printf '# my config\n' > ~/.config/kukka/config.toml
+do reload_config
+# Space 1 (alpha): tab 1 works, tab 2 waits for the user.
+type PS1='$ '; cd ~/alpha; clear\n
+type printf '\\e]7501;state=working:app=claude\\e\\\\'; echo agent-1; sleep 600\n
+expect agent-1
+do new_tab
+type PS1='$ '; cd ~/alpha; clear\n
+type printf '\\e]7501;state=blocked:app=codex\\e\\\\'; echo agent-2; sleep 600\n
+expect agent-2
+# One space: the sidebar is hidden and the button shows, not pressed. A click on it shows
+# the sidebar.
+sidebar one-space hidden
+sidebar-button one-space-button released Show Spaces
+shot one-space
+sidebar-button-click
+sidebar shown-by-button [1 alpha (blocked)]
+sidebar-button pressed-by-click pressed Hide Spaces
+# Space 2 (beta): a program reports idle.
+do new_space
+type PS1='$ '; cd ~/beta; clear\n
+type printf '\\e]7501;state=idle:app=pi\\e\\\\'; echo agent-3; sleep 600\n
+expect agent-3
+do select_space:1
+# The default order: grouped, with a heading row for each space.
+sidebar-sort default grouped
+agents grouped # alpha|1 alpha / claude (working)|2 alpha / codex (blocked, bold)|# beta|1 beta / pi (idle)
+shot grouped
+# A click on the label: priority, with no heading rows. A second click: grouped again.
+sidebar-sort-click
+agents priority-by-click alpha · 2 alpha / codex (blocked, bold)|alpha · 1 alpha / claude (working)|beta · 1 beta / pi (idle)
+sidebar-sort label-priority priority
+shot priority
+sidebar-sort-click
+sidebar-sort label-grouped grouped
+agents grouped-by-click # alpha|1 alpha / claude (working)|2 alpha / codex (blocked, bold)|# beta|1 beta / pi (idle)
+# The command palette: Sort Agents by Priority.
+do command_palette
+dialog-text 'sort agents
+shot palette
+exec xdotool key Return && sleep 0.5
+sidebar-sort by-palette priority
+agents priority-by-palette alpha · 2 alpha / codex (blocked, bold)|alpha · 1 alpha / claude (working)|beta · 1 beta / pi (idle)
+# The main menu: the item is after Show Sidebar, with a check mark while the order is
+# priority.
+menu-open
+action-state menu-checked toggle-agents-sort = true
+menu-close
+menu-activate Sort Agents by Priority
+sidebar-sort by-menu grouped
+# The settings window names the two values Grouped and Priority.
+sidebar-sort-click
+sidebar-sort before-setting priority
+do preferences
+exec sleep 1
+prefs other
+prefs-combo setting-titles Order of agents=[Grouped]|Priority
+# Order of agents = Priority clears the order of the window; Grouped then shows the
+# grouped order again.
+prefs-choose Order of agents=Priority
+sidebar-sort setting-priority priority
+prefs-choose Order of agents=Grouped
+sidebar-sort setting-grouped grouped
+agents grouped-by-setting # alpha|1 alpha / claude (working)|2 alpha / codex (blocked, bold)|# beta|1 beta / pi (idle)
+prefs-close
+# The button hides the sidebar, and it is not pressed.
+sidebar-button two-spaces pressed Hide Spaces
+sidebar-button-click
+sidebar hidden-by-button hidden
+sidebar-button released-by-click released Show Spaces
+# The pointer leaves the button, so the screenshot shows it with no hover colour.
+exec xdotool mousemove_relative -- 0 300
+shot hidden
+# Show Sidebar from the command (as the chord and the menu): the button follows.
+do toggle_sidebar
+sidebar shown-by-action [1 alpha (blocked)]|2 beta (idle)
+sidebar-button pressed-by-action pressed Hide Spaces
+do toggle_sidebar
+sidebar-button released-by-action released Show Spaces
+# New Space with a hidden sidebar shows it.
+do new_space
+sidebar new-space 1 alpha (blocked)|2 beta (idle)|[3 alpha]
+sidebar-button pressed-by-new-space pressed Hide Spaces
+shot new-space
+# A new window has the button, not pressed (one space).
+do new_window
+expect-windows 2
+in-newest sidebar-button new-window released Show Spaces
+in-newest do close_window
+expect-windows 1
+# The hotkey window has no button.
+exec printf '\n[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n' >> ~/.config/kukka/config.toml
+do reload_config
+exec xdotool key ctrl+grave
+expect-quick quick-shown shown
+in-quick sidebar-button hotkey none
+exec xdotool key ctrl+grave; sleep 1
+expect-quick quick-hidden hidden

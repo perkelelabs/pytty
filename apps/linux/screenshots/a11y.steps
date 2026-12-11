@@ -3,6 +3,13 @@
 type echo accessible-$((40+2))\n
 expect accessible-42
 exec python3 -I /src/docker/a11y-check.py accessible-42
+# The sort label of the agents list and the Show Spaces button of the top row, by their
+# names, and the New Tab button for a comparison.
+do toggle_sidebar
+exec sleep 0.5; python3 -I /src/docker/a11y-check.py --named 'Order of agents' button
+exec python3 -I /src/docker/a11y-check.py --named 'Hide Spaces' 'toggle button'
+exec python3 -I /src/docker/a11y-check.py --named 'New Tab' button
+do toggle_sidebar
 # The Insert Path list and the popup that says why there is none, by their names.
 do insert_path
 exec sleep 0.5; python3 -I /src/docker/a11y-check.py --named 'Insert Path' grouping
