@@ -439,6 +439,9 @@ impl KukkaApplication {
             ".kukka-sidebar list { background: none; color: inherit; }\n",
             ".kukka-sidebar row { min-height: 0; padding: 0 6px; margin: 0; border-radius: 0; }\n",
             ".kukka-sidebar .kukka-bold { font-weight: bold; }\n",
+            // The sort label of the agents list: text of one line, as the heading.
+            ".kukka-sidebar button.kukka-sort { min-height: 0; min-width: 0; padding: 0 6px; ",
+            "border: none; font-weight: normal; }\n",
             // The row that navigation mode selects in the sidebar.
             ".kukka-sidebar row.kukka-navigation { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }\n",
             // Where a dragged pane would land.

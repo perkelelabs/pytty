@@ -329,6 +329,7 @@ pub fn primary() -> gio::Menu {
             Core("command_palette"),
             Core("toggle_fullscreen"),
             Toggle("toggle_sidebar"),
+            Toggle("toggle_agents_sort"),
         ],
         "win.do",
     );

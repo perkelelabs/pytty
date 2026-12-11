@@ -667,6 +667,17 @@ choice! {
     }
 }
 
+impl AgentsSort {
+    /// The text of the sort label in the heading of the agents list: the title of the value
+    /// in lower case, as herdr writes it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Spaces => "grouped",
+            Self::Priority => "priority",
+        }
+    }
+}
+
 section! {
     /// `[sidebar]`: the sidebar of a window, with the spaces list and the agents list, which shows the agent panes.
     pub struct SidebarConfig {

@@ -1,7 +1,7 @@
 //! The row at the top of a window: the window controls and the buttons (New Tab, New Space,
-//! the tab overview and the main menu), and between them the title of the window (one tab)
-//! or the tabs (two or more). The row has the same height with both, so the terminal keeps
-//! its size when a second tab opens or closes. The CSS of the height is in
+//! the tab overview, Show Spaces and the main menu), and between them the title of the window
+//! (one tab) or the tabs (two or more). The row has the same height with both, so the terminal
+//! keeps its size when a second tab opens or closes. The CSS of the height is in
 //! `KukkaApplication::load_css`. `AdwToolbarView`, which holds the row, is the window
 //! handle.
 
@@ -20,6 +20,8 @@ pub struct TopRow {
     pub new_space: gtk::Button,
     /// Opens the tab overview; it shows the tabs of the space on screen.
     pub overview_button: adw::TabButton,
+    /// Shows and hides the sidebar (`toggle_sidebar`); it is pressed while the sidebar shows.
+    pub sidebar_button: gtk::ToggleButton,
     pub title: adw::WindowTitle,
     pub menu_button: gtk::MenuButton,
     /// `title` or `tab_bar`.
@@ -54,6 +56,17 @@ impl TopRow {
         if let Some(button) = overview.first_child() {
             button.add_css_class("flat");
         }
+        // The stateful action of `toggle_sidebar` (`menus::TOGGLES`) presses the button.
+        let sidebar_button = gtk::ToggleButton::builder()
+            .icon_name("sidebar-show-symbolic")
+            .action_name(format!("win.{}", menus::toggle_action("toggle_sidebar")))
+            .tooltip_text(sidebar_tooltip(false))
+            .css_classes(["flat"])
+            .valign(gtk::Align::Center)
+            .build();
+        sidebar_button.connect_active_notify(|button| {
+            button.set_tooltip_text(Some(sidebar_tooltip(button.is_active())));
+        });
         let menu_button = gtk::MenuButton::builder()
             .icon_name("open-menu-symbolic")
             .menu_model(&menus::primary())
@@ -98,6 +111,7 @@ impl TopRow {
         root.append(&stack);
         root.append(&gtk::Box::builder().width_request(DRAG_GAP).build());
         root.append(&overview);
+        root.append(&sidebar_button);
         root.append(&menu_button);
         root.append(&gtk::WindowControls::new(gtk::PackType::End));
         Self {
@@ -105,6 +119,7 @@ impl TopRow {
             tab_bar,
             new_space,
             overview_button: overview.clone(),
+            sidebar_button,
             title,
             menu_button,
             stack,
@@ -123,4 +138,9 @@ impl TopRow {
             .sync_create()
             .build();
     }
+}
+
+/// The tooltip of the Show Spaces button: what a click does.
+fn sidebar_tooltip(shown: bool) -> &'static str {
+    if shown { "Hide Spaces" } else { "Show Spaces" }
 }

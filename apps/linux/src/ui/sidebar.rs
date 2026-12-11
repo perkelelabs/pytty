@@ -17,6 +17,9 @@
 //! another space or window, and a click on a heading row shows its space. The rows do not
 //! take the keyboard focus: it stays in the terminal.
 //!
+//! The sort label at the right of the `agents` heading shows the order of the agents list of
+//! the window (`Workspace::agents_sort`); a click changes it (`toggle_agents_sort`).
+//!
 //! A drag of the line at the right edge of the sidebar (the grip) changes its width. The core
 //! keeps the width of each window (`Workspace::set_sidebar_width`), in its limits, and the
 //! session saves it. [`SidebarSplit`] puts the sidebar, the panes and the grip in the window.
@@ -201,6 +204,11 @@ pub struct Sidebar {
     lists: SidebarLists,
     /// The heading of the agents list (debug scripts drag a row to it).
     agents_heading: gtk::Label,
+    /// The sort label at the right of the agents heading: the order of the agents list of
+    /// the window. A click changes it (`toggle_agents_sort`).
+    sort: gtk::Button,
+    /// The text of `sort`.
+    sort_text: gtk::Label,
     /// The selection of navigation mode that the sidebar draws. `None` while the mode is
     /// off.
     navigation: Cell<Option<SidebarItem>>,
@@ -219,11 +227,21 @@ impl Sidebar {
         list.update_property(&[gtk::accessible::Property::Label("Spaces")]);
         let agents = Agents::new();
         let agents_heading = section_heading("agents");
+        agents_heading.set_hexpand(true);
+        // In a narrow sidebar with a large font the text gets an ellipsis, so the label
+        // does not make the sidebar wider than its minimum.
+        let sort_text = gtk::Label::builder()
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .build();
+        let sort = sort_label(&sort_text);
+        let agents_header = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        agents_header.append(&agents_heading);
+        agents_header.append(&sort);
         let divider_grip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         divider_grip.set_cursor_from_name(Some("row-resize"));
         let lists = SidebarLists::new(
             Section::new(&heading, &list),
-            Section::new(&agents_heading, &agents.list),
+            Section::new(&agents_header, &agents.list),
             divider_grip.upcast_ref(),
         );
         lists.set_width_request(SIDEBAR_WIDTH_MIN as i32);
@@ -302,6 +320,8 @@ impl Sidebar {
             revision: Cell::default(),
             lists,
             agents_heading,
+            sort,
+            sort_text,
             navigation: Cell::default(),
             announced: RefCell::default(),
         }
@@ -311,12 +331,13 @@ impl Sidebar {
     /// when the spaces or the agent panes changed since the last read
     /// (`agent_panes_revision`). It never asks the PTY.
     pub fn refresh(&self, window: WindowId) {
-        let (shown, width, split, revision) = with_ws(|ws| {
+        let (shown, width, split, sort, revision) = with_ws(|ws| {
             let (width, split) = (ws.sidebar_width(window), ws.sidebar_split(window));
             (
                 ws.sidebar_shown(window),
                 width,
                 split,
+                ws.agents_sort(window),
                 ws.agent_panes_revision(),
             )
         });
@@ -330,6 +351,9 @@ impl Sidebar {
         }
         self.body.set_list_width(width as i32);
         self.lists.set_share(split);
+        if self.sort_text.label() != sort.label() {
+            self.sort_text.set_label(sort.label());
+        }
         if self.revision.get() != Some(revision) {
             self.revision.set(Some(revision));
             self.update(window);
@@ -372,6 +396,16 @@ impl Sidebar {
         let at = (texture.height() as usize - 2) * stride + 4;
         let [r, g, b] = [bytes[at], bytes[at + 1], bytes[at + 2]];
         Some((family, size, format!("#{r:02x}{g:02x}{b:02x}")))
+    }
+
+    /// The text of the sort label (debug scripts): `None` while the sidebar is hidden.
+    pub fn debug_sort(&self) -> Option<String> {
+        self.root.is_mapped().then(|| self.sort_text.label().into())
+    }
+
+    /// The sort label, for a click of a debug script.
+    pub fn debug_sort_label(&self) -> &gtk::Button {
+        &self.sort
     }
 
     /// The grip over the edge of the sidebar, for a drag of a debug script.
@@ -894,6 +928,26 @@ fn section_heading(title: &str) -> gtk::Label {
         .margin_bottom(2)
         .css_classes([BOLD_CLASS, DIM_CLASS])
         .build()
+}
+
+/// The sort label of the agents list: a flat button with the order of the list (`text`) in
+/// the dim colour. It does not take the keyboard focus, as the rows do not. The text is a
+/// child label, not the label of the button: GTK names a button by its label, and the
+/// accessible name must be "Order of agents".
+fn sort_label(text: &gtk::Label) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .child(text)
+        .action_name("win.do")
+        .action_target(&"toggle_agents_sort".to_variant())
+        .focusable(false)
+        .focus_on_click(false)
+        .css_classes(["flat", "kukka-sort", DIM_CLASS])
+        // The margins of `section_heading`: the label is on the line of the heading.
+        .margin_top(6)
+        .margin_bottom(2)
+        .build();
+    button.update_property(&[gtk::accessible::Property::Label("Order of agents")]);
+    button
 }
 
 fn new_agent_row() -> AgentRow {

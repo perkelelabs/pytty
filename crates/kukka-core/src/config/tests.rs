@@ -1166,3 +1166,18 @@ fn escape_cannot_be_the_second_key_of_a_sequence() {
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(bindings.sequences_for(Action::Copy).len(), 1);
 }
+
+/// The sort label of the agents list is the title of the value in the settings window, in
+/// lower case, so the two places use the same word.
+#[test]
+fn the_sort_label_is_the_title_of_the_setting_in_lower_case() {
+    let option = Config::default().option("sidebar.agents_sort").unwrap();
+    let OptionKind::Choice(choices) = option.kind else {
+        panic!("{:?}", option.kind)
+    };
+    let titles: Vec<String> = choices.iter().map(|c| c.label.to_lowercase()).collect();
+    assert_eq!(
+        titles,
+        [AgentsSort::Spaces.label(), AgentsSort::Priority.label()]
+    );
+}

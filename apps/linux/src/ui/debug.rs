@@ -105,6 +105,10 @@
 //! | `sidebar-divider-drag <dy>` | Drag the divider between the two lists of the sidebar of this window by `dy` pixels with the X pointer (xdotool, X11 only), in four moves |
 //! | `sidebar-divider-double-click` | Double-click the divider between the two lists of the sidebar of this window with the X pointer (xdotool, X11 only) |
 //! | `sidebar-divider-grip <what>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the grip over the divider between the lists shows, has the `row-resize` pointer and takes no keyboard focus |
+//! | `sidebar-sort <what> hidden\|<text>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar of this window is hidden, or its sort label (at the right of the `agents` heading) shows `text` (`grouped`, `priority`) |
+//! | `sidebar-sort-click` | Click the sort label of the sidebar of this window with the X pointer (xdotool, X11 only) |
+//! | `sidebar-button <what> none\|<state>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the top row of this window has no Show Spaces button (`none`, the hotkey window), or the button shows `pressed\|released <tooltip>` (`released Show Spaces`) |
+//! | `sidebar-button-click` | Click the Show Spaces button of the top row of this window with the X pointer (xdotool, X11 only) |
 //! | `sidebar-in-view <what> space\|agent <n>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when row `n` (from 1) of the spaces list or of the agents list shows complete in the scrolled window of its list |
 //! | `agents <what> hidden\|none\|<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the agents list of the sidebar of this window is hidden, has no rows (`none`), or shows the rows `rows` (`<first line> / <second line>`, then ` (<state id>)`, or ` (<state id>, bold)` when the first line is bold; a heading row as `# <title>`), separated by `\|` |
 //! | `navigation <what> none\|space <n>: <text>\|agent <n>: <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar draws no selection of navigation mode (`none`), or draws it on row `n` (from 1) of the spaces list or of the agents list, and `text` is the last text that the screen reader got for the selection |
@@ -650,6 +654,41 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 }
                 check(screenshot, what, shown() == want, &shown());
             }
+            "sidebar-sort" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shown = || {
+                    let sort = win.sidebar().debug_sort();
+                    sort.unwrap_or_else(|| "hidden".to_owned())
+                };
+                let start = Instant::now();
+                while shown() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == want, &shown());
+            }
+            "sidebar-sort-click" => click(win, win.sidebar().debug_sort_label()).await,
+            "sidebar-button" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let button = &win.top_row().sidebar_button;
+                let shown = || match button.is_visible() {
+                    false => "none".to_owned(),
+                    true => {
+                        let pressed = if button.is_active() {
+                            "pressed"
+                        } else {
+                            "released"
+                        };
+                        let tooltip = button.tooltip_text().unwrap_or_default();
+                        format!("{pressed} {tooltip}")
+                    }
+                };
+                let start = Instant::now();
+                while shown() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == want, &shown());
+            }
+            "sidebar-button-click" => click(win, &win.top_row().sidebar_button).await,
             // `sidebar-in-view <name> space|agent <n>`: the row shows complete in its list.
             "sidebar-in-view" => {
                 let words: Vec<&str> = arg.split_whitespace().collect();
@@ -2111,6 +2150,25 @@ async fn drag_grip(win: &KukkaWindow, grip: &gtk::Box, dx: i32, dy: i32) {
         x.round(),
         y.round(),
         moves.join("; ")
+    ))
+    .await;
+}
+
+/// A click of the X pointer (xdotool) in the middle of `widget`.
+async fn click(win: &KukkaWindow, widget: &impl IsA<gtk::Widget>) {
+    let point = widget
+        .is_mapped()
+        .then(|| win.debug_surface_point(widget.upcast_ref(), 0.5, 0.5))
+        .flatten();
+    let (Some((xid, _)), Some((x, y))) = (win.debug_x11(), point) else {
+        eprintln!("KUKKA_DEBUG_SCRIPT: click: the widget is not on screen");
+        return;
+    };
+    exec(&format!(
+        "xdotool windowraise {xid}; sleep 0.2; \
+         xdotool mousemove --window {xid} {} {}; sleep 0.2; xdotool click 1; sleep 0.2",
+        x.round(),
+        y.round(),
     ))
     .await;
 }
