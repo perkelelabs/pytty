@@ -1,6 +1,7 @@
 # The divider between the spaces list and the agents list of the sidebar: with no drag it
-# is below the last space row; a drag with xdotool moves it; each list keeps its heading
-# and two rows, and the share of the core stays in 100 to 900; Show Sidebar off and on
+# is below the last space row; a drag with xdotool moves it, a double click puts it back;
+# each list keeps its heading and two rows, and the share of the core stays in 100 to
+# 900; a tab dropped over a space row that is scrolled out stays; Show Sidebar off and on
 # keeps it; navigation mode scrolls the selected row into view in the agents list; a new
 # window has its own divider; a relaunch keeps it (sidebar-divider.steps2). Run with
 # COMPOSITOR=x11. Checks print "sidebar-divider<-relaunch>-check <name>: ok|FAIL".
@@ -38,6 +39,12 @@ sidebar-divider-grip grip
 shot default
 sidebar-divider-drag 60
 sidebar-divider dragged spaces 3/3 agents 6/6 divider=144 core=261
+# A click that moves less than the drag threshold of GTK does not move the divider, and a
+# double click puts it back below the last space row.
+sidebar-divider-drag 2
+sidebar-divider jitter spaces 3/3 agents 6/6 divider=144 core=261
+sidebar-divider-double-click
+sidebar-divider reset spaces 3/3 agents 6/6 divider=84 core=none
 sidebar-divider-drag -500
 sidebar-divider least-spaces spaces 2/3 agents 6/6 divider=65 core=118
 shot least-spaces

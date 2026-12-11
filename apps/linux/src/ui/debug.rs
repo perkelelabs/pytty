@@ -103,6 +103,7 @@
 //! | `sidebar-grip <what>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the grip at the edge of the sidebar shows, has the `col-resize` pointer and takes no keyboard focus |
 //! | `sidebar-divider <what> <state>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar of this window shows `spaces <a>/<n> agents <b>/<m> divider=<y> core=<share>`: `a` of the `n` space rows and `b` of the `m` rows of the agents list show complete in their scrolled windows, the divider is `y` logical pixels below the top of the lists, and the core has the share `share` (`none`: below the last space row) for the window (`Workspace::sidebar_split`) |
 //! | `sidebar-divider-drag <dy>` | Drag the divider between the two lists of the sidebar of this window by `dy` pixels with the X pointer (xdotool, X11 only), in four moves |
+//! | `sidebar-divider-double-click` | Double-click the divider between the two lists of the sidebar of this window with the X pointer (xdotool, X11 only) |
 //! | `sidebar-divider-grip <what>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the grip over the divider between the lists shows, has the `row-resize` pointer and takes no keyboard focus |
 //! | `sidebar-in-view <what> space\|agent <n>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when row `n` (from 1) of the spaces list or of the agents list shows complete in the scrolled window of its list |
 //! | `agents <what> hidden\|none\|<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the agents list of the sidebar of this window is hidden, has no rows (`none`), or shows the rows `rows` (`<first line> / <second line>`, then ` (<state id>)`, or ` (<state id>, bold)` when the first line is bold; a heading row as `# <title>`), separated by `\|` |
@@ -606,6 +607,26 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 Ok(dy) => drag_grip(win, win.sidebar().debug_divider_grip(), 0, dy).await,
                 Err(_) => eprintln!("KUKKA_DEBUG_SCRIPT: sidebar-divider-drag <dy>: not a number"),
             },
+            "sidebar-divider-double-click" => {
+                let grip = win.sidebar().debug_divider_grip();
+                let point = grip
+                    .is_mapped()
+                    .then(|| win.debug_surface_point(grip.upcast_ref(), 0.5, 0.5))
+                    .flatten();
+                match (win.debug_x11(), point) {
+                    (Some((xid, _)), Some((x, y))) => {
+                        exec(&format!(
+                            "xdotool windowraise {xid}; sleep 0.2; \
+                             xdotool mousemove --window {xid} {} {}; sleep 0.2; \
+                             xdotool click --repeat 2 --delay 100 1",
+                            x.round(),
+                            y.round(),
+                        ))
+                        .await
+                    }
+                    _ => eprintln!("KUKKA_DEBUG_SCRIPT: {step}: no grip on screen"),
+                }
+            }
             // `sidebar-grip <name>`: the grip shows the resize pointer and takes no keyboard
             // focus.
             "sidebar-grip" => check_grip(screenshot, arg, win.sidebar().debug_grip(), "col-resize"),

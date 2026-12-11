@@ -841,9 +841,11 @@ and no sidebar.
   show (`Workspace::set_sidebar_split`), and shows the share that the core keeps. Each
   window has its own share, the session saves it (`sidebar_split`), and the sidebar reads
   it each time it shows, so Show Sidebar and a restore keep it. A taller or shorter window
-  moves the line with the share. The keyboard cannot move the line, and no action resets
-  it to "below the last space row". The grip takes no keyboard focus and has the generic
-  role, as the grip at the edge.
+  moves the line with the share. The line moves only after the pointer moved
+  `gtk-dnd-drag-threshold` pixels, so a click does not fix its place. A double click on
+  the grip (a `GtkGestureClick`) sets no share (`set_sidebar_split(window, None)`), so
+  the line goes back below the last space row. The keyboard cannot move the line. The
+  grip takes no keyboard focus and has the generic role, as the grip at the edge.
 - **Right to left**: the sidebar stays at the left edge of the window, and its box is
   always left to right, so the separator and the grip are at the edge next to the panes.
   The rows inside follow the locale.
@@ -2570,7 +2572,10 @@ COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-width  # a drag of the edge o
                                              # "sidebar-width-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-divider  # the divider between the
                                              # lists: below the last space row with no drag,
-                                             # a drag (xdotool), two rows and a heading for
+                                             # a drag (xdotool), a click that does not move
+                                             # it, a double click that puts it back, a tab
+                                             # dropped over a space row that is scrolled
+                                             # out, two rows and a heading for
                                              # each list, the limits 100 and 900 of the core
                                              # in a tall window, navigation mode in a short
                                              # agents list, Show Sidebar off and on, a new
@@ -2950,7 +2955,8 @@ with the X pointer, xdotool), `sidebar-grip <what>` (the grip has the `col-resiz
 and takes no focus), `sidebar-divider <what> spaces <a>/<n> agents <b>/<m> divider=<y>
 core=<share>|none` (`a` of `n` space rows and `b` of `m` agent rows show complete, the
 divider is `y` px below the top of the lists, the core has this share), `sidebar-divider-drag
-<dy>` (a drag of the divider with the X pointer, xdotool), `sidebar-divider-grip <what>`
+<dy>` (a drag of the divider with the X pointer, xdotool), `sidebar-divider-double-click`
+(a double click on the divider, xdotool), `sidebar-divider-grip <what>`
 (the grip of the divider has the `row-resize` pointer and takes no focus),
 `sidebar-in-view <what> space|agent <n>` (row `n` shows complete in its list), `space-click <n>`, `space-menu <n> [<item>]`,
 `agents <what> hidden|none|<rows>` (an agent row ends with the state id, and `bold` when

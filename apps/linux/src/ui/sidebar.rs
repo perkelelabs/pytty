@@ -229,6 +229,7 @@ impl Sidebar {
         lists.set_width_request(SIDEBAR_WIDTH_MIN as i32);
         lists.set_hexpand(true);
         divider_grip.add_controller(divider_drag());
+        divider_grip.add_controller(divider_reset());
         // Left to right also in a right-to-left locale: `SidebarSplit` keeps the sidebar at
         // the left, so the separator and the grip are at its right edge.
         let root = gtk::Box::builder()
@@ -674,15 +675,20 @@ fn width_drag(lists: &SidebarLists) -> gtk::GestureDrag {
 /// The drag of the divider between the lists: it moves the divider with the pointer and
 /// gives each new place to the core as a share of the height, which puts it in its limits
 /// and saves it with the window. Each list keeps its heading and two rows
-/// ([`SidebarLists::share_at`]).
+/// ([`SidebarLists::share_at`]). The divider moves only after the pointer moved the drag
+/// threshold of GTK, so that a click does not fix its place.
 fn divider_drag() -> gtk::GestureDrag {
     let drag = gtk::GestureDrag::new();
     // The pointer in the lists minus the place of the divider, at the start.
     let grab = Rc::new(Cell::new(0.0));
+    let moving = Rc::new(Cell::new(false));
     drag.connect_drag_begin(glib::clone!(
         #[strong]
         grab,
+        #[strong]
+        moving,
         move |drag, x, y| {
+            moving.set(false);
             if let Some((p, lists)) = drag_point::<SidebarLists>(drag, x, y) {
                 grab.set(f64::from(p.y()) - f64::from(lists.divider()));
             }
@@ -692,6 +698,15 @@ fn divider_drag() -> gtk::GestureDrag {
         #[strong]
         grab,
         move |drag, dx, dy| {
+            if !moving.get() {
+                let threshold = drag
+                    .widget()
+                    .map_or(8, |w| w.settings().gtk_dnd_drag_threshold());
+                if dy.abs() < f64::from(threshold) {
+                    return;
+                }
+                moving.set(true);
+            }
             let Some((p, lists)) = drag_now::<SidebarLists>(drag, dx, dy) else {
                 return;
             };
@@ -707,6 +722,22 @@ fn divider_drag() -> gtk::GestureDrag {
         }
     ));
     drag
+}
+
+/// A double click on the divider puts it back below the last space row.
+fn divider_reset() -> gtk::GestureClick {
+    let click = gtk::GestureClick::new();
+    click.connect_released(|click, presses, _, _| {
+        let lists = click.widget().and_then(|grip| grip.parent());
+        let Some(lists) = lists.and_downcast::<SidebarLists>() else {
+            return;
+        };
+        if let (2, Some(window)) = (presses, window_of(&lists)) {
+            with_ws(|ws| ws.set_sidebar_split(window, None));
+            lists.set_share(None);
+        }
+    });
+    click
 }
 
 /// The rows of the sidebar of `window` and the index of the space on screen.

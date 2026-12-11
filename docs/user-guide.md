@@ -979,6 +979,7 @@ make the window wider.
 On Linux a line divides the spaces from the agents list. When you have not moved it, it
 is directly below the last space. Drag it up or down to give more room to one list. Each
 list keeps its heading and two rows, and a list with more rows than its room scrolls.
+Double-click the line to put it back below the last space.
 Each window keeps its own place of the line, also after a restart; a new window starts
 with the line below its last space. After a drag, the line keeps its part of the height
 when the window gets taller or shorter. In navigation mode, the selected row scrolls
