@@ -577,6 +577,18 @@ pub unsafe extern "C" fn kukka_app_agents_sort(app: *mut KukkaApp, window: u64) 
     }
 }
 
+/// The text of the sort label of the agents list (`AgentsSort::label`): `grouped` or
+/// `priority`. Static, never free it.
+#[unsafe(no_mangle)]
+pub extern "C" fn kukka_agents_sort_label(sort: KukkaAgentsSort) -> *const c_char {
+    static GROUPED: LazyLock<CString> = LazyLock::new(|| c_string(AgentsSort::Spaces.label()));
+    static PRIORITY: LazyLock<CString> = LazyLock::new(|| c_string(AgentsSort::Priority.label()));
+    match sort {
+        KukkaAgentsSort::Spaces => GROUPED.as_ptr(),
+        KukkaAgentsSort::Priority => PRIORITY.as_ptr(),
+    }
+}
+
 /// A number that changes each time the agents list can change, the spaces included
 /// (`kukka_app_spaces_revision`). Compare it after `kukka_app_poll_events` and the handling
 /// of its events, and read the rows again when it is different. It changes at each title
@@ -850,6 +862,10 @@ mod tests {
         assert_eq!(text(symbol).as_deref(), Some("\u{d7}"));
         let symbol = kukka_program_state_symbol(KukkaProgramState::Idle);
         assert_eq!(text(symbol).as_deref(), Some("\u{25cb}"));
+        let label = kukka_agents_sort_label(KukkaAgentsSort::Spaces);
+        assert_eq!(text(label).as_deref(), Some("grouped"));
+        let label = kukka_agents_sort_label(KukkaAgentsSort::Priority);
+        assert_eq!(text(label).as_deref(), Some("priority"));
 
         // Move Up and Move Down of a row, and a drag.
         let up = owned(unsafe { kukka_app_move_space_unavailable(app, first, -1) });

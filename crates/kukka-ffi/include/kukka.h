@@ -3531,6 +3531,12 @@ void kukka_app_agents_list(KukkaApp *app,
 KukkaAgentsSort kukka_app_agents_sort(KukkaApp *app, uint64_t window);
 
 /**
+ * The text of the sort label of the agents list (`AgentsSort::label`): `grouped` or
+ * `priority`. Static, never free it.
+ */
+const char *kukka_agents_sort_label(KukkaAgentsSort sort);
+
+/**
  * A number that changes each time the agents list can change, the spaces included
  * (`kukka_app_spaces_revision`). Compare it after `kukka_app_poll_events` and the handling
  * of its events, and read the rows again when it is different. It changes at each title

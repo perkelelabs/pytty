@@ -791,7 +791,8 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   (`agents_sort` of a window, only when it is set). The action changes
   `agent_panes_revision`. The C ABI has `kukka_app_agents_sort(app, window)`.
   `AgentsSort::label()` is the text of the sort label of the agents list: `grouped` or
-  `priority`, the title of the value in the settings window in lower case.
+  `priority`, the title of the value in the settings window in lower case. The C ABI
+  has `kukka_agents_sort_label(sort)` (a static string, never free it).
 - `agent_panes(window)` lists the agent panes of all windows, or of `window` only with
   `[sidebar] agents_scope = "window"`. With the order `spaces` (default) it is
   window by window, the spaces of a window in their order, the tabs of a space in the
