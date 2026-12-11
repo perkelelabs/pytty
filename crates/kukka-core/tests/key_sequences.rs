@@ -96,6 +96,9 @@ impl Harness {
             .into_iter()
             .map(str::to_owned)
             .collect();
+        // On macOS, Option sends ESC only with this option. It changes only the bytes that
+        // the program gets, not the lookup of a shortcut.
+        config.terminal.option_as_alt = kukka_core::config::OptionAsAltName::Both;
         for (shortcut, action) in [("alt+s", "new_space"), ("alt+t", "new_tab")] {
             config
                 .keybindings
@@ -222,7 +225,8 @@ fn a_shortcut_of_a_space_action_goes_to_the_program_without_spaces() {
     let info = h.ws.action_info(Action::NewSpace, pane);
     assert_eq!(info.unavailable, Some(Unavailable::NoSpaces));
     assert!(info.shortcuts.contains(&"alt+s".parse().unwrap()));
-    // The default shortcuts of Linux for the spaces: their keys go to the program too.
+    // The default shortcuts of Linux and macOS for the spaces: their keys go to the
+    // program too.
     let defaults = [
         KeyEvent::text(KeyCode::Digit1, Mods::CTRL, "1"),
         KeyEvent::text(KeyCode::Digit9, Mods::CTRL, "9"),
@@ -241,7 +245,7 @@ fn a_shortcut_of_a_space_action_goes_to_the_program_without_spaces() {
     // A frontend that shows spaces: the key is the shortcut.
     h.ws.set_shows_spaces(true);
     assert_eq!(h.ws.lookup_key(&alt_s), Some(Action::NewSpace));
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "macos")) {
         assert_eq!(h.ws.lookup_key(&defaults[0]), Some(Action::SelectSpace(1)));
         assert_eq!(h.ws.lookup_key(&defaults[2]), Some(Action::NextSpace));
         assert_eq!(h.ws.lookup_key(&defaults[4]), Some(Action::NewSpace));
@@ -807,7 +811,11 @@ fn the_first_key_of_a_sequence_goes_past_the_input_method() {
 #[cfg(unix)]
 #[test]
 fn send_prefix_types_the_prefix_key() {
-    let mut h = Harness::with("stty raw -echo; head -c 2 | od -An -tx1; read x", "");
+    // `tr`: the `od` of macOS puts two spaces between the bytes.
+    let mut h = Harness::with(
+        "stty raw -echo; head -c 2 | od -An -tx1 | tr -s ' '; read x",
+        "",
+    );
     let (window, a) = h.window();
     assert!(h.ws.perform(Action::Split(Direction::Right), a).unwrap());
     let b = h.ws.focused_pane(window).unwrap();

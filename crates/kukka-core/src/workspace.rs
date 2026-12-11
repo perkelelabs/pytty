@@ -5779,8 +5779,14 @@ mod tests {
             ws.chord_use(&chord("ctrl+g")),
             Some(ChordUse::SequenceStart)
         );
+        // The default shortcut of New Tab on this platform.
+        let new_tab = if cfg!(target_os = "macos") {
+            "super+t"
+        } else {
+            "ctrl+shift+t"
+        };
         assert_eq!(
-            ws.chord_use(&chord("ctrl+shift+t")),
+            ws.chord_use(&chord(new_tab)),
             Some(ChordUse::Action(Action::NewTab))
         );
         assert_eq!(ws.chord_use(&chord("ctrl+alt+y")), None);
