@@ -148,7 +148,7 @@ pub unsafe extern "C" fn kukka_app_pane_background(app: *mut KukkaApp, pane: u64
 }
 
 /// 0xRRGGBB.
-fn rgb(c: kukka_core::frame_types::Rgb) -> u32 {
+pub(crate) fn rgb(c: kukka_core::frame_types::Rgb) -> u32 {
     u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b)
 }
 

@@ -9,6 +9,7 @@ use kukka_core::{AgentPaneState, PaneId, SidebarItem, SpaceId, TabId, Unavailabl
 use crate::app::{KukkaApp, app, pane};
 use crate::event::KukkaProgramState;
 use crate::snapshot::{KukkaTabSnapshot, Tabs, tabs};
+use crate::surface::rgb;
 use crate::{c_string, owned_string, read_str};
 
 /// A space of a window (`kukka_app_spaces`).
@@ -505,6 +506,63 @@ pub unsafe extern "C" fn kukka_app_end_sidebar_navigation(app: *mut KukkaApp) {
     unsafe { self::app(app) }.ws.end_sidebar_navigation();
 }
 
+// ---- look -----------------------------------------------------------------------------
+
+/// The colours (0xRRGGBB) and the font of the sidebar (`kukka_app_sidebar_look`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct KukkaSidebarLook {
+    pub background: u32,
+    pub foreground: u32,
+    /// Text of less importance.
+    pub dim: u32,
+    /// The background of a selected row.
+    pub selected: u32,
+    /// The colours of the state symbols.
+    pub blocked: u32,
+    pub error: u32,
+    pub done: u32,
+    pub working: u32,
+    pub idle: u32,
+    pub unknown: u32,
+    /// `[font] family` (owned: free it with `kukka_string_free`); NULL: the monospace font of
+    /// the platform.
+    pub font_family: *mut c_char,
+    /// `[font] size` in points.
+    pub font_size: f32,
+}
+
+/// Writes the look of the sidebar to `out`: the colour scheme of the appearance and the
+/// font of `[font]`, with no profile and no window zoom (`Workspace::sidebar_look`). Each
+/// state colour has a contrast ratio of 3:1 or more with `background`. Read it again at
+/// `KUKKA_EVENT_KIND_CONFIG_RELOADED` and after `kukka_app_set_appearance`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `out` is valid for a write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_sidebar_look(app: *mut KukkaApp, out: *mut KukkaSidebarLook) {
+    let look = unsafe { self::app(app) }.ws.sidebar_look();
+    let look = KukkaSidebarLook {
+        background: rgb(look.background),
+        foreground: rgb(look.foreground),
+        dim: rgb(look.dim),
+        selected: rgb(look.selected),
+        blocked: rgb(look.blocked),
+        error: rgb(look.error),
+        done: rgb(look.done),
+        working: rgb(look.working),
+        idle: rgb(look.idle),
+        unknown: rgb(look.unknown),
+        font_family: look
+            .font_family
+            .as_deref()
+            .map_or(std::ptr::null_mut(), owned_string),
+        font_size: look.font_size,
+    };
+    // SAFETY: guaranteed by the caller.
+    unsafe { out.write(look) };
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::ffi::CStr;
@@ -768,6 +826,28 @@ mod tests {
         assert_eq!(subtitle.as_deref(), Some("deploy"));
         assert_eq!(state.as_deref(), Some("Working"));
         assert_eq!(label, Some(format!("deploy, Working, {heading}")));
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_sidebar_look_has_the_colours_and_the_font_of_the_core() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-look-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[font]\nfamily = \"Iosevka\"\nsize = 15\n").unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let core = unsafe { crate::app::app(app) }.ws.sidebar_look();
+
+        let mut look = std::mem::MaybeUninit::<KukkaSidebarLook>::uninit();
+        unsafe { kukka_app_sidebar_look(app, look.as_mut_ptr()) };
+        let look = unsafe { look.assume_init() };
+        assert_eq!(look.background, rgb(core.background));
+        assert_eq!(look.working, rgb(core.foreground));
+        assert_eq!(look.idle, rgb(core.idle));
+        assert_eq!(owned(look.font_family).as_deref(), Some("Iosevka"));
+        assert_eq!(look.font_size, 15.0);
         unsafe { crate::kukka_app_free(app) };
         let _ = std::fs::remove_dir_all(&dir);
     }

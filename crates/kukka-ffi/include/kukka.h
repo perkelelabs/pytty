@@ -1477,6 +1477,40 @@ typedef struct {
   size_t row;
 } KukkaSidebarNavigation;
 
+/**
+ * The colours (0xRRGGBB) and the font of the sidebar (`kukka_app_sidebar_look`).
+ */
+typedef struct {
+  uint32_t background;
+  uint32_t foreground;
+  /**
+   * Text of less importance.
+   */
+  uint32_t dim;
+  /**
+   * The background of a selected row.
+   */
+  uint32_t selected;
+  /**
+   * The colours of the state symbols.
+   */
+  uint32_t blocked;
+  uint32_t error;
+  uint32_t done;
+  uint32_t working;
+  uint32_t idle;
+  uint32_t unknown;
+  /**
+   * `[font] family` (owned: free it with `kukka_string_free`); NULL: the monospace font of
+   * the platform.
+   */
+  char *font_family;
+  /**
+   * `[font] size` in points.
+   */
+  float font_size;
+} KukkaSidebarLook;
+
 typedef struct {
   uint16_t cols;
   uint16_t rows;
@@ -3423,6 +3457,17 @@ KukkaSidebarNavigation kukka_app_sidebar_navigation(KukkaApp *app, uint64_t wind
  * `app` is a live `KukkaApp` (main thread).
  */
 void kukka_app_end_sidebar_navigation(KukkaApp *app);
+
+/**
+ * Writes the look of the sidebar to `out`: the colour scheme of the appearance and the
+ * font of `[font]`, with no profile and no window zoom (`Workspace::sidebar_look`). Each
+ * state colour has a contrast ratio of 3:1 or more with `background`. Read it again at
+ * `KUKKA_EVENT_KIND_CONFIG_RELOADED` and after `kukka_app_set_appearance`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `out` is valid for a write.
+ */
+void kukka_app_sidebar_look(KukkaApp *app, KukkaSidebarLook *out);
 
 /**
  * The grid a new window should show: the pane's current size in cells (the config's
