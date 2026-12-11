@@ -3,8 +3,9 @@
 Usage (from a KUKKA_DEBUG_SCRIPT `exec` step, app started with GTK_A11Y=atspi):
     python3 -I /src/docker/a11y-check.py EXPECTED_TEXT
 Exits 0 when a ROLE_TERMINAL object's text contains EXPECTED_TEXT.
-    python3 -I /src/docker/a11y-check.py --named NAME ROLE
-Exits 0 when an object of the role ROLE (its AT-SPI role name) is named NAME.
+    python3 -I /src/docker/a11y-check.py --named NAME ROLE [DESCRIPTION]
+Exits 0 when an object of the role ROLE (its AT-SPI role name) is named NAME, and with
+DESCRIPTION when it also has that description.
 """
 import sys
 
@@ -26,10 +27,15 @@ def kukka_apps():
             yield app
 
 
-def named(name, role):
-    roles = [a.getRoleName() for app in kukka_apps() for a in walk(app) if a.name == name]
-    ok = role in roles
-    print(f"a11y: {'PASS' if ok else 'FAIL'}, {name!r} as {role}: found as {roles}")
+def named(name, role, description=None):
+    found = [
+        (a.getRoleName(), a.description)
+        for app in kukka_apps()
+        for a in walk(app)
+        if a.name == name
+    ]
+    ok = any(r == role and description in (None, d) for r, d in found)
+    print(f"a11y: {'PASS' if ok else 'FAIL'}, {name!r} as {role}: found as {found}")
     return 0 if ok else 1
 
 
@@ -56,5 +62,5 @@ def main(expected):
 
 if __name__ == "__main__":
     if sys.argv[1] == "--named":
-        sys.exit(named(sys.argv[2], sys.argv[3]))
+        sys.exit(named(*sys.argv[2:5]))
     sys.exit(main(sys.argv[1]))

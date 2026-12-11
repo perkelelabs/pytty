@@ -64,6 +64,8 @@ impl TopRow {
             .css_classes(["flat"])
             .valign(gtk::Align::Center)
             .build();
+        // A fixed name: the tooltip tells what a click does, the pressed state what shows.
+        sidebar_button.update_property(&[gtk::accessible::Property::Label("Show Spaces")]);
         sidebar_button.connect_active_notify(|button| {
             button.set_tooltip_text(Some(sidebar_tooltip(button.is_active())));
         });

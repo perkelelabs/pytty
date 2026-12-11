@@ -353,6 +353,12 @@ impl Sidebar {
         self.lists.set_share(split);
         if self.sort_text.label() != sort.label() {
             self.sort_text.set_label(sort.label());
+            // The text can show only as "…" in a narrow sidebar.
+            self.sort
+                .set_tooltip_text(Some(&format!("Order of agents: {}", sort.label())));
+            // After the tooltip, which GTK also gives as the description.
+            self.sort
+                .update_property(&[gtk::accessible::Property::Description(sort.label())]);
         }
         if self.revision.get() != Some(revision) {
             self.revision.set(Some(revision));
@@ -933,7 +939,7 @@ fn section_heading(title: &str) -> gtk::Label {
 /// The sort label of the agents list: a flat button with the order of the list (`text`) in
 /// the dim colour. It does not take the keyboard focus, as the rows do not. The text is a
 /// child label, not the label of the button: GTK names a button by its label, and the
-/// accessible name must be "Order of agents".
+/// accessible name must be "Order of agents". The order is the accessible description.
 fn sort_label(text: &gtk::Label) -> gtk::Button {
     let button = gtk::Button::builder()
         .child(text)
