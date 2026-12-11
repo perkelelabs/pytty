@@ -33,10 +33,11 @@ do new_tab
 # Deploy
 type sh /tmp/report.sh blocked:kind=question RGVwbG95\n
 expect reported-blocked
-# Release, in a second window.
-exec /target/debug/kukka-linux new-window -- sh /tmp/report.sh done UmVsZWFzZQ==
+# Release, in a second window. It finishes after window 1 is active again: a result in the
+# pane in view is seen at once.
+exec /target/debug/kukka-linux new-window -- sh /tmp/report.sh working UmVsZWFzZQ== /tmp/release-done
 expect-windows 2
-exec sleep 2; xdotool windowactivate --sync "$(xdotool search --onlyvisible --class kukka | sort -n | head -1)"; sleep 0.5
+exec sleep 2; xdotool windowactivate --sync "$(xdotool search --onlyvisible --class kukka | sort -n | head -1)"; sleep 0.5; touch /tmp/release-done; sleep 0.5
 exec /target/debug/kukka-linux activity
 #
 # All groups, in their order. The first row is selected.
