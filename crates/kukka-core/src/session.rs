@@ -25,8 +25,8 @@ use kukka_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, P
 use kukka_vt::{
     AccessibilityText, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize, KeyAction,
     KeyCode, KeyEvent, MatchPreview, Modes, Mods, MouseAction, MouseButton, MouseEvent, MouseShape,
-    OptionAsAlt, Progress, RenderView, ScreenPoint, Scroll, SearchCover, SearchQuery, SearchStatus,
-    SemanticMark, Stop, TermColors, Vt, VtEvent,
+    OptionAsAlt, ProgramStatusReport, Progress, RenderView, ScreenPoint, Scroll, SearchCover,
+    SearchQuery, SearchStatus, SemanticMark, Stop, TermColors, Vt, VtEvent,
 };
 use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 
@@ -1990,6 +1990,13 @@ impl Session {
     /// press. Returns whether a `done` record ended.
     pub(crate) fn viewed(&self) -> bool {
         self.shared.update_status(StatusTracker::viewed)
+    }
+
+    /// A report from outside the terminal (`kukka report`): it changes the records as the
+    /// same OSC 7501 report from a program in the pane does, with the same end rules.
+    pub fn report_status(&self, report: ProgramStatusReport) {
+        self.shared
+            .update_status(|status| status.apply(&VtEvent::ProgramStatus(report)));
     }
 
     /// What the pane's programs report about their state (see [`Event::StatusChanged`]).
