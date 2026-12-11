@@ -7,7 +7,8 @@ use super::{AgentPaneState, Workspace};
 use crate::config::FontConfig;
 use crate::theme::Theme;
 
-/// The minimum contrast ratio of a state colour with the background of the sidebar.
+/// The minimum contrast ratio of a state colour and of dim text with the background of the
+/// sidebar.
 pub const STATE_CONTRAST: f32 = 3.0;
 
 /// The part of the foreground in the idle colour: palette colour 12 (bright blue) with the
@@ -22,10 +23,12 @@ const SELECTED_FOREGROUND: f32 = 0.2;
 pub struct SidebarLook {
     pub background: Rgb,
     pub foreground: Rgb,
-    /// Text of less importance: the foreground as faint text has it in the terminal.
+    /// Text of less importance: the colour of faint text in the terminal.
     pub dim: Rgb,
     /// The background of a selected row: the selection colour of the scheme.
     pub selected: Rgb,
+    /// The text of a selected row.
+    pub selected_foreground: Rgb,
     pub blocked: Rgb,
     pub error: Rgb,
     pub done: Rgb,
@@ -39,13 +42,19 @@ pub struct SidebarLook {
 }
 
 impl SidebarLook {
-    /// Each state colour has a contrast ratio of [`STATE_CONTRAST`] with the background: a
-    /// colour of the scheme with less moves toward the foreground.
+    /// Each state colour and the dim text have a contrast ratio of [`STATE_CONTRAST`] with
+    /// the background: a colour of the scheme with less moves toward the foreground, or
+    /// toward black or white when the foreground itself has less.
     pub fn new(theme: &Theme, font: &FontConfig) -> Self {
         let (background, foreground) = (theme.background, theme.foreground);
-        let readable =
-            |color: Rgb| color.ensure_contrast_toward(foreground, background, STATE_CONTRAST);
-        let dim = background.mix(foreground, theme.faint_opacity);
+        let readable = |color: Rgb| {
+            if foreground.contrast(background) >= STATE_CONTRAST {
+                color.ensure_contrast_toward(foreground, background, STATE_CONTRAST)
+            } else {
+                color.ensure_contrast(background, STATE_CONTRAST)
+            }
+        };
+        let dim = readable(background.mix(foreground, theme.faint_opacity));
         Self {
             background,
             foreground,
@@ -53,12 +62,13 @@ impl SidebarLook {
             selected: theme
                 .selection_background
                 .unwrap_or_else(|| background.mix(foreground, SELECTED_FOREGROUND)),
+            selected_foreground: theme.selection_foreground.unwrap_or(foreground),
             blocked: readable(theme.palette[1]),
             error: readable(theme.palette[1]),
             done: readable(theme.palette[3]),
             working: readable(foreground),
             idle: readable(theme.palette[12].mix(foreground, IDLE_FOREGROUND)),
-            unknown: readable(dim),
+            unknown: dim,
             font_family: font.family.clone(),
             font_size: font.size,
         }
@@ -78,8 +88,9 @@ impl SidebarLook {
 }
 
 impl Workspace {
-    /// The look of the sidebar, from the colour scheme of the appearance and `[font]`. A
-    /// profile and the zoom of a window do not change it. Read it again at
+    /// The look of the sidebar, as a new pane with no profile of its own has it: the colours
+    /// of the appearance and of `default_profile`, and the font of `[font]` (not the font of
+    /// `default_profile`). The zoom of a window does not change it. Read it again at
     /// `ConfigReloaded` and after `set_appearance`.
     pub fn sidebar_look(&self) -> SidebarLook {
         let theme = self.config.theme(self.appearance, None).0;
@@ -108,11 +119,12 @@ mod tests {
         (SidebarLook::new(&theme, &config.font), theme)
     }
 
+    /// Each state colour and the dim text have a ratio of 3:1 with the background.
     fn assert_readable(look: &SidebarLook) {
-        for state in STATES {
-            let color = look.state_color(state);
+        let colors = STATES.map(|state| (format!("{state:?}"), look.state_color(state)));
+        for (name, color) in colors.into_iter().chain([("dim".into(), look.dim)]) {
             let ratio = color.contrast(look.background);
-            assert!(ratio >= STATE_CONTRAST, "{state:?} {color:?}: {ratio}");
+            assert!(ratio >= STATE_CONTRAST, "{name} {color:?}: {ratio}");
         }
     }
 
@@ -132,6 +144,10 @@ mod tests {
             theme.background.mix(theme.foreground, theme.faint_opacity)
         );
         assert_eq!(Some(look.selected), theme.selection_background);
+        assert_eq!(
+            look.selected_foreground,
+            theme.selection_foreground.unwrap_or(theme.foreground)
+        );
         assert_readable(&look);
     }
 
@@ -144,7 +160,33 @@ mod tests {
         assert!(look.working.luminance() < 0.2, "{:?}", look.working);
         assert_eq!(look.blocked, theme.palette[1]);
         assert_eq!(look.done, theme.palette[3]);
+        // Faint text of Kukka Light has a ratio of 2.7: dim text moves toward the
+        // foreground.
+        let faint = theme.background.mix(theme.foreground, theme.faint_opacity);
+        assert!(faint.contrast(theme.background) < STATE_CONTRAST);
+        assert_ne!(look.dim, faint);
+        assert!(look.dim.contrast(theme.background) < 3.3, "{:?}", look.dim);
+        assert_eq!(look.unknown, look.dim);
         assert_readable(&look);
+    }
+
+    #[test]
+    fn a_foreground_of_low_contrast_gives_black_or_white() {
+        let mut theme = Theme {
+            background: Rgb::new(0x80, 0x80, 0x80),
+            foreground: Rgb::new(0x9a, 0x9a, 0x9a),
+            ..Theme::default()
+        };
+        theme.palette[1] = Rgb::new(0x90, 0x70, 0x70);
+        assert!(theme.foreground.contrast(theme.background) < STATE_CONTRAST);
+
+        let look = SidebarLook::new(&theme, &FontConfig::default());
+        assert_readable(&look);
+        assert!(
+            look.blocked.r > look.blocked.g,
+            "still red: {:?}",
+            look.blocked
+        );
     }
 
     #[test]
@@ -192,7 +234,7 @@ mod tests {
     }
 
     #[test]
-    fn the_workspace_follows_the_appearance_and_not_a_profile() {
+    fn the_workspace_follows_the_appearance() {
         let config = Config::from_toml(
             "[theme]\ndark = \"nord\"\nlight = \"one-light\"\n\
              [font]\nfamily = \"Iosevka\"\n\
@@ -205,5 +247,26 @@ mod tests {
         assert_eq!(ws.sidebar_look().font_family.as_deref(), Some("Iosevka"));
         ws.set_appearance(Appearance::Light);
         assert_eq!(ws.sidebar_look(), look_of(Appearance::Light, &config).0);
+    }
+
+    /// The sidebar looks like a new pane with no profile of its own: the colours of
+    /// `default_profile`, but the font of `[font]`.
+    #[test]
+    fn the_colours_follow_the_default_profile_and_the_font_does_not() {
+        let config = Config::from_toml(
+            "default_profile = \"work\"\n\
+             [theme]\ndark = \"nord\"\n\
+             [font]\nfamily = \"Iosevka\"\n\
+             [profiles.work]\nfont_family = \"Hack\"\ndark_theme = \"dracula\"\n",
+        )
+        .unwrap();
+        let (ws, warnings) = Workspace::new(config.clone(), Arc::new(|_| {}));
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let dracula = Config::from_toml("[theme]\ndark = \"dracula\"\n").unwrap();
+        let dracula = dracula.appearance_theme(Appearance::Dark, None).0;
+        let look = ws.sidebar_look();
+        assert_eq!(look.background, dracula.background);
+        assert_eq!(look.foreground, dracula.foreground);
+        assert_eq!(look.font_family.as_deref(), Some("Iosevka"));
     }
 }

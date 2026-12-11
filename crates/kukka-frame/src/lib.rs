@@ -66,6 +66,9 @@ impl Rgb {
     /// Moved towards black or white, whichever reaches it, until it has at least `min_ratio`
     /// contrast with `bg`. Keeps the hue as long as possible (like iTerm2).
     pub fn ensure_contrast(self, bg: Rgb, min_ratio: f32) -> Rgb {
+        if min_ratio <= 1.0 || self.contrast(bg) >= min_ratio {
+            return self;
+        }
         let target = if Rgb::WHITE.contrast(bg) >= Rgb::BLACK.contrast(bg) {
             Rgb::WHITE
         } else {
@@ -83,8 +86,10 @@ impl Rgb {
         if target.contrast(bg) < min_ratio {
             return target;
         }
-        // Contrast only falls while the blend passes `bg`'s luminance, where it is too low
-        // anyway, then grows: bisect for the smallest step that reaches the ratio.
+        // `hi` always reaches the ratio (at the start it is `target`), so the result does.
+        // Toward black or white, the contrast only falls while the blend passes the
+        // luminance of `bg`, where it is too low anyway, and then grows: so the result is
+        // the smallest step. Toward another colour it can be a larger step than necessary.
         let (mut lo, mut hi) = (0.0f32, 1.0f32);
         for _ in 0..12 {
             let mid = (lo + hi) / 2.0;
