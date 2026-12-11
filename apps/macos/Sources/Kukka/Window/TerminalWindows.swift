@@ -112,7 +112,8 @@ final class TerminalWindows: CoreDelegate {
         group(of: pane)?.layout?.tab(of: pane)
     }
 
-    func title(of pane: PaneID) -> String { tab(of: pane)?.title ?? "kukka" }
+    /// The title of the tab of `pane`; for a pane of a space that does not show, its place.
+    func title(of pane: PaneID) -> String { tab(of: pane)?.title ?? core.panePlace(pane) ?? "kukka" }
 
     /// Shows a pane (a notification was clicked): selects its tab and window, focuses it.
     func reveal(_ pane: PaneID) {

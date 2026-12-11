@@ -27,6 +27,8 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
     private var waiting: Set<String> = []
     /// Smoke runs log notifications here instead of posting them (no permission prompt).
     var smokeLog: [String] = []
+    /// The panes with progress in the Dock tile, which a smoke run logs when it changes.
+    private var smokeProgress = 0
 
     init(windows: TerminalWindows) {
         self.windows = windows
@@ -172,8 +174,12 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
     /// Shows the panes' progress in the Dock tile: the average of determinate ones, red when
     /// any reports an error, indeterminate otherwise.
     func showProgress(_ all: [PaneProgress]) {
-        guard !FocusPolicy.isSmokeTest else { return }
         let active = all.filter(\.isActive)
+        guard !FocusPolicy.isSmokeTest else {
+            if active.count != smokeProgress { smokeLog.append("dock progress \(active.count)") }
+            smokeProgress = active.count
+            return
+        }
         let tile = NSApp.dockTile
         if active.isEmpty {
             tile.contentView = nil

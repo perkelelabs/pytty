@@ -224,6 +224,12 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     /// The core closed this tab: close the window without asking the core again.
     func closeFromCore() {
         closingFromCore = true
+        // A question on it (a sheet) gets its "no" first: the program of a pane in a space that
+        // does not show would wait for the answer.
+        for _ in 0..<4 {
+            guard let window, let sheet = window.attachedSheet else { break }
+            window.endSheet(sheet, returnCode: .cancel)
+        }
         if ProcessInfo.processInfo.environment["KUKKA_TEST_UNTAB"] != nil, let window, window.tabbedWindows != nil {
             window.tabGroup?.removeWindow(window)
         }

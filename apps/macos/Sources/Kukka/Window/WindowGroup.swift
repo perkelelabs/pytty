@@ -38,8 +38,10 @@ final class WindowGroup {
         view.onPress = { [weak self] index in self?.pressSpace(index) }
         view.onMove = { [weak self] from, to in self?.moveSpace(from, to: to) }
         view.menuOfRow = { [weak self] index in self?.spaceMenu(index) }
+        madeSidebar = true
         return view
     }()
+    private var madeSidebar = false
     /// The width of the sidebar that the core keeps, nil while it is hidden
     /// (`refreshSidebar`).
     private(set) var sidebarWidth: CGFloat?
@@ -133,6 +135,7 @@ final class WindowGroup {
 
     func apply(_ layout: WindowLayout) {
         let isFirst = self.layout == nil
+        let previous = self.layout
         applyingLayout = true
         defer { applyingLayout = false }
         self.layout = layout
@@ -149,7 +152,7 @@ final class WindowGroup {
         }
         refreshSidebar()
         switch presentation {
-        case .tabs: syncTabs(layout, views: views, isFirst: isFirst)
+        case .tabs: syncTabs(layout, previous: previous, views: views, isFirst: isFirst)
         case .panel(let panel): syncPanel(layout, panel, views: views)
         }
         shownSpace = spaces?.active
@@ -163,8 +166,9 @@ final class WindowGroup {
         layout = nil
     }
 
-    private func syncTabs(_ layout: WindowLayout, views: [PaneID: TerminalView], isFirst: Bool) {
-        let adopted = shownSpace.map { $0 != spaces?.active } == true ? takeTabWindowsOfHiddenSpace(layout) : []
+    private func syncTabs(_ layout: WindowLayout, previous: WindowLayout?, views: [PaneID: TerminalView], isFirst: Bool) {
+        let adopted = shownSpace.map { $0 != spaces?.active } == true
+            ? takeTabWindowsOfHiddenSpace(layout, previous: previous) : []
         let members = Set(layout.tabs.map(\.id))
         // A closed tab's window stays in the native tab bar until the batch ends
         // (`TerminalWindows.collectGarbage`); it must not count as out of order.
@@ -248,9 +252,16 @@ final class WindowGroup {
     /// as before, the native tab bar does not change. A tab with no window left gets a new
     /// one; `TerminalWindows.collectGarbage` closes the windows that are left over. The
     /// tabs that took a window.
-    private func takeTabWindowsOfHiddenSpace(_ layout: WindowLayout) -> Set<UInt64> {
+    private func takeTabWindowsOfHiddenSpace(_ layout: WindowLayout, previous: WindowLayout?) -> Set<UInt64> {
         let live = windows.liveTabs
-        let free = windows.tabs.filter { $0.value.group === self && !live.contains($0.key) }
+        // A tab that went to another window (Merge All Windows) is in no snapshot yet: the
+        // core sends the layout of its new window after this one. Its window is not free.
+        func movedAway(_ tab: UInt64) -> Bool {
+            guard let pane = previous?.tabs.first(where: { $0.id == tab })?.root.panes.first else { return false }
+            let window = core.window(of: pane)
+            return window != 0 && window != id
+        }
+        let free = windows.tabs.filter { $0.value.group === self && !live.contains($0.key) && !movedAway($0.key) }
         guard !free.isEmpty else { return [] }
         func tab(of window: NSWindow?) -> UInt64? {
             window.flatMap { window in free.first { $0.value.window === window }?.key }
@@ -309,7 +320,10 @@ final class WindowGroup {
         for tab in layout?.tabs ?? [] { windows.tabs[tab.id]?.setSidebar(width: sidebarWidth) }
         // A hidden sidebar leaves its tab window: a window that a native gesture takes to
         // another group must not keep it.
-        guard sidebarWidth != nil, let spaces else { return sidebar.removeFromSuperview() }
+        guard sidebarWidth != nil, let spaces else {
+            if madeSidebar { sidebar.removeFromSuperview() }
+            return
+        }
         if let active = activeTab, let controller = windows.tabs[active.id] { controller.hostSidebar(sidebar) }
         let navigation = core.sidebarNavigation(id)
         sidebar.show(spaces.spaces.enumerated().map { index, space in

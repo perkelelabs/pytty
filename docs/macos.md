@@ -96,20 +96,27 @@ config. The Swift side mirrors it and does platform work only:
   includes `kukka_app_spaces_revision`). A space that does not show has no tab windows, and
   its pane views stay (`hiddenPanes`, from `kukka_app_panes_of_space`): `collectGarbage`
   keeps them and closes only the tab windows that no snapshot shows. At a space change the
-  free tab windows (their tab is in no snapshot), in native order, take the tabs of the
+  free tab windows (their tab is in no snapshot and, by `kukka_app_window_of` of one of its
+  panes, in no other core window: Merge All Windows takes a tab to another window before
+  that window's snapshot comes), in native order, take the tabs of the
   new space that have no window (`adoptTabWindows` in `KukkaModel`; smoke runs log `tab
   window of <old> to tab <new>`), and the window on screen is always one of them. With as
   many tabs as before the native tab bar does not change: no tab is added or removed, the
   key window stays, and the reconcile pass finds nothing to move. A tab with no window left
-  gets a new one after its predecessor; the windows that are left over close. A tab of a
+  gets a new one after its predecessor; the windows that are left over close, and a sheet
+  on one of them gets its "no" first (`closeFromCore`), so a program does not wait for an
+  answer that cannot come. A pane of a hidden space keeps its size until its space shows.
+  A tab of a
   hidden space that never showed (a restore, `kukka new-tab --space`, tmux) gets its window
   and views when its space shows. The views that come back draw again (`redraw`), because
   what changed while they were hidden never reached the screen. A question about a pane
   of a hidden space (close, OSC 52 read, download, a program that did not start) is a
   sheet on the window on screen (`TerminalWindows.questionWindow(for:)`), and the OSC 52
   question and the Save panel name the place of the pane (`kukka_app_pane_place`, "Tab 1
-  of logs"). The bell, the progress and the status work by pane id; a tab gets the
-  indicator of now when its space shows, and the Dock progress counts all panes.
+  of logs"); a notification of such a pane has the place as its title. The bell, the
+  progress and the status work by pane id; a tab gets the indicator of now when its space
+  shows, and the Dock progress counts all panes (a smoke run logs `dock progress <panes>`
+  when the number changes).
 - **Sidebar** (`SidebarView.swift`, ADR 0030). One `SidebarView` for each `WindowGroup`:
   the list of its spaces, at the left edge of the tab window on screen. Each tab window has
   the slot (`TabRootView`: an `NSVisualEffectView` with the material `.sidebar`, below the
