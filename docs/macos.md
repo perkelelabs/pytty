@@ -1094,6 +1094,13 @@ window, not in the menu bar), check Settings > Keys,
 the problem of a shortcut on the prefix, Send Prefix Key in the Edit menu and the sequences on
 the Keyboard Shortcuts page (`recordsequence:`).
 
+The check `tmux-spaces` (group `main`, a keyboard run, skipped outside the VM) runs
+`tmux -CC` with two spaces: a new tmux window opens in the space of its client while the
+other space shows, and gets its tab window when its space shows; the palette gives Move Tab
+to Space "Not for a tmux tab"; Close Space detaches the client, and tmux keeps its windows.
+It needs tmux in the VM, which the base image does not have: install it once over ssh
+(`brew install tmux` as admin, at the address of `tart ip kukka-vm`).
+
 `scripts/checks-links.sh` (group `links`) checks what opens a link: Cmd-click on a folder (Finder
 opens it), an app and a link to an app (Finder selects them, the app does not start), a file of a
 "File manager" rule, a file of a "System Default" rule, three programs that do not start (a
@@ -1226,4 +1233,5 @@ github.com/openai/tart; release 2.42.0 was used, the app is still signed by Cirr
 `tart clone ghcr.io/cirruslabs/macos-tahoe-base:latest kukka-vm && tart set kukka-vm --cpu 6
 --memory 12288 --display 1920x1200` (the guest picks its own mode; `vm-display.swift` sets
 it per run). The image (macOS 26, arm64, admin/admin, auto-login, passwordless sudo, SIP
-off, Accessibility granted to the automation tools) needs nothing else.
+off, Accessibility granted to the automation tools) needs only tmux, for the check
+`tmux-spaces` (`brew install tmux` in the guest).

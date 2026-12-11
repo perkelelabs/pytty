@@ -2277,6 +2277,66 @@ STEPS
   echo "checks: spaces ok"
 }
 
+# tmux -CC with two spaces (issue 51): a new tmux window opens in the space of its client while
+# another space shows, and the app makes its tab window when that space shows; Move Tab to
+# Space gives "Not for a tmux tab"; Close Space detaches the client, whose tabs are all there:
+# the gateway's shell goes on and tmux keeps its windows. Needs tmux (docs/macos.md). A
+# keyboard run: the palette is for the window that has the keyboard, else for the first one.
+check main tmux-spaces
+check_tmux_spaces() {
+  keyboard_vm tmux-spaces || return 0
+  local tmux status=0 sock=$tmp/tmux.sock
+  local cli=${KUKKA_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/Kukka.app}/Contents/Resources/bin/kukka
+  tmux=$(PATH=$PATH:/opt/homebrew/bin command -v tmux) || fail "tmux-spaces needs tmux: brew install tmux in the VM"
+  # The gateway is hung up 3 s after detach-client if it is still there: the last layout
+  # comes later.
+  KUKKA_SMOKE_KEYBOARD=1 KUKKA_STATE_DIR=$tmp/tmux-state "$here/smoke.sh" - <<STEPS || status=$?
+until:prompt
+until:key:TerminalWindow
+type:'$tmux' -S '$sock' -f /dev/null -CC new -s kk
+enter
+until:windows:2
+until:prompt
+core:new_space
+wait:0.5
+until:prompt
+type:'$tmux' -S '$sock' new-window -n second; until '$cli' list | grep -q ': second\$'; do sleep 0.1; done; echo tmux-""added
+enter
+until:text:tmux-added
+layout:$tmp/tx.txt
+core:select_space:1
+wait:0.6
+layout:$tmp/tx.txt
+palette:Move Tab to Space 2
+paletterows:$tmp/tx-rows.txt
+escape
+core:move_tab_to_space:2
+wait:0.4
+layout:$tmp/tx.txt
+core:close_space
+until:logs:2:to tab 3
+wait:3.5
+layout:$tmp/tx.txt
+quit
+STEPS
+  "$tmux" -S "$sock" list-windows -F '#W' > "$tmp/tx-windows.txt" 2>&1 || true
+  "$tmux" -S "$sock" kill-server 2>/dev/null || true
+  ((status == 0)) || fail "tmux-spaces: the smoke run failed ($status)"
+  tx() { block "$tmp/tx.txt" "$1"; }
+  tx 1 | grep -q '^window 2: core tabs \[3\] ' && tx 1 | grep -q ' spaces 2:"[^"]*":\[2, 4\] 3:"[^"]*":\[3\] shown 3 ' \
+    || fail "the new tmux window is not in the hidden space of its client: $(tx 1)"
+  tx 2 | grep -q '^window 2: core tabs \[2, 4\] .* native \[2, 4\] focus pane4 responder pane4' \
+    || fail "the space of tmux showed without the tab window of its new window: $(tx 2)"
+  grep -q '^. Move Tab to Space 2 | .*Not for a tmux tab | .*(disabled)$' "$tmp/tx-rows.txt" \
+    || fail "Move Tab to Space of a tmux tab: $(cat "$tmp/tx-rows.txt")"
+  tx 3 | grep -q ' spaces 2:"[^"]*":\[2, 4\] 3:"[^"]*":\[3\] shown 2 ' || fail "a tmux tab moved to another space: $(tx 3)"
+  tx 4 | grep -q '^window 2: core tabs \[3\] ' && tx 4 | grep -q ' spaces 3:"[^"]*":\[3\] shown 3 ' \
+    || fail "Close Space left the tmux tabs: $(tx 4)"
+  tx 4 | grep -q '^  pane1 .* title "~"$' || fail "the gateway's shell did not go on after Close Space: $(tx 4)"
+  [[ $(grep -c . "$tmp/tx-windows.txt") == 2 ]] || fail "tmux did not keep its windows: $(cat "$tmp/tx-windows.txt")"
+  echo "checks: tmux with spaces ok"
+}
+
 # The checks of the settings round 2 (issue 8), the config problems: banner, fixes, the
 # Problems page (issue 10), the editors of triggers, link rules, shortcuts and environment
 # variables (issue 13), what opens a link, and the key sequences (issue 51).
