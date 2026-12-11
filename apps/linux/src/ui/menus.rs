@@ -77,6 +77,7 @@ pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
             "resize_pane:",
             "equalize_panes",
             "toggle_zoom",
+            "zoom_pane_group",
             "pin_pane",
         ],
     ),
@@ -500,6 +501,7 @@ pub fn terminal_context() -> gio::Menu {
                 Core("split:right"),
                 Core("split:down"),
                 Toggle("toggle_zoom"),
+                Core("zoom_pane_group"),
                 Toggle("pin_pane"),
             ],
             "win.do",
@@ -549,6 +551,7 @@ pub fn pane_bar_context(pane: PaneId) -> (gio::Menu, gio::SimpleActionGroup) {
     };
     let s1 = gio::Menu::new();
     add(&s1, "toggle_zoom", true);
+    add(&s1, "zoom_pane_group", false);
     add(&s1, "pin_pane", true);
     let s2 = gio::Menu::new();
     add(&s2, "close_pane", false);

@@ -447,6 +447,22 @@ impl Node {
         }
     }
 
+    /// The id of the split that has the zoom root as a child.
+    fn parent_split(&self, zoom: ZoomRoot) -> Option<SplitId> {
+        let Node::Split {
+            id, first, second, ..
+        } = self
+        else {
+            return None;
+        };
+        if first.is_zoom_root(zoom) || second.is_zoom_root(zoom) {
+            return Some(*id);
+        }
+        first
+            .parent_split(zoom)
+            .or_else(|| second.parent_split(zoom))
+    }
+
     /// The subtree that is the zoom root.
     fn zoom_node(&self, zoom: ZoomRoot) -> Option<&Node> {
         if self.is_zoom_root(zoom) {
@@ -1361,6 +1377,27 @@ impl Tab {
         } else {
             Some(ZoomRoot::Pane(pane))
         };
+        true
+    }
+
+    /// Zoom Pane Group on `pane`, focusing it: the zoom root changes to its parent split, so
+    /// that the panes of that group show. A zoom root that does not hold `pane` changes to
+    /// `pane` first. At the root of the tab, all panes show. Returns false when the tab has
+    /// one pane.
+    pub fn zoom_pane_group(&mut self, pane: PaneId) -> bool {
+        if !self.is_split() || !self.contains(pane) {
+            return false;
+        }
+        let from = match self.zoom {
+            Some(zoom) if self.zoom_holds(pane) => zoom,
+            _ => ZoomRoot::Pane(pane),
+        };
+        self.focused = pane;
+        self.zoom = self
+            .root
+            .parent_split(from)
+            .map(ZoomRoot::Split)
+            .filter(|&group| !self.root.is_zoom_root(group));
         true
     }
 
@@ -2372,6 +2409,22 @@ impl WindowLayout {
         let changed = self
             .tab_mut(at)
             .is_some_and(|tab| tab.toggle_zoom_pane(target));
+        if changed && at == self.active_place() {
+            self.focus_tabs();
+        }
+        changed
+    }
+
+    /// Zoom Pane Group on `target` in tab `at` ([`Tab::zoom_pane_group`]). The pinned pane
+    /// does not zoom.
+    pub fn zoom_pane_group(&mut self, at: impl TabRef, target: PaneId) -> bool {
+        let at = at.place(self);
+        if self.is_pinned(target) {
+            return false;
+        }
+        let changed = self
+            .tab_mut(at)
+            .is_some_and(|tab| tab.zoom_pane_group(target));
         if changed && at == self.active_place() {
             self.focus_tabs();
         }
@@ -3481,6 +3534,60 @@ mod tests {
         assert!(tab.resize(Direction::Down, 0.1));
         assert!(!tab.is_zoomed());
         assert_eq!(tab.focused(), a);
+    }
+
+    #[test]
+    fn zoom_pane_group_widens_the_zoom_root_to_its_parent_split() {
+        // `((a | b) / c) | d`, the focus in a.
+        let [a, b, c, d] = std::array::from_fn(|_| PaneId::new());
+        let mut tab = Tab::new(a);
+        tab.split(a, Direction::Right, d);
+        tab.split(a, Direction::Down, c);
+        tab.split(a, Direction::Right, b);
+        tab.focus(a);
+        let [_, column, group] = split_ids(&tab)[..] else {
+            panic!("three splits");
+        };
+
+        // From no zoom: the parent split of the pane.
+        assert!(tab.zoom_pane_group(a));
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Split(group)));
+        assert_eq!(zoomed_panes(&tab), vec![a, b]);
+        // From a split: its parent split.
+        assert!(tab.zoom_pane_group(a));
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Split(column)));
+        assert_eq!(zoomed_panes(&tab), vec![a, b, c]);
+        // The parent is the root of the tab: all panes show.
+        assert!(tab.zoom_pane_group(a));
+        assert_eq!(tab.zoom_root(), None);
+
+        // From a pane zoom.
+        tab.toggle_zoom_pane(b);
+        assert!(tab.zoom_pane_group(b));
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Split(group)));
+        assert_eq!(tab.focused(), b);
+
+        // A pane outside the zoom root starts from that pane.
+        assert!(tab.zoom_pane_group(c));
+        assert_eq!(tab.zoom_root(), Some(ZoomRoot::Split(column)));
+        assert_eq!(tab.focused(), c);
+
+        // A tab with one pane has no group.
+        let mut lone = Tab::new(PaneId::new());
+        assert!(!lone.zoom_pane_group(lone.focused()));
+        assert!(!lone.is_zoomed());
+    }
+
+    #[test]
+    fn the_pinned_pane_has_no_pane_group_zoom() {
+        let [a, b, c] = std::array::from_fn(|_| PaneId::new());
+        let mut layout = WindowLayout::new(a);
+        layout.active_tab_mut().split(a, Direction::Right, b);
+        layout.active_tab_mut().split(b, Direction::Down, c);
+        assert!(layout.pin(c, None));
+        assert!(!layout.zoom_pane_group(0, c));
+        assert!(layout.zoom_pane_group(0, a));
+        assert_eq!(layout.active_tab().zoom_root(), None, "(a | b) is the tab");
     }
 
     #[test]

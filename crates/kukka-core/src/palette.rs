@@ -491,6 +491,7 @@ fn action_category(id: &str) -> &'static str {
         | "resize_pane"
         | "equalize_panes"
         | "toggle_zoom"
+        | "zoom_pane_group"
         | "pin_pane" => "Pane",
         "new_tab" | "new_tab_at_start" | "close_tab" | "next_tab" | "previous_tab"
         | "select_tab" | "move_tab" => "Tab",

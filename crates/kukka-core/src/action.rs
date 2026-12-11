@@ -71,6 +71,9 @@ pub enum Action {
     ResizePane(Direction),
     EqualizePanes,
     ToggleZoom,
+    /// Zoom the split that holds the zoom root (or the focused pane), so that the panes of
+    /// that group show; at the root of the tab, show all panes.
+    ZoomPaneGroup,
     /// Show the pane in every tab of its window, docked at a window edge (toggles).
     PinPane,
     NextTab,
@@ -224,6 +227,7 @@ impl Action {
         ("previous_agent", Action::PreviousAgent, "Previous Agent"),
         ("equalize_panes", Action::EqualizePanes, "Equalize Panes"),
         ("toggle_zoom", Action::ToggleZoom, "Zoom Pane"),
+        ("zoom_pane_group", Action::ZoomPaneGroup, "Zoom Pane Group"),
         ("pin_pane", Action::PinPane, "Show Pane in All Tabs"),
         ("next_tab", Action::NextTab, "Next Tab"),
         ("previous_tab", Action::PreviousTab, "Previous Tab"),
@@ -454,6 +458,7 @@ impl Action {
             Action::ResizePane(Down),
             Action::EqualizePanes,
             Action::ToggleZoom,
+            Action::ZoomPaneGroup,
             Action::PinPane,
             Action::BroadcastToggle,
             Action::BroadcastAll,
@@ -1406,6 +1411,7 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+ctrl+down", Action::ResizePane(Direction::Down)),
     ("cmd+ctrl+=", Action::EqualizePanes),
     ("cmd+shift+enter", Action::ToggleZoom),
+    ("cmd+shift+alt+enter", Action::ZoomPaneGroup),
     ("cmd+alt+p", Action::PinPane),
     ("cmd+shift+]", Action::NextTab),
     ("cmd+shift+[", Action::PreviousTab),
@@ -1517,6 +1523,7 @@ const PC_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+shift+alt+down", Action::ResizePane(Direction::Down)),
     ("ctrl+shift+alt+=", Action::EqualizePanes),
     ("ctrl+shift+enter", Action::ToggleZoom),
+    ("ctrl+shift+alt+enter", Action::ZoomPaneGroup),
     ("ctrl+shift+alt+p", Action::PinPane),
     ("ctrl+page_down", Action::NextTab),
     ("ctrl+page_up", Action::PreviousTab),
@@ -1752,6 +1759,28 @@ mod tests {
         ] {
             assert!(!action.repeats(), "{action}");
         }
+    }
+
+    #[test]
+    fn zoom_pane_group_has_the_zoom_pane_shortcut_with_alt() {
+        for (platform, chord) in [
+            (Platform::MacOs, "cmd+shift+alt+enter"),
+            (Platform::Linux, "ctrl+shift+alt+enter"),
+            (Platform::Windows, "ctrl+shift+alt+enter"),
+        ] {
+            let bindings = KeyBindings::defaults(platform);
+            let chord: KeyChord = chord.parse().unwrap();
+            assert_eq!(
+                bindings.chords_for(Action::ZoomPaneGroup),
+                [chord],
+                "{platform:?}"
+            );
+        }
+        assert_eq!(
+            "zoom_pane_group".parse::<Action>(),
+            Ok(Action::ZoomPaneGroup)
+        );
+        assert_eq!(Action::ZoomPaneGroup.title(), "Zoom Pane Group");
     }
 
     #[test]

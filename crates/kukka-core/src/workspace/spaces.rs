@@ -1750,6 +1750,18 @@ done
         }
     }
 
+    /// tmux zooms one pane only.
+    #[test]
+    fn zoom_pane_group_is_not_for_a_tmux_tab() {
+        let mut tmux = TmuxInAHiddenSpace::new();
+        let pane = tmux.tmux_pane;
+        assert_eq!(
+            unavailable(&tmux.ws, Action::ZoomPaneGroup, pane),
+            Some(Unavailable::TmuxTab)
+        );
+        assert!(!tmux.ws.perform(Action::ZoomPaneGroup, pane).unwrap());
+    }
+
     /// As `close_window`: the session of tmux and its programs continue.
     #[test]
     fn close_space_detaches_a_tmux_client_that_has_all_its_tabs_there() {

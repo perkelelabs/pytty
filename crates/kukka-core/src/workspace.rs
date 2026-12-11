@@ -3042,6 +3042,16 @@ impl Workspace {
                 },
                 tab.is_some_and(|t| t.zoom_root() == Some(ZoomRoot::Pane(target))),
             ),
+            Action::ZoomPaneGroup => (
+                if pinned {
+                    Some(Unavailable::PinnedPane)
+                } else if tab.is_some_and(|t| self.is_tmux_tab(t.id())) {
+                    Some(Unavailable::TmuxTab)
+                } else {
+                    need(tab.is_some_and(Tab::is_split), Unavailable::OnePane)
+                },
+                false,
+            ),
             Action::PinPane => (need(self.can_pin(target), Unavailable::TmuxPane), pinned),
             Action::FocusPane(dir) => {
                 let why = if split {
@@ -3285,6 +3295,18 @@ impl Workspace {
             Action::ToggleZoom => {
                 return Ok(
                     self.change_tab(target, |layout, tab| layout.toggle_zoom_pane(tab, target))
+                );
+            }
+            Action::ZoomPaneGroup => {
+                // tmux zooms one pane only.
+                if self
+                    .tab_showing(target)
+                    .is_some_and(|t| self.is_tmux_tab(t))
+                {
+                    return Ok(false);
+                }
+                return Ok(
+                    self.change_tab(target, |layout, tab| layout.zoom_pane_group(tab, target))
                 );
             }
             Action::NextTab | Action::PreviousTab => {
@@ -4962,6 +4984,34 @@ mod tests {
         assert!(ws.action_info(Action::ToggleZoom, third).checked);
         assert_eq!(ws.pane_collapsed(second), Some(Axis::Vertical));
         assert!(ws.perform(Action::ToggleZoom, third).unwrap());
+        assert!(!ws.snapshot(window).unwrap().tabs[0].zoomed);
+    }
+
+    #[test]
+    fn zoom_pane_group_shows_the_split_of_the_pane() {
+        let (mut ws, _) = workspace();
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        let info = ws.action_info(Action::ZoomPaneGroup, first);
+        assert_eq!(info.unavailable, Some(Unavailable::OnePane));
+        assert!(ws.perform_id("split:down", first).unwrap());
+        let third = ws.focused_pane(window).unwrap();
+        assert!(ws.perform_id("split:right", first).unwrap());
+        let second = ws.focused_pane(window).unwrap();
+        let info = ws.action_info(Action::ZoomPaneGroup, second);
+        assert!(info.enabled && !info.checked);
+
+        assert!(ws.perform(Action::ZoomPaneGroup, second).unwrap());
+        let tab = &ws.snapshot(window).unwrap().tabs[0];
+        assert!(tab.zoomed);
+        assert_eq!(ws.pane_collapsed(first), None);
+        assert_eq!(ws.pane_collapsed(second), None);
+        assert_eq!(ws.pane_collapsed(third), Some(Axis::Vertical));
+        assert!(!ws.action_info(Action::ZoomPaneGroup, second).checked);
+        assert!(!ws.action_info(Action::ToggleZoom, second).checked);
+
+        // The parent of the group is the root of the tab: all panes show.
+        assert!(ws.perform(Action::ZoomPaneGroup, second).unwrap());
         assert!(!ws.snapshot(window).unwrap().tabs[0].zoomed);
     }
 

@@ -169,6 +169,7 @@ pub const MENU_BAR: &[Menu] = &[
             &[action("copy_mode"), action("toggle_timestamps")],
             &[
                 action("toggle_zoom"),
+                action("zoom_pane_group"),
                 action("pin_pane"),
                 action("equalize_panes"),
                 submenu(

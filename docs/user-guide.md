@@ -238,6 +238,7 @@ in the config file.
 | Resize Pane Down | `⌃⌘↓` | `Ctrl+Alt+Shift+Down` | `Ctrl+Super+Down`, `Ctrl+Alt+Shift+Down` | - |
 | Equalize Panes | `⌃⌘=` | `Ctrl+Alt+Shift+=` | `Ctrl+Alt+Shift+=` | - |
 | Zoom Pane | `⇧⌘↩` | `Ctrl+Shift+Enter` | `Ctrl+Shift+Enter` | `prefix+z` |
+| Zoom Pane Group | `⌥⇧⌘↩` | `Ctrl+Alt+Shift+Enter` | `Ctrl+Alt+Shift+Enter` | - |
 | Show Pane in All Tabs | `⌥⌘P` | `Ctrl+Alt+Shift+P` | `Ctrl+Alt+Shift+P` | - |
 | Broadcast Input | `⇧⌘I` | `Ctrl+Shift+I` | `Ctrl+Shift+I` | - |
 | Copy | `⌘C` | `Ctrl+Shift+C` | `Ctrl+Shift+C` | - |
