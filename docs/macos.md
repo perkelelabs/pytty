@@ -174,9 +174,11 @@ config. The Swift side mirrors it and does platform work only:
   the width that leaves the panes 240 pt next to the 1 pt line, and at least 140 pt
   (`SidebarWidth.shown` in `KukkaModel`), so in a narrow window it shows narrower and the
   saved width comes back when the window is wide again; while it shows, the minimum width of
-  the window is 381 pt. A narrower window grows to it when the sidebar opens or a restored
-  frame is narrower (not in full screen), to the left where its screen ends, and gives the
-  core its new frame (`growToMinimumWidth`): a frame set in code sends no move or resize. The grip is a `DividerView` over the line (7 pt, the resize pointer,
+  the window is 381 pt. A narrower window grows to it when the sidebar opens, when a new or
+  restored window is narrower, and when it shows again (minimized, the app hidden) if the
+  sidebar opened meanwhile (AppKit does it after full screen); it grows to the left where
+  its screen ends, and gives the core its new frame (`growToMinimumWidth`): a frame set in
+  code sends no move or resize. The grip is a `DividerView` over the line (7 pt, the resize pointer,
   no keyboard focus, no accessibility element); a drag gives the pointer's x, at most the
   widest that shows, to `kukka_app_set_sidebar_width` and shows the width of the core. When
   the sidebar opens or closes, the panes of each tab of the window get narrower or wider,

@@ -90,8 +90,9 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     /// Shows the sidebar slot at the left edge with the width that the core keeps (narrower
     /// in a narrow window), or hides it with nil. Each tab of the window has the slot, so
     /// that a tab change does not resize the panes; the tab on screen hosts the sidebar. A
-    /// window on screen that is narrower than the minimum with the sidebar grows to it, so
-    /// the panes keep 240 pt.
+    /// window narrower than the minimum with the sidebar grows to it (when it shows, if it
+    /// is minimized or the app hidden; AppKit does it after full screen), so the panes keep
+    /// 240 pt.
     func setSidebar(width: CGFloat?) {
         guard root.sidebarWidth != width else { return }
         root.sidebarWidth = width
@@ -287,10 +288,12 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Frames are not presented while the window is hidden (another tab selected, covered
-    /// by other windows, minimized): when it shows again, its panes draw what changed.
+    /// by other windows, minimized): when it shows again, its panes draw what changed. The
+    /// sidebar may have opened while it was minimized or the app hidden.
     func windowDidChangeOcclusionState(_ notification: Notification) {
         guard let window, window.occlusionState.contains(.visible) else { return }
         LaunchTrace.mark("window_visible")
+        growToMinimumWidth()
         func redraw(_ view: NSView) {
             if let view = view as? TerminalView { return view.redraw() }
             view.subviews.forEach(redraw)

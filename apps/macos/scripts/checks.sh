@@ -2203,8 +2203,8 @@ STEPS
 # one space: a space change gives the tab windows of the space that hid to the tabs of the
 # new one and keeps the window on screen; the sidebar shows with two spaces, takes its
 # width from the panes, leaves them 240 pt in a narrow window (and widens a window that is
-# too narrow, also a restored one) and has a menu, a drag, a click (as mouse events to the window) and the
-# selection of navigation mode on its rows; Rename Space is a sheet.
+# too narrow, also a restored one) and has a menu, a drag, a click (as mouse events to the
+# window) and the selection of navigation mode on its rows; Rename Space is a sheet.
 check main spaces
 check_spaces() {
   KUKKA_STATE_DIR=$tmp/spaces-state "$here/smoke.sh" - <<STEPS
@@ -2308,6 +2308,56 @@ STEPS
   grep -q '^TerminalWindow frame ([0-9.]*, [0-9.]*, 381.0, ' "$tmp/sp-restored.txt" \
     && grep -q '^  pane[0-9]* frame 141,0 240x' "$tmp/sp-restored-layout.txt" \
     || fail "a restored window too narrow for the sidebar did not grow: $(cat "$tmp/sp-restored.txt" "$tmp/sp-restored-layout.txt")"
+  # So does a window of 20 columns, restored as a new window.
+  printf '[window]\ncolumns = 20\n[restore]\nwindow_frame = "default"\n' > "$KUKKA_CONFIG"
+  KUKKA_STATE_DIR=$tmp/spaces-state "$here/smoke.sh" - <<STEPS
+wait:2
+windowinfo:$tmp/sp-default.txt
+layout:$tmp/sp-default-layout.txt
+quit
+STEPS
+  : > "$KUKKA_CONFIG"
+  grep -q '^TerminalWindow frame ([0-9.]*, [0-9.]*, 381.0, ' "$tmp/sp-default.txt" \
+    && grep -q '^  pane[0-9]* frame 141,0 240x' "$tmp/sp-default-layout.txt" \
+    || fail "a new window of few columns did not grow for the sidebar: $(cat "$tmp/sp-default.txt" "$tmp/sp-default-layout.txt")"
+  # And a window of 20 columns whose sidebar opened in full screen, after it (AppKit does
+  # that), and a window whose sidebar opened while the app was hidden, when it shows (full
+  # screen and Hide need a keyboard run).
+  printf '[window]\ncolumns = 20\n' > "$KUKKA_CONFIG"
+  KUKKA_SMOKE_KEYBOARD=1 KUKKA_STATE_DIR=$tmp/spaces-fullscreen-state "$here/smoke.sh" - <<STEPS
+until:prompt
+windowinfo:$tmp/sp-fs0.txt
+fullscreen
+wait:3
+core:toggle_sidebar
+wait:1
+fullscreen
+wait:3
+windowinfo:$tmp/sp-fs.txt
+layout:$tmp/sp-fs-layout.txt
+core:toggle_sidebar
+wait:0.4
+setframe:100,100,300,400
+wait:0.6
+action:hide:
+wait:1.5
+core:toggle_sidebar
+wait:0.6
+action:unhide:
+wait:1.5
+windowinfo:$tmp/sp-hide.txt
+layout:$tmp/sp-fs-layout.txt
+quit
+STEPS
+  : > "$KUKKA_CONFIG"
+  grep -q '^TerminalWindow frame ([0-9.]*, [0-9.]*, [12][0-9][0-9]\.0, ' "$tmp/sp-fs0.txt" \
+    || fail "a window of 20 columns: $(cat "$tmp/sp-fs0.txt")"
+  grep -q '^TerminalWindow frame ([0-9.]*, [0-9.]*, 381.0, .* fullscreen false ' "$tmp/sp-fs.txt" \
+    && block "$tmp/sp-fs-layout.txt" 1 | grep -q '^  pane[0-9]* frame 141,0 240x' \
+    || fail "a sidebar opened in full screen left the window narrow: $(cat "$tmp/sp-fs.txt" "$tmp/sp-fs-layout.txt")"
+  grep -q '^TerminalWindow frame ([0-9.]*, [0-9.]*, 381.0, ' "$tmp/sp-hide.txt" \
+    && block "$tmp/sp-fs-layout.txt" 2 | grep -q '^  pane[0-9]* frame 141,0 240x' \
+    || fail "a sidebar opened while the app was hidden left the window narrow: $(cat "$tmp/sp-hide.txt" "$tmp/sp-fs-layout.txt")"
   echo "checks: spaces ok"
 }
 
