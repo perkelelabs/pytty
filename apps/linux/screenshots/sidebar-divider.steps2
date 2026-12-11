@@ -1,0 +1,6 @@
+# Second launch: the window gets its divider again. The agent programs ended at the quit,
+# so the agents list has no rows.
+expect-windows 1
+sidebar restored-rows [1 alpha]|2 beta|3 gamma
+sidebar-divider restored spaces 3/3 agents 0/0 divider=267 core=485
+shot restored

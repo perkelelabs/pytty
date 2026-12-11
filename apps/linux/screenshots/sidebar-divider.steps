@@ -1,0 +1,90 @@
+# The divider between the spaces list and the agents list of the sidebar: with no drag it
+# is below the last space row; a drag with xdotool moves it; each list keeps its heading
+# and two rows, and the share of the core stays in 100 to 900; Show Sidebar off and on
+# keeps it; navigation mode scrolls the selected row into view in the agents list; a new
+# window has its own divider; a relaunch keeps it (sidebar-divider.steps2). Run with
+# COMPOSITOR=x11. Checks print "sidebar-divider<-relaunch>-check <name>: ok|FAIL".
+exec mkdir -p ~/alpha ~/beta ~/gamma
+resize 922 592
+# Space 1 (alpha): five agent panes. Spaces 2 (beta) and 3 (gamma): none.
+type PS1='$ '; cd ~/alpha; clear\n
+type printf '\\e]7501;state=working:app=claude\\e\\\\'; echo agent-1; sleep 600\n
+expect agent-1
+do new_tab
+type PS1='$ '; cd ~/alpha; clear\n
+type printf '\\e]7501;state=working:app=claude\\e\\\\'; echo agent-2; sleep 600\n
+expect agent-2
+do new_tab
+type PS1='$ '; cd ~/alpha; clear\n
+type printf '\\e]7501;state=working:app=claude\\e\\\\'; echo agent-3; sleep 600\n
+expect agent-3
+do new_tab
+type PS1='$ '; cd ~/alpha; clear\n
+type printf '\\e]7501;state=working:app=claude\\e\\\\'; echo agent-4; sleep 600\n
+expect agent-4
+do new_tab
+type PS1='$ '; cd ~/alpha; clear\n
+type printf '\\e]7501;state=working:app=claude\\e\\\\'; echo agent-5; sleep 600\n
+expect agent-5
+do new_space
+type PS1='$ '; cd ~/beta; clear\n
+do new_space
+type PS1='$ '; cd ~/gamma; clear\n
+do select_space:1
+sidebar spaces [1 alpha (working)]|2 beta|3 gamma
+agents rows # alpha|1 alpha / claude (working)|2 alpha / claude (working)|3 alpha / claude (working)|4 alpha / claude (working)|5 alpha / claude (working)
+sidebar-divider default spaces 3/3 agents 6/6 divider=84 core=none
+sidebar-divider-grip grip
+shot default
+sidebar-divider-drag 60
+sidebar-divider dragged spaces 3/3 agents 6/6 divider=144 core=261
+sidebar-divider-drag -500
+sidebar-divider least-spaces spaces 2/3 agents 6/6 divider=65 core=118
+shot least-spaces
+sidebar-divider-drag 1000
+sidebar-divider least-agents spaces 3/3 agents 2/6 divider=467 core=848
+shot least-agents
+# Navigation mode: the agents list shows two rows. Tab goes to it, and each Down scrolls
+# the selected row into view in the scrolled window of the agents list.
+do navigate_sidebar
+exec xdotool key Tab
+navigation tab agent 2: claude, Working, alpha · 1 alpha
+exec xdotool key Down Down Down Down
+navigation last agent 6: claude, Working, alpha · 5 alpha
+sidebar-in-view last-in-view agent 6
+sidebar-divider scrolled spaces 3/3 agents 1/6 divider=467 core=848
+shot navigation
+exec xdotool key Tab
+navigation back-to-spaces space 1: Space 1, alpha, Working
+sidebar-in-view space-in-view space 1
+exec xdotool key Escape
+navigation escape none
+# Show Sidebar off and on keeps the divider.
+do toggle_sidebar
+sidebar hidden hidden
+do toggle_sidebar
+sidebar-divider after-toggle spaces 3/3 agents 1/6 divider=467 core=848
+# A tall window: here the limits of the core (100 and 900) are nearer to the headings than
+# two rows.
+resize 922 960
+sidebar-divider tall spaces 3/3 agents 2/6 divider=779 core=848
+sidebar-divider-drag -1000
+sidebar-divider core-least spaces 3/3 agents 6/6 divider=92 core=100
+sidebar-divider-drag 2000
+sidebar-divider core-most spaces 3/3 agents 2/6 divider=827 core=900
+shot core-most
+resize 922 592
+sidebar-divider short-again spaces 3/3 agents 2/6 divider=467 core=900
+sidebar-divider-drag -200
+sidebar-divider before-new-window spaces 3/3 agents 6/6 divider=267 core=485
+# A new window has the divider below its last space row, and a drag there changes only
+# its divider.
+do new_window
+expect-windows 2
+in-newest do toggle_sidebar
+in-newest sidebar-divider new-window spaces 1/1 agents 6/6 divider=46 core=none
+in-newest sidebar-divider-drag 40
+in-newest sidebar-divider newest-dragged spaces 1/1 agents 6/6 divider=86 core=156
+sidebar-divider first-window-kept spaces 3/3 agents 6/6 divider=267 core=485
+in-newest do close_window
+expect-windows 1
