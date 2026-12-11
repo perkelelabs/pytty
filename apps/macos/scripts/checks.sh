@@ -2201,8 +2201,9 @@ STEPS
 # Spaces (ADR 0030, ADR 0035) in a state directory of their own, so the checks after it keep
 # one space: a space change gives the tab windows of the space that hid to the tabs of the
 # new one and keeps the window on screen; the sidebar shows with two spaces, takes its
-# width from the panes, leaves them 240 pt in a narrow window and has a menu, a drag and
-# the selection of navigation mode on its rows; Rename Space is a sheet.
+# width from the panes, leaves them 240 pt in a narrow window (and widens a window that is
+# too narrow) and has a menu, a drag, a click (as mouse events to the window) and the
+# selection of navigation mode on its rows; Rename Space is a sheet.
 check main spaces
 check_spaces() {
   KUKKA_STATE_DIR=$tmp/spaces-state "$here/smoke.sh" - <<STEPS
@@ -2248,6 +2249,17 @@ core:navigate_sidebar
 wait:0.4
 sidebar:$tmp/sp-rows4.txt
 core:navigate_sidebar
+sidebarclick:2
+wait:0.6
+layout:$tmp/sp.txt
+core:toggle_sidebar
+wait:0.4
+setframe:100,100,300,400
+wait:0.6
+core:toggle_sidebar
+wait:0.6
+layout:$tmp/sp.txt
+windowinfo:$tmp/sp-narrow.txt
 notifications:$tmp/sp-log.txt
 quit
 STEPS
@@ -2274,6 +2286,11 @@ STEPS
   state 7 | grep -q ' sidebar true/300 width 179 ' && state 7 | grep -q '^  pane4 frame 180,0 240x' \
     || fail "a narrow window did not keep the panes 240 pt: $(state 7)"
   head -1 "$tmp/sp-rows4.txt" | grep -q '| selected |' || fail "navigation mode drew no selection: $(cat "$tmp/sp-rows4.txt")"
+  state 8 | grep -q 'core tabs \[1\] panes \["pane1"\]' || fail "a click on the second row did not show its space: $(state 8)"
+  # A window 300 wide grows to 140 + 1 + 240 when the sidebar shows.
+  grep -q '^TerminalWindow frame ([0-9.]*, [0-9.]*, 381.0, ' "$tmp/sp-narrow.txt" \
+    && state 9 | grep -q ' sidebar true/300 width 140 ' && state 9 | grep -q '^  pane1 frame 141,0 240x' \
+    || fail "a window too narrow for the sidebar did not grow: $(state 9) $(cat "$tmp/sp-narrow.txt")"
   echo "checks: spaces ok"
 }
 
@@ -2335,6 +2352,197 @@ STEPS
   tx 4 | grep -q '^  pane1 .* title "~"$' || fail "the gateway's shell did not go on after Close Space: $(tx 4)"
   [[ $(grep -c . "$tmp/tx-windows.txt") == 2 ]] || fail "tmux did not keep its windows: $(cat "$tmp/tx-windows.txt")"
   echo "checks: tmux with spaces ok"
+}
+
+# A space that does not show: its pinned pane shows in the space on screen; 20 space changes
+# keep the views and the windows; a pane under output there does not render (its view is in
+# no window), and back on screen it presents frames of its size; a pane that ends there
+# takes its Dock progress away; its questions (OSC 52, OSC 1337 File), a notification
+# (OSC 9) and Close Space from the menu of its row name its place.
+check main spaces-hidden
+check_spaces_hidden() {
+  KUKKA_STATE_DIR=$tmp/spaces-hidden-state "$here/smoke.sh" - <<STEPS
+until:prompt
+core:split:down
+wait:0.6
+until:prompt
+core:pin_pane
+wait:0.4
+core:new_space
+wait:0.5
+until:prompt
+layout:$tmp/sh.txt
+core:select_space:1
+wait:0.5
+core:focus_pane:down
+wait:0.2
+core:pin_pane
+wait:0.4
+layout:$tmp/sh.txt
+mem:$tmp/sh-mem.txt before
+core:select_space:2
+wait:0.2
+core:select_space:1
+wait:0.2
+core:select_space:2
+wait:0.2
+core:select_space:1
+wait:0.2
+core:select_space:2
+wait:0.2
+core:select_space:1
+wait:0.2
+core:select_space:2
+wait:0.2
+core:select_space:1
+wait:0.2
+core:select_space:2
+wait:0.2
+core:select_space:1
+wait:0.2
+core:select_space:2
+wait:0.2
+core:select_space:1
+wait:0.2
+core:select_space:2
+wait:0.2
+core:select_space:1
+wait:0.2
+core:select_space:2
+wait:0.2
+core:select_space:1
+wait:0.2
+core:select_space:2
+wait:0.2
+core:select_space:1
+wait:0.2
+core:select_space:2
+wait:0.2
+core:select_space:1
+wait:0.5
+mem:$tmp/sh-mem.txt after
+core:focus_pane:up
+wait:0.2
+type:yes
+enter
+wait:0.5
+core:select_space:2
+wait:0.5
+stats:$tmp/sh-stats0.txt
+wait:2
+stats:$tmp/sh-stats.txt
+core:select_space:1
+wait:0.5
+ctrl:c
+wait:0.3
+type:clear; echo back-\$((6*7))
+enter
+until:text:back-42
+frames:$tmp/sh-frames.txt
+core:focus_pane:down
+wait:0.2
+type:printf '\\033]9;4;1;50\\007'; sleep 2; exit
+enter
+wait:0.5
+core:select_space:2
+wait:3
+layout:$tmp/sh.txt
+core:select_space:1
+wait:0.5
+layout:$tmp/sh.txt
+type:sleep 2; printf '\\033]52;c;?\\007\\033]1337;File=name=dGVzdC50eHQ=;size=2;inline=0:aGk=\\007\\033]9;hidden-note\\007'; sleep 100
+enter
+core:select_space:2
+wait:4
+sidebarpick:1:Close Space
+wait:1
+layout:$tmp/sh.txt
+notifications:$tmp/sh-log.txt
+quit
+STEPS
+  state() { block "$tmp/sh.txt" "$1"; }
+  state 1 | grep -q 'core tabs \[2\] .*' && state 1 | grep -q '^  pinned pane2 in tab 2 ' \
+    || fail "the pinned pane did not show in the other space: $(state 1)"
+  ! state 2 | grep -q 'pinned' || fail "the pane stayed pinned: $(state 2)"
+  local field
+  for field in windows tab_controllers views; do
+    [[ $(sed -n "s/^before .* $field \([0-9]*\).*/\1/p" "$tmp/sh-mem.txt") == \
+      $(sed -n "s/^after .* $field \([0-9]*\).*/\1/p" "$tmp/sh-mem.txt") ]] \
+      || fail "20 space changes changed the $field: $(cat "$tmp/sh-mem.txt")"
+  done
+  head -1 "$tmp/sh-stats.txt" | grep -qx 'ticks 0' || fail "a pane of a space that does not show rendered: $(cat "$tmp/sh-stats.txt")"
+  awk '$1 == "pane" && $4 != $6 { bad = 1 } END { exit bad }' "$tmp/sh-frames.txt" \
+    || fail "a pane back on screen presents frames of another size: $(cat "$tmp/sh-frames.txt")"
+  grep -qx 'dock progress 1' "$tmp/sh-log.txt" && grep -qx 'dock progress 0' "$tmp/sh-log.txt" \
+    || fail "the Dock progress of a pane that ended in a hidden space stayed: $(cat "$tmp/sh-log.txt")"
+  state 4 | grep -q 'core tabs \[1\] panes \["pane1"\]' || fail "the pane that ended is still there: $(state 4)"
+  grep -q '^clipboard read: Allow the program in Tab 1 of ' "$tmp/sh-log.txt" \
+    && grep -q '^download test.txt 2 bytes in Tab 1 of ' "$tmp/sh-log.txt" \
+    && grep -q ': Tab 1 of [^:]*: hidden-note$' "$tmp/sh-log.txt" \
+    || fail "a question or a notification of a hidden pane does not name its place: $(cat "$tmp/sh-log.txt")"
+  grep -q '^confirm close: Close this space?' "$tmp/sh-log.txt" || fail "Close Space of a hidden row did not ask: $(cat "$tmp/sh-log.txt")"
+  state 5 | grep -q '^  spaces [0-9]*:"[^"]*":\[2\] shown ' || fail "Close Space of a hidden row: $(state 5)"
+  echo "checks: hidden spaces ok"
+}
+
+# Native gestures with two spaces. Move Tab to New Window takes a tab of the space on screen
+# to a window of its own (which tab is AppKit's choice in a smoke run), and Merge All Windows
+# puts the two tabs together again. Then a window with a hidden space that shows one tab, and
+# a window of two tabs: Merge All Windows takes the one tab to the other window, its space
+# closes and the hidden one shows in a new tab window; the window that went to the other tab
+# group is not taken back for it (ADR 0035).
+check main spaces-gestures
+check_spaces_gestures() {
+  KUKKA_STATE_DIR=$tmp/spaces-gestures-state "$here/smoke.sh" - <<STEPS
+until:prompt
+core:new_space
+wait:0.5
+until:prompt
+core:new_tab
+wait:0.6
+until:prompt
+layout:$tmp/sg.txt
+native:tabout
+wait:1.5
+layout:$tmp/sg.txt
+native:merge
+wait:1.5
+layout:$tmp/sg.txt
+notifications:$tmp/sg-log.txt
+quit
+STEPS
+  state() { block "$tmp/sg.txt" "$1"; }
+  state 1 | grep -q 'core tabs \[2, 3\] .* native \[2, 3\]' || fail "two tabs in the second space: $(state 1)"
+  [[ $(state 2 | grep -c '^window [12]: core tabs \[[23]\] ') == 2 ]] || fail "Move Tab to New Window with two spaces: $(state 2)"
+  state 3 | grep -q 'core tabs \[\([23]\), \([23]\)\] .* native \[\1, \2\]' || fail "Merge All Windows with two spaces: $(state 3)"
+  ! grep -q '^tab window of [23] to tab 1$' "$tmp/sg-log.txt" || fail "a merged window was taken back: $(cat "$tmp/sg-log.txt")"
+  rm -rf "$tmp/sg.txt" "$tmp/spaces-gestures-state"
+  KUKKA_STATE_DIR=$tmp/spaces-gestures-state "$here/smoke.sh" - <<STEPS
+until:prompt
+core:new_tab
+wait:0.6
+until:prompt
+core:new_window
+wait:1
+until:prompt
+core:new_space
+wait:0.6
+until:prompt
+layout:$tmp/sg.txt
+native:merge
+wait:1.5
+layout:$tmp/sg.txt
+notifications:$tmp/sg-log.txt
+quit
+STEPS
+  state 1 | grep -q '^window 2: core tabs \[4\] ' && state 1 | grep -q '^  spaces [0-9]*:"[^"]*":\[3\] [0-9]*:"[^"]*":\[4\] shown ' \
+    || fail "a second window with two spaces: $(state 1)"
+  state 2 | grep -q '^window 1: core tabs \[\([124]\), \([124]\), \([124]\)\] .* native \[\1, \2, \3\]' \
+    && state 2 | grep -q '^window 2: core tabs \[3\] ' \
+    || fail "Merge All Windows from a window with a hidden space: $(state 2)"
+  ! grep -q '^tab window of 4 to tab 3$' "$tmp/sg-log.txt" \
+    || fail "the window merged into the other tab group was taken back: $(cat "$tmp/sg-log.txt")"
+  echo "checks: spaces and native gestures ok"
 }
 
 # The checks of the settings round 2 (issue 8), the config problems: banner, fixes, the

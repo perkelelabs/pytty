@@ -114,10 +114,12 @@ import ScreenCaptureKit
 ///                       its sidebar (shown, saved width, shown width, the tab that hosts it)
 ///   sidebar:<path>      the rows of the sidebar of the focused window: number | title |
 ///                       state | current | selected | accessible label
-///   sidebarclick:<n>    click row n (from 1) of that sidebar
-///   sidebarmenu:<n>:<path>  the menu of row n: its items, "(disabled)" after a dimmed one
+///   sidebarclick:<n>    click row n (from 1) of that sidebar: mouse events to its window,
+///                       which hit-tests them
+///   sidebarmenu:<n>:<path>  the menu of row n (what a right click on it gets): its items,
+///                       "(disabled)" after a dimmed one
 ///   sidebarpick:<n>:<title>  choose that item of the menu of row n
-///   sidebardrag:<from>:<to>  drag row <from> onto row <to> (rows from 1)
+///   sidebardrag:<from>:<to>  drag row <from> onto row <to> (rows from 1), as sidebarclick
 ///   sidebarwidth:<pt>   drag the grip of the sidebar to <pt> from the left edge
 ///   notifications:<path> notifications posted and URLs or files opened so far (smoke runs log
 ///                       instead)
@@ -843,10 +845,15 @@ enum DebugAutomation {
             }.joined()
             try? out.write(toFile: arg, atomically: true, encoding: .utf8)
         case "sidebarclick":
-            if let n = Int(arg) { focusedGroup?.sidebar.onPress?(n - 1) }
+            if let row = sidebarRow(arg) { dragRow(from: row, to: row) }
         case "sidebarmenu", "sidebarpick":
             let (n, rest) = split(arg)
-            guard let n = Int(n), let menu = focusedGroup?.spaceMenu(n - 1) else { break }
+            guard let row = sidebarRow(n), let window = row.window,
+                  let click = NSEvent.mouseEvent(
+                      with: .rightMouseDown, location: row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil),
+                      modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                      context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+                  let menu = row.menu(for: click) else { break }
             if verb == "sidebarpick" {
                 if let item = menu.items.first(where: { $0.title == rest }), item.isEnabled, let action = item.action {
                     NSApp.sendAction(action, to: item.target, from: item)
@@ -857,7 +864,7 @@ enum DebugAutomation {
             try? (out.joined(separator: "\n") + "\n").write(toFile: rest, atomically: true, encoding: .utf8)
         case "sidebardrag":
             let (from, to) = split(arg)
-            if let from = Int(from), let to = Int(to) { focusedGroup?.sidebar.onMove?(from - 1, to - 1) }
+            if let from = sidebarRow(from), let to = sidebarRow(to) { dragRow(from: from, to: to) }
         case "sidebarwidth":
             if let x = Double(arg), let group = focusedGroup, let width = group.activeWindow?.contentView?.bounds.width {
                 group.sidebarDragged(to: x, in: width)
@@ -1505,7 +1512,26 @@ enum DebugAutomation {
 
     /// A left-button event at a point of the view (view points, may be outside it), through
     /// its window as AppKit delivers it.
-    private static func sendMouse(_ type: NSEvent.EventType, to view: TerminalView, at point: NSPoint) {
+    /// Row `n` (from 1) of the sidebar of the focused window.
+    private static func sidebarRow(_ n: String) -> SidebarListRow? {
+        Int(n).flatMap { focusedGroup?.sidebar.rows[safe: $0 - 1] }
+    }
+
+    /// A press on the middle of `from`, a move to the middle of `to` (nothing between for the
+    /// same row: a click) and the release there, as events to the window: AppKit hit-tests
+    /// the press and gives the rest to the view it hit.
+    private static func dragRow(from: SidebarListRow, to: SidebarListRow) {
+        let end = to.convert(NSPoint(x: to.bounds.midX, y: to.bounds.midY), to: from)
+        let types: [NSEvent.EventType] = from === to ? [.leftMouseDown, .leftMouseUp]
+            : [.leftMouseDown, .leftMouseDragged, .leftMouseDragged, .leftMouseUp]
+        for (i, type) in types.enumerated() {
+            let t = CGFloat(i) / CGFloat(types.count - 1)
+            sendMouse(type, to: from, at: NSPoint(x: from.bounds.midX + (end.x - from.bounds.midX) * t,
+                                                  y: from.bounds.midY + (end.y - from.bounds.midY) * t))
+        }
+    }
+
+    private static func sendMouse(_ type: NSEvent.EventType, to view: NSView, at point: NSPoint) {
         guard let window = view.window, let event = NSEvent.mouseEvent(
             with: type, location: view.convert(point, to: nil), modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
