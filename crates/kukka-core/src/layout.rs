@@ -449,11 +449,7 @@ impl Node {
     }
 
     fn is_zoom_root(&self, zoom: ZoomRoot) -> bool {
-        match (self, zoom) {
-            (Node::Pane(pane), ZoomRoot::Pane(target)) => *pane == target,
-            (Node::Split { id, .. }, ZoomRoot::Split(target)) => *id == target,
-            _ => false,
-        }
+        self.as_zoom_root() == zoom
     }
 
     fn contains_zoom_root(&self, zoom: ZoomRoot) -> bool {
@@ -1235,11 +1231,14 @@ impl Tab {
         true
     }
 
+    /// The subtree that the zoom shows.
+    fn zoom_node(&self) -> Option<&Node> {
+        self.root.zoom_node(self.zoom?)
+    }
+
     /// Whether the zoom root holds `pane`.
     fn zoom_holds(&self, pane: PaneId) -> bool {
-        self.zoom
-            .and_then(|zoom| self.root.zoom_node(zoom))
-            .is_some_and(|node| node.contains(pane))
+        self.zoom_node().is_some_and(|node| node.contains(pane))
     }
 
     /// Put `new` in the place of `pane`; it has the focus if `pane` had it.
@@ -1258,14 +1257,23 @@ impl Tab {
     /// zoom root while zoomed. The zoom stays, unless `pane` was the zoom root.
     pub fn close(&mut self, pane: PaneId) -> Option<Closed> {
         let zoom = self.zoom_after_close(pane);
-        let closed = self.root.close(pane, &mut self.focused)?;
+        if self.root.close(pane, &mut self.focused)? == Closed::Tab {
+            return Some(Closed::Tab);
+        }
         self.zoom = zoom.filter(|&zoom| !self.root.is_zoom_root(zoom));
-        if let Some(node) = self.zoom.and_then(|zoom| self.root.zoom_node(zoom))
+        self.keep_focus_in_zoom();
+        Some(Closed::Pane {
+            focus: self.focused,
+        })
+    }
+
+    /// Move the focus into the zoom root when it is outside it.
+    fn keep_focus_in_zoom(&mut self) {
+        if let Some(node) = self.zoom_node()
             && !node.contains(self.focused)
         {
             self.focused = node.first_pane();
         }
-        Some(closed)
     }
 
     /// The zoom root after a close of `pane`: when its split goes away, the child that
@@ -1390,10 +1398,7 @@ impl Tab {
         let Some(moved) = self.root.resize(self.focused, Axis::of(dir), delta) else {
             return false;
         };
-        let in_zoom = self
-            .zoom
-            .and_then(|zoom| self.root.zoom_node(zoom))
-            .is_some_and(|node| node.has_split(moved));
+        let in_zoom = self.zoom_node().is_some_and(|node| node.has_split(moved));
         if !in_zoom {
             self.zoom = None;
         }
@@ -3667,6 +3672,19 @@ mod tests {
             Tab::from_root(tab.root.clone(), Some(a), Some(3)).zoom_root(),
             Some(ZoomRoot::Pane(a))
         );
+    }
+
+    #[test]
+    fn a_close_gives_the_focus_that_the_zoom_keeps() {
+        // `c / (a | b)`, the zoom root `(a | b)`, close a.
+        let [a, b, c] = std::array::from_fn(|_| PaneId::new());
+        let mut tab = Tab::new(c);
+        tab.split(c, Direction::Down, a);
+        tab.split(a, Direction::Right, b);
+        tab.focus(a);
+        tab.zoom_pane_group(a);
+        assert_eq!(tab.close(a), Some(Closed::Pane { focus: b }));
+        assert_eq!(tab.focused(), b);
     }
 
     #[test]
