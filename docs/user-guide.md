@@ -693,12 +693,16 @@ list, and `--msg` is one line of text for the activity list. Each report replace
 report before it, also a report that the program wrote to the terminal. The end rules
 above apply: `working`, `blocked` and `idle` end at the next prompt of the shell or when
 the program ends, so `kukka report --state working` that you type at a prompt with shell
-integration ends at once. In tmux or herdr in a kukka pane, all programs have the same
-`KUKKA_PANE`, so their reports replace one report.
+integration ends at once. In herdr in a kukka pane, all programs have the same
+`KUKKA_PANE`, so their reports replace one report. In tmux, `KUKKA_PANE` is the pane where
+the tmux server started, and that can be another pane. So in tmux (when `TMUX` is set),
+`kukka report` does not use `KUKKA_PANE`: give the pane with `--pane`.
 
 Test the hook command in a shell of the pane first. `kukka report` exits with status 1 when
-`KUKKA_PANE` is not set (the program does not run in a kukka pane), when kukka does not run
-or when the pane is closed, and with 2 for an incorrect option. Some programs, for example
+it has no pane (`KUKKA_PANE` is not set because the program does not run in a kukka pane,
+or the program runs in tmux and the command has no `--pane`), when kukka does not run, when
+the pane is closed or when the program of the pane has ended, and with 2 for an incorrect
+option. Some programs, for example
 Claude Code, give a special meaning to exit status 2 of a hook. See
 [scripting.md](scripting.md) for all options. A program that writes to its terminal can
 send the same report as an OSC 7501 sequence (see

@@ -39,7 +39,9 @@ kukka doctor                                # check config, fonts, shell integra
 (every session gets `KUKKA_PANE`), else on the focused pane of the focused window. Only
 `kukka report` does not use the focused pane: without `--pane` and `KUKKA_PANE` it fails
 with "no pane: KUKKA_PANE is not set (use --pane)" and sends nothing, because a report to a
-wrong pane is worse than none. Relative `--cwd` directories are resolved by the CLI. Errors
+wrong pane is worse than none. For the same reason it does not use `KUKKA_PANE` in tmux
+(when `TMUX` is set): there `KUKKA_PANE` is the pane where the tmux server started, which
+can be another pane. In tmux it needs `--pane`. Relative `--cwd` directories are resolved by the CLI. Errors
 go to stderr with exit status 1; usage errors exit with 2.
 
 `kukka report` is for a hook of an agent program: a hook has no terminal, so it cannot
@@ -48,8 +50,10 @@ write an OSC 7501 report. The command gives the same report: `--state` (`blocked
 `question` or `auth`, only with `--state blocked`), `--app` (the name in the agents list)
 and `--msg` (one line of plain text). It replaces the root record of the pane and has the
 end rules of an OSC 7501 report (see [the user guide](user-guide.md#agents)). It prints
-nothing. It fails with exit status 1 when the pane is closed, when kukka does not run, or
-when kukka refuses a value (an `--app` with a space, a `--msg` with a control character).
+nothing. It fails with exit status 1 when the pane is closed, when the program of the pane
+has ended (`pane 12 has no running program`: no prompt or program exit would end the
+report), when kukka does not run, or when kukka refuses a value (an `--app` with a space, a
+`--msg` with a control character).
 
 `--space N` takes the id of a space from `kukka list`. The space commands (`new-space`,
 `rename-space`, and `--space` of `new-tab` and `focus`) need an app that shows spaces. The
@@ -165,7 +169,7 @@ except in `report`, which needs `pane`.
 | `perform` | `pane?`, `action` (an action id) | `{performed}` |
 | `toggle-hotkey-window` | | `null` |
 | `notify` | `title?`, `body` | `null` |
-| `report` | `pane`, `state` (`blocked`, `error`, `done`, `working`, `idle` or `clear`), `kind?` (`permission`, `question` or `auth`; only with `blocked`, else ignored), `app?` (1 to 32 letters, digits or `_.+-`), `msg?` (plain text, at most 2048 bytes, no control characters) | `null`; the root record of the pane, as an OSC 7501 report sets it. Errors: `no pane 12`, a text that names the value that is not valid (`app must have 1 to 32 letters, digits or the characters _.+-`), and `bad request: unknown variant` from an app older than this command |
+| `report` | `pane`, `state` (`blocked`, `error`, `done`, `working`, `idle` or `clear`), `kind?` (`permission`, `question` or `auth`; only with `blocked`, else ignored), `app?` (1 to 32 letters, digits or `_.+-`), `msg?` (plain text, at most 2048 bytes, no control characters) | `null`; the root record of the pane, as an OSC 7501 report sets it. Errors: `no pane 12`, `pane 12 has no running program`, a text that names the value that is not valid (`app must have 1 to 32 letters, digits or the characters _.+-`), and `bad request: unknown variant` from an app older than this command |
 | `diagnostics` | `reset?` | `{uptime_ms, process, window_count, tab_count, pane_count, active_ui_phase?, ops, recent_stalls, panes, log_path?}` |
 
 Requests run on the app's UI thread between frames; a request waits at most 30 seconds for
