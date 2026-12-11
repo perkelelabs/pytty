@@ -1453,12 +1453,13 @@ impl Tab {
 
     /// Zoom Pane Group on `pane`, focusing it: the zoom root changes to its parent split, so
     /// that the panes of that group show. A zoom root that does not hold `pane` changes to
-    /// `pane` first. At the root of the tab, all panes show. Returns false when the tab has
-    /// one pane.
+    /// `pane` first. At the root of the tab, all panes show. Returns whether the zoom or the
+    /// focus changed.
     pub fn zoom_pane_group(&mut self, pane: PaneId) -> bool {
         if !self.is_split() || !self.contains(pane) {
             return false;
         }
+        let before = (self.zoom, self.focused);
         let from = match self.zoom {
             Some(zoom) if self.zoom_holds(pane) => zoom,
             _ => ZoomRoot::Pane(pane),
@@ -1469,7 +1470,7 @@ impl Tab {
             .parent_split(from)
             .map(ZoomRoot::Split)
             .filter(|&group| !self.root.is_zoom_root(group));
-        true
+        (self.zoom, self.focused) != before
     }
 
     /// Where `pane` sits in the tab: the side of its split it is on and its share of the
@@ -3728,6 +3729,19 @@ mod tests {
         tab.restore_pane(a, &anchor.unwrap(), zoom);
         assert_eq!(tab.zoom_root(), Some(ZoomRoot::Pane(a)));
         assert_eq!(tab.focused(), a);
+    }
+
+    #[test]
+    fn zoom_pane_group_tells_whether_the_zoom_changed() {
+        let [a, b] = std::array::from_fn(|_| PaneId::new());
+        let mut tab = Tab::new(a);
+        tab.split(a, Direction::Right, b);
+        assert!(!tab.zoom_pane_group(b), "the group of b is the tab");
+        assert!(tab.zoom_pane_group(a), "the focus moves to a");
+        assert!(!tab.zoom_pane_group(a));
+        tab.toggle_zoom_pane(a);
+        assert!(tab.zoom_pane_group(a), "the zoom of a ends");
+        assert!(!tab.is_zoomed());
     }
 
     #[test]
