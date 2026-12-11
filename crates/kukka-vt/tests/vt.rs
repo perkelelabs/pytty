@@ -249,6 +249,19 @@ fn reports_program_status() {
     );
 }
 
+/// Claude Code sends the probe and then DA1 as the end mark of its queries: an answer
+/// after the DA1 answer counts as no answer.
+#[test]
+fn answers_the_program_status_probe_before_a_later_query() {
+    let mut vt = Vt::new(80, 24).unwrap();
+    vt.feed(b"\x1b]7501;?\x1b\\\x1b[c");
+    let replies = String::from_utf8(vt.take_replies()).unwrap();
+    assert!(
+        replies.starts_with("\x1b]7501;?\x1b\\\x1b[?62;"),
+        "{replies:?}"
+    );
+}
+
 #[test]
 fn reports_clipboard_reads_for_the_embedder_to_answer() {
     let mut vt = Vt::new(20, 4).unwrap();

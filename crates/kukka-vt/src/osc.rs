@@ -112,9 +112,9 @@ impl OscSniffer {
     }
 
     /// Scan `bytes` up to and including the next reported sequence (see [`Sniffed::Image`]
-    /// for where images cut). Returns how many bytes were consumed and what was found. Call
-    /// repeatedly on the remainder; the state carries over between calls, so sequences may
-    /// be split anywhere.
+    /// for where images cut) or the next sequence with an answer ([`Self::take_reply`]).
+    /// Returns how many bytes were consumed and what was found. Call repeatedly on the
+    /// remainder; the state carries over between calls, so sequences may be split anywhere.
     pub(crate) fn next(&mut self, bytes: &[u8]) -> (usize, Option<Sniffed>) {
         let mut i = 0;
         while i < bytes.len() {
@@ -189,6 +189,10 @@ impl OscSniffer {
                     if let Some(found) = found {
                         let used = if image && byte == ESC { i - 1 } else { i };
                         return (used, Some(found));
+                    }
+                    // The answer goes out before the engine answers a later query.
+                    if self.reply.is_some() {
+                        return (i, None);
                     }
                 }
                 (State::Osc, _) => {}
