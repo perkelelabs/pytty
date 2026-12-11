@@ -1,5 +1,6 @@
 import AppKit
 import KukkaCore
+import KukkaModel
 
 /// The sidebar of a window (ADR 0030, ADR 0031): the list of its spaces at the left edge, and
 /// below it the agents list. One for each `WindowGroup`; the tab window on screen hosts it
@@ -24,10 +25,11 @@ final class SidebarView: NSView {
     private(set) var agentRows: [SidebarListRow] = []
     /// It shows "No agents" (debug runs).
     var showsNoAgents: Bool { !noAgents.isHidden }
-    /// The row of the selection of navigation mode that was scrolled into view.
-    private weak var scrolledTo: SidebarListRow?
-    /// The row a press started on and where the pointer went down (window coordinates).
-    private var press: (row: SidebarListRow, at: NSPoint)?
+    /// The selection of navigation mode that was scrolled into view.
+    private var scrolledTo: SidebarListRow.Item?
+    /// The row a press started on, the item it showed then and where the pointer went down
+    /// (window coordinates).
+    private var press: (row: SidebarListRow, item: SidebarListRow.Item?, at: NSPoint)?
     private var dragging = false
     /// Under 4 pt of motion a press is a click.
     private static let dragDistance: CGFloat = 4
@@ -111,8 +113,8 @@ final class SidebarView: NSView {
     /// can scroll away from it).
     private func scrollToSelection() {
         let selected = (rows + agentRows).first { $0.data?.isSelected == true }
-        guard selected !== scrolledTo else { return }
-        scrolledTo = selected
+        guard selected?.data?.item != scrolledTo else { return }
+        scrolledTo = selected?.data?.item
         guard let selected else { return }
         scroll.documentView?.layoutSubtreeIfNeeded()
         selected.scrollToVisible(selected.bounds)
@@ -127,7 +129,7 @@ final class SidebarView: NSView {
     // MARK: Mouse (from the rows, which get the events)
 
     func pressed(_ row: SidebarListRow, at point: NSPoint) {
-        press = (row, point)
+        press = (row, row.data?.item, point)
         dragging = false
     }
 
@@ -147,7 +149,9 @@ final class SidebarView: NSView {
             dragging = false
             rows.forEach { $0.isDropTarget = false }
         }
-        guard let press else { return }
+        // The list can change its order between the press and the release (`agents_sort`):
+        // the row then shows another item, which the click does not take.
+        guard let press, press.row.data?.item == press.item else { return }
         guard dragging, let from = rows.firstIndex(of: press.row) else {
             // A click; an agent row, which does not move, also takes a release in it after a slip.
             if !dragging || press.row.bounds.contains(press.row.convert(point, from: nil)) { activate(press.row) }
@@ -171,7 +175,14 @@ final class SidebarView: NSView {
 /// most two lines over a subtitle (an agent pane). It never takes the keyboard; VoiceOver
 /// reads it as a button with `label`, and its press is a click.
 final class SidebarListRow: NSView {
+    /// What a row shows: the id of a space or an agent pane.
+    enum Item: Equatable {
+        case space(UInt64)
+        case agent(PaneID)
+    }
+
     struct Data: Equatable {
+        var item: Item
         var number: String
         var title: String
         var state: KukkaProgramState

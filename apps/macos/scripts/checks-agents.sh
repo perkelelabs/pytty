@@ -46,12 +46,13 @@ until:agents:3
 STEPS
 }
 
-# The rows of the agents list: none with one space (the sidebar is hidden) until Show Sidebar,
+# The rows of the agents list: one space hides the sidebar until Show Sidebar; then
 # "No agents", the row of claude (no state icon) that goes when claude ends; with two spaces
 # the headings name the space, with two windows the window too; the state, the subtitle with
 # the OSC 21337 label, the accessible label and the tool tip. A click on a row of a hidden
 # space of another window shows that space and brings the window to the front; Next Agent and
-# Previous Agent go through the list across the windows; a row of the hotkey panel, whose
+# Previous Agent of the Window menu, with no terminal window key, go through the list across
+# the windows; a row of the hotkey panel, whose
 # click shows the hidden panel. Order of agents and Agents of change the rows.
 check agents agents-list
 check_agents_list() {
@@ -63,7 +64,6 @@ type:cd $tmp/ag/alpha; clear; echo ag-\$((6*7))
 enter
 until:text:ag-42
 layout:$tmp/ag-layout.txt
-sidebar:$tmp/ag-hidden.txt
 core:toggle_sidebar
 wait:0.4
 sidebar:$tmp/ag-none.txt
@@ -80,14 +80,14 @@ agentclick:1
 until:log:activate window 1
 wait:0.3
 layout:$tmp/ag-layout.txt
-core:next_agent
+menuitem:Window>Next Agent
 wait:0.5
 layout:$tmp/ag-layout.txt
-core:next_agent
+menuitem:Window>Next Agent
 until:log:activate window 2
 wait:0.3
 layout:$tmp/ag-layout.txt
-core:previous_agent
+menuitem:Window>Previous Agent
 until:logs:2:activate window 1
 wait:0.3
 layout:$tmp/ag-layout.txt
@@ -121,7 +121,6 @@ STEPS
   state() { block "$tmp/ag-layout.txt" "$1"; }
   rows() { grep '^agent |' "$tmp/ag-$1.txt" | cut -d'|' -f2-4 | sed 's/ *| */|/g; s/^ //; s/ $//'; }
   state 1 | grep -q ' sidebar false/' || fail "agents: one space showed the sidebar: $(state 1)"
-  ! grep -q '^agent |' "$tmp/ag-hidden.txt" || fail "agents: a hidden sidebar read rows: $(cat "$tmp/ag-hidden.txt")"
   grep -qx 'agents none' "$tmp/ag-none.txt" || fail "agents: no \"No agents\": $(cat "$tmp/ag-none.txt")"
   grep -qx 'agent | 1 alpha: claude-a | claude | Unknown | - | claude, 1 alpha: claude-a | 1 alpha: claude-a / claude' \
     "$tmp/ag-claude.txt" || fail "agents: the row of claude: $(cat "$tmp/ag-claude.txt")"

@@ -155,7 +155,8 @@ config. The Swift side mirrors it and does platform work only:
   and its tool tip only when they changed (the revision changes at each title change, and
   Claude Code animates its title while it works). The worker of the core finds a new
   program with no event, so `Core.poll` also calls `coreDidHandleEvents` when only the
-  revision changed. Next Agent and Previous Agent are in the Window menu (⌥⇧↓, ⌥⇧↑).
+  revision changed. Next Agent and Previous Agent are in the Window menu (⌥⇧↓, ⌥⇧↑); with
+  Settings in front they start from the frontmost terminal window.
   Settings > Sidebar has Agents of, Order of agents, Agent programs (Add Program) and Show
   the selection while navigating, made from the schema.
 - **Width of the sidebar.** The core keeps it for each window (`kukka_app_sidebar_width`,
@@ -1131,10 +1132,11 @@ It needs tmux in the VM, which the base image does not have: install it once ove
 
 `scripts/checks-agents.sh` (group `agents`) checks the agents list (issue 51, part 5) with a
 link named `claude` to `sleep` (ADR 0034) and programs that report with OSC 7501 and
-OSC 21337: no rows while the sidebar is hidden, "No agents", a row that goes when its
+OSC 21337: "No agents", a row that goes when its
 program ends, the headings with two spaces and two windows, the state, subtitle, label and
 tool tip, a click that shows a hidden space of another window and the hidden hotkey panel,
-Next and Previous Agent across windows, Order of agents and Agents of. A keyboard run uses
+Next and Previous Agent of the Window menu across windows with no terminal window key
+(as with Settings in front), Order of agents and Agents of. A keyboard run uses
 Next Agent of the Window menu and ⌥⇧↑, a click through the window server and VoiceOver's
 press on rows (`ui-ax click`, `axpress`); a settings run uses Settings > Sidebar, and a
 program added there with Add Program makes an agent pane.

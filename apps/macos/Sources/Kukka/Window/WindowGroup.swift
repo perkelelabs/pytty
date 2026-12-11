@@ -343,6 +343,7 @@ final class WindowGroup {
             let state = core.spaceState(window: id, space: space.id)
             let words = Core.title(of: state)
             return SidebarListRow.Data(
+                item: .space(space.id),
                 // Only Select Space 1 to 9 have a shortcut.
                 number: index < 9 ? "\(index + 1)" : "",
                 title: space.name,
@@ -353,6 +354,7 @@ final class WindowGroup {
                 isSelected: navigation.map { $0.kind == KUKKA_SIDEBAR_ITEM_KIND_SPACE && $0.id == space.id } ?? false)
         }, agents: agentRows.map { row in
             SidebarListRow.Data(
+                item: .agent(row.pane),
                 number: "",
                 title: row.heading,
                 state: row.state,

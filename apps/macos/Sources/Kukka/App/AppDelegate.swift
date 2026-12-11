@@ -238,8 +238,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Reached when no TerminalView is in the responder chain (no window open).
     @IBAction func performCoreAction(_ sender: Any?) {
-        switch (sender as? NSMenuItem)?.representedObject as? String {
+        let id = (sender as? NSMenuItem)?.representedObject as? String
+        switch id {
         case "new_window", "new_tab": newWindow()
+        // Settings in front: from the pane of the terminal window behind it.
+        case "next_agent", "previous_agent":
+            if let id, let pane = windows.keyPane ?? windows.frontPane { core.perform(id, pane: pane) }
         case "undo_close": core.perform("undo_close", pane: nil)
         case "open_config": openConfigFile()
         case "preferences": settings.show()
@@ -396,6 +400,9 @@ extension AppDelegate: NSMenuItemValidation {
             let id = item.representedObject as? String ?? ""
             if id == "import_settings" { return Core.iTerm2Available }
             if id == "undo_close" { return core.actionState("undo_close", pane: nil).enabled }
+            if id == "next_agent" || id == "previous_agent" {
+                return core.actionState(id, pane: windows.keyPane ?? windows.frontPane).enabled
+            }
             return ["new_window", "new_tab", "open_config", "preferences", "show_shortcuts", "show_activity", "quit",
                     "quit_and_end_programs"].contains(id)
         default:

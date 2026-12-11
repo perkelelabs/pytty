@@ -104,6 +104,16 @@ final class TerminalWindows: CoreDelegate {
         paneViews[pane]?.window ?? group(of: pane)?.activeWindow
     }
 
+    /// The focused pane of the frontmost visible terminal window, when no terminal window is
+    /// key: Settings is in front, or a debug run. Not the hotkey panel: `orderedWindows` has no
+    /// panels.
+    var frontPane: PaneID? {
+        NSApp.orderedWindows.lazy.compactMap { window in
+            guard window.isVisible else { return nil }
+            return self.groups.values.first { $0.activeWindow === window }?.focusedPane
+        }.first
+    }
+
     /// Some pane, for actions that need a target but no particular one (open_config).
     var anyPane: PaneID? { groups.values.lazy.compactMap(\.focusedPane).first }
 
