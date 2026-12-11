@@ -2388,8 +2388,8 @@ bool kukka_app_set_sidebar_width(KukkaApp *app, uint64_t window, uint32_t width)
 /**
  * Where the divider between the spaces list and the agents list of the sidebar of a window
  * is: the share of the spaces list in the height of the sidebar, in parts of 1000 (100 to
- * 900). 0 until the user drags the divider: then put it directly below the last row of
- * the spaces list.
+ * 900). 0 until the user drags the divider: then put it below the last row of the
+ * spaces list, with some empty room between them (Linux: five rows).
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread).
@@ -2399,9 +2399,8 @@ uint32_t kukka_app_sidebar_split(KukkaApp *app, uint64_t window);
 /**
  * Remembers the divider of the sidebar of a window after the user dragged it: the share of
  * the spaces list in parts of 1000. The core puts it in its limits (100 to 900): read
- * `kukka_app_sidebar_split` for the place to show. 0 puts the divider below the last row of
- * the spaces list again. The session saves it with the window. Returns false when nothing
- * changed.
+ * `kukka_app_sidebar_split` for the place to show. 0 puts the divider back to its place
+ * with no drag. The session saves it with the window. Returns false when nothing changed.
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread).

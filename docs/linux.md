@@ -849,24 +849,27 @@ and no sidebar.
   does not give a scrolled window less than the minimum height of its scrollbar (about 57
   px, more than two rows). The place comes from `Workspace::sidebar_split`, the share of
   the spaces list (with its heading) in parts of 1000 of the height of the lists, less
-  the line. With no share (a new window, or no drag yet), the line is directly below the
-  last space row. Each list keeps its heading and its first two rows (or its placeholder):
-  the line does not go nearer to a heading, also when the share says so, and the core
-  keeps the share between 100 and 900. The two rows limit only where the line can go,
-  not the height of the window: the minimum height of the lists is the two headings and
-  the line. In a window that is too short for two rows in each list, the spaces list
-  keeps its rows as far as the agents list keeps its heading. The grip is a `GtkBox`, 7 px high (the
-  line and 6 px below it, the top margin of the heading `agents`), with the `row-resize`
-  pointer, on top of the lists. Nothing of it is above the line, so it covers no space
-  row and not the end of the scrollbar of the spaces list. At each
-  motion of a drag the sidebar gives the core the share of the place where the line can
+  the line. With no share (a new window, or no drag yet), the line is below the last space
+  row with a gap of five space rows between them (`GAP_ROWS`; the height of a row follows
+  the font). The gap gets smaller when the agents list would not have room for its
+  heading and two rows (a short window, many spaces). Each list keeps its heading and its
+  first two rows (or its placeholder): the line does not go nearer to a heading, also when
+  the share says so, and the core keeps the share between 100 and 900. The two rows
+  limit only where the line can go, not the height of the window: the minimum height of the
+  lists is the two headings and the line. In a window that is too short for two rows in
+  each list, the spaces list keeps its rows as far as the agents list keeps its heading.
+  The grip is a `GtkBox`, 7 px high (the line and 6 px below it, the top margin of the
+  heading `agents`), with the `row-resize` pointer, on top of the lists. Nothing of it is
+  above the line, so it covers no space row and not the end of the scrollbar of the spaces
+  list. At each motion of a drag the sidebar gives the core the share of the place where
+  the line can
   show (`Workspace::set_sidebar_split`), and shows the share that the core keeps. Each
   window has its own share, the session saves it (`sidebar_split`), and the sidebar reads
   it each time it shows, so Show Sidebar and a restore keep it. A taller or shorter window
   moves the line with the share. The line moves only after the pointer moved
   `gtk-dnd-drag-threshold` pixels, so a click does not fix its place. A double click on
   the grip (a `GtkGestureClick`) sets no share (`set_sidebar_split(window, None)`), so
-  the line goes back below the last space row. The keyboard cannot move the line. The
+  the line goes back to its place with the gap. The keyboard cannot move the line. The
   grip takes no keyboard focus and has the generic role, as the grip at the edge.
 - **Right to left**: the sidebar stays at the left edge of the window, and its box is
   always left to right, so the separator and the grip are at the edge next to the panes.
@@ -2609,7 +2612,8 @@ COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-width  # a drag of the edge o
                                              # prints
                                              # "sidebar-width-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-divider  # the divider between the
-                                             # lists: below the last space row with no drag,
+                                             # lists: five rows below the last space row with
+                                             # no drag, also in a short window,
                                              # a drag (xdotool), a click that does not move
                                              # it, a double click that puts it back, a tab
                                              # dropped over a space row that is scrolled

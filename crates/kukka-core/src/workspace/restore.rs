@@ -718,7 +718,7 @@ pub struct SavedWindow {
     pub sidebar_width: Option<u32>,
     /// The divider between the spaces list and the agents list of the sidebar: the share of
     /// the spaces list in parts of 1000, when the user dragged it
-    /// ([`Workspace::set_sidebar_split`]); none: below the last row of the spaces list. A
+    /// ([`Workspace::set_sidebar_split`]); none: the place with no drag. A
     /// restore puts a share out of the limits back in them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_split: Option<u32>,

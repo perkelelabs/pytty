@@ -3,9 +3,9 @@
 //! over it a grip that moves it.
 //!
 //! The core keeps the place of the divider for each window (`Workspace::sidebar_split`): the
-//! share of the spaces list in parts of 1000. With no share, the divider is directly below
-//! the last row of the spaces list. Each list keeps its heading and two rows: the divider
-//! does not go nearer to a heading.
+//! share of the spaces list in parts of 1000. With no share, the divider is below the last
+//! row of the spaces list, with a gap of [`GAP_ROWS`] rows between them. Each list keeps its
+//! heading and two rows: the divider does not go nearer to a heading.
 //!
 //! The widget allocates its children itself, as `SidebarSplit` does. A `GtkPaned` takes the
 //! keyboard focus and binds F6 and F8 on the ancestors of the terminals. A vertical `GtkBox`
@@ -26,10 +26,14 @@ const GRIP: i32 = 6;
 const SEPARATOR: i32 = 1;
 /// The number of rows that each list keeps in view.
 const LEAST_ROWS: i32 = 2;
+/// The empty room between the last space row and the divider with no share, in space rows.
+const GAP_ROWS: i32 = 5;
 
 /// The heights of one list with its heading, in logical pixels.
 #[derive(Clone, Copy, Debug)]
 struct Extent {
+    /// The first row; 0 with no rows.
+    row: i32,
     /// The heading.
     heading: i32,
     /// The heading and the first [`LEAST_ROWS`] rows.
@@ -38,8 +42,14 @@ struct Extent {
     natural: i32,
 }
 
+/// The height of the upper list (with its heading) with no share, when the lists have the
+/// room: all its rows and the gap.
+fn default_top(top: Extent) -> i32 {
+    top.natural + GAP_ROWS * top.row
+}
+
 /// The height of the upper list (with its heading) in lists `height` high: the `share` of the
-/// core, or with no share the height of all its rows.
+/// core, or with no share [`default_top`].
 fn divide(height: i32, share: Option<u32>, top: Extent, bottom: Extent) -> i32 {
     let room = height - SEPARATOR;
     if room < top.least + bottom.least {
@@ -47,7 +57,7 @@ fn divide(height: i32, share: Option<u32>, top: Extent, bottom: Extent) -> i32 {
         // agents list keeps its heading.
         return top.least.min(room - bottom.heading).max(0);
     }
-    let wanted = share.map_or(top.natural, |share| (room * share as i32 + 500) / 1000);
+    let wanted = share.map_or(default_top(top), |share| (room * share as i32 + 500) / 1000);
     keep_least(height, wanted, top, bottom)
 }
 
@@ -92,16 +102,19 @@ impl Section {
         let heading = self.heading_height();
         let list = height(self.list.upcast_ref());
         // With no rows the list shows its placeholder.
-        let rows = match self.list.row_at_index(0) {
-            None => list,
-            Some(_) => (0..LEAST_ROWS)
-                .map_while(|i| self.list.row_at_index(i))
-                .map(|row| height(row.upcast_ref()))
-                .sum(),
+        let first: Vec<i32> = (0..LEAST_ROWS)
+            .map_while(|i| self.list.row_at_index(i))
+            .map(|row| height(row.upcast_ref()))
+            .collect();
+        let least = if first.is_empty() {
+            list
+        } else {
+            first.iter().sum()
         };
         Extent {
+            row: first.first().copied().unwrap_or(0),
             heading,
-            least: heading + rows,
+            least: heading + least,
             natural: heading + list,
         }
     }
@@ -159,7 +172,7 @@ mod imp {
         pub bottom: OnceCell<Section>,
         pub separator: OnceCell<gtk::Separator>,
         pub grip: OnceCell<gtk::Widget>,
-        /// The share of the spaces list that the core gives, none for all its rows.
+        /// The share of the spaces list that the core gives, none for [`default_top`].
         pub share: Cell<Option<u32>>,
         /// The place of the divider at the last allocation.
         pub divider: Cell<i32>,
@@ -199,7 +212,7 @@ mod imp {
             let (top, bottom) = (top.extent(), bottom.extent());
             (
                 top.heading + SEPARATOR + bottom.heading,
-                top.natural + SEPARATOR + bottom.natural,
+                default_top(top) + SEPARATOR + bottom.natural,
                 -1,
                 -1,
             )
@@ -261,8 +274,8 @@ impl SidebarLists {
         lists
     }
 
-    /// Puts the divider at the share of the core, or below the last row of the spaces list
-    /// for none.
+    /// Puts the divider at the share of the core, or for none below the last row of the
+    /// spaces list and the gap.
     pub fn set_share(&self, share: Option<u32>) {
         if self.imp().share.replace(share) != share {
             self.queue_resize();
@@ -351,24 +364,30 @@ mod tests {
     use super::*;
 
     const SPACES: Extent = Extent {
+        row: 20,
         heading: 20,
         least: 60,
         natural: 80,
     };
     const AGENTS: Extent = Extent {
+        row: 32,
         heading: 25,
         least: 90,
         natural: 200,
     };
 
     #[test]
-    fn with_no_share_the_divider_is_below_the_last_space_row() {
-        assert_eq!(divide(501, None, SPACES, AGENTS), 80);
+    fn with_no_share_the_divider_is_five_rows_below_the_last_space_row() {
+        assert_eq!(divide(501, None, SPACES, AGENTS), 80 + 5 * 20);
+        // The gap follows the height of a row.
+        let large = Extent { row: 30, ..SPACES };
+        assert_eq!(divide(501, None, large, AGENTS), 80 + 5 * 30);
+        // A short window: the gap gives way to the two rows of the agents list.
+        assert_eq!(divide(251, None, SPACES, AGENTS), 250 - 90);
         // Many spaces: the agents list keeps its heading and two rows.
         let many = Extent {
-            heading: 20,
-            least: 60,
             natural: 900,
+            ..SPACES
         };
         assert_eq!(divide(501, None, many, AGENTS), 500 - 90);
     }

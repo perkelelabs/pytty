@@ -772,7 +772,8 @@ fn divider_drag() -> gtk::GestureDrag {
     drag
 }
 
-/// A double click on the divider puts it back below the last space row.
+/// A double click on the divider puts it back to its place with no drag: some rows below the
+/// last space row ([`SidebarLists::set_share`]).
 fn divider_reset() -> gtk::GestureClick {
     let click = gtk::GestureClick::new();
     click.connect_released(|click, presses, _, _| {

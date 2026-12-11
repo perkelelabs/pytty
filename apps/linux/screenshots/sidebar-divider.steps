@@ -1,5 +1,6 @@
 # The divider between the spaces list and the agents list of the sidebar: with no drag it
-# is below the last space row; a drag with xdotool moves it, a double click puts it back;
+# is five rows below the last space row, or nearer in a short window; a drag with xdotool
+# moves it, a double click puts it back;
 # each list keeps its heading and two rows, and the share of the core stays in 100 to
 # 900; a tab dropped over a space row that is scrolled out stays; Show Sidebar off and on
 # keeps it; navigation mode scrolls the selected row into view in the agents list; a new
@@ -34,17 +35,23 @@ type PS1='$ '; cd ~/gamma; clear\n
 do select_space:1
 sidebar spaces [1 alpha (working)]|2 beta|3 gamma
 agents rows # alpha|1 alpha / claude (working)|2 alpha / claude (working)|3 alpha / claude (working)|4 alpha / claude (working)|5 alpha / claude (working)
-sidebar-divider default spaces 3/3 agents 6/6 divider=84 core=none
+sidebar-divider default spaces 3/3 agents 6/6 divider=179 core=none
 sidebar-divider-grip grip
 shot default
 sidebar-divider-drag 60
-sidebar-divider dragged spaces 3/3 agents 6/6 divider=144 core=261
+sidebar-divider dragged spaces 3/3 agents 6/6 divider=239 core=434
 # A click that moves less than the drag threshold of GTK does not move the divider, and a
-# double click puts it back below the last space row.
+# double click puts it back to its place with the gap.
 sidebar-divider-drag 2
-sidebar-divider jitter spaces 3/3 agents 6/6 divider=144 core=261
+sidebar-divider jitter spaces 3/3 agents 6/6 divider=239 core=434
 sidebar-divider-double-click
-sidebar-divider reset spaces 3/3 agents 6/6 divider=84 core=none
+sidebar-divider reset spaces 3/3 agents 6/6 divider=179 core=none
+# A short window: the gap gets smaller, and the agents list keeps its heading and two rows.
+resize 922 260
+sidebar-divider short-gap spaces 3/3 agents 2/6 divider=135 core=none
+shot short-gap
+resize 922 592
+sidebar-divider gap-again spaces 3/3 agents 6/6 divider=179 core=none
 sidebar-divider-drag -500
 sidebar-divider least-spaces spaces 2/3 agents 6/6 divider=65 core=118
 shot least-spaces
@@ -89,14 +96,14 @@ resize 922 592
 sidebar-divider short-again spaces 3/3 agents 2/6 divider=467 core=900
 sidebar-divider-drag -200
 sidebar-divider before-new-window spaces 3/3 agents 6/6 divider=267 core=485
-# A new window has the divider below its last space row, and a drag there changes only
+# A new window has the divider five rows below its last space row, and a drag there changes only
 # its divider.
 do new_window
 expect-windows 2
 in-newest do toggle_sidebar
-in-newest sidebar-divider new-window spaces 1/1 agents 6/6 divider=46 core=none
+in-newest sidebar-divider new-window spaces 1/1 agents 6/6 divider=141 core=none
 in-newest sidebar-divider-drag 40
-in-newest sidebar-divider newest-dragged spaces 1/1 agents 6/6 divider=86 core=156
+in-newest sidebar-divider newest-dragged spaces 1/1 agents 6/6 divider=181 core=328
 sidebar-divider first-window-kept spaces 3/3 agents 6/6 divider=267 core=485
 in-newest do close_window
 expect-windows 1
