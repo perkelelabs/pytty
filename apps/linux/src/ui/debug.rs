@@ -97,6 +97,9 @@
 //! | `notice-decline` | Turn on the check box "Do not show again for this version" of the notice of this window |
 //! | `notice-click <label>` | Click the button labelled `label` of the notice (`Dismiss Reminder`: "Dismiss" of the reminder). For "Relaunch to Update" it saves `<stem>.before-relaunch.png` first |
 //! | `sidebar <what> hidden` / `sidebar <what> <rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar of this window is hidden, or shows the rows `rows` (`<number> <name>`, then ` (<status icon>)` when a space has a status), separated by `\|`, with the row of the space on screen in brackets (`[1 kukka]\|2 logs`) |
+//! | `sidebar-width <what> <px> [<core>]` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the lists of the sidebar of this window show `px` logical pixels wide and the core has the width `core` (default: `px`) for the window (`Workspace::sidebar_width`) |
+//! | `sidebar-drag <dx>` | Drag the grip at the edge of the sidebar of this window by `dx` pixels with the X pointer (xdotool, X11 only), in four moves |
+//! | `sidebar-grip <what>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the grip at the edge of the sidebar shows, has the `col-resize` pointer and takes no keyboard focus |
 //! | `agents <what> hidden\|none\|<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the agents list of the sidebar of this window is hidden, has no rows (`none`), or shows the rows `rows` (`<first line> / <second line>`, then ` (<state icon>)` when the row has one), separated by `\|` |
 //! | `navigation <what> none\|space <n>: <text>\|agent <n>: <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar draws no selection of navigation mode (`none`), or draws it on row `n` (from 1) of the spaces list or of the agents list, and `text` is the last text that the screen reader got for the selection |
 //! | `agent-label <what> <n> <label>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when row `n` (from 1) of the agents list of this window has the accessible label `label` |
@@ -568,6 +571,68 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     glib::timeout_future(POLL).await;
                 }
                 check(screenshot, what, shown() == want, &shown());
+            }
+            // `sidebar-width <name> <px>`: the lists of the sidebar show this wide, and the
+            // core has this width for the window.
+            "sidebar-width" => {
+                let mut words = arg.split_whitespace();
+                let (what, px) = (words.next().unwrap_or_default(), words.next().unwrap_or(""));
+                let want = format!("{px} core={}", words.next().unwrap_or(px));
+                let shown = || {
+                    let width = win.sidebar().debug_width();
+                    let core = win.id().map(|w| with_ws(|ws| ws.sidebar_width(w)));
+                    let width = width.map_or_else(|| "hidden".to_owned(), |w| w.to_string());
+                    format!("{width} core={}", core.unwrap_or_default())
+                };
+                let start = Instant::now();
+                while shown() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == want, &shown());
+            }
+            // `sidebar-drag <dx>`: a drag of the grip at the edge of the sidebar of this
+            // window by `dx` pixels, with the X pointer (xdotool) in four moves.
+            "sidebar-drag" => {
+                let grip = win.sidebar().debug_grip();
+                let point = grip
+                    .is_mapped()
+                    .then(|| win.debug_surface_point(grip.upcast_ref(), 0.5, 0.5))
+                    .flatten();
+                match (win.debug_x11(), point, arg.trim().parse::<i32>()) {
+                    (Some((xid, _)), Some((x, y)), Ok(dx)) => {
+                        let moves = (0..4).map(|i| dx * (i + 1) / 4 - dx * i / 4);
+                        let moves: Vec<String> = moves
+                            .map(|m| format!("xdotool mousemove_relative -- {m} 0; sleep 0.1"))
+                            .collect();
+                        exec(&format!(
+                            "xdotool windowraise {xid}; sleep 0.2; \
+                             xdotool mousemove --window {xid} {} {}; sleep 0.2; \
+                             xdotool mousedown 1; sleep 0.1; {}; xdotool mouseup 1",
+                            x.round(),
+                            y.round(),
+                            moves.join("; ")
+                        ))
+                        .await;
+                    }
+                    _ => eprintln!("KUKKA_DEBUG_SCRIPT: sidebar-drag <dx>: no grip on screen"),
+                }
+            }
+            // `sidebar-grip <name>`: the grip shows the resize pointer and takes no keyboard
+            // focus.
+            "sidebar-grip" => {
+                let grip = win.sidebar().debug_grip();
+                let cursor = grip.cursor().and_then(|c| c.name());
+                let detail = format!(
+                    "visible={} cursor={} focusable={} role={:?}",
+                    grip.is_visible(),
+                    cursor.as_deref().unwrap_or("none"),
+                    grip.is_focusable(),
+                    grip.accessible_role(),
+                );
+                let ok = grip.is_visible()
+                    && cursor.as_deref() == Some("col-resize")
+                    && !grip.is_focusable();
+                check(screenshot, arg, ok, &detail);
             }
             "navigation" => {
                 let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));

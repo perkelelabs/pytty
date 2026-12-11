@@ -1,0 +1,68 @@
+# The width of the sidebar: a drag of its edge (xdotool), the limits 140 and 480 of the
+# core, a narrow window where the sidebar leaves the panes 240 px (also in navigation
+# mode and after Show Sidebar), Show Sidebar, the width of each window, and large text.
+# Run with COMPOSITOR=x11. Checks print "sidebar-width-check <name>: ok|FAIL".
+type PS1='$ '; clear\n
+resize 922 592
+do toggle_sidebar
+sidebar-width default 200
+sidebar-grip grip
+sidebar-drag 80
+sidebar-width dragged 280
+windows
+shot dragged
+sidebar-drag -300
+sidebar-width narrowest 140
+shot narrowest
+sidebar-drag 500
+sidebar-width widest 480
+# A narrow window (content 590 px): the sidebar shows narrower and leaves the panes 240 px
+# next to its 1 px separator. The core keeps 480, and Show Sidebar and navigation mode do
+# not make the window wider.
+resize 600 400
+sidebar-width narrow-window 349 480
+windows
+shot narrow-window
+do toggle_sidebar
+sidebar narrow-hidden hidden
+do navigate_sidebar
+sidebar-width narrow-navigation 349 480
+do navigate_sidebar
+sidebar narrow-navigation-end hidden
+do toggle_sidebar
+sidebar-width narrow-toggle 349 480
+check-size narrow-size 600x400 normal
+resize 922 592
+sidebar-width wide-again 480
+# A drag in the narrow window gives the core the width that shows.
+resize 600 400
+sidebar-width narrow-again 349 480
+sidebar-drag 100
+sidebar-width narrow-drag 349
+resize 922 592
+sidebar-width wide-after-drag 349
+sidebar-drag -69
+sidebar-width back 280
+# Show Sidebar keeps the width.
+do toggle_sidebar
+sidebar hidden hidden
+do toggle_sidebar
+sidebar-width after-toggle 280
+# A new window has the default width, and a drag there changes only its width.
+do new_window
+expect-windows 2
+in-newest do toggle_sidebar
+in-newest sidebar-width new-window 200
+in-newest sidebar-drag 60
+in-newest sidebar-width newest-dragged 260
+sidebar-width first-window-kept 280
+# Large text (scale 3): the lists need 205 px, more than the least width of 140. A drag to
+# the least width gives the core the width that shows, and a drag of 10 px adds 10 px.
+gtk-setting gtk-xft-dpi 294912
+sidebar-width large-text 280
+sidebar-drag -300
+sidebar-width large-text-least 205
+sidebar-drag 10
+sidebar-width large-text-drag 215
+gtk-setting gtk-xft-dpi 98304
+sidebar-width normal-text 215

@@ -29,6 +29,7 @@ config; GTK mirrors it:
 | `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal toggle |
 | `src/ui/window.rs` | `KukkaWindow`: one `AdwTabView` for each space (in a `GtkStack`) and the `AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
 | `src/ui/top_row.rs` | `TopRow`: the row at the top of a window: window controls, buttons, and the title or the `AdwTabBar` |
+| `src/ui/sidebar_split.rs` | `SidebarSplit`: the sidebar, the panes next to it and the grip over the edge; the sidebar shows narrower in a narrow window, so that the panes keep 240 px |
 | `src/ui/sidebar.rs` | `Sidebar`: the list of the spaces of a window and the agents list, at its left edge, the selection of navigation mode, the drag of a row and the drop of a tab on a row (see "Spaces") |
 | `src/ui/pane_status.rs` | The most urgent status of the panes of a tab (its indicator), and the icon of a state of the core (`state_icon`) for the rows of the sidebar, with the same icons |
 | `src/ui/find_panel.rs` | `FindPanel`: the find field and its controls in one row; drops controls in a narrow pane |
@@ -88,7 +89,8 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
             AdwWindowTitle                     one tab: the active tab title
             AdwTabBar                          two tabs or more; drag to reorder, between windows, or out
         ConfigBanner                           while the config has problems
-        GtkBox (horizontal)
+        SidebarSplit                           the sidebar, the panes next to it, and the grip
+                                               over the edge (a drag changes the width)
           GtkBox .kukka-sidebar (Sidebar)      the list of the spaces, the agents list and a
                                                separator; hidden while Workspace::sidebar_shown
                                                is false (see "Spaces")
@@ -106,6 +108,7 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
                 TabContent                     the pinned group and its internal dividers (and the
                                                find panel while it searches a pinned pane)
                 GtkSeparator + grip            between it and the tabs, drag -> set_split_ratio
+          GtkBox                               the grip: 7 px over the separator, col-resize pointer
 
 PaneView (GtkOverlay; the overlay is the drop highlight)
   GtkBox (vertical)
@@ -758,9 +761,34 @@ and no sidebar.
   pump. That number changes with the spaces (`spaces_revision`: also a new directory,
   which changes a name with no layout event), with a status of a pane, and when the
   worker of the core finds another program in a pane. A read never asks the PTY.
-- **Width**: the sidebar is 200 px wide, and a separator follows it. When it shows, the
-  panes of the window get narrower by this width and their programs get a resize (at
-  912x582 the tab area goes from 912 to 711 px). It has no resize handle.
+- **Width**: the sidebar of a new window is 200 px wide, and a separator follows it. When
+  it shows, the panes of the window get narrower by this width and the separator, and
+  their programs get a resize (at 912x582 the tab area goes from 912 to 711 px).
+- **Resize**: a drag of the separator changes the width. The grip is a `GtkBox`, 7 px
+  wide (3 px on each side of the line, as the grip of a split divider), with the
+  `col-resize` pointer. `SidebarSplit` (`sidebar_split.rs`) puts it over the separator,
+  on top of the sidebar and the panes. At each motion the sidebar gives the width to the
+  core (`Workspace::set_sidebar_width`), which puts it in its limits (140 to 480 px) and
+  keeps it for the window. The session saves the width with the window
+  (`sidebar_width`), so a restore gives each window its width again; the sidebar reads
+  `Workspace::sidebar_width` each time it shows. The width is not a setting: it has no
+  row in the settings window. The grip does not take the keyboard focus, and its
+  accessible role is generic, so Orca does not read it. The keyboard cannot change the
+  width.
+- **Room for the panes**: the sidebar never makes the panes narrower than 240 px (the
+  separator is not in these 240 px). `SidebarSplit` shows the lists at the width of the
+  core and the 1 px separator after them, at most the width of the window less 240 px,
+  and at least the minimum width of the sidebar: 140 px for the lists, more with large
+  text (at text scale 3 the lists need 205 px). So in a narrow window the sidebar shows
+  narrower, also when it shows by Show Sidebar, by navigation mode or at a restore, and
+  the window does not get wider. The core keeps its width, and the sidebar gets it again
+  when the window is wide enough. A drag gives the core the width that shows. The
+  minimum width of the window is the minimum width of the sidebar and of the panes.
+- **Right to left**: the sidebar stays at the left edge of the window, and its box is
+  always left to right, so the separator and the grip are at the edge next to the panes.
+  The rows inside follow the locale.
+- **Resize of the programs**: during a drag the pane widgets get a new size at each
+  frame, but a program gets a PTY resize only when its number of columns changes.
 - **Mouse**: a click on a row runs `select_space`; a click on the row of the space on
   screen gives the focus back to its terminal. The right-click menu of a row has Rename
   Space…, Move Up, Move Down and Close Space (the window actions `space-rename`,
@@ -2458,10 +2486,18 @@ COMPOSITOR=x11 scripts/linux.sh screenshot spaces-order  # Move Up and Move Down
                                              # (spaces-order.steps2); each drag checks that the
                                              # window did not move; prints
                                              # "spaces-order<-relaunch>-check <name>: ok|FAIL"
-COMPOSITOR=x11 scripts/linux.sh screenshot spaces-restore  # two spaces, a name and Show
-                                             # Sidebar off come back after a restart
+COMPOSITOR=x11 scripts/linux.sh screenshot spaces-restore  # two spaces, a name, Show
+                                             # Sidebar off and the width of the sidebar come
+                                             # back after a restart
                                              # (spaces-restore.steps2); prints
                                              # "spaces-restore<-relaunch>-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-width  # a drag of the edge of the
+                                             # sidebar (xdotool), the limits 140 and 480, a
+                                             # narrow window (the panes keep 240 px, also with
+                                             # Show Sidebar and navigation mode), a new window,
+                                             # a drag in a second window and large text (text
+                                             # scale 3); prints
+                                             # "sidebar-width-check <name>: ok|FAIL"
 just linux gtk-libs                          # GTK of the Flatpak runtime -> build/gtk-libs;
                                              # KUKKA_GTK_LIBS=$PWD/build/gtk-libs runs the
                                              # presets with it
@@ -2817,7 +2853,10 @@ focused pane's texture as PNG), `expect-windows <n>`,
 `clipboard <text>` (`\n` and `\t` are a line ending and a tab), `insert-path <what>
 open|closed` (the Insert Path popup at the cursor with the focus, or closed with the focus
 in the pane), `expect-insert-path <what> = <text>` (what the popup shows),
-`sidebar <what> hidden|<rows>`, `space-click <n>`, `space-menu <n> [<item>]`,
+`sidebar <what> hidden|<rows>`, `sidebar-width <what> <px> [<core>]` (the lists show this
+wide and the core has the width `core`, by default `px`), `sidebar-drag <dx>` (a drag of
+the grip of this window with the X pointer, xdotool), `sidebar-grip <what>` (the grip has
+the `col-resize` pointer and takes no focus), `space-click <n>`, `space-menu <n> [<item>]`,
 `agents <what> hidden|none|<rows>`, `agent-label <what> <n> <label>`, `agent-click <n>`,
 `navigation <what> none|space <n>: <text>|agent <n>: <text>` (the selection of navigation
 mode that the sidebar draws, and the text of the screen reader),

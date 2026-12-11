@@ -1303,11 +1303,7 @@ impl KukkaWindow {
         toasts.set_child(Some(&popup_layer));
         // The sidebar is next to the panes, under the top row: the prefix indicator and the
         // toasts stay in the terminal area.
-        let sidebar = Sidebar::new();
-        let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        body.append(&sidebar.root);
-        toasts.set_hexpand(true);
-        body.append(&toasts);
+        let sidebar = Sidebar::new(&toasts);
 
         let toolbar = adw::ToolbarView::builder()
             .css_classes(["kukka-bars"])
@@ -1320,7 +1316,7 @@ impl KukkaWindow {
         for row in notice_rows.roots() {
             toolbar.add_top_bar(row);
         }
-        toolbar.set_content(Some(&body));
+        toolbar.set_content(Some(&sidebar.body));
         let content = gtk::Overlay::builder().child(&toolbar).build();
         let menu_bar = MenuBar::new(&content, &menu_slot, top_row.root.upcast_ref());
         top_row.menu_button.set_create_popup_func(glib::clone!(

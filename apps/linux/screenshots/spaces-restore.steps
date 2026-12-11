@@ -1,7 +1,7 @@
 # Spaces after a restart. The first launch makes a second space, names it, shows the first
-# space and hides the sidebar with Show Sidebar; quitting saves the session. The second
-# launch (spaces-restore.steps2) checks them. Run with COMPOSITOR=x11. Checks print
-# "spaces-restore<-relaunch n>-check <name>: ok|FAIL".
+# space, makes the sidebar wider and hides it with Show Sidebar; quitting saves the
+# session. The second launch (spaces-restore.steps2) checks them. Run with
+# COMPOSITOR=x11. Checks print "spaces-restore<-relaunch n>-check <name>: ok|FAIL".
 type PS1='$ '; clear\n
 exec mkdir -p ~/alpha ~/beta
 type cd ~/alpha; clear\n
@@ -12,6 +12,9 @@ do rename_space
 dialog-text logs
 dialog-response rename
 sidebar two-spaces 1 alpha|[2 logs]
+# A drag of the edge of the sidebar: the session saves the width with the window.
+sidebar-drag 60
+sidebar-width dragged 260
 do select_space:1
 do toggle_sidebar
 sidebar hidden-before-quit hidden

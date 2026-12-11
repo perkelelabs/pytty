@@ -38,6 +38,7 @@ mod render;
 mod scheme_preview;
 mod shortcuts_page;
 mod sidebar;
+mod sidebar_split;
 mod split;
 mod swipe_overlay;
 mod tab;

@@ -1,9 +1,10 @@
-# Second launch: the two spaces come back with the name, the space on screen and the
-# override of Show Sidebar (hidden with two spaces).
+# Second launch: the two spaces come back with the name, the space on screen, the
+# override of Show Sidebar (hidden with two spaces) and the width of the sidebar.
 expect-windows 1
 sidebar restored-hidden hidden
 do toggle_sidebar
 sidebar restored-rows [1 alpha]|2 logs
+sidebar-width restored-width 260
 shot restored
 do select_space:2
 sidebar restored-second 1 alpha|[2 logs]

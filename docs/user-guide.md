@@ -931,6 +931,12 @@ Below the spaces, the sidebar shows the agents list (see [Agents](#agents)).
 The sidebar makes the panes of the window narrower, so the programs in them get a
 resize when the second space opens and when the last but one space closes.
 
+To change the width of the sidebar, drag the line at its right edge. The width is
+between 140 and 480 pixels. Each window keeps its own width, also after a restart. A new
+window starts with a sidebar of 200 pixels. In a narrow window, the sidebar shows
+narrower, so that the panes keep at least 240 pixels. It gets its width again when you
+make the window wider.
+
 On macOS and Windows, kukka does not show spaces yet: each window has one space, the
 command palette and the keyboard shortcut settings do not list the space actions, the key
 sequences of the space actions (for example Ctrl+F, then 1) do nothing, and the scripts
