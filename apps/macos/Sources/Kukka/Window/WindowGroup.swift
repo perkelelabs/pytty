@@ -195,6 +195,7 @@ final class WindowGroup {
             }
         }
         var previous: NSWindow?
+        var placedBehind: NSWindow?
         for tab in layout.tabs {
             let controller = windows.tabs[tab.id] ?? {
                 let controller = TabWindowController(tabID: tab.id, window: TabWindowController.makeWindow())
@@ -240,17 +241,30 @@ final class WindowGroup {
                     next.addTabbedWindow(window, ordered: .below)
                 }
             } else if !window.isVisible {
-                placeNewWindow(window, firstPane: tab.focused, fontSize: layout.fontSize)
+                // In place of the tab window that went to the window with the keyboard (a tab
+                // drag, Merge All Windows; the space it left closed): behind that window,
+                // which keeps the keyboard. Not behind the hotkey panel, whose controller is
+                // a TabWindowController too, nor behind a window in full screen: AppKit takes
+                // the new window into that Space and makes it full screen too.
+                let key = isFirst ? nil : NSApp.keyWindow.flatMap {
+                    $0.windowController is TabWindowController && !($0 is NSPanel)
+                        && !$0.styleMask.contains(.fullScreen) && !tabWindows.contains($0) ? $0 : nil
+                }
+                placedBehind = key
+                placeNewWindow(window, firstPane: tab.focused, fontSize: layout.fontSize, behind: key)
             }
             previous = window
         }
         guard let active = activeTab, let controller = windows.tabs[active.id],
               let window = controller.window else { return }
         hostShared(in: controller, by: "core")
-        if !sameGroup && (isFirst || hasKeyWindow || !window.isVisible) {
+        // Placed behind the key window: the active tab, not the first one, is only selected,
+        // and AppKit brings it to the front, so it goes behind again.
+        if !sameGroup && placedBehind == nil && (isFirst || hasKeyWindow || !window.isVisible) {
             FocusPolicy.show(window)
         } else if window.tabGroup?.selectedWindow !== window {
             window.tabGroup?.selectedWindow = window
+            if let placedBehind { window.order(.below, relativeTo: placedBehind.windowNumber) }
         }
         if let view = views[active.focused] { controller.focus(view) }
     }
@@ -478,11 +492,17 @@ final class WindowGroup {
     /// Sizes a new window to the configured grid and cascades it from the key window; a
     /// restored window goes back where it was. A restored full screen window is full screen
     /// again, also with no saved frame (`restore.window_frame = "default"`, a missing screen).
-    /// A frame narrower than the minimum with the sidebar grows to it.
-    private func placeNewWindow(_ window: NSWindow, firstPane: PaneID, fontSize: Double) {
+    /// A frame narrower than the minimum with the sidebar grows to it. `behind`: the window
+    /// goes behind that one, which keeps the keyboard.
+    private func placeNewWindow(_ window: NSWindow, firstPane: PaneID, fontSize: Double, behind: NSWindow? = nil) {
         defer {
             (window.windowController as? TabWindowController)?.growToMinimumWidth()
-            FocusPolicy.show(window)
+            if let behind {
+                FocusPolicy.shield(window)
+                window.order(.below, relativeTo: behind.windowNumber)
+            } else {
+                FocusPolicy.show(window)
+            }
             if core.windowWasFullScreen(id) { window.toggleFullScreen(nil) }
         }
         if let frame = core.windowFrame(id), NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {

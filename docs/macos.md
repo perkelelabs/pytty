@@ -105,7 +105,12 @@ config. The Swift side mirrors it and does platform work only:
   key window stays, and the reconcile pass finds nothing to move. A tab with no window left
   gets a new one after its predecessor; the windows that are left over close, and a sheet
   on one of them gets its "no" first (`closeFromCore`), so a program does not wait for an
-  answer that cannot come. A pane of a hidden space keeps its size until its space shows.
+  answer that cannot come. When no tab window is free (the only tab of the space on screen
+  went to another window by a tab drag or Merge All Windows, and its space closed), the
+  window's new tab window goes behind the window that has the keyboard, which keeps it; not
+  behind a window in full screen, where AppKit would take it into that Space in full screen
+  too: there it shows as before, and macOS shows the desktop with it.
+  A pane of a hidden space keeps its size until its space shows.
   A tab of a
   hidden space that never showed (a restore, `kukka new-tab --space`, tmux) gets its window
   and views when its space shows. The views that come back draw again (`redraw`), because
