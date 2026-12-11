@@ -1030,12 +1030,12 @@ mod tests {
         };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         let before = unsafe { kukka_app_agent_panes_revision(app) };
-        while read().is_empty() {
+        // The row can be there before the first poll, and only a poll changes the revision.
+        while read().is_empty() || unsafe { kukka_app_agent_panes_revision(app) } == before {
             assert!(std::time::Instant::now() < deadline, "no agent row");
             poll_ui(app);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert_ne!(unsafe { kukka_app_agent_panes_revision(app) }, before);
         // `kukka_app_agent_panes` has no heading row. The list of the sidebar has the
         // heading row of the space first (the grouped order).
         let mut rows = read();
