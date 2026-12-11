@@ -177,6 +177,19 @@ pub unsafe extern "C" fn kukka_app_chord_use(
     }
 }
 
+/// Whether the programs in the terminal need `chord` (a letter, Space, Tab, an arrow:
+/// `KeyChord::blocks_typing`), so that it cannot be the first key of a key sequence. False
+/// for text that is no chord.
+///
+/// # Safety
+/// `chord` is NULL or a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_shortcut_blocks_typing(chord: *const c_char) -> bool {
+    unsafe { read_str(chord) }
+        .and_then(|c| c.parse::<KeyChord>().ok())
+        .is_some_and(|c| c.blocks_typing())
+}
+
 /// The action that has key sequence `sequence` now (`ctrl+f a` and `prefix+a` are the same
 /// while the prefix is `ctrl+f`), as `KukkaShortcutInfo::action` writes it (owned,
 /// `kukka_string_free`); NULL when none has it, or the text is no sequence.
@@ -497,6 +510,11 @@ mod tests {
         assert_eq!(chord_use(c"cmd+c"), KukkaChordUse::Action);
         assert_eq!(chord_use(c"ctrl+alt+9"), KukkaChordUse::None);
         assert_eq!(chord_use(c"hyper+x"), KukkaChordUse::None);
+        let blocks =
+            |chord: &std::ffi::CStr| unsafe { kukka_shortcut_blocks_typing(chord.as_ptr()) };
+        assert!(blocks(c"shift+a") && blocks(c"tab"));
+        assert!(!blocks(c"ctrl+b") && !blocks(c"f5") && !blocks(c"shift+page_up"));
+        assert!(!blocks(c"hyper+x"));
         assert!(!unsafe {
             kukka_app_add_sequence(app, c"copy".as_ptr(), c"ctrl+b".as_ptr(), &mut error)
         });

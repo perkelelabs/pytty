@@ -111,7 +111,7 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
 
     /// The first key of a key sequence that waits for its second key (`⌃F …`), at the top
     /// right of the terminal area: also with no tab bar, in full screen and in the hotkey
-    /// panel. Nil hides it.
+    /// panel. A click on it goes to the pane below, which ends the wait. Nil hides it.
     func showWaitingSequence(_ label: String?) {
         guard let label, let root = window?.contentView else {
             sequenceIndicator?.removeFromSuperview()
@@ -121,7 +121,7 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         let view = sequenceIndicator ?? {
             let text = NSTextField(labelWithString: "")
             text.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .medium)
-            let box = NSVisualEffectView()
+            let box = ClickThroughEffectView()
             box.material = .popover
             box.blendingMode = .withinWindow
             box.state = .active
@@ -297,4 +297,9 @@ extension NSWindow {
         view.keyDown(with: event)
         return true
     }
+}
+
+/// The box of the waiting key sequence: clicks go through it to the pane.
+private final class ClickThroughEffectView: NSVisualEffectView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

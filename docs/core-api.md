@@ -363,7 +363,8 @@ A shortcut editor checks a new chord with `chord_use`: a shortcut on the prefix 
 prefix off, and a shortcut on the first key of a sequence turns the sequence off (the config
 problem names it). The C ABI has `KukkaShortcutInfo::sequences` and `default_sequences`,
 `kukka_app_chord_use`, `kukka_app_sequence_owner`, `kukka_app_sequence_label`,
-`kukka_app_add_sequence` and `kukka_app_remove_sequence`; for input `kukka_app_key_is_bound`
+`kukka_app_add_sequence`, `kukka_app_remove_sequence` and `kukka_shortcut_blocks_typing`
+(`KeyChord::blocks_typing`: a first key of a sequence that the terminal needs); for input `kukka_app_key_is_bound`
 (now `key_is_bound`), `kukka_app_prefix_pending`, `kukka_app_pending_sequence_label`,
 `kukka_app_end_key_sequence`, `kukka_app_held_key` and `kukka_app_held_key_released` (with
 the key code of the platform) and the event `KUKKA_EVENT_KIND_PREFIX_PENDING`. `from_key_event` gives `None` for a modifier key alone, a release, a composing key

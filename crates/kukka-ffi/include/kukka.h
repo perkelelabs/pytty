@@ -3125,6 +3125,16 @@ char *kukka_app_shortcut_owner(KukkaApp *app, const char *chord);
 KukkaChordUse kukka_app_chord_use(KukkaApp *app, const char *chord);
 
 /**
+ * Whether the programs in the terminal need `chord` (a letter, Space, Tab, an arrow:
+ * `KeyChord::blocks_typing`), so that it cannot be the first key of a key sequence. False
+ * for text that is no chord.
+ *
+ * # Safety
+ * `chord` is NULL or a valid string.
+ */
+bool kukka_shortcut_blocks_typing(const char *chord);
+
+/**
  * The action that has key sequence `sequence` now (`ctrl+f a` and `prefix+a` are the same
  * while the prefix is `ctrl+f`), as `KukkaShortcutInfo::action` writes it (owned,
  * `kukka_string_free`); NULL when none has it, or the text is no sequence.

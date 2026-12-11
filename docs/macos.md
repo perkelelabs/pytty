@@ -210,16 +210,17 @@ config. The Swift side mirrors it and does platform work only:
   key (`⌃F …`, at the top right under the title bar or the tab bar: also with one tab, in
   full screen and in the hotkey panel) and posts a VoiceOver announcement with the keys as
   words ("Control F: press the second key, or Escape to cancel"; `KeyLabel.spoken`); the
-  end of the wait hides it in each window. Each release goes to `kukka_app_key` from the
-  `keyUp` of the view with the keyboard then, also when the action focused another pane or
-  window. A local key monitor of the app (`keepHeldKeyFromFields`) keeps the repeats of
+  end of the wait hides it in each window. A click on it goes to the pane below. Each
+  release goes to `kukka_app_key` from the `keyUp` of the view with the keyboard then, also
+  when the action focused another pane or window. A local key monitor of the app (`keepHeldKeyFromFields`) keeps the repeats of
   `kukka_app_held_key` from a text field that the action opened (the palette, Find,
   Settings), and gives the release, or a new press, to `kukka_app_held_key_released`. Send
   Prefix Key is in the Edit menu (disabled with no prefix; Ctrl+F, then F). Settings >
   Keys records the prefix (Delete turns it off: `prefix = ""`); the Keyboard Shortcuts page
   lists the key sequences of each action after its shortcuts, with a remove button, and
-  Add Sequence records one (a first key with Control, Option or Command, or a function
-  key; Escape cancels). Its questions name only actions that the page lists.
+  Add Sequence records one (not a first key that the terminal needs, such as a letter or
+  Tab: `kukka_shortcut_blocks_typing`, the rule of Linux and Windows; Escape cancels). Its
+  questions name only actions that the page lists.
 - **Default chords of spaces and agents.** macOS has the direct chords of Linux (ADR 0033):
   ⌃1 to ⌃9 Select Space, ⌥↑ and ⌥↓ Previous and Next Space, ⌃⇧S New Space, ⌃⇧B Show
   Sidebar, and ⌥⇧↑ and ⌥⇧↓ Previous and Next Agent. None of them was a macOS default

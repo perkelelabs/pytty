@@ -114,9 +114,7 @@ struct ShortcutsEditorView: View {
         guard keys.count == 2 else { return }
         error = nil
         let first = ShortcutRecorder.RecorderButton.display(keys[0])
-        let mods = Set(keys[0].split(separator: "+").dropLast())
-        let key = keys[0].split(separator: "+").last ?? ""
-        if mods.isDisjoint(with: ["ctrl", "alt", "cmd"]), !(key.hasPrefix("f") && Int(key.dropFirst()) != nil) {
+        if kukka_shortcut_blocks_typing(keys[0]) {
             error = "Programs in the terminal need \(first). Start a key sequence with Control, Option or Command."
             return
         }
