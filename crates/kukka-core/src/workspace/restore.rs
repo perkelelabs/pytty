@@ -15,8 +15,8 @@ use parking_lot::{Condvar, Mutex};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    PaneStart, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, SpawnOptions, Window, WindowFrame,
-    WindowState, Workspace, WorkspaceEvent,
+    PaneStart, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
+    SpawnOptions, Window, WindowFrame, WindowState, Workspace, WorkspaceEvent,
 };
 use crate::action::{Action, Direction, Platform};
 use crate::config::RestoredFrame;
@@ -117,6 +117,7 @@ struct CheckpointWindow {
     places: WindowPlaces,
     sidebar: Option<bool>,
     sidebar_width: Option<u32>,
+    sidebar_split: Option<u32>,
     spaces: Vec<CheckpointSpace>,
     pinned: Option<CheckpointPinned>,
 }
@@ -610,6 +611,7 @@ fn resolve_checkpoint_job(
             active_space,
             sidebar: window.sidebar,
             sidebar_width: window.sidebar_width,
+            sidebar_split: window.sidebar_split,
             away: places.away,
             pinned,
             spaces,
@@ -706,6 +708,12 @@ pub struct SavedWindow {
     /// out of the limits back in them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_width: Option<u32>,
+    /// The divider between the spaces list and the agents list of the sidebar: the share of
+    /// the spaces list in parts of 1000, when the user dragged it
+    /// ([`Workspace::set_sidebar_split`]); none: below the last row of the spaces list. A
+    /// restore puts a share out of the limits back in them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_split: Option<u32>,
     /// The temporary place: where the window was while its home screen was not connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub away: Option<WindowPlace>,
@@ -1074,6 +1082,7 @@ impl Workspace {
                 places: window.places.clone(),
                 sidebar: window.sidebar,
                 sidebar_width: window.sidebar_width,
+                sidebar_split: window.sidebar_split,
                 spaces,
                 pinned,
             });
@@ -1512,6 +1521,7 @@ impl Workspace {
             active_space,
             sidebar: window.sidebar,
             sidebar_width: window.sidebar_width,
+            sidebar_split: window.sidebar_split,
             away: places.away.clone(),
             pinned,
             spaces,
@@ -1902,6 +1912,9 @@ impl Workspace {
             sidebar_width: window
                 .sidebar_width
                 .map(|width| width.clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX)),
+            sidebar_split: window
+                .sidebar_split
+                .map(|share| share.clamp(SIDEBAR_SPLIT_MIN, SIDEBAR_SPLIT_MAX)),
             ..Window::new(id, layout, window.font_size)
         });
         self.sync_broadcast(id);
@@ -2774,6 +2787,7 @@ mod tests {
             active_space: 0,
             sidebar: None,
             sidebar_width: None,
+            sidebar_split: None,
             spaces: Vec::new(),
             tabs: vec![SavedTab {
                 title: None,
@@ -3310,6 +3324,7 @@ mod tests {
             active_space: flat.active_space,
             sidebar: None,
             sidebar_width: None,
+            sidebar_split: None,
             away: None,
             pinned: None,
             spaces: flat.spaces,
@@ -3364,6 +3379,7 @@ mod tests {
         assert!(ws.focus_pane(third));
         ws.window_mut(window).unwrap().sidebar = Some(false);
         assert!(ws.set_sidebar_width(window, 260));
+        assert!(ws.set_sidebar_split(window, Some(350)));
 
         let job = ws.build_checkpoint_job().unwrap();
         let checkpoint = resolve_checkpoint_job(job, &mut HashMap::new(), &|| false).unwrap();
@@ -3381,6 +3397,7 @@ mod tests {
             assert_eq!(window.active_space, 1);
             assert_eq!(window.sidebar, Some(false));
             assert_eq!(window.sidebar_width, Some(260));
+            assert_eq!(window.sidebar_split, Some(350));
             assert_eq!(window.spaces.len(), 2);
             assert_eq!(window.spaces[0].name, None);
             assert_eq!(window.spaces[1].name.as_deref(), Some("logs"));

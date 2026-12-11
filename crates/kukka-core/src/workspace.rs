@@ -212,7 +212,8 @@ pub use restore::{
 };
 pub use sidebar_look::{STATE_CONTRAST, SidebarLook};
 pub use spaces::{
-    OpenedTab, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, SpaceSnapshot, WindowSpaces,
+    OpenedTab, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX,
+    SIDEBAR_WIDTH_MIN, SpaceSnapshot, WindowSpaces,
 };
 pub use tmux::TmuxCells;
 
@@ -516,6 +517,9 @@ struct Window {
     /// The width of the sidebar that the user set ([`Workspace::set_sidebar_width`]); none:
     /// [`SIDEBAR_WIDTH`]. Saved with the session.
     sidebar_width: Option<u32>,
+    /// The divider of the sidebar that the user set ([`Workspace::set_sidebar_split`]).
+    /// Saved with the session.
+    sidebar_split: Option<u32>,
 }
 
 impl Window {
@@ -532,6 +536,7 @@ impl Window {
             broadcast: None,
             sidebar: None,
             sidebar_width: None,
+            sidebar_split: None,
         }
     }
 }

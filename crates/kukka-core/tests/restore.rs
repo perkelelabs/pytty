@@ -11,8 +11,9 @@ use kukka_core::config::RestoredFrame;
 use kukka_core::window_placement::{PlaceReport, Stack, WindowPlace, WindowScreen, WindowTarget};
 use kukka_core::workspace::{AppUi, SavedPinned, SavedTab, WindowFrame, WindowState};
 use kukka_core::{
-    Action, Config, Direction, Frame, LayoutNodeKind, Notify, PaneId, SIDEBAR_WIDTH,
-    SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, WindowId, Workspace, WorkspaceEvent,
+    Action, Config, Direction, Frame, LayoutNodeKind, Notify, PaneId, SIDEBAR_SPLIT_MAX,
+    SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, WindowId, Workspace,
+    WorkspaceEvent,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -804,6 +805,45 @@ fn a_restore_keeps_the_width_of_the_sidebar_of_each_window() {
         next.set_shows_spaces(true);
         let restored = next.restore_session(&h.dir).unwrap();
         assert_eq!(next.sidebar_width(restored[0]), width);
+    }
+}
+
+/// The divider of the sidebar comes back with its window, and only a window where the user
+/// dragged it writes it. A file with no divider (from before the divider) gives none, and a
+/// share out of the limits comes back in them.
+#[test]
+fn a_restore_keeps_the_divider_of_the_sidebar_of_each_window() {
+    let mut h = Harness::new("sidebar-split", "read x", |_| {});
+    h.ws.set_shows_spaces(true);
+    let (first, _) = h.window(1);
+    let (second, _) = h.window(1);
+    assert!(h.ws.set_sidebar_split(first, Some(600)));
+    h.ws.set_window_focused(second, true);
+    h.ws.set_window_focused(first, true);
+    h.ws.save_session(&h.dir, false).unwrap();
+    let text = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
+    assert_eq!(text.matches("sidebar_split").count(), 1, "{text}");
+    assert!(text.contains("sidebar_split = 600"), "{text}");
+
+    let (mut next, _) = workspace("read x", |_| {});
+    next.set_shows_spaces(true);
+    let restored = next.restore_session(&h.dir).unwrap();
+    let splits: Vec<Option<u32>> = restored.iter().map(|&w| next.sidebar_split(w)).collect();
+    assert_eq!(splits, [None, Some(600)], "in the order of their focus");
+
+    let with =
+        |line: &str| WITH_SPACES.replace("sidebar = true", &format!("sidebar = true\n{line}"));
+    for (file, split) in [
+        (WITH_SPACES.to_owned(), None),
+        (with("sidebar_split = 250"), Some(250)),
+        (with("sidebar_split = 9999"), Some(SIDEBAR_SPLIT_MAX)),
+        (with("sidebar_split = 1"), Some(SIDEBAR_SPLIT_MIN)),
+    ] {
+        std::fs::write(h.dir.join("session.toml"), file).unwrap();
+        let (mut next, _) = workspace("read x", |_| {});
+        next.set_shows_spaces(true);
+        let restored = next.restore_session(&h.dir).unwrap();
+        assert_eq!(next.sidebar_split(restored[0]), split);
     }
 }
 

@@ -53,6 +53,12 @@ pub const SIDEBAR_WIDTH_MIN: u32 = 140;
 /// panes. A frontend can give a smaller limit for a narrow window.
 pub const SIDEBAR_WIDTH_MAX: u32 = 480;
 
+/// The smallest share of the spaces list in the height of the sidebar, in parts of 1000
+/// ([`Workspace::set_sidebar_split`]): the list keeps some rows.
+pub const SIDEBAR_SPLIT_MIN: u32 = 100;
+/// The largest share of the spaces list, so that the agents list keeps some rows.
+pub const SIDEBAR_SPLIT_MAX: u32 = 900;
+
 /// A name that the user gave for a space: an empty name is no name.
 fn user_name(name: Option<String>) -> Option<String> {
     name.filter(|name| !name.trim().is_empty())
@@ -124,6 +130,31 @@ impl Workspace {
             return false;
         }
         w.sidebar_width = Some(width);
+        self.mark_checkpoint_dirty();
+        true
+    }
+
+    /// Where the divider between the spaces list and the agents list of the sidebar of
+    /// `window` is: the share of the spaces list in the height of the sidebar, in parts of
+    /// 1000. `None` until the user drags the divider: then the frontend puts it directly
+    /// below the last row of the spaces list. It is state of the window, not a setting: the
+    /// session file keeps it (`sidebar_split` of a window).
+    pub fn sidebar_split(&self, window: WindowId) -> Option<u32> {
+        self.window(window).and_then(|w| w.sidebar_split)
+    }
+
+    /// Set the divider of the sidebar of `window` (a drag), in the limits
+    /// [`SIDEBAR_SPLIT_MIN`] and [`SIDEBAR_SPLIT_MAX`]; `None` puts it below the last row of
+    /// the spaces list again. `false` when it did not change.
+    pub fn set_sidebar_split(&mut self, window: WindowId, share: Option<u32>) -> bool {
+        let share = share.map(|share| share.clamp(SIDEBAR_SPLIT_MIN, SIDEBAR_SPLIT_MAX));
+        let Some(w) = self.window_mut(window) else {
+            return false;
+        };
+        if w.sidebar_split == share {
+            return false;
+        }
+        w.sidebar_split = share;
         self.mark_checkpoint_dirty();
         true
     }
@@ -682,6 +713,34 @@ mod tests {
         assert_eq!(ws.sidebar_width(other), SIDEBAR_WIDTH);
         assert!(ws.set_sidebar_width(other, 250));
         assert_eq!(ws.sidebar_width(window), SIDEBAR_WIDTH_MAX);
+    }
+
+    #[test]
+    fn the_divider_of_the_sidebar_is_of_the_window_and_stays_in_its_limits() {
+        let mut ws = workspace();
+        let window = ws.open_window(None).unwrap();
+        assert_eq!(ws.sidebar_split(window), None, "below the last space row");
+
+        assert!(ws.set_sidebar_split(window, Some(400)));
+        assert_eq!(ws.sidebar_split(window), Some(400));
+        assert!(!ws.set_sidebar_split(window, Some(400)), "no change");
+        assert!(ws.set_sidebar_split(window, Some(1)));
+        assert_eq!(ws.sidebar_split(window), Some(SIDEBAR_SPLIT_MIN));
+        assert!(ws.set_sidebar_split(window, Some(5000)));
+        assert_eq!(ws.sidebar_split(window), Some(SIDEBAR_SPLIT_MAX));
+        assert_eq!((SIDEBAR_SPLIT_MIN, SIDEBAR_SPLIT_MAX), (100, 900));
+
+        // Each window has its own divider; a new window has none.
+        let other = ws.open_window(None).unwrap();
+        assert_eq!(ws.sidebar_split(other), None);
+        assert!(ws.set_sidebar_split(other, Some(300)));
+        assert_eq!(ws.sidebar_split(window), Some(SIDEBAR_SPLIT_MAX));
+
+        // None puts the divider below the last space row again.
+        assert!(ws.set_sidebar_split(window, None));
+        assert_eq!(ws.sidebar_split(window), None);
+        assert!(!ws.set_sidebar_split(window, None), "no change");
+        assert_eq!(ws.sidebar_split(other), Some(300));
     }
 
     #[test]

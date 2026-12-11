@@ -467,6 +467,40 @@ pub unsafe extern "C" fn kukka_app_set_sidebar_width(
         .set_sidebar_width(WindowId::from_raw(window), width)
 }
 
+/// Where the divider between the spaces list and the agents list of the sidebar of a window
+/// is: the share of the spaces list in the height of the sidebar, in parts of 1000 (100 to
+/// 900). 0 until the user drags the divider: then put it directly below the last row of
+/// the spaces list.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_sidebar_split(app: *mut KukkaApp, window: u64) -> u32 {
+    unsafe { self::app(app) }
+        .ws
+        .sidebar_split(WindowId::from_raw(window))
+        .unwrap_or(0)
+}
+
+/// Remembers the divider of the sidebar of a window after the user dragged it: the share of
+/// the spaces list in parts of 1000. The core puts it in its limits (100 to 900): read
+/// `kukka_app_sidebar_split` for the place to show. 0 puts the divider below the last row of
+/// the spaces list again. The session saves it with the window. Returns false when nothing
+/// changed.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_sidebar_split(
+    app: *mut KukkaApp,
+    window: u64,
+    share: u32,
+) -> bool {
+    unsafe { self::app(app) }
+        .ws
+        .set_sidebar_split(WindowId::from_raw(window), (share != 0).then_some(share))
+}
+
 /// At launch: reopens the last session from the state directory (`$XDG_STATE_HOME/kukka`)
 /// when `[restore] enabled`. Returns how many windows came back (`WINDOW_OPENED` follows
 /// for each); 0 means open a fresh window.
@@ -1248,6 +1282,29 @@ mod tests {
         unsafe { kukka_app_set_shows_spaces(raw, true) };
         assert!(unsafe { crate::kukka_app_perform(raw, c"new_space".as_ptr(), pane) });
         assert_eq!(spaces(raw), 2);
+
+        unsafe { crate::kukka_app_free(raw) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 0 is "no divider yet" in both directions.
+    #[test]
+    fn a_divider_of_0_is_below_the_last_space_row() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-split-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        let config = "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n";
+        std::fs::write(&path, config).unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let raw = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let window = unsafe { crate::kukka_app_open_window(raw) };
+
+        assert_eq!(unsafe { kukka_app_sidebar_split(raw, window) }, 0);
+        assert!(unsafe { kukka_app_set_sidebar_split(raw, window, 2000) });
+        assert_eq!(unsafe { kukka_app_sidebar_split(raw, window) }, 900);
+        assert!(unsafe { kukka_app_set_sidebar_split(raw, window, 0) });
+        assert_eq!(unsafe { kukka_app_sidebar_split(raw, window) }, 0);
+        assert!(!unsafe { kukka_app_set_sidebar_split(raw, window, 0) });
 
         unsafe { crate::kukka_app_free(raw) };
         let _ = std::fs::remove_dir_all(&dir);
