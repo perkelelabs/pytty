@@ -49,14 +49,21 @@ A module without a recipe name runs its `build` recipe: `just windows` is `just 
 To give it an argument, write the recipe name: `just windows build aarch64-pc-windows-msvc`.
 `just --list linux` lists one module. On Linux, `just linux flatpak-status` shows the version
 of the running kukka, and `just linux flatpak-info` shows the version, the Flatpak commit and
-the date of the installed package. `just linux flatpak-check` prints the Flatpak commit of
-the installed package, the running app and the pty daemon of the Flatpak, one line each. A
-commit that is different from the installed commit is an older build. An older app needs a
-quit and a new start. At that start the app asks an older daemon to replace itself with the
-daemon of the installed build, and the daemon keeps the programs (ADR 0023). A daemon older
-than protocol 1.7 cannot do this: only Quit and End Programs replaces it, and that ends the
-programs of all panes. Most changes need only the new start of the app. The check always
-exits with 0 when kukka is installed. The modules need just 1.42.0 or later.
+the date of the installed package. `just linux flatpak-check` prints the git commit of the
+checkout (`HEAD`), then one line each for the installed package, the running app and the pty
+daemon of the Flatpak. Each of these lines starts with the Flatpak commit, which git does not
+know. The installed package and the app also show the git commit of their build (a release
+shows its version, and a build with changes that are not committed ends in `-dirty`). The
+newest commit is installed when the git commits of `HEAD` and `installed` are the same. An
+app with a different commit than the installed package is an older build and needs a quit and
+a new start. The daemon has no git commit. Its line tells if it runs the same file as the
+installed one: many builds do not change the file, so a daemon with the Flatpak commit of an
+older build can be up to date. At the start of the app, the app asks a daemon with a
+different file to replace itself with the daemon of the installed build, and the daemon keeps
+the programs (ADR 0023). A daemon older than protocol 1.7 cannot do this: only Quit and End
+Programs replaces it, and that ends the programs of all panes. Most changes need only the new
+start of the app. The check always exits with 0 when kukka is installed. The modules need just
+1.42.0 or later.
 
 Sections below are filled in as each part lands.
 

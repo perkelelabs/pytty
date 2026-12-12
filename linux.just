@@ -91,7 +91,7 @@ flatpak-status:
 flatpak-info:
     flatpak info --user dev.kukka.Kukka
 
-# Show the Flatpak commit of the installed kukka, the running app and its pty daemon
+# Show the Flatpak and git commits of the installed kukka, the running app and its pty daemon
 [linux]
 flatpak-check:
     #!/usr/bin/env bash
@@ -101,14 +101,21 @@ flatpak-check:
         echo "installed: none"
         exit 1
     fi
-    echo "installed: ${commit:0:12}"
+    # `git-<commit>` is the version of a build that is not a release: print a commit that
+    # `git show` accepts.
+    version=$(flatpak list --user --app --columns=application,version | awk -v app="$app" '$1 == app {print $2}')
+    if head=$(git rev-parse --short=10 HEAD 2> /dev/null); then
+        echo "HEAD:                    git $head"
+    fi
+    echo "installed: ${commit:0:12}  ${version/#git-/git }"
 
-    if flatpak run "$app" status > /dev/null 2>&1; then
+    if status=$(flatpak run "$app" status 2> /dev/null); then
         # The app is the oldest instance: an instance of a `kukka <command>` ends at once.
         pids=$(flatpak ps --columns=pid,application | awk -v app="$app" '$2 == app {print $1}' | paste -sd,)
         pid=$(ps -o etimes=,pid= -p "$pids" | sort -rn | awk 'NR == 1 {print $2}')
         app_commit=$(flatpak ps --columns=pid,commit | awk -v pid="$pid" '$1 == pid {print $2}')
-        echo "app:       ${app_commit:0:12}"
+        app_version=$(sed -n 's/.*"version": "\([^"]*\)".*/\1/p' <<< "$status")
+        echo "app:       ${app_commit:0:12}  ${app_version/#git-/git }"
     else
         echo "app:       not running"
     fi
@@ -122,10 +129,18 @@ flatpak-check:
     if [[ -z $daemons ]]; then
         echo "daemon:    not running"
     fi
+    # A daemon does not replace itself with an equal file, thus it can have the commit of an
+    # older build and be up to date.
+    installed_agent=$(flatpak info --user --show-location "$app")/files/libexec/kukka-host-agent
     for pid in $daemons; do
         exe=$(tr '\0' '\n' < "/proc/$pid/cmdline" | head -1)
         daemon_commit=$(sed -n 's|.*/\([0-9a-f]\{64\}\)/files/libexec/kukka-host-agent$|\1|p' <<< "$exe")
-        echo "daemon:    ${daemon_commit:0:12}"
+        if cmp -s "/proc/$pid/exe" "$installed_agent"; then
+            state="same file as installed"
+        else
+            state="not the installed file"
+        fi
+        echo "daemon:    ${daemon_commit:0:12}  $state"
     done
 
 # Remove kukka from this machine (the Flatpak and the .deb); `force`: also while kukka runs
