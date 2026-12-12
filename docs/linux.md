@@ -85,8 +85,8 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
         GtkBox                                 the row of the menu bar with `menu_bar = "always"`
           GtkWindowHandle .kukka-menu-row      (MenuBar) in this box or over the top row
             GtkBox .kukka-menu-bar             the titles File ... Help; their one GtkPopoverMenu
-        GtkBox .kukka-top-row (TopRow)         window controls (start) | new tab | new space | GtkStack |
-                                               drag gap | AdwTabButton | Show Spaces | primary menu |
+        GtkBox .kukka-top-row (TopRow)         window controls (start) | Show Spaces | new space | new tab |
+                                               GtkStack | drag gap | AdwTabButton | primary menu |
                                                window controls (end)
           GtkStack                             one of:
             AdwWindowTitle                     one tab: the active tab title
@@ -148,11 +148,11 @@ One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of 
   emits `notify::selected-page` of the tab view, on which the bar scrolls to the selected
   tab. A window that becomes narrower does not scroll its bar; the selected tab can then
   be out of view until the next selection.
-- **New Space**: the button after New Tab runs `new_space`. A window with one space has no
+- **New Space**: the button before New Tab runs `new_space`. A window with one space has no
   sidebar, so this button is the control that makes the second space. The hotkey window
   has no spaces, and its row shows only its tabs.
-- **Show Spaces**: a `GtkToggleButton` with the icon `sidebar-show-symbolic` at the right of
-  the tab overview button, in each window that can have spaces. Its action is the stateful
+- **Show Spaces**: a `GtkToggleButton` with the icon `sidebar-show-symbolic`, the first
+  button at the left end of the row, in each window that can have spaces. Its action is the stateful
   window action of `toggle_sidebar` (`win.toggle-sidebar`, `menus::TOGGLES`), so a click
   runs `toggle_sidebar`, and the button is pressed while `action_info(ToggleSidebar)` is
   checked (the sidebar shows by the number of spaces or by the override). The window sets
@@ -164,8 +164,8 @@ One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of 
   then, and in a window with one space the first click only presses it. The hotkey window
   has no spaces and no button.
 - **Moving the window**: the window handle of `AdwToolbarView` moves the window from the
-  title, the new tab, new space, overview, Show Spaces and menu buttons, and the drag gap of 46 px, which
-  is always empty. A drag on a tab moves the tab.
+  title, the Show Spaces, new space, new tab, overview and menu buttons, and the drag gap of
+  46 px, which is always empty. A drag on a tab moves the tab.
 - **Full screen** hides the row (`fullscreened`); the config problem banner, which is also a
   top bar, stays, as on Windows. F10 then goes to the program in the terminal (see "Menu
   bar" for F10 in a window). With the mouse, Toggle Full Screen in the right-click menu of

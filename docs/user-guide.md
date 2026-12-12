@@ -279,10 +279,11 @@ in the config file.
 
 ## The top of a window on Linux
 
-One row at the top of the window has the window controls, a button for a new tab, a button
-for a new space, a button with the number of tabs (it shows all tabs), the Show Spaces
-button (it shows and hides the sidebar) and the main menu (the button with three lines). Between them is the title of the window, or the tabs when the window has two tabs
-or more. When the tabs do not fit, the mouse wheel scrolls them. The selected tab is in view
+One row at the top of the window has the window controls and the buttons. At the left are
+the Show Spaces button (it shows and hides the sidebar), a button for a new space and a
+button for a new tab. At the right are a button with the number of tabs (it shows all tabs)
+and the main menu (the button with three lines). Between them is the title of the window, or
+the tabs when the window has two tabs or more. When the tabs do not fit, the mouse wheel scrolls them. The selected tab is in view
 when a window opens or comes back, and at the end of full screen.
 
 To move the window, drag its title, the empty space to the right of the tabs, or one of
@@ -945,7 +946,7 @@ way for each tab: the tabs of macOS have no such item, and a tab dragged out of 
 opens a new window. On Linux, the New Space button is next to the New Tab button at the
 top of the window; on macOS, it is at the right end of the title bar. New Space is also in the main menu and in the
 Window menu of the menu bar, with the other space actions. On Linux, the Show Spaces
-button (the sidebar icon at the right of the button with the number of tabs) shows and
+button (the sidebar icon at the left end of the row at the top of the window) shows and
 hides the sidebar, also in a window with one space. It is pressed while the sidebar
 shows.
 The Keyboard Shortcuts page of the settings has a Spaces section.

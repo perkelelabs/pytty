@@ -1,9 +1,9 @@
-//! The row at the top of a window: the window controls and the buttons (New Tab, New Space,
-//! the tab overview, Show Spaces and the main menu), and between them the title of the window
-//! (one tab) or the tabs (two or more). The row has the same height with both, so the terminal
-//! keeps its size when a second tab opens or closes. The CSS of the height is in
-//! `KukkaApplication::load_css`. `AdwToolbarView`, which holds the row, is the window
-//! handle.
+//! The row at the top of a window: the window controls and the buttons (Show Spaces, New Space
+//! and New Tab at the left, the tab overview and the main menu at the right), and between them
+//! the title of the window (one tab) or the tabs (two or more). The row has the same height
+//! with both, so the terminal keeps its size when a second tab opens or closes. The CSS of the
+//! height is in `KukkaApplication::load_css`. `AdwToolbarView`, which holds the row, is the
+//! window handle.
 
 use adw::prelude::*;
 use gtk::glib;
@@ -108,12 +108,12 @@ impl TopRow {
 
         let root = gtk::Box::builder().css_classes(["kukka-top-row"]).build();
         root.append(&gtk::WindowControls::new(gtk::PackType::Start));
-        root.append(&new_tab);
+        root.append(&sidebar_button);
         root.append(&new_space);
+        root.append(&new_tab);
         root.append(&stack);
         root.append(&gtk::Box::builder().width_request(DRAG_GAP).build());
         root.append(&overview);
-        root.append(&sidebar_button);
         root.append(&menu_button);
         root.append(&gtk::WindowControls::new(gtk::PackType::End));
         Self {

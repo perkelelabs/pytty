@@ -7,13 +7,13 @@ type PS1='$ '; clear; echo tab-o''ne\n
 expect tab-one
 exec /src/docker/mouse-drag.sh --check top-row-mouse title moves 370 15 470 95
 exec /src/docker/mouse-drag.sh --check top-row-mouse gap moves -169 15 -269 -65
-exec /src/docker/mouse-drag.sh --check top-row-mouse new-tab-button moves 22 15 122 95
+exec /src/docker/mouse-drag.sh --check top-row-mouse new-tab-button moves 82 15 182 95
 check-window no-new-tab windows=1 tabs=1 panes=1 size=912x582
 do new_tab
 type PS1='$ '; clear; echo tab-t''wo\n
 expect tab-two
 exec /src/docker/mouse-drag.sh --check top-row-mouse two-tabs-gap moves -169 15 -269 -65
-exec /src/docker/mouse-drag.sh --check top-row-mouse two-tabs-new-tab-button moves 22 15 122 95
+exec /src/docker/mouse-drag.sh --check top-row-mouse two-tabs-new-tab-button moves 82 15 182 95
 exec /src/docker/mouse-drag.sh --check top-row-mouse overview-button moves -130 15 -230 -65
 exec /src/docker/mouse-drag.sh --check top-row-mouse menu-button moves -100 15 -200 95
 check-window still-two-tabs windows=1 tabs=2 panes=2 size=912x582
