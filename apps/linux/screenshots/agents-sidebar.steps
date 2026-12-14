@@ -18,11 +18,12 @@ expect pane-claude
 # override stays on, and the sidebar shows anyway with two spaces.
 agents one-space hidden
 do toggle_sidebar
-agents shown-by-override # alpha|1 alpha / claude (unknown)
-# Space 2 (beta): a program reports `idle` (OSC 7501) with the name pi.
+agents shown-by-override # alpha|1 alpha · claude (unknown)
+# Space 2 (beta): a program reports `idle` (OSC 7501) with the name pi and a long OSC title
+# so the tab name + program (`1 beta · pi`) and the wrapped agent title show on separate lines.
 do new_space
 type PS1='$ '; cd ~/beta; clear\n
-type printf '\\e]7501;state=idle:app=pi\\e\\\\'; echo pane-pi; sleep 600\n
+type printf '\\e]0;Cluster-beacon PR review and deployment fix\\e\\\\\\e]7501;state=idle:app=pi\\e\\\\'; echo pane-pi; sleep 600\n
 expect pane-pi
 do select_space:1
 # The row of a space has the symbol of the most urgent state of its panes, also of `idle`.
@@ -38,7 +39,7 @@ exec /target/debug/kukka-linux list
 # of the windows, spaces and tabs, with a heading row for each space. The heading row names
 # the space and the window, so the agent row does not. The accessible label has the whole
 # place.
-agents all-windows # Window 1 · alpha|1 alpha / claude (unknown)|# Window 1 · beta|1 beta / pi (idle)|# Window 2 · Space 1|1 sh / codex (blocked, bold)
+agents all-windows # Window 1 · alpha|1 alpha · claude (unknown)|# Window 1 · beta|1 beta · pi / Cluster-beacon PR review and deployment fix (idle)|# Window 2 · Space 1|1 sh · codex (blocked, bold)
 agent-label a11y 6 codex, Needs you, Window 2 · 1 sh
 agent-label heading-a11y 3 Window 1 · beta
 shot all-windows
@@ -56,47 +57,47 @@ check-text click-pane pane-pi
 agent-click 6
 exec w=$(xdotool search --onlyvisible --class kukka | sort -n | tail -1); for i in $(seq 100); do a=$(xdotool getactivewindow); [ "$a" = "$w" ] && break; sleep 0.1; done; [ "$a" = "$w" ] && r=ok || r=FAIL; echo "agents-sidebar-check click-window: $r (active $a, window 2 $w)"
 exec timeout 5 xdotool windowactivate --sync "$(xdotool search --onlyvisible --class kukka | sort -n | head -1)"; sleep 0.5
-# The settings window: Priority (no heading rows; the place, the title of the tab and the
-# program on three lines), then This window.
+# The settings window: Priority (no heading rows; the place and program on the first line,
+# the agent or tab title wrapped to at most two lines below), then This window.
 do preferences
 exec sleep 1
 prefs other
 prefs-choose Order of agents=Priority
-agents priority Window 2 · 1 / sh / codex (blocked, bold)|Window 1 · 1 · beta / beta / pi (idle)|Window 1 · 1 · alpha / alpha / claude (unknown)
-agent-label priority-a11y 2 pi, Idle, Window 1 · beta · 1 beta
+agents priority Window 2 · 1 · codex / sh (blocked, bold)|Window 1 · 1 · beta · pi / Cluster-beacon PR review and deployment fix (idle)|Window 1 · 1 · alpha · claude / alpha (unknown)
+agent-label priority-a11y 2 pi, Idle, Window 1 · beta · 1 beta: Cluster-beacon PR review and deployment fix
 # This window: all rows are of this window, so no heading names a window.
 prefs-choose Agents of=This window
-agents this-window 1 · beta / beta / pi (idle)|1 · alpha / alpha / claude (unknown)
+agents this-window 1 · beta · pi / Cluster-beacon PR review and deployment fix (idle)|1 · alpha · claude / alpha (unknown)
 exec grep -A3 '^\[sidebar\]' ~/.config/kukka/config.toml
 prefs-focus Agents of
 shot this-window
 prefs-close
 # The agent program ends: its pane leaves the list.
 exec pkill -x claude
-agents claude-ended 1 · beta / beta / pi (idle)
+agents claude-ended 1 · beta · pi / Cluster-beacon PR review and deployment fix (idle)
 # The shell of that pane sends an OSC 21337 status: the pane is an agent pane again, with
 # the name of its program, the label after the name, and the symbol of the state unknown.
 # Order of agents is still Priority: idle comes before unknown.
 do select_space:1
 type printf '\\e]21337;status=Waiting\\a'\n
-agents status-label 1 · beta / beta / pi (idle)|1 · alpha / alpha / bash · Waiting (unknown)
+agents status-label 1 · beta · pi / Cluster-beacon PR review and deployment fix (idle)|1 · alpha · bash · Waiting / alpha (unknown)
 agent-label status-label-a11y 2 bash, Waiting, alpha · 1 alpha
 shot status-label
 # Agents of = all windows and Order of agents = Grouped again (the config file).
 exec sed -i '/^agents_scope/d; /^agents_sort/d' ~/.config/kukka/config.toml
 do reload_config
-agents all-again # Window 1 · alpha|1 alpha / bash · Waiting (unknown)|# Window 1 · beta|1 beta / pi (idle)|# Window 2 · Space 1|1 sh / codex (blocked, bold)
+agents all-again # Window 1 · alpha|1 alpha · bash · Waiting (unknown)|# Window 1 · beta|1 beta · pi / Cluster-beacon PR review and deployment fix (idle)|# Window 2 · Space 1|1 sh · codex (blocked, bold)
 # Sort Agents by Priority changes the order of this window only, and back.
 do toggle_agents_sort
-agents sorted-in-window Window 2 · 1 / sh / codex (blocked, bold)|Window 1 · 1 · beta / beta / pi (idle)|Window 1 · 1 · alpha / alpha / bash · Waiting (unknown)
+agents sorted-in-window Window 2 · 1 · codex / sh (blocked, bold)|Window 1 · 1 · beta · pi / Cluster-beacon PR review and deployment fix (idle)|Window 1 · 1 · alpha · bash · Waiting / alpha (unknown)
 shot priority
 do toggle_agents_sort
-agents grouped-again # Window 1 · alpha|1 alpha / bash · Waiting (unknown)|# Window 1 · beta|1 beta / pi (idle)|# Window 2 · Space 1|1 sh / codex (blocked, bold)
+agents grouped-again # Window 1 · alpha|1 alpha · bash · Waiting (unknown)|# Window 1 · beta|1 beta · pi / Cluster-beacon PR review and deployment fix (idle)|# Window 2 · Space 1|1 sh · codex (blocked, bold)
 # The program of window 2 ends: its window closes, and its row goes. One window is left, so
 # no heading names a window.
 exec pkill -f 'sleep 601'
 expect-windows 1
-agents window-closed # alpha|1 alpha / bash · Waiting (unknown)|# beta|1 beta / pi (idle)
+agents window-closed # alpha|1 alpha · bash · Waiting (unknown)|# beta|1 beta · pi / Cluster-beacon PR review and deployment fix (idle)
 # A pane of the hotkey window is in the list. The hotkey window does not count as a second
 # window, so no heading names a window. A click on its row while the hotkey window is hidden
 # shows it.
@@ -108,7 +109,7 @@ expect-quick quick-shown shown
 exec sleep 0.5; xdotool type 'echo pane-quick; ~/bin/claude 600'; xdotool key Return; sleep 1
 exec xdotool key ctrl+grave; sleep 1
 expect-quick quick-hidden hidden
-agents with-hotkey # alpha|1 alpha / bash · Waiting (unknown)|# beta|1 beta / pi (idle)|# Hotkey Window|1 ~ / claude (unknown)
+agents with-hotkey # alpha|1 alpha · bash · Waiting (unknown)|# beta|1 beta · pi / Cluster-beacon PR review and deployment fix (idle)|# Hotkey Window|1 ~ · claude (unknown)
 shot with-hotkey
 agent-click 6
 expect-quick click-shows-hotkey shown

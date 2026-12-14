@@ -97,8 +97,9 @@ impl Section {
         self.heading.measure(gtk::Orientation::Vertical, -1).1
     }
 
-    fn extent(&self) -> Extent {
-        let height = |widget: &gtk::Widget| widget.measure(gtk::Orientation::Vertical, -1).1;
+    fn extent(&self, width: i32) -> Extent {
+        let for_width = if width > 0 { width } else { -1 };
+        let height = |widget: &gtk::Widget| widget.measure(gtk::Orientation::Vertical, for_width).1;
         let heading = self.heading_height();
         let list = height(self.list.upcast_ref());
         // With no rows the list shows its placeholder.
@@ -194,7 +195,7 @@ mod imp {
     }
 
     impl WidgetImpl for SidebarLists {
-        fn measure(&self, orientation: gtk::Orientation, _for_size: i32) -> (i32, i32, i32, i32) {
+        fn measure(&self, orientation: gtk::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
             let (top, bottom) = (self.top(), self.bottom());
             let separator = self.separator().measure(orientation, -1);
             if orientation == gtk::Orientation::Horizontal {
@@ -209,7 +210,7 @@ mod imp {
             }
             // The rows of the lists do not make the window taller: they limit only where
             // the divider can go.
-            let (top, bottom) = (top.extent(), bottom.extent());
+            let (top, bottom) = (top.extent(for_size), bottom.extent(for_size));
             (
                 top.heading + SEPARATOR + bottom.heading,
                 default_top(top) + SEPARATOR + bottom.natural,
@@ -220,7 +221,12 @@ mod imp {
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             let (top, bottom) = (self.top(), self.bottom());
-            let y = divide(height, self.share.get(), top.extent(), bottom.extent());
+            let y = divide(
+                height,
+                self.share.get(),
+                top.extent(width),
+                bottom.extent(width),
+            );
             self.divider.set(y);
             top.allocate(width, 0, y);
             self.separator().allocate(width, SEPARATOR, -1, Some(at(y)));
@@ -292,8 +298,13 @@ impl SidebarLists {
     /// heading and two rows.
     pub fn share_at(&self, y: i32) -> u32 {
         let imp = self.imp();
-        let height = self.height();
-        let y = keep_least(height, y, imp.top().extent(), imp.bottom().extent());
+        let (width, height) = (self.width(), self.height());
+        let y = keep_least(
+            height,
+            y,
+            imp.top().extent(width),
+            imp.bottom().extent(width),
+        );
         share_of(height, y)
     }
 

@@ -628,12 +628,13 @@ the sidebar shows: with two or more spaces, or after Show Sidebar. With no agent
 shows "No agents" (on Linux "no agents"). Each row has the state of the pane (on Linux a
 symbol, on macOS an icon), the place of the pane (the space, the number and the title of
 its tab, and the window when two or more windows are open, not counting the hotkey window), and
-below it the name of the agent program. On Linux, a row of the Priority order has three
-lines: the window, the number of the tab and the space (`Window 3 · 2 · kukka`), the title
-of the tab, and the name of the program. With one window and one space, the number and the
-title of the tab are on one line. In the Grouped order, a heading row with the name
-of the space (and of the window) comes before the rows of each space, and the rows below
-it show only the number and the title of the tab. The heading of the hotkey window is
+below it the name of the agent program. On Linux, the first line of each row shows the
+place or tab name followed by the name of the program (`1 cluster-beacon · claude` in the
+Grouped order, or `Window 3 · 2 · kukka · claude` in the Priority order), and below it the
+title of the agent wraps to at most two lines (or the tab name in the Priority order when
+the agent has no title of its own). With one window and one space, Priority uses the same
+tab-name layout as Grouped. In the Grouped order, a heading row with the name of the space
+(and of the window) comes before the rows of each space. The heading of the hotkey window is
 Hotkey Window. Under the heading Pinned, a row shows the title of its pinned pane. Click a
 row to go to its pane, also in a space that does not show, in another window or in the
 hotkey window. Click a heading row to show its space. Windows does not show the

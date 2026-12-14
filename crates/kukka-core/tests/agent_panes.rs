@@ -9,9 +9,9 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use kukka_core::{
-    Action, AgentPaneState, AgentsListRow, AgentsScope, AgentsSort, Config, Event, KeyBindings,
-    KeyCode, KeyEvent, Mods, Notify, PaneId, Platform, SpawnOptions, Unavailable, WindowId,
-    Workspace, WorkspaceEvent,
+    Action, AgentPaneState, AgentsListRow, AgentsScope, AgentsSort, Config, Direction, Event,
+    KeyBindings, KeyCode, KeyEvent, Mods, Notify, PaneId, Platform, SpawnOptions, Unavailable,
+    WindowId, Workspace, WorkspaceEvent,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -139,7 +139,10 @@ fn a_pane_of_an_agent_program_is_an_agent_pane() {
     assert_eq!(row.agent.label, None);
     let tab = h.ws.snapshot(window).unwrap().tabs[1].clone();
     assert_eq!(row.tab, Some(tab.id));
-    assert_eq!(row.heading, format!("2 {}", tab.title));
+    assert_eq!(row.place, format!("2 {}", tab.title));
+    let (dir, cmd) = tab.title.split_once(": ").expect("dir: command");
+    assert_eq!(row.heading, format!("2 {dir}"));
+    assert_eq!(row.title.as_deref(), Some(cmd));
     assert_eq!(h.ws.agent_pane(shell), None, "sh is no agent program");
     assert_ne!(h.ws.agent_panes_revision(), revision);
 }
@@ -556,17 +559,98 @@ fn the_priority_list_has_the_title_of_a_pinned_pane_on_the_second_line() {
 }
 
 /// With one window and one space the first line would be only a number, so it keeps the
-/// title of the tab.
+/// tab name (with no separate title when the pane has no separate program title).
 #[test]
 fn the_priority_list_of_one_space_has_no_separate_title() {
     let mut h = Harness::new(|config| config.sidebar.agents_sort = AgentsSort::Priority);
     let window = h.ws.open_window(None).unwrap();
     let agent = h.tab_printing(h.ws.focused_pane(window).unwrap(), "7501;state=working");
     h.wait_until("the report", |ws| ws.agent_pane(agent).is_some());
-    let title = h.ws.snapshot(window).unwrap().tabs[1].title.clone();
+    let tab = h.ws.snapshot(window).unwrap().tabs[1].clone();
+    assert!(h.ws.set_tab_title(tab.id, Some("work".into())));
     let row = &h.ws.agent_panes(window)[0];
-    assert_eq!(row.heading, format!("2 {title}"));
+    assert_eq!(row.heading, "2 work");
     assert_eq!(row.title, None);
+}
+
+/// When a pane has both a directory (or custom tab name) and a program title, the grouped
+/// list puts them on two lines (`<number> <tab name>` and `<agent title>`), and the priority
+/// list shows only `<agent title>` on its second line. In a split tab, each agent pane gets
+/// its own program title.
+#[test]
+fn the_agent_title_has_its_own_line_in_grouped_and_priority_orders() {
+    let mut h = Harness::new(|_| {});
+    h.ws.set_shows_spaces(true);
+    let window = h.ws.open_window(None).unwrap();
+    let shell = h.ws.focused_pane(window).unwrap();
+    let agent = h.tab_printing(
+        shell,
+        "7;file://localhost/tmp/cluster-beacon\\033\\\\\\033]0;Cluster-beacon PR review\\033\\\\\\033]7501;state=working",
+    );
+    h.wait_until("the report and title", |ws| {
+        ws.agent_pane(agent).is_some()
+            && ws
+                .session(agent)
+                .is_some_and(|s| s.title() == "Cluster-beacon PR review" && s.cwd().is_some())
+    });
+
+    // Grouped order: tab number + dir on the first line, agent title on the second.
+    let row = &h.ws.agent_panes(window)[0];
+    assert_eq!(row.heading, "2 cluster-beacon");
+    assert_eq!(row.title.as_deref(), Some("Cluster-beacon PR review"));
+    assert_eq!(row.place, "2 cluster-beacon: Cluster-beacon PR review");
+
+    // Priority order with one window and one space: same two lines.
+    assert!(h.ws.perform(Action::ToggleAgentsSort, shell).unwrap());
+    let row = &h.ws.agent_panes(window)[0];
+    assert_eq!(row.heading, "2 cluster-beacon");
+    assert_eq!(row.title.as_deref(), Some("Cluster-beacon PR review"));
+
+    // Priority order with two spaces: place on the first line, agent title alone on the second.
+    assert!(h.ws.perform(Action::NewSpace, shell).unwrap());
+    let space_name = h.ws.spaces(window).unwrap().spaces[0].name.clone();
+    let row = &h.ws.agent_panes(window)[0];
+    assert_eq!(row.heading, format!("2 \u{b7} {space_name}"));
+    assert_eq!(row.title.as_deref(), Some("Cluster-beacon PR review"));
+
+    // A custom tab title stays on the first line in grouped order; the agent's OSC title
+    // still shows on the second line in both orders.
+    let tab = row.tab.unwrap();
+    assert!(h.ws.set_tab_title(tab, Some("Hello".into())));
+    let row = &h.ws.agent_panes(window)[0];
+    assert_eq!(row.heading, format!("2 \u{b7} {space_name}"));
+    assert_eq!(row.title.as_deref(), Some("Cluster-beacon PR review"));
+    assert!(h.ws.perform(Action::ToggleAgentsSort, shell).unwrap());
+    let row = &h.ws.agent_panes(window)[0];
+    assert_eq!(row.heading, "2 Hello");
+    assert_eq!(row.title.as_deref(), Some("Cluster-beacon PR review"));
+
+    // A second agent pane in the same split tab gets its own program title.
+    let script = concat!(
+        "printf '\\033]7;file://localhost/tmp/cluster-beacon\\033\\\\",
+        "\\033]0;Second agent task\\033\\\\",
+        "\\033]7501;state=idle\\033\\\\'; read x"
+    );
+    let spawn = SpawnOptions {
+        command: Some(vec!["/bin/sh".into(), "-c".into(), script.into()]),
+        ..SpawnOptions::default()
+    };
+    assert!(
+        h.ws.perform_with(Action::Split(Direction::Right), agent, &spawn)
+            .unwrap()
+    );
+    h.wait_until("second agent pane", |ws| {
+        let rows = ws.agent_panes(window);
+        rows.len() == 2
+            && rows
+                .iter()
+                .any(|r| r.title.as_deref() == Some("Second agent task"))
+    });
+    let rows = h.ws.agent_panes(window);
+    assert_eq!(rows[0].heading, "2 Hello");
+    assert_eq!(rows[0].title.as_deref(), Some("Cluster-beacon PR review"));
+    assert_eq!(rows[1].heading, "2 Hello");
+    assert_eq!(rows[1].title.as_deref(), Some("Second agent task"));
 }
 
 /// The headings of two windows name the window, and the pinned panes of a window have the

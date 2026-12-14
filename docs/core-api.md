@@ -816,13 +816,17 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   The parts follow the place texts of the palette and the activity list. `heading` is the
   first line of the row and `title` the second line, or `None` when the row has no such
   line. In the order `priority`, `heading` is `<tab number> · <space>` with the window
-  before it (`Window 3 · 2 · kukka`), or `Pinned`, and `title` is the title of the tab or of
-  the pinned pane. The window and the space are there when `place` has them. The space is
+  before it (`Window 3 · 2 · kukka`), or `Pinned`, and `title` is the program title of the
+  pane (or the tab name, or the title of the pinned pane, when there is no separate
+  program title). The window and the space are there when `place` has them. The space is
   last, so that a narrow sidebar cuts its name and not the number of the tab. When `place`
   names no window and no space, `heading` would be only a number: then it is
-  `<tab number> <tab title>`, and `title` is `None`. In the order `spaces`, `heading` is
-  only `<tab number> <tab title>`, or the title of a pinned pane, because a heading row
-  names the space and the window, and `title` is `None`.
+  `<tab number> <tab name>`, and `title` is the program title of the pane (or `None`
+  without one). In the order `spaces`, a heading row names the space and the window, so
+  `heading` is `<tab number> <tab name>` (the user-set tab title or the directory basename,
+  or the title alone without a directory) and `title` is the program title of the pane
+  when it adds something beyond the tab name (`None` without one, and `None` for a pinned
+  pane, whose `heading` is its title).
   `accessible_label` always has `place`. `space` and `tab` are `None` for a pinned pane.
 - `agents_list(window)` is the list as the frontends show it, so the three frontends show
   the same rows. In the order `priority` it has the rows of `agent_panes`. In the order

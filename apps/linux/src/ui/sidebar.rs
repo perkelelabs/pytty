@@ -6,7 +6,8 @@
 //! The sidebar has the look of the terminal, as the sidebar of herdr: its colours and its
 //! font (`ui/sidebar_look.rs`), compact rows, and at the start of a row the state
 //! symbol of the core (`AgentPaneState::symbol`) in the colour of the state. An agent row has
-//! two or three lines, and the first line is bold when the agent needs the user.
+//! one line for the heading and the agent program, and below it up to two wrapped lines for
+//! the agent or tab title; the heading is bold when the agent needs the user.
 //!
 //! The core decides when the sidebar shows (`Workspace::sidebar_shown`: two or more spaces,
 //! or the override of `toggle_sidebar`). A click on a space row shows its space. The context
@@ -103,12 +104,12 @@ pub struct RowData {
 struct AgentRow {
     row: gtk::ListBoxRow,
     state: StateSymbol,
-    /// The first line of the row (`AgentPaneRow::heading`), or the title of a heading row.
+    /// The first line: `<heading> · <subtitle>` for an agent row (the suffix is dim and
+    /// non-bold via Pango attributes), or the title of a heading row.
     heading: gtk::Label,
-    /// The title of the tab (`AgentPaneRow::title`), hidden when the row has none.
+    /// The agent or tab title (`AgentPaneRow::title`), wrapped to at most two lines, hidden
+    /// when the row has none.
     title: gtk::Label,
-    /// The name of the agent program, and the OSC 21337 label when a program sends one.
-    name: gtk::Label,
     /// The accessible label of the row (debug scripts read it).
     label: RefCell<String>,
 }
@@ -553,9 +554,9 @@ impl Sidebar {
     }
 
     /// The rows of the agents list as it shows them (debug scripts), a heading row as
-    /// `# <title>`, an agent row as `<first line> / <name> (<state id>)`, with `<title> / `
-    /// before the name when the title line shows, and `, bold` after the state id when the
-    /// first line is bold: `None` while the sidebar is hidden.
+    /// `# <title>`, an agent row as `<heading> · <name> (<state id>)` or
+    /// `<heading> · <name> / <title> (<state id>)` when the title line shows, and `, bold`
+    /// after the state id when the heading is bold: `None` while the sidebar is hidden.
     pub fn debug_agent_rows(&self) -> Option<Vec<String>> {
         if !self.root.get_visible() {
             return None;
@@ -567,12 +568,12 @@ impl Sidebar {
                 return format!("# {}", r.heading.label());
             }
             let marks = debug_marks(r.state.state.get(), r.heading.has_css_class(BOLD_CLASS));
-            let title = if r.title.get_visible() {
-                format!("{} / ", r.title.label())
+            let first = r.heading.label();
+            if r.title.get_visible() {
+                format!("{first} / {}{marks}", r.title.label())
             } else {
-                String::new()
-            };
-            format!("{} / {title}{}{marks}", r.heading.label(), r.name.label())
+                format!("{first}{marks}")
+            }
         });
         Some(texts.collect())
     }
@@ -967,23 +968,23 @@ fn sort_label(text: &gtk::Label) -> gtk::Button {
 
 fn new_agent_row() -> AgentRow {
     let state = StateSymbol::new();
-    let label = |classes: &[&str]| {
-        gtk::Label::builder()
-            .xalign(0.0)
-            .ellipsize(gtk::pango::EllipsizeMode::End)
-            .css_classes(classes)
-            .build()
-    };
-    let heading = label(&[]);
-    let title = label(&[]);
-    let name = label(&[DIM_CLASS]);
+    let heading = gtk::Label::builder()
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    let title = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .lines(2)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
     let texts = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .hexpand(true)
         .build();
     texts.append(&heading);
     texts.append(&title);
-    texts.append(&name);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     content.append(&state.label);
     content.append(&texts);
@@ -996,22 +997,33 @@ fn new_agent_row() -> AgentRow {
         state,
         heading,
         title,
-        name,
         label: RefCell::default(),
     }
 }
 
+/// Pango foreground alpha (~55%) for the ` · <program>` suffix on the first line of an agent
+/// row: inherits the sidebar's foreground colour across dark/light themes and selection.
+const SUFFIX_ALPHA: u16 = 36045;
+
 fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow) {
     let agent = &data.agent;
-    row.heading.set_label(&data.heading);
+    let first = format!("{} \u{b7} {}", data.heading, agent.subtitle());
+    let start = u32::try_from(data.heading.len()).unwrap_or(u32::MAX);
+    let attrs = pango::AttrList::new();
+    let mut weight = pango::AttrInt::new_weight(pango::Weight::Normal);
+    weight.set_start_index(start);
+    attrs.insert(weight);
+    let mut alpha = pango::AttrInt::new_foreground_alpha(SUFFIX_ALPHA);
+    alpha.set_start_index(start);
+    attrs.insert(alpha);
+    row.heading.set_label(&first);
+    row.heading.set_attributes(Some(&attrs));
     row.heading.remove_css_class(DIM_CLASS);
     set_class(&row.heading, BOLD_CLASS, agent.state.needs_attention());
     row.row.set_activatable(true);
     row.title.set_visible(data.title.is_some());
     row.title
         .set_label(data.title.as_deref().unwrap_or_default());
-    row.name.set_visible(true);
-    row.name.set_label(&agent.subtitle());
     row.state.label.set_visible(true);
     row.state.set(Some(agent.state));
     let tooltip = match agent.state_text() {
@@ -1026,12 +1038,12 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow) {
 /// the row, with no symbol and no other line. The row of the space has the state already.
 fn fill_heading_row(row: &AgentRow, data: &AgentsHeading) {
     row.heading.set_label(&data.title);
+    row.heading.set_attributes(None);
     row.heading.add_css_class(DIM_CLASS);
     row.heading.remove_css_class(BOLD_CLASS);
     // The heading of the pinned panes has no space to show.
     row.row.set_activatable(data.space.is_some());
     row.title.set_visible(false);
-    row.name.set_visible(false);
     row.state.label.set_visible(false);
     row.state.set(None);
     row.row.set_tooltip_text(None);

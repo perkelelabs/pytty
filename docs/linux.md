@@ -948,17 +948,20 @@ decide which panes and which order. It is in the sidebar, so it shows only while
 sidebar shows (two or more spaces, or Show Sidebar). With no agent pane it shows "no
 agents" in the dim colour.
 
-- **Row**: the state symbol (an unknown state has `·`) and two or three lines, each with an
-  ellipsis: the heading of the core, the title (`AgentPaneRow::title`) when the row has
-  one, and in the dim colour the name of the agent program, with the OSC 21337 label after
-  it when a program sends one. The first line is bold when the state needs the user
-  (`AgentPaneState::needs_attention`: blocked, error, done). In the priority order the
-  heading is the number of the tab and the space (`<tab number> · <space>`, with `Window N`
-  before it when two or more normal windows are open), and the title of the tab is the
-  second line. With one window and one space the row has two lines, and its heading is
-  `<tab number> <tab title>`, as in the grouped order. A narrow sidebar cuts the end of a
-  line ("…"): in the first line of a priority row this is the end of the name of the space.
-  The tooltip has the whole place.
+- **Row**: the state symbol (an unknown state has `·`), a first line with the heading of
+  the core followed in the dim colour by ` · ` and the name of the agent program (with the
+  OSC 21337 label after it when a program sends one), and below it the title
+  (`AgentPaneRow::title`) wrapped to at most two lines with an ellipsis when the row has
+  one. The heading is bold when the state needs the user (`AgentPaneState::needs_attention`:
+  blocked, error, done). In the grouped order (and in the priority order with one window
+  and one space), the heading is `<tab number> <tab name>` (the custom tab title or
+  directory basename), and a separate program title of the pane goes on the lines below so
+  long agent titles are not cut off by the tab name. In the priority order with a window
+  or a space, the heading is `<tab number> · <space>` (with `Window N` before it when two
+  or more normal windows are open), and the lines below show the program title of the pane
+  (or the tab name when there is no separate program title). A narrow sidebar cuts the end
+  of the first line ("…") and wraps the title to at most two lines. The tooltip has the
+  whole place.
 - **Heading row**: in the grouped order only, one row before the agent rows of each
   space (and of the pinned panes, `Pinned`): the name of the space in the dim colour, with
   `Window N` before it when two or more normal windows are open. It has no symbol and
@@ -3013,9 +3016,9 @@ divider is `y` px below the top of the lists, the core has this share), `sidebar
 click on the sort label with the X pointer, xdotool), `sidebar-button <what>
 none|pressed|released <tooltip>` (the Show Spaces button of the top row),
 `sidebar-button-click` (a click on it with the X pointer), `space-click <n>`, `space-menu <n> [<item>]`,
-`agents <what> hidden|none|<rows>` (an agent row has its lines with ` / ` between them,
-and ends with the state id, and `bold` when its first line is bold:
-`2 · alpha / zsh / codex (blocked, bold)`), `agent-label <what> <n> <label>`, `agent-click <n>`,
+`agents <what> hidden|none|<rows>` (an agent row shows `<heading> · <name>`, followed by
+` / <title>` when the title shows, and ends with the state id, and `bold` when its heading
+is bold: `2 · alpha · codex / alpha (blocked, bold)`), `agent-label <what> <n> <label>`, `agent-click <n>`,
 `navigation <what> none|space <n>: <text>|agent <n>: <text>` (the selection of navigation
 mode that the sidebar draws, and the text of the screen reader),
 `view-mark` / `view-same <what>` (a pane keeps its `TerminalWidget`),

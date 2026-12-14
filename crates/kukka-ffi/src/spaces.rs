@@ -402,15 +402,17 @@ pub struct KukkaAgentPaneRow {
     /// `<tab number> <tab title>` or `Pinned`, with `<space> · ` before it when the window has
     /// two or more spaces, and `Window <number> · ` before that when the rows name their
     /// windows. In the priority order of `kukka_app_agents_list`: `<tab number> · <space>` or
-    /// `Pinned`, with the space and the window under the same conditions; the tab title is in
-    /// `title`. In the grouped order of `kukka_app_agents_list` a heading row names the space
-    /// and the window, so an agent row has only `<tab number> <tab title>`, or the title of a
-    /// pinned pane; a heading row has its title.
+    /// `Pinned`, with the space and the window under the same conditions; the agent or tab
+    /// title is in `title`. In the grouped order of `kukka_app_agents_list` (and in priority
+    /// with one window and one space), an agent row has `<tab number> <tab name>` (the
+    /// user-set tab title or directory basename, or the title alone without a directory), or
+    /// the title of a pinned pane; a heading row has its title.
     pub heading: *const c_char,
-    /// A line of its own between `heading` and `subtitle`, in the priority order of
-    /// `kukka_app_agents_list` only: the title of the tab, or of a pinned pane. NULL when the
-    /// row has no such line: in the grouped order, for a tab whose place names no window and
-    /// no space (`heading` has the title), and always from `kukka_app_agent_panes`.
+    /// A line of its own between `heading` and `subtitle`, from `kukka_app_agents_list`:
+    /// the program title of the pane when it adds something beyond the tab name, or in the
+    /// priority order with a window or a space the tab name (or the title of a pinned pane)
+    /// when there is no separate program title. NULL when the row has no such line, and
+    /// always from `kukka_app_agent_panes`.
     pub title: *const c_char,
     /// The name of the agent program.
     pub name: *const c_char,

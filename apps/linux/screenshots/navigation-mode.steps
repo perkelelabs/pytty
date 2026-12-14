@@ -36,7 +36,7 @@ do new_space
 type PS1='$ '; cd ~/gamma; clear\n
 do select_space:1
 sidebar three [1 alpha]|2 beta (blocked)|3 gamma
-agents codex # beta|1 beta / codex (blocked, bold)
+agents codex # beta|1 beta · codex (blocked, bold)
 # The keyboard focus is on the main menu button (a click opens its menu, Escape closes it).
 # The mode gives the keyboard to the terminal, so each key of the mode comes with its
 # release, and each new press of j wraps.
@@ -151,7 +151,7 @@ exec xdotool key ctrl+shift+g Tab
 navigation title-before agent 2: aider, Working, alpha · 2 alpha
 exec touch ~/title-go
 exec sleep 1
-agents title-row # alpha|2 alpha: spin-2 / aider (working)|# beta|1 beta / codex (blocked, bold)
+agents title-row # alpha|2 alpha · aider / spin-2 (working)|# beta|1 beta · codex (blocked, bold)
 navigation title-after agent 2: aider, Working, alpha · 2 alpha
 shot title-change
 exec xdotool key Escape

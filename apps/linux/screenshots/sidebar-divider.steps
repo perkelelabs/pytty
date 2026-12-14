@@ -34,7 +34,7 @@ do new_space
 type PS1='$ '; cd ~/gamma; clear\n
 do select_space:1
 sidebar spaces [1 alpha (working)]|2 beta|3 gamma
-agents rows # alpha|1 alpha / claude (working)|2 alpha / claude (working)|3 alpha / claude (working)|4 alpha / claude (working)|5 alpha / claude (working)
+agents rows # alpha|1 alpha · claude (working)|2 alpha · claude (working)|3 alpha · claude (working)|4 alpha · claude (working)|5 alpha · claude (working)
 sidebar-divider default spaces 3/3 agents 6/6 divider=179 core=none
 sidebar-divider-grip grip
 shot default
@@ -48,7 +48,7 @@ sidebar-divider-double-click
 sidebar-divider reset spaces 3/3 agents 6/6 divider=179 core=none
 # A short window: the gap gets smaller, and the agents list keeps its heading and two rows.
 resize 922 260
-sidebar-divider short-gap spaces 3/3 agents 2/6 divider=135 core=none
+sidebar-divider short-gap spaces 3/3 agents 2/6 divider=154 core=none
 shot short-gap
 resize 922 592
 sidebar-divider gap-again spaces 3/3 agents 6/6 divider=179 core=none
@@ -61,7 +61,7 @@ tab-click 2 1
 drag hidden-row tab 2 space 0
 views hidden-row 5|1|1 tabs, same as the core
 sidebar-divider-drag 1000
-sidebar-divider least-agents spaces 3/3 agents 2/6 divider=467 core=848
+sidebar-divider least-agents spaces 3/3 agents 2/6 divider=486 core=882
 shot least-agents
 # Navigation mode: the agents list shows two rows. Tab goes to it, and each Down scrolls
 # the selected row into view in the scrolled window of the agents list.
@@ -71,7 +71,7 @@ navigation tab agent 2: claude, Working, alpha · 1 alpha
 exec xdotool key Down Down Down Down
 navigation last agent 6: claude, Working, alpha · 5 alpha
 sidebar-in-view last-in-view agent 6
-sidebar-divider scrolled spaces 3/3 agents 1/6 divider=467 core=848
+sidebar-divider scrolled spaces 3/3 agents 2/6 divider=486 core=882
 shot navigation
 exec xdotool key Tab
 navigation back-to-spaces space 1: Space 1, alpha, Working
@@ -82,20 +82,20 @@ navigation escape none
 do toggle_sidebar
 sidebar hidden hidden
 do toggle_sidebar
-sidebar-divider after-toggle spaces 3/3 agents 1/6 divider=467 core=848
+sidebar-divider after-toggle spaces 3/3 agents 2/6 divider=486 core=882
 # A tall window: here the limits of the core (100 and 900) are nearer to the headings than
 # two rows.
 resize 922 960
-sidebar-divider tall spaces 3/3 agents 2/6 divider=779 core=848
+sidebar-divider tall spaces 3/3 agents 4/6 divider=811 core=882
 sidebar-divider-drag -1000
 sidebar-divider core-least spaces 3/3 agents 6/6 divider=92 core=100
 sidebar-divider-drag 2000
-sidebar-divider core-most spaces 3/3 agents 2/6 divider=827 core=900
+sidebar-divider core-most spaces 3/3 agents 3/6 divider=827 core=900
 shot core-most
 resize 922 592
-sidebar-divider short-again spaces 3/3 agents 2/6 divider=467 core=900
+sidebar-divider short-again spaces 3/3 agents 2/6 divider=486 core=900
 sidebar-divider-drag -200
-sidebar-divider before-new-window spaces 3/3 agents 6/6 divider=267 core=485
+sidebar-divider before-new-window spaces 3/3 agents 6/6 divider=286 core=519
 # A new window has the divider five rows below its last space row, and a drag there changes only
 # its divider.
 do new_window
@@ -104,6 +104,6 @@ in-newest do toggle_sidebar
 in-newest sidebar-divider new-window spaces 1/1 agents 6/6 divider=141 core=none
 in-newest sidebar-divider-drag 40
 in-newest sidebar-divider newest-dragged spaces 1/1 agents 6/6 divider=181 core=328
-sidebar-divider first-window-kept spaces 3/3 agents 6/6 divider=267 core=485
+sidebar-divider first-window-kept spaces 3/3 agents 6/6 divider=286 core=519
 in-newest do close_window
 expect-windows 1

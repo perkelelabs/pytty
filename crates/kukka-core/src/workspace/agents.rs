@@ -159,12 +159,16 @@ pub struct AgentPaneRow {
     /// The first line of the row. In the `priority` order it is `<tab number> · <space>`, or
     /// `Pinned`, with the window and the space under the conditions of
     /// [`AgentPaneRow::place`]. The space is last, so that a narrow sidebar cuts its name and
-    /// not the number. In the `spaces` order a heading row above names the space and the
-    /// window, so it is only `<tab number> <tab title>`, or the title of a pinned pane.
+    /// not the number. In the `spaces` order (and in `priority` with one window and one space)
+    /// it is `<tab number> <tab name>` (the user-set tab title or the directory basename; or
+    /// the title alone without a directory), or the title of a pinned pane.
     pub heading: String,
-    /// The second line of the row, in the `priority` order only: the title of the tab, or of
-    /// a pinned pane. `None` for a tab whose place names no window and no space: the first
-    /// line would be only a number, so it stays `<tab number> <tab title>`.
+    /// The second line of the row, when it has one: the program title of the pane (so a long
+    /// title does not share a line with the tab name or the place). In the `priority` order
+    /// with a window or a space, it falls back to the tab name (or the title of a pinned pane)
+    /// when the pane has no separate program title. `None` when the first line already carries
+    /// the whole name: in the `spaces` order (or in `priority` with one window and one space)
+    /// without a separate program title, and for a pinned pane in the `spaces` order.
     pub title: Option<String>,
     /// Where the pane is: `<space> · <tab number> <tab title>`, as in herdr,
     /// with `Window <number> · ` before it when two or more normal windows (not the hotkey
@@ -659,27 +663,29 @@ impl Workspace {
                     let tab_title = self.tab_title(tab);
                     let numbered = format!("{tab_number} {tab_title}");
                     let place = place_text(number, [name, Some(&numbered)]);
-                    let (line, title) = if priority && (name.is_some() || number.is_some()) {
-                        (
-                            place_text(number, [Some(&tab_number), name]),
-                            Some(tab_title),
-                        )
-                    } else {
-                        (numbered, None)
-                    };
                     for pane in tab.panes() {
-                        group
-                            .rows
-                            .extend(self.agent_pane(pane).map(|agent| AgentPaneRow {
-                                pane,
-                                window: w.id,
-                                space: Some(space.id()),
-                                tab: Some(tab.id()),
-                                heading: line.clone(),
-                                title: title.clone(),
-                                place: place.clone(),
-                                agent,
-                            }));
+                        let Some(agent) = self.agent_pane(pane) else {
+                            continue;
+                        };
+                        let (tab_name, agent_title) = self.agent_tab_title(tab, pane);
+                        let (line, title) = if priority && (name.is_some() || number.is_some()) {
+                            (
+                                place_text(number, [Some(&tab_number), name]),
+                                Some(agent_title.unwrap_or(tab_name)),
+                            )
+                        } else {
+                            (format!("{tab_number} {tab_name}"), agent_title)
+                        };
+                        group.rows.push(AgentPaneRow {
+                            pane,
+                            window: w.id,
+                            space: Some(space.id()),
+                            tab: Some(tab.id()),
+                            heading: line,
+                            title,
+                            place: place.clone(),
+                            agent,
+                        });
                     }
                 }
                 groups.push(group);

@@ -3710,11 +3710,8 @@ impl Workspace {
             .find(|t| t.id() == tab)
     }
 
-    fn tab_title(&self, tab: &Tab) -> String {
-        if let Some(custom) = &tab.title {
-            return custom.clone();
-        }
-        let pane = tab.focused();
+    /// The directory and raw title of `pane`, as [`Workspace::tab_title`] reads them.
+    fn pane_title_inputs(&self, pane: PaneId) -> (Option<PathBuf>, String) {
         let command_title = self.pane_command_title(pane);
         let raw_title = self
             .session(pane)
@@ -3732,8 +3729,39 @@ impl Workspace {
                     .then(|| self.panes.get(&pane).and_then(|p| p.cwd.clone()))
                     .flatten()
             });
+        (cwd, raw_title)
+    }
+
+    fn tab_title(&self, tab: &Tab) -> String {
+        if let Some(custom) = &tab.title {
+            return custom.clone();
+        }
+        let (cwd, raw_title) = self.pane_title_inputs(tab.focused());
         let home = etcetera::home_dir().ok();
         format_tab_title(cwd.as_deref(), home.as_deref(), &raw_title)
+    }
+
+    /// The tab name and the separate program title of `pane` for a row of the agents list.
+    ///
+    /// With a user-set tab title, the first part is that title, and the second part is the
+    /// OSC title of `pane` when it adds something beyond the directory and the tab title.
+    /// Without a user-set tab title, the directory basename is first and the program title
+    /// of `pane` is second ([`split_tab_title`]).
+    pub(super) fn agent_tab_title(&self, tab: &Tab, pane: PaneId) -> (String, Option<String>) {
+        let home = etcetera::home_dir().ok();
+        if let Some(custom) = &tab.title {
+            let raw_title = self.session(pane).map(Session::title).unwrap_or_default();
+            let cwd = self.session(pane).and_then(Session::cwd).map(|c| c.path);
+            let agent_title = match split_tab_title(cwd.as_deref(), home.as_deref(), &raw_title) {
+                (_, Some(title)) => Some(title),
+                (title, None) if cwd.is_none() && !raw_title.trim().is_empty() => Some(title),
+                _ => None,
+            }
+            .filter(|title| title != custom);
+            return (custom.clone(), agent_title);
+        }
+        let (cwd, raw_title) = self.pane_title_inputs(pane);
+        split_tab_title(cwd.as_deref(), home.as_deref(), &raw_title)
     }
 
     fn with_session(&self, pane: PaneId, f: impl FnOnce(&Session)) {
@@ -4291,29 +4319,19 @@ impl Workspace {
     }
 }
 
-/// Default title of a tab without a user-set name: directory basename first, then the
-/// program/command title (`kukka: a`, `kukka: agy`). When the terminal title already names
-/// the directory (such as `~/Projects/kukka` or `user@host:~/Projects/kukka`), show only
-/// the directory basename (`kukka`).
-fn format_tab_title(cwd: Option<&Path>, home: Option<&Path>, raw_title: &str) -> String {
-    let title = raw_title.trim();
-    let Some(cwd) = cwd else {
-        return if title.is_empty() {
-            "kukka".to_owned()
-        } else {
-            title.to_owned()
-        };
-    };
-    let dir = if home.is_some_and(|h| cwd == h) {
+/// Directory label for a tab: `~` for `home`, else the directory basename.
+fn dir_name(cwd: &Path, home: Option<&Path>) -> String {
+    if home.is_some_and(|h| cwd == h) {
         "~".to_owned()
     } else if let Some(name) = cwd.file_name().filter(|n| !n.is_empty()) {
         name.to_string_lossy().into_owned()
     } else {
         cwd.to_string_lossy().into_owned()
-    };
-    if title.is_empty() {
-        return dir;
     }
+}
+
+/// Whether `title` only names `cwd` (basename, full path, `~/...`, or `user@host:<cwd>`).
+fn is_cwd_title(title: &str, cwd: &Path, dir: &str, home: Option<&Path>) -> bool {
     let cwd_str = cwd.to_string_lossy();
     let tilde_path = home.and_then(|h| {
         let rel = cwd.strip_prefix(h).ok()?;
@@ -4327,11 +4345,27 @@ fn format_tab_title(cwd: Option<&Path>, home: Option<&Path>, raw_title: &str) ->
         let s = s.trim();
         s == dir || s == cwd_str.as_ref() || tilde_path.as_deref() == Some(s)
     };
-    if is_cwd(title)
+    is_cwd(title)
         || title
             .split_once(':')
             .is_some_and(|(lhs, rhs)| lhs.contains('@') && is_cwd(rhs))
-    {
+}
+
+/// Default title of a tab without a user-set name: directory basename first, then the
+/// program/command title (`kukka: a`, `kukka: agy`). When the terminal title already names
+/// the directory (such as `~/Projects/kukka` or `user@host:~/Projects/kukka`), show only
+/// the directory basename (`kukka`).
+fn format_tab_title(cwd: Option<&Path>, home: Option<&Path>, raw_title: &str) -> String {
+    let title = raw_title.trim();
+    let Some(cwd) = cwd else {
+        return if title.is_empty() {
+            "kukka".to_owned()
+        } else {
+            title.to_owned()
+        };
+    };
+    let dir = dir_name(cwd, home);
+    if title.is_empty() || is_cwd_title(title, cwd, &dir, home) {
         return dir;
     }
     if title
@@ -4341,6 +4375,29 @@ fn format_tab_title(cwd: Option<&Path>, home: Option<&Path>, raw_title: &str) ->
         return title.to_owned();
     }
     format!("{dir}: {title}")
+}
+
+/// Splits a tab's default title into its directory basename (or title without `cwd`) and
+/// the separate program title, when the program title adds something beyond the directory.
+fn split_tab_title(
+    cwd: Option<&Path>,
+    home: Option<&Path>,
+    raw_title: &str,
+) -> (String, Option<String>) {
+    let title = raw_title.trim();
+    let Some(cwd) = cwd else {
+        let name = if title.is_empty() { "kukka" } else { title };
+        return (name.to_owned(), None);
+    };
+    let dir = dir_name(cwd, home);
+    if title.is_empty() || is_cwd_title(title, cwd, &dir, home) {
+        return (dir, None);
+    }
+    if let Some(rest) = title.strip_prefix(&dir).and_then(|r| r.strip_prefix(':')) {
+        let rest = rest.trim();
+        return (dir, (!rest.is_empty()).then(|| rest.to_owned()));
+    }
+    (dir, Some(title.to_owned()))
 }
 
 impl Drop for Workspace {
@@ -6496,6 +6553,55 @@ mod tests {
         assert_eq!(
             format_tab_title(Some(Path::new("/")), Some(home), "ls"),
             "/: ls"
+        );
+    }
+
+    #[test]
+    fn split_tab_title_separates_dirname_and_program_title() {
+        let home = Path::new("/home/me");
+        let repo = Path::new("/home/me/Projects/cluster-beacon");
+
+        assert_eq!(
+            split_tab_title(None, Some(home), ""),
+            ("kukka".into(), None)
+        );
+        assert_eq!(
+            split_tab_title(None, Some(home), "vim"),
+            ("vim".into(), None)
+        );
+        assert_eq!(
+            split_tab_title(Some(repo), Some(home), ""),
+            ("cluster-beacon".into(), None)
+        );
+        assert_eq!(
+            split_tab_title(Some(repo), Some(home), "me@host:~/Projects/cluster-beacon"),
+            ("cluster-beacon".into(), None)
+        );
+        assert_eq!(
+            split_tab_title(Some(repo), Some(home), "Cluster-beacon PR review"),
+            (
+                "cluster-beacon".into(),
+                Some("Cluster-beacon PR review".into())
+            )
+        );
+        assert_eq!(
+            split_tab_title(Some(repo), Some(home), "cluster-beacon: build"),
+            ("cluster-beacon".into(), Some("build".into()))
+        );
+        assert_eq!(
+            split_tab_title(Some(repo), Some(home), "cluster-beacon:"),
+            ("cluster-beacon".into(), None)
+        );
+        assert_eq!(
+            split_tab_title(Some(repo), Some(home), "cluster-beacon refactor"),
+            (
+                "cluster-beacon".into(),
+                Some("cluster-beacon refactor".into())
+            )
+        );
+        assert_eq!(
+            split_tab_title(Some(home), Some(home), "Claude Code"),
+            ("~".into(), Some("Claude Code".into()))
         );
     }
 
