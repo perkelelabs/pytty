@@ -225,13 +225,17 @@ mod tests {
     }
 
     /// A workspace that watches the file `kukka` in `dir`, with a window, and with the
-    /// notice of the installed build `version`.
-    fn notice_of(dir: &Path, version: &str) -> (Workspace, PaneId) {
-        std::fs::write(dir.join("kukka"), "a").unwrap();
+    /// notice of the installed build `version`. Keeps the original `kukka` open, as the
+    /// running app holds its executable, so the file system cannot reuse its inode on a
+    /// second replace.
+    fn notice_of(dir: &Path, version: &str) -> (Workspace, PaneId, std::fs::File) {
+        let app = dir.join("kukka");
+        std::fs::write(&app, "a").unwrap();
+        let running = std::fs::File::open(&app).unwrap();
         let mut ws = workspace(|_| {});
         let window = ws.open_window(None).unwrap();
         let watch = crate::update::Watch {
-            files: vec![dir.join("kukka")],
+            files: vec![app],
             marker: None,
             info: InfoSource::File(dir.join("build-info")),
         };
@@ -241,7 +245,7 @@ mod tests {
         assert!(wait_for(&mut ws, &WorkspaceEvent::UpdateInstalled));
         assert!(ws.update_notice().is_some());
         let pane = ws.focused_pane(window).unwrap();
-        (ws, pane)
+        (ws, pane, running)
     }
 
     /// A package manager installs `version`: new files by a rename.
@@ -257,7 +261,7 @@ mod tests {
     #[test]
     fn the_notice_goes_when_the_installed_build_is_not_newer() {
         let dir = temp("relaunch-older");
-        let (mut ws, _) = notice_of(&dir, "1.2.4");
+        let (mut ws, _, _running) = notice_of(&dir, "1.2.4");
         install(&dir, "1.2.3");
         ws.check_installed_build();
         assert!(wait_for(&mut ws, &WorkspaceEvent::UpdateInstalled));
@@ -271,7 +275,7 @@ mod tests {
     #[test]
     fn the_relaunch_checks_the_files_again() {
         let dir = temp("relaunch-again");
-        let (mut ws, pane) = notice_of(&dir, "1.2.4");
+        let (mut ws, pane, _running) = notice_of(&dir, "1.2.4");
         install(&dir, "1.2.5");
         ws.perform(Action::RelaunchToUpdate, pane).unwrap();
         let events = ws.poll_events();
