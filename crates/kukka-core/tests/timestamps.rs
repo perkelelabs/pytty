@@ -294,11 +294,11 @@ fn an_agent_program_hides_timestamps_until_it_ends() {
     let dir = ConfigDir::new("timestamps-agent-program", "");
     let pid_file = dir.0.join("agent.pid");
     let script = format!(
-        "read x; /bin/sh -c 'echo $$ > {pid}; exec sleep 60'; printf '\\033]133;A\\033\\\\'; read y",
+        "set -m; read x; /bin/sh -c 'echo $$ > {pid}; exec sleep 60'; printf '\\033]133;A\\033\\\\'; read y",
         pid = pid_file.display()
     );
     let mut config = Config::default();
-    config.terminal.command = vec!["/bin/sh".into(), "-mc".into(), script];
+    config.terminal.command = vec!["/bin/sh".into(), "-c".into(), script];
     config.terminal.timestamps = true;
     config.sidebar.agent_programs.push("sleep".into());
     let (wake, woken) = mpsc::channel();

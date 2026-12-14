@@ -2462,7 +2462,11 @@ fn decide_saved_command(
             && !live.argv.is_empty()
             && !is_skipped_command(&live.argv[0], skip_commands)
         {
-            let (env, env_remove) = clean_captured_env(&live.env, &live.env_remove, meta, false);
+            let (env, env_remove) = if live.env.is_empty() && live.env_remove.is_empty() {
+                (restored.env.clone(), restored.env_remove.clone())
+            } else {
+                clean_captured_env(&live.env, &live.env_remove, meta, false)
+            };
             return SavedCommand {
                 command: live.argv.clone(),
                 exe: live.exe.clone().or_else(|| restored.exe.clone()),
@@ -2497,7 +2501,11 @@ fn decide_saved_command(
             && !live.argv.is_empty()
             && !is_skipped_command(&live.argv[0], skip_commands)
         {
-            let (env, env_remove) = clean_captured_env(&live.env, &live.env_remove, meta, false);
+            let (env, env_remove) = if live.env.is_empty() && live.env_remove.is_empty() {
+                (meta.launch_env.clone(), meta.launch_env_remove.clone())
+            } else {
+                clean_captured_env(&live.env, &live.env_remove, meta, false)
+            };
             return SavedCommand {
                 command: live.argv.clone(),
                 exe: live.exe.clone(),

@@ -2941,6 +2941,34 @@ mod tests {
 
     #[test]
     fn the_agent_tells_the_command_and_env_of_a_process() {
+        let dir = std::env::temp_dir().join(format!("kukka-pty-remote-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = {
+            #[cfg(target_os = "macos")]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let copy = dir.join("sh");
+                std::fs::write(&copy, std::fs::read("/bin/bash").unwrap()).unwrap();
+                std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let output = std::process::Command::new("/usr/bin/codesign")
+                    .args(["--force", "--sign", "-"])
+                    .arg(&copy)
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "codesign failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                copy.to_string_lossy().into_owned()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                "/bin/sh".to_owned()
+            }
+        };
+
         let (ours, theirs) = UnixStream::pair().unwrap();
         Server::new(false, None, || {}).accept(theirs).unwrap();
         let link = Link {
@@ -2950,7 +2978,7 @@ mod tests {
             process: None,
         };
         let client = Client::connect(link).unwrap();
-        let command = Command::new("/bin/sh")
+        let command = Command::new(&sh)
             .args(["-c", "echo ready; sleep 30; true"])
             .env("CLAUDE_CONFIG_DIR", "/tmp/claude-agent-test");
         let mut pty = client.spawn(&command, PtySize::new(80, 24), 0).unwrap();
@@ -2962,7 +2990,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             captured.argv,
-            vec!["/bin/sh", "-c", "echo ready; sleep 30; true"]
+            vec![sh.as_str(), "-c", "echo ready; sleep 30; true"]
         );
         assert!(
             captured.env.contains(&(
@@ -2973,6 +3001,7 @@ mod tests {
         );
         pty.child.hangup().unwrap();
         let _ = pty.child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Like [`pair`], with an agent whose file system answers through `lookup`.

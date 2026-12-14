@@ -765,9 +765,9 @@ pub(crate) fn process_command(pid: u32) -> Option<ProcessCommand> {
     let parsed = process_env::parse_procargs2(&buf)?;
     let baseline = process_env::current_env_baseline();
     let (env, mut env_remove) = process_env::diff_env(&parsed.env, &baseline, false);
-    // If the 1 MiB sysctl buffer truncated the environment block, missing keys may have
-    // fallen past the cutoff rather than being explicitly unset.
-    if !parsed.env_terminated && buf.len() >= (1 << 20) {
+    // If the environment block was truncated at 1 MiB or omitted by macOS SIP
+    // (platform binaries return only argv), missing keys are unknown rather than unset.
+    if !parsed.env_terminated {
         env_remove.clear();
     }
     Some(ProcessCommand {
@@ -1101,14 +1101,85 @@ mod tests {
         assert_eq!(login_argv0(OsStr::new("fish")), "-fish");
     }
 
+    /// Returns a shell executable whose environment is readable by `process_command`
+    /// (on macOS, SIP omits the environment of `/bin/sh` from `KERN_PROCARGS2`, so we use
+    /// an ad-hoc-signed copy in a temporary directory, as real user tools are not SIP).
+    fn env_readable_sh(dir: &Path) -> String {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            // `/bin/sh` is a stub that execs `/bin/bash` (SIP-protected); copy `/bin/bash`.
+            let copy = dir.join("sh");
+            std::fs::write(&copy, std::fs::read("/bin/bash").unwrap()).unwrap();
+            std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let output = std::process::Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&copy)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "codesign failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            copy.to_string_lossy().into_owned()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = dir;
+            "/bin/sh".to_owned()
+        }
+    }
+
     #[test]
     fn reads_child_process_command_and_env_diff() {
         use std::io::BufRead as _;
 
-        let mut child = std::process::Command::new("/bin/sh")
+        let dir = std::env::temp_dir().join(format!("kukka-pty-env-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let sh = env_readable_sh(&dir);
+
+        let mut child = std::process::Command::new(&sh)
             .args(["-c", "echo ready; sleep 30; true"])
             .env("CLAUDE_CONFIG_DIR", "/tmp/cfg-alpha")
             .env("KUKKA_PANE", "999")
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        assert_eq!(line.trim(), "ready");
+        let captured = process_command(child.id()).unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            captured.argv,
+            vec![sh.as_str(), "-c", "echo ready; sleep 30; true"]
+        );
+        assert!(
+            captured
+                .env
+                .contains(&("CLAUDE_CONFIG_DIR".to_owned(), "/tmp/cfg-alpha".to_owned())),
+            "{captured:?}"
+        );
+        assert!(
+            !captured.env.iter().any(|(k, _)| k == "KUKKA_PANE"),
+            "{captured:?}"
+        );
+        assert!(captured.exe.is_some());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn sip_binary_omitted_env_does_not_mark_baseline_removed() {
+        use std::io::BufRead as _;
+
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "echo ready; sleep 30; true"])
             .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
@@ -1125,16 +1196,13 @@ mod tests {
             vec!["/bin/sh", "-c", "echo ready; sleep 30; true"]
         );
         assert!(
-            captured
-                .env
-                .contains(&("CLAUDE_CONFIG_DIR".to_owned(), "/tmp/cfg-alpha".to_owned())),
-            "{captured:?}"
+            !captured
+                .env_remove
+                .iter()
+                .any(|k| k == "PATH" || k == "HOME"),
+            "omitted env must not mark baseline vars removed: {:?}",
+            captured.env_remove
         );
-        assert!(
-            !captured.env.iter().any(|(k, _)| k == "KUKKA_PANE"),
-            "{captured:?}"
-        );
-        assert!(captured.exe.is_some());
     }
 
     /// `echo` as the launcher prints the arguments that the launcher gets.

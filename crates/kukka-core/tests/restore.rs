@@ -1205,8 +1205,34 @@ fn restores_foreground_child_with_its_env_and_falls_back_to_shell_on_exit() {
     };
 
     // Start a foreground child (`sh -c ...`) with a custom env var inside the shell.
+    // On macOS, SIP omits `/bin/sh`'s env from `KERN_PROCARGS2`, so use an ad-hoc-signed
+    // copy as a stand-in for user binaries (e.g. claude, node, Homebrew tools).
+    let fg_sh = {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let copy = dir.join("fg-sh");
+            std::fs::write(&copy, std::fs::read("/bin/bash").unwrap()).unwrap();
+            std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let status = std::process::Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&copy)
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "codesign failed");
+            copy.to_string_lossy().into_owned()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            "/bin/sh".to_owned()
+        }
+    };
     ws.session(pane).unwrap().write(
-        b"CLAUDE_CONFIG_DIR=/tmp/fg-profile /bin/sh -c 'echo FG=$CLAUDE_CONFIG_DIR; read x'\n",
+        format!(
+            "CLAUDE_CONFIG_DIR=/tmp/fg-profile {fg_sh} -c 'echo FG=$CLAUDE_CONFIG_DIR; read x'\n"
+        )
+        .as_bytes(),
     );
     wait_text(&ws, pane, "FG=/tmp/fg-profile");
     let root_pid = ws.session(pane).unwrap().child_pid();
@@ -1289,9 +1315,30 @@ fn restores_pane_restore_command_override_and_expires_with_pid() {
     };
 
     // Start a foreground child inside the shell with a custom env var.
+    let fg_sh = {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let copy = dir.join("fg-sh");
+            std::fs::write(&copy, std::fs::read("/bin/bash").unwrap()).unwrap();
+            std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let status = std::process::Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&copy)
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "codesign failed");
+            copy.to_string_lossy().into_owned()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            "/bin/sh".to_owned()
+        }
+    };
     ws.session(pane)
         .unwrap()
-        .write(b"MY_OVERRIDE_ENV=keep-me /bin/sh -c 'echo ORIG; read x'\n");
+        .write(format!("MY_OVERRIDE_ENV=keep-me {fg_sh} -c 'echo ORIG; read x'\n").as_bytes());
     wait_text(&ws, pane, "ORIG");
     let root_pid = ws.session(pane).unwrap().child_pid();
     let deadline = Instant::now() + TIMEOUT;

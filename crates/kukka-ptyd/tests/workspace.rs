@@ -152,7 +152,32 @@ fn programs_outlive_the_app_until_their_pane_closes() {
         !idle_saved.contains("foreground = true"),
         "idle re-attached shell was misclassified as foreground: {idle_saved}"
     );
-    run(&ws, pane, "CLAUDE_CONFIG_DIR=/tmp/reattach-cfg sleep 300");
+    let sleep_bin = {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let copy = state.join("sleep");
+            std::fs::write(&copy, std::fs::read("/bin/sleep").unwrap()).unwrap();
+            std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let status = std::process::Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-"])
+                .arg(&copy)
+                .stderr(std::process::Stdio::null())
+                .status()
+                .unwrap();
+            assert!(status.success(), "codesign failed");
+            copy.to_string_lossy().into_owned()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            "sleep".to_owned()
+        }
+    };
+    run(
+        &ws,
+        pane,
+        &format!("CLAUDE_CONFIG_DIR=/tmp/reattach-cfg {sleep_bin} 300"),
+    );
     wait_until("second sleep did not start", || {
         foreground(&ws, pane).as_deref() == Some("sleep")
     });
