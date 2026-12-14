@@ -630,8 +630,8 @@ shows "no agents". Each row has the state symbol of the pane, its location or ta
 the name of the agent program. In the Grouped order, the first line shows the tab name and
 agent program (`1 cluster-beacon · claude`) with a separate task title wrapped to at most two
 lines below. In the Priority order, rows in the current window omit the window prefix and
-other windows use `Win <N> - ` (`Win 1 - Tab 2`, `Win 1 - kukka 1`, `Win 1 - Pinned`). On
-Linux, the Priority order puts the task title on top (wrapped to at most two lines) with a
+other windows use `Win <N> - ` (`Win 1 - Tab 2`, `Win 1 - kukka 1`, `Win 1 - Pinned`).
+Priority puts the task title on top (wrapped to at most two lines) with a
 compact dim location and program line below (`tennesee 1 · claude`); when a pane has no
 distinct task title, the row collapses to one line with the location on the left and the dim
 program name on the right, and a subtle horizontal divider separates rows that need your

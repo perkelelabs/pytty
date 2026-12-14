@@ -919,15 +919,17 @@ enum DebugAutomation {
                         + "\(selected(row)) | \(r.label)\n"
                 }
             }.joined()
-            out += (sidebar?.agentRows ?? []).compactMap { row in
+            let tierIdx = sidebar?.showsTierDivider == true ? sidebar?.tierDividerIndex : nil
+            out += (sidebar?.agentRows ?? []).enumerated().compactMap { i, row in
                 row.data.map { r in
+                    let prefix = tierIdx == i ? "tier-divider\n" : ""
                     if r.isHeading {
-                        return "heading | \(r.title) | \(r.label)\n"
+                        return prefix + "heading | \(r.title) | \(r.label)\n"
                     }
                     let sym = Core.symbol(of: r.state) ?? "-"
                     let bold = r.attention ? " | bold" : ""
                     let extra = r.agentTitle.map { " | title:\($0)" } ?? ""
-                    return "agent | \(r.title) | \(r.subtitle) | \(Core.title(of: r.state) ?? "-") | \(r.isCurrent ? "current" : "-") | \(selected(row)) | "
+                    return prefix + "agent | \(r.title) | \(r.subtitle) | \(Core.title(of: r.state) ?? "-") | \(r.isCurrent ? "current" : "-") | \(selected(row)) | "
                         + "\(r.label) | \((r.toolTip ?? "").replacingOccurrences(of: "\n", with: " / ")) | sym:\(sym)\(bold)\(extra)\n"
                 }
             }.joined()
@@ -947,6 +949,16 @@ enum DebugAutomation {
             let alpha = String(format: "%.2f", look.opacity)
             let fontName = look.font.familyName ?? look.font.fontName
             let fontSize = String(format: "%.1f", look.font.pointSize)
+            func hex(_ color: NSColor?) -> String {
+                guard let c = color?.usingColorSpace(.sRGB) else { return "-" }
+                let r = Int((c.redComponent * 255).rounded())
+                let g = Int((c.greenComponent * 255).rounded())
+                let b = Int((c.blueComponent * 255).rounded())
+                return String(format: "#%02x%02x%02x", r, g, b)
+            }
+            func rect(_ r: NSRect) -> String {
+                "\(Int(r.minX.rounded())),\(Int(r.minY.rounded())),\(Int(r.width.rounded())),\(Int(r.height.rounded()))"
+            }
             var out = "bg \(bgHex) alpha \(alpha)\n"
             out += "font \(fontName) \(fontSize)\n"
             out += "sort \(sort?.label ?? "-") axLabel \(sort?.accessibilityLabel() ?? "-") axValue \((sort?.accessibilityValue() as? String) ?? "-") toolTip \(sort?.toolTip ?? "-")\n"
@@ -955,6 +967,28 @@ enum DebugAutomation {
                 out += "showSpaces shown pressed \(btn.state == .on) axLabel \(btn.accessibilityLabel() ?? "-") toolTip \(btn.toolTip ?? "-")\n"
             } else {
                 out += "showSpaces none\n"
+            }
+            let sbW = Int((sidebar?.bounds.width ?? 0).rounded())
+            let sbMin = Int((sidebar?.minimumWidth ?? 0).rounded())
+            let tierAlpha = String(format: "%.2f", look.tierDivider.usingColorSpace(.sRGB)?.alphaComponent ?? 0)
+            out += "width \(sbW) min \(sbMin) lineH \(Int(look.lineHeight)) secLineH \(Int(look.secondaryLineHeight))\n"
+            out += "colors fg \(hex(look.foreground)) dim \(hex(look.dim)) selFg \(hex(look.selectedForeground)) tier \(hex(look.tierDivider))@\(tierAlpha)\n"
+            if let sidebar, sidebar.showsTierDivider, let idx = sidebar.tierDividerIndex {
+                let f = sidebar.tierDividerFrame
+                out += "tierDivider before \(idx + 1) rect \(rect(f))\n"
+            } else {
+                out += "tierDivider none\n"
+            }
+            for (i, row) in (sidebar?.agentRows ?? []).enumerated() {
+                let info = row.debugLayoutInfo()
+                let pPt = String(format: "%.1f", info.primaryFontSize)
+                let prPt = String(format: "%.1f", info.programFontSize)
+                let sPt = String(format: "%.1f", info.secondaryFontSize)
+                out += "agentRow \(i + 1) mode \(info.mode) rect \(rect(row.frame)) current \(row.data?.isCurrent == true) selected \(row.data?.isSelected == true)"
+                    + " | primary \(info.primaryText) | pLines \(info.primaryMaxLines) pWraps \(info.primaryWraps) pBold \(info.primaryBold) pPt \(pPt) pFg \(hex(info.primaryColor)) pRect \(rect(info.primaryFrame))"
+                    + " | program \(info.programVisible ? info.programText : "-") | prPt \(prPt) prFg \(hex(info.programColor)) prRect \(rect(info.programFrame))"
+                    + " | secondary \(info.secondaryVisible ? info.secondaryText : "-") | sLines \(info.secondaryMaxLines) sWraps \(info.secondaryWraps) sPt \(sPt) sFg \(hex(info.secondaryColor)) sRect \(rect(info.secondaryFrame))"
+                    + " | symRect \(rect(info.symbolFrame))\n"
             }
             try? out.write(toFile: arg, atomically: true, encoding: .utf8)
         case "sidebarsort":

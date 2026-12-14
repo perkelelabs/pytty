@@ -434,7 +434,9 @@ final class WindowGroup {
         }
         sidebar.look = windows.sidebarLook
         sidebar.dividerShare = core.sidebarSplit(id)
-        sidebar.setSortLabel(Core.agentsSortLabel(core.agentsSort(id)))
+        let sort = core.agentsSort(id)
+        let isPriority = sort == KUKKA_AGENTS_SORT_PRIORITY
+        sidebar.setSortLabel(Core.agentsSortLabel(sort))
         let minW = sidebar.minimumWidth
         let minH = sidebar.minimumHeight
         for tab in layout?.tabs ?? [] {
@@ -489,9 +491,10 @@ final class WindowGroup {
                 isCurrent: row.pane == focusedPane,
                 isSelected: navigation.map { $0.kind == KUKKA_SIDEBAR_ITEM_KIND_AGENT_PANE && $0.id == row.pane.raw } ?? false,
                 attention: row.attention,
-                subtitle: row.subtitle)
+                subtitle: row.subtitle,
+                isPriority: isPriority)
         }
-        sidebar.show(spaceRows, agents: agentData)
+        sidebar.show(spaceRows, agents: agentData, isPriority: isPriority)
         announce(navigation, label: (spaceRows + agentData).first(where: \.isSelected)?.label)
     }
 

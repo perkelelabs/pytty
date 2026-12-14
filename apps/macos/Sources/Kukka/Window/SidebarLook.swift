@@ -21,10 +21,16 @@ struct SidebarLook: Equatable {
     let unknown: NSColor
     let font: NSFont
     let boldFont: NSFont
+    /// Slightly smaller font (~0.92x) for priority secondary metadata and compact program labels.
+    let secondaryFont: NSFont
+    /// Subtle 1 pt tier divider colour blended from `foreground` (adapts to dark and light themes).
+    let tierDivider: NSColor
     /// Advance width of one cell in `font` (used for the 2-cell symbol and number columns).
     let cellWidth: CGFloat
     /// Height of one single-line row in `font`.
     let lineHeight: CGFloat
+    /// Height of one single line in `secondaryFont`.
+    let secondaryLineHeight: CGFloat
 
     /// Font files already registered with CoreText for this process (`[font] files`).
     @MainActor private static var registeredFontFiles: Set<String> = []
@@ -50,9 +56,13 @@ struct SidebarLook: Equatable {
         let size = max(1, info.fontSize)
         font = Self.resolveFont(family: info.fontFamily, size: size, bold: false)
         boldFont = Self.resolveFont(family: info.fontFamily, size: size, bold: true)
+        secondaryFont = Self.resolveFont(family: info.fontFamily, size: max(1, size * Self.secondaryFontScale), bold: false)
+        tierDivider = foreground.withAlphaComponent(Self.tierDividerAlpha)
         let sample = NSAttributedString(string: "0", attributes: [.font: font])
         cellWidth = max(4, sample.size().width)
         lineHeight = max(12, ceil(sample.size().height))
+        let secondarySample = NSAttributedString(string: "0", attributes: [.font: secondaryFont])
+        secondaryLineHeight = max(10, ceil(secondarySample.size().height))
     }
 
     func color(for state: KukkaProgramState) -> NSColor {
@@ -70,6 +80,11 @@ struct SidebarLook: Equatable {
     /// Foreground alpha (~55%) for the ` · <program>` suffix on the first line of an agent
     /// row (matches `SUFFIX_ALPHA` on Linux): inherits normal or selected text colour.
     static let suffixAlpha: CGFloat = 0.55
+    /// Font scale for priority metadata and right-aligned program labels (matches `0.92em` on Linux).
+    static let secondaryFontScale: CGFloat = 0.92
+    /// Foreground alpha (14%) for the 1 pt tier divider between attention and non-attention rows
+    /// in priority order (matches `color-mix(in srgb, currentColor 14%, transparent)` on Linux).
+    static let tierDividerAlpha: CGFloat = 0.14
 
     private static func color(_ rgb: UInt32, alpha: CGFloat = 1) -> NSColor {
         NSColor(srgbRed: CGFloat((rgb >> 16) & 0xff) / 255,

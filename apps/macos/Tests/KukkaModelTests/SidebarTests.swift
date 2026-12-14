@@ -63,3 +63,48 @@ import Testing
     #expect(announcer.next(selection: "space:1", label: "Space 1, dev")
         == "Navigate the sidebar: Space 1, dev. Enter goes there, Escape goes back")
 }
+
+@Test func tierDividerSeparatesAttentionRowsInPriorityOnly() {
+    // Mixed: Blocked, Error, Done (true), then Working, Idle, Unknown (false).
+    let mixed: [Bool?] = [true, true, true, false, false, false]
+    #expect(sidebarTierDividerIndex(isPriority: true, attention: mixed) == 3)
+    // Never in grouped order.
+    #expect(sidebarTierDividerIndex(isPriority: false, attention: mixed) == nil)
+    // All attention or all non-attention: no divider.
+    #expect(sidebarTierDividerIndex(isPriority: true, attention: [true, true, true]) == nil)
+    #expect(sidebarTierDividerIndex(isPriority: true, attention: [false, false, false]) == nil)
+    // Empty or single row: no divider.
+    #expect(sidebarTierDividerIndex(isPriority: true, attention: []) == nil)
+    #expect(sidebarTierDividerIndex(isPriority: true, attention: [true]) == nil)
+    #expect(sidebarTierDividerIndex(isPriority: true, attention: [false]) == nil)
+    // Heading rows (`nil`) never trigger a divider.
+    #expect(sidebarTierDividerIndex(isPriority: true, attention: [true, nil, false]) == nil)
+}
+
+@Test func compactRowWidthsYieldAndEllipsizeInNarrowSidebar() {
+    // Both fit with room to spare.
+    let fits = sidebarCompactRowWidths(available: 180, leadingNatural: 50, trailingNatural: 40, gap: 8)
+    #expect(fits.leading == 132)
+    #expect(fits.trailing == 40)
+    // Leading overflows, short trailing fits completely.
+    let longLeading = sidebarCompactRowWidths(available: 108, leadingNatural: 140, trailingNatural: 40, gap: 8)
+    #expect(longLeading.leading == 60)
+    #expect(longLeading.trailing == 40)
+    // Trailing overflows, short leading fits completely.
+    let longTrailing = sidebarCompactRowWidths(available: 108, leadingNatural: 40, trailingNatural: 90, gap: 8)
+    #expect(longTrailing.leading == 40)
+    #expect(longTrailing.trailing == 60)
+    // Both overflow: both yield width and keep positive room.
+    let bothLong = sidebarCompactRowWidths(available: 108, leadingNatural: 120, trailingNatural: 100, gap: 8)
+    #expect(bothLong.leading == 55)
+    #expect(bothLong.trailing == 45)
+    #expect(bothLong.leading + 8 + bothLong.trailing == 108)
+    // Empty trailing gives all width to leading.
+    let noTrailing = sidebarCompactRowWidths(available: 108, leadingNatural: 80, trailingNatural: 0, gap: 8)
+    #expect(noTrailing.leading == 108)
+    #expect(noTrailing.trailing == 0)
+    // Too narrow even for gap: never negative.
+    let tiny = sidebarCompactRowWidths(available: 6, leadingNatural: 50, trailingNatural: 40, gap: 8)
+    #expect(tiny.leading == 0)
+    #expect(tiny.trailing == 0)
+}

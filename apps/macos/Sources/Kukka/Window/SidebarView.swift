@@ -35,10 +35,19 @@ final class SidebarView: NSView {
     let sortButton = SidebarSortButton()
     private let agentsScroll = SidebarView.makeScrollView()
     private let agentsDoc = SidebarListDocument(label: "Agents")
+    private let tierDivider = NonInteractiveView()
     private let noAgents = NSTextField(labelWithString: "no agents")
 
     private(set) var rows: [SidebarListRow] = []
     private(set) var agentRows: [SidebarListRow] = []
+    /// Whether the agents list currently lays out in `priority` order.
+    private(set) var agentsIsPriority = false
+    /// 0-based index of the first non-attention agent row with a tier divider above it, or nil.
+    private(set) var tierDividerIndex: Int?
+    /// Last laid-out frame of the tier divider inside `agentsDoc` (`.zero` while hidden).
+    var tierDividerFrame: NSRect { tierDivider.isHidden ? .zero : tierDivider.frame }
+    /// Whether the tier divider is currently visible (debug runs).
+    var showsTierDivider: Bool { !tierDivider.isHidden }
     /// True while the agents list shows the `no agents` placeholder (debug runs).
     var showsNoAgents: Bool { !noAgents.isHidden }
 
@@ -68,6 +77,14 @@ final class SidebarView: NSView {
     private static let headingTop: CGFloat = 6
     private static let headingBottom: CGFloat = 2
     private static let horizontalInset: CGFloat = 6
+    /// Vertical gap between consecutive agent rows in `priority` order.
+    private static let priorityRowSpacing: CGFloat = 2
+    /// Margins around the 1 pt priority tier divider (3 pt top + 2 pt row spacing = 5 pt above,
+    /// 5 pt below, 6 pt left/right inset; matches `margin: 3px 6px 5px 6px` on Linux).
+    private static let tierDividerTopMargin: CGFloat = 3
+    private static let tierDividerHeight: CGFloat = 1
+    private static let tierDividerBottomMargin: CGFloat = 5
+    private static let tierDividerExtraHeight: CGFloat = tierDividerTopMargin + tierDividerHeight + tierDividerBottomMargin
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -76,6 +93,10 @@ final class SidebarView: NSView {
 
         dividerLine.wantsLayer = true
         dividerLine.layer?.backgroundColor = NSColor.separatorColor.cgColor
+
+        tierDivider.wantsLayer = true
+        tierDivider.isHidden = true
+        agentsDoc.addSubview(tierDivider)
 
         noAgents.lineBreakMode = .byClipping
         noAgents.usesSingleLineMode = true
@@ -133,6 +154,7 @@ final class SidebarView: NSView {
         noAgents.font = look.font
         noAgents.textColor = look.dim
         sortButton.applyLook(look)
+        tierDivider.layer?.backgroundColor = look.tierDivider.cgColor
         rows.forEach { $0.applyLook(look) }
         agentRows.forEach { $0.applyLook(look) }
         needsLayout = true
@@ -148,7 +170,7 @@ final class SidebarView: NSView {
     /// Minimum width of the sidebar: at least `SidebarWidth.minimum`, and wide enough so
     /// `"no agents"` never truncates with an ellipsis at large font sizes.
     var minimumWidth: CGFloat {
-        let noAgentsWidth = ceil(noAgents.intrinsicContentSize.width) + Self.horizontalInset * 2
+        let noAgentsWidth = SidebarListRow.singleLineWidth(of: noAgents) + Self.horizontalInset * 2
         return max(CGFloat(SidebarWidth.minimum), noAgentsWidth)
     }
 
@@ -164,7 +186,18 @@ final class SidebarView: NSView {
 
     /// Shows these space rows and agent rows (`no agents` for none). Rows whose data did not
     /// change are untouched: `agentPanesRevision` changes on every pane title change.
-    func show(_ spaces: [SidebarListRow.Data], agents: [SidebarListRow.Data]) {
+    func show(_ spaces: [SidebarListRow.Data], agents: [SidebarListRow.Data], isPriority: Bool = false) {
+        if agentsIsPriority != isPriority {
+            agentsIsPriority = isPriority
+            needsLayout = true
+        }
+        let nextTierDivider = sidebarTierDividerIndex(
+            isPriority: isPriority,
+            attention: agents.map { $0.isHeading ? nil : $0.attention })
+        if tierDividerIndex != nextTierDivider {
+            tierDividerIndex = nextTierDivider
+            needsLayout = true
+        }
         fill(&rows, in: spacesDoc, spaces)
         fill(&agentRows, in: agentsDoc, agents)
         noAgents.isHidden = !agents.isEmpty
@@ -203,10 +236,23 @@ final class SidebarView: NSView {
 
         let agentHeights = agentRows.map { Double($0.fittingHeight(forWidth: rowW)) }
         let placeholderH = Double(look?.lineHeight ?? 16)
-        let bottomLeast = agentHeights.isEmpty
-            ? placeholderH
-            : agentHeights.prefix(SidebarSplitLayout.leastRows).reduce(0, +)
-        let bottomNatural = agentHeights.isEmpty ? placeholderH : agentHeights.reduce(0, +)
+        let rowSpacing = agentsIsPriority ? Double(Self.priorityRowSpacing) : 0
+        let dividerExtra = Double(Self.tierDividerExtraHeight)
+        let leastCount = min(agentHeights.count, SidebarSplitLayout.leastRows)
+        let bottomLeast: Double = if agentHeights.isEmpty {
+            placeholderH
+        } else {
+            agentHeights.prefix(leastCount).reduce(0, +)
+                + Double(max(0, leastCount - 1)) * rowSpacing
+                + ((tierDividerIndex.map { $0 < leastCount } ?? false) ? dividerExtra : 0)
+        }
+        let bottomNatural: Double = if agentHeights.isEmpty {
+            placeholderH
+        } else {
+            agentHeights.reduce(0, +)
+                + Double(max(0, agentHeights.count - 1)) * rowSpacing
+                + (tierDividerIndex != nil ? dividerExtra : 0)
+        }
         let bottom = SidebarSectionExtent(row: agentHeights.first ?? 0, heading: headingH,
                                           least: headingH + bottomLeast, natural: headingH + bottomNatural)
         return (top, bottom)
@@ -233,7 +279,7 @@ final class SidebarView: NSView {
         spacesHeading.frame = NSRect(x: inset, y: Self.headingTop, width: max(0, w - inset * 2),
                                      height: max(0, topHeadingH - Self.headingTop - Self.headingBottom))
         spacesScroll.frame = NSRect(x: 0, y: topHeadingH, width: w, height: max(0, divY - topHeadingH))
-        layoutDocument(spacesDoc, rows: rows, width: w, placeholder: nil)
+        layoutDocument(spacesDoc, rows: rows, width: w, placeholder: nil, isPriority: false, tierDivider: nil)
 
         dividerLine.frame = NSRect(x: 0, y: divY, width: w, height: sep)
         dividerLine.layer?.backgroundColor = NSColor.separatorColor.cgColor
@@ -242,7 +288,7 @@ final class SidebarView: NSView {
         let bottomH = max(0, h - below)
         let bottomHeadingH = min(headingH, bottomH)
         agentsHeader.frame = NSRect(x: 0, y: below, width: w, height: bottomHeadingH)
-        let agentsTitleW = ceil(agentsHeading.intrinsicContentSize.width)
+        let agentsTitleW = SidebarListRow.singleLineWidth(of: agentsHeading)
         let sortNatW = ceil(sortButton.naturalWidth)
         let gap: CGFloat = 6
         let sortMaxW = max(0, w - inset * 2 - agentsTitleW - gap)
@@ -254,7 +300,10 @@ final class SidebarView: NSView {
 
         agentsScroll.frame = NSRect(x: 0, y: below + bottomHeadingH, width: w,
                                     height: max(0, bottomH - bottomHeadingH))
-        layoutDocument(agentsDoc, rows: agentRows, width: w, placeholder: noAgents.isHidden ? nil : noAgents)
+        layoutDocument(agentsDoc, rows: agentRows, width: w,
+                       placeholder: noAgents.isHidden ? nil : noAgents,
+                       isPriority: agentsIsPriority,
+                       tierDivider: (tierDivider, tierDividerIndex))
 
         // The grip covers the 1 pt line and the 6 pt top margin of the agents heading, never
         // anything above the line.
@@ -262,13 +311,38 @@ final class SidebarView: NSView {
         window?.invalidateCursorRects(for: dividerGrip)
     }
 
-    private func layoutDocument(_ doc: SidebarListDocument, rows: [SidebarListRow], width: CGFloat,
-                                placeholder: NSTextField?) {
+    private func layoutDocument(
+        _ doc: SidebarListDocument,
+        rows: [SidebarListRow],
+        width: CGFloat,
+        placeholder: NSTextField?,
+        isPriority: Bool,
+        tierDivider: (view: NSView, index: Int?)?
+    ) {
         var y: CGFloat = 0
-        for row in rows {
+        var placedDivider = false
+        for (i, row) in rows.enumerated() {
+            if i > 0, isPriority {
+                y += Self.priorityRowSpacing
+            }
+            if let tierDivider, tierDivider.index == i {
+                y += Self.tierDividerTopMargin
+                tierDivider.view.isHidden = false
+                tierDivider.view.frame = NSRect(
+                    x: Self.horizontalInset, y: y,
+                    width: max(0, width - Self.horizontalInset * 2),
+                    height: Self.tierDividerHeight)
+                tierDivider.view.layer?.backgroundColor = (look?.tierDivider ?? NSColor.separatorColor).cgColor
+                y += Self.tierDividerHeight + Self.tierDividerBottomMargin
+                placedDivider = true
+            }
             let rh = row.fittingHeight(forWidth: width)
             row.frame = NSRect(x: 0, y: y, width: width, height: rh)
             y += rh
+        }
+        if let tierDivider, !placedDivider {
+            tierDivider.view.isHidden = true
+            tierDivider.view.frame = .zero
         }
         if let placeholder {
             let ph = look?.lineHeight ?? 16
@@ -372,8 +446,11 @@ final class SidebarView: NSView {
     }
 }
 
-/// One row of the spaces list or the agents list. Compact (0 pt vertical padding, 6 pt side
-/// padding, square corners) using the sidebar's colours and font (`SidebarLook`).
+/// One row of the spaces list or the agents list. Space rows, heading rows and single-line
+/// grouped agent rows are compact (0 pt vertical padding, 6 pt side padding, square corners);
+/// multi-line grouped agent rows add 2 pt top/bottom padding; priority agent rows add 4 pt
+/// top/bottom padding and use the Option B layout (2-line task title + dim metadata, or 1-line
+/// compact location + right-aligned dim program). Styled from `SidebarLook`.
 final class SidebarListRow: NSView {
     /// What a row shows: a space, an agent pane, or a space heading in the grouped agents list.
     enum Item: Equatable {
@@ -385,9 +462,9 @@ final class SidebarListRow: NSView {
     struct Data: Equatable {
         var item: Item
         var number: String
-        /// Primary text: space name, agent heading, or heading row title.
+        /// Primary text: space name, agent heading (location), or heading row title.
         var title: String
-        /// Optional wrapped agent/tab title line below line 1 (`KukkaAgentPaneRow.title`).
+        /// Optional task/tab title (`KukkaAgentPaneRow.title`).
         var agentTitle: String? = nil
         var state: KukkaProgramState
         /// The accessible label ("Space 2, logs, Working" or "<name>, <state>, <place>").
@@ -397,14 +474,41 @@ final class SidebarListRow: NSView {
         var isCurrent: Bool
         /// The selection of navigation mode: a 2 pt square frame.
         var isSelected: Bool
-        /// Bold line 1 for an agent row that needs the user (Blocked, Error, Done).
+        /// Bold primary text for an agent row that needs the user (Blocked, Error, Done).
         var attention: Bool = false
-        /// Agent program suffix (`<name>` or `<name> · <label>`), appended on line 1 in dim text.
+        /// Agent program suffix (`<name>` or `<name> · <label>`).
         var subtitle = ""
+        /// True while the agents list shows in `priority` order (Option B layout).
+        var isPriority: Bool = false
 
         var isHeading: Bool {
             if case .heading = item { true } else { false }
         }
+    }
+
+    /// Rendered layout inspection snapshot for debug automation.
+    struct DebugLayoutInfo {
+        let mode: String
+        let primaryText: String
+        let primaryMaxLines: Int
+        let primaryWraps: Bool
+        let primaryBold: Bool
+        let primaryFontSize: CGFloat
+        let primaryColor: NSColor?
+        let primaryFrame: NSRect
+        let programVisible: Bool
+        let programText: String
+        let programFontSize: CGFloat
+        let programColor: NSColor?
+        let programFrame: NSRect
+        let secondaryVisible: Bool
+        let secondaryText: String
+        let secondaryMaxLines: Int
+        let secondaryWraps: Bool
+        let secondaryFontSize: CGFloat
+        let secondaryColor: NSColor?
+        let secondaryFrame: NSRect
+        let symbolFrame: NSRect
     }
 
     weak var list: SidebarView?
@@ -418,30 +522,38 @@ final class SidebarListRow: NSView {
     private let symbolLabel = NSTextField(labelWithString: "")
     private let numberLabel = NSTextField(labelWithString: "")
     private let primaryLabel = NSTextField(labelWithString: "")
-    private let wrappedTitleLabel = NSTextField(labelWithString: "")
+    /// Right-aligned dim program label on a 1-line `priority` agent row; hidden otherwise.
+    private let programLabel = NSTextField(labelWithString: "")
+    /// Secondary line: wrapped task title in `grouped`, or single-line dim metadata in `priority`.
+    private let secondaryLabel = NSTextField(labelWithString: "")
 
     private static let horizontalInset: CGFloat = 6
+    private static let groupedMultilinePadding: CGFloat = 2
+    private static let priorityVerticalPadding: CGFloat = 4
+    private static let priorityMetaTopSpacing: CGFloat = 2
+    private static let priorityProgramGap: CGFloat = 8
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        for label in [symbolLabel, numberLabel, primaryLabel] {
-            label.usesSingleLineMode = true
-            label.lineBreakMode = .byTruncatingTail
-            label.maximumNumberOfLines = 1
+        for label in [symbolLabel, numberLabel, primaryLabel, programLabel, secondaryLabel] {
+            Self.configureLabel(label, multiline: false)
             label.setAccessibilityElement(false)
             addSubview(label)
         }
         symbolLabel.lineBreakMode = .byClipping
         numberLabel.lineBreakMode = .byClipping
+        programLabel.alignment = .right
+        programLabel.isHidden = true
+        secondaryLabel.isHidden = true
+    }
 
-        wrappedTitleLabel.usesSingleLineMode = false
-        wrappedTitleLabel.maximumNumberOfLines = 2
-        wrappedTitleLabel.lineBreakMode = .byWordWrapping
-        wrappedTitleLabel.cell?.wraps = true
-        wrappedTitleLabel.cell?.truncatesLastVisibleLine = true
-        wrappedTitleLabel.setAccessibilityElement(false)
-        wrappedTitleLabel.isHidden = true
-        addSubview(wrappedTitleLabel)
+    private static func configureLabel(_ label: NSTextField, multiline: Bool) {
+        label.usesSingleLineMode = !multiline
+        label.maximumNumberOfLines = multiline ? 2 : 1
+        label.lineBreakMode = multiline ? .byWordWrapping : .byTruncatingTail
+        label.cell?.wraps = multiline
+        label.cell?.isScrollable = false
+        label.cell?.truncatesLastVisibleLine = multiline
     }
 
     @available(*, unavailable)
@@ -453,7 +565,6 @@ final class SidebarListRow: NSView {
         self.look = look
         symbolLabel.font = look.font
         numberLabel.font = look.font
-        wrappedTitleLabel.font = look.font
         if let data {
             applyContent(data, old: nil)
         }
@@ -467,7 +578,8 @@ final class SidebarListRow: NSView {
         let old = self.data
         self.data = data
         applyContent(data, old: old)
-        if old?.item != data.item || old?.agentTitle != data.agentTitle || old?.title != data.title
+        if old?.item != data.item || old?.isPriority != data.isPriority
+            || old?.agentTitle != data.agentTitle || old?.title != data.title
             || old?.subtitle != data.subtitle || old?.attention != data.attention {
             needsLayout = true
         }
@@ -481,33 +593,48 @@ final class SidebarListRow: NSView {
         let dim = data.isCurrent ? (look?.selectedForeground ?? .secondaryLabelColor) : (look?.dim ?? .secondaryLabelColor)
         let font = look?.font ?? .monospacedSystemFont(ofSize: 13, weight: .regular)
         let boldFont = look?.boldFont ?? .monospacedSystemFont(ofSize: 13, weight: .bold)
+        let secFont = look?.secondaryFont
+            ?? .monospacedSystemFont(ofSize: max(1, 13 * SidebarLook.secondaryFontScale), weight: .regular)
 
         if old?.toolTip != data.toolTip { toolTip = data.toolTip }
+
+        let hadTitle = old?.agentTitle?.isEmpty == false
+        let hasTitle = data.agentTitle?.isEmpty == false
+        let modeChanged = old == nil || old?.item != data.item
+            || old?.isPriority != data.isPriority || hadTitle != hasTitle
 
         switch data.item {
         case .space:
             symbolLabel.isHidden = false
             numberLabel.isHidden = false
-            wrappedTitleLabel.isHidden = true
+            programLabel.isHidden = true
+            if !programLabel.stringValue.isEmpty { programLabel.stringValue = "" }
+            secondaryLabel.isHidden = true
+            if !secondaryLabel.stringValue.isEmpty { secondaryLabel.stringValue = "" }
             if old == nil || old?.state != data.state {
                 symbolLabel.stringValue = Core.symbol(of: data.state) ?? ""
                 symbolLabel.textColor = look?.color(for: data.state) ?? fg
             }
             if old == nil || old?.number != data.number { numberLabel.stringValue = data.number }
             numberLabel.textColor = dim
+            if modeChanged { Self.configureLabel(primaryLabel, multiline: false) }
             primaryLabel.font = font
             primaryLabel.textColor = fg
-            if old == nil || old?.title != data.title || old?.item != data.item {
+            if modeChanged || old?.title != data.title {
                 primaryLabel.stringValue = data.title
             }
 
         case .heading:
             symbolLabel.isHidden = true
             numberLabel.isHidden = true
-            wrappedTitleLabel.isHidden = true
+            programLabel.isHidden = true
+            if !programLabel.stringValue.isEmpty { programLabel.stringValue = "" }
+            secondaryLabel.isHidden = true
+            if !secondaryLabel.stringValue.isEmpty { secondaryLabel.stringValue = "" }
+            if modeChanged { Self.configureLabel(primaryLabel, multiline: false) }
             primaryLabel.font = font
             primaryLabel.textColor = dim
-            if old == nil || old?.title != data.title || old?.item != data.item {
+            if modeChanged || old?.title != data.title {
                 primaryLabel.stringValue = data.title
             }
 
@@ -518,28 +645,86 @@ final class SidebarListRow: NSView {
                 symbolLabel.stringValue = Core.symbol(of: data.state) ?? ""
                 symbolLabel.textColor = look?.color(for: data.state) ?? fg
             }
-            let suffix = " \u{b7} \(data.subtitle)"
-            let attr = NSMutableAttributedString(
-                string: data.title,
-                attributes: [.font: data.attention ? boldFont : font, .foregroundColor: fg])
-            attr.append(NSAttributedString(
-                string: suffix,
-                attributes: [.font: font, .foregroundColor: fg.withAlphaComponent(SidebarLook.suffixAlpha)]))
-            let para = NSMutableParagraphStyle()
-            para.lineBreakMode = .byTruncatingTail
-            attr.addAttribute(.paragraphStyle, value: para, range: NSRange(location: 0, length: attr.length))
-            primaryLabel.attributedStringValue = attr
 
-            if let agentTitle = data.agentTitle, !agentTitle.isEmpty {
-                wrappedTitleLabel.isHidden = false
-                if old == nil || old?.agentTitle != data.agentTitle {
-                    wrappedTitleLabel.stringValue = agentTitle
+            if data.isPriority {
+                if let agentTitle = data.agentTitle, !agentTitle.isEmpty {
+                    // Priority 2-line row: wrapped task title on top, dim `<heading> · <subtitle>` below.
+                    if modeChanged {
+                        Self.configureLabel(primaryLabel, multiline: true)
+                        Self.configureLabel(secondaryLabel, multiline: false)
+                    }
+                    primaryLabel.font = data.attention ? boldFont : font
+                    primaryLabel.textColor = fg
+                    if modeChanged || old?.agentTitle != data.agentTitle {
+                        primaryLabel.stringValue = agentTitle
+                    }
+
+                    programLabel.isHidden = true
+                    if !programLabel.stringValue.isEmpty { programLabel.stringValue = "" }
+
+                    let meta = data.subtitle.isEmpty ? data.title : "\(data.title) \u{b7} \(data.subtitle)"
+                    secondaryLabel.isHidden = false
+                    secondaryLabel.font = secFont
+                    secondaryLabel.textColor = dim
+                    if modeChanged || old?.title != data.title || old?.subtitle != data.subtitle {
+                        secondaryLabel.stringValue = meta
+                    }
+                } else {
+                    // Priority 1-line compact row: `<heading>` on the left, `<subtitle>` right-aligned dim.
+                    if modeChanged {
+                        Self.configureLabel(primaryLabel, multiline: false)
+                    }
+                    primaryLabel.font = data.attention ? boldFont : font
+                    primaryLabel.textColor = fg
+                    if modeChanged || old?.title != data.title {
+                        primaryLabel.stringValue = data.title
+                    }
+
+                    programLabel.isHidden = false
+                    programLabel.font = secFont
+                    programLabel.textColor = dim
+                    if modeChanged || old?.subtitle != data.subtitle {
+                        programLabel.stringValue = data.subtitle
+                    }
+
+                    secondaryLabel.isHidden = true
+                    if !secondaryLabel.stringValue.isEmpty { secondaryLabel.stringValue = "" }
                 }
-                wrappedTitleLabel.font = font
-                wrappedTitleLabel.textColor = fg
             } else {
-                wrappedTitleLabel.isHidden = true
-                if !wrappedTitleLabel.stringValue.isEmpty { wrappedTitleLabel.stringValue = "" }
+                // Grouped row: `<heading> · <subtitle>` on line 1, optional wrapped `agentTitle` below.
+                if modeChanged {
+                    Self.configureLabel(primaryLabel, multiline: false)
+                }
+                let attr = NSMutableAttributedString(
+                    string: data.title,
+                    attributes: [.font: data.attention ? boldFont : font, .foregroundColor: fg])
+                if !data.subtitle.isEmpty {
+                    attr.append(NSAttributedString(
+                        string: " \u{b7} \(data.subtitle)",
+                        attributes: [.font: font, .foregroundColor: fg.withAlphaComponent(SidebarLook.suffixAlpha)]))
+                }
+                let para = NSMutableParagraphStyle()
+                para.lineBreakMode = .byTruncatingTail
+                attr.addAttribute(.paragraphStyle, value: para, range: NSRange(location: 0, length: attr.length))
+                primaryLabel.attributedStringValue = attr
+
+                programLabel.isHidden = true
+                if !programLabel.stringValue.isEmpty { programLabel.stringValue = "" }
+
+                if let agentTitle = data.agentTitle, !agentTitle.isEmpty {
+                    if modeChanged {
+                        Self.configureLabel(secondaryLabel, multiline: true)
+                    }
+                    secondaryLabel.isHidden = false
+                    secondaryLabel.font = font
+                    secondaryLabel.textColor = fg
+                    if modeChanged || old?.agentTitle != data.agentTitle {
+                        secondaryLabel.stringValue = agentTitle
+                    }
+                } else {
+                    secondaryLabel.isHidden = true
+                    if !secondaryLabel.stringValue.isEmpty { secondaryLabel.stringValue = "" }
+                }
             }
         }
     }
@@ -556,14 +741,37 @@ final class SidebarListRow: NSView {
         look?.lineHeight ?? 16
     }
 
-    /// Exact height of this row at `width` points (1 line for spaces and headings, 1 to 3 lines
-    /// for agents depending on whether `agentTitle` wraps to 1 or 2 lines).
+    private var secondaryLineHeight: CGFloat {
+        look?.secondaryLineHeight ?? 14
+    }
+
+    private static func wrappedHeight(of label: NSTextField, width: CGFloat, lineHeight: CGFloat) -> CGFloat {
+        let measured = ceil(label.sizeThatFits(NSSize(width: width, height: .greatestFiniteMagnitude)).height)
+        return max(lineHeight, min(measured, lineHeight * 2))
+    }
+
+    /// Width needed for a single-line `NSTextField` label to draw without tail truncation
+    /// (`NSTextFieldCell` reserves 2 pt horizontal padding on each side when drawing).
+    static func singleLineWidth(of label: NSTextField) -> CGFloat {
+        let textW = label.attributedStringValue.size().width
+        return ceil(max(label.intrinsicContentSize.width, textW) + 4)
+    }
+
+    /// Exact height of this row at `width` points.
     func fittingHeight(forWidth width: CGFloat) -> CGFloat {
         let base = lineHeight
-        guard let data, case .agent = data.item, !wrappedTitleLabel.isHidden else { return base }
+        guard let data, case .agent = data.item else { return base }
+        if data.isPriority {
+            let pad = Self.priorityVerticalPadding * 2
+            guard !secondaryLabel.isHidden else { return pad + base }
+            let textW = max(1, width - Self.horizontalInset * 2 - symbolColumnWidth)
+            let primaryH = Self.wrappedHeight(of: primaryLabel, width: textW, lineHeight: base)
+            return pad + primaryH + Self.priorityMetaTopSpacing + secondaryLineHeight
+        }
+        guard !secondaryLabel.isHidden else { return base }
         let textW = max(1, width - Self.horizontalInset * 2 - symbolColumnWidth)
-        let measured = ceil(wrappedTitleLabel.sizeThatFits(NSSize(width: textW, height: .greatestFiniteMagnitude)).height)
-        return base + max(base, min(measured, base * 2))
+        let titleH = Self.wrappedHeight(of: secondaryLabel, width: textW, lineHeight: base)
+        return Self.groupedMultilinePadding * 2 + base + titleH
     }
 
     override func layout() {
@@ -586,14 +794,102 @@ final class SidebarListRow: NSView {
             primaryLabel.frame = NSRect(x: inset, y: 0, width: max(0, w - inset * 2), height: lineH)
 
         case .agent:
-            symbolLabel.frame = NSRect(x: inset, y: 0, width: symW, height: lineH)
             let x = inset + symW
             let textW = max(0, w - x - inset)
-            primaryLabel.frame = NSRect(x: x, y: 0, width: textW, height: lineH)
-            if !wrappedTitleLabel.isHidden {
-                wrappedTitleLabel.frame = NSRect(x: x, y: lineH, width: textW, height: max(0, bounds.height - lineH))
+            if data.isPriority {
+                let pad = Self.priorityVerticalPadding
+                symbolLabel.frame = NSRect(x: inset, y: pad, width: symW, height: lineH)
+                if !secondaryLabel.isHidden {
+                    // Priority 2-line row.
+                    let primaryH = Self.wrappedHeight(of: primaryLabel, width: max(1, textW), lineHeight: lineH)
+                    primaryLabel.frame = NSRect(x: x, y: pad, width: textW, height: primaryH)
+                    let metaY = pad + primaryH + Self.priorityMetaTopSpacing
+                    secondaryLabel.frame = NSRect(
+                        x: x, y: metaY, width: textW,
+                        height: max(0, bounds.height - metaY - pad))
+                } else {
+                    // Priority 1-line compact row.
+                    let leadingNat = Self.singleLineWidth(of: primaryLabel)
+                    let trailingNat = programLabel.stringValue.isEmpty
+                        ? 0 : Self.singleLineWidth(of: programLabel)
+                    let widths = sidebarCompactRowWidths(
+                        available: Double(textW),
+                        leadingNatural: Double(leadingNat),
+                        trailingNatural: Double(trailingNat),
+                        gap: Double(Self.priorityProgramGap))
+                    let leadingW = CGFloat(widths.leading)
+                    let trailingW = CGFloat(widths.trailing)
+                    primaryLabel.frame = NSRect(x: x, y: pad, width: leadingW, height: lineH)
+                    let secH = secondaryLineHeight
+                    let primaryFont = primaryLabel.font ?? look?.font
+                    let secFont = programLabel.font ?? look?.secondaryFont
+                    let baselineShift: CGFloat = if let primaryFont, let secFont {
+                        min(max(0, (primaryFont.ascender - secFont.ascender).rounded()), max(0, lineH - secH))
+                    } else {
+                        max(0, ((lineH - secH) / 2).rounded())
+                    }
+                    programLabel.frame = NSRect(
+                        x: x + textW - trailingW, y: pad + baselineShift,
+                        width: trailingW, height: secH)
+                }
+            } else if !secondaryLabel.isHidden {
+                // Grouped multi-line row.
+                let pad = Self.groupedMultilinePadding
+                symbolLabel.frame = NSRect(x: inset, y: pad, width: symW, height: lineH)
+                primaryLabel.frame = NSRect(x: x, y: pad, width: textW, height: lineH)
+                secondaryLabel.frame = NSRect(
+                    x: x, y: pad + lineH, width: textW,
+                    height: max(0, bounds.height - pad * 2 - lineH))
+            } else {
+                // Grouped single-line compact row.
+                symbolLabel.frame = NSRect(x: inset, y: 0, width: symW, height: lineH)
+                primaryLabel.frame = NSRect(x: x, y: 0, width: textW, height: lineH)
             }
         }
+    }
+
+    /// Snapshot of the actual rendered AppKit subviews (for debug automation).
+    func debugLayoutInfo() -> DebugLayoutInfo {
+        let mode: String
+        switch data?.item {
+        case .space: mode = "space"
+        case .heading: mode = "heading"
+        case .agent:
+            if data?.isPriority == true {
+                mode = secondaryLabel.isHidden ? "priority-1" : "priority-2"
+            } else {
+                mode = secondaryLabel.isHidden ? "grouped-1" : "grouped-2"
+            }
+        case nil: mode = "empty"
+        }
+        let attr = primaryLabel.attributedStringValue
+        let primaryFont = (attr.length > 0 ? attr.attribute(.font, at: 0, effectiveRange: nil) as? NSFont : nil)
+            ?? primaryLabel.font
+        let primaryBold = primaryFont.map { NSFontManager.shared.traits(of: $0).contains(.boldFontMask) } ?? false
+        let primaryColor = (attr.length > 0 ? attr.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor : nil)
+            ?? primaryLabel.textColor
+        return DebugLayoutInfo(
+            mode: mode,
+            primaryText: primaryLabel.stringValue,
+            primaryMaxLines: primaryLabel.maximumNumberOfLines,
+            primaryWraps: primaryLabel.cell?.wraps ?? false,
+            primaryBold: primaryBold,
+            primaryFontSize: primaryFont?.pointSize ?? 0,
+            primaryColor: primaryColor,
+            primaryFrame: primaryLabel.frame,
+            programVisible: !programLabel.isHidden,
+            programText: programLabel.stringValue,
+            programFontSize: programLabel.font?.pointSize ?? 0,
+            programColor: programLabel.textColor,
+            programFrame: programLabel.frame,
+            secondaryVisible: !secondaryLabel.isHidden,
+            secondaryText: secondaryLabel.stringValue,
+            secondaryMaxLines: secondaryLabel.maximumNumberOfLines,
+            secondaryWraps: secondaryLabel.cell?.wraps ?? false,
+            secondaryFontSize: secondaryLabel.font?.pointSize ?? 0,
+            secondaryColor: secondaryLabel.textColor,
+            secondaryFrame: secondaryLabel.frame,
+            symbolFrame: symbolLabel.frame)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -672,7 +968,7 @@ final class SidebarSortButton: NSView {
     override var acceptsFirstResponder: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    var naturalWidth: CGFloat { ceil(textField.intrinsicContentSize.width) }
+    var naturalWidth: CGFloat { SidebarListRow.singleLineWidth(of: textField) }
 
     func applyLook(_ look: SidebarLook) {
         textField.font = look.font
@@ -789,4 +1085,14 @@ private final class MenuAction: NSObject {
 
 final class FlippedView: NSView {
     override var isFlipped: Bool { true }
+}
+
+/// Decorative view (such as the priority tier divider) that ignores mouse events and is hidden
+/// from the accessibility tree.
+private final class NonInteractiveView: NSView {
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { false }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func isAccessibilityElement() -> Bool { false }
+    override func accessibilityRole() -> NSAccessibility.Role? { nil }
 }

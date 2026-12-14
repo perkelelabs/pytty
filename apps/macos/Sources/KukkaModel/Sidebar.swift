@@ -114,3 +114,53 @@ public struct SidebarAnnouncer<Selection: Equatable> {
         return before == nil ? "Navigate the sidebar: \(label). Enter goes there, Escape goes back" : label
     }
 }
+
+/// Returns the 0-based index of the first non-attention agent row that should have a
+/// horizontal tier divider above it, or nil when no divider should show.
+///
+/// Only in `priority` order, between the last attention row (`Blocked`, `Error`, `Done`)
+/// and the first non-attention row (`Working`, `Idle`, `Unknown`). Never before row 0,
+/// never after the last row, never when all rows belong to one tier, never in `grouped`
+/// order, and never adjacent to a heading row (`nil`).
+public func sidebarTierDividerIndex(isPriority: Bool, attention: [Bool?]) -> Int? {
+    guard isPriority, attention.count >= 2 else { return nil }
+    for i in 1..<attention.count {
+        if attention[i - 1] == true, attention[i] == false {
+            return i
+        }
+    }
+    return nil
+}
+
+/// Splits `available` points between a leading label (`leadingNatural`) and a trailing label
+/// (`trailingNatural`) separated by `gap`. When `trailingNatural <= 0`, leading gets all
+/// available width. When both fit with `gap`, trailing gets its natural width and leading gets
+/// the rest. When they overflow, the shorter label keeps its natural width if it fits within
+/// its share (55% leading, 45% trailing); otherwise both yield width and ellipsize.
+public func sidebarCompactRowWidths(
+    available: Double,
+    leadingNatural: Double,
+    trailingNatural: Double,
+    gap: Double
+) -> (leading: Double, trailing: Double) {
+    let avail = max(0, available)
+    if trailingNatural <= 0 {
+        return (avail, 0)
+    }
+    let usable = max(0, avail - gap)
+    if usable <= 0 {
+        return (0, 0)
+    }
+    if leadingNatural + trailingNatural <= usable {
+        return (usable - trailingNatural, trailingNatural)
+    }
+    let leadingShare = (usable * 0.55).rounded(.down)
+    let trailingShare = usable - leadingShare
+    if leadingNatural <= leadingShare {
+        return (leadingNatural, usable - leadingNatural)
+    }
+    if trailingNatural <= trailingShare {
+        return (usable - trailingNatural, trailingNatural)
+    }
+    return (leadingShare, trailingShare)
+}

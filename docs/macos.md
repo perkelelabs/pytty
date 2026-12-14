@@ -173,13 +173,28 @@ config. The Swift side mirrors it and does platform work only:
   show their title in `dim` starting at the left edge with no symbol column and no tooltip; a
   click ends navigation mode and activates `kukka_app_space_pane` (the `Pinned` heading does
   nothing). An agent row (`KUKKA_AGENT_ROW_KIND_AGENT`) has the two-cell state symbol (`×`,
-  `!`, `✓`, `●`, `○`, `·`), a single-line first line `<heading> · <subtitle>` (bold heading
-  when `attention`, 55 % alpha non-bold suffix, tail ellipsis), and when `title` is non-NULL
-  a wrapped second block of at most two lines below it; its tooltip keeps the whole place,
-  the program name and `state_text`, and VoiceOver reads it as a button with
-  `accessible_label` ("codex, Needs you, Window 2 · 1 sh"). The row of the focused pane of
+  `!`, `✓`, `●`, `○`, `·`) aligned to the top of the first line, a tooltip with the whole
+  place, the program name and `state_text`, and VoiceOver reads it as a button with
+  `accessible_label` ("codex, Needs you, Window 2 · 1 sh"):
+  - In the **grouped** order, line 1 shows `<heading> · <subtitle>` (bold heading when
+    `attention`, 55 % alpha non-bold suffix, tail ellipsis); when `title` is non-NULL, it
+    wraps to at most two lines below with 2 pt top and bottom padding (single-line rows stay
+    compact with 0 pt vertical padding).
+  - In the **priority** order, agent rows get 4 pt top and bottom padding and 2 pt vertical
+    spacing between rows, and a 1 pt horizontal tier divider (foreground colour at 14 %
+    alpha, laid out in `agentsDoc` outside row highlights and navigation frames without
+    changing row indices) separates attention rows (`Blocked`, `Error`, `Done`) from other
+    rows (`Working`, `Idle`, `Unknown`). When `title` is non-NULL, the wrapped task title
+    (up to two lines with end ellipsis, bold when `attention`) sits on top with
+    `<heading> · <subtitle>` below as a single ellipsized line in `dim` at 0.92× font size
+    with 2 pt top spacing. When `title` is NULL, the row collapses to one line with
+    `<heading>` on the left (bold when `attention`) and `<subtitle>` right-aligned in `dim`
+    at 0.92× font size with an 8 pt gap (both yield width and ellipsize in narrow sidebars
+    down to `SidebarWidth.minimum`).
+  The row of the focused pane of
   the window (`kukka_app_focused_pane`) uses the same `selected` background and
-  `selected_foreground` text colour as the space on screen. A click (or VoiceOver's press)
+  `selected_foreground` text colour (including dimmed metadata and right-aligned program
+  labels) as the space on screen. A click (or VoiceOver's press)
   ends navigation mode, then calls `kukka_app_activate_pane`: the space and the tab of the
   pane show, the pane gets the focus, and the core sends `ACTIVATE_WINDOW` for another
   window or the hidden hotkey panel. The rows are read only while the sidebar shows, and

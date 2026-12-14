@@ -153,6 +153,7 @@ STEPS
     && grep 'HotkeyPanel' "$tmp/ag-hotkey-shown.txt" | grep -q 'visible true' \
     || fail "agents: the click did not show the hotkey panel: $(cat "$tmp/ag-hotkey-hidden.txt" "$tmp/ag-hotkey-shown.txt")"
   ! grep -q '^heading |' "$tmp/ag-priority.txt" || fail "agents: Priority should have no heading rows: $(cat "$tmp/ag-priority.txt")"
+  grep -qx 'tier-divider' "$tmp/ag-priority.txt" || fail "agents: Priority missing tier-divider between attention and non-attention rows: $(cat "$tmp/ag-priority.txt")"
   grep '^agent |' "$tmp/ag-priority.txt" | head -1 | grep -q '^agent | beta 1 | codex | Needs you | .* | sym:× | bold | title:codex-b$' \
     || fail "agents: Priority did not put codex first: $(cat "$tmp/ag-priority.txt")"
   ! grep -q 'Window' "$tmp/ag-window.txt" || fail "agents: This window named the windows: $(cat "$tmp/ag-window.txt")"
@@ -540,4 +541,261 @@ STEPS
   grep -q 'Idle | current | .* | sym:○' "$tmp/sr-rep-seen.txt" && ! grep -q 'sym:✓' "$tmp/sr-rep-seen.txt" \
     || fail "report: viewing done pane did not turn ✓ to ○: $(cat "$tmp/sr-rep-seen.txt")"
   echo "checks: seen rule and kukka report ok"
+}
+
+# Option B priority layout, 2-tier divider, grouped padding, dark/light selection contrast,
+# narrow sidebar width, and runtime sort switching (issue 63).
+check agents agents-priority-layout
+check_agents_priority_layout() {
+  rm -rf "$KUKKA_STATE_DIR" "$tmp"/ap-*
+  agents_files
+  ln -s /bin/sleep "$tmp/ag/agy"
+  printf '[theme]\nappearance = "dark"\ndark = "kukka-dark"\nlight = "solarized-light"\n[font]\nsize = 14\n[sidebar]\nagents_sort = "priority"\n' > "$KUKKA_CONFIG"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+type:cd $tmp/ag/alpha; clear; echo ag-\$((6*7))
+enter
+until:text:ag-42
+type:printf '\033]0;Fix long task title for priority wrapping check\007\033]7501;state=blocked:app=codex\033\\\\'; sleep 600
+enter
+core:new_space
+wait:0.4
+until:prompt
+type:cd $tmp/ag/beta; clear; echo ag-\$((6*7))
+enter
+until:text:ag-42
+type:printf '\033]0;Claude Code\007\033]7501;state=error:app=claude\033\\\\'; sleep 600
+enter
+core:new_space
+wait:0.4
+until:prompt
+type:cd $tmp/ag/gamma; clear; echo ag-\$((6*7))
+enter
+until:text:ag-42
+type:printf '\033]0;Refactor worker pool\007\033]21337;status=Waiting\a\033]7501;state=working:app=pi\033\\\\'; sleep 600
+enter
+core:new_tab
+wait:0.4
+until:prompt
+type:cd $tmp/ag/gamma; clear; echo ag-\$((6*7))
+enter
+until:text:ag-42
+type:printf '\033]0;agy\007\033]7501;state=idle:app=agy\033\\\\'; sleep 600
+enter
+until:agents:4
+wait:0.3
+agentclick:2
+wait:0.3
+sidebar:$tmp/ap-dark-r2.txt
+sidebarinfo:$tmp/ap-dark-r2-info.txt
+agentclick:3
+wait:0.3
+sidebarinfo:$tmp/ap-dark-r3-info.txt
+setconfig:theme.appearance="light"
+wait:0.5
+sidebarinfo:$tmp/ap-light-r3-info.txt
+agentclick:2
+wait:0.3
+sidebarinfo:$tmp/ap-light-r2-info.txt
+sidebarwidth:140
+wait:0.3
+sidebarinfo:$tmp/ap-narrow-info.txt
+sidebarwidth:220
+wait:0.3
+sidebarsort
+wait:0.3
+sidebar:$tmp/ap-grouped.txt
+sidebarinfo:$tmp/ap-grouped-info.txt
+sidebarsort
+wait:0.3
+sidebar:$tmp/ap-priority-back.txt
+sidebarinfo:$tmp/ap-priority-back-info.txt
+core:new_window
+until:windows:2
+until:prompt
+core:toggle_sidebar
+setconfig:sidebar.agents_scope="window"
+wait:0.3
+type:printf '\033]0;solo task\007\033]7501;state=working:app=pi\033\\\\'; sleep 600
+enter
+until:agents:1
+wait:0.3
+sidebar:$tmp/ap-onetier.txt
+sidebarinfo:$tmp/ap-onetier-info.txt
+quit
+STEPS
+  python3 - "$tmp" <<'PY' || fail "agents-priority-layout checks failed"
+import re, sys
+
+tmp = sys.argv[1]
+
+def read(name):
+    with open(f"{tmp}/{name}") as f:
+        return f.read()
+
+def parse_info(text):
+    info = {"rows": {}}
+    for line in text.splitlines():
+        if line.startswith("width "):
+            m = re.match(r"width (\d+) min (\d+) lineH (\d+) secLineH (\d+)", line)
+            info["width"] = int(m.group(1))
+            info["min"] = int(m.group(2))
+            info["lineH"] = int(m.group(3))
+            info["secLineH"] = int(m.group(4))
+        elif line.startswith("colors "):
+            m = re.match(r"colors fg (#[0-9a-f]+) dim (#[0-9a-f]+) selFg (#[0-9a-f]+) tier (#[0-9a-f]+)@([0-9.]+)", line)
+            info["fg"] = m.group(1)
+            info["dim"] = m.group(2)
+            info["selFg"] = m.group(3)
+            info["tierColor"] = m.group(4)
+            info["tierAlpha"] = float(m.group(5))
+        elif line.startswith("tierDivider "):
+            if line == "tierDivider none":
+                info["tierDivider"] = None
+            else:
+                m = re.match(r"tierDivider before (\d+) rect (-?\d+),(-?\d+),(-?\d+),(-?\d+)", line)
+                info["tierDivider"] = (int(m.group(1)), tuple(int(m.group(i)) for i in range(2, 6)))
+        elif line.startswith("agentRow "):
+            m = re.match(
+                r"agentRow (\d+) mode (\S+) rect (-?\d+),(-?\d+),(-?\d+),(-?\d+) current (true|false) selected (true|false)"
+                r" \| primary (.*?) \| pLines (\d+) pWraps (true|false) pBold (true|false) pPt ([0-9.]+) pFg (\S+) pRect (-?\d+),(-?\d+),(-?\d+),(-?\d+)"
+                r" \| program (.*?) \| prPt ([0-9.]+) prFg (\S+) prRect (-?\d+),(-?\d+),(-?\d+),(-?\d+)"
+                r" \| secondary (.*?) \| sLines (\d+) sWraps (true|false) sPt ([0-9.]+) sFg (\S+) sRect (-?\d+),(-?\d+),(-?\d+),(-?\d+)"
+                r" \| symRect (-?\d+),(-?\d+),(-?\d+),(-?\d+)$",
+                line,
+            )
+            assert m, f"unparsed agentRow: {line}"
+            idx = int(m.group(1))
+            info["rows"][idx] = {
+                "mode": m.group(2),
+                "rect": tuple(int(m.group(i)) for i in range(3, 7)),
+                "current": m.group(7) == "true",
+                "selected": m.group(8) == "true",
+                "primary": m.group(9),
+                "pLines": int(m.group(10)),
+                "pWraps": m.group(11) == "true",
+                "pBold": m.group(12) == "true",
+                "pPt": float(m.group(13)),
+                "pFg": m.group(14),
+                "pRect": tuple(int(m.group(i)) for i in range(15, 19)),
+                "program": m.group(19),
+                "prPt": float(m.group(20)),
+                "prFg": m.group(21),
+                "prRect": tuple(int(m.group(i)) for i in range(22, 26)),
+                "secondary": m.group(26),
+                "sLines": int(m.group(27)),
+                "sWraps": m.group(28) == "true",
+                "sPt": float(m.group(29)),
+                "sFg": m.group(30),
+                "sRect": tuple(int(m.group(i)) for i in range(31, 35)),
+                "symRect": tuple(int(m.group(i)) for i in range(35, 39)),
+            }
+    return info
+
+# 1. Dark theme, row 2 selected (1-line attention row above divider).
+dark_r2_txt = read("ap-dark-r2.txt")
+assert "\ntier-divider\n" in dark_r2_txt, f"missing tier-divider:\n{dark_r2_txt}"
+dark_r2 = parse_info(read("ap-dark-r2-info.txt"))
+r1, r2, r3, r4 = (dark_r2["rows"][i] for i in (1, 2, 3, 4))
+
+# Row 1: priority-2 (Blocked, bold wrapped title on top, dim metadata below).
+assert r1["mode"] == "priority-2", r1
+assert r1["primary"] == "Fix long task title for priority wrapping check", r1
+assert r1["pLines"] == 2 and r1["pWraps"] and r1["pBold"], r1
+assert r1["secondary"] == "alpha 1 · codex", r1
+assert r1["sLines"] == 1 and not r1["sWraps"], r1
+assert abs(r1["sPt"] - 14.0 * 0.92) < 0.2, r1
+assert r1["sFg"] == dark_r2["dim"], (r1["sFg"], dark_r2["dim"])
+assert r1["program"] == "-", r1
+assert r1["symRect"][1] == 4 and r1["pRect"][1] == 4, r1
+assert r1["sRect"][1] - (r1["pRect"][1] + r1["pRect"][3]) == 2, r1
+
+# Row 2: priority-1 (Error, redundant "Claude Code" suppressed -> compact 1-line, selected).
+assert r2["mode"] == "priority-1" and r2["current"], r2
+assert r2["primary"] == "beta 1" and r2["pLines"] == 1 and not r2["pWraps"] and r2["pBold"], r2
+assert r2["program"] == "claude" and abs(r2["prPt"] - 14.0 * 0.92) < 0.2, r2
+assert r2["prFg"] == dark_r2["selFg"], (r2["prFg"], dark_r2["selFg"])
+assert r2["secondary"] == "-", r2
+assert r2["rect"][3] == dark_r2["lineH"] + 8, (r2["rect"], dark_r2["lineH"])
+# Spacing between row 1 and row 2 is 2 pt.
+assert r2["rect"][1] - (r1["rect"][1] + r1["rect"][3]) == 2, (r1["rect"], r2["rect"])
+
+# Tier divider strictly between row 2 and row 3 (outside both row bounds).
+td = dark_r2["tierDivider"]
+assert td is not None and td[0] == 3, td
+td_x, td_y, td_w, td_h = td[1]
+assert td_h == 1 and td_x == 6 and td_w == dark_r2["width"] - 12, (td, dark_r2["width"])
+assert td_y > r2["rect"][1] + r2["rect"][3], (td, r2["rect"])
+assert td_y + td_h < r3["rect"][1], (td, r3["rect"])
+
+# Row 3: priority-2 (Working, non-bold, dim metadata).
+assert r3["mode"] == "priority-2" and not r3["pBold"] and not r3["current"], r3
+assert r3["primary"] == "Refactor worker pool", r3
+assert r3["secondary"] == "gamma 1 · pi · Waiting", r3
+assert r3["sFg"] == dark_r2["dim"], (r3["sFg"], dark_r2["dim"])
+
+# Row 4: priority-1 (Idle, redundant "agy" suppressed -> compact 1-line, dim right program).
+assert r4["mode"] == "priority-1" and not r4["pBold"] and not r4["current"], r4
+assert r4["primary"] == "gamma 2" and r4["program"] == "agy", r4
+assert r4["prFg"] == dark_r2["dim"], (r4["prFg"], dark_r2["dim"])
+assert r4["rect"][1] - (r3["rect"][1] + r3["rect"][3]) == 2, (r3["rect"], r4["rect"])
+
+# 2. Dark theme, row 3 selected (2-line row below divider -> secondary metadata uses selFg).
+dark_r3 = parse_info(read("ap-dark-r3-info.txt"))
+assert dark_r3["rows"][3]["current"], dark_r3["rows"][3]
+assert dark_r3["rows"][3]["sFg"] == dark_r3["selFg"], (dark_r3["rows"][3]["sFg"], dark_r3["selFg"])
+assert dark_r3["rows"][2]["prFg"] == dark_r3["dim"], (dark_r3["rows"][2]["prFg"], dark_r3["dim"])
+
+# 3. Light theme (solarized-light): tier divider colour adapts, selected secondary & program use selFg.
+light_r3 = parse_info(read("ap-light-r3-info.txt"))
+assert light_r3["tierColor"] != dark_r2["tierColor"], (light_r3["tierColor"], dark_r2["tierColor"])
+assert light_r3["tierColor"] == light_r3["fg"], (light_r3["tierColor"], light_r3["fg"])
+assert light_r3["rows"][3]["current"] and light_r3["rows"][3]["sFg"] == light_r3["selFg"], light_r3["rows"][3]
+light_r2 = parse_info(read("ap-light-r2-info.txt"))
+assert light_r2["rows"][2]["current"] and light_r2["rows"][2]["prFg"] == light_r2["selFg"], light_r2["rows"][2]
+
+# 4. Narrow sidebar (SIDEBAR_WIDTH_MIN = 140): compact rows keep both labels inside bounds with 8 pt gap.
+narrow = parse_info(read("ap-narrow-info.txt"))
+assert narrow["width"] == 140, narrow["width"]
+for idx in (2, 4):
+    r = narrow["rows"][idx]
+    assert r["mode"] == "priority-1", r
+    px, _, pw, _ = r["pRect"]
+    prx, _, prw, _ = r["prRect"]
+    assert pw > 0 and prw > 0, r
+    assert px + pw + 8 <= prx, r
+    assert prx + prw <= narrow["width"] - 6, r
+
+# 5. Runtime toggle to grouped: no tier divider, heading rows back, wrapping reset, grouped-2 has 2 pt padding, grouped-1 compact.
+grouped = parse_info(read("ap-grouped-info.txt"))
+assert grouped["tierDivider"] is None, grouped["tierDivider"]
+assert "tier-divider" not in read("ap-grouped.txt")
+modes = [grouped["rows"][i]["mode"] for i in sorted(grouped["rows"])]
+assert "heading" in modes and "grouped-2" in modes and "grouped-1" in modes, modes
+for i in sorted(grouped["rows"]):
+    r = grouped["rows"][i]
+    if r["mode"] == "grouped-1":
+        assert r["pLines"] == 1 and not r["pWraps"] and r["program"] == "-" and r["secondary"] == "-", r
+        assert r["rect"][3] == grouped["lineH"], (r["rect"], grouped["lineH"])
+    elif r["mode"] == "grouped-2":
+        assert r["pLines"] == 1 and not r["pWraps"] and r["program"] == "-", r
+        assert r["sLines"] == 2 and r["sWraps"], r
+        assert r["rect"][3] >= grouped["lineH"] * 2 + 4, (r["rect"], grouped["lineH"])
+        assert r["pRect"][1] == 2 and r["symRect"][1] == 2, r
+    if i > 1:
+        prev = grouped["rows"][i - 1]
+        assert r["rect"][1] == prev["rect"][1] + prev["rect"][3], (prev["rect"], r["rect"])
+
+# 6. Runtime toggle back to priority: tier divider and Option B wrapping/program labels restored.
+back = parse_info(read("ap-priority-back-info.txt"))
+assert back["tierDivider"] is not None and back["tierDivider"][0] == 3, back["tierDivider"]
+assert back["rows"][1]["mode"] == "priority-2" and back["rows"][1]["pLines"] == 2 and back["rows"][1]["pWraps"], back["rows"][1]
+assert back["rows"][2]["mode"] == "priority-1" and back["rows"][2]["program"] == "claude", back["rows"][2]
+
+# 7. One-tier priority list: no tier divider.
+onetier = parse_info(read("ap-onetier-info.txt"))
+assert onetier["tierDivider"] is None, onetier["tierDivider"]
+assert "tier-divider" not in read("ap-onetier.txt")
+PY
+  echo "checks: priority layout, tier divider, contrast, narrow width and runtime switch ok"
 }
