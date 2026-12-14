@@ -14,6 +14,7 @@ final class ShortcutsOverlayController: NSWindowController, NSWindowDelegate {
         var columnCount = 3
         var prefixLabel: String?
         var query = ""
+        var prefixOnly = false
         var searchFocused = false
         var focusSearchTick = 0
     }
@@ -69,6 +70,7 @@ final class ShortcutsOverlayController: NSWindowController, NSWindowDelegate {
         lastWidth = Int(width)
         model.prefixLabel = core.prefixLabel
         model.query = ""
+        model.prefixOnly = false
         model.searchFocused = false
         refresh()
         model.columnCount = max(1, model.columns.count)
@@ -82,7 +84,7 @@ final class ShortcutsOverlayController: NSWindowController, NSWindowDelegate {
     }
 
     private func refresh() {
-        model.columns = core.shortcutsOverlay(width: lastWidth, query: model.query)
+        model.columns = core.shortcutsOverlay(width: lastWidth, query: model.query, prefixOnly: model.prefixOnly)
     }
 
     func windowDidResignKey(_ notification: Notification) { close() }
@@ -168,9 +170,17 @@ private struct ShortcutsOverlayView: View {
                 : avail * 0.45
 
             HStack(spacing: colSpacing) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Shortcuts Overlay").font(.headline).lineLimit(1)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Shortcuts Overlay").font(.headline).lineLimit(1)
+                        Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                    Toggle("Prefix only", isOn: $model.prefixOnly)
+                        .toggleStyle(.checkbox)
+                        .font(.callout)
+                        .disabled(model.prefixLabel == nil)
+                        .onChange(of: model.prefixOnly) { onQuery() }
                 }
                 .frame(width: titleWidth, alignment: .leading)
 

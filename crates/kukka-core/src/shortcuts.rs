@@ -427,40 +427,72 @@ pub fn build_shortcuts_overlay(
     groups
 }
 
-/// Filter `groups` for `query`: every whitespace-separated word must match (case-insensitively)
-/// in the group title, action title, action id, or any active chord or key sequence label.
-/// Empty or whitespace-only queries return `groups` unchanged; groups with no matching items
-/// are omitted.
+/// Filter `groups` for `query` and optionally restrict to prefix bindings (`prefix_only`:
+/// `Some(prefix_label)` keeps only key sequences that start with `prefix_label` and omits
+/// direct chords; `None` keeps all bindings). Every whitespace-separated word of `query` must
+/// match case-insensitively in the group title, action title, action id, or any remaining
+/// chord or key sequence label. Groups with no matching items are omitted.
 pub fn filter_shortcuts_overlay(
     groups: &[ShortcutOverlayGroup],
     query: &str,
+    prefix_only: Option<&str>,
 ) -> Vec<ShortcutOverlayGroup> {
     let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
-    if words.is_empty() {
+    if words.is_empty() && prefix_only.is_none() {
         return groups.to_vec();
     }
+    let prefix_head = prefix_only.map(|p| format!("{p}, "));
     let mut out = Vec::new();
     for group in groups {
         let group_lower = group.title.to_lowercase();
         let items: Vec<ShortcutOverlayItem> = group
             .items
             .iter()
-            .filter(|item| {
-                let title_lower = item.title.to_lowercase();
-                let id_lower = item.id.to_lowercase();
-                let chords_lower: Vec<String> =
-                    item.chords.iter().map(|c| c.to_lowercase()).collect();
-                let seqs_lower: Vec<String> =
-                    item.sequences.iter().map(|s| s.to_lowercase()).collect();
-                words.iter().all(|word| {
-                    group_lower.contains(word)
-                        || title_lower.contains(word)
-                        || id_lower.contains(word)
-                        || chords_lower.iter().any(|c| c.contains(word))
-                        || seqs_lower.iter().any(|s| s.contains(word))
+            .filter_map(|item| {
+                let (chords, sequences) = match prefix_head.as_deref() {
+                    Some(head) => {
+                        if head == ", " {
+                            return None;
+                        }
+                        let seqs: Vec<String> = item
+                            .sequences
+                            .iter()
+                            .filter(|s| s.starts_with(head))
+                            .cloned()
+                            .collect();
+                        if seqs.is_empty() {
+                            return None;
+                        }
+                        (Vec::new(), seqs)
+                    }
+                    None => (item.chords.clone(), item.sequences.clone()),
+                };
+                if !words.is_empty() {
+                    let title_lower = item.title.to_lowercase();
+                    let id_lower = item.id.to_lowercase();
+                    let chords_lower: Vec<String> =
+                        chords.iter().map(|c| c.to_lowercase()).collect();
+                    let seqs_lower: Vec<String> =
+                        sequences.iter().map(|s| s.to_lowercase()).collect();
+                    let matches = words.iter().all(|word| {
+                        group_lower.contains(word)
+                            || title_lower.contains(word)
+                            || id_lower.contains(word)
+                            || chords_lower.iter().any(|c| c.contains(word))
+                            || seqs_lower.iter().any(|s| s.contains(word))
+                    });
+                    if !matches {
+                        return None;
+                    }
+                }
+                Some(ShortcutOverlayItem {
+                    action: item.action,
+                    id: item.id.clone(),
+                    title: item.title.clone(),
+                    chords,
+                    sequences,
                 })
             })
-            .cloned()
             .collect();
         if !items.is_empty() {
             out.push(ShortcutOverlayGroup {
@@ -1080,10 +1112,10 @@ mod tests {
         let groups = build_shortcuts_overlay(&bindings, LINUX, true);
 
         // Empty or whitespace query keeps all groups.
-        assert_eq!(filter_shortcuts_overlay(&groups, "   "), groups);
+        assert_eq!(filter_shortcuts_overlay(&groups, "   ", None), groups);
 
         // Title match.
-        let zoom = filter_shortcuts_overlay(&groups, "zoom");
+        let zoom = filter_shortcuts_overlay(&groups, "zoom", None);
         assert_eq!(zoom.len(), 1);
         assert_eq!(zoom[0].title, "View");
         assert!(zoom[0].items.iter().any(|i| i.action == Action::ToggleZoom));
@@ -1095,12 +1127,12 @@ mod tests {
         );
 
         // Keybinding match (direct chord and prefix sequence).
-        let f11 = filter_shortcuts_overlay(&groups, "f11");
+        let f11 = filter_shortcuts_overlay(&groups, "f11", None);
         assert_eq!(f11.len(), 1);
         assert_eq!(f11[0].items.len(), 1);
         assert_eq!(f11[0].items[0].action, Action::ToggleFullscreen);
 
-        let prefix_items = filter_shortcuts_overlay(&groups, "ctrl+f");
+        let prefix_items = filter_shortcuts_overlay(&groups, "ctrl+f", None);
         assert!(
             prefix_items
                 .iter()
@@ -1108,12 +1140,35 @@ mod tests {
                 .any(|i| i.action == Action::ClosePaneNow)
         );
 
+        // Prefix-only mode keeps only commands bound behind the prefix and drops direct chords.
+        let prefix_only = filter_shortcuts_overlay(&groups, "", Some("Ctrl+F"));
+        assert!(!prefix_only.is_empty());
+        assert!(
+            prefix_only
+                .iter()
+                .flat_map(|g| &g.items)
+                .all(|i| i.chords.is_empty() && !i.sequences.is_empty())
+        );
+        assert!(
+            !prefix_only
+                .iter()
+                .flat_map(|g| &g.items)
+                .any(|i| i.action == Action::NewWindow),
+            "commands without a prefix sequence are omitted"
+        );
+        // Combined prefix-only + query filters within prefix bindings only.
+        let prefix_zoom = filter_shortcuts_overlay(&groups, "zoom", Some("Ctrl+F"));
+        assert_eq!(prefix_zoom.len(), 1);
+        assert_eq!(prefix_zoom[0].items.len(), 1);
+        assert_eq!(prefix_zoom[0].items[0].action, Action::ToggleZoom);
+        assert!(filter_shortcuts_overlay(&groups, "", Some("")).is_empty());
+
         // Group + multi-word match.
-        let scroll_top = filter_shortcuts_overlay(&groups, "scroll top");
+        let scroll_top = filter_shortcuts_overlay(&groups, "scroll top", None);
         assert_eq!(scroll_top.len(), 1);
         assert_eq!(scroll_top[0].items[0].action, Action::ScrollToTop);
 
         // Unmatched query returns empty.
-        assert!(filter_shortcuts_overlay(&groups, "zzzznotfound").is_empty());
+        assert!(filter_shortcuts_overlay(&groups, "zzzznotfound", None).is_empty());
     }
 }

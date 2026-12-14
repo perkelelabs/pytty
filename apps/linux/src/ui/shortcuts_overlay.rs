@@ -57,12 +57,12 @@ fn overlay_size(win_width: i32, win_height: i32) -> (i32, i32) {
     (w, h)
 }
 
-/// Returns whether focus is currently inside `entry` (which wraps an internal `GtkText`).
-fn focus_in_entry(dialog: &adw::Dialog, entry: &gtk::SearchEntry) -> bool {
+/// Returns whether focus is currently inside `widget` (or one of its internal children).
+fn focus_in_widget(dialog: &adw::Dialog, widget: &impl IsA<gtk::Widget>) -> bool {
     dialog
         .root()
         .and_then(|root| root.focus())
-        .is_some_and(|widget| widget == *entry || widget.is_ancestor(entry))
+        .is_some_and(|focused| focused == *widget.as_ref() || focused.is_ancestor(widget))
 }
 
 pub fn present(win: &KukkaWindow) {
@@ -76,7 +76,7 @@ pub fn present(win: &KukkaWindow) {
     let (width, height) = overlay_size(win.width(), win.height());
     let col_count = overlay_column_count(width.max(0) as u32);
 
-    let subtitle_text = match prefix {
+    let subtitle_text = match prefix.as_deref() {
         Some(prefix) => format!("Prefix: {prefix} \u{b7} / to search \u{b7} Esc to close"),
         None => "Prefix: Off \u{b7} / to search \u{b7} Esc to close".to_owned(),
     };
@@ -101,6 +101,19 @@ pub fn present(win: &KukkaWindow) {
         .build();
     title_box.append(&title_label);
     title_box.append(&subtitle_label);
+
+    let prefix_check = gtk::CheckButton::builder()
+        .label("Prefix only")
+        .valign(gtk::Align::Center)
+        .halign(gtk::Align::End)
+        .sensitive(prefix.is_some())
+        .tooltip_text(if prefix.is_some() {
+            "Show only commands bound behind the prefix key"
+        } else {
+            "Prefix key is off"
+        })
+        .css_classes(["kukka-shortcuts-check"])
+        .build();
 
     let search_entry = gtk::SearchEntry::builder()
         .placeholder_text("Search (/)")
@@ -129,8 +142,18 @@ pub fn present(win: &KukkaWindow) {
     if col_count >= 2 {
         // Align the search field's left edge with the left edge of the third column
         // (index 2 when there are 3 or 4 columns, index 1 when narrow with 2 columns).
+        // The Prefix only checkbox sits right-aligned inside the columns left of search so
+        // the search box stays locked to column 3.
         let search_col = 2.min(col_count - 1);
         let search_span = col_count - search_col;
+        let left_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(12)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
+        left_row.append(&title_box);
+        left_row.append(&prefix_check);
         let search_row = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(8)
@@ -139,7 +162,7 @@ pub fn present(win: &KukkaWindow) {
             .build();
         search_row.append(&search_entry);
         search_row.append(&close_button);
-        header_grid.attach(&title_box, 0, 0, search_col as i32, 1);
+        header_grid.attach(&left_row, 0, 0, search_col as i32, 1);
         header_grid.attach(&search_row, search_col as i32, 0, search_span as i32, 1);
     } else {
         let top = gtk::Box::builder()
@@ -149,8 +172,15 @@ pub fn present(win: &KukkaWindow) {
             .build();
         top.append(&title_box);
         top.append(&close_button);
+        let controls = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .hexpand(true)
+            .build();
+        controls.append(&prefix_check);
+        controls.append(&search_entry);
         header_grid.attach(&top, 0, 0, 1, 1);
-        header_grid.attach(&search_entry, 0, 1, 1, 1);
+        header_grid.attach(&controls, 0, 1, 1, 1);
     }
 
     let header = gtk::Box::builder()
@@ -224,18 +254,38 @@ pub fn present(win: &KukkaWindow) {
         }
     ));
 
-    search_entry.connect_changed(glib::clone!(
+    let refill = glib::clone!(
         #[weak]
         grid,
         #[weak]
         stack,
         #[weak]
         scrolled,
-        move |entry| {
-            let filtered = filter_shortcuts_overlay(&all_groups, &entry.text());
+        #[weak]
+        search_entry,
+        #[weak]
+        prefix_check,
+        move || {
+            let prefix_filter = prefix_check
+                .is_active()
+                .then(|| prefix.as_deref().unwrap_or(""));
+            let filtered =
+                filter_shortcuts_overlay(&all_groups, &search_entry.text(), prefix_filter);
             populate_columns(&grid, &stack, &filtered, col_count);
             scrolled.vadjustment().set_value(0.0);
         }
+    );
+
+    search_entry.connect_changed(glib::clone!(
+        #[strong]
+        refill,
+        move |_| refill()
+    ));
+
+    prefix_check.connect_toggled(glib::clone!(
+        #[strong]
+        refill,
+        move |_| refill()
     ));
 
     let keys = gtk::EventControllerKey::new();
@@ -247,6 +297,10 @@ pub fn present(win: &KukkaWindow) {
         scrolled,
         #[weak]
         search_entry,
+        #[weak]
+        prefix_check,
+        #[weak]
+        close_button,
         #[upgrade_or]
         glib::Propagation::Proceed,
         move |_, key, _, _| {
@@ -254,7 +308,10 @@ pub fn present(win: &KukkaWindow) {
                 dialog.close();
                 return glib::Propagation::Stop;
             }
-            let in_search = focus_in_entry(&dialog, &search_entry);
+            let in_search = focus_in_widget(&dialog, &search_entry);
+            let in_control = in_search
+                || focus_in_widget(&dialog, &prefix_check)
+                || focus_in_widget(&dialog, &close_button);
             if !in_search && key == gdk::Key::slash {
                 search_entry.grab_focus();
                 return glib::Propagation::Stop;
@@ -269,7 +326,7 @@ pub fn present(win: &KukkaWindow) {
                 gdk::Key::Page_Up => Some((adj.value() - page).max(adj.lower())),
                 gdk::Key::j if !in_search => Some((adj.value() + SCROLL_STEP_PX).min(max)),
                 gdk::Key::k if !in_search => Some((adj.value() - SCROLL_STEP_PX).max(adj.lower())),
-                gdk::Key::space if !in_search => Some((adj.value() + page).min(max)),
+                gdk::Key::space if !in_control => Some((adj.value() + page).min(max)),
                 gdk::Key::Home if !in_search => Some(adj.lower()),
                 gdk::Key::End if !in_search => Some(max),
                 _ => None,

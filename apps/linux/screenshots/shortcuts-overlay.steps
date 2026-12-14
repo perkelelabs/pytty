@@ -15,7 +15,15 @@ expect-dialog has-window = Window
 expect-dialog has-help = Help
 expect-dialog has-prefix = Prefix: Ctrl+F
 shot open
-# Pressing / focuses the search field and filters the overlay live.
+# Pressing / focuses the search field; Shift+Tab moves to the Prefix only checkbox and Space toggles it.
+exec xdotool key slash
+exec xdotool key ISO_Left_Tab
+exec xdotool key space
+expect-dialog prefix-only-keeps = Close Pane Without Asking
+expect-dialog prefix-only-hides != New Window
+shot prefix-only
+# Toggle Prefix only back off, focus search with /, and filter live.
+exec xdotool key space
 exec xdotool key slash
 dialog-text zoom
 expect-dialog search-match = Zoom Pane

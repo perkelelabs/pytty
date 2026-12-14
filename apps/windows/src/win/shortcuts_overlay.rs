@@ -38,8 +38,10 @@ use super::window::Window;
 pub const CLASS_NAME: PCWSTR = w!("KukkaShortcutsOverlay");
 
 const ID_SEARCH: u16 = 1;
+const ID_PREFIX_ONLY: u16 = 2;
 const WM_APP_OVERLAY_CLOSE: u32 = WM_APP + 30;
 const WM_APP_OVERLAY_SCROLL: u32 = WM_APP + 31;
+const WM_APP_OVERLAY_FOCUS_SEARCH: u32 = WM_APP + 32;
 
 const OVERLAY_FRACTION: f32 = 0.80;
 const HEADER_H_DIP: f32 = 48.0;
@@ -86,17 +88,20 @@ impl Drop for Gdi {
 pub struct ShortcutsOverlay {
     hwnd: HWND,
     search: HWND,
+    prefix_check: HWND,
     owner: Weak<Window>,
     all_groups: RefCell<Vec<ShortcutOverlayGroup>>,
     groups: RefCell<Vec<ShortcutOverlayGroup>>,
     columns: RefCell<Vec<Vec<usize>>>,
     col_count: Cell<usize>,
     prefix: RefCell<Option<String>>,
+    prefix_only: Cell<bool>,
     dark: Cell<bool>,
     dpi: Cell<u32>,
     scroll_y: Cell<i32>,
     content_height: Cell<i32>,
     search_frame: Cell<RECT>,
+    check_left: Cell<i32>,
     gdi: RefCell<Option<Gdi>>,
 }
 
@@ -153,6 +158,21 @@ impl ShortcutsOverlay {
                 Some(hinstance),
                 None,
             )?;
+            let prefix_check = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("BUTTON"),
+                w!("Prefix only"),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(BS_AUTOCHECKBOX as u32),
+                0,
+                0,
+                0,
+                0,
+                Some(hwnd),
+                Some(HMENU(usize::from(ID_PREFIX_ONLY) as _)),
+                Some(hinstance),
+                None,
+            )?;
+            let _ = SetWindowSubclass(prefix_check, Some(check_subclass), 1, hwnd.0 as usize);
             let _ = SetWindowSubclass(search, Some(search_subclass), 1, hwnd.0 as usize);
             let cue = wide("Search (/)");
             let _ = SendMessageW(
@@ -164,17 +184,20 @@ impl ShortcutsOverlay {
             let overlay = Rc::new(Self {
                 hwnd,
                 search,
+                prefix_check,
                 owner: Rc::downgrade(owner),
                 all_groups: RefCell::new(Vec::new()),
                 groups: RefCell::new(Vec::new()),
                 columns: RefCell::new(Vec::new()),
                 col_count: Cell::new(3),
                 prefix: RefCell::new(None),
+                prefix_only: Cell::new(false),
                 dark: Cell::new(false),
                 dpi: Cell::new(96),
                 scroll_y: Cell::new(0),
                 content_height: Cell::new(0),
                 search_frame: Cell::new(RECT::default()),
+                check_left: Cell::new(0),
                 gdi: RefCell::new(None),
             });
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::into_raw(overlay.clone()) as isize);
@@ -232,9 +255,18 @@ impl ShortcutsOverlay {
         self.col_count.set(col_count);
 
         *self.all_groups.borrow_mut() = groups;
+        let has_prefix = prefix.is_some();
         *self.prefix.borrow_mut() = prefix;
-        // SAFETY: clearing our own search control before showing.
-        let _ = unsafe { SetWindowTextW(self.search, w!("")) };
+        self.prefix_only.set(false);
+        // SAFETY: resetting our own search and checkbox controls before showing.
+        unsafe {
+            let _ = SetWindowTextW(self.search, w!(""));
+            let _ = SendMessageW(self.prefix_check, BM_SETCHECK, Some(WPARAM(0)), None);
+            let _ = windows::Win32::UI::Input::KeyboardAndMouse::EnableWindow(
+                self.prefix_check,
+                has_prefix,
+            );
+        }
         self.apply_filter("");
 
         // SAFETY: positioning and showing our own popup window.
@@ -269,7 +301,12 @@ impl ShortcutsOverlay {
     }
 
     fn apply_filter(&self, query: &str) {
-        let filtered = filter_shortcuts_overlay(&self.all_groups.borrow(), query);
+        let prefix_owned = self
+            .prefix_only
+            .get()
+            .then(|| self.prefix.borrow().clone().unwrap_or_default());
+        let filtered =
+            filter_shortcuts_overlay(&self.all_groups.borrow(), query, prefix_owned.as_deref());
         let columns = layout_overlay_columns(&filtered, self.col_count.get());
         *self.groups.borrow_mut() = filtered;
         *self.columns.borrow_mut() = columns;
@@ -317,8 +354,21 @@ impl ShortcutsOverlay {
         let icon_area = self.px(26.0);
         let edit_h = self.px(18.0);
         let edit_top = frame.top + (box_h - edit_h) / 2;
-        // SAFETY: positioning our own child EDIT control inside the search frame.
+        let check_w = self.px(92.0);
+        let check_h = self.px(22.0);
+        let check_left = (frame.left - col_gap - check_w).max(pad_x);
+        let check_top = (header_h - check_h) / 2;
+        self.check_left.set(check_left);
+        // SAFETY: positioning our own child controls in the header.
         unsafe {
+            let _ = MoveWindow(
+                self.prefix_check,
+                check_left,
+                check_top,
+                check_w,
+                check_h,
+                true,
+            );
             let _ = MoveWindow(
                 self.search,
                 frame.left + icon_area,
@@ -392,6 +442,12 @@ impl ShortcutsOverlay {
             let body = font(12.0, FW_NORMAL.0 as i32, "Segoe UI");
             let _ = SendMessageW(
                 self.search,
+                WM_SETFONT,
+                Some(WPARAM(body.0 as usize)),
+                Some(LPARAM(1)),
+            );
+            let _ = SendMessageW(
+                self.prefix_check,
                 WM_SETFONT,
                 Some(WPARAM(body.0 as usize)),
                 Some(LPARAM(1)),
@@ -519,7 +575,7 @@ impl ShortcutsOverlay {
         let header_h = self.px(HEADER_H_DIP);
         let pad_x = self.px(PAD_X_DIP);
         let sf = self.search_frame.get();
-        let title_right = (sf.left - self.px(12.0)).max(pad_x + 40);
+        let title_right = (self.check_left.get() - self.px(12.0)).max(pad_x + 40);
 
         // Header: title, subtitle, rounded search frame with magnifying glass icon, and divider.
         unsafe {
@@ -814,6 +870,22 @@ impl ShortcutsOverlay {
                 }
                 Some(LRESULT(gdi.search_bg.0 as isize))
             }
+            WM_CTLCOLORSTATIC => {
+                let hdc = HDC(wp.0 as _);
+                let gdi_ref = self.gdi.borrow();
+                let gdi = gdi_ref.as_ref()?;
+                let (fg, bg) = if self.dark.get() {
+                    (rgb(236, 236, 240), rgb(32, 32, 36))
+                } else {
+                    (rgb(28, 28, 32), rgb(249, 249, 251))
+                };
+                // SAFETY: styling our own child checkbox control's DC.
+                unsafe {
+                    SetTextColor(hdc, fg);
+                    SetBkColor(hdc, bg);
+                }
+                Some(LRESULT(gdi.bg.0 as isize))
+            }
             WM_COMMAND => {
                 let (id, code) = (loword(wp.0), u32::from(hiword(wp.0)));
                 if id == ID_SEARCH && code == EN_CHANGE {
@@ -821,6 +893,17 @@ impl ShortcutsOverlay {
                     self.apply_filter(&query);
                     self.update_scrollbar();
                     // SAFETY: repaint body with filtered results.
+                    let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
+                    return Some(LRESULT(0));
+                }
+                if id == ID_PREFIX_ONLY && code == BN_CLICKED {
+                    // SAFETY: querying checked state of our own checkbox.
+                    let checked =
+                        unsafe { SendMessageW(self.prefix_check, BM_GETCHECK, None, None) }.0 != 0;
+                    self.prefix_only.set(checked);
+                    let query = self.search_text();
+                    self.apply_filter(&query);
+                    self.update_scrollbar();
                     let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
                     return Some(LRESULT(0));
                 }
@@ -858,6 +941,11 @@ impl ShortcutsOverlay {
             }
             WM_APP_OVERLAY_CLOSE => {
                 self.close();
+                Some(LRESULT(0))
+            }
+            WM_APP_OVERLAY_FOCUS_SEARCH => {
+                // SAFETY: focusing our own child search control.
+                let _ = unsafe { SetFocus(Some(self.search)) };
                 Some(LRESULT(0))
             }
             WM_APP_OVERLAY_SCROLL => {
@@ -936,6 +1024,33 @@ fn monitor_work_area(hwnd: HWND) -> RECT {
             rect
         }
     }
+}
+
+unsafe extern "system" fn check_subclass(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
+    let parent = HWND(data as _);
+    if msg == WM_KEYDOWN && wp.0 as u16 == VK_ESCAPE.0 {
+        let _ = unsafe { PostMessageW(Some(parent), WM_APP_OVERLAY_CLOSE, WPARAM(0), LPARAM(0)) };
+        return LRESULT(0);
+    }
+    if msg == WM_CHAR && wp.0 as u16 == u16::from(b'/') {
+        let _ = unsafe {
+            PostMessageW(
+                Some(parent),
+                WM_APP_OVERLAY_FOCUS_SEARCH,
+                WPARAM(0),
+                LPARAM(0),
+            )
+        };
+        return LRESULT(0);
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
 }
 
 unsafe extern "system" fn search_subclass(

@@ -117,8 +117,9 @@ pub type KukkaShortcutOverlayCallback =
     Option<unsafe extern "C" fn(userdata: *mut c_void, item: *const KukkaShortcutOverlayItem)>;
 
 /// Calls `callback` for each bound action in the shortcuts overlay (`KUKKA_UI_SHORTCUTS_OVERLAY`),
-/// optionally filtered by `query` (NULL or empty keeps all bindings), grouped by the menu bar
-/// and partitioned into balanced columns for `width_px` logical pixels.
+/// optionally filtered by `query` (NULL or empty keeps all bindings) and `prefix_only` (true
+/// keeps only bindings behind the prefix key), grouped by the menu bar and partitioned into
+/// balanced columns for `width_px` logical pixels.
 ///
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `query` is NULL or a NUL-terminated UTF-8 string;
@@ -128,6 +129,7 @@ pub unsafe extern "C" fn kukka_app_shortcuts_overlay(
     app: *mut KukkaApp,
     width_px: u32,
     query: *const c_char,
+    prefix_only: bool,
     callback: KukkaShortcutOverlayCallback,
     userdata: *mut c_void,
 ) {
@@ -135,7 +137,8 @@ pub unsafe extern "C" fn kukka_app_shortcuts_overlay(
     let Some(callback) = callback else { return };
     let query = unsafe { read_str(query) }.unwrap_or_default();
     let all = app.ws.shortcuts_overlay();
-    let groups = kukka_core::filter_shortcuts_overlay(&all, query);
+    let prefix = prefix_only.then(|| app.ws.prefix_label().unwrap_or_default());
+    let groups = kukka_core::filter_shortcuts_overlay(&all, query, prefix.as_deref());
     let cols = kukka_core::overlay_column_count(width_px);
     let columns = kukka_core::layout_overlay_columns(&groups, cols);
     let column_count = cols;
@@ -719,6 +722,7 @@ mod tests {
                 app,
                 1400,
                 std::ptr::null(),
+                false,
                 Some(collect_overlay),
                 userdata,
             )
