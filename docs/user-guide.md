@@ -636,7 +636,9 @@ title of the agent wraps to at most two lines (or the tab name in the Priority o
 the agent has no title of its own). With one window and one space, Priority uses the same
 tab-name layout as Grouped. In the Grouped order, a heading row with the name of the space
 (and of the window) comes before the rows of each space. The heading of the hotkey window is
-Hotkey Window. Under the heading Pinned, a row shows the title of its pinned pane. Click a
+Hotkey Window. Under the heading Pinned, a row shows the title of its pinned pane. The row
+of the focused agent pane of the window has the same highlight as the current space (none
+when the focused pane is not an agent pane). Click a
 row to go to its pane, also in a space that does not show, in another window or in the
 hotkey window. Click a heading row to show its space. Windows does not show the
 list yet: use Next Agent and Previous Agent.

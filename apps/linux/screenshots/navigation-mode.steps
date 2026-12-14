@@ -151,7 +151,7 @@ exec xdotool key ctrl+shift+g Tab
 navigation title-before agent 2: aider, Working, alpha · 2 alpha
 exec touch ~/title-go
 exec sleep 1
-agents title-row # alpha|2 alpha · aider / spin-2 (working)|# beta|1 beta · codex (blocked, bold)
+agents title-row # alpha|[2 alpha · aider / spin-2 (working)]|# beta|1 beta · codex (blocked, bold)
 navigation title-after agent 2: aider, Working, alpha · 2 alpha
 shot title-change
 exec xdotool key Escape

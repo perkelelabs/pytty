@@ -122,7 +122,7 @@ import ScreenCaptureKit
 ///   sidebar:<path>      the rows of the sidebar of the focused window: number | title |
 ///                       state | current | selected (navigation mode; "selected out of view"
 ///                       while the row is not all in view) | accessible label; then each row of the
-///                       agents list: agent | heading | subtitle | state | selected |
+///                       agents list: agent | heading | subtitle | state | current | selected |
 ///                       accessible label | tool tip (its lines joined with " / "), or
 ///                       "agents none" while it shows "No agents"
 ///   sidebarclick:<n>    click row n (from 1) of that sidebar: mouse events to its window,
@@ -876,7 +876,7 @@ enum DebugAutomation {
             }.joined()
             out += (sidebar?.agentRows ?? []).compactMap { row in
                 row.data.map { r in
-                    "agent | \(r.title) | \(r.subtitle) | \(Core.title(of: r.state) ?? "-") | \(selected(row)) | "
+                    "agent | \(r.title) | \(r.subtitle) | \(Core.title(of: r.state) ?? "-") | \(r.isCurrent ? "current" : "-") | \(selected(row)) | "
                         + "\(r.label) | \(r.toolTip.replacingOccurrences(of: "\n", with: " / "))\n"
                 }
             }.joined()

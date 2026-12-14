@@ -977,8 +977,9 @@ agents" in the dim colour.
   the tab of the pane show, the pane gets the focus, and its window comes to the front,
   also the hotkey window. A click on a heading row does the same with the focused pane of
   its space (`Workspace::space_pane`), so the space shows. The `Pinned` heading row is not
-  activatable. The rows have no selection
-  and do not take the keyboard focus.
+  activatable. The row of the focused pane of the window has the selection colour, as the
+  row of the space on screen does (no row is selected when the focused pane is not an agent
+  pane); heading rows are not selectable. The rows do not take the keyboard focus.
 - **Sort label**: at the right of the heading `agents`, a flat button with the text of
   `AgentsSort::label` for the window (`grouped` or `priority`), in the dim colour and the
   font of the sidebar. A click runs `toggle_agents_sort` (`win.do`), the same action as
@@ -3018,7 +3019,8 @@ none|pressed|released <tooltip>` (the Show Spaces button of the top row),
 `sidebar-button-click` (a click on it with the X pointer), `space-click <n>`, `space-menu <n> [<item>]`,
 `agents <what> hidden|none|<rows>` (an agent row shows `<heading> · <name>`, followed by
 ` / <title>` when the title shows, and ends with the state id, and `bold` when its heading
-is bold: `2 · alpha · codex / alpha (blocked, bold)`), `agent-label <what> <n> <label>`, `agent-click <n>`,
+is bold: `2 · alpha · codex / alpha (blocked, bold)`; the highlighted row of the focused
+pane is in brackets), `agent-label <what> <n> <label>`, `agent-click <n>`,
 `navigation <what> none|space <n>: <text>|agent <n>: <text>` (the selection of navigation
 mode that the sidebar draws, and the text of the screen reader),
 `view-mark` / `view-same <what>` (a pane keeps its `TerminalWidget`),

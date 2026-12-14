@@ -122,14 +122,16 @@ STEPS
   rows() { grep '^agent |' "$tmp/ag-$1.txt" | cut -d'|' -f2-4 | sed 's/ *| */|/g; s/^ //; s/ $//'; }
   state 1 | grep -q ' sidebar false/' || fail "agents: one space showed the sidebar: $(state 1)"
   grep -qx 'agents none' "$tmp/ag-none.txt" || fail "agents: no \"No agents\": $(cat "$tmp/ag-none.txt")"
-  grep -qx 'agent | 1 alpha: claude-a | claude | Unknown | - | claude, 1 alpha: claude-a | 1 alpha: claude-a / claude' \
+  grep -qx 'agent | 1 alpha: claude-a | claude | Unknown | current | - | claude, 1 alpha: claude-a | 1 alpha: claude-a / claude' \
     "$tmp/ag-claude.txt" || fail "agents: the row of claude: $(cat "$tmp/ag-claude.txt")"
   grep -qx 'agents none' "$tmp/ag-ended.txt" || fail "agents: the row of claude stayed after it ended: $(cat "$tmp/ag-ended.txt")"
   [[ $(rows rows) == "$(printf '%s\n' 'Window 1 · alpha · 1 alpha: claude-a|claude|Unknown' \
     'Window 1 · beta · 1 beta: codex-b|codex|Needs you' 'Window 2 · 1 gamma: pi-c|pi · Waiting|Working')" ]] \
     || fail "agents: the rows of two spaces and two windows: $(cat "$tmp/ag-rows.txt")"
-  grep -q '^agent | Window 1 · beta · 1 beta: codex-b | .* | codex, Needs you, Window 1 · beta · 1 beta: codex-b | Window 1 · beta · 1 beta: codex-b / codex / Needs you$' \
+  grep -q '^agent | Window 1 · beta · 1 beta: codex-b | codex | Needs you | - | - | codex, Needs you, Window 1 · beta · 1 beta: codex-b | Window 1 · beta · 1 beta: codex-b / codex / Needs you$' \
     "$tmp/ag-rows.txt" || fail "agents: the label and the tool tip of codex: $(cat "$tmp/ag-rows.txt")"
+  grep -q '^agent | Window 2 · 1 gamma: pi-c | pi · Waiting | Working | current | - | ' \
+    "$tmp/ag-rows.txt" || fail "agents: the focused agent in window 2 is not current: $(cat "$tmp/ag-rows.txt")"
   # Where each click and each Next Agent went: window 1 (spaces 1 alpha and 2 beta), window 2.
   state 2 | grep -q '^window 1: .* focus pane1 ' && state 2 | grep -q ' shown 1 sidebar true' \
     || fail "agents: the click on claude did not show its space: $(state 2)"
@@ -137,7 +139,7 @@ STEPS
     || fail "agents: Next Agent did not go to codex: $(state 3)"
   state 4 | grep -q '^window 2: .* focus pane3 ' || fail "agents: Next Agent did not go to pi in window 2: $(state 4)"
   state 5 | grep -q '^window 1: .* focus pane2 ' || fail "agents: Previous Agent did not go back to codex: $(state 5)"
-  tail -1 "$tmp/ag-hotkey.txt" | grep -q '^agent | [^|]*1 ~: claude-h | claude | Unknown | ' \
+  tail -1 "$tmp/ag-hotkey.txt" | grep -q '^agent | [^|]*1 ~: claude-h | claude | Unknown | - | - | ' \
     || fail "agents: no row of the hotkey panel: $(cat "$tmp/ag-hotkey.txt")"
   grep 'HotkeyPanel' "$tmp/ag-hotkey-hidden.txt" | grep -q 'visible false' \
     && grep 'HotkeyPanel' "$tmp/ag-hotkey-shown.txt" | grep -q 'visible true' \
@@ -216,9 +218,9 @@ STEPS
     || fail "agents keyboard: the press did not show the space of claude: $(cat "$tmp/ag-layout.txt")"
   # Navigation mode: Tab selects the first agent row, k the last one (it wraps), which the
   # short window scrolls into view.
-  grep -q '^agent | Window 1 · alpha · 1 alpha: claude-a | [^|]* | [^|]* | selected |' "$tmp/ag-nav1.txt" \
+  grep -q '^agent | Window 1 · alpha · 1 alpha: claude-a | [^|]* | [^|]* | current | selected |' "$tmp/ag-nav1.txt" \
     || fail "agents keyboard: Tab did not select the first agent row: $(cat "$tmp/ag-nav1.txt")"
-  grep -q '^agent | Window 2 · 1 gamma: pi-c | [^|]* | [^|]* | selected |' "$tmp/ag-nav2.txt" \
+  grep -q '^agent | Window 2 · 1 gamma: pi-c | [^|]* | [^|]* | - | selected |' "$tmp/ag-nav2.txt" \
     || fail "agents keyboard: the last agent row is not selected and in view: $(cat "$tmp/ag-nav2.txt")"
   echo "checks: agents list with the keyboard and the mouse ok"
 }
@@ -254,7 +256,7 @@ until:agents:1
 sidebar:$tmp/ag-aider.txt
 quit
 STEPS
-  grep -q '^agent | .* | aider | Unknown | ' "$tmp/ag-aider.txt" || fail "agents settings: aider is no agent: $(cat "$tmp/ag-aider.txt")"
+  grep -q '^agent | .* | aider | Unknown | current | - | ' "$tmp/ag-aider.txt" || fail "agents settings: aider is no agent: $(cat "$tmp/ag-aider.txt")"
   : > "$KUKKA_CONFIG"
   echo "checks: agents settings ok"
 }

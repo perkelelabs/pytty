@@ -733,8 +733,16 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
                 let shown = || match win.sidebar().debug_agent_rows() {
                     None => "hidden".to_owned(),
-                    Some(rows) if rows.is_empty() => "none".to_owned(),
-                    Some(rows) => rows.join("|"),
+                    Some((rows, _)) if rows.is_empty() => "none".to_owned(),
+                    Some((rows, selected)) => rows
+                        .iter()
+                        .enumerate()
+                        .map(|(i, row)| match Some(i) == selected {
+                            true => format!("[{row}]"),
+                            false => row.clone(),
+                        })
+                        .collect::<Vec<_>>()
+                        .join("|"),
                 };
                 let start = Instant::now();
                 while shown() != want && start.elapsed() < EXPECT_TIMEOUT {

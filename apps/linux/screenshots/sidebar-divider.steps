@@ -34,7 +34,7 @@ do new_space
 type PS1='$ '; cd ~/gamma; clear\n
 do select_space:1
 sidebar spaces [1 alpha (working)]|2 beta|3 gamma
-agents rows # alpha|1 alpha · claude (working)|2 alpha · claude (working)|3 alpha · claude (working)|4 alpha · claude (working)|5 alpha · claude (working)
+agents rows # alpha|1 alpha · claude (working)|2 alpha · claude (working)|3 alpha · claude (working)|4 alpha · claude (working)|[5 alpha · claude (working)]
 sidebar-divider default spaces 3/3 agents 6/6 divider=179 core=none
 sidebar-divider-grip grip
 shot default

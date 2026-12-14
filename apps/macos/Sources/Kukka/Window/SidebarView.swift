@@ -189,7 +189,7 @@ final class SidebarListRow: NSView {
         /// The accessible label ("Space 2, logs, Working").
         var label: String
         var toolTip: String
-        /// The space on screen.
+        /// The space on screen, or the focused agent pane of the window.
         var isCurrent: Bool
         /// The selection of navigation mode: a 2 pt frame.
         var isSelected: Bool

@@ -32,24 +32,29 @@ expect agent-3
 do select_space:1
 # The default order: grouped, with a heading row for each space.
 sidebar-sort default grouped
-agents grouped # alpha|1 alpha · claude (working)|2 alpha · codex (blocked, bold)|# beta|1 beta · pi (idle)
+agents grouped # alpha|1 alpha · claude (working)|[2 alpha · codex (blocked, bold)]|# beta|1 beta · pi (idle)
+# Switching tabs in the same space moves the highlight to the focused agent pane.
+do previous_tab
+agents switch-tab # alpha|[1 alpha · claude (working)]|2 alpha · codex (blocked, bold)|# beta|1 beta · pi (idle)
+do next_tab
+agents switch-tab-back # alpha|1 alpha · claude (working)|[2 alpha · codex (blocked, bold)]|# beta|1 beta · pi (idle)
 shot grouped
 # A click on the label: priority, with no heading rows and the title of the tab on a line of
 # its own. A second click: grouped again.
 sidebar-sort-click
-agents priority-by-click 2 · alpha · codex / alpha (blocked, bold)|1 · alpha · claude / alpha (working)|1 · beta · pi / beta (idle)
+agents priority-by-click [2 · alpha · codex / alpha (blocked, bold)]|1 · alpha · claude / alpha (working)|1 · beta · pi / beta (idle)
 sidebar-sort label-priority priority
 shot priority
 sidebar-sort-click
 sidebar-sort label-grouped grouped
-agents grouped-by-click # alpha|1 alpha · claude (working)|2 alpha · codex (blocked, bold)|# beta|1 beta · pi (idle)
+agents grouped-by-click # alpha|1 alpha · claude (working)|[2 alpha · codex (blocked, bold)]|# beta|1 beta · pi (idle)
 # The command palette: Sort Agents by Priority.
 do command_palette
 dialog-text 'sort agents
 shot palette
 exec xdotool key Return && sleep 0.5
 sidebar-sort by-palette priority
-agents priority-by-palette 2 · alpha · codex / alpha (blocked, bold)|1 · alpha · claude / alpha (working)|1 · beta · pi / beta (idle)
+agents priority-by-palette [2 · alpha · codex / alpha (blocked, bold)]|1 · alpha · claude / alpha (working)|1 · beta · pi / beta (idle)
 # The main menu: the item is after Show Sidebar, with a check mark while the order is
 # priority.
 menu-open
@@ -70,7 +75,7 @@ prefs-choose Order of agents=Priority
 sidebar-sort setting-priority priority
 prefs-choose Order of agents=Grouped
 sidebar-sort setting-grouped grouped
-agents grouped-by-setting # alpha|1 alpha · claude (working)|2 alpha · codex (blocked, bold)|# beta|1 beta · pi (idle)
+agents grouped-by-setting # alpha|1 alpha · claude (working)|[2 alpha · codex (blocked, bold)]|# beta|1 beta · pi (idle)
 prefs-close
 # The button hides the sidebar, and it is not pressed.
 sidebar-button two-spaces pressed Hide Spaces

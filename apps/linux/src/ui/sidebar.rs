@@ -7,7 +7,9 @@
 //! font (`ui/sidebar_look.rs`), compact rows, and at the start of a row the state
 //! symbol of the core (`AgentPaneState::symbol`) in the colour of the state. An agent row has
 //! one line for the heading and the agent program, and below it up to two wrapped lines for
-//! the agent or tab title; the heading is bold when the agent needs the user.
+//! the agent or tab title; the heading is bold when the agent needs the user. The row of the
+//! space on screen and the row of the focused agent pane of the window have the selection
+//! colour.
 //!
 //! The core decides when the sidebar shows (`Workspace::sidebar_shown`: two or more spaces,
 //! or the override of `toggle_sidebar`). A click on a space row shows its space. The context
@@ -334,7 +336,7 @@ impl Sidebar {
     /// when the spaces or the agent panes changed since the last read
     /// (`agent_panes_revision`). It never asks the PTY.
     pub fn refresh(&self, window: WindowId) {
-        let (shown, width, split, sort, revision) = with_ws(|ws| {
+        let (shown, width, split, sort, revision, focused) = with_ws(|ws| {
             let (width, split) = (ws.sidebar_width(window), ws.sidebar_split(window));
             (
                 ws.sidebar_shown(window),
@@ -342,6 +344,7 @@ impl Sidebar {
                 split,
                 ws.agents_sort(window),
                 ws.agent_panes_revision(),
+                ws.focused_pane(window),
             )
         });
         self.root.set_visible(shown);
@@ -368,6 +371,7 @@ impl Sidebar {
             self.update(window);
             self.agents.update(window);
         }
+        self.agents.select(focused);
         self.draw_navigation(with_ws(|ws| ws.sidebar_navigation(window)));
     }
 
@@ -553,29 +557,39 @@ impl Sidebar {
         true
     }
 
-    /// The rows of the agents list as it shows them (debug scripts), a heading row as
-    /// `# <title>`, an agent row as `<heading> · <name> (<state id>)` or
-    /// `<heading> · <name> / <title> (<state id>)` when the title line shows, and `, bold`
-    /// after the state id when the heading is bold: `None` while the sidebar is hidden.
-    pub fn debug_agent_rows(&self) -> Option<Vec<String>> {
+    /// The rows of the agents list as it shows them and the index of the highlighted row
+    /// (debug scripts), a heading row as `# <title>`, an agent row as
+    /// `<heading> · <name> (<state id>)` or `<heading> · <name> / <title> (<state id>)` when
+    /// the title line shows, and `, bold` after the state id when the heading is bold: `None`
+    /// while the sidebar is hidden.
+    pub fn debug_agent_rows(&self) -> Option<(Vec<String>, Option<usize>)> {
         if !self.root.get_visible() {
             return None;
         }
         let rows = self.agents.rows.borrow();
         let targets = self.agents.targets.borrow();
-        let texts = rows.iter().zip(targets.iter()).map(|(r, target)| {
-            if let Target::Space(_) = target {
-                return format!("# {}", r.heading.label());
-            }
-            let marks = debug_marks(r.state.state.get(), r.heading.has_css_class(BOLD_CLASS));
-            let first = r.heading.label();
-            if r.title.get_visible() {
-                format!("{first} / {}{marks}", r.title.label())
-            } else {
-                format!("{first}{marks}")
-            }
-        });
-        Some(texts.collect())
+        let texts = rows
+            .iter()
+            .zip(targets.iter())
+            .map(|(r, target)| {
+                if let Target::Space(_) = target {
+                    return format!("# {}", r.heading.label());
+                }
+                let marks = debug_marks(r.state.state.get(), r.heading.has_css_class(BOLD_CLASS));
+                let first = r.heading.label();
+                if r.title.get_visible() {
+                    format!("{first} / {}{marks}", r.title.label())
+                } else {
+                    format!("{first}{marks}")
+                }
+            })
+            .collect();
+        let selected = self
+            .agents
+            .list
+            .selected_row()
+            .and_then(|row| usize::try_from(row.index()).ok());
+        Some((texts, selected))
     }
 
     /// The accessible label of row `number` (from 1) of the agents list (debug scripts).
@@ -862,7 +876,7 @@ fn fill_row(row: &Row, data: &RowData) {
 impl Agents {
     fn new() -> Self {
         let list = gtk::ListBox::builder()
-            .selection_mode(gtk::SelectionMode::None)
+            .selection_mode(gtk::SelectionMode::Single)
             .focusable(false)
             .build();
         list.update_property(&[gtk::accessible::Property::Label("Agents")]);
@@ -931,6 +945,30 @@ impl Agents {
             })
             .collect();
     }
+
+    /// Highlights the row of `focused` (the focused pane of the window), or clears the
+    /// highlight when `focused` is not in the list.
+    fn select(&self, focused: Option<PaneId>) {
+        let rows = self.rows.borrow();
+        let targets = self.targets.borrow();
+        let want = focused_row_index(&targets, focused)
+            .and_then(|i| rows.get(i))
+            .map(|r| &r.row);
+        if self.list.selected_row().as_ref() != want {
+            match want {
+                Some(row) => self.list.select_row(Some(row)),
+                None => self.list.unselect_all(),
+            }
+        }
+    }
+}
+
+/// The index of `focused` in `targets`, skipping heading rows.
+fn focused_row_index(targets: &[Target], focused: Option<PaneId>) -> Option<usize> {
+    let pane = focused?;
+    targets
+        .iter()
+        .position(|target| matches!(target, Target::Pane(p) if *p == pane))
 }
 
 /// The title above a list of the sidebar, in lower case as in herdr. The accessible name
@@ -1021,6 +1059,7 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow) {
     row.heading.remove_css_class(DIM_CLASS);
     set_class(&row.heading, BOLD_CLASS, agent.state.needs_attention());
     row.row.set_activatable(true);
+    row.row.set_selectable(true);
     row.title.set_visible(data.title.is_some());
     row.title
         .set_label(data.title.as_deref().unwrap_or_default());
@@ -1043,6 +1082,7 @@ fn fill_heading_row(row: &AgentRow, data: &AgentsHeading) {
     row.heading.remove_css_class(BOLD_CLASS);
     // The heading of the pinned panes has no space to show.
     row.row.set_activatable(data.space.is_some());
+    row.row.set_selectable(false);
     row.title.set_visible(false);
     row.state.label.set_visible(false);
     row.state.set(None);
@@ -1353,4 +1393,33 @@ fn show_menu(menu: &gtk::PopoverMenu, list: &gtk::ListBox, space: SpaceId, x: f6
     let rect = gdk::Rectangle::new(at.x() as i32, at.y() as i32, 1, 1);
     menu.set_pointing_to(Some(&rect));
     menu.popup();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn focused_row_index_finds_only_matching_agent_pane() {
+        let targets = [
+            Target::Space(Some(SpaceId::from_raw(1))),
+            Target::Pane(PaneId::from_raw(10)),
+            Target::Space(None),
+            Target::Pane(PaneId::from_raw(20)),
+        ];
+        assert_eq!(
+            focused_row_index(&targets, Some(PaneId::from_raw(10))),
+            Some(1)
+        );
+        assert_eq!(
+            focused_row_index(&targets, Some(PaneId::from_raw(20))),
+            Some(3)
+        );
+        assert_eq!(
+            focused_row_index(&targets, Some(PaneId::from_raw(30))),
+            None
+        );
+        assert_eq!(focused_row_index(&targets, None), None);
+        assert_eq!(focused_row_index(&[], Some(PaneId::from_raw(10))), None);
+    }
 }

@@ -34,7 +34,7 @@ do new_space
 type PS1='$ '; cd ~/gamma; clear\n
 do select_space:1
 sidebar spaces [1 alpha (blocked)]|2 beta (done)|3 gamma
-agents rows # alpha|1 alpha · claude (working)|2 alpha · codex (blocked, bold)|3 alpha · aider (error, bold)|# beta|1 beta · claude (done, bold)|2 beta · pi (idle)|3 beta · claude (unknown)
+agents rows # alpha|1 alpha · claude (working)|2 alpha · codex (blocked, bold)|[3 alpha · aider (error, bold)]|# beta|1 beta · claude (done, bold)|2 beta · pi (idle)|3 beta · claude (unknown)
 agent-label a11y 3 codex, Needs you, alpha · 2 alpha
 # The default dark scheme (kukka-dark) and the monospace font of the platform.
 sidebar-look dark Adwaita Mono 14.7px #1c1e24

@@ -370,6 +370,7 @@ final class WindowGroup {
                 isCurrent: space.id == spaces.active,
                 isSelected: navigation.map { $0.kind == KUKKA_SIDEBAR_ITEM_KIND_SPACE && $0.id == space.id } ?? false)
         }
+        let focusedPane = core.focusedPane(id)
         let agentData = agentRows.map { row in
             SidebarListRow.Data(
                 item: .agent(row.pane),
@@ -378,7 +379,7 @@ final class WindowGroup {
                 state: row.state,
                 label: row.accessibleLabel,
                 toolTip: ([row.heading, row.name] + [row.stateText].compactMap(\.self)).joined(separator: "\n"),
-                isCurrent: false,
+                isCurrent: row.pane == focusedPane,
                 isSelected: navigation.map { $0.kind == KUKKA_SIDEBAR_ITEM_KIND_AGENT_PANE && $0.id == row.pane.raw } ?? false,
                 subtitle: row.subtitle)
         }

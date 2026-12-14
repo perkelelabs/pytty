@@ -150,7 +150,9 @@ config. The Swift side mirrors it and does platform work only:
   the `heading` of the core on at most two lines (the last one cut with "…") and under it
   the `subtitle` (the name, with ` · <label>` for an OSC 21337 label); its tool tip is the
   heading, the name and `state_text`, and VoiceOver reads it as a button with
-  `accessible_label` ("codex, Needs you, Window 2 · 1 sh"). A click (or VoiceOver's press)
+  `accessible_label` ("codex, Needs you, Window 2 · 1 sh"). The row of the focused pane of
+  the window (`kukka_app_focused_pane`) has the same grey background and bold heading as
+  the space on screen. A click (or VoiceOver's press)
   ends navigation mode, then calls `kukka_app_activate_pane`: the space and the tab of the
   pane show, the pane gets the focus, and the core sends `ACTIVATE_WINDOW` for another
   window or the hidden hotkey panel. The rows are read only while the sidebar shows, and
