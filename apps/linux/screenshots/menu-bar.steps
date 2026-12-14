@@ -19,7 +19,7 @@ top-bars start 30
 action-state setting-alt menu-bar = false
 action-state scheme-in-use dark-scheme = 'kukka-dark'
 # Import Settings is not on Linux: there is nothing to import.
-menu-bar-items file File = New Window|New Tab|New Tab at Start|-|Split Right|Split Down|Split Left|Split Up|-|Close Pane|Close Tab|Close Window|Undo Close|-|Reset Terminal|-|Quit (Keep Programs)|Quit and End Programs
+menu-bar-items file File = New Window|New Tab|New Tab at Start|-|Split Right|Split Down|Split Left|Split Up|-|Close Pane|Close Pane Without Asking (Ctrl+F, X)|Close Tab|Close Window|Undo Close|-|Reset Terminal|-|Quit (Keep Programs)|Quit and End Programs
 menu-bar-items edit Edit = Copy|Copy Last Command and Output|Paste|Paste Escaped|Insert Path|Paste Selection|Select All|Select Output of Last Command|Open Link|-|Find|-|Broadcast Input|-|Send Prefix Key (Ctrl+F, F)|Clear Scrollback|-|Settings|Open Configuration|Reload Configuration
 menu-bar-items broadcast Edit > Broadcast Input = On|-|All Panes in Tab|Also Other Tabs of Window|Also Pinned Panes|All Panes in Window|All Panes in All Windows|-|This Pane|Only From This Pane|-|Off
 menu-bar-items view View = Menu Bar|Show Sidebar|Sort Agents by Priority|Navigate Sidebar (Ctrl+F, W)|-|Copy Mode|Show Timestamps|-|Zoom Pane|Zoom Pane Group|Show Pane in All Tabs|Equalize Panes|Resize Pane|-|Make Text Bigger|Make Text Smaller|Make Text Normal Size|Color Scheme|-|Scroll|-|Toggle Full Screen
