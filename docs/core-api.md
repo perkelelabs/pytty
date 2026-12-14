@@ -1252,7 +1252,8 @@ if held && ws.open_link(pane, Some(cell)) { /* do not pass the click to ws.mouse
   wait. `Event::ProgramFailed { program, error }` follows when the program cannot start, and
   on Linux and macOS also when it ends with an error in the first 3 s.
 - Clicks: double selects a word, triple a line, quadruple the smart selection match under
-  the pointer (any rule, also git hashes and addresses).
+  the pointer (any rule, also git hashes and addresses), or the non-whitespace token when
+  no rule matches.
 - `session.select(start, end, block)` selects viewport cells; `session.cell_at(x, y)`
   converts surface pixels to a cell.
 - `SessionConfig::link_rules: Arc<LinkRules>`: `LinkRules::with_defaults(extra)` puts

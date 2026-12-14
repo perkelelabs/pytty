@@ -229,6 +229,27 @@ pub(crate) fn hit_test(
     None
 }
 
+/// The non-whitespace token covering viewport cell `at`: fallback for quadruple click
+/// when no smart selection rule matches.
+pub(crate) fn non_whitespace_span(vt: &Vt, at: CellPoint) -> Option<(ScreenPoint, ScreenPoint)> {
+    let (line, byte) = vt.line_at(at)?;
+    let text = line.text();
+    let ch = text.get(byte..)?.chars().next()?;
+    if ch.is_whitespace() {
+        return None;
+    }
+    let start = text[..byte]
+        .char_indices()
+        .rev()
+        .find(|&(_, c)| c.is_whitespace())
+        .map_or(0, |(i, c)| i + c.len_utf8());
+    let end = text[byte..]
+        .char_indices()
+        .find(|&(_, c)| c.is_whitespace())
+        .map_or(text.len(), |(i, _)| byte + i);
+    vt.line_cells(&line, start..end)
+}
+
 /// Where `text` (a selection) leads when it is a link as a whole: the first rule that
 /// matches all of it and can be opened.
 pub(crate) fn text_target(text: &str, rules: &LinkRules, cwd: Option<&Cwd>) -> Option<LinkTarget> {
@@ -667,5 +688,48 @@ mod tests {
             .map(|r| r.name.clone())
             .collect();
         assert_eq!(names, ["url", "email", "file", "git_hash", "ipv4", "ipv6"]);
+    }
+
+    #[test]
+    fn non_whitespace_span_selects_the_surrounding_token() {
+        let mut vt = Vt::new(30, 4).unwrap();
+        vt.feed(b"a key:value PATH=/a:/b \xc3\xa4\xc3\xb6:\xc3\xbc\xc3\xb6");
+        let token_at = |vt: &mut Vt, col, row| {
+            let (start, end) = non_whitespace_span(vt, CellPoint { col, row })?;
+            vt.select_cells(start, end, false).unwrap();
+            vt.selection_text()
+        };
+        for col in 2..=10 {
+            assert_eq!(
+                token_at(&mut vt, col, 0).as_deref(),
+                Some("key:value"),
+                "col {col}"
+            );
+        }
+        for col in 12..=21 {
+            assert_eq!(
+                token_at(&mut vt, col, 0).as_deref(),
+                Some("PATH=/a:/b"),
+                "col {col}"
+            );
+        }
+        assert_eq!(token_at(&mut vt, 25, 0).as_deref(), Some("äö:üö"));
+        assert_eq!(non_whitespace_span(&vt, CellPoint { col: 1, row: 0 }), None);
+        assert_eq!(
+            non_whitespace_span(&vt, CellPoint { col: 29, row: 0 }),
+            None
+        );
+
+        // Across a soft wrap.
+        let mut wrapped = Vt::new(10, 3).unwrap();
+        wrapped.feed(b"x PATH=/aaa:/bbb y");
+        assert_eq!(
+            token_at(&mut wrapped, 5, 0).as_deref(),
+            Some("PATH=/aaa:/bbb")
+        );
+        assert_eq!(
+            token_at(&mut wrapped, 2, 1).as_deref(),
+            Some("PATH=/aaa:/bbb")
+        );
     }
 }

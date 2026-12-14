@@ -550,7 +550,7 @@ url = "https://jira.example.com/browse/$0"
 ```
 
 Double-click selects a word, triple-click a line, quadruple-click the link or pattern under
-the pointer.
+the pointer, or the whitespace-bounded text when no rule matches.
 
 ## Search
 

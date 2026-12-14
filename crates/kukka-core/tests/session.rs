@@ -663,6 +663,49 @@ fn links_are_underlined_opened_and_smart_selected() {
     h.session.write(b"\n");
 }
 
+#[test]
+fn quadruple_click_falls_back_to_the_whitespace_bounded_token() {
+    let Some(mut h) = Harness::spawn(&script(
+        "printf 'say key:value PATH=/a:/b ok'; read x",
+        "echo say key:value PATH=/a:/b ok& pause>nul",
+    )) else {
+        return;
+    };
+    h.wait_for_text("ok");
+
+    // Double click stays word selection (stops at ':').
+    for _ in 0..2 {
+        h.click(MouseAction::Press, 9, 0);
+        h.click(MouseAction::Release, 9, 0);
+    }
+    assert_eq!(h.session.selected_text().as_deref(), Some("value"));
+
+    // Four clicks on key:value select the whole token instead of the line.
+    for _ in 0..4 {
+        h.click(MouseAction::Press, 5, 0);
+        h.click(MouseAction::Release, 5, 0);
+    }
+    assert_eq!(h.session.selected_text().as_deref(), Some("key:value"));
+
+    // Four clicks on PATH=/a:/b select the whole token.
+    for _ in 0..4 {
+        h.click(MouseAction::Press, 16, 0);
+        h.click(MouseAction::Release, 16, 0);
+    }
+    assert_eq!(h.session.selected_text().as_deref(), Some("PATH=/a:/b"));
+
+    // Four clicks on whitespace leave the triple-click line selection intact.
+    for _ in 0..4 {
+        h.click(MouseAction::Press, 13, 0);
+        h.click(MouseAction::Release, 13, 0);
+    }
+    assert_eq!(
+        h.session.selected_text().as_deref(),
+        Some("say key:value PATH=/a:/b ok")
+    );
+    h.session.write(b"\n");
+}
+
 #[cfg(unix)]
 #[test]
 fn opening_an_osc8_link_runs_the_handler_with_the_original_uri() {

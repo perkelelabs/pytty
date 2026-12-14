@@ -1608,7 +1608,8 @@ impl Session {
                 input.rectangle = false;
                 input.autoscroll_remainder = 0.0;
                 // Word and line selection are the engine's; the fourth click in a row
-                // selects the smart selection match under the pointer.
+                // selects the smart selection match under the pointer, or the surrounding
+                // non-whitespace token when no rule matches.
                 let repeated = input.last_click.is_some_and(|(time, cell)| {
                     now.saturating_sub(time) <= self.double_click && cell == at
                 });
@@ -1616,8 +1617,11 @@ impl Session {
                 input.last_click = Some((now, at));
                 if input.clicks == 4 {
                     let cwd = Cwd::reported(vt);
-                    if let Some(hit) = links::hit_test(vt, at, &input.links, cwd.as_ref(), false) {
-                        vt.select_cells(hit.start, hit.end, false)?;
+                    let span = links::hit_test(vt, at, &input.links, cwd.as_ref(), false)
+                        .map(|hit| (hit.start, hit.end))
+                        .or_else(|| links::non_whitespace_span(vt, at));
+                    if let Some((start, end)) = span {
+                        vt.select_cells(start, end, false)?;
                         input.smart_selected = true;
                     }
                 }
