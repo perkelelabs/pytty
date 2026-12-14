@@ -340,6 +340,10 @@ enum DebugAutomation {
             return { windows.attention.smokeLog.filter { $0.contains(text) }.count >= n }
         case "nosheet":
             return { NSApp.windows.allSatisfy { $0.attachedSheet == nil } }
+        case "updatebanner":
+            return { windows.updateNotice != nil }
+        case "noupdatebanner":
+            return { windows.updateNotice == nil }
         case "agents":
             guard let count else { return nil }
             return { focusedGroup?.sidebar.agentRows.filter { $0.data?.isHeading == false }.count == count }
@@ -852,6 +856,44 @@ enum DebugAutomation {
             let banner = windows.tabs.values.lazy.compactMap { $0.window?.contentView?.subviews.first { $0 is ConfigBanner } }
                 .compactMap { $0 as? ConfigBanner }.first
             if verb == "bannerfix" { banner?.pressFix() } else { banner?.pressMore() }
+        case "updatecheck":
+            windows.core.checkInstalledBuild()
+        case "updatebanner":
+            let tabBanners = windows.tabs.values.compactMap { $0.window?.contentView?.subviews.contains { $0 is UpdateBanner } }
+            let panelBanners = windows.groups.values.compactMap(\.panelController).map { controller in
+                controller.window?.contentView?.subviews.contains { $0 is UpdateBanner } ?? false
+            }
+            let info = windows.updateNotice
+            try? ("notice: \(info?.text ?? "nil")\nversion: \(info?.version ?? "nil")\n"
+                + "relaunch: \(info?.relaunchLabel ?? "nil")\ndismiss: \(info?.dismissLabel ?? "nil")\n"
+                + "decline: \(info?.declineLabel ?? "nil")\nwaits: \(windows.core.updateWaits)\n"
+                + "restarted: \(windows.core.restarted)\npid: \(ProcessInfo.processInfo.processIdentifier)\n"
+                + "banners: \(tabBanners)\npanel banners: \(panelBanners)\n")
+                .write(toFile: arg, atomically: true, encoding: .utf8)
+        case "updatebannerrelaunch", "updatebannerdismiss", "updatebannerdecline":
+            let banner = windows.tabs.values.lazy.compactMap { $0.window?.contentView?.subviews.first { $0 is UpdateBanner } }
+                .compactMap { $0 as? UpdateBanner }.first
+            switch verb {
+            case "updatebannerrelaunch": banner?.pressRelaunch()
+            case "updatebannerdecline": banner?.pressDismiss(neverAgain: true)
+            default: banner?.pressDismiss(neverAgain: false)
+            }
+        case "spaceinfo":
+            var out = "pid \(ProcessInfo.processInfo.processIdentifier) restarted \(windows.core.restarted)\n"
+            for id in windows.groups.keys.sorted() {
+                guard let group = windows.groups[id], case .tabs = group.presentation,
+                      let window = group.activeWindow else { continue }
+                let space = Spaces.spaceID(of: window).map(String.init) ?? "-"
+                out += "window \(id) frame \(window.frame) spaceID \(space) minimized \(window.isMiniaturized)\n"
+            }
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
+        case "movetospace":
+            if let spaceID = UInt64(arg), let window = targetWindow {
+                Spaces.move(window, toSpace: spaceID)
+                windows.recordWindowSpaces()
+            }
+        case "miniaturize":
+            targetWindow?.miniaturize(nil)
         case "alert":
             // The sheet of a window (the confirmation of a fix): its texts and buttons.
             let sheet = NSApp.windows.lazy.compactMap(\.attachedSheet).first

@@ -115,6 +115,9 @@ pub enum PlaceReport {
     State(WindowState),
     /// From a toolkit that knows it (X11): the window is minimized or not.
     Minimized(bool),
+    /// From a frontend that knows a window's Space / workspace without a screen (macOS):
+    /// saved and applied only on relaunch (ADR 0028).
+    Workspace(Option<u32>),
 }
 
 /// The two saved places of a terminal window and the target that it waits for.
@@ -268,7 +271,14 @@ impl WindowPlaces {
                 home.minimized = *minimized;
                 return;
             }
-            PlaceReport::Size { .. } | PlaceReport::State(_) | PlaceReport::Minimized(_) => {
+            PlaceReport::Workspace(workspace) if home.screen.is_none() => {
+                home.workspace = *workspace;
+                return;
+            }
+            PlaceReport::Size { .. }
+            | PlaceReport::State(_)
+            | PlaceReport::Minimized(_)
+            | PlaceReport::Workspace(_) => {
                 return;
             }
             PlaceReport::Shell {
@@ -1253,9 +1263,15 @@ mod tests {
         let mut places = WindowPlaces::default();
         places.report(&PlaceReport::Minimized(true), &[]);
         assert!(places.home.minimized);
+        places.report(&PlaceReport::Workspace(Some(238)), &[]);
+        assert_eq!(places.home.workspace, Some(238));
+        places.report(&PlaceReport::Workspace(None), &[]);
+        assert_eq!(places.home.workspace, None);
         let mut placed = home_on_large();
         placed.report(&PlaceReport::Minimized(true), &[large()]);
+        placed.report(&PlaceReport::Workspace(Some(238)), &[large()]);
         assert!(!placed.home.minimized);
+        assert_eq!(placed.home.workspace, None);
     }
 
     #[test]

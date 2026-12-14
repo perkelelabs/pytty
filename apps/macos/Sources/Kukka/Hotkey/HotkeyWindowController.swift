@@ -92,6 +92,7 @@ final class HotkeyWindowController {
         }
         FocusPolicy.show(panel)
         FocusPolicy.activate()
+        core.setHotkeyWindowShown(true)
         animate(to: target) { [weak self] in
             guard let self else { return }
             // The zoom or the config may have changed while it slid.
@@ -127,6 +128,12 @@ final class HotkeyWindowController {
         if panel.frame != target { panel.setFrame(target, display: true) }
     }
 
+    /// The core closed the hotkey window (its last shell exited).
+    func windowDidClose() {
+        coreWindow = 0
+        core.setHotkeyWindowShown(false)
+    }
+
     /// The core window `window` (0: any) changed what the frame depends on.
     func frameInputsChanged(window: UInt64) {
         if window == 0 || window == coreWindow { refreshFrame() }
@@ -134,6 +141,7 @@ final class HotkeyWindowController {
 
     func hide() {
         guard panel.isVisible, !animating else { return }
+        core.setHotkeyWindowShown(false)
         animate(to: hiddenFrame == .zero ? panel.frame : hiddenFrame) { [weak self] in
             guard let self else { return }
             self.panel.orderOut(nil)

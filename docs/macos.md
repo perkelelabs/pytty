@@ -828,11 +828,27 @@ config. The Swift side mirrors it and does platform work only:
   saved, so Cmd-Q ends its programs (and asks first when one is busy). The daemon runs in
   its own session, so it is not part of the app for Activity Monitor's Quit or `killall
   Kukka`; replacing `Kukka.app` while it runs leaves it alone (`install.sh` moves the old
-  bundle away before deleting it, and a running executable keeps its file). After the app is replaced the old daemon serves the new app
-  as long as the protocol's major version is the same; it spawns through the helper at the
-  path it was given, which the new bundle has too. The daemon's socket, lock and log
+  bundle away before deleting it, and a running executable keeps its file). When a newer
+  build of `Kukka.app` starts and connects before attaching, the daemon replaces itself in
+  place (`POSIX_SPAWN_SETEXEC` + `POSIX_SPAWN_CLOEXEC_DEFAULT`, passing `DaemonState` via an
+  unlinked `shm_open` + `mmap` object, ADR 0023), keeping its PID, lock, listening socket,
+  responsible PID, and running sessions. The daemon's socket, lock and log
   (`ptyd-v1.sock`, `ptyd-v1.lock`, `ptyd.log`) are in the state directory. At logout
   launchd ends the daemon with the session; panes then come back with new shells.
+- **Relaunch to Update** ([core API](core-api.md#relaunch-to-update)). `bundle.sh` writes
+  `Contents/Resources/build-info` via `scripts/build-info.sh` before signing `Kukka.app`.
+  `AppDelegate` starts `watchInstalledBuild()` on launch and calls `checkInstalledBuild()`
+  when the app becomes active. When a newer build is installed, `UpdateBanner` (matching
+  `ConfigBanner`'s popover look) shows in every terminal window and the hotkey panel with
+  "Relaunch to Update", "Dismiss", and "Do not show again for this version"; "Relaunch to
+  Update" also appears in the app menu next to Quit. On `relaunch_to_update`, after
+  `saveOnQuit()` and `shutdown()`, `Relauncher.spawnWaiter()` spawns a detached `/bin/sh`
+  waiter via `posix_spawn` with `POSIX_SPAWN_SETSID` (never `fork()`, ADR 0015) that waits
+  for this PID to exit and opens `Bundle.main.bundlePath` with `/usr/bin/open -n`. Minimized
+  state, window focus order, hotkey panel state (`waitingHotkeyWindow` / `hotkeyWasShown`),
+  and macOS Space assignments (`Spaces.swift`, dynamically loading private CGS symbols via
+  `dlsym` and degrading gracefully to the active Space if unavailable or deleted) are
+  restored across the relaunch.
   **Privacy prompts (TCC)**: the system holds a process responsible for the privacy requests
   of the processes it starts. In the VM (2026-11-29, the app launched through
   LaunchServices) `sudo launchctl procinfo` gives `responsible path =

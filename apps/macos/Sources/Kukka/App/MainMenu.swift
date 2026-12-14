@@ -32,6 +32,7 @@ enum MainMenu {
             item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
             item("Show All", #selector(NSApplication.unhideAllApplications(_:))),
             .separator(),
+            action("relaunch_to_update"),
             action("quit", title: "Quit \(appName)"),
             action("quit_and_end_programs"),
         ]))
@@ -187,6 +188,7 @@ enum MainMenu {
     static func refresh(_ menu: NSMenu, _ core: Core) {
         let actions = core.actions()
         let keepsPrograms = core.keepsPrograms
+        let updateWaits = core.updateWaits
         let appName = ProcessInfo.processInfo.processName
         func allItems(_ menu: NSMenu) -> [NSMenuItem] {
             menu.items.flatMap { [$0] + ($0.submenu.map(allItems) ?? []) }
@@ -197,7 +199,9 @@ enum MainMenu {
         for item in items {
             guard let id = item.representedObject as? String else { continue }
             // Actions this core does not have yet stay out of the menu.
-            let hidden = actions[id] == nil || (id == "quit_and_end_programs" && !keepsPrograms)
+            let hidden = actions[id] == nil
+                || (id == "quit_and_end_programs" && !keepsPrograms)
+                || (id == "relaunch_to_update" && !updateWaits)
             item.isHidden = hidden
             guard !hidden, let info = actions[id] else {
                 item.keyEquivalent = ""

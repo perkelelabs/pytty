@@ -579,6 +579,15 @@ struct ConfigProblemInfo: Identifiable, Equatable {
     }
 }
 
+/// The banner row of a newer installed build (`Core.updateNotice`).
+struct UpdateNoticeInfo: Equatable {
+    var text: String
+    var version: String?
+    var relaunchLabel: String
+    var dismissLabel: String
+    var declineLabel: String
+}
+
 /// The banner of the terminal windows: the first problem and a second button.
 struct ConfigBannerInfo: Equatable {
     var text: String
@@ -887,6 +896,24 @@ extension Core {
         kukka_app_window_state(handle, window) == UInt32(KUKKA_WINDOW_FULLSCREEN)
     }
 
+    func setWindowMinimized(_ window: UInt64, _ minimized: Bool) {
+        kukka_app_set_window_minimized(handle, window, minimized)
+    }
+
+    func windowWasMinimized(_ window: UInt64) -> Bool {
+        kukka_app_window_minimized(handle, window)
+    }
+
+    func setWindowWorkspace(_ window: UInt64, _ space: UInt64?) {
+        let raw = space.flatMap { Int64(exactly: $0) } ?? -1
+        kukka_app_set_window_workspace(handle, window, raw)
+    }
+
+    func windowWorkspace(_ window: UInt64) -> UInt64? {
+        let raw = kukka_app_window_workspace(handle, window)
+        return raw >= 0 ? UInt64(raw) : nil
+    }
+
     /// Reopens the last session (`[restore]`); how many windows came back.
     func finishStartup() { kukka_app_finish_startup(handle) }
     func restoreOnLaunch() -> Int { Int(kukka_app_restore_on_launch(handle)) }
@@ -894,6 +921,36 @@ extension Core {
     /// Opens the hotkey window: not saved with the session, and its sessions use
     /// `hotkey.profile`. 0 when the shell could not start.
     func openHotkeyWindow() -> UInt64 { kukka_app_open_hotkey_window(handle) }
+
+    // MARK: Updates and relaunch
+
+    func watchInstalledBuild() { kukka_app_watch_installed_build(handle) }
+    func checkInstalledBuild() { kukka_app_check_installed_build(handle) }
+
+    func updateNotice() -> UpdateNoticeInfo? {
+        var result: UpdateNoticeInfo?
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_app_update_notice(handle, { userdata, raw in
+                guard let userdata, let n = raw?.pointee else { return }
+                let version = n.version.map { String(cString: $0) }
+                userdata.assumingMemoryBound(to: UpdateNoticeInfo?.self).pointee = UpdateNoticeInfo(
+                    text: n.text.map { String(cString: $0) } ?? "",
+                    version: version?.isEmpty == true ? nil : version,
+                    relaunchLabel: n.relaunch_label.map { String(cString: $0) } ?? "Relaunch to Update",
+                    dismissLabel: n.dismiss_label.map { String(cString: $0) } ?? "Dismiss",
+                    declineLabel: n.decline_label.map { String(cString: $0) } ?? "Do not show again for this version")
+            }, sink)
+        }
+        return result
+    }
+
+    func dismissUpdateNotice(neverAgain: Bool) { kukka_app_dismiss_update_notice(handle, neverAgain) }
+    var updateWaits: Bool { kukka_app_update_waits(handle) }
+    var restarting: Bool { kukka_app_restarting(handle) }
+    var restarted: Bool { kukka_app_restarted(handle) }
+    func setHotkeyWindowShown(_ shown: Bool) { kukka_app_set_hotkey_window_shown(handle, shown) }
+    var waitingHotkeyWindow: UInt64 { kukka_app_waiting_hotkey_window(handle) }
+    var hotkeyWasShown: Bool { kukka_app_hotkey_was_shown(handle) }
 
     /// The frame of the hotkey window on a screen by the core's rule (ADR 0001). All
     /// rectangles are in points with the origin at the top left (y grows down), as the

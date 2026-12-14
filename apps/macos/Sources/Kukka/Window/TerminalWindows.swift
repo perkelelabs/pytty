@@ -25,6 +25,10 @@ final class TerminalWindows: CoreDelegate {
     var onHotkeyFrameInputsChanged: ((UInt64) -> Void)?
     /// A notification of a pane in the hotkey window was clicked: slide the panel in.
     var onShowHotkeyWindow: (() -> Void)?
+    /// The core closed the hotkey window (its last shell exited).
+    var onHotkeyWindowClosed: (() -> Void)?
+    /// The update notice or menu availability changed (`KUKKA_EVENT_KIND_UPDATE_INSTALLED`).
+    var onUpdateNoticeChanged: (() -> Void)?
     /// Find in All Panes, created on first use.
     private(set) lazy var globalFind = GlobalFindController(windows: self)
     /// The Insert Path list, created on first use.
@@ -46,6 +50,10 @@ final class TerminalWindows: CoreDelegate {
     /// What the config banner shows (the core decides): the file failed to load, or entries
     /// were skipped. Nil without problems.
     private(set) var configBanner: ConfigBannerInfo?
+    /// What the "Relaunch to Update" banner shows; nil when no notice is active.
+    private(set) var updateNotice: UpdateNoticeInfo?
+    /// `KUKKA_EVENT_KIND_UPDATE_INSTALLED` arrived in this batch.
+    private var updateEvents = false
     /// The config was reloaded or failed to load in this batch of events.
     private var configEvents = false
     /// ... and it was `CONFIG_RELOADED`: fonts and window options are read again.
@@ -84,6 +92,7 @@ final class TerminalWindows: CoreDelegate {
     func start() {
         core.delegate = self
         configBanner = core.configBanner()
+        updateNotice = core.updateNotice()
         core.poll()
     }
 
@@ -131,6 +140,14 @@ final class TerminalWindows: CoreDelegate {
     /// Shows a pane (a notification was clicked): selects its tab and window, focuses it.
     func reveal(_ pane: PaneID) {
         core.focus(pane)
+        if group(of: pane) == nil {
+            let waiting = core.waitingHotkeyWindow
+            if waiting != 0 && core.window(of: pane) == waiting {
+                smokeLog("show hotkey window")
+                onShowHotkeyWindow?()
+                return
+            }
+        }
         guard let group = group(of: pane) else { return }
         core.poll()
         if case .panel = group.presentation {
@@ -222,7 +239,14 @@ final class TerminalWindows: CoreDelegate {
             pendingPanel = nil
             groups[event.window] = WindowGroup(id: event.window, windows: self, presentation: presentation)
         case KUKKA_EVENT_KIND_WINDOW_CLOSED:
-            groups.removeValue(forKey: event.window)?.close()
+            let wasPanel: Bool
+            if let group = groups.removeValue(forKey: event.window) {
+                wasPanel = if case .panel = group.presentation { true } else { false }
+                group.close()
+            } else {
+                wasPanel = false
+            }
+            if wasPanel { onHotkeyWindowClosed?() }
         case KUKKA_EVENT_KIND_LAYOUT_CHANGED, KUKKA_EVENT_KIND_TITLE_CHANGED, KUKKA_EVENT_KIND_CWD_CHANGED:
             if event.kind == KUKKA_EVENT_KIND_TITLE_CHANGED, event.pane.raw != 0 { paneTitles[event.pane] = event.text }
             guard let group = groups[event.window], let layout = core.snapshot(event.window) else { return }
@@ -329,6 +353,11 @@ final class TerminalWindows: CoreDelegate {
                 controller.focus(view)
             }
         case KUKKA_EVENT_KIND_ACTIVATE_WINDOW:
+            if event.window != 0 && event.window == core.waitingHotkeyWindow {
+                smokeLog("show hotkey window")
+                onShowHotkeyWindow?()
+                return
+            }
             guard let group = groups[event.window], let window = group.activeWindow else { return }
             if case .panel = group.presentation {
                 // The hidden panel waits off the screen: only its controller slides it in.
@@ -339,6 +368,8 @@ final class TerminalWindows: CoreDelegate {
             smokeLog("activate window \(event.window)")
             FocusPolicy.show(window)
             FocusPolicy.activate()
+        case KUKKA_EVENT_KIND_UPDATE_INSTALLED:
+            updateEvents = true
         case KUKKA_EVENT_KIND_QUIT:
             // The core already asked about running programs. An open sheet would block
             // termination, so it goes first.
@@ -430,6 +461,10 @@ final class TerminalWindows: CoreDelegate {
             }
             setConfigBanner(core.configBanner())
         }
+        if updateEvents {
+            updateEvents = false
+            refreshUpdateNotice()
+        }
         insertPath?.paneMayHaveMoved()
         // The spaces changed with no layout event of their window (a tab moved to a hidden
         // space, a pane there closed): read them again before the views of their panes are
@@ -467,6 +502,41 @@ final class TerminalWindows: CoreDelegate {
         tabs.values.forEach { $0.showConfigBanner(banner) }
         groups.values.forEach { $0.panelController?.showConfigBanner(banner) }
         onConfigChanged?()
+    }
+
+    /// Reads the current update notice from the core and updates every terminal window
+    /// (and the hotkey panel), showing or hiding the row and refreshing menus.
+    func refreshUpdateNotice() {
+        let notice = core.updateNotice()
+        updateNotice = notice
+        for controller in tabs.values {
+            let group = controller.group
+            controller.showUpdateBanner(
+                notice,
+                onRelaunch: { [weak self, weak group] in self?.relaunchToUpdate(from: group) },
+                onDismiss: { [weak self] neverAgain in self?.dismissUpdateNotice(neverAgain: neverAgain) })
+        }
+        for group in groups.values {
+            group.panelController?.showUpdateBanner(
+                notice,
+                onRelaunch: { [weak self, weak group] in self?.relaunchToUpdate(from: group) },
+                onDismiss: { [weak self] neverAgain in self?.dismissUpdateNotice(neverAgain: neverAgain) })
+        }
+        onUpdateNoticeChanged?()
+    }
+
+    func dismissUpdateNotice(neverAgain: Bool) {
+        core.dismissUpdateNotice(neverAgain: neverAgain)
+        refreshUpdateNotice()
+    }
+
+    func relaunchToUpdate(from group: WindowGroup?) {
+        core.perform("relaunch_to_update", pane: group?.focusedPane ?? keyPane ?? anyPane)
+    }
+
+    /// Captures each window's current macOS Space before saving `session.toml`.
+    func recordWindowSpaces() {
+        groups.values.forEach { $0.recordSpace() }
     }
 
     /// Frees pane views and closes tab windows that no core window shows any more. Runs after

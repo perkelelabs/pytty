@@ -2353,6 +2353,24 @@ void kukka_app_set_window_minimized(KukkaApp *app, uint64_t window, bool minimiz
 bool kukka_app_window_minimized(KukkaApp *app, uint64_t window);
 
 /**
+ * Remembers the Space / workspace number of a window for relaunch restore (ADR 0028).
+ * Pass a negative number to clear it (full screen, all Spaces, or unavailable).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_set_window_workspace(KukkaApp *app, uint64_t window, int64_t workspace);
+
+/**
+ * The saved Space / workspace number of a restored window (only present after a relaunch,
+ * ADR 0028); -1 when none.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+int64_t kukka_app_window_workspace(KukkaApp *app, uint64_t window);
+
+/**
  * The frontend shows the spaces of a window: it has a control that selects a space. Call
  * it one time at start, before `kukka_app_restore_on_launch`. Without it, each window has
  * one space: the space actions are not available, their shortcuts go to the program, and

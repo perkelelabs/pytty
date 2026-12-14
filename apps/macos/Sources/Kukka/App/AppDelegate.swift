@@ -48,17 +48,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         windows = TerminalWindows(core: core)
         super.init()
         windows.onShowHotkeyWindow = { [weak self] in self?.hotkeyWindow.show() }
+        windows.onHotkeyWindowClosed = { [weak self] in self?.hotkeyWindow.windowDidClose() }
         windows.onToggleHotkeyWindow = { [weak self] in self?.hotkeyWindow.toggle() }
         windows.onHotkeyFrameInputsChanged = { [weak self] window in self?.hotkeyWindow.frameInputsChanged(window: window) }
         windows.onShowUi = { [weak self] ui in self?.show(ui) }
         windows.onActivityChanged = { [weak self] in self?.paletteController?.activityChanged() }
         windows.onConfigChanged = { [weak self] in self?.configChanged() }
+        windows.onUpdateNoticeChanged = { [weak self] in self?.updateNoticeChanged() }
         // The colour scheme follows the system appearance from the first frame.
         core.setAppearance(dark: systemIsDark)
         // The app shows spaces (ADR 0030): before the restore, which then keeps them.
         core.setShowsSpaces(true)
-        // The last session comes back with `[restore] enabled`; otherwise a fresh window.
-        if core.restoreOnLaunch() == 0 { newWindow() }
+        // The last session comes back with `[restore] enabled` (or after a relaunch);
+        // otherwise a fresh window unless only a waiting hotkey window was restored.
+        if core.restoreOnLaunch() == 0 && core.waitingHotkeyWindow == 0 { newWindow() }
+        core.watchInstalledBuild()
         LaunchTrace.mark("shell_spawned")
     }
 
@@ -82,6 +86,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         LaunchTrace.mark("windows_start")
         windows.start()
         core.finishStartup()
+        if core.hotkeyWasShown { hotkeyWindow.show() }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(activeSpaceDidChange),
+            name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         offerITerm2Import()
         #if DEBUG || KUKKA_AUTOMATION
         DebugAutomation.runIfRequested()
@@ -110,6 +118,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        core.checkInstalledBuild()
+    }
+
+    @objc private func activeSpaceDidChange() {
+        windows.recordWindowSpaces()
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if !hasVisibleWindows { newWindow() }
         return true
@@ -118,7 +134,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Quitting goes through the core's `quit`, which asks first when programs still run
     /// and then sends QUIT (Dock menu, logout and the menu all end up here).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard !windows.quitting, let pane = windows.anyPane else { return .terminateNow }
+        guard !windows.quitting else { return .terminateNow }
+        let pane = windows.anyPane
+        guard pane != nil || core.waitingHotkeyWindow != 0 else { return .terminateNow }
         core.perform(endProgramsOnQuit ? "quit_and_end_programs" : "quit", pane: pane)
         endProgramsOnQuit = false
         return .terminateCancel
@@ -129,12 +147,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var endProgramsOnQuit = false
 
     func applicationWillTerminate(_ notification: Notification) {
+        windows.recordWindowSpaces()
         core.saveOnQuit()
+        let shouldRelaunch = core.restarting
         // No notification stays in Notification Center for a pane that is gone (ADR 0002).
         windows.attention.withdraw(core.takeNotifications(), wait: true)
         // Renderers reference the views' layers: free them before the sessions go.
         windows.closeAll()
         core.shutdown()
+        if shouldRelaunch { Relauncher.spawnWaiter() }
     }
 
     func applicationSupportsSecureRestorableState(_ app: NSApplication) -> Bool { true }
@@ -150,6 +171,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         applyAppearance()
         settings.model.hotkeyProblem = hotKeyProblem
         settings.model.reload()
+    }
+
+    private func updateNoticeChanged() {
+        if let menu = NSApp.mainMenu { MainMenu.refresh(menu, core) }
     }
 
     // MARK: Appearance
@@ -255,6 +280,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "quit_and_end_programs":
             endProgramsOnQuit = true
             NSApp.terminate(nil)
+        case "relaunch_to_update":
+            core.perform("relaunch_to_update", pane: windows.keyPane ?? windows.anyPane)
         default: break
         }
     }
@@ -404,6 +431,7 @@ extension AppDelegate: NSMenuItemValidation {
             if id == "next_agent" || id == "previous_agent" {
                 return core.actionState(id, pane: windows.keyPane ?? windows.frontPane).enabled
             }
+            if id == "relaunch_to_update" { return core.updateWaits }
             return ["new_window", "new_tab", "open_config", "preferences", "show_shortcuts", "show_activity", "quit",
                     "quit_and_end_programs"].contains(id)
         default:

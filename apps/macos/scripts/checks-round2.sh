@@ -505,3 +505,152 @@ STEPS
   grep -q 'core tabs \[[0-9]*, [0-9]*\]' "$tmp/palette-layout.txt" || fail "A11: the palette did not open a tab with the profile: $(cat "$tmp/palette-layout.txt")"
   echo "checks: the palette opens a tab with a profile ok (A11)"
 }
+
+# --- Relaunch to Update (issue 43): update banner, menu item, detached waiter, daemon
+# self-exec, surviving programs, restored frame (with restore.enabled = false), and decline ---
+check round2 relaunch-update
+check_relaunch_update() {
+  keyboard_vm relaunch-update || return 0
+  local src=${KUKKA_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/Kukka.app}
+  local ru=$tmp/ru state=$tmp/ru-state
+  rm -rf "$ru" "$state"
+  mkdir -p "$ru/install" "$ru/staging" "$ru/staging2" "$state"
+  cp -R "$src" "$ru/install/Kukka.app"
+  cp -R "$src" "$ru/staging/Kukka.app"
+  cp -R "$src" "$ru/staging2/Kukka.app"
+  printf 'version = "99.0.0"\ndescribe = "v99.0.0-0-g0123456789"\nbuild = "beefcafe"\n' \
+    > "$ru/staging/Kukka.app/Contents/Resources/build-info"
+  printf 'version = "100.0.0"\ndescribe = "v100.0.0-0-g0123456789"\nbuild = "cafebabe"\n' \
+    > "$ru/staging2/Kukka.app/Contents/Resources/build-info"
+  printf '[restore]\nenabled = true\nprocesses = true\n' > "$KUKKA_CONFIG"
+
+  # Background driver waits for the pane to signal do-swap, captures kukka-ptyd's PID,
+  # and atomically replaces Build A with Build B (as install.sh does).
+  (
+    set +e
+    for _ in $(seq 200); do [[ -f "$ru/do-swap" ]] && break; sleep 0.1; done
+    [[ -f "$ru/do-swap" ]] || exit 0
+    ps -eo pid=,args= | awk -v s="$state/kukka/ptyd-v1.sock" \
+      'index($0, "kukka-ptyd") && index($0, s) { print $1; exit }' > "$ru/ptyd-before.pid"
+    mv "$ru/install/Kukka.app" "$ru/install/Kukka.app.old"
+    mv "$ru/staging/Kukka.app" "$ru/install/Kukka.app"
+    touch "$ru/swapped"
+  ) &
+  local driver=$!
+
+  local post_script
+  post_script=$(cat <<POST
+until:prompt
+wait:0.5
+spaceinfo:$ru/after-space.txt
+updatebanner:$ru/after-banner.txt
+type:ps -p \$(cat '$ru/sleep.pid') -o pid= > '$ru/sleep-alive.txt'; lsof -Fn -p \$(cat '$ru/ptyd-before.pid') > '$ru/ptyd-lsof.txt'; ps -eo pid=,args= | awk -v s='$state/kukka/ptyd-v1.sock' 'index(\$0, "kukka-ptyd") && index(\$0, s) { print \$1; exit }' > '$ru/ptyd-after.pid'; echo verify-""done
+enter
+until:text:verify-done
+quit
+POST
+)
+
+  local status=0
+  KUKKA_APP="$ru/install/Kukka.app" \
+  KUKKA_SMOKE_KEYBOARD=1 \
+  KUKKA_STATE_DIR="$state" \
+  KUKKA_RELAUNCH_DEBUG_SCRIPT="$post_script" \
+  "$here/smoke.sh" - <<STEPS || status=$?
+until:prompt
+until:key:TerminalWindow
+setframe:210,160,720,430
+wait:0.3
+type:sleep 300 & echo \$! > '$ru/sleep.pid'; echo sleep-""ready
+enter
+until:text:sleep-ready
+spaceinfo:$ru/before-space.txt
+menu:$ru/before-menu.txt
+type:touch '$ru/do-swap'; until [ -f '$ru/swapped' ]; do sleep 0.1; done; echo swap-""done
+enter
+until:text:swap-done
+updatecheck
+until:updatebanner
+updatebanner:$ru/banner.txt
+menu:$ru/after-menu.txt
+updatebannerrelaunch
+STEPS
+  wait "$driver" || true
+  [[ $status -eq 0 ]] || fail "relaunch-update: Build A exited with $status"
+
+  # Wait for the relaunched Build B to finish its verification script and exit.
+  for _ in $(seq 250); do
+    [[ -f "$ru/ptyd-after.pid" ]] && ! pgrep -x Kukka >/dev/null 2>&1 && break
+    sleep 0.1
+  done
+
+  ! grep -q 'Relaunch to Update' "$ru/before-menu.txt" \
+    || fail "relaunch-update: Relaunch to Update shown before update"
+  grep -q 'Relaunch to Update' "$ru/after-menu.txt" \
+    || fail "relaunch-update: Relaunch to Update missing from menu after update"
+  grep -q 'kukka 99.0.0 is installed. Relaunch to use it: the programs in the panes keep running.' "$ru/banner.txt" \
+    && grep -q 'waits: true' "$ru/banner.txt" \
+    && grep -q 'banners: \[true\]' "$ru/banner.txt" \
+    || fail "relaunch-update: unexpected update banner: $(cat "$ru/banner.txt")"
+  [[ -f "$ru/after-space.txt" ]] || fail "relaunch-update: relaunched Build B did not run"
+  local before_pid after_pid sleep_pid sleep_alive ptyd_before ptyd_after
+  before_pid=$(awk '/^pid / { print $2 }' "$ru/before-space.txt")
+  after_pid=$(awk '/^pid / { print $2 }' "$ru/after-space.txt")
+  [[ -n $before_pid && -n $after_pid && $before_pid != "$after_pid" ]] \
+    || fail "relaunch-update: expected new app pid ($before_pid -> $after_pid)"
+  grep -q 'restarted true' "$ru/after-space.txt" \
+    || fail "relaunch-update: restarted was not true: $(cat "$ru/after-space.txt")"
+  grep -q 'frame (210.0, 160.0, 720.0, 430.0)' "$ru/after-space.txt" \
+    || fail "relaunch-update: window frame not restored: $(cat "$ru/after-space.txt")"
+  sleep_pid=$(tr -d ' \n' < "$ru/sleep.pid")
+  sleep_alive=$(tr -d ' \n' < "$ru/sleep-alive.txt")
+  [[ -n $sleep_pid && $sleep_pid == "$sleep_alive" ]] \
+    || fail "relaunch-update: sleep pid $sleep_pid did not survive relaunch ($sleep_alive)"
+  ptyd_before=$(tr -d ' \n' < "$ru/ptyd-before.pid")
+  ptyd_after=$(tr -d ' \n' < "$ru/ptyd-after.pid")
+  [[ -n $ptyd_before && $ptyd_before == "$ptyd_after" ]] \
+    || fail "relaunch-update: kukka-ptyd pid changed ($ptyd_before -> $ptyd_after)"
+  grep -q 'install/Kukka.app/Contents/Helpers/kukka-ptyd' "$ru/ptyd-lsof.txt" \
+    && ! grep -q 'Kukka.app.old' "$ru/ptyd-lsof.txt" \
+    || fail "relaunch-update: kukka-ptyd did not self-exec to Build B: $(grep kukka-ptyd "$ru/ptyd-lsof.txt" || true)"
+  grep -q 'notice: nil' "$ru/after-banner.txt" && grep -q 'waits: false' "$ru/after-banner.txt" \
+    || fail "relaunch-update: Build B still showed an update banner: $(cat "$ru/after-banner.txt")"
+
+  # Sub-test 2: Dismiss with "Do not show again for this version" hides the banner across
+  # windows, writes update-declined, and keeps Relaunch to Update in the app menu.
+  (
+    set +e
+    for _ in $(seq 200); do [[ -f "$ru/do-swap2" ]] && break; sleep 0.1; done
+    [[ -f "$ru/do-swap2" ]] || exit 0
+    mv "$ru/install/Kukka.app" "$ru/install/Kukka.app.old2"
+    mv "$ru/staging2/Kukka.app" "$ru/install/Kukka.app"
+    touch "$ru/swapped2"
+  ) &
+  local driver2=$!
+  KUKKA_APP="$ru/install/Kukka.app" \
+  KUKKA_SMOKE_KEYBOARD=1 \
+  KUKKA_STATE_DIR="$state" \
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+until:key:TerminalWindow
+type:touch '$ru/do-swap2'; until [ -f '$ru/swapped2' ]; do sleep 0.1; done; echo swap2-""done
+enter
+until:text:swap2-done
+updatecheck
+until:updatebanner
+updatebannerdecline
+until:noupdatebanner
+updatebanner:$ru/declined.txt
+menu:$ru/declined-menu.txt
+quit
+STEPS
+  wait "$driver2" || true
+  grep -q 'notice: nil' "$ru/declined.txt" && grep -q 'waits: true' "$ru/declined.txt" \
+    || fail "relaunch-update: decline did not hide banner while keeping waits: $(cat "$ru/declined.txt")"
+  grep -q 'Relaunch to Update' "$ru/declined-menu.txt" \
+    || fail "relaunch-update: Relaunch to Update disappeared from menu after decline"
+  grep -qx '100.0.0' "$state/kukka/update-declined" \
+    || fail "relaunch-update: update-declined missing 100.0.0: $(cat "$state/kukka/update-declined" 2>/dev/null || true)"
+  rm -rf "$ru" "$state"
+  echo "checks: relaunch to update ok (banner, menu, waiter, ptyd self-exec, sleep=$sleep_pid, ptyd=$ptyd_before, frame, decline)"
+}

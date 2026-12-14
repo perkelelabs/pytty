@@ -57,6 +57,7 @@ pub use shortcuts::*;
 pub use snapshot::*;
 pub use spaces::*;
 pub use surface::*;
+pub use update::*;
 
 /// Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
 pub const KUKKA_ABI_VERSION: u32 = 16;

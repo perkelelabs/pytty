@@ -14,6 +14,8 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     private let root = TabRootView()
     private var container: PaneContainerView { root.container }
     private var banner: ConfigBanner?
+    private var updateBanner: UpdateBanner?
+    private var updateBannerTop: NSLayoutConstraint?
     private var sequenceIndicator: NSView?
     private var closingFromCore = false
     /// Toggle button at the leading end of the title bar (nil in the hotkey panel).
@@ -187,6 +189,7 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         guard let info else {
             banner?.removeFromSuperview()
             banner = nil
+            updateBannerPosition()
             return
         }
         let view = banner ?? ConfigBanner()
@@ -201,6 +204,49 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
             ])
             banner = view
         }
+        updateBannerPosition()
+    }
+
+    /// The non-modal "Relaunch to Update" banner at the top of the window (below ConfigBanner
+    /// when both show); nil hides it.
+    func showUpdateBanner(
+        _ info: UpdateNoticeInfo?,
+        onRelaunch: @escaping () -> Void,
+        onDismiss: @escaping (Bool) -> Void
+    ) {
+        guard let root = window?.contentView else { return }
+        guard let info else {
+            updateBannerTop?.isActive = false
+            updateBannerTop = nil
+            updateBanner?.removeFromSuperview()
+            updateBanner = nil
+            return
+        }
+        let view = updateBanner ?? UpdateBanner()
+        view.onRelaunch = onRelaunch
+        view.onDismiss = onDismiss
+        view.show(info)
+        if updateBanner == nil {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(view)
+            NSLayoutConstraint.activate([
+                view.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+                view.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -32),
+            ])
+            updateBanner = view
+        }
+        updateBannerPosition()
+    }
+
+    private func updateBannerPosition() {
+        guard let updateBanner, let root = window?.contentView else { return }
+        updateBannerTop?.isActive = false
+        if let banner, !banner.isHidden {
+            updateBannerTop = updateBanner.topAnchor.constraint(equalTo: banner.bottomAnchor, constant: 6)
+        } else {
+            updateBannerTop = updateBanner.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 8)
+        }
+        updateBannerTop?.isActive = true
     }
 
     /// The first key of a key sequence that waits for its second key (`⌃F …`), at the top
@@ -319,6 +365,14 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
 
     func windowDidExitFullScreen(_ notification: Notification) {
         if let window { group?.setFullScreen(false, window) }
+    }
+
+    func windowDidMiniaturize(_ notification: Notification) {
+        group?.setMinimized(true)
+    }
+
+    func windowDidDeminiaturize(_ notification: Notification) {
+        group?.setMinimized(false)
     }
 
     func windowDidBecomeKey(_ notification: Notification) {

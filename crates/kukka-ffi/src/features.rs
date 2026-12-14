@@ -425,6 +425,38 @@ pub unsafe extern "C" fn kukka_app_window_minimized(app: *mut KukkaApp, window: 
         .is_some_and(|home| home.minimized)
 }
 
+/// Remembers the Space / workspace number of a window for relaunch restore (ADR 0028).
+/// Pass a negative number to clear it (full screen, all Spaces, or unavailable).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_window_workspace(
+    app: *mut KukkaApp,
+    window: u64,
+    workspace: i64,
+) {
+    let workspace = u32::try_from(workspace).ok();
+    unsafe { self::app(app) }.ws.report_window_place(
+        WindowId::from_raw(window),
+        PlaceReport::Workspace(workspace),
+    );
+}
+
+/// The saved Space / workspace number of a restored window (only present after a relaunch,
+/// ADR 0028); -1 when none.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_window_workspace(app: *mut KukkaApp, window: u64) -> i64 {
+    unsafe { self::app(app) }
+        .ws
+        .window_home(WindowId::from_raw(window))
+        .and_then(|home| home.workspace)
+        .map_or(-1, i64::from)
+}
+
 /// The frontend shows the spaces of a window: it has a control that selects a space. Call
 /// it one time at start, before `kukka_app_restore_on_launch`. Without it, each window has
 /// one space: the space actions are not available, their shortcuts go to the program, and

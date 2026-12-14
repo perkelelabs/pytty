@@ -106,6 +106,7 @@ final class WindowGroup {
     func windowDidMoveOrResize(_ window: NSWindow) {
         guard !fullScreen else { return }
         core.setWindowFrame(id, window.frame)
+        recordSpace()
     }
 
     /// The window enters (before the transition) or left (after it) full screen.
@@ -115,9 +116,23 @@ final class WindowGroup {
         windowDidMoveOrResize(window)
     }
 
+    /// Remembers whether the window is minimized in the Dock for session restore.
+    func setMinimized(_ minimized: Bool) {
+        guard case .tabs = presentation else { return }
+        core.setWindowMinimized(id, minimized)
+    }
+
+    /// Records which macOS Space this window belongs to for relaunch restore (ADR 0028).
+    /// Skipped for the hotkey panel and while in full screen (which lives in its own Space).
+    func recordSpace() {
+        guard case .tabs = presentation, !fullScreen, let window = activeWindow else { return }
+        core.setWindowWorkspace(id, Spaces.spaceID(of: window))
+    }
+
     func tabDidBecomeKey(_ controller: TabWindowController) {
         guard !applyingLayout else { return }
         core.setWindowFocused(id, true)
+        recordSpace()
         if let active = activeTab, active.id != controller.tabID,
            layout?.tabs.contains(where: { $0.id == controller.tabID }) == true {
             // A click on a native tab. AppKit shows it before the core hears of it, so the
@@ -205,6 +220,10 @@ final class WindowGroup {
                 let controller = TabWindowController(tabID: tab.id, window: TabWindowController.makeWindow())
                 LaunchTrace.mark("window_created")
                 controller.showConfigBanner(windows.configBanner)
+                controller.showUpdateBanner(
+                    windows.updateNotice,
+                    onRelaunch: { [weak self] in self?.windows.relaunchToUpdate(from: self) },
+                    onDismiss: { [weak self] neverAgain in self?.windows.dismissUpdateNotice(neverAgain: neverAgain) })
                 windows.tabs[tab.id] = controller
                 return controller
             }()
@@ -268,13 +287,21 @@ final class WindowGroup {
         hostShared(in: controller, by: "core")
         // Placed behind the key window: the active tab, not the first one, is only selected,
         // and AppKit brings it to the front, so it goes behind again.
-        if !sameGroup && placedBehind == nil && (isFirst || hasKeyWindow || !window.isVisible) {
+        let shouldMinimize = isFirst && core.windowWasMinimized(id)
+        if !sameGroup && placedBehind == nil && !shouldMinimize && (isFirst || hasKeyWindow || !window.isVisible) {
             FocusPolicy.show(window)
         } else if window.tabGroup?.selectedWindow !== window {
             window.tabGroup?.selectedWindow = window
             if let placedBehind { window.order(.below, relativeTo: placedBehind.windowNumber) }
         }
-        if let view = views[active.focused] { controller.focus(view) }
+        if isFirst, let space = core.windowWorkspace(id) {
+            for tabWindow in tabWindows { Spaces.move(tabWindow, toSpace: space) }
+        }
+        if shouldMinimize {
+            window.miniaturize(nil)
+        } else if let view = views[active.focused] {
+            controller.focus(view)
+        }
     }
 
     /// The space on screen changed: the tab windows of the space that hid take the tabs of
@@ -318,6 +345,10 @@ final class WindowGroup {
         let controller = panelController ?? {
             let controller = TabWindowController(tabID: active.id, window: panel)
             controller.showConfigBanner(windows.configBanner)
+            controller.showUpdateBanner(
+                windows.updateNotice,
+                onRelaunch: { [weak self] in self?.windows.relaunchToUpdate(from: self) },
+                onDismiss: { [weak self] neverAgain in self?.windows.dismissUpdateNotice(neverAgain: neverAgain) })
             return controller
         }()
         panelController = controller
