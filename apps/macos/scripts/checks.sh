@@ -2784,10 +2784,10 @@ quit
 STEPS
   # "TerminalWindow frame (0.0, 0.0, 1504.0, 912.0) fullscreen true ... screen (0.0, 0.0, 1504.0, 940.0)":
   # the whole width, up to the tab bar.
-  sed -n 's/^TerminalWindow frame (\(.*\)) fullscreen true .* screen (\(.*\))$/\1, \2/p' "$tmp/fs-info.txt" | tr -d , \
+  sed -n 's/^TerminalWindow frame (\(.*\)) fullscreen true space true .* screen (\(.*\))$/\1, \2/p' "$tmp/fs-info.txt" | tr -d , \
     | awk 'NF == 8 && $1 == $5 && $2 == $6 && $3 == $7 && $4 < $8 && $4 > $8 - 60 { ok = 1 } END { exit !ok }' \
     || fail "full screen: the window does not fill the screen: $(cat "$tmp/fs-info.txt")"
-  grep -q '^TerminalWindow .* fullscreen false ' "$tmp/fs-info-after.txt" || fail "full screen: did not end: $(cat "$tmp/fs-info-after.txt")"
+  grep -q '^TerminalWindow .* fullscreen false space true ' "$tmp/fs-info-after.txt" || fail "full screen: did not end: $(cat "$tmp/fs-info-after.txt")"
   block "$tmp/fs.txt" 2 | grep -q ' sidebar true/200 width 200 ' && block "$tmp/fs.txt" 2 | grep -q '^  pane3 frame 201,0 ' \
     && block "$tmp/fs.txt" 3 | grep -q ' sidebar false/200 width 0 ' \
     || fail "full screen: the sidebar: $(block "$tmp/fs.txt" 2) $(block "$tmp/fs.txt" 3)"
@@ -2806,6 +2806,63 @@ STEPS
   [[ $sizes =~ $want && ${g[1]} == "${g[3]}" && ${g[0]} == "${g[4]}" && ${g[0]} != "${g[1]}" && ${g[1]} != "${g[2]}" ]] \
     || fail "full screen: the program got '$sizes', the grids were '${g[*]}': $(sed -n '/^value:/,$p' "$tmp/fs-ax.txt" | tr '\n' ' ')"
   echo "checks: full screen with the sidebar and the indicator ok"
+}
+
+# Issue 62: ordering in a new tab window while a full-screen window is key must not make the
+# new window full screen or auto-tab it into the full-screen Space.
+# 1. Merge All Windows from a full-screen window (window 2) when the source window (window 1)
+#    has a hidden space with two tabs: window 2 keeps the keyboard on its full-screen Space
+#    (`fullscreen true space true`) and window 1's replacement tab window opens normally on the
+#    desktop Space (`fullscreen false space false`).
+# 2. New Window (`core:new_window`) from the full-screen window opens an independent normal
+#    window (`fullscreen false`), not a tab in the full-screen window.
+check main spaces-fullscreen-merge
+check_spaces_fullscreen_merge() {
+  keyboard_vm spaces-fullscreen-merge || return 0
+  : > "$KUKKA_CONFIG"
+  rm -rf "$tmp/fs-merge-state" "$tmp"/fsm*
+  KUKKA_SMOKE_KEYBOARD=1 KUKKA_STATE_DIR=$tmp/fs-merge-state "$here/smoke.sh" - <<STEPS
+until:prompt
+until:key:TerminalWindow
+core:new_space
+wait:0.5
+until:prompt
+core:new_tab
+until:tabs:2
+until:prompt
+core:select_space:1
+wait:0.5
+core:new_window
+until:windows:2
+wait:1
+fullscreen
+wait:3
+native:merge
+wait:2
+layout:$tmp/fsm.txt
+windowinfo:$tmp/fsm-after-merge.txt
+focus:$tmp/fsm-focus.txt
+core:new_window
+until:windows:3
+wait:1.5
+layout:$tmp/fsm.txt
+windowinfo:$tmp/fsm-after-new.txt
+quit
+STEPS
+  block "$tmp/fsm.txt" 1 | grep -q '^window 1: core tabs \[2, 3\] .* active 1 native \[2, 3\]' \
+    && block "$tmp/fsm.txt" 1 | grep -q '^window 2: core tabs \[\([14]\), \([14]\)\] .* native \[\1, \2\]' \
+    || fail "full-screen merge: wrong layout after merge: $(block "$tmp/fsm.txt" 1)"
+  [[ $(grep -c '^TerminalWindow .* fullscreen true space true ' "$tmp/fsm-after-merge.txt") == 2 ]] \
+    && [[ $(grep -c '^TerminalWindow .* fullscreen false ' "$tmp/fsm-after-merge.txt") == 2 ]] \
+    || fail "full-screen merge: replacement tabs entered full screen or left active Space: $(cat "$tmp/fsm-after-merge.txt")"
+  grep -qx 'key TerminalWindow' "$tmp/fsm-focus.txt" \
+    && grep -qE '^responder pane pane[14]$' "$tmp/fsm-focus.txt" \
+    || fail "full-screen merge: full-screen window lost focus: $(cat "$tmp/fsm-focus.txt")"
+  block "$tmp/fsm.txt" 2 | grep -q '^window 3: core tabs \[5\] ' \
+    && [[ $(grep -c '^TerminalWindow .* fullscreen true ' "$tmp/fsm-after-new.txt") == 2 ]] \
+    && [[ $(grep -c '^TerminalWindow .* fullscreen false ' "$tmp/fsm-after-new.txt") == 3 ]] \
+    || fail "full-screen merge: new window from full screen was auto-tabbed or entered full screen: $(block "$tmp/fsm.txt" 2) $(cat "$tmp/fsm-after-new.txt")"
+  echo "checks: full-screen merge and new window ok"
 }
 
 # Split zoom root and Zoom Pane Group (issue 59): in (pane1 | pane3) / pane2, Zoom Pane on

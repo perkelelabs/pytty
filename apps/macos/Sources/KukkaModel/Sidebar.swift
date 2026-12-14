@@ -91,3 +91,26 @@ public enum SidebarSplitLayout {
         return UInt32(max(0, ((clamped * 1000.0 + room / 2.0) / room).rounded(.down)))
     }
 }
+
+/// Tracks which selection of sidebar navigation mode was announced to VoiceOver (ADR 0032):
+/// the first row gets the mode hint, each newly selected row gets its label, a label change
+/// on the same row is not repeated, and a selected row whose label is not in the rows yet
+/// (`label == nil`) is announced once its label arrives in a later refresh.
+public struct SidebarAnnouncer<Selection: Equatable> {
+    private var announced: Selection?
+
+    public init() {}
+
+    /// Returns the announcement to post, or nil when nothing should be spoken.
+    public mutating func next(selection: Selection?, label: String?) -> String? {
+        guard let selection else {
+            announced = nil
+            return nil
+        }
+        guard let label else { return nil }
+        let before = announced
+        announced = selection
+        if before == selection { return nil }
+        return before == nil ? "Navigate the sidebar: \(label). Enter goes there, Escape goes back" : label
+    }
+}

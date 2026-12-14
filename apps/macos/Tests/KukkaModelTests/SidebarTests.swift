@@ -45,3 +45,21 @@ import Testing
     #expect(SidebarSplitLayout.share(at: 250, height: 501, top: top, bottom: bottom) == 500)
     #expect(SidebarSplitLayout.share(at: 10, height: 501, top: top, bottom: bottom) == 120)
 }
+
+@Test func aSelectedRowThatArrivesInALaterRefreshIsAnnounced() {
+    var announcer = SidebarAnnouncer<String>()
+    // Initial selection is not in the rows yet (label nil): nothing spoken and not marked told.
+    #expect(announcer.next(selection: "agent:7", label: nil) == nil)
+    // Later refresh brings its row and label: now it is announced with the start hint.
+    #expect(announcer.next(selection: "agent:7", label: "claude, Working, 1 sh")
+        == "Navigate the sidebar: claude, Working, 1 sh. Enter goes there, Escape goes back")
+    // A title change on the same selected row is not announced again.
+    #expect(announcer.next(selection: "agent:7", label: "claude, Working, 1 build") == nil)
+    // Moving to another row whose label is missing in one refresh announces it once it arrives.
+    #expect(announcer.next(selection: "space:2", label: nil) == nil)
+    #expect(announcer.next(selection: "space:2", label: "Space 2, logs") == "Space 2, logs")
+    // Leaving navigation mode resets the start hint for the next entry.
+    #expect(announcer.next(selection: nil, label: nil) == nil)
+    #expect(announcer.next(selection: "space:1", label: "Space 1, dev")
+        == "Navigate the sidebar: Space 1, dev. Enter goes there, Escape goes back")
+}

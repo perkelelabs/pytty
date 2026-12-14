@@ -108,9 +108,12 @@ config. The Swift side mirrors it and does platform work only:
   on one of them gets its "no" first (`closeFromCore`), so a program does not wait for an
   answer that cannot come. When no tab window is free (the only tab of the space on screen
   went to another window by a tab drag or Merge All Windows, and its space closed), the
-  window's new tab window goes behind the window that has the keyboard, which keeps it; not
-  behind a window in full screen, where AppKit would take it into that Space in full screen
-  too: there it shows as before, and macOS shows the desktop with it.
+  window's new tab window goes behind the window that has the keyboard, which keeps it.
+  Ordering in a new tab window (or adding/selecting tabs of a non-full-screen window)
+  temporarily clears `tabbingMode` (`.disallowed`) and `.fullScreenPrimary` so AppKit neither
+  auto-tabs it into a full-screen key window nor promotes it to full screen; `setFullScreen`
+  likewise ignores a tab entering full screen while joining another window's full-screen tab
+  group.
   A pane of a hidden space keeps its size until its space shows.
   A tab of a
   hidden space that never showed (a restore, `kukka new-tab --space`, tmux) gets its window

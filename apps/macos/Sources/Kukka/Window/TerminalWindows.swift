@@ -624,7 +624,13 @@ final class TerminalWindows: CoreDelegate {
                 groups.values.first { $0.layout?.tabs.contains { $0.id == tab } == true }?.id
             }
         }
-        for group in groups.values {
+        // Visit non-key groups before the key group so Merge All Windows moves other windows'
+        // tabs into the key window that invoked it (and deterministically by id).
+        let orderedGroups = groups.values.sorted {
+            if $0.hasKeyWindow != $1.hasKeyWindow { return !$0.hasKeyWindow }
+            return $0.id < $1.id
+        }
+        for group in orderedGroups {
             guard case .tabs = group.presentation, let layout = group.layout else { continue }
             let coreOrder = layout.tabs.map(\.id)
             for tab in coreOrder {

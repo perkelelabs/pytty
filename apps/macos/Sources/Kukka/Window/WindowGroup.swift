@@ -56,7 +56,7 @@ final class WindowGroup {
     private(set) var agentRows: [AgentPaneInfo] = []
     private var agentRowsRevision: UInt64?
     /// The row of navigation mode that VoiceOver heard last, nil while the mode is off.
-    private var announced: KukkaSidebarNavigation?
+    private var announcer = SidebarAnnouncer<SidebarNavigationKey>()
 
     var core: Core { windows.core }
 
@@ -110,7 +110,17 @@ final class WindowGroup {
     }
 
     /// The window enters (before the transition) or left (after it) full screen.
+    /// Ignores a tab window entering full screen because AppKit merged or dragged it into
+    /// another group's full-screen tab bar (issue 62), and a detached tab leaving full screen
+    /// while the rest of this group stays in full screen.
     func setFullScreen(_ on: Bool, _ window: NSWindow) {
+        if on, let native = window.tabbedWindows,
+           native.contains(where: { ($0.windowController as? TabWindowController)?.group.map { $0 !== self } == true }) {
+            return
+        }
+        if !on, tabWindows.contains(where: { $0 !== window && $0.styleMask.contains(.fullScreen) }) {
+            return
+        }
         fullScreen = on
         core.setWindowFullScreen(id, on)
         windowDidMoveOrResize(window)
@@ -248,14 +258,18 @@ final class WindowGroup {
                     // A tab already on screen being moved: what closing a tab must never cause.
                     if window.isVisible { windows.smokeLog("retab \(tab.id)") }
                     if window.tabbedWindows != nil { window.tabGroup?.removeWindow(window) }
-                    previous.addTabbedWindow(window, ordered: .above)
+                    if previous.styleMask.contains(.fullScreen) {
+                        previous.addTabbedWindow(window, ordered: .above)
+                    } else {
+                        withoutAutoFullScreen(window) { previous.addTabbedWindow(window, ordered: .above) }
+                    }
                 }
             } else if let native = nativeTabs(window),
                       native.contains(where: { windows.tabID(of: $0).map { !members.contains($0) } ?? false }) {
                 // The core moved this tab out of another window's tab bar.
                 window.tabGroup?.removeWindow(window)
                 windows.smokeLog("untab \(tab.id)")
-                FocusPolicy.show(window)
+                withoutAutoTab(window) { FocusPolicy.show(window) }
             } else if !window.isVisible, let next = layout.tabs.dropFirst().lazy
                         .compactMap({ self.windows.tabs[$0.id]?.window }).first(where: \.isVisible) {
                 // A new first tab (`new_tab_at_start`): in front of the tabs already shown. A
@@ -265,17 +279,21 @@ final class WindowGroup {
                 let before = native.firstIndex(of: next).flatMap { $0 > 0 ? native[$0 - 1] : nil }
                 if before !== window {
                     if window.tabbedWindows != nil { window.tabGroup?.removeWindow(window) }
-                    next.addTabbedWindow(window, ordered: .below)
+                    if next.styleMask.contains(.fullScreen) {
+                        next.addTabbedWindow(window, ordered: .below)
+                    } else {
+                        withoutAutoFullScreen(window) { next.addTabbedWindow(window, ordered: .below) }
+                    }
                 }
             } else if !window.isVisible {
                 // In place of the tab window that went to the window with the keyboard (a tab
                 // drag, Merge All Windows; the space it left closed): behind that window,
                 // which keeps the keyboard. Not behind the hotkey panel, whose controller is
-                // a TabWindowController too, nor behind a window in full screen: AppKit takes
-                // the new window into that Space and makes it full screen too.
+                // a TabWindowController too. `withoutAutoTab` keeps AppKit from pulling the
+                // new window into full screen when `key` is in full screen (issue 62).
                 let key = isFirst ? nil : NSApp.keyWindow.flatMap {
                     $0.windowController is TabWindowController && !($0 is NSPanel)
-                        && !$0.styleMask.contains(.fullScreen) && !tabWindows.contains($0) ? $0 : nil
+                        && !tabWindows.contains($0) ? $0 : nil
                 }
                 placedBehind = key
                 placeNewWindow(window, firstPane: tab.focused, fontSize: layout.fontSize, behind: key)
@@ -289,10 +307,14 @@ final class WindowGroup {
         // and AppKit brings it to the front, so it goes behind again.
         let shouldMinimize = isFirst && core.windowWasMinimized(id)
         if !sameGroup && placedBehind == nil && !shouldMinimize && (isFirst || hasKeyWindow || !window.isVisible) {
-            FocusPolicy.show(window)
+            withoutAutoTab(window) { FocusPolicy.show(window) }
         } else if window.tabGroup?.selectedWindow !== window {
-            window.tabGroup?.selectedWindow = window
-            if let placedBehind { window.order(.below, relativeTo: placedBehind.windowNumber) }
+            if let placedBehind {
+                withoutAutoFullScreen(window) { window.tabGroup?.selectedWindow = window }
+                orderBehind(window, placedBehind)
+            } else {
+                window.tabGroup?.selectedWindow = window
+            }
         }
         if isFirst, let space = core.windowWorkspace(id) {
             for tabWindow in tabWindows { Spaces.move(tabWindow, toSpace: space) }
@@ -488,12 +510,8 @@ final class WindowGroup {
     /// row, after a hint at the start of the mode; not again when only the label changes (a
     /// title), as on Linux. A selected row that is not in the rows yet is told when it is.
     private func announce(_ navigation: KukkaSidebarNavigation?, label: String?) {
-        guard let navigation else { return announced = nil }
-        guard let label else { return }
-        let before = announced
-        announced = navigation
-        if let before, before.kind == navigation.kind, before.id == navigation.id { return }
-        let text = before == nil ? "Navigate the sidebar: \(label). Enter goes there, Escape goes back" : label
+        let key = navigation.map { SidebarNavigationKey(kind: $0.kind.rawValue, id: $0.id) }
+        guard let text = announcer.next(selection: key, label: label) else { return }
         windows.smokeLog("sidebar announces \(text)")
         NSAccessibility.post(element: activeWindow ?? sidebar, notification: .announcementRequested, userInfo: [
             .announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue,
@@ -592,21 +610,52 @@ final class WindowGroup {
         return grid.fits(metrics) ? (grid, metrics) : nil
     }
 
+    /// Runs an ordering or tabbing call without AppKit promoting `window` into full screen
+    /// when another window of the app is in a full-screen Space (issue 62).
+    private func withoutAutoFullScreen(_ window: NSWindow, _ body: () -> Void) {
+        let behavior = window.collectionBehavior
+        window.collectionBehavior.remove(.fullScreenPrimary)
+        body()
+        window.collectionBehavior = behavior
+    }
+
+    /// Runs an ordering call without AppKit auto-tabbing `window` into the key window (macOS's
+    /// "Prefer tabs when opening documents: in full screen" / "always") or promoting it into
+    /// full screen when another window is in a full-screen Space (issue 62). Native tabbing and
+    /// full-screen capability are restored right after so drags, merges and Toggle Full Screen
+    /// keep working.
+    private func withoutAutoTab(_ window: NSWindow, _ order: () -> Void) {
+        let mode = window.tabbingMode
+        window.tabbingMode = .disallowed
+        withoutAutoFullScreen(window, order)
+        window.tabbingMode = mode
+    }
+
+    private func orderBehind(_ window: NSWindow, _ other: NSWindow) {
+        if other.styleMask.contains(.fullScreen) {
+            withoutAutoTab(window) { window.orderBack(nil) }
+            other.orderFront(nil)
+        } else {
+            withoutAutoTab(window) { window.order(.below, relativeTo: other.windowNumber) }
+        }
+    }
+
     /// Sizes a new window to the configured grid and cascades it from the key window; a
     /// restored window goes back where it was. A restored full screen window is full screen
     /// again, also with no saved frame (`restore.window_frame = "default"`, a missing screen).
     /// A frame narrower than the minimum with the sidebar grows to it. `behind`: the window
-    /// goes behind that one, which keeps the keyboard.
+    /// opens behind that one, which keeps the keyboard.
     private func placeNewWindow(_ window: NSWindow, firstPane: PaneID, fontSize: Double, behind: NSWindow? = nil) {
+        // Read before ordering in: only a window the core saved as full screen enters it.
+        let wasFullScreen = core.windowWasFullScreen(id)
         defer {
             (window.windowController as? TabWindowController)?.growToMinimumWidth()
             if let behind {
-                FocusPolicy.shield(window)
-                window.order(.below, relativeTo: behind.windowNumber)
+                orderBehind(window, behind)
             } else {
-                FocusPolicy.show(window)
+                withoutAutoTab(window) { FocusPolicy.show(window) }
             }
-            if core.windowWasFullScreen(id) { window.toggleFullScreen(nil) }
+            if wasFullScreen { window.toggleFullScreen(nil) }
         }
         if let frame = core.windowFrame(id), NSScreen.screens.contains(where: { $0.visibleFrame.intersects(frame) }) {
             window.setFrame(frame, display: false)
@@ -622,10 +671,15 @@ final class WindowGroup {
             let h = (Double(grid.rows) * Double(grid.cell_height) + 2 * Double(grid.padding)) / scale + bar
             window.setContentSize(NSSize(width: w.rounded(.up), height: h.rounded(.up)))
         }
-        if let key = NSApp.keyWindow, key.windowController is TabWindowController {
+        if let key = NSApp.keyWindow, key.windowController is TabWindowController, !key.styleMask.contains(.fullScreen) {
             window.setFrameTopLeftPoint(key.cascadeTopLeft(from: NSPoint(x: key.frame.minX, y: key.frame.maxY)))
         } else {
             window.center()
         }
     }
+}
+
+private struct SidebarNavigationKey: Equatable, Sendable {
+    var kind: UInt32
+    var id: UInt64
 }
