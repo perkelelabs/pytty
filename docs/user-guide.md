@@ -266,7 +266,7 @@ in the config file.
 | Make Text Bigger | `⌘+`, `⌘=`, `⇧⌘=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` | - |
 | Make Text Smaller | `⌘-` | `Ctrl+-` | `Ctrl+-` | - |
 | Make Text Normal Size | `⌘0` | `Ctrl+0` | `Ctrl+0` | - |
-| Show Timestamps | `⇧⌘E` | - | - | - |
+| Show Timestamps | `⇧⌘E` | `Ctrl+Shift+E` | `Ctrl+Shift+E` | - |
 | Toggle Full Screen | `⌃⌘F`, `⌘↩` | `F11` | `F11` | - |
 | Open Configuration | `⌥⌘,` | `Ctrl+Alt+,` | `Ctrl+Alt+,` | - |
 | Reload Configuration | `⇧⌘,` | `Ctrl+Shift+,` | `Ctrl+Shift+,` | - |
@@ -900,8 +900,8 @@ shows them for earlier output too.
 - `terminal.timestamps` (the Timestamps switch in the Terminal preferences) turns them on in
   all panes. A change applies at once to the open panes and to new ones. A profile's
   `timestamps` replaces the option in the panes that use the profile.
-- Show Timestamps (`⇧⌘E` on macOS, the command palette elsewhere) turns them on or off in
-  one pane. That pane then keeps its own state when the option changes, until it closes.
+- Show Timestamps (`⇧⌘E`, elsewhere `Ctrl+Shift+E`) turns them on or off in one pane. That
+  pane then keeps its own state when the option changes, until it closes.
 - `terminal.timestamp_repeat_mark` (the Timestamp repeat mark switch in the Terminal
   preferences, on by default) turns the ditto mark off: the lines with a repeated time
   then show nothing. It applies to all panes at once.

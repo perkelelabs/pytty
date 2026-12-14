@@ -442,7 +442,7 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `reset_terminal` | Reset Terminal | RIS |
 | `send_prefix` | Send Prefix Key | types the prefix key in the program and its broadcast group (see [Key sequences](#key-sequences)); nothing while the pane is in copy mode; `prefix+f` |
 | `increase_font_size` `decrease_font_size` `reset_font_size` | Make Text Bigger, Make Text Smaller, Make Text Normal Size | `PaneAppearanceChanged { pane }` (per pane, 6..72) |
-| `toggle_timestamps` | Show Timestamps | per pane, see [Timestamps](#timestamps); `cmd+shift+e` on macOS |
+| `toggle_timestamps` | Show Timestamps | per pane, see [Timestamps](#timestamps); `cmd+shift+e` on macOS, `ctrl+shift+e` elsewhere |
 | `toggle_fullscreen` | Toggle Full Screen | `ToggleFullscreen(window)` |
 | `open_config` | Open Configuration | writes the template if missing, then `OpenConfig(path)`, or with `links.editor` set the core starts the editor; `cmd+alt+,` / `ctrl+alt+,` |
 | `preferences` | Settings | `Ui { window, ui: AppUi::Preferences }`: the native settings window; `cmd+,` / `ctrl+,` |

@@ -1574,6 +1574,7 @@ const PC_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+shift+=", Action::IncreaseFontSize),
     ("ctrl+-", Action::DecreaseFontSize),
     ("ctrl+0", Action::ResetFontSize),
+    ("ctrl+shift+e", Action::ToggleTimestamps),
     ("f11", Action::ToggleFullscreen),
     ("ctrl+,", Action::Preferences),
     ("ctrl+alt+,", Action::OpenConfig),
@@ -2005,7 +2006,7 @@ mod tests {
         assert_eq!(linux.lookup(&super_shift_d), Some(down));
         assert_eq!(linux.lookup(&ctrl_shift_d), None);
         assert_eq!(linux.lookup(&ctrl_shift_alt_d), None);
-        assert_eq!(linux.lookup(&ctrl_shift_e), None);
+        assert_eq!(linux.lookup(&ctrl_shift_e), Some(Action::ToggleTimestamps));
         assert_eq!(linux.lookup(&ctrl_shift_o), Some(Action::SelectLastOutput));
         assert_eq!(linux.chords_for(right).len(), 1);
         assert_eq!(linux.chords_for(down).len(), 1);
@@ -2019,7 +2020,10 @@ mod tests {
         assert_eq!(windows.lookup(&super_shift_d), None);
         assert_eq!(windows.lookup(&ctrl_shift_d), Some(right));
         assert_eq!(windows.lookup(&ctrl_shift_alt_d), Some(down));
-        assert_eq!(windows.lookup(&ctrl_shift_e), None);
+        assert_eq!(
+            windows.lookup(&ctrl_shift_e),
+            Some(Action::ToggleTimestamps)
+        );
         assert_eq!(
             windows.lookup(&ctrl_shift_o),
             Some(Action::SelectLastOutput)
@@ -2047,6 +2051,23 @@ mod tests {
         let mac = KeyBindings::defaults(Platform::MacOs);
         let cmd_shift_a = KeyEvent::text(KeyCode::KeyA, Mods::SUPER | Mods::SHIFT, "a");
         assert_eq!(mac.lookup(&cmd_shift_a), None);
+    }
+
+    #[test]
+    fn toggle_timestamps_uses_e_on_every_platform() {
+        for (platform, chord) in [
+            (Platform::MacOs, "cmd+shift+e"),
+            (Platform::Linux, "ctrl+shift+e"),
+            (Platform::Windows, "ctrl+shift+e"),
+        ] {
+            let bindings = KeyBindings::defaults(platform);
+            let chord: KeyChord = chord.parse().unwrap();
+            assert_eq!(
+                bindings.chords_for(Action::ToggleTimestamps),
+                [chord],
+                "{platform:?}"
+            );
+        }
     }
 
     #[test]
