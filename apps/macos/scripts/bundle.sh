@@ -14,6 +14,9 @@ set -euo pipefail
 config=${1:-debug}
 pkg=$(cd "$(dirname "$0")/.." && pwd)
 repo=$(cd "$pkg/../.." && pwd)
+# shellcheck source=scripts/ci/lib.sh
+source "$repo/scripts/ci/lib.sh"
+export KUKKA_GIT_DESCRIBE="${KUKKA_GIT_DESCRIBE-$(git_describe)}"
 out=${KUKKA_APP_DIR:-$repo/target/macos/app}/$config
 app=$out/Kukka.app
 
@@ -88,6 +91,8 @@ if [[ -f $app/Contents/Helpers/kukka-ptyd ]]; then
 fi
 if [[ -f $app/Contents/Resources/bin/kukka ]]; then
   "${sign[@]}" "$app/Contents/Resources/bin/kukka"
+  "$repo/scripts/build-info.sh" "$app/Contents/Resources/bin/kukka" \
+    "$app/Contents/Resources/build-info"
 fi
 "${sign[@]}" --entitlements "$pkg/Resources/Kukka.entitlements" "$app"
 

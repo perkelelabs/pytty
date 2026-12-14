@@ -154,7 +154,7 @@ version again (`kukka-ipc`, `kukka-cli`, `kukka-ffi`, the Linux and Windows apps
 `KUKKA_GIT_DESCRIBE`, only a change of its value does that; `apps/macos/scripts/build-core.sh`
 sets it for this reason.
 
-Each Linux package has a small TOML file `build-info`, which `scripts/build-info.sh` writes
+Each Linux package and macOS app bundle has a small TOML file `build-info`, which `scripts/build-info.sh` writes
 from the built binary:
 
 ```toml
@@ -165,12 +165,13 @@ build = "6f1c0a52"                   # random: no two packages have the same one
 
 A running kukka reads the `build-info` of the installed build, not its own, to find out if a
 newer build is installed (the notice "Relaunch to Update"). The file is at
-`/usr/share/kukka/build-info` in the `.deb` and the `.rpm` (`docker/package.sh`) and at
-`/app/share/kukka/build-info` in the Flatpak (the manifest). The Flatpak app reads the file of
+`/usr/share/kukka/build-info` in the `.deb` and the `.rpm` (`docker/package.sh`), at
+`/app/share/kukka/build-info` in the Flatpak (the manifest), and at
+`Contents/Resources/build-info` in `Kukka.app` (`apps/macos/scripts/bundle.sh`). The Flatpak app reads the file of
 the installed deployment on the host, through the link `active` next to its own deployment.
 The install tests check that the file names the version of the installed binary. A build that
 is not a package (a source tree, `scripts/linux.sh build`) has no `build-info`: it counts as a
-development build with no version. The macOS bundle does not have the file yet.
+development build with no version.
 
 Programs and package formats compare versions, so they get the version of the workspace:
 `TERM_PROGRAM_VERSION`, XTVERSION, `Info.plist`, the Windows version resource and
