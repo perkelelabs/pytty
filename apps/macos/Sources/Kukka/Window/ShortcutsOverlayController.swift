@@ -133,9 +133,13 @@ private struct ShortcutsOverlayView: View {
     private func groupView(_ group: ShortcutOverlayGroup) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(group.title)
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
-            Divider()
+                .font(.caption.weight(.bold))
+                .textCase(.uppercase)
+                .tracking(0.8)
+                .foregroundStyle(Color.accentColor)
+            Rectangle()
+                .fill(Color.accentColor.opacity(0.32))
+                .frame(height: 1)
             ForEach(group.items) { item in
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(item.title)

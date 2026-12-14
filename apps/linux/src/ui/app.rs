@@ -403,9 +403,10 @@ impl KukkaApplication {
             "min-width: 12px; font-size: smaller; }\n",
             // Multi-column shortcuts overlay (`prefix+?`, ui/shortcuts_overlay.rs).
             ".kukka-shortcuts-overlay { font-size: 0.88em; }\n",
-            ".kukka-shortcuts-heading { font-weight: 700; font-size: 0.92em; ",
-            "letter-spacing: 0.04em; opacity: 0.78; padding-bottom: 3px; margin-bottom: 2px; ",
-            "border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent); }\n",
+            ".kukka-shortcuts-heading { font-weight: 700; font-size: 0.88em; ",
+            "text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent-color); ",
+            "padding-bottom: 4px; margin-bottom: 2px; ",
+            "border-bottom: 1px solid color-mix(in srgb, var(--accent-color) 35%, transparent); }\n",
             ".kukka-shortcuts-row { padding: 1px 0; }\n",
             ".kukka-shortcut-key { background: color-mix(in srgb, currentColor 10%, transparent); ",
             "box-shadow: inset 0 -1px var(--card-shade-color); border-radius: 4px; ",

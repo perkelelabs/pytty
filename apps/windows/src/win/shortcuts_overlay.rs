@@ -48,6 +48,7 @@ struct Gdi {
     mono: HFONT,
     bg: HBRUSH,
     divider: HBRUSH,
+    heading_rule: HBRUSH,
     pill: HBRUSH,
     seq_pill: HBRUSH,
 }
@@ -62,6 +63,7 @@ impl Drop for Gdi {
             let _ = DeleteObject(self.mono.into());
             let _ = DeleteObject(self.bg.into());
             let _ = DeleteObject(self.divider.into());
+            let _ = DeleteObject(self.heading_rule.into());
             let _ = DeleteObject(self.pill.into());
             let _ = DeleteObject(self.seq_pill.into());
         }
@@ -253,10 +255,11 @@ impl ShortcutsOverlay {
                 )
             }
         };
-        let (bg, divider, pill, seq_pill) = if dark {
+        let (bg, divider, heading_rule, pill, seq_pill) = if dark {
             (
                 rgb(32, 32, 36),
                 rgb(58, 58, 66),
+                rgb(64, 96, 134),
                 rgb(52, 52, 60),
                 rgb(36, 62, 92),
             )
@@ -264,6 +267,7 @@ impl ShortcutsOverlay {
             (
                 rgb(249, 249, 251),
                 rgb(220, 220, 226),
+                rgb(156, 192, 232),
                 rgb(232, 232, 238),
                 rgb(214, 230, 248),
             )
@@ -279,11 +283,12 @@ impl ShortcutsOverlay {
             );
             Gdi {
                 title: font(15.0, FW_SEMIBOLD.0 as i32, "Segoe UI"),
-                heading: font(12.0, FW_SEMIBOLD.0 as i32, "Segoe UI"),
+                heading: font(11.0, FW_SEMIBOLD.0 as i32, "Segoe UI"),
                 body: font(12.0, FW_NORMAL.0 as i32, "Segoe UI"),
                 mono: font(10.5, FW_NORMAL.0 as i32, "Consolas"),
                 bg: CreateSolidBrush(bg),
                 divider: CreateSolidBrush(divider),
+                heading_rule: CreateSolidBrush(heading_rule),
                 pill: CreateSolidBrush(pill),
                 seq_pill: CreateSolidBrush(seq_pill),
             }
@@ -469,14 +474,15 @@ impl ShortcutsOverlay {
                     let group = &groups[idx];
                     if y + heading_h >= header_h && y <= client.bottom {
                         SelectObject(hdc, gdi.heading.into());
-                        SetTextColor(hdc, dim);
+                        SetTextColor(hdc, accent);
                         let mut hr = RECT {
                             left: col_x,
                             top: y,
                             right: col_x + col_w,
                             bottom: y + heading_h,
                         };
-                        let mut htext: Vec<u16> = group.title.encode_utf16().collect();
+                        let mut htext: Vec<u16> =
+                            group.title.to_uppercase().encode_utf16().collect();
                         DrawTextW(
                             hdc,
                             &mut htext,
@@ -489,7 +495,7 @@ impl ShortcutsOverlay {
                             right: col_x + col_w,
                             bottom: y + heading_h + 2,
                         };
-                        FillRect(hdc, &rule, gdi.divider);
+                        FillRect(hdc, &rule, gdi.heading_rule);
                     }
                     y += heading_h + self.px(6.0);
 
