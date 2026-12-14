@@ -194,7 +194,7 @@ private struct ShortcutsOverlayView: View {
                         }
                     }
                     .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
+                    .padding(.vertical, 3)
                     .background(
                         RoundedRectangle(cornerRadius: 6)
                             .fill(Color.primary.opacity(0.08))
@@ -213,7 +213,7 @@ private struct ShortcutsOverlayView: View {
             .padding(.horizontal, sideMargin)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         }
-        .frame(height: 54)
+        .frame(height: 48)
     }
 
     private func groupView(_ group: ShortcutOverlayGroup) -> some View {

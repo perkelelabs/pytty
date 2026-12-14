@@ -42,7 +42,7 @@ const WM_APP_OVERLAY_CLOSE: u32 = WM_APP + 30;
 const WM_APP_OVERLAY_SCROLL: u32 = WM_APP + 31;
 
 const OVERLAY_FRACTION: f32 = 0.80;
-const HEADER_H_DIP: f32 = 54.0;
+const HEADER_H_DIP: f32 = 48.0;
 const PAD_X_DIP: f32 = 18.0;
 const PAD_Y_DIP: f32 = 14.0;
 const COL_GAP_DIP: f32 = 18.0;
@@ -50,7 +50,7 @@ const GROUP_GAP_DIP: f32 = 14.0;
 const HEADING_H_DIP: f32 = 22.0;
 const LINE_H_DIP: f32 = 22.0;
 const SCROLL_STEP_DIP: f32 = 48.0;
-const SEARCH_H_DIP: f32 = 28.0;
+const SEARCH_H_DIP: f32 = 24.0;
 
 struct Gdi {
     title: HFONT,

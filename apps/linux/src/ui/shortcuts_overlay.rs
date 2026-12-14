@@ -107,20 +107,21 @@ pub fn present(win: &KukkaWindow) {
         .width_chars(10)
         .hexpand(true)
         .valign(gtk::Align::Center)
+        .css_classes(["kukka-shortcuts-search"])
         .build();
     let close_button = gtk::Button::builder()
         .icon_name("window-close-symbolic")
         .tooltip_text("Close (Esc)")
         .valign(gtk::Align::Center)
-        .css_classes(["circular", "flat"])
+        .css_classes(["circular", "flat", "kukka-shortcuts-close"])
         .build();
 
     let header_grid = gtk::Grid::builder()
         .column_homogeneous(true)
         .column_spacing(COL_SPACING_PX)
-        .row_spacing(8)
-        .margin_top(10)
-        .margin_bottom(10)
+        .row_spacing(6)
+        .margin_top(8)
+        .margin_bottom(8)
         .margin_start(SIDE_MARGIN_PX)
         .margin_end(SIDE_MARGIN_PX)
         .build();

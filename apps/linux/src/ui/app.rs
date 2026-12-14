@@ -403,6 +403,9 @@ impl KukkaApplication {
             "min-width: 12px; font-size: smaller; }\n",
             // Multi-column shortcuts overlay (`prefix+?`, ui/shortcuts_overlay.rs).
             ".kukka-shortcuts-overlay { font-size: 0.88em; }\n",
+            ".kukka-shortcuts-search { min-height: 26px; padding-top: 0; padding-bottom: 0; font-size: 0.9em; }\n",
+            ".kukka-shortcuts-search > text { min-height: 24px; }\n",
+            ".kukka-shortcuts-close { min-height: 26px; min-width: 26px; padding: 0; }\n",
             ".kukka-shortcuts-heading { font-weight: 700; font-size: 0.88em; ",
             "text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent-color); ",
             "padding-bottom: 4px; margin-bottom: 2px; ",
