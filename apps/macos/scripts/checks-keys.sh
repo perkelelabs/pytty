@@ -445,7 +445,9 @@ notifications:$tmp/ki-log.txt
 inputsource:
 quit
 STEPS
+  pkill -P "$driver" 2>/dev/null || true
   kill "$driver" 2>/dev/null || true
+  wait "$driver" 2>/dev/null || true
   # Back to the layout of before, also after a failure: the next runs type through it.
   "$here/smoke.sh" - <<STEPS
 until:prompt
@@ -894,7 +896,9 @@ notifications:$tmp/ni-log.txt
 inputsource:
 quit
 STEPS
+  pkill -P "$driver" 2>/dev/null || true
   kill "$driver" 2>/dev/null || true
+  wait "$driver" 2>/dev/null || true
   # Back to the layout of before, also after a failure: the next runs type through it.
   "$here/smoke.sh" - <<STEPS
 until:prompt
@@ -1161,7 +1165,9 @@ ax:$tmp/nvo-ax.txt
 notifications:$tmp/nvo-log.txt
 quit
 STEPS
+  pkill -P "$driver" 2>/dev/null || true
   kill "$driver" 2>/dev/null || true
+  wait "$driver" 2>/dev/null || true
   voiceover off
   ((status == 0)) || exit "$status"
   ! pgrep -qx VoiceOver || fail "voiceover: VoiceOver is still on"
