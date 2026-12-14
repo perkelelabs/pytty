@@ -17,7 +17,7 @@ use kukka_core::{Action, Config, PaneId, SpawnOptions, Workspace, WorkspaceEvent
 use kukka_pty::Daemon;
 
 mod support;
-use support::{PTYD, alive, wait_until};
+use support::{PTYD, alive, exe_of, wait_until};
 
 const HOTKEY: &str = "ctrl+`";
 
@@ -127,8 +127,7 @@ fn a_restart_keeps_the_programs_and_the_hotkey_window() {
     assert!(ws.restarted());
     assert_eq!(windows.len(), 1, "the hotkey window waits");
     assert_eq!(daemon_pid(&state), old, "another daemon runs");
-    #[cfg(target_os = "linux")]
-    assert_eq!(std::fs::read_link(format!("/proc/{old}/exe")).unwrap(), new);
+    assert_eq!(exe_of(old), new.canonicalize().unwrap());
     let pane = shell_in(&ws, windows[0]);
     assert_eq!(ws.session(pane).unwrap().child_pid(), shell);
     assert!(screen(&ws, pane).contains("marker-42"));

@@ -1,8 +1,6 @@
 //! A launch of a new build replaces the daemon of the old build (ADR 0023): the next
 //! workspace finds the daemon at another path, the daemon replaces itself before the
-//! first attach, and each pane comes back with its program and its screen. On macOS the
-//! daemon refuses to replace itself until the macOS form of the `exec` is in place: there
-//! the test checks that the new build goes on with the old daemon and its panes.
+//! first attach, and each pane comes back with its program and its screen.
 //!
 //! One test in a binary of its own: the workspace saves to the state directory the
 //! environment names, which is this process's.
@@ -16,7 +14,7 @@ use kukka_core::{Config, PaneId, SpawnOptions, Workspace};
 use kukka_pty::Daemon;
 
 mod support;
-use support::{PTYD, alive, wait_until};
+use support::{PTYD, alive, exe_of, wait_until};
 
 /// A workspace as the app makes it at launch, with the daemon at `program`.
 fn launch(state: &Path, program: &Path) -> Workspace {
@@ -79,8 +77,7 @@ fn a_launch_of_a_new_build_replaces_the_daemon() {
     let windows = ws.restore_on_launch().unwrap();
     assert_eq!(windows.len(), 2);
     assert_eq!(daemon_pid(&state), old, "another daemon runs");
-    #[cfg(target_os = "linux")]
-    assert_eq!(std::fs::read_link(format!("/proc/{old}/exe")).unwrap(), new);
+    assert_eq!(exe_of(old), new.canonicalize().unwrap());
     for (n, window) in windows.into_iter().enumerate() {
         let pane = ws.focused_pane(window).unwrap();
         assert_eq!(ws.session(pane).unwrap().child_pid(), shells[n]);

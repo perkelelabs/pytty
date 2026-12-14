@@ -1031,7 +1031,6 @@ impl Child {
     /// Keeps the child from being reaped while the guard lives; `None` when it is reaped
     /// already. A daemon that replaces itself holds each child, so that no exit status
     /// goes to a thread that its `exec` ends.
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn hold(&self) -> Option<parking_lot::MutexGuard<'_, bool>> {
         let reaped = self.reaped.lock();
         (!*reaped).then_some(reaped)

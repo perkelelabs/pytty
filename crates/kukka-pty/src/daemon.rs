@@ -16,7 +16,7 @@
 //! session ended and no client is connected.
 
 use std::ffi::OsString;
-use std::io::{self, Read, Seek, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -199,7 +199,7 @@ impl Daemon {
     /// is its one client and no session is attached. Call it before the first attach. An
     /// error of kind `Unsupported` comes from a daemon that is older than this request.
     /// Another error has the reason of the daemon (another client, an attached session, a
-    /// failed check, on macOS each request for now). The daemon serves on as before.
+    /// failed check). The daemon serves on as before.
     pub fn upgrade(&self, dir: &Path, program: &Path) -> io::Result<Upgrade> {
         // From a Flatpak sandbox: the agent of this deployment, as the host sees it.
         #[cfg(target_os = "linux")]
@@ -417,6 +417,7 @@ impl Args {
 /// already serves it. With `--resume-fd N` it is the new image of a daemon that replaced
 /// itself, and goes on with the state in descriptor `N`.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> io::Result<()> {
+    crate::remote::upgrade::record_self_exe();
     let given: Vec<OsString> = args.into_iter().collect();
     let args = Args::parse(given.iter().cloned())?;
     if args.resume_check {
@@ -515,13 +516,7 @@ fn listen(socket: &Path) -> io::Result<Option<(std::fs::File, UnixListener)>> {
 /// come from the state in descriptor `fd`. It is in its scope and its standard output is
 /// `/dev/null` already.
 fn resume(fd: RawFd) -> io::Result<(std::fs::File, UnixListener, Option<DaemonState>)> {
-    let mut file = std::fs::File::from(adopt_fd(fd)?);
-    // The check of the state read the same file.
-    file.seek(io::SeekFrom::Start(0))?;
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    drop(file);
-    let state = DaemonState::decode(&bytes)?;
+    let state = crate::remote::upgrade::read_state(adopt_fd(fd)?)?;
     let lock = std::fs::File::from(adopt_fd(state.lock_fd)?);
     let listener = UnixListener::from(adopt_fd(state.socket_fd)?);
     // SAFETY: ignoring a signal has no preconditions.

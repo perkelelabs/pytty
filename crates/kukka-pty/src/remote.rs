@@ -47,8 +47,7 @@ use crate::{
 /// What a daemon hands to the new image of itself (ADR 0023).
 pub(crate) mod state;
 use state::SessionState;
-#[cfg(target_os = "linux")]
-mod upgrade;
+pub(crate) mod upgrade;
 
 /// Bumped when an older agent could no longer serve a newer client (or the reverse). The
 /// persistent daemon's socket carries it in its name, so another major version is simply
@@ -2142,16 +2141,6 @@ impl Server {
             }
             Request::Unknown { req } => connection.fail(req, UNKNOWN_REQUEST),
         }
-    }
-
-    /// The daemon replaces itself with `program args` and keeps its sessions: returns only
-    /// when it already runs `program` (`Ok`), or did not replace itself.
-    #[cfg(not(target_os = "linux"))]
-    fn replace(&self, _program: &Path, _args: &[OsString]) -> io::Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "this daemon cannot replace itself on this system yet",
-        ))
     }
 
     /// Answers [`Request::PathKind`] or [`Request::ListDir`] with `answer` on a thread: a slow
