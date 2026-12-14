@@ -1321,6 +1321,13 @@ extension Core {
     }
     func moveSpace(_ space: UInt64, by delta: Int) { _ = kukka_app_move_space_by(handle, space, Int32(delta)) }
     func moveSpace(_ space: UInt64, to index: Int) { _ = kukka_app_move_space_to(handle, space, index) }
+    /// Why `tab` cannot move to `space` ("Already in that space", "Not for a tmux tab"), nil when it can.
+    func moveTabToSpaceUnavailable(_ tab: UInt64, space: UInt64) -> String? {
+        Self.owned(kukka_app_move_tab_to_space_unavailable(handle, tab, space))
+    }
+    @discardableResult func moveTabToSpace(_ tab: UInt64, space: UInt64) -> Bool {
+        kukka_app_move_tab_to_space(handle, tab, space)
+    }
 
     /// The selected row of navigation mode in the window, nil while the mode is off there.
     func sidebarNavigation(_ window: UInt64) -> KukkaSidebarNavigation? {

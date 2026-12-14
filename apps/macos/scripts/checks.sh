@@ -2865,6 +2865,84 @@ STEPS
   echo "checks: full-screen merge and new window ok"
 }
 
+# Moving a tab to a space with the mouse (issue 51):
+# 1. Right-click menu on a space row offers "Move Tab Here" (disabled on the current space,
+#    enabled on another space), moving the active tab to that space.
+# 2. Dragging a native tab onto a space row in the sidebar moves the tab to that space,
+#    keeps its pane view and text, and leaves no stray window.
+check main spaces-tab-to-space
+check_spaces_tab_to_space() {
+  keyboard_vm spaces-tab-to-space || return 0
+  : > "$KUKKA_CONFIG"
+  rm -rf "$tmp/tab-space-state" "$tmp"/ts*
+  (
+    trap 'touch "$tmp/ts-done"' EXIT
+    until [[ -e $tmp/ts-ready ]]; do sleep 0.1; done
+    local win space_row
+    win=$(sed -n 's/.* TerminalWindow visible true controller TabWindowController title "\(.*ts-drag.*\)"$/\1/p' "$tmp/ts-windows.txt" | head -1)
+    "$ui_tool" labels "$win" > "$tmp/ts-labels.txt" 2>&1 || true
+    space_row=$(sed -n 's/^AXButton | \(Space 2, .*\)$/\1/p' "$tmp/ts-labels.txt" | head -1)
+    "$ui_tool" drag "$win" "$win" "$win" "$space_row" > "$tmp/ts-driver.txt" 2>&1 || true
+  ) &
+  local driver=$! status=0
+  KUKKA_SMOKE_KEYBOARD=1 KUKKA_STATE_DIR=$tmp/tab-space-state "$here/smoke.sh" - <<STEPS || status=$?
+until:prompt
+until:key:TerminalWindow
+setframe:80,200,760,460
+core:new_space
+wait:0.5
+until:prompt
+core:select_space:1
+wait:0.5
+sidebarmenu:1:$tmp/ts-menu-same.txt
+sidebarmenu:2:$tmp/ts-menu-other.txt
+core:new_tab
+until:tabs:2
+until:prompt
+core:new_tab
+until:tabs:3
+until:prompt
+apptype:printf '\033]0;ts-drag\007'; echo ts-kept-\$((6*7)); cat
+appkey:enter
+until:text:ts-kept-42
+wait:0.4
+layout:$tmp/ts.txt
+windows:$tmp/ts-windows.txt
+mark:$tmp/ts-ready
+waitfile:$tmp/ts-done
+wait:1.2
+layout:$tmp/ts.txt
+windowinfo:$tmp/ts-wi.txt
+notifications:$tmp/ts-log.txt
+core:select_space:2
+wait:0.6
+layout:$tmp/ts.txt
+ax:$tmp/ts-ax.txt
+sidebarpick:1:Move Tab Here
+wait:0.6
+layout:$tmp/ts.txt
+quit
+STEPS
+  pkill -P "$driver" 2>/dev/null || true
+  kill "$driver" 2>/dev/null || true
+  wait "$driver" 2>/dev/null || true
+  ((status == 0)) || fail "tab to space: the run failed ($status; driver: $(cat "$tmp/ts-driver.txt" 2>/dev/null); labels: $(cat "$tmp/ts-labels.txt" 2>/dev/null))"
+  grep -qx 'Move Tab Here (disabled)' "$tmp/ts-menu-same.txt" \
+    && grep -qx 'Move Tab Here' "$tmp/ts-menu-other.txt" \
+    || fail "tab to space: space menu Move Tab Here: same=$(cat "$tmp/ts-menu-same.txt") other=$(cat "$tmp/ts-menu-other.txt")"
+  ts() { block "$tmp/ts.txt" "$1"; }
+  ts 2 | grep -q '^window 1: core tabs \[1, 3\] ' \
+    && ts 2 | grep -q '^  spaces [0-9]*:"[^"]*":\[1, 3\] [0-9]*:"[^"]*":\[2, 4\] shown ' \
+    || fail "tab to space: dragging tab onto space 2 did not move it: $(ts 2) (driver: $(cat "$tmp/ts-driver.txt"); log: $(cat "$tmp/ts-log.txt"))"
+  [[ $(grep -c '^TerminalWindow ' "$tmp/ts-wi.txt") == 2 ]] \
+    || fail "tab to space: torn-off window left behind: $(cat "$tmp/ts-wi.txt")"
+  grep -q '^ts-kept-42' "$tmp/ts-ax.txt" \
+    || fail "tab to space: moved tab lost its text: $(cat "$tmp/ts-ax.txt")"
+  ts 4 | grep -q '^  spaces [0-9]*:"[^"]*":\[1, 3, 4\] [0-9]*:"[^"]*":\[2\] shown ' \
+    || fail "tab to space: Move Tab Here from space menu did not move tab back to space 1: $(ts 4)"
+  echo "checks: moving a tab to a space with the mouse ok"
+}
+
 # Split zoom root and Zoom Pane Group (issue 59): in (pane1 | pane3) / pane2, Zoom Pane on
 # pane1 + Split Right keeps the zoom on the new split (pane1 | pane4) while pane3 and pane2
 # stay strips; Zoom Pane Group on pane1 shows (pane1 | pane3) with pane2 as a strip and a

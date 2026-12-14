@@ -152,13 +152,18 @@ config. The Swift side mirrors it and does platform work only:
   its data changed. Rows never take the keyboard: VoiceOver reads each as a button, "Space 2,
   logs, Working" (no state part without a state, without the symbol), and its press is a
   click. A click ends navigation mode (`kukka_app_end_sidebar_navigation`) and selects the
-  space (`kukka_app_select_space`). The right-click menu of a row has Rename Space…, Move Up,
-  Move Down (dimmed when `kukka_app_move_space_unavailable` gives a reason: the first and the
-  last row) and Close Space; Rename and Close perform `rename_space` and `close_space` on
-  `kukka_app_space_pane`. A drag of a row (4 pt or more) onto another visible space row moves
-  the space to the place of that row (`kukka_app_move_space_to`); only rows in the visible
-  part of the spaces scroll view are hit-tested (dragging over the `agents` heading never
-  hits a scrolled-out space row), and a release beside the rows changes nothing.
+  space (`kukka_app_select_space`). The right-click menu of a row has Rename Space…, Move Tab
+  Here (dimmed when `kukka_app_move_tab_to_space_unavailable` gives a reason: the current
+  space or a tmux tab), Move Up, Move Down (dimmed when `kukka_app_move_space_unavailable`
+  gives a reason: the first and the last row) and Close Space; Rename and Close perform
+  `rename_space` and `close_space` on `kukka_app_space_pane`. A drag of a row (4 pt or more)
+  onto another visible space row moves the space to the place of that row
+  (`kukka_app_move_space_to`); only rows in the visible part of the spaces scroll view are
+  hit-tested (dragging over the `agents` heading never hits a scrolled-out space row), and a
+  release beside the rows changes nothing. A native tab dragged from a tab bar onto a visible
+  space row (same window or another window) highlights the row when
+  `kukka_app_move_tab_to_space_unavailable` allows it and moves the tab there on drop
+  (`kukka_app_move_tab_to_space`).
 - **Agents list** (ADR 0031): the rows of `kukka_app_agents_list` for the window (or `no
   agents` in `dim`), with a flat borderless sort button (`grouped` or `priority`,
   `kukka_agents_sort_label(kukka_app_agents_sort)`) at the right of the `agents` heading that
@@ -237,11 +242,10 @@ config. The Swift side mirrors it and does platform work only:
   order) and Navigate Sidebar; the Window menu has New Space, Rename Space…, Close Space,
   Previous Space, Next Space, Move Space Up, Move Space Down, and the submenus Select Space
   and Move Tab to Space (1 to 9), as `MENU_BAR` has them. The core enables them (a space
-  action needs two spaces, or is not for the hotkey window). A tab goes to another space only
-  with Move Tab to Space of the Window menu or the command palette: an app cannot add items
-  to the context menu of a native tab, and a native tab drag that ends outside a tab bar
-  makes a new window. Close Space with running programs asks "Close this space?" (the heading
-  of the core, `KUKKA_CLOSE_ACTION_SPACE`).
+  action needs two spaces, or is not for the hotkey window). A tab also moves to another space
+  with the mouse: drag a native tab onto a space row in the sidebar (same window or another
+  window), or right-click a space row and choose Move Tab Here. Close Space with running
+  programs asks "Close this space?" (the heading of the core, `KUKKA_CLOSE_ACTION_SPACE`).
 - **Keyboard focus** follows the core only. A click, title bar click, drop or closed find
   bar calls `TerminalView.takeFocus` (`core.focus`, then first responder); each layout
   change makes the core's focused pane first responder. When AppKit picks a first

@@ -120,8 +120,9 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   status of each space, when the window has two or more spaces (or after Show Sidebar).
   A drag of its edge changes its width; each window keeps its width after a restart.
   A drag of a row or Move Up and Move Down change the order of the spaces. A tab moves to
-  another space with Move Tab to Space, and on Linux also with "Move to Space" in its
-  context menu or with a drop on a row.
+  another space with Move Tab to Space, by dragging a tab onto a space row (Linux and macOS),
+  with "Move to Space" in a tab's context menu (Linux), or with "Move Tab Here" in a space
+  row's context menu (macOS).
   Below the spaces, the sidebar shows the agents list: one row for each agent pane, with
   its state, its place (on Linux the title of the tab has its own line in the priority
   order) and the name of its program, grouped under a heading row for each

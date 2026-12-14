@@ -354,6 +354,22 @@ final class SidebarView: NSView {
         guard spacesScroll.contentView.bounds.contains(inClip) else { return nil }
         return rows.firstIndex { $0.bounds.contains($0.convert(point, from: nil)) }
     }
+
+    /// The space id of the visible space row under `point` in screen coordinates, nil outside
+    /// the scroll view or beside the rows (used while dragging a native tab over the sidebar).
+    func space(atScreenPoint point: NSPoint) -> UInt64? {
+        guard let window, window.isVisible, !isHiddenOrHasHiddenAncestor else { return nil }
+        let inWindow = window.convertPoint(fromScreen: point)
+        guard let i = index(at: inWindow),
+              case .space(let id) = rows[i].data?.item else { return nil }
+        return id
+    }
+
+    /// Highlights the space row that accepts a dragged native tab (nil clears the highlight).
+    func setTabDropTarget(_ space: UInt64?) {
+        let target = space.map(SidebarListRow.Item.space)
+        for row in rows { row.isDropTarget = target != nil && row.data?.item == target }
+    }
 }
 
 /// One row of the spaces list or the agents list. Compact (0 pt vertical padding, 6 pt side

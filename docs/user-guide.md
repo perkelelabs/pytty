@@ -939,14 +939,14 @@ space in "Move to Space", or drag the tab onto the row of the space. The tab can
 of another window. A row highlights only when the tab can go there. A tab that you drop
 beside the rows goes back to its place. A space with one tab shows no tab bar: to move
 that tab, use Move Tab to Space in the Window menu of the menu bar or in the command
-palette. On macOS, Move Tab to Space in the Window menu and the command palette are the
-way for each tab: the tabs of macOS have no such item, and a tab dragged out of the tab bar
-opens a new window. On Linux and macOS, the Show Spaces button (the sidebar icon) and the
-New Space button sit at the left end of the top row (on macOS, after the window controls in
-the title bar; on Linux, next to the New Tab button). Show Spaces shows and hides the
-sidebar, also in a window with one space, and stays pressed while the sidebar shows. New
-Space is also in the main menu on Linux and in the Window menu of the menu bar, with the
-other space actions.
+palette. On macOS, you can also drag a tab from a tab bar onto a space row in the sidebar
+(of the same window or another window), or right-click a space row and choose Move Tab Here,
+in addition to Move Tab to Space in the Window menu and the command palette. On Linux and
+macOS, the Show Spaces button (the sidebar icon) and the New Space button sit at the left end
+of the top row (on macOS, after the window controls in the title bar; on Linux, next to the
+New Tab button). Show Spaces shows and hides the sidebar, also in a window with one space,
+and stays pressed while the sidebar shows. New Space is also in the main menu on Linux and in
+the Window menu of the menu bar, with the other space actions.
 The Keyboard Shortcuts page of the settings has a Spaces section.
 
 Below the spaces, the sidebar shows the agents list (see [Agents](#agents)).

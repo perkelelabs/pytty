@@ -564,6 +564,12 @@ final class WindowGroup {
             self.core.perform(action, pane: pane)
         }
         menu.addItem(closureMenuItem("Rename Space\u{2026}") { perform("rename_space") })
+        if let active = activeTab {
+            let allowed = core.moveTabToSpaceUnavailable(active.id, space: space.id) == nil
+            menu.addItem(closureMenuItem("Move Tab Here", enabled: allowed) { [weak self] in
+                _ = self?.core.moveTabToSpace(active.id, space: space.id)
+            })
+        }
         menu.addItem(closureMenuItem("Move Up", enabled: core.moveSpaceUnavailable(space.id, by: -1) == nil) { [weak self] in
             self?.core.moveSpace(space.id, by: -1)
         })

@@ -73,14 +73,28 @@ final class TerminalWindows: CoreDelegate {
     private(set) var trackingTabWindow: UInt64?
     private var tabMouseMonitor: Any?
     private var releaseCheck: Timer?
+    private var tabDragInitialWindows: [NSWindow] = []
+    private var tabDragOrigin: NSPoint = .zero
+    private var tabDragInitialFrame: NSRect = .zero
+    private var tabDragSawMouseDown = false
+    private var tabDragWindow: NSWindow?
+    private var tabDragTab: UInt64?
+    private var tabDragTarget: (group: WindowGroup, space: UInt64)?
 
     init(core: Core) {
         self.core = core
         self.sidebarLook = SidebarLook(core.sidebarLook())
-        // AppKit owns the tab strip and tracks its mouse-up in a nested event loop.
-        tabMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+        // AppKit owns the tab strip and tracks its drag in a nested event loop.
+        tabMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self] event in
             nonisolated(unsafe) let event = event
-            MainActor.assumeIsolated { self?.beginTabGesture(event) }
+            MainActor.assumeIsolated {
+                switch event.type {
+                case .leftMouseDown: self?.beginTabGesture(event)
+                case .leftMouseDragged: self?.updateTabDragTarget()
+                case .leftMouseUp: self?.finishTabGesture()
+                default: break
+                }
+            }
             return event
         }
         NotificationCenter.default.addObserver(
@@ -217,7 +231,13 @@ final class TerminalWindows: CoreDelegate {
         if let tabMouseMonitor { NSEvent.removeMonitor(tabMouseMonitor) }
         tabMouseMonitor = nil
         releaseCheck?.invalidate()
+        releaseCheck = nil
         trackingTabWindow = nil
+        tabDragTarget?.group.sidebar.setTabDropTarget(nil)
+        tabDragTarget = nil
+        tabDragInitialWindows = []
+        tabDragWindow = nil
+        tabDragTab = nil
         groups.values.forEach { $0.close() }
         groups.removeAll()
         collectGarbage()
@@ -585,21 +605,112 @@ final class TerminalWindows: CoreDelegate {
               let native = window.tabGroup, native.isOverviewVisible ||
                 (native.isTabBarVisible && !window.contentLayoutRect.contains(event.locationInWindow)) else { return }
         trackingTabWindow = group.id
+        tabDragInitialWindows = native.windows
+        tabDragOrigin = NSEvent.mouseLocation
+        tabDragInitialFrame = window.frame
+        tabDragSawMouseDown = (NSEvent.pressedMouseButtons & 1) != 0
+        tabDragWindow = native.selectedWindow ?? window
+        tabDragTab = tabDragWindow.flatMap(tabID(of:))
         core.setTabDragging(group.id, true)
-        releaseCheck = Timer.scheduledTimer(timeInterval: 0.03, target: self,
-                                           selector: #selector(checkTabRelease), userInfo: nil, repeats: true)
+        // `.common` mode so the timer runs during AppKit's nested `.eventTracking` tab drag loop.
+        let timer = Timer(timeInterval: 0.03, target: self, selector: #selector(checkTabRelease), userInfo: nil, repeats: true)
+        RunLoop.main.add(timer, forMode: .common)
+        releaseCheck = timer
     }
 
     @objc private func checkTabRelease() {
-        if NSEvent.pressedMouseButtons & 1 == 0 { finishTabGesture() }
+        updateTabDragTarget()
+        let down = (NSEvent.pressedMouseButtons & 1) != 0
+        if down {
+            tabDragSawMouseDown = true
+        } else if tabDragSawMouseDown {
+            finishTabGesture()
+        }
+    }
+
+    /// Tracks a native tab dragged over a sidebar space row (same window or another window)
+    /// and highlights the row when the core accepts the move (`moveTabToSpaceUnavailable`).
+    private func updateTabDragTarget() {
+        guard let sourceID = trackingTabWindow else { return }
+        let mouse = NSEvent.mouseLocation
+        // Before tear-off, all initial tabs share one tabGroup and AppKit selects the grabbed
+        // tab. After tear-off, the tabs split across groups: the grabbed tab is the one that
+        // moved away from the original window frame (or the previously tracked `tabDragWindow`).
+        let allStillGrouped = tabDragInitialWindows.count <= 1
+            || tabDragInitialWindows.allSatisfy { $0.tabGroup === tabDragInitialWindows[0].tabGroup }
+        let detached: NSWindow?
+        if !allStillGrouped {
+            detached = tabDragInitialWindows.first { $0.frame.origin != tabDragInitialFrame.origin }
+                ?? tabDragWindow
+            tabDragWindow = detached
+        } else {
+            detached = nil
+            if let selected = tabDragInitialWindows.first?.tabGroup?.selectedWindow {
+                tabDragWindow = selected
+            }
+        }
+        tabDragTab = tabDragWindow.flatMap(tabID(of:))
+        if let detached {
+            // Keep the source window's sidebar on screen on a remaining tab while the dragged
+            // tab floats under the pointer.
+            if let sourceGroup = groups[sourceID], sourceGroup.sidebar.window === detached,
+               let remaining = tabDragInitialWindows.first(where: { $0 !== detached && $0.isVisible }),
+               let controller = remaining.windowController as? TabWindowController {
+                controller.hostSidebar(sourceGroup.sidebar)
+            }
+        }
+        let moved = detached != nil || hypot(mouse.x - tabDragOrigin.x, mouse.y - tabDragOrigin.y) >= 4
+        var found: (group: WindowGroup, space: UInt64)?
+        if moved, let tab = tabDragTab {
+            let draggedWindow = tabs[tab]?.window
+            let skipDragged = detached != nil || tabDragInitialWindows.count == 1
+            let ordered = NSApp.orderedWindows
+            let candidates = groups.values
+                .compactMap { group -> (group: WindowGroup, window: NSWindow)? in
+                    guard case .tabs = group.presentation, group.sidebarWidth != nil,
+                          let w = group.sidebar.window, w.isVisible else { return nil }
+                    if skipDragged && w === draggedWindow { return nil }
+                    return (group, w)
+                }
+                .sorted {
+                    (ordered.firstIndex(of: $0.window) ?? .max) < (ordered.firstIndex(of: $1.window) ?? .max)
+                }
+            for candidate in candidates {
+                if let space = candidate.group.sidebar.space(atScreenPoint: mouse) {
+                    if core.moveTabToSpaceUnavailable(tab, space: space) == nil {
+                        found = (candidate.group, space)
+                    }
+                    break
+                }
+            }
+        }
+        if tabDragTarget?.group !== found?.group {
+            tabDragTarget?.group.sidebar.setTabDropTarget(nil)
+        }
+        found?.group.sidebar.setTabDropTarget(found?.space)
+        tabDragTarget = found
     }
 
     private func finishTabGesture() {
         guard let id = trackingTabWindow else { return }
+        updateTabDragTarget()
         releaseCheck?.invalidate()
         releaseCheck = nil
+        let drop = tabDragTarget
+        let tab = tabDragTab
+        drop?.group.sidebar.setTabDropTarget(nil)
+        tabDragTarget = nil
+        tabDragInitialWindows = []
+        tabDragSawMouseDown = false
+        tabDragWindow = nil
+        tabDragTab = nil
         trackingTabWindow = nil
-        reconcileNativeTabs()
+        if let drop, let tab, core.moveTabToSpace(tab, space: drop.space) {
+            smokeLog("tab \(tab) dropped on space \(drop.space)")
+            core.poll()
+        } else {
+            reconcileNativeTabs()
+        }
         core.setTabDragging(id, false)
     }
 
