@@ -1179,8 +1179,10 @@ the bell (the debug step `bells` counts the sounds), the two dialogs and the ind
 - **Shortcuts Overlay** (`shortcuts_overlay.rs`; `show_shortcuts_overlay`, `prefix+?`): a
   centred `AdwDialog` sized to 80% of the window that shows the active keybindings from
   `ws.shortcuts_overlay()` grouped by menu in 3 to 4 balanced columns (`layout_overlay_columns`)
-  inside a vertically scrollable view. Escape, clicking outside or pressing `prefix+?` again
-  closes it; arrow keys, Page Up/Down, Home/End and `j`/`k` scroll.
+  inside a vertically scrollable view, with a top-right search field aligned to the third
+  column (`/` focuses search and filters live with `filter_shortcuts_overlay`). Escape,
+  clicking outside or pressing `prefix+?` again closes it; arrow keys, Page Up/Down, Home/End
+  and `j`/`k` scroll.
 - **Keyboard Shortcuts page** (`shortcuts_page.rs`; the `show_shortcuts` action,
   Ctrl+Shift+/, opens the preferences on it). It replaces the read-only
   `AdwShortcutsDialog`, which cannot hold buttons. One `AdwActionRow` per action of

@@ -249,8 +249,9 @@ extension Core {
     func shortcuts() -> [ShortcutInfo] { shortcutInfos { kukka_app_shortcuts(handle, $0, $1) } }
 
     /// The active keybindings grouped by menu and partitioned into balanced columns for an
-    /// overlay `width` logical pixels wide (`KUKKA_UI_SHORTCUTS_OVERLAY`).
-    func shortcutsOverlay(width: Int) -> [ShortcutOverlayColumn] {
+    /// overlay `width` logical pixels wide (`KUKKA_UI_SHORTCUTS_OVERLAY`), optionally filtered
+    /// by `query`.
+    func shortcutsOverlay(width: Int, query: String = "") -> [ShortcutOverlayColumn] {
         struct RawItem {
             let column: Int
             let columnCount: Int
@@ -259,7 +260,7 @@ extension Core {
         }
         var raw: [RawItem] = []
         withUnsafeMutablePointer(to: &raw) { sink in
-            kukka_app_shortcuts_overlay(handle, UInt32(max(1, width)), { userdata, ptr in
+            kukka_app_shortcuts_overlay(handle, UInt32(max(1, width)), query, { userdata, ptr in
                 guard let userdata, let i = ptr?.pointee else { return }
                 let item = ShortcutOverlayItem(
                     id: String(cString: i.action),

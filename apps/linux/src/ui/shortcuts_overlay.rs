@@ -1,14 +1,15 @@
 //! Keybindings reference overlay (`show_shortcuts_overlay`, `prefix+?`): a centered
 //! `adw::Dialog` sized to 80% of the window, listing active keybindings grouped by menu
 //! (`Workspace::shortcuts_overlay`) in 3 to 4 balanced side-by-side columns with vertical
-//! scrolling. Escape closes the overlay.
+//! scrolling and live search (`/` focuses the search field, Escape closes the overlay).
 
 use std::cell::RefCell;
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use kukka_core::{
-    ShortcutOverlayGroup, ShortcutOverlayItem, layout_overlay_columns, overlay_column_count,
+    ShortcutOverlayGroup, ShortcutOverlayItem, filter_shortcuts_overlay, layout_overlay_columns,
+    overlay_column_count,
 };
 
 use super::app::with_ws;
@@ -19,6 +20,11 @@ const OVERLAY_FRACTION: f64 = 0.80;
 
 /// Minimum inset from each edge of the window so the overlay reads as centered over it.
 const EDGE_MARGIN_PX: i32 = 32;
+
+/// Side margin and gap shared by the header grid and the columns grid so the search field
+/// aligns with the left edge of the third column.
+const SIDE_MARGIN_PX: i32 = 16;
+const COL_SPACING_PX: i32 = 18;
 
 /// Pixels scrolled per Up/Down or j/k press.
 const SCROLL_STEP_PX: f64 = 48.0;
@@ -51,6 +57,14 @@ fn overlay_size(win_width: i32, win_height: i32) -> (i32, i32) {
     (w, h)
 }
 
+/// Returns whether focus is currently inside `entry` (which wraps an internal `GtkText`).
+fn focus_in_entry(dialog: &adw::Dialog, entry: &gtk::SearchEntry) -> bool {
+    dialog
+        .root()
+        .and_then(|root| root.focus())
+        .is_some_and(|widget| widget == *entry || widget.is_ancestor(entry))
+}
+
 pub fn present(win: &KukkaWindow) {
     if let Some(existing) = OPEN.with_borrow(|slot| slot.as_ref().and_then(glib::WeakRef::upgrade))
     {
@@ -58,44 +72,116 @@ pub fn present(win: &KukkaWindow) {
         return;
     }
 
-    let (groups, prefix) = with_ws(|ws| (ws.shortcuts_overlay(), ws.prefix_label()));
+    let (all_groups, prefix) = with_ws(|ws| (ws.shortcuts_overlay(), ws.prefix_label()));
     let (width, height) = overlay_size(win.width(), win.height());
     let col_count = overlay_column_count(width.max(0) as u32);
-    let columns = layout_overlay_columns(&groups, col_count);
 
-    let subtitle = match prefix {
-        Some(prefix) => format!("Prefix: {prefix} \u{b7} Esc to close"),
-        None => "Prefix: Off \u{b7} Esc to close".to_owned(),
+    let subtitle_text = match prefix {
+        Some(prefix) => format!("Prefix: {prefix} \u{b7} / to search \u{b7} Esc to close"),
+        None => "Prefix: Off \u{b7} / to search \u{b7} Esc to close".to_owned(),
     };
-    let title_widget = adw::WindowTitle::new("Shortcuts Overlay", &subtitle);
-    let header = adw::HeaderBar::builder()
-        .title_widget(&title_widget)
-        .show_end_title_buttons(true)
+
+    let title_label = gtk::Label::builder()
+        .label("Shortcuts Overlay")
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["title-4"])
         .build();
+    let subtitle_label = gtk::Label::builder()
+        .label(&subtitle_text)
+        .xalign(0.0)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes(["dim-label", "caption"])
+        .build();
+    let title_box = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(1)
+        .valign(gtk::Align::Center)
+        .hexpand(true)
+        .build();
+    title_box.append(&title_label);
+    title_box.append(&subtitle_label);
+
+    let search_entry = gtk::SearchEntry::builder()
+        .placeholder_text("Search (/)")
+        .width_chars(10)
+        .hexpand(true)
+        .valign(gtk::Align::Center)
+        .build();
+    let close_button = gtk::Button::builder()
+        .icon_name("window-close-symbolic")
+        .tooltip_text("Close (Esc)")
+        .valign(gtk::Align::Center)
+        .css_classes(["circular", "flat"])
+        .build();
+
+    let header_grid = gtk::Grid::builder()
+        .column_homogeneous(true)
+        .column_spacing(COL_SPACING_PX)
+        .row_spacing(8)
+        .margin_top(10)
+        .margin_bottom(10)
+        .margin_start(SIDE_MARGIN_PX)
+        .margin_end(SIDE_MARGIN_PX)
+        .build();
+
+    if col_count >= 2 {
+        // Align the search field's left edge with the left edge of the third column
+        // (index 2 when there are 3 or 4 columns, index 1 when narrow with 2 columns).
+        let search_col = 2.min(col_count - 1);
+        let search_span = col_count - search_col;
+        let search_row = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .hexpand(true)
+            .valign(gtk::Align::Center)
+            .build();
+        search_row.append(&search_entry);
+        search_row.append(&close_button);
+        header_grid.attach(&title_box, 0, 0, search_col as i32, 1);
+        header_grid.attach(&search_row, search_col as i32, 0, search_span as i32, 1);
+    } else {
+        let top = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(8)
+            .hexpand(true)
+            .build();
+        top.append(&title_box);
+        top.append(&close_button);
+        header_grid.attach(&top, 0, 0, 1, 1);
+        header_grid.attach(&search_entry, 0, 1, 1, 1);
+    }
+
+    let header = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .css_classes(["kukka-shortcuts-header"])
+        .build();
+    header.append(&header_grid);
+    header.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
     let grid = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .homogeneous(true)
-        .spacing(18)
+        .spacing(COL_SPACING_PX)
         .margin_top(12)
         .margin_bottom(16)
-        .margin_start(16)
-        .margin_end(16)
+        .margin_start(SIDE_MARGIN_PX)
+        .margin_end(SIDE_MARGIN_PX)
         .css_classes(["kukka-shortcuts-overlay"])
         .build();
 
-    for group_indices in columns {
-        let column = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(14)
-            .valign(gtk::Align::Start)
-            .hexpand(true)
-            .build();
-        for idx in group_indices {
-            column.append(&build_group(&groups[idx]));
-        }
-        grid.append(&column);
-    }
+    let empty = gtk::Label::builder()
+        .label("No matching shortcuts")
+        .valign(gtk::Align::Center)
+        .halign(gtk::Align::Center)
+        .vexpand(true)
+        .hexpand(true)
+        .css_classes(["dim-label"])
+        .build();
+
+    let stack = gtk::Stack::new();
+    stack.add_named(&grid, Some("grid"));
+    stack.add_named(&empty, Some("empty"));
 
     let scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -103,8 +189,10 @@ pub fn present(win: &KukkaWindow) {
         .vexpand(true)
         .hexpand(true)
         .focusable(true)
-        .child(&grid)
+        .child(&stack)
         .build();
+
+    populate_columns(&grid, &stack, &all_groups, col_count);
 
     let toolbar = adw::ToolbarView::new();
     toolbar.add_top_bar(&header);
@@ -119,6 +207,36 @@ pub fn present(win: &KukkaWindow) {
 
     super::window::keep_held_key_from_fields(&dialog);
 
+    close_button.connect_clicked(glib::clone!(
+        #[weak]
+        dialog,
+        move |_| {
+            dialog.close();
+        }
+    ));
+
+    search_entry.connect_stop_search(glib::clone!(
+        #[weak]
+        dialog,
+        move |_| {
+            dialog.close();
+        }
+    ));
+
+    search_entry.connect_changed(glib::clone!(
+        #[weak]
+        grid,
+        #[weak]
+        stack,
+        #[weak]
+        scrolled,
+        move |entry| {
+            let filtered = filter_shortcuts_overlay(&all_groups, &entry.text());
+            populate_columns(&grid, &stack, &filtered, col_count);
+            scrolled.vadjustment().set_value(0.0);
+        }
+    ));
+
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     keys.connect_key_pressed(glib::clone!(
@@ -126,6 +244,8 @@ pub fn present(win: &KukkaWindow) {
         dialog,
         #[weak]
         scrolled,
+        #[weak]
+        search_entry,
         #[upgrade_or]
         glib::Propagation::Proceed,
         move |_, key, _, _| {
@@ -133,16 +253,24 @@ pub fn present(win: &KukkaWindow) {
                 dialog.close();
                 return glib::Propagation::Stop;
             }
+            let in_search = focus_in_entry(&dialog, &search_entry);
+            if !in_search && key == gdk::Key::slash {
+                search_entry.grab_focus();
+                return glib::Propagation::Stop;
+            }
             let adj = scrolled.vadjustment();
             let page = (adj.page_size() * 0.85).max(SCROLL_STEP_PX);
             let max = (adj.upper() - adj.page_size()).max(adj.lower());
             let next = match key {
-                gdk::Key::Down | gdk::Key::j => Some((adj.value() + SCROLL_STEP_PX).min(max)),
-                gdk::Key::Up | gdk::Key::k => Some((adj.value() - SCROLL_STEP_PX).max(adj.lower())),
-                gdk::Key::Page_Down | gdk::Key::space => Some((adj.value() + page).min(max)),
+                gdk::Key::Down => Some((adj.value() + SCROLL_STEP_PX).min(max)),
+                gdk::Key::Up => Some((adj.value() - SCROLL_STEP_PX).max(adj.lower())),
+                gdk::Key::Page_Down => Some((adj.value() + page).min(max)),
                 gdk::Key::Page_Up => Some((adj.value() - page).max(adj.lower())),
-                gdk::Key::Home => Some(adj.lower()),
-                gdk::Key::End => Some(max),
+                gdk::Key::j if !in_search => Some((adj.value() + SCROLL_STEP_PX).min(max)),
+                gdk::Key::k if !in_search => Some((adj.value() - SCROLL_STEP_PX).max(adj.lower())),
+                gdk::Key::space if !in_search => Some((adj.value() + page).min(max)),
+                gdk::Key::Home if !in_search => Some(adj.lower()),
+                gdk::Key::End if !in_search => Some(max),
                 _ => None,
             };
             if let Some(value) = next {
@@ -169,6 +297,39 @@ pub fn present(win: &KukkaWindow) {
 
     dialog.present(Some(win));
     scrolled.grab_focus();
+}
+
+/// Rebuilds the `col_count` homogeneous columns inside `grid` from `groups` so column
+/// geometry stays fixed (keeping the search field aligned with column 3) while filtering.
+fn populate_columns(
+    grid: &gtk::Box,
+    stack: &gtk::Stack,
+    groups: &[ShortcutOverlayGroup],
+    col_count: usize,
+) {
+    while let Some(child) = grid.first_child() {
+        grid.remove(&child);
+    }
+    if groups.is_empty() {
+        stack.set_visible_child_name("empty");
+        return;
+    }
+    stack.set_visible_child_name("grid");
+    let columns = layout_overlay_columns(groups, col_count);
+    for col_idx in 0..col_count {
+        let column = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(14)
+            .valign(gtk::Align::Start)
+            .hexpand(true)
+            .build();
+        if let Some(group_indices) = columns.get(col_idx) {
+            for &idx in group_indices {
+                column.append(&build_group(&groups[idx]));
+            }
+        }
+        grid.append(&column);
+    }
 }
 
 fn build_group(group: &ShortcutOverlayGroup) -> gtk::Box {

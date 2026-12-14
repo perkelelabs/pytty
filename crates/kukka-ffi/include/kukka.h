@@ -3287,13 +3287,16 @@ void kukka_app_search_shortcuts(KukkaApp *app,
 
 /**
  * Calls `callback` for each bound action in the shortcuts overlay (`KUKKA_UI_SHORTCUTS_OVERLAY`),
- * grouped by the menu bar and partitioned into balanced columns for `width_px` logical pixels.
+ * optionally filtered by `query` (NULL or empty keeps all bindings), grouped by the menu bar
+ * and partitioned into balanced columns for `width_px` logical pixels.
  *
  * # Safety
- * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ * `app` is a live `KukkaApp` (main thread); `query` is NULL or a NUL-terminated UTF-8 string;
+ * `callback` is valid.
  */
 void kukka_app_shortcuts_overlay(KukkaApp *app,
                                  uint32_t width_px,
+                                 const char *query,
                                  KukkaShortcutOverlayCallback callback,
                                  void *userdata);
 

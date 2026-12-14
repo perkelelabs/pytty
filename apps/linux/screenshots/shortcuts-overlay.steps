@@ -15,6 +15,12 @@ expect-dialog has-window = Window
 expect-dialog has-help = Help
 expect-dialog has-prefix = Prefix: Ctrl+F
 shot open
+# Pressing / focuses the search field and filters the overlay live.
+exec xdotool key slash
+dialog-text zoom
+expect-dialog search-match = Zoom Pane
+expect-dialog search-filtered != New Window
+shot search
 # Escape closes the overlay and returns keyboard focus to the terminal.
 exec xdotool key Escape
 expect-dialog closed != Shortcuts Overlay

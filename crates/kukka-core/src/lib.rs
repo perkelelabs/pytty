@@ -65,8 +65,8 @@ pub use session::{
     SELECTION_AUTOSCROLL_INTERVAL, SelectionRange, Session, SessionConfig, Wakeup,
 };
 pub use shortcuts::{
-    ShortcutInfo, ShortcutOverlayGroup, ShortcutOverlayItem, layout_overlay_columns,
-    overlay_column_count,
+    ShortcutInfo, ShortcutOverlayGroup, ShortcutOverlayItem, filter_shortcuts_overlay,
+    layout_overlay_columns, overlay_column_count,
 };
 pub use status::{PaneStatus, ProgramRecord};
 pub use theme::Theme;

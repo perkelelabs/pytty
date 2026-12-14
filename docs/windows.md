@@ -486,7 +486,8 @@ Path: "Filter files and folders in <folder name>") and the list by what it lists
 - **Shortcuts Overlay** (`shortcuts_overlay.rs`, `show_shortcuts_overlay`, `prefix+?`): an
   owned Win32 popup sized to 80% of the monitor work area and centred, showing active
   keybindings from `ws.shortcuts_overlay()` grouped by menu in 3 to 4 balanced columns with
-  vertical scrolling. Escape or losing focus closes it.
+  vertical scrolling and a top-right search field aligned to the third column (`/` focuses
+  search). Escape or losing focus closes it.
 - **Find in All Panes** (`find_globally`): each edit calls `search_all` (literal, smart case);
   rows are panes with matches (title, count, `+` while history is still searched, the
   newest match's preview line), refreshed on every `SearchUpdated` from `search_results()`;

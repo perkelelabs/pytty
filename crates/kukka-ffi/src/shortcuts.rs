@@ -117,23 +117,28 @@ pub type KukkaShortcutOverlayCallback =
     Option<unsafe extern "C" fn(userdata: *mut c_void, item: *const KukkaShortcutOverlayItem)>;
 
 /// Calls `callback` for each bound action in the shortcuts overlay (`KUKKA_UI_SHORTCUTS_OVERLAY`),
-/// grouped by the menu bar and partitioned into balanced columns for `width_px` logical pixels.
+/// optionally filtered by `query` (NULL or empty keeps all bindings), grouped by the menu bar
+/// and partitioned into balanced columns for `width_px` logical pixels.
 ///
 /// # Safety
-/// `app` is a live `KukkaApp` (main thread); `callback` is valid.
+/// `app` is a live `KukkaApp` (main thread); `query` is NULL or a NUL-terminated UTF-8 string;
+/// `callback` is valid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn kukka_app_shortcuts_overlay(
     app: *mut KukkaApp,
     width_px: u32,
+    query: *const c_char,
     callback: KukkaShortcutOverlayCallback,
     userdata: *mut c_void,
 ) {
     let app = unsafe { self::app(app) };
     let Some(callback) = callback else { return };
-    let groups = app.ws.shortcuts_overlay();
+    let query = unsafe { read_str(query) }.unwrap_or_default();
+    let all = app.ws.shortcuts_overlay();
+    let groups = kukka_core::filter_shortcuts_overlay(&all, query);
     let cols = kukka_core::overlay_column_count(width_px);
     let columns = kukka_core::layout_overlay_columns(&groups, cols);
-    let column_count = columns.len();
+    let column_count = cols;
     for (col_idx, group_indices) in columns.into_iter().enumerate() {
         for group_idx in group_indices {
             let group = &groups[group_idx];
@@ -709,7 +714,15 @@ mod tests {
 
         let mut rows: Vec<Row> = Vec::new();
         let userdata = (&raw mut rows).cast();
-        unsafe { kukka_app_shortcuts_overlay(app, 1400, Some(collect_overlay), userdata) };
+        unsafe {
+            kukka_app_shortcuts_overlay(
+                app,
+                1400,
+                std::ptr::null(),
+                Some(collect_overlay),
+                userdata,
+            )
+        };
         unsafe { crate::kukka_app_free(app) };
         let _ = std::fs::remove_dir_all(&dir);
 

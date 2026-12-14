@@ -427,6 +427,51 @@ pub fn build_shortcuts_overlay(
     groups
 }
 
+/// Filter `groups` for `query`: every whitespace-separated word must match (case-insensitively)
+/// in the group title, action title, action id, or any active chord or key sequence label.
+/// Empty or whitespace-only queries return `groups` unchanged; groups with no matching items
+/// are omitted.
+pub fn filter_shortcuts_overlay(
+    groups: &[ShortcutOverlayGroup],
+    query: &str,
+) -> Vec<ShortcutOverlayGroup> {
+    let words: Vec<String> = query.split_whitespace().map(|w| w.to_lowercase()).collect();
+    if words.is_empty() {
+        return groups.to_vec();
+    }
+    let mut out = Vec::new();
+    for group in groups {
+        let group_lower = group.title.to_lowercase();
+        let items: Vec<ShortcutOverlayItem> = group
+            .items
+            .iter()
+            .filter(|item| {
+                let title_lower = item.title.to_lowercase();
+                let id_lower = item.id.to_lowercase();
+                let chords_lower: Vec<String> =
+                    item.chords.iter().map(|c| c.to_lowercase()).collect();
+                let seqs_lower: Vec<String> =
+                    item.sequences.iter().map(|s| s.to_lowercase()).collect();
+                words.iter().all(|word| {
+                    group_lower.contains(word)
+                        || title_lower.contains(word)
+                        || id_lower.contains(word)
+                        || chords_lower.iter().any(|c| c.contains(word))
+                        || seqs_lower.iter().any(|s| s.contains(word))
+                })
+            })
+            .cloned()
+            .collect();
+        if !items.is_empty() {
+            out.push(ShortcutOverlayGroup {
+                title: group.title.clone(),
+                items,
+            });
+        }
+    }
+    out
+}
+
 /// Choose the column count (1 to 4) for a shortcuts overlay of `width_px` logical pixels:
 /// 4 columns on wide overlays, 3 on typical desktop/laptop windows, fewer when narrow.
 pub fn overlay_column_count(width_px: u32) -> usize {
@@ -1026,5 +1071,49 @@ mod tests {
         assert_eq!(overlay_column_count(720), 3);
         assert_eq!(overlay_column_count(600), 2);
         assert_eq!(overlay_column_count(400), 1);
+    }
+
+    #[test]
+    fn shortcuts_overlay_filter_matches_titles_groups_and_bindings() {
+        let cfg = Config::default();
+        let bindings = cfg.keybindings(LINUX).0;
+        let groups = build_shortcuts_overlay(&bindings, LINUX, true);
+
+        // Empty or whitespace query keeps all groups.
+        assert_eq!(filter_shortcuts_overlay(&groups, "   "), groups);
+
+        // Title match.
+        let zoom = filter_shortcuts_overlay(&groups, "zoom");
+        assert_eq!(zoom.len(), 1);
+        assert_eq!(zoom[0].title, "View");
+        assert!(zoom[0].items.iter().any(|i| i.action == Action::ToggleZoom));
+        assert!(
+            zoom[0]
+                .items
+                .iter()
+                .any(|i| i.action == Action::ZoomPaneGroup)
+        );
+
+        // Keybinding match (direct chord and prefix sequence).
+        let f11 = filter_shortcuts_overlay(&groups, "f11");
+        assert_eq!(f11.len(), 1);
+        assert_eq!(f11[0].items.len(), 1);
+        assert_eq!(f11[0].items[0].action, Action::ToggleFullscreen);
+
+        let prefix_items = filter_shortcuts_overlay(&groups, "ctrl+f");
+        assert!(
+            prefix_items
+                .iter()
+                .flat_map(|g| &g.items)
+                .any(|i| i.action == Action::ClosePaneNow)
+        );
+
+        // Group + multi-word match.
+        let scroll_top = filter_shortcuts_overlay(&groups, "scroll top");
+        assert_eq!(scroll_top.len(), 1);
+        assert_eq!(scroll_top[0].items[0].action, Action::ScrollToTop);
+
+        // Unmatched query returns empty.
+        assert!(filter_shortcuts_overlay(&groups, "zzzznotfound").is_empty());
     }
 }

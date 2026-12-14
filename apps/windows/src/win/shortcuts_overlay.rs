@@ -1,28 +1,34 @@
 //! Keybindings reference overlay (`show_shortcuts_overlay`, `prefix+?`): an owned Win32
 //! popup sized to 80% of the monitor work area, centred, showing active bindings grouped by
 //! menu (`Workspace::shortcuts_overlay`) in 3 to 4 balanced side-by-side columns with
-//! vertical scrolling. Escape or focus loss closes it.
+//! vertical scrolling and live search (`/` focuses the search field; Escape or focus loss
+//! closes the popup).
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use kukka_core::{ShortcutOverlayGroup, layout_overlay_columns, overlay_column_count};
+use kukka_core::{
+    ShortcutOverlayGroup, filter_shortcuts_overlay, layout_overlay_columns, overlay_column_count,
+};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush,
-    DEFAULT_CHARSET, DT_CALCRECT, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
-    DeleteObject, DrawTextW, EndPaint, ExcludeClipRect, FW_NORMAL, FW_SEMIBOLD, FillRect,
-    GetMonitorInfoW, GetStockObject, HBRUSH, HDC, HFONT, IntersectClipRect, InvalidateRect,
-    MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, NULL_PEN, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, RoundRect, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    Arc, BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreatePen,
+    CreateSolidBrush, DEFAULT_CHARSET, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DeleteObject, DrawTextW, EndPaint, ExcludeClipRect,
+    FW_NORMAL, FW_SEMIBOLD, FillRect, GetMonitorInfoW, GetStockObject, HBRUSH, HDC, HFONT,
+    IntersectClipRect, InvalidateRect, LineTo, MONITOR_DEFAULTTONEAREST, MONITORINFO,
+    MonitorFromWindow, MoveToEx, NULL_PEN, OUT_DEFAULT_PRECIS, PAINTSTRUCT, PS_SOLID, RoundRect,
+    SelectObject, SetBkColor, SetBkMode, SetTextColor, TRANSPARENT,
 };
+use windows::Win32::UI::Controls::EM_SETCUEBANNER;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SetFocus, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_NEXT, VK_PRIOR, VK_SPACE, VK_UP,
 };
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, w};
 
@@ -30,6 +36,10 @@ use super::util::{hiword, loword, wide};
 use super::window::Window;
 
 pub const CLASS_NAME: PCWSTR = w!("KukkaShortcutsOverlay");
+
+const ID_SEARCH: u16 = 1;
+const WM_APP_OVERLAY_CLOSE: u32 = WM_APP + 30;
+const WM_APP_OVERLAY_SCROLL: u32 = WM_APP + 31;
 
 const OVERLAY_FRACTION: f32 = 0.80;
 const HEADER_H_DIP: f32 = 54.0;
@@ -40,6 +50,7 @@ const GROUP_GAP_DIP: f32 = 14.0;
 const HEADING_H_DIP: f32 = 22.0;
 const LINE_H_DIP: f32 = 22.0;
 const SCROLL_STEP_DIP: f32 = 48.0;
+const SEARCH_H_DIP: f32 = 28.0;
 
 struct Gdi {
     title: HFONT,
@@ -47,6 +58,7 @@ struct Gdi {
     body: HFONT,
     mono: HFONT,
     bg: HBRUSH,
+    search_bg: HBRUSH,
     divider: HBRUSH,
     heading_rule: HBRUSH,
     pill: HBRUSH,
@@ -62,6 +74,7 @@ impl Drop for Gdi {
             let _ = DeleteObject(self.body.into());
             let _ = DeleteObject(self.mono.into());
             let _ = DeleteObject(self.bg.into());
+            let _ = DeleteObject(self.search_bg.into());
             let _ = DeleteObject(self.divider.into());
             let _ = DeleteObject(self.heading_rule.into());
             let _ = DeleteObject(self.pill.into());
@@ -72,14 +85,18 @@ impl Drop for Gdi {
 
 pub struct ShortcutsOverlay {
     hwnd: HWND,
+    search: HWND,
     owner: Weak<Window>,
+    all_groups: RefCell<Vec<ShortcutOverlayGroup>>,
     groups: RefCell<Vec<ShortcutOverlayGroup>>,
     columns: RefCell<Vec<Vec<usize>>>,
+    col_count: Cell<usize>,
     prefix: RefCell<Option<String>>,
     dark: Cell<bool>,
     dpi: Cell<u32>,
     scroll_y: Cell<i32>,
     content_height: Cell<i32>,
+    search_frame: Cell<RECT>,
     gdi: RefCell<Option<Gdi>>,
 }
 
@@ -106,7 +123,7 @@ impl ShortcutsOverlay {
     }
 
     pub fn create(hinstance: HINSTANCE, owner: &Rc<Window>) -> windows::core::Result<Rc<Self>> {
-        // SAFETY: an owned popup window of our registered class.
+        // SAFETY: an owned popup window with a child search edit control.
         unsafe {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
@@ -122,16 +139,42 @@ impl ShortcutsOverlay {
                 Some(hinstance),
                 None,
             )?;
+            let search = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                w!("EDIT"),
+                PCWSTR::null(),
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+                0,
+                0,
+                0,
+                0,
+                Some(hwnd),
+                Some(HMENU(usize::from(ID_SEARCH) as _)),
+                Some(hinstance),
+                None,
+            )?;
+            let _ = SetWindowSubclass(search, Some(search_subclass), 1, hwnd.0 as usize);
+            let cue = wide("Search (/)");
+            let _ = SendMessageW(
+                search,
+                EM_SETCUEBANNER,
+                Some(WPARAM(1)),
+                Some(LPARAM(cue.as_ptr() as isize)),
+            );
             let overlay = Rc::new(Self {
                 hwnd,
+                search,
                 owner: Rc::downgrade(owner),
+                all_groups: RefCell::new(Vec::new()),
                 groups: RefCell::new(Vec::new()),
                 columns: RefCell::new(Vec::new()),
+                col_count: Cell::new(3),
                 prefix: RefCell::new(None),
                 dark: Cell::new(false),
                 dpi: Cell::new(96),
                 scroll_y: Cell::new(0),
                 content_height: Cell::new(0),
+                search_frame: Cell::new(RECT::default()),
                 gdi: RefCell::new(None),
             });
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::into_raw(overlay.clone()) as isize);
@@ -186,13 +229,13 @@ impl ShortcutsOverlay {
 
         let width_dip = (w as f32 * 96.0 / dpi as f32).round().max(1.0) as u32;
         let col_count = overlay_column_count(width_dip);
-        let columns = layout_overlay_columns(&groups, col_count);
+        self.col_count.set(col_count);
 
-        *self.groups.borrow_mut() = groups;
-        *self.columns.borrow_mut() = columns;
+        *self.all_groups.borrow_mut() = groups;
         *self.prefix.borrow_mut() = prefix;
-        self.scroll_y.set(0);
-        self.content_height.set(self.measure_content_height());
+        // SAFETY: clearing our own search control before showing.
+        let _ = unsafe { SetWindowTextW(self.search, w!("")) };
+        self.apply_filter("");
 
         // SAFETY: positioning and showing our own popup window.
         unsafe {
@@ -205,6 +248,7 @@ impl ShortcutsOverlay {
                 h,
                 SWP_SHOWWINDOW | SWP_NOOWNERZORDER,
             );
+            self.layout_search();
             self.update_scrollbar();
             let _ = SetFocus(Some(self.hwnd));
             let _ = InvalidateRect(Some(self.hwnd), None, true);
@@ -221,6 +265,68 @@ impl ShortcutsOverlay {
             if let Some(owner) = self.owner.upgrade() {
                 let _ = SetFocus(Some(owner.hwnd()));
             }
+        }
+    }
+
+    fn apply_filter(&self, query: &str) {
+        let filtered = filter_shortcuts_overlay(&self.all_groups.borrow(), query);
+        let columns = layout_overlay_columns(&filtered, self.col_count.get());
+        *self.groups.borrow_mut() = filtered;
+        *self.columns.borrow_mut() = columns;
+        self.scroll_y.set(0);
+        self.content_height.set(self.measure_content_height());
+    }
+
+    fn search_text(&self) -> String {
+        // SAFETY: querying text from our own child EDIT control.
+        unsafe {
+            let len = GetWindowTextLengthW(self.search);
+            if len <= 0 {
+                return String::new();
+            }
+            let mut buf = vec![0u16; len as usize + 1];
+            let got = GetWindowTextW(self.search, &mut buf) as usize;
+            String::from_utf16_lossy(&buf[..got])
+        }
+    }
+
+    /// Positions the search box so its left edge aligns with the left edge of column 3.
+    fn layout_search(&self) {
+        let mut client = RECT::default();
+        // SAFETY: plain client rect query on our own window.
+        let _ = unsafe { GetClientRect(self.hwnd, &mut client) };
+        let col_count = self.col_count.get().max(1) as i32;
+        let pad_x = self.px(PAD_X_DIP);
+        let col_gap = self.px(COL_GAP_DIP);
+        let avail_w = (client.right - client.left - pad_x * 2).max(1);
+        let col_w = ((avail_w - col_gap * (col_count - 1)) / col_count).max(80);
+        let target_col = 2.min(col_count - 1);
+        let frame_left = pad_x + target_col * (col_w + col_gap);
+        let frame_right = (client.right - pad_x).max(frame_left + self.px(120.0));
+        let header_h = self.px(HEADER_H_DIP);
+        let box_h = self.px(SEARCH_H_DIP);
+        let frame_top = (header_h - box_h) / 2;
+        let frame = RECT {
+            left: frame_left,
+            top: frame_top,
+            right: frame_right,
+            bottom: frame_top + box_h,
+        };
+        self.search_frame.set(frame);
+
+        let icon_area = self.px(26.0);
+        let edit_h = self.px(18.0);
+        let edit_top = frame.top + (box_h - edit_h) / 2;
+        // SAFETY: positioning our own child EDIT control inside the search frame.
+        unsafe {
+            let _ = MoveWindow(
+                self.search,
+                frame.left + icon_area,
+                edit_top,
+                (frame.right - frame.left - icon_area - self.px(8.0)).max(24),
+                edit_h,
+                true,
+            );
         }
     }
 
@@ -255,9 +361,10 @@ impl ShortcutsOverlay {
                 )
             }
         };
-        let (bg, divider, heading_rule, pill, seq_pill) = if dark {
+        let (bg, search_bg, divider, heading_rule, pill, seq_pill) = if dark {
             (
                 rgb(32, 32, 36),
+                rgb(46, 46, 54),
                 rgb(58, 58, 66),
                 rgb(64, 96, 134),
                 rgb(52, 52, 60),
@@ -266,6 +373,7 @@ impl ShortcutsOverlay {
         } else {
             (
                 rgb(249, 249, 251),
+                rgb(236, 236, 242),
                 rgb(220, 220, 226),
                 rgb(156, 192, 232),
                 rgb(232, 232, 238),
@@ -281,12 +389,20 @@ impl ShortcutsOverlay {
                 (&dark_val as *const i32).cast(),
                 size_of::<i32>() as u32,
             );
+            let body = font(12.0, FW_NORMAL.0 as i32, "Segoe UI");
+            let _ = SendMessageW(
+                self.search,
+                WM_SETFONT,
+                Some(WPARAM(body.0 as usize)),
+                Some(LPARAM(1)),
+            );
             Gdi {
                 title: font(15.0, FW_SEMIBOLD.0 as i32, "Segoe UI"),
                 heading: font(11.0, FW_SEMIBOLD.0 as i32, "Segoe UI"),
-                body: font(12.0, FW_NORMAL.0 as i32, "Segoe UI"),
+                body,
                 mono: font(10.5, FW_NORMAL.0 as i32, "Consolas"),
                 bg: CreateSolidBrush(bg),
+                search_bg: CreateSolidBrush(search_bg),
                 divider: CreateSolidBrush(divider),
                 heading_rule: CreateSolidBrush(heading_rule),
                 pill: CreateSolidBrush(pill),
@@ -402,15 +518,17 @@ impl ShortcutsOverlay {
 
         let header_h = self.px(HEADER_H_DIP);
         let pad_x = self.px(PAD_X_DIP);
+        let sf = self.search_frame.get();
+        let title_right = (sf.left - self.px(12.0)).max(pad_x + 40);
 
-        // Header: title, prefix status, and bottom divider.
+        // Header: title, subtitle, rounded search frame with magnifying glass icon, and divider.
         unsafe {
             let old_font = SelectObject(hdc, gdi.title.into());
             SetTextColor(hdc, fg);
             let mut title_rect = RECT {
                 left: pad_x,
                 top: self.px(8.0),
-                right: client.right - pad_x,
+                right: title_right,
                 bottom: self.px(30.0),
             };
             let mut title_text: Vec<u16> = "Shortcuts Overlay".encode_utf16().collect();
@@ -418,19 +536,19 @@ impl ShortcutsOverlay {
                 hdc,
                 &mut title_text,
                 &mut title_rect,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
 
             SelectObject(hdc, gdi.body.into());
             SetTextColor(hdc, dim);
             let subtitle = match self.prefix.borrow().as_deref() {
-                Some(p) => format!("Prefix: {p} \u{b7} Esc to close"),
-                None => "Prefix: Off \u{b7} Esc to close".to_owned(),
+                Some(p) => format!("Prefix: {p} \u{b7} / to search \u{b7} Esc to close"),
+                None => "Prefix: Off \u{b7} / to search \u{b7} Esc to close".to_owned(),
             };
             let mut sub_rect = RECT {
                 left: pad_x,
                 top: self.px(30.0),
-                right: client.right - pad_x,
+                right: title_right,
                 bottom: header_h - self.px(4.0),
             };
             let mut sub_text: Vec<u16> = subtitle.encode_utf16().collect();
@@ -438,8 +556,37 @@ impl ShortcutsOverlay {
                 hdc,
                 &mut sub_text,
                 &mut sub_rect,
-                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
+
+            // Search frame + magnifying glass icon aligned with column 3.
+            let old_brush = SelectObject(hdc, gdi.search_bg.into());
+            let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
+            let r = self.px(6.0);
+            let _ = RoundRect(hdc, sf.left, sf.top, sf.right, sf.bottom, r, r);
+            SelectObject(hdc, old_pen);
+            SelectObject(hdc, old_brush);
+
+            let pen = CreatePen(PS_SOLID, self.px(1.5).max(1), dim);
+            let prev_pen = SelectObject(hdc, pen.into());
+            let cx = sf.left + self.px(12.0);
+            let cy = (sf.top + sf.bottom) / 2 - self.px(1.0);
+            let rad = self.px(4.5).max(3);
+            let _ = Arc(
+                hdc,
+                cx - rad,
+                cy - rad,
+                cx + rad,
+                cy + rad,
+                cx,
+                cy - rad,
+                cx,
+                cy - rad,
+            );
+            let _ = MoveToEx(hdc, cx + rad - 1, cy + rad - 1, None);
+            let _ = LineTo(hdc, cx + rad + self.px(3.5), cy + rad + self.px(3.5));
+            SelectObject(hdc, prev_pen);
+            let _ = DeleteObject(pen.into());
 
             let div = RECT {
                 left: 0,
@@ -455,85 +602,108 @@ impl ShortcutsOverlay {
 
             let groups = self.groups.borrow();
             let columns = self.columns.borrow();
-            let col_count = columns.len().max(1) as i32;
-            let col_gap = self.px(COL_GAP_DIP);
-            let avail_w = (client.right - client.left - pad_x * 2).max(1);
-            let col_w = ((avail_w - col_gap * (col_count - 1)) / col_count).max(80);
-            let scroll = self.scroll_y.get();
-            let heading_h = self.px(HEADING_H_DIP);
-            let line_h = self.px(LINE_H_DIP);
-            let group_gap = self.px(GROUP_GAP_DIP);
+            if groups.is_empty() {
+                SelectObject(hdc, gdi.body.into());
+                SetTextColor(hdc, dim);
+                let mut empty_rect = RECT {
+                    left: pad_x,
+                    top: header_h,
+                    right: client.right - pad_x,
+                    bottom: client.bottom,
+                };
+                let mut empty_text: Vec<u16> = "No matching shortcuts".encode_utf16().collect();
+                DrawTextW(
+                    hdc,
+                    &mut empty_text,
+                    &mut empty_rect,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                );
+            } else {
+                let col_count = self.col_count.get().max(1) as i32;
+                let col_gap = self.px(COL_GAP_DIP);
+                let avail_w = (client.right - client.left - pad_x * 2).max(1);
+                let col_w = ((avail_w - col_gap * (col_count - 1)) / col_count).max(80);
+                let scroll = self.scroll_y.get();
+                let heading_h = self.px(HEADING_H_DIP);
+                let line_h = self.px(LINE_H_DIP);
+                let group_gap = self.px(GROUP_GAP_DIP);
 
-            for (col_idx, group_indices) in columns.iter().enumerate() {
-                let col_x = pad_x + col_idx as i32 * (col_w + col_gap);
-                let mut y = header_h + self.px(PAD_Y_DIP) - scroll;
-                for (g_pos, &idx) in group_indices.iter().enumerate() {
-                    if g_pos > 0 {
-                        y += group_gap;
-                    }
-                    let group = &groups[idx];
-                    if y + heading_h >= header_h && y <= client.bottom {
-                        SelectObject(hdc, gdi.heading.into());
-                        SetTextColor(hdc, accent);
-                        let mut hr = RECT {
-                            left: col_x,
-                            top: y,
-                            right: col_x + col_w,
-                            bottom: y + heading_h,
-                        };
-                        let mut htext: Vec<u16> =
-                            group.title.to_uppercase().encode_utf16().collect();
-                        DrawTextW(
-                            hdc,
-                            &mut htext,
-                            &mut hr,
-                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
-                        );
-                        let rule = RECT {
-                            left: col_x,
-                            top: y + heading_h + 1,
-                            right: col_x + col_w,
-                            bottom: y + heading_h + 2,
-                        };
-                        FillRect(hdc, &rule, gdi.heading_rule);
-                    }
-                    y += heading_h + self.px(6.0);
-
-                    for item in &group.items {
-                        let row_h = self.item_height(item);
-                        if y + row_h >= header_h && y <= client.bottom {
-                            let bindings_w = self.draw_item_bindings(
-                                hdc,
-                                gdi,
-                                item,
-                                col_x + col_w,
-                                y,
-                                line_h,
-                                fg,
-                                accent,
-                            );
-                            SelectObject(hdc, gdi.body.into());
-                            SetTextColor(hdc, fg);
-                            let pill_h = (line_h - self.px(4.0)).max(12);
-                            let mut tr = RECT {
+                for (col_idx, group_indices) in columns.iter().enumerate() {
+                    let col_x = pad_x + col_idx as i32 * (col_w + col_gap);
+                    let mut y = header_h + self.px(PAD_Y_DIP) - scroll;
+                    for (g_pos, &idx) in group_indices.iter().enumerate() {
+                        if g_pos > 0 {
+                            y += group_gap;
+                        }
+                        let group = &groups[idx];
+                        if y + heading_h >= header_h && y <= client.bottom {
+                            SelectObject(hdc, gdi.heading.into());
+                            SetTextColor(hdc, accent);
+                            let mut hr = RECT {
                                 left: col_x,
-                                top: y + self.px(2.0),
-                                right: (col_x + col_w - bindings_w - self.px(8.0)).max(col_x + 24),
-                                bottom: y + self.px(2.0) + pill_h,
+                                top: y,
+                                right: col_x + col_w,
+                                bottom: y + heading_h,
                             };
-                            let mut ttext: Vec<u16> = item.title.encode_utf16().collect();
+                            let mut htext: Vec<u16> =
+                                group.title.to_uppercase().encode_utf16().collect();
                             DrawTextW(
                                 hdc,
-                                &mut ttext,
-                                &mut tr,
+                                &mut htext,
+                                &mut hr,
                                 DT_LEFT
                                     | DT_VCENTER
                                     | DT_SINGLELINE
                                     | DT_END_ELLIPSIS
                                     | DT_NOPREFIX,
                             );
+                            let rule = RECT {
+                                left: col_x,
+                                top: y + heading_h + 1,
+                                right: col_x + col_w,
+                                bottom: y + heading_h + 2,
+                            };
+                            FillRect(hdc, &rule, gdi.heading_rule);
                         }
-                        y += row_h;
+                        y += heading_h + self.px(6.0);
+
+                        for item in &group.items {
+                            let row_h = self.item_height(item);
+                            if y + row_h >= header_h && y <= client.bottom {
+                                let bindings_w = self.draw_item_bindings(
+                                    hdc,
+                                    gdi,
+                                    item,
+                                    col_x + col_w,
+                                    y,
+                                    line_h,
+                                    fg,
+                                    accent,
+                                );
+                                SelectObject(hdc, gdi.body.into());
+                                SetTextColor(hdc, fg);
+                                let pill_h = (line_h - self.px(4.0)).max(12);
+                                let mut tr = RECT {
+                                    left: col_x,
+                                    top: y + self.px(2.0),
+                                    right: (col_x + col_w - bindings_w - self.px(8.0))
+                                        .max(col_x + 24),
+                                    bottom: y + self.px(2.0) + pill_h,
+                                };
+                                let mut ttext: Vec<u16> = item.title.encode_utf16().collect();
+                                DrawTextW(
+                                    hdc,
+                                    &mut ttext,
+                                    &mut tr,
+                                    DT_LEFT
+                                        | DT_VCENTER
+                                        | DT_SINGLELINE
+                                        | DT_END_ELLIPSIS
+                                        | DT_NOPREFIX,
+                                );
+                            }
+                            y += row_h;
+                        }
                     }
                 }
             }
@@ -628,6 +798,42 @@ impl ShortcutsOverlay {
                 Some(LRESULT(0))
             }
             WM_ERASEBKGND => Some(LRESULT(1)),
+            WM_CTLCOLOREDIT => {
+                let hdc = HDC(wp.0 as _);
+                let gdi_ref = self.gdi.borrow();
+                let gdi = gdi_ref.as_ref()?;
+                let (fg, bg) = if self.dark.get() {
+                    (rgb(236, 236, 240), rgb(46, 46, 54))
+                } else {
+                    (rgb(28, 28, 32), rgb(236, 236, 242))
+                };
+                // SAFETY: styling our own child EDIT control's DC.
+                unsafe {
+                    SetTextColor(hdc, fg);
+                    SetBkColor(hdc, bg);
+                }
+                Some(LRESULT(gdi.search_bg.0 as isize))
+            }
+            WM_COMMAND => {
+                let (id, code) = (loword(wp.0), u32::from(hiword(wp.0)));
+                if id == ID_SEARCH && code == EN_CHANGE {
+                    let query = self.search_text();
+                    self.apply_filter(&query);
+                    self.update_scrollbar();
+                    // SAFETY: repaint body with filtered results.
+                    let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
+                    return Some(LRESULT(0));
+                }
+                None
+            }
+            WM_CHAR => {
+                if wp.0 as u16 == u16::from(b'/') {
+                    // SAFETY: focusing our own child search control.
+                    let _ = unsafe { SetFocus(Some(self.search)) };
+                    return Some(LRESULT(0));
+                }
+                None
+            }
             WM_KEYDOWN => {
                 let vk = wp.0 as u16;
                 let step = self.px(SCROLL_STEP_DIP);
@@ -648,6 +854,23 @@ impl ShortcutsOverlay {
                     k if k == VK_END.0 => self.set_scroll(self.max_scroll()),
                     _ => return None,
                 }
+                Some(LRESULT(0))
+            }
+            WM_APP_OVERLAY_CLOSE => {
+                self.close();
+                Some(LRESULT(0))
+            }
+            WM_APP_OVERLAY_SCROLL => {
+                let step = self.px(SCROLL_STEP_DIP);
+                let page = (self.body_height() * 85 / 100).max(step);
+                let delta = match wp.0 as isize {
+                    1 => step,
+                    -1 => -step,
+                    2 => page,
+                    -2 => -page,
+                    _ => 0,
+                };
+                self.set_scroll(self.scroll_y.get() + delta);
                 Some(LRESULT(0))
             }
             WM_MOUSEWHEEL => {
@@ -713,6 +936,46 @@ fn monitor_work_area(hwnd: HWND) -> RECT {
             rect
         }
     }
+}
+
+unsafe extern "system" fn search_subclass(
+    hwnd: HWND,
+    msg: u32,
+    wp: WPARAM,
+    lp: LPARAM,
+    _id: usize,
+    data: usize,
+) -> LRESULT {
+    let parent = HWND(data as _);
+    if msg == WM_KEYDOWN {
+        let vk = wp.0 as u16;
+        if vk == VK_ESCAPE.0 {
+            // SAFETY: posting close to our own parent overlay window.
+            let _ =
+                unsafe { PostMessageW(Some(parent), WM_APP_OVERLAY_CLOSE, WPARAM(0), LPARAM(0)) };
+            return LRESULT(0);
+        }
+        let scroll = match vk {
+            k if k == VK_DOWN.0 => Some(1isize),
+            k if k == VK_UP.0 => Some(-1),
+            k if k == VK_NEXT.0 => Some(2),
+            k if k == VK_PRIOR.0 => Some(-2),
+            _ => None,
+        };
+        if let Some(code) = scroll {
+            // SAFETY: posting scroll command to our own parent overlay window.
+            let _ = unsafe {
+                PostMessageW(
+                    Some(parent),
+                    WM_APP_OVERLAY_SCROLL,
+                    WPARAM(code as usize),
+                    LPARAM(0),
+                )
+            };
+            return LRESULT(0);
+        }
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
