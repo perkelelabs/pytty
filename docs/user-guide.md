@@ -116,7 +116,24 @@ button records the next key press), or revert to the default. Or change any shor
 [keybindings]
 "cmd+alt+t" = "new_tab"   # bind
 "cmd+k" = "unbind"        # remove a default
+"ctrl+left" = "send_escape:b"            # send ESC b in every screen
+"alt+backspace" = "send_hex:1b 7f"       # send raw hex bytes
+"ctrl+shift+g" = 'send_text:git status\r' # send text with escapes
 ```
+
+By default on all platforms, `Ctrl+Left` and `Ctrl+Right` send `ESC b` and `ESC f` on the
+primary screen (when alternate screen and kitty keyboard flags are off), so word movement
+works over SSH without remote shell bindings. In full-screen programs (`vim`, `nano`,
+`btop`) they pass through as standard arrow sequences. Edit or add global send bindings in
+Settings > Keyboard Shortcuts > Send to Terminal (and per-profile overrides in Settings >
+Profiles > Send to Terminal). Check **Only on primary screen** (`primary:` prefix in
+`config.toml`) to restrict a binding to the primary screen, or uncheck it to apply it inside
+remote `tmux` as well.
+
+To restore defaults after edits or an import, Settings provides **Reset Keybindings to
+Defaults** (Keyboard Shortcuts, with an option to also reset per-profile keybindings),
+**Reset Profile to General Settings** (Profiles), and **Reset All Settings to Defaults**
+(Terminal > Configuration File; keeps custom colour schemes in `themes/`).
 
 The command palette lists every action with its shortcut and finds them by name. An action
 that cannot run now (for example Zoom Pane in a tab with one pane) is dimmed, comes after

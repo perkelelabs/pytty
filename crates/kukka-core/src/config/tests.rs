@@ -1260,3 +1260,49 @@ fn preview_theme_substitutes_scheme_while_keeping_color_overrides() {
         .theme(Appearance::Dark);
     assert_eq!(work.background, nord_base.background);
 }
+
+#[test]
+fn profile_keybindings_parse_send_and_unbind_and_reject_sequences_or_actions() {
+    let text = r#"
+[profiles.ssh.keybindings]
+"ctrl+left" = "unbind"
+"alt+backspace" = "send_hex:1b 7f"
+"ctrl+right" = "primary:send_escape:f"
+"ctrl+g s" = "send_text:hi"
+"ctrl+n" = "new_tab"
+"ctrl+m" = "send_hex:zz"
+"#;
+    let config = parsed(text);
+    let (tables, problems) = config.profile_send_bindings();
+    let ssh = tables.get("ssh").expect("ssh profile bindings");
+    assert_eq!(ssh.binding_for(&chord("ctrl+left")), Some(None));
+    assert_eq!(
+        ssh.binding_for(&chord("alt+backspace"))
+            .flatten()
+            .map(|b| b.bytes.as_slice()),
+        Some(&[0x1b, 0x7f][..])
+    );
+    assert_eq!(
+        ssh.binding_for(&chord("ctrl+right"))
+            .flatten()
+            .map(|b| b.scope),
+        Some(crate::SendScope::PrimaryScreen)
+    );
+    assert_eq!(problems.len(), 3, "{problems:?}");
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.message.contains("single shortcuts only"))
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.message.contains("support only `send_escape:`"))
+    );
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.message.contains("invalid hex byte"))
+    );
+    assert!(config.diagnostics(Platform::Linux).len() >= 3);
+}

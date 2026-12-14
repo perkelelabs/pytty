@@ -1374,7 +1374,7 @@ impl KukkaWindow {
                     .is_some_and(|focus| focus.is::<gtk::Editable>());
                 let bound = match in_text {
                     true => with_ws(|ws| ws.lookup_key(&key).is_some()),
-                    false => with_ws(|ws| ws.key_is_bound(&key)),
+                    false => with_ws(|ws| ws.key_is_bound_in(pane, &key)),
                 };
                 if bound && with_ws(|ws| ws.key(pane, &key)).unwrap_or(false) {
                     glib::Propagation::Stop

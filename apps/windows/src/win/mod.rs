@@ -19,6 +19,7 @@ mod notify;
 mod paint;
 mod palette;
 mod render;
+mod send_dialog;
 mod settings;
 mod shortcuts_overlay;
 mod theme;

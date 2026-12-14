@@ -662,6 +662,335 @@ impl FromStr for Action {
     }
 }
 
+/// What a send-to-terminal keybinding sends (iTerm2's three send actions, ADR 0036).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SendKind {
+    /// `send_escape:<value>`: sends `0x1b` followed by the literal UTF-8 bytes of `<value>`.
+    Escape,
+    /// `send_text:<value>`: sends UTF-8 bytes of `<value>`, decoding `\n`, `\r`, `\t`, `\e`,
+    /// `\0`, `\xHH`, and `\\`.
+    Text,
+    /// `send_hex:<value>`: sends raw bytes written as space-separated hex values.
+    Hex,
+}
+
+impl SendKind {
+    pub const ALL: [SendKind; 3] = [SendKind::Escape, SendKind::Text, SendKind::Hex];
+
+    /// The config-file prefix before `:`.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            SendKind::Escape => "send_escape",
+            SendKind::Text => "send_text",
+            SendKind::Hex => "send_hex",
+        }
+    }
+
+    /// English display label for settings windows.
+    pub fn title(self) -> &'static str {
+        match self {
+            SendKind::Escape => "Send Escape Sequence",
+            SendKind::Text => "Send Text",
+            SendKind::Hex => "Send Hex Code",
+        }
+    }
+
+    /// The kind [`SendKind::prefix`] spells.
+    pub fn from_prefix(prefix: &str) -> Option<Self> {
+        match prefix {
+            "send_escape" => Some(SendKind::Escape),
+            "send_text" => Some(SendKind::Text),
+            "send_hex" => Some(SendKind::Hex),
+            _ => None,
+        }
+    }
+}
+
+/// When a [`SendBinding`] intercepts the key instead of passing it to the terminal encoder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SendScope {
+    /// Active in every terminal screen and keyboard mode (the default for user entries).
+    #[default]
+    Always,
+    /// Active only on the primary screen while kitty keyboard flags are off (`primary:`
+    /// prefix, and the built-in `ctrl+left` / `ctrl+right` defaults).
+    PrimaryScreen,
+}
+
+/// A keybinding payload that writes bytes directly to the terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SendBinding {
+    pub kind: SendKind,
+    /// The text after `:`, kept for display and config round-trip.
+    pub value: String,
+    /// Pre-decoded bytes ready to write to the PTY.
+    pub bytes: Vec<u8>,
+    pub scope: SendScope,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct ParseBindingError(pub String);
+
+impl SendBinding {
+    /// Validate and decode `value` for `kind` and `scope`.
+    pub fn new(
+        kind: SendKind,
+        value: impl Into<String>,
+        scope: SendScope,
+    ) -> Result<Self, ParseBindingError> {
+        let value = value.into();
+        let bytes = decode_send_value(kind, &value)?;
+        Ok(Self {
+            kind,
+            value,
+            bytes,
+            scope,
+        })
+    }
+
+    /// Human-readable description for conflict dialogs and rows, e.g. `Send Escape Sequence "b"`.
+    pub fn summary(&self) -> String {
+        format!("{} \"{}\"", self.kind.title(), self.value)
+    }
+
+    /// Uppercase space-separated hex preview of the decoded bytes, e.g. `1B 62`.
+    pub fn hex_preview(&self) -> String {
+        self.bytes
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+impl fmt::Display for SendBinding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.scope == SendScope::PrimaryScreen {
+            f.write_str("primary:")?;
+        }
+        write!(f, "{}:{}", self.kind.prefix(), self.value)
+    }
+}
+
+impl FromStr for SendBinding {
+    type Err = ParseBindingError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (scope, rest) = match s.strip_prefix("primary:") {
+            Some(rest) => (SendScope::PrimaryScreen, rest),
+            None => (SendScope::Always, s),
+        };
+        let (prefix, value) = rest.split_once(':').ok_or_else(|| {
+            ParseBindingError(format!(
+                "invalid send binding `{s}`: expected `send_escape:`, `send_text:` or `send_hex:`"
+            ))
+        })?;
+        let kind = SendKind::from_prefix(prefix).ok_or_else(|| {
+            if scope == SendScope::PrimaryScreen {
+                ParseBindingError(format!(
+                    "`{s}`: `primary:` applies only to `send_escape:`, `send_text:` or `send_hex:`"
+                ))
+            } else {
+                ParseBindingError(format!("unknown send binding `{s}`"))
+            }
+        })?;
+        SendBinding::new(kind, value, scope)
+    }
+}
+
+fn decode_send_value(kind: SendKind, value: &str) -> Result<Vec<u8>, ParseBindingError> {
+    match kind {
+        SendKind::Escape => {
+            if value.is_empty() {
+                return Err(ParseBindingError(
+                    "`send_escape:` requires at least one character".to_owned(),
+                ));
+            }
+            let mut bytes = Vec::with_capacity(1 + value.len());
+            bytes.push(0x1b);
+            bytes.extend_from_slice(value.as_bytes());
+            Ok(bytes)
+        }
+        SendKind::Text => {
+            if value.is_empty() {
+                return Err(ParseBindingError(
+                    "`send_text:` requires at least one character".to_owned(),
+                ));
+            }
+            decode_send_text(value)
+        }
+        SendKind::Hex => decode_send_hex(value),
+    }
+}
+
+fn decode_send_text(value: &str) -> Result<Vec<u8>, ParseBindingError> {
+    let mut out = Vec::with_capacity(value.len());
+    let mut chars = value.chars();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push(b'\n'),
+            Some('r') => out.push(b'\r'),
+            Some('t') => out.push(b'\t'),
+            Some('e') => out.push(0x1b),
+            Some('0') => out.push(0x00),
+            Some('\\') => out.push(b'\\'),
+            Some('x') => {
+                let Some(h1) = chars.next() else {
+                    return Err(ParseBindingError(
+                        "`send_text:` has incomplete `\\x` escape (expected two hex digits)"
+                            .to_owned(),
+                    ));
+                };
+                let Some(h2) = chars.next() else {
+                    return Err(ParseBindingError(format!(
+                        "`send_text:` has incomplete `\\x{h1}` escape (expected two hex digits)"
+                    )));
+                };
+                let hex = format!("{h1}{h2}");
+                let byte = u8::from_str_radix(&hex, 16).map_err(|_| {
+                    ParseBindingError(format!("`send_text:` has invalid hex escape `\\x{hex}`"))
+                })?;
+                out.push(byte);
+            }
+            Some(other) => {
+                return Err(ParseBindingError(format!(
+                    "`send_text:` has unknown escape `\\{other}`; use \\n, \\r, \\t, \\e, \\0, \\xHH or \\\\"
+                )));
+            }
+            None => {
+                return Err(ParseBindingError(
+                    "`send_text:` ends with a lone `\\`; use `\\\\` for a literal backslash"
+                        .to_owned(),
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn decode_send_hex(value: &str) -> Result<Vec<u8>, ParseBindingError> {
+    let mut out = Vec::new();
+    for token in value.split_whitespace() {
+        let hex = token
+            .strip_prefix("0x")
+            .or_else(|| token.strip_prefix("0X"))
+            .unwrap_or(token);
+        if hex.is_empty() || hex.len() > 2 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(ParseBindingError(format!(
+                "`send_hex:` has invalid hex byte `{token}` (expected 1 or 2 hex digits, optionally prefixed with `0x`)"
+            )));
+        }
+        let byte = u8::from_str_radix(hex, 16).map_err(|_| {
+            ParseBindingError(format!("`send_hex:` has invalid hex byte `{token}`"))
+        })?;
+        out.push(byte);
+    }
+    if out.is_empty() {
+        return Err(ParseBindingError(
+            "`send_hex:` requires at least one hex byte".to_owned(),
+        ));
+    }
+    Ok(out)
+}
+
+/// What a `[keybindings]` entry binds a shortcut to: a built-in app [`Action`] or a
+/// [`SendBinding`] that writes bytes to the terminal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Binding {
+    Action(Action),
+    Send(SendBinding),
+}
+
+impl Binding {
+    pub fn is_unbind(&self) -> bool {
+        matches!(self, Binding::Action(Action::Unbind))
+    }
+
+    pub fn as_action(&self) -> Option<Action> {
+        match self {
+            Binding::Action(action) => Some(*action),
+            Binding::Send(_) => None,
+        }
+    }
+
+    pub fn as_send(&self) -> Option<&SendBinding> {
+        match self {
+            Binding::Send(send) => Some(send),
+            Binding::Action(_) => None,
+        }
+    }
+}
+
+impl fmt::Display for Binding {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Binding::Action(action) => action.fmt(f),
+            Binding::Send(send) => send.fmt(f),
+        }
+    }
+}
+
+impl FromStr for Binding {
+    type Err = ParseBindingError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        if s.starts_with("primary:")
+            || s.starts_with("send_escape:")
+            || s.starts_with("send_text:")
+            || s.starts_with("send_hex:")
+        {
+            return s.parse::<SendBinding>().map(Binding::Send);
+        }
+        s.parse::<Action>()
+            .map(Binding::Action)
+            .map_err(|e| ParseBindingError(e.to_string()))
+    }
+}
+
+/// Per-profile send-to-terminal bindings (`[profiles.<name>.keybindings]`).
+/// `None` for a chord means explicit `unbind` (disables global/default send bindings for
+/// that chord in panes using this profile).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProfileSendBindings {
+    chords: HashMap<KeyChord, Option<SendBinding>>,
+    order: Vec<KeyChord>,
+}
+
+impl ProfileSendBindings {
+    pub fn bind(&mut self, chord: KeyChord, binding: Option<SendBinding>) {
+        if self.chords.insert(chord, binding).is_none() {
+            self.order.push(chord);
+        }
+    }
+
+    /// Look up `event` in this profile's overrides: `None` if not listed, `Some(None)` if
+    /// explicitly unbound, `Some(Some(binding))` if bound to send bytes.
+    pub fn lookup(&self, event: &KeyEvent) -> Option<Option<&SendBinding>> {
+        KeyBindings::event_chords(event)
+            .find_map(|chord| self.chords.get(&chord).map(Option::as_ref))
+    }
+
+    pub fn binding_for(&self, chord: &KeyChord) -> Option<Option<&SendBinding>> {
+        self.chords.get(chord).map(Option::as_ref)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (KeyChord, Option<&SendBinding>)> + '_ {
+        self.order
+            .iter()
+            .filter_map(|chord| Some((*chord, self.chords.get(chord)?.as_ref())))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.chords.is_empty()
+    }
+}
+
 /// The key part of a shortcut: a character in the current layout, or a named key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Key {
@@ -1120,32 +1449,38 @@ impl Platform {
 }
 
 /// Shortcut table: platform defaults plus config overrides. It has chords, which run their
-/// action at once, and key sequences of two keys (ADR 0029). A chord that starts a sequence
-/// is never a chord binding at the same time: [`crate::Config::keybindings`] keeps them
-/// apart.
+/// action or send bytes at once, and key sequences of two keys (ADR 0029). A chord that
+/// starts a sequence is never a chord binding at the same time: [`crate::Config::keybindings`]
+/// keeps them apart.
 #[derive(Clone, Debug, Default)]
 pub struct KeyBindings {
-    map: HashMap<KeyChord, Action>,
+    map: HashMap<KeyChord, Binding>,
     /// Bindings in definition order, for stable menu shortcuts.
     order: Vec<KeyChord>,
     /// The key sequences in definition order, as `order`.
-    sequences: Vec<(KeySequence, Action)>,
+    sequences: Vec<(KeySequence, Binding)>,
     /// The chord of the `prefix` symbol; `None` turns off the sequences that use it.
     prefix: Option<KeyChord>,
 }
 
 impl KeyBindings {
     /// The default shortcuts: Cmd-based on macOS (iTerm2 style), Ctrl+Shift-based elsewhere.
-    /// Most plain Ctrl and Alt combinations reach the shell, but not all (ADR 0033): the
-    /// default prefix `ctrl+f` (`[keys] prefix`), `alt+shift` with the up and down arrows for
-    /// agent panes and, on Linux, `ctrl+1` to `ctrl+9` and `alt` with the up and down arrows
-    /// for spaces. The default key sequences ([`PREFIX_DEFAULTS`]) are the same on each
-    /// platform; they have no prefix chord until [`KeyBindings::set_prefix`].
+    /// Most plain Ctrl and Alt combinations reach the shell, but not all (ADR 0033, ADR 0036):
+    /// the default prefix `ctrl+f` (`[keys] prefix`), `alt+shift` with the up and down arrows for
+    /// agent panes, `ctrl+left` and `ctrl+right` for primary-screen word movement, and on Linux
+    /// and macOS `ctrl+1` to `ctrl+9` and `alt` with the up and down arrows for spaces. The
+    /// default key sequences ([`PREFIX_DEFAULTS`]) are the same on each platform; they have no
+    /// prefix chord until [`KeyBindings::set_prefix`].
     pub fn defaults(platform: Platform) -> Self {
         let mut bindings = Self::default();
         for (chord, action) in default_tables(platform).iter().copied().flatten() {
             let chord = chord.parse().expect("default shortcuts parse");
             bindings.bind(chord, *action);
+        }
+        for (chord, value) in DEFAULT_SEND_BINDINGS {
+            let chord = chord.parse().expect("default send shortcuts parse");
+            let binding = value.parse().expect("default send bindings parse");
+            bindings.bind_binding(chord, binding);
         }
         for (sequence, action) in PREFIX_DEFAULTS {
             let sequence = sequence.parse().expect("default key sequences parse");
@@ -1154,23 +1489,33 @@ impl KeyBindings {
         bindings
     }
 
-    /// Bind (or with [`Action::Unbind`], unbind) a chord.
+    /// Bind (or with [`Action::Unbind`], unbind) a chord to an app action.
     pub fn bind(&mut self, chord: KeyChord, action: Action) {
-        if action == Action::Unbind {
+        self.bind_binding(chord, Binding::Action(action));
+    }
+
+    /// Bind (or with `Binding::Action(Action::Unbind)`, unbind) a chord.
+    pub fn bind_binding(&mut self, chord: KeyChord, binding: Binding) {
+        if binding.is_unbind() {
             self.map.remove(&chord);
             self.order.retain(|c| *c != chord);
-        } else if self.map.insert(chord, action).is_none() {
+        } else if self.map.insert(chord, binding).is_none() {
             self.order.push(chord);
         }
     }
 
-    /// Bind (or with [`Action::Unbind`], unbind) a key sequence.
+    /// Bind (or with [`Action::Unbind`], unbind) a key sequence to an app action.
     pub fn bind_sequence(&mut self, sequence: KeySequence, action: Action) {
+        self.bind_sequence_binding(sequence, Binding::Action(action));
+    }
+
+    /// Bind (or with `Binding::Action(Action::Unbind)`, unbind) a key sequence.
+    pub fn bind_sequence_binding(&mut self, sequence: KeySequence, binding: Binding) {
         let bound = self.sequences.iter_mut().find(|(s, _)| *s == sequence);
-        match (bound, action) {
-            (_, Action::Unbind) => self.sequences.retain(|(s, _)| *s != sequence),
-            (Some((_, old)), action) => *old = action,
-            (None, action) => self.sequences.push((sequence, action)),
+        match (bound, binding) {
+            (_, b) if b.is_unbind() => self.sequences.retain(|(s, _)| *s != sequence),
+            (Some((_, old)), b) => *old = b,
+            (None, b) => self.sequences.push((sequence, b)),
         }
     }
 
@@ -1184,11 +1529,12 @@ impl KeyBindings {
         entries: impl IntoIterator<Item = (&'a str, &'a str)>,
     ) -> Vec<String> {
         let mut errors = Vec::new();
-        for (shortcut, action) in entries {
-            match (shortcut.parse::<Shortcut>(), action.parse::<Action>()) {
-                (Ok(Shortcut::Chord(chord)), Ok(action)) => {
-                    self.bind(chord, action);
-                    if action != Action::Unbind {
+        for (shortcut, value) in entries {
+            match (shortcut.parse::<Shortcut>(), value.parse::<Binding>()) {
+                (Ok(Shortcut::Chord(chord)), Ok(binding)) => {
+                    let unbind = binding.is_unbind();
+                    self.bind_binding(chord, binding);
+                    if !unbind {
                         self.order.retain(|c| *c != chord);
                         self.order.insert(0, chord);
                     }
@@ -1198,11 +1544,12 @@ impl KeyBindings {
                         "`{shortcut}`: Escape cancels a key sequence, so it cannot be the second key"
                     ));
                 }
-                (Ok(Shortcut::Sequence(sequence)), Ok(action)) => {
-                    self.bind_sequence(sequence, action);
-                    if action != Action::Unbind {
+                (Ok(Shortcut::Sequence(sequence)), Ok(binding)) => {
+                    if binding.is_unbind() {
+                        self.bind_sequence_binding(sequence, binding);
+                    } else {
                         self.sequences.retain(|(s, _)| *s != sequence);
-                        self.sequences.insert(0, (sequence, action));
+                        self.sequences.insert(0, (sequence, binding));
                     }
                 }
                 (Err(e), _) => errors.push(e.to_string()),
@@ -1226,7 +1573,7 @@ impl KeyBindings {
     /// named key, the US letter of its key (for non-Latin layouts), and a shifted symbol
     /// character from `event.text` (such as `?` from Shift+/ on US or Shift++ on Nordic
     /// layouts) when Shift was used to type a non-letter symbol.
-    fn event_chords(event: &KeyEvent) -> impl Iterator<Item = KeyChord> {
+    pub(crate) fn event_chords(event: &KeyEvent) -> impl Iterator<Item = KeyChord> {
         let mods = event.mods.binding_mods();
         let typed = event
             .unshifted
@@ -1261,9 +1608,14 @@ impl KeyBindings {
             .filter(move |_| usable)
     }
 
-    /// The action for a key press or repeat, if bound.
+    /// The app action for a key press or repeat, if bound to an [`Action`].
     pub fn lookup(&self, event: &KeyEvent) -> Option<Action> {
-        Self::event_chords(event).find_map(|chord| self.map.get(&chord).copied())
+        Self::event_chords(event).find_map(|chord| self.map.get(&chord)?.as_action())
+    }
+
+    /// Any binding (app action or send binding) for a key press or repeat, if bound.
+    pub fn lookup_binding(&self, event: &KeyEvent) -> Option<&Binding> {
+        Self::event_chords(event).find_map(|chord| self.map.get(&chord))
     }
 
     /// The chord of a key press that starts a key sequence in effect, if it starts one.
@@ -1271,21 +1623,32 @@ impl KeyBindings {
         Self::event_chords(event).find(|chord| self.starts_sequence(chord))
     }
 
-    /// The action of the key sequence that starts with `first` and ends with the key of
+    /// The app action of the key sequence that starts with `first` and ends with the key of
     /// `event`, if there is one.
     pub fn lookup_sequence_end(&self, first: KeyChord, event: &KeyEvent) -> Option<Action> {
+        self.lookup_sequence_end_binding(first, event)
+            .and_then(Binding::as_action)
+    }
+
+    /// Any binding of the key sequence that starts with `first` and ends with the key of
+    /// `event`, if there is one.
+    pub fn lookup_sequence_end_binding(
+        &self,
+        first: KeyChord,
+        event: &KeyEvent,
+    ) -> Option<&Binding> {
         Self::event_chords(event).find_map(|second| {
             self.active_sequences()
                 .find(|(chords, _)| *chords == (first, second))
-                .map(|(_, action)| action)
+                .map(|(_, binding)| binding)
         })
     }
 
-    /// The key sequences in effect as chords, with their actions.
-    fn active_sequences(&self) -> impl Iterator<Item = ((KeyChord, KeyChord), Action)> + '_ {
+    /// The key sequences in effect as chords, with their bindings.
+    fn active_sequences(&self) -> impl Iterator<Item = ((KeyChord, KeyChord), &Binding)> + '_ {
         self.sequences
             .iter()
-            .filter_map(|(sequence, action)| Some((sequence.chords(self.prefix)?, *action)))
+            .filter_map(|(sequence, binding)| Some((sequence.chords(self.prefix)?, binding)))
     }
 
     /// Whether `chord` starts a key sequence in effect. The prefix always does, also when
@@ -1297,17 +1660,27 @@ impl KeyBindings {
                 .any(|((first, _), _)| first == *chord)
     }
 
-    /// The action bound to `chord`, if any.
+    /// The app action bound to `chord`, if any.
     pub fn action_for(&self, chord: &KeyChord) -> Option<Action> {
-        self.map.get(chord).copied()
+        self.map.get(chord).and_then(Binding::as_action)
     }
 
-    /// The action bound to `sequence`, if any; also while it is off with the prefix.
+    /// Any binding bound to `chord`, if any.
+    pub fn binding_for(&self, chord: &KeyChord) -> Option<&Binding> {
+        self.map.get(chord)
+    }
+
+    /// The app action bound to `sequence`, if any; also while it is off with the prefix.
     pub fn sequence_action(&self, sequence: &KeySequence) -> Option<Action> {
+        self.sequence_binding(sequence).and_then(Binding::as_action)
+    }
+
+    /// Any binding bound to `sequence`, if any; also while it is off with the prefix.
+    pub fn sequence_binding(&self, sequence: &KeySequence) -> Option<&Binding> {
         self.sequences
             .iter()
             .find(|(s, _)| s == sequence)
-            .map(|(_, action)| *action)
+            .map(|(_, binding)| binding)
     }
 
     /// Every chord bound to `action`, in definition order.
@@ -1315,7 +1688,7 @@ impl KeyBindings {
         self.order
             .iter()
             .copied()
-            .filter(|chord| self.map.get(chord) == Some(&action))
+            .filter(|chord| self.map.get(chord).and_then(Binding::as_action) == Some(action))
             .collect()
     }
 
@@ -1324,7 +1697,7 @@ impl KeyBindings {
         self.order
             .iter()
             .copied()
-            .find(|chord| self.map.get(chord) == Some(&action))
+            .find(|chord| self.map.get(chord).and_then(Binding::as_action) == Some(action))
     }
 
     /// Every key sequence bound to `action`, in definition order; also the sequences that
@@ -1332,9 +1705,26 @@ impl KeyBindings {
     pub fn sequences_for(&self, action: Action) -> Vec<KeySequence> {
         self.sequences
             .iter()
-            .filter(|(_, a)| *a == action)
+            .filter(|(_, binding)| binding.as_action() == Some(action))
             .map(|(sequence, _)| *sequence)
             .collect()
+    }
+
+    /// All active send-to-terminal bindings (chords then sequences), in definition order.
+    pub fn send_bindings(&self) -> Vec<(Shortcut, SendBinding)> {
+        let mut out: Vec<(Shortcut, SendBinding)> = self
+            .order
+            .iter()
+            .filter_map(|chord| {
+                let send = self.map.get(chord)?.as_send()?;
+                Some((Shortcut::Chord(*chord), send.clone()))
+            })
+            .collect();
+        out.extend(self.sequences.iter().filter_map(|(sequence, binding)| {
+            let send = binding.as_send()?;
+            Some((Shortcut::Sequence(*sequence), send.clone()))
+        }));
+        out
     }
 
     /// What a menu or the palette shows as the shortcut of `action`: its shown chord, else
@@ -1350,12 +1740,21 @@ impl KeyBindings {
     }
 
     pub fn iter(&self) -> impl Iterator<Item = (KeyChord, Action)> + '_ {
-        self.order.iter().map(|chord| (*chord, self.map[chord]))
+        self.order
+            .iter()
+            .filter_map(|chord| Some((*chord, self.map.get(chord)?.as_action()?)))
     }
 
-    /// The key sequences with their actions, in definition order.
+    /// The key sequences bound to app actions, in definition order.
     pub fn sequences(&self) -> impl Iterator<Item = (KeySequence, Action)> + '_ {
-        self.sequences.iter().copied()
+        self.sequences
+            .iter()
+            .filter_map(|(seq, binding)| Some((*seq, binding.as_action()?)))
+    }
+
+    /// All key sequences (app actions and send bindings), in definition order.
+    pub(crate) fn all_sequences(&self) -> impl Iterator<Item = (KeySequence, &Binding)> + '_ {
+        self.sequences.iter().map(|(seq, binding)| (*seq, binding))
     }
 
     /// Unbind each chord that starts a key sequence in effect: such a chord waits for the
@@ -1371,6 +1770,12 @@ impl KeyBindings {
         }
     }
 }
+
+/// Default send-to-terminal bindings on all three platforms (ADR 0036).
+pub const DEFAULT_SEND_BINDINGS: &[(&str, &str)] = &[
+    ("ctrl+left", "primary:send_escape:b"),
+    ("ctrl+right", "primary:send_escape:f"),
+];
 
 /// The default shortcut tables for `platform`, in order. An earlier table wins in menus,
 /// because [`KeyBindings::chord_for`] shows the first chord bound to an action.
@@ -2459,5 +2864,80 @@ mod tests {
             space_bindings.lookup_sequence_end(ctrl_f, &shift_space),
             None
         );
+    }
+
+    #[test]
+    fn send_bindings_parse_decode_and_round_trip() {
+        // send_escape: literal bytes after ESC, no backslash unescaping.
+        let esc: SendBinding = "send_escape:b".parse().unwrap();
+        assert_eq!(esc.kind, SendKind::Escape);
+        assert_eq!(esc.value, "b");
+        assert_eq!(esc.bytes, b"\x1bb");
+        assert_eq!(esc.scope, SendScope::Always);
+        assert_eq!(esc.to_string(), "send_escape:b");
+        assert_eq!(esc.hex_preview(), "1B 62");
+        assert_eq!(esc.summary(), "Send Escape Sequence \"b\"");
+
+        let lit: SendBinding = r"send_escape:\n[1;5D".parse().unwrap();
+        assert_eq!(lit.bytes, b"\x1b\\n[1;5D");
+        assert_eq!(lit.to_string(), r"send_escape:\n[1;5D");
+
+        // primary: prefix sets PrimaryScreen scope.
+        let primary: SendBinding = "primary:send_escape:b".parse().unwrap();
+        assert_eq!(primary.scope, SendScope::PrimaryScreen);
+        assert_eq!(primary.bytes, b"\x1bb");
+        assert_eq!(primary.to_string(), "primary:send_escape:b");
+
+        // send_text: decodes \n, \r, \t, \e, \0, \xHH, \\.
+        let text: SendBinding = r"send_text:git status\r\n\t\e\0\x7f\\".parse().unwrap();
+        assert_eq!(text.kind, SendKind::Text);
+        assert_eq!(text.bytes, b"git status\r\n\t\x1b\0\x7f\\");
+        assert_eq!(text.to_string(), r"send_text:git status\r\n\t\e\0\x7f\\");
+
+        // send_hex: space-separated hex pairs with or without 0x, case-insensitive.
+        let hex1: SendBinding = "send_hex:1b 7f".parse().unwrap();
+        assert_eq!(hex1.bytes, vec![0x1b, 0x7f]);
+        assert_eq!(hex1.hex_preview(), "1B 7F");
+        let hex2: SendBinding = "primary:send_hex:0x1B 0X08 0a".parse().unwrap();
+        assert_eq!(hex2.scope, SendScope::PrimaryScreen);
+        assert_eq!(hex2.bytes, vec![0x1b, 0x08, 0x0a]);
+        assert_eq!(hex2.to_string(), "primary:send_hex:0x1B 0X08 0a");
+
+        // Empty and invalid payloads fail cleanly.
+        for bad in [
+            "send_escape:",
+            "send_text:",
+            "send_hex:",
+            "send_hex:   ",
+            "send_hex:zz",
+            "send_hex:123",
+            "send_hex:0x",
+            r"send_text:foo\",
+            r"send_text:\q",
+            r"send_text:\x1",
+            r"send_text:\xgg",
+            "primary:new_tab",
+            "primary:unbind",
+        ] {
+            assert!(bad.parse::<Binding>().is_err(), "`{bad}` must be rejected");
+        }
+    }
+
+    #[test]
+    fn default_word_movement_is_present_on_all_platforms() {
+        let left = KeyEvent::press(KeyCode::ArrowLeft, Mods::CTRL);
+        let right = KeyEvent::press(KeyCode::ArrowRight, Mods::CTRL);
+        for platform in [Platform::MacOs, Platform::Windows, Platform::Linux] {
+            let bindings = KeyBindings::defaults(platform);
+            assert_eq!(bindings.lookup(&left), None);
+            assert_eq!(bindings.lookup(&right), None);
+            let lb = bindings.lookup_binding(&left).unwrap().as_send().unwrap();
+            assert_eq!(lb.scope, SendScope::PrimaryScreen);
+            assert_eq!(lb.bytes, b"\x1bb");
+            let rb = bindings.lookup_binding(&right).unwrap().as_send().unwrap();
+            assert_eq!(rb.scope, SendScope::PrimaryScreen);
+            assert_eq!(rb.bytes, b"\x1bf");
+            assert_eq!(bindings.send_bindings().len(), 2);
+        }
     }
 }

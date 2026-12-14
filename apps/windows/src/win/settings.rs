@@ -37,7 +37,10 @@ use kukka_core::config::{
 };
 use kukka_core::config::{EntryKind, EntryValues};
 use kukka_core::link_programs::{ProgramChoice, chosen_command};
-use kukka_core::{Action, ChordUse, KeyChord, Platform, ShortcutInfo};
+use kukka_core::{
+    Action, ChordUse, KeyChord, Platform, SendBinding, SendBindingInfo, SendScope, Shortcut,
+    ShortcutInfo,
+};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
@@ -67,7 +70,9 @@ use windows::core::{PCWSTR, w};
 use super::app::App;
 use super::input::{self, KeyDown};
 use super::util::{hiword, log, loword, pcwstr, wide};
-use crate::settings_model::{self, CommandRow, ProblemAction, Section, ShortcutChoice};
+use crate::settings_model::{
+    self, CommandRow, ProblemAction, Section, SendBindingChoice, ShortcutChoice,
+};
 
 pub const CLASS_NAME: PCWSTR = w!("KukkaSettings");
 const PAGE_CLASS: PCWSTR = w!("KukkaSettingsPage");
@@ -866,7 +871,9 @@ impl Settings {
         let options: Vec<ConfigOption> = if self.current.get() == SEARCH {
             self.search_page()
         } else if self.on_profiles_page() {
-            self.profile_page()
+            let (rows, names) = self.profile_page();
+            titles = names;
+            rows
         } else if let Some(kind) = self.entry_kind() {
             self.entry_rows(kind)
         } else if self.on_shortcuts_page() {
@@ -888,6 +895,11 @@ impl Settings {
                 && s.key == "theme"
             {
                 rows.extend(settings_model::color_rows(&app.ws().config().options()));
+            }
+            if let Some(s) = section
+                && s.key == "terminal"
+            {
+                rows.push(settings_model::reset_all_row());
             }
             rows
         };
@@ -917,7 +929,7 @@ impl Settings {
                         // SAFETY: our own label.
                         let _ = unsafe { SetWindowTextW(row.title, pcwstr(&title)) };
                     }
-                    if let Some(title) = titles.get(i) {
+                    if let Some(title) = titles.get(i).filter(|t| !t.is_empty()) {
                         let title = wide(title);
                         // SAFETY: our own label.
                         let _ = unsafe { SetWindowTextW(row.title, pcwstr(&title)) };
@@ -994,13 +1006,32 @@ impl Settings {
             return (Vec::new(), Vec::new());
         };
         let query = window_text(self.filter.get());
-        let infos = app.ws().search_shortcuts(&query);
-        let page = (
-            settings_model::shortcut_rows(&infos),
-            settings_model::shortcut_titles(&infos),
-        );
+        let (infos, send_infos, can_reset, prefix) = {
+            let ws = app.ws();
+            (
+                ws.search_shortcuts(&query),
+                ws.send_bindings(),
+                ws.has_custom_shortcuts() || ws.has_profile_keybindings(),
+                ws.keybindings().prefix(),
+            )
+        };
+        let mut rows = Vec::new();
+        let mut titles = Vec::new();
+        if query.trim().is_empty() {
+            if can_reset {
+                let can_reset_send = send_infos.iter().any(|s| s.overridden);
+                rows.push(settings_model::shortcuts_reset_row(can_reset_send));
+                titles.push(String::new());
+            }
+            let (send_rows, send_titles) =
+                settings_model::send_binding_rows(&send_infos, false, prefix);
+            rows.extend(send_rows);
+            titles.extend(send_titles);
+        }
+        rows.extend(settings_model::shortcut_rows(&infos));
+        titles.extend(settings_model::shortcut_titles(&infos));
         *self.shortcut_infos.borrow_mut() = infos;
-        page
+        (rows, titles)
     }
 
     /// The rows of the page of a list. The page edits the entry it edited before, else the
@@ -1029,9 +1060,9 @@ impl Settings {
 
     /// The rows of the Profiles page; the page edits the profile it edited before, else the
     /// first one.
-    fn profile_page(&self) -> Vec<ConfigOption> {
+    fn profile_page(&self) -> (Vec<ConfigOption>, Vec<String>) {
         let Some(app) = self.app.upgrade() else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         let ws = app.ws();
         let config = ws.config();
@@ -1042,10 +1073,18 @@ impl Settings {
             .clone()
             .filter(|name| names.contains(name))
             .or_else(|| names.first().cloned());
-        let rows = settings_model::profile_page(config, profile.as_deref());
+        let mut rows = settings_model::profile_page(config, profile.as_deref());
+        let mut titles = vec![String::new(); rows.len()];
+        if let Some(ref name) = profile {
+            let send_infos = ws.profile_send_bindings_info(name);
+            let (send_rows, send_titles) =
+                settings_model::send_binding_rows(&send_infos, true, ws.keybindings().prefix());
+            rows.extend(send_rows);
+            titles.extend(send_titles);
+        }
         *self.profile.borrow_mut() = profile;
         *self.shown_profiles.borrow_mut() = names;
-        rows
+        (rows, titles)
     }
 
     /// Shows the Profiles page (the "Manage profiles" button of a profile option).
@@ -1127,6 +1166,214 @@ impl Settings {
                 *self.profile.borrow_mut() = None;
                 self.set_status("", false);
             }
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
+    fn reset_profile(&self) {
+        let (Some(app), Some(name)) = (self.app.upgrade(), self.profile.borrow().clone()) else {
+            return;
+        };
+        if !super::dialogs::confirm_reset_profile(Some(self.hwnd()), &name) {
+            return;
+        }
+        match app.ws().reset_profile(&name) {
+            Ok(()) => self.set_status("Profile reset to general settings.", false),
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
+    fn reset_all_settings(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if !super::dialogs::confirm_reset_all_settings(Some(self.hwnd())) {
+            return;
+        }
+        match app.ws().reset_all_settings() {
+            Ok(()) => {
+                *self.profile.borrow_mut() = None;
+                self.set_status("Settings reset to defaults.", false);
+            }
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
+    fn reset_keybindings(&self) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let profile_count = app.ws().profiles_with_keybindings_count();
+        let Some(include_profiles) =
+            super::dialogs::confirm_reset_keybindings(Some(self.hwnd()), profile_count)
+        else {
+            return;
+        };
+        match app.ws().reset_keybindings(include_profiles) {
+            Ok(()) => self.set_status("Keybindings reset to defaults.", false),
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
+    fn reset_send_bindings(&self, profile: Option<&str>) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        if !super::dialogs::confirm_reset_send_bindings(Some(self.hwnd()), profile) {
+            return;
+        }
+        let result = match profile {
+            Some(name) => app.ws().reset_profile_send_bindings(name),
+            None => app.ws().reset_send_bindings(),
+        };
+        match result {
+            Ok(()) => self.set_status("Send bindings reset.", false),
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
+    fn edit_send_binding(&self, profile: Option<&str>, editing: Option<&SendBindingInfo>) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let Some(edited) =
+            super::send_dialog::show(self.hwnd(), app.hinstance(), editing, profile.is_some())
+        else {
+            return;
+        };
+        let original = editing.map(|e| e.shortcut);
+        let result = match (profile, edited) {
+            (None, super::send_dialog::EditedSendBinding::Send { shortcut, binding }) => {
+                let mut ws = app.ws();
+                if let Some(old) = original
+                    && old != shortcut
+                {
+                    let _ = ws.remove_send_binding(old);
+                }
+                ws.set_send_binding(shortcut, binding)
+            }
+            (Some(name), super::send_dialog::EditedSendBinding::Send { shortcut, binding }) => {
+                let Shortcut::Chord(chord) = shortcut else {
+                    return;
+                };
+                let mut ws = app.ws();
+                if let Some(Shortcut::Chord(old)) = original
+                    && old != chord
+                {
+                    let _ = ws.remove_profile_send_binding(name, old);
+                }
+                ws.set_profile_send_binding(name, chord, Some(binding))
+            }
+            (Some(name), super::send_dialog::EditedSendBinding::ProfileUnbind { chord }) => {
+                let mut ws = app.ws();
+                if let Some(Shortcut::Chord(old)) = original
+                    && old != chord
+                {
+                    let _ = ws.remove_profile_send_binding(name, old);
+                }
+                ws.set_profile_send_binding(name, chord, None)
+            }
+            (None, super::send_dialog::EditedSendBinding::ProfileUnbind { .. }) => Ok(()),
+        };
+        match result {
+            Ok(()) => self.set_status("", false),
+            Err(err) => self.set_status(&err.to_string(), true),
+        }
+        app.pump();
+        self.post_rebuild();
+    }
+
+    fn send_binding_menu(&self, index: usize, profile: Option<&str>, shortcut_str: &str) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        let Ok(shortcut) = shortcut_str.parse::<Shortcut>() else {
+            return;
+        };
+        let infos = match profile {
+            Some(name) => app.ws().profile_send_bindings_info(name),
+            None => app.ws().send_bindings(),
+        };
+        let Some(info) = infos.into_iter().find(|i| i.shortcut == shortcut) else {
+            return;
+        };
+        let button = match self.rows.borrow().get(index) {
+            Some(row) => row.control,
+            None => return,
+        };
+        let choices = settings_model::send_binding_choices(&info, profile.is_some());
+        // SAFETY: modal popup menu on the UI thread; no borrow of `rows` is held.
+        let command = unsafe {
+            let Ok(menu) = CreatePopupMenu() else { return };
+            for (i, (_, label)) in choices.iter().enumerate() {
+                let label = wide(label);
+                let _ = AppendMenuW(menu, MF_STRING, i + 1, pcwstr(&label));
+            }
+            let mut rect = RECT::default();
+            let _ = GetWindowRect(button, &mut rect);
+            let command = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN,
+                rect.left,
+                rect.bottom,
+                None,
+                self.hwnd(),
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            command.0 as usize
+        };
+        let Some((choice, _)) = command.checked_sub(1).and_then(|i| choices.get(i)) else {
+            return;
+        };
+        let result = match choice {
+            SendBindingChoice::Edit => {
+                self.edit_send_binding(profile, Some(&info));
+                return;
+            }
+            SendBindingChoice::TogglePrimary => {
+                let scope = if info.primary_only {
+                    SendScope::Always
+                } else {
+                    SendScope::PrimaryScreen
+                };
+                let Ok(binding) = SendBinding::new(info.kind, info.value.as_str(), scope) else {
+                    return;
+                };
+                match profile {
+                    Some(name) => {
+                        let Shortcut::Chord(chord) = info.shortcut else {
+                            return;
+                        };
+                        app.ws()
+                            .set_profile_send_binding(name, chord, Some(binding))
+                    }
+                    None => app.ws().set_send_binding(info.shortcut, binding),
+                }
+            }
+            SendBindingChoice::Revert => app.ws().revert_send_binding(info.shortcut),
+            SendBindingChoice::Remove => match profile {
+                Some(name) => {
+                    let Shortcut::Chord(chord) = info.shortcut else {
+                        return;
+                    };
+                    app.ws().remove_profile_send_binding(name, chord)
+                }
+                None => app.ws().remove_send_binding(info.shortcut),
+            },
+        };
+        match result {
+            Ok(()) => self.set_status("", false),
             Err(err) => self.set_status(&err.to_string(), true),
         }
         app.pump();
@@ -1617,6 +1864,65 @@ impl Settings {
         if key.starts_with(settings_model::SHORTCUT_ROW) {
             if code == BN_CLICKED {
                 self.shortcut_menu(index);
+            }
+            return;
+        }
+        if key == settings_model::RESET_ALL_ROW {
+            if code == BN_CLICKED {
+                self.reset_all_settings();
+            }
+            return;
+        }
+        if key == settings_model::PROFILE_RESET {
+            if code == BN_CLICKED {
+                self.reset_profile();
+            }
+            return;
+        }
+        if key == settings_model::SHORTCUTS_RESET {
+            if code == BN_CLICKED {
+                if is_extra {
+                    self.reset_send_bindings(None);
+                } else {
+                    self.reset_keybindings();
+                }
+            }
+            return;
+        }
+        if key == settings_model::SEND_ADD {
+            if code == BN_CLICKED {
+                if is_extra {
+                    self.reset_send_bindings(None);
+                } else {
+                    self.edit_send_binding(None, None);
+                }
+            }
+            return;
+        }
+        if key == settings_model::PROFILE_SEND_ADD {
+            if code == BN_CLICKED {
+                let profile = self.profile.borrow().clone();
+                if let Some(name) = profile {
+                    if is_extra {
+                        self.reset_send_bindings(Some(&name));
+                    } else {
+                        self.edit_send_binding(Some(&name), None);
+                    }
+                }
+            }
+            return;
+        }
+        if let Some(shortcut) = key.strip_prefix(settings_model::SEND_ROW) {
+            if code == BN_CLICKED {
+                self.send_binding_menu(index, None, shortcut);
+            }
+            return;
+        }
+        if let Some(shortcut) = key.strip_prefix(settings_model::PROFILE_SEND_ROW) {
+            if code == BN_CLICKED
+                && let Some(name) = self.profile.borrow().clone()
+            {
+                self.send_binding_menu(index, Some(&name), shortcut);
             }
             return;
         }
@@ -2251,6 +2557,11 @@ impl Settings {
                 ChordUse::Action(owner) if owner != action => Some(
                     settings_model::shortcut_moved_text(&c, &owner.title(), &info.title),
                 ),
+                ChordUse::Send(send) => Some(settings_model::shortcut_moved_text(
+                    &c,
+                    &send.summary(),
+                    &info.title,
+                )),
                 used => settings_model::chord_use_text(&c, used),
             });
             let result = match (op, chord) {
@@ -2417,6 +2728,9 @@ impl Settings {
         match self.app.upgrade()?.ws().chord_use(&chord)? {
             ChordUse::Action(owner) => {
                 Some(settings_model::prefix_taken_text(&chord, &owner.title()))
+            }
+            ChordUse::Send(send) => {
+                Some(settings_model::prefix_taken_text(&chord, &send.summary()))
             }
             _ => None,
         }

@@ -165,10 +165,11 @@ fn imports_profiles_schemes_and_settings() {
         ("ctrl+shift+w", "unbind"),
         ("shift+page_up", "scroll_page_up"),
         ("alt+3", "select_tab:3"),
+        ("ctrl+alt+l", r"send_text:ls\r"),
     ] {
         assert_eq!(keys.get(chord).map(String::as_str), Some(action), "{chord}");
     }
-    assert_eq!(plan.keybindings, 8);
+    assert_eq!(plan.keybindings, 9);
     assert!(
         config.keybindings(crate::Platform::Windows).1.is_empty(),
         "every imported binding is valid"
@@ -179,11 +180,6 @@ fn imports_profiles_schemes_and_settings() {
         skipped(&plan, "keys \"ctrl+shift+u\"")
             .unwrap()
             .contains("Ubuntu")
-    );
-    assert!(
-        skipped(&plan, "keys \"ctrl+alt+l\"")
-            .unwrap()
-            .contains("sendInput")
     );
     assert!(skipped(&plan, "keys \"ctrl+numpad_divide\"").is_some());
     assert!(skipped(&plan, "hidden").is_some());
@@ -383,4 +379,25 @@ fn an_imported_binding_on_ctrl_f_turns_the_default_prefix_off_with_a_problem() {
     assert_eq!(problems.len(), 1, "{problems:?}");
     let fix = config.problem(&problems[0]).fix.expect("a fix");
     assert_eq!(fix.label, "Turn the Prefix Off");
+}
+
+#[test]
+fn send_input_maps_escape_and_text_bindings() {
+    let esc_b = serde_json::json!({ "action": "sendInput", "input": "\u{001b}b" });
+    assert_eq!(mapped(&esc_b, &[]), Mapped::Action("send_escape:b".into()));
+
+    let csi = serde_json::json!({ "action": "sendInput", "input": "\u{001b}[1;5D" });
+    assert_eq!(
+        mapped(&csi, &[]),
+        Mapped::Action("send_escape:[1;5D".into())
+    );
+
+    let text = serde_json::json!({ "action": "sendInput", "input": "echo a\\b\r\n\u{0003}" });
+    assert_eq!(
+        mapped(&text, &[]),
+        Mapped::Action(r"send_text:echo a\\b\r\n\x03".into())
+    );
+
+    let empty = serde_json::json!({ "action": "sendInput", "input": "" });
+    assert!(matches!(mapped(&empty, &[]), Mapped::Skip(_)));
 }

@@ -1320,6 +1320,13 @@ impl Vt {
         )
     }
 
+    /// Whether the active screen has any kitty keyboard protocol flags enabled.
+    pub fn kitty_keyboard_active(&self) -> bool {
+        self.term
+            .kitty_keyboard_flags()
+            .is_ok_and(|flags| flags.bits() != 0)
+    }
+
     pub fn mouse_shape(&self) -> MouseShape {
         use libghostty_vt::mouse::Shape;
         match self.term.mouse_shape() {

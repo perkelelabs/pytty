@@ -115,7 +115,7 @@ impl ConfigFile {
                     edit(doc, &keys, None).map_err(invalid)?;
                 }
                 if let Some(action) = change.action.as_deref() {
-                    let mut value = toml_edit::Value::from(action);
+                    let mut value = toml_keybinding_value(action);
                     if let Some(decor) = old_decor {
                         *value.decor_mut() = decor;
                     }
@@ -125,6 +125,58 @@ impl ConfigFile {
             }
             Ok(())
         })
+    }
+
+    /// Clear `[keybindings]` and reset `[keys] prefix` to its default. When `include_profiles`
+    /// is true, also clear `[profiles.<name>.keybindings]` on every profile.
+    pub fn reset_keybindings(&self, include_profiles: bool) -> Result<Config, ConfigError> {
+        self.edit_document(|doc| {
+            let invalid = |message| ConfigError::Invalid {
+                key: "keybindings".to_owned(),
+                message,
+            };
+            if doc.get("keybindings").is_some() {
+                remove_entry(doc, &["keybindings".to_owned()]).map_err(invalid)?;
+            }
+            if doc
+                .get("keys")
+                .and_then(toml_edit::Item::as_table_like)
+                .and_then(|t| t.get("prefix"))
+                .is_some()
+            {
+                remove_entry(doc, &["keys".to_owned(), "prefix".to_owned()]).map_err(invalid)?;
+            }
+            if include_profiles {
+                let profile_names: Vec<String> = doc
+                    .get("profiles")
+                    .and_then(toml_edit::Item::as_table_like)
+                    .map(|t| t.iter().map(|(k, _)| k.to_owned()).collect())
+                    .unwrap_or_default();
+                for name in profile_names {
+                    let has_kb = doc
+                        .get("profiles")
+                        .and_then(toml_edit::Item::as_table_like)
+                        .and_then(|p| p.get(&name))
+                        .and_then(toml_edit::Item::as_table_like)
+                        .and_then(|p| p.get("keybindings"))
+                        .is_some();
+                    if has_kb {
+                        remove_entry(
+                            doc,
+                            &["profiles".to_owned(), name, "keybindings".to_owned()],
+                        )
+                        .map_err(invalid)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Replace `config.toml` atomically with `config_template.toml` (`TEMPLATE`), keeping any
+    /// custom colour schemes in `themes/`.
+    pub fn reset_to_defaults(&self) -> Result<Config, ConfigError> {
+        self.write_text(TEMPLATE)
     }
 
     /// `value` checked against `kind`: a colour scheme that it names must exist.
@@ -307,6 +359,20 @@ fn parent(path: &Path) -> PathBuf {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
         _ => PathBuf::from("."),
     }
+}
+
+/// Format a keybinding string for TOML: use a single-quoted literal string (`'...'`) when it
+/// contains a backslash (and no single quote or control character) so `send_text:` escapes do
+/// not double.
+pub(crate) fn toml_keybinding_value(value: &str) -> toml_edit::Value {
+    if value.contains('\\')
+        && !value.contains('\'')
+        && !value.chars().any(|c| (c as u32) < 0x20 || c == '\x7f')
+        && let Ok(parsed) = format!("'{value}'").parse::<toml_edit::Value>()
+    {
+        return parsed;
+    }
+    toml_edit::Value::from(value)
 }
 
 /// Set (or with `None` remove) `keys` in `doc`, creating tables on the way. A replaced

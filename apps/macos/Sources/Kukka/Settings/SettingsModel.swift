@@ -51,6 +51,13 @@ final class SettingsModel {
     private(set) var entries: [EntryKind: [EntryInfo]] = [:]
     /// Every action with its shortcuts, for the Keyboard Shortcuts page.
     private(set) var shortcuts: [ShortcutInfo] = []
+    /// Global send-to-terminal bindings and unbound built-in defaults.
+    private(set) var sendBindings: [SendBindingInfo] = []
+    /// Per-profile send-to-terminal bindings for the selected profile.
+    private(set) var profileSendBindings: [SendBindingInfo] = []
+    private(set) var hasCustomShortcuts = false
+    private(set) var hasProfileKeybindings = false
+    private(set) var profilesWithKeybindingsCount = 0
     /// The names of the profiles for the profile field of an entry.
     var profileNames: [String] { profiles.map(\.name) }
     /// Shows the Profiles page; the window sets it. The rows that name a profile send the
@@ -108,6 +115,10 @@ final class SettingsModel {
         problems = core.configProblems()
         for kind in EntryKind.allCases { entries[kind] = core.entries(kind) }
         shortcuts = core.shortcuts()
+        sendBindings = core.sendBindings()
+        hasCustomShortcuts = core.hasCustomShortcuts
+        hasProfileKeybindings = core.hasProfileKeybindings
+        profilesWithKeybindingsCount = core.profilesWithKeybindingsCount
         onReload()
     }
 
@@ -229,6 +240,7 @@ final class SettingsModel {
         let all = selectedProfile.map { core.profileOptions($0) } ?? []
         profileOptions = all.filter { !$0.isColorOverride }
         profileRules = selectedProfile.map { core.profileRules($0) } ?? []
+        profileSendBindings = selectedProfile.map { core.profileSendBindings($0) } ?? []
         profileColorOverrides = all.filter { $0.isColorOverride && $0.isSetAwayFromDefault }
     }
 
@@ -281,6 +293,42 @@ final class SettingsModel {
     func addSequence(_ action: String, _ sequence: String) -> String? { entryEdit(core.addSequence(action, sequence)) }
     func removeSequence(_ action: String, _ sequence: String) -> String? {
         entryEdit(core.removeSequence(action, sequence))
+    }
+
+    func sendBindingPreview(kind: SendKind, value: String) -> (hex: String?, error: String?) {
+        core.sendBindingPreview(kind: kind, value: value)
+    }
+    func chordSendSummary(_ chord: String) -> String? { core.chordSendSummary(chord) }
+    func setSendBinding(_ shortcut: String, kind: SendKind, value: String, primaryOnly: Bool) -> String? {
+        entryEdit(core.setSendBinding(shortcut, kind: kind, value: value, primaryOnly: primaryOnly))
+    }
+    func removeSendBinding(_ shortcut: String) -> String? { entryEdit(core.removeSendBinding(shortcut)) }
+    func revertSendBinding(_ shortcut: String) -> String? { entryEdit(core.revertSendBinding(shortcut)) }
+    func resetSendBindings() -> String? { entryEdit(core.resetSendBindings()) }
+    func setProfileSendBinding(
+        _ profile: String,
+        chord: String,
+        kind: SendKind,
+        value: String,
+        primaryOnly: Bool,
+        unbind: Bool
+    ) -> String? {
+        entryEdit(core.setProfileSendBinding(profile, chord: chord, kind: kind, value: value, primaryOnly: primaryOnly, unbind: unbind))
+    }
+    func removeProfileSendBinding(_ profile: String, chord: String) -> String? {
+        entryEdit(core.removeProfileSendBinding(profile, chord: chord))
+    }
+    func resetProfileSendBindings(_ profile: String) -> String? {
+        entryEdit(core.resetProfileSendBindings(profile))
+    }
+    func resetKeybindings(includeProfiles: Bool) -> String? {
+        entryEdit(core.resetKeybindings(includeProfiles: includeProfiles))
+    }
+    func resetProfile(_ name: String) -> String? {
+        profileEdit(core.resetProfile(name), select: name)
+    }
+    func resetAllSettings() -> String? {
+        entryEdit(core.resetAllSettings())
     }
 
     private func entryEdit(_ error: String?) -> String? {

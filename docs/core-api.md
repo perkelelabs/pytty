@@ -325,7 +325,22 @@ ws.revert_shortcut(action)?             // the defaults again
 ws.add_shortcut(action, chord)?         // one more chord; it is the one that menus show
 ws.remove_shortcut(action, chord)?      // take one chord away, the others stay
 ws.shortcut_owner(&chord) -> Option<Action>   // conflict check
-ws.chord_use(&chord) -> Option<ChordUse>      // Action(a), Prefix or SequenceStart
+ws.chord_use(&chord) -> Option<ChordUse>      // Action(a), Send(s), Prefix or SequenceStart
+ws.send_bindings() -> Vec<SendBindingInfo>    // active global send bindings + unbound defaults
+ws.set_send_binding(shortcut, binding)?       // bind a chord or sequence to SendBinding
+ws.remove_send_binding(shortcut)?             // remove custom or write "unbind" for default
+ws.revert_send_binding(shortcut)?             // restore default or remove custom
+ws.reset_send_bindings()?                     // revert send_* entries and default send unbinds
+ws.profile_send_bindings_info(profile) -> Vec<SendBindingInfo>
+ws.set_profile_send_binding(profile, chord, Option<SendBinding>)?  // None writes "unbind"
+ws.remove_profile_send_binding(profile, chord)?
+ws.reset_profile_send_bindings(profile)?
+ws.has_custom_shortcuts() -> bool
+ws.has_profile_keybindings() -> bool
+ws.reset_keybindings(include_profiles)?       // clear [keybindings], reset prefix, optionally profiles
+ws.reset_profile(name)?                       // clear profile overrides, when rules and keybindings
+ws.reset_all_settings()?                      // rewrite config.toml from TEMPLATE (keeps themes/)
+ws.key_is_bound_in(pane, &event) -> bool      // pane-aware bound check for IME bypass
 ws.add_sequence(action, sequence)?      // one more key sequence (a prefix chord is written as `prefix`)
 ws.remove_sequence(action, sequence)?   // take one key sequence away
 ws.sequence_owner(&sequence) -> Option<Action> // conflict check, in any spelling

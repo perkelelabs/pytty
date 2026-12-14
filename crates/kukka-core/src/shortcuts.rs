@@ -5,8 +5,11 @@
 //! sequences (ADR 0029) have their own list and their own changes, next to the chords:
 //! [`crate::Workspace::add_sequence`], [`crate::Workspace::remove_sequence`].
 
-use crate::action::{Action, KeyBindings, KeyChord, KeySequence, Platform, SequenceKey, Shortcut};
-use crate::config::Config;
+use crate::action::{
+    Action, Binding, DEFAULT_SEND_BINDINGS, KeyBindings, KeyChord, KeySequence, Platform,
+    SendBinding, SendKind, SendScope, SequenceKey, Shortcut,
+};
+use crate::config::{Config, DEFAULT_PREFIX};
 
 /// One action as a shortcut editor shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,6 +38,43 @@ impl ShortcutInfo {
             now.len() != defaults.len() || now.iter().any(|item| !defaults.contains(item))
         }
         differ(&self.chords, &self.defaults) || differ(&self.sequences, &self.default_sequences)
+    }
+}
+
+/// One send-to-terminal binding as a settings window shows it (global or per-profile).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SendBindingInfo {
+    pub shortcut: Shortcut,
+    pub kind: SendKind,
+    pub value: String,
+    pub primary_only: bool,
+    pub is_default: bool,
+    pub overridden: bool,
+    pub unbound: bool,
+}
+
+impl SendBindingInfo {
+    /// Human-readable summary of what this binding sends, or "Unbound" when `unbound`.
+    pub fn summary(&self) -> String {
+        if self.unbound {
+            return "Unbound".to_owned();
+        }
+        format!("{} \"{}\"", self.kind.title(), self.value)
+    }
+
+    /// Uppercase space-separated hex preview of the decoded bytes, or empty if `unbound`.
+    pub fn hex_preview(&self) -> String {
+        if self.unbound {
+            return String::new();
+        }
+        let scope = if self.primary_only {
+            SendScope::PrimaryScreen
+        } else {
+            SendScope::Always
+        };
+        SendBinding::new(self.kind, self.value.as_str(), scope)
+            .map(|b| b.hex_preview())
+            .unwrap_or_default()
     }
 }
 
@@ -86,6 +126,115 @@ impl Config {
             .into_iter()
             .filter_map(|(index, _)| slots.get_mut(index)?.take())
             .collect()
+    }
+
+    /// Active global send-to-terminal bindings and any unbound built-in defaults, for
+    /// Settings -> Keyboard Shortcuts -> Send to Terminal.
+    pub fn send_bindings(&self, platform: Platform) -> Vec<SendBindingInfo> {
+        let bindings = self.keybindings(platform).0;
+        let mut out = Vec::new();
+        let mut default_chords = Vec::new();
+        for (chord_text, default_value) in DEFAULT_SEND_BINDINGS {
+            let chord: KeyChord = chord_text.parse().expect("default send chord parses");
+            let default_send: SendBinding =
+                default_value.parse().expect("default send binding parses");
+            default_chords.push(chord);
+            match bindings.binding_for(&chord) {
+                Some(Binding::Send(active)) => out.push(SendBindingInfo {
+                    shortcut: Shortcut::Chord(chord),
+                    kind: active.kind,
+                    value: active.value.clone(),
+                    primary_only: active.scope == SendScope::PrimaryScreen,
+                    is_default: true,
+                    overridden: *active != default_send,
+                    unbound: false,
+                }),
+                _ => out.push(SendBindingInfo {
+                    shortcut: Shortcut::Chord(chord),
+                    kind: default_send.kind,
+                    value: default_send.value,
+                    primary_only: default_send.scope == SendScope::PrimaryScreen,
+                    is_default: true,
+                    overridden: true,
+                    unbound: true,
+                }),
+            }
+        }
+        for (shortcut, active) in bindings.send_bindings() {
+            if let Shortcut::Chord(chord) = shortcut
+                && default_chords.contains(&chord)
+            {
+                continue;
+            }
+            out.push(SendBindingInfo {
+                shortcut,
+                kind: active.kind,
+                value: active.value,
+                primary_only: active.scope == SendScope::PrimaryScreen,
+                is_default: false,
+                overridden: true,
+                unbound: false,
+            });
+        }
+        out
+    }
+
+    /// Per-profile send-to-terminal bindings and explicit `unbind` overrides for `profile`.
+    pub fn profile_send_bindings_info(&self, profile: &str) -> Vec<SendBindingInfo> {
+        let tables = self.profile_send_bindings().0;
+        let Some(table) = tables.get(profile) else {
+            return Vec::new();
+        };
+        table
+            .iter()
+            .map(|(chord, entry)| match entry {
+                Some(send) => SendBindingInfo {
+                    shortcut: Shortcut::Chord(chord),
+                    kind: send.kind,
+                    value: send.value.clone(),
+                    primary_only: send.scope == SendScope::PrimaryScreen,
+                    is_default: false,
+                    overridden: true,
+                    unbound: false,
+                },
+                None => SendBindingInfo {
+                    shortcut: Shortcut::Chord(chord),
+                    kind: SendKind::Escape,
+                    value: String::new(),
+                    primary_only: false,
+                    is_default: false,
+                    overridden: true,
+                    unbound: true,
+                },
+            })
+            .collect()
+    }
+
+    /// True when `[keybindings]` has any entries or `[keys] prefix` differs from the default.
+    pub fn has_custom_shortcuts(&self, platform: Platform) -> bool {
+        if !self.keybindings.is_empty() {
+            return true;
+        }
+        if self.keys.prefix.trim() != DEFAULT_PREFIX {
+            return true;
+        }
+        self.shortcuts(platform)
+            .iter()
+            .any(ShortcutInfo::is_overridden)
+            || self.send_bindings(platform).iter().any(|s| s.overridden)
+    }
+
+    /// True when any profile defines entries in `[profiles.<name>.keybindings]`.
+    pub fn has_profile_keybindings(&self) -> bool {
+        self.profiles.values().any(|p| !p.keybindings.is_empty())
+    }
+
+    /// Number of profiles that define entries in `[profiles.<name>.keybindings]`.
+    pub fn profiles_with_keybindings_count(&self) -> usize {
+        self.profiles
+            .values()
+            .filter(|p| !p.keybindings.is_empty())
+            .count()
     }
 }
 
@@ -554,6 +703,104 @@ pub fn layout_overlay_columns(groups: &[ShortcutOverlayGroup], columns: usize) -
     }
     result.reverse();
     result
+}
+
+/// Entries of `[keybindings]` matching `shortcut` in any spelling.
+fn shortcut_entries(config: &Config, shortcut: Shortcut) -> Vec<KeybindingEdit> {
+    config
+        .keybindings
+        .keys()
+        .filter(|key| key.parse::<Shortcut>().ok() == Some(shortcut))
+        .map(|key| KeybindingEdit {
+            chord: key.clone(),
+            action: None,
+        })
+        .collect()
+}
+
+/// Changes to `[keybindings]` that bind `shortcut` to `binding`. A sequence using the current
+/// prefix chord is normalized with [`with_prefix_symbol`]. If `binding` matches the platform
+/// default for `shortcut`, any overriding entries are simply removed.
+pub fn set_send_binding_edits(
+    config: &Config,
+    platform: Platform,
+    shortcut: Shortcut,
+    binding: &SendBinding,
+) -> Vec<KeybindingEdit> {
+    let shortcut = match shortcut {
+        Shortcut::Chord(chord) => Shortcut::Chord(chord),
+        Shortcut::Sequence(sequence) => Shortcut::Sequence(with_prefix_symbol(config, sequence)),
+    };
+    let mut edits = shortcut_entries(config, shortcut);
+    let matches_default = match shortcut {
+        Shortcut::Chord(chord) => {
+            KeyBindings::defaults(platform)
+                .binding_for(&chord)
+                .and_then(Binding::as_send)
+                == Some(binding)
+        }
+        Shortcut::Sequence(_) => false,
+    };
+    if !matches_default {
+        edits.push(KeybindingEdit {
+            chord: shortcut.to_string(),
+            action: Some(binding.to_string()),
+        });
+    }
+    edits
+}
+
+/// Changes to `[keybindings]` that remove a send binding on `shortcut` (writing `"unbind"` if
+/// `shortcut` has a platform default).
+pub fn remove_send_binding_edits(
+    config: &Config,
+    platform: Platform,
+    shortcut: Shortcut,
+) -> Vec<KeybindingEdit> {
+    let mut edits = shortcut_entries(config, shortcut);
+    let defaults = KeyBindings::defaults(platform);
+    let has_default = match shortcut {
+        Shortcut::Chord(chord) => defaults.binding_for(&chord).is_some(),
+        Shortcut::Sequence(sequence) => defaults.sequence_binding(&sequence).is_some(),
+    };
+    if has_default {
+        edits.push(KeybindingEdit {
+            chord: shortcut.to_string(),
+            action: Some(Action::Unbind.id()),
+        });
+    }
+    edits
+}
+
+/// Changes to `[keybindings]` that remove any override on `shortcut` (restoring its platform
+/// default, if any).
+pub fn revert_send_binding_edits(config: &Config, shortcut: Shortcut) -> Vec<KeybindingEdit> {
+    shortcut_entries(config, shortcut)
+}
+
+/// Changes to `[keybindings]` that revert all `send_*` bindings and any `"unbind"` overrides
+/// of default send bindings (`ctrl+left`, `ctrl+right`), leaving custom app shortcuts intact.
+pub fn reset_send_bindings_edits(config: &Config) -> Vec<KeybindingEdit> {
+    let default_chords: Vec<KeyChord> = DEFAULT_SEND_BINDINGS
+        .iter()
+        .map(|(c, _)| c.parse().expect("default send chord parses"))
+        .collect();
+    config
+        .keybindings
+        .iter()
+        .filter(|(key, value)| match value.parse::<Binding>() {
+            Ok(Binding::Send(_)) => true,
+            Ok(Binding::Action(Action::Unbind)) => key
+                .parse::<KeyChord>()
+                .ok()
+                .is_some_and(|c| default_chords.contains(&c)),
+            _ => false,
+        })
+        .map(|(key, _)| KeybindingEdit {
+            chord: key.clone(),
+            action: None,
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1170,5 +1417,49 @@ mod tests {
 
         // Unmatched query returns empty.
         assert!(filter_shortcuts_overlay(&groups, "zzzznotfound", None).is_empty());
+    }
+
+    #[test]
+    fn send_binding_edits_add_override_remove_revert_and_reset() {
+        let mut e = Entries::new();
+        let defaults = config(&e).send_bindings(LINUX);
+        assert_eq!(defaults.len(), 2);
+        assert_eq!(defaults[0].shortcut, "ctrl+left".parse().unwrap());
+        assert!(defaults[0].is_default && defaults[0].primary_only && !defaults[0].overridden);
+        assert!(!config(&e).has_custom_shortcuts(LINUX));
+
+        // Override ctrl+left to Always scope.
+        let always_b = SendBinding::new(SendKind::Escape, "b", SendScope::Always).unwrap();
+        let edits =
+            set_send_binding_edits(&config(&e), LINUX, "ctrl+left".parse().unwrap(), &always_b);
+        apply(&mut e, &edits);
+        assert_eq!(e, entries(&[("ctrl+left", "send_escape:b")]));
+        let now = config(&e).send_bindings(LINUX);
+        assert!(now[0].overridden && !now[0].primary_only && !now[0].unbound);
+        assert!(config(&e).has_custom_shortcuts(LINUX));
+
+        // Remove default ctrl+left writes unbind; remove custom deletes it.
+        let edits = remove_send_binding_edits(&config(&e), LINUX, "ctrl+left".parse().unwrap());
+        apply(&mut e, &edits);
+        assert_eq!(e, entries(&[("ctrl+left", "unbind")]));
+        assert!(config(&e).send_bindings(LINUX)[0].unbound);
+
+        // Add a custom send_text binding and a custom app action.
+        let text_b = SendBinding::new(SendKind::Text, r"git status\r", SendScope::Always).unwrap();
+        let edits =
+            set_send_binding_edits(&config(&e), LINUX, "ctrl+shift+g".parse().unwrap(), &text_b);
+        apply(&mut e, &edits);
+        e.push(("f5".into(), "new_tab".into()));
+
+        // Reset send bindings removes send_* and ctrl+left unbind, keeping f5 = new_tab.
+        let edits = reset_send_bindings_edits(&config(&e));
+        apply(&mut e, &edits);
+        assert_eq!(e, entries(&[("f5", "new_tab")]));
+
+        // Setting ctrl+left back to its default writes no entry.
+        let def_b = SendBinding::new(SendKind::Escape, "b", SendScope::PrimaryScreen).unwrap();
+        let edits =
+            set_send_binding_edits(&config(&e), LINUX, "ctrl+left".parse().unwrap(), &def_b);
+        assert!(edits.is_empty());
     }
 }

@@ -8,14 +8,17 @@
 //! default profile, and `[theme]` is set to `kukka-dark` / `kukka-light`. Everything that
 //! could not be carried over is listed in [`ImportPlan::skipped`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
+use kukka_vt::{KeyCode, Mods};
 use plist::{Dictionary, Value};
 use toml_edit::{Array, InlineTable, Item, Table};
 
 use super::{Editor, read_error, regex_problem};
 pub use super::{ImportError, ImportPlan, Skipped};
+use crate::action::{Key, KeyBindings, KeyChord, Platform, SendBinding, SendKind, SendScope};
+use crate::config::file::toml_keybinding_value;
 
 /// Where iTerm2 keeps its settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -239,6 +242,7 @@ impl Import {
             .and_then(Item::as_table_like)
             .map(|t| t.iter().map(|(k, _)| k.to_owned()).collect())
             .unwrap_or_default();
+        let global_chords = self.global_key_map(&loaded.globals);
         for profile in &loaded.profiles {
             if existing.contains(&profile.name) {
                 self.skip(
@@ -249,7 +253,7 @@ impl Import {
                 continue;
             }
             let is_default = default.is_some_and(|d| std::ptr::eq(d, profile));
-            self.profile(profile, is_default);
+            self.profile(profile, is_default, &global_chords);
             if is_default {
                 self.global_from_default(profile);
             }
@@ -265,8 +269,14 @@ impl Import {
         self.globals(&loaded.globals);
     }
 
-    /// A `[profiles.<name>]` table, its colour scheme, triggers and switching rules.
-    fn profile(&mut self, profile: &Profile, is_default: bool) {
+    /// A `[profiles.<name>]` table, its colour scheme, triggers, switching rules, and
+    /// per-profile keybindings.
+    fn profile(
+        &mut self,
+        profile: &Profile,
+        is_default: bool,
+        global_chords: &HashMap<KeyChord, String>,
+    ) {
         let name = profile.name.as_str();
         let d = &profile.dict;
         let mut table = Table::new();
@@ -353,7 +363,99 @@ impl Import {
             );
         }
 
+        let kb_table = self.profile_key_map(name, d, global_chords);
+        if !kb_table.is_empty() {
+            table["keybindings"] = Item::Table(kb_table);
+        }
+
         self.add_profile(name, table);
+    }
+
+    /// Import iTerm2 top-level `GlobalKeyMap` into `[keybindings]`, returning the imported
+    /// chords and their mapped values so shadowed per-profile entries can be skipped.
+    fn global_key_map(&mut self, globals: &Dictionary) -> HashMap<KeyChord, String> {
+        let mut imported = HashMap::new();
+        let Some(Value::Dictionary(map)) = globals.get("GlobalKeyMap") else {
+            return imported;
+        };
+        let defaults = KeyBindings::defaults(Platform::MacOs);
+        let mut entries: Vec<(&String, &Dictionary)> = map
+            .iter()
+            .filter_map(|(k, v)| Some((k, v.as_dictionary()?)))
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+        for (raw_key, entry) in entries {
+            let Some(chord) = parse_iterm2_key_map_key(raw_key) else {
+                self.skip(
+                    None,
+                    &format!("GlobalKeyMap \"{raw_key}\""),
+                    "kukka has no shortcut name for this key",
+                );
+                continue;
+            };
+            match map_iterm2_key_action(entry, chord, &defaults) {
+                Ok(value) => {
+                    self.bind(&chord.to_string(), &value);
+                    imported.insert(chord, value);
+                }
+                Err(reason) => {
+                    self.skip(None, &format!("GlobalKeyMap \"{chord}\""), reason);
+                }
+            }
+        }
+        imported
+    }
+
+    /// Import a profile's `Keyboard Map` into `[profiles.<name>.keybindings]`. If
+    /// `GlobalKeyMap` already imported the same chord with a different value, drop the
+    /// shadowed profile entry to preserve iTerm2's global-wins precedence.
+    fn profile_key_map(
+        &mut self,
+        profile: &str,
+        d: &Dictionary,
+        global_chords: &HashMap<KeyChord, String>,
+    ) -> Table {
+        let mut table = Table::new();
+        let Some(Value::Dictionary(map)) = d.get("Keyboard Map") else {
+            return table;
+        };
+        let defaults = KeyBindings::defaults(Platform::MacOs);
+        let mut entries: Vec<(&String, &Dictionary)> = map
+            .iter()
+            .filter_map(|(k, v)| Some((k, v.as_dictionary()?)))
+            .collect();
+        entries.sort_by(|a, b| a.0.cmp(b.0));
+        for (raw_key, entry) in entries {
+            let Some(chord) = parse_iterm2_key_map_key(raw_key) else {
+                self.skip(
+                    Some(profile),
+                    &format!("Keyboard Map \"{raw_key}\""),
+                    "kukka has no shortcut name for this key",
+                );
+                continue;
+            };
+            match map_iterm2_key_action(entry, chord, &defaults) {
+                Ok(value) => {
+                    if let Some(global_val) = global_chords.get(&chord) {
+                        if *global_val != value {
+                            self.skip(
+                                Some(profile),
+                                &format!("Keyboard Map \"{chord}\""),
+                                "shadowed by a global iTerm2 keybinding",
+                            );
+                        }
+                        continue;
+                    }
+                    table[&chord.to_string()] =
+                        toml_edit::Item::Value(toml_keybinding_value(&value));
+                    self.keybindings += 1;
+                }
+                Err(reason) => {
+                    self.skip(Some(profile), &format!("Keyboard Map \"{chord}\""), reason);
+                }
+            }
+        }
+        table
     }
 
     /// Settings kukka keeps for all sessions, from the default profile.
@@ -805,6 +907,119 @@ pub(crate) fn family_from_postscript(postscript: &str) -> String {
         }
     }
     words.join(" ")
+}
+
+/// Parse an iTerm2 `GlobalKeyMap` / `Keyboard Map` key (`"0x<codepoint>-0x<mods>"` or
+/// `"0x<codepoint>-0x<mods>-0x<keycode>"`) into a kukka `KeyChord`.
+fn parse_iterm2_key_map_key(raw: &str) -> Option<KeyChord> {
+    let parts: Vec<&str> = raw.split('-').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    let parse_hex = |s: &str| -> Option<u32> {
+        let s = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X"))?;
+        u32::from_str_radix(s, 16).ok()
+    };
+    let code = parse_hex(parts[0])?;
+    let mods_bits = parse_hex(parts[1])?;
+    if let Some(vk_part) = parts.get(2) {
+        let vk = parse_hex(vk_part)?;
+        // macOS numpad virtual keycodes (0x41..=0x5c) have no kukka shortcut name.
+        if (0x41..=0x5c).contains(&vk) {
+            return None;
+        }
+    }
+    let mut mods = Mods::empty();
+    if mods_bits & (1 << 17) != 0 {
+        mods |= Mods::SHIFT;
+    }
+    if mods_bits & (1 << 18) != 0 {
+        mods |= Mods::CTRL;
+    }
+    if mods_bits & (1 << 19) != 0 {
+        mods |= Mods::ALT;
+    }
+    if mods_bits & (1 << 20) != 0 {
+        mods |= Mods::SUPER;
+    }
+    let key = match code {
+        0xf700 => Key::Code(KeyCode::ArrowUp),
+        0xf701 => Key::Code(KeyCode::ArrowDown),
+        0xf702 => Key::Code(KeyCode::ArrowLeft),
+        0xf703 => Key::Code(KeyCode::ArrowRight),
+        0xf704..=0xf71b => {
+            let n = code - 0xf704 + 1;
+            Key::Code(KeyCode::from_w3c(&format!("F{n}"))?)
+        }
+        0xf727 => Key::Code(KeyCode::Insert),
+        0xf728 => Key::Code(KeyCode::Delete),
+        0xf729 => Key::Code(KeyCode::Home),
+        0xf72b => Key::Code(KeyCode::End),
+        0xf72c => Key::Code(KeyCode::PageUp),
+        0xf72d => Key::Code(KeyCode::PageDown),
+        0x09 | 0x19 => Key::Code(KeyCode::Tab),
+        0x0d | 0x0a => Key::Code(KeyCode::Enter),
+        0x1b => Key::Code(KeyCode::Escape),
+        0x7f | 0x08 => Key::Code(KeyCode::Backspace),
+        0x20..=0x7e => Key::Char((code as u8 as char).to_ascii_lowercase()),
+        _ => return None,
+    };
+    let chord = KeyChord { mods, key };
+    (chord.to_string().parse::<KeyChord>().ok() == Some(chord)).then_some(chord)
+}
+
+/// Normalize iTerm2 `Send Text` escape sequences (`\a` -> `\x07`) while preserving valid
+/// kukka `send_text:` escapes.
+fn normalize_iterm2_send_text(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some('a') => out.push_str("\\x07"),
+                Some(other) => {
+                    out.push('\\');
+                    out.push(other);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Map an iTerm2 key-map action dictionary (`Action` + `Text`) into a kukka binding string.
+fn map_iterm2_key_action(
+    entry: &Dictionary,
+    chord: KeyChord,
+    defaults: &KeyBindings,
+) -> Result<String, String> {
+    let action = integer(entry, "Action").ok_or_else(|| "missing iTerm2 key action".to_owned())?;
+    let text = string(entry, "Text").unwrap_or_default();
+    match action {
+        10 => SendBinding::new(SendKind::Escape, text, SendScope::Always)
+            .map(|b| b.to_string())
+            .map_err(|e| e.to_string()),
+        11 => SendBinding::new(SendKind::Hex, text, SendScope::Always)
+            .map(|b| b.to_string())
+            .map_err(|e| e.to_string()),
+        12 => {
+            let normalized = normalize_iterm2_send_text(text);
+            SendBinding::new(SendKind::Text, normalized, SendScope::Always)
+                .map(|b| b.to_string())
+                .map_err(|e| e.to_string())
+        }
+        13 => {
+            if defaults.binding_for(&chord).is_some() {
+                Ok("unbind".to_owned())
+            } else {
+                Err("ignored key does not override a kukka default".to_owned())
+            }
+        }
+        other => Err(format!("iTerm2 key action {other} is not supported")),
+    }
 }
 
 /// iTerm2 hotkey modifiers (NSEvent flags) and key as a kukka shortcut.

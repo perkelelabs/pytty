@@ -1320,7 +1320,7 @@ impl TerminalWidget {
         // Shortcuts and key sequences first, so a bound key never reaches the input method.
         // It keeps its text: the core gives it to the program when its shortcut cannot run
         // there (a space shortcut in the hotkey window), and Ctrl+Shift+B needs the "B".
-        if pressed && with_ws(|ws| ws.key_is_bound(&key)) {
+        if pressed && with_ws(|ws| ws.key_is_bound_in(pane, &key)) {
             key.text = keys::typed_text(keyval);
             return self.send_key(pane, &key);
         }

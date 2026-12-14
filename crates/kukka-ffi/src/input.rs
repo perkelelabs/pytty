@@ -118,6 +118,22 @@ pub unsafe extern "C" fn kukka_app_key_is_bound(
     app.ws.key_is_bound(&event)
 }
 
+/// Like `kukka_app_key_is_bound`, scoped to `pane` so per-profile send bindings and
+/// primary-screen scope are checked accurately.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `event` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_key_is_bound_in(
+    app: *mut KukkaApp,
+    pane: u64,
+    event: *const KukkaKeyEvent,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    let event = unsafe { key_event(&*event) };
+    app.ws.key_is_bound_in(self::pane(pane), &event)
+}
+
 /// Whether a key sequence (the prefix, or another first key of a sequence) waits for its
 /// second key. While it waits, send each key press to `kukka_app_key` before the input
 /// method and the menu bar, and show the indicator (`KUKKA_EVENT_KIND_PREFIX_PENDING`).

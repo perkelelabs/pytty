@@ -24,6 +24,7 @@ use super::gnome_keys::{self, GnomeBinding, GnomeKeys};
 use super::keys;
 use super::menus::{NOT_ON_LINUX, SHORTCUT_SECTIONS, id_matches};
 use super::preferences::Prefs;
+use super::send_bindings::SendBindingsSection;
 
 /// X11 keycode (evdev + 8) of the key above Tab, which GNOME calls `Above_Tab`.
 const ABOVE_TAB_KEYCODE: u32 = 49;
@@ -134,6 +135,10 @@ pub struct ShortcutsPage {
     hotkey: OnceCell<Row>,
     /// The `keys.prefix` row, in the first group of this page.
     prefix: Row,
+    /// Global "Send to Terminal" section.
+    send_bindings: Rc<SendBindingsSection>,
+    /// "Reset Keybindings to Defaults…" button.
+    reset_all: gtk::Button,
     gnome: RefCell<Rc<GnomeKeys>>,
     prefs: Weak<Prefs>,
 }
@@ -142,9 +147,12 @@ impl ShortcutsPage {
     pub fn new(prefs: Weak<Prefs>) -> Rc<Self> {
         Rc::new_cyclic(|weak: &Weak<Self>| {
             let page = adw::PreferencesPage::new();
-            page.add(&intro_group());
+            let (intro, reset_all) = intro_group(weak.clone());
+            page.add(&intro);
             let prefix = Row::new(Target::Prefix, &option_info(Target::Prefix), weak.clone());
             page.add(&prefix_group(&prefix.row));
+            let send_bindings = SendBindingsSection::global(prefs.clone());
+            page.add(&send_bindings.group);
             let shortcuts = with_ws(|ws| ws.shortcuts());
             let sections = SHORTCUT_SECTIONS
                 .iter()
@@ -173,6 +181,8 @@ impl ShortcutsPage {
                 page,
                 rows,
                 prefix,
+                send_bindings,
+                reset_all,
                 hotkey: OnceCell::new(),
                 gnome: RefCell::default(),
                 prefs,
@@ -240,6 +250,55 @@ impl ShortcutsPage {
             row.update(&option_info(Target::Hotkey), &gnome);
         }
         self.prefix.update(&option_info(Target::Prefix), &gnome);
+        self.send_bindings.update();
+        let can_reset = with_ws(|ws| ws.has_custom_shortcuts() || ws.has_profile_keybindings());
+        self.reset_all.set_sensitive(can_reset);
+    }
+
+    fn confirm_reset_keybindings(self: &Rc<Self>) {
+        let Some(prefs) = self.prefs.upgrade() else {
+            return;
+        };
+        let profile_count = with_ws(|ws| ws.profiles_with_keybindings_count());
+        let dialog = adw::AlertDialog::builder()
+            .heading("Reset Keybindings to Defaults?")
+            .body("All entries in [keybindings] will be cleared and the prefix key will be reset to its default.")
+            .default_response("cancel")
+            .close_response("cancel")
+            .build();
+        dialog.add_responses(&[("cancel", "Cancel"), ("reset", "Reset Keybindings")]);
+        dialog.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
+
+        let profiles_check = if profile_count > 0 {
+            let suffix = if profile_count == 1 {
+                "1 profile".to_owned()
+            } else {
+                format!("{profile_count} profiles")
+            };
+            let check = gtk::CheckButton::builder()
+                .label(format!("Also reset keybindings in all profiles ({suffix})"))
+                .active(false)
+                .build();
+            dialog.set_extra_child(Some(&check));
+            Some(check)
+        } else {
+            None
+        };
+
+        let page = Rc::downgrade(self);
+        dialog.connect_response(None, move |_, response| {
+            if response != "reset" {
+                return;
+            }
+            let Some(page) = page.upgrade() else {
+                return;
+            };
+            let include_profiles = profiles_check
+                .as_ref()
+                .is_some_and(gtk::CheckButton::is_active);
+            page.write(|ws| ws.reset_keybindings(include_profiles));
+        });
+        dialog.present(Some(&prefs.window));
     }
 
     /// Reads GNOME's shortcuts again (on a worker thread), then updates the rows.
@@ -797,6 +856,23 @@ impl Capture {
                 )),
                 "Move Here",
             ),
+            (Some(ChordUse::Send(send)), Target::Prefix) => (
+                Some(format!(
+                    "{} is bound to {}. Make it the prefix key? The send binding will stop working.",
+                    label(&chord),
+                    send.summary()
+                )),
+                "Set Anyway",
+            ),
+            (Some(ChordUse::Send(send)), _) => (
+                Some(format!(
+                    "{} is bound to {}. Replace it with {}?",
+                    label(&chord),
+                    send.summary(),
+                    self.info.title
+                )),
+                "Replace",
+            ),
             (Some(ChordUse::Prefix), _) => {
                 pending.prefix_off = true;
                 (
@@ -927,6 +1003,7 @@ fn add_body(title: &str) -> String {
 fn use_text(used: ChordUse) -> String {
     match used {
         ChordUse::Action(action) => format!("the shortcut of {}", action.title()),
+        ChordUse::Send(send) => format!("bound to {}", send.summary()),
         ChordUse::Prefix => "the prefix key".to_owned(),
         ChordUse::SequenceStart => "the first key of a key sequence".to_owned(),
     }
@@ -1185,10 +1262,23 @@ impl Row {
     }
 }
 
-/// How the page works, and the config file with its copy and open buttons.
-fn intro_group() -> adw::PreferencesGroup {
+/// How the page works, the config file with its copy and open buttons, and the
+/// "Reset Keybindings to Defaults…" action.
+fn intro_group(page: Weak<ShortcutsPage>) -> (adw::PreferencesGroup, gtk::Button) {
+    let reset = gtk::Button::builder()
+        .label("Reset Keybindings to Defaults…")
+        .valign(gtk::Align::Center)
+        .css_classes(["destructive-action"])
+        .sensitive(false)
+        .build();
+    reset.connect_clicked(move |_| {
+        if let Some(page) = page.upgrade() {
+            page.confirm_reset_keybindings();
+        }
+    });
     let group = adw::PreferencesGroup::builder()
         .description("Click a row to change its first shortcut. Use the plus button to add another shortcut to an action, the keyboard button to add a key sequence, and the cross at a shortcut to remove it. A warning names the GNOME shortcut that uses the same keys: GNOME gets these keys first.")
+        .header_suffix(&reset)
         .build();
     let config_file = super::preferences::config_file_path();
     let path = gtk::Label::builder()
@@ -1209,7 +1299,7 @@ fn intro_group() -> adw::PreferencesGroup {
     content.set_margin_top(6);
     content.append(&file);
     group.add(&content);
-    group
+    (group, reset)
 }
 
 /// The group of the prefix key, with how to use it.

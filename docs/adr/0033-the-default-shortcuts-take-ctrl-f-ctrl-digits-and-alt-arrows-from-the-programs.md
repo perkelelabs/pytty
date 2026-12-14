@@ -1,6 +1,6 @@
 # The default shortcuts take `ctrl+f`, `ctrl+1` to `ctrl+9` and `alt` with arrows from the programs
 
-Status: accepted. On 2026-12-11 the owner gave macOS the direct space chords, the planned
+Status: accepted. ADR 0036 adds primary-screen `ctrl+left` and `ctrl+right` word movement defaults on all three platforms. On 2026-12-11 the owner gave macOS the direct space chords, the planned
 step for a second frontend that shows spaces (issue #51): they moved from `LINUX_DEFAULTS`
 to `SPACE_DEFAULTS` (Linux and macOS). The owner also gave macOS the agent chords:
 `MAC_DEFAULTS` got `alt+shift+up` and `alt+shift+down`, which programs on macOS no longer

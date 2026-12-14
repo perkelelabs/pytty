@@ -193,6 +193,22 @@ pub unsafe extern "C" fn kukka_app_delete_profile(
     unsafe { edit(error, || app.ws.delete_profile(name)) }
 }
 
+/// Clears all field overrides, `when` rules, and `keybindings` of profile `name`, keeping
+/// the profile name intact so it inherits general settings.
+///
+/// # Safety
+/// As `kukka_app_create_profile`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_reset_profile(
+    app: *mut KukkaApp,
+    name: *const c_char,
+    error: *mut *mut c_char,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    let name = unsafe { read_str(name) }.unwrap_or_default();
+    unsafe { edit(error, || app.ws.reset_profile(name)) }
+}
+
 /// What a delete of profile `name` changes, for the question before it (owned,
 /// `kukka_string_free`).
 ///

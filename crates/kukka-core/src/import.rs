@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
 
-use crate::config::file::{edit, write_atomically};
+use crate::config::file::{edit, toml_keybinding_value, write_atomically};
 use crate::config::schema::{ConfigValue, validate};
 use crate::config::schemes::find_scheme;
 use crate::config::{ColorLayer, Config, ConfigDiagnostic, ConfigError, ConfigFile, TEMPLATE};
@@ -284,7 +284,7 @@ impl Editor {
         if edit(
             &mut self.doc,
             &["keybindings", chord],
-            Some(toml_edit::Value::from(action)),
+            Some(toml_keybinding_value(action)),
         )
         .is_ok()
         {

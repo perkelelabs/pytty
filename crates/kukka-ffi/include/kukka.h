@@ -534,7 +534,20 @@ typedef enum {
    * It starts a key sequence: a shortcut on it turns the sequence off.
    */
   KUKKA_CHORD_USE_SEQUENCE_START,
+  /**
+   * It is a send-to-terminal binding.
+   */
+  KUKKA_CHORD_USE_SEND,
 } KukkaChordUse;
+
+/**
+ * What a send-to-terminal keybinding sends (`KukkaSendBindingInfo::kind`).
+ */
+typedef enum {
+  KUKKA_SEND_KIND_ESCAPE,
+  KUKKA_SEND_KIND_TEXT,
+  KUKKA_SEND_KIND_HEX,
+} KukkaSendKind;
 
 typedef enum {
   /**
@@ -1447,6 +1460,43 @@ typedef struct {
 typedef void (*KukkaShortcutOverlayCallback)(void *userdata, const KukkaShortcutOverlayItem *item);
 
 /**
+ * One send-to-terminal binding (global or per-profile). Strings valid during the callback.
+ */
+typedef struct {
+  /**
+   * The shortcut in config spelling (`ctrl+left`, `ctrl+g s`).
+   */
+  const char *shortcut;
+  KukkaSendKind kind;
+  /**
+   * The payload after `:`, empty when `unbound` for a profile unbind entry.
+   */
+  const char *value;
+  /**
+   * Uppercase space-separated hex preview of the decoded bytes, e.g. `1B 62`.
+   */
+  const char *hex_preview;
+  /**
+   * Active only on the primary screen while kitty keyboard flags are off.
+   */
+  bool primary_only;
+  /**
+   * True for built-in defaults (`ctrl+left`, `ctrl+right`).
+   */
+  bool is_default;
+  /**
+   * True when the config overrides or defines this entry.
+   */
+  bool overridden;
+  /**
+   * True when explicitly unbound (`"unbind"`).
+   */
+  bool unbound;
+} KukkaSendBindingInfo;
+
+typedef void (*KukkaSendBindingInfoCallback)(void *userdata, const KukkaSendBindingInfo *info);
+
+/**
  * One node of a tab's split tree, in pre-order: a split is followed by its first subtree,
  * then its second. Indices point into the tab's `nodes`.
  */
@@ -2112,6 +2162,15 @@ bool kukka_app_config_is_set(KukkaApp *app, const char *key);
  * is NULL or writable.
  */
 bool kukka_app_set_config(KukkaApp *app, const char *key, const char *value, char **error);
+
+/**
+ * Replaces `config.toml` atomically with the default template and reloads. Custom colour
+ * scheme files in `themes/` are kept.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `error` is NULL or writable.
+ */
+bool kukka_app_reset_all_settings(KukkaApp *app, char **error);
 
 /**
  * The config file path (owned), or NULL without one.
@@ -2894,6 +2953,15 @@ bool kukka_app_key_held(KukkaApp *app, uint64_t pane, const KukkaKeyEvent *event
 bool kukka_app_key_is_bound(KukkaApp *app, const KukkaKeyEvent *event);
 
 /**
+ * Like `kukka_app_key_is_bound`, scoped to `pane` so per-profile send bindings and
+ * primary-screen scope are checked accurately.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `event` is valid.
+ */
+bool kukka_app_key_is_bound_in(KukkaApp *app, uint64_t pane, const KukkaKeyEvent *event);
+
+/**
  * Whether a key sequence (the prefix, or another first key of a sequence) waits for its
  * second key. While it waits, send each key press to `kukka_app_key` before the input
  * method and the menu bar, and show the indicator (`KUKKA_EVENT_KIND_PREFIX_PENDING`).
@@ -3255,6 +3323,15 @@ bool kukka_app_rename_profile(KukkaApp *app, const char *old, const char *new_, 
 bool kukka_app_delete_profile(KukkaApp *app, const char *name, char **error);
 
 /**
+ * Clears all field overrides, `when` rules, and `keybindings` of profile `name`, keeping
+ * the profile name intact so it inherits general settings.
+ *
+ * # Safety
+ * As `kukka_app_create_profile`.
+ */
+bool kukka_app_reset_profile(KukkaApp *app, const char *name, char **error);
+
+/**
  * What a delete of profile `name` changes, for the question before it (owned,
  * `kukka_string_free`).
  *
@@ -3499,6 +3576,156 @@ bool kukka_app_remove_shortcut(KukkaApp *app, const char *action, const char *ch
  * As `kukka_app_add_shortcut`, without `chord`.
  */
 bool kukka_app_revert_shortcut(KukkaApp *app, const char *action, char **error);
+
+/**
+ * Calls `callback` for each global send-to-terminal binding and each unbound built-in default.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_send_bindings(KukkaApp *app, KukkaSendBindingInfoCallback callback, void *userdata);
+
+/**
+ * Validates `kind` and `value` and returns the uppercase hex byte preview (`1B 62`) as an
+ * owned string (`kukka_string_free`). Returns NULL and stores the validation message in
+ * `error` when invalid.
+ *
+ * # Safety
+ * `value` is a valid string; `error` is NULL or writable.
+ */
+char *kukka_send_binding_preview(KukkaSendKind kind, const char *value, char **error);
+
+/**
+ * Human-readable summary of the send binding on `chord` (e.g. `Send Escape Sequence "b"`),
+ * owned (`kukka_string_free`); NULL if `chord` is not bound to a send binding.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `chord` is a valid string.
+ */
+char *kukka_app_chord_send_summary(KukkaApp *app, const char *chord);
+
+/**
+ * Binds global `shortcut` (chord or key sequence) to a send-to-terminal binding and applies
+ * the config.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `shortcut` and `value` are valid strings;
+ * `error` is NULL or writable.
+ */
+bool kukka_app_set_send_binding(KukkaApp *app,
+                                const char *shortcut,
+                                KukkaSendKind kind,
+                                const char *value,
+                                bool primary_only,
+                                char **error);
+
+/**
+ * Removes a global send binding on `shortcut` (writes `"unbind"` for built-in defaults).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `shortcut` is a valid string; `error` is NULL
+ * or writable.
+ */
+bool kukka_app_remove_send_binding(KukkaApp *app, const char *shortcut, char **error);
+
+/**
+ * Reverts `shortcut` in `[keybindings]` to its default (or removes it if custom).
+ *
+ * # Safety
+ * As `kukka_app_remove_send_binding`.
+ */
+bool kukka_app_revert_send_binding(KukkaApp *app, const char *shortcut, char **error);
+
+/**
+ * Reverts all global send bindings and default send-binding unbinds without touching custom
+ * app shortcuts.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `error` is NULL or writable.
+ */
+bool kukka_app_reset_send_bindings(KukkaApp *app, char **error);
+
+/**
+ * Calls `callback` for each send binding or `unbind` override in `[profiles.<profile>.keybindings]`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `profile` is a valid string; `callback` is valid.
+ */
+void kukka_app_profile_send_bindings(KukkaApp *app,
+                                     const char *profile,
+                                     KukkaSendBindingInfoCallback callback,
+                                     void *userdata);
+
+/**
+ * Sets a send binding (or `"unbind"` when `unbind` is true) on `chord` in
+ * `[profiles.<profile>.keybindings]`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `profile`, `chord`, and (when `!unbind`) `value`
+ * are valid strings; `error` is NULL or writable.
+ */
+bool kukka_app_set_profile_send_binding(KukkaApp *app,
+                                        const char *profile,
+                                        const char *chord,
+                                        KukkaSendKind kind,
+                                        const char *value,
+                                        bool primary_only,
+                                        bool unbind,
+                                        char **error);
+
+/**
+ * Removes `chord` from `[profiles.<profile>.keybindings]`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `profile` and `chord` are valid strings; `error`
+ * is NULL or writable.
+ */
+bool kukka_app_remove_profile_send_binding(KukkaApp *app,
+                                           const char *profile,
+                                           const char *chord,
+                                           char **error);
+
+/**
+ * Clears `[profiles.<profile>.keybindings]`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `profile` is a valid string; `error` is NULL or
+ * writable.
+ */
+bool kukka_app_reset_profile_send_bindings(KukkaApp *app, const char *profile, char **error);
+
+/**
+ * True when `[keybindings]` has entries or `[keys] prefix` differs from its default.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_has_custom_shortcuts(KukkaApp *app);
+
+/**
+ * True when any profile defines entries in `[profiles.<name>.keybindings]`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_has_profile_keybindings(KukkaApp *app);
+
+/**
+ * Number of profiles that define entries in `[profiles.<name>.keybindings]`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+size_t kukka_app_profiles_with_keybindings_count(KukkaApp *app);
+
+/**
+ * Clears `[keybindings]` and resets `[keys] prefix` to its default. When `include_profiles`
+ * is true, also clears `[profiles.<name>.keybindings]` on every profile.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `error` is NULL or writable.
+ */
+bool kukka_app_reset_keybindings(KukkaApp *app, bool include_profiles, char **error);
 
 /**
  * The window's tabs and split trees, or NULL for an unknown window. Free with

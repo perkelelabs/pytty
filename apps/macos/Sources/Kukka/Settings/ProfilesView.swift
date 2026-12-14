@@ -12,6 +12,8 @@ struct ProfilesView: View {
     @State private var naming: ProfileNaming?
     /// The profile that the delete question is about.
     @State private var deleting: String?
+    /// The profile that the reset question is about.
+    @State private var resetting: String?
     /// Why the last action failed.
     @State private var error: String?
 
@@ -40,6 +42,7 @@ struct ProfilesView: View {
                     if let name = model.selectedProfile {
                         Button("Rename\u{2026}") { naming = .rename(name) }
                         Button("Duplicate\u{2026}") { naming = .duplicate(name) }
+                        Button("Reset to General Settings\u{2026}") { resetting = name }
                         Spacer()
                         Button("Delete\u{2026}", role: .destructive) { deleting = name }
                     }
@@ -67,8 +70,9 @@ struct ProfilesView: View {
                 }
             }
             ColorOverridesSection(model: model, options: model.profileColorOverrides)
-            if model.selectedProfile != nil {
+            if let name = model.selectedProfile {
                 ProfileRulesSection(model: model)
+                SendBindingsSection(model: model, profile: name, error: $error)
                 Section {
                     HStack {
                         Text("A setting that this profile does not set uses the general setting.")
@@ -96,6 +100,16 @@ struct ProfilesView: View {
             Button("Cancel", role: .cancel) {}
         } message: { name in
             Text(model.profileDeleteText(name))
+        }
+        .alert(
+            resetting.map { "Reset \u{201C}\($0)\u{201D} to General Settings?" } ?? "",
+            isPresented: Binding(get: { resetting != nil }, set: { if !$0 { resetting = nil } }),
+            presenting: resetting
+        ) { name in
+            Button("Reset Profile", role: .destructive) { error = model.resetProfile(name) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("All field overrides, automatic switching rules, and per-profile keybindings will be cleared. The profile name stays intact and inherits the general settings.")
         }
     }
 

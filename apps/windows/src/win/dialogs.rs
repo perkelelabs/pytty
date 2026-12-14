@@ -46,6 +46,101 @@ pub fn confirm_delete_profile(owner: Option<HWND>, name: &str, text: &str) -> bo
     confirm_destructive(owner, &format!("Delete “{name}”?"), text, "Delete")
 }
 
+/// Confirm resetting profile `name` back to general settings.
+pub fn confirm_reset_profile(owner: Option<HWND>, name: &str) -> bool {
+    confirm_destructive(
+        owner,
+        &format!("Reset “{name}” to General Settings?"),
+        "All field overrides, automatic switching rules, and per-profile keybindings will be cleared. The profile name stays intact and inherits the general settings.",
+        "Reset Profile",
+    )
+}
+
+/// Confirm resetting all settings in `config.toml` to defaults.
+pub fn confirm_reset_all_settings(owner: Option<HWND>) -> bool {
+    confirm_destructive(
+        owner,
+        "Reset All Settings to Defaults?",
+        "All settings, profiles, triggers, link rules, and keybindings in config.toml will be replaced with defaults. Custom colour scheme files in themes/ are kept. This cannot be undone.",
+        "Reset All",
+    )
+}
+
+/// Confirm resetting send-to-terminal bindings (global or per-profile).
+pub fn confirm_reset_send_bindings(owner: Option<HWND>, profile: Option<&str>) -> bool {
+    match profile {
+        Some(name) => confirm_destructive(
+            owner,
+            "Reset Profile Keybindings?",
+            &format!("All send-to-terminal keybindings in profile “{name}” will be removed."),
+            "Reset",
+        ),
+        None => confirm_destructive(
+            owner,
+            "Reset Send Bindings?",
+            "All custom send-to-terminal bindings will be removed and the default Ctrl+Left and Ctrl+Right word movement bindings will be restored. Other custom keyboard shortcuts will be kept.",
+            "Reset",
+        ),
+    }
+}
+
+/// Confirm resetting `[keybindings]` and `[keys] prefix`. When `profile_count > 0`, shows a
+/// checkbox "Also reset keybindings in all profiles (N)" (unchecked by default). Returns
+/// `Some(include_profiles)` when confirmed, `None` when cancelled.
+pub fn confirm_reset_keybindings(owner: Option<HWND>, profile_count: usize) -> Option<bool> {
+    let title = wide("kukka");
+    let instruction = wide("Reset Keybindings to Defaults?");
+    let content = wide(
+        "All entries in [keybindings] will be cleared and the prefix key will be reset to its default.",
+    );
+    let accept = wide("Reset Keybindings");
+    let verify = (profile_count > 0).then(|| {
+        let suffix = if profile_count == 1 {
+            "1 profile".to_owned()
+        } else {
+            format!("{profile_count} profiles")
+        };
+        wide(&format!(
+            "Also reset keybindings in all profiles ({suffix})"
+        ))
+    });
+    let buttons = [TASKDIALOG_BUTTON {
+        nButtonID: ID_DELETE,
+        pszButtonText: pcwstr(&accept),
+    }];
+    let config = TASKDIALOGCONFIG {
+        cbSize: size_of::<TASKDIALOGCONFIG>() as u32,
+        hwndParent: owner.unwrap_or_default(),
+        dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW,
+        dwCommonButtons: TDCBF_CANCEL_BUTTON,
+        pszWindowTitle: pcwstr(&title),
+        Anonymous1: TASKDIALOGCONFIG_0 {
+            pszMainIcon: TD_WARNING_ICON,
+        },
+        pszMainInstruction: pcwstr(&instruction),
+        pszContent: pcwstr(&content),
+        cButtons: buttons.len() as u32,
+        pButtons: buttons.as_ptr(),
+        nDefaultButton: IDCANCEL.0,
+        pszVerificationText: verify.as_ref().map_or(PCWSTR::null(), |v| pcwstr(v)),
+        ..Default::default()
+    };
+    let mut pressed = 0;
+    let mut checked = windows::core::BOOL(0);
+    // SAFETY: modal dialog; all wide buffers outlive the call.
+    match unsafe {
+        TaskDialogIndirect(
+            &config,
+            Some(&mut pressed),
+            None,
+            verify.is_some().then_some(&mut checked),
+        )
+    } {
+        Ok(()) if pressed == ID_DELETE => Some(checked.as_bool()),
+        _ => None,
+    }
+}
+
 /// The question before an entry of a list goes (`remove_entry_text`). True when the user chose
 /// to remove it.
 pub fn confirm_remove(owner: Option<HWND>, heading: &str, text: &str) -> bool {

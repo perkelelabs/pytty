@@ -260,8 +260,18 @@ when = [{ host = \"*.corp.example.com\" }, { cwd = \"~/work/**\", command = \"*v
 
 `when` switches panes to the profile automatically while a rule matches and back when none
 does: every field set in a rule must match (`host`, `user`, `cwd`, `command`; globs). The
-profile's colours, schemes, font, badge and timestamps then apply to the pane. Details in
-[scripting.md](scripting.md#automatic-profile-switching).
+profile's colours, schemes, font, badge, timestamps, and per-profile keybindings then apply
+to the pane. Details in [scripting.md](scripting.md#automatic-profile-switching).
+
+`[profiles.<name>.keybindings]` overrides or unbinds send-to-terminal keybindings for panes
+using that profile (single chords only; `send_escape:`, `send_text:`, `send_hex:` with
+optional `primary:`, or `unbind`; see [Keybindings](#keybindings)).
+
+```toml
+[profiles.legacy.keybindings]
+\"ctrl+left\" = \"unbind\"
+\"alt+backspace\" = \"send_hex:1b 7f\"
+```
 
 ## Triggers
 
@@ -302,6 +312,9 @@ and `--config` pick other files. iTerm2's files are only read.
   file become `[[links.rules]]`.
 - Triggers (highlight, notification, send text, mark) become `[[triggers]]`, scoped to their
   profile.
+- `GlobalKeyMap` entries that send escape sequences, text, or hex bytes (or ignore a kukka
+  default) become `[keybindings]`, and each profile's `Keyboard Map` becomes
+  `[profiles.<name>.keybindings]` (dropping profile entries shadowed by `GlobalKeyMap`).
 - The hotkey window profile becomes `[hotkey]`; copy on select and confirm quit carry over.
 
 Everything else is listed at the end, with the reason. Fonts are stored by PostScript name
@@ -326,7 +339,7 @@ file. `settings.json` is only read.
 - From the default profile: cursor shape, opacity and acrylic (`window.blur`), padding,
   closing on exit, bell, bright bold text, font weight, features and axes, background image.
 - Key bindings (`actions` and `keybindings`, also the 1.21 form with ids) whose command
-  kukka has become `[keybindings]`, unbound keys `\"unbind\"`.
+  kukka has — including `sendInput` — become `[keybindings]`, unbound keys `\"unbind\"`.
 - The quake window (`quakeMode` or `globalSummon` of `_quake`) becomes `[hotkey]`: its key,
   at the top, half the screen, its dropdown duration, monitor and desktop.
 - Window size, copy on select, confirm close and the light/dark theme carry over.
@@ -371,7 +384,40 @@ defaults apply again. Comments in the file stay.
 [keybindings]
 \"cmd+alt+t\" = \"new_tab\"
 \"cmd+k\" = \"unbind\"
+\"ctrl+left\" = \"primary:send_escape:b\"
+\"alt+backspace\" = \"send_hex:1b 7f\"
+\"ctrl+shift+g\" = 'send_text:git status\\r'
 ```
+
+### Send-to-terminal keybindings
+
+A keybinding value can send bytes directly to the terminal instead of running an app action
+(ADR 0036):
+
+- `send_escape:<value>` sends `0x1b` (`ESC`) followed by the literal UTF-8 bytes of `<value>`
+  (no backslash unescaping).
+- `send_text:<value>` sends UTF-8 bytes after decoding `\\n`, `\\r`, `\\t`, `\\e`, `\\0`, `\\xHH`,
+  and `\\\\`. Single-quoted TOML strings (`'send_text:git status\\r'`) avoid doubling
+  backslashes.
+- `send_hex:<value>` sends space-separated hex bytes (`1b 62` or `0x1b 0x62`, case-insensitive).
+- Prefixing any of the three with `primary:` restricts the binding to the primary screen
+  while kitty keyboard flags are off (full-screen TUI programs and kitty-protocol programs
+  receive the standard encoded key instead).
+
+By default on all three platforms, `\"ctrl+left\" = \"primary:send_escape:b\"` and
+`\"ctrl+right\" = \"primary:send_escape:f\"` move by word in shells and readline programs over
+SSH without remote shell configuration. Write `\"ctrl+left\" = \"unbind\"` (globally or in
+`[profiles.<name>.keybindings]`) or remove it in Settings to disable it.
+
+Precedence for a key press in a pane: (1) global app shortcuts and key sequences in
+`[keybindings]`, (2) per-profile `[profiles.<name>.keybindings]` (send bindings or `unbind`),
+(3) global send bindings in `[keybindings]`, (4) platform default send bindings.
+
+Settings windows include three scoped reset buttons: **Reset Keybindings to Defaults**
+(Keyboard Shortcuts page, with an optional checkbox to also clear per-profile keybindings,
+plus a section-level **Reset Send Bindings**), **Reset Profile to General Settings**
+(Profiles page), and **Reset All Settings to Defaults** (Terminal page; replaces
+`config.toml` with defaults and keeps custom colour schemes in `themes/`).
 
 Broadcast input has one default shortcut: `cmd+shift+i` (`ctrl+shift+i` on Windows and
 Linux) is `broadcast_toggle`, the panes of the tab on screen; held down it opens the

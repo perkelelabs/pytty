@@ -333,6 +333,23 @@ pub unsafe extern "C" fn kukka_app_set_config(
     }
 }
 
+/// Replaces `config.toml` atomically with the default template and reloads. Custom colour
+/// scheme files in `themes/` are kept.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `error` is NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_reset_all_settings(
+    app: *mut KukkaApp,
+    error: *mut *mut c_char,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    match app.ws.reset_all_settings() {
+        Ok(()) => true,
+        Err(err) => unsafe { crate::fail(error, &err.to_string()) },
+    }
+}
+
 /// The config file path (owned), or NULL without one.
 ///
 /// # Safety

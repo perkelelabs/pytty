@@ -127,6 +127,61 @@ struct ShortcutOverlayColumn: Identifiable, Equatable, Sendable {
     let groups: [ShortcutOverlayGroup]
 }
 
+/// What a send-to-terminal keybinding sends (`KukkaSendKind`).
+enum SendKind: Int, CaseIterable, Identifiable {
+    case escape = 0
+    case text = 1
+    case hex = 2
+
+    var id: Int { rawValue }
+
+    var title: String {
+        switch self {
+        case .escape: "Send Escape Sequence"
+        case .text: "Send Text"
+        case .hex: "Send Hex Code"
+        }
+    }
+
+    var placeholder: String {
+        switch self {
+        case .escape: "e.g. b or [1;5D"
+        case .text: #"e.g. git status\r"#
+        case .hex: "e.g. 1b 7f or 0x1b 0x62"
+        }
+    }
+
+    var cValue: KukkaSendKind {
+        switch self {
+        case .escape: KUKKA_SEND_KIND_ESCAPE
+        case .text: KUKKA_SEND_KIND_TEXT
+        case .hex: KUKKA_SEND_KIND_HEX
+        }
+    }
+
+    init(_ c: KukkaSendKind) {
+        switch c {
+        case KUKKA_SEND_KIND_TEXT: self = .text
+        case KUKKA_SEND_KIND_HEX: self = .hex
+        default: self = .escape
+        }
+    }
+}
+
+/// One send-to-terminal binding (global or per-profile), copied out of `KukkaSendBindingInfo`.
+struct SendBindingInfo: Identifiable, Equatable {
+    var shortcut: String
+    var kind: SendKind
+    var value: String
+    var hexPreview: String
+    var primaryOnly: Bool
+    var isDefault: Bool
+    var overridden: Bool
+    var unbound: Bool
+
+    var id: String { shortcut }
+}
+
 extension Core {
     static func entryFields(_ kind: EntryKind) -> [EntryField] {
         var result: [EntryField] = []
@@ -351,6 +406,93 @@ extension Core {
 
     func removeSequence(_ action: String, _ sequence: String) -> String? {
         write { kukka_app_remove_sequence(handle, action, sequence, $0) }
+    }
+
+    // MARK: Send-to-terminal keybindings and resets
+
+    func sendBindings() -> [SendBindingInfo] {
+        collectSendBindings { kukka_app_send_bindings(handle, $0, $1) }
+    }
+
+    func profileSendBindings(_ profile: String) -> [SendBindingInfo] {
+        collectSendBindings { kukka_app_profile_send_bindings(handle, profile, $0, $1) }
+    }
+
+    private func collectSendBindings(_ call: (KukkaSendBindingInfoCallback, UnsafeMutableRawPointer) -> Void) -> [SendBindingInfo] {
+        var result: [SendBindingInfo] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            call({ userdata, info in
+                guard let userdata, let i = info?.pointee else { return }
+                userdata.assumingMemoryBound(to: [SendBindingInfo].self).pointee.append(
+                    SendBindingInfo(
+                        shortcut: String(cString: i.shortcut),
+                        kind: SendKind(i.kind),
+                        value: String(cString: i.value),
+                        hexPreview: String(cString: i.hex_preview),
+                        primaryOnly: i.primary_only,
+                        isDefault: i.is_default,
+                        overridden: i.overridden,
+                        unbound: i.unbound))
+            }, sink)
+        }
+        return result
+    }
+
+    func sendBindingPreview(kind: SendKind, value: String) -> (hex: String?, error: String?) {
+        var err: UnsafeMutablePointer<CChar>?
+        if let raw = kukka_send_binding_preview(kind.cValue, value, &err) {
+            defer { kukka_string_free(raw) }
+            return (String(cString: raw), nil)
+        }
+        defer { kukka_string_free(err) }
+        return (nil, err.map { String(cString: $0) } ?? "invalid value")
+    }
+
+    func chordSendSummary(_ chord: String) -> String? {
+        Core.owned(kukka_app_chord_send_summary(handle, chord))
+    }
+
+    func setSendBinding(_ shortcut: String, kind: SendKind, value: String, primaryOnly: Bool) -> String? {
+        write { kukka_app_set_send_binding(handle, shortcut, kind.cValue, value, primaryOnly, $0) }
+    }
+
+    func removeSendBinding(_ shortcut: String) -> String? {
+        write { kukka_app_remove_send_binding(handle, shortcut, $0) }
+    }
+
+    func revertSendBinding(_ shortcut: String) -> String? {
+        write { kukka_app_revert_send_binding(handle, shortcut, $0) }
+    }
+
+    func resetSendBindings() -> String? {
+        write { kukka_app_reset_send_bindings(handle, $0) }
+    }
+
+    func setProfileSendBinding(
+        _ profile: String,
+        chord: String,
+        kind: SendKind,
+        value: String,
+        primaryOnly: Bool,
+        unbind: Bool
+    ) -> String? {
+        write { kukka_app_set_profile_send_binding(handle, profile, chord, kind.cValue, value, primaryOnly, unbind, $0) }
+    }
+
+    func removeProfileSendBinding(_ profile: String, chord: String) -> String? {
+        write { kukka_app_remove_profile_send_binding(handle, profile, chord, $0) }
+    }
+
+    func resetProfileSendBindings(_ profile: String) -> String? {
+        write { kukka_app_reset_profile_send_bindings(handle, profile, $0) }
+    }
+
+    var hasCustomShortcuts: Bool { kukka_app_has_custom_shortcuts(handle) }
+    var hasProfileKeybindings: Bool { kukka_app_has_profile_keybindings(handle) }
+    var profilesWithKeybindingsCount: Int { Int(kukka_app_profiles_with_keybindings_count(handle)) }
+
+    func resetKeybindings(includeProfiles: Bool) -> String? {
+        write { kukka_app_reset_keybindings(handle, includeProfiles, $0) }
     }
 
     // MARK: Automatic switching rules of a profile

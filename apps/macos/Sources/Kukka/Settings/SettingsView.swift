@@ -8,6 +8,8 @@ import SwiftUI
 struct SettingsSectionView: View {
     let model: SettingsModel
     let sectionID: String
+    @State private var confirmResetAll = false
+    @State private var resetError: String?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -47,6 +49,17 @@ struct SettingsSectionView: View {
                     }
                     Button("Open Config File") { model.openConfigFile() }
                 }
+                if sectionID == "terminal" {
+                    HStack {
+                        if let resetError {
+                            Text(resetError).font(.caption).foregroundStyle(.red)
+                        }
+                        Spacer()
+                        Button("Reset All Settings to Defaults\u{2026}", role: .destructive) {
+                            confirmResetAll = true
+                        }
+                    }
+                }
             } footer: {
                 Text("Every option is in the config file; changes there apply as soon as it is saved.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -54,6 +67,12 @@ struct SettingsSectionView: View {
         }
         .formStyle(.grouped)
         .frame(minWidth: 520, idealWidth: 560, minHeight: 360)
+        .alert("Reset All Settings to Defaults?", isPresented: $confirmResetAll) {
+            Button("Reset All", role: .destructive) { resetError = model.resetAllSettings() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("All settings, profiles, triggers, link rules, and keybindings in config.toml will be replaced with defaults. Custom colour scheme files in themes/ are kept. This cannot be undone.")
+        }
     }
 }
 

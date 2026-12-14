@@ -34,7 +34,8 @@ pub mod window_placement;
 pub mod workspace;
 
 pub use action::{
-    Action, Direction, KeyBindings, KeyChord, KeySequence, Platform, SequenceKey, Shortcut,
+    Action, Binding, Direction, KeyBindings, KeyChord, KeySequence, ParseBindingError, Platform,
+    ProfileSendBindings, SendBinding, SendKind, SendScope, SequenceKey, Shortcut,
 };
 pub use config::{
     AgentsScope, AgentsSort, Appearance, Config, ConfigDiagnostic, ConfigError, ConfigFile,
@@ -65,8 +66,8 @@ pub use session::{
     SELECTION_AUTOSCROLL_INTERVAL, SelectionRange, Session, SessionConfig, Wakeup,
 };
 pub use shortcuts::{
-    ShortcutInfo, ShortcutOverlayGroup, ShortcutOverlayItem, filter_shortcuts_overlay,
-    layout_overlay_columns, overlay_column_count,
+    SendBindingInfo, ShortcutInfo, ShortcutOverlayGroup, ShortcutOverlayItem,
+    filter_shortcuts_overlay, layout_overlay_columns, overlay_column_count,
 };
 pub use status::{PaneStatus, ProgramRecord};
 pub use theme::{Theme, ThemePreview};

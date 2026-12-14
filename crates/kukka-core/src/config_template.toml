@@ -181,6 +181,9 @@
 # badge = "WORK"
 # timestamps = true
 # when = [{ host = "*.corp.example.com" }, { cwd = "~/work/**" }]  # switch automatically
+# [profiles.work.keybindings]
+# "ctrl+left" = "unbind"        # disable a global/default send binding in this profile
+# "alt+backspace" = "send_hex:1b 7f"
 
 # Triggers: a regex matched against each output line, and what to do.
 # [[triggers]]
@@ -203,6 +206,10 @@
 # "prefix+t" = "new_tab"      # a key sequence: the prefix of [keys], then t
 # "prefix+x" = "unbind"       # remove a default key sequence
 # "ctrl+g t" = "new_tab"      # a key sequence of two chords
+# Send bytes to the terminal (defaults: "ctrl+left" = "primary:send_escape:b", "ctrl+right" = "primary:send_escape:f"):
+# "ctrl+left" = "send_escape:b"       # send ESC + literal text in every screen (including remote tmux)
+# "alt+backspace" = "send_hex:1b 7f"  # send space-separated hex bytes
+# "ctrl+shift+g" = 'send_text:git status\r'  # decode \n \r \t \e \0 \xHH \\
 # Actions: new_window new_tab new_tab_at_start close_pane close_tab close_window undo_close split:right split:down
 #   split:left split:up focus_pane:left|right|up|down focus_next_pane focus_previous_pane
 #   focus_last_pane next_agent previous_agent

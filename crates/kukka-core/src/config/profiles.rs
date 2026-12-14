@@ -15,12 +15,13 @@
 use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use super::diagnostic::dotted_key;
-use super::file::edit;
+use super::file::{edit, remove_entry, toml_keybinding_value};
 use super::schema::{SectionInfo, Setting, float};
 use super::{
     ColorLayer, Config, ConfigError, ConfigFile, ConfigOption, ConfigValue, OptionKind, Profile,
     ProfileRule,
 };
+use crate::action::KeyChord;
 
 /// What a profile is and how kukka uses one, for the top of a profiles page.
 pub const PROFILES_DESCRIPTION: &str = "A profile is a set of settings, such as a command, a folder, color schemes or a badge, that replaces the general settings in the terminals that use it. Open a window or a tab with it from the menu (New Window with Profile, New Tab with Profile) or the command palette, select it as the default profile or for the hotkey window, or let its rules switch a terminal to it automatically.";
@@ -212,6 +213,7 @@ fn values(profile: &Profile) -> Vec<(String, ConfigValue)> {
         background_image,
         timestamps,
         when: _,
+        keybindings: _,
     } = profile;
     let mut values: Vec<(String, ConfigValue)> = [
         ("command", command.to_value()),
@@ -578,6 +580,134 @@ impl ConfigFile {
                 key: key.clone(),
                 message,
             })
+        })
+    }
+
+    /// Clear all field overrides, `when` rules, and `keybindings` of profile `name`, keeping
+    /// the profile table intact so it inherits every general setting.
+    pub fn reset_profile(&self, name: &str) -> Result<Config, ConfigError> {
+        self.edit_document(|doc| {
+            let Some(profiles) = doc.get_mut("profiles").and_then(Item::as_table_like_mut) else {
+                return Err(no_profile(name));
+            };
+            let Some(item) = profiles.get_mut(name) else {
+                return Err(no_profile(name));
+            };
+            match item {
+                Item::Table(table) => {
+                    let mut empty = Table::new();
+                    empty.set_position(table.position());
+                    *empty.decor_mut() = table.decor().clone();
+                    *table = empty;
+                }
+                Item::Value(Value::InlineTable(inline)) => {
+                    inline.clear();
+                }
+                _ => return Err(no_profile(name)),
+            }
+            Ok(())
+        })
+    }
+
+    /// Set (`Some(value)`) or remove (`None`) a keybinding for `chord` in
+    /// `[profiles.<profile>.keybindings]`, matching any existing spelling of `chord`.
+    pub fn set_profile_keybinding(
+        &self,
+        profile: &str,
+        chord: KeyChord,
+        value: Option<&str>,
+    ) -> Result<Config, ConfigError> {
+        let key = option_key(profile, "keybindings");
+        self.edit_document(|doc| {
+            if profile_item(doc, profile).is_none() {
+                return Err(no_profile(profile));
+            }
+            let existing: Vec<String> = doc
+                .get("profiles")
+                .and_then(Item::as_table_like)
+                .and_then(|p| p.get(profile))
+                .and_then(Item::as_table_like)
+                .and_then(|p| p.get("keybindings"))
+                .and_then(Item::as_table_like)
+                .map(|kb| {
+                    kb.iter()
+                        .filter(|(k, _)| k.parse::<KeyChord>().ok() == Some(chord))
+                        .map(|(k, _)| k.to_owned())
+                        .collect()
+                })
+                .unwrap_or_default();
+            for old_key in existing {
+                edit(doc, &["profiles", profile, "keybindings", &old_key], None).map_err(
+                    |message| ConfigError::Invalid {
+                        key: key.clone(),
+                        message,
+                    },
+                )?;
+            }
+            if let Some(val) = value {
+                let chord_key = chord.to_string();
+                edit(
+                    doc,
+                    &["profiles", profile, "keybindings", &chord_key],
+                    Some(toml_keybinding_value(val)),
+                )
+                .map_err(|message| ConfigError::Invalid {
+                    key: key.clone(),
+                    message,
+                })?;
+            } else {
+                let empty = doc
+                    .get("profiles")
+                    .and_then(Item::as_table_like)
+                    .and_then(|p| p.get(profile))
+                    .and_then(Item::as_table_like)
+                    .and_then(|p| p.get("keybindings"))
+                    .and_then(Item::as_table_like)
+                    .is_some_and(TableLike::is_empty);
+                if empty {
+                    let _ = remove_entry(
+                        doc,
+                        &[
+                            "profiles".to_owned(),
+                            profile.to_owned(),
+                            "keybindings".to_owned(),
+                        ],
+                    );
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Clear `[profiles.<profile>.keybindings]` for `profile`.
+    pub fn reset_profile_keybindings(&self, profile: &str) -> Result<Config, ConfigError> {
+        let key = option_key(profile, "keybindings");
+        self.edit_document(|doc| {
+            if profile_item(doc, profile).is_none() {
+                return Err(no_profile(profile));
+            }
+            let has_kb = doc
+                .get("profiles")
+                .and_then(Item::as_table_like)
+                .and_then(|p| p.get(profile))
+                .and_then(Item::as_table_like)
+                .and_then(|p| p.get("keybindings"))
+                .is_some();
+            if has_kb {
+                remove_entry(
+                    doc,
+                    &[
+                        "profiles".to_owned(),
+                        profile.to_owned(),
+                        "keybindings".to_owned(),
+                    ],
+                )
+                .map_err(|message| ConfigError::Invalid {
+                    key: key.clone(),
+                    message,
+                })?;
+            }
+            Ok(())
         })
     }
 }
@@ -1333,5 +1463,78 @@ mod tests {
             one.delete_text()
         );
         assert!(!PROFILES_DESCRIPTION.is_empty());
+    }
+
+    #[test]
+    fn profile_keybindings_and_resets_preserve_toml_formatting() {
+        let initial = r#"
+[keys]
+prefix = "ctrl+b"
+
+[keybindings]
+"f5" = "copy"
+
+[profiles.work]
+badge = "WORK"
+when = [{ host = "work.example" }]
+
+[profiles.work.keybindings]
+"ctrl+left" = "unbind"
+"#;
+        let (dir, file) = temp_file("send-resets", Some(initial));
+        // Create a custom theme in themes/ to verify reset_to_defaults keeps it.
+        std::fs::create_dir_all(file.themes_dir()).unwrap();
+        let theme_file = file.themes_dir().join("custom.toml");
+        std::fs::write(&theme_file, "foreground = \"#ffffff\"\n").unwrap();
+
+        // Single-quoted literal string when value contains backslash.
+        let config = file
+            .set_profile_keybinding(
+                "work",
+                "alt+g".parse().unwrap(),
+                Some(r"send_text:git status\r"),
+            )
+            .unwrap();
+        let raw = text_of(&file);
+        assert!(
+            raw.contains(r"'send_text:git status\r'"),
+            "expected single-quoted TOML literal string: {raw}"
+        );
+        assert_eq!(config.profile_send_bindings_info("work").len(), 2);
+
+        // Duplicate and rename preserve [profiles.<name>.keybindings].
+        let config = file.duplicate_profile("work", "copy").unwrap();
+        assert_eq!(config.profile_send_bindings_info("copy").len(), 2);
+        let config = file.rename_profile("copy", "renamed").unwrap();
+        assert_eq!(config.profile_send_bindings_info("renamed").len(), 2);
+
+        // reset_keybindings(false) clears [keybindings] and [keys] prefix, keeping profiles.
+        let config = file.reset_keybindings(false).unwrap();
+        assert!(config.keybindings.is_empty());
+        assert_eq!(config.keys.prefix, crate::config::DEFAULT_PREFIX);
+        assert!(config.has_profile_keybindings());
+        assert_eq!(config.profiles_with_keybindings_count(), 2);
+
+        // reset_keybindings(true) also clears all profile keybindings.
+        let config = file.reset_keybindings(true).unwrap();
+        assert!(!config.has_profile_keybindings());
+        assert!(config.profiles.contains_key("work"));
+        assert_eq!(config.profiles["work"].badge.as_deref(), Some("WORK"));
+
+        // reset_profile clears fields, when rules, and keybindings while keeping the profile.
+        file.set_profile_keybinding("work", "ctrl+left".parse().unwrap(), Some("unbind"))
+            .unwrap();
+        let config = file.reset_profile("work").unwrap();
+        let work = &config.profiles["work"];
+        assert_eq!(work.badge, None);
+        assert!(work.when.is_empty());
+        assert!(work.keybindings.is_empty());
+
+        // reset_to_defaults replaces config.toml with TEMPLATE and keeps themes/.
+        let config = file.reset_to_defaults().unwrap();
+        assert_eq!(text_of(&file), crate::config::TEMPLATE);
+        assert!(config.profiles.is_empty());
+        assert!(theme_file.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

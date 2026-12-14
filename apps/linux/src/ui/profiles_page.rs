@@ -26,6 +26,7 @@ use super::preferences::{
     ColorOverrides, Prefs, SchemeList, SchemePicker, current_value, option_row,
 };
 use super::profile_rules::RulesEditor;
+use super::send_bindings::SendBindingsSection;
 
 /// The tooltip and the accessible name of the reset button of a field.
 const RESET: &str = "Reset to the General Setting";
@@ -245,6 +246,7 @@ struct Detail {
     envs: Vec<Rc<EnvEditor>>,
     colors: ColorOverrides,
     rules: Rc<RulesEditor>,
+    send_bindings: Rc<SendBindingsSection>,
     /// The value that each plain row wrote last, by key: a refresh that shows this value
     /// needs no new row.
     written: Rc<RefCell<HashMap<String, ConfigValue>>>,
@@ -320,6 +322,9 @@ impl Detail {
         preferences.add(&colors.group);
         let rules = RulesEditor::new(name, &rules, prefs.clone());
         preferences.add(&rules.group);
+        let send_bindings = SendBindingsSection::for_profile(name, prefs.clone());
+        send_bindings.update();
+        preferences.add(&send_bindings.group);
 
         let header = adw::HeaderBar::builder()
             .title_widget(&adw::WindowTitle::new(name, "Profile"))
@@ -341,6 +346,7 @@ impl Detail {
             envs,
             colors,
             rules,
+            send_bindings,
             written,
         });
         detail.show_state(&options);
@@ -379,6 +385,7 @@ impl Detail {
             env.update();
         }
         self.rules.update(&rules);
+        self.send_bindings.update();
         Shown::Current
     }
 
@@ -516,12 +523,18 @@ fn set_colors(name: &str) -> Vec<String> {
 /// What a button of a profile's page does with the profile of that name.
 type ProfileAction = fn(&Rc<Prefs>, &str);
 
-/// "Rename…", "Duplicate…" and "Delete"; the description tells what uses the profile.
+/// "Rename…", "Duplicate…", "Reset to General Settings…" and "Delete"; the description tells
+/// what uses the profile.
 fn actions_group(name: &str, prefs: &Weak<Prefs>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::new();
-    let actions: [(&str, &str, ProfileAction); 3] = [
+    let actions: [(&str, &str, ProfileAction); 4] = [
         ("Rename…", "document-edit-symbolic", ask_rename),
         ("Duplicate…", "edit-copy-symbolic", ask_duplicate),
+        (
+            "Reset to General Settings…",
+            "edit-undo-symbolic",
+            confirm_reset_profile,
+        ),
         ("Delete", "user-trash-symbolic", confirm_delete),
     ];
     for (title, icon, action) in actions {
@@ -644,6 +657,27 @@ fn ask_duplicate(prefs: &Rc<Prefs>, name: &str) {
     );
     dialog.present(Some(&prefs.window));
     entry.grab_focus();
+}
+
+/// Asks before resetting all overrides of profile `name` back to the general settings.
+fn confirm_reset_profile(prefs: &Rc<Prefs>, name: &str) {
+    let dialog = adw::AlertDialog::builder()
+        .heading(format!("Reset “{name}” to General Settings?"))
+        .body("All field overrides, automatic switching rules, and per-profile keybindings will be cleared. The profile name stays intact and inherits the general settings.")
+        .default_response("cancel")
+        .close_response("cancel")
+        .build();
+    dialog.add_responses(&[("cancel", "Cancel"), ("reset", "Reset Profile")]);
+    dialog.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
+    let (weak, name) = (Rc::downgrade(prefs), name.to_owned());
+    dialog.connect_response(None, move |_, response| {
+        if let Some(prefs) = weak.upgrade().filter(|_| response == "reset")
+            && prefs.edit_config(|ws| ws.reset_profile(&name))
+        {
+            prefs.toast("Profile reset to general settings");
+        }
+    });
+    dialog.present(Some(&prefs.window));
 }
 
 /// Asks before profile `name` is deleted, and tells what else the delete changes.

@@ -61,7 +61,9 @@ pub use schemes::{
 pub use search::OptionMatch;
 pub use triggers::{Trigger, TriggerAction, TriggerActionName, TriggerConfig};
 
-use crate::action::{Action, KeyBindings, KeyChord, KeySequence, Platform};
+use crate::action::{
+    Action, Binding, KeyBindings, KeyChord, KeySequence, Platform, ProfileSendBindings, Shortcut,
+};
 use crate::session::SessionConfig;
 use crate::theme::Theme;
 use schema::{SectionInfo, Setting, choice, float, int, section};
@@ -737,6 +739,9 @@ pub struct Profile {
     pub timestamps: Option<bool>,
     /// Switch panes to this profile automatically while one of these rules matches.
     pub when: Vec<ProfileRule>,
+    /// Per-profile send-to-terminal keybindings and `unbind` entries (single chords only).
+    #[serde(default)]
+    pub keybindings: BTreeMap<String, String>,
 }
 
 impl Profile {
@@ -758,6 +763,8 @@ struct Source {
     schemes: BTreeMap<String, Result<ColorScheme, String>>,
     /// The keys of `[keybindings]` in file order: `Config::keybindings` is sorted.
     keybinding_order: Vec<String>,
+    /// The keys of each `[profiles.<name>.keybindings]` in file order.
+    profile_keybinding_order: BTreeMap<String, Vec<String>>,
     /// Profile rules, compiled on first use.
     rules: OnceLock<Arc<auto::CompiledRules>>,
     /// Link rules, compiled on first use.
@@ -784,6 +791,30 @@ fn keybinding_order(text: &str) -> Vec<String> {
         .and_then(toml_edit::Item::as_table_like)
         .map(|table| table.iter().map(|(key, _)| key.to_owned()).collect())
         .unwrap_or_default()
+}
+
+/// The keys of each `[profiles.<name>.keybindings]` table of `text`, in file order.
+fn profile_keybinding_order(text: &str) -> BTreeMap<String, Vec<String>> {
+    let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return BTreeMap::new();
+    };
+    let Some(profiles) = doc.get("profiles").and_then(toml_edit::Item::as_table_like) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for (name, item) in profiles.iter() {
+        if let Some(kb) = item
+            .as_table_like()
+            .and_then(|t| t.get("keybindings"))
+            .and_then(toml_edit::Item::as_table_like)
+        {
+            out.insert(
+                name.to_owned(),
+                kb.iter().map(|(key, _)| key.to_owned()).collect(),
+            );
+        }
+    }
+    out
 }
 
 impl Source {
@@ -940,6 +971,7 @@ impl Config {
             text: Some(text.into()),
             schemes,
             keybinding_order: keybinding_order(text),
+            profile_keybinding_order: profile_keybinding_order(text),
             rules: OnceLock::new(),
             links: OnceLock::new(),
             open: OnceLock::new(),
@@ -1444,8 +1476,11 @@ impl Config {
         }
         bindings.set_prefix(prefix.filter(|_| conflict.is_none()));
         let direct = self.direct_entries();
-        let sequences: Vec<(KeySequence, Action)> = bindings.sequences().collect();
-        for (sequence, action) in sequences {
+        let sequences: Vec<(KeySequence, Binding)> = bindings
+            .all_sequences()
+            .map(|(seq, b)| (seq, b.clone()))
+            .collect();
+        for (sequence, binding) in sequences {
             let Some((first, _)) = sequence.chords(bindings.prefix()) else {
                 continue;
             };
@@ -1458,7 +1493,7 @@ impl Config {
                 problems.push(self.diagnostic(
                     &["keybindings", key],
                     format!(
-                        "`{first}` is the shortcut of `{owner}`, so the key sequence `{sequence}` of `{action}` is off: a key that starts a key sequence cannot be a shortcut alone"
+                        "`{first}` is the shortcut of `{owner}`, so the key sequence `{sequence}` of `{binding}` is off: a key that starts a key sequence cannot be a shortcut alone"
                     ),
                 ));
             }
@@ -1467,29 +1502,114 @@ impl Config {
         (bindings, problems)
     }
 
-    /// The chords that the entries of `[keybindings]` bind to an action, with the key of
-    /// the entry and the action, after the entries that unbind them.
-    fn direct_entries(&self) -> Vec<(KeyChord, &str, Action)> {
-        let mut direct: Vec<(KeyChord, &str, Action)> = Vec::new();
+    /// Per-profile send-to-terminal keybindings (`[profiles.<name>.keybindings]`) and any
+    /// invalid entries reported as diagnostics. Per-profile tables accept only single chords
+    /// and only `send_escape:`, `send_text:`, `send_hex:` (with optional `primary:`) or
+    /// `unbind`.
+    pub fn profile_send_bindings(
+        &self,
+    ) -> (BTreeMap<String, ProfileSendBindings>, Vec<ConfigDiagnostic>) {
+        let mut tables = BTreeMap::new();
+        let mut problems = Vec::new();
+        for name in self.profiles.keys() {
+            let mut parsed = ProfileSendBindings::default();
+            for (key, value) in self.profile_keybinding_entries(name) {
+                let chord = match key.parse::<Shortcut>() {
+                    Ok(Shortcut::Chord(chord)) => chord,
+                    Ok(Shortcut::Sequence(_)) => {
+                        problems.push(self.diagnostic(
+                            &["profiles", name, "keybindings", key],
+                            format!(
+                                "`{key}`: per-profile keybindings support single shortcuts only, not key sequences"
+                            ),
+                        ));
+                        continue;
+                    }
+                    Err(err) => {
+                        problems.push(
+                            self.diagnostic(
+                                &["profiles", name, "keybindings", key],
+                                err.to_string(),
+                            ),
+                        );
+                        continue;
+                    }
+                };
+                match value.parse::<Binding>() {
+                    Ok(Binding::Send(send)) => parsed.bind(chord, Some(send)),
+                    Ok(Binding::Action(Action::Unbind)) => parsed.bind(chord, None),
+                    Ok(Binding::Action(_)) => {
+                        problems.push(self.diagnostic(
+                            &["profiles", name, "keybindings", key],
+                            format!(
+                                "`{value}`: per-profile keybindings support only `send_escape:`, `send_text:`, `send_hex:` and `unbind`"
+                            ),
+                        ));
+                    }
+                    Err(err) => {
+                        problems.push(
+                            self.diagnostic(
+                                &["profiles", name, "keybindings", key],
+                                err.to_string(),
+                            ),
+                        );
+                    }
+                }
+            }
+            if !parsed.is_empty() {
+                tables.insert(name.clone(), parsed);
+            }
+        }
+        (tables, problems)
+    }
+
+    /// `[profiles.<name>.keybindings]` in file order; entries not in source order follow in
+    /// key order.
+    pub(crate) fn profile_keybinding_entries(&self, name: &str) -> Vec<(&str, &str)> {
+        let Some(profile) = self.profiles.get(name) else {
+            return Vec::new();
+        };
+        let mut entries: Vec<(&str, &str)> = self
+            .source
+            .profile_keybinding_order
+            .get(name)
+            .into_iter()
+            .flatten()
+            .filter_map(|key| profile.keybindings.get_key_value(key))
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .collect();
+        for (key, value) in &profile.keybindings {
+            if !entries.iter().any(|(k, _)| k == key) {
+                entries.push((key, value));
+            }
+        }
+        entries
+    }
+
+    /// The chords that the entries of `[keybindings]` bind to an action or send binding, with
+    /// the key of the entry and the binding, after the entries that unbind them.
+    fn direct_entries(&self) -> Vec<(KeyChord, &str, Binding)> {
+        let mut direct: Vec<(KeyChord, &str, Binding)> = Vec::new();
         for (key, value) in self.keybinding_entries() {
-            let (Ok(chord), Ok(action)) = (key.parse::<KeyChord>(), value.parse::<Action>()) else {
+            let (Ok(chord), Ok(binding)) = (key.parse::<KeyChord>(), value.parse::<Binding>())
+            else {
                 continue;
             };
             direct.retain(|(c, ..)| *c != chord);
-            if action != Action::Unbind {
-                direct.push((chord, key, action));
+            if !binding.is_unbind() {
+                direct.push((chord, key, binding));
             }
         }
         direct
     }
 
-    /// The key of the `[keybindings]` entry that binds `sequence` to an action, if any.
+    /// The key of the `[keybindings]` entry that binds `sequence` to a binding, if any.
     fn sequence_entry(&self, sequence: KeySequence) -> Option<&str> {
         self.keybinding_entries()
             .into_iter()
             .filter(|(key, value)| {
                 key.parse::<KeySequence>().ok() == Some(sequence)
-                    && value.parse::<Action>().is_ok_and(|a| a != Action::Unbind)
+                    && value.parse::<Binding>().is_ok_and(|b| !b.is_unbind())
             })
             .map(|(key, _)| key)
             .next_back()
@@ -1500,14 +1620,14 @@ impl Config {
     /// ([`ProblemFix`] "Turn the Prefix Off"), which ends the problem.
     pub(crate) fn prefix_conflict(&self) -> Option<ConfigDiagnostic> {
         let prefix = self.keys.prefix.trim().parse::<KeyChord>().ok()?;
-        let (chord, key, action) = self
+        let (chord, key, binding) = self
             .direct_entries()
             .into_iter()
             .find(|(chord, ..)| *chord == prefix)?;
         Some(self.diagnostic(
             &["keybindings", key],
             format!(
-                "`{chord}` is the prefix key and the shortcut of `{action}`: the shortcut applies, and the prefix and its key sequences are off"
+                "`{chord}` is the prefix key and the shortcut of `{binding}`: the shortcut applies, and the prefix and its key sequences are off"
             ),
         ))
     }
@@ -1527,9 +1647,9 @@ impl Config {
             if key.parse::<KeyChord>().ok() != Some(prefix) {
                 continue;
             }
-            match value.parse::<Action>() {
-                Ok(Action::Unbind) if !bound => unbind = Some(key),
-                Ok(action) => bound = action != Action::Unbind,
+            match value.parse::<Binding>() {
+                Ok(b) if b.is_unbind() && !bound => unbind = Some(key),
+                Ok(b) => bound = !b.is_unbind(),
                 Err(_) => {}
             }
         }
@@ -1566,6 +1686,7 @@ impl Config {
     pub fn diagnostics(&self, platform: Platform) -> Vec<ConfigDiagnostic> {
         let mut out = self.source.problems.clone();
         out.extend(self.keybindings(platform).1);
+        out.extend(self.profile_send_bindings().1);
         out.extend(self.rule_diagnostics());
         out.extend(self.link_diagnostics());
         out.extend(self.link_open_diagnostics());

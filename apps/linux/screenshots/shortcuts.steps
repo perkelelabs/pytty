@@ -105,4 +105,14 @@ exec xdotool key BackSpace && sleep 0.5
 exec c=~/.config/kukka/config.toml; grep -q '^prefix = ""' $c && echo "shortcuts-check prefix-off: ok" || { echo "shortcuts-check prefix-off: FAIL"; cat $c; }
 prefs-focus Prefix key
 shot prefix-off
+# Send to Terminal section shows the built-in Ctrl+Left/Ctrl+Right word movement defaults,
+# and Reset Keybindings to Defaults clears [keybindings] and restores the prefix key.
+prefs-focus Send Escape Sequence "b"
+shot send-to-terminal
+prefs-row Reset Keybindings to Defaults…
+exec sleep 0.3
+shot reset-keybindings-dialog
+dialog-response reset
+exec sleep 0.5
+exec c=~/.config/kukka/config.toml; ! grep -q 'prefix = ""' $c && ! grep -q 'ctrl+alt+k' $c && echo "shortcuts-check reset-keybindings: ok" || { echo "shortcuts-check reset-keybindings: FAIL"; cat $c; }
 exec echo "final config:"; cat ~/.config/kukka/config.toml

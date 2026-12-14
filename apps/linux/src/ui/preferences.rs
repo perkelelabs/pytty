@@ -1636,6 +1636,34 @@ fn config_file_group() -> adw::PreferencesGroup {
     row.add_suffix(&copy);
     row.add_suffix(&open);
     group.add(&row);
+    let reset_all = adw::ButtonRow::builder()
+        .title("Reset All Settings to Defaults…")
+        .start_icon_name("edit-undo-symbolic")
+        .css_classes(["destructive-action"])
+        .build();
+    reset_all.connect_activated(|_| {
+        let Some(prefs) = current() else {
+            return;
+        };
+        let dialog = adw::AlertDialog::builder()
+            .heading("Reset All Settings to Defaults?")
+            .body("All settings, profiles, triggers, link rules, and keybindings in config.toml will be replaced with defaults. Custom colour scheme files in themes/ are kept. This cannot be undone.")
+            .default_response("cancel")
+            .close_response("cancel")
+            .build();
+        dialog.add_responses(&[("cancel", "Cancel"), ("reset", "Reset All")]);
+        dialog.set_response_appearance("reset", adw::ResponseAppearance::Destructive);
+        let weak = Rc::downgrade(&prefs);
+        dialog.connect_response(None, move |_, response| {
+            if let Some(prefs) = weak.upgrade().filter(|_| response == "reset")
+                && prefs.edit_config(|ws| ws.reset_all_settings())
+            {
+                prefs.toast("Settings reset to defaults");
+            }
+        });
+        dialog.present(Some(&prefs.window));
+    });
+    group.add(&reset_all);
     group
 }
 

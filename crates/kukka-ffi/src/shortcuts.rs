@@ -6,7 +6,10 @@
 
 use std::ffi::{CString, c_char, c_void};
 
-use kukka_core::{Action, ChordUse, KeyChord, KeySequence, ShortcutInfo};
+use kukka_core::{
+    Action, ChordUse, KeyChord, KeySequence, SendBinding, SendBindingInfo, SendKind, SendScope,
+    Shortcut, ShortcutInfo,
+};
 
 use crate::app::{KukkaApp, app};
 use crate::{c_string, fail, owned_string, read_str};
@@ -47,7 +50,61 @@ pub enum KukkaChordUse {
     Prefix,
     /// It starts a key sequence: a shortcut on it turns the sequence off.
     SequenceStart,
+    /// It is a send-to-terminal binding.
+    Send,
 }
+
+/// What a send-to-terminal keybinding sends (`KukkaSendBindingInfo::kind`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaSendKind {
+    Escape,
+    Text,
+    Hex,
+}
+
+impl From<SendKind> for KukkaSendKind {
+    fn from(kind: SendKind) -> Self {
+        match kind {
+            SendKind::Escape => Self::Escape,
+            SendKind::Text => Self::Text,
+            SendKind::Hex => Self::Hex,
+        }
+    }
+}
+
+impl From<KukkaSendKind> for SendKind {
+    fn from(kind: KukkaSendKind) -> Self {
+        match kind {
+            KukkaSendKind::Escape => Self::Escape,
+            KukkaSendKind::Text => Self::Text,
+            KukkaSendKind::Hex => Self::Hex,
+        }
+    }
+}
+
+/// One send-to-terminal binding (global or per-profile). Strings valid during the callback.
+#[repr(C)]
+pub struct KukkaSendBindingInfo {
+    /// The shortcut in config spelling (`ctrl+left`, `ctrl+g s`).
+    pub shortcut: *const c_char,
+    pub kind: KukkaSendKind,
+    /// The payload after `:`, empty when `unbound` for a profile unbind entry.
+    pub value: *const c_char,
+    /// Uppercase space-separated hex preview of the decoded bytes, e.g. `1B 62`.
+    pub hex_preview: *const c_char,
+    /// Active only on the primary screen while kitty keyboard flags are off.
+    pub primary_only: bool,
+    /// True for built-in defaults (`ctrl+left`, `ctrl+right`).
+    pub is_default: bool,
+    /// True when the config overrides or defines this entry.
+    pub overridden: bool,
+    /// True when explicitly unbound (`"unbind"`).
+    pub unbound: bool,
+}
+
+pub type KukkaSendBindingInfoCallback =
+    Option<unsafe extern "C" fn(userdata: *mut c_void, info: *const KukkaSendBindingInfo)>;
 
 pub type KukkaShortcutInfoCallback =
     Option<unsafe extern "C" fn(userdata: *mut c_void, info: *const KukkaShortcutInfo)>;
@@ -269,6 +326,7 @@ pub unsafe extern "C" fn kukka_app_chord_use(
         Some(ChordUse::Action(_)) => KukkaChordUse::Action,
         Some(ChordUse::Prefix) => KukkaChordUse::Prefix,
         Some(ChordUse::SequenceStart) => KukkaChordUse::SequenceStart,
+        Some(ChordUse::Send(_)) => KukkaChordUse::Send,
     }
 }
 
@@ -490,6 +548,368 @@ pub unsafe extern "C" fn kukka_app_revert_shortcut(
         Some((action, _)) => unsafe { run(error, || app.ws.revert_shortcut(action)) },
         None => false,
     }
+}
+
+/// Calls `callback` with each `SendBindingInfo`.
+///
+/// # Safety
+/// `callback` is valid and accepts `userdata`.
+unsafe fn emit_send_bindings(
+    infos: Vec<SendBindingInfo>,
+    callback: unsafe extern "C" fn(userdata: *mut c_void, info: *const KukkaSendBindingInfo),
+    userdata: *mut c_void,
+) {
+    for info in infos {
+        let shortcut = c_string(&info.shortcut.to_string());
+        let value = c_string(&info.value);
+        let hex = c_string(&info.hex_preview());
+        let c = KukkaSendBindingInfo {
+            shortcut: shortcut.as_ptr(),
+            kind: info.kind.into(),
+            value: value.as_ptr(),
+            hex_preview: hex.as_ptr(),
+            primary_only: info.primary_only,
+            is_default: info.is_default,
+            overridden: info.overridden,
+            unbound: info.unbound,
+        };
+        // SAFETY: guaranteed by the caller.
+        unsafe { callback(userdata, &c) };
+    }
+}
+
+/// Calls `callback` for each global send-to-terminal binding and each unbound built-in default.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `callback` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_send_bindings(
+    app: *mut KukkaApp,
+    callback: KukkaSendBindingInfoCallback,
+    userdata: *mut c_void,
+) {
+    let app = unsafe { self::app(app) };
+    let Some(callback) = callback else { return };
+    // SAFETY: guaranteed by the caller.
+    unsafe { emit_send_bindings(app.ws.send_bindings(), callback, userdata) };
+}
+
+/// Validates `kind` and `value` and returns the uppercase hex byte preview (`1B 62`) as an
+/// owned string (`kukka_string_free`). Returns NULL and stores the validation message in
+/// `error` when invalid.
+///
+/// # Safety
+/// `value` is a valid string; `error` is NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_send_binding_preview(
+    kind: KukkaSendKind,
+    value: *const c_char,
+    error: *mut *mut c_char,
+) -> *mut c_char {
+    let Some(value) = (unsafe { read_str(value) }) else {
+        unsafe { fail(error, "value must be UTF-8") };
+        return std::ptr::null_mut();
+    };
+    match SendBinding::new(kind.into(), value, SendScope::Always) {
+        Ok(binding) => owned_string(&binding.hex_preview()),
+        Err(err) => {
+            unsafe { fail(error, &err.to_string()) };
+            std::ptr::null_mut()
+        }
+    }
+}
+
+/// Human-readable summary of the send binding on `chord` (e.g. `Send Escape Sequence "b"`),
+/// owned (`kukka_string_free`); NULL if `chord` is not bound to a send binding.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `chord` is a valid string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_chord_send_summary(
+    app: *mut KukkaApp,
+    chord: *const c_char,
+) -> *mut c_char {
+    let app = unsafe { self::app(app) };
+    let Some(chord) = unsafe { read_str(chord) }.and_then(|c| c.parse::<KeyChord>().ok()) else {
+        return std::ptr::null_mut();
+    };
+    match app.ws.chord_use(&chord) {
+        Some(ChordUse::Send(send)) => owned_string(&send.summary()),
+        _ => std::ptr::null_mut(),
+    }
+}
+
+/// Binds global `shortcut` (chord or key sequence) to a send-to-terminal binding and applies
+/// the config.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `shortcut` and `value` are valid strings;
+/// `error` is NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_send_binding(
+    app: *mut KukkaApp,
+    shortcut: *const c_char,
+    kind: KukkaSendKind,
+    value: *const c_char,
+    primary_only: bool,
+    error: *mut *mut c_char,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    let shortcut = match unsafe { read_str(shortcut) }.map(str::parse::<Shortcut>) {
+        Some(Ok(Shortcut::Sequence(seq))) if seq.ends_with_escape() => {
+            return unsafe {
+                fail(
+                    error,
+                    "Escape cancels a key sequence, so it cannot be the second key",
+                )
+            };
+        }
+        Some(Ok(s)) => s,
+        Some(Err(err)) => return unsafe { fail(error, &err.to_string()) },
+        None => return unsafe { fail(error, "no shortcut") },
+    };
+    let Some(value) = (unsafe { read_str(value) }) else {
+        return unsafe { fail(error, "value must be UTF-8") };
+    };
+    let scope = if primary_only {
+        SendScope::PrimaryScreen
+    } else {
+        SendScope::Always
+    };
+    let binding = match SendBinding::new(kind.into(), value, scope) {
+        Ok(b) => b,
+        Err(err) => return unsafe { fail(error, &err.to_string()) },
+    };
+    unsafe { run(error, || app.ws.set_send_binding(shortcut, binding)) }
+}
+
+/// Removes a global send binding on `shortcut` (writes `"unbind"` for built-in defaults).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `shortcut` is a valid string; `error` is NULL
+/// or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_remove_send_binding(
+    app: *mut KukkaApp,
+    shortcut: *const c_char,
+    error: *mut *mut c_char,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    let shortcut = match unsafe { read_str(shortcut) }.map(str::parse::<Shortcut>) {
+        Some(Ok(Shortcut::Sequence(seq))) if seq.ends_with_escape() => {
+            return unsafe {
+                fail(
+                    error,
+                    "Escape cancels a key sequence, so it cannot be the second key",
+                )
+            };
+        }
+        Some(Ok(s)) => s,
+        Some(Err(err)) => return unsafe { fail(error, &err.to_string()) },
+        None => return unsafe { fail(error, "no shortcut") },
+    };
+    unsafe { run(error, || app.ws.remove_send_binding(shortcut)) }
+}
+
+/// Reverts `shortcut` in `[keybindings]` to its default (or removes it if custom).
+///
+/// # Safety
+/// As `kukka_app_remove_send_binding`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_revert_send_binding(
+    app: *mut KukkaApp,
+    shortcut: *const c_char,
+    error: *mut *mut c_char,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    let shortcut = match unsafe { read_str(shortcut) }.map(str::parse::<Shortcut>) {
+        Some(Ok(Shortcut::Sequence(seq))) if seq.ends_with_escape() => {
+            return unsafe {
+                fail(
+                    error,
+                    "Escape cancels a key sequence, so it cannot be the second key",
+                )
+            };
+        }
+        Some(Ok(s)) => s,
+        Some(Err(err)) => return unsafe { fail(error, &err.to_string()) },
+        None => return unsafe { fail(error, "no shortcut") },
+    };
+    unsafe { run(error, || app.ws.revert_send_binding(shortcut)) }
+}
+
+/// Reverts all global send bindings and default send-binding unbinds without touching custom
+/// app shortcuts.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `error` is NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_reset_send_bindings(
+    app: *mut KukkaApp,
+    error: *mut *mut c_char,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    unsafe { run(error, || app.ws.reset_send_bindings()) }
+}
+
+/// Calls `callback` for each send binding or `unbind` override in `[profiles.<profile>.keybindings]`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `profile` is a valid string; `callback` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_profile_send_bindings(
+    app: *mut KukkaApp,
+    profile: *const c_char,
+    callback: KukkaSendBindingInfoCallback,
+    userdata: *mut c_void,
+) {
+    let app = unsafe { self::app(app) };
+    let (Some(callback), Some(profile)) = (callback, unsafe { read_str(profile) }) else {
+        return;
+    };
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        emit_send_bindings(
+            app.ws.profile_send_bindings_info(profile),
+            callback,
+            userdata,
+        )
+    };
+}
+
+/// Sets a send binding (or `"unbind"` when `unbind` is true) on `chord` in
+/// `[profiles.<profile>.keybindings]`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `profile`, `chord`, and (when `!unbind`) `value`
+/// are valid strings; `error` is NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_profile_send_binding(
+    app: *mut KukkaApp,
+    profile: *const c_char,
+    chord: *const c_char,
+    kind: KukkaSendKind,
+    value: *const c_char,
+    primary_only: bool,
+    unbind: bool,
+    error: *mut *mut c_char,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    let Some(profile) = (unsafe { read_str(profile) }) else {
+        return unsafe { fail(error, "profile name must be UTF-8") };
+    };
+    let chord = match unsafe { read_str(chord) }.map(str::parse::<KeyChord>) {
+        Some(Ok(c)) => c,
+        Some(Err(err)) => return unsafe { fail(error, &err.to_string()) },
+        None => return unsafe { fail(error, "no shortcut") },
+    };
+    let binding = if unbind {
+        None
+    } else {
+        let Some(value) = (unsafe { read_str(value) }) else {
+            return unsafe { fail(error, "value must be UTF-8") };
+        };
+        let scope = if primary_only {
+            SendScope::PrimaryScreen
+        } else {
+            SendScope::Always
+        };
+        match SendBinding::new(kind.into(), value, scope) {
+            Ok(b) => Some(b),
+            Err(err) => return unsafe { fail(error, &err.to_string()) },
+        }
+    };
+    unsafe {
+        run(error, || {
+            app.ws.set_profile_send_binding(profile, chord, binding)
+        })
+    }
+}
+
+/// Removes `chord` from `[profiles.<profile>.keybindings]`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `profile` and `chord` are valid strings; `error`
+/// is NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_remove_profile_send_binding(
+    app: *mut KukkaApp,
+    profile: *const c_char,
+    chord: *const c_char,
+    error: *mut *mut c_char,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    let Some(profile) = (unsafe { read_str(profile) }) else {
+        return unsafe { fail(error, "profile name must be UTF-8") };
+    };
+    let chord = match unsafe { read_str(chord) }.map(str::parse::<KeyChord>) {
+        Some(Ok(c)) => c,
+        Some(Err(err)) => return unsafe { fail(error, &err.to_string()) },
+        None => return unsafe { fail(error, "no shortcut") },
+    };
+    unsafe { run(error, || app.ws.remove_profile_send_binding(profile, chord)) }
+}
+
+/// Clears `[profiles.<profile>.keybindings]`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `profile` is a valid string; `error` is NULL or
+/// writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_reset_profile_send_bindings(
+    app: *mut KukkaApp,
+    profile: *const c_char,
+    error: *mut *mut c_char,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    let Some(profile) = (unsafe { read_str(profile) }) else {
+        return unsafe { fail(error, "profile name must be UTF-8") };
+    };
+    unsafe { run(error, || app.ws.reset_profile_send_bindings(profile)) }
+}
+
+/// True when `[keybindings]` has entries or `[keys] prefix` differs from its default.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_has_custom_shortcuts(app: *mut KukkaApp) -> bool {
+    unsafe { self::app(app) }.ws.has_custom_shortcuts()
+}
+
+/// True when any profile defines entries in `[profiles.<name>.keybindings]`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_has_profile_keybindings(app: *mut KukkaApp) -> bool {
+    unsafe { self::app(app) }.ws.has_profile_keybindings()
+}
+
+/// Number of profiles that define entries in `[profiles.<name>.keybindings]`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_profiles_with_keybindings_count(app: *mut KukkaApp) -> usize {
+    unsafe { self::app(app) }
+        .ws
+        .profiles_with_keybindings_count()
+}
+
+/// Clears `[keybindings]` and resets `[keys] prefix` to its default. When `include_profiles`
+/// is true, also clears `[profiles.<name>.keybindings]` on every profile.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `error` is NULL or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_reset_keybindings(
+    app: *mut KukkaApp,
+    include_profiles: bool,
+    error: *mut *mut c_char,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    unsafe { run(error, || app.ws.reset_keybindings(include_profiles)) }
 }
 
 #[cfg(test)]
@@ -742,5 +1162,101 @@ mod tests {
                 && r.sequences.iter().any(|s| s.ends_with(", ?"))
         }));
         assert!(rows.iter().all(|r| r.column < r.column_count));
+    }
+
+    unsafe extern "C" fn collect_send(userdata: *mut c_void, info: *const KukkaSendBindingInfo) {
+        let info = unsafe { &*info };
+        let out =
+            unsafe { &mut *userdata.cast::<Vec<(String, KukkaSendKind, String, bool, bool)>>() };
+        out.push((
+            text(info.shortcut),
+            info.kind,
+            text(info.value),
+            info.primary_only,
+            info.unbound,
+        ));
+    }
+
+    #[test]
+    fn send_bindings_and_resets_round_trip_through_c_abi() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-send-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "[profiles.work]\nbadge = \"WORK\"\n").unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let mut err: *mut c_char = std::ptr::null_mut();
+
+        // Preview validation.
+        let preview = unsafe {
+            kukka_send_binding_preview(KukkaSendKind::Escape, c"b".as_ptr(), &raw mut err)
+        };
+        assert_eq!(text(preview), "1B 62");
+        unsafe { crate::kukka_string_free(preview) };
+
+        // Default ctrl+left is reported as Send chord use.
+        assert_eq!(
+            unsafe { kukka_app_chord_use(app, c"ctrl+left".as_ptr()) },
+            KukkaChordUse::Send
+        );
+        let summary = unsafe { kukka_app_chord_send_summary(app, c"ctrl+left".as_ptr()) };
+        assert_eq!(text(summary), "Send Escape Sequence \"b\"");
+        unsafe { crate::kukka_string_free(summary) };
+
+        // Add global and per-profile send bindings.
+        assert!(unsafe {
+            kukka_app_set_send_binding(
+                app,
+                c"alt+backspace".as_ptr(),
+                KukkaSendKind::Hex,
+                c"1b 7f".as_ptr(),
+                false,
+                &raw mut err,
+            )
+        });
+        assert!(unsafe {
+            kukka_app_set_profile_send_binding(
+                app,
+                c"work".as_ptr(),
+                c"ctrl+left".as_ptr(),
+                KukkaSendKind::Escape,
+                c"".as_ptr(),
+                false,
+                true,
+                &raw mut err,
+            )
+        });
+        assert!(unsafe { kukka_app_has_custom_shortcuts(app) });
+        assert!(unsafe { kukka_app_has_profile_keybindings(app) });
+        assert_eq!(unsafe { kukka_app_profiles_with_keybindings_count(app) }, 1);
+
+        let mut global = Vec::new();
+        unsafe { kukka_app_send_bindings(app, Some(collect_send), (&raw mut global).cast()) };
+        assert_eq!(global.len(), 3);
+
+        let mut prof = Vec::new();
+        unsafe {
+            kukka_app_profile_send_bindings(
+                app,
+                c"work".as_ptr(),
+                Some(collect_send),
+                (&raw mut prof).cast(),
+            )
+        };
+        assert_eq!(prof.len(), 1);
+        assert!(prof[0].4, "unbound flag");
+
+        // Reset keybindings including profiles, then reset profile, then reset all settings.
+        assert!(unsafe { kukka_app_reset_keybindings(app, true, &raw mut err) });
+        assert!(!unsafe { kukka_app_has_custom_shortcuts(app) });
+        assert!(!unsafe { kukka_app_has_profile_keybindings(app) });
+        assert!(unsafe {
+            crate::profiles::kukka_app_reset_profile(app, c"work".as_ptr(), &raw mut err)
+        });
+        assert!(unsafe { crate::config::kukka_app_reset_all_settings(app, &raw mut err) });
+
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

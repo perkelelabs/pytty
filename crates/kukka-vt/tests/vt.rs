@@ -1411,3 +1411,25 @@ fn copies_first_command_after_resume_without_prompt_start_mark() {
         Some("$ uptime\n13:46 up 3 days")
     );
 }
+
+#[test]
+fn kitty_keyboard_active_tracks_protocol_stack() {
+    let mut vt = Vt::new(80, 24).unwrap();
+    assert!(!vt.kitty_keyboard_active());
+
+    // Push disambiguate escape codes (flag 1).
+    vt.feed(b"\x1b[>1u");
+    assert!(vt.kitty_keyboard_active());
+
+    // Pop back to legacy keys.
+    vt.feed(b"\x1b[<u");
+    assert!(!vt.kitty_keyboard_active());
+
+    // Flags are tracked per screen (primary vs alternate).
+    vt.feed(b"\x1b[?1049h\x1b[>1u");
+    assert!(vt.alt_screen());
+    assert!(vt.kitty_keyboard_active());
+    vt.feed(b"\x1b[?1049l");
+    assert!(!vt.alt_screen());
+    assert!(!vt.kitty_keyboard_active());
+}

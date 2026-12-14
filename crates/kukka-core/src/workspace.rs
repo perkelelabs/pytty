@@ -27,7 +27,7 @@ mod spaces;
 mod tmux;
 mod undo;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -39,7 +39,10 @@ use kukka_vt::{
 };
 use parking_lot::Mutex;
 
-use crate::action::{Action, Direction, KeyBindings, KeyChord, KeySequence, Platform, is_modifier};
+use crate::action::{
+    Action, Binding, Direction, KeyBindings, KeyChord, KeySequence, Platform, ProfileSendBindings,
+    SendBinding, SendScope, Shortcut, is_modifier,
+};
 use crate::config::{
     AgentsSort, Appearance, AutoProfiles, Config, ConfigDiagnostic, ConfigError, ConfigFile,
     ConfigProblem, ConfigValue, ConfigWatcher, EntryKind, NewTabSplit, PaneContext, PaneTitleBars,
@@ -52,7 +55,7 @@ use crate::layout::{
 use crate::links::{self, Hit};
 use crate::session::{Cwd, Error, Event, MouseOutcome, PasteOutcome, Result, Session};
 use crate::shell_quote::QuotedPaste;
-use crate::shortcuts::{self, ShortcutInfo};
+use crate::shortcuts::{self, SendBindingInfo, ShortcutInfo};
 use crate::status::AttentionGroup;
 use crate::window_placement::{PlaceReport, WindowPlace, WindowPlaces, WindowScreen, WindowTarget};
 
@@ -346,10 +349,12 @@ pub struct ActionInfo {
 }
 
 /// What a chord does now ([`Workspace::chord_use`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChordUse {
     /// It is the shortcut of this action.
     Action(Action),
+    /// It is a send-to-terminal binding.
+    Send(SendBinding),
     /// It is the prefix key (`[keys] prefix`).
     Prefix,
     /// It starts a key sequence that is not of the prefix.
@@ -618,6 +623,7 @@ pub struct Workspace {
     appearance: Appearance,
     platform: Platform,
     bindings: KeyBindings,
+    profile_send_bindings: BTreeMap<String, ProfileSendBindings>,
     windows: Vec<Window>,
     /// The frontend's hotkey window ([`Workspace::set_hotkey_window`]), never saved.
     hotkey_window: Option<WindowId>,
@@ -736,6 +742,7 @@ impl Workspace {
     pub fn new(config: Config, notifier: Notifier) -> (Self, Vec<ConfigDiagnostic>) {
         let platform = Platform::current();
         let bindings = config.keybindings(platform).0;
+        let profile_send_bindings = config.profile_send_bindings().0;
         let warnings = config.diagnostics(platform);
         let mut workspace = Self {
             config,
@@ -743,6 +750,7 @@ impl Workspace {
             appearance: Appearance::Dark,
             platform,
             bindings,
+            profile_send_bindings,
             windows: Vec::new(),
             hotkey_window: None,
             closed_window: None,
@@ -971,6 +979,33 @@ impl Workspace {
         self.edit_profiles(|file| file.set_profile_rules(name, rules), None, None)
     }
 
+    /// Clear all overrides, `when` rules, and `keybindings` of profile `name`, keeping the
+    /// profile table intact so it inherits every general setting ([`ConfigFile::reset_profile`]).
+    pub fn reset_profile(&mut self, name: &str) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.reset_profile(name), None, None)
+    }
+
+    /// Replace `config.toml` with the default template and reload ([`ConfigFile::reset_to_defaults`]).
+    /// Custom colour schemes in `themes/` are kept.
+    pub fn reset_all_settings(&mut self) -> std::result::Result<(), ConfigError> {
+        let file = self.config_file.as_ref().ok_or(ConfigError::NoFile)?;
+        let config = file.reset_to_defaults()?;
+        let mut profile_changed = false;
+        for pane in self.panes.values_mut() {
+            if let Some(ref name) = pane.profile
+                && !config.profiles.contains_key(name)
+            {
+                pane.profile = None;
+                profile_changed = true;
+            }
+        }
+        self.apply_config(Ok(config));
+        if profile_changed {
+            self.mark_checkpoint_dirty();
+        }
+        Ok(())
+    }
+
     /// Add a trigger or a link rule at the end of its list in the config file and apply it
     /// ([`ConfigFile::add_entry`]); the values must have no problem
     /// ([`Config::check_entry`]).
@@ -1085,19 +1120,141 @@ impl Workspace {
         } else if self.bindings.starts_sequence(chord) {
             Some(ChordUse::SequenceStart)
         } else {
-            self.bindings.action_for(chord).map(ChordUse::Action)
+            match self.bindings.binding_for(chord) {
+                Some(Binding::Action(action)) => Some(ChordUse::Action(*action)),
+                Some(Binding::Send(send)) => Some(ChordUse::Send(send.clone())),
+                None => None,
+            }
         }
     }
 
     /// The action that has key sequence `sequence` now, also when the action has it in
     /// another spelling (`ctrl+f a` is `prefix+a` while the prefix is `ctrl+f`).
     pub fn sequence_owner(&self, sequence: &KeySequence) -> Option<Action> {
+        self.sequence_binding_owner(sequence)
+            .and_then(|b| b.as_action())
+    }
+
+    /// Any binding (app action or send binding) that owns `sequence` now.
+    pub fn sequence_binding_owner(&self, sequence: &KeySequence) -> Option<Binding> {
         let prefix = self.bindings.prefix();
         let wanted = sequence.chords(prefix);
         self.bindings
-            .sequences()
+            .all_sequences()
             .find(|(s, _)| s == sequence || (wanted.is_some() && s.chords(prefix) == wanted))
-            .map(|(_, action)| action)
+            .map(|(_, binding)| binding.clone())
+    }
+
+    /// Active global send-to-terminal bindings and any unbound built-in defaults.
+    pub fn send_bindings(&self) -> Vec<SendBindingInfo> {
+        self.config.send_bindings(self.platform)
+    }
+
+    /// Per-profile send-to-terminal bindings and explicit `unbind` entries for `profile`.
+    pub fn profile_send_bindings_info(&self, profile: &str) -> Vec<SendBindingInfo> {
+        self.config.profile_send_bindings_info(profile)
+    }
+
+    /// True when `[keybindings]` has entries or `[keys] prefix` differs from the default.
+    pub fn has_custom_shortcuts(&self) -> bool {
+        self.config.has_custom_shortcuts(self.platform)
+    }
+
+    /// True when any profile defines entries in `[profiles.<name>.keybindings]`.
+    pub fn has_profile_keybindings(&self) -> bool {
+        self.config.has_profile_keybindings()
+    }
+
+    /// Count of profiles that define entries in `[profiles.<name>.keybindings]`.
+    pub fn profiles_with_keybindings_count(&self) -> usize {
+        self.config.profiles_with_keybindings_count()
+    }
+
+    /// Bind `shortcut` in `[keybindings]` to `binding` and apply it.
+    pub fn set_send_binding(
+        &mut self,
+        shortcut: Shortcut,
+        binding: SendBinding,
+    ) -> std::result::Result<(), ConfigError> {
+        let edits =
+            shortcuts::set_send_binding_edits(&self.config, self.platform, shortcut, &binding);
+        self.write_keybindings(&edits)
+    }
+
+    /// Remove a global send binding on `shortcut` (writing `"unbind"` if it is a default).
+    pub fn remove_send_binding(
+        &mut self,
+        shortcut: Shortcut,
+    ) -> std::result::Result<(), ConfigError> {
+        let edits = shortcuts::remove_send_binding_edits(&self.config, self.platform, shortcut);
+        self.write_keybindings(&edits)
+    }
+
+    /// Revert `shortcut` in `[keybindings]` back to its platform default (or remove it if custom).
+    pub fn revert_send_binding(
+        &mut self,
+        shortcut: Shortcut,
+    ) -> std::result::Result<(), ConfigError> {
+        let edits = shortcuts::revert_send_binding_edits(&self.config, shortcut);
+        self.write_keybindings(&edits)
+    }
+
+    /// Revert all global `send_*` bindings and any `"unbind"` overrides of default send
+    /// bindings without touching custom app shortcuts.
+    pub fn reset_send_bindings(&mut self) -> std::result::Result<(), ConfigError> {
+        let edits = shortcuts::reset_send_bindings_edits(&self.config);
+        self.write_keybindings(&edits)
+    }
+
+    /// Clear `[keybindings]` and reset `[keys] prefix` to its default. When `include_profiles`
+    /// is true, also clear `[profiles.<name>.keybindings]` on every profile.
+    pub fn reset_keybindings(
+        &mut self,
+        include_profiles: bool,
+    ) -> std::result::Result<(), ConfigError> {
+        let file = self.config_file.as_ref().ok_or(ConfigError::NoFile)?;
+        let config = file.reset_keybindings(include_profiles)?;
+        self.apply_config(Ok(config));
+        Ok(())
+    }
+
+    /// Bind `chord` in `[profiles.<profile>.keybindings]` to `binding` (`None` writes `"unbind"`).
+    pub fn set_profile_send_binding(
+        &mut self,
+        profile: &str,
+        chord: KeyChord,
+        binding: Option<SendBinding>,
+    ) -> std::result::Result<(), ConfigError> {
+        let value = match binding {
+            Some(send) => send.to_string(),
+            None => Action::Unbind.id(),
+        };
+        self.edit_profiles(
+            |file| file.set_profile_keybinding(profile, chord, Some(&value)),
+            None,
+            None,
+        )
+    }
+
+    /// Remove `chord` from `[profiles.<profile>.keybindings]`.
+    pub fn remove_profile_send_binding(
+        &mut self,
+        profile: &str,
+        chord: KeyChord,
+    ) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(
+            |file| file.set_profile_keybinding(profile, chord, None),
+            None,
+            None,
+        )
+    }
+
+    /// Clear `[profiles.<profile>.keybindings]`.
+    pub fn reset_profile_send_bindings(
+        &mut self,
+        profile: &str,
+    ) -> std::result::Result<(), ConfigError> {
+        self.edit_profiles(|file| file.reset_profile_keybindings(profile), None, None)
     }
 
     /// Give `action` one more key sequence, `sequence`, and apply it like
@@ -2199,6 +2356,14 @@ impl Workspace {
             }
             return Ok(true);
         }
+        if let Some(send) = self.active_send_binding(pane, event).cloned() {
+            let sent = session.send_typed_bytes(&send.bytes);
+            self.consumed_keys.insert(event.code);
+            for peer in self.broadcast_peers(pane) {
+                let _ = peer.send_typed_bytes(&send.bytes);
+            }
+            return Ok(sent);
+        }
         let used = session.key(event)?;
         // Each encodes it for its own program; one that can't take it stops no other.
         for peer in self.broadcast_peers(pane) {
@@ -2300,19 +2465,38 @@ impl Workspace {
         if event.code == KeyCode::Escape {
             return Ok(true);
         }
-        if let Some(action) = self.bindings.lookup_sequence_end(pending.first, event) {
-            let window = self.window_of(pane);
-            let events = self.events.len();
-            if let Some(held) = &mut self.held_sequence {
-                held.action = Some(action);
-            }
-            self.perform(action, pane)?;
-            // An action that gives the keyboard to a text field of the frontend keeps the
-            // pane: the release of the key can go to the field, so a later press of the key
-            // in the terminal is a new key.
-            let other_pane = self.keyboard_pane_after(window, events) != Some(pane);
-            if let Some(held) = &mut self.held_sequence {
-                held.other_pane = other_pane;
+        if let Some(binding) = self
+            .bindings
+            .lookup_sequence_end_binding(pending.first, event)
+            .cloned()
+        {
+            match binding {
+                Binding::Action(action) => {
+                    let window = self.window_of(pane);
+                    let events = self.events.len();
+                    if let Some(held) = &mut self.held_sequence {
+                        held.action = Some(action);
+                    }
+                    self.perform(action, pane)?;
+                    // An action that gives the keyboard to a text field of the frontend keeps the
+                    // pane: the release of the key can go to the field, so a later press of the key
+                    // in the terminal is a new key.
+                    let other_pane = self.keyboard_pane_after(window, events) != Some(pane);
+                    if let Some(held) = &mut self.held_sequence {
+                        held.other_pane = other_pane;
+                    }
+                }
+                Binding::Send(send) => {
+                    if let Some(session) = self.session(pane)
+                        && !session.copy_mode()
+                        && (send.scope == SendScope::Always || session.is_primary_legacy_keys())
+                    {
+                        session.send_typed_bytes(&send.bytes);
+                        for peer in self.broadcast_peers(pane) {
+                            let _ = peer.send_typed_bytes(&send.bytes);
+                        }
+                    }
+                }
             }
         }
         Ok(true)
@@ -2394,6 +2578,35 @@ impl Workspace {
         self.consumed_keys.remove(&code);
     }
 
+    /// Resolve the send-to-terminal binding for `event` in `pane`, checking the pane's active
+    /// profile first (`[profiles.<prof>.keybindings]`), then global `[keybindings]` and
+    /// platform defaults. Returns `None` if explicitly unbound or not bound to a send action.
+    fn resolve_send_binding(&self, pane: PaneId, event: &KeyEvent) -> Option<&SendBinding> {
+        if let Some(profile) = self.pane_profile(pane)
+            && let Some(table) = self.profile_send_bindings.get(profile)
+            && let Some(entry) = table.lookup(event)
+        {
+            return entry;
+        }
+        self.bindings
+            .lookup_binding(event)
+            .and_then(Binding::as_send)
+    }
+
+    /// The send binding that will fire for `event` in `pane`, respecting `SendScope` and copy
+    /// mode.
+    fn active_send_binding(&self, pane: PaneId, event: &KeyEvent) -> Option<&SendBinding> {
+        let send = self.resolve_send_binding(pane, event)?;
+        let session = self.session(pane)?;
+        if session.copy_mode() {
+            return None;
+        }
+        if send.scope == SendScope::PrimaryScreen && !session.is_primary_legacy_keys() {
+            return None;
+        }
+        Some(send)
+    }
+
     /// Whether a key press goes to the core before an input method: it has a shortcut, it
     /// starts a key sequence, a key sequence waits for it, or it repeats the held second key
     /// of a sequence (also as a press in the pane that the action focused). Also each key
@@ -2403,8 +2616,24 @@ impl Workspace {
             || self.navigation_on()
             || self.navigation_end_key == Some(event.code)
             || self.lookup_key(event).is_some()
+            || self
+                .bindings
+                .lookup_binding(event)
+                .is_some_and(|b| b.as_send().is_some())
             || self.bindings.lookup_sequence_start(event).is_some()
             || self.held_sequence.is_some_and(|held| held.repeats(event))
+    }
+
+    /// Like [`Workspace::key_is_bound`], scoped to `pane` so per-profile send bindings,
+    /// `PrimaryScreen` scope, and per-window space availability are checked accurately.
+    pub fn key_is_bound_in(&self, pane: PaneId, event: &KeyEvent) -> bool {
+        self.prefix_pending()
+            || self.navigation_on()
+            || self.navigation_end_key == Some(event.code)
+            || self.shortcut_in(pane, event).is_some()
+            || self.bindings.lookup_sequence_start(event).is_some()
+            || self.held_sequence.is_some_and(|held| held.repeats(event))
+            || self.active_send_binding(pane, event).is_some()
     }
 
     /// `send_prefix`: the key event of the last press of the prefix again, to `pane` and the
@@ -4259,6 +4488,7 @@ impl Workspace {
                 }
                 self.follow_hotkey_profile(old.hotkey.profile.as_deref());
                 self.bindings = self.config.keybindings(self.platform).0;
+                self.profile_send_bindings = self.config.profile_send_bindings().0;
                 self.clamp_undo_timeout();
                 self.check_commands();
                 let warnings = self.config_warnings();

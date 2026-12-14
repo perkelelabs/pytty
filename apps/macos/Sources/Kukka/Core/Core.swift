@@ -765,6 +765,20 @@ extension Core {
         return profileResult(kukka_app_delete_profile(handle, name, &error), error)
     }
 
+    @discardableResult
+    func resetProfile(_ name: String) -> String? {
+        var error: UnsafeMutablePointer<CChar>?
+        return profileResult(kukka_app_reset_profile(handle, name, &error), error)
+    }
+
+    @discardableResult
+    func resetAllSettings() -> String? {
+        var error: UnsafeMutablePointer<CChar>?
+        if kukka_app_reset_all_settings(handle, &error) { return nil }
+        defer { kukka_string_free(error) }
+        return error.map { String(cString: $0) } ?? "settings could not be reset"
+    }
+
     private func profileResult(_ ok: Bool, _ error: UnsafeMutablePointer<CChar>?) -> String? {
         if ok { return nil }
         defer { kukka_string_free(error) }

@@ -1212,6 +1212,36 @@ impl Session {
         }
     }
 
+    /// Whether the terminal is on the primary screen with kitty keyboard flags off.
+    pub fn is_primary_legacy_keys(&self) -> bool {
+        let vt = self.shared.vt.lock();
+        !vt.alt_screen() && !vt.kitty_keyboard_active()
+    }
+
+    /// Send bytes from a send-to-terminal keybinding as user-typed input. Ignores tmux
+    /// control-mode gateway panes, scrolls the viewport to the bottom, stops scroll glide,
+    /// clears any active selection, marks input sent, and marks the session dirty when the
+    /// viewport or selection changed.
+    pub fn send_typed_bytes(&self, bytes: &[u8]) -> bool {
+        if self.tmux_gateway().is_some() || bytes.is_empty() {
+            return false;
+        }
+        let changed = {
+            let mut vt = self.shared.vt.lock();
+            let scrolled = vt.scroll_to_bottom();
+            let deselected = end_selection(&mut vt);
+            scrolled || deselected
+        };
+        self.scroll_glide_stop();
+        self.input_sent.store(true, Ordering::Release);
+        self.send(bytes.to_vec());
+        self.shared.update_status(StatusTracker::seen);
+        if changed {
+            self.shared.mark_dirty();
+        }
+        true
+    }
+
     /// Encode and send a key event (when no keybinding claimed it). Returns whether
     /// anything was sent. Typing scrolls the viewport back to the bottom and ends the
     /// selection.

@@ -13,7 +13,7 @@ use kukka_core::config::{
 };
 use kukka_core::editors::{self, EditorChoice, ProgramState};
 use kukka_core::link_programs::{self, ProgramChoice};
-use kukka_core::{ChordUse, KeyChord, KeySequence, Platform};
+use kukka_core::{ChordUse, KeyChord, KeySequence, Platform, SendBindingInfo, Shortcut};
 
 /// The option of the editor, and the option that a choice of an editor also sets.
 pub const EDITOR: &str = "links.editor";
@@ -25,6 +25,13 @@ pub const PROFILES: &str = "profiles";
 /// (with "New profile"), and its name (with "Delete…"). They are not option keys.
 pub const PROFILE_SELECT: &str = "#profile";
 pub const PROFILE_NAME: &str = "#profile-name";
+pub const PROFILE_RESET: &str = "#profile-reset";
+pub const RESET_ALL_ROW: &str = "#reset-all";
+pub const SHORTCUTS_RESET: &str = "#shortcuts-reset";
+pub const SEND_ADD: &str = "#send-add";
+pub const SEND_ROW: &str = "#send:";
+pub const PROFILE_SEND_ADD: &str = "#profile-send-add";
+pub const PROFILE_SEND_ROW: &str = "#profile-send:";
 
 /// The section of the Problems page: first in the navigation list while the config has
 /// problems (`Workspace::config_problems`).
@@ -43,6 +50,12 @@ pub fn is_button_row(key: &str) -> bool {
         || key.starts_with(COLOR_ROW)
         || is_entry_button_row(key)
         || is_search_row(key)
+        || matches!(
+            key,
+            PROFILE_RESET | RESET_ALL_ROW | SHORTCUTS_RESET | SEND_ADD | PROFILE_SEND_ADD
+        )
+        || key.starts_with(SEND_ROW)
+        || key.starts_with(PROFILE_SEND_ROW)
 }
 
 /// One row for each colour of `options` that the config sets in a colour override section
@@ -249,7 +262,175 @@ pub fn profile_page(config: &Config, profile: Option<&str>) -> Vec<ConfigOption>
             .cloned(),
     );
     rows.extend(color_rows(&options));
+    rows.push(ConfigOption {
+        key: PROFILE_RESET.to_owned(),
+        section: PROFILES,
+        section_title: "Profiles",
+        title: "Reset profile",
+        help: "Clears all field overrides, automatic switching rules, and per-profile keybindings. The profile name stays intact and inherits the general settings.".to_owned(),
+        kind: OptionKind::Text,
+        default: ConfigValue::Unset,
+        value: ConfigValue::Text("Reset to General Settings\u{2026}".to_owned()),
+    });
     rows
+}
+
+/// The "Reset All Settings to Defaults…" row on the Terminal page.
+pub fn reset_all_row() -> ConfigOption {
+    ConfigOption {
+        key: RESET_ALL_ROW.to_owned(),
+        section: "terminal",
+        section_title: "Terminal",
+        title: "Reset all settings",
+        help: "Replaces config.toml with the default template. Custom colour scheme files in themes/ are kept.".to_owned(),
+        kind: OptionKind::Text,
+        default: ConfigValue::Unset,
+        value: ConfigValue::Text("Reset All Settings to Defaults\u{2026}".to_owned()),
+    }
+}
+
+/// The "Reset Keybindings to Defaults…" (and optional "Reset Send Bindings") row on the
+/// Keyboard Shortcuts page.
+pub fn shortcuts_reset_row(can_reset_send: bool) -> ConfigOption {
+    ConfigOption {
+        key: SHORTCUTS_RESET.to_owned(),
+        section: SHORTCUTS,
+        section_title: "Keyboard Shortcuts",
+        title: "Reset keybindings",
+        help: "Clears [keybindings] and resets the prefix key to its default.".to_owned(),
+        kind: OptionKind::Text,
+        default: if can_reset_send {
+            ConfigValue::Text("Reset Send Bindings".to_owned())
+        } else {
+            ConfigValue::Unset
+        },
+        value: ConfigValue::Text("Reset Keybindings to Defaults\u{2026}".to_owned()),
+    }
+}
+
+/// Action choices for a send-to-terminal row's popup menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendBindingChoice {
+    Edit,
+    TogglePrimary,
+    Revert,
+    Remove,
+}
+
+/// Popup menu items for a send-to-terminal binding row.
+pub fn send_binding_choices(
+    info: &SendBindingInfo,
+    is_profile: bool,
+) -> Vec<(SendBindingChoice, String)> {
+    let mut choices = vec![(SendBindingChoice::Edit, "Edit\u{2026}".to_owned())];
+    if !info.unbound {
+        let label = if info.primary_only {
+            "Also apply in full-screen programs (uncheck Only on primary screen)"
+        } else {
+            "Restrict to primary screen (check Only on primary screen)"
+        };
+        choices.push((SendBindingChoice::TogglePrimary, label.to_owned()));
+    }
+    if info.is_default && info.overridden {
+        choices.push((SendBindingChoice::Revert, "Revert to default".to_owned()));
+    }
+    if !info.unbound || is_profile {
+        choices.push((SendBindingChoice::Remove, "Remove".to_owned()));
+    }
+    choices
+}
+
+/// Rows and dynamic titles for the "Send to Terminal" section (global or per-profile).
+pub fn send_binding_rows(
+    infos: &[SendBindingInfo],
+    is_profile: bool,
+    prefix: Option<KeyChord>,
+) -> (Vec<ConfigOption>, Vec<String>) {
+    let section = if is_profile { PROFILES } else { SHORTCUTS };
+    let section_title = if is_profile {
+        "Profiles"
+    } else {
+        "Keyboard Shortcuts"
+    };
+    let add_key = if is_profile {
+        PROFILE_SEND_ADD
+    } else {
+        SEND_ADD
+    };
+    let row_prefix = if is_profile {
+        PROFILE_SEND_ROW
+    } else {
+        SEND_ROW
+    };
+    let has_reset = if is_profile {
+        !infos.is_empty()
+    } else {
+        infos.iter().any(|info| info.overridden)
+    };
+    let mut rows = vec![ConfigOption {
+        key: add_key.to_owned(),
+        section,
+        section_title,
+        title: "Send to Terminal",
+        help: if is_profile {
+            "Override or unbind global send-to-terminal bindings for panes using this profile (single key combinations only).".to_owned()
+        } else {
+            "Send escape sequences, text, or raw hex bytes directly to the terminal.".to_owned()
+        },
+        kind: OptionKind::Text,
+        default: if has_reset {
+            ConfigValue::Text(if is_profile {
+                "Reset".to_owned()
+            } else {
+                "Reset Send Bindings".to_owned()
+            })
+        } else {
+            ConfigValue::Unset
+        },
+        value: ConfigValue::Text("Add\u{2026}".to_owned()),
+    }];
+    let mut titles = vec!["Send to Terminal".to_owned()];
+    for info in infos {
+        let shortcut_label = match info.shortcut {
+            Shortcut::Chord(chord) => chord.label(Platform::Windows),
+            Shortcut::Sequence(seq) => seq.label(Platform::Windows, prefix),
+        };
+        let help = if info.unbound {
+            if is_profile {
+                "Unbound in this profile (disables global/default send binding).".to_owned()
+            } else {
+                format!(
+                    "Unbound. Built-in default was {} \"{}\".",
+                    info.kind.title(),
+                    info.value
+                )
+            }
+        } else {
+            let hex = info.hex_preview();
+            if info.primary_only {
+                format!("Bytes: {hex}  •  Only on primary screen")
+            } else {
+                format!("Bytes: {hex}")
+            }
+        };
+        let button_label = if info.unbound {
+            "Unbound".to_owned()
+        } else {
+            info.summary()
+        };
+        rows.push(ConfigOption {
+            key: format!("{row_prefix}{}", info.shortcut),
+            section,
+            section_title,
+            title: "",
+            help,
+            kind: OptionKind::Text,
+            default: ConfigValue::Unset,
+            value: ConfigValue::Text(button_label),
+        });
+        titles.push(shortcut_label);
+    }
+    (rows, titles)
 }
 
 /// Whether `option` is a field of a profile: its value can be "not set" (the general
@@ -1088,7 +1269,7 @@ pub const PREFIX_KEY: &str = "keys.prefix";
 pub fn chord_use_text(chord: &KeyChord, used: ChordUse) -> Option<String> {
     let label = chord.label(Platform::Windows);
     match used {
-        ChordUse::Action(_) => None,
+        ChordUse::Action(_) | ChordUse::Send(_) => None,
         ChordUse::Prefix => Some(format!(
             "{label} is the prefix key: the shortcut applies, and the prefix and its key sequences are off. The Problems page can turn the prefix off."
         )),
@@ -1103,6 +1284,7 @@ pub fn hidden_use_text(chord: &KeyChord, used: ChordUse) -> String {
     let label = chord.label(Platform::Windows);
     let what = match used {
         ChordUse::Action(action) => format!("the shortcut of {}", action.title()),
+        ChordUse::Send(send) => format!("bound to {}", send.summary()),
         ChordUse::Prefix => "the prefix key".to_owned(),
         ChordUse::SequenceStart => "the first key of a key sequence".to_owned(),
     };
@@ -2157,5 +2339,62 @@ mod tests {
             .map(|info| info.id)
             .collect();
         assert_eq!(ids(" "), all, "an empty field shows every action");
+    }
+
+    #[test]
+    fn send_binding_rows_and_choices_cover_defaults_custom_and_profile_unbinds() {
+        let config = Config::from_toml(
+            r#"
+[keybindings]
+"ctrl+left" = "unbind"
+"alt+backspace" = "send_hex:1b 7f"
+
+[profiles.ssh.keybindings]
+"ctrl+right" = "unbind"
+"#,
+        )
+        .unwrap();
+        let global = config.send_bindings(Platform::Windows);
+        let (rows, titles) = send_binding_rows(&global, false, None);
+        assert_eq!(rows[0].key, SEND_ADD);
+        assert_eq!(
+            rows[0].default,
+            ConfigValue::Text("Reset Send Bindings".to_owned())
+        );
+        assert_eq!(titles[1], "Ctrl+Left");
+        assert_eq!(rows[1].value, ConfigValue::Text("Unbound".to_owned()));
+        let left_choices: Vec<SendBindingChoice> = send_binding_choices(&global[0], false)
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        assert_eq!(
+            left_choices,
+            [SendBindingChoice::Edit, SendBindingChoice::Revert]
+        );
+        let right_choices: Vec<SendBindingChoice> = send_binding_choices(&global[1], false)
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        assert_eq!(
+            right_choices,
+            [
+                SendBindingChoice::Edit,
+                SendBindingChoice::TogglePrimary,
+                SendBindingChoice::Remove
+            ]
+        );
+
+        let prof = config.profile_send_bindings_info("ssh");
+        let (p_rows, p_titles) = send_binding_rows(&prof, true, None);
+        assert_eq!(p_rows[0].key, PROFILE_SEND_ADD);
+        assert_eq!(p_titles[1], "Ctrl+Right");
+        let prof_choices: Vec<SendBindingChoice> = send_binding_choices(&prof[0], true)
+            .into_iter()
+            .map(|(c, _)| c)
+            .collect();
+        assert_eq!(
+            prof_choices,
+            [SendBindingChoice::Edit, SendBindingChoice::Remove]
+        );
     }
 }

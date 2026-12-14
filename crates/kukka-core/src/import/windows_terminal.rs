@@ -1015,14 +1015,49 @@ fn mapped(command: &Json, profiles: &[&Object]) -> Mapped {
             Some("settingsFile" | "allFiles") => "open_config".to_owned(),
             _ => "preferences".to_owned(),
         },
+        "sendInput" => match arg("input").and_then(encode_send_input) {
+            Some(binding) => binding,
+            None => return Mapped::Skip("sendInput has empty input".into()),
+        },
         "" => return Mapped::Skip("the command has no action".into()),
         other => return Mapped::Skip(format!("kukka has no \"{other}\" action")),
     };
     debug_assert!(
-        id.parse::<crate::action::Action>().is_ok(),
-        "{id} is not a kukka action"
+        id.parse::<crate::action::Binding>().is_ok(),
+        "{id} is not a kukka binding"
     );
     Mapped::Action(id)
+}
+
+/// Convert a Windows Terminal `sendInput` string into `send_escape:...` (when it starts with
+/// ESC followed by printable ASCII) or `send_text:...`.
+fn encode_send_input(input: &str) -> Option<String> {
+    if input.is_empty() {
+        return None;
+    }
+    if let Some(rest) = input.strip_prefix('\x1b')
+        && !rest.is_empty()
+        && rest.bytes().all(|b| (0x20..=0x7e).contains(&b))
+    {
+        return Some(format!("send_escape:{rest}"));
+    }
+    let mut out = String::with_capacity(input.len() + 10);
+    out.push_str("send_text:");
+    for c in input.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\x1b' => out.push_str("\\e"),
+            '\0' => out.push_str("\\0"),
+            c if (c as u32) < 0x20 || c == '\x7f' => {
+                out.push_str(&format!("\\x{:02x}", c as u8));
+            }
+            c => out.push(c),
+        }
+    }
+    Some(out)
 }
 
 /// The command of a built-in action id (`Terminal.CopyToClipboard`) that kukka has.

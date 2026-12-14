@@ -291,3 +291,99 @@ fn parses_switching_rules_and_parameters() {
         Some("alt+cmd+space")
     );
 }
+
+#[test]
+fn imports_global_and_profile_key_maps_and_skips_shadowed_entries() {
+    let dir = temp_dir("keymaps");
+    let plist_path = dir.join("com.googlecode.iterm2.plist");
+
+    let make_entry = |action: i64, text: &str| {
+        let mut d = Dictionary::new();
+        d.insert("Action".into(), Value::Integer(action.into()));
+        d.insert("Text".into(), Value::String(text.into()));
+        Value::Dictionary(d)
+    };
+
+    // GlobalKeyMap:
+    // - Alt+Left (0xf702-0x80000): Send Escape Sequence "b"
+    // - Ctrl+Left (0xf702-0x40000): Ignore (overrides kukka default -> unbind)
+    // - Alt+Z (0x7a-0x80000): Ignore (not a kukka default -> skipped)
+    let mut global_km = Dictionary::new();
+    global_km.insert("0xf702-0x80000".into(), make_entry(10, "b"));
+    global_km.insert("0xf702-0x40000".into(), make_entry(13, ""));
+    global_km.insert("0x7a-0x80000".into(), make_entry(13, ""));
+
+    // Profile Keyboard Map:
+    // - Alt+Left (0xf702-0x80000): Send Escape Sequence "DIFFERENT" (shadowed by GlobalKeyMap -> skipped)
+    // - Alt+Backspace (0x7f-0x80000-0x33): Send Hex Code "0x1b 0x7f"
+    // - Ctrl+Shift+G (0x67-0x60000): Send Text "git status\r"
+    // - Numpad key (0x31-0x200000-0x53): unmapped -> skipped
+    // - Unsupported action 28 -> skipped
+    let mut profile_km = Dictionary::new();
+    profile_km.insert("0xf702-0x80000".into(), make_entry(10, "DIFFERENT"));
+    profile_km.insert("0x7f-0x80000-0x33".into(), make_entry(11, "0x1b 0x7f"));
+    profile_km.insert("0x67-0x60000".into(), make_entry(12, r"git status\r"));
+    profile_km.insert("0x31-0x200000-0x53".into(), make_entry(10, "1"));
+    profile_km.insert("0xf703-0x80000".into(), make_entry(28, ""));
+
+    let mut bookmark = Dictionary::new();
+    bookmark.insert("Name".into(), Value::String("Dev".into()));
+    bookmark.insert("Guid".into(), Value::String("guid-dev".into()));
+    bookmark.insert("Keyboard Map".into(), Value::Dictionary(profile_km));
+
+    let mut root = Dictionary::new();
+    root.insert(
+        "Default Bookmark Guid".into(),
+        Value::String("guid-dev".into()),
+    );
+    root.insert("GlobalKeyMap".into(), Value::Dictionary(global_km));
+    root.insert(
+        "New Bookmarks".into(),
+        Value::Array(vec![Value::Dictionary(bookmark)]),
+    );
+    Value::Dictionary(root).to_file_binary(&plist_path).unwrap();
+
+    let sources = Sources {
+        plist: Some(plist_path),
+        dynamic_profiles: None,
+    };
+    let plan = plan(&sources, &dir.join("config.toml")).unwrap();
+    assert_eq!(plan.keybindings, 4, "2 global + 2 profile");
+    let config = plan.apply().unwrap();
+    assert!(
+        config.diagnostics(crate::Platform::MacOs).is_empty(),
+        "{:?}",
+        config.diagnostics(crate::Platform::MacOs)
+    );
+    assert_eq!(
+        config.keybindings.get("alt+left").map(String::as_str),
+        Some("send_escape:b")
+    );
+    assert_eq!(
+        config.keybindings.get("ctrl+left").map(String::as_str),
+        Some("unbind")
+    );
+    let dev_kb = &config.profiles["Dev"].keybindings;
+    assert_eq!(
+        dev_kb.get("alt+backspace").map(String::as_str),
+        Some("send_hex:0x1b 0x7f")
+    );
+    assert_eq!(
+        dev_kb.get("ctrl+shift+g").map(String::as_str),
+        Some(r"send_text:git status\r")
+    );
+    assert!(!dev_kb.contains_key("alt+left"), "shadowed by GlobalKeyMap");
+    assert!(plan.skipped.iter().any(|s| s.reason.contains("shadowed")));
+    assert!(
+        plan.skipped
+            .iter()
+            .any(|s| s.reason.contains("does not override"))
+    );
+    assert!(plan.skipped.iter().any(|s| s.reason.contains("action 28")));
+    assert!(
+        plan.skipped
+            .iter()
+            .any(|s| s.reason.contains("no shortcut name"))
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

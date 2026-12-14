@@ -18,15 +18,28 @@ struct ShortcutsEditorView: View {
     var body: some View {
         let shortcuts = model.shortcuts(matching: filter)
         VStack(spacing: 0) {
-            TextField("Search", text: $filter)
-                .textFieldStyle(.roundedBorder)
-                .accessibilityLabel("Search shortcuts")
-                .padding([.horizontal, .top], 12)
+            HStack(spacing: 8) {
+                TextField("Search", text: $filter)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("Search shortcuts")
+                Button("Reset Keybindings to Defaults\u{2026}", role: .destructive) {
+                    confirmResetKeybindings()
+                }
+                .disabled(!(model.hasCustomShortcuts || model.hasProfileKeybindings))
+            }
+            .padding([.horizontal, .top], 12)
             if let error {
                 Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal, 12).padding(.top, 6)
             }
-            List(shortcuts) { info in
-                row(info)
+            List {
+                if filter.isEmpty {
+                    SendBindingsSection(model: model, profile: nil, error: $error)
+                }
+                Section("Application Shortcuts") {
+                    ForEach(shortcuts) { info in
+                        row(info)
+                    }
+                }
             }
         }
         .frame(minWidth: 520, idealWidth: 560, minHeight: 360)
@@ -94,6 +107,12 @@ struct ShortcutsEditorView: View {
                 "With this shortcut, the key sequences that start with \(label) are off.", button: "Set Anyway") {
                 error = model.addShortcut(info.action, chord)
             }
+        case KUKKA_CHORD_USE_SEND:
+            let summary = model.chordSendSummary(chord) ?? "a send-to-terminal binding"
+            ask("\(label) is bound to \(summary).",
+                "Replace it with \u{201C}\(info.title)\u{201D}?", button: "Replace") {
+                error = model.addShortcut(info.action, chord)
+            }
         default:
             guard let owner = model.shortcutOwner(chord), owner.action != info.action else {
                 error = model.addShortcut(info.action, chord)
@@ -146,6 +165,33 @@ struct ShortcutsEditorView: View {
         alert.addButton(withTitle: "Cancel")
         let proceed = { (response: NSApplication.ModalResponse) in
             if response == .alertFirstButtonReturn { then() }
+        }
+        if let window = model.window {
+            alert.beginSheetModal(for: window, completionHandler: proceed)
+        } else {
+            proceed(alert.runModal())
+        }
+    }
+
+    private func confirmResetKeybindings() {
+        let alert = NSAlert()
+        alert.messageText = "Reset Keybindings to Defaults?"
+        alert.informativeText = "All entries in [keybindings] will be cleared and the prefix key will be reset to its default."
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: "Reset Keybindings")
+        alert.addButton(withTitle: "Cancel")
+        let count = model.profilesWithKeybindingsCount
+        if count > 0 {
+            let suffix = count == 1 ? "1 profile" : "\(count) profiles"
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = "Also reset keybindings in all profiles (\(suffix))"
+            alert.suppressionButton?.state = .off
+        }
+        let proceed = { (response: NSApplication.ModalResponse) in
+            if response == .alertFirstButtonReturn {
+                let includeProfiles = count > 0 && alert.suppressionButton?.state == .on
+                error = model.resetKeybindings(includeProfiles: includeProfiles)
+            }
         }
         if let window = model.window {
             alert.beginSheetModal(for: window, completionHandler: proceed)

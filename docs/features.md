@@ -10,9 +10,14 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   undo close for panes, tabs and windows within `window.undo_close_seconds`, Last Focused
   Pane goes back to the pane before in any tab or window)
 - Hotkey window (global shortcut, dropdown/quake style), reliable on every OS
-- Profiles: made, edited, renamed and deleted on the Profiles page of the settings (Linux)
-  or in the text config; automatic reload on file change; the settings windows select the
+- Profiles: made, edited, renamed, reset and deleted on the Profiles page of the settings
+  or in the text config; automatic reload on file change; per-profile send-to-terminal
+  keybindings (`[profiles.<name>.keybindings]`); the settings windows select the
   default and hotkey profile from the profiles of the file
+- Send-to-terminal keybindings (`send_escape:`, `send_text:`, `send_hex:` with optional
+  `primary:` scope), global and per-profile, with primary-screen `Ctrl+Left`/`Ctrl+Right`
+  word movement by default, iTerm2 `GlobalKeyMap`/`Keyboard Map` and Windows Terminal
+  `sendInput` import, and scoped Reset to Defaults actions in Settings
 - Search: regex, highlight all matches, jump between matches, search across tabs
 - Selection autoscroll: dragging a selection above or below a pane scrolls the history,
   faster the farther out the pointer is, and the selection follows
