@@ -137,7 +137,7 @@ private struct ShortcutsOverlayView: View {
                 .foregroundStyle(.secondary)
             Divider()
             ForEach(group.items) { item in
-                HStack(alignment: .center, spacing: 6) {
+                HStack(alignment: .top, spacing: 6) {
                     Text(item.title)
                         .font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
@@ -151,7 +151,7 @@ private struct ShortcutsOverlayView: View {
                         }
                     }
                 }
-                .padding(.vertical, 1)
+                .padding(.vertical, 2)
             }
         }
     }

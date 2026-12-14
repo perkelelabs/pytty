@@ -512,7 +512,7 @@ impl ShortcutsOverlay {
                                 left: col_x,
                                 top: y,
                                 right: (col_x + col_w - bindings_w - self.px(8.0)).max(col_x + 24),
-                                bottom: y + row_h,
+                                bottom: y + line_h,
                             };
                             let mut ttext: Vec<u16> = item.title.encode_utf16().collect();
                             DrawTextW(

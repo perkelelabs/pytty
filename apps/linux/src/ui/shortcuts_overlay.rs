@@ -174,7 +174,7 @@ pub fn present(win: &KukkaWindow) {
 fn build_group(group: &ShortcutOverlayGroup) -> gtk::Box {
     let section = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(4)
+        .spacing(6)
         .css_classes(["kukka-shortcuts-group"])
         .build();
     let heading = gtk::Label::builder()
@@ -200,7 +200,8 @@ fn build_row(item: &ShortcutOverlayItem) -> gtk::Box {
         .label(&item.title)
         .xalign(0.0)
         .hexpand(true)
-        .valign(gtk::Align::Center)
+        .valign(gtk::Align::Start)
+        .margin_top(1)
         .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .build();
@@ -208,7 +209,7 @@ fn build_row(item: &ShortcutOverlayItem) -> gtk::Box {
         .orientation(gtk::Orientation::Vertical)
         .spacing(2)
         .halign(gtk::Align::End)
-        .valign(gtk::Align::Center)
+        .valign(gtk::Align::Start)
         .build();
     for chord in &item.chords {
         let line = gtk::Box::builder()
