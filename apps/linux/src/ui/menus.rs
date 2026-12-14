@@ -68,6 +68,7 @@ pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
         &[
             "split:",
             "close_pane",
+            "close_pane_now",
             "focus_pane:",
             "focus_next_pane",
             "focus_previous_pane",
@@ -656,5 +657,25 @@ mod tests {
         for id in ids.iter().chain(TOGGLES).chain(NOT_ON_LINUX) {
             assert!(id.parse::<Action>().is_ok(), "{id}");
         }
+    }
+
+    #[test]
+    fn shortcut_sections_place_close_pane_now_in_split_panes() {
+        for (_, patterns) in SHORTCUT_SECTIONS {
+            for pattern in *patterns {
+                if !pattern.ends_with(':') {
+                    assert!(pattern.parse::<Action>().is_ok(), "{pattern}");
+                }
+            }
+        }
+        let split_panes = SHORTCUT_SECTIONS
+            .iter()
+            .find_map(|(title, patterns)| (*title == "Split Panes").then_some(*patterns))
+            .expect("Split Panes section exists");
+        let close = split_panes
+            .iter()
+            .position(|&p| p == "close_pane")
+            .expect("close_pane in Split Panes");
+        assert_eq!(split_panes.get(close + 1), Some(&"close_pane_now"));
     }
 }

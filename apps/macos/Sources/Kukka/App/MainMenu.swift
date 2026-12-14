@@ -50,6 +50,7 @@ enum MainMenu {
             action("split:up"),
             .separator(),
             action("close_pane"),
+            action("close_pane_now"),
             action("close_tab"),
             action("close_window"),
             action("undo_close"),
