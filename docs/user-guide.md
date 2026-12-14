@@ -907,7 +907,10 @@ shows them for earlier output too.
 Times show only on the normal screen. A full-screen program, for example vim, less or a
 terminal multiplexer such as tmux, uses the alternate screen and draws it again and again,
 so its lines get no times: while it runs, the pane shows none and the program gets the
-whole width. The lines before and after it keep their times. A pane narrower than 20
+whole width. Agent panes (programs in `sidebar.agent_programs`, or programs that report
+their state with OSC 7501 or OSC 21337) also show no times by default, because some agent
+programs draw their interface on the normal screen; Show Timestamps (`toggle_timestamps`)
+still turns them on in one pane. The lines before and after these programs keep their times. A pane narrower than 20
 columns shows no times. The panes of tmux windows (tmux control mode) show none either:
 tmux sets their size, so no room is free for the column. A pager that does not switch to
 the alternate screen draws its pages on the normal screen, so they get times like any

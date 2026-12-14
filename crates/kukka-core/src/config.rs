@@ -249,7 +249,8 @@ section! {
         cursor_guide: bool = false, "Cursor guide";
         /// Show when each line was printed, in a column at the right of the pane: the
         /// terminal is 10 columns narrower. No times show while a full-screen program (vim,
-        /// less, tmux) uses the alternate screen. `toggle_timestamps` changes one pane.
+        /// less, tmux) uses the alternate screen or while the pane is an agent pane.
+        /// `toggle_timestamps` changes one pane.
         timestamps: bool = false, "Timestamps";
         /// With timestamps: a line printed in the same second as the line above it shows two
         /// thin vertical lines (a ditto mark) in place of the same time, so you see where a

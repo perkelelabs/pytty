@@ -248,6 +248,12 @@ fn group_title(space: Option<&str>, window: Option<usize>, hotkey: bool) -> Stri
     parts.join(" \u{b7} ")
 }
 
+/// Whether `status` reports an agent: an OSC 7501 record or an OSC 21337 status. OSC 9;4
+/// progress alone does not count (ADR 0031).
+fn reports_agent(status: &PaneStatus) -> bool {
+    !status.records.is_empty() || status.label.is_some() || status.indicator.is_some()
+}
+
 /// The agent pane that `status`, the `finished` work of the pane and the `names` of the
 /// foreground program ([`kukka_pty::ProcessInfo::names`], none when not known) make, with no
 /// name when only the title of the pane can give one; `None` when the pane is not an agent
@@ -259,8 +265,7 @@ fn detect(
     finished: Option<Finished>,
 ) -> Option<(Option<String>, AgentPaneState)> {
     let configured = matching_program(programs, names);
-    let reports =
-        !status.records.is_empty() || status.label.is_some() || status.indicator.is_some();
+    let reports = reports_agent(status);
     if configured.is_none() && !reports {
         return None;
     }
@@ -769,6 +774,7 @@ impl Workspace {
         }
         if self.session(pane).is_some_and(Session::viewed) {
             self.agent_panes.saw(pane);
+            self.refresh_timestamps(pane);
         }
     }
 
@@ -780,6 +786,22 @@ impl Workspace {
     pub fn agent_panes_revision(&self) -> u64 {
         // Two counters that only grow: the sum changes when one of them changes.
         self.agent_panes.revision + self.spaces_revision()
+    }
+
+    /// Whether `pane` is an agent pane (ADR 0031): its foreground program matches
+    /// `[sidebar] agent_programs`, or a program in it reports OSC 7501 or OSC 21337. It
+    /// never asks the PTY.
+    pub(super) fn is_agent_pane(&self, pane: PaneId) -> bool {
+        let Some(session) = self.session(pane) else {
+            return false;
+        };
+        let names = self
+            .agent_panes
+            .programs
+            .get(&pane)
+            .map_or(&[][..], Vec::as_slice);
+        matching_program(&self.config.sidebar.agent_programs, names).is_some()
+            || reports_agent(&session.status())
     }
 
     /// What makes `pane` an agent pane, `None` when it is not an agent pane. It never asks the PTY: the
@@ -866,6 +888,9 @@ impl Workspace {
         records.retain(|pane, _| self.panes.contains_key(pane));
         if changed {
             self.agent_panes.revision += 1;
+            for &pane in self.panes.keys() {
+                self.refresh_timestamps(pane);
+            }
         }
     }
 

@@ -257,3 +257,249 @@ fn the_repeat_mark_option_applies_at_once() {
     assert_eq!(mark(&ws, first), Some(true));
     assert_eq!(mark(&ws, second), Some(true));
 }
+
+fn wait_for(
+    ws: &mut Workspace,
+    woken: &mpsc::Receiver<()>,
+    what: &str,
+    done: impl Fn(&Workspace) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        ws.poll_events();
+        if done(ws) {
+            return;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        let _ = woken.recv_timeout(Duration::from_millis(20));
+    }
+}
+
+fn load_with_wakeup(path: &Path) -> (Workspace, mpsc::Receiver<()>) {
+    let (wake, woken) = mpsc::channel();
+    let (ws, problems) = Workspace::load(
+        Some(path.to_owned()),
+        Arc::new(move |_: Notify| {
+            let _ = wake.send(());
+        }),
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    (ws, woken)
+}
+
+/// An agent program of `[sidebar] agent_programs` hides the timestamp column while it runs,
+/// and gives it back when it exits to the shell.
+#[test]
+fn an_agent_program_hides_timestamps_until_it_ends() {
+    let dir = ConfigDir::new("timestamps-agent-program", "");
+    let pid_file = dir.0.join("agent.pid");
+    let script = format!(
+        "read x; /bin/sh -c 'echo $$ > {pid}; exec sleep 60'; printf '\\033]133;A\\033\\\\'; read y",
+        pid = pid_file.display()
+    );
+    let mut config = Config::default();
+    config.terminal.command = vec!["/bin/sh".into(), "-mc".into(), script];
+    config.terminal.timestamps = true;
+    config.sidebar.agent_programs.push("sleep".into());
+    let (wake, woken) = mpsc::channel();
+    let (mut ws, problems) = Workspace::new(
+        config,
+        Arc::new(move |_: Notify| {
+            let _ = wake.send(());
+        }),
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let window = ws.open_window(None).unwrap();
+    let pane = ws.focused_pane(window).unwrap();
+    assert!(shown(&ws, pane));
+    assert_eq!(grid_cols(&ws, pane), NARROW);
+
+    // Start the agent program.
+    ws.session(pane).unwrap().write(b"\n");
+    wait_for(&mut ws, &woken, "sleep as an agent pane", |ws| {
+        ws.agent_pane(pane).is_some()
+    });
+    assert!(!shown(&ws, pane));
+    let mut frame = Frame::default();
+    ws.session(pane).unwrap().fill_frame(&mut frame).unwrap();
+    assert!(frame.timestamps.is_none());
+    assert_eq!(frame.cols, WIDE);
+
+    // End the agent program and return to the shell prompt.
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let status = std::process::Command::new("kill")
+        .arg(pid.trim())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    wait_for(&mut ws, &woken, "the shell again", |ws| {
+        ws.agent_pane(pane).is_none()
+    });
+    assert!(shown(&ws, pane));
+    assert_eq!(grid_cols(&ws, pane), NARROW);
+}
+
+/// `toggle_timestamps` in an agent pane turns timestamps on despite the automatic hiding,
+/// and keeps that choice when the option changes.
+#[test]
+fn toggle_timestamps_overrides_hiding_in_an_agent_pane() {
+    let text = "[terminal]\ncommand = [\"sleep\", \"60\"]\ntimestamps = true\n[sidebar]\nagent_programs = [\"sleep\"]\n";
+    let dir = ConfigDir::new("timestamps-agent-toggle", text);
+    let (mut ws, woken) = load_with_wakeup(&dir.path());
+    let window = ws.open_window(None).unwrap();
+    let pane = ws.focused_pane(window).unwrap();
+
+    wait_for(&mut ws, &woken, "sleep as an agent pane", |ws| {
+        ws.agent_pane(pane).is_some()
+    });
+    assert!(!shown(&ws, pane));
+    assert_eq!(grid_cols(&ws, pane), WIDE);
+
+    assert!(ws.perform(Action::ToggleTimestamps, pane).unwrap());
+    assert!(shown(&ws, pane));
+    assert_eq!(grid_cols(&ws, pane), NARROW);
+
+    ws.set_config("terminal.timestamps", false).unwrap();
+    assert!(shown(&ws, pane), "the toggle wins over the option");
+    assert_eq!(grid_cols(&ws, pane), NARROW);
+
+    assert!(ws.perform(Action::ToggleTimestamps, pane).unwrap());
+    assert!(!shown(&ws, pane));
+    assert_eq!(grid_cols(&ws, pane), WIDE);
+}
+
+/// OSC 7501 and OSC 21337 reports hide timestamps while they live; OSC 9;4 progress alone
+/// does not make an agent pane and keeps its timestamps.
+#[test]
+fn agent_status_reports_hide_timestamps_and_progress_alone_does_not() {
+    let mut config = Config::default();
+    config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+    config.terminal.timestamps = true;
+    let (wake, woken) = mpsc::channel();
+    let (mut ws, problems) = Workspace::new(
+        config,
+        Arc::new(move |_: Notify| {
+            let _ = wake.send(());
+        }),
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let window = ws.open_window(None).unwrap();
+    let base = ws.focused_pane(window).unwrap();
+
+    let tab_with = |ws: &mut Workspace, after: PaneId, script: &str| {
+        let spawn = SpawnOptions {
+            command: Some(vec!["/bin/sh".into(), "-c".into(), script.into()]),
+            ..SpawnOptions::default()
+        };
+        assert!(ws.perform_with(Action::NewTab, after, &spawn).unwrap());
+        ws.focused_pane(window).unwrap()
+    };
+
+    let osc7501 = tab_with(
+        &mut ws,
+        base,
+        "printf '\\033]7501;state=working:app=agy\\033\\\\'; read x; printf '\\033]133;A\\033\\\\'; read y",
+    );
+    let osc21337 = tab_with(
+        &mut ws,
+        osc7501,
+        "printf '\\033]21337;status=Working\\033\\\\'; read x",
+    );
+    let progress = tab_with(
+        &mut ws,
+        osc21337,
+        "printf '\\033]9;4;1;40\\033\\\\'; read x",
+    );
+
+    wait_for(&mut ws, &woken, "all three reports", |ws| {
+        ws.agent_pane(osc7501).is_some()
+            && !shown(ws, osc7501)
+            && ws.agent_pane(osc21337).is_some()
+            && !shown(ws, osc21337)
+            && ws.activity().iter().any(|entry| entry.pane == progress)
+    });
+
+    assert_eq!(grid_cols(&ws, osc7501), WIDE);
+    assert_eq!(grid_cols(&ws, osc21337), WIDE);
+    assert!(ws.agent_pane(progress).is_none());
+    assert!(shown(&ws, progress));
+    assert_eq!(grid_cols(&ws, progress), NARROW);
+
+    // End the OSC 7501 report with a prompt mark: timestamps return.
+    ws.session(osc7501).unwrap().write(b"\n");
+    wait_for(&mut ws, &woken, "the end of the report", |ws| {
+        ws.agent_pane(osc7501).is_none() && shown(ws, osc7501)
+    });
+    assert_eq!(grid_cols(&ws, osc7501), NARROW);
+}
+
+/// Removing a program from `[sidebar] agent_programs` gives its pane timestamps again.
+#[test]
+fn changing_agent_programs_refreshes_timestamps() {
+    let text = "[terminal]\ncommand = [\"sleep\", \"60\"]\ntimestamps = true\n[sidebar]\nagent_programs = [\"sleep\"]\n";
+    let dir = ConfigDir::new("timestamps-agent-programs-edit", text);
+    let (mut ws, woken) = load_with_wakeup(&dir.path());
+    let window = ws.open_window(None).unwrap();
+    let pane = ws.focused_pane(window).unwrap();
+
+    wait_for(&mut ws, &woken, "sleep as an agent pane", |ws| {
+        ws.agent_pane(pane).is_some()
+    });
+    assert!(!shown(&ws, pane));
+    assert_eq!(grid_cols(&ws, pane), WIDE);
+
+    ws.set_config("sidebar.agent_programs", ConfigValue::List(Vec::new()))
+        .unwrap();
+    assert!(shown(&ws, pane));
+    assert_eq!(grid_cols(&ws, pane), NARROW);
+}
+
+/// A pane that is an agent pane only through an OSC 7501 `done` report gets timestamps
+/// back once the user views it.
+#[test]
+fn viewing_a_done_report_restores_timestamps() {
+    let mut config = Config::default();
+    config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+    config.terminal.timestamps = true;
+    let (wake, woken) = mpsc::channel();
+    let (mut ws, problems) = Workspace::new(
+        config,
+        Arc::new(move |_: Notify| {
+            let _ = wake.send(());
+        }),
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+
+    let window = ws.open_window(None).unwrap();
+    ws.set_window_focused(window, true);
+    let first = ws.focused_pane(window).unwrap();
+    let spawn = SpawnOptions {
+        command: Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "read x; printf '\\033]7501;state=done:app=agy\\033\\\\'; read y".into(),
+        ]),
+        ..SpawnOptions::default()
+    };
+    assert!(ws.perform_with(Action::NewTab, first, &spawn).unwrap());
+    let second = ws.focused_pane(window).unwrap();
+
+    // Switch back to the first tab before the second tab reports `done`.
+    assert!(ws.focus_pane(first));
+    ws.session(second).unwrap().write(b"\n");
+    wait_for(
+        &mut ws,
+        &woken,
+        "the done report in the background tab",
+        |ws| ws.agent_pane(second).is_some() && !shown(ws, second),
+    );
+    assert_eq!(grid_cols(&ws, second), WIDE);
+
+    // Viewing the second tab clears the `done` report and restores timestamps.
+    assert!(ws.focus_pane(second));
+    assert!(ws.agent_pane(second).is_none());
+    assert!(shown(&ws, second));
+    assert_eq!(grid_cols(&ws, second), NARROW);
+}

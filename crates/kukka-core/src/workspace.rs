@@ -1270,12 +1270,13 @@ impl Workspace {
         session.set_badge(text);
     }
 
-    /// Show or hide a pane's timestamps: as toggled there, else as its profile says.
-    fn refresh_timestamps(&self, pane: PaneId) {
+    /// Show or hide a pane's timestamps: as toggled there, else as its profile says, and
+    /// off while the pane is an agent pane.
+    pub(super) fn refresh_timestamps(&self, pane: PaneId) {
         if let Some(state) = self.panes.get(&pane) {
-            let on = state
-                .timestamps
-                .unwrap_or_else(|| self.config.timestamps(self.pane_profile(pane)));
+            let on = state.timestamps.unwrap_or_else(|| {
+                self.config.timestamps(self.pane_profile(pane)) && !self.is_agent_pane(pane)
+            });
             state.session.set_timestamps(on);
         }
     }
