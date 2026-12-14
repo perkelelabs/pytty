@@ -879,24 +879,21 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   changes. Their space rows take their status from `space_state`, so a space row, the
   agents list and `kukka list --json` agree ([linux.md](linux.md#agents-list),
   [macos.md](macos.md)).
-- The C ABI: `kukka_app_agent_panes(app, window, callback, userdata)` gives a
-  `KukkaAgentPaneRow` for each row of `agent_panes`, with `place` as its first line
-  (`heading`) and a NULL `title`. `kukka_app_agents_list` gives the rows of `agents_list` as
-  the sidebar shows them, with the `heading` and the `title` of the order (`title` is NULL
-  for none), and with `kind` (`KUKKA_AGENT_ROW_KIND_AGENT` or
-  `KUKKA_AGENT_ROW_KIND_HEADING`; a heading row has `pane` 0, its title in `heading` and
-  `accessible_label`, and `KUKKA_PROGRAM_STATE_NONE`). A row has the fields of
-  `AgentPaneRow`, the `name`, `state` and `label` of the agent, and the texts of a row from
-  the core: `subtitle` (`AgentPane::subtitle`), `state_text` (`AgentPane::state_text`) and
-  `accessible_label` (`AgentPaneRow::accessible_label`). `kukka_app_agent_panes_revision`
-  gives `agent_panes_revision()`. The field
-  `attention` is `needs_attention()` of the state (`false` for a heading row): show the row
-  in bold. The state `Unknown` is `KUKKA_PROGRAM_STATE_UNKNOWN`.
-  `kukka_program_state_symbol(state)` gives the symbol of a state (`symbol()`) as a static
-  string: never free it. It is NULL for `KUKKA_PROGRAM_STATE_NONE`, as
-  `kukka_program_state_title` is. The worker can change the number in
-  `kukka_app_poll_events` with no event: compare it after each poll, also one with no
-  events.
+- The C ABI: `kukka_app_agents_list(app, window, callback, userdata)` gives a
+  `KukkaAgentPaneRow` for each row of `agents_list` as the sidebar shows them, with the
+  `heading` and the `title` of the order (`title` is NULL for none), and with `kind`
+  (`KUKKA_AGENT_ROW_KIND_AGENT` or `KUKKA_AGENT_ROW_KIND_HEADING`; a heading row has `pane`
+  0, its title in `heading` and `accessible_label`, and `KUKKA_PROGRAM_STATE_NONE`). A row
+  has the fields of `AgentPaneRow`, the `name`, `state` and `label` of the agent, and the
+  texts of a row from the core: `subtitle` (`AgentPane::subtitle`), `state_text`
+  (`AgentPane::state_text`) and `accessible_label` (`AgentPaneRow::accessible_label`).
+  `kukka_app_agent_panes_revision` gives `agent_panes_revision()`. The field `attention` is
+  `needs_attention()` of the state (`false` for a heading row): show the row in bold. The
+  state `Unknown` is `KUKKA_PROGRAM_STATE_UNKNOWN`. `kukka_program_state_symbol(state)`
+  gives the symbol of a state (`symbol()`) as a static string: never free it. It is NULL for
+  `KUKKA_PROGRAM_STATE_NONE`, as `kukka_program_state_title` is. The worker can change the
+  number in `kukka_app_poll_events` with no event: compare it after each poll, also one with
+  no events.
 
 ## Navigation mode
 

@@ -10,7 +10,7 @@
 /**
  * Bumped on every breaking change to `kukka.h`; Swift checks it at startup.
  */
-#define KUKKA_ABI_VERSION 15
+#define KUKKA_ABI_VERSION 16
 
 /**
  * `kind` of the entry functions: `[[triggers]]`.
@@ -543,7 +543,7 @@ typedef enum {
   KUKKA_PROGRAM_STATE_BLOCKED,
   KUKKA_PROGRAM_STATE_ERROR,
   /**
-   * An agent pane where no program reports a state (`kukka_app_agent_panes`): the pane is
+   * An agent pane where no program reports a state (`kukka_app_agents_list`): the pane is
    * an agent pane through the name of its program or an OSC 21337 status. Events never
    * carry it.
    */
@@ -1461,23 +1461,19 @@ typedef struct {
    */
   uint64_t tab;
   /**
-   * The first line. From `kukka_app_agent_panes`: the place of the pane,
-   * `<tab number> <tab title>` or `Pinned`, with `<space> · ` before it when the window has
-   * two or more spaces, and `Window <number> · ` before that when the rows name their
-   * windows. In the priority order of `kukka_app_agents_list`: `<tab number> · <space>` or
-   * `Pinned`, with the space and the window under the same conditions; the agent or tab
-   * title is in `title`. In the grouped order of `kukka_app_agents_list` (and in priority
-   * with one window and one space), an agent row has `<tab number> <tab name>` (the
-   * user-set tab title or directory basename, or the title alone without a directory), or
-   * the title of a pinned pane; a heading row has its title.
+   * The first line. In the priority order of `kukka_app_agents_list`: `<tab number> · <space>`
+   * or `Pinned`, with the space and the window when they count; the agent or tab title is in
+   * `title`. In the grouped order (and in priority with one window and one space), an agent
+   * row has `<tab number> <tab name>` (the user-set tab title or directory basename, or the
+   * title alone without a directory), or the title of a pinned pane; a heading row has its
+   * title.
    */
   const char *heading;
   /**
    * A line of its own between `heading` and `subtitle`, from `kukka_app_agents_list`:
    * the program title of the pane when it adds something beyond the tab name, or in the
    * priority order with a window or a space the tab name (or the title of a pinned pane)
-   * when there is no separate program title. NULL when the row has no such line, and
-   * always from `kukka_app_agent_panes`.
+   * when there is no separate program title. NULL when the row has no such line.
    */
   const char *title;
   /**
@@ -3507,26 +3503,12 @@ bool kukka_app_move_tab_to_space(KukkaApp *app, uint64_t tab, uint64_t space);
 bool kukka_app_activate_pane(KukkaApp *app, uint64_t pane);
 
 /**
- * Calls `callback` with each agent pane of the agents list of `window`, in the order of
- * the list (`[sidebar] agents_scope`, `kukka_app_agents_sort`), with no heading row. The
- * first line of each row is the whole place of its pane, so `title` is always NULL. It
- * never asks the PTY. Read the rows again when `kukka_app_agent_panes_revision` changes.
- *
- * # Safety
- * `app` is a live `KukkaApp` (main thread); `callback` is valid.
- */
-void kukka_app_agent_panes(KukkaApp *app,
-                           uint64_t window,
-                           KukkaAgentPaneRowCallback callback,
-                           void *userdata);
-
-/**
  * Calls `callback` with each row of the agents list of `window` as the sidebar shows it:
- * the rows of `kukka_app_agent_panes`, and in the grouped order a heading row
- * (`KUKKA_AGENT_ROW_KIND_HEADING`) before the rows of each space; the agent rows under it
- * do not repeat the space. The row of `kukka_app_sidebar_navigation` is an index in this
- * list. It never asks the PTY. Read the rows again when `kukka_app_agent_panes_revision`
- * changes.
+ * the agent panes of `[sidebar] agents_scope` and `kukka_app_agents_sort`, and in the
+ * grouped order a heading row (`KUKKA_AGENT_ROW_KIND_HEADING`) before the rows of each
+ * space; the agent rows under it do not repeat the space. The row of
+ * `kukka_app_sidebar_navigation` is an index in this list. It never asks the PTY. Read the
+ * rows again when `kukka_app_agent_panes_revision` changes.
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread); `callback` is valid.

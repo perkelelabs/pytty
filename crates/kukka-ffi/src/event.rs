@@ -124,7 +124,7 @@ pub enum KukkaProgramState {
     Done,
     Blocked,
     Error,
-    /// An agent pane where no program reports a state (`kukka_app_agent_panes`): the pane is
+    /// An agent pane where no program reports a state (`kukka_app_agents_list`): the pane is
     /// an agent pane through the name of its program or an OSC 21337 status. Events never
     /// carry it.
     Unknown,
