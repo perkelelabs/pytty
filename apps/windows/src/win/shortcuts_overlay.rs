@@ -508,11 +508,12 @@ impl ShortcutsOverlay {
                             );
                             SelectObject(hdc, gdi.body.into());
                             SetTextColor(hdc, fg);
+                            let pill_h = (line_h - self.px(4.0)).max(12);
                             let mut tr = RECT {
                                 left: col_x,
-                                top: y,
+                                top: y + self.px(2.0),
                                 right: (col_x + col_w - bindings_w - self.px(8.0)).max(col_x + 24),
-                                bottom: y + line_h,
+                                bottom: y + self.px(2.0) + pill_h,
                             };
                             let mut ttext: Vec<u16> = item.title.encode_utf16().collect();
                             DrawTextW(

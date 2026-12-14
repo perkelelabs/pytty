@@ -191,75 +191,77 @@ fn build_group(group: &ShortcutOverlayGroup) -> gtk::Box {
 }
 
 fn build_row(item: &ShortcutOverlayItem) -> gtk::Box {
-    let row = gtk::Box::builder()
+    let mut entries: Vec<(bool, Vec<&str>)> = Vec::new();
+    for chord in &item.chords {
+        entries.push((false, vec![chord.as_str()]));
+    }
+    for sequence in &item.sequences {
+        let parts = match sequence.split_once(", ") {
+            Some((first, second)) => vec![first, second],
+            None => vec![sequence.as_str()],
+        };
+        entries.push((true, parts));
+    }
+
+    let container = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(3)
+        .css_classes(["kukka-shortcuts-row"])
+        .build();
+
+    let first_row = gtk::Box::builder()
         .orientation(gtk::Orientation::Horizontal)
         .spacing(6)
-        .css_classes(["kukka-shortcuts-row"])
+        .baseline_position(gtk::BaselinePosition::Top)
         .build();
     let title = gtk::Label::builder()
         .label(&item.title)
         .xalign(0.0)
         .hexpand(true)
-        .valign(gtk::Align::Start)
-        .margin_top(1)
+        .valign(gtk::Align::BaselineCenter)
         .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
         .build();
-    let bindings = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(2)
-        .halign(gtk::Align::End)
-        .valign(gtk::Align::Start)
-        .build();
-    for chord in &item.chords {
-        let line = gtk::Box::builder()
+    first_row.append(&title);
+
+    let mut iter = entries.into_iter();
+    if let Some((is_seq, parts)) = iter.next() {
+        let pills = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(3)
+            .halign(gtk::Align::End)
+            .valign(gtk::Align::BaselineCenter)
+            .build();
+        append_pills(&pills, &parts, is_seq);
+        first_row.append(&pills);
+    }
+    container.append(&first_row);
+
+    for (is_seq, parts) in iter {
+        let extra = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(3)
             .halign(gtk::Align::End)
             .build();
-        line.append(
-            &gtk::Label::builder()
-                .label(chord)
-                .css_classes(["kukka-shortcut-key"])
-                .build(),
-        );
-        bindings.append(&line);
+        append_pills(&extra, &parts, is_seq);
+        container.append(&extra);
     }
-    for sequence in &item.sequences {
-        let line = gtk::Box::builder()
-            .orientation(gtk::Orientation::Horizontal)
-            .spacing(3)
-            .halign(gtk::Align::End)
+    container
+}
+
+fn append_pills(container: &gtk::Box, parts: &[&str], sequence: bool) {
+    for part in parts {
+        let pill = gtk::Label::builder()
+            .label(*part)
+            .valign(gtk::Align::BaselineCenter)
+            .css_classes(if sequence {
+                &["kukka-shortcut-key", "kukka-shortcut-seq"][..]
+            } else {
+                &["kukka-shortcut-key"][..]
+            })
             .build();
-        match sequence.split_once(", ") {
-            Some((first, second)) => {
-                line.append(
-                    &gtk::Label::builder()
-                        .label(first)
-                        .css_classes(["kukka-shortcut-key", "kukka-shortcut-seq"])
-                        .build(),
-                );
-                line.append(
-                    &gtk::Label::builder()
-                        .label(second)
-                        .css_classes(["kukka-shortcut-key", "kukka-shortcut-seq"])
-                        .build(),
-                );
-            }
-            None => {
-                line.append(
-                    &gtk::Label::builder()
-                        .label(sequence)
-                        .css_classes(["kukka-shortcut-key", "kukka-shortcut-seq"])
-                        .build(),
-                );
-            }
-        }
-        bindings.append(&line);
+        container.append(&pill);
     }
-    row.append(&title);
-    row.append(&bindings);
-    row
 }
 
 #[cfg(test)]
