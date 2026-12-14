@@ -75,7 +75,7 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         let (own, dock) = tab.visible(pinned: pinned)
         // tmux tabs show only tmux's own zoomed cell grid; native tabs keep collapsed sibling strips.
         let shownOwn = tmux != nil ? (tab.zoomedPane.map(PaneNode.leaf) ?? own) : own
-        container.show(shownOwn, zoomed: tmux == nil ? tab.zoomedPane : nil, dock: dock,
+        container.show(shownOwn, zoomed: tmux == nil ? tab.zoomRoot : nil, dock: dock,
                        views: views.compactMapValues(\.paneView), tmux: tmux)
         container.pinnedBackground = pinned.first.flatMap { views[$0]?.layer?.backgroundColor }
         window?.title = tab.title

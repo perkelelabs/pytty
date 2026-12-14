@@ -399,7 +399,7 @@ enum DebugAutomation {
             frame = "\(describeFrame(view)) of \(Int(content.bounds.width))x\(Int(content.bounds.height))"
         }
         let responder = (group.activeWindow?.firstResponder as? TerminalView).map { "\($0.pane)" } ?? "-"
-        let zoomed = layout.tabs.map { $0.zoomedPane.map { "\($0)" } ?? "-" }
+        let zoomed = layout.tabs.map { $0.zoomRoot.map { "\($0)" } ?? "-" }
         return "  pinned \(pinned) in tab \(shown) selected \(selected.map { "\($0)" } ?? "-") frame \(frame) "
             + "focus \(layout.active.map { "\($0.focused)" } ?? "-") responder \(responder) zoomed \(zoomed)\n"
     }
@@ -742,6 +742,9 @@ enum DebugAutomation {
                     let shown = group.activeWindow.flatMap { $0.windowController as? TabWindowController }?.shownSidebarWidth ?? 0
                     out += "  spaces \(list) shown \(spaces.active) sidebar \(group.sidebarWidth != nil)/"
                         + "\(Int(group.core.sidebarWidth(group.id))) width \(Int(shown)) host tab \(host)\n"
+                }
+                if let zoom = group.layout?.active?.zoomRoot {
+                    out += "  zoom \(zoom)\n"
                 }
                 if let layout = group.layout { out += describePanes(of: group, layout) }
             }

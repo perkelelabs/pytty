@@ -107,6 +107,7 @@ enum MainMenu {
             action("toggle_timestamps", title: "Show Timestamps"),
             .separator(),
             action("toggle_zoom"),
+            action("zoom_pane_group"),
             action("pin_pane"),
             action("equalize_panes"),
             submenuItem("Resize Pane", menu("Resize Pane", [

@@ -136,7 +136,8 @@ extension TerminalView {
         let menu = NSMenu()
         for (title, id) in [("Copy", "copy"), ("Copy Last Command and Output", "copy_last_command"),
                             ("Paste", "paste"), ("", ""), ("Split Right", "split:right"),
-                            ("Split Down", "split:down"),
+                            ("Split Down", "split:down"), ("Zoom Pane", "toggle_zoom"),
+                            ("Zoom Pane Group", "zoom_pane_group"),
                             ("Show Pane in All Tabs", "pin_pane"), ("", ""), ("Clear Scrollback", "clear_scrollback"),
                             ("Close Pane", "close_pane")] {
             guard !id.isEmpty else {

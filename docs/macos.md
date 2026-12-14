@@ -79,7 +79,8 @@ config. The Swift side mirrors it and does platform work only:
   bar) and calls `kukka_app_move_tab`; the resulting layout change brings everything in line.
 - **Splits.** `PaneContainerView` builds nested `PaneSplitView`s from the tab's tree and
   reuses the terminal views; a ratio-only change relayouts without rebuilding. While zoomed
-  on a native tab, `ZoomedTabView` places the zoomed pane alongside thin collapsed sibling
+  on a native tab, `ZoomedTabView` lays out the zoom root (a single pane or a split group,
+  `ZoomRoot`) normally with draggable dividers inside it, alongside thin collapsed sibling
   strips (`PaneNode.zoomedLayout`) separated by non-draggable hairlines; tmux tabs keep
   tmux's own zoomed cell grid. Divider drags call `kukka_app_set_split_ratio`.
 - **Pinned pane** (`pin_pane`, "Show Pane in All Tabs" in the View and pane context menus).

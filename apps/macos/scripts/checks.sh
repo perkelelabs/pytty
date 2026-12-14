@@ -2808,6 +2808,84 @@ STEPS
   echo "checks: full screen with the sidebar and the indicator ok"
 }
 
+# Split zoom root and Zoom Pane Group (issue 59): in (pane1 | pane3) / pane2, Zoom Pane on
+# pane1 + Split Right keeps the zoom on the new split (pane1 | pane4) while pane3 and pane2
+# stay strips; Zoom Pane Group on pane1 shows (pane1 | pane3) with pane2 as a strip and a
+# draggable divider between pane1 and pane3; View and pane context menus list Zoom Pane Group.
+check main zoom-group
+check_zoom_group() {
+  : > "$KUKKA_CONFIG"
+  rm -rf "$KUKKA_STATE_DIR" "$tmp"/zg*
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+core:split:down
+until:panes:2
+core:focus_pane:up
+wait:0.2
+core:split:right
+until:panes:3
+core:focus_pane:left
+wait:0.2
+menu:$tmp/zg-menu.txt
+core:toggle_zoom
+wait:0.3
+layout:$tmp/zg.txt
+core:split:right
+until:panes:4
+layout:$tmp/zg.txt
+core:close_pane
+until:panes:3
+core:toggle_zoom
+wait:0.3
+core:zoom_pane_group
+wait:0.3
+layout:$tmp/zg.txt
+mouse:down:406,200
+mouse:drag:250,200
+mouse:up:250,200
+wait:0.3
+layout:$tmp/zg.txt
+quit
+STEPS
+  zg() { block "$tmp/zg.txt" "$1"; }
+  pane_dim() { zg "$1" | sed -n "s/^  $2 frame [^ ]* \([0-9]*\)x\([0-9]*\) .*/\1 \2/p"; }
+  # 1: Zoom Pane on pane1 -> zoom pane1, pane3 vertical strip (22w), pane2 horizontal strip (22h)
+  zg 1 | grep -q '^  zoom pane1$' || fail "zoom-group: Zoom Pane did not zoom pane1: $(zg 1)"
+  read -r w1 h1 < <(pane_dim 1 pane1)
+  read -r w2 h2 < <(pane_dim 1 pane2)
+  read -r w3 h3 < <(pane_dim 1 pane3)
+  ((w1 > 700 && h1 > 400 && w3 == 22 && h2 == 22)) || fail "zoom-group: pane1 zoom dims unexpected: p1=${w1}x${h1} p2=${w2}x${h2} p3=${w3}x${h3}"
+  # 2: Split Right while pane1 zoomed -> split zoom root (pane1 | pane4), pane3 & pane2 stay strips
+  zg 2 | grep -q '^  zoom split[0-9]' || fail "zoom-group: Split Right did not keep a split zoom root: $(zg 2)"
+  read -r w1 h1 < <(pane_dim 2 pane1)
+  read -r w4 h4 < <(pane_dim 2 pane4)
+  read -r w2 h2 < <(pane_dim 2 pane2)
+  read -r w3 h3 < <(pane_dim 2 pane3)
+  ((w1 > 300 && w4 > 300 && h1 > 400 && h4 > 400 && w3 == 22 && h2 == 22)) \
+    || fail "zoom-group: split while zoomed dims unexpected: p1=${w1}x${h1} p4=${w4}x${h4} p2=${w2}x${h2} p3=${w3}x${h3}"
+  # 3: Zoom Pane Group on pane1 -> split zoom root (pane1 | pane3), pane2 horizontal strip (22h)
+  zg 3 | grep -q '^  zoom split[0-9]' || fail "zoom-group: Zoom Pane Group did not zoom split: $(zg 3)"
+  read -r w1 h1 < <(pane_dim 3 pane1)
+  read -r w3 h3 < <(pane_dim 3 pane3)
+  read -r w2 h2 < <(pane_dim 3 pane2)
+  ((w1 > 350 && w3 > 350 && h1 > 400 && h3 > 400 && h2 == 22)) \
+    || fail "zoom-group: Zoom Pane Group dims unexpected: p1=${w1}x${h1} p3=${w3}x${h3} p2=${w2}x${h2}"
+  # 4: Dragging the divider between pane1 and pane3 inside the zoom root resizes them and keeps zoom
+  zg 4 | grep -q '^  zoom split[0-9]' || fail "zoom-group: divider drag lost the split zoom root: $(zg 4)"
+  read -r nw1 nh1 < <(pane_dim 4 pane1)
+  read -r nw3 nh3 < <(pane_dim 4 pane3)
+  read -r nw2 nh2 < <(pane_dim 4 pane2)
+  ((nw1 < w1 - 80 && nw3 > w3 + 80 && nh2 == 22)) \
+    || fail "zoom-group: divider drag did not resize zoomed group: before p1=${w1} p3=${w3}, after p1=${nw1} p3=${nw3} p2h=${nh2}"
+  # View menu and pane context menu order + shortcut (26 = cmd+shift+alt, "\r" = Return -> ⌥⇧⌘↩)
+  awk '/^View$/,/^Window$/' "$tmp/zg-menu.txt" | grep -A 1 'Zoom Pane \[18:"\\r"\]' | grep -q 'Zoom Pane Group \[26:"\\r"\]' \
+    || fail "zoom-group: View menu missing Zoom Pane Group after Zoom Pane with ⌥⇧⌘↩: $(awk '/^View$/,/^Window$/' "$tmp/zg-menu.txt")"
+  awk '/^Pane context menu$/,0' "$tmp/zg-menu.txt" | grep -A 3 'Split Down' | tr '\n' '|' \
+    | grep -q 'Split Down|  Zoom Pane|  Zoom Pane Group|  Show Pane in All Tabs' \
+    || fail "zoom-group: pane context menu order wrong: $(awk '/^Pane context menu$/,0' "$tmp/zg-menu.txt")"
+  echo "checks: split zoom root, Zoom Pane Group, zoomed divider drag and menus ok"
+}
+
 # A build from before the space UI (main at 6707380, before the app set
 # kukka_app_set_shows_spaces) with a state directory of two spaces: all tabs open in one list,
 # and the programs that this build left running (`quit:keep`) are the same processes and still

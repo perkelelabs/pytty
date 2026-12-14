@@ -180,7 +180,7 @@ final class TerminalWindows: CoreDelegate {
                 let state = core.actionState("pin_pane", pane: pane)
                 let collapsed = (isTmux || layout.pinned.contains(pane))
                     ? nil
-                    : own.collapsedAxis(of: pane, zoomed: tab.zoomedPane)
+                    : own.collapsedAxis(of: pane, zoomed: tab.zoomRoot)
                 paneFrames[pane]?.update(titleBar: bars, collapsed: collapsed, title: title(ofPane: pane),
                                          pin: !state.enabled ? .unavailable : state.checked ? .on : .off)
             }

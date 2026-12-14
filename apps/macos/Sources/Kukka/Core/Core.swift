@@ -226,9 +226,11 @@ final class Core {
                     ratio: Double(n.ratio), first: Int(n.first), second: Int(n.second))
             }
             guard let root = PaneNode(flat: flat) else { return nil }
+            let zoomRoot: ZoomRoot? = tab.zoomed_split != 0
+                ? .split(SplitID(tab.zoomed_split))
+                : tab.zoomed_pane != 0 ? .pane(PaneID(tab.zoomed_pane)) : nil
             return TabLayout(id: tab.id, title: String(cString: tab.title), focused: PaneID(tab.focused_pane),
-                             zoomedPane: tab.zoomed_pane == 0 ? nil : PaneID(tab.zoomed_pane),
-                             titleBars: tab.title_bars, root: root)
+                             zoomRoot: zoomRoot, titleBars: tab.title_bars, root: root)
         }
         return WindowLayout(id: w.id, activeTab: Int(w.active_tab), fontSize: Double(w.font_size),
                             pinned: UnsafeBufferPointer(start: w.pinned_panes, count: w.pinned_count).map(PaneID.init), tabs: tabs)

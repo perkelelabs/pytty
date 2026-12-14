@@ -21,8 +21,9 @@ final class PaneContainerView: NSView {
 
     /// Shows the tab's own panes (`own`) and, with `dock`, the slot of the window's pinned
     /// pane next to them. With `tmux`, the own panes sit on tmux's cells (a tmux tab). With
-    /// `zoomed`, the zoomed pane expands and sibling panes collapse to thin strips.
-    func show(_ own: PaneNode, zoomed: PaneID? = nil, dock: PinnedDock? = nil, views: [PaneID: NSView],
+    /// `zoomed`, the zoom root expands with its normal layout and sibling subtrees collapse
+    /// to thin strips.
+    func show(_ own: PaneNode, zoomed: ZoomRoot? = nil, dock: PinnedDock? = nil, views: [PaneID: NSView],
               tmux: (TmuxGrid, CellMetrics)? = nil) {
         show(dock)
         if let (grid, metrics) = tmux {
@@ -40,6 +41,7 @@ final class PaneContainerView: NSView {
             shown = nil
             let content = tabArea.subviews.first as? ZoomedTabView ?? {
                 let view = ZoomedTabView()
+                view.onRatioChange = { [weak self] split, ratio in self?.onRatioChange?(split, ratio) }
                 fill(tabArea, with: view)
                 return view
             }()
@@ -145,23 +147,28 @@ private final class PinnedSlotView: NSView {
     override var isFlipped: Bool { true }
 }
 
-/// A zoomed tab: the zoomed pane takes most of the area while sibling panes stay visible as
-/// thin strips (`PaneNode.zoomedLayout`) separated by non-draggable hairlines.
+/// A zoomed tab: the zoom root (a pane or a split group) takes most of the area with its
+/// normal layout and draggable dividers, while sibling subtrees stay visible as thin strips
+/// (`PaneNode.zoomedLayout`) separated by non-draggable hairlines.
 private final class ZoomedTabView: NSView {
+    var onRatioChange: ((SplitID, Double) -> Void)?
     private var root: PaneNode?
-    private var zoomed: PaneID?
+    private var zoomed: ZoomRoot?
     private var views: [PaneID: NSView] = [:]
-    private var dividers: [CGRect] = []
+    private var staticDividers: [CGRect] = []
+    private var draggableDividers: [DividerView] = []
 
     override var isFlipped: Bool { true }
 
-    func show(_ root: PaneNode, zoomed: PaneID, views: [PaneID: NSView]) {
+    func show(_ root: PaneNode, zoomed: ZoomRoot, views: [PaneID: NSView]) {
         let panes = Set(root.panes)
         let wanted = views.filter { panes.contains($0.key) }
-        for view in subviews where !wanted.values.contains(view) { view.removeFromSuperview() }
+        for view in subviews where !(view is DividerView) && !wanted.values.contains(view) {
+            view.removeFromSuperview()
+        }
         for view in wanted.values where view.superview !== self {
             view.removeFromSuperview()
-            addSubview(view)
+            addSubview(view, positioned: .below, relativeTo: draggableDividers.first)
         }
         self.root = root
         self.zoomed = zoomed
@@ -181,11 +188,41 @@ private final class ZoomedTabView: NSView {
             let x1 = align(placed.rect.maxX), y1 = align(placed.rect.maxY)
             views[placed.pane]?.frame = CGRect(x: x0, y: y0, width: max(0, x1 - x0), height: max(0, y1 - y0))
         }
-        dividers = laid.dividers.map { r in
-            let x0 = align(r.minX), y0 = align(r.minY)
-            let x1 = align(r.maxX), y1 = align(r.maxY)
+        staticDividers = laid.dividers.filter { !$0.draggable }.map { d in
+            let x0 = align(d.rect.minX), y0 = align(d.rect.minY)
+            let x1 = align(d.rect.maxX), y1 = align(d.rect.maxY)
             return CGRect(x: x0, y: y0, width: max(PaneSplitView.thickness, x1 - x0),
                           height: max(PaneSplitView.thickness, y1 - y0))
+        }
+        let active = laid.dividers.filter(\.draggable)
+        while draggableDividers.count < active.count {
+            let divider = DividerView()
+            addSubview(divider)
+            draggableDividers.append(divider)
+        }
+        while draggableDividers.count > active.count { draggableDividers.removeLast().removeFromSuperview() }
+        let s = PaneSplitView.grabSlop, t = PaneSplitView.thickness
+        for (view, d) in zip(draggableDividers, active) {
+            view.axis = d.axis
+            if d.axis == .horizontal {
+                let x = align(d.rect.minX), y0 = align(d.rect.minY), y1 = align(d.rect.maxY)
+                view.frame = CGRect(x: x - s, y: y0, width: t + 2 * s, height: max(0, y1 - y0))
+            } else {
+                let y = align(d.rect.minY), x0 = align(d.rect.minX), x1 = align(d.rect.maxX)
+                view.frame = CGRect(x: x0, y: y - s, width: max(0, x1 - x0), height: t + 2 * s)
+            }
+            let split = d.split, axis = d.axis, splitRect = d.splitRect
+            view.onDrag = { [weak self] point in
+                guard let self else { return }
+                let p = self.convert(point, from: nil)
+                let r = axis == .horizontal
+                    ? (p.x - splitRect.minX) / max(1, splitRect.width)
+                    : (p.y - splitRect.minY) / max(1, splitRect.height)
+                self.onRatioChange?(split, min(max(r, 0.05), 0.95))
+            }
+            view.onDoubleClick = { [weak self] in self?.onRatioChange?(split, 0.5) }
+            view.needsDisplay = true
+            view.window?.invalidateCursorRects(for: view)
         }
         needsDisplay = true
     }
@@ -196,7 +233,7 @@ private final class ZoomedTabView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.separatorColor.setFill()
-        for line in dividers { line.fill() }
+        for line in staticDividers { line.fill() }
     }
 }
 
@@ -347,6 +384,7 @@ final class DividerView: NSView {
     var onDoubleClick: (() -> Void)?
 
     override var isFlipped: Bool { true }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
         NSColor.separatorColor.setFill()

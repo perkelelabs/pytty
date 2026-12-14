@@ -9,9 +9,24 @@ public struct PaneID: Hashable, Sendable, CustomStringConvertible {
     public var description: String { "pane\(raw)" }
 }
 
-public struct SplitID: Hashable, Sendable {
+public struct SplitID: Hashable, Sendable, CustomStringConvertible {
     public let raw: UInt64
     public init(_ raw: UInt64) { self.raw = raw }
+    public var description: String { "split\(raw)" }
+}
+
+/// The node of a tab's split tree that fills most of the area while zoomed: a single pane
+/// or a split subtree (whose internal layout and draggable dividers stay active).
+public enum ZoomRoot: Hashable, Sendable, CustomStringConvertible {
+    case pane(PaneID)
+    case split(SplitID)
+
+    public var description: String {
+        switch self {
+        case .pane(let id): "\(id)"
+        case .split(let id): "\(id)"
+        }
+    }
 }
 
 public enum SplitAxis: Sendable, Equatable {
@@ -39,6 +54,39 @@ public indirect enum PaneNode: Equatable, Sendable {
         }
     }
 
+    public func hasSplit(_ target: SplitID) -> Bool {
+        switch self {
+        case .leaf: false
+        case .split(let id, _, _, let first, let second):
+            id == target || first.hasSplit(target) || second.hasSplit(target)
+        }
+    }
+
+    public func isZoomRoot(_ zoom: ZoomRoot) -> Bool {
+        switch (self, zoom) {
+        case (.leaf(let a), .pane(let b)): a == b
+        case (.split(let a, _, _, _, _), .split(let b)): a == b
+        default: false
+        }
+    }
+
+    public func contains(_ zoom: ZoomRoot) -> Bool {
+        switch zoom {
+        case .pane(let pane): contains(pane)
+        case .split(let split): hasSplit(split)
+        }
+    }
+
+    /// The subtree that is `zoom`, or nil when `zoom` is not in this tree.
+    public func zoomNode(_ zoom: ZoomRoot) -> PaneNode? {
+        if isZoomRoot(zoom) { return self }
+        switch self {
+        case .leaf: return nil
+        case .split(_, _, _, let first, let second):
+            return first.zoomNode(zoom) ?? second.zoomNode(zoom)
+        }
+    }
+
     /// Panes this node spans along `axis` when stacked/divided along it (mirrors `Node::weight`).
     public func weight(along axis: SplitAxis) -> CGFloat {
         switch self {
@@ -50,11 +98,11 @@ public indirect enum PaneNode: Equatable, Sendable {
         }
     }
 
-    /// The axis along which `target` is collapsed when `zoomed` is zoomed in this tree
-    /// (`.vertical` = horizontal bar, `.horizontal` = vertical strip), or nil for `zoomed`
-    /// itself or when nothing is zoomed. Mirrors `Node::collapsed_axis`.
-    public func collapsedAxis(of target: PaneID, zoomed: PaneID?) -> SplitAxis? {
-        guard let zoomed, zoomed != target,
+    /// The axis along which `target` is collapsed when `zoomed` is the zoom root in this tree
+    /// (`.vertical` = horizontal bar, `.horizontal` = vertical strip), or nil for panes inside
+    /// `zoomed` or when nothing is zoomed. Mirrors `Node::collapsed_axis`.
+    public func collapsedAxis(of target: PaneID, zoomed: ZoomRoot?) -> SplitAxis? {
+        guard let zoomed, !isZoomRoot(zoomed),
               case .split(_, let axis, _, let first, let second) = self else { return nil }
         if first.contains(zoomed) {
             return second.contains(target) ? axis : first.collapsedAxis(of: target, zoomed: zoomed)
@@ -66,8 +114,9 @@ public indirect enum PaneNode: Equatable, Sendable {
     }
 
     /// How many collapsed pane layers sit outside `zoomed` along `axis`.
-    public func collapsedWeight(zoomed: PaneID, along axis: SplitAxis) -> CGFloat {
-        guard case .split(_, let splitAxis, _, let first, let second) = self else { return 0 }
+    public func collapsedWeight(zoomed: ZoomRoot, along axis: SplitAxis) -> CGFloat {
+        guard !isZoomRoot(zoomed),
+              case .split(_, let splitAxis, _, let first, let second) = self else { return 0 }
         if first.contains(zoomed) {
             let own: CGFloat = splitAxis == axis ? second.weight(along: axis) : 0
             return own + first.collapsedWeight(zoomed: zoomed, along: axis)
@@ -106,10 +155,29 @@ public indirect enum PaneNode: Equatable, Sendable {
         }
     }
 
-    /// Lay out this split tree with `zoomed` maximized and sibling subtrees collapsed to
-    /// thin strips of `strip` points (capped so the zoomed pane keeps at least 55% of each
-    /// dimension). Mirrors `Tab::rects` in `kukka-core`.
-    public func zoomedLayout(in area: CGRect, gap: CGFloat, strip: CGFloat, zoomed: PaneID) -> (panes: [PlacedPane], dividers: [CGRect]) {
+    /// One divider placed by `zoomedLayout` (mirrors `DividerRect` in `kukka-core`).
+    public struct PlacedDivider: Equatable, Sendable {
+        public let split: SplitID
+        public let axis: SplitAxis
+        public let rect: CGRect
+        public let splitRect: CGRect
+        public let draggable: Bool
+
+        public init(split: SplitID, axis: SplitAxis, rect: CGRect, splitRect: CGRect, draggable: Bool) {
+            self.split = split
+            self.axis = axis
+            self.rect = rect
+            self.splitRect = splitRect
+            self.draggable = draggable
+        }
+    }
+
+    /// Lay out this split tree with the `zoomed` root laid out normally (with draggable
+    /// dividers inside it) and sibling subtrees collapsed to thin strips of `strip` points
+    /// (capped so the zoom root keeps at least 55% of each dimension). With `strip <= 0`,
+    /// only the zoom root subtree is laid out over `area`. Mirrors `Tab::rects` in `kukka-core`.
+    public func zoomedLayout(in area: CGRect, gap: CGFloat, strip: CGFloat,
+                             zoomed: ZoomRoot) -> (panes: [PlacedPane], dividers: [PlacedDivider]) {
         func effectiveStrip(total: CGFloat, layers: CGFloat) -> CGFloat {
             guard layers > 0, strip > 0 else { return 0 }
             let budget = max(0, total * 0.45 - layers * gap)
@@ -133,16 +201,36 @@ public indirect enum PaneNode: Equatable, Sendable {
                         CGRect(x: rect.minX, y: rect.minY + a, width: rect.width, height: gap))
             }
         }
+        var panes: [PlacedPane] = []
+        var dividers: [PlacedDivider] = []
+
+        func placeNormal(_ node: PaneNode, in rect: CGRect) {
+            switch node {
+            case .leaf(let id):
+                panes.append(PlacedPane(pane: id, rect: rect, collapsed: nil))
+            case .split(let id, let axis, let ratio, let first, let second):
+                let len = axis == .horizontal ? rect.width : rect.height
+                let firstLen = max(0, (len - gap) * ratio)
+                let (a, b, div) = splitAt(rect, axis: axis, firstLen: firstLen)
+                dividers.append(PlacedDivider(split: id, axis: axis, rect: div, splitRect: rect, draggable: true))
+                placeNormal(first, in: a)
+                placeNormal(second, in: b)
+            }
+        }
+
+        if strip <= 0 {
+            if let node = zoomNode(zoomed) { placeNormal(node, in: area) }
+            return (panes, dividers)
+        }
+
         let stripH = effectiveStrip(total: area.width, layers: collapsedWeight(zoomed: zoomed, along: .horizontal))
         let stripV = effectiveStrip(total: area.height, layers: collapsedWeight(zoomed: zoomed, along: .vertical))
-        var panes: [PlacedPane] = []
-        var dividers: [CGRect] = []
 
         func placeCollapsed(_ node: PaneNode, in rect: CGRect, axis collapsedAxis: SplitAxis) {
             switch node {
             case .leaf(let id):
                 panes.append(PlacedPane(pane: id, rect: rect, collapsed: collapsedAxis))
-            case .split(_, let axis, let ratio, let first, let second):
+            case .split(let id, let axis, let ratio, let first, let second):
                 let len = axis == .horizontal ? rect.width : rect.height
                 let firstLen: CGFloat
                 if axis == collapsedAxis {
@@ -155,17 +243,21 @@ public indirect enum PaneNode: Equatable, Sendable {
                     firstLen = max(0, (len - gap) * ratio)
                 }
                 let (a, b, div) = splitAt(rect, axis: axis, firstLen: firstLen)
-                dividers.append(div)
+                dividers.append(PlacedDivider(split: id, axis: axis, rect: div, splitRect: rect, draggable: false))
                 placeCollapsed(first, in: a, axis: collapsedAxis)
                 placeCollapsed(second, in: b, axis: collapsedAxis)
             }
         }
 
         func placeZoomed(_ node: PaneNode, in rect: CGRect) {
+            if node.isZoomRoot(zoomed) {
+                placeNormal(node, in: rect)
+                return
+            }
             switch node {
             case .leaf(let id):
                 panes.append(PlacedPane(pane: id, rect: rect, collapsed: nil))
-            case .split(_, let axis, _, let first, let second):
+            case .split(let id, let axis, _, let first, let second):
                 let s = axis == .horizontal ? stripH : stripV
                 let len = axis == .horizontal ? rect.width : rect.height
                 let usable = max(0, len - gap)
@@ -175,7 +267,7 @@ public indirect enum PaneNode: Equatable, Sendable {
                 let collapsedLen = min(usable, max(0, layers * s + max(0, layers - 1) * gap))
                 let firstLen = firstHas ? max(0, usable - collapsedLen) : collapsedLen
                 let (a, b, div) = splitAt(rect, axis: axis, firstLen: firstLen)
-                dividers.append(div)
+                dividers.append(PlacedDivider(split: id, axis: axis, rect: div, splitRect: rect, draggable: false))
                 if firstHas {
                     placeZoomed(first, in: a)
                     placeCollapsed(second, in: b, axis: axis)
@@ -267,25 +359,28 @@ public struct TabLayout: Sendable, Equatable {
     /// The pane with the focus: the window's pinned pane when the focus is there (in the
     /// active tab only).
     public var focused: PaneID
-    /// The pane filling the tab's part while zoomed. Not always `focused`: the focus can be
-    /// in the pinned pane.
-    public var zoomedPane: PaneID?
+    /// The zoom root filling the tab's part while zoomed: a single pane or a split group.
+    public var zoomRoot: ZoomRoot?
+    /// The zoomed pane when the zoom root is a single pane (used by tmux tabs).
+    public var zoomedPane: PaneID? {
+        if case .pane(let id) = zoomRoot { id } else { nil }
+    }
     /// Each pane of the tab shows a title bar (the core decides, `window.pane_title_bars`).
     public var titleBars: Bool
     /// The split tree, the window's pinned pane included.
     public var root: PaneNode
 
-    public init(id: UInt64, title: String, focused: PaneID, zoomedPane: PaneID? = nil, titleBars: Bool = false,
+    public init(id: UInt64, title: String, focused: PaneID, zoomRoot: ZoomRoot? = nil, titleBars: Bool = false,
                 root: PaneNode) {
         self.titleBars = titleBars
         self.id = id
         self.title = title
         self.focused = focused
-        self.zoomedPane = zoomedPane
+        self.zoomRoot = zoomRoot
         self.root = root
     }
 
-    public var zoomed: Bool { zoomedPane != nil }
+    public var zoomed: Bool { zoomRoot != nil }
 
     /// What is on screen: the tab's own panes (sibling panes stay visible as thin strips
     /// while zoomed) and how the window's pinned pane is docked next to them. Zoom never
