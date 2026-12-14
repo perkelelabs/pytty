@@ -434,7 +434,7 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `open_link` | Open Link | opens the underlined link or a selection that is one (disabled otherwise): the core starts the program of a rule or the editor, else `Pane { event: OpenUrl / OpenFile / ShowInFileManager }` |
 | `scroll_line_up/down` `scroll_page_up/down` `scroll_to_top/bottom` | Scroll... | in the core |
 | `scroll_to_prompt:-1` `scroll_to_prompt:1` | Previous/Next Prompt | needs shell integration (OSC 133) |
-| `select_last_output` | Select Output of Last Command | needs shell integration (OSC 133); `cmd+shift+a` on macOS |
+| `select_last_output` | Select Output of Last Command | needs shell integration (OSC 133); `cmd+shift+o` on macOS, `ctrl+shift+o` elsewhere |
 | `broadcast_toggle` | Broadcast Input | the panes of the tab on screen type together, or what the pane is part of stops; held down, its shortcut asks for the chooser (`AppUi::BroadcastChooser`); `LayoutChanged`; see [Broadcast input](#broadcast-input); `cmd+shift+i` on macOS, `ctrl+shift+i` elsewhere |
 | `broadcast_all` `broadcast_window` `broadcast_tab` `broadcast_other_tabs` `broadcast_pinned` `broadcast_pane` `broadcast_source` | Broadcast Input to All Panes in All Windows... | toggles, `LayoutChanged`; see [Broadcast input](#broadcast-input); no default shortcuts |
 | `broadcast_off` | Stop Broadcasting Input | `LayoutChanged` (disabled while the window does not broadcast) |
@@ -458,23 +458,24 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 
 Default shortcuts are Cmd-based on macOS (iTerm2 style: `cmd+t`, `cmd+d`, `cmd+shift+d`,
 `cmd+left/right` for tabs, `cmd+alt+arrows`, `cmd+shift+up/down` for prompts, `cmd+1..9`)
-and Ctrl+Shift-based on Windows and Linux (`ctrl+shift+t`, `ctrl+shift+o`/`e` to
-split, `ctrl+alt+arrows`, `alt+1..9`, `f3`, `f11`), so most plain Ctrl keys reach the
-shell. The exceptions (ADR 0033) are the default prefix `ctrl+f` and `alt+shift+up/down`
-for the agent panes on each platform and, on Linux and macOS, `ctrl+1..9` and
-`alt+up/down` for the spaces. Linux adds `super+d`/`super+shift+d` to split (Cmd+D on
-an Apple keyboard), `super+alt+left/right` for tabs and `ctrl+super+arrows` to resize
-panes; menus show these first. Windows does not, because the shell owns Win+D and
-Ctrl+Win+arrows (virtual desktops). Linux and macOS also have the direct shortcuts of
-the spaces: `ctrl+shift+s` (`new_space`), `alt+down` / `alt+up` (`next_space` /
+and Ctrl+Shift-based on Windows and Linux (`ctrl+shift+t`, `ctrl+alt+arrows`, `alt+1..9`,
+`f3`, `f11`), so most plain Ctrl keys reach the shell. The exceptions (ADR 0033) are the
+default prefix `ctrl+f` and `alt+shift+up/down` for the agent panes on each platform and, on
+Linux and macOS, `ctrl+1..9` and `alt+up/down` for the spaces. Linux uses
+`super+d`/`super+shift+d` to split (Cmd+D on an Apple keyboard), `super+alt+left/right` for
+tabs and `ctrl+super+arrows` to resize panes; menus show these first. Windows uses
+`ctrl+shift+d` and `ctrl+shift+alt+d` to split, because the shell owns Win+D and
+Ctrl+Win+arrows (virtual desktops). Linux and macOS also have the direct shortcuts of the
+spaces: `ctrl+shift+s` (`new_space`), `alt+down` / `alt+up` (`next_space` /
 `previous_space`), `ctrl+1..9` (`select_space:N`) and `ctrl+shift+b` (`toggle_sidebar`).
-They are in `SPACE_DEFAULTS` (Linux and macOS; Windows does not show spaces yet), and
-they take their keys from the programs only where the frontend shows spaces
-(`lookup_key`), and not in the hotkey window (`key`). `increase_font_size` has `cmd+plus` / `ctrl+plus` first (the
-`+` key, which needs no Shift on Nordic and German layouts), then `=` and `shift+=`
-for US layouts. The full tables are `MAC_DEFAULTS`, `PC_DEFAULTS`, `LINUX_DEFAULTS` and
-`SPACE_DEFAULTS` (macOS uses `MAC_DEFAULTS`, then `SPACE_DEFAULTS`; Linux uses
-`LINUX_DEFAULTS`, `SPACE_DEFAULTS`, then `PC_DEFAULTS`) in `crates/kukka-core/src/action.rs`, and
+They are in `SPACE_DEFAULTS` (Linux and macOS; Windows does not show spaces yet), and they
+take their keys from the programs only where the frontend shows spaces (`lookup_key`), and
+not in the hotkey window (`key`). `increase_font_size` has `cmd+plus` / `ctrl+plus` first
+(the `+` key, which needs no Shift on Nordic and German layouts), then `=` and `shift+=` for
+US layouts. The full tables are `MAC_DEFAULTS`, `PC_DEFAULTS`, `LINUX_DEFAULTS`,
+`WINDOWS_DEFAULTS` and `SPACE_DEFAULTS` (macOS uses `MAC_DEFAULTS`, then `SPACE_DEFAULTS`;
+Windows uses `WINDOWS_DEFAULTS`, then `PC_DEFAULTS`; Linux uses `LINUX_DEFAULTS`,
+`SPACE_DEFAULTS`, then `PC_DEFAULTS`) in `crates/kukka-core/src/action.rs`, and
 `PREFIX_DEFAULTS` for the key sequences of the prefix (the same on each platform);
 `[keybindings]` in the config overrides them.
 

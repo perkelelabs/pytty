@@ -382,7 +382,7 @@ mod tests {
             .unwrap();
         assert_eq!(split.id, "split:right");
         assert_eq!(split.title, "Split Right");
-        assert_eq!(split.defaults, chords(&["super+d", "ctrl+shift+o"]));
+        assert_eq!(split.defaults, chords(&["super+d"]));
         assert_eq!(split.chords, split.defaults);
         assert!(!split.is_overridden());
         assert!(all.iter().all(|i| !i.is_overridden()));
@@ -392,7 +392,7 @@ mod tests {
     fn a_config_entry_overrides_the_defaults() {
         let unbound = entries(&[("super+d", "unbind")]);
         let split = info(&unbound, Action::Split(Direction::Right));
-        assert_eq!(split.chords, chords(&["ctrl+shift+o"]));
+        assert!(split.chords.is_empty());
         assert!(split.is_overridden());
         let same = entries(&[("ctrl+shift+t", "new_tab")]);
         assert!(
@@ -471,14 +471,18 @@ mod tests {
     #[test]
     fn set_none_removes_only_the_shown_chord() {
         let mut e = entries(&[("f5", "copy")]);
-        set(&mut e, Action::Split(Direction::Right), None);
-        assert_eq!(e, entries(&[("f5", "copy"), ("super+d", "unbind")]));
+        set(&mut e, Action::ResizePane(Direction::Left), None);
+        assert_eq!(e, entries(&[("f5", "copy"), ("ctrl+super+left", "unbind")]));
         assert_eq!(
-            info(&e, Action::Split(Direction::Right)).chords,
-            chords(&["ctrl+shift+o"])
+            info(&e, Action::ResizePane(Direction::Left)).chords,
+            chords(&["ctrl+shift+alt+left"])
         );
-        set(&mut e, Action::Split(Direction::Right), None);
-        assert!(info(&e, Action::Split(Direction::Right)).chords.is_empty());
+        set(&mut e, Action::ResizePane(Direction::Left), None);
+        assert!(
+            info(&e, Action::ResizePane(Direction::Left))
+                .chords
+                .is_empty()
+        );
         set(&mut e, Action::Copy, None);
         assert_eq!(info(&e, Action::Copy).chords, chords(&["ctrl+shift+c"]));
         assert!(!e.iter().any(|(k, _)| k == "f5"), "f5 was not a default");

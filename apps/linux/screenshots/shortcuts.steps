@@ -53,10 +53,10 @@ dialog-response set
 exec sleep 0.3
 exec grep -q '^"ctrl+shift+t" = "quit"' ~/.config/kukka/config.toml && echo "shortcuts-check move: ok" || { echo "shortcuts-check move: FAIL"; cat ~/.config/kukka/config.toml; }
 shot moved
-# Backspace removes only the shown shortcut: Split Down keeps Ctrl+Shift+E.
-prefs-row Split Down
+# Backspace removes only the shown shortcut: Resize Pane Down keeps Ctrl+Alt+Shift+Down.
+prefs-row Resize Pane Down
 exec xdotool key BackSpace && sleep 0.3
-exec grep -q '^"shift+super+d" = "unbind"' ~/.config/kukka/config.toml && ! grep -q 'ctrl+shift+e' ~/.config/kukka/config.toml && echo "shortcuts-check backspace: ok" || { echo "shortcuts-check backspace: FAIL"; cat ~/.config/kukka/config.toml; }
+exec grep -q '^"ctrl+super+down" = "unbind"' ~/.config/kukka/config.toml && ! grep -q 'ctrl+alt+shift+down' ~/.config/kukka/config.toml && echo "shortcuts-check backspace: ok" || { echo "shortcuts-check backspace: FAIL"; cat ~/.config/kukka/config.toml; }
 # A GNOME conflict: remove Super+D from show-desktop, keep Super+H.
 prefs-focus Split Right
 shot remove

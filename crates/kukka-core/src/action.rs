@@ -1348,7 +1348,7 @@ impl KeyBindings {
 fn default_tables(platform: Platform) -> &'static [&'static [(&'static str, Action)]] {
     match platform {
         Platform::MacOs => &[MAC_DEFAULTS, SPACE_DEFAULTS],
-        Platform::Windows => &[PC_DEFAULTS],
+        Platform::Windows => &[WINDOWS_DEFAULTS, PC_DEFAULTS],
         Platform::Linux => &[LINUX_DEFAULTS, SPACE_DEFAULTS, PC_DEFAULTS],
     }
 }
@@ -1445,7 +1445,7 @@ const MAC_DEFAULTS: &[(&str, Action)] = &[
     ("cmd+end", Action::ScrollToBottom),
     ("cmd+shift+up", Action::ScrollToPrompt(-1)),
     ("cmd+shift+down", Action::ScrollToPrompt(1)),
-    ("cmd+shift+a", Action::SelectLastOutput),
+    ("cmd+shift+o", Action::SelectLastOutput),
     ("cmd+shift+l", Action::CopyLastCommand),
     ("cmd+shift+i", Action::BroadcastToggle),
     ("cmd+k", Action::ClearScrollback),
@@ -1482,6 +1482,13 @@ const LINUX_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+super+down", Action::ResizePane(Direction::Down)),
 ];
 
+/// Windows only: Windows reserves Win+D for the shell, so splits use Ctrl+Shift+D and
+/// Ctrl+Shift+Alt+D instead of Linux's Super+D and Shift+Super+D.
+const WINDOWS_DEFAULTS: &[(&str, Action)] = &[
+    ("ctrl+shift+d", Action::Split(Direction::Right)),
+    ("ctrl+shift+alt+d", Action::Split(Direction::Down)),
+];
+
 /// The direct shortcuts of the spaces, on Linux and macOS: the frontends that show spaces
 /// (ADR 0033). A shortcut of a space action takes its key from the programs only where the
 /// frontend shows spaces ([`crate::Workspace::lookup_key`]).
@@ -1507,8 +1514,6 @@ const PC_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+shift+w", Action::ClosePane),
     ("ctrl+shift+q", Action::CloseWindow),
     ("ctrl+shift+alt+z", Action::UndoClose),
-    ("ctrl+shift+o", Action::Split(Direction::Right)),
-    ("ctrl+shift+e", Action::Split(Direction::Down)),
     ("ctrl+alt+left", Action::FocusPane(Direction::Left)),
     ("ctrl+alt+right", Action::FocusPane(Direction::Right)),
     ("ctrl+alt+up", Action::FocusPane(Direction::Up)),
@@ -1559,6 +1564,7 @@ const PC_DEFAULTS: &[(&str, Action)] = &[
     ("ctrl+shift+end", Action::ScrollToBottom),
     ("ctrl+shift+z", Action::ScrollToPrompt(-1)),
     ("ctrl+shift+x", Action::ScrollToPrompt(1)),
+    ("ctrl+shift+o", Action::SelectLastOutput),
     ("ctrl+shift+i", Action::BroadcastToggle),
     ("ctrl+shift+k", Action::ClearScrollback),
     // The plus key: unshifted on Nordic and German layouts. US layouts type "+" with
@@ -1988,14 +1994,21 @@ mod tests {
         let down = Action::Split(Direction::Down);
         let super_d = KeyEvent::text(KeyCode::KeyD, Mods::SUPER, "d");
         let super_shift_d = KeyEvent::text(KeyCode::KeyD, Mods::SUPER | Mods::SHIFT, "d");
+        let ctrl_shift_d = KeyEvent::text(KeyCode::KeyD, Mods::CTRL | Mods::SHIFT, "d");
+        let ctrl_shift_alt_d =
+            KeyEvent::text(KeyCode::KeyD, Mods::CTRL | Mods::SHIFT | Mods::ALT, "d");
         let ctrl_shift_o = KeyEvent::text(KeyCode::KeyO, Mods::CTRL | Mods::SHIFT, "o");
         let ctrl_shift_e = KeyEvent::text(KeyCode::KeyE, Mods::CTRL | Mods::SHIFT, "e");
 
         let linux = KeyBindings::defaults(Platform::Linux);
         assert_eq!(linux.lookup(&super_d), Some(right));
         assert_eq!(linux.lookup(&super_shift_d), Some(down));
-        assert_eq!(linux.lookup(&ctrl_shift_o), Some(right));
-        assert_eq!(linux.lookup(&ctrl_shift_e), Some(down));
+        assert_eq!(linux.lookup(&ctrl_shift_d), None);
+        assert_eq!(linux.lookup(&ctrl_shift_alt_d), None);
+        assert_eq!(linux.lookup(&ctrl_shift_e), None);
+        assert_eq!(linux.lookup(&ctrl_shift_o), Some(Action::SelectLastOutput));
+        assert_eq!(linux.chords_for(right).len(), 1);
+        assert_eq!(linux.chords_for(down).len(), 1);
         let shown = |action| linux.chord_for(action).unwrap().label(Platform::Linux);
         assert_eq!(shown(right), "Super+D");
         assert_eq!(shown(down), "Shift+Super+D");
@@ -2004,11 +2017,36 @@ mod tests {
         let windows = KeyBindings::defaults(Platform::Windows);
         assert_eq!(windows.lookup(&super_d), None);
         assert_eq!(windows.lookup(&super_shift_d), None);
-        assert_eq!(windows.lookup(&ctrl_shift_o), Some(right));
-        assert_eq!(windows.lookup(&ctrl_shift_e), Some(down));
+        assert_eq!(windows.lookup(&ctrl_shift_d), Some(right));
+        assert_eq!(windows.lookup(&ctrl_shift_alt_d), Some(down));
+        assert_eq!(windows.lookup(&ctrl_shift_e), None);
+        assert_eq!(
+            windows.lookup(&ctrl_shift_o),
+            Some(Action::SelectLastOutput)
+        );
         let shown = |action| windows.chord_for(action).unwrap().label(Platform::Windows);
-        assert_eq!(shown(right), "Ctrl+Shift+O");
-        assert_eq!(shown(down), "Ctrl+Shift+E");
+        assert_eq!(shown(right), "Ctrl+Shift+D");
+        assert_eq!(shown(down), "Ctrl+Alt+Shift+D");
+    }
+
+    #[test]
+    fn select_last_output_uses_o_on_every_platform() {
+        for (platform, chord) in [
+            (Platform::MacOs, "cmd+shift+o"),
+            (Platform::Linux, "ctrl+shift+o"),
+            (Platform::Windows, "ctrl+shift+o"),
+        ] {
+            let bindings = KeyBindings::defaults(platform);
+            let chord: KeyChord = chord.parse().unwrap();
+            assert_eq!(
+                bindings.chords_for(Action::SelectLastOutput),
+                [chord],
+                "{platform:?}"
+            );
+        }
+        let mac = KeyBindings::defaults(Platform::MacOs);
+        let cmd_shift_a = KeyEvent::text(KeyCode::KeyA, Mods::SUPER | Mods::SHIFT, "a");
+        assert_eq!(mac.lookup(&cmd_shift_a), None);
     }
 
     #[test]

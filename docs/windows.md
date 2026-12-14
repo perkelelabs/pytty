@@ -109,7 +109,7 @@ tab.
 | Tab drag | past `SM_CXDRAG`/`SM_CYDRAG`: live reorder with `move_tab_to(tab, Some(this), slot)` while the pointer stays near the strip; released over another kukka window (`WindowFromPoint`) it joins that window at the drop position; released outside every kukka window it gets a new window under the pointer (`move_tab_to(tab, None, 0)`; not for a window's only tab) |
 | Wheel / touchpad | `Workspace::scroll(pane, lines)` with `-delta / 120 * SPI_GETWHEELSCROLLLINES` (a page for `WHEEL_PAGESCROLL`); the core accumulates touchpad fractions and routes them |
 | Divider drag | `DividerRect::ratio_at` -> `set_split_ratio` (size cursors over draggable 2 DIP gaps +-4 DIP; dividers outside the zoom root of a zoomed tab draw as lines and are not draggable; the dividers inside a split zoom root, from `zoom_pane_group`, stay draggable) |
-| Keys | `Workspace::key(focused pane, KeyEvent)`: shortcuts (the core's `PC_DEFAULTS` plus `[keybindings]`) run actions, everything else is encoded for the terminal |
+| Keys | `Workspace::key(focused pane, KeyEvent)`: shortcuts (the core's `WINDOWS_DEFAULTS` and `PC_DEFAULTS` plus `[keybindings]`) run actions, everything else is encoded for the terminal |
 | Mouse | Pane title bars first ([below](#pane-title-bars)), then `Workspace::mouse(pane, MouseEvent)` in pane surface pixels; `Ignored` right click copies a selection or pastes (Windows console convention), middle click pastes |
 | `CopyToClipboard`, OSC 52 `ClipboardWrite` | `CF_UNICODETEXT` |
 | `PasteRequested`, drag and drop | `Workspace::paste`; `NeedsConfirmation` asks with a warning message box, then `paste_unchecked` |

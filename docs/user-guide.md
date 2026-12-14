@@ -187,8 +187,8 @@ in the config file.
 | New Window | `⌘N` | `Ctrl+Shift+N` | `Ctrl+Shift+N` | - |
 | New Tab | `⌘T` | `Ctrl+Shift+T` | `Ctrl+Shift+T` | `prefix+c` |
 | New Tab at Start | `⇧⌘T` | - | - | - |
-| Split Right | `⌘D` | `Ctrl+Shift+O` | `Super+D`, `Ctrl+Shift+O` | `prefix+v` |
-| Split Down | `⇧⌘D` | `Ctrl+Shift+E` | `Shift+Super+D`, `Ctrl+Shift+E` | `prefix+minus` |
+| Split Right | `⌘D` | `Ctrl+Shift+D` | `Super+D` | `prefix+v` |
+| Split Down | `⇧⌘D` | `Ctrl+Alt+Shift+D` | `Shift+Super+D` | `prefix+minus` |
 | Close Pane | `⌘W` | `Ctrl+Shift+W` | `Ctrl+Shift+W` | - |
 | Close Pane Without Asking | - | - | - | `prefix+x` |
 | Close Tab | `⇧⌘W` | - | - | - |
@@ -260,7 +260,7 @@ in the config file.
 | Scroll to Bottom | `⌘↘` | `Ctrl+Shift+End` | `Ctrl+Shift+End` | - |
 | Previous Prompt | `⇧⌘↑` | `Ctrl+Shift+Z` | `Ctrl+Shift+Z` | - |
 | Next Prompt | `⇧⌘↓` | `Ctrl+Shift+X` | `Ctrl+Shift+X` | - |
-| Select Output of Last Command | `⇧⌘A` | - | - | - |
+| Select Output of Last Command | `⇧⌘O` | `Ctrl+Shift+O` | `Ctrl+Shift+O` | - |
 | Clear Scrollback | `⌘K` | `Ctrl+Shift+K` | `Ctrl+Shift+K` | - |
 | Send Prefix Key | - | - | - | `prefix+f` |
 | Make Text Bigger | `⌘+`, `⌘=`, `⇧⌘=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` | `Ctrl++`, `Ctrl+=`, `Ctrl+Shift+=` | - |
