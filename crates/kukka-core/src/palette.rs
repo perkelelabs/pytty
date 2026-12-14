@@ -512,7 +512,7 @@ fn action_category(id: &str) -> &'static str {
         | "broadcast_all"
         | "broadcast_source"
         | "broadcast_off" => "Input",
-        "command_palette" | "shortcuts" | "show_activity" => "View",
+        "command_palette" | "show_shortcuts" | "show_activity" => "View",
         "quit" | "quit_and_end_programs" | "relaunch_to_update" => "Application",
         _ => "Terminal",
     }
@@ -873,5 +873,10 @@ mod tests {
         assert_eq!(found, [(0, vec![5, 6, 7, 8])]);
         let found = rank_with_texts(&["İnce Ayar"], &[vec![]], "İNCE");
         assert_eq!(found, [(0, vec![0, 1, 2, 3])]);
+    }
+
+    #[test]
+    fn show_shortcuts_is_in_view_category() {
+        assert_eq!(action_category("show_shortcuts"), "View");
     }
 }
