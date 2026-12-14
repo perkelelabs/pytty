@@ -101,6 +101,7 @@ enum MainMenu {
             item("Show Tab Bar", #selector(NSWindow.toggleTabBar(_:))),
             item("Show All Tabs", #selector(NSWindow.toggleTabOverview(_:))),
             action("toggle_sidebar"),
+            action("toggle_agents_sort"),
             action("navigate_sidebar"),
             .separator(),
             action("copy_mode"),

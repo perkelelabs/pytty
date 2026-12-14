@@ -11,6 +11,7 @@ use kukka_core::{
 
 use crate::app::{KukkaApp, app, pane};
 use crate::event::KukkaProgramState;
+use crate::lists::KukkaListItemCallback;
 use crate::snapshot::{KukkaTabSnapshot, Tabs, tabs};
 use crate::surface::rgb;
 use crate::{c_string, owned_string, read_str};
@@ -749,6 +750,29 @@ pub unsafe extern "C" fn kukka_app_sidebar_font_family(app: *mut KukkaApp) -> *m
         .map_or(std::ptr::null_mut(), owned_string)
 }
 
+/// Calls `callback` with the path of each font file resolved from `[font] files` (expanding
+/// directories via `kukka_text::font_files`), so the macOS frontend can register them for
+/// the process before resolving the sidebar font. Strings are valid during the callback.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `callback` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_sidebar_font_files(
+    app: *mut KukkaApp,
+    callback: KukkaListItemCallback,
+    userdata: *mut c_void,
+) {
+    let Some(callback) = callback else { return };
+    let config = unsafe { self::app(app) }.ws.config();
+    let paths = config.font_config(config.font.size).font_files;
+    for file in kukka_text::font_files(&paths) {
+        let Some(s) = file.to_str() else { continue };
+        let c = c_string(s);
+        // SAFETY: guaranteed by the caller.
+        unsafe { callback(userdata, c.as_ptr()) };
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::ffi::CStr;
@@ -1075,12 +1099,28 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    unsafe extern "C" fn collect_string(userdata: *mut c_void, item: *const c_char) {
+        if let Some(s) = text(item) {
+            unsafe { &mut *userdata.cast::<Vec<String>>() }.push(s);
+        }
+    }
+
     #[test]
     fn the_sidebar_look_has_the_colours_and_the_font_of_the_core() {
         let dir = std::env::temp_dir().join(format!("kukka-ffi-look-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let fonts_dir = dir.join("fonts");
+        std::fs::create_dir_all(&fonts_dir).unwrap();
+        let font_file = fonts_dir.join("custom.ttf");
+        std::fs::write(&font_file, b"").unwrap();
         let path = dir.join("config.toml");
-        std::fs::write(&path, "[font]\nfamily = \"Iosevka\"\nsize = 15\n").unwrap();
+        std::fs::write(
+            &path,
+            format!(
+                "[font]\nfamily = \"Iosevka\"\nsize = 15\nfiles = [{:?}]\n",
+                fonts_dir.to_str().unwrap()
+            ),
+        )
+        .unwrap();
         let c_path = CString::new(path.to_str().unwrap()).unwrap();
         let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
         let core = unsafe { crate::app::app(app) }.ws.sidebar_look();
@@ -1093,6 +1133,9 @@ mod tests {
         assert_eq!(look.font_size, 15.0);
         let family = unsafe { kukka_app_sidebar_font_family(app) };
         assert_eq!(owned(family).as_deref(), Some("Iosevka"));
+        let mut files: Vec<String> = Vec::new();
+        unsafe { kukka_app_sidebar_font_files(app, Some(collect_string), (&raw mut files).cast()) };
+        assert_eq!(files, [font_file.to_string_lossy().into_owned()]);
         unsafe { crate::kukka_app_free(app) };
         let _ = std::fs::remove_dir_all(&dir);
     }

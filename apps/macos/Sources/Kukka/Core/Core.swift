@@ -1172,6 +1172,70 @@ extension Core {
         kukka_program_state_title(state).map { String(cString: $0) }
     }
 
+    /// The herdr state symbol (`×`, `!`, `✓`, `●`, `○`, `·`); nil for no state.
+    static func symbol(of state: KukkaProgramState) -> String? {
+        kukka_program_state_symbol(state).map { String(cString: $0) }
+    }
+
+    /// The sidebar's vertical divider share in parts of 1000 (100–900), or nil for the default
+    /// place below the last space row plus 5 empty rows.
+    func sidebarSplit(_ window: UInt64) -> UInt32? {
+        let share = kukka_app_sidebar_split(handle, window)
+        return share == 0 ? nil : share
+    }
+
+    @discardableResult
+    func setSidebarSplit(_ window: UInt64, share: UInt32?) -> Bool {
+        kukka_app_set_sidebar_split(handle, window, share ?? 0)
+    }
+
+    /// The order of the agents list of `window` (`grouped` or `priority`).
+    func agentsSort(_ window: UInt64) -> KukkaAgentsSort {
+        kukka_app_agents_sort(handle, window)
+    }
+
+    static func agentsSortLabel(_ sort: KukkaAgentsSort) -> String {
+        String(cString: kukka_agents_sort_label(sort))
+    }
+
+    /// Colours, font family, size, window opacity and `[font] files` for the sidebar.
+    struct SidebarLookInfo: Equatable {
+        var background: UInt32
+        var foreground: UInt32
+        var dim: UInt32
+        var selected: UInt32
+        var selectedForeground: UInt32
+        var blocked: UInt32
+        var error: UInt32
+        var done: UInt32
+        var working: UInt32
+        var idle: UInt32
+        var unknown: UInt32
+        var opacity: Double
+        var fontFamily: String?
+        var fontSize: CGFloat
+        var fontFiles: [String]
+    }
+
+    func sidebarLook() -> SidebarLookInfo {
+        let raw = kukka_app_sidebar_look(handle)
+        let family = Self.owned(kukka_app_sidebar_font_family(handle))
+        var files: [String] = []
+        withUnsafeMutablePointer(to: &files) { sink in
+            kukka_app_sidebar_font_files(handle, { userdata, item in
+                guard let userdata, let item else { return }
+                userdata.assumingMemoryBound(to: [String].self).pointee.append(String(cString: item))
+            }, sink)
+        }
+        return SidebarLookInfo(
+            background: raw.background, foreground: raw.foreground, dim: raw.dim,
+            selected: raw.selected, selectedForeground: raw.selected_foreground,
+            blocked: raw.blocked, error: raw.error, done: raw.done,
+            working: raw.working, idle: raw.idle, unknown: raw.unknown,
+            opacity: windowOpacity, fontFamily: family, fontSize: CGFloat(raw.font_size),
+            fontFiles: files)
+    }
+
     /// The panes of all tabs of a space, not the pinned panes.
     func panes(ofSpace space: UInt64) -> [PaneID] {
         var panes: [PaneID] = []
@@ -1208,18 +1272,23 @@ extension Core {
     }
     func endSidebarNavigation() { kukka_app_end_sidebar_navigation(handle) }
 
-    /// The rows of the agents list of the window (`[sidebar] agents_scope`, `agents_sort`).
-    /// It never asks the PTY; read it again when `agentPanesRevision` changes.
-    func agentPanes(_ window: UInt64) -> [AgentPaneInfo] {
+    /// The rows of the agents list of the window (`kukka_app_agents_list`), including heading
+    /// rows in the grouped order. It never asks the PTY; read again when `agentPanesRevision`
+    /// changes.
+    func agentsList(_ window: UInt64) -> [AgentPaneInfo] {
         var rows: [AgentPaneInfo] = []
         withUnsafeMutablePointer(to: &rows) { sink in
-            kukka_app_agent_panes(handle, window, { userdata, row in
+            kukka_app_agents_list(handle, window, { userdata, row in
                 guard let userdata, let r = row?.pointee else { return }
                 userdata.assumingMemoryBound(to: [AgentPaneInfo].self).pointee.append(AgentPaneInfo(
-                    pane: PaneID(r.pane), heading: String(cString: r.heading), name: String(cString: r.name),
+                    kind: r.kind, pane: PaneID(r.pane), window: r.window, space: r.space, tab: r.tab,
+                    heading: String(cString: r.heading),
+                    title: r.title.map { String(cString: $0) },
+                    name: String(cString: r.name),
                     state: r.state, subtitle: String(cString: r.subtitle),
                     stateText: r.state_text.map { String(cString: $0) },
-                    accessibleLabel: String(cString: r.accessible_label)))
+                    accessibleLabel: String(cString: r.accessible_label),
+                    attention: r.attention))
             }, sink)
         }
         return rows
@@ -1230,18 +1299,25 @@ extension Core {
     @discardableResult func activatePane(_ pane: PaneID) -> Bool { kukka_app_activate_pane(handle, pane.raw) }
 }
 
-/// A row of the agents list, with its texts from the core.
+/// A row of the agents list (`kukka_app_agents_list`): an agent pane or a space heading.
 struct AgentPaneInfo: Equatable {
+    var kind: KukkaAgentRowKind
     var pane: PaneID
-    /// `<tab number> <tab title>` or `Pinned`, after its space and window when they count.
+    var window: UInt64
+    /// The space id; 0 for pinned panes and the Pinned heading.
+    var space: UInt64
+    var tab: UInt64
+    /// First line (place/tab name for an agent row; space/window title for a heading row).
     var heading: String
+    /// Optional wrapped title line below the first line (program title or tab name).
+    var title: String?
     var name: String
-    /// UNKNOWN has no icon.
     var state: KukkaProgramState
     /// `<name>`, with ` · <label>` for an OSC 21337 label.
     var subtitle: String
     /// The state in words (the label for an unknown state), nil for none.
     var stateText: String?
-    /// `<name>, <state>, <heading>`.
     var accessibleLabel: String
+    /// True for Blocked, Error, and Done (bold first line).
+    var attention: Bool
 }

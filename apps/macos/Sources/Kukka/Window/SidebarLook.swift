@@ -1,0 +1,120 @@
+import AppKit
+import CoreText
+import KukkaCore
+
+/// Resolved colours and fonts of the sidebar, built from `Core.SidebarLookInfo`
+/// (`kukka_app_sidebar_look`, `kukka_app_sidebar_font_family`, `kukka_app_window_opacity`,
+/// `kukka_app_sidebar_font_files`). Reloaded at `CONFIG_RELOADED` and appearance changes.
+struct SidebarLook: Equatable {
+    let backgroundRGB: UInt32
+    let opacity: Double
+    let background: NSColor
+    let foreground: NSColor
+    let dim: NSColor
+    let selected: NSColor
+    let selectedForeground: NSColor
+    let blocked: NSColor
+    let error: NSColor
+    let done: NSColor
+    let working: NSColor
+    let idle: NSColor
+    let unknown: NSColor
+    let font: NSFont
+    let boldFont: NSFont
+    /// Advance width of one cell in `font` (used for the 2-cell symbol and number columns).
+    let cellWidth: CGFloat
+    /// Height of one single-line row in `font`.
+    let lineHeight: CGFloat
+
+    /// Font files already registered with CoreText for this process (`[font] files`).
+    @MainActor private static var registeredFontFiles: Set<String> = []
+
+    /// Registers any new `[font] files` for this process, then resolves `info` into colours
+    /// and fonts. Never falls back to the non-monospace system font.
+    @MainActor
+    init(_ info: Core.SidebarLookInfo) {
+        Self.registerFontFiles(info.fontFiles)
+        backgroundRGB = info.background
+        opacity = info.opacity
+        background = Self.color(info.background, alpha: CGFloat(info.opacity))
+        foreground = Self.color(info.foreground)
+        dim = Self.color(info.dim)
+        selected = Self.color(info.selected)
+        selectedForeground = Self.color(info.selectedForeground)
+        blocked = Self.color(info.blocked)
+        error = Self.color(info.error)
+        done = Self.color(info.done)
+        working = Self.color(info.working)
+        idle = Self.color(info.idle)
+        unknown = Self.color(info.unknown)
+        let size = max(1, info.fontSize)
+        font = Self.resolveFont(family: info.fontFamily, size: size, bold: false)
+        boldFont = Self.resolveFont(family: info.fontFamily, size: size, bold: true)
+        let sample = NSAttributedString(string: "0", attributes: [.font: font])
+        cellWidth = max(4, sample.size().width)
+        lineHeight = max(12, ceil(sample.size().height))
+    }
+
+    func color(for state: KukkaProgramState) -> NSColor {
+        switch state {
+        case KUKKA_PROGRAM_STATE_BLOCKED: blocked
+        case KUKKA_PROGRAM_STATE_ERROR: error
+        case KUKKA_PROGRAM_STATE_DONE: done
+        case KUKKA_PROGRAM_STATE_WORKING: working
+        case KUKKA_PROGRAM_STATE_IDLE: idle
+        case KUKKA_PROGRAM_STATE_UNKNOWN: unknown
+        default: dim
+        }
+    }
+
+    /// Foreground alpha (~55%) for the ` · <program>` suffix on the first line of an agent
+    /// row (matches `SUFFIX_ALPHA` on Linux): inherits normal or selected text colour.
+    static let suffixAlpha: CGFloat = 0.55
+
+    private static func color(_ rgb: UInt32, alpha: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat((rgb >> 16) & 0xff) / 255,
+                green: CGFloat((rgb >> 8) & 0xff) / 255,
+                blue: CGFloat(rgb & 0xff) / 255,
+                alpha: alpha)
+    }
+
+    @MainActor
+    private static func registerFontFiles(_ paths: [String]) {
+        for path in paths where registeredFontFiles.insert(path).inserted {
+            let url = URL(fileURLWithPath: path) as CFURL
+            CTFontManagerRegisterFontsForURL(url, .process, nil)
+        }
+    }
+
+    /// Resolves `family` (if set), then `SF Mono`, then `Menlo` (`kukka_text::DEFAULT_FAMILIES`),
+    /// then the platform monospace system font.
+    private static func resolveFont(family: String?, size: CGFloat, bold: Bool) -> NSFont {
+        let candidates = ([family].compactMap(\.self).filter { !$0.isEmpty }) + ["SF Mono", "Menlo"]
+        for name in candidates {
+            if let resolved = font(named: name, size: size, bold: bold) {
+                return resolved
+            }
+        }
+        return .monospacedSystemFont(ofSize: size, weight: bold ? .bold : .regular)
+    }
+
+    private static func font(named family: String, size: CGFloat, bold: Bool) -> NSFont? {
+        let base = NSFontDescriptor(fontAttributes: [.family: family])
+        if bold {
+            let boldDesc = base.withSymbolicTraits(.bold)
+            if let f = NSFont(descriptor: boldDesc, size: size),
+               f.familyName?.caseInsensitiveCompare(family) == .orderedSame {
+                return f
+            }
+        }
+        if let regular = NSFont(descriptor: base, size: size),
+           regular.familyName?.caseInsensitiveCompare(family) == .orderedSame {
+            return bold ? NSFontManager.shared.convert(regular, toHaveTrait: .boldFontMask) : regular
+        }
+        // Try PostScript / direct name match (some bundled font files expose a style name).
+        if let direct = NSFont(name: family, size: size) {
+            return bold ? NSFontManager.shared.convert(direct, toHaveTrait: .boldFontMask) : direct
+        }
+        return nil
+    }
+}

@@ -76,7 +76,7 @@ until:agents:0
 sidebar:$tmp/ag-ended.txt
 $(agents_steps enter type:)
 sidebar:$tmp/ag-rows.txt
-agentclick:1
+agentclick:2
 until:log:activate window 1
 wait:0.3
 layout:$tmp/ag-layout.txt
@@ -103,7 +103,7 @@ target:default
 until:agents:4
 sidebar:$tmp/ag-hotkey.txt
 windows:$tmp/ag-hotkey-hidden.txt
-agentclick:4
+agentclick:8
 until:log:show hotkey window
 wait:0.5
 windows:$tmp/ag-hotkey-shown.txt
@@ -121,16 +121,22 @@ STEPS
   state() { block "$tmp/ag-layout.txt" "$1"; }
   rows() { grep '^agent |' "$tmp/ag-$1.txt" | cut -d'|' -f2-4 | sed 's/ *| */|/g; s/^ //; s/ $//'; }
   state 1 | grep -q ' sidebar false/' || fail "agents: one space showed the sidebar: $(state 1)"
-  grep -qx 'agents none' "$tmp/ag-none.txt" || fail "agents: no \"No agents\": $(cat "$tmp/ag-none.txt")"
-  grep -qx 'agent | 1 alpha: claude-a | claude | Unknown | current | - | claude, 1 alpha: claude-a | 1 alpha: claude-a / claude' \
+  grep -qx 'agents none' "$tmp/ag-none.txt" || fail "agents: no \"no agents\": $(cat "$tmp/ag-none.txt")"
+  grep -qx 'heading | alpha | alpha' "$tmp/ag-claude.txt" || fail "agents: missing heading row for alpha: $(cat "$tmp/ag-claude.txt")"
+  grep -qx 'agent | 1 alpha | claude | Unknown | current | - | claude, 1 alpha: claude-a | 1 alpha: claude-a / claude | sym:· | title:claude-a' \
     "$tmp/ag-claude.txt" || fail "agents: the row of claude: $(cat "$tmp/ag-claude.txt")"
   grep -qx 'agents none' "$tmp/ag-ended.txt" || fail "agents: the row of claude stayed after it ended: $(cat "$tmp/ag-ended.txt")"
-  [[ $(rows rows) == "$(printf '%s\n' 'Window 1 · alpha · 1 alpha: claude-a|claude|Unknown' \
-    'Window 1 · beta · 1 beta: codex-b|codex|Needs you' 'Window 2 · 1 gamma: pi-c|pi · Waiting|Working')" ]] \
+  [[ $(grep '^heading |' "$tmp/ag-rows.txt") == "$(printf '%s\n' \
+    'heading | Window 1 · alpha | Window 1 · alpha' \
+    'heading | Window 1 · beta | Window 1 · beta' \
+    'heading | Window 2 · gamma | Window 2 · gamma')" ]] \
+    || fail "agents: the heading rows of two spaces and two windows: $(cat "$tmp/ag-rows.txt")"
+  [[ $(rows rows) == "$(printf '%s\n' '1 alpha|claude|Unknown' \
+    '1 beta|codex|Needs you' '1 gamma|pi · Waiting|Working')" ]] \
     || fail "agents: the rows of two spaces and two windows: $(cat "$tmp/ag-rows.txt")"
-  grep -q '^agent | Window 1 · beta · 1 beta: codex-b | codex | Needs you | - | - | codex, Needs you, Window 1 · beta · 1 beta: codex-b | Window 1 · beta · 1 beta: codex-b / codex / Needs you$' \
-    "$tmp/ag-rows.txt" || fail "agents: the label and the tool tip of codex: $(cat "$tmp/ag-rows.txt")"
-  grep -q '^agent | Window 2 · 1 gamma: pi-c | pi · Waiting | Working | current | - | ' \
+  grep -qx 'agent | 1 beta | codex | Needs you | - | - | codex, Needs you, Window 1 · beta · 1 beta: codex-b | Window 1 · beta · 1 beta: codex-b / codex / Needs you | sym:× | bold | title:codex-b' \
+    "$tmp/ag-rows.txt" || fail "agents: the label, symbol, bold and tool tip of codex: $(cat "$tmp/ag-rows.txt")"
+  grep -q '^agent | 1 gamma | pi · Waiting | Working | current | - | ' \
     "$tmp/ag-rows.txt" || fail "agents: the focused agent in window 2 is not current: $(cat "$tmp/ag-rows.txt")"
   # Where each click and each Next Agent went: window 1 (spaces 1 alpha and 2 beta), window 2.
   state 2 | grep -q '^window 1: .* focus pane1 ' && state 2 | grep -q ' shown 1 sidebar true' \
@@ -139,12 +145,15 @@ STEPS
     || fail "agents: Next Agent did not go to codex: $(state 3)"
   state 4 | grep -q '^window 2: .* focus pane3 ' || fail "agents: Next Agent did not go to pi in window 2: $(state 4)"
   state 5 | grep -q '^window 1: .* focus pane2 ' || fail "agents: Previous Agent did not go back to codex: $(state 5)"
-  tail -1 "$tmp/ag-hotkey.txt" | grep -q '^agent | [^|]*1 ~: claude-h | claude | Unknown | - | - | ' \
+  grep -qx 'heading | Hotkey Window | Hotkey Window' "$tmp/ag-hotkey.txt" \
+    || fail "agents: missing Hotkey Window heading: $(cat "$tmp/ag-hotkey.txt")"
+  tail -1 "$tmp/ag-hotkey.txt" | grep -q '^agent | 1 ~ | claude | Unknown | - | - | .*title:claude-h$' \
     || fail "agents: no row of the hotkey panel: $(cat "$tmp/ag-hotkey.txt")"
   grep 'HotkeyPanel' "$tmp/ag-hotkey-hidden.txt" | grep -q 'visible false' \
     && grep 'HotkeyPanel' "$tmp/ag-hotkey-shown.txt" | grep -q 'visible true' \
     || fail "agents: the click did not show the hotkey panel: $(cat "$tmp/ag-hotkey-hidden.txt" "$tmp/ag-hotkey-shown.txt")"
-  rows priority | head -1 | grep -q '^Window 1 · beta · 1 beta: codex-b|codex|Needs you$' \
+  ! grep -q '^heading |' "$tmp/ag-priority.txt" || fail "agents: Priority should have no heading rows: $(cat "$tmp/ag-priority.txt")"
+  grep '^agent |' "$tmp/ag-priority.txt" | head -1 | grep -q '^agent | Window 1 · 1 · beta | codex | Needs you | .* | sym:× | bold | title:codex-b$' \
     || fail "agents: Priority did not put codex first: $(cat "$tmp/ag-priority.txt")"
   ! grep -q 'Window' "$tmp/ag-window.txt" || fail "agents: This window named the windows: $(cat "$tmp/ag-window.txt")"
   echo "checks: agents list ok"
@@ -216,11 +225,11 @@ STEPS
   block "$tmp/ag-layout.txt" 1 | grep -q '^window 1: .* focus pane1 responder pane1' \
     && block "$tmp/ag-layout.txt" 1 | grep -q ' shown 1 sidebar true' \
     || fail "agents keyboard: the press did not show the space of claude: $(cat "$tmp/ag-layout.txt")"
-  # Navigation mode: Tab selects the first agent row, k the last one (it wraps), which the
-  # short window scrolls into view.
-  grep -q '^agent | Window 1 · alpha · 1 alpha: claude-a | [^|]* | [^|]* | current | selected |' "$tmp/ag-nav1.txt" \
+  # Navigation mode: Tab selects the first agent row (skipping heading rows), k the last one
+  # (it wraps), which the short window scrolls into view.
+  grep -q '^agent | 1 alpha | [^|]* | [^|]* | current | selected | claude, Window 1 · alpha · 1 alpha: claude-a ' "$tmp/ag-nav1.txt" \
     || fail "agents keyboard: Tab did not select the first agent row: $(cat "$tmp/ag-nav1.txt")"
-  grep -q '^agent | Window 2 · 1 gamma: pi-c | [^|]* | [^|]* | - | selected |' "$tmp/ag-nav2.txt" \
+  grep -q '^agent | 1 gamma | [^|]* | [^|]* | - | selected | pi, Working, Window 2 · 1 gamma: pi-c ' "$tmp/ag-nav2.txt" \
     || fail "agents keyboard: the last agent row is not selected and in view: $(cat "$tmp/ag-nav2.txt")"
   echo "checks: agents list with the keyboard and the mouse ok"
 }
@@ -259,4 +268,276 @@ STEPS
   grep -q '^agent | .* | aider | Unknown | current | - | ' "$tmp/ag-aider.txt" || fail "agents settings: aider is no agent: $(cat "$tmp/ag-aider.txt")"
   : > "$KUKKA_CONFIG"
   echo "checks: agents settings ok"
+}
+
+# Herdr sidebar look (issue 54): terminal background + window opacity, monospace font from
+# [font], live reload on light/dark colour scheme change, state symbols and bold attention.
+check agents sidebar-look
+check_sidebar_look() {
+  rm -rf "$KUKKA_STATE_DIR" "$tmp"/sl-*
+  printf '[theme]\nappearance = "dark"\ndark = "kukka-dark"\nlight = "solarized-light"\n[font]\nsize = 14\n' > "$KUKKA_CONFIG"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+core:toggle_sidebar
+wait:0.3
+sidebarinfo:$tmp/sl-dark.txt
+setconfig:theme.appearance="light"
+setconfig:window.opacity=0.85
+setconfig:font.family="Menlo"
+wait:0.5
+sidebarinfo:$tmp/sl-light.txt
+quit
+STEPS
+  grep -q '^bg #1c1e24 alpha 1.00$' "$tmp/sl-dark.txt" || fail "sidebar-look: dark bg: $(cat "$tmp/sl-dark.txt")"
+  grep -qE '^font (SF Mono|Menlo) 14.0$' "$tmp/sl-dark.txt" || fail "sidebar-look: default monospace font: $(cat "$tmp/sl-dark.txt")"
+  grep -q '^bg #fdf6e3 alpha 0.85$' "$tmp/sl-light.txt" || fail "sidebar-look: light solarized bg/opacity: $(cat "$tmp/sl-light.txt")"
+  grep -q '^font Menlo 14.0$' "$tmp/sl-light.txt" || fail "sidebar-look: reloaded Menlo font: $(cat "$tmp/sl-light.txt")"
+  echo "checks: sidebar look (colours, opacity, font reload) ok"
+}
+
+# Horizontal divider between spaces and agents (issue 54): default 5-row gap, shorter gap in a
+# short window, drag + core limits + double-click reset, persistence across toggle/restore,
+# new window starts at default, space drag over agents heading ignores scrolled-out rows.
+check agents sidebar-divider
+check_sidebar_divider() {
+  rm -rf "$KUKKA_STATE_DIR" "$tmp"/sd-*
+  : > "$KUKKA_CONFIG"
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+core:new_space
+wait:0.4
+until:prompt
+sidebarinfo:$tmp/sd-default.txt
+resize:740x140
+wait:0.3
+sidebarinfo:$tmp/sd-short.txt
+resize:740x480
+wait:0.3
+sidebardivider:280
+wait:0.3
+sidebarinfo:$tmp/sd-dragged.txt
+core:toggle_sidebar
+wait:0.2
+core:toggle_sidebar
+wait:0.3
+sidebarinfo:$tmp/sd-reopened.txt
+core:new_window
+until:windows:2
+until:prompt
+core:toggle_sidebar
+wait:0.3
+sidebarinfo:$tmp/sd-newwin.txt
+core:close_window
+wait:0.3
+sidebardivider:reset
+wait:0.3
+sidebarinfo:$tmp/sd-reset.txt
+sidebardivider:260
+wait:0.2
+quit:keep
+STEPS
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+wait:0.3
+sidebarinfo:$tmp/sd-restored.txt
+core:new_space
+wait:0.3
+core:new_space
+wait:0.3
+core:new_space
+wait:0.3
+core:new_space
+wait:0.3
+core:new_space
+wait:0.3
+sidebardivider:70
+wait:0.3
+sidebar:$tmp/sd-before-drag.txt
+sidebardragtoagents:1
+wait:0.3
+sidebar:$tmp/sd-after-drag.txt
+quit
+STEPS
+  div_y() { sed -n 's/^divider y \([0-9]*\) share \([0-9]*\) .*/\1 \2/p' "$1"; }
+  read -r def_y def_s < <(div_y "$tmp/sd-default.txt")
+  read -r short_y short_s < <(div_y "$tmp/sd-short.txt")
+  read -r drag_y drag_s < <(div_y "$tmp/sd-dragged.txt")
+  read -r reopen_y reopen_s < <(div_y "$tmp/sd-reopened.txt")
+  read -r new_y new_s < <(div_y "$tmp/sd-newwin.txt")
+  read -r reset_y reset_s < <(div_y "$tmp/sd-reset.txt")
+  read -r rest_y rest_s < <(div_y "$tmp/sd-restored.txt")
+  ((def_s == 0 && def_y > 120)) || fail "sidebar-divider: default gap unexpected: $(cat "$tmp/sd-default.txt")"
+  ((short_s == 0 && short_y < def_y)) || fail "sidebar-divider: short window did not shrink gap: def=$def_y short=$short_y"
+  ((drag_s >= 100 && drag_s <= 900 && drag_y > def_y + 40)) || fail "sidebar-divider: drag did not move divider: $(cat "$tmp/sd-dragged.txt")"
+  ((reopen_s == drag_s)) || fail "sidebar-divider: toggle sidebar lost share: $drag_s vs $reopen_s"
+  ((new_s == 0)) || fail "sidebar-divider: new window did not start at 0: $(cat "$tmp/sd-newwin.txt")"
+  ((reset_s == 0 && reset_y == def_y)) || fail "sidebar-divider: double-click did not reset: $(cat "$tmp/sd-reset.txt")"
+  ((rest_s >= 100 && rest_s <= 900)) || fail "sidebar-divider: restore lost share: $(cat "$tmp/sd-restored.txt")"
+  diff -u "$tmp/sd-before-drag.txt" "$tmp/sd-after-drag.txt" \
+    || fail "sidebar-divider: dragging space over agents heading moved a space"
+  echo "checks: sidebar divider (gap, drag, reset, restore, drop guard) ok"
+}
+
+# Sort label, View menu item, heading click and Show Spaces button (issue 54).
+check agents sidebar-sort-and-button
+check_sidebar_sort_and_button() {
+  rm -rf "$KUKKA_STATE_DIR" "$tmp"/ss-*
+  printf '[hotkey]\nanimation_ms = 0\n' > "$KUKKA_CONFIG"
+  agents_files
+  "$here/smoke.sh" - <<STEPS
+until:prompt
+sidebarinfo:$tmp/ss-hidden.txt
+showspaces
+wait:0.3
+sidebarinfo:$tmp/ss-shown.txt
+showspaces
+wait:0.3
+sidebarinfo:$tmp/ss-hidden2.txt
+core:new_space
+wait:0.4
+until:prompt
+sidebarinfo:$tmp/ss-two.txt
+core:toggle_sidebar
+wait:0.3
+sidebarinfo:$tmp/ss-off.txt
+core:new_space
+wait:0.4
+until:prompt
+sidebarinfo:$tmp/ss-after-new.txt
+type:printf '\033]0;claude-a\007'; $tmp/ag/claude 600
+enter
+until:agents:1
+sidebar:$tmp/ss-grouped.txt
+menu:$tmp/ss-menu-grouped.txt
+sidebarsort
+wait:0.3
+sidebarinfo:$tmp/ss-priority-info.txt
+sidebar:$tmp/ss-priority.txt
+menu:$tmp/ss-menu-priority.txt
+palette:Sort Agents by Priority
+wait:0.3
+paletterun
+wait:0.3
+sidebarinfo:$tmp/ss-palette.txt
+agentclick:1
+wait:0.3
+hotkey
+wait:0.4
+target:hotkey
+until:prompt
+sidebarinfo:$tmp/ss-hotkey.txt
+hotkey:hide
+target:default
+quit
+STEPS
+  grep -qx 'showSpaces shown pressed false axLabel Show Spaces toolTip Show Spaces' "$tmp/ss-hidden.txt" \
+    || fail "sidebar-button: initial hidden state: $(cat "$tmp/ss-hidden.txt")"
+  grep -qx 'showSpaces shown pressed true axLabel Show Spaces toolTip Hide Spaces' "$tmp/ss-shown.txt" \
+    || fail "sidebar-button: click did not show/press: $(cat "$tmp/ss-shown.txt")"
+  grep -qx 'showSpaces shown pressed false axLabel Show Spaces toolTip Show Spaces' "$tmp/ss-hidden2.txt" \
+    || fail "sidebar-button: second click did not hide/release: $(cat "$tmp/ss-hidden2.txt")"
+  grep -qx 'showSpaces shown pressed true axLabel Show Spaces toolTip Hide Spaces' "$tmp/ss-two.txt" \
+    || fail "sidebar-button: two spaces did not press button: $(cat "$tmp/ss-two.txt")"
+  grep -qx 'showSpaces shown pressed false axLabel Show Spaces toolTip Show Spaces' "$tmp/ss-off.txt" \
+    || fail "sidebar-button: toggle_sidebar off did not release button: $(cat "$tmp/ss-off.txt")"
+  grep -qx 'showSpaces shown pressed true axLabel Show Spaces toolTip Hide Spaces' "$tmp/ss-after-new.txt" \
+    || fail "sidebar-button: New Space did not reopen hidden sidebar: $(cat "$tmp/ss-after-new.txt")"
+  grep -qx 'showSpaces none' "$tmp/ss-hotkey.txt" \
+    || fail "sidebar-button: hotkey panel has Show Spaces button: $(cat "$tmp/ss-hotkey.txt")"
+  grep -qx 'sort grouped axLabel Order of agents axValue grouped toolTip Order of agents: grouped' "$tmp/ss-after-new.txt" \
+    || fail "sidebar-sort: initial sort label/ax: $(cat "$tmp/ss-after-new.txt")"
+  grep -q '^heading |' "$tmp/ss-grouped.txt" || fail "sidebar-sort: grouped missing heading: $(cat "$tmp/ss-grouped.txt")"
+  grep -qx 'sort priority axLabel Order of agents axValue priority toolTip Order of agents: priority' "$tmp/ss-priority-info.txt" \
+    || fail "sidebar-sort: click did not switch to priority: $(cat "$tmp/ss-priority-info.txt")"
+  ! grep -q '^heading |' "$tmp/ss-priority.txt" || fail "sidebar-sort: priority still has heading: $(cat "$tmp/ss-priority.txt")"
+  awk '/^View$/,/^Window$/' "$tmp/ss-menu-grouped.txt" | grep -A 1 'Show Sidebar' | grep -q 'Sort Agents by Priority$' \
+    || fail "sidebar-sort: View menu missing Sort Agents by Priority after Show Sidebar: $(awk '/^View$/,/^Window$/' "$tmp/ss-menu-grouped.txt")"
+  awk '/^View$/,/^Window$/' "$tmp/ss-menu-priority.txt" | grep -q 'Sort Agents by Priority (on)' \
+    || fail "sidebar-sort: View menu item not checked in priority order: $(awk '/^View$/,/^Window$/' "$tmp/ss-menu-priority.txt")"
+  grep -qx 'sort grouped axLabel Order of agents axValue grouped toolTip Order of agents: grouped' "$tmp/ss-palette.txt" \
+    || fail "sidebar-sort: palette did not toggle back to grouped: $(cat "$tmp/ss-palette.txt")"
+  echo "checks: sidebar sort label, View menu and Show Spaces button ok"
+}
+
+# Seen rule and `kukka report` on macOS (issue 54, keyboard run so the focused pane is in view).
+check agents sidebar-seen-and-report
+check_sidebar_seen_and_report() {
+  keyboard_vm sidebar-seen-and-report || return 0
+  rm -rf "$KUKKA_STATE_DIR" "$tmp"/sr-*
+  printf '[sidebar]\nagent_programs = ["sleep"]\n' > "$KUKKA_CONFIG"
+  local cli="$KUKKA_APP/Contents/Resources/bin/kukka"
+  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
+until:prompt
+until:key:TerminalWindow
+core:toggle_sidebar
+apptype:sleep 2; printf '\033]7501;state=done\033\\\\'; sleep 600
+appkey:enter
+core:new_tab
+until:panes:2
+wait:2.5
+sidebar:$tmp/sr-done-bg.txt
+core:previous_tab
+wait:0.4
+sidebar:$tmp/sr-done-seen.txt
+appkey:ctrl+c
+wait:0.4
+apptype:printf '\033]7501;state=done\033\\\\'; sleep 600
+appkey:enter
+wait:0.6
+sidebar:$tmp/sr-done-inview.txt
+appkey:ctrl+c
+wait:0.4
+apptype:sleep 1.5; printf '\033]7501;state=error\033\\\\'; sleep 600
+appkey:enter
+core:next_tab
+wait:2
+sidebar:$tmp/sr-err-bg.txt
+core:previous_tab
+wait:0.4
+sidebar:$tmp/sr-err-inview.txt
+apptype:x
+wait:0.4
+sidebar:$tmp/sr-err-typed.txt
+appkey:ctrl+c
+wait:0.4
+apptype:$cli report --state working; while [ ! -e $tmp/sr-do-clear ]; do sleep 0.1; done; $cli report --state clear; read x
+appkey:enter
+wait:0.6
+sidebar:$tmp/sr-rep-working.txt
+mark:$tmp/sr-do-clear
+wait:0.6
+sidebar:$tmp/sr-rep-clear.txt
+appkey:ctrl+c
+wait:0.4
+apptype:sleep 1.5; $cli report --state done; sleep 600
+appkey:enter
+core:next_tab
+wait:2
+sidebar:$tmp/sr-rep-done.txt
+core:previous_tab
+wait:0.4
+sidebar:$tmp/sr-rep-seen.txt
+quit
+STEPS
+  grep -q 'Finished | .* | sym:✓ | bold' "$tmp/sr-done-bg.txt" \
+    || fail "seen: background done did not show ✓ bold: $(cat "$tmp/sr-done-bg.txt")"
+  grep -q 'Idle | current | .* | sym:○' "$tmp/sr-done-seen.txt" && ! grep -q 'sym:✓' "$tmp/sr-done-seen.txt" \
+    || fail "seen: bringing done pane into view did not turn it to ○: $(cat "$tmp/sr-done-seen.txt")"
+  grep -q 'Idle | current | .* | sym:○' "$tmp/sr-done-inview.txt" && ! grep -q 'sym:✓' "$tmp/sr-done-inview.txt" \
+    || fail "seen: done while in view showed ✓ instead of ○: $(cat "$tmp/sr-done-inview.txt")"
+  grep -q 'Failed | .* | sym:! | bold' "$tmp/sr-err-bg.txt" \
+    || fail "seen: background error did not show ! bold: $(cat "$tmp/sr-err-bg.txt")"
+  grep -q 'Failed | current | .* | sym:! | bold' "$tmp/sr-err-inview.txt" \
+    || fail "seen: error did not stay after coming into view: $(cat "$tmp/sr-err-inview.txt")"
+  ! grep -q 'sym:!' "$tmp/sr-err-typed.txt" \
+    || fail "seen: typing did not end error: $(cat "$tmp/sr-err-typed.txt")"
+  grep -q 'Working | current | .* | sym:●' "$tmp/sr-rep-working.txt" \
+    || fail "report: --state working did not show ●: $(cat "$tmp/sr-rep-working.txt")"
+  grep -qx 'agents none' "$tmp/sr-rep-clear.txt" \
+    || fail "report: --state clear did not clear agent row: $(cat "$tmp/sr-rep-clear.txt")"
+  grep -q 'Finished | .* | sym:✓ | bold' "$tmp/sr-rep-done.txt" \
+    || fail "report: background --state done did not show ✓ bold: $(cat "$tmp/sr-rep-done.txt")"
+  grep -q 'Idle | current | .* | sym:○' "$tmp/sr-rep-seen.txt" && ! grep -q 'sym:✓' "$tmp/sr-rep-seen.txt" \
+    || fail "report: viewing done pane did not turn ✓ to ○: $(cat "$tmp/sr-rep-seen.txt")"
+  echo "checks: seen rule and kukka report ok"
 }

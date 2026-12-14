@@ -181,6 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         default: nil
         }
         if NSApp.appearance?.name != forced?.name { NSApp.appearance = forced }
+        windows.reloadSidebarLook()
     }
 
     // MARK: Settings and config

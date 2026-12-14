@@ -3603,6 +3603,16 @@ KukkaSidebarLook kukka_app_sidebar_look(KukkaApp *app);
 char *kukka_app_sidebar_font_family(KukkaApp *app);
 
 /**
+ * Calls `callback` with the path of each font file resolved from `[font] files` (expanding
+ * directories via `kukka_text::font_files`), so the macOS frontend can register them for
+ * the process before resolving the sidebar font. Strings are valid during the callback.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_sidebar_font_files(KukkaApp *app, KukkaListItemCallback callback, void *userdata);
+
+/**
  * The grid a new window should show: the pane's current size in cells (the config's
  * `[window] columns/rows`, or the source pane's size for `new_window`) with the cell size
  * the pane's font has at `font_points` and `scale`. Lets the frontend size the native

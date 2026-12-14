@@ -36,10 +36,14 @@ final class WindowGroup {
     /// (`hostShared`).
     private(set) lazy var sidebar: SidebarView = {
         let view = SidebarView()
+        view.look = windows.sidebarLook
         view.onPress = { [weak self] index in self?.pressSpace(index) }
         view.onPressAgent = { [weak self] index in self?.pressAgent(index) }
         view.onMove = { [weak self] from, to in self?.moveSpace(from, to: to) }
         view.menuOfRow = { [weak self] index in self?.spaceMenu(index) }
+        view.onToggleSort = { [weak self] in self?.perform("toggle_agents_sort") }
+        view.onDragDivider = { [weak self] share in self?.dividerDragged(to: share) }
+        view.onResetDivider = { [weak self] in self?.dividerReset() }
         madeSidebar = true
         return view
     }()
@@ -205,7 +209,11 @@ final class WindowGroup {
                 return controller
             }()
             controller.group = self
-            controller.setSidebar(width: sidebarWidth)
+            controller.setSidebarBackground(windows.sidebarLook.background)
+            controller.setSidebar(width: sidebarWidth,
+                                  minWidth: madeSidebar ? sidebar.minimumWidth : CGFloat(SidebarWidth.minimum),
+                                  minHeight: madeSidebar ? sidebar.minimumHeight : 100)
+            controller.setShowSpacesPressed(core.actionState("toggle_sidebar", pane: focusedPane).checked)
             controller.show(tab, pinned: layout.pinned, views: views,
                             tmux: tmuxLayout(tab, views: views, window: controller.window))
             LaunchTrace.mark("views_shown")
@@ -332,6 +340,27 @@ final class WindowGroup {
 
     // MARK: Sidebar
 
+    /// Updates the sidebar colours, fonts and slot background after a config reload or
+    /// appearance change.
+    func applySidebarLook(_ look: SidebarLook) {
+        guard case .tabs = presentation else { return }
+        if madeSidebar { sidebar.look = look }
+        let minW = madeSidebar ? sidebar.minimumWidth : CGFloat(SidebarWidth.minimum)
+        let minH = madeSidebar ? sidebar.minimumHeight : 100
+        for tab in layout?.tabs ?? [] {
+            windows.tabs[tab.id]?.setSidebarBackground(look.background)
+            windows.tabs[tab.id]?.setSidebar(width: sidebarWidth, minWidth: minW, minHeight: minH)
+        }
+    }
+
+    /// Syncs the Show Spaces titlebar button on every tab of this window with the core's
+    /// `toggle_sidebar` checked state.
+    func refreshShowSpacesButton() {
+        guard case .tabs = presentation else { return }
+        let pressed = core.actionState("toggle_sidebar", pane: focusedPane).checked
+        for tab in layout?.tabs ?? [] { windows.tabs[tab.id]?.setShowSpacesPressed(pressed) }
+    }
+
     /// Shows or hides the sidebar as the core says (`sidebar_shown`: navigation mode, the
     /// override of Show Sidebar, or two spaces or more) in each tab window, and fills its
     /// rows. Called at each layout, at `SIDEBAR_NAVIGATION` and when the spaces changed. Not
@@ -339,22 +368,32 @@ final class WindowGroup {
     /// `agentPanesRevision` changed.
     func refreshSidebar() {
         guard case .tabs = presentation else { return }
+        refreshShowSpacesButton()
         sidebarWidth = core.sidebarShown(id) ? core.sidebarWidth(id) : nil
-        for tab in layout?.tabs ?? [] { windows.tabs[tab.id]?.setSidebar(width: sidebarWidth) }
         // A hidden sidebar leaves its tab window: a window that a native gesture takes to
         // another group must not keep it.
         guard sidebarWidth != nil, let spaces else {
+            for tab in layout?.tabs ?? [] { windows.tabs[tab.id]?.setSidebar(width: nil) }
             agentRowsRevision = nil
             announce(nil, label: nil)
             if madeSidebar { sidebar.removeFromSuperview() }
             return
+        }
+        sidebar.look = windows.sidebarLook
+        sidebar.dividerShare = core.sidebarSplit(id)
+        sidebar.setSortLabel(Core.agentsSortLabel(core.agentsSort(id)))
+        let minW = sidebar.minimumWidth
+        let minH = sidebar.minimumHeight
+        for tab in layout?.tabs ?? [] {
+            windows.tabs[tab.id]?.setSidebarBackground(windows.sidebarLook.background)
+            windows.tabs[tab.id]?.setSidebar(width: sidebarWidth, minWidth: minW, minHeight: minH)
         }
         if let active = activeTab, let controller = windows.tabs[active.id] { controller.hostSidebar(sidebar) }
         let navigation = core.sidebarNavigation(id)
         let revision = core.agentPanesRevision
         if revision != agentRowsRevision {
             agentRowsRevision = revision
-            agentRows = core.agentPanes(id)
+            agentRows = core.agentsList(id)
         }
         let spaceRows = spaces.spaces.enumerated().map { index, space in
             let state = core.spaceState(window: id, space: space.id)
@@ -371,20 +410,46 @@ final class WindowGroup {
                 isSelected: navigation.map { $0.kind == KUKKA_SIDEBAR_ITEM_KIND_SPACE && $0.id == space.id } ?? false)
         }
         let focusedPane = core.focusedPane(id)
-        let agentData = agentRows.map { row in
-            SidebarListRow.Data(
+        let agentData = agentRows.map { row -> SidebarListRow.Data in
+            if row.kind == KUKKA_AGENT_ROW_KIND_HEADING {
+                return SidebarListRow.Data(
+                    item: .heading(space: row.space, title: row.heading),
+                    number: "",
+                    title: row.heading,
+                    state: KUKKA_PROGRAM_STATE_NONE,
+                    label: row.accessibleLabel,
+                    toolTip: nil,
+                    isCurrent: false,
+                    isSelected: false)
+            }
+            let prefix = row.stateText.map { "\(row.name), \($0), " } ?? "\(row.name), "
+            let place = row.accessibleLabel.hasPrefix(prefix)
+                ? String(row.accessibleLabel.dropFirst(prefix.count)) : row.heading
+            return SidebarListRow.Data(
                 item: .agent(row.pane),
                 number: "",
                 title: row.heading,
+                agentTitle: row.title,
                 state: row.state,
                 label: row.accessibleLabel,
-                toolTip: ([row.heading, row.name] + [row.stateText].compactMap(\.self)).joined(separator: "\n"),
+                toolTip: ([place, row.name] + [row.stateText].compactMap(\.self)).joined(separator: "\n"),
                 isCurrent: row.pane == focusedPane,
                 isSelected: navigation.map { $0.kind == KUKKA_SIDEBAR_ITEM_KIND_AGENT_PANE && $0.id == row.pane.raw } ?? false,
+                attention: row.attention,
                 subtitle: row.subtitle)
         }
         sidebar.show(spaceRows, agents: agentData)
         announce(navigation, label: (spaceRows + agentData).first(where: \.isSelected)?.label)
+    }
+
+    private func dividerDragged(to share: UInt32) {
+        core.setSidebarSplit(id, share: share)
+        sidebar.dividerShare = core.sidebarSplit(id)
+    }
+
+    private func dividerReset() {
+        core.setSidebarSplit(id, share: nil)
+        sidebar.dividerShare = core.sidebarSplit(id)
     }
 
     /// Tells VoiceOver each newly selected row of navigation mode (ADR 0032): it does not
@@ -421,9 +486,15 @@ final class WindowGroup {
     }
 
     /// A click on an agent row ends navigation mode, then shows the pane with the focus in
-    /// it; the core sends `ACTIVATE_WINDOW` for another window or the hotkey panel.
+    /// it; a click on a space heading row shows that space (`Pinned` does nothing).
     private func pressAgent(_ index: Int) {
         guard let row = agentRows[safe: index] else { return }
+        if row.kind == KUKKA_AGENT_ROW_KIND_HEADING {
+            guard row.space != 0 else { return }
+            core.endSidebarNavigation()
+            if let pane = core.spacePane(row.space) { core.activatePane(pane) }
+            return
+        }
         core.endSidebarNavigation()
         core.activatePane(row.pane)
     }

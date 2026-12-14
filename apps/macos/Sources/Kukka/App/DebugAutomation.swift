@@ -342,7 +342,7 @@ enum DebugAutomation {
             return { NSApp.windows.allSatisfy { $0.attachedSheet == nil } }
         case "agents":
             guard let count else { return nil }
-            return { focusedGroup?.sidebar.agentRows.count == count }
+            return { focusedGroup?.sidebar.agentRows.filter { $0.data?.isHeading == false }.count == count }
         case "key":
             // The window that has the keyboard, by its class (a keyboard run).
             return { NSApp.isActive && NSApp.keyWindow.map { "\(Swift.type(of: $0))" == value } == true }
@@ -879,12 +879,78 @@ enum DebugAutomation {
             }.joined()
             out += (sidebar?.agentRows ?? []).compactMap { row in
                 row.data.map { r in
-                    "agent | \(r.title) | \(r.subtitle) | \(Core.title(of: r.state) ?? "-") | \(r.isCurrent ? "current" : "-") | \(selected(row)) | "
-                        + "\(r.label) | \(r.toolTip.replacingOccurrences(of: "\n", with: " / "))\n"
+                    if r.isHeading {
+                        return "heading | \(r.title) | \(r.label)\n"
+                    }
+                    let sym = Core.symbol(of: r.state) ?? "-"
+                    let bold = r.attention ? " | bold" : ""
+                    let extra = r.agentTitle.map { " | title:\($0)" } ?? ""
+                    return "agent | \(r.title) | \(r.subtitle) | \(Core.title(of: r.state) ?? "-") | \(r.isCurrent ? "current" : "-") | \(selected(row)) | "
+                        + "\(r.label) | \((r.toolTip ?? "").replacingOccurrences(of: "\n", with: " / ")) | sym:\(sym)\(bold)\(extra)\n"
                 }
             }.joined()
             if sidebar?.showsNoAgents == true { out += "agents none\n" }
             try? out.write(toFile: arg, atomically: true, encoding: .utf8)
+        case "sidebarinfo":
+            let group = focusedGroup
+            let sidebar = group?.sidebar
+            let look = sidebar?.look ?? windows.sidebarLook
+            let sp = sidebar?.spacesRowsInView ?? (0, 0)
+            let ag = sidebar?.agentsRowsInView ?? (0, 0)
+            let sort = sidebar?.sortButton
+            let controller = group?.activeWindow?.windowController as? TabWindowController
+            let btn = controller?.showSpacesButton
+            let share = group.flatMap { windows.core.sidebarSplit($0.id) } ?? 0
+            let bgHex = String(format: "#%06x", look.backgroundRGB)
+            let alpha = String(format: "%.2f", look.opacity)
+            let fontName = look.font.familyName ?? look.font.fontName
+            let fontSize = String(format: "%.1f", look.font.pointSize)
+            var out = "bg \(bgHex) alpha \(alpha)\n"
+            out += "font \(fontName) \(fontSize)\n"
+            out += "sort \(sort?.label ?? "-") axLabel \(sort?.accessibilityLabel() ?? "-") axValue \((sort?.accessibilityValue() as? String) ?? "-") toolTip \(sort?.toolTip ?? "-")\n"
+            out += "divider y \(Int((sidebar?.dividerY ?? 0).rounded())) share \(share) spaces \(sp.0)/\(sp.1) agents \(ag.0)/\(ag.1)\n"
+            if let btn {
+                out += "showSpaces shown pressed \(btn.state == .on) axLabel \(btn.accessibilityLabel() ?? "-") toolTip \(btn.toolTip ?? "-")\n"
+            } else {
+                out += "showSpaces none\n"
+            }
+            try? out.write(toFile: arg, atomically: true, encoding: .utf8)
+        case "sidebarsort":
+            if let btn = focusedGroup?.sidebar.sortButton {
+                sendMouse(.leftMouseDown, to: btn, at: NSPoint(x: btn.bounds.midX, y: btn.bounds.midY))
+                sendMouse(.leftMouseUp, to: btn, at: NSPoint(x: btn.bounds.midX, y: btn.bounds.midY))
+            }
+        case "sidebardivider":
+            if let sidebar = focusedGroup?.sidebar {
+                let grip = sidebar.dividerGrip
+                let start = NSPoint(x: grip.bounds.midX, y: grip.bounds.midY)
+                if arg == "reset" {
+                    if let window = grip.window, let event = NSEvent.mouseEvent(
+                        with: .leftMouseDown, location: grip.convert(start, to: nil), modifierFlags: [],
+                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 0, clickCount: 2, pressure: 1) {
+                        window.sendEvent(event)
+                    }
+                } else if let targetY = Double(arg) {
+                    let end = grip.convert(NSPoint(x: sidebar.bounds.midX, y: targetY), from: sidebar)
+                    sendMouse(.leftMouseDown, to: grip, at: start)
+                    sendMouse(.leftMouseDragged, to: grip, at: NSPoint(x: start.x, y: (start.y + end.y) / 2))
+                    sendMouse(.leftMouseDragged, to: grip, at: end)
+                    sendMouse(.leftMouseUp, to: grip, at: end)
+                }
+            }
+        case "sidebardragtoagents":
+            if let from = sidebarRow(arg), let heading = focusedGroup?.sidebar.agentsHeading {
+                let end = heading.convert(NSPoint(x: heading.bounds.midX, y: heading.bounds.midY), to: from)
+                sendMouse(.leftMouseDown, to: from, at: NSPoint(x: from.bounds.midX, y: from.bounds.midY))
+                sendMouse(.leftMouseDragged, to: from, at: end)
+                sendMouse(.leftMouseUp, to: from, at: end)
+            }
+        case "showspaces":
+            if let controller = focusedGroup?.activeWindow?.windowController as? TabWindowController,
+               let btn = controller.showSpacesButton {
+                btn.performClick(nil)
+            }
         case "sidebarclick":
             if let row = sidebarRow(arg) { dragRow(from: row, to: row) }
         case "agentclick":
@@ -1130,7 +1196,7 @@ enum DebugAutomation {
     private static let observations: Set<String> = [
         "snapshot", "layout", "frames", "screens", "windows", "searches", "notifications", "ax", "findbar",
         "pbdump", "mark", "mem", "stats", "menu", "windowinfo", "options", "problem", "alert", "problems",
-        "chooser", "paletterows", "settingsrows", "pathrows", "focus",
+        "chooser", "paletterows", "settingsrows", "pathrows", "focus", "sidebar", "sidebarinfo",
     ]
 
     /// What the next Open panel of the Settings returns instead of showing (`choose:`,

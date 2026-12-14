@@ -123,92 +123,122 @@ config. The Swift side mirrors it and does platform work only:
   progress and the status work by pane id; a tab gets the indicator of now when its space
   shows, and the Dock progress counts all panes (a smoke run logs `dock progress <panes>`
   when the number changes).
-- **Sidebar** (`SidebarView.swift`, ADR 0030). One `SidebarView` for each `WindowGroup`:
-  the list of its spaces under the title "Spaces" and the agents list under "Agents", at
-  the left edge of the tab window on screen. Each tab window has
-  the slot (`TabRootView`: an `NSVisualEffectView` with the material `.sidebar`, below the
-  tab bar, also in full screen), so a tab change does not resize the panes; the tab on
-  screen hosts the view, as it hosts the pinned pane (`hostShared`, also at a click on a
-  native tab). It shows while `kukka_app_sidebar_shown` is true (navigation mode, the
-  override of Show Sidebar, or two spaces or more), read at each layout, at
-  `SIDEBAR_NAVIGATION` and when `kukka_app_agent_panes_revision` changes; not in the hotkey
-  panel, which has one space. A row (`SidebarListRow`) has the icon of
-  `kukka_app_space_state` (the icons of the tab indicator, `moon.fill` for idle, a spinner
-  for working), the number 1 to 9 (none after the ninth space) and the name; the space on
-  screen has a grey background and a bold name. A row is set only when its data changed.
-  Rows never take the keyboard: VoiceOver reads each as a button, "Space 2, logs, Working"
-  (no state part without a state), and its press is a click. A click ends navigation mode
-  (`kukka_app_end_sidebar_navigation`) and selects the space (`kukka_app_select_space`). The
-  right-click menu of a row has Rename Space…, Move Up, Move Down (dimmed when
-  `kukka_app_move_space_unavailable` gives a reason: the first and the last row) and Close
-  Space; Rename and Close perform `rename_space` and `close_space` on
-  `kukka_app_space_pane`. A drag of a row (4 pt or more) onto another row moves the space to
-  the place of that row (`kukka_app_move_space_to`); the row under the pointer highlights,
-  and a release beside the rows changes nothing.
-- **Agents list** (ADR 0031): the rows of `kukka_app_agent_panes` for the window, so
-  `[sidebar] agents_scope` and `agents_sort` decide them, or "No agents". A row
-  (`SidebarListRow` with two lines) has the state icon of a space row (none for unknown),
-  the `heading` of the core on at most two lines (the last one cut with "…") and under it
-  the `subtitle` (the name, with ` · <label>` for an OSC 21337 label); its tool tip is the
-  heading, the name and `state_text`, and VoiceOver reads it as a button with
+- **Sidebar** (`SidebarView.swift`, `SidebarLook.swift`, ADR 0030). One `SidebarView` for
+  each `WindowGroup`: the list of its spaces under the bold lowercase heading `spaces` and
+  the agents list under `agents`, each in its own `NSScrollView` with its heading fixed above
+  it and a 1 pt draggable horizontal divider between them, at the left edge of the tab window
+  on screen. Each tab window has the slot (`TabRootView`: a plain `NSView` filled with
+  `kukka_app_sidebar_look`'s `background` at `kukka_app_window_opacity`, over the window's
+  blur view when translucent, below the tab bar and also in full screen), so a tab change
+  does not resize the panes; the tab on screen hosts the view, as it hosts the pinned pane
+  (`hostShared`, also at a click on a native tab). The sidebar font comes from
+  `kukka_app_sidebar_font_family` at `font_size` points (defaulting to SF Mono, then Menlo,
+  never the non-monospace system font; window zoom does not change it). Any `[font] files`
+  (`kukka_app_sidebar_font_files`) are registered for the process with
+  `CTFontManagerRegisterFontsForURL(..., .process, nil)`; unlike Pango on Linux, CoreText
+  resolves a newly registered family immediately at `CONFIG_RELOADED` without a restart. The
+  look is reloaded at `CONFIG_RELOADED` and after `kukka_app_set_appearance`. It shows while
+  `kukka_app_sidebar_shown` is true (navigation mode, the override of Show Sidebar, or two
+  spaces or more), read at each layout, at `SIDEBAR_NAVIGATION` and when
+  `kukka_app_agent_panes_revision` changes; not in the hotkey panel, which has one space.
+  Rows (`SidebarListRow`) are compact (0 pt vertical padding, 6 pt left/right, square
+  corners): each space row has a two-cell state symbol (`kukka_program_state_symbol`,
+  coloured from `SidebarLook`, kept out of the accessibility tree), a two-cell `dim` number
+  1 to 9 (none after the ninth space) and the name; the space on screen uses `selected` as
+  its background and `selected_foreground` for its text and number. A row is set only when
+  its data changed. Rows never take the keyboard: VoiceOver reads each as a button, "Space 2,
+  logs, Working" (no state part without a state, without the symbol), and its press is a
+  click. A click ends navigation mode (`kukka_app_end_sidebar_navigation`) and selects the
+  space (`kukka_app_select_space`). The right-click menu of a row has Rename Space…, Move Up,
+  Move Down (dimmed when `kukka_app_move_space_unavailable` gives a reason: the first and the
+  last row) and Close Space; Rename and Close perform `rename_space` and `close_space` on
+  `kukka_app_space_pane`. A drag of a row (4 pt or more) onto another visible space row moves
+  the space to the place of that row (`kukka_app_move_space_to`); only rows in the visible
+  part of the spaces scroll view are hit-tested (dragging over the `agents` heading never
+  hits a scrolled-out space row), and a release beside the rows changes nothing.
+- **Agents list** (ADR 0031): the rows of `kukka_app_agents_list` for the window (or `no
+  agents` in `dim`), with a flat borderless sort button (`grouped` or `priority`,
+  `kukka_agents_sort_label(kukka_app_agents_sort)`) at the right of the `agents` heading that
+  performs `toggle_agents_sort` (truncated with an ellipsis in a narrow sidebar; fixed
+  accessibility name `"Order of agents"`, value set to the order label, tooltip `"Order of
+  agents: <label>"`). In the grouped order, heading rows (`KUKKA_AGENT_ROW_KIND_HEADING`)
+  show their title in `dim` starting at the left edge with no symbol column and no tooltip; a
+  click ends navigation mode and activates `kukka_app_space_pane` (the `Pinned` heading does
+  nothing). An agent row (`KUKKA_AGENT_ROW_KIND_AGENT`) has the two-cell state symbol (`×`,
+  `!`, `✓`, `●`, `○`, `·`), a single-line first line `<heading> · <subtitle>` (bold heading
+  when `attention`, 55 % alpha non-bold suffix, tail ellipsis), and when `title` is non-NULL
+  a wrapped second block of at most two lines below it; its tooltip keeps the whole place,
+  the program name and `state_text`, and VoiceOver reads it as a button with
   `accessible_label` ("codex, Needs you, Window 2 · 1 sh"). The row of the focused pane of
-  the window (`kukka_app_focused_pane`) has the same grey background and bold heading as
-  the space on screen. A click (or VoiceOver's press)
+  the window (`kukka_app_focused_pane`) uses the same `selected` background and
+  `selected_foreground` text colour as the space on screen. A click (or VoiceOver's press)
   ends navigation mode, then calls `kukka_app_activate_pane`: the space and the tab of the
   pane show, the pane gets the focus, and the core sends `ACTIVATE_WINDOW` for another
   window or the hidden hotkey panel. The rows are read only while the sidebar shows, and
-  again only when `kukka_app_agent_panes_revision` changed; a row sets each label, its icon
-  and its tool tip only when they changed (the revision changes at each title change, and
-  Claude Code animates its title while it works). The worker of the core finds a new
-  program with no event, so `Core.poll` also calls `coreDidHandleEvents` when only the
-  revision changed. Next Agent and Previous Agent are in the Window menu (⌥⇧↓, ⌥⇧↑); with
-  Settings in front they start from the frontmost terminal window.
-  Settings > Sidebar has Agents of, Order of agents, Agent programs (Add Program) and Show
-  the selection while navigating, made from the schema.
+  again only when `kukka_app_agent_panes_revision` changed; a row sets each label and its
+  tooltip only when they changed (the revision changes at each title change, and Claude Code
+  animates its title while it works). The worker of the core finds a new program with no
+  event, so `Core.poll` also calls `coreDidHandleEvents` when only the revision changed. Next
+  Agent and Previous Agent are in the Window menu (⌥⇧↓, ⌥⇧↑); with Settings in front they
+  start from the frontmost terminal window. Settings > Sidebar has Agents of, Order of
+  agents, Agent programs (Add Program) and Show the selection while navigating, made from the
+  schema.
 - **Navigation mode** (`navigate_sidebar`, ADR 0032) is in the core; the keys of the mode go
   past the input method (see Key sequences). At `SIDEBAR_NAVIGATION` the window reads
   `kukka_app_sidebar_navigation` and `kukka_app_sidebar_shown`, shows or hides the sidebar,
-  draws a 2 pt frame in the accent colour on the selected row, a space row or an agent row,
-  and scrolls a newly selected row into view. While the mode is on, the terminal of the
-  focused pane gets the keyboard back (from the find field), because the core needs each
-  key and its release. VoiceOver does not read the selection of a list that has no keyboard
-  focus, so `WindowGroup.announce` posts an announcement (`NSAccessibility.post`,
-  `.announcementRequested`, high priority) on the window for each newly selected row, and
-  not again when only its label changes: the accessible label of the row, at the start
-  "Navigate the sidebar: Space 1, alpha. Enter goes there, Escape goes back", as on Linux.
-  Smoke runs log it (`sidebar announces <text>`).
-- **Width of the sidebar.** The core keeps it for each window (`kukka_app_sidebar_width`,
-  200 pt for a new window, 140 to 480 pt, saved with the session). The sidebar shows at most
-  the width that leaves the panes 240 pt next to the 1 pt line, and at least 140 pt
-  (`SidebarWidth.shown` in `KukkaModel`), so in a narrow window it shows narrower and the
+  draws a 2 pt square frame in the accent colour on the selected row, a space row or an agent
+  row (heading rows are skipped), and scrolls a newly selected row into view in its scroll
+  view. While the mode is on, the terminal of the focused pane gets the keyboard back (from
+  the find field), because the core needs each key and its release. VoiceOver does not read
+  the selection of a list that has no keyboard focus, so `WindowGroup.announce` posts an
+  announcement (`NSAccessibility.post`, `.announcementRequested`, high priority) on the
+  window for each newly selected row, and not again when only its label changes: the
+  accessible label of the row, at the start "Navigate the sidebar: Space 1, alpha. Enter goes
+  there, Escape goes back", as on Linux. Smoke runs log it (`sidebar announces <text>`).
+- **Width and divider of the sidebar.** The core keeps the width for each window
+  (`kukka_app_sidebar_width`, 200 pt for a new window, 140 to 480 pt, saved with the
+  session). The sidebar shows at most the width that leaves the panes 240 pt next to the 1 pt
+  line, and at least 140 pt (wider at large fonts so `no agents` never truncates;
+  `SidebarWidth.shown` in `KukkaModel`), so in a narrow window it shows narrower and the
   saved width comes back when the window is wide again; while it shows, the minimum width of
-  the window is 381 pt. A narrower window grows to it when the sidebar opens, when a new or
-  restored window is narrower, and when it shows again (minimized, the app hidden) if the
-  sidebar opened meanwhile (AppKit does it after full screen); it grows to the left where
-  its screen ends, and gives the core its new frame (`growToMinimumWidth`): a frame set in
-  code sends no move or resize. The grip is a `DividerView` over the line (7 pt, the resize pointer,
-  no keyboard focus, no accessibility element); a drag gives the pointer's x, at most the
-  widest that shows, to `kukka_app_set_sidebar_width` and shows the width of the core. When
-  the sidebar opens or closes, the panes of each tab of the window get narrower or wider,
-  and their programs get a resize.
-- **New Space button**: an `NSTitlebarAccessoryViewController` at the trailing end of the
-  title bar of each tab window, above the "+" of the tab bar (which belongs to AppKit), also
-  with one tab: SF Symbol `folder.badge.plus`, tool tip and accessibility label "New
-  Space", no keyboard focus; it performs `new_space`. The hotkey panel has none.
+  the window grows to fit the sidebar plus 241 pt. A narrower window grows to it when the
+  sidebar opens, when a new or restored window is narrower, and when it shows again
+  (minimized, the app hidden) if the sidebar opened meanwhile (AppKit does it after full
+  screen); it grows to the left where its screen ends, and gives the core its new frame
+  (`growToMinimumWidth`): a frame set in code sends no move or resize. The vertical grip is a
+  `DividerView` over the line (7 pt, the resize pointer, no keyboard focus, no accessibility
+  element); a drag gives the pointer's x, at most the widest that shows, to
+  `kukka_app_set_sidebar_width` and shows the width of the core. Between the spaces and
+  agents lists, a 1 pt horizontal line and a 7 pt `SidebarDividerGrip` (the line plus 6 pt
+  below it into the `agents` heading margin, resize-up-down pointer, 4 pt drag threshold, no
+  keyboard focus, no accessibility element) adjust `kukka_app_sidebar_split` (100–900/1000 of
+  the height; 0 puts the divider 5 empty space rows below the last space row, shrinking in a
+  short window while keeping each list's heading and 2 rows, `SidebarSplitLayout` in
+  `KukkaModel`). Double-clicking the grip resets the share to 0. When the sidebar opens or
+  closes, the panes of each tab of the window get narrower or wider, and their programs get a
+  resize.
+- **Show Spaces and New Space buttons**: one `NSTitlebarAccessoryViewController` at the
+  leading end of the title bar of each tab window (right after the window controls; the "+"
+  of the tab bar stays at the trailing end with AppKit), holding Show Spaces (`sidebar.left`,
+  toggle button pressed while `toggle_sidebar` is checked, fixed accessibility label `"Show
+  Spaces"`, tooltip `"Show Spaces"` / `"Hide Spaces"`, performs `toggle_sidebar`) followed by
+  New Space (`folder.badge.plus`, tooltip and accessibility label `"New Space"`, performs
+  `new_space`). Neither takes keyboard focus; the hotkey panel has neither.
 - **Rename Space** (`KUKKA_UI_RENAME_SPACE`, the space in `count`): a sheet with a text
   field that has the name the user gave (the name of now as its placeholder), Rename and
   Cancel; Rename gives the text to `kukka_app_rename_space`, and an empty text follows the
   directory again. The key monitor of the app (`keepHeldKeyFromFields`) keeps the repeats
   of a held second key of a key sequence out of the field.
-- **Menus of spaces.** View has Show Sidebar (`toggle_sidebar`, checked as the core says)
-  and Navigate Sidebar; the Window menu has New Space, Rename Space…, Close Space, Previous
-  Space, Next Space, Move Space Up, Move Space Down, and the submenus Select Space and Move
-  Tab to Space (1 to 9), as `MENU_BAR` has them. The core enables them (a space action needs
-  two spaces, or is not for the hotkey window). A tab goes to another space only with Move
-  Tab to Space of the Window menu or the command palette: an app cannot add items to the
-  context menu of a native tab, and a native tab drag that ends outside a tab bar makes a
-  new window. Close Space with running programs asks "Close this space?" (the heading of
-  the core, `KUKKA_CLOSE_ACTION_SPACE`).
+- **Menus of spaces.** View has Show Sidebar (`toggle_sidebar`, checked as the core says),
+  Sort Agents by Priority (`toggle_agents_sort`, checked when the window is in priority
+  order) and Navigate Sidebar; the Window menu has New Space, Rename Space…, Close Space,
+  Previous Space, Next Space, Move Space Up, Move Space Down, and the submenus Select Space
+  and Move Tab to Space (1 to 9), as `MENU_BAR` has them. The core enables them (a space
+  action needs two spaces, or is not for the hotkey window). A tab goes to another space only
+  with Move Tab to Space of the Window menu or the command palette: an app cannot add items
+  to the context menu of a native tab, and a native tab drag that ends outside a tab bar
+  makes a new window. Close Space with running programs asks "Close this space?" (the heading
+  of the core, `KUKKA_CLOSE_ACTION_SPACE`).
 - **Keyboard focus** follows the core only. A click, title bar click, drop or closed find
   bar calls `TerminalView.takeFocus` (`core.focus`, then first responder); each layout
   change makes the core's focused pane first responder. When AppKit picks a first

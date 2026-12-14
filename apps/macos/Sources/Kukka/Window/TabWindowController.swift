@@ -16,6 +16,8 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     private var banner: ConfigBanner?
     private var sequenceIndicator: NSView?
     private var closingFromCore = false
+    /// Toggle button at the leading end of the title bar (nil in the hotkey panel).
+    private(set) var showSpacesButton: NSButton?
 
     init(tabID: UInt64, window: NSWindow) {
         self.tabID = tabID
@@ -23,6 +25,11 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         window.delegate = self
         window.contentView = root
         window.isReleasedWhenClosed = false
+        if !(window is NSPanel) {
+            let (accessory, toggle) = Self.leadingSpaceButtons(target: self)
+            window.addTitlebarAccessoryViewController(accessory)
+            showSpacesButton = toggle
+        }
         container.onRatioChange = { [weak self] split, ratio in self?.group?.core.setRatio(split, ratio) }
         root.grip.onDrag = { [weak self] point in
             guard let self, let group = self.group else { return }
@@ -48,24 +55,48 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         window.isRestorable = false
         // Tabs that are only ever selected, never shown on their own, too.
         FocusPolicy.shield(window)
-        window.addTitlebarAccessoryViewController(newSpaceButton())
         return window
     }
 
-    /// New Space at the trailing end of the title bar, above the "+" of the tab bar (which
-    /// belongs to AppKit). Not in the hotkey panel, which has one space.
-    private static func newSpaceButton() -> NSTitlebarAccessoryViewController {
-        let button = NSButton(image: NSImage(systemSymbolName: "folder.badge.plus", accessibilityDescription: "New Space")!,
-                              target: nil, action: #selector(newSpace(_:)))
-        button.isBordered = false
-        button.toolTip = "New Space"
-        button.setAccessibilityLabel("New Space")
-        button.refusesFirstResponder = true
-        button.frame = NSRect(x: 0, y: 0, width: 30, height: 22)
+    /// Show Spaces and New Space at the leading end of the title bar, after the window
+    /// controls (not in the hotkey panel, which has one space). The native "+" of the tab bar
+    /// stays at the trailing end.
+    private static func leadingSpaceButtons(target: TabWindowController) -> (NSTitlebarAccessoryViewController, NSButton) {
+        let toggle = NSButton(image: NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "Show Spaces")!,
+                              target: target, action: #selector(toggleSidebar(_:)))
+        toggle.setButtonType(.pushOnPushOff)
+        toggle.bezelStyle = .accessoryBarAction
+        toggle.toolTip = "Show Spaces"
+        toggle.setAccessibilityLabel("Show Spaces")
+        toggle.refusesFirstResponder = true
+        toggle.frame = NSRect(x: 4, y: 0, width: 28, height: 22)
+
+        let add = NSButton(image: NSImage(systemSymbolName: "folder.badge.plus", accessibilityDescription: "New Space")!,
+                           target: target, action: #selector(newSpace(_:)))
+        add.isBordered = false
+        add.toolTip = "New Space"
+        add.setAccessibilityLabel("New Space")
+        add.refusesFirstResponder = true
+        add.frame = NSRect(x: 34, y: 0, width: 28, height: 22)
+
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 66, height: 22))
+        box.addSubview(toggle)
+        box.addSubview(add)
+
         let accessory = NSTitlebarAccessoryViewController()
-        accessory.layoutAttribute = .trailing
-        accessory.view = button
-        return accessory
+        accessory.layoutAttribute = .leading
+        accessory.view = box
+        return (accessory, toggle)
+    }
+
+    /// Syncs the Show Spaces toggle button with `toggle_sidebar`'s checked state from the core.
+    /// Its accessible label stays `"Show Spaces"`; the tooltip follows the state.
+    func setShowSpacesPressed(_ pressed: Bool) {
+        guard let button = showSpacesButton else { return }
+        let state: NSControl.StateValue = pressed ? .on : .off
+        if button.state != state { button.state = state }
+        let tip = pressed ? "Hide Spaces" : "Show Spaces"
+        if button.toolTip != tip { button.toolTip = tip }
     }
 
     /// Shows the tab's panes and a slot for the window's `pinned` pane; the view of that pane
@@ -93,13 +124,20 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     /// window narrower than the minimum with the sidebar grows to it (when it shows, if it
     /// is minimized or the app hidden; AppKit does it after full screen), so the panes keep
     /// 240 pt.
-    func setSidebar(width: CGFloat?) {
-        guard root.sidebarWidth != width else { return }
+    func setSidebar(width: CGFloat?, minWidth: CGFloat = CGFloat(SidebarWidth.minimum), minHeight: CGFloat = 100) {
+        let changed = root.sidebarWidth != width || root.sidebarMinWidth != minWidth
+        root.sidebarMinWidth = minWidth
         root.sidebarWidth = width
-        let minimum: CGFloat = width == nil ? 200 : CGFloat(SidebarWidth.minimum + SidebarWidth.separator + SidebarWidth.panes)
         guard let window else { return }
-        window.contentMinSize.width = minimum
-        if window.isVisible { growToMinimumWidth() }
+        let minimumW: CGFloat = width == nil ? 200 : minWidth + CGFloat(SidebarWidth.separator + SidebarWidth.panes)
+        let minimumH: CGFloat = width == nil ? 100 : max(100, minHeight)
+        window.contentMinSize = NSSize(width: minimumW, height: minimumH)
+        if changed, window.isVisible { growToMinimumWidth() }
+    }
+
+    /// Sets the sidebar slot's background colour (`SidebarLook.background` with window opacity).
+    func setSidebarBackground(_ color: NSColor) {
+        root.sidebarBackground = color
     }
 
     /// A window narrower than its minimum width (the sidebar opened, a saved frame) grows to
@@ -310,7 +348,13 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         group?.perform("new_tab")
     }
 
-    /// The New Space button of the title bar.
+    /// The Show Spaces toggle button at the leading end of the title bar.
+    @objc func toggleSidebar(_ sender: Any?) {
+        group?.perform("toggle_sidebar")
+        group?.refreshShowSpacesButton()
+    }
+
+    /// The New Space button at the leading end of the title bar.
     @objc func newSpace(_ sender: Any?) {
         group?.perform("new_space")
     }
@@ -322,13 +366,19 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
 final class TabRootView: NSView {
     /// Blurs what is behind the window when the background is translucent.
     let blur = NSVisualEffectView()
-    let sidebarSlot = NSVisualEffectView()
+    let sidebarSlot = NSView()
     let container = PaneContainerView()
     /// Takes no keyboard focus and is no accessibility element, as a split divider.
     let grip = DividerView()
     /// The width that the core keeps; nil hides the sidebar.
     var sidebarWidth: CGFloat? {
         didSet { if oldValue != sidebarWidth { place() } }
+    }
+    var sidebarMinWidth: CGFloat = CGFloat(SidebarWidth.minimum) {
+        didSet { if oldValue != sidebarMinWidth { place() } }
+    }
+    var sidebarBackground: NSColor? {
+        didSet { sidebarSlot.layer?.backgroundColor = sidebarBackground?.cgColor }
     }
 
     init() {
@@ -337,9 +387,7 @@ final class TabRootView: NSView {
         blur.material = .underWindowBackground
         blur.state = .followsWindowActiveState
         blur.isHidden = true
-        sidebarSlot.blendingMode = .behindWindow
-        sidebarSlot.material = .sidebar
-        sidebarSlot.state = .followsWindowActiveState
+        sidebarSlot.wantsLayer = true
         grip.axis = .horizontal
         for view in [blur, sidebarSlot, container, grip] { addSubview(view) }
         place()
@@ -362,7 +410,7 @@ final class TabRootView: NSView {
             container.frame = bounds
             return
         }
-        let width = CGFloat(SidebarWidth.shown(saved: Double(saved), rootWidth: Double(bounds.width))).rounded()
+        let width = max(sidebarMinWidth, CGFloat(SidebarWidth.shown(saved: Double(saved), rootWidth: Double(bounds.width)))).rounded()
         let line = CGFloat(SidebarWidth.separator)
         sidebarSlot.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
         // The grip's line (`DividerView`) is the separator.

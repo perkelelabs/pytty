@@ -626,39 +626,33 @@ does not read the screen of a pane.
 
 On Linux and macOS the agents list is in the sidebar, below the spaces, so it shows when
 the sidebar shows: with two or more spaces, or after Show Sidebar. With no agent pane it
-shows "No agents" (on Linux "no agents"). Each row has the state of the pane (on Linux a
-symbol, on macOS an icon), the place of the pane (the space, the number and the title of
-its tab, and the window when two or more windows are open, not counting the hotkey window), and
-below it the name of the agent program. On Linux, the first line of each row shows the
-place or tab name followed by the name of the program (`1 cluster-beacon · claude` in the
-Grouped order, or `Window 3 · 2 · kukka · claude` in the Priority order), and below it the
-title of the agent wraps to at most two lines (or the tab name in the Priority order when
-the agent has no title of its own). With one window and one space, Priority uses the same
-tab-name layout as Grouped. In the Grouped order, a heading row with the name of the space
-(and of the window) comes before the rows of each space. The heading of the hotkey window is
-Hotkey Window. Under the heading Pinned, a row shows the title of its pinned pane. The row
-of the focused agent pane of the window has the same highlight as the current space (none
-when the focused pane is not an agent pane). Click a
-row to go to its pane, also in a space that does not show, in another window or in the
-hotkey window. Click a heading row to show its space. Windows does not show the
-list yet: use Next Agent and Previous Agent.
+shows "no agents". Each row has the state symbol of the pane, the place or tab name followed
+by the name of the program (`1 cluster-beacon · claude` in the Grouped order, or `Window 3 ·
+2 · kukka · claude` in the Priority order), and below it the title of the agent wraps to at
+most two lines (or the tab name in the Priority order when the agent has no title of its
+own). With one window and one space, Priority uses the same tab-name layout as Grouped. In
+the Grouped order, a heading row with the name of the space (and of the window) comes before
+the rows of each space. The heading of the hotkey window is Hotkey Window. Under the heading
+Pinned, a row shows the title of its pinned pane. The row of the focused agent pane of the
+window has the same highlight as the current space (none when the focused pane is not an
+agent pane). Click a row to go to its pane, also in a space that does not show, in another
+window or in the hotkey window. Click a heading row to show its space. Windows does not show
+the list yet: use Next Agent and Previous Agent.
 
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
-Idle, or Unknown when the program reports no state. On Linux the symbols are `×` (Needs
-you, red), `!` (Failed, red), `✓` (Finished, yellow), `●` (Working, in the text colour),
-`○` (Idle, blue-grey) and `·` (Unknown, dim), and the first line of a row that needs you
-(Needs you, Failed, Finished) is bold. **Order of agents** (`agents_sort`)
-puts the list in the order of the windows, spaces and tabs (Grouped, `spaces`, the default)
-or puts the panes that need you first (Priority, `priority`). **Sort Agents by Priority**
-(`toggle_agents_sort`) changes the order of the list of one window only. On Linux the
-label at the right of the `agents` heading shows the order of the window (`grouped` or
-`priority`): click it to change the order. Sort Agents by Priority is also in the main
-menu, in the View menu of the menu bar and in the command palette. The window keeps
-this choice, also after a restart, until you change Order of agents. When you change
-Order of agents while kukka is closed, all windows use the new order after the restart.
-**Agents of**
-(`agents_scope`) selects the agent panes of all windows (the default) or of the window
-only.
+Idle, or Unknown when the program reports no state. The symbols are `×` (Needs you, red),
+`!` (Failed, red), `✓` (Finished, yellow), `●` (Working, in the text colour), `○` (Idle,
+blue-grey) and `·` (Unknown, dim), and the first line of a row that needs you (Needs you,
+Failed, Finished) is bold. **Order of agents** (`agents_sort`) puts the list in the order of
+the windows, spaces and tabs (Grouped, `spaces`, the default) or puts the panes that need
+you first (Priority, `priority`). **Sort Agents by Priority** (`toggle_agents_sort`) changes
+the order of the list of one window only. The label at the right of the `agents` heading
+shows the order of the window (`grouped` or `priority`): click it to change the order. Sort
+Agents by Priority is also in the main menu on Linux, in the View menu of the menu bar and
+in the command palette. The window keeps this choice, also after a restart, until you change
+Order of agents. When you change Order of agents while kukka is closed, all windows use the
+new order after the restart. **Agents of** (`agents_scope`) selects the agent panes of all
+windows (the default) or of the window only.
 
 When a result ends: a result (Finished) ends when you see it. You see it when the pane
 comes into view (its window is the active window, its tab shows and the pane has the
@@ -933,11 +927,10 @@ shows the tabs of one space at a time, and the other spaces keep their tabs and 
 programs. A space has the name that you give it. Without one, its name is the name of the
 git repository of its first tab, or the name of the directory.
 
-On Linux and macOS, a window with two or more spaces shows a sidebar at its left edge. Each row
-of the sidebar is a space: the state when a program in the space reports a status (working,
-done, failed, waiting for you, idle), the number of the space (1 to 9) and its name. On
-Linux the state is a symbol, the same as in the agents list (see [Agents](#agents)); on
-macOS it is an icon, and a moon is the icon of idle: a program waits for work. Click a row to show its space.
+On Linux and macOS, a window with two or more spaces shows a sidebar at its left edge. Each
+row of the sidebar is a space: the state symbol when a program in the space reports a status
+(the same symbols as in the agents list; see [Agents](#agents)), the number of the space
+(1 to 9) and its name. Click a row to show its space.
 Right-click a row for Rename Space…, Move Up, Move Down and Close Space. Drag a row to
 change the order of the spaces. With the keyboard, use Move Space Up and Move Space Down
 in the Window menu of the menu bar (on Linux, press Alt to show the bar) or in the command
@@ -948,19 +941,19 @@ beside the rows goes back to its place. A space with one tab shows no tab bar: t
 that tab, use Move Tab to Space in the Window menu of the menu bar or in the command
 palette. On macOS, Move Tab to Space in the Window menu and the command palette are the
 way for each tab: the tabs of macOS have no such item, and a tab dragged out of the tab bar
-opens a new window. On Linux, the New Space button is next to the New Tab button at the
-top of the window; on macOS, it is at the right end of the title bar. New Space is also in the main menu and in the
-Window menu of the menu bar, with the other space actions. On Linux, the Show Spaces
-button (the sidebar icon at the left end of the row at the top of the window) shows and
-hides the sidebar, also in a window with one space. It is pressed while the sidebar
-shows.
+opens a new window. On Linux and macOS, the Show Spaces button (the sidebar icon) and the
+New Space button sit at the left end of the top row (on macOS, after the window controls in
+the title bar; on Linux, next to the New Tab button). Show Spaces shows and hides the
+sidebar, also in a window with one space, and stays pressed while the sidebar shows. New
+Space is also in the main menu on Linux and in the Window menu of the menu bar, with the
+other space actions.
 The Keyboard Shortcuts page of the settings has a Spaces section.
 
 Below the spaces, the sidebar shows the agents list (see [Agents](#agents)).
 
-On Linux the sidebar looks like a part of the terminal: it has the background, the text
-colour and the font (family and size of `[font]`) of the terminal, and each space is one
-line of text. The colours follow the colour scheme of the terminal for the appearance in
+On Linux and macOS the sidebar looks like a part of the terminal: it has the background, the
+text colour and the font (family and size of `[font]`) of the terminal, and each space is
+one line of text. The colours follow the colour scheme of the terminal for the appearance in
 use (with `default_profile`, the scheme of that profile) and change when the appearance
 changes. The text has the size of the terminal text: the text scale of the desktop and a
 zoom of the font of a window do not change it.
@@ -974,11 +967,11 @@ a restart. A new window starts with a sidebar of 200 pixels. In a narrow window,
 sidebar shows narrower, so that the panes keep at least 240 pixels. It gets its width again when you
 make the window wider.
 
-On Linux a line divides the spaces from the agents list. When you have not moved it, it
-is below the last space, with five empty rows between them (fewer in a short
-window or with many spaces). Drag it up or down to give more room to one list. Each list
-keeps its heading and two rows, and a list with more rows than its room scrolls.
-Double-click the line to put it back to this place.
+On Linux and macOS a line divides the spaces from the agents list. When you have not moved
+it, it is below the last space, with five empty rows between them (fewer in a short window
+or with many spaces). Drag it up or down to give more room to one list. Each list keeps its
+heading and two rows, and a list with more rows than its room scrolls. Double-click the line
+to put it back to this place.
 Each window keeps its own place of the line, also after a restart; a new window starts
 with the line at this place. After a drag, the line keeps its part of the height
 when the window gets taller or shorter. In navigation mode, the selected row scrolls
@@ -1021,11 +1014,10 @@ The actions do this:
   also has tabs in another space, its tabs in the closed space close as with Close Tab,
   and tmux ends the programs in them.
 - A space closes when its last tab closes or moves out. The last space closes its window.
-- **Show Sidebar** shows or hides the list of the spaces of the window. On Linux, the
-  Show Spaces button does the same. Without it, the list shows when the window has two or
-  more spaces. The choice stays with the window,
-  also after a restart. New Space shows a sidebar that you hid, so that you see the new
-  space.
+- **Show Sidebar** shows or hides the list of the spaces of the window. The Show Spaces
+  button does the same. Without it, the list shows when the window has two or more spaces.
+  The choice stays with the window, also after a restart. New Space shows a sidebar that you
+  hid, so that you see the new space.
 - **Navigate Sidebar** lets you select a space or an agent pane with the keyboard (see
   [Navigation mode](#navigation-mode)).
 

@@ -1046,13 +1046,13 @@ notifications:$tmp/na-log.txt
 quit
 STEPS
   local log=$tmp/na-log.txt
-  grep -q '^agent | .*claude-a | claude | [^|]* | - | selected | claude, ' "$tmp/na-rows1.txt" \
+  grep -q '^agent | 1 .* | claude | [^|]* | - | selected | claude, .*claude-a .*title:claude-a' "$tmp/na-rows1.txt" \
     || fail "navigation, agents: Tab did not select the agent row: $(cat "$tmp/na-rows1.txt")"
   [[ $(nv_selected "$tmp/na-rows2.txt") == 2 && $(nv_selected "$tmp/na-rows4.txt") == 2 ]] \
     || fail "navigation, agents: Tab and Shift+Tab did not go back to space 2: $(cat "$tmp/na-rows2.txt" "$tmp/na-rows4.txt")"
   grep -q '^agent | .* | - | selected | ' "$tmp/na-rows3.txt" || fail "navigation, agents: Shift+Tab did not select the agent row: $(cat "$tmp/na-rows3.txt")"
   [[ $(nv_announced "$log") == "S2 A 2 A 2 A " ]] || fail "navigation, agents: VoiceOver got '$(nv_announced "$log")': $(grep announces "$log")"
-  grep -q '^agent | .*claude-b | claude | [^|]* | - | selected | ' "$tmp/na-rows5.txt" \
+  grep -q '^agent | 1 .* | claude | [^|]* | - | selected | claude, .*claude-b .*title:claude-b' "$tmp/na-rows5.txt" \
     || fail "navigation, agents: the title of the selected agent did not change: $(cat "$tmp/na-rows5.txt")"
   grep -qxF "sidebar announces $(sed -n 's/^agent | [^|]* | [^|]* | [^|]* | [^|]* | selected | \([^|]*\) | .*/\1/p' "$tmp/na-rows1.txt")" "$log" \
     || fail "navigation, agents: the announcement is not the label of the row: $(grep announces "$log")"

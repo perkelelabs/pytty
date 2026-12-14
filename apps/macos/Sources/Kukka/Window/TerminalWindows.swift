@@ -51,6 +51,8 @@ final class TerminalWindows: CoreDelegate {
     /// ... and it was `CONFIG_RELOADED`: fonts and window options are read again.
     private var configReloaded = false
 
+    /// The resolved sidebar look (colours, opacity, font); reloaded at config and appearance changes.
+    private(set) var sidebarLook: SidebarLook
     /// The broadcast chooser a smoke run would have opened (`chooser:` and `choose:` steps).
     var smokeChooser: NSMenu?
 
@@ -66,6 +68,7 @@ final class TerminalWindows: CoreDelegate {
 
     init(core: Core) {
         self.core = core
+        self.sidebarLook = SidebarLook(core.sidebarLook())
         // AppKit owns the tab strip and tracks its mouse-up in a nested event loop.
         tabMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             nonisolated(unsafe) let event = event
@@ -400,6 +403,12 @@ final class TerminalWindows: CoreDelegate {
         }
     }
 
+    /// Reads the sidebar look from the core again and applies it to every window immediately.
+    func reloadSidebarLook() {
+        sidebarLook = SidebarLook(core.sidebarLook())
+        groups.values.forEach { $0.applySidebarLook(sidebarLook) }
+    }
+
     func coreDidHandleEvents(_ core: Core) {
         if globalFindNeedsRefresh {
             globalFindNeedsRefresh = false
@@ -417,6 +426,7 @@ final class TerminalWindows: CoreDelegate {
                 configReloaded = false
                 paneViews.values.forEach { $0.reloadFont() }
                 tabs.values.forEach { $0.applyWindowConfig(core) }
+                reloadSidebarLook()
             }
             setConfigBanner(core.configBanner())
         }

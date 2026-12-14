@@ -26,3 +26,68 @@ public enum SidebarWidth {
         max(minimum, min(saved, rootWidth - separator - panes))
     }
 }
+
+/// The heights of one list section (heading + rows) of the sidebar, in points.
+/// Mirrors `Extent` in `apps/linux/src/ui/sidebar_lists.rs`.
+public struct SidebarSectionExtent: Equatable, Sendable {
+    /// Height of the first row; 0 with no rows.
+    public var row: Double
+    /// Height of the section heading.
+    public var heading: Double
+    /// Height of the heading and the first `SidebarSplitLayout.leastRows` rows (or placeholder).
+    public var least: Double
+    /// Height of the heading and all rows (or placeholder).
+    public var natural: Double
+
+    public init(row: Double, heading: Double, least: Double, natural: Double) {
+        self.row = row
+        self.heading = heading
+        self.least = least
+        self.natural = natural
+    }
+}
+
+/// Vertical split between the spaces list (top) and the agents list (bottom) of the sidebar.
+/// Mirrors `apps/linux/src/ui/sidebar_lists.rs`.
+public enum SidebarSplitLayout {
+    /// Height of the separator line between the two lists.
+    public static let separator = 1.0
+    /// Grab area below the line (the top margin of the `agents` heading).
+    public static let grip = 6.0
+    /// Minimum number of rows each list keeps visible when room allows.
+    public static let leastRows = 2
+    /// Empty space rows between the last space row and the divider when no share is saved.
+    public static let gapRows = 5
+
+    /// Height of the spaces section with no saved share: natural height plus the 5-row gap.
+    public static func defaultTop(_ top: SidebarSectionExtent) -> Double {
+        top.natural + Double(gapRows) * top.row
+    }
+
+    /// Clamps `wanted` so both lists keep at least their `least` heights.
+    public static func keepLeast(height: Double, wanted: Double,
+                                 top: SidebarSectionExtent, bottom: SidebarSectionExtent) -> Double {
+        max(top.least, min(wanted, height - separator - bottom.least))
+    }
+
+    /// Height of the top section (divider Y coordinate) in a sidebar `height` points tall.
+    public static func divide(height: Double, share: UInt32?,
+                              top: SidebarSectionExtent, bottom: SidebarSectionExtent) -> Double {
+        let room = height - separator
+        if room < top.least + bottom.least {
+            // Too short for two rows in each list: spaces keeps its rows as far as agents
+            // keeps its heading.
+            return max(0, min(top.least, room - bottom.heading))
+        }
+        let wanted = share.map { (room * Double($0) / 1000.0).rounded() } ?? defaultTop(top)
+        return keepLeast(height: height, wanted: wanted, top: top, bottom: bottom)
+    }
+
+    /// Share in parts of 1000 for a divider dragged to `y`, clamped to the allowed range.
+    public static func share(at y: Double, height: Double,
+                             top: SidebarSectionExtent, bottom: SidebarSectionExtent) -> UInt32 {
+        let clamped = keepLeast(height: height, wanted: y, top: top, bottom: bottom)
+        let room = max(1.0, height - separator)
+        return UInt32(max(0, ((clamped * 1000.0 + room / 2.0) / room).rounded(.down)))
+    }
+}
