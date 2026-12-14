@@ -59,32 +59,32 @@ agent-click 6
 exec w=$(xdotool search --onlyvisible --class kukka | sort -n | tail -1); for i in $(seq 100); do a=$(xdotool getactivewindow); [ "$a" = "$w" ] && break; sleep 0.1; done; [ "$a" = "$w" ] && r=ok || r=FAIL; echo "agents-sidebar-check click-window: $r (active $a, window 2 $w)"
 exec timeout 5 xdotool windowactivate --sync "$(xdotool search --onlyvisible --class kukka | sort -n | head -1)"; sleep 0.5
 agents other-window-keeps-current # Window 1 · alpha|1 alpha · claude (unknown)|# Window 1 · beta|[1 beta · pi / Cluster-beacon PR review and deployment fix (idle)]|# Window 2 · Space 1|1 sh · codex (blocked, bold)
-# The settings window: Priority (no heading rows; the place and program on the first line,
-# the agent or tab title wrapped to at most two lines below), then This window.
+# The settings window: Priority (no heading rows; task title on top with dim location and
+# program below, or compact single-line location + right-aligned program), then This window.
 do preferences
 exec sleep 1
 prefs other
 prefs-choose Order of agents=Priority
-agents priority Window 2 · 1 · codex / sh (blocked, bold)|[Window 1 · 1 · beta · pi / Cluster-beacon PR review and deployment fix (idle)]|Window 1 · 1 · alpha · claude / alpha (unknown)
+agents priority sh / Win 2 - Tab 1 · codex (blocked, bold)|[Cluster-beacon PR review and deployment fix / beta 1 · pi (idle)]|alpha 1 · claude (unknown)
 agent-label priority-a11y 2 pi, Idle, Window 1 · beta · 1 beta: Cluster-beacon PR review and deployment fix
 # This window: all rows are of this window, so no heading names a window.
 prefs-choose Agents of=This window
-agents this-window [1 · beta · pi / Cluster-beacon PR review and deployment fix (idle)]|1 · alpha · claude / alpha (unknown)
+agents this-window [Cluster-beacon PR review and deployment fix / beta 1 · pi (idle)]|alpha 1 · claude (unknown)
 exec grep -A3 '^\[sidebar\]' ~/.config/kukka/config.toml
 prefs-focus Agents of
 shot this-window
 prefs-close
 # The agent program ends: its pane leaves the list.
 exec pkill -x claude
-agents claude-ended [1 · beta · pi / Cluster-beacon PR review and deployment fix (idle)]
+agents claude-ended [Cluster-beacon PR review and deployment fix / beta 1 · pi (idle)]
 # A focused non-agent pane highlights no row. Then its shell sends an OSC 21337 status: the
 # pane is an agent pane again, with the name of its program, the label after the name, and
 # the symbol of the state unknown. Order of agents is still Priority: idle comes before
 # unknown.
 do select_space:1
-agents non-agent-focused 1 · beta · pi / Cluster-beacon PR review and deployment fix (idle)
+agents non-agent-focused Cluster-beacon PR review and deployment fix / beta 1 · pi (idle)
 type printf '\\e]21337;status=Waiting\\a'\n
-agents status-label 1 · beta · pi / Cluster-beacon PR review and deployment fix (idle)|[1 · alpha · bash · Waiting / alpha (unknown)]
+agents status-label Cluster-beacon PR review and deployment fix / beta 1 · pi (idle)|[alpha 1 · bash · Waiting (unknown)]
 agent-label status-label-a11y 2 bash, Waiting, alpha · 1 alpha
 shot status-label
 # Agents of = all windows and Order of agents = Grouped again (the config file).
@@ -93,7 +93,7 @@ do reload_config
 agents all-again # Window 1 · alpha|[1 alpha · bash · Waiting (unknown)]|# Window 1 · beta|1 beta · pi / Cluster-beacon PR review and deployment fix (idle)|# Window 2 · Space 1|1 sh · codex (blocked, bold)
 # Sort Agents by Priority changes the order of this window only, and back.
 do toggle_agents_sort
-agents sorted-in-window Window 2 · 1 · codex / sh (blocked, bold)|Window 1 · 1 · beta · pi / Cluster-beacon PR review and deployment fix (idle)|[Window 1 · 1 · alpha · bash · Waiting / alpha (unknown)]
+agents sorted-in-window sh / Win 2 - Tab 1 · codex (blocked, bold)|Cluster-beacon PR review and deployment fix / beta 1 · pi (idle)|[alpha 1 · bash · Waiting (unknown)]
 shot priority
 do toggle_agents_sort
 agents grouped-again # Window 1 · alpha|[1 alpha · bash · Waiting (unknown)]|# Window 1 · beta|1 beta · pi / Cluster-beacon PR review and deployment fix (idle)|# Window 2 · Space 1|1 sh · codex (blocked, bold)

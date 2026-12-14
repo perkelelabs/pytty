@@ -399,17 +399,22 @@ pub struct KukkaAgentPaneRow {
     pub space: u64,
     /// Its tab; 0 for a pinned pane, which shows in each tab of its window.
     pub tab: u64,
-    /// The first line. In the priority order of `kukka_app_agents_list`: `<tab number> · <space>`
-    /// or `Pinned`, with the space and the window when they count; the agent or tab title is in
-    /// `title`. In the grouped order (and in priority with one window and one space), an agent
-    /// row has `<tab number> <tab name>` (the user-set tab title or directory basename, or the
-    /// title alone without a directory), or the title of a pinned pane; a heading row has its
-    /// title.
+    /// The location or tab label. In the priority order of `kukka_app_agents_list` with two
+    /// or more spaces or another window: `<space> <tab number>` or `Pinned` in the current
+    /// window, with `Win <number> - ` before it for another normal window (`Win <number> - Tab
+    /// <tab number>` when that window has one space) and `Hotkey Window - ` for the hotkey
+    /// window; the task title is in `title`. In the grouped order (and in priority with one
+    /// space in the current window), an agent row has `<tab number> <tab name>` (the user-set
+    /// tab title or directory basename, or the title alone without a directory; or `Tab <tab
+    /// number>` in priority when `<tab name>` repeats the agent program name and a distinct
+    /// `title` exists), or the title of a pinned pane in grouped; a heading row has its title.
     pub heading: *const c_char,
-    /// A line of its own between `heading` and `subtitle`, from `kukka_app_agents_list`:
-    /// the program title of the pane when it adds something beyond the tab name, or in the
-    /// priority order with a window or a space the tab name (or the title of a pinned pane)
-    /// when there is no separate program title. NULL when the row has no such line.
+    /// The optional task title from `kukka_app_agents_list`: the program title of the pane
+    /// when it adds information beyond the agent program name (empty titles, the agent program
+    /// name, and `Claude Code` for `claude` are suppressed). In the priority order with a
+    /// compact location, it falls back to the tab name (or the title of a pinned pane) when
+    /// that differs from the shown space name and is not redundant with the agent program
+    /// name. NULL when the row has no distinct task title.
     pub title: *const c_char,
     /// The name of the agent program.
     pub name: *const c_char,
@@ -1042,18 +1047,32 @@ mod tests {
         assert_eq!(label, Some(format!("deploy, Working, {heading}")));
         assert_eq!(title, None);
 
-        // The priority order with two windows: the title is a line of its own.
-        unsafe { crate::kukka_app_open_window(app) };
+        // The priority order with two windows: the current window omits its window prefix,
+        // while another window prefixes `Win <N> - ` and puts the tab name in `title`.
+        let other = unsafe { crate::kukka_app_open_window(app) };
         unsafe { crate::app::app(app) }
             .ws
             .set_config("sidebar.agents_sort", "priority")
             .unwrap();
         poll_ui(app);
-        let [line, .., label, title] = list().remove(0).unwrap();
+        let [own_line, .., own_label, own_title] = list().remove(0).unwrap();
+        assert_eq!(own_line.as_deref(), Some(heading.as_str()));
+        assert_eq!(own_title, None);
+        let mut other_rows: AgentRows = Vec::new();
+        unsafe {
+            kukka_app_agents_list(
+                app,
+                other,
+                Some(collect_agents),
+                (&raw mut other_rows).cast(),
+            );
+        }
+        let [line, .., label, title] = other_rows.remove(0).unwrap();
         let title = title.unwrap();
         let place = format!("Window 1 \u{b7} 1 {title}");
-        assert_eq!(line.as_deref(), Some("Window 1 \u{b7} 1"));
+        assert_eq!(line.as_deref(), Some("Win 1 - Tab 1"));
         assert_eq!(label, Some(format!("deploy, Working, {place}")));
+        assert_eq!(own_label, label);
         unsafe { crate::kukka_app_free(app) };
         let _ = std::fs::remove_dir_all(&dir);
     }

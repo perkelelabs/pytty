@@ -156,19 +156,22 @@ pub struct AgentPaneRow {
     pub space: Option<SpaceId>,
     /// The tab of the pane; `None` for a pinned pane, which shows in every tab of its window.
     pub tab: Option<TabId>,
-    /// The first line of the row. In the `priority` order it is `<tab number> · <space>`, or
-    /// `Pinned`, with the window and the space under the conditions of
-    /// [`AgentPaneRow::place`]. The space is last, so that a narrow sidebar cuts its name and
-    /// not the number. In the `spaces` order (and in `priority` with one window and one space)
-    /// it is `<tab number> <tab name>` (the user-set tab title or the directory basename; or
-    /// the title alone without a directory), or the title of a pinned pane.
+    /// The location or tab label of the row. In the `spaces` order (and in `priority` with
+    /// one space in the current window) it is `<tab number> <tab name>` (the user-set tab
+    /// title or the directory basename; or the title alone without a directory), or the title
+    /// of a pinned pane in `spaces`. In `priority` with a separate task title and a single
+    /// space in the current window, it uses `Tab <tab number>` when `<tab name>` repeats the
+    /// agent program name. In `priority` with two or more spaces or another window, it uses a
+    /// compact location: `<space> <tab number>` or `Pinned` in the current window, with
+    /// `Win <N> - ` before it for another normal window (`Win <N> - Tab <tab number>` when
+    /// that window has one space) and `Hotkey Window - ` for the hotkey window.
     pub heading: String,
-    /// The second line of the row, when it has one: the program title of the pane (so a long
-    /// title does not share a line with the tab name or the place). In the `priority` order
-    /// with a window or a space, it falls back to the tab name (or the title of a pinned pane)
-    /// when the pane has no separate program title. `None` when the first line already carries
-    /// the whole name: in the `spaces` order (or in `priority` with one window and one space)
-    /// without a separate program title, and for a pinned pane in the `spaces` order.
+    /// The optional task title of the row: the program title of the pane when it adds
+    /// information beyond the agent program name (empty titles, the agent program name, and
+    /// `Claude Code` for `claude` are suppressed). In `priority` with a compact location, it
+    /// falls back to the tab name (or the title of a pinned pane) when that differs from the
+    /// shown space name and is not redundant with the agent program name. `None` when the row
+    /// has no distinct task title, and for a pinned pane in the `spaces` order.
     pub title: Option<String>,
     /// Where the pane is: `<space> · <tab number> <tab title>`, as in herdr,
     /// with `Window <number> · ` before it when two or more normal windows (not the hotkey
@@ -246,6 +249,51 @@ fn group_title(space: Option<&str>, window: Option<usize>, hotkey: bool) -> Stri
         .flatten()
         .collect();
     parts.join(" \u{b7} ")
+}
+
+/// Whether a candidate task title adds no information beyond the agent program: empty,
+/// equal to the agent program name, or `"Claude Code"` for `claude` (all case-insensitive).
+fn is_redundant_agent_title(candidate: &str, agent_name: &str) -> bool {
+    let trimmed = candidate.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case(agent_name)
+        || (agent_name.eq_ignore_ascii_case("claude")
+            && trimmed.eq_ignore_ascii_case("claude code"))
+}
+
+/// The window prefix for a row of `priority` order: `Hotkey Window` for the hotkey window,
+/// `Win <N>` for another normal window when the rows name their windows, or `None` for the
+/// current window.
+fn priority_window_prefix(
+    window: WindowId,
+    row_window: WindowId,
+    number: Option<usize>,
+    hotkey: bool,
+) -> Option<String> {
+    if hotkey {
+        Some("Hotkey Window".to_owned())
+    } else if row_window != window {
+        number.map(|n| format!("Win {}", n + 1))
+    } else {
+        None
+    }
+}
+
+/// The compact location heading of a tab row in `priority` order when another window or two
+/// or more spaces are shown: `<space> <tab>` or `Tab <tab>`, prefixed with `<window> - `.
+fn priority_location(
+    window_prefix: Option<&str>,
+    shown_space: Option<&str>,
+    tab_number: &str,
+) -> String {
+    let loc = match shown_space {
+        Some(space) => format!("{space} {tab_number}"),
+        None => format!("Tab {tab_number}"),
+    };
+    match window_prefix {
+        Some(prefix) => format!("{prefix} - {loc}"),
+        None => loc,
+    }
 }
 
 /// Whether `status` reports an agent: an OSC 7501 record or an OSC 21337 status. OSC 9;4
@@ -650,11 +698,13 @@ impl Workspace {
             }
             let number = named.then_some(number);
             let hotkey = Some(w.id) == self.hotkey_window;
+            let window_prefix = priority_window_prefix(window, w.id, number, hotkey);
             let spaces = w.layout.spaces();
             for (at, space) in spaces.iter().enumerate() {
                 let space_name = self.name_of_space(space, at);
                 // The place names the space only when the window has two or more.
                 let name = (spaces.len() > 1).then_some(space_name.as_str());
+                let shown_space = (!hotkey && spaces.len() > 1).then_some(space_name.as_str());
                 let mut group = Group {
                     heading: AgentsHeading {
                         window: w.id,
@@ -672,12 +722,35 @@ impl Workspace {
                         let Some(agent) = self.agent_pane(pane) else {
                             continue;
                         };
-                        let (tab_name, agent_title) = self.agent_tab_title(tab, pane);
-                        let (line, title) = if priority && (name.is_some() || number.is_some()) {
-                            (
-                                place_text(number, [Some(&tab_number), name]),
-                                Some(agent_title.unwrap_or(tab_name)),
-                            )
+                        let (tab_name, raw_agent_title) = self.agent_tab_title(tab, pane);
+                        let agent_title = raw_agent_title
+                            .filter(|title| !is_redundant_agent_title(title, &agent.name));
+                        let (line, title) = if priority {
+                            if window_prefix.is_some() || shown_space.is_some() {
+                                let heading = priority_location(
+                                    window_prefix.as_deref(),
+                                    shown_space,
+                                    &tab_number,
+                                );
+                                let title = agent_title.or_else(|| {
+                                    let matches_space = shown_space.is_some_and(|space| {
+                                        tab_name.trim().eq_ignore_ascii_case(space)
+                                    });
+                                    (!matches_space
+                                        && !is_redundant_agent_title(&tab_name, &agent.name))
+                                    .then_some(tab_name)
+                                });
+                                (heading, title)
+                            } else {
+                                let heading = if agent_title.is_some()
+                                    && is_redundant_agent_title(&tab_name, &agent.name)
+                                {
+                                    format!("Tab {tab_number}")
+                                } else {
+                                    format!("{tab_number} {tab_name}")
+                                };
+                                (heading, agent_title)
+                            }
                         } else {
                             (format!("{tab_number} {tab_name}"), agent_title)
                         };
@@ -704,25 +777,32 @@ impl Workspace {
                 },
                 rows: Vec::new(),
             };
+            let pinned_heading = match &window_prefix {
+                Some(prefix) => format!("{prefix} - Pinned"),
+                None => "Pinned".to_owned(),
+            };
             for pane in w.layout.pinned().into_iter().flat_map(Pinned::panes) {
-                let title = self.pane_title(pane);
-                let (line, title) = if priority {
-                    (place.clone(), Some(title))
-                } else {
-                    (title, None)
+                let Some(agent) = self.agent_pane(pane) else {
+                    continue;
                 };
-                pinned
-                    .rows
-                    .extend(self.agent_pane(pane).map(|agent| AgentPaneRow {
-                        pane,
-                        window: w.id,
-                        space: None,
-                        tab: None,
-                        heading: line,
-                        title,
-                        place: place.clone(),
-                        agent,
-                    }));
+                let pane_title = self.pane_title(pane);
+                let (line, title) = if priority {
+                    let title =
+                        (!is_redundant_agent_title(&pane_title, &agent.name)).then_some(pane_title);
+                    (pinned_heading.clone(), title)
+                } else {
+                    (pane_title, None)
+                };
+                pinned.rows.push(AgentPaneRow {
+                    pane,
+                    window: w.id,
+                    space: None,
+                    tab: None,
+                    heading: line,
+                    title,
+                    place: place.clone(),
+                    agent,
+                });
             }
             groups.push(pinned);
         }
@@ -1300,6 +1380,49 @@ mod tests {
         // The hotkey window: no number and no space name.
         assert_eq!(group_title(Some("~"), Some(1), true), "Hotkey Window");
         assert_eq!(group_title(None, None, true), "Hotkey Window \u{b7} Pinned");
+    }
+
+    #[test]
+    fn redundant_agent_titles_are_suppressed() {
+        assert!(is_redundant_agent_title("", "claude"));
+        assert!(is_redundant_agent_title("   ", "agy"));
+        assert!(is_redundant_agent_title("agy", "agy"));
+        assert!(is_redundant_agent_title("AGY", "agy"));
+        assert!(is_redundant_agent_title("claude", "claude"));
+        assert!(is_redundant_agent_title("Claude Code", "claude"));
+        assert!(is_redundant_agent_title("  claude code ", "Claude"));
+        assert!(!is_redundant_agent_title("Claude Code", "codex"));
+        assert!(!is_redundant_agent_title("PR review", "claude"));
+        assert!(!is_redundant_agent_title("sleep 30", "sleep"));
+    }
+
+    #[test]
+    fn priority_locations_omit_the_current_window_and_use_compact_prefixes() {
+        let win1 = WindowId::from_raw(1);
+        let win2 = WindowId::from_raw(2);
+        assert_eq!(priority_window_prefix(win1, win1, Some(0), false), None);
+        assert_eq!(
+            priority_window_prefix(win1, win2, Some(1), false).as_deref(),
+            Some("Win 2")
+        );
+        assert_eq!(
+            priority_window_prefix(win2, win1, Some(0), false).as_deref(),
+            Some("Win 1")
+        );
+        assert_eq!(
+            priority_window_prefix(win1, win2, None, true).as_deref(),
+            Some("Hotkey Window")
+        );
+        assert_eq!(priority_location(None, Some("tennesee"), "1"), "tennesee 1");
+        assert_eq!(
+            priority_location(Some("Win 1"), Some("kukka"), "2"),
+            "Win 1 - kukka 2"
+        );
+        assert_eq!(priority_location(Some("Win 1"), None, "2"), "Win 1 - Tab 2");
+        assert_eq!(
+            priority_location(Some("Hotkey Window"), None, "1"),
+            "Hotkey Window - Tab 1"
+        );
     }
 
     /// The rows name the spaces, and the name of a space can change with no event (the

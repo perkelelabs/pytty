@@ -5,11 +5,14 @@
 //!
 //! The sidebar has the look of the terminal, as the sidebar of herdr: its colours and its
 //! font (`ui/sidebar_look.rs`), compact rows, and at the start of a row the state
-//! symbol of the core (`AgentPaneState::symbol`) in the colour of the state. An agent row has
-//! one line for the heading and the agent program, and below it up to two wrapped lines for
-//! the agent or tab title; the heading is bold when the agent needs the user. The row of the
-//! space on screen and the row of the focused agent pane of the window have the selection
-//! colour.
+//! symbol of the core (`AgentPaneState::symbol`) in the colour of the state. In the grouped
+//! order, an agent row has one line for the heading and the agent program, and below it up
+//! to two wrapped lines for the agent title; in the priority order, a row with a distinct
+//! task title puts the wrapped task title on top and `<location> · <program>` dim below,
+//! while a row without a task title puts `<location>` on the left and the dim program name
+//! on the right, with a subtle horizontal divider between attention rows and other rows. The
+//! primary line is bold when the agent needs the user. The row of the space on screen and
+//! the row of the focused agent pane of the window have the selection colour.
 //!
 //! The core decides when the sidebar shows (`Workspace::sidebar_shown`: two or more spaces,
 //! or the override of `toggle_sidebar`). A click on a space row shows its space. The context
@@ -40,8 +43,8 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 use kukka_core::{
-    AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, PaneId, SIDEBAR_WIDTH_MIN,
-    SidebarItem, SidebarNavigation, SpaceId, WindowId, Workspace,
+    AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, AgentsSort, PaneId,
+    SIDEBAR_WIDTH_MIN, SidebarItem, SidebarNavigation, SpaceId, WindowId, Workspace,
 };
 
 use super::app::{KukkaApplication, with_ws};
@@ -55,9 +58,19 @@ use super::window::KukkaWindow;
 const NAVIGATION_CLASS: &str = "kukka-navigation";
 /// The CSS class of text of less importance: the dim colour of the sidebar.
 const DIM_CLASS: &str = "kukka-dim";
-/// The CSS class of bold text: the headings, and the first line of an agent row that needs
+/// The CSS class of bold text: the headings, and the primary line of an agent row that needs
 /// the user.
 const BOLD_CLASS: &str = "kukka-bold";
+/// The CSS class on the agents list while it shows in `priority` order.
+const PRIORITY_CLASS: &str = "kukka-agents-priority";
+/// The CSS class on a grouped agent row that shows a second wrapped title line.
+const MULTILINE_CLASS: &str = "kukka-agent-multiline";
+/// The CSS class on the secondary metadata line of a 2-line `priority` agent row.
+const AGENT_META_CLASS: &str = "kukka-agent-meta";
+/// The CSS class on the right-aligned program label of a 1-line `priority` agent row.
+const AGENT_PROGRAM_CLASS: &str = "kukka-agent-program";
+/// The CSS class on the 1 px horizontal divider between attention and non-attention rows.
+const TIER_SEPARATOR_CLASS: &str = "kukka-tier-separator";
 
 /// A tab that the user dropped on a space row, until its page lands in a tab view
 /// ([`KukkaApplication::space_drop`]).
@@ -106,11 +119,14 @@ pub struct RowData {
 struct AgentRow {
     row: gtk::ListBoxRow,
     state: StateSymbol,
-    /// The first line: `<heading> · <subtitle>` for an agent row (the suffix is dim and
-    /// non-bold via Pango attributes), or the title of a heading row.
+    /// The primary line: `<heading> · <subtitle>` in `grouped` (the suffix is dim and
+    /// non-bold via Pango attributes), the wrapped task title on a 2-line `priority` row,
+    /// the compact location on a 1-line `priority` row, or the title of a heading row.
     heading: gtk::Label,
-    /// The agent or tab title (`AgentPaneRow::title`), wrapped to at most two lines, hidden
-    /// when the row has none.
+    /// The right-aligned dim program subtitle on a 1-line `priority` row; hidden otherwise.
+    program: gtk::Label,
+    /// The secondary line: the wrapped task title in `grouped`, or the single-line dim
+    /// `<location> · <subtitle>` metadata on a 2-line `priority` row; hidden otherwise.
     title: gtk::Label,
     /// The accessible label of the row (debug scripts read it).
     label: RefCell<String>,
@@ -183,6 +199,10 @@ struct Agents {
     rows: RefCell<Vec<AgentRow>>,
     /// The target of each row, in the order of the rows; the click reads it.
     targets: Rc<RefCell<Vec<Target>>>,
+    /// The state of each row (`None` for a heading row), for the priority tier divider.
+    states: Rc<RefCell<Vec<Option<AgentPaneState>>>>,
+    /// Whether the list currently shows in `priority` order.
+    priority: Rc<Cell<bool>>,
 }
 
 pub struct Sidebar {
@@ -369,7 +389,7 @@ impl Sidebar {
         if self.revision.get() != Some(revision) {
             self.revision.set(Some(revision));
             self.update(window);
-            self.agents.update(window);
+            self.agents.update(window, sort);
         }
         self.agents.select(focused);
         self.draw_navigation(with_ws(|ws| ws.sidebar_navigation(window)));
@@ -558,10 +578,11 @@ impl Sidebar {
     }
 
     /// The rows of the agents list as it shows them and the index of the highlighted row
-    /// (debug scripts), a heading row as `# <title>`, an agent row as
-    /// `<heading> · <name> (<state id>)` or `<heading> · <name> / <title> (<state id>)` when
-    /// the title line shows, and `, bold` after the state id when the heading is bold: `None`
-    /// while the sidebar is hidden.
+    /// (debug scripts): a heading row as `# <title>`; in `grouped`, an agent row as
+    /// `<heading> · <subtitle> (<state id>)` or `<heading> · <subtitle> / <title> (<state id>)`;
+    /// in `priority`, a 2-line row as `<task title> / <location> · <subtitle> (<state id>)` and
+    /// a 1-line row as `<location> · <subtitle> (<state id>)`, with `, bold` after the state id
+    /// when the primary line is bold. `None` while the sidebar is hidden.
     pub fn debug_agent_rows(&self) -> Option<(Vec<String>, Option<usize>)> {
         if !self.root.get_visible() {
             return None;
@@ -576,7 +597,11 @@ impl Sidebar {
                     return format!("# {}", r.heading.label());
                 }
                 let marks = debug_marks(r.state.state.get(), r.heading.has_css_class(BOLD_CLASS));
-                let first = r.heading.label();
+                let first = if r.program.get_visible() {
+                    format!("{} \u{b7} {}", r.heading.label(), r.program.label())
+                } else {
+                    r.heading.label().into()
+                };
                 if r.title.get_visible() {
                     format!("{first} / {}{marks}", r.title.label())
                 } else {
@@ -890,6 +915,29 @@ impl Agents {
                 .build(),
         ));
         let targets = Rc::new(RefCell::new(Vec::<Target>::new()));
+        let states = Rc::new(RefCell::new(Vec::<Option<AgentPaneState>>::new()));
+        let priority = Rc::new(Cell::new(false));
+        list.set_header_func(glib::clone!(
+            #[strong]
+            states,
+            #[strong]
+            priority,
+            move |row, before| {
+                let show = before.is_some()
+                    && usize::try_from(row.index())
+                        .ok()
+                        .is_some_and(|i| shows_tier_divider(priority.get(), &states.borrow(), i));
+                if show {
+                    if row.header().is_none() {
+                        let sep = gtk::Separator::new(gtk::Orientation::Horizontal);
+                        sep.add_css_class(TIER_SEPARATOR_CLASS);
+                        row.set_header(Some(&sep));
+                    }
+                } else if row.header().is_some() {
+                    row.set_header(gtk::Widget::NONE);
+                }
+            }
+        ));
         list.connect_row_activated(glib::clone!(
             #[strong]
             targets,
@@ -913,12 +961,17 @@ impl Agents {
             list,
             rows: RefCell::default(),
             targets,
+            states,
+            priority,
         }
     }
 
     /// Reads the rows of the agents list of `window` again (`[sidebar] agents_scope` and
     /// `agents_sort` decide them).
-    fn update(&self, window: WindowId) {
+    fn update(&self, window: WindowId, sort: AgentsSort) {
+        let is_priority = sort == AgentsSort::Priority;
+        set_widget_class(&self.list, PRIORITY_CLASS, is_priority);
+        self.priority.set(is_priority);
         let data = with_ws(|ws| ws.agents_list(window));
         let mut rows = self.rows.borrow_mut();
         while rows.len() > data.len() {
@@ -933,7 +986,7 @@ impl Agents {
         }
         for (row, data) in rows.iter().zip(&data) {
             match data {
-                AgentsListRow::Agent(data) => fill_agent_row(row, data),
+                AgentsListRow::Agent(data) => fill_agent_row(row, data, is_priority),
                 AgentsListRow::Heading(data) => fill_heading_row(row, data),
             }
         }
@@ -944,6 +997,14 @@ impl Agents {
                 AgentsListRow::Heading(heading) => Target::Space(heading.space),
             })
             .collect();
+        *self.states.borrow_mut() = data
+            .iter()
+            .map(|row| match row {
+                AgentsListRow::Agent(row) => Some(row.agent.state),
+                AgentsListRow::Heading(_) => None,
+            })
+            .collect();
+        self.list.invalidate_headers();
     }
 
     /// Highlights the row of `focused` (the focused pane of the window), or clears the
@@ -961,6 +1022,18 @@ impl Agents {
             }
         }
     }
+}
+
+/// Whether a horizontal tier divider shows above row `index`: only in `priority` order,
+/// between an attention row and the first non-attention row.
+fn shows_tier_divider(priority: bool, states: &[Option<AgentPaneState>], index: usize) -> bool {
+    if !priority || index == 0 {
+        return false;
+    }
+    let (Some(Some(prev)), Some(Some(curr))) = (states.get(index - 1), states.get(index)) else {
+        return false;
+    };
+    prev.needs_attention() && !curr.needs_attention()
 }
 
 /// The index of `focused` in `targets`, skipping heading rows.
@@ -1008,20 +1081,30 @@ fn new_agent_row() -> AgentRow {
     let state = StateSymbol::new();
     let heading = gtk::Label::builder()
         .xalign(0.0)
+        .hexpand(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
+    let program = gtk::Label::builder()
+        .xalign(1.0)
+        .valign(gtk::Align::Start)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .css_classes([DIM_CLASS, AGENT_PROGRAM_CLASS])
+        .visible(false)
+        .build();
+    let primary_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    primary_row.append(&heading);
+    primary_row.append(&program);
     let title = gtk::Label::builder()
         .xalign(0.0)
-        .wrap(true)
         .wrap_mode(gtk::pango::WrapMode::WordChar)
-        .lines(2)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .build();
     let texts = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .hexpand(true)
         .build();
-    texts.append(&heading);
+    texts.append(&primary_row);
     texts.append(&title);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     content.append(&state.label);
@@ -1034,6 +1117,7 @@ fn new_agent_row() -> AgentRow {
         row,
         state,
         heading,
+        program,
         title,
         label: RefCell::default(),
     }
@@ -1043,28 +1127,69 @@ fn new_agent_row() -> AgentRow {
 /// row: inherits the sidebar's foreground colour across dark/light themes and selection.
 const SUFFIX_ALPHA: u16 = 36045;
 
-fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow) {
+fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow, priority: bool) {
     let agent = &data.agent;
-    let first = format!("{} \u{b7} {}", data.heading, agent.subtitle());
-    let start = u32::try_from(data.heading.len()).unwrap_or(u32::MAX);
-    let attrs = pango::AttrList::new();
-    let mut weight = pango::AttrInt::new_weight(pango::Weight::Normal);
-    weight.set_start_index(start);
-    attrs.insert(weight);
-    let mut alpha = pango::AttrInt::new_foreground_alpha(SUFFIX_ALPHA);
-    alpha.set_start_index(start);
-    attrs.insert(alpha);
-    row.heading.set_label(&first);
-    row.heading.set_attributes(Some(&attrs));
+    let subtitle = agent.subtitle();
     row.heading.remove_css_class(DIM_CLASS);
-    set_class(&row.heading, BOLD_CLASS, agent.state.needs_attention());
+    set_widget_class(&row.heading, BOLD_CLASS, agent.state.needs_attention());
     row.row.set_activatable(true);
     row.row.set_selectable(true);
-    row.title.set_visible(data.title.is_some());
-    row.title
-        .set_label(data.title.as_deref().unwrap_or_default());
     row.state.label.set_visible(true);
     row.state.set(Some(agent.state));
+    if priority {
+        row.heading.set_attributes(None);
+        row.row.remove_css_class(MULTILINE_CLASS);
+        if let Some(task) = &data.title {
+            row.heading.set_wrap(true);
+            row.heading.set_lines(2);
+            row.heading.set_label(task);
+            row.program.set_visible(false);
+            row.program.set_label("");
+            row.title.set_wrap(false);
+            row.title.set_lines(-1);
+            row.title.add_css_class(DIM_CLASS);
+            row.title.add_css_class(AGENT_META_CLASS);
+            row.title
+                .set_label(&format!("{} \u{b7} {subtitle}", data.heading));
+            row.title.set_visible(true);
+        } else {
+            row.heading.set_wrap(false);
+            row.heading.set_lines(-1);
+            row.heading.set_label(&data.heading);
+            row.program.set_label(&subtitle);
+            row.program.set_visible(true);
+            row.title.set_wrap(false);
+            row.title.set_lines(-1);
+            row.title.remove_css_class(DIM_CLASS);
+            row.title.remove_css_class(AGENT_META_CLASS);
+            row.title.set_label("");
+            row.title.set_visible(false);
+        }
+    } else {
+        let first = format!("{} \u{b7} {subtitle}", data.heading);
+        let start = u32::try_from(data.heading.len()).unwrap_or(u32::MAX);
+        let attrs = pango::AttrList::new();
+        let mut weight = pango::AttrInt::new_weight(pango::Weight::Normal);
+        weight.set_start_index(start);
+        attrs.insert(weight);
+        let mut alpha = pango::AttrInt::new_foreground_alpha(SUFFIX_ALPHA);
+        alpha.set_start_index(start);
+        attrs.insert(alpha);
+        row.heading.set_wrap(false);
+        row.heading.set_lines(-1);
+        row.heading.set_label(&first);
+        row.heading.set_attributes(Some(&attrs));
+        row.program.set_visible(false);
+        row.program.set_label("");
+        row.title.set_wrap(true);
+        row.title.set_lines(2);
+        row.title.remove_css_class(DIM_CLASS);
+        row.title.remove_css_class(AGENT_META_CLASS);
+        row.title.set_visible(data.title.is_some());
+        row.title
+            .set_label(data.title.as_deref().unwrap_or_default());
+        set_widget_class(&row.row, MULTILINE_CLASS, data.title.is_some());
+    }
     let tooltip = match agent.state_text() {
         Some(state) => format!("{}\n{}\n{state}", data.place, agent.name),
         None => format!("{}\n{}", data.place, agent.name),
@@ -1076,13 +1201,23 @@ fn fill_agent_row(row: &AgentRow, data: &AgentPaneRow) {
 /// A heading row in the widgets of an agent row: the title in the dim colour at the start of
 /// the row, with no symbol and no other line. The row of the space has the state already.
 fn fill_heading_row(row: &AgentRow, data: &AgentsHeading) {
+    row.heading.set_wrap(false);
+    row.heading.set_lines(-1);
     row.heading.set_label(&data.title);
     row.heading.set_attributes(None);
     row.heading.add_css_class(DIM_CLASS);
     row.heading.remove_css_class(BOLD_CLASS);
+    row.program.set_visible(false);
+    row.program.set_label("");
     // The heading of the pinned panes has no space to show.
     row.row.set_activatable(data.space.is_some());
     row.row.set_selectable(false);
+    row.row.remove_css_class(MULTILINE_CLASS);
+    row.title.set_wrap(false);
+    row.title.set_lines(-1);
+    row.title.remove_css_class(DIM_CLASS);
+    row.title.remove_css_class(AGENT_META_CLASS);
+    row.title.set_label("");
     row.title.set_visible(false);
     row.state.label.set_visible(false);
     row.state.set(None);
@@ -1090,12 +1225,12 @@ fn fill_heading_row(row: &AgentRow, data: &AgentsHeading) {
     set_label(&row.row, &row.label, data.title.clone());
 }
 
-/// Adds the CSS class `class` to `label` or removes it.
-fn set_class(label: &gtk::Label, class: &str, on: bool) {
+/// Adds the CSS class `class` to `widget` or removes it.
+fn set_widget_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
     if on {
-        label.add_css_class(class);
+        widget.add_css_class(class);
     } else {
-        label.remove_css_class(class);
+        widget.remove_css_class(class);
     }
 }
 
@@ -1421,5 +1556,32 @@ mod tests {
         );
         assert_eq!(focused_row_index(&targets, None), None);
         assert_eq!(focused_row_index(&[], Some(PaneId::from_raw(10))), None);
+    }
+
+    #[test]
+    fn tier_divider_separates_attention_rows_from_others_in_priority_only() {
+        use AgentPaneState::{Blocked, Done, Error, Idle, Unknown, Working};
+        let mixed = [
+            Some(Blocked),
+            Some(Error),
+            Some(Done),
+            Some(Working),
+            Some(Idle),
+            Some(Unknown),
+        ];
+        let flags: Vec<bool> = (0..mixed.len())
+            .map(|i| shows_tier_divider(true, &mixed, i))
+            .collect();
+        assert_eq!(flags, [false, false, false, true, false, false]);
+        // Never in grouped order.
+        assert!((0..mixed.len()).all(|i| !shows_tier_divider(false, &mixed, i)));
+        // All attention or no attention: zero dividers.
+        let all_attention = [Some(Blocked), Some(Error), Some(Done)];
+        assert!((0..all_attention.len()).all(|i| !shows_tier_divider(true, &all_attention, i)));
+        let no_attention = [Some(Working), Some(Idle), Some(Unknown)];
+        assert!((0..no_attention.len()).all(|i| !shows_tier_divider(true, &no_attention, i)));
+        // Heading rows (`None`) never trigger a divider.
+        let with_heading = [Some(Blocked), None, Some(Working)];
+        assert!((0..with_heading.len()).all(|i| !shows_tier_divider(true, &with_heading, i)));
     }
 }

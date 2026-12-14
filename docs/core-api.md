@@ -815,19 +815,26 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   more spaces, and before that `Window <number> · ` when two or more normal windows are
   open (so never with `agents_scope = "window"`). The hotkey window keeps its number then.
   The parts follow the place texts of the palette and the activity list. `heading` is the
-  first line of the row and `title` the second line, or `None` when the row has no such
-  line. In the order `priority`, `heading` is `<tab number> · <space>` with the window
-  before it (`Window 3 · 2 · kukka`), or `Pinned`, and `title` is the program title of the
-  pane (or the tab name, or the title of the pinned pane, when there is no separate
-  program title). The window and the space are there when `place` has them. The space is
-  last, so that a narrow sidebar cuts its name and not the number of the tab. When `place`
-  names no window and no space, `heading` would be only a number: then it is
-  `<tab number> <tab name>`, and `title` is the program title of the pane (or `None`
-  without one). In the order `spaces`, a heading row names the space and the window, so
+  location or tab label of the row and `title` is the optional task title (`None` when the
+  pane has no distinct task title). Redundant program titles are suppressed in both orders:
+  empty titles, titles matching `agent.name` (case-insensitive), and `Claude Code` when
+  `agent.name` is `claude`. In the order `priority`, rows in the current `window` omit the
+  window prefix; rows in another normal window (when two or more normal windows are open
+  with `agents_scope = "all"`) use `Win <number> - `, and rows in the hotkey window use
+  `Hotkey Window - `. With two or more spaces or another window, `heading` uses a compact
+  location: `<space> <tab number>` (for example `Beacon 2`, `Win 1 - kukka 1`), `Tab <tab
+  number>` when another window has one space (`Win 1 - Tab 1`, `Hotkey Window - Tab 1`), or
+  `Pinned` (`Pinned`, `Win 1 - Pinned`, `Hotkey Window - Pinned`). In that mode, `title` is
+  the non-redundant program title, or falls back to the tab name (or pinned pane title)
+  when it is not redundant with `agent.name` and does not match the shown space name
+  (case-insensitive); otherwise `title` is `None`. With one space in the current window,
+  `heading` is `<tab number> <tab name>` (or `Tab <tab number>` when a distinct `title`
+  exists and `<tab name>` repeats `agent.name`), and `title` is the non-redundant program
+  title or `None`. In the order `spaces`, a heading row names the space and the window, so
   `heading` is `<tab number> <tab name>` (the user-set tab title or the directory basename,
-  or the title alone without a directory) and `title` is the program title of the pane
-  when it adds something beyond the tab name (`None` without one, and `None` for a pinned
-  pane, whose `heading` is its title).
+  or the title alone without a directory) and `title` is the non-redundant program title of
+  the pane when it adds something beyond the tab name (`None` without one, and `None` for a
+  pinned pane, whose `heading` is its title).
   `accessible_label` always has `place`. `space` and `tab` are `None` for a pinned pane.
 - `agents_list(window)` is the list as the frontends show it, so the three frontends show
   the same rows. In the order `priority` it has the rows of `agent_panes`. In the order

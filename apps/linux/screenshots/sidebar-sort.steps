@@ -39,10 +39,10 @@ agents switch-tab # alpha|[1 alpha · claude (working)]|2 alpha · codex (blocke
 do next_tab
 agents switch-tab-back # alpha|1 alpha · claude (working)|[2 alpha · codex (blocked, bold)]|# beta|1 beta · pi (idle)
 shot grouped
-# A click on the label: priority, with no heading rows and the title of the tab on a line of
-# its own. A second click: grouped again.
+# A click on the label: priority, with no heading rows and compact single-line rows when the
+# tab name matches the space name. A second click: grouped again.
 sidebar-sort-click
-agents priority-by-click [2 · alpha · codex / alpha (blocked, bold)]|1 · alpha · claude / alpha (working)|1 · beta · pi / beta (idle)
+agents priority-by-click [alpha 2 · codex (blocked, bold)]|alpha 1 · claude (working)|beta 1 · pi (idle)
 sidebar-sort label-priority priority
 shot priority
 sidebar-sort-click
@@ -54,7 +54,7 @@ dialog-text 'sort agents
 shot palette
 exec xdotool key Return && sleep 0.5
 sidebar-sort by-palette priority
-agents priority-by-palette [2 · alpha · codex / alpha (blocked, bold)]|1 · alpha · claude / alpha (working)|1 · beta · pi / beta (idle)
+agents priority-by-palette [alpha 2 · codex (blocked, bold)]|alpha 1 · claude (working)|beta 1 · pi (idle)
 # The main menu: the item is after Show Sidebar, with a check mark while the order is
 # priority.
 menu-open

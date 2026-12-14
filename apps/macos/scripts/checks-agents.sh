@@ -153,7 +153,7 @@ STEPS
     && grep 'HotkeyPanel' "$tmp/ag-hotkey-shown.txt" | grep -q 'visible true' \
     || fail "agents: the click did not show the hotkey panel: $(cat "$tmp/ag-hotkey-hidden.txt" "$tmp/ag-hotkey-shown.txt")"
   ! grep -q '^heading |' "$tmp/ag-priority.txt" || fail "agents: Priority should have no heading rows: $(cat "$tmp/ag-priority.txt")"
-  grep '^agent |' "$tmp/ag-priority.txt" | head -1 | grep -q '^agent | Window 1 · 1 · beta | codex | Needs you | .* | sym:× | bold | title:codex-b$' \
+  grep '^agent |' "$tmp/ag-priority.txt" | head -1 | grep -q '^agent | beta 1 | codex | Needs you | .* | sym:× | bold | title:codex-b$' \
     || fail "agents: Priority did not put codex first: $(cat "$tmp/ag-priority.txt")"
   ! grep -q 'Window' "$tmp/ag-window.txt" || fail "agents: This window named the windows: $(cat "$tmp/ag-window.txt")"
   echo "checks: agents list ok"

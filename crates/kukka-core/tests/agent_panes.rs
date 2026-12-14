@@ -142,7 +142,11 @@ fn a_pane_of_an_agent_program_is_an_agent_pane() {
     assert_eq!(row.place, format!("2 {}", tab.title));
     let (dir, cmd) = tab.title.split_once(": ").expect("dir: command");
     assert_eq!(row.heading, format!("2 {dir}"));
-    assert_eq!(row.title.as_deref(), Some(cmd));
+    assert_eq!(cmd, "sleep");
+    assert_eq!(
+        row.title, None,
+        "program title matching agent.name is suppressed"
+    );
     assert_eq!(h.ws.agent_pane(shell), None, "sh is no agent program");
     assert_ne!(h.ws.agent_panes_revision(), revision);
 }
@@ -500,62 +504,81 @@ fn the_grouped_list_has_a_heading_row_for_each_space() {
     assert_eq!(agents, h.rows(window));
 }
 
-/// The `priority` order has no heading rows: the first line of each agent row has its
-/// window, the number of its tab and its space, and the title of the tab is a line of its
-/// own. The place and the accessible label keep the space before the number and the title.
+/// The `priority` order has no heading rows: `heading` holds a compact location (omitting the
+/// current window prefix and using `Win <N> - ` for another window), and `title` holds the
+/// task or tab title when it adds information. The place and the accessible label keep the
+/// full place text.
 #[test]
 fn the_priority_list_has_the_place_and_the_title_on_two_lines() {
     let (mut h, window) = with_spaces("priority-rows", AgentsSort::Priority);
-    let rows = |h: &Harness| -> Vec<String> {
-        let list = h.ws.agents_list(window);
+    let rows = |h: &Harness, win: WindowId| -> Vec<String> {
+        let list = h.ws.agents_list(win);
         list.iter().take(3).map(text).collect()
     };
     assert_eq!(
-        rows(&h),
-        [
-            "1 \u{b7} kukka / one",
-            "2 \u{b7} kukka / two",
-            "1 \u{b7} logs / three"
-        ]
+        rows(&h, window),
+        ["kukka 1 / one", "kukka 2 / two", "logs 1 / three"]
     );
     let first = &h.ws.agent_panes(window)[0];
     assert_eq!(first.place, "kukka \u{b7} 1 one");
     assert_eq!(first.accessible_label(), "sleep, kukka \u{b7} 1 one");
 
-    // Two windows; the second one has one space.
+    // Two windows; the second one has one space. Each window omits its own prefix and labels
+    // the other window with `Win <N> - `.
     let other = h.ws.open_window(None).unwrap();
     h.wait_until("four agent panes", |ws| ws.agent_panes(window).len() == 4);
     assert_eq!(
-        rows(&h),
-        [
-            "Window 1 \u{b7} 1 \u{b7} kukka / one",
-            "Window 1 \u{b7} 2 \u{b7} kukka / two",
-            "Window 1 \u{b7} 1 \u{b7} logs / three"
-        ]
+        rows(&h, window),
+        ["kukka 1 / one", "kukka 2 / two", "logs 1 / three"]
     );
     let last = h.ws.agent_panes(window)[3].clone();
     let title = h.ws.snapshot(other).unwrap().tabs[0].title.clone();
-    assert_eq!(last.heading, "Window 2 \u{b7} 1");
+    assert_eq!(last.heading, "Win 2 - Tab 1");
     assert_eq!(last.title, Some(title));
+
+    // From the second window's perspective, window 1 gets `Win 1 - ` and window 2 omits it.
+    assert_eq!(
+        rows(&h, other),
+        [
+            "Win 1 - kukka 1 / one",
+            "Win 1 - kukka 2 / two",
+            "Win 1 - logs 1 / three"
+        ]
+    );
+    let own = &h.ws.agent_panes(other)[3];
+    assert!(!own.heading.starts_with("Win "), "{}", own.heading);
 }
 
-/// In the `priority` order a pinned pane has its title below `Pinned`.
+/// In the `priority` order a pinned pane has `Pinned` in its own window and `Win <N> - Pinned`
+/// in another window, with its non-redundant title in `title`.
 #[test]
 fn the_priority_list_has_the_title_of_a_pinned_pane_on_the_second_line() {
     let (mut h, window) = with_spaces("priority-pinned", AgentsSort::Priority);
     let shown = h.ws.spaces(window).unwrap().spaces[1].tabs[0].focused;
-    let pinned = h.tab_with(shown, &["sleep", "30"]);
+    let pinned = h.tab_printing(
+        shown,
+        "0;Deploy monitor\\033\\\\\\033]7501;state=working:app=claude",
+    );
+    h.wait_until("pinned title", |ws| {
+        ws.agent_pane(pinned).is_some()
+            && ws
+                .session(pinned)
+                .is_some_and(|s| s.title() == "Deploy monitor")
+    });
     assert!(h.ws.perform(Action::PinPane, pinned).unwrap());
     h.wait_until("four agent panes", |ws| ws.agent_panes(window).len() == 4);
-    let row = |h: &Harness| {
-        let mut rows = h.ws.agent_panes(window).into_iter();
+    let row = |h: &Harness, win: WindowId| {
+        let mut rows = h.ws.agent_panes(win).into_iter();
         rows.find(|row| row.pane == pinned).unwrap()
     };
-    assert_eq!(row(&h).heading, "Pinned");
-    assert_eq!(row(&h).title, Some(h.ws.pane_title(pinned)));
-    h.ws.open_window(None).unwrap();
-    assert_eq!(row(&h).heading, "Window 1 \u{b7} Pinned");
-    assert_eq!(row(&h).title, Some(h.ws.pane_title(pinned)));
+    assert_eq!(row(&h, window).heading, "Pinned");
+    assert_eq!(row(&h, window).title.as_deref(), Some("Deploy monitor"));
+    let other = h.ws.open_window(None).unwrap();
+    // Still in `window`, so `window` omits the prefix while `other` prefixes `Win 1 - `.
+    assert_eq!(row(&h, window).heading, "Pinned");
+    assert_eq!(row(&h, window).title.as_deref(), Some("Deploy monitor"));
+    assert_eq!(row(&h, other).heading, "Win 1 - Pinned");
+    assert_eq!(row(&h, other).title.as_deref(), Some("Deploy monitor"));
 }
 
 /// With one window and one space the first line would be only a number, so it keeps the
@@ -585,7 +608,7 @@ fn the_agent_title_has_its_own_line_in_grouped_and_priority_orders() {
     let shell = h.ws.focused_pane(window).unwrap();
     let agent = h.tab_printing(
         shell,
-        "7;file://localhost/tmp/cluster-beacon\\033\\\\\\033]0;Cluster-beacon PR review\\033\\\\\\033]7501;state=working",
+        "7;file://localhost/tmp/cluster-beacon\\033\\\\\\033]0;Cluster-beacon PR review\\033\\\\\\033]7501;state=working:app=claude",
     );
     h.wait_until("the report and title", |ws| {
         ws.agent_pane(agent).is_some()
@@ -606,11 +629,11 @@ fn the_agent_title_has_its_own_line_in_grouped_and_priority_orders() {
     assert_eq!(row.heading, "2 cluster-beacon");
     assert_eq!(row.title.as_deref(), Some("Cluster-beacon PR review"));
 
-    // Priority order with two spaces: place on the first line, agent title alone on the second.
+    // Priority order with two spaces: compact location in `heading`, agent title in `title`.
     assert!(h.ws.perform(Action::NewSpace, shell).unwrap());
     let space_name = h.ws.spaces(window).unwrap().spaces[0].name.clone();
     let row = &h.ws.agent_panes(window)[0];
-    assert_eq!(row.heading, format!("2 \u{b7} {space_name}"));
+    assert_eq!(row.heading, format!("{space_name} 2"));
     assert_eq!(row.title.as_deref(), Some("Cluster-beacon PR review"));
 
     // A custom tab title stays on the first line in grouped order; the agent's OSC title
@@ -618,7 +641,7 @@ fn the_agent_title_has_its_own_line_in_grouped_and_priority_orders() {
     let tab = row.tab.unwrap();
     assert!(h.ws.set_tab_title(tab, Some("Hello".into())));
     let row = &h.ws.agent_panes(window)[0];
-    assert_eq!(row.heading, format!("2 \u{b7} {space_name}"));
+    assert_eq!(row.heading, format!("{space_name} 2"));
     assert_eq!(row.title.as_deref(), Some("Cluster-beacon PR review"));
     assert!(h.ws.perform(Action::ToggleAgentsSort, shell).unwrap());
     let row = &h.ws.agent_panes(window)[0];
@@ -629,7 +652,7 @@ fn the_agent_title_has_its_own_line_in_grouped_and_priority_orders() {
     let script = concat!(
         "printf '\\033]7;file://localhost/tmp/cluster-beacon\\033\\\\",
         "\\033]0;Second agent task\\033\\\\",
-        "\\033]7501;state=idle\\033\\\\'; read x"
+        "\\033]7501;state=idle:app=codex\\033\\\\'; read x"
     );
     let spawn = SpawnOptions {
         command: Some(vec!["/bin/sh".into(), "-c".into(), script.into()]),
@@ -651,6 +674,99 @@ fn the_agent_title_has_its_own_line_in_grouped_and_priority_orders() {
     assert_eq!(rows[0].title.as_deref(), Some("Cluster-beacon PR review"));
     assert_eq!(rows[1].heading, "2 Hello");
     assert_eq!(rows[1].title.as_deref(), Some("Second agent task"));
+}
+
+/// Redundant self-titles (`agy` for `agy`, `Claude Code` for `claude`) are suppressed in both
+/// `grouped` and `priority` orders. In `priority` order with a compact location, a fallback
+/// tab name matching the space name also collapses `title` to `None`, while a distinct tab
+/// name (such as a custom title or another directory) is kept.
+#[test]
+fn redundant_titles_collapse_in_grouped_and_priority_orders() {
+    let mut h = Harness::new(|_| {});
+    h.ws.set_shows_spaces(true);
+    let window = h.ws.open_window(None).unwrap();
+    // Unfocus the window so the `done` report below stays unseen instead of clearing at once.
+    h.ws.set_window_focused(window, false);
+    let shell = h.ws.focused_pane(window).unwrap();
+    let claude = h.tab_printing(
+        shell,
+        "7;file://localhost/tmp/beacon\\033\\\\\\033]0;Claude Code\\033\\\\\\033]7501;state=working:app=claude",
+    );
+    let agy = h.tab_printing(
+        claude,
+        "7;file://localhost/tmp/beacon\\033\\\\\\033]0;agy\\033\\\\\\033]7501;state=idle:app=agy",
+    );
+    let other_dir = h.tab_printing(
+        agy,
+        "7;file://localhost/tmp/other-repo\\033\\\\\\033]0;Claude Code\\033\\\\\\033]7501;state=done:app=claude",
+    );
+    h.wait_until("three agents with titles", |ws| {
+        ws.agent_panes(window).len() == 3
+            && ws
+                .session(claude)
+                .is_some_and(|s| s.title() == "Claude Code")
+            && ws.session(agy).is_some_and(|s| s.title() == "agy")
+            && ws
+                .session(other_dir)
+                .is_some_and(|s| s.title() == "Claude Code" && s.cwd().is_some())
+    });
+
+    // Grouped order: `Claude Code` and `agy` are suppressed so none of the three rows have a
+    // redundant second line.
+    let by_pane = |h: &Harness, pane: PaneId| {
+        h.ws.agent_panes(window)
+            .into_iter()
+            .find(|r| r.pane == pane)
+            .unwrap()
+    };
+    assert_eq!(by_pane(&h, claude).title, None);
+    assert_eq!(by_pane(&h, agy).title, None);
+    assert_eq!(by_pane(&h, other_dir).title, None);
+
+    // Name space 1 `Beacon` and add a second space so `priority` uses compact locations.
+    let space1 = h.ws.spaces(window).unwrap().spaces[0].id;
+    assert!(h.ws.rename_space(space1, Some("Beacon".into())));
+    assert!(h.ws.perform(Action::NewSpace, shell).unwrap());
+    assert!(h.ws.perform(Action::ToggleAgentsSort, shell).unwrap());
+
+    // `beacon` matches space `Beacon` case-insensitively -> collapses to 1 line (`title = None`).
+    let r_claude = by_pane(&h, claude);
+    assert_eq!(r_claude.heading, "Beacon 2");
+    assert_eq!(r_claude.title, None);
+
+    let r_agy = by_pane(&h, agy);
+    assert_eq!(r_agy.heading, "Beacon 3");
+    assert_eq!(r_agy.title, None);
+
+    // `Claude Code` is redundant, but fallback `tab_name` (`other-repo`) differs from `Beacon`.
+    let r_other = by_pane(&h, other_dir);
+    assert_eq!(r_other.heading, "Beacon 4");
+    assert_eq!(r_other.title.as_deref(), Some("other-repo"));
+
+    // Custom tab title `deploy` is kept when `agent_title` is redundant.
+    assert!(h.ws.set_tab_title(r_claude.tab.unwrap(), Some("deploy".into())));
+    let r_claude = by_pane(&h, claude);
+    assert_eq!(r_claude.heading, "Beacon 2");
+    assert_eq!(r_claude.title.as_deref(), Some("deploy"));
+
+    // Pinned pane with redundant title collapses to `Pinned` + `title = None` in priority.
+    assert!(h.ws.perform(Action::PinPane, agy).unwrap());
+    let r_pinned = by_pane(&h, agy);
+    assert_eq!(r_pinned.heading, "Pinned");
+    assert_eq!(r_pinned.title, None);
+
+    // Hotkey window pane uses `Hotkey Window - Tab <N>`.
+    let hotkey = h.ws.open_hotkey_window().unwrap();
+    let hk_pane = h.tab_printing(
+        h.ws.focused_pane(hotkey).unwrap(),
+        "0;Quick fix\\033\\\\\\033]7501;state=blocked:app=claude",
+    );
+    h.wait_until("hotkey agent", |ws| {
+        ws.agent_panes(window).iter().any(|r| r.pane == hk_pane)
+    });
+    let r_hk = by_pane(&h, hk_pane);
+    assert_eq!(r_hk.heading, "Hotkey Window - Tab 2");
+    assert_eq!(r_hk.title.as_deref(), Some("Quick fix"));
 }
 
 /// The headings of two windows name the window, and the pinned panes of a window have the
@@ -720,7 +836,7 @@ fn a_space_has_the_most_urgent_state_of_its_panes() {
     // The new tabs are at the end of the space `kukka`, which does not show.
     let first = &h.ws.agent_panes(window)[0];
     assert_eq!((first.pane, first.space), (blocked, Some(kukka)));
-    assert_eq!(first.heading, "4 \u{b7} kukka");
+    assert_eq!(first.heading, "kukka 4");
 }
 
 /// A pinned pane is in no tab, so its state is not the status of a space. The panes of a

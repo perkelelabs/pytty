@@ -948,20 +948,25 @@ decide which panes and which order. It is in the sidebar, so it shows only while
 sidebar shows (two or more spaces, or Show Sidebar). With no agent pane it shows "no
 agents" in the dim colour.
 
-- **Row**: the state symbol (an unknown state has `·`), a first line with the heading of
-  the core followed in the dim colour by ` · ` and the name of the agent program (with the
-  OSC 21337 label after it when a program sends one), and below it the title
-  (`AgentPaneRow::title`) wrapped to at most two lines with an ellipsis when the row has
-  one. The heading is bold when the state needs the user (`AgentPaneState::needs_attention`:
-  blocked, error, done). In the grouped order (and in the priority order with one window
-  and one space), the heading is `<tab number> <tab name>` (the custom tab title or
-  directory basename), and a separate program title of the pane goes on the lines below so
-  long agent titles are not cut off by the tab name. In the priority order with a window
-  or a space, the heading is `<tab number> · <space>` (with `Window N` before it when two
-  or more normal windows are open), and the lines below show the program title of the pane
-  (or the tab name when there is no separate program title). A narrow sidebar cuts the end
-  of the first line ("…") and wraps the title to at most two lines. The tooltip has the
-  whole place.
+- **Row**: the state symbol (an unknown state has `·`) aligned to the top of the first
+  line, bold primary text when the state needs the user (`AgentPaneState::needs_attention`:
+  blocked, error, done), and a tooltip with the full place.
+  - In the **grouped** order, the first line shows `<tab number> <tab name>` followed in
+    the dim colour by ` · ` and the agent program (with the OSC 21337 label when present).
+    When the pane has a non-redundant program title (`AgentPaneRow::title`), it wraps to at
+    most two lines below and the row gets subtle vertical padding (`kukka-agent-multiline`).
+  - In the **priority** order (`kukka-agents-priority`), rows get breathing room between
+    items and a 1 px horizontal divider (`kukka-tier-separator`, via
+    `GtkListBox::set_header_func`) separates attention rows (`Blocked`, `Error`, `Done`)
+    from other rows (`Working`, `Idle`, `Unknown`). When `AgentPaneRow::title` is present,
+    the task title sits on top (wrapped to at most two lines with an ellipsis) and
+    `<location> · <program>` sits below in a slightly smaller dim line (`kukka-agent-meta`).
+    When `AgentPaneRow::title` is `None`, the row collapses to one compact line with
+    `<location>` on the left and the dim program name right-aligned (`kukka-agent-program`,
+    ellipsized when narrow). Rows in the current window omit the window prefix; other normal
+    windows use `Win <N> - ` (`Win 1 - Tab 2`, `Win 1 - kukka 1`, `Win 1 - Pinned`) and the
+    hotkey window uses `Hotkey Window - `. Redundant self-titles (`agy` for `agy`,
+    `Claude Code` for `claude`, or a tab directory matching the space name) are suppressed.
 - **Heading row**: in the grouped order only, one row before the agent rows of each
   space (and of the pinned panes, `Pinned`): the name of the space in the dim colour, with
   `Window N` before it when two or more normal windows are open. It has no symbol and

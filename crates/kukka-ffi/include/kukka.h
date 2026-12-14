@@ -1461,19 +1461,24 @@ typedef struct {
    */
   uint64_t tab;
   /**
-   * The first line. In the priority order of `kukka_app_agents_list`: `<tab number> · <space>`
-   * or `Pinned`, with the space and the window when they count; the agent or tab title is in
-   * `title`. In the grouped order (and in priority with one window and one space), an agent
-   * row has `<tab number> <tab name>` (the user-set tab title or directory basename, or the
-   * title alone without a directory), or the title of a pinned pane; a heading row has its
-   * title.
+   * The location or tab label. In the priority order of `kukka_app_agents_list` with two
+   * or more spaces or another window: `<space> <tab number>` or `Pinned` in the current
+   * window, with `Win <number> - ` before it for another normal window (`Win <number> - Tab
+   * <tab number>` when that window has one space) and `Hotkey Window - ` for the hotkey
+   * window; the task title is in `title`. In the grouped order (and in priority with one
+   * space in the current window), an agent row has `<tab number> <tab name>` (the user-set
+   * tab title or directory basename, or the title alone without a directory; or `Tab <tab
+   * number>` in priority when `<tab name>` repeats the agent program name and a distinct
+   * `title` exists), or the title of a pinned pane in grouped; a heading row has its title.
    */
   const char *heading;
   /**
-   * A line of its own between `heading` and `subtitle`, from `kukka_app_agents_list`:
-   * the program title of the pane when it adds something beyond the tab name, or in the
-   * priority order with a window or a space the tab name (or the title of a pinned pane)
-   * when there is no separate program title. NULL when the row has no such line.
+   * The optional task title from `kukka_app_agents_list`: the program title of the pane
+   * when it adds information beyond the agent program name (empty titles, the agent program
+   * name, and `Claude Code` for `claude` are suppressed). In the priority order with a
+   * compact location, it falls back to the tab name (or the title of a pinned pane) when
+   * that differs from the shown space name and is not redundant with the agent program
+   * name. NULL when the row has no distinct task title.
    */
   const char *title;
   /**

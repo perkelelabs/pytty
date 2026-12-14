@@ -626,18 +626,23 @@ does not read the screen of a pane.
 
 On Linux and macOS the agents list is in the sidebar, below the spaces, so it shows when
 the sidebar shows: with two or more spaces, or after Show Sidebar. With no agent pane it
-shows "no agents". Each row has the state symbol of the pane, the place or tab name followed
-by the name of the program (`1 cluster-beacon · claude` in the Grouped order, or `Window 3 ·
-2 · kukka · claude` in the Priority order), and below it the title of the agent wraps to at
-most two lines (or the tab name in the Priority order when the agent has no title of its
-own). With one window and one space, Priority uses the same tab-name layout as Grouped. In
-the Grouped order, a heading row with the name of the space (and of the window) comes before
-the rows of each space. The heading of the hotkey window is Hotkey Window. Under the heading
-Pinned, a row shows the title of its pinned pane. The row of the focused agent pane of the
-window has the same highlight as the current space (none when the focused pane is not an
-agent pane). Click a row to go to its pane, also in a space that does not show, in another
-window or in the hotkey window. Click a heading row to show its space. Windows does not show
-the list yet: use Next Agent and Previous Agent.
+shows "no agents". Each row has the state symbol of the pane, its location or tab name, and
+the name of the agent program. In the Grouped order, the first line shows the tab name and
+agent program (`1 cluster-beacon · claude`) with a separate task title wrapped to at most two
+lines below. In the Priority order, rows in the current window omit the window prefix and
+other windows use `Win <N> - ` (`Win 1 - Tab 2`, `Win 1 - kukka 1`, `Win 1 - Pinned`). On
+Linux, the Priority order puts the task title on top (wrapped to at most two lines) with a
+compact dim location and program line below (`tennesee 1 · claude`); when a pane has no
+distinct task title, the row collapses to one line with the location on the left and the dim
+program name on the right, and a subtle horizontal divider separates rows that need your
+attention (Needs you, Failed, Finished) from other rows. In the Grouped order, a heading row
+with the name of the space (and of the window) comes before the rows of each space. The
+heading of the hotkey window is Hotkey Window. Under the heading Pinned, a row shows the
+title of its pinned pane. The row of the focused agent pane of the window has the same
+highlight as the current space (none when the focused pane is not an agent pane). Click a row
+to go to its pane, also in a space that does not show, in another window or in the hotkey
+window. Click a heading row to show its space. Windows does not show the list yet: use Next
+Agent and Previous Agent.
 
 The state of an agent pane comes from its reports: Needs you, Failed, Finished, Working,
 Idle, or Unknown when the program reports no state. The symbols are `×` (Needs you, red),

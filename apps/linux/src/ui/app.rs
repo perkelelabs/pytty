@@ -438,6 +438,12 @@ impl KukkaApplication {
             // them, no round corners. The colours and the font are in ui/sidebar_look.rs.
             ".kukka-sidebar list { background: none; color: inherit; }\n",
             ".kukka-sidebar row { min-height: 0; padding: 0 6px; margin: 0; border-radius: 0; }\n",
+            ".kukka-sidebar list:not(.kukka-agents-priority) row.kukka-agent-multiline { padding: 2px 6px; }\n",
+            ".kukka-sidebar list.kukka-agents-priority row { padding: 4px 6px; margin-bottom: 2px; }\n",
+            ".kukka-sidebar .kukka-agent-meta { font-size: 0.92em; margin-top: 2px; }\n",
+            ".kukka-sidebar .kukka-agent-program { font-size: 0.92em; }\n",
+            ".kukka-sidebar separator.kukka-tier-separator { min-height: 1px; margin: 3px 6px 5px 6px; ",
+            "background-color: color-mix(in srgb, currentColor 14%, transparent); }\n",
             ".kukka-sidebar .kukka-bold { font-weight: bold; }\n",
             // The sort label of the agents list: text of one line, as the heading.
             ".kukka-sidebar button.kukka-sort { min-height: 0; min-width: 0; padding: 0 6px; ",
