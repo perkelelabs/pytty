@@ -658,6 +658,10 @@ typedef enum {
    * now (`kukka_app_spaces`); answer with `kukka_app_rename_space`.
    */
   KUKKA_UI_RENAME_SPACE,
+  /**
+   * The multi-column keybindings reference overlay (`show_shortcuts_overlay`, `prefix+?`).
+   */
+  KUKKA_UI_SHORTCUTS_OVERLAY,
 } KukkaUi;
 
 /**
@@ -1342,6 +1346,45 @@ typedef struct {
 } KukkaShortcutInfo;
 
 typedef void (*KukkaShortcutInfoCallback)(void *userdata, const KukkaShortcutInfo *info);
+
+/**
+ * One action row in the shortcuts overlay (`kukka_app_shortcuts_overlay`).
+ * Strings and arrays valid during the callback.
+ */
+typedef struct {
+  /**
+   * Column index (`0..column_count`) chosen by `layout_overlay_columns`.
+   */
+  size_t column;
+  /**
+   * Total number of columns laid out for the requested overlay width.
+   */
+  size_t column_count;
+  /**
+   * Group heading (e.g. `"File"`, `"Edit › Find"`).
+   */
+  const char *group;
+  /**
+   * The action as the config file writes it, such as `split:right`.
+   */
+  const char *action;
+  /**
+   * Display title of the action.
+   */
+  const char *title;
+  /**
+   * Active direct shortcuts formatted for the platform.
+   */
+  const char *const *chords;
+  size_t chord_count;
+  /**
+   * Active key sequences formatted for the platform.
+   */
+  const char *const *sequences;
+  size_t sequence_count;
+} KukkaShortcutOverlayItem;
+
+typedef void (*KukkaShortcutOverlayCallback)(void *userdata, const KukkaShortcutOverlayItem *item);
 
 /**
  * One node of a tab's split tree, in pre-order: a split is followed by its first subtree,
@@ -3241,6 +3284,27 @@ void kukka_app_search_shortcuts(KukkaApp *app,
                                 const char *query,
                                 KukkaShortcutInfoCallback callback,
                                 void *userdata);
+
+/**
+ * Calls `callback` for each bound action in the shortcuts overlay (`KUKKA_UI_SHORTCUTS_OVERLAY`),
+ * grouped by the menu bar and partitioned into balanced columns for `width_px` logical pixels.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `callback` is valid.
+ */
+void kukka_app_shortcuts_overlay(KukkaApp *app,
+                                 uint32_t width_px,
+                                 KukkaShortcutOverlayCallback callback,
+                                 void *userdata);
+
+/**
+ * The prefix key in effect formatted for the platform (e.g. `"⌃F"`), or NULL while the
+ * prefix is off. Owned (`kukka_string_free`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+char *kukka_app_prefix_label(KukkaApp *app);
 
 /**
  * The action that has `chord` now, as `KukkaShortcutInfo::action` writes it (owned,

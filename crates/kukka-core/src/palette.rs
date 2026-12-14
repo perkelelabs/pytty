@@ -512,7 +512,7 @@ fn action_category(id: &str) -> &'static str {
         | "broadcast_all"
         | "broadcast_source"
         | "broadcast_off" => "Input",
-        "command_palette" | "show_shortcuts" | "show_activity" => "View",
+        "command_palette" | "show_shortcuts" | "show_shortcuts_overlay" | "show_activity" => "View",
         "quit" | "quit_and_end_programs" | "relaunch_to_update" => "Application",
         _ => "Terminal",
     }

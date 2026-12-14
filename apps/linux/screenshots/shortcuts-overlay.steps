@@ -1,0 +1,22 @@
+# Shortcuts overlay (`prefix+?`, ui/shortcuts_overlay.rs). Run with COMPOSITOR=x11:
+# xdotool sends real X11 key events so Ctrl+F then ? goes through the terminal's key
+# sequence path. Checks print "shortcuts-overlay-check <name>: ok|FAIL".
+exec mkdir -p ~/.config/kukka && : > ~/.config/kukka/config.toml
+do reload_config
+type PS1='$ '; clear; echo re''ady\n
+expect ready
+# Default prefix (Ctrl+F) then ? opens the centered multi-column shortcuts overlay.
+exec xdotool key ctrl+f question
+expect-dialog open = Shortcuts Overlay
+expect-dialog has-file = File
+expect-dialog has-edit = Edit
+expect-dialog has-view = View
+expect-dialog has-window = Window
+expect-dialog has-help = Help
+expect-dialog has-prefix = Prefix: Ctrl+F
+shot open
+# Escape closes the overlay and returns keyboard focus to the terminal.
+exec xdotool key Escape
+expect-dialog closed != Shortcuts Overlay
+type echo AFTER-ESC\n
+check-text after-esc AFTER-ESC

@@ -36,6 +36,7 @@ mod quick;
 mod relaunch;
 mod render;
 mod scheme_preview;
+mod shortcuts_overlay;
 mod shortcuts_page;
 mod sidebar;
 mod sidebar_lists;

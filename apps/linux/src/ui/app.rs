@@ -401,6 +401,17 @@ impl KukkaApplication {
             ".kukka-keys > .keycap { background: color-mix(in srgb, currentColor 10%, transparent); ",
             "box-shadow: inset 0 -2px var(--card-shade-color); border-radius: 6px; padding: 2px 6px; ",
             "min-width: 12px; font-size: smaller; }\n",
+            // Multi-column shortcuts overlay (`prefix+?`, ui/shortcuts_overlay.rs).
+            ".kukka-shortcuts-overlay { font-size: 0.88em; }\n",
+            ".kukka-shortcuts-heading { font-weight: 700; font-size: 0.92em; ",
+            "letter-spacing: 0.04em; opacity: 0.78; padding-bottom: 3px; margin-bottom: 2px; ",
+            "border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent); }\n",
+            ".kukka-shortcuts-row { padding: 1px 0; }\n",
+            ".kukka-shortcut-key { background: color-mix(in srgb, currentColor 10%, transparent); ",
+            "box-shadow: inset 0 -1px var(--card-shade-color); border-radius: 4px; ",
+            "padding: 1px 5px; font-size: 0.84em; font-family: monospace; }\n",
+            ".kukka-shortcut-seq { background: color-mix(in srgb, var(--accent-bg-color) 18%, transparent); ",
+            "color: var(--accent-color); }\n",
             // The top row (ui/top_row.rs): 24 pixels of content, 3 above and below it. The
             // heights are minimums, in place of the larger ones of libadwaita. 14pt is a line
             // of text at the text scale of the desktop: at a large scale, too, the row has one
@@ -1032,6 +1043,7 @@ impl KukkaApplication {
         match ui {
             AppUi::Preferences => preferences::present(self, win.as_ref()),
             AppUi::Shortcuts => preferences::present_shortcuts(self, win.as_ref()),
+            AppUi::ShortcutsOverlay => win.iter().for_each(super::shortcuts_overlay::present),
             AppUi::CommandPalette => win.iter().for_each(super::palette::present),
             AppUi::Activity => win.iter().for_each(super::palette::present_activity),
             AppUi::FindGlobally => win.iter().for_each(super::global_find::present),

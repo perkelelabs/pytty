@@ -737,7 +737,10 @@ config. The Swift side mirrors it and does platform work only:
   reloads apply at once, without redrawing frames.
 - **App UI actions.** `SHOW_UI` (core `WorkspaceEvent::Ui`) opens Settings
   (`preferences`, cmd+,; `open_config` is cmd+alt+,), the Keyboard Shortcuts tab of Settings
-  (`show_shortcuts`: every action with all its shortcuts, searchable, editable), Find in All
+  (`show_shortcuts`: every action with all its shortcuts, searchable, editable), the
+  multi-column Shortcuts Overlay (`ShortcutsOverlayController.swift`, `show_shortcuts_overlay`,
+  `prefix+?`: centred floating panel at 80% of the screen, grouped by menu in 3 to 4 balanced
+  columns with vertical scrolling, closed by Escape or losing focus), Find in All
   Panes, the command palette, the activity list, or toggles the hotkey window. The menu
   shows the core's shortcuts for all of them; nothing is overridden natively.
 - **Command palette** (`CommandPaletteController.swift`, `command_palette`, cmd+shift+p): a

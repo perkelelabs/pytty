@@ -559,6 +559,12 @@ impl App {
             }
             AppUi::CommandPalette => Mode::Commands,
             AppUi::Shortcuts => Mode::Shortcuts,
+            AppUi::ShortcutsOverlay => {
+                if let Some(window) = self.window(window) {
+                    window.show_shortcuts_overlay();
+                }
+                return;
+            }
             AppUi::FindGlobally => Mode::FindGlobally,
             AppUi::Activity => Mode::Activity,
             AppUi::ImportSettings => {
@@ -996,6 +1002,7 @@ impl App {
             super::findbar::FindBar::register_class(self.hinstance)?;
             Settings::register_classes(self.hinstance)?;
             super::palette::Palette::register_class(self.hinstance)?;
+            super::shortcuts_overlay::ShortcutsOverlay::register_class(self.hinstance)?;
         }
         Ok(())
     }

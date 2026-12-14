@@ -51,6 +51,7 @@ use super::notify;
 use super::paint::{self, BarView, ButtonState, ChromeView, ContentView, Fonts};
 use super::palette::{Anchor, Entry as PaletteEntry, EntryAction, Mode as PaletteMode, Palette};
 use super::render::{self, PaneRender, SharedPane, WM_APP_PANE_STATE};
+use super::shortcuts_overlay::ShortcutsOverlay;
 use super::theme::{Color, Theme};
 use super::uia;
 use super::util::{hiword, log, loword, lparam_point, pcwstr, wide, wparam_hiword_signed};
@@ -327,6 +328,8 @@ pub struct Window {
     find_pane: Cell<Option<PaneId>>,
     /// Command palette / shortcut list / Find in All Panes (created on first use).
     palette: RefCell<Option<Rc<Palette>>>,
+    /// Multi-column keybindings reference overlay (`prefix+?`, created on first use).
+    shortcuts_overlay: RefCell<Option<Rc<ShortcutsOverlay>>>,
     /// The Insert Path list in the palette: its pane and the folder that it shows.
     insert_path: RefCell<Option<(PaneId, PathBuf)>>,
     /// UI Automation root (created when a screen reader first asks) and the focused pane's
@@ -400,6 +403,7 @@ impl Window {
             find: RefCell::new(None),
             find_pane: Cell::new(None),
             palette: RefCell::new(None),
+            shortcuts_overlay: RefCell::new(None),
             insert_path: RefCell::new(None),
             uia: RefCell::new(None),
             uia_generation: Cell::new(0),
@@ -1811,6 +1815,11 @@ impl Window {
                 .borrow()
                 .as_ref()
                 .is_some_and(|p| p.hwnd() == hwnd)
+            || self
+                .shortcuts_overlay
+                .borrow()
+                .as_ref()
+                .is_some_and(|o| o.hwnd() == hwnd)
     }
 
     // ---- broadcast chooser -------------------------------------------------------------------
@@ -1886,6 +1895,31 @@ impl Window {
             (st.chrome.height() as i32, st.theme.dark, st.dpi)
         };
         palette.open(mode, entries, self.hwnd(), Anchor::Top(top), dark, dpi);
+    }
+
+    pub fn show_shortcuts_overlay(self: &Rc<Self>) {
+        self.end_insert_path();
+        if self.shortcuts_overlay.borrow().is_none() {
+            match ShortcutsOverlay::create(self.app.hinstance(), self) {
+                Ok(overlay) => *self.shortcuts_overlay.borrow_mut() = Some(overlay),
+                Err(err) => {
+                    log!("shortcuts overlay failed: {err}");
+                    return;
+                }
+            }
+        }
+        let Some(overlay) = self.shortcuts_overlay.borrow().clone() else {
+            return;
+        };
+        let (groups, prefix) = {
+            let ws = self.app.ws();
+            (ws.shortcuts_overlay(), ws.prefix_label())
+        };
+        let (dark, dpi) = {
+            let st = self.state.borrow();
+            (st.theme.dark, st.dpi)
+        };
+        overlay.open(groups, prefix, self.hwnd(), dark, dpi);
     }
 
     /// The palette popup, created on first use.

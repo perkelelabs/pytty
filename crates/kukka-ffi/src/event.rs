@@ -161,6 +161,8 @@ pub enum KukkaUi {
     /// A text field for the name of the space `count` (`rename_space`), with the name of
     /// now (`kukka_app_spaces`); answer with `kukka_app_rename_space`.
     RenameSpace,
+    /// The multi-column keybindings reference overlay (`show_shortcuts_overlay`, `prefix+?`).
+    ShortcutsOverlay,
 }
 
 #[repr(C)]
@@ -418,6 +420,7 @@ pub unsafe extern "C" fn kukka_app_poll_events(
                 e.code = match ui {
                     AppUi::Preferences => KukkaUi::Preferences,
                     AppUi::Shortcuts => KukkaUi::Shortcuts,
+                    AppUi::ShortcutsOverlay => KukkaUi::ShortcutsOverlay,
                     AppUi::CommandPalette => KukkaUi::CommandPalette,
                     AppUi::FindGlobally => KukkaUi::FindGlobally,
                     AppUi::ToggleHotkeyWindow => KukkaUi::ToggleHotkeyWindow,

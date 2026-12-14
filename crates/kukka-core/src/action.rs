@@ -141,6 +141,8 @@ pub enum Action {
     Preferences,
     /// The list of keyboard shortcuts.
     ShowShortcuts,
+    /// The multi-column keybindings reference overlay (`prefix+?`).
+    ShowShortcutsOverlay,
     /// Search and run actions by name.
     CommandPalette,
     /// Find in every pane of every window.
@@ -330,6 +332,11 @@ impl Action {
             Action::ShowShortcuts,
             "Keyboard Shortcuts",
         ),
+        (
+            "show_shortcuts_overlay",
+            Action::ShowShortcutsOverlay,
+            "Shortcuts Overlay",
+        ),
         ("command_palette", Action::CommandPalette, "Command Palette"),
         ("find_globally", Action::FindGlobally, "Find in All Panes"),
         ("show_activity", Action::ShowActivity, "Activity"),
@@ -503,6 +510,7 @@ impl Action {
             Action::Preferences,
             Action::ImportSettings,
             Action::ShowShortcuts,
+            Action::ShowShortcutsOverlay,
             Action::CommandPalette,
             Action::FindGlobally,
             Action::ShowActivity,
@@ -1215,7 +1223,9 @@ impl KeyBindings {
     }
 
     /// The chords that a key event can match, best first: the character it types, its
-    /// named key, the US letter of its key (for non-Latin layouts).
+    /// named key, the US letter of its key (for non-Latin layouts), and a shifted symbol
+    /// character from `event.text` (such as `?` from Shift+/ on US or Shift++ on Nordic
+    /// layouts) when Shift was used to type a non-letter symbol.
     fn event_chords(event: &KeyEvent) -> impl Iterator<Item = KeyChord> {
         let mods = event.mods.binding_mods();
         let typed = event
@@ -1224,12 +1234,31 @@ impl KeyBindings {
             .map(|c| Key::Char(c.to_lowercase().next().unwrap_or(c)));
         let named = Some(Key::Code(event.code));
         let latin = latin_fallback(event.code).map(Key::Char);
+        let shifted = if mods.contains(Mods::SHIFT) {
+            event.text.as_deref().and_then(|text| {
+                let mut chars = text.chars();
+                let c = chars.next()?;
+                if chars.next().is_some() || c.is_control() || c.is_alphabetic() {
+                    return None;
+                }
+                if event.unshifted == Some(c) {
+                    return None;
+                }
+                Some(KeyChord {
+                    mods: mods - Mods::SHIFT,
+                    key: Key::Char(c),
+                })
+            })
+        } else {
+            None
+        };
         let usable = event.action != KeyAction::Release && !event.composing;
         [typed, named, latin]
             .into_iter()
             .flatten()
-            .filter(move |_| usable)
             .map(move |key| KeyChord { mods, key })
+            .chain(shifted)
+            .filter(move |_| usable)
     }
 
     /// The action for a key press or repeat, if bound.
@@ -1387,6 +1416,7 @@ pub const PREFIX_DEFAULTS: &[(&str, Action)] = &[
     ("prefix+w", Action::NavigateSidebar),
     ("prefix+a", Action::NextAgent),
     ("prefix+shift+a", Action::PreviousAgent),
+    ("prefix+?", Action::ShowShortcutsOverlay),
 ];
 
 const MAC_DEFAULTS: &[(&str, Action)] = &[
@@ -2347,6 +2377,7 @@ mod tests {
             ("prefix+minus", Action::Split(Down)),
             ("prefix+z", Action::ToggleZoom),
             ("prefix+x", Action::ClosePaneNow),
+            ("prefix+?", Action::ShowShortcutsOverlay),
         ]
         .into_iter()
         .map(|(text, action)| (text.to_owned(), action))
@@ -2363,5 +2394,70 @@ mod tests {
             }
             assert_eq!(bindings.sequences().count(), expected.len(), "{platform:?}");
         }
+    }
+
+    #[test]
+    fn prefix_question_matches_us_and_nordic_shifted_question_mark() {
+        let mut bindings = KeyBindings::defaults(Platform::Linux);
+        let ctrl_f: KeyChord = "ctrl+f".parse().unwrap();
+        bindings.set_prefix(Some(ctrl_f));
+
+        // US layout: Shift+/ produces "?".
+        let us_q = KeyEvent {
+            unshifted: Some('/'),
+            text: Some("?".to_owned()),
+            ..KeyEvent::press(KeyCode::Slash, Mods::SHIFT)
+        };
+        assert_eq!(
+            bindings.lookup_sequence_end(ctrl_f, &us_q),
+            Some(Action::ShowShortcutsOverlay)
+        );
+
+        // Finnish/Nordic layout: Shift++ (physical Minus key) produces "?".
+        let fi_q = KeyEvent {
+            unshifted: Some('+'),
+            text: Some("?".to_owned()),
+            ..KeyEvent::press(KeyCode::Minus, Mods::SHIFT)
+        };
+        assert_eq!(
+            bindings.lookup_sequence_end(ctrl_f, &fi_q),
+            Some(Action::ShowShortcutsOverlay)
+        );
+
+        // Unshifted "?" on a layout that has a dedicated key.
+        let direct_q = KeyEvent {
+            unshifted: Some('?'),
+            text: Some("?".to_owned()),
+            ..KeyEvent::press(KeyCode::Slash, Mods::empty())
+        };
+        assert_eq!(
+            bindings.lookup_sequence_end(ctrl_f, &direct_q),
+            Some(Action::ShowShortcutsOverlay)
+        );
+
+        // Shift+A stays shift+a (PreviousAgent) and never falls back to a (NextAgent).
+        let shift_a = KeyEvent {
+            unshifted: Some('a'),
+            text: Some("A".to_owned()),
+            ..KeyEvent::press(KeyCode::KeyA, Mods::SHIFT)
+        };
+        assert_eq!(
+            bindings.lookup_sequence_end(ctrl_f, &shift_a),
+            Some(Action::PreviousAgent)
+        );
+
+        // Shift+Space does not match a plain Space binding.
+        let mut space_bindings = KeyBindings::default();
+        space_bindings.set_prefix(Some(ctrl_f));
+        assert!(space_bindings.apply([("prefix+space", "copy")]).is_empty());
+        let shift_space = KeyEvent {
+            unshifted: Some(' '),
+            text: Some(" ".to_owned()),
+            ..KeyEvent::press(KeyCode::Space, Mods::SHIFT)
+        };
+        assert_eq!(
+            space_bindings.lookup_sequence_end(ctrl_f, &shift_space),
+            None
+        );
     }
 }

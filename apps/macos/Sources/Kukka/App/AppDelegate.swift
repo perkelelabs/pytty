@@ -221,6 +221,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         paletteController = palette
         return palette
     }
+    private var shortcutsOverlayController: ShortcutsOverlayController?
+    /// The multi-column keybindings reference overlay (`prefix+?`), made on first use.
+    var shortcutsOverlay: ShortcutsOverlayController {
+        if let shortcutsOverlayController { return shortcutsOverlayController }
+        let overlay = ShortcutsOverlayController(core: core)
+        shortcutsOverlayController = overlay
+        return overlay
+    }
     private(set) lazy var iTerm2Import = ITerm2ImportWindowController(core: core)
 
     /// App UI the core's actions ask for.
@@ -230,6 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case KUKKA_UI_SHORTCUTS:
             settings.show()
             settings.select(section: SettingsWindowController.shortcutsPage)
+        case KUKKA_UI_SHORTCUTS_OVERLAY: shortcutsOverlay.show(over: paletteParent)
         case KUKKA_UI_FIND_GLOBALLY: windows.globalFind.show()
         case KUKKA_UI_IMPORT_SETTINGS: iTerm2Import.show()
         case KUKKA_UI_COMMAND_PALETTE: palette.show(over: paletteParent)
@@ -239,10 +248,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// The window the palette opens over: not the open palette itself, or each open would
-    /// move it down.
+    /// The window the palette or overlay opens over: not an open popup itself, or each open
+    /// would move it down.
     private var paletteParent: NSWindow? {
-        [NSApp.keyWindow, NSApp.mainWindow].lazy.compactMap { $0 }.first { $0 !== self.paletteController?.window }
+        [NSApp.keyWindow, NSApp.mainWindow].lazy.compactMap { $0 }.first {
+            $0 !== self.paletteController?.window && $0 !== self.shortcutsOverlayController?.window
+        }
     }
 
     /// Opens the config file in the user's editor, creating it from the template if needed.
@@ -274,6 +285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "open_config": openConfigFile()
         case "preferences": settings.show()
         case "show_shortcuts": show(KUKKA_UI_SHORTCUTS)
+        case "show_shortcuts_overlay": show(KUKKA_UI_SHORTCUTS_OVERLAY)
         case "show_activity": show(KUKKA_UI_ACTIVITY)
         case "import_settings": iTerm2Import.show()
         case "quit": NSApp.terminate(nil)
@@ -432,8 +444,8 @@ extension AppDelegate: NSMenuItemValidation {
                 return core.actionState(id, pane: windows.keyPane ?? windows.frontPane).enabled
             }
             if id == "relaunch_to_update" { return core.updateWaits }
-            return ["new_window", "new_tab", "open_config", "preferences", "show_shortcuts", "show_activity", "quit",
-                    "quit_and_end_programs"].contains(id)
+            return ["new_window", "new_tab", "open_config", "preferences", "show_shortcuts", "show_shortcuts_overlay",
+                    "show_activity", "quit", "quit_and_end_programs"].contains(id)
         default:
             return true
         }

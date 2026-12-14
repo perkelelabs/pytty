@@ -225,6 +225,8 @@ pub enum AppUi {
     Preferences,
     /// The keyboard shortcuts, as [`Workspace::actions`] lists them (`show_shortcuts`).
     Shortcuts,
+    /// The multi-column keybindings reference overlay (`show_shortcuts_overlay`, `prefix+?`).
+    ShortcutsOverlay,
     /// Search and run actions by name (`command_palette`).
     CommandPalette,
     /// A find field over every pane, driving [`Workspace::search_all`] (`find_globally`).
@@ -1045,6 +1047,20 @@ impl Workspace {
     /// [`Workspace::shortcuts`] leaves out.
     pub fn search_shortcuts(&self, query: &str) -> Vec<ShortcutInfo> {
         self.without_hidden(self.config.search_shortcuts(self.platform, query))
+    }
+
+    /// Grouped active keybindings for the shortcuts overlay (`AppUi::ShortcutsOverlay`),
+    /// following [`crate::menu_bar::MENU_BAR`] and omitting unbound or unavailable actions.
+    pub fn shortcuts_overlay(&self) -> Vec<crate::shortcuts::ShortcutOverlayGroup> {
+        crate::shortcuts::build_shortcuts_overlay(&self.bindings, self.platform, self.shows_spaces)
+    }
+
+    /// The prefix key in effect formatted for the current platform (e.g. `"Ctrl+F"` or
+    /// `"⌃F"`), or `None` while the prefix is off.
+    pub fn prefix_label(&self) -> Option<String> {
+        self.bindings
+            .prefix()
+            .map(|chord| chord.label(self.platform))
     }
 
     fn without_hidden(&self, mut shortcuts: Vec<ShortcutInfo>) -> Vec<ShortcutInfo> {
@@ -3519,6 +3535,10 @@ impl Workspace {
                 window,
                 ui: AppUi::Shortcuts,
             }),
+            Action::ShowShortcutsOverlay => self.push(WorkspaceEvent::Ui {
+                window,
+                ui: AppUi::ShortcutsOverlay,
+            }),
             Action::CommandPalette => self.push(WorkspaceEvent::Ui {
                 window,
                 ui: AppUi::CommandPalette,
@@ -5192,6 +5212,7 @@ mod tests {
         for (id, ui) in [
             ("preferences", AppUi::Preferences),
             ("show_shortcuts", AppUi::Shortcuts),
+            ("show_shortcuts_overlay", AppUi::ShortcutsOverlay),
             ("command_palette", AppUi::CommandPalette),
             ("find_globally", AppUi::FindGlobally),
             ("toggle_hotkey_window", AppUi::ToggleHotkeyWindow),

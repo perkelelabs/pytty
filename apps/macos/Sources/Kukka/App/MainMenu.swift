@@ -20,6 +20,7 @@ enum MainMenu {
             action("preferences", title: "Settings\u{2026}"),
             action("open_config", title: "Open Config File"),
             action("show_shortcuts"),
+            action("show_shortcuts_overlay"),
             action("command_palette"),
             action("reload_config"),
             item("Secure Keyboard Entry", #selector(AppDelegate.toggleSecureKeyboardEntry(_:))),

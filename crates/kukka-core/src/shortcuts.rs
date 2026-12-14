@@ -319,6 +319,166 @@ pub fn revert_shortcut_edits(
         .collect()
 }
 
+/// One bound action row in the shortcuts overlay ([`crate::Workspace::shortcuts_overlay`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutOverlayItem {
+    pub action: Action,
+    pub id: String,
+    pub title: String,
+    /// Active direct shortcuts formatted for the platform (e.g. `"Ctrl+Shift+T"`, `"⌘T"`).
+    pub chords: Vec<String>,
+    /// Active key sequences formatted for the platform (e.g. `"Ctrl+F, C"`, `"⌃F, C"`).
+    pub sequences: Vec<String>,
+}
+
+/// One menu-based group of bound actions in the shortcuts overlay.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutOverlayGroup {
+    pub title: String,
+    pub items: Vec<ShortcutOverlayItem>,
+}
+
+/// Build the grouped active keybindings for the shortcuts overlay from
+/// [`crate::menu_bar::MENU_BAR`]. Unbound actions, space actions when `shows_spaces` is false,
+/// and actions unavailable on `platform` are omitted. Submenus with two or more bound actions
+/// become their own groups (`"Edit › Find"`); a submenu with one bound action folds into its
+/// parent menu so there are no single-row groups.
+pub fn build_shortcuts_overlay(
+    bindings: &KeyBindings,
+    platform: Platform,
+    shows_spaces: bool,
+) -> Vec<ShortcutOverlayGroup> {
+    use crate::menu_bar::{Item, MENU_BAR};
+
+    let prefix = bindings.prefix();
+    let make_item = |id: &str| -> Option<ShortcutOverlayItem> {
+        let action: Action = id.parse().ok()?;
+        if action.needs_spaces() && !shows_spaces {
+            return None;
+        }
+        if platform == Platform::Linux && action == Action::ImportSettings {
+            return None;
+        }
+        let chords: Vec<String> = bindings
+            .chords_for(action)
+            .into_iter()
+            .map(|c| c.label(platform))
+            .collect();
+        let sequences: Vec<String> = bindings
+            .sequences_for(action)
+            .into_iter()
+            .filter(|s| s.chords(prefix).is_some())
+            .map(|s| s.label(platform, prefix))
+            .collect();
+        if chords.is_empty() && sequences.is_empty() {
+            return None;
+        }
+        Some(ShortcutOverlayItem {
+            action,
+            id: action.id(),
+            title: action.title(),
+            chords,
+            sequences,
+        })
+    };
+
+    let mut groups = Vec::new();
+    for menu in MENU_BAR {
+        let mut direct = Vec::new();
+        let mut sub_groups = Vec::new();
+        for section in menu.sections {
+            for item in *section {
+                match item {
+                    Item::Action { id, .. } => {
+                        if let Some(row) = make_item(id) {
+                            direct.push(row);
+                        }
+                    }
+                    Item::Submenu(sub) => {
+                        let items: Vec<ShortcutOverlayItem> = sub
+                            .items()
+                            .into_iter()
+                            .filter_map(|entry| match entry {
+                                Item::Action { id, .. } => make_item(id),
+                                Item::Submenu(_) | Item::Slot(_) => None,
+                            })
+                            .collect();
+                        if items.len() >= 2 {
+                            sub_groups.push(ShortcutOverlayGroup {
+                                title: format!("{} \u{203a} {}", menu.title, sub.title),
+                                items,
+                            });
+                        } else {
+                            direct.extend(items);
+                        }
+                    }
+                    Item::Slot(_) => {}
+                }
+            }
+        }
+        if !direct.is_empty() {
+            groups.push(ShortcutOverlayGroup {
+                title: menu.title.to_owned(),
+                items: direct,
+            });
+        }
+        groups.extend(sub_groups);
+    }
+    groups
+}
+
+/// Choose the column count (1 to 4) for a shortcuts overlay of `width_px` logical pixels:
+/// 4 columns on wide overlays, 3 on typical desktop/laptop windows, fewer when narrow.
+pub fn overlay_column_count(width_px: u32) -> usize {
+    if width_px >= 1080 {
+        4
+    } else if width_px >= 720 {
+        3
+    } else if width_px >= 480 {
+        2
+    } else {
+        1
+    }
+}
+
+/// Partition `groups` in order into `columns` (clamped to `1..=groups.len()`) balanced
+/// columns, minimizing the tallest column. Each group's weight is its row count plus 2 rows
+/// of heading and vertical spacing overhead. Returns indices into `groups`.
+pub fn layout_overlay_columns(groups: &[ShortcutOverlayGroup], columns: usize) -> Vec<Vec<usize>> {
+    let n = groups.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let cols = columns.clamp(1, n);
+    let mut prefix = vec![0usize; n + 1];
+    for (i, group) in groups.iter().enumerate() {
+        prefix[i + 1] = prefix[i] + group.items.len() + 2;
+    }
+    let mut dp = vec![vec![usize::MAX; n + 1]; cols + 1];
+    let mut split = vec![vec![0usize; n + 1]; cols + 1];
+    dp[1][1..=n].copy_from_slice(&prefix[1..=n]);
+    for c in 2..=cols {
+        for i in c..=n {
+            for j in (c - 1)..i {
+                let height = dp[c - 1][j].max(prefix[i] - prefix[j]);
+                if height < dp[c][i] {
+                    dp[c][i] = height;
+                    split[c][i] = j;
+                }
+            }
+        }
+    }
+    let mut result = Vec::with_capacity(cols);
+    let mut end = n;
+    for c in (1..=cols).rev() {
+        let start = split[c][end];
+        result.push((start..end).collect());
+        end = start;
+    }
+    result.reverse();
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -768,5 +928,103 @@ mod tests {
         assert!(e.is_empty(), "{e:?}");
         assert_eq!(info(&e, Action::NewTab).sequences, [tab]);
         assert!(!info(&e, Action::NewTab).is_overridden());
+    }
+
+    #[test]
+    fn shortcuts_overlay_groups_by_menu_and_filters_inactive_bindings() {
+        let cfg = Config::default();
+        let bindings = cfg.keybindings(LINUX).0;
+        let groups = build_shortcuts_overlay(&bindings, LINUX, true);
+        let titles: Vec<&str> = groups.iter().map(|g| g.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "File",
+                "Edit",
+                "Edit \u{203a} Find",
+                "View",
+                "View \u{203a} Resize Pane",
+                "View \u{203a} Scroll",
+                "Window",
+                "Window \u{203a} Select Tab",
+                "Window \u{203a} Select Space",
+                "Help",
+            ]
+        );
+        // Unbound actions are excluded; New Tab has both a chord and a prefix sequence.
+        let file = &groups[0];
+        let new_tab = file
+            .items
+            .iter()
+            .find(|i| i.action == Action::NewTab)
+            .unwrap();
+        assert_eq!(new_tab.chords, ["Ctrl+Shift+T"]);
+        assert_eq!(new_tab.sequences, ["Ctrl+F, C"]);
+        assert!(
+            !file.items.iter().any(|i| i.action == Action::NewTabAtStart),
+            "unbound actions are omitted"
+        );
+        // Help contains ShowShortcutsOverlay with its prefix sequence.
+        let help = groups.last().unwrap();
+        let overlay = help
+            .items
+            .iter()
+            .find(|i| i.action == Action::ShowShortcutsOverlay)
+            .unwrap();
+        assert!(overlay.chords.is_empty());
+        assert_eq!(overlay.sequences, ["Ctrl+F, ?"]);
+        // Without spaces (Windows), space groups and actions are omitted.
+        let win_bindings = cfg.keybindings(Platform::Windows).0;
+        let win_groups = build_shortcuts_overlay(&win_bindings, Platform::Windows, false);
+        assert!(
+            !win_groups
+                .iter()
+                .any(|g| g.title.contains("Space")
+                    || g.items.iter().any(|i| i.action.needs_spaces()))
+        );
+    }
+
+    #[test]
+    fn shortcuts_overlay_omits_prefix_sequences_when_prefix_is_off() {
+        let cfg = Config::parse("[keys]\nprefix = \"\"\n", None).unwrap();
+        let bindings = cfg.keybindings(LINUX).0;
+        let groups = build_shortcuts_overlay(&bindings, LINUX, true);
+        // ClosePaneNow only has prefix+x, so with prefix off it is omitted.
+        assert!(
+            !groups
+                .iter()
+                .flat_map(|g| &g.items)
+                .any(|i| i.action == Action::ClosePaneNow)
+        );
+    }
+
+    #[test]
+    fn overlay_columns_preserve_order_and_balance_heights() {
+        let cfg = Config::default();
+        let bindings = cfg.keybindings(LINUX).0;
+        let groups = build_shortcuts_overlay(&bindings, LINUX, true);
+        for requested in [1, 2, 3, 4] {
+            let cols = layout_overlay_columns(&groups, requested);
+            assert_eq!(cols.len(), requested);
+            let flat: Vec<usize> = cols.iter().flatten().copied().collect();
+            let expected: Vec<usize> = (0..groups.len()).collect();
+            assert_eq!(flat, expected, "all groups kept in exact menu order");
+            assert!(cols.iter().all(|c| !c.is_empty()));
+        }
+        // 4 columns on the default Linux groups stay tightly balanced.
+        let cols4 = layout_overlay_columns(&groups, 4);
+        let heights: Vec<usize> = cols4
+            .iter()
+            .map(|c| c.iter().map(|&i| groups[i].items.len() + 2).sum())
+            .collect();
+        let max_h = *heights.iter().max().unwrap();
+        let min_h = *heights.iter().min().unwrap();
+        assert!(max_h - min_h <= 8, "heights too unbalanced: {heights:?}");
+        assert_eq!(overlay_column_count(1536), 4);
+        assert_eq!(overlay_column_count(1080), 4);
+        assert_eq!(overlay_column_count(960), 3);
+        assert_eq!(overlay_column_count(720), 3);
+        assert_eq!(overlay_column_count(600), 2);
+        assert_eq!(overlay_column_count(400), 1);
     }
 }

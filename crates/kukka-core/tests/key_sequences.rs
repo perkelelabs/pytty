@@ -943,3 +943,38 @@ fn send_prefix_needs_a_prefix() {
     assert!(ws.key(pane, &ctrl_f).unwrap());
     assert!(!ws.prefix_pending());
 }
+
+#[test]
+fn prefix_question_requests_the_shortcuts_overlay_on_us_and_nordic_layouts() {
+    let mut h = Harness::defaults("read x", "set /p x=");
+    let (window, pane) = h.window();
+    let _ = h.ws.poll_events();
+
+    for question in [
+        // US layout: Shift+/ types "?".
+        KeyEvent {
+            unshifted: Some('/'),
+            text: Some("?".to_owned()),
+            ..KeyEvent::press(KeyCode::Slash, Mods::SHIFT)
+        },
+        // Finnish/Nordic layout: Shift++ types "?".
+        KeyEvent {
+            unshifted: Some('+'),
+            text: Some("?".to_owned()),
+            ..KeyEvent::press(KeyCode::Minus, Mods::SHIFT)
+        },
+    ] {
+        h.prefix(pane);
+        assert!(h.ws.key_is_bound(&question));
+        assert!(h.event(pane, question));
+        assert!(!h.ws.prefix_pending());
+        let events = h.ws.poll_events();
+        assert!(
+            events.contains(&WorkspaceEvent::Ui {
+                window,
+                ui: kukka_core::AppUi::ShortcutsOverlay,
+            }),
+            "expected ShortcutsOverlay UI event, got {events:?}"
+        );
+    }
+}

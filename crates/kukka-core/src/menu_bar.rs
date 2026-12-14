@@ -295,7 +295,11 @@ pub const MENU_BAR: &[Menu] = &[
     Menu {
         title: "Help",
         sections: &[
-            &[action("show_shortcuts"), action("command_palette")],
+            &[
+                action("show_shortcuts"),
+                action("show_shortcuts_overlay"),
+                action("command_palette"),
+            ],
             &[slot(Slot::About)],
         ],
     },

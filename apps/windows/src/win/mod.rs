@@ -20,6 +20,7 @@ mod paint;
 mod palette;
 mod render;
 mod settings;
+mod shortcuts_overlay;
 mod theme;
 mod uia;
 mod util;

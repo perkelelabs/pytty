@@ -109,6 +109,24 @@ private func withCValues<R>(_ values: [String?], _ body: (UnsafePointer<UnsafePo
     return pointers.withUnsafeBufferPointer { body($0.baseAddress, pointers.count) }
 }
 
+struct ShortcutOverlayItem: Identifiable, Equatable, Sendable {
+    let id: String
+    let title: String
+    let chords: [String]
+    let sequences: [String]
+}
+
+struct ShortcutOverlayGroup: Identifiable, Equatable, Sendable {
+    let title: String
+    let items: [ShortcutOverlayItem]
+    var id: String { title }
+}
+
+struct ShortcutOverlayColumn: Identifiable, Equatable, Sendable {
+    let id: Int
+    let groups: [ShortcutOverlayGroup]
+}
+
 extension Core {
     static func entryFields(_ kind: EntryKind) -> [EntryField] {
         var result: [EntryField] = []
@@ -229,6 +247,50 @@ extension Core {
     // MARK: Shortcuts
 
     func shortcuts() -> [ShortcutInfo] { shortcutInfos { kukka_app_shortcuts(handle, $0, $1) } }
+
+    /// The active keybindings grouped by menu and partitioned into balanced columns for an
+    /// overlay `width` logical pixels wide (`KUKKA_UI_SHORTCUTS_OVERLAY`).
+    func shortcutsOverlay(width: Int) -> [ShortcutOverlayColumn] {
+        struct RawItem {
+            let column: Int
+            let columnCount: Int
+            let group: String
+            let item: ShortcutOverlayItem
+        }
+        var raw: [RawItem] = []
+        withUnsafeMutablePointer(to: &raw) { sink in
+            kukka_app_shortcuts_overlay(handle, UInt32(max(1, width)), { userdata, ptr in
+                guard let userdata, let i = ptr?.pointee else { return }
+                let item = ShortcutOverlayItem(
+                    id: String(cString: i.action),
+                    title: String(cString: i.title),
+                    chords: strings(i.chords, i.chord_count),
+                    sequences: strings(i.sequences, i.sequence_count))
+                userdata.assumingMemoryBound(to: [RawItem].self).pointee.append(
+                    RawItem(column: Int(i.column), columnCount: Int(i.column_count),
+                            group: String(cString: i.group), item: item))
+            }, sink)
+        }
+        guard let count = raw.first?.columnCount, count > 0 else { return [] }
+        var byColumn = Array(repeating: [(String, [ShortcutOverlayItem])](), count: count)
+        for entry in raw where entry.column < count {
+            if let last = byColumn[entry.column].last, last.0 == entry.group {
+                byColumn[entry.column][byColumn[entry.column].count - 1].1.append(entry.item)
+            } else {
+                byColumn[entry.column].append((entry.group, [entry.item]))
+            }
+        }
+        return byColumn.enumerated().map { idx, groups in
+            ShortcutOverlayColumn(id: idx, groups: groups.map { ShortcutOverlayGroup(title: $0.0, items: $0.1) })
+        }
+    }
+
+    /// The prefix key in effect formatted for macOS (`⌃F`), or nil while the prefix is off.
+    var prefixLabel: String? {
+        guard let raw = kukka_app_prefix_label(handle) else { return nil }
+        defer { kukka_string_free(raw) }
+        return String(cString: raw)
+    }
 
     /// The actions that the search of the Keyboard Shortcuts page finds for `query`, best
     /// first: the same actions in the same order as the core gives Linux and Windows.

@@ -91,6 +91,93 @@ pub unsafe extern "C" fn kukka_app_search_shortcuts(
     unsafe { send_shortcuts(app.ws.search_shortcuts(query), callback, userdata) };
 }
 
+/// One action row in the shortcuts overlay (`kukka_app_shortcuts_overlay`).
+/// Strings and arrays valid during the callback.
+#[repr(C)]
+pub struct KukkaShortcutOverlayItem {
+    /// Column index (`0..column_count`) chosen by `layout_overlay_columns`.
+    pub column: usize,
+    /// Total number of columns laid out for the requested overlay width.
+    pub column_count: usize,
+    /// Group heading (e.g. `"File"`, `"Edit › Find"`).
+    pub group: *const c_char,
+    /// The action as the config file writes it, such as `split:right`.
+    pub action: *const c_char,
+    /// Display title of the action.
+    pub title: *const c_char,
+    /// Active direct shortcuts formatted for the platform.
+    pub chords: *const *const c_char,
+    pub chord_count: usize,
+    /// Active key sequences formatted for the platform.
+    pub sequences: *const *const c_char,
+    pub sequence_count: usize,
+}
+
+pub type KukkaShortcutOverlayCallback =
+    Option<unsafe extern "C" fn(userdata: *mut c_void, item: *const KukkaShortcutOverlayItem)>;
+
+/// Calls `callback` for each bound action in the shortcuts overlay (`KUKKA_UI_SHORTCUTS_OVERLAY`),
+/// grouped by the menu bar and partitioned into balanced columns for `width_px` logical pixels.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `callback` is valid.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_shortcuts_overlay(
+    app: *mut KukkaApp,
+    width_px: u32,
+    callback: KukkaShortcutOverlayCallback,
+    userdata: *mut c_void,
+) {
+    let app = unsafe { self::app(app) };
+    let Some(callback) = callback else { return };
+    let groups = app.ws.shortcuts_overlay();
+    let cols = kukka_core::overlay_column_count(width_px);
+    let columns = kukka_core::layout_overlay_columns(&groups, cols);
+    let column_count = columns.len();
+    for (col_idx, group_indices) in columns.into_iter().enumerate() {
+        for group_idx in group_indices {
+            let group = &groups[group_idx];
+            let c_group = c_string(&group.title);
+            for item in &group.items {
+                let c_action = c_string(&item.id);
+                let c_title = c_string(&item.title);
+                let chords: Vec<CString> = item.chords.iter().map(|s| c_string(s)).collect();
+                let sequences: Vec<CString> = item.sequences.iter().map(|s| c_string(s)).collect();
+                let chord_ptrs: Vec<*const c_char> = chords.iter().map(|s| s.as_ptr()).collect();
+                let sequence_ptrs: Vec<*const c_char> =
+                    sequences.iter().map(|s| s.as_ptr()).collect();
+                let c = KukkaShortcutOverlayItem {
+                    column: col_idx,
+                    column_count,
+                    group: c_group.as_ptr(),
+                    action: c_action.as_ptr(),
+                    title: c_title.as_ptr(),
+                    chords: chord_ptrs.as_ptr(),
+                    chord_count: chord_ptrs.len(),
+                    sequences: sequence_ptrs.as_ptr(),
+                    sequence_count: sequence_ptrs.len(),
+                };
+                // SAFETY: guaranteed by the caller; all strings and pointer slices stay alive.
+                unsafe { callback(userdata, &c) };
+            }
+        }
+    }
+}
+
+/// The prefix key in effect formatted for the platform (e.g. `"⌃F"`), or NULL while the
+/// prefix is off. Owned (`kukka_string_free`).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_prefix_label(app: *mut KukkaApp) -> *mut c_char {
+    let app = unsafe { self::app(app) };
+    match app.ws.prefix_label() {
+        Some(label) => owned_string(&label),
+        None => std::ptr::null_mut(),
+    }
+}
+
 /// Calls `callback` with each of `infos`.
 ///
 /// # Safety
@@ -573,5 +660,70 @@ mod tests {
             .map(Action::id)
             .collect();
         assert_eq!(all, every);
+    }
+
+    #[test]
+    fn shortcuts_overlay_returns_grouped_columns_and_prefix_label() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-overlay-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(&path, "").unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+
+        let prefix_ptr = unsafe { kukka_app_prefix_label(app) };
+        assert!(!prefix_ptr.is_null());
+        let prefix = text(prefix_ptr);
+        unsafe { crate::kukka_string_free(prefix_ptr) };
+        assert!(!prefix.is_empty());
+
+        struct Row {
+            column: usize,
+            column_count: usize,
+            group: String,
+            action: String,
+            sequences: Vec<String>,
+        }
+        unsafe extern "C" fn collect_overlay(
+            userdata: *mut c_void,
+            item: *const KukkaShortcutOverlayItem,
+        ) {
+            let out = unsafe { &mut *userdata.cast::<Vec<Row>>() };
+            let i = unsafe { &*item };
+            let seqs = if i.sequence_count == 0 {
+                Vec::new()
+            } else {
+                unsafe { std::slice::from_raw_parts(i.sequences, i.sequence_count) }
+                    .iter()
+                    .map(|p| text(*p))
+                    .collect()
+            };
+            out.push(Row {
+                column: i.column,
+                column_count: i.column_count,
+                group: text(i.group),
+                action: text(i.action),
+                sequences: seqs,
+            });
+        }
+
+        let mut rows: Vec<Row> = Vec::new();
+        let userdata = (&raw mut rows).cast();
+        unsafe { kukka_app_shortcuts_overlay(app, 1400, Some(collect_overlay), userdata) };
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(!rows.is_empty());
+        assert_eq!(rows[0].column_count, 4);
+        assert!(
+            rows.iter()
+                .any(|r| r.group == "File" && r.action == "new_tab")
+        );
+        assert!(rows.iter().any(|r| {
+            r.group == "Help"
+                && r.action == "show_shortcuts_overlay"
+                && r.sequences.iter().any(|s| s.ends_with(", ?"))
+        }));
+        assert!(rows.iter().all(|r| r.column < r.column_count));
     }
 }

@@ -145,8 +145,9 @@ command palette, and on Linux also in the menus.
 The prefix key (`[keys] prefix`) starts the key sequences of the "Prefix table" column
 below. It is Ctrl+F on each platform. The prefix table follows herdr, but the prefix of
 herdr and tmux is Ctrl+B by default, so a tmux or herdr in a pane keeps its prefix. Ctrl+F,
-then C opens a tab, and Ctrl+F two times goes to the [last focused
-pane](#last-focused-pane). The program in the pane does not get Ctrl+F. In a shell, Ctrl+F
+then C opens a tab, Ctrl+F two times goes to the [last focused
+pane](#last-focused-pane), and Ctrl+F, then ? opens the Shortcuts Overlay (a centred
+multi-column reference of all active shortcuts grouped by menu; Esc closes it). The program in the pane does not get Ctrl+F. In a shell, Ctrl+F
 moves the cursor forward; in fish and with zsh-autosuggestions, it accepts the suggestion;
 in less and Vim, it goes one page down; in Emacs, `C-x C-f` opens a file. To send Ctrl+F to
 the program, press Ctrl+F, then F (Send Prefix Key, also in the command palette and in the
@@ -272,6 +273,7 @@ in the config file.
 | Reload Configuration | `⇧⌘,` | `Ctrl+Shift+,` | `Ctrl+Shift+,` | - |
 | Settings | `⌘,` | `Ctrl+,` | `Ctrl+,` | - |
 | Keyboard Shortcuts | `⌘/` | `Ctrl+Shift+/` | `Ctrl+Shift+/` | - |
+| Shortcuts Overlay | - | - | - | `prefix+?` |
 | Command Palette | `⇧⌘P` | `Ctrl+Shift+P` | `Ctrl+Shift+P` | - |
 | Find in All Panes | `⇧⌘F` | `Ctrl+Alt+Shift+F` | `Ctrl+Alt+Shift+F` | - |
 | Quit | `⌘Q` | - | - | - |

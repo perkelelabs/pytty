@@ -448,6 +448,7 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `preferences` | Settings | `Ui { window, ui: AppUi::Preferences }`: the native settings window; `cmd+,` / `ctrl+,` |
 | `import_settings` | Import Settings from Another Terminal... | `Ui { .., ui: AppUi::ImportSettings }`: the frontend's importer (iTerm2 on macOS, Windows Terminal on Windows); enabled only when `import::iterm2::Sources::detect()` / `import::windows_terminal::Sources::detect()` finds something, never on Linux |
 | `show_shortcuts` | Keyboard Shortcuts | `Ui { .., ui: AppUi::Shortcuts }`: list `actions(pane)` (Linux: the editable Keyboard Shortcuts page of the preferences); `cmd+/` / `ctrl+shift+/` |
+| `show_shortcuts_overlay` | Shortcuts Overlay | `Ui { .., ui: AppUi::ShortcutsOverlay }`: centred multi-column reference over `shortcuts_overlay()`, laid out with `overlay_column_count` and `layout_overlay_columns`; `prefix+?` |
 | `command_palette` | Command Palette | `Ui { .., ui: AppUi::CommandPalette }`: list `palette_items(query)`, run with `run_palette_item` (see [Command palette](#command-palette)); `cmd+shift+p` / `ctrl+shift+p` |
 | `find_globally` | Find in All Panes | `Ui { .., ui: AppUi::FindGlobally }`: a find field over `search_all`; `cmd+shift+f` / `ctrl+shift+alt+f` |
 | `show_activity` | Activity | `Ui { .., ui: AppUi::Activity }`: the palette popup over `activity_items(query)` (see [Activity list](#activity-list)); no default shortcut |
