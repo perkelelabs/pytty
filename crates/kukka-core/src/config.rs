@@ -272,19 +272,19 @@ section! {
 }
 
 choice! {
-    /// Which colours to use: follow the system's light/dark appearance or force one.
+    /// Which colours to use: dark by default, light, or follow the system's appearance.
     pub enum AppearanceMode {
-        System => "system", "Follow System";
         Dark => "dark", "Dark";
         Light => "light", "Light";
+        System => "system", "Follow System";
     }
 }
 
 section! {
     /// `[theme]`: colour schemes for the dark and light appearance.
     pub struct ThemeConfig {
-        /// Follow the system's light/dark appearance, or always use one scheme.
-        appearance: AppearanceMode = AppearanceMode::System, "Appearance";
+        /// Always use the dark or light scheme, or follow the system's light/dark appearance.
+        appearance: AppearanceMode = AppearanceMode::Dark, "Appearance";
         /// Colour scheme in dark mode: a built-in name or a file in `themes/`.
         dark: String = "kukka-dark".to_owned(), "Dark scheme", OptionKind::ColorScheme;
         /// Colour scheme in light mode.
@@ -1581,8 +1581,8 @@ impl Config {
         }
         let profiles = std::iter::once(None).chain(self.profiles.keys().map(|k| Some(k.as_str())));
         for profile in profiles {
-            for system in [Appearance::Dark, Appearance::Light] {
-                out.extend(self.theme(system, profile).1);
+            for appearance in [Appearance::Dark, Appearance::Light] {
+                out.extend(self.appearance_theme(appearance, profile).1);
             }
         }
         for (key, name) in [

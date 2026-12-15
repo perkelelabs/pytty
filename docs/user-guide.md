@@ -407,8 +407,9 @@ colours of a profile (`colors = { ... }`), a row of the page names them and remo
 
 ## Colours and appearance
 
-`theme.appearance = "system"` follows the light or dark setting of your desktop and
-switches live; `"dark"` or `"light"` forces one. `theme.dark` and `theme.light` name the
+kukka uses the dark appearance by default (`theme.appearance = "dark"`). Set `"light"` for
+the light appearance, or `"system"` to follow the light or dark setting of your desktop and
+switch live. `theme.dark` and `theme.light` name the
 colour schemes: one of the built-in ones (listed in config.md), a `.toml` file in
 `themes/` next to the config, or an iTerm2 `.itermcolors` file dropped there. `[colors]`,
 `[dark_colors]` and `[light_colors]` adjust single colours on top. The settings window has

@@ -121,7 +121,7 @@ offers Open Configuration.
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `appearance` | `system`, `dark`, `light` | `"system"` | Follow the system's light/dark appearance, or always use one scheme. |
+| `appearance` | `dark`, `light`, `system` | `"dark"` | Always use the dark or light scheme, or follow the system's light/dark appearance. |
 | `dark` | scheme name | `"kukka-dark"` | Colour scheme in dark mode: a built-in name or a file in `themes/`. |
 | `light` | scheme name | `"kukka-light"` | Colour scheme in light mode. |
 
@@ -586,8 +586,9 @@ which calls `set_config(key, Unset)`.
 
 Colours are layered: the scheme for the current appearance (`theme.dark` or
 `theme.light`), then `[colors]`, then `[dark_colors]` or `[light_colors]`, then the
-profile's `colors`. With `theme.appearance = "system"` the terminal follows the OS
-light/dark setting and switches live.
+profile's `colors`. By default kukka uses the dark appearance (`theme.appearance = "dark"`);
+with `theme.appearance = "system"` the terminal follows the OS light/dark setting and
+switches live.
 
 A scheme name is a built-in scheme or a file in the themes directory: `<name>.toml` with
 the keys of `[colors]`, or an iTerm2 `<name>.itermcolors` preset (presets with separate

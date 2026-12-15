@@ -125,7 +125,7 @@ fn imports_profiles_and_settings() {
     );
 
     // Colours: built-in kukka-dark / kukka-light themes resolve without problems.
-    let (theme, problems) = config.theme(Appearance::Dark, None);
+    let (theme, problems) = config.appearance_theme(Appearance::Dark, None);
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(
         theme.background,
@@ -134,7 +134,7 @@ fn imports_profiles_and_settings() {
             .theme(Appearance::Dark)
             .background
     );
-    let (prod_light, problems) = config.theme(Appearance::Light, Some("Prod"));
+    let (prod_light, problems) = config.appearance_theme(Appearance::Light, Some("Prod"));
     assert!(problems.is_empty(), "{problems:?}");
     assert_eq!(
         prod_light.background,

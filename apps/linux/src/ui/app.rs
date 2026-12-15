@@ -505,11 +505,15 @@ impl KukkaApplication {
                 ws.config().hotkey.shortcut.clone(),
             )
         });
-        adw::StyleManager::default().set_color_scheme(match mode {
+        let style = adw::StyleManager::default();
+        style.set_color_scheme(match mode {
             AppearanceMode::System => adw::ColorScheme::Default,
             AppearanceMode::Dark => adw::ColorScheme::ForceDark,
             AppearanceMode::Light => adw::ColorScheme::ForceLight,
         });
+        if mode == AppearanceMode::System {
+            with_ws(|ws| ws.set_appearance(system_appearance(&style)));
+        }
         if let Some(win) = self.quick_window() {
             quick::config_changed(&win);
         }

@@ -86,6 +86,9 @@ fn parses_a_full_config() {
         option_as_alt = "left"
         env = { EDITOR = "nvim" }
 
+        [theme]
+        appearance = "system"
+
         [colors]
         foreground = "#eeeeee"
         background = "black"
@@ -147,11 +150,32 @@ fn parses_a_full_config() {
 
 #[test]
 fn themes_follow_the_appearance() {
+    // Dark is the default appearance regardless of the system setting.
     let config = Config::default();
-    let dark = config.theme(Appearance::Dark, None).0;
-    let light = config.theme(Appearance::Light, None).0;
-    assert_eq!(dark, Theme::default());
+    assert_eq!(config.theme.appearance, AppearanceMode::Dark);
+    assert_eq!(config.appearance(Appearance::Dark), Appearance::Dark);
+    assert_eq!(config.appearance(Appearance::Light), Appearance::Dark);
+    assert_eq!(config.theme(Appearance::Dark, None).0, Theme::default());
+    assert_eq!(config.theme(Appearance::Light, None).0, Theme::default());
+    // A preview of the light appearance ignores the forced dark default.
+    let light = config.appearance_theme(Appearance::Light, None).0;
     assert_eq!(light.background, kukka_vt::parse_color("#fafafa").unwrap());
+
+    let follow = Config::from_toml("[theme]\nappearance = \"system\"\n").unwrap();
+    assert_eq!(follow.appearance(Appearance::Dark), Appearance::Dark);
+    assert_eq!(follow.appearance(Appearance::Light), Appearance::Light);
+    assert_eq!(follow.theme(Appearance::Dark, None).0, Theme::default());
+    assert_eq!(
+        follow.theme(Appearance::Light, None).0.background,
+        kukka_vt::parse_color("#fafafa").unwrap()
+    );
+
+    let forced_light = Config::from_toml("[theme]\nappearance = \"light\"\n").unwrap();
+    assert_eq!(forced_light.appearance(Appearance::Dark), Appearance::Light);
+    assert_eq!(
+        forced_light.theme(Appearance::Dark, None).0.background,
+        kukka_vt::parse_color("#fafafa").unwrap()
+    );
 
     let forced = Config::from_toml("[theme]\nappearance = \"dark\"\ndark = \"nord\"\n").unwrap();
     assert_eq!(forced.appearance(Appearance::Light), Appearance::Dark);
@@ -162,12 +186,24 @@ fn themes_follow_the_appearance() {
     assert_eq!(light.background, kukka_vt::parse_color("#fafafa").unwrap());
 
     let profile = Config::from_toml(
-        "[profiles.p]\nlight_theme = \"solarized-light\"\n[light_colors]\ncursor = \"red\"\n",
+        "[theme]\nappearance = \"system\"\n[profiles.p]\nlight_theme = \"solarized-light\"\n[light_colors]\ncursor = \"red\"\n",
     )
     .unwrap();
     let theme = profile.theme(Appearance::Light, Some("p")).0;
     assert_eq!(theme.background, kukka_vt::parse_color("#fdf6e3").unwrap());
     assert_eq!(theme.cursor, Some(Rgb::new(0xff, 0, 0)));
+}
+
+#[test]
+fn diagnostics_check_both_dark_and_light_schemes_under_default_dark() {
+    let config = Config::from_toml(
+        "[theme]\nlight = \"nope\"\n[light_colors]\nforeground = \"not-a-colour\"\n",
+    )
+    .unwrap();
+    let problems = config.diagnostics(Platform::MacOs);
+    let keys: Vec<_> = problems.iter().filter_map(|d| d.key.as_deref()).collect();
+    assert!(keys.contains(&"theme.light"), "{problems:?}");
+    assert!(keys.contains(&"light_colors.foreground"), "{problems:?}");
 }
 
 #[test]

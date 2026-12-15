@@ -242,7 +242,7 @@ mod tests {
     #[test]
     fn the_workspace_follows_the_appearance() {
         let config = Config::from_toml(
-            "[theme]\ndark = \"nord\"\nlight = \"one-light\"\n\
+            "[theme]\nappearance = \"system\"\ndark = \"nord\"\nlight = \"one-light\"\n\
              [font]\nfamily = \"Iosevka\"\n\
              [profiles.work]\nfont_family = \"Hack\"\ndark_theme = \"dracula\"\n",
         )

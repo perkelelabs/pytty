@@ -2482,7 +2482,8 @@ font files, line height, cell width, built-in box drawing and stroke thickening 
 ### Appearance and colour schemes
 
 Frontends report the system appearance with `set_appearance(Appearance::Light/Dark)` on
-start and whenever it changes. `theme.appearance` (`system`, `dark`, `light`) can force one;
+start and whenever it changes. `theme.appearance` (`dark` by default, `light`, or `system`
+to follow the OS) chooses which one applies;
 `config.appearance(system)` is the effective one (use it for window chrome). Colours are
 layered: the scheme named by `theme.dark` or `theme.light` (or the profile's `dark_theme` /
 `light_theme`), then `[colors]`, then `[dark_colors]` or `[light_colors]`, then the

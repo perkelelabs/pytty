@@ -61,7 +61,7 @@
 # double_click_ms = 500
 
 [theme]
-# appearance = "system"       # system (follow the OS), dark, light
+# appearance = "dark"         # dark, light, system (follow the OS)
 # dark = "kukka-dark"         # scheme in dark mode: built-in or a file in themes/
 # light = "kukka-light"       # scheme in light mode
 # Built-in: kukka-dark kukka-light catppuccin-mocha catppuccin-latte dracula github-dark
