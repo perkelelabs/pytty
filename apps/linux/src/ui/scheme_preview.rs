@@ -227,33 +227,18 @@ fn font_attributes(family: Option<&str>) -> pango::AttrList {
 /// renderer resolves them (bold brightening, inverted selection, cursor colours, the
 /// minimum contrast of text). The swatches are colours, not text: they stay as they are.
 fn sample_markup(theme: &Theme) -> String {
-    let (fg, bg) = (theme.foreground, theme.background);
-    let on_bg = |color| theme.ensure_contrast(color, bg);
-    let mut out = format!("<span foreground=\"{}\">", fg.to_hex());
+    let preview = theme.preview();
+    let mut out = format!("<span foreground=\"{}\">", theme.foreground.to_hex());
     for line in SAMPLE {
         for &(ink, text) in *line {
             let text = glib::markup_escape_text(text);
             let ((fg, bg), bold) = match ink {
-                Fg => ((on_bg(fg), None), false),
-                BoldFg => ((on_bg(fg), None), true),
-                Ansi(i) => ((on_bg(theme.palette[usize::from(i)]), None), false),
-                Bold(i) => (
-                    (
-                        on_bg(theme.palette[usize::from(theme.text_index(i, true))]),
-                        None,
-                    ),
-                    true,
-                ),
-                Selected => {
-                    let (fg, bg) = theme.selected(fg, bg);
-                    ((theme.ensure_contrast(fg, bg), Some(bg)), false)
-                }
-                // As in the frame builder: an unset cursor colour is that of the text
-                // under it (after the contrast rule); the text under the cursor has no rule.
-                Cursor => {
-                    let (cursor, text) = theme.cursor_colors(on_bg(fg), bg);
-                    ((text, Some(cursor)), false)
-                }
+                Fg => ((preview.foreground, None), false),
+                BoldFg => ((preview.foreground, None), true),
+                Ansi(i) => ((preview.ansi_text[usize::from(i)], None), false),
+                Bold(i) => ((preview.bold_ansi_text[usize::from(i)], None), true),
+                Selected => ((preview.selection_fg, Some(preview.selection_bg)), false),
+                Cursor => ((preview.cursor_fg, Some(preview.cursor_bg)), false),
             };
             let _ = write!(out, "<span foreground=\"{}\"", fg.to_hex());
             if let Some(bg) = bg {
@@ -272,7 +257,7 @@ fn sample_markup(theme: &Theme) -> String {
             let _ = write!(
                 out,
                 "<span foreground=\"{}\">██</span> ",
-                theme.palette[index].to_hex()
+                preview.ansi[index].to_hex()
             );
         }
     }

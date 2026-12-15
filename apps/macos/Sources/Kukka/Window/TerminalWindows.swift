@@ -318,6 +318,7 @@ final class TerminalWindows: CoreDelegate {
             globalFindNeedsRefresh = true
         case KUKKA_EVENT_KIND_PANE_APPEARANCE_CHANGED:
             paneViews[event.pane]?.reloadFont()
+            paneViews[event.pane]?.refreshThemeColors()
             onHotkeyFrameInputsChanged?(0)
         case KUKKA_EVENT_KIND_TOGGLE_HOTKEY_WINDOW:
             onToggleHotkeyWindow?()
@@ -460,6 +461,11 @@ final class TerminalWindows: CoreDelegate {
         groups.values.forEach { $0.applySidebarLook(sidebarLook) }
     }
 
+    /// Re-applies theme-dependent view chrome (layer backgrounds, veils, pane title bars) to every pane.
+    func refreshThemeColors() {
+        paneViews.values.forEach { $0.refreshThemeColors() }
+    }
+
     func coreDidHandleEvents(_ core: Core) {
         if globalFindNeedsRefresh {
             globalFindNeedsRefresh = false
@@ -475,7 +481,10 @@ final class TerminalWindows: CoreDelegate {
             configEvents = false
             if configReloaded {
                 configReloaded = false
-                paneViews.values.forEach { $0.reloadFont() }
+                paneViews.values.forEach {
+                    $0.reloadFont()
+                    $0.refreshThemeColors()
+                }
                 tabs.values.forEach { $0.applyWindowConfig(core) }
                 reloadSidebarLook()
             }

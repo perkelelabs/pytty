@@ -50,6 +50,9 @@ struct ProfilesView: View {
             }
             ForEach(groups, id: \.id) { group in
                 Section(group.title) {
+                    if group.id == "appearance", let profile = model.selectedProfile {
+                        SchemePreviewPanes(model: model, profile: profile)
+                    }
                     ForEach(group.options) { option in
                         HStack {
                             OptionRow(model: model, option: option)

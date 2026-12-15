@@ -85,13 +85,13 @@ final class PaneView: NSView {
     }
 
     /// The terminal's colours may have changed (theme, appearance, a program's OSC 11).
-    func refreshColors() {
-        show()
+    func refreshColors(background: UInt32? = nil) {
+        show(background: background)
     }
 
-    private func show() {
+    private func show(background: UInt32? = nil) {
         titleBar?.show(title: title, pin: pin, focused: isFocused, collapsed: collapsed,
-                       background: terminal.backgroundRGB, opacity: min(terminal.core.windowOpacity, 1))
+                       background: background ?? terminal.backgroundRGB, opacity: min(terminal.core.windowOpacity, 1))
     }
 
     override func setFrameSize(_ newSize: NSSize) {

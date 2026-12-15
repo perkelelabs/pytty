@@ -547,9 +547,17 @@ config. The Swift side mirrors it and does platform work only:
   `ConfigOption.isColorOverride`, from `kukka_config_is_color_override_section`), each a grouped SwiftUI form generated from the core's schema
   (`kukka_app_config_options`: key, title, help, kind, range, choices, default, value, note,
   missing). Controls follow the kind: switch, stepper or slider (ranges up to 1), picker
-  (choices, colour schemes filtered by light/dark, monospaced font families, profiles),
+  (choices, colour schemes with palette swatches and live hover preview via `SchemePickerRow`,
+  monospaced font families, profiles),
   colour well, shortcut recorder (Escape cancels, Delete clears; when the hotkey cannot be
-  registered, the reason shows under it), text field. A list (`TEXT_LIST`: `terminal.command`,
+  registered, the reason shows under it), text field. The Theme page (and the Appearance
+  section of the Profiles page) opens with a side-by-side Dark Scheme and Light Scheme sample
+  terminal preview (`SchemePreviewView.swift`, backed by `kukka_app_theme_preview` and
+  `kukka_app_color_schemes` swatches, marking the active appearance "In Use"). When
+  `default_profile` sets its own `dark_theme`, `light_theme` or colour overrides that replace
+  the general `[theme]` schemes in terminals using it, `ProfileThemeOverridesSection` warns
+  above the Theme options and offers one-click removal ("Use These Schemes") or jumping to
+  that profile. A list (`TEXT_LIST`: `terminal.command`,
   the command of a profile, `font.fallback`) gets a field per item (`ListRow.swift`), titled
   by the core (`kukka_list_item_title`: "Path to command", "Argument 1"), with a Remove
   button each and an add button that says what it adds (`kukka_list_add_label`); the items

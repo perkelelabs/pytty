@@ -71,7 +71,52 @@ impl Default for Theme {
     }
 }
 
+/// Resolved colours for a settings theme preview, with all renderer rules
+/// (`minimum_contrast`, `bold_is_bright`, inverted selection, cursor colour fallback) already
+/// applied so every frontend shows the same preview without re-implementing colour maths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ThemePreview {
+    pub background: Rgb,
+    /// Foreground text against `background` (after `minimum_contrast`).
+    pub foreground: Rgb,
+    /// The 16 ANSI colours as raw swatches (not text: no contrast adjustment).
+    pub ansi: [Rgb; 16],
+    /// Normal ANSI text (indices 0..8) against `background` (after `minimum_contrast`).
+    pub ansi_text: [Rgb; 8],
+    /// Bold ANSI text (indices 0..8) against `background` (after `bold_is_bright` and
+    /// `minimum_contrast`).
+    pub bold_ansi_text: [Rgb; 8],
+    pub selection_fg: Rgb,
+    pub selection_bg: Rgb,
+    pub cursor_fg: Rgb,
+    pub cursor_bg: Rgb,
+}
+
 impl Theme {
+    /// Colours resolved for a settings preview: text, ANSI colours, bold ANSI colours,
+    /// selected text, cursor and the 16 raw ANSI swatches.
+    pub fn preview(&self) -> ThemePreview {
+        let (fg, bg) = (self.foreground, self.background);
+        let on_bg = |color: Rgb| self.ensure_contrast(color, bg);
+        let (sel_fg, sel_bg) = self.selected(fg, bg);
+        // As in the frame builder: an unset cursor colour is that of the text under it
+        // (after the contrast rule); the text under the cursor has no contrast rule.
+        let (cursor_bg, cursor_fg) = self.cursor_colors(on_bg(fg), bg);
+        ThemePreview {
+            background: bg,
+            foreground: on_bg(fg),
+            ansi: std::array::from_fn(|i| self.palette[i]),
+            ansi_text: std::array::from_fn(|i| on_bg(self.palette[i])),
+            bold_ansi_text: std::array::from_fn(|i| {
+                on_bg(self.palette[usize::from(self.text_index(i as u8, true))])
+            }),
+            selection_fg: self.ensure_contrast(sel_fg, sel_bg),
+            selection_bg: sel_bg,
+            cursor_fg,
+            cursor_bg,
+        }
+    }
+
     /// The palette entry for text in colour `index`: with `bold_is_bright`, bold text in
     /// colours 0-7 uses the bright variants 8-15.
     pub fn text_index(&self, index: u8, bold: bool) -> u8 {
@@ -164,5 +209,41 @@ mod tests {
         let raised = theme.ensure_contrast(fg, bg);
         assert_ne!(raised, fg);
         assert_eq!(raised, fg.ensure_contrast(bg, 7.0));
+    }
+
+    #[test]
+    fn preview_applies_bold_contrast_selection_and_cursor_rules() {
+        let theme = Theme {
+            foreground: Rgb::new(0x30, 0x30, 0x30),
+            background: Rgb::BLACK,
+            bold_is_bright: true,
+            minimum_contrast: 7.0,
+            selection_background: None,
+            cursor: None,
+            ..Theme::default()
+        };
+
+        let preview = theme.preview();
+        assert_eq!(preview.background, Rgb::BLACK);
+        assert_eq!(
+            preview.foreground,
+            theme.ensure_contrast(theme.foreground, Rgb::BLACK)
+        );
+        // Raw ANSI swatches are untouched by contrast adjustment.
+        assert_eq!(preview.ansi[4], theme.palette[4]);
+        // Bold ANSI 4 uses bright ANSI 12 when `bold_is_bright` is set.
+        assert_eq!(
+            preview.bold_ansi_text[4],
+            theme.ensure_contrast(theme.palette[12], Rgb::BLACK)
+        );
+        // Unset selection inverts foreground and background.
+        assert_eq!(preview.selection_bg, theme.foreground);
+        assert_eq!(
+            preview.selection_fg,
+            theme.ensure_contrast(Rgb::BLACK, theme.foreground)
+        );
+        // Unset cursor uses contrast-adjusted foreground; text under it uses background.
+        assert_eq!(preview.cursor_bg, preview.foreground);
+        assert_eq!(preview.cursor_fg, Rgb::BLACK);
     }
 }

@@ -345,7 +345,8 @@ pub unsafe extern "C" fn kukka_app_config_path(app: *mut KukkaApp) -> *mut c_cha
         .map_or(std::ptr::null_mut(), |p| owned_string(&p.to_string_lossy()))
 }
 
-/// A colour scheme a picker lists. Strings valid during the callback.
+/// A colour scheme a picker lists, with its swatch colours in dark and light mode.
+/// Strings valid during the callback.
 #[repr(C)]
 pub struct KukkaColorScheme {
     /// What `theme.dark` / `theme.light` name it by.
@@ -353,6 +354,14 @@ pub struct KukkaColorScheme {
     pub title: *const c_char,
     pub dark: bool,
     pub builtin: bool,
+    /// Swatch background in dark mode (0xRRGGBB).
+    pub dark_background: u32,
+    /// The 8 normal ANSI colours in dark mode (0xRRGGBB).
+    pub dark_palette: [u32; 8],
+    /// Swatch background in light mode (0xRRGGBB).
+    pub light_background: u32,
+    /// The 8 normal ANSI colours in light mode (0xRRGGBB).
+    pub light_palette: [u32; 8],
 }
 
 pub type KukkaColorSchemeCallback =
@@ -371,16 +380,83 @@ pub unsafe extern "C" fn kukka_app_color_schemes(
     let app = unsafe { self::app(app) };
     let Some(callback) = callback else { return };
     let themes = app.ws.config_path().map(kukka_core::Config::themes_dir);
-    for scheme in config::color_schemes(themes.as_deref()) {
+    for (scheme, colors) in config::load_color_schemes(themes.as_deref()) {
         let (name, title) = (c_string(&scheme.name), c_string(&scheme.title));
+        let dark = colors.theme(Appearance::Dark);
+        let light = colors.theme(Appearance::Light);
         let c = KukkaColorScheme {
             name: name.as_ptr(),
             title: title.as_ptr(),
             dark: scheme.appearance == Appearance::Dark,
             builtin: scheme.builtin,
+            dark_background: crate::surface::rgb(dark.background),
+            dark_palette: std::array::from_fn(|i| crate::surface::rgb(dark.palette[i])),
+            light_background: crate::surface::rgb(light.background),
+            light_palette: std::array::from_fn(|i| crate::surface::rgb(light.palette[i])),
         };
         // SAFETY: guaranteed by the caller.
         unsafe { callback(userdata, &c) };
+    }
+}
+
+/// Resolved colours (0xRRGGBB) for a settings theme preview, with contrast, bold-as-bright,
+/// selection and cursor rules already applied by the core.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KukkaThemePreview {
+    pub background: u32,
+    pub foreground: u32,
+    /// Raw 16 ANSI colours for swatches.
+    pub ansi: [u32; 16],
+    /// Normal ANSI text 0..8 against `background`.
+    pub ansi_text: [u32; 8],
+    /// Bold ANSI text 0..8 against `background`.
+    pub bold_ansi_text: [u32; 8],
+    pub selection_fg: u32,
+    pub selection_bg: u32,
+    pub cursor_fg: u32,
+    pub cursor_bg: u32,
+}
+
+/// Resolved preview colours for dark (`dark = true`) or light (`dark = false`) mode.
+/// `profile` is NULL or empty for the general `[theme]` settings, else a profile name.
+/// `scheme` is NULL or empty to use the configured scheme, else a scheme name to preview in
+/// its place (e.g. while hovering an item in a scheme picker) with the active colour layers
+/// and contrast rules applied.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `profile` and `scheme` are NULL or valid strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_theme_preview(
+    app: *mut KukkaApp,
+    dark: bool,
+    profile: *const c_char,
+    scheme: *const c_char,
+) -> KukkaThemePreview {
+    let app = unsafe { self::app(app) };
+    let appearance = if dark {
+        Appearance::Dark
+    } else {
+        Appearance::Light
+    };
+    let profile = unsafe { read_str(profile) }.filter(|s| !s.is_empty());
+    let scheme = unsafe { read_str(scheme) }.filter(|s| !s.is_empty());
+    let themes = app.ws.config_path().map(kukka_core::Config::themes_dir);
+    let preview = app
+        .ws
+        .config()
+        .preview_theme(appearance, profile, scheme, themes.as_deref())
+        .preview();
+    KukkaThemePreview {
+        background: crate::surface::rgb(preview.background),
+        foreground: crate::surface::rgb(preview.foreground),
+        ansi: std::array::from_fn(|i| crate::surface::rgb(preview.ansi[i])),
+        ansi_text: std::array::from_fn(|i| crate::surface::rgb(preview.ansi_text[i])),
+        bold_ansi_text: std::array::from_fn(|i| crate::surface::rgb(preview.bold_ansi_text[i])),
+        selection_fg: crate::surface::rgb(preview.selection_fg),
+        selection_bg: crate::surface::rgb(preview.selection_bg),
+        cursor_fg: crate::surface::rgb(preview.cursor_fg),
+        cursor_bg: crate::surface::rgb(preview.cursor_bg),
     }
 }
 
@@ -571,5 +647,57 @@ mod tests {
             found[0],
             ("terminal.scrollback_mb".into(), vec![0, 1, 2, 3, 4, 5])
         );
+    }
+
+    unsafe extern "C" fn collect_schemes(userdata: *mut c_void, scheme: *const KukkaColorScheme) {
+        let out = unsafe { &mut *userdata.cast::<Vec<(String, u32, [u32; 8])>>() };
+        let s = unsafe { &*scheme };
+        let name = unsafe { std::ffi::CStr::from_ptr(s.name) }.to_string_lossy();
+        out.push((name.into_owned(), s.dark_background, s.dark_palette));
+    }
+
+    #[test]
+    fn color_schemes_carry_swatches_and_theme_preview_resolves_overrides() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-preview-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[theme]\ndark = \"kukka-dark\"\n[colors]\nforeground = \"#abcdef\"\n",
+        )
+        .unwrap();
+        let c_path = CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+
+        let mut schemes: Vec<(String, u32, [u32; 8])> = Vec::new();
+        unsafe {
+            kukka_app_color_schemes(app, Some(collect_schemes), (&raw mut schemes).cast());
+        }
+        let dracula_swatch = schemes.iter().find(|(n, ..)| n == "dracula").unwrap();
+        let dracula_theme = config::builtin_scheme("dracula")
+            .unwrap()
+            .theme(Appearance::Dark);
+        assert_eq!(
+            dracula_swatch.1,
+            crate::surface::rgb(dracula_theme.background)
+        );
+        assert_eq!(
+            dracula_swatch.2[1],
+            crate::surface::rgb(dracula_theme.palette[1])
+        );
+
+        let current =
+            unsafe { kukka_app_theme_preview(app, true, std::ptr::null(), std::ptr::null()) };
+        let hovered =
+            unsafe { kukka_app_theme_preview(app, true, std::ptr::null(), c"dracula".as_ptr()) };
+        assert_ne!(current.background, hovered.background);
+        assert_eq!(
+            hovered.background,
+            crate::surface::rgb(dracula_theme.background)
+        );
+        assert_eq!(hovered.foreground, 0xabcdef);
+
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

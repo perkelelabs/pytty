@@ -812,7 +812,8 @@ typedef struct {
 typedef void (*KukkaOptionMatchCallback)(void *userdata, const KukkaOptionMatch *item);
 
 /**
- * A colour scheme a picker lists. Strings valid during the callback.
+ * A colour scheme a picker lists, with its swatch colours in dark and light mode.
+ * Strings valid during the callback.
  */
 typedef struct {
   /**
@@ -822,9 +823,50 @@ typedef struct {
   const char *title;
   bool dark;
   bool builtin;
+  /**
+   * Swatch background in dark mode (0xRRGGBB).
+   */
+  uint32_t dark_background;
+  /**
+   * The 8 normal ANSI colours in dark mode (0xRRGGBB).
+   */
+  uint32_t dark_palette[8];
+  /**
+   * Swatch background in light mode (0xRRGGBB).
+   */
+  uint32_t light_background;
+  /**
+   * The 8 normal ANSI colours in light mode (0xRRGGBB).
+   */
+  uint32_t light_palette[8];
 } KukkaColorScheme;
 
 typedef void (*KukkaColorSchemeCallback)(void *userdata, const KukkaColorScheme *scheme);
+
+/**
+ * Resolved colours (0xRRGGBB) for a settings theme preview, with contrast, bold-as-bright,
+ * selection and cursor rules already applied by the core.
+ */
+typedef struct {
+  uint32_t background;
+  uint32_t foreground;
+  /**
+   * Raw 16 ANSI colours for swatches.
+   */
+  uint32_t ansi[16];
+  /**
+   * Normal ANSI text 0..8 against `background`.
+   */
+  uint32_t ansi_text[8];
+  /**
+   * Bold ANSI text 0..8 against `background`.
+   */
+  uint32_t bold_ansi_text[8];
+  uint32_t selection_fg;
+  uint32_t selection_bg;
+  uint32_t cursor_fg;
+  uint32_t cursor_bg;
+} KukkaThemePreview;
 
 /**
  * A shortcut as a macOS virtual key code plus `KUKKA_MODS_*` bits, for global hotkeys.
@@ -2086,6 +2128,21 @@ char *kukka_app_config_path(KukkaApp *app);
  * `app` is a live `KukkaApp` (main thread); `callback` is valid.
  */
 void kukka_app_color_schemes(KukkaApp *app, KukkaColorSchemeCallback callback, void *userdata);
+
+/**
+ * Resolved preview colours for dark (`dark = true`) or light (`dark = false`) mode.
+ * `profile` is NULL or empty for the general `[theme]` settings, else a profile name.
+ * `scheme` is NULL or empty to use the configured scheme, else a scheme name to preview in
+ * its place (e.g. while hovering an item in a scheme picker) with the active colour layers
+ * and contrast rules applied.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `profile` and `scheme` are NULL or valid strings.
+ */
+KukkaThemePreview kukka_app_theme_preview(KukkaApp *app,
+                                          bool dark,
+                                          const char *profile,
+                                          const char *scheme);
 
 /**
  * Whether window chrome should be dark: `theme.appearance` (system, dark, light) applied

@@ -2493,10 +2493,14 @@ themes directory: kukka TOML (the keys of `[colors]`) or iTerm2 `.itermcolors` (
 with "(Light)"/"(Dark)" colours use the matching variant). Migration helpers:
 `config::import_itermcolors(bytes) -> ColorScheme { colors, light }` converts a preset, and
 `config::import_scheme(path, &themes_dir) -> Vec<String>` writes it as TOML scheme files and
-returns the names to set (`<name>`, plus `<name>-light` for dual presets). Sessions get the
-resolved `Theme` via `config.theme(system_appearance, profile)`;
+returns the names to set (`<name>`, plus `<name>-light` for dual presets). Sessions get the resolved `Theme` via `config.theme(system_appearance, profile)`;
 `config.appearance_theme(appearance, profile)` gives the theme of one appearance whatever
-`theme.appearance` says (a preview of both schemes in use).
+`theme.appearance` says (a preview of both schemes in use), and
+`config.preview_theme(appearance, profile, scheme_override, themes_dir)` substitutes another
+scheme name while keeping the active `[colors]` layers, contrast and bold settings (for live
+hover previews in a picker). `Theme::preview() -> ThemePreview` resolves all preview text,
+ANSI, bold ANSI, selection, cursor and 16 raw swatch colours using the frame builder's rules
+so every frontend renders the same preview.
 
 Scheme editors: `config::load_color_schemes(themes_dir) -> Vec<(SchemeInfo, ColorScheme)>`
 is `color_schemes` with the colours of each scheme, and reads each file one time. A name

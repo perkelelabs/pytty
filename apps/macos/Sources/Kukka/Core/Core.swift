@@ -447,6 +447,39 @@ struct ColorSchemeInfo: Hashable {
     var name: String
     var title: String
     var dark: Bool
+    var darkBackground: UInt32
+    var darkPalette: [UInt32]
+    var lightBackground: UInt32
+    var lightPalette: [UInt32]
+
+    func swatches(dark: Bool) -> (background: UInt32, palette: [UInt32]) {
+        dark ? (darkBackground, darkPalette) : (lightBackground, lightPalette)
+    }
+}
+
+/// Resolved 0xRRGGBB colours for a settings theme preview (`kukka_app_theme_preview`).
+struct ThemePreviewInfo: Equatable {
+    var background: UInt32
+    var foreground: UInt32
+    var ansi: [UInt32]
+    var ansiText: [UInt32]
+    var boldAnsiText: [UInt32]
+    var selectionFg: UInt32
+    var selectionBg: UInt32
+    var cursorFg: UInt32
+    var cursorBg: UInt32
+
+    init(_ p: KukkaThemePreview) {
+        background = p.background
+        foreground = p.foreground
+        ansi = withUnsafeBytes(of: p.ansi) { Array($0.bindMemory(to: UInt32.self)) }
+        ansiText = withUnsafeBytes(of: p.ansi_text) { Array($0.bindMemory(to: UInt32.self)) }
+        boldAnsiText = withUnsafeBytes(of: p.bold_ansi_text) { Array($0.bindMemory(to: UInt32.self)) }
+        selectionFg = p.selection_fg
+        selectionBg = p.selection_bg
+        cursorFg = p.cursor_fg
+        cursorBg = p.cursor_bg
+    }
 }
 
 extension ConfigOption {
@@ -537,11 +570,20 @@ extension Core {
         withUnsafeMutablePointer(to: &result) { sink in
             kukka_app_color_schemes(handle, { userdata, scheme in
                 guard let userdata, let s = scheme?.pointee else { return }
+                let darkPalette = withUnsafeBytes(of: s.dark_palette) { Array($0.bindMemory(to: UInt32.self)) }
+                let lightPalette = withUnsafeBytes(of: s.light_palette) { Array($0.bindMemory(to: UInt32.self)) }
                 userdata.assumingMemoryBound(to: [ColorSchemeInfo].self).pointee.append(
-                    ColorSchemeInfo(name: String(cString: s.name), title: String(cString: s.title), dark: s.dark))
+                    ColorSchemeInfo(
+                        name: String(cString: s.name), title: String(cString: s.title), dark: s.dark,
+                        darkBackground: s.dark_background, darkPalette: darkPalette,
+                        lightBackground: s.light_background, lightPalette: lightPalette))
             }, sink)
         }
         return result
+    }
+
+    func themePreview(dark: Bool, profile: String? = nil, scheme: String? = nil) -> ThemePreviewInfo {
+        ThemePreviewInfo(kukka_app_theme_preview(handle, dark, profile, scheme))
     }
 
     func chromeIsDark(systemDark: Bool) -> Bool { kukka_app_chrome_is_dark(handle, systemDark) }

@@ -69,7 +69,7 @@ pub use shortcuts::{
     layout_overlay_columns, overlay_column_count,
 };
 pub use status::{PaneStatus, ProgramRecord};
-pub use theme::Theme;
+pub use theme::{Theme, ThemePreview};
 pub use workspace::{
     ActionInfo, ActivityEntry, ActivityGroup, AgentPane, AgentPaneRow, AgentPaneState,
     AgentsHeading, AgentsListRow, AppUi, Broadcast, ChordUse, ClosePrompt, CloseRequest,

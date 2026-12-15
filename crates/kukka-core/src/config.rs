@@ -1256,6 +1256,34 @@ impl Config {
         appearance: Appearance,
         profile: Option<&str>,
     ) -> (Theme, Vec<ConfigDiagnostic>) {
+        self.resolve_appearance_theme(appearance, profile, None)
+    }
+
+    /// The theme for a settings preview: like [`Config::appearance_theme`], but substituting
+    /// `scheme_override` (looked up in built-ins and `themes_dir`) for the configured scheme
+    /// name when present, so a picker can preview another scheme with the active `[colors]`
+    /// overrides, `minimum_contrast` and `bold_is_bright` before committing it.
+    pub fn preview_theme(
+        &self,
+        appearance: Appearance,
+        profile: Option<&str>,
+        scheme_override: Option<&str>,
+        themes_dir: Option<&Path>,
+    ) -> Theme {
+        self.resolve_appearance_theme(
+            appearance,
+            profile,
+            scheme_override.map(|name| (name, themes_dir)),
+        )
+        .0
+    }
+
+    fn resolve_appearance_theme(
+        &self,
+        appearance: Appearance,
+        profile: Option<&str>,
+        scheme_override: Option<(&str, Option<&Path>)>,
+    ) -> (Theme, Vec<ConfigDiagnostic>) {
         let profile = self.profile_entry(profile);
         let mut problems = Vec::new();
         let mut theme = Theme {
@@ -1283,8 +1311,24 @@ impl Config {
             };
             Some((chosen?, vec!["profiles", name, profile_field]))
         });
-        let (name, keys) = profile_scheme.unwrap_or((scheme.1.as_str(), vec!["theme", scheme.0]));
-        let scheme = match self.scheme(name) {
+        let (name, keys, loaded) = match scheme_override {
+            Some((override_name, themes_dir)) => {
+                let loaded = self
+                    .source
+                    .schemes
+                    .get(override_name)
+                    .cloned()
+                    .unwrap_or_else(|| schemes::find_scheme(override_name, themes_dir));
+                (override_name, vec!["theme", scheme.0], loaded)
+            }
+            None => {
+                let (name, keys) =
+                    profile_scheme.unwrap_or((scheme.1.as_str(), vec!["theme", scheme.0]));
+                let loaded = self.scheme(name);
+                (name, keys, loaded)
+            }
+        };
+        let scheme = match loaded {
             Ok(scheme) => scheme,
             Err(message) => {
                 problems.push(self.diagnostic(&keys, message));

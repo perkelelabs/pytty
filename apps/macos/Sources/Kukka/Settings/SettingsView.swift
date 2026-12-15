@@ -22,6 +22,10 @@ struct SettingsSectionView: View {
 
     private var form: some View {
         Form {
+            if sectionID == "theme" {
+                SchemePreviewSection(model: model)
+                ProfileThemeOverridesSection(model: model)
+            }
             if let section = model.sections.first(where: { $0.id == sectionID }) {
                 Section {
                     ForEach(section.options) { option in
@@ -128,10 +132,7 @@ struct OptionRow: View {
                 ForEach(option.choices, id: \.value) { Text($0.label).tag($0.value) }
             } label: { label }
         case KUKKA_OPTION_KIND_COLOR_SCHEME:
-            let light = option.key.hasSuffix("light") || option.key.hasSuffix("light_theme")
-            Picker(selection: Binding(get: { TOML.unquote(option.effective) }, set: { model.set(option.key, string: $0) })) {
-                ForEach(model.schemes.filter { $0.dark != light }, id: \.name) { Text($0.title).tag($0.name) }
-            } label: { label }
+            SchemePickerRow(model: model, option: option) { label }
         case KUKKA_OPTION_KIND_FONT_FAMILY:
             Picker(selection: Binding(get: { TOML.unquote(option.value) }, set: { model.set(option.key, string: $0) })) {
                 Text(option.isProfileField ? "General Setting" : "System Monospaced").tag("")

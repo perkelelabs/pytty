@@ -21,6 +21,20 @@ final class TerminalView: NSView {
         setNeedsDraw()
     }
 
+    /// Re-applies theme-dependent view chrome (layer background, dimming veil, pane title bar)
+    /// from the core's current pane background after a config, profile or appearance change.
+    func refreshThemeColors() {
+        let rgb = kukka_app_pane_background(core.handle, pane.raw)
+        let color = Self.color(rgb: rgb)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        metalLayer.backgroundColor = color.withAlphaComponent(min(core.windowOpacity, 1)).cgColor
+        if let veil, veil.opacity > 0 { veil.backgroundColor = color.cgColor }
+        CATransaction.commit()
+        lastBackground = rgb
+        paneView?.refreshColors(background: rgb)
+    }
+
     private(set) var surface: OpaquePointer?
 
     /// The view the layout places: this terminal and its title bar (`PaneView`).
@@ -325,10 +339,11 @@ final class TerminalView: NSView {
     /// The terminal's background (0xRRGGBB) as of the last frame, else its colour scheme's.
     var backgroundRGB: UInt32 { metrics?.background ?? kukka_app_pane_background(core.handle, pane.raw) }
 
-    private var backgroundColor: NSColor {
-        let rgb = backgroundRGB
-        return NSColor(srgbRed: CGFloat(rgb >> 16 & 0xff) / 255, green: CGFloat(rgb >> 8 & 0xff) / 255,
-                       blue: CGFloat(rgb & 0xff) / 255, alpha: 1)
+    private var backgroundColor: NSColor { Self.color(rgb: backgroundRGB) }
+
+    private static func color(rgb: UInt32) -> NSColor {
+        NSColor(srgbRed: CGFloat(rgb >> 16 & 0xff) / 255, green: CGFloat(rgb >> 8 & 0xff) / 255,
+                blue: CGFloat(rgb & 0xff) / 255, alpha: 1)
     }
 
     // MARK: Core actions (menus, context menu, key equivalents)

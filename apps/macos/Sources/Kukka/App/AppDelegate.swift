@@ -9,11 +9,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var hotkeyWindow = HotkeyWindowController(windows: windows)
     /// The core window of the hotkey panel (0 before it opened).
     var hotkeyCoreWindow: UInt64 { hotkeyWindow.coreWindowID }
-    private lazy var settings: SettingsWindowController = {
+    private var settingsController: SettingsWindowController?
+    private var settings: SettingsWindowController {
+        if let settingsController { return settingsController }
         let model = SettingsModel(core: self.core)
         model.hotkeyProblem = self.hotKeyProblem
-        return SettingsWindowController(model: model)
-    }()
+        let controller = SettingsWindowController(model: model)
+        settingsController = controller
+        return controller
+    }
     var settingsWindow: SettingsWindowController { settings }
     private var hotKey: GlobalHotKey?
     private var hotKeyShortcut: String?
@@ -207,6 +211,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if NSApp.appearance?.name != forced?.name { NSApp.appearance = forced }
         windows.reloadSidebarLook()
+        windows.refreshThemeColors()
+        settingsController?.model.updateAppearance(dark: core.chromeIsDark(systemDark: systemIsDark))
     }
 
     // MARK: Settings and config

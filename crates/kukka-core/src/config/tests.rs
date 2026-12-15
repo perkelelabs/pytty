@@ -1181,3 +1181,25 @@ fn the_sort_label_is_the_title_of_the_setting_in_lower_case() {
         [AgentsSort::Spaces.label(), AgentsSort::Priority.label()]
     );
 }
+
+#[test]
+fn preview_theme_substitutes_scheme_while_keeping_color_overrides() {
+    let config = parsed(
+        "[theme]\ndark = \"kukka-dark\"\n[colors]\nforeground = \"#112233\"\n\
+         [profiles.work]\ndark_theme = \"nord\"\n",
+    );
+    let dracula = config.preview_theme(Appearance::Dark, None, Some("dracula"), None);
+    let dracula_base = super::builtin_scheme("dracula")
+        .unwrap()
+        .theme(Appearance::Dark);
+    assert_eq!(dracula.background, dracula_base.background);
+    // `[colors]` override still applies on top of the previewed scheme.
+    assert_eq!(dracula.foreground, Rgb::new(0x11, 0x22, 0x33));
+
+    // Without an override, a profile preview uses the profile's own scheme.
+    let work = config.preview_theme(Appearance::Dark, Some("work"), None, None);
+    let nord_base = super::builtin_scheme("nord")
+        .unwrap()
+        .theme(Appearance::Dark);
+    assert_eq!(work.background, nord_base.background);
+}

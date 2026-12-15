@@ -37,6 +37,16 @@ final class SettingsModel {
     /// selected profile. No page edits them: the lists remove them (`set(key, "")`).
     private(set) var colorOverrides: [ConfigOption] = []
     private(set) var profileColorOverrides: [ConfigOption] = []
+    /// The default profile (when it exists) and any scheme or colour overrides it sets that
+    /// replace the general `[theme]` schemes in terminals using that profile.
+    private(set) var defaultProfileName: String?
+    private(set) var defaultProfileThemeOverrides: [ConfigOption] = []
+    /// Whether the effective app appearance (`theme.appearance` over macOS's) is dark.
+    private(set) var isDarkAppearance: Bool = false
+    /// Bumped on every `reload()` so theme previews re-read colours even if a scheme file changed.
+    private(set) var revision: Int = 0
+    /// Temporarily highlighted scheme in an open scheme picker menu, for live preview in Settings.
+    var hoveredScheme: (dark: Bool, profile: String?, name: String)?
     /// The triggers, the link rules and the rules of Open Links of the config, for their pages.
     private(set) var entries: [EntryKind: [EntryInfo]] = [:]
     /// Every action with its shortcuts, for the Keyboard Shortcuts page.
@@ -92,10 +102,85 @@ final class SettingsModel {
             selectedProfile = profiles.first?.name
         }
         loadProfileOptions()
+        loadDefaultProfileThemeOverrides(all: all)
+        isDarkAppearance = core.chromeIsDark(systemDark: Self.systemIsDark)
+        revision += 1
         problems = core.configProblems()
         for kind in EntryKind.allCases { entries[kind] = core.entries(kind) }
         shortcuts = core.shortcuts()
         onReload()
+    }
+
+    /// Updates the active appearance indicator ("In Use") when the system switches Dark/Light.
+    func updateAppearance(dark: Bool) {
+        if isDarkAppearance != dark { isDarkAppearance = dark }
+    }
+
+    private static var systemIsDark: Bool {
+        UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+    }
+
+    /// Resolved preview colours for dark or light mode, substituting any hovered picker item.
+    func themePreview(dark: Bool, profile: String? = nil) -> ThemePreviewInfo {
+        _ = revision
+        let hovered = hoveredScheme.flatMap { h in
+            h.dark == dark && h.profile == profile ? h.name : nil
+        }
+        return core.themePreview(dark: dark, profile: profile, scheme: hovered)
+    }
+
+    /// The font family to show in a theme preview (profile's `font_family`, else `font.family`).
+    func previewFontFamily(profile: String? = nil) -> String? {
+        if let profile,
+           let opt = profileOptions.first(where: { $0.key == "profiles.\(profile).font_family" }),
+           !opt.value.isEmpty {
+            return TOML.unquote(opt.value)
+        }
+        if let opt = option("font.family"), !opt.effective.isEmpty {
+            let family = TOML.unquote(opt.effective)
+            if !family.isEmpty { return family }
+        }
+        return nil
+    }
+
+    /// The human-readable title of scheme `name`, or `name` itself if unknown.
+    func schemeTitle(_ name: String) -> String {
+        schemes.first(where: { $0.name == name })?.title ?? name
+    }
+
+    /// Opens the Profiles page with `name` selected.
+    func openProfile(_ name: String) {
+        selectProfile(name)
+        showProfiles()
+    }
+
+    /// Removes the default profile's theme overrides so the general Theme schemes take effect.
+    func clearDefaultProfileThemeOverrides() {
+        for option in defaultProfileThemeOverrides {
+            set(option.key, "")
+        }
+    }
+
+    private func loadDefaultProfileThemeOverrides(all: [ConfigOption]) {
+        guard let opt = all.first(where: { $0.key == "default_profile" }) else {
+            defaultProfileName = nil
+            defaultProfileThemeOverrides = []
+            return
+        }
+        let name = TOML.unquote(opt.value)
+        guard !name.isEmpty, profiles.contains(where: { $0.name == name }) else {
+            defaultProfileName = nil
+            defaultProfileThemeOverrides = []
+            return
+        }
+        defaultProfileName = name
+        let fields = core.profileOptions(name)
+        defaultProfileThemeOverrides = fields.filter { field in
+            if field.key.hasSuffix(".dark_theme") || field.key.hasSuffix(".light_theme") {
+                return !field.value.isEmpty
+            }
+            return field.isColorOverride && field.isSetAwayFromDefault
+        }
     }
 
     /// Whether the file sets `option`, also to a value that kukka skips (its value is empty
