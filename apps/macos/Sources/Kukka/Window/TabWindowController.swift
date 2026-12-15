@@ -14,9 +14,10 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     private let root = TabRootView()
     private var container: PaneContainerView { root.container }
     private var banner: ConfigBanner?
+    private var bannerTop: NSLayoutConstraint?
     private var updateBanner: UpdateBanner?
-    private var updateBannerTop: NSLayoutConstraint?
     private var sequenceIndicator: NSView?
+    private var sequenceTop: NSLayoutConstraint?
     private var closingFromCore = false
     /// Toggle button at the leading end of the title bar (nil in the hotkey panel).
     private(set) var showSpacesButton: NSButton?
@@ -36,6 +37,10 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         root.grip.onDrag = { [weak self] point in
             guard let self, let group = self.group else { return }
             group.sidebarDragged(to: self.root.convert(point, from: nil).x, in: self.root.bounds.width)
+        }
+        root.onTopBarHeightChange = { [weak self] height in
+            self?.bannerTop?.constant = height + 8
+            self?.sequenceTop?.constant = height + 8
         }
     }
 
@@ -193,7 +198,7 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         guard let info else {
             banner?.removeFromSuperview()
             banner = nil
-            updateBannerPosition()
+            bannerTop = nil
             return
         }
         let view = banner ?? ConfigBanner()
@@ -201,28 +206,28 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         if banner == nil {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
+            let top = view.topAnchor.constraint(
+                equalTo: root.safeAreaLayoutGuide.topAnchor,
+                constant: self.root.topBarHeight + 8
+            )
             NSLayoutConstraint.activate([
-                view.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 8),
+                top,
                 view.centerXAnchor.constraint(equalTo: root.centerXAnchor),
                 view.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -32),
             ])
             banner = view
+            bannerTop = top
         }
-        updateBannerPosition()
     }
 
-    /// The non-modal "Relaunch to Update" banner at the top of the window (below ConfigBanner
-    /// when both show); nil hides it.
+    /// The full-width "Relaunch to Update" top bar above the sidebar and panes; nil hides it.
     func showUpdateBanner(
         _ info: UpdateNoticeInfo?,
         onRelaunch: @escaping () -> Void,
         onDismiss: @escaping (Bool) -> Void
     ) {
-        guard let root = window?.contentView else { return }
         guard let info else {
-            updateBannerTop?.isActive = false
-            updateBannerTop = nil
-            updateBanner?.removeFromSuperview()
+            root.updateBanner = nil
             updateBanner = nil
             return
         }
@@ -230,27 +235,9 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         view.onRelaunch = onRelaunch
         view.onDismiss = onDismiss
         view.show(info)
-        if updateBanner == nil {
-            view.translatesAutoresizingMaskIntoConstraints = false
-            root.addSubview(view)
-            NSLayoutConstraint.activate([
-                view.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-                view.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -32),
-            ])
-            updateBanner = view
-        }
-        updateBannerPosition()
-    }
-
-    private func updateBannerPosition() {
-        guard let updateBanner, let root = window?.contentView else { return }
-        updateBannerTop?.isActive = false
-        if let banner, !banner.isHidden {
-            updateBannerTop = updateBanner.topAnchor.constraint(equalTo: banner.bottomAnchor, constant: 6)
-        } else {
-            updateBannerTop = updateBanner.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 8)
-        }
-        updateBannerTop?.isActive = true
+        updateBanner = view
+        root.updateBanner = view
+        root.place()
     }
 
     /// The first key of a key sequence that waits for its second key (`⌃F …`), at the top
@@ -260,6 +247,7 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         guard let label, let root = window?.contentView else {
             sequenceIndicator?.removeFromSuperview()
             sequenceIndicator = nil
+            sequenceTop = nil
             return
         }
         let view = sequenceIndicator ?? {
@@ -275,15 +263,20 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
             text.translatesAutoresizingMaskIntoConstraints = false
             box.addSubview(text)
             root.addSubview(box)
+            let top = box.topAnchor.constraint(
+                equalTo: root.safeAreaLayoutGuide.topAnchor,
+                constant: self.root.topBarHeight + 8
+            )
             NSLayoutConstraint.activate([
                 text.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 10),
                 text.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -10),
                 text.topAnchor.constraint(equalTo: box.topAnchor, constant: 4),
                 text.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -4),
-                box.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor, constant: 8),
+                top,
                 box.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),
             ])
             sequenceIndicator = box
+            sequenceTop = top
             return box
         }()
         (view.subviews.first as? NSTextField)?.stringValue = "\(label) \u{2026}"
@@ -428,6 +421,21 @@ final class TabRootView: NSView {
     let container = PaneContainerView()
     /// Takes no keyboard focus and is no accessibility element, as a split divider.
     let grip = DividerView()
+    /// Full-width top bar above the sidebar and panes while an update waits.
+    var updateBanner: UpdateBanner? {
+        didSet {
+            if oldValue !== updateBanner {
+                oldValue?.removeFromSuperview()
+                if let updateBanner {
+                    addSubview(updateBanner, positioned: .above, relativeTo: grip)
+                }
+            }
+            place()
+        }
+    }
+    /// Height currently taken at the top of the window by `updateBanner`.
+    private(set) var topBarHeight: CGFloat = 0
+    var onTopBarHeightChange: ((CGFloat) -> Void)?
     /// The width that the core keeps; nil hides the sidebar.
     var sidebarWidth: CGFloat? {
         didSet { if oldValue != sidebarWidth { place() } }
@@ -466,21 +474,34 @@ final class TabRootView: NSView {
     }
 
     /// The saved width comes back when the window is wide again (`SidebarWidth.shown`).
-    private func place() {
+    func place() {
         blur.frame = bounds
+        let barHeight: CGFloat
+        if let bar = updateBanner, !bar.isHidden {
+            let h = min(bounds.height, bar.height(forWidth: bounds.width))
+            bar.frame = NSRect(x: 0, y: bounds.height - h, width: bounds.width, height: h)
+            barHeight = h
+        } else {
+            barHeight = 0
+        }
+        if barHeight != topBarHeight {
+            topBarHeight = barHeight
+            onTopBarHeightChange?(barHeight)
+        }
+        let bodyHeight = max(0, bounds.height - barHeight)
         sidebarSlot.isHidden = sidebarWidth == nil
         grip.isHidden = sidebarWidth == nil
         guard let saved = sidebarWidth else {
-            container.frame = bounds
+            container.frame = NSRect(x: 0, y: 0, width: bounds.width, height: bodyHeight)
             return
         }
         let width = max(sidebarMinWidth, CGFloat(SidebarWidth.shown(saved: Double(saved), rootWidth: Double(bounds.width)))).rounded()
         let line = CGFloat(SidebarWidth.separator)
-        sidebarSlot.frame = NSRect(x: 0, y: 0, width: width, height: bounds.height)
+        sidebarSlot.frame = NSRect(x: 0, y: 0, width: width, height: bodyHeight)
         // The grip's line (`DividerView`) is the separator.
         grip.frame = NSRect(x: width - PaneSplitView.grabSlop, y: 0,
-                            width: 2 * PaneSplitView.grabSlop + line, height: bounds.height)
-        container.frame = NSRect(x: width + line, y: 0, width: max(0, bounds.width - width - line), height: bounds.height)
+                            width: 2 * PaneSplitView.grabSlop + line, height: bodyHeight)
+        container.frame = NSRect(x: width + line, y: 0, width: max(0, bounds.width - width - line), height: bodyHeight)
     }
 }
 

@@ -874,10 +874,12 @@ config. The Swift side mirrors it and does platform work only:
 - **Relaunch to Update** ([core API](core-api.md#relaunch-to-update)). `bundle.sh` writes
   `Contents/Resources/build-info` via `scripts/build-info.sh` before signing `Kukka.app`.
   `AppDelegate` starts `watchInstalledBuild()` on launch and calls `checkInstalledBuild()`
-  when the app becomes active. When a newer build is installed, `UpdateBanner` (matching
-  `ConfigBanner`'s popover look) shows in every terminal window and the hotkey panel with
-  "Relaunch to Update", "Dismiss", and "Do not show again for this version"; "Relaunch to
-  Update" also appears in the app menu next to Quit. On `relaunch_to_update`, after
+  when the app becomes active. When a newer build is installed, `UpdateBanner` shows as a
+  full-width top bar above the sidebar and panes in every terminal window and the hotkey
+  panel (single row on wide windows, wrapping to two or three rows on narrower ones, using
+  the standard system font and `.regular` controls; `ConfigBanner` and the waiting-sequence
+  indicator shift below it) with "Relaunch to Update", "Dismiss", and "Do not show again
+  for this version"; "Relaunch to Update" also appears in the app menu next to Quit. On `relaunch_to_update`, after
   `saveOnQuit()` and `shutdown()`, `Relauncher.spawnWaiter()` spawns a detached `/bin/sh`
   waiter via `posix_spawn` with `POSIX_SPAWN_SETSID` (never `fork()`, ADR 0015) that waits
   for this PID to exit and opens `Bundle.main.bundlePath` with `/usr/bin/open -n`. Minimized
