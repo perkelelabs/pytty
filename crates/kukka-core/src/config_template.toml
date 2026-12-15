@@ -36,6 +36,7 @@
 # new_tab_split_ratio = 0.6   # first pane's share when new_tab_split is enabled (0.1 to 0.9)
 # pane_title_bars = "split"   # a title bar on each pane (drag to move, pin): split | always | never
 # menu_bar = "alt"            # Linux: alt (a tap of Alt shows it) | always (its own row) | never
+# tab_bar_buttons = true      # show the buttons in the tab bar (Show Spaces, New Space, New Tab)
 
 [terminal]
 # command = []                # empty: your login shell; e.g. ["/bin/zsh", "-l"], ["~/bin/fish"]

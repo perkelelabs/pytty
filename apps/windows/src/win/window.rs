@@ -151,6 +151,7 @@ struct State {
     theme: Theme,
     snapshot: Option<WindowSnapshot>,
     chrome: ChromeLayout,
+    show_tab_bar_buttons: bool,
     hover: ChromeHit,
     pressed: ChromeHit,
     tracking_client: bool,
@@ -242,6 +243,7 @@ impl State {
             tab_count: count,
             selected,
             caption_buttons: kind == WindowKind::Normal,
+            show_new_tab: self.show_tab_bar_buttons,
             visible: self.fullscreen.is_none(),
             banner: self.banner.as_ref().map(BannerButtons::of),
         });
@@ -361,6 +363,7 @@ impl Window {
                 theme: Theme::from_config(app.ws().config(), kind == WindowKind::Quake),
                 snapshot: None,
                 chrome: ChromeLayout::default(),
+                show_tab_bar_buttons: app.ws().config().window.tab_bar_buttons,
                 hover: ChromeHit::None,
                 pressed: ChromeHit::None,
                 tracking_client: false,
@@ -3216,6 +3219,11 @@ impl Window {
     /// Config reloaded: fonts, padding, appearance, opacity and blur may have changed, and
     /// the profiles.
     pub fn config_changed(&self) {
+        {
+            let mut st = self.state.borrow_mut();
+            st.show_tab_bar_buttons = self.app.ws().config().window.tab_bar_buttons;
+            st.relayout_chrome(self.kind);
+        }
         self.font_changed();
         self.refresh_theme();
         self.fill_profile_menus();

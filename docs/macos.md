@@ -240,13 +240,16 @@ config. The Swift side mirrors it and does platform work only:
   `KukkaModel`). Double-clicking the grip resets the share to 0. When the sidebar opens or
   closes, the panes of each tab of the window get narrower or wider, and their programs get a
   resize.
-- **Show Spaces and New Space buttons**: one `NSTitlebarAccessoryViewController` at the
+- **Show Spaces, New Space and New Tab buttons**: one `NSTitlebarAccessoryViewController` at the
   leading end of the title bar of each tab window (right after the window controls; the "+"
   of the tab bar stays at the trailing end with AppKit), holding Show Spaces (`sidebar.left`,
   toggle button pressed while `toggle_sidebar` is checked, fixed accessibility label `"Show
-  Spaces"`, tooltip `"Show Spaces"` / `"Hide Spaces"`, performs `toggle_sidebar`) followed by
-  New Space (`folder.badge.plus`, tooltip and accessibility label `"New Space"`, performs
-  `new_space`). Neither takes keyboard focus; the hotkey panel has neither.
+  Spaces"`, tooltip `"Show Spaces"` / `"Hide Spaces"`, performs `toggle_sidebar`), New Space
+  (`folder.badge.plus`, tooltip and accessibility label `"New Space"`, performs `new_space`)
+  and New Tab (`plus`, tooltip and accessibility label `"New Tab"`, performs `new_tab`). All
+  three share `.accessoryBarAction` bezel style and sit vertically centered in the title bar;
+  none takes keyboard focus, the hotkey panel has none, and `window.tab_bar_buttons = false`
+  removes the accessory from the title bar.
 - **Rename Space** (`KUKKA_UI_RENAME_SPACE`, the space in `count`): a sheet with a text
   field that has the name the user gave (the name of now as its placeholder), Rename and
   Cancel; Rename gives the text to `kukka_app_rename_space`, and an empty text follows the

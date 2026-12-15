@@ -122,6 +122,8 @@ pub struct ChromeParams {
     pub selected: usize,
     /// Quake/dropdown windows have no caption buttons.
     pub caption_buttons: bool,
+    /// Show the `+` new-tab button (`window.tab_bar_buttons`).
+    pub show_new_tab: bool,
     /// Fullscreen hides the strip entirely.
     pub visible: bool,
     /// The config has problems: the banner with these buttons shows below the strip, also in
@@ -167,7 +169,11 @@ impl ChromeLayout {
         let buttons_left = buttons.first().map_or(p.width, |(_, r)| r.x);
 
         let left = s.px(TAB_LEFT);
-        let new_tab_w = s.px(NEW_TAB_WIDTH);
+        let new_tab_w = if p.show_new_tab {
+            s.px(NEW_TAB_WIDTH)
+        } else {
+            0.0
+        };
         let available = (buttons_left - left - new_tab_w - s.px(MIN_DRAG_WIDTH)).max(0.0);
         let n = p.tab_count.max(1) as f32;
         let tab_w = (available / n)
@@ -194,13 +200,17 @@ impl ChromeLayout {
             .collect::<Vec<_>>();
 
         let tabs_right = left + p.tab_count as f32 * tab_w;
-        let new_h = s.px(NEW_TAB_HEIGHT).min(tab_h);
-        let new_tab = Rect::new(
-            tabs_right,
-            tab_top + (tab_h - new_h) / 2.0,
-            new_tab_w,
-            new_h,
-        );
+        let new_tab = if p.show_new_tab {
+            let new_h = s.px(NEW_TAB_HEIGHT).min(tab_h);
+            Rect::new(
+                tabs_right,
+                tab_top + (tab_h - new_h) / 2.0,
+                new_tab_w,
+                new_h,
+            )
+        } else {
+            Rect::default()
+        };
 
         Self {
             strip,
@@ -268,7 +278,7 @@ impl ChromeLayout {
                 return ChromeHit::Tab(i);
             }
         }
-        if self.new_tab.contains(x, y) {
+        if self.new_tab.w > 0.0 && self.new_tab.contains(x, y) {
             return ChromeHit::NewTab;
         }
         ChromeHit::Caption
@@ -316,9 +326,20 @@ mod tests {
             tab_count: tabs,
             selected: 0,
             caption_buttons: true,
+            show_new_tab: true,
             visible: true,
             banner: None,
         }
+    }
+
+    #[test]
+    fn hides_new_tab_button_when_disabled() {
+        let mut p = params(1000.0, 2);
+        p.show_new_tab = false;
+        let l = ChromeLayout::compute(&p);
+        assert_eq!(l.new_tab, Rect::default());
+        let after_tabs = l.tabs[1].rect.right() + 5.0;
+        assert_eq!(l.hit(after_tabs, 20.0), ChromeHit::Caption);
     }
 
     #[test]

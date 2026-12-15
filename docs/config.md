@@ -96,6 +96,7 @@ offers Open Configuration.
 | `new_tab_split_ratio` | number, 0.1 to 0.9 | `0.6` | Share of the tab given to the first pane when `new_tab_split` is enabled (0.6 is 60/40). |
 | `pane_title_bars` | `split`, `always`, `never` | `"split"` | A title bar on each pane: drag it to move the pane, click its pin to show the pane in every tab. `split`: while a tab shows more than one pane. |
 | `menu_bar` | `alt`, `always`, `never` | `"alt"` | Linux: when the menu bar (File, Edit, View, Profiles, Window, Help) shows. `alt`: a tap of the Alt key shows it over the top row, and the terminal keeps its size; `always`: it has its own row above the tabs; `never`: stays hidden and ignores Alt taps. |
+| `tab_bar_buttons` | bool | `true` | Show the buttons in the tab bar (Show Spaces, New Space and New Tab on macOS and Linux; the New Tab button on Windows). |
 
 ## `[terminal]` Terminal
 

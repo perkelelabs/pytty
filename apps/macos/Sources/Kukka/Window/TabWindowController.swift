@@ -19,8 +19,12 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     private var sequenceIndicator: NSView?
     private var sequenceTop: NSLayoutConstraint?
     private var closingFromCore = false
-    /// Toggle button at the leading end of the title bar (nil in the hotkey panel).
+    /// Leading titlebar accessory holding Show Spaces, New Space and New Tab (nil in the hotkey panel).
+    private var leadingAccessory: NSTitlebarAccessoryViewController?
+    /// Buttons at the leading end of the title bar (nil in the hotkey panel).
     private(set) var showSpacesButton: NSButton?
+    private(set) var newSpaceButton: NSButton?
+    private(set) var newTabButton: NSButton?
 
     init(tabID: UInt64, window: NSWindow) {
         self.tabID = tabID
@@ -29,9 +33,12 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         window.contentView = root
         window.isReleasedWhenClosed = false
         if !(window is NSPanel) {
-            let (accessory, toggle) = Self.leadingSpaceButtons(target: self)
-            window.addTitlebarAccessoryViewController(accessory)
-            showSpacesButton = toggle
+            let leading = Self.leadingTabBarButtons(target: self)
+            window.addTitlebarAccessoryViewController(leading.accessory)
+            leadingAccessory = leading.accessory
+            showSpacesButton = leading.showSpaces
+            newSpaceButton = leading.newSpace
+            newTabButton = leading.newTab
         }
         container.onRatioChange = { [weak self] split, ratio in self?.group?.core.setRatio(split, ratio) }
         root.grip.onDrag = { [weak self] point in
@@ -65,35 +72,85 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         return window
     }
 
-    /// Show Spaces and New Space at the leading end of the title bar, after the window
-    /// controls (not in the hotkey panel, which has one space). The native "+" of the tab bar
-    /// stays at the trailing end.
-    private static func leadingSpaceButtons(target: TabWindowController) -> (NSTitlebarAccessoryViewController, NSButton) {
+    private struct LeadingButtons {
+        let accessory: NSTitlebarAccessoryViewController
+        let showSpaces: NSButton
+        let newSpace: NSButton
+        let newTab: NSButton
+    }
+
+    /// Show Spaces, New Space and New Tab at the leading end of the title bar, after the window
+    /// controls (not in the hotkey panel, which has one space). All three share the same bezel
+    /// style and sit vertically centered in the title bar so they line up with each other and
+    /// with the window controls. The native "+" of the tab bar stays at the trailing end.
+    private static func leadingTabBarButtons(target: TabWindowController) -> LeadingButtons {
         let toggle = NSButton(image: NSImage(systemSymbolName: "sidebar.left", accessibilityDescription: "Show Spaces")!,
                               target: target, action: #selector(toggleSidebar(_:)))
         toggle.setButtonType(.pushOnPushOff)
         toggle.bezelStyle = .accessoryBarAction
+        toggle.showsBorderOnlyWhileMouseInside = true
         toggle.toolTip = "Show Spaces"
         toggle.setAccessibilityLabel("Show Spaces")
         toggle.refusesFirstResponder = true
-        toggle.frame = NSRect(x: 4, y: 0, width: 28, height: 22)
 
-        let add = NSButton(image: NSImage(systemSymbolName: "folder.badge.plus", accessibilityDescription: "New Space")!,
-                           target: target, action: #selector(newSpace(_:)))
-        add.isBordered = false
-        add.toolTip = "New Space"
-        add.setAccessibilityLabel("New Space")
-        add.refusesFirstResponder = true
-        add.frame = NSRect(x: 34, y: 0, width: 28, height: 22)
+        let addSpace = NSButton(image: NSImage(systemSymbolName: "folder.badge.plus", accessibilityDescription: "New Space")!,
+                                target: target, action: #selector(newSpace(_:)))
+        addSpace.setButtonType(.momentaryPushIn)
+        addSpace.bezelStyle = .accessoryBarAction
+        addSpace.showsBorderOnlyWhileMouseInside = true
+        addSpace.toolTip = "New Space"
+        addSpace.setAccessibilityLabel("New Space")
+        addSpace.refusesFirstResponder = true
 
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 66, height: 22))
-        box.addSubview(toggle)
-        box.addSubview(add)
+        let addTab = NSButton(image: NSImage(systemSymbolName: "plus", accessibilityDescription: "New Tab")!,
+                              target: target, action: #selector(newTab(_:)))
+        addTab.setButtonType(.momentaryPushIn)
+        addTab.bezelStyle = .accessoryBarAction
+        addTab.showsBorderOnlyWhileMouseInside = true
+        addTab.toolTip = "New Tab"
+        addTab.setAccessibilityLabel("New Tab")
+        addTab.refusesFirstResponder = true
+
+        let buttons = [toggle, addSpace, addTab]
+        for button in buttons {
+            button.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                button.widthAnchor.constraint(equalToConstant: 28),
+                button.heightAnchor.constraint(equalToConstant: 22),
+            ])
+        }
+
+        let stack = NSStackView(views: buttons)
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 2
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        // 4 leading + 3 * 28 buttons + 2 * 2 spacing + 4 trailing = 96.
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 96, height: 22))
+        box.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 4),
+            stack.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -4),
+            stack.centerYAnchor.constraint(equalTo: box.centerYAnchor),
+        ])
 
         let accessory = NSTitlebarAccessoryViewController()
         accessory.layoutAttribute = .leading
         accessory.view = box
-        return (accessory, toggle)
+        return LeadingButtons(accessory: accessory, showSpaces: toggle, newSpace: addSpace, newTab: addTab)
+    }
+
+    /// Shows or hides the leading titlebar buttons (`window.tab_bar_buttons`). Removing the
+    /// accessory collapses its space completely; re-adding restores the buttons with their state.
+    func setTabBarButtonsVisible(_ visible: Bool) {
+        guard let window, let accessory = leadingAccessory else { return }
+        let index = window.titlebarAccessoryViewControllers.firstIndex(of: accessory)
+        if visible, index == nil {
+            window.addTitlebarAccessoryViewController(accessory)
+        } else if !visible, let index {
+            window.removeTitlebarAccessoryViewController(at: index)
+        }
     }
 
     /// Syncs the Show Spaces toggle button with `toggle_sidebar`'s checked state from the core.
@@ -102,6 +159,9 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         guard let button = showSpacesButton else { return }
         let state: NSControl.StateValue = pressed ? .on : .off
         if button.state != state { button.state = state }
+        if button.showsBorderOnlyWhileMouseInside != !pressed {
+            button.showsBorderOnlyWhileMouseInside = !pressed
+        }
         let tip = pressed ? "Hide Spaces" : "Show Spaces"
         if button.toolTip != tip { button.toolTip = tip }
     }
@@ -184,12 +244,14 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
 
     /// `[window] opacity` below 1: a non-opaque window (the renderer draws the background
     /// colour at that opacity), with vibrancy behind the terminal when `window.blur` is on.
+    /// Also applies `[window] tab_bar_buttons`.
     func applyWindowConfig(_ core: Core) {
         guard let window else { return }
         let translucent = core.windowOpacity < 1
         window.isOpaque = !translucent
         window.backgroundColor = translucent ? .clear : .windowBackgroundColor
         root.blur.isHidden = !(translucent && core.windowBlur)
+        setTabBarButtonsVisible(core.tabBarButtons)
     }
 
     /// The non-modal config problem banner at the top of the window; nil hides it.
@@ -408,6 +470,11 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     /// The New Space button at the leading end of the title bar.
     @objc func newSpace(_ sender: Any?) {
         group?.perform("new_space")
+    }
+
+    /// The New Tab button at the leading end of the title bar.
+    @objc func newTab(_ sender: Any?) {
+        group?.perform("new_tab")
     }
 }
 

@@ -588,6 +588,8 @@ extension Core {
 
     func chromeIsDark(systemDark: Bool) -> Bool { kukka_app_chrome_is_dark(handle, systemDark) }
     var windowBlur: Bool { kukka_app_window_blur(handle) }
+    /// `[window] tab_bar_buttons`: show the buttons at the leading end of the title bar.
+    var tabBarButtons: Bool { configBool("window.tab_bar_buttons") ?? true }
 }
 
 // MARK: - Config problems

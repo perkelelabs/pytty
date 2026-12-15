@@ -1118,9 +1118,16 @@ impl KukkaWindow {
         }
     }
 
+    /// `window.tab_bar_buttons`: show or hide Show Spaces, New Space and New Tab.
+    fn apply_tab_bar_buttons(&self) {
+        self.top_row()
+            .set_buttons_visible(with_ws(|ws| ws.config().window.tab_bar_buttons));
+    }
+
     /// Config reloaded: menus show the new shortcuts, terminals pick up fonts and padding.
     pub fn config_changed(&self) {
         self.apply_opacity();
+        self.apply_tab_bar_buttons();
         self.update_menus();
         self.apply_menu_bar();
         for view in self.views() {
@@ -1397,6 +1404,7 @@ impl KukkaWindow {
         self.watch_menu_bar();
         self.set_menu_bar_model();
         self.apply_opacity();
+        self.apply_tab_bar_buttons();
     }
 
     /// The handlers of a tab view: selection, close, reorder, a tab that arrives or leaves,

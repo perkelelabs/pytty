@@ -208,6 +208,8 @@ section! {
         pane_title_bars: PaneTitleBars = PaneTitleBars::Split, "Pane title bars";
         /// Linux: when the menu bar (File, Edit, View, Profiles, Window, Help) shows. `alt`: a tap of the Alt key shows it over the top row, and the terminal keeps its size; `always`: it has its own row above the tabs; `never`: stays hidden and ignores Alt taps.
         menu_bar: MenuBarMode = MenuBarMode::Alt, "Menu bar";
+        /// Show the buttons in the tab bar (Show Spaces, New Space and New Tab on macOS and Linux; the New Tab button on Windows).
+        tab_bar_buttons: bool = true, "Show tab bar buttons";
     }
 }
 

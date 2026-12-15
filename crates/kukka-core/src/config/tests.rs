@@ -367,6 +367,27 @@ fn the_menu_bar_shows_with_alt_always_or_never() {
 }
 
 #[test]
+fn tab_bar_buttons_default_on_and_can_hide() {
+    assert!(Config::default().window.tab_bar_buttons);
+    let hidden = Config::from_toml("[window]\ntab_bar_buttons = false\n").unwrap();
+    assert!(!hidden.window.tab_bar_buttons);
+    let shown = Config::from_toml("[window]\ntab_bar_buttons = true\n").unwrap();
+    assert!(shown.window.tab_bar_buttons);
+    let config = Config::parse(
+        "[window]\ntab_bar_buttons = \"yes\"\n",
+        Some(Path::new("c.toml")),
+    )
+    .unwrap();
+    assert_eq!(
+        skipped(&config),
+        [
+            "c.toml:2:1: `tab_bar_buttons` in [window] must be true or false, not \"yes\": kukka uses the default"
+        ]
+    );
+    assert!(config.window.tab_bar_buttons);
+}
+
+#[test]
 fn profile_options_name_a_profile() {
     let config = Config::from_toml("default_profile = \"Petrus\"\n").unwrap();
     for key in ["default_profile", "hotkey.profile"] {

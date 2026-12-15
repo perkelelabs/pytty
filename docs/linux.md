@@ -162,7 +162,8 @@ One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of 
   accessible name is always "Show Spaces"; the pressed state tells if the sidebar shows.
   Navigation mode shows the sidebar without the override, so the button stays released
   then, and in a window with one space the first click only presses it. The hotkey window
-  has no spaces and no button.
+  has no spaces and no button. `window.tab_bar_buttons = false` hides Show Spaces, New Space
+  and New Tab in the top row.
 - **Moving the window**: the window handle of `AdwToolbarView` moves the window from the
   title, the Show Spaces, new space, new tab, overview and menu buttons, and the drag gap of
   46 px, which is always empty. A drag on a tab moves the tab.

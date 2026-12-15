@@ -952,9 +952,10 @@ that tab, use Move Tab to Space in the Window menu of the menu bar or in the com
 palette. On macOS, you can also drag a tab from a tab bar onto a space row in the sidebar
 (of the same window or another window), or right-click a space row and choose Move Tab Here,
 in addition to Move Tab to Space in the Window menu and the command palette. On Linux and
-macOS, the Show Spaces button (the sidebar icon) and the New Space button sit at the left end
-of the top row (on macOS, after the window controls in the title bar; on Linux, next to the
-New Tab button). Show Spaces shows and hides the sidebar, also in a window with one space,
+macOS, the Show Spaces button (the sidebar icon), the New Space button and the New Tab button
+sit at the left end of the top row (on macOS, after the window controls in the title bar).
+Turn off **Show tab bar buttons** (`window.tab_bar_buttons = false`) in Settings > Window to
+hide them. Show Spaces shows and hides the sidebar, also in a window with one space,
 and stays pressed while the sidebar shows. New Space is also in the main menu on Linux and in
 the Window menu of the menu bar, with the other space actions.
 The Keyboard Shortcuts page of the settings has a Spaces section.

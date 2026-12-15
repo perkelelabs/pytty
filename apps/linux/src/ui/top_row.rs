@@ -5,6 +5,8 @@
 //! height is in `KukkaApplication::load_css`. `AdwToolbarView`, which holds the row, is the
 //! window handle.
 
+use std::cell::Cell;
+
 use adw::prelude::*;
 use gtk::glib;
 
@@ -18,6 +20,7 @@ pub struct TopRow {
     pub root: gtk::Box,
     pub tab_bar: adw::TabBar,
     pub new_space: gtk::Button,
+    pub new_tab: gtk::Button,
     /// Opens the tab overview; it shows the tabs of the space on screen.
     pub overview_button: adw::TabButton,
     /// Shows and hides the sidebar (`toggle_sidebar`); it is pressed while the sidebar shows.
@@ -26,6 +29,8 @@ pub struct TopRow {
     pub menu_button: gtk::MenuButton,
     /// `title` or `tab_bar`.
     stack: gtk::Stack,
+    /// Hotkey window: keeps the leading buttons hidden regardless of `window.tab_bar_buttons`.
+    only_tabs: Cell<bool>,
 }
 
 impl TopRow {
@@ -120,16 +125,28 @@ impl TopRow {
             root,
             tab_bar,
             new_space,
+            new_tab,
             overview_button: overview.clone(),
             sidebar_button,
             title,
             menu_button,
             stack,
+            only_tabs: Cell::new(false),
         }
+    }
+
+    /// Shows or hides the leading buttons (Show Spaces, New Space, New Tab) per
+    /// `window.tab_bar_buttons`. The hotkey window (`show_only_tabs`) keeps them hidden.
+    pub fn set_buttons_visible(&self, visible: bool) {
+        let shown = visible && !self.only_tabs.get();
+        self.sidebar_button.set_visible(shown);
+        self.new_space.set_visible(shown);
+        self.new_tab.set_visible(shown);
     }
 
     /// For the hotkey window: the row has only the tabs, and shows only while they show.
     pub fn show_only_tabs(&self) {
+        self.only_tabs.set(true);
         let mut child = self.root.first_child();
         while let Some(widget) = child {
             widget.set_visible(widget == self.stack);

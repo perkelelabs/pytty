@@ -963,7 +963,7 @@ enum DebugAutomation {
             out += "font \(fontName) \(fontSize)\n"
             out += "sort \(sort?.label ?? "-") axLabel \(sort?.accessibilityLabel() ?? "-") axValue \((sort?.accessibilityValue() as? String) ?? "-") toolTip \(sort?.toolTip ?? "-")\n"
             out += "divider y \(Int((sidebar?.dividerY ?? 0).rounded())) share \(share) spaces \(sp.0)/\(sp.1) agents \(ag.0)/\(ag.1)\n"
-            if let btn {
+            if let btn, btn.window != nil {
                 out += "showSpaces shown pressed \(btn.state == .on) axLabel \(btn.accessibilityLabel() ?? "-") toolTip \(btn.toolTip ?? "-")\n"
             } else {
                 out += "showSpaces none\n"

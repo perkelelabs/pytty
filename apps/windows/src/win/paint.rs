@@ -336,14 +336,16 @@ pub fn chrome(
         }
     }
 
-    let new_bg = match (v.pressed, v.hover) {
-        (ChromeHit::NewTab, _) => pal.button_pressed,
-        (_, ChromeHit::NewTab) => pal.button_hover,
-        _ => Color::TRANSPARENT,
-    };
-    let new_tab = v.layout.new_tab.inset(s.px(4.0), s.px(2.0));
-    p.fill_rounded(new_tab, s.px(SMALL_BUTTON_RADIUS), new_bg);
-    p.text(glyph::ADD, &fonts.small_icons, new_tab, text);
+    if v.layout.new_tab.w > 0.0 {
+        let new_bg = match (v.pressed, v.hover) {
+            (ChromeHit::NewTab, _) => pal.button_pressed,
+            (_, ChromeHit::NewTab) => pal.button_hover,
+            _ => Color::TRANSPARENT,
+        };
+        let new_tab = v.layout.new_tab.inset(s.px(4.0), s.px(2.0));
+        p.fill_rounded(new_tab, s.px(SMALL_BUTTON_RADIUS), new_bg);
+        p.text(glyph::ADD, &fonts.small_icons, new_tab, text);
+    }
 
     for (button, rect) in &v.layout.buttons {
         let hit = ChromeHit::Button(*button);
