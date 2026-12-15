@@ -1,0 +1,15 @@
+# Session restore with a pinned pane: focus in the pinned pane at quit comes back in the
+# pinned pane on relaunch (pinned-restore.steps2). Checks print
+# "pinned-restore<-relaunch>-check <name>: ok|FAIL".
+exec mkdir -p ~/pinned-dir ~/tab-dir
+type cd ~/pinned-dir; echo pinned-pane\n
+expect pinned-pane
+do split:right
+do focus_pane:left
+do pin_pane
+do new_tab
+type cd ~/tab-dir; echo second-tab\n
+expect second-tab
+do focus_pane:left
+focus before-quit pinned
+panes

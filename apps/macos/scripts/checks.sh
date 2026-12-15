@@ -425,6 +425,71 @@ STEPS
   echo "checks: pinned focus ok"
 }
 
+# Session restore with a pinned pane: focus in the pinned pane comes back there, and focus
+# in a tab comes back in the tab (core and first responder).
+check main pinned-restore
+check_pinned_restore() {
+  local state=$tmp/state-pinned-restore
+  rm -rf "$state"
+  : > "$KUKKA_CONFIG"
+  KUKKA_STATE_DIR="$state" "$here/smoke.sh" - <<STEPS
+until:prompt
+core:split:right
+until:panes:2
+core:pin_pane
+wait:0.5
+core:new_tab
+until:panes:3
+core:focus_pane:right
+wait:0.5
+layout:$tmp/pin-restore-before.txt
+quit
+STEPS
+  KUKKA_STATE_DIR="$state" "$here/smoke.sh" - <<STEPS
+until:prompt
+until:panes:3
+layout:$tmp/pin-restore-pinned.txt
+type:echo \$KUKKA_PANE > $tmp/pin-restore-typed1.txt
+enter
+wait:0.5
+core:focus_pane:left
+wait:0.5
+layout:$tmp/pin-restore-tab-before.txt
+quit
+STEPS
+  KUKKA_STATE_DIR="$state" "$here/smoke.sh" - <<STEPS
+until:prompt
+until:panes:3
+layout:$tmp/pin-restore-tab.txt
+type:echo \$KUKKA_PANE > $tmp/pin-restore-typed2.txt
+enter
+wait:0.5
+quit
+STEPS
+  pinned_line() { grep '^  pinned ' "$1" | head -1; }
+  local line1 pinned1 line2 pinned2 tab_pane
+  line1=$(pinned_line "$tmp/pin-restore-pinned.txt")
+  pinned1=$(awk '{ print $2 }' <<< "$line1")
+  [[ -n $pinned1 ]] || fail "pinned-restore: pinned pane did not come back: $(cat "$tmp/pin-restore-pinned.txt")"
+  grep -q "focus $pinned1 responder $pinned1" <<< "$line1" \
+    || fail "pinned-restore: focus did not come back in $pinned1: $line1"
+  [[ $(cat "$tmp/pin-restore-typed1.txt" 2>/dev/null) == "${pinned1#pane}" ]] \
+    || fail "pinned-restore: typing went to $(cat "$tmp/pin-restore-typed1.txt" 2>/dev/null), not $pinned1"
+
+  line2=$(pinned_line "$tmp/pin-restore-tab.txt")
+  pinned2=$(awk '{ print $2 }' <<< "$line2")
+  [[ -n $pinned2 ]] || fail "pinned-restore: pinned pane missing after second relaunch: $(cat "$tmp/pin-restore-tab.txt")"
+  ! grep -q "focus $pinned2 " <<< "$line2" \
+    && ! grep -q "responder $pinned2 " <<< "$line2" \
+    || fail "pinned-restore: focus stayed in $pinned2 when saved in a tab: $line2"
+  tab_pane=$(grep -o 'focus pane[0-9]*' <<< "$line2" | awk '{ print $2 }')
+  [[ -n $tab_pane ]] && grep -q "focus $tab_pane responder $tab_pane" <<< "$line2" \
+    || fail "pinned-restore: focus and responder disagree in tab: $line2"
+  [[ $(cat "$tmp/pin-restore-typed2.txt" 2>/dev/null) == "${tab_pane#pane}" ]] \
+    || fail "pinned-restore: typing in tab went to $(cat "$tmp/pin-restore-typed2.txt" 2>/dev/null), not $tab_pane"
+  echo "checks: pinned restore focus ok"
+}
+
 # Multi input (broadcast_toggle, shift+cmd+I). Tab 1 has pane1 and pane2, pane3 is pinned,
 # pane4 is tab 2. A short press: typing in pane1 reaches the tab's own panes only. Holding
 # the shortcut opens the core's chooser over the state that was (the press does not leave it

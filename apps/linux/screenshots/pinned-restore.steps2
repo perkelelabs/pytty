@@ -1,0 +1,12 @@
+# Second launch: the pinned pane comes back with the keyboard focus.
+expect-windows 1
+focus restored-pinned pinned
+type pwd\n
+check-text restored-pinned-dir pinned-dir
+panes
+shot restored-pinned
+# Moving focus to the tab works as before.
+do focus_pane:right
+focus focused-tab tab
+type pwd\n
+check-text restored-tab-dir tab-dir

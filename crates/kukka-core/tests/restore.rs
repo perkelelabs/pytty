@@ -1727,3 +1727,117 @@ fn a_session_file_without_the_new_keys_restores() {
         (None, false, false)
     );
 }
+
+#[test]
+fn a_pinned_pane_keeps_or_leaves_the_focus_across_restore() {
+    let mut h = Harness::new("pinned-focus", "read x", |_| {});
+    let (window, panes) = h.window(1);
+    let pinned = panes[0];
+    assert!(
+        h.ws.perform(Action::Split(Direction::Right), pinned)
+            .unwrap()
+    );
+    assert!(h.ws.set_pane_pinned(pinned, Some(true)).unwrap());
+    assert!(h.ws.perform(Action::NewTab, pinned).unwrap());
+    let tab_pane = h.ws.focused_pane(window).unwrap();
+    assert_ne!(tab_pane, pinned);
+
+    // Saved with focus in the pinned pane: focus comes back there.
+    assert!(h.ws.focus_pane(pinned));
+    h.ws.save_session(&h.dir, false).unwrap();
+    let focused_toml = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
+    let pinned_section = focused_toml
+        .split("[windows.pinned]\n")
+        .nth(1)
+        .expect("[windows.pinned]")
+        .split("\n[")
+        .next()
+        .unwrap();
+    assert!(pinned_section.contains("focused = true"), "{focused_toml}");
+
+    // An older kukka without `SavedPinned::focused` still parses the file.
+    #[derive(serde::Deserialize)]
+    struct OlderPinned {
+        edge: String,
+        share: f32,
+        #[serde(default)]
+        nodes: Vec<kukka_core::workspace::SavedNode>,
+        #[serde(flatten)]
+        _pane: kukka_core::workspace::SavedPane,
+    }
+    #[derive(serde::Deserialize)]
+    struct OlderPinnedWindow {
+        pinned: Option<OlderPinned>,
+    }
+    #[derive(serde::Deserialize)]
+    struct OlderPinnedSession {
+        windows: Vec<OlderPinnedWindow>,
+    }
+    let parsed: OlderPinnedSession = toml::from_str(&focused_toml).unwrap();
+    let older_pin = parsed.windows[0].pinned.as_ref().unwrap();
+    assert_eq!(older_pin.edge, "left");
+    assert!(older_pin.share > 0.0 && older_pin.nodes.is_empty());
+
+    let (mut next, _) = workspace("read x", |_| {});
+    let restored = next.restore_session(&h.dir).unwrap()[0];
+    let snap = next.snapshot(restored).unwrap();
+    assert_eq!(snap.active_tab, 1);
+    assert_eq!(snap.pinned.len(), 1);
+    assert_eq!(next.focused_pane(restored), Some(snap.pinned[0]));
+    assert_eq!(snap.tabs[snap.active_tab].focused, snap.pinned[0]);
+
+    // An older session file without `focused` in `[windows.pinned]` restores focus to the tab.
+    let older_toml = focused_toml.replacen("focused = true\n", "", 1);
+    std::fs::write(h.dir.join("session.toml"), &older_toml).unwrap();
+    let (mut next, _) = workspace("read x", |_| {});
+    let restored = next.restore_session(&h.dir).unwrap()[0];
+    let snap = next.snapshot(restored).unwrap();
+    assert_eq!(snap.pinned.len(), 1);
+    let focused = next.focused_pane(restored).unwrap();
+    assert!(!snap.pinned.contains(&focused));
+    assert_eq!(snap.tabs[snap.active_tab].focused, focused);
+
+    // Saved with focus in a tab: focus comes back in the tab and omits `focused` under pinned.
+    assert!(h.ws.focus_pane(tab_pane));
+    h.ws.save_session(&h.dir, false).unwrap();
+    let tab_toml = std::fs::read_to_string(h.dir.join("session.toml")).unwrap();
+    let pinned_section = tab_toml
+        .split("[windows.pinned]\n")
+        .nth(1)
+        .expect("[windows.pinned]")
+        .split("\n[")
+        .next()
+        .unwrap();
+    assert!(!pinned_section.contains("focused"), "{tab_toml}");
+    let (mut next, _) = workspace("read x", |_| {});
+    let restored = next.restore_session(&h.dir).unwrap()[0];
+    let snap = next.snapshot(restored).unwrap();
+    assert_eq!(snap.pinned.len(), 1);
+    let focused = next.focused_pane(restored).unwrap();
+    assert!(!snap.pinned.contains(&focused));
+    assert_eq!(snap.tabs[snap.active_tab].focused, focused);
+
+    // A split pinned group restores focus to its focused member when focused, and to the tab
+    // when unfocused.
+    assert!(h.ws.focus_pane(pinned));
+    assert!(
+        h.ws.perform(Action::Split(Direction::Down), pinned)
+            .unwrap()
+    );
+    let second_pinned = h.ws.focused_pane(window).unwrap();
+    assert_ne!(second_pinned, pinned);
+    h.ws.save_session(&h.dir, false).unwrap();
+    let (mut next, _) = workspace("read x", |_| {});
+    let restored = next.restore_session(&h.dir).unwrap()[0];
+    let snap = next.snapshot(restored).unwrap();
+    assert_eq!(snap.pinned.len(), 2);
+    assert_eq!(next.focused_pane(restored), Some(snap.pinned[1]));
+
+    assert!(h.ws.focus_pane(tab_pane));
+    h.ws.save_session(&h.dir, false).unwrap();
+    let (mut next, _) = workspace("read x", |_| {});
+    let restored = next.restore_session(&h.dir).unwrap()[0];
+    let snap = next.snapshot(restored).unwrap();
+    assert_eq!(snap.pinned.len(), 2);
+    assert!(!snap.pinned.contains(&next.focused_pane(restored).unwrap()));
+}

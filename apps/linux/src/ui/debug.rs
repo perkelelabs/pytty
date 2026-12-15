@@ -80,7 +80,7 @@
 //! | `main-menu-items <what> = <items>` | The same check for the main menu itself |
 //! | `main-menu <what> open\|closed` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the main menu is open (F10 opens it) or closed |
 //! | `menu-bar <what> <state>[\|<state>...]` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the menu bar of this window is in one `state`: `hidden`, `overlay` (over the top row) or `row` (a row of its own), then the title of its open menu (`overlay File`), or the highlighted title of a menu that the compositor refused (`overlay (Edit)`) |
-//! | `focus <what> pane\|find\|menu-bar\|other\|none` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the keyboard focus of this window is in a terminal, the find panel, the menu bar, elsewhere, or nowhere |
+//! | `focus <what> pane\|pinned\|tab\|find\|menu-bar\|other\|none` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the keyboard focus of this window is in a terminal (or specifically a pinned or tab terminal, matching the core's focused pane), the find panel, the menu bar, elsewhere, or nowhere |
 //! | `menu-bar-items <what> <menu>[ > <submenu>...] = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok when that menu of the menu bar has the item labels `items`, as `menu-items` writes them |
 //! | `action-state <what> <action> = <state>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the window action `action` (`menu-bar`, `dark-scheme`) has the state `state`, in GVariant text (`true`, `'Kukka Dark'`) |
 //! | `menu-activate [<submenu> > ]<item>` | Activate the item labelled `item` of the main menu, or of its submenu titled `submenu` |
@@ -1445,7 +1445,25 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));
                 let actual = || match gtk::prelude::GtkWindowExt::focus(win) {
                     None => "none",
-                    Some(f) if f.is::<TerminalWidget>() => "pane",
+                    Some(f) if f.is::<TerminalWidget>() => {
+                        if matches!(expected, "pinned" | "tab") {
+                            let pane = f
+                                .downcast_ref::<TerminalWidget>()
+                                .and_then(TerminalWidget::pane);
+                            let pinned = win.pinned_panes();
+                            if pane.is_some() && pane == win.focused_pane() {
+                                if pane.is_some_and(|p| pinned.contains(&p)) {
+                                    "pinned"
+                                } else {
+                                    "tab"
+                                }
+                            } else {
+                                "pane-mismatch"
+                            }
+                        } else {
+                            "pane"
+                        }
+                    }
                     Some(f) if win.find_panel().is_some_and(|(_, p)| f.is_ancestor(&p)) => "find",
                     Some(f) if win.debug_menu_bar().is_some_and(|b| b.contains(&f)) => "menu-bar",
                     Some(_) => "other",

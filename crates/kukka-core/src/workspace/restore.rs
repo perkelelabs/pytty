@@ -102,6 +102,7 @@ struct CheckpointTab {
 struct CheckpointPinned {
     edge: String,
     share: f32,
+    focused: bool,
     selected: PaneId,
     root: Node,
 }
@@ -597,6 +598,7 @@ fn resolve_checkpoint_job(
                 pinned = Some(SavedPinned {
                     edge: pin.edge,
                     share: pin.share,
+                    focused: pin.focused,
                     nodes,
                     pane,
                 });
@@ -777,6 +779,9 @@ pub struct SavedPinned {
     pub edge: String,
     /// Its share of the window towards that edge.
     pub share: f32,
+    /// The pinned group had the window's focus instead of the active tab.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub focused: bool,
     /// Split group in pre-order. A single-pane dock has none: it is `pane`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<SavedNode>,
@@ -1099,6 +1104,7 @@ impl Workspace {
                 CheckpointPinned {
                     edge: pin.edge.name().to_owned(),
                     share: pin.share,
+                    focused: pin.focused,
                     selected: pin.selected,
                     root: pin.root.clone(),
                 }
@@ -1534,6 +1540,7 @@ impl Workspace {
                 pinned = Some(SavedPinned {
                     edge: pin.edge.name().to_owned(),
                     share: pin.share,
+                    focused: pin.focused,
                     nodes,
                     pane,
                 });
@@ -1924,6 +1931,7 @@ impl Workspace {
                 let selected = focused.unwrap_or_else(|| root.first_pane());
                 layout.set_pinned(Pinned {
                     root,
+                    focused: saved.focused,
                     ..Pinned::new(selected, edge, saved.share)
                 });
             }
@@ -2826,6 +2834,7 @@ mod tests {
             pinned: Some(SavedPinned {
                 edge: "down".into(),
                 share: 0.25,
+                focused: true,
                 nodes: Vec::new(),
                 pane: SavedPane {
                     cwd: Some("/var".into()),
@@ -3484,5 +3493,37 @@ mod tests {
             assert_eq!(window.spaces[1].name.as_deref(), Some("logs"));
             assert_eq!(window.spaces[1].active_tab, 1);
         }
+    }
+
+    /// A checkpoint and a save at quit write the same focus for the pinned pane.
+    #[cfg(unix)]
+    #[test]
+    fn a_checkpoint_writes_the_focus_of_a_pinned_pane() {
+        let mut config = crate::Config::default();
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+        let (mut ws, _) = Workspace::new(config, Arc::new(|_| {}));
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::Split(Direction::Right), first).unwrap());
+        let tab_pane = ws.focused_pane(window).unwrap();
+        assert!(ws.set_pane_pinned(first, Some(true)).unwrap());
+        let dir = std::env::temp_dir().join(format!(
+            "kukka-pinned-focus-checkpoint-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+
+        for (target, want) in [(first, true), (tab_pane, false)] {
+            assert!(ws.focus_pane(target));
+            let job = ws.build_checkpoint_job().unwrap();
+            let checkpoint = resolve_checkpoint_job(job, &mut HashMap::new(), &|| false).unwrap();
+            ws.save_session(&dir, false).unwrap();
+            let saved = read_session(&dir).unwrap();
+            for session in [&checkpoint, &saved] {
+                let pinned = session.windows[0].pinned.as_ref().unwrap();
+                assert_eq!(pinned.focused, want);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

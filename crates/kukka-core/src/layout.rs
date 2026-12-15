@@ -2593,10 +2593,7 @@ impl WindowLayout {
 
     /// Restore a pinned pane (a saved window).
     pub fn set_pinned(&mut self, pinned: Pinned) {
-        self.pinned = Some(Pinned {
-            focused: false,
-            ..pinned
-        });
+        self.pinned = Some(pinned);
     }
 
     /// The place of tab `id`, in any space.
