@@ -61,7 +61,7 @@ enum MainMenu {
         ]))
 
         main.addItem(submenu("Edit", [
-            item("Undo", Selector(("undo:")), "z"),
+            item("Undo", #selector(TerminalView.undo(_:)), "z"),
             item("Redo", Selector(("redo:")), "z", [.command, .shift]),
             .separator(),
             item("Cut", #selector(NSText.cut(_:)), "x"),
