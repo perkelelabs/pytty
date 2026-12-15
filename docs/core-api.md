@@ -1041,9 +1041,10 @@ path at the cursor, quoted for the shell. It replaces nothing: the word at the c
 
 ```rust
 ws.insert_path_start(pane) -> Result<InsertPath { directory }, Unavailable>
-ws.insert_path_items(pane, &directory, query) -> PathList   // Loading | Ready(items) | Failed(text)
-ws.insert_path_commit(pane, &path) -> Result<QuotedPaste>    // see Quoting of dropped paths
-ws.insert_path_end(pane)                                     // the list closed
+ws.insert_path_items(pane, &directory, query) -> PathList       // Loading | Ready(items) | Failed(text)
+ws.insert_path_complete(&directory, query, selected) -> PathCompletion // None | Query(text) | Folder(path)
+ws.insert_path_commit(pane, &path) -> Result<QuotedPaste>        // see Quoting of dropped paths
+ws.insert_path_end(pane)                                         // the list closed
 // items: Vec<PathItem { name, kind: Folder | File, matched }>
 ```
 
@@ -1079,9 +1080,19 @@ ws.insert_path_end(pane)                                     // the list closed
   another folder is dropped.
 - `insert_path_end(pane)`: call it when the list of the pane closes. It forgets the folder,
   so the next list reads it again.
-- Keys of the list (frontend): typed text is the query, Tab or Right goes into a folder
-  (`directory.join(name)`), Left goes up (`directory.parent()`), Enter inserts
-  (`insert_path_commit(pane, directory.join(name))`), Escape closes.
+- `insert_path_complete(&directory, query, selected)` decides what Tab or Right does in the
+  list (`PathCompletion::None`, `Query(text)` to replace the filter and keep the list open, or
+  `Folder(path)` to enter that folder with an empty filter). It matches from the start of the
+  name like a shell (exact case first, then case-insensitive; dot-names only when `query`
+  starts with a dot): a single prefix match completes a file's name into the filter or enters
+  a folder; multiple prefix matches extend `query` to their longest common prefix when longer,
+  or enter a selected folder whose name already matches `query`. When `query` is empty, the
+  user moved the selection off the first row (`selected > 0`), or no name starts with `query`
+  (a fuzzy filter), it acts on the selected row. It never commits a path: only Enter inserts.
+- Keys of the list (frontend): typed text is the query, Tab or Right calls
+  `insert_path_complete(&directory, query, selected)` (completing a file name into the filter
+  with the caret at the end, or entering a folder), Left goes up (`directory.parent()`), Enter
+  inserts (`insert_path_commit(pane, directory.join(name))`), Escape closes.
 - `insert_path_commit` types the path relative to the folder of the shell when it is in that
   folder (`.` for the folder itself, `./` first for a name that starts with `-`, which a
   program reads as an option), else in full, quoted as `dropped_paths` quotes one path
@@ -1102,6 +1113,9 @@ reason (owned; `reason` can be NULL). `kukka_app_insert_path_end(app, pane)` whe
 closes. `kukka_app_insert_path_items(app, pane, directory, query, callback,
 userdata, &failure)` gives `KUKKA_PATH_LIST_LOADING`, `_READY` (each `KukkaPathItem { name,
 folder, matched, matched_count }` went to the callback) or `_FAILED` (`failure`, owned; `failure` can be NULL).
+`kukka_app_insert_path_complete(app, directory, query, selected, &text)` gives
+`KUKKA_PATH_COMPLETION_NONE`, `_QUERY` (new filter text in `text`, owned) or `_FOLDER` (folder
+path in `text`, owned; `text` can be NULL).
 `kukka_app_insert_path_commit(app, pane, path)` gives NULL when it typed the path, else the
 quoted text to confirm (owned), as `kukka_app_paste_escaped` does.
 

@@ -29,8 +29,20 @@ pub struct InsertPath {
 pub enum PathItemKind {
     /// Tab or Right goes into it (a link to a folder is a folder).
     Folder,
-    /// Anything else, also a link to nothing.
+    /// Anything else, also a link to nothing; Tab or Right completes its name into the filter.
     File,
+}
+
+/// What Tab or Right does in the Insert Path list ([`Workspace::insert_path_complete`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PathCompletion {
+    /// Nothing changes (loading, failed, empty, ambiguous at the common prefix, or already at
+    /// the full file name).
+    None,
+    /// Set the filter text to this prefix or file name and keep the list open.
+    Query(String),
+    /// Go into this folder with an empty filter.
+    Folder(PathBuf),
 }
 
 /// One row of the Insert Path list.
@@ -122,6 +134,34 @@ impl Workspace {
                 self.read_folder(directory.to_owned())
             }
         }
+    }
+
+    /// What Tab or Right does in the Insert Path list for `directory`, filter `query`, and the
+    /// 0-based `selected` row index. Matches from the start of the name (shell style, exact
+    /// case first, then case-insensitive; dot-names only when `query` starts with a dot):
+    /// - When `query` is empty or the user moved selection off the first row (`selected > 0`),
+    ///   acts on the selected row (enters a folder; puts a file's name into the filter).
+    /// - Otherwise, among names starting with `query`: a single match enters a folder or
+    ///   completes a file's name; multiple matches extend `query` to their longest common
+    ///   prefix when longer, or enter a selected folder whose name already matches `query`.
+    /// - When no name starts with `query` (e.g. a fuzzy filter), acts on the selected row.
+    ///
+    /// Never commits a path (keeps the list open for files; only Enter inserts). Returns
+    /// [`PathCompletion::None`] while `directory` is loading, failed, or not the current folder.
+    pub fn insert_path_complete(
+        &self,
+        directory: &Path,
+        query: &str,
+        selected: usize,
+    ) -> PathCompletion {
+        let current = self.insert_path.0.lock();
+        let Some(folder) = current.as_ref().filter(|f| f.directory == directory) else {
+            return PathCompletion::None;
+        };
+        let Some(Ok(entries)) = &folder.read else {
+            return PathCompletion::None;
+        };
+        complete(entries, directory, query, selected)
     }
 
     /// Types `path`, which the user picked, at the cursor of `pane`: relative to the folder of
@@ -299,11 +339,146 @@ fn items(entries: &[(String, PathItemKind)], query: &str) -> Vec<PathItem> {
             .collect();
     }
     let names: Vec<&str> = shown.iter().map(|(name, _)| name.as_str()).collect();
-    crate::palette::rank_titles(&names, query, |_| true)
+    let mut ranked = crate::palette::rank_titles(&names, query, |_| true);
+    // A file name can start with fzf syntax (`!`, `^`, `'`) or end with `$`. When the user
+    // types or Tab-completes such a name, keep literal prefix matches in the list (exact match
+    // first) so Enter can still insert the completed file.
+    if query.contains(['!', '^', '$', '\'']) {
+        let query_chars = query.chars().count();
+        let mut extra = Vec::new();
+        for (index, (name, _)) in shown.iter().enumerate() {
+            if starts_with_ignore_case(name, query) && !ranked.iter().any(|(i, _)| *i == index) {
+                let matched = (0..query_chars as u32).collect();
+                extra.push((index, matched));
+            }
+        }
+        if !extra.is_empty() {
+            extra.sort_by_key(|(index, _)| !eq_for_case(&shown[*index].0, query, false));
+            extra.extend(ranked);
+            ranked = extra;
+        }
+    }
+    ranked
         .into_iter()
         .take(MAX_PATH_ITEMS)
         .map(|(index, matched)| item(shown[index], matched))
         .collect()
+}
+
+/// Shell-style Tab/Right completion over `entries` (see [`Workspace::insert_path_complete`]).
+fn complete(
+    entries: &[(String, PathItemKind)],
+    directory: &Path,
+    query: &str,
+    selected: usize,
+) -> PathCompletion {
+    let shown = items(entries, query);
+    let selected_item = shown.get(selected);
+    let act_on = |item: &PathItem| match item.kind {
+        PathItemKind::Folder => PathCompletion::Folder(directory.join(&item.name)),
+        PathItemKind::File if item.name != query => PathCompletion::Query(item.name.clone()),
+        PathItemKind::File => PathCompletion::None,
+    };
+
+    if query.is_empty() || selected > 0 {
+        return selected_item.map_or(PathCompletion::None, act_on);
+    }
+
+    let visible: Vec<&(String, PathItemKind)> = entries
+        .iter()
+        .filter(|(name, _)| query.starts_with('.') || !name.starts_with('.'))
+        .collect();
+
+    let (matches, case_sensitive) = {
+        let exact: Vec<&(String, PathItemKind)> = visible
+            .iter()
+            .copied()
+            .filter(|(name, _)| name.starts_with(query))
+            .collect();
+        if !exact.is_empty() {
+            (exact, true)
+        } else {
+            let folded: Vec<&(String, PathItemKind)> = visible
+                .into_iter()
+                .filter(|(name, _)| starts_with_ignore_case(name, query))
+                .collect();
+            (folded, false)
+        }
+    };
+
+    match matches.as_slice() {
+        [] => selected_item.map_or(PathCompletion::None, act_on),
+        [(name, PathItemKind::Folder)] => PathCompletion::Folder(directory.join(name)),
+        [(name, PathItemKind::File)] => {
+            if name != query {
+                PathCompletion::Query((*name).clone())
+            } else {
+                PathCompletion::None
+            }
+        }
+        many => {
+            let names: Vec<&str> = many.iter().map(|(name, _)| name.as_str()).collect();
+            let lcp = common_prefix(&names, case_sensitive);
+            if lcp.chars().count() > query.chars().count() {
+                PathCompletion::Query(lcp)
+            } else if let Some(item) = selected_item
+                && item.kind == PathItemKind::Folder
+                && eq_for_case(&item.name, query, case_sensitive)
+            {
+                PathCompletion::Folder(directory.join(&item.name))
+            } else {
+                PathCompletion::None
+            }
+        }
+    }
+}
+
+/// True when `name` starts with `prefix` without regard to case (character by character).
+fn starts_with_ignore_case(name: &str, prefix: &str) -> bool {
+    let mut name_chars = name.chars();
+    for p in prefix.chars() {
+        let Some(n) = name_chars.next() else {
+            return false;
+        };
+        if !n.to_lowercase().eq(p.to_lowercase()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// True when `name` equals `query`, matching case when `case_sensitive`.
+fn eq_for_case(name: &str, query: &str, case_sensitive: bool) -> bool {
+    if case_sensitive {
+        name == query
+    } else {
+        name.chars().count() == query.chars().count() && starts_with_ignore_case(name, query)
+    }
+}
+
+/// Longest common prefix of `names` (non-empty), using the casing of `names[0]`.
+fn common_prefix(names: &[&str], case_sensitive: bool) -> String {
+    let first = names[0];
+    let mut end = first.len();
+    for &other in &names[1..] {
+        let mut next_end = 0;
+        for ((idx, a), b) in first[..end].char_indices().zip(other.chars()) {
+            let same = if case_sensitive {
+                a == b
+            } else {
+                a.to_lowercase().eq(b.to_lowercase())
+            };
+            if !same {
+                break;
+            }
+            next_end = idx + a.len_utf8();
+        }
+        end = next_end;
+        if end == 0 {
+            break;
+        }
+    }
+    first[..end].to_owned()
 }
 
 #[cfg(test)]
@@ -385,5 +560,152 @@ mod tests {
         assert!(runs_elsewhere("wsl.exe"));
         assert!(!runs_elsewhere("zsh"));
         assert!(!runs_elsewhere("sshd"));
+    }
+
+    #[test]
+    fn tab_completes_files_and_folders_from_the_start_like_a_shell() {
+        use PathItemKind::{File, Folder};
+        let dir = Path::new("/work");
+        let all = entries(&[
+            ("docs", Folder),
+            ("docs-old", Folder),
+            ("my dir", Folder),
+            ("scripts", Folder),
+            ("src", Folder),
+            ("my_report.txt", File),
+            ("notes.txt", File),
+            ("report-2025.txt", File),
+            ("report-2026.txt", File),
+        ]);
+
+        // Multiple prefix matches extend to their longest common prefix (ignoring non-prefix
+        // fuzzy matches such as `my_report.txt`).
+        assert_eq!(
+            complete(&all, dir, "rep", 0),
+            PathCompletion::Query("report-202".into())
+        );
+        // At the common prefix, another Tab does not arbitrarily pick one file.
+        assert_eq!(complete(&all, dir, "report-202", 0), PathCompletion::None);
+        // One more character narrows to one file: Tab completes its full name and keeps open.
+        assert_eq!(
+            complete(&all, dir, "report-2026", 0),
+            PathCompletion::Query("report-2026.txt".into())
+        );
+        // Already at the full file name: Tab does nothing (only Enter commits).
+        assert_eq!(
+            complete(&all, dir, "report-2026.txt", 0),
+            PathCompletion::None
+        );
+
+        // Moving selection off row 0 acts on the chosen row directly.
+        assert_eq!(
+            complete(&all, dir, "report-202", 1),
+            PathCompletion::Query("report-2026.txt".into())
+        );
+
+        // `"my"` is ambiguous between `my dir` and `my_report.txt`; `"my "` uniquely enters the
+        // folder.
+        assert_eq!(complete(&all, dir, "my", 0), PathCompletion::None);
+        assert_eq!(
+            complete(&all, dir, "my ", 0),
+            PathCompletion::Folder(dir.join("my dir"))
+        );
+        // Multiple folders with a shared prefix complete the prefix first, then exact match
+        // enters the folder.
+        assert_eq!(
+            complete(&all, dir, "d", 0),
+            PathCompletion::Query("docs".into())
+        );
+        assert_eq!(
+            complete(&all, dir, "docs", 0),
+            PathCompletion::Folder(dir.join("docs"))
+        );
+        // Ambiguous folder prefix (`scripts`, `src`) stays at `"s"` until narrowed or moved.
+        assert_eq!(complete(&all, dir, "s", 0), PathCompletion::None);
+        assert_eq!(
+            complete(&all, dir, "s", 1),
+            PathCompletion::Folder(dir.join("src"))
+        );
+
+        // Empty query acts on the selected row: folder enters, file fills the filter.
+        assert_eq!(
+            complete(&all, dir, "", 0),
+            PathCompletion::Folder(dir.join("docs"))
+        );
+        assert_eq!(
+            complete(&all, dir, "", 6),
+            PathCompletion::Query("notes.txt".into())
+        );
+
+        // Fuzzy query (no prefix matches) acts on the selected row.
+        assert_eq!(
+            complete(&all, dir, "dir", 0),
+            PathCompletion::Folder(dir.join("my dir"))
+        );
+        assert_eq!(
+            complete(&all, dir, "tes", 0),
+            PathCompletion::Query("notes.txt".into())
+        );
+    }
+
+    #[test]
+    fn tab_completion_handles_case_unicode_hidden_and_fzf_characters() {
+        use PathItemKind::{File, Folder};
+        let dir = Path::new("/work");
+        let all = entries(&[
+            (".git", Folder),
+            ("!note.txt", File),
+            (".env", File),
+            (".env.local", File),
+            ("Makefile", File),
+            ("main.rs", File),
+            ("price$", File),
+            ("README.md", File),
+            ("ReadMe.txt", File),
+            ("Ääni-1.txt", File),
+            ("Ääni-2.txt", File),
+        ]);
+
+        // Exact case is preferred when it matches.
+        assert_eq!(
+            complete(&all, dir, "ma", 0),
+            PathCompletion::Query("main.rs".into())
+        );
+        assert_eq!(
+            complete(&all, dir, "Ma", 0),
+            PathCompletion::Query("Makefile".into())
+        );
+        // Case-insensitive fallback when no exact-case prefix matches, including Unicode.
+        assert_eq!(
+            complete(&all, dir, "read", 0),
+            PathCompletion::Query("README.".into())
+        );
+        assert_eq!(
+            complete(&all, dir, "ää", 0),
+            PathCompletion::Query("Ääni-".into())
+        );
+        // Hidden names only complete when the query starts with a dot.
+        assert_eq!(
+            complete(&all, dir, ".e", 0),
+            PathCompletion::Query(".env".into())
+        );
+        assert_eq!(
+            complete(&all, dir, ".g", 0),
+            PathCompletion::Folder(dir.join(".git"))
+        );
+        let hidden_only = entries(&[(".env", File), ("main.rs", File)]);
+        assert_eq!(complete(&hidden_only, dir, "e", 0), PathCompletion::None);
+
+        // Completed names with fzf syntax (`!`, `$`) still appear first in `items`.
+        assert_eq!(
+            complete(&all, dir, "!n", 0),
+            PathCompletion::Query("!note.txt".into())
+        );
+        assert_eq!(names(&items(&all, "!note.txt"))[0], "!note.txt");
+        assert_eq!(
+            complete(&all, dir, "pr", 0),
+            PathCompletion::Query("price$".into())
+        );
+        assert_eq!(names(&items(&all, "price$"))[0], "price$");
     }
 }

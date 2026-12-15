@@ -198,8 +198,28 @@ fn insert_path_lists_the_folder_and_types_the_pick() {
         panic!("no items");
     };
     assert_eq!(hidden[0].name, ".hidden");
+    assert_eq!(
+        h.ws.insert_path_complete(&dir, "with", 0),
+        kukka_core::PathCompletion::Query("with space.txt".into())
+    );
+    assert_eq!(
+        h.ws.insert_path_complete(&dir, "with space.txt", 0),
+        kukka_core::PathCompletion::None
+    );
+    assert_eq!(
+        h.ws.insert_path_complete(&dir, "a", 0),
+        kukka_core::PathCompletion::Folder(dir.join("a folder"))
+    );
+    assert_eq!(
+        h.ws.insert_path_complete(&dir, "", 3),
+        kukka_core::PathCompletion::Query("it's.txt".into())
+    );
     // The list closed: the next list reads the folder again.
     h.ws.insert_path_end(pane);
+    assert_eq!(
+        h.ws.insert_path_complete(&dir, "with", 0),
+        kukka_core::PathCompletion::None
+    );
     assert_eq!(h.ws.insert_path_items(pane, &dir, ""), PathList::Loading);
     assert!(matches!(list(&mut h, pane, &dir, ""), PathList::Ready(items) if items.len() == 5));
 

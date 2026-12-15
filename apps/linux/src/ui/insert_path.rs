@@ -1,7 +1,8 @@
 //! Insert Path (`insert_path`, docs/core-api.md "Insert Path"): a small list of the folder
 //! of a pane's shell, at its text cursor. Typed text filters the rows; Up and Down select;
-//! Tab or Right goes into the selected folder, Left goes up; Enter types the selected path,
-//! quoted for the shell (`insert_path_commit`); Escape closes. The list also closes when the
+//! Tab or Right completes a file name into the filter (from its start, like a shell) or goes
+//! into a folder, Left goes up; Enter types the selected path, quoted for the shell
+//! (`insert_path_commit`); Escape closes. The list also closes when the
 //! focus leaves it or the pane goes out of view. While the input method of the filter
 //! composes, it gets every key. When the core has no folder for the pane, the same popup
 //! says why: Escape, Enter and Space close it, and any other key closes it and goes to the
@@ -18,7 +19,7 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
-use kukka_core::{PaneId, PathItem, PathItemKind, PathList};
+use kukka_core::{PaneId, PathCompletion, PathItem, PathItemKind, PathList};
 
 use super::app::{KukkaApplication, with_ws};
 use super::palette::highlight;
@@ -298,15 +299,7 @@ impl Popup {
                 }
             }
             KeyUse::Select(step) => self.list.iter().for_each(|list| list.select_by(step)),
-            KeyUse::Into => {
-                let folder = self.list.as_ref().and_then(|list| {
-                    let item = list.selected().filter(|i| i.kind == PathItemKind::Folder)?;
-                    Some(list.directory.borrow().join(&item.name))
-                });
-                if let Some(folder) = folder {
-                    self.go(folder);
-                }
-            }
+            KeyUse::Complete => self.complete(),
             KeyUse::Up => {
                 let parent = self
                     .list
@@ -319,6 +312,24 @@ impl Popup {
             KeyUse::Commit => self.commit(),
         }
         glib::Propagation::Stop
+    }
+
+    /// Tab or Right: completes a file name into the filter (keeping the list open) or goes
+    /// into a folder (`Workspace::insert_path_complete`).
+    fn complete(self: &Rc<Self>) {
+        let Some(list) = &self.list else { return };
+        let directory = list.directory.borrow().clone();
+        let query = list.entry.text();
+        let selected = usize::try_from(list.selection.selected()).unwrap_or(usize::MAX);
+        match with_ws(|ws| ws.insert_path_complete(&directory, &query, selected)) {
+            PathCompletion::None => {}
+            PathCompletion::Query(text) => {
+                // `changed` refreshes the list; move the cursor to the end so typing continues.
+                list.entry.set_text(&text);
+                list.entry.set_position(-1);
+            }
+            PathCompletion::Folder(folder) => self.go(folder),
+        }
     }
 
     /// Shows `folder` with an empty filter.
@@ -384,8 +395,8 @@ enum KeyUse {
     CloseAndPass,
     /// Move the selection by this many rows.
     Select(i64),
-    /// Into the selected folder.
-    Into,
+    /// Complete a file name into the filter or go into a folder.
+    Complete,
     /// To the folder above.
     Up,
     /// Type the path of the selected row.
@@ -430,7 +441,7 @@ fn key_use(
         Key::Down | Key::KP_Down => KeyUse::Select(1),
         Key::Left | Key::KP_Left | Key::Right | Key::KP_Right if held => KeyUse::Pass,
         Key::Tab if held => KeyUse::Keep,
-        Key::Tab | Key::Right | Key::KP_Right => KeyUse::Into,
+        Key::Tab | Key::Right | Key::KP_Right => KeyUse::Complete,
         Key::Left | Key::KP_Left => KeyUse::Up,
         Key::Return | Key::KP_Enter | Key::ISO_Enter => KeyUse::Commit,
         // Shift+Tab: the focus stays in the list.
@@ -606,8 +617,9 @@ mod tests {
         let list = |key| key_use(key, none, true, false, false);
         assert_eq!(list(gdk::Key::Return), KeyUse::Commit);
         assert_eq!(list(gdk::Key::Escape), KeyUse::Close);
-        assert_eq!(list(gdk::Key::Tab), KeyUse::Into);
-        assert_eq!(list(gdk::Key::Right), KeyUse::Into);
+        assert_eq!(list(gdk::Key::Tab), KeyUse::Complete);
+        assert_eq!(list(gdk::Key::Right), KeyUse::Complete);
+        assert_eq!(list(gdk::Key::KP_Right), KeyUse::Complete);
         assert_eq!(list(gdk::Key::Left), KeyUse::Up);
         assert_eq!(list(gdk::Key::Down), KeyUse::Select(1));
         assert_eq!(list(gdk::Key::a), KeyUse::Pass);

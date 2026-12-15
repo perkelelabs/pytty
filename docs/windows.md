@@ -513,8 +513,10 @@ Path: "Filter files and folders in <folder name>") and the list by what it lists
   The rows are `insert_path_items(pane, folder, query)`, asked again on every keystroke and
   on `InsertPathReady`: one disabled row "Loading…", the text of `Failed`, "No files or
   folders" or "No match", or the items (the matched characters bold, "Folder" at the right
-  of a folder). Keys in the field: typed text filters; Tab or Right goes into the selected
-  folder and Left goes up to the parent folder (both empty the field and rename it; with
+  of a folder). Keys in the field: typed text filters; Tab or Right calls
+  `insert_path_complete` (completing a file name into the filter with the caret at the end
+  and keeping the list open, or going into a folder) and Left goes up to the parent folder
+  (changing folder empties the field and renames it; with
   Shift, Ctrl or Alt held, Tab, Left and Right stay keys of the field, so Shift+Left
   selects and Ctrl+Left goes back a word); Enter calls `insert_path_commit(pane, folder\name)`, which
   types the path at the cursor and replaces nothing; `NeedsConfirmation(quoted)` asks in the

@@ -780,8 +780,9 @@ config. The Swift side mirrors it and does platform work only:
   the folder, a filter field and the rows of `kukka_app_insert_path_items` (folders first,
   an icon each, the matched characters bold), "Loading…" until
   `INSERT_PATH_READY` for the pane, or the text of a folder that cannot be read. Typed text
-  filters (each keystroke asks the core again), Up and Down select, Tab or Right goes into
-  the selected folder, Left goes up (the core reads the folder again), Return types the
+  filters (each keystroke asks the core again), Up and Down select, Tab or Right completes a
+  file name into the filter (keeping the list open, caret at the end) or goes into a folder via
+  `kukka_app_insert_path_complete`, Left goes up (the core reads the folder again), Return types the
   path with `kukka_app_insert_path_commit` (relative to the shell's folder, quoted for the
   shell; at the cursor, the word there stays), Escape or a click elsewhere closes it; each
   close calls `kukka_app_insert_path_end`. With Shift, Option, Command or Control these keys
@@ -1139,7 +1140,8 @@ two clicks on a result, Escape in the list, a query of only spaces, a page chose
 outside the sidebar, an empty field, and "font size" on the Keyboard Shortcuts page through
 `ui-ax`), and Insert Path and Paste Escaped (`insert-path`: the two Edit menu items after
 Paste with cmd+ctrl+v and cmd+ctrl+i; in a folder of names with a space, `'`, `$` and a
-control character, the list through the shortcut, a query, Tab and Right into a folder,
+control character, the list through the shortcut, a query, Tab and Right completing a file
+name into the filter (keeping the list open) and going into a folder,
 Left up, Return types the quoted path relative to the shell's folder, which `printf` shows
 as one argument; Escape closes; a control character in a name or a newline in the
 clipboard asks first and Cancel types nothing; Paste Escaped of `it's $5 & more`; with

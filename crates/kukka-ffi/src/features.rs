@@ -7,7 +7,7 @@ use kukka_core::shell_quote::QuotedPaste;
 use kukka_core::window_placement::PlaceReport;
 use kukka_core::workspace::{WindowFrame, WindowState};
 use kukka_core::{Action, ClipboardTarget, MouseShape, SearchCase, SearchQuery, TabId, WindowId};
-use kukka_core::{PathItemKind, PathList};
+use kukka_core::{PathCompletion, PathItemKind, PathList};
 
 use crate::app::{KukkaApp, app, pane};
 use crate::search::KukkaSearchCase;
@@ -767,6 +767,17 @@ pub unsafe extern "C" fn kukka_app_paste_escaped(
 
 // ---- insert path --------------------------------------------------------------------
 
+/// What `kukka_app_insert_path_complete` gives for Tab or Right in the Insert Path list.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaPathCompletion {
+    /// Nothing changes (`*text` is NULL).
+    None,
+    /// Set the filter text to `*text` (owned) and keep the list open.
+    Query,
+    /// Go into the folder `*text` (owned) with an empty filter.
+    Folder,
+}
 /// What `kukka_app_insert_path_items` has for a folder.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -841,8 +852,8 @@ pub unsafe extern "C" fn kukka_app_insert_path_end(app: *mut KukkaApp, pane: u64
 /// on a worker thread and gives `KUKKA_PATH_LIST_LOADING`; call again after
 /// `KUKKA_EVENT_KIND_INSERT_PATH_READY`. After that it only filters: call it on every
 /// keystroke. For `KUKKA_PATH_LIST_FAILED`, `*failure` (when `failure` is not NULL) is the
-/// text to show, owned. Tab or Right goes into a folder (the folder of the list joined
-/// with the name), Left goes up (its parent).
+/// text to show, owned. Tab or Right completes a file or enters a folder
+/// (`kukka_app_insert_path_complete`), Left goes up (its parent).
 ///
 /// # Safety
 /// `app` is a live `KukkaApp` (main thread); `directory` and `query` are NULL or
@@ -886,6 +897,46 @@ pub unsafe extern "C" fn kukka_app_insert_path_items(
                 }
             }
             KukkaPathList::Ready
+        }
+    }
+}
+
+/// What Tab or Right does in the Insert Path list (`Workspace::insert_path_complete`):
+/// completes from the start of the name (shell style) into the filter or enters a folder,
+/// never committing a path (only Enter inserts). When the result is not
+/// `KUKKA_PATH_COMPLETION_NONE` and `text` is not NULL, `*text` receives the new filter text
+/// or folder path, owned (free with `kukka_string_free`).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `directory` and `query` are NULL or
+/// NUL-terminated strings; `text` is NULL or a valid pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_insert_path_complete(
+    app: *mut KukkaApp,
+    directory: *const c_char,
+    query: *const c_char,
+    selected: usize,
+    text: *mut *mut c_char,
+) -> KukkaPathCompletion {
+    if !text.is_null() {
+        unsafe { *text = std::ptr::null_mut() };
+    }
+    let app = unsafe { self::app(app) };
+    let directory = std::path::Path::new(unsafe { read_str(directory) }.unwrap_or_default());
+    let query = unsafe { read_str(query) }.unwrap_or_default();
+    match app.ws.insert_path_complete(directory, query, selected) {
+        PathCompletion::None => KukkaPathCompletion::None,
+        PathCompletion::Query(next) => {
+            if !text.is_null() {
+                unsafe { *text = crate::owned_string(&next) };
+            }
+            KukkaPathCompletion::Query
+        }
+        PathCompletion::Folder(folder) => {
+            if !text.is_null() {
+                unsafe { *text = crate::owned_string(&folder.to_string_lossy()) };
+            }
+            KukkaPathCompletion::Folder
         }
     }
 }

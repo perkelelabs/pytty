@@ -1,7 +1,8 @@
 # Insert Path (`insert_path`) in a pane whose shell reports /tmp/ip (OSC 7): names with a
 # space, a ' and a $, a folder with a space and a name with a tab. The list filters, Right
-# and Tab go into a folder, Left goes up (with Shift it edits the filter), Enter types the
-# path and Escape closes. The list opens from the right-click menu and the command palette,
+# and Tab complete a file name (keeping the list open) or go into a folder, Left goes up
+# (with Shift it edits the filter), Enter types the path and Escape closes. The list opens
+# from the right-click menu and the command palette,
 # and a click in a pane closes it and gives that pane the keys. Then the same list in the
 # hotkey window, which must stay (issue 30), and an input method in the filter. Run with
 # COMPOSITOR=x11: xdotool sends real keys. The steps trim the end of a line, so `''` stands
@@ -61,9 +62,23 @@ do insert_path
 dialog-text sub
 exec xdotool key Tab && sleep 0.5
 expect-insert-path tab-inside = inner file
+# Tab on a file completes its name into the filter and keeps the list open; Enter types it.
+exec xdotool key Tab && sleep 0.5
+insert-path tab-file-open open
+expect-insert-path tab-file-query = inner file
 exec xdotool key Return && sleep 0.5
 type \n
 check-text space <sub dir/inner file>
+# Right on a file completes its name the same as Tab; only Enter types it.
+type printf '<%s>\\n' ''
+do insert_path
+dialog-text it
+exec xdotool key Right && sleep 0.5
+insert-path right-file-open open
+expect-insert-path right-file-query = it's
+exec xdotool key Return && sleep 0.5
+type \n
+check-text right-file <it's>
 #
 # A tab in the name asks first, in the dialog of dropped files.
 type printf '<%s>\\n' ''
@@ -78,6 +93,8 @@ type \n
 check-text control here>
 #
 # Escape closes the list and gives the focus back to the pane.
+type clear\n
+expect $
 do insert_path
 insert-path escape-open open
 exec xdotool key Escape && sleep 0.5

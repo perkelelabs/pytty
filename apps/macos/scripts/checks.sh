@@ -1174,7 +1174,7 @@ STEPS
 # Insert Path and Paste Escaped (Edit menu, cmd+ctrl+i and cmd+ctrl+v). The shell's folder
 # (OSC 7 of the shell integration) has a folder and files whose names need quotes (a space,
 # `'`, `$`, a control character). The list opens at the cursor through the shortcut, filters,
-# goes into a folder (Tab and Right) and up (Left), and Return types the path relative to
+# goes into a folder or completes a file into the filter (Tab and Right) and up (Left), and Return types the path relative to
 # the shell's folder, quoted: printf shows it as one argument with `$v` not expanded. Escape
 # closes it. A name with a control character and clipboard text with a newline ask first
 # (the sheet of dropped files) and type nothing on Cancel. With `ssh` in front (a copy of
@@ -1212,6 +1212,13 @@ until:path:my dir
 pathrows:$tmp/ip-top.txt
 pathquery:it
 pathrows:$tmp/ip-it.txt
+pathkey:tab
+pathrows:$tmp/ip-tab-file.txt
+pathkey:tab
+pathrows:$tmp/ip-tab-file-again.txt
+pathquery:it
+pathkey:right
+pathrows:$tmp/ip-right-file.txt
 pathquery:
 pathkey:tab
 until:path:inner
@@ -1341,6 +1348,12 @@ STEPS
   }
   rows top "the folder of the shell is not listed, folders first" '* my dir/' "  ctl"$'\001'"x" "  it's \$5.txt"
   rows it "the query does not filter" "* [i][t]'s \$5.txt"
+  grep -q '^shown true pane ' "$tmp/ip-tab-file.txt" && grep -qxF "query it's \$5.txt" "$tmp/ip-tab-file.txt" \
+    || fail "insert-path: Tab on a file did not complete into the filter and stay open: $(cat "$tmp/ip-tab-file.txt")"
+  grep -q '^shown true pane ' "$tmp/ip-tab-file-again.txt" && grep -qxF "query it's \$5.txt" "$tmp/ip-tab-file-again.txt" \
+    || fail "insert-path: a second Tab on a file did not keep the list open: $(cat "$tmp/ip-tab-file-again.txt")"
+  grep -q '^shown true pane ' "$tmp/ip-right-file.txt" && grep -qxF "query it's \$5.txt" "$tmp/ip-right-file.txt" \
+    || fail "insert-path: Right on a file did not complete into the filter and stay open: $(cat "$tmp/ip-right-file.txt")"
   rows in "Tab did not go into the folder" "* inner 'q' \$v.txt"
   grep -qx "folder $tmp/ip/my dir" "$tmp/ip-in.txt" || fail "insert-path: the folder after Tab: $(cat "$tmp/ip-in.txt")"
   rows up "Left did not go up" '* my dir/' "  ctl"$'\001'"x" "  it's \$5.txt"

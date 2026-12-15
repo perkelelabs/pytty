@@ -29,7 +29,7 @@ use windows::Win32::Graphics::Gdi::{
     TRANSPARENT,
 };
 use windows::Win32::UI::Controls::{
-    DRAWITEMSTRUCT, EM_SETCUEBANNER, MEASUREITEMSTRUCT, ODS_SELECTED, SetWindowTheme,
+    DRAWITEMSTRUCT, EM_SETCUEBANNER, EM_SETSEL, MEASUREITEMSTRUCT, ODS_SELECTED, SetWindowTheme,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, SetFocus, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_MENU, VK_NEXT, VK_PRIOR,
@@ -61,8 +61,8 @@ const ID_LIST: u16 = 2;
 const WM_APP_CHOOSE: u32 = WM_APP + 20;
 const WM_APP_CLOSE: u32 = WM_APP + 21;
 const WM_APP_MOVE: u32 = WM_APP + 22;
-/// Tab, Left or Right in the field (wParam: 1 for up, 0 for into a folder): 1 when the
-/// mode takes it.
+/// Tab, Left or Right in the field (wParam: 1 for up, 0 for complete): 1 when the mode
+/// takes it.
 const WM_APP_NAV: u32 = WM_APP + 23;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -423,6 +423,23 @@ impl Palette {
         let _ = unsafe { SetWindowTextW(self.edit, PCWSTR::null()) };
     }
 
+    /// Replace the field's text and move the caret to its end (notifies `EN_CHANGE`).
+    pub fn set_query(&self, text: &str) {
+        let wide_text = wide(text);
+        // UTF-16 code unit count, excluding the trailing NUL.
+        let end = wide_text.len().saturating_sub(1);
+        // SAFETY: our own control.
+        unsafe {
+            let _ = SetWindowTextW(self.edit, PCWSTR(wide_text.as_ptr()));
+            SendMessageW(
+                self.edit,
+                EM_SETSEL,
+                Some(WPARAM(end)),
+                Some(LPARAM(end as isize)),
+            );
+        }
+    }
+
     /// Replace the entries (global find results arrive over time) and re-filter.
     pub fn set_entries(&self, entries: Vec<Entry>) {
         *self.entries.borrow_mut() = entries;
@@ -763,13 +780,12 @@ impl Palette {
                 if self.mode.get() != Mode::InsertPath {
                     return Some(LRESULT(0));
                 }
-                let nav = if wp.0 == 1 { Nav::Up } else { Nav::Into };
-                let selected = match self.selected_entry().map(|entry| entry.action) {
-                    Some(EntryAction::Path(item)) => Some(item),
-                    _ => None,
-                };
+                let nav = if wp.0 == 1 { Nav::Up } else { Nav::Complete };
+                // SAFETY: our own list box.
+                let sel = unsafe { SendMessageW(self.list, LB_GETCURSEL, None, None) }.0;
+                let selected = usize::try_from(sel).unwrap_or(usize::MAX);
                 if let Some(owner) = owner {
-                    owner.insert_path_nav(nav, selected.as_ref());
+                    owner.insert_path_nav(nav, selected);
                 }
                 Some(LRESULT(1))
             }
@@ -950,8 +966,9 @@ unsafe extern "system" fn edit_subclass(
                 let _ = PostMessageW(Some(popup), WM_APP_MOVE, wp, LPARAM(0));
                 return LRESULT(0);
             }
-            // Insert Path: Tab or Right goes into a folder, Left up; with Shift, Ctrl or Alt
-            // held, and in the other modes, they stay the field's keys.
+            // Insert Path: Tab or Right completes a file name or goes into a folder, Left goes
+            // up; with Shift, Ctrl or Alt held, and in the other modes, they stay the field's
+            // keys.
             WM_KEYDOWN if [VK_TAB.0, VK_LEFT.0, VK_RIGHT.0].contains(&vk) => {
                 let key = match vk {
                     v if v == VK_LEFT.0 => Key::Left,

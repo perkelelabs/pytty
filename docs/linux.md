@@ -1139,8 +1139,10 @@ the bell (the debug step `bells` counts the sounds), the two dialogs and the ind
   `insert_path_items` on the opening, on each edit of the filter and on `InsertPathReady`
   of that pane (ignored for another pane or when it is closed); `Loading` shows
   "Loading…", `Failed` its text, an empty `Ready` "No files" or "No match". Keys (a
-  capture-phase controller on the popup): Up and Down select, Tab or Right go into the
-  selected folder and Left goes up (the filter empties), Enter or a double click calls
+  capture-phase controller on the popup): Up and Down select, Tab or Right calls
+  `insert_path_complete` (completing a file name into the filter with the cursor at the end
+  and keeping the list open, or going into a folder) and Left goes up (the filter empties),
+  Enter or a double click calls
   `insert_path_commit(pane, directory.join(name))`, Escape closes; Shift+Tab does nothing,
   so the focus stays. With Shift, Ctrl, Alt or Super held (the `state` of the key), Left and
   Right go to the field (Shift+Left selects, Ctrl+Left goes back a word) and Tab does

@@ -820,6 +820,44 @@ mod tests {
         );
         assert_eq!(items(c".hid").1, [(".hidden".into(), false, 4)]);
 
+        let complete = |query: &std::ffi::CStr, selected: usize| {
+            let mut text = std::ptr::null_mut();
+            let kind = unsafe {
+                crate::kukka_app_insert_path_complete(
+                    app,
+                    c_folder.as_ptr(),
+                    query.as_ptr(),
+                    selected,
+                    &mut text,
+                )
+            };
+            let owned = (!text.is_null()).then(|| {
+                let value = string(text);
+                unsafe { crate::kukka_string_free(text) };
+                value
+            });
+            (kind, owned)
+        };
+        assert_eq!(
+            complete(c"it", 0),
+            (crate::KukkaPathCompletion::Query, Some("it's $x".into()))
+        );
+        assert_eq!(
+            complete(c"it's $x", 0),
+            (crate::KukkaPathCompletion::None, None)
+        );
+        assert_eq!(
+            complete(c"a", 0),
+            (
+                crate::KukkaPathCompletion::Folder,
+                Some(dir.join("a folder").to_string_lossy().into_owned())
+            )
+        );
+        assert_eq!(
+            complete(c"", 2),
+            (crate::KukkaPathCompletion::Query, Some("it's $x".into()))
+        );
+
         let commit = |name: &str| {
             let path = std::ffi::CString::new(dir.join(name).to_str().unwrap()).unwrap();
             let quoted = unsafe { crate::kukka_app_insert_path_commit(app, pane, path.as_ptr()) };

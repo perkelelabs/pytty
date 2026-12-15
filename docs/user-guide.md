@@ -840,10 +840,12 @@ The shell of the pane always ends at logout, as in every terminal.
 
 **Insert Path** (`⌃⌘I`, elsewhere `Ctrl+Shift+Alt+I`) opens a small list of the files and
 folders of the shell's folder at the cursor. Type to filter the list, and Up and Down select
-a row. Tab or Right goes into the selected folder, and Left goes up to the folder above it:
-in the filter, Left and Right never move the text cursor. With a modifier key held (such
-as Shift), they edit the filter as in any text field. Enter, or a double click on a row,
-types the path of the row at the cursor (a click only selects it), quoted for the shell,
+a row. Tab or Right completes from the start of the name like a shell — extending the filter
+to the longest common prefix of matching names, filling in a file's full name while keeping
+the list open, or going into a folder — and Left goes up to the folder above it: in the
+filter, Left and Right never move the text cursor. With a modifier key held (such as Shift),
+they edit the filter as in any text field. Only Enter, or a double click on a row, types the
+path of the row at the cursor (a click only selects it), quoted for the shell,
 so that a name with a space, a quote or a `$` reaches the program as one argument. The
 path is relative to the shell's folder when it is in that folder, and full otherwise; a
 name that starts with `-` gets `./` first, so that a program does not read it as an

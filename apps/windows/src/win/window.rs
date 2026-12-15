@@ -19,8 +19,8 @@ use kukka_core::hotkey_frame::{Cells, hotkey_lengths};
 use kukka_core::workspace::WindowState;
 use kukka_core::{
     CellPoint, DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton,
-    MouseEvent, MouseOutcome, PaneId, PaneRect, PathItem, PathItemKind, SearchCase, SearchCover,
-    SearchQuery, Session, TabId, WindowId, WindowSnapshot,
+    MouseEvent, MouseOutcome, PaneId, PaneRect, PathCompletion, PathItemKind, SearchCase,
+    SearchCover, SearchQuery, Session, TabId, WindowId, WindowSnapshot,
 };
 use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget, WindowsTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -2239,26 +2239,40 @@ impl Window {
             .collect()
     }
 
-    /// Tab, Right or Left in the Insert Path list: show the folder that it opens, with an
-    /// empty query.
-    pub fn insert_path_nav(&self, nav: Nav, selected: Option<&PathItem>) {
-        let target = {
+    /// Tab, Right or Left in the Insert Path list: completes a file name into the filter
+    /// (keeping the list open) or opens another folder with an empty query.
+    pub fn insert_path_nav(&self, nav: Nav, selected: usize) {
+        let Some(palette) = self.palette.borrow().clone() else {
+            return;
+        };
+        let query = palette.query();
+        let outcome = {
             let mut list = self.insert_path.borrow_mut();
             let Some((_, directory)) = list.as_mut() else {
                 return;
             };
-            let Some(target) = insert_path_model::target(directory, nav, selected) else {
-                return;
-            };
-            *directory = target.clone();
-            target
+            let outcome = insert_path_model::apply(directory, nav, || {
+                self.app
+                    .ws()
+                    .insert_path_complete(directory, &query, selected)
+            });
+            if let PathCompletion::Folder(target) = &outcome {
+                *directory = target.clone();
+            }
+            outcome
         };
-        let Some(palette) = self.palette.borrow().clone() else {
-            return;
-        };
-        palette.set_folder(&target);
-        // Its EN_CHANGE (also for a field that was empty) reads the rows of the new folder.
-        palette.clear_query();
+        match outcome {
+            PathCompletion::None => {}
+            PathCompletion::Query(text) => {
+                // `EN_CHANGE` reads the filtered rows; caret stays at the end.
+                palette.set_query(&text);
+            }
+            PathCompletion::Folder(target) => {
+                palette.set_folder(&target);
+                // Its EN_CHANGE (also for a field that was empty) reads the rows of the new folder.
+                palette.clear_query();
+            }
+        }
     }
 
     /// `PrefixPending`: the selected tab shows the first key of the key sequence that waits

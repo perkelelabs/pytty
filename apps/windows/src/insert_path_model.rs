@@ -1,11 +1,11 @@
 //! The Insert Path list (platform independent, unit-tested): the rows of a core
-//! [`PathList`], the keys of its field, the folder that Tab, Right or Left opens, the name of
-//! the field for screen readers, and where the popup goes at the text cursor. `win::window`
-//! shows it in the palette popup (`palette::Mode::InsertPath`).
+//! [`PathList`], the keys of its field, the completion or folder that Tab, Right or Left
+//! produces, the name of the field for screen readers, and where the popup goes at the text
+//! cursor. `win::window` shows it in the palette popup (`palette::Mode::InsertPath`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use kukka_core::{PathItem, PathItemKind, PathList};
+use kukka_core::{PathCompletion, PathItem, PathList};
 
 /// A row of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,38 +41,43 @@ pub enum Key {
     Right,
 }
 
-/// A key of the list that opens another folder.
+/// A key of the list that completes a name or changes folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Nav {
-    /// Tab or Right: into the selected folder.
-    Into,
+    /// Tab or Right: complete a file name into the filter or go into a folder.
+    Complete,
     /// Left: the folder above.
     Up,
 }
 
-/// What `key` does in the list: Tab or Right goes into a folder, Left up. `None` while
-/// Shift, Ctrl or Alt is `held`: then the key edits the field (Shift+Left selects, Ctrl+Left
-/// goes back a word).
+/// What `key` does in the list: Tab or Right completes a file name or goes into a folder,
+/// Left goes up. `None` while Shift, Ctrl or Alt is `held`: then the key edits the field
+/// (Shift+Left selects, Ctrl+Left goes back a word).
 pub fn nav(key: Key, held: bool) -> Option<Nav> {
     match key {
         _ if held => None,
         Key::Left => Some(Nav::Up),
-        Key::Tab | Key::Right => Some(Nav::Into),
+        Key::Tab | Key::Right => Some(Nav::Complete),
     }
 }
 
-/// The folder that `nav` opens from `directory`, with `selected` the item of the selected
-/// row. `None`: the key does nothing (a file or no item is selected, or `directory` is the
-/// top of a drive and has no parent, or an empty one).
-pub fn target(directory: &Path, nav: Nav, selected: Option<&PathItem>) -> Option<PathBuf> {
+/// What `nav` does from `directory`: `Nav::Up` goes to its parent folder (unless `directory`
+/// is the top of a drive and has no parent, or an empty one); `Nav::Complete` delegates to
+/// `complete` (`Workspace::insert_path_complete`), which completes a file name into the
+/// filter or enters a folder and never commits.
+pub fn apply(
+    directory: &Path,
+    nav: Nav,
+    complete: impl FnOnce() -> PathCompletion,
+) -> PathCompletion {
     match nav {
-        Nav::Into => selected
-            .filter(|item| item.kind == PathItemKind::Folder)
-            .map(|item| directory.join(&item.name)),
+        Nav::Complete => complete(),
         Nav::Up => directory
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
-            .map(Path::to_owned),
+            .map_or(PathCompletion::None, |parent| {
+                PathCompletion::Folder(parent.to_owned())
+            }),
     }
 }
 
@@ -106,6 +111,10 @@ pub fn place(cursor: [i32; 4], (width, height): (i32, i32), work: [i32; 4]) -> (
 mod tests {
     use super::*;
 
+    use std::path::PathBuf;
+
+    use kukka_core::PathItemKind;
+
     fn item(name: &str, kind: PathItemKind) -> PathItem {
         PathItem {
             name: name.into(),
@@ -136,23 +145,32 @@ mod tests {
     }
 
     #[test]
-    fn tab_and_right_go_into_a_folder_only() {
+    fn tab_and_right_complete_a_file_or_enter_a_folder() {
         let dir = Path::new("/home/me");
-        let folder = item("src", PathItemKind::Folder);
-        let file = item("notes.txt", PathItemKind::File);
         assert_eq!(
-            target(dir, Nav::Into, Some(&folder)),
-            Some(PathBuf::from("/home/me/src"))
+            apply(dir, Nav::Complete, || {
+                PathCompletion::Folder(dir.join("src"))
+            }),
+            PathCompletion::Folder(PathBuf::from("/home/me/src"))
         );
-        assert_eq!(target(dir, Nav::Into, Some(&file)), None);
-        assert_eq!(target(dir, Nav::Into, None), None);
+        // On a file row, Tab and Right complete into the filter and keep the list open.
+        assert_eq!(
+            apply(dir, Nav::Complete, || {
+                PathCompletion::Query("notes.txt".into())
+            }),
+            PathCompletion::Query("notes.txt".into())
+        );
+        assert_eq!(
+            apply(dir, Nav::Complete, || PathCompletion::None),
+            PathCompletion::None
+        );
     }
 
     #[test]
     fn modifiers_leave_the_keys_to_the_field() {
         assert_eq!(nav(Key::Left, false), Some(Nav::Up));
-        assert_eq!(nav(Key::Right, false), Some(Nav::Into));
-        assert_eq!(nav(Key::Tab, false), Some(Nav::Into));
+        assert_eq!(nav(Key::Right, false), Some(Nav::Complete));
+        assert_eq!(nav(Key::Tab, false), Some(Nav::Complete));
         for key in [Key::Tab, Key::Left, Key::Right] {
             assert_eq!(nav(key, true), None);
         }
@@ -160,15 +178,22 @@ mod tests {
 
     #[test]
     fn left_goes_up_to_the_top_of_the_drive() {
-        let folder = item("src", PathItemKind::Folder);
         assert_eq!(
-            target(Path::new("/home/me"), Nav::Up, Some(&folder)),
-            Some(PathBuf::from("/home"))
+            apply(Path::new("/home/me"), Nav::Up, || {
+                unreachable!("Up does not call complete")
+            }),
+            PathCompletion::Folder(PathBuf::from("/home"))
         );
-        assert_eq!(target(Path::new("/"), Nav::Up, None), None);
+        assert_eq!(
+            apply(Path::new("/"), Nav::Up, || PathCompletion::None),
+            PathCompletion::None
+        );
         // A drive root: no parent on Windows; on other hosts `C:\` is one relative name
         // whose parent is empty.
-        assert_eq!(target(Path::new(r"C:\"), Nav::Up, None), None);
+        assert_eq!(
+            apply(Path::new(r"C:\"), Nav::Up, || PathCompletion::None),
+            PathCompletion::None
+        );
     }
 
     #[test]

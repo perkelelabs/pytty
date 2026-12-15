@@ -399,6 +399,24 @@ typedef enum {
   KUKKA_PATH_LIST_FAILED,
 } KukkaPathList;
 
+/**
+ * What `kukka_app_insert_path_complete` gives for Tab or Right in the Insert Path list.
+ */
+typedef enum {
+  /**
+   * Nothing changes (`*text` is NULL).
+   */
+  KUKKA_PATH_COMPLETION_NONE,
+  /**
+   * Set the filter text to `*text` (owned) and keep the list open.
+   */
+  KUKKA_PATH_COMPLETION_QUERY,
+  /**
+   * Go into the folder `*text` (owned) with an empty filter.
+   */
+  KUKKA_PATH_COMPLETION_FOLDER,
+} KukkaPathCompletion;
+
 typedef enum {
   KUKKA_PALETTE_KIND_ACTION,
   /**
@@ -2607,8 +2625,8 @@ void kukka_app_insert_path_end(KukkaApp *app, uint64_t pane);
  * on a worker thread and gives `KUKKA_PATH_LIST_LOADING`; call again after
  * `KUKKA_EVENT_KIND_INSERT_PATH_READY`. After that it only filters: call it on every
  * keystroke. For `KUKKA_PATH_LIST_FAILED`, `*failure` (when `failure` is not NULL) is the
- * text to show, owned. Tab or Right goes into a folder (the folder of the list joined
- * with the name), Left goes up (its parent).
+ * text to show, owned. Tab or Right completes a file or enters a folder
+ * (`kukka_app_insert_path_complete`), Left goes up (its parent).
  *
  * # Safety
  * `app` is a live `KukkaApp` (main thread); `directory` and `query` are NULL or
@@ -2621,6 +2639,23 @@ KukkaPathList kukka_app_insert_path_items(KukkaApp *app,
                                           KukkaPathItemCallback callback,
                                           void *userdata,
                                           char **failure);
+
+/**
+ * What Tab or Right does in the Insert Path list (`Workspace::insert_path_complete`):
+ * completes from the start of the name (shell style) into the filter or enters a folder,
+ * never committing a path (only Enter inserts). When the result is not
+ * `KUKKA_PATH_COMPLETION_NONE` and `text` is not NULL, `*text` receives the new filter text
+ * or folder path, owned (free with `kukka_string_free`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `directory` and `query` are NULL or
+ * NUL-terminated strings; `text` is NULL or a valid pointer.
+ */
+KukkaPathCompletion kukka_app_insert_path_complete(KukkaApp *app,
+                                                   const char *directory,
+                                                   const char *query,
+                                                   size_t selected,
+                                                   char **text);
 
 /**
  * Types `path`, which the user picked in the Insert Path list (Enter), at the cursor of

@@ -6,8 +6,9 @@ import SwiftUI
 
 /// Insert Path (core `insert_path`): a small list of the shell's folder at the text cursor
 /// of a pane. Typed text filters (`kukka_app_insert_path_items` on each keystroke, the
-/// matched characters bold), Up and Down select, Tab or Right goes into a folder, Left goes
-/// up, Return types the path quoted for the shell (`kukka_app_insert_path_commit`; a path
+/// matched characters bold), Up and Down select, Tab or Right completes a file name into the
+/// filter (from its start, like a shell, keeping the list open) or goes into a folder, Left
+/// goes up, Return types the path quoted for the shell (`kukka_app_insert_path_commit`; a path
 /// that the core flags asks first, as dropped files do), Escape or a click elsewhere closes
 /// it. With Shift, Option, Command or Control the keys edit the query (a Tab with them does
 /// nothing: it would take the keyboard from the field). A click on a row selects it, a
@@ -186,7 +187,7 @@ final class InsertPathController: NSObject, NSWindowDelegate {
         case kVK_Escape: close()
         case kVK_Return, kVK_ANSI_KeypadEnter: commit()
         case kVK_Tab, kVK_RightArrow:
-            if let row = selected, row.folder { go(to: (model.directory as NSString).appendingPathComponent(row.name)) }
+            complete()
         case kVK_LeftArrow: go(to: (model.directory as NSString).deletingLastPathComponent)
         case kVK_UpArrow, kVK_DownArrow:
             guard case let .ready(rows) = model.list, !rows.isEmpty else { break }
@@ -200,6 +201,25 @@ final class InsertPathController: NSObject, NSWindowDelegate {
     private var selected: PathRow? {
         guard case let .ready(rows) = model.list else { return nil }
         return rows[safe: model.selection]
+    }
+
+    /// Tab or Right: completes a file name into the filter (keeping the list open) or goes into
+    /// a folder (`kukka_app_insert_path_complete`).
+    private func complete() {
+        switch core.insertPathComplete(directory: model.directory, query: model.query, selected: model.selection) {
+        case .none: break
+        case let .query(text):
+            model.query = text
+            update()
+            // Keep the caret at the end of the completed prefix so typing continues naturally.
+            if let editor = panel.firstResponder as? NSTextView {
+                editor.string = text
+                let end = (text as NSString).length
+                editor.selectedRange = NSRange(location: end, length: 0)
+            }
+        case let .folder(folder):
+            go(to: folder)
+        }
     }
 
     /// Another folder, with an empty query; the core reads it (Loading until READY).

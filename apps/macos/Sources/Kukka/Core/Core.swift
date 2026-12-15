@@ -1076,6 +1076,13 @@ enum PathList: Equatable {
     case ready([PathRow])
 }
 
+/// What Tab or Right does in the Insert Path list (`kukka_app_insert_path_complete`).
+enum PathCompletion: Equatable {
+    case none
+    case query(String)
+    case folder(String)
+}
+
 extension Core {
     /// The folder of the shell in `pane`, where the list starts; or why there is no list
     /// ("Needs a shell on this machine"), to show at the cursor.
@@ -1103,6 +1110,19 @@ extension Core {
         case KUKKA_PATH_LIST_READY: return .ready(rows)
         case KUKKA_PATH_LIST_FAILED: return .failed(text ?? "")
         default: return .loading
+        }
+    }
+
+    /// What Tab or Right does in the Insert Path list: completes from the start of the name
+    /// (shell style) into the filter or enters a folder, never committing a path.
+    func insertPathComplete(directory: String, query: String, selected: Int) -> PathCompletion {
+        var text: UnsafeMutablePointer<CChar>?
+        let kind = kukka_app_insert_path_complete(handle, directory, query, max(0, selected), &text)
+        let owned = Self.owned(text)
+        switch kind {
+        case KUKKA_PATH_COMPLETION_QUERY: return owned.map { .query($0) } ?? .none
+        case KUKKA_PATH_COMPLETION_FOLDER: return owned.map { .folder($0) } ?? .none
+        default: return .none
         }
     }
 
