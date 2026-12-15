@@ -137,10 +137,14 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
         if changed, window.isVisible { growToMinimumWidth() }
     }
 
-    /// Sets the sidebar slot's background colour (`SidebarLook.background` with window opacity).
-    func setSidebarBackground(_ color: NSColor) {
-        root.sidebarBackground = color
+    /// Sets the sidebar slot background and theme-aware divider colours (`SidebarLook`).
+    func applySidebarLook(_ look: SidebarLook) {
+        root.sidebarBackground = look.background
+        root.dividerColor = look.dividerSurface
     }
+
+    /// Current colour of the vertical Spaces/Terminal divider (debug runs).
+    var sidebarDividerColor: NSColor? { root.grip.lineColor }
 
     /// A window narrower than its minimum width (the sidebar opened, a saved frame) grows to
     /// it, to the left where its screen ends, and the core keeps the new frame (a frame
@@ -433,6 +437,12 @@ final class TabRootView: NSView {
     }
     var sidebarBackground: NSColor? {
         didSet { sidebarSlot.layer?.backgroundColor = sidebarBackground?.cgColor }
+    }
+    var dividerColor: NSColor? {
+        didSet {
+            grip.lineColor = dividerColor
+            container.dividerColor = dividerColor
+        }
     }
 
     init() {

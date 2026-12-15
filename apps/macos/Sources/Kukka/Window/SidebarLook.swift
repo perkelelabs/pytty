@@ -7,6 +7,8 @@ import KukkaCore
 /// `kukka_app_sidebar_font_files`). Reloaded at `CONFIG_RELOADED` and appearance changes.
 struct SidebarLook: Equatable {
     let backgroundRGB: UInt32
+    let foregroundRGB: UInt32
+    let isDark: Bool
     let opacity: Double
     let background: NSColor
     let foreground: NSColor
@@ -23,6 +25,11 @@ struct SidebarLook: Equatable {
     let boldFont: NSFont
     /// Slightly smaller font (~0.92x) for priority secondary metadata and compact program labels.
     let secondaryFont: NSFont
+    /// 1 pt section divider blended from `foreground` (Spaces/Agents horizontal divider).
+    let divider: NSColor
+    /// 1 pt structural divider pre-blended onto `background` at `opacity` (Spaces/Terminal
+    /// vertical divider and split pane dividers, covering `window.backgroundColor`).
+    let dividerSurface: NSColor
     /// Subtle 1 pt tier divider colour blended from `foreground` (adapts to dark and light themes).
     let tierDivider: NSColor
     /// Advance width of one cell in `font` (used for the 2-cell symbol and number columns).
@@ -41,6 +48,8 @@ struct SidebarLook: Equatable {
     init(_ info: Core.SidebarLookInfo) {
         Self.registerFontFiles(info.fontFiles)
         backgroundRGB = info.background
+        foregroundRGB = info.foreground
+        isDark = Self.isDarkColor(info.background)
         opacity = info.opacity
         background = Self.color(info.background, alpha: CGFloat(info.opacity))
         foreground = Self.color(info.foreground)
@@ -57,6 +66,9 @@ struct SidebarLook: Equatable {
         font = Self.resolveFont(family: info.fontFamily, size: size, bold: false)
         boldFont = Self.resolveFont(family: info.fontFamily, size: size, bold: true)
         secondaryFont = Self.resolveFont(family: info.fontFamily, size: max(1, size * Self.secondaryFontScale), bold: false)
+        divider = foreground.withAlphaComponent(Self.dividerAlpha)
+        dividerSurface = Self.blend(info.background, toward: info.foreground,
+                                    fraction: Self.dividerAlpha, alpha: CGFloat(info.opacity))
         tierDivider = foreground.withAlphaComponent(Self.tierDividerAlpha)
         let sample = NSAttributedString(string: "0", attributes: [.font: font])
         cellWidth = max(4, sample.size().width)
@@ -82,9 +94,30 @@ struct SidebarLook: Equatable {
     static let suffixAlpha: CGFloat = 0.55
     /// Font scale for priority metadata and right-aligned program labels (matches `0.92em` on Linux).
     static let secondaryFontScale: CGFloat = 0.92
+    /// Foreground alpha (20%) for 1 pt structural dividers (Spaces/Agents, Sidebar/Terminal,
+    /// split panes): visible against both dark and light themes regardless of system appearance.
+    static let dividerAlpha: CGFloat = 0.20
     /// Foreground alpha (14%) for the 1 pt tier divider between attention and non-attention rows
     /// in priority order (matches `color-mix(in srgb, currentColor 14%, transparent)` on Linux).
     static let tierDividerAlpha: CGFloat = 0.14
+
+    private static func isDarkColor(_ rgb: UInt32) -> Bool {
+        let (r, g, b) = (Double((rgb >> 16) & 0xff), Double((rgb >> 8) & 0xff), Double(rgb & 0xff))
+        return 0.299 * r + 0.587 * g + 0.114 * b < 128
+    }
+
+    private static func blend(_ base: UInt32, toward target: UInt32, fraction t: CGFloat, alpha: CGFloat) -> NSColor {
+        let r0 = CGFloat((base >> 16) & 0xff) / 255
+        let g0 = CGFloat((base >> 8) & 0xff) / 255
+        let b0 = CGFloat(base & 0xff) / 255
+        let r1 = CGFloat((target >> 16) & 0xff) / 255
+        let g1 = CGFloat((target >> 8) & 0xff) / 255
+        let b1 = CGFloat(target & 0xff) / 255
+        return NSColor(srgbRed: r0 + (r1 - r0) * t,
+                       green: g0 + (g1 - g0) * t,
+                       blue: b0 + (b1 - b0) * t,
+                       alpha: alpha)
+    }
 
     private static func color(_ rgb: UInt32, alpha: CGFloat = 1) -> NSColor {
         NSColor(srgbRed: CGFloat((rgb >> 16) & 0xff) / 255,

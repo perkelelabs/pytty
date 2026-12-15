@@ -971,8 +971,13 @@ enum DebugAutomation {
             let sbW = Int((sidebar?.bounds.width ?? 0).rounded())
             let sbMin = Int((sidebar?.minimumWidth ?? 0).rounded())
             let tierAlpha = String(format: "%.2f", look.tierDivider.usingColorSpace(.sRGB)?.alphaComponent ?? 0)
+            let hDiv = sidebar?.dividerLineColor ?? look.divider
+            let vDiv = controller?.sidebarDividerColor ?? look.dividerSurface
+            let hAlpha = String(format: "%.2f", hDiv.usingColorSpace(.sRGB)?.alphaComponent ?? 0)
+            let vAlpha = String(format: "%.2f", vDiv.usingColorSpace(.sRGB)?.alphaComponent ?? 0)
             out += "width \(sbW) min \(sbMin) lineH \(Int(look.lineHeight)) secLineH \(Int(look.secondaryLineHeight))\n"
             out += "colors fg \(hex(look.foreground)) dim \(hex(look.dim)) selFg \(hex(look.selectedForeground)) tier \(hex(look.tierDivider))@\(tierAlpha)\n"
+            out += "dividers h \(hex(hDiv))@\(hAlpha) v \(hex(vDiv))@\(vAlpha)\n"
             if let sidebar, sidebar.showsTierDivider, let idx = sidebar.tierDividerIndex {
                 let f = sidebar.tierDividerFrame
                 out += "tierDivider before \(idx + 1) rect \(rect(f))\n"

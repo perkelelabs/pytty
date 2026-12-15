@@ -238,7 +238,7 @@ final class WindowGroup {
                 return controller
             }()
             controller.group = self
-            controller.setSidebarBackground(windows.sidebarLook.background)
+            controller.applySidebarLook(windows.sidebarLook)
             controller.setSidebar(width: sidebarWidth,
                                   minWidth: madeSidebar ? sidebar.minimumWidth : CGFloat(SidebarWidth.minimum),
                                   minHeight: madeSidebar ? sidebar.minimumHeight : 100)
@@ -375,6 +375,7 @@ final class WindowGroup {
         }()
         panelController = controller
         controller.group = self
+        controller.applySidebarLook(windows.sidebarLook)
         controller.show(active, pinned: layout.pinned, views: views, tmux: tmuxLayout(active, views: views, window: panel))
         hostShared(in: controller, by: "core")
         if let view = views[active.focused] { controller.focus(view) }
@@ -393,15 +394,18 @@ final class WindowGroup {
 
     // MARK: Sidebar
 
-    /// Updates the sidebar colours, fonts and slot background after a config reload or
-    /// appearance change.
+    /// Updates the sidebar colours, fonts, slot background and divider colours after a config
+    /// reload or appearance change.
     func applySidebarLook(_ look: SidebarLook) {
-        guard case .tabs = presentation else { return }
+        if case .panel = presentation {
+            panelController?.applySidebarLook(look)
+            return
+        }
         if madeSidebar { sidebar.look = look }
         let minW = madeSidebar ? sidebar.minimumWidth : CGFloat(SidebarWidth.minimum)
         let minH = madeSidebar ? sidebar.minimumHeight : 100
         for tab in layout?.tabs ?? [] {
-            windows.tabs[tab.id]?.setSidebarBackground(look.background)
+            windows.tabs[tab.id]?.applySidebarLook(look)
             windows.tabs[tab.id]?.setSidebar(width: sidebarWidth, minWidth: minW, minHeight: minH)
         }
     }
@@ -440,7 +444,7 @@ final class WindowGroup {
         let minW = sidebar.minimumWidth
         let minH = sidebar.minimumHeight
         for tab in layout?.tabs ?? [] {
-            windows.tabs[tab.id]?.setSidebarBackground(windows.sidebarLook.background)
+            windows.tabs[tab.id]?.applySidebarLook(windows.sidebarLook)
             windows.tabs[tab.id]?.setSidebar(width: sidebarWidth, minWidth: minW, minHeight: minH)
         }
         if let active = activeTab, let controller = windows.tabs[active.id] { controller.hostSidebar(sidebar) }

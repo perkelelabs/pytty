@@ -458,6 +458,7 @@ impl KukkaApplication {
             ".kukka-sidebar list.kukka-agents-priority row { padding: 4px 6px; margin-bottom: 2px; }\n",
             ".kukka-sidebar .kukka-agent-meta { font-size: 0.92em; margin-top: 2px; }\n",
             ".kukka-sidebar .kukka-agent-program { font-size: 0.92em; }\n",
+            ".kukka-sidebar separator { background-color: color-mix(in srgb, currentColor 20%, transparent); }\n",
             ".kukka-sidebar separator.kukka-tier-separator { min-height: 1px; margin: 3px 6px 5px 6px; ",
             "background-color: color-mix(in srgb, currentColor 14%, transparent); }\n",
             ".kukka-sidebar .kukka-bold { font-weight: bold; }\n",

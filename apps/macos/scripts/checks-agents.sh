@@ -289,9 +289,11 @@ wait:0.5
 sidebarinfo:$tmp/sl-light.txt
 quit
 STEPS
-  grep -q '^bg #1c1e24 alpha 1.00$' "$tmp/sl-dark.txt" || fail "sidebar-look: dark bg: $(cat "$tmp/sl-dark.txt")"
+  grep -q '^bg #15191f alpha 1.00$' "$tmp/sl-dark.txt" || fail "sidebar-look: dark bg: $(cat "$tmp/sl-dark.txt")"
+  grep -q '^dividers h #dcdcdc@0.20 v #3d4045@1.00$' "$tmp/sl-dark.txt" || fail "sidebar-look: dark dividers: $(cat "$tmp/sl-dark.txt")"
   grep -qE '^font (SF Mono|Menlo) 14.0$' "$tmp/sl-dark.txt" || fail "sidebar-look: default monospace font: $(cat "$tmp/sl-dark.txt")"
   grep -q '^bg #fdf6e3 alpha 0.85$' "$tmp/sl-light.txt" || fail "sidebar-look: light solarized bg/opacity: $(cat "$tmp/sl-light.txt")"
+  grep -q '^dividers h #657b83@0.20 v #dfddd0@0.85$' "$tmp/sl-light.txt" || fail "sidebar-look: light dividers: $(cat "$tmp/sl-light.txt")"
   grep -q '^font Menlo 14.0$' "$tmp/sl-light.txt" || fail "sidebar-look: reloaded Menlo font: $(cat "$tmp/sl-light.txt")"
   echo "checks: sidebar look (colours, opacity, font reload) ok"
 }

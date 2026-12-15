@@ -65,6 +65,8 @@ final class SidebarView: NSView {
     }
     /// Last laid-out Y position of the horizontal divider (debug runs).
     private(set) var dividerY: CGFloat = 0
+    /// Current background colour of the horizontal Spaces/Agents divider (debug runs).
+    var dividerLineColor: NSColor? { dividerLine.layer?.backgroundColor.flatMap(NSColor.init(cgColor:)) }
 
     /// The selection of navigation mode that was scrolled into view.
     private var scrolledTo: SidebarListRow.Item?
@@ -147,6 +149,7 @@ final class SidebarView: NSView {
     }
 
     private func applyLook(_ look: SidebarLook) {
+        appearance = NSAppearance(named: look.isDark ? .darkAqua : .aqua)
         spacesHeading.font = look.boldFont
         spacesHeading.textColor = look.dim
         agentsHeading.font = look.boldFont
@@ -154,6 +157,7 @@ final class SidebarView: NSView {
         noAgents.font = look.font
         noAgents.textColor = look.dim
         sortButton.applyLook(look)
+        dividerLine.layer?.backgroundColor = look.divider.cgColor
         tierDivider.layer?.backgroundColor = look.tierDivider.cgColor
         rows.forEach { $0.applyLook(look) }
         agentRows.forEach { $0.applyLook(look) }
@@ -282,7 +286,7 @@ final class SidebarView: NSView {
         layoutDocument(spacesDoc, rows: rows, width: w, placeholder: nil, isPriority: false, tierDivider: nil)
 
         dividerLine.frame = NSRect(x: 0, y: divY, width: w, height: sep)
-        dividerLine.layer?.backgroundColor = NSColor.separatorColor.cgColor
+        dividerLine.layer?.backgroundColor = (look?.divider ?? NSColor.separatorColor).cgColor
 
         let below = divY + sep
         let bottomH = max(0, h - below)

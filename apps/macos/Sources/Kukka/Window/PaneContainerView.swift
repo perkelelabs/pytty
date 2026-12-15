@@ -11,6 +11,13 @@ import KukkaModel
 final class PaneContainerView: NSView {
     /// Divider drags report back here; the owner sends the ratio to the core.
     var onRatioChange: ((SplitID, Double) -> Void)?
+    /// Theme-aware colour for split dividers (so dividers over dark panes stay dark under a light system).
+    var dividerColor: NSColor? {
+        didSet {
+            guard oldValue != dividerColor else { return }
+            applyDividerColor()
+        }
+    }
     /// The tab's own panes.
     private let tabArea = NSView()
     private var shown: PaneNode?
@@ -30,10 +37,12 @@ final class PaneContainerView: NSView {
             shown = nil
             let content = tabArea.subviews.first as? TmuxTabView ?? {
                 let view = TmuxTabView()
+                view.dividerColor = dividerColor
                 view.onRatioChange = { [weak self] split, ratio in self?.onRatioChange?(split, ratio) }
                 fill(tabArea, with: view)
                 return view
             }()
+            content.dividerColor = dividerColor
             content.show(own, views: views, grid: grid, metrics: metrics)
             return
         }
@@ -41,10 +50,12 @@ final class PaneContainerView: NSView {
             shown = nil
             let content = tabArea.subviews.first as? ZoomedTabView ?? {
                 let view = ZoomedTabView()
+                view.dividerColor = dividerColor
                 view.onRatioChange = { [weak self] split, ratio in self?.onRatioChange?(split, ratio) }
                 fill(tabArea, with: view)
                 return view
             }()
+            content.dividerColor = dividerColor
             content.show(own, zoomed: zoomed, views: views)
             return
         }
@@ -86,6 +97,7 @@ final class PaneContainerView: NSView {
         let split = PaneSplitView(axis: dock.axis, ratio: dock.ratio,
                                   first: dock.isFirst ? pinnedSlot : tabArea,
                                   second: dock.isFirst ? tabArea : pinnedSlot)
+        split.dividerColor = dividerColor
         split.onRatioChange = { [weak self] ratio in self?.onRatioChange?(dock.split, ratio) }
         fill(self, with: split)
     }
@@ -108,8 +120,20 @@ final class PaneContainerView: NSView {
             let split = PaneSplitView(axis: axis, ratio: ratio,
                                       first: build(first, views: views),
                                       second: build(second, views: views))
+            split.dividerColor = dividerColor
             split.onRatioChange = { [weak self] ratio in self?.onRatioChange?(id, ratio) }
             return split
+        }
+    }
+
+    private func applyDividerColor() {
+        for view in subviews {
+            if let split = view as? PaneSplitView { split.dividerColor = dividerColor }
+        }
+        for view in tabArea.subviews {
+            if let split = view as? PaneSplitView { split.dividerColor = dividerColor }
+            else if let zoomed = view as? ZoomedTabView { zoomed.dividerColor = dividerColor }
+            else if let tmux = view as? TmuxTabView { tmux.dividerColor = dividerColor }
         }
     }
 
@@ -152,6 +176,13 @@ private final class PinnedSlotView: NSView {
 /// (`PaneNode.zoomedLayout`) separated by non-draggable hairlines.
 private final class ZoomedTabView: NSView {
     var onRatioChange: ((SplitID, Double) -> Void)?
+    var dividerColor: NSColor? {
+        didSet {
+            guard oldValue != dividerColor else { return }
+            draggableDividers.forEach { $0.lineColor = dividerColor }
+            needsDisplay = true
+        }
+    }
     private var root: PaneNode?
     private var zoomed: ZoomRoot?
     private var views: [PaneID: NSView] = [:]
@@ -197,6 +228,7 @@ private final class ZoomedTabView: NSView {
         let active = laid.dividers.filter(\.draggable)
         while draggableDividers.count < active.count {
             let divider = DividerView()
+            divider.lineColor = dividerColor
             addSubview(divider)
             draggableDividers.append(divider)
         }
@@ -232,7 +264,7 @@ private final class ZoomedTabView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.separatorColor.setFill()
+        (dividerColor ?? .separatorColor).setFill()
         for line in staticDividers { line.fill() }
     }
 }
@@ -241,6 +273,12 @@ private final class ZoomedTabView: NSView {
 /// tmux's border cells. Divider drags still go to the core as split ratios (tmux resizes).
 final class TmuxTabView: NSView {
     var onRatioChange: ((SplitID, Double) -> Void)?
+    var dividerColor: NSColor? {
+        didSet {
+            guard oldValue != dividerColor else { return }
+            dividers.forEach { $0.lineColor = dividerColor }
+        }
+    }
     private var root: PaneNode?
     private var grid: TmuxGrid?
     private var metrics: CellMetrics?
@@ -271,6 +309,7 @@ final class TmuxTabView: NSView {
         let lines = grid.dividers(of: root, in: bounds, metrics: metrics)
         while dividers.count < lines.count {
             let divider = DividerView()
+            divider.lineColor = dividerColor
             addSubview(divider)
             dividers.append(divider)
         }
@@ -309,6 +348,13 @@ final class PaneSplitView: NSView {
     let second: NSView
     private let divider = DividerView()
     var onRatioChange: ((Double) -> Void)?
+    var dividerColor: NSColor? {
+        didSet {
+            divider.lineColor = dividerColor
+            (first as? PaneSplitView)?.dividerColor = dividerColor
+            (second as? PaneSplitView)?.dividerColor = dividerColor
+        }
+    }
 
     static let thickness: CGFloat = 1
     /// Extra grab area on each side of the hairline.
@@ -380,6 +426,9 @@ final class PaneSplitView: NSView {
 
 final class DividerView: NSView {
     var axis: SplitAxis = .horizontal
+    var lineColor: NSColor? {
+        didSet { if oldValue != lineColor { needsDisplay = true } }
+    }
     var onDrag: ((NSPoint) -> Void)?
     var onDoubleClick: (() -> Void)?
 
@@ -387,7 +436,7 @@ final class DividerView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.separatorColor.setFill()
+        (lineColor ?? .separatorColor).setFill()
         let s = PaneSplitView.grabSlop, t = PaneSplitView.thickness
         let line = axis == .horizontal
             ? NSRect(x: s, y: 0, width: t, height: bounds.height)
