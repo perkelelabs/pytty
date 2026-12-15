@@ -1212,6 +1212,9 @@ impl KukkaApplication {
             .body(&prompt.body)
             .close_response("cancel")
             .default_response("cancel")
+            // Keep Cancel and longer confirm labels ("Close Window", "Quit and End") side
+            // by side so one Tab from the default Cancel button reaches the confirm button.
+            .prefer_wide_layout(true)
             .build();
         dialog.add_responses(&[("cancel", "_Cancel"), ("close", confirm_label)]);
         dialog.set_response_appearance("close", adw::ResponseAppearance::Destructive);

@@ -668,7 +668,9 @@ of the core), also not on "Other" or in search.
   busy targets the core emits `AppUi::ConfirmClose(id)`; the app reads `close_prompt(id)`
   (heading, grouped running program names, consequence, and a hint to use Quit (Keep
   Programs) when closing a window or ending programs while `[restore] processes` is on),
-  asks with an `AdwAlertDialog`, and answers `confirm_close(id, proceed)`. A confirmed quit
+  asks with a wide `AdwAlertDialog` (`prefer_wide_layout = true`, so Cancel and longer
+  confirm labels such as Close Window stay side by side and one Tab press moves focus to the
+  confirm button), and answers `confirm_close(id, proceed)`. A confirmed quit
   arrives as `Quit` and is not asked again.
 - **Session restore**: the first activation gives the core the connected screens
   (`set_screens`): those of the GNOME Shell extension (contract 3, see "GNOME Shell
