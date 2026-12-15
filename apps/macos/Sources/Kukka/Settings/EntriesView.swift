@@ -8,36 +8,53 @@ import SwiftUI
 /// one. A form (`EntryForm`) edits an entry in a sheet. Everything about the entries (their
 /// fields, the texts, the checks, the writes that keep the comments of the file) is the
 /// core's; this view only shows it.
+/// Standalone entry list page (Triggers).
 struct EntriesView: View {
     let model: SettingsModel
     let kind: EntryKind
+
+    var body: some View {
+        Form {
+            EntriesSection(model: model, kind: kind)
+        }
+        .formStyle(.grouped)
+        .frame(minWidth: 520, idealWidth: 560, minHeight: 360)
+    }
+}
+
+/// One entry list section (Triggers, Open Links, or Link Rules): usable standalone or inline
+/// inside a grouped settings page (`Links`).
+struct EntriesSection: View {
+    let model: SettingsModel
+    let kind: EntryKind
+    var showTitle = false
     @State private var editing: EntryEditing?
     @State private var error: String?
 
     var body: some View {
         let entries = model.entries[kind] ?? []
-        Form {
-            Section {
-                Text(kind.description)
-                    .font(.callout).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if entries.isEmpty {
-                    Text(kind.emptyText).font(.callout).fixedSize(horizontal: false, vertical: true)
-                }
-                ForEach(Array(entries.enumerated()), id: \.offset) { index, entry in
-                    row(index, entry, last: entries.count - 1)
-                }
-                HStack {
-                    Button(kind.addLabel) { editing = .new }
-                    Spacer()
-                }
-                if let error {
-                    Text(error).font(.caption).foregroundStyle(.red)
-                }
+        Section {
+            Text(kind.description)
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if entries.isEmpty {
+                Text(kind.emptyText).font(.callout).fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(Array(entries.enumerated()), id: \.offset) { index, entry in
+                row(index, entry, last: entries.count - 1)
+            }
+            HStack {
+                Button(kind.addLabel) { editing = .new }
+                Spacer()
+            }
+            if let error {
+                Text(error).font(.caption).foregroundStyle(.red)
+            }
+        } header: {
+            if showTitle {
+                Text(kind.title)
             }
         }
-        .formStyle(.grouped)
-        .frame(minWidth: 520, idealWidth: 560, minHeight: 360)
         .sheet(item: $editing) { editing in
             EntryForm(model: model, kind: kind, editing: editing)
         }

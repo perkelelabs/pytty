@@ -74,7 +74,7 @@ check round2 fallback-families
 check_fallback_families() {
   : > "$KUKKA_CONFIG"
   drive b5
-  settings_run font
+  settings_run appearance
   [[ $(cat "$tmp/b5-one.txt") == 'fallback = ["Menlo"]' ]] || fail "B5: one family: $(cat "$tmp/b5-one.txt")"
   [[ $(cat "$tmp/b5-two.txt") == 'fallback = ["Menlo", "Monaco"]' ]] || fail "B5: two families: $(cat "$tmp/b5-two.txt")"
   echo "checks: fallback families ok (B5)"
@@ -193,7 +193,7 @@ check round2 color-overrides
 check_color_overrides() {
   printf '[colors]\nbackground = "#101820"\n\n[dark_colors]\nforeground = "#ffeedd"\n\n[profiles.work]\n\n[profiles.work.colors]\ncursor = "#ff0000"\n' > "$KUKKA_CONFIG"
   drive c12
-  settings_run theme
+  settings_run appearance
   grep -q '^tabs:.*\(Colors\|Dark Colors\|Light Colors\)' "$tmp/last-options.txt" && fail "I12: a colour override section is a tab: $(head -2 "$tmp/last-options.txt")"
   grep -qF 'Colors: Background' "$tmp/c-texts.txt" || fail "I12: no list of the colours that the file sets: $(cat "$tmp/c-texts.txt")"
   grep -qF 'Dark Colors: Foreground' "$tmp/c-texts.txt" || fail "I12: the dark colour is not listed: $(cat "$tmp/c-texts.txt")"

@@ -6,10 +6,10 @@ use kukka_core::Config;
 use kukka_core::ShortcutInfo;
 use kukka_core::config::schema::ListLabels;
 use kukka_core::config::{
-    COMMAND_OPTIONS, ConfigOption, ConfigProblem, ConfigValue, EntryField, EntryFieldKind,
-    EntryKind, EntryValues, FieldProblem, LinkKind, OpenPlace, OptionKind, PROFILES_DESCRIPTION,
-    PercentOrCount, ProblemFix, ProfileChoices, ProgramError, SchemeInfo,
-    is_color_override_section, split_profile_key,
+    COMMAND_OPTIONS, Choice, ConfigOption, ConfigProblem, ConfigValue, EntryField, EntryFieldKind,
+    EntryKind, EntryValues, FieldProblem, LinkKind, OpenPlace, OptionKind, PREFIX_OPTION_KEY,
+    PROFILES_DESCRIPTION, PercentOrCount, ProblemFix, ProfileChoices, ProgramError, SETTINGS_PAGES,
+    SchemeInfo, is_color_override_section, settings_page_for_entry, split_profile_key,
 };
 use kukka_core::editors::{self, EditorChoice, ProgramState};
 use kukka_core::link_programs::{self, ProgramChoice};
@@ -85,49 +85,30 @@ pub struct Section {
     pub options: Vec<ConfigOption>,
 }
 
-/// Group options by section, keeping the schema's order. Top-level options are "General".
-/// The Profiles page comes after Terminal.
+/// Group options into the canonical pages of [`SETTINGS_PAGES`], matching Linux and macOS.
 pub fn sections(options: Vec<ConfigOption>) -> Vec<Section> {
-    let mut out: Vec<Section> = Vec::new();
-    for option in options
+    let filtered: Vec<ConfigOption> = options
         .into_iter()
-        .filter(|o| !is_color_override_section(o.section) && !is_list_or_table(o.kind))
-    {
-        match out.iter_mut().find(|s| s.key == option.section) {
-            Some(section) => section.options.push(option),
-            None => out.push(Section {
-                key: option.section,
-                title: if option.section.is_empty() {
-                    "General"
-                } else {
-                    option.section_title
-                },
-                options: vec![option],
-            }),
-        }
-    }
-    let after = out
+        .filter(|o| {
+            !is_color_override_section(o.section)
+                && !is_list_or_table(o.kind)
+                && o.key != PREFIX_OPTION_KEY
+        })
+        .collect();
+    SETTINGS_PAGES
         .iter()
-        .position(|s| s.key == "terminal")
-        .map_or(out.len(), |i| i + 1);
-    let pages = [
-        (PROFILES, "Profiles"),
-        (TRIGGERS, "Triggers"),
-        (LINK_RULES, "Link Rules"),
-        (OPEN_LINKS, "Open Links"),
-        (SHORTCUTS, "Keyboard Shortcuts"),
-    ];
-    for (offset, (key, title)) in pages.into_iter().enumerate() {
-        out.insert(
-            after + offset,
+        .map(|page| {
+            let mut page_options = Vec::new();
+            for &section in page.sections {
+                page_options.extend(filtered.iter().filter(|o| o.section == section).cloned());
+            }
             Section {
-                key,
-                title,
-                options: Vec::new(),
-            },
-        );
-    }
-    out
+                key: page.id,
+                title: page.title,
+                options: page_options,
+            }
+        })
+        .collect()
 }
 
 /// The kinds that a settings window edits on a page of their own, or not at all: the colour
@@ -859,11 +840,52 @@ pub fn parse_env(text: &str) -> Result<ConfigValue, String> {
 
 // ---- Triggers, Link Rules and Open Links -------------------------------------------------
 
-/// The sections of the lists and of the shortcuts; they have no options of the schema.
+/// The sections of the lists, links and shortcuts pages.
 pub const TRIGGERS: &str = "triggers";
 pub const LINK_RULES: &str = "link-rules";
 pub const OPEN_LINKS: &str = "open-links";
-pub const SHORTCUTS: &str = "keyboard-shortcuts";
+pub const LINKS: &str = "links";
+pub const SHORTCUTS: &str = "shortcuts";
+
+/// Selector row on the Links page that switches between Open Links and Link Rules.
+pub const LINK_ENTRY_KIND: &str = "#link-entry-kind";
+
+const LINK_ENTRY_CHOICES: &[Choice] = &[
+    Choice {
+        value: "open",
+        label: "Open Links",
+    },
+    Choice {
+        value: "rules",
+        label: "Link Rules",
+    },
+];
+
+/// Row on the Links page that selects whether the inline editor shows Open Links or Link Rules.
+pub fn link_entry_kind_row(kind: EntryKind) -> ConfigOption {
+    let value = match kind {
+        EntryKind::LinkRule => "rules",
+        _ => "open",
+    };
+    ConfigOption {
+        key: LINK_ENTRY_KIND.to_owned(),
+        section: LINKS,
+        section_title: "Links",
+        title: "Rules list",
+        help: "Choose whether to edit Open Links (which program opens a link) or Link Rules (custom patterns).".to_owned(),
+        kind: OptionKind::Choice(LINK_ENTRY_CHOICES),
+        default: ConfigValue::from("open"),
+        value: ConfigValue::from(value),
+    }
+}
+
+/// Maps the selected value of [`LINK_ENTRY_KIND`] back to its [`EntryKind`].
+pub fn link_entry_kind_from_value(value: &str) -> EntryKind {
+    match value {
+        "rules" => EntryKind::LinkRule,
+        _ => EntryKind::LinkOpen,
+    }
+}
 
 /// The keys of the rows of a list page (not option keys): the entry that the page edits (with
 /// "New ..."), the buttons that move and remove it, the button that adds a draft, and
@@ -1314,12 +1336,15 @@ pub fn is_search_row(key: &str) -> bool {
 }
 
 /// The index in `sections` of the page with the row of the option at `key`: a field of a
-/// profile is on the Profiles page, a list (`links.rules`) has a page of its own.
+/// profile is on the Profiles page, the prefix key on Keyboard Shortcuts, and a list on its page.
 pub fn page_of(sections: &[Section], key: &str) -> Option<usize> {
+    if key == PREFIX_OPTION_KEY {
+        return sections.iter().position(|s| s.key == SHORTCUTS);
+    }
     let list = EntryKind::ALL.into_iter().find(|kind| kind.key() == key);
     let page = match (split_profile_key(key), list) {
         (Some(_), _) => PROFILES,
-        (None, Some(kind)) => entry_section(kind),
+        (None, Some(kind)) => settings_page_for_entry(kind).id,
         (None, None) => {
             return sections
                 .iter()
@@ -1366,7 +1391,7 @@ pub fn search_rows(config: &Config, sections: &[Section], query: &str) -> Vec<Co
     });
     let pages = sections
         .iter()
-        .filter(|s| !matches!(s.key, LINK_RULES | OPEN_LINKS | PROBLEMS))
+        .filter(|s| s.key != PROBLEMS)
         .filter(|s| page_matches(s.title, query))
         .map(|s| row(format!("{PAGE_ROW}{}", s.key), s.title, "Page", SHOW_PAGE));
     options.chain(pages).collect()
@@ -1467,20 +1492,22 @@ mod tests {
     }
 
     #[test]
-    fn sections_keep_order_and_name_general() {
+    fn sections_follow_core_settings_pages() {
         let s = sections(kukka_core::Config::schema());
+        let keys: Vec<&str> = s.iter().map(|s| s.key).collect();
+        let expected: Vec<&str> = SETTINGS_PAGES.iter().map(|p| p.id).collect();
+        assert_eq!(keys, expected);
         assert_eq!(s[0].title, "General");
-        let terminal = s.iter().position(|s| s.key == "terminal").unwrap();
-        assert_eq!(s[terminal + 1].title, "Profiles");
-        assert!(s[terminal + 1].options.is_empty());
         assert!(
             s.iter()
-                .any(|s| s.key == "font" && s.options.iter().any(|o| o.key == "font.size"))
+                .any(|s| s.key == "appearance" && s.options.iter().any(|o| o.key == "font.size"))
         );
-        let keys: Vec<&str> = s.iter().map(|s| s.key).collect();
-        let mut dedup = keys.clone();
-        dedup.dedup();
-        assert_eq!(keys, dedup);
+        assert!(
+            s.iter()
+                .flat_map(|s| &s.options)
+                .all(|o| o.key != PREFIX_OPTION_KEY),
+            "keys.prefix lives on Keyboard Shortcuts, not its own Keys section"
+        );
     }
 
     #[test]
@@ -2020,12 +2047,12 @@ mod tests {
     fn the_lists_and_the_shortcuts_have_pages_and_no_file_button() {
         let s = sections(kukka_core::Config::schema());
         let keys: Vec<&str> = s.iter().map(|s| s.key).collect();
-        let profiles = keys.iter().position(|k| *k == PROFILES).unwrap();
-        assert_eq!(
-            keys[profiles..profiles + 5],
-            [PROFILES, TRIGGERS, LINK_RULES, OPEN_LINKS, SHORTCUTS]
-        );
-        assert_eq!(s[profiles + 3].title, "Open Links");
+        assert!(keys.contains(&PROFILES));
+        assert!(keys.contains(&SHORTCUTS));
+        assert!(keys.contains(&LINKS));
+        assert!(keys.contains(&TRIGGERS));
+        assert!(!keys.contains(&LINK_RULES));
+        assert!(!keys.contains(&OPEN_LINKS));
         assert!(
             s.iter()
                 .flat_map(|s| &s.options)
@@ -2297,10 +2324,14 @@ mod tests {
         let config = Config::from_toml("[profiles.work]\n").unwrap();
         let sections = sections(config.options());
         let page = |key: &str| page_of(&sections, key).map(|i| sections[i].key);
-        assert_eq!(page("font.size"), Some("font"));
-        assert_eq!(page("default_profile"), Some(""));
-        assert_eq!(page("links.rules"), Some(LINK_RULES));
-        assert_eq!(page("links.open"), Some(OPEN_LINKS));
+        assert_eq!(page("font.size"), Some("appearance"));
+        assert_eq!(page("default_profile"), Some("general"));
+        assert_eq!(page("restore.enabled"), Some("general"));
+        assert_eq!(page("sidebar.agents_scope"), Some("sidebar"));
+        assert_eq!(page("badge.opacity"), Some("notifications"));
+        assert_eq!(page(PREFIX_OPTION_KEY), Some(SHORTCUTS));
+        assert_eq!(page("links.rules"), Some(LINKS));
+        assert_eq!(page("links.open"), Some(LINKS));
         assert_eq!(page("triggers"), Some(TRIGGERS));
         assert_eq!(page("profiles.work.font_size"), Some(PROFILES));
         assert_eq!(page("colors.background"), None, "no page");

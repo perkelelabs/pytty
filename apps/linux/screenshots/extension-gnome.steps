@@ -18,7 +18,7 @@ exec /src/docker/quick-frame.sh extension-gnome top '160,32 1280x774'
 exec /src/docker/quick-frame.sh --flags extension-gnome above-sticky 'above=true sticky=true'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/extension-gnome-top.png
 do preferences
-prefs appearance
+prefs window
 prefs-subtitle row GNOME Shell Extension: The extension places the windows of kukka.
 prefs hotkey
 prefs-shows no-link GNOME Shell Extension != GNOME
@@ -78,7 +78,7 @@ exec /src/docker/quick-frame.sh --flags extension-gnome not-sticky 'above=true s
 exec gnome-extensions disable terminal-extensions@kukka.dev && sleep 1
 do preferences
 prefs hotkey
-prefs-subtitle off-link GNOME Shell Extension: Find it on the Appearance page.
+prefs-subtitle off-link GNOME Shell Extension: Find it on the Window page.
 prefs-subtitle off-note Position: GNOME chooses the place
 shot off
 prefs-click GNOME Shell Extension > Show

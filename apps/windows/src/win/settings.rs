@@ -276,7 +276,9 @@ pub struct Settings {
     /// After the next rebuild of the rows, scroll to the row of this option and focus it (a
     /// problem leads there).
     focus_option: RefCell<Option<String>>,
-    /// The entry that the page of a list (Triggers, Link Rules, Open Links) edits: its index in
+    /// Which inline entry list the Links page currently shows (`LinkOpen` or `LinkRule`).
+    link_entry_kind: Cell<EntryKind>,
+    /// The entry that the page of a list (Triggers, Links) edits: its index in
     /// the list (`None`: a new one that is not written yet) and the values of its form. They
     /// differ from the config's while the form has a problem.
     entry: RefCell<Option<(Option<usize>, EntryValues)>>,
@@ -351,6 +353,7 @@ impl Settings {
             focus_name: Cell::new(false),
             problems: RefCell::new(app.ws().config_problems()),
             focus_option: RefCell::new(None),
+            link_entry_kind: Cell::new(EntryKind::LinkOpen),
             entry: RefCell::new(None),
             shown_entries: RefCell::default(),
             entry_touched: Cell::new(false),
@@ -874,6 +877,8 @@ impl Settings {
             let (rows, names) = self.profile_page();
             titles = names;
             rows
+        } else if self.on_links_page() {
+            self.links_page_rows(self.link_entry_kind.get())
         } else if let Some(kind) = self.entry_kind() {
             self.entry_rows(kind)
         } else if self.on_shortcuts_page() {
@@ -890,9 +895,9 @@ impl Settings {
             let sections = self.sections.borrow();
             let section = sections.get(self.current.get());
             let mut rows = section.map(|s| s.options.clone()).unwrap_or_default();
-            // The colours that the config sets are on the page of the colour schemes.
+            // The colours that the config sets are on the Appearance page.
             if let (Some(s), Some(app)) = (section, self.app.upgrade())
-                && s.key == "theme"
+                && s.key == "appearance"
             {
                 rows.extend(settings_model::color_rows(&app.ws().config().options()));
             }
@@ -992,12 +997,34 @@ impl Settings {
             .is_some_and(|s| s.key == settings_model::SHORTCUTS)
     }
 
-    /// The list that the current page edits (Triggers, Link Rules, Open Links).
-    fn entry_kind(&self) -> Option<EntryKind> {
+    fn on_links_page(&self) -> bool {
         self.sections
             .borrow()
             .get(self.current.get())
-            .and_then(|s| settings_model::entry_kind_of(s.key))
+            .is_some_and(|s| s.key == settings_model::LINKS)
+    }
+
+    /// The list that the current page edits (Triggers, or Open Links / Link Rules on Links).
+    fn entry_kind(&self) -> Option<EntryKind> {
+        let key = self.sections.borrow().get(self.current.get())?.key;
+        if key == settings_model::LINKS {
+            Some(self.link_entry_kind.get())
+        } else {
+            settings_model::entry_kind_of(key)
+        }
+    }
+
+    /// Rows of the Links page: the `[links]` options, the list selector, and the selected list.
+    fn links_page_rows(&self, kind: EntryKind) -> Vec<ConfigOption> {
+        let mut rows = self
+            .sections
+            .borrow()
+            .get(self.current.get())
+            .map(|s| s.options.clone())
+            .unwrap_or_default();
+        rows.push(settings_model::link_entry_kind_row(kind));
+        rows.extend(self.entry_rows(kind));
+        rows
     }
 
     /// The rows of the Keyboard Shortcuts page and the titles of the actions.
@@ -1006,18 +1033,23 @@ impl Settings {
             return (Vec::new(), Vec::new());
         };
         let query = window_text(self.filter.get());
-        let (infos, send_infos, can_reset, prefix) = {
+        let (infos, send_infos, can_reset, prefix, prefix_option) = {
             let ws = app.ws();
             (
                 ws.search_shortcuts(&query),
                 ws.send_bindings(),
                 ws.has_custom_shortcuts() || ws.has_profile_keybindings(),
                 ws.keybindings().prefix(),
+                ws.config().option(settings_model::PREFIX_KEY),
             )
         };
         let mut rows = Vec::new();
         let mut titles = Vec::new();
         if query.trim().is_empty() {
+            if let Some(prefix_option) = prefix_option {
+                rows.push(prefix_option);
+                titles.push(String::new());
+            }
             if can_reset {
                 let can_reset_send = send_infos.iter().any(|s| s.overridden);
                 rows.push(settings_model::shortcuts_reset_row(can_reset_send));
@@ -1953,6 +1985,17 @@ impl Settings {
                 let state = unsafe { SendMessageW(control, BM_GETCHECK, None, None) }.0;
                 self.commit(index, settings_model::switch_value(state as usize));
             }
+            (OptionKind::Choice(choices), CBN_SELCHANGE)
+                if key == settings_model::LINK_ENTRY_KIND =>
+            {
+                if let Some(choice) = combo_selection(control).and_then(|i| choices.get(i)) {
+                    self.link_entry_kind
+                        .set(settings_model::link_entry_kind_from_value(choice.value));
+                    *self.entry.borrow_mut() = None;
+                    self.entry_touched.set(false);
+                    self.post_rebuild();
+                }
+            }
             (OptionKind::Choice(choices), CBN_SELCHANGE) => {
                 if let Some(choice) = combo_selection(control).and_then(|i| choices.get(i)) {
                     self.commit(index, ConfigValue::Text(choice.value.to_owned()));
@@ -2053,6 +2096,15 @@ impl Settings {
         let index = settings_model::page_of(&self.sections.borrow(), key);
         if let Some((profile, _)) = kukka_core::config::split_profile_key(key) {
             *self.profile.borrow_mut() = Some(profile);
+        }
+        if key == EntryKind::LinkOpen.key() {
+            self.link_entry_kind.set(EntryKind::LinkOpen);
+            *self.entry.borrow_mut() = None;
+            self.entry_touched.set(false);
+        } else if key == EntryKind::LinkRule.key() {
+            self.link_entry_kind.set(EntryKind::LinkRule);
+            *self.entry.borrow_mut() = None;
+            self.entry_touched.set(false);
         }
         if let Some(index) = index {
             self.scroll.set(0);
@@ -2218,7 +2270,11 @@ impl Settings {
     /// Gives the rows the values of the form; their controls stay, and with them the focus.
     /// False when the page needs other rows.
     fn update_entry_rows(&self, kind: EntryKind) -> bool {
-        let options = self.entry_rows(kind);
+        let options = if self.on_links_page() {
+            self.links_page_rows(kind)
+        } else {
+            self.entry_rows(kind)
+        };
         let values = self.entry.borrow().as_ref().map(|(_, v)| v.clone());
         {
             let mut rows = self.rows.borrow_mut();

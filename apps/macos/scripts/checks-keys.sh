@@ -512,7 +512,7 @@ check_prefix_settings() {
   "$here/smoke.sh" - <<STEPS
 until:prompt
 menu:$tmp/kp-menu.txt
-settings:keys
+settings:shortcuts
 wait:0.5
 mark:$tmp/ui-ready
 waitfile:$tmp/ui-done

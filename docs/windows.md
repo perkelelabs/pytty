@@ -339,7 +339,7 @@ the profiles (also in the file) builds the page again; the rebuild is posted
 Not on Windows yet: Duplicate and the automatic switching rules (`when`), which are in the
 file only.
 
-The Triggers, Link Rules and Open Links pages (after Profiles; `settings_model::entry_page`,
+The Triggers page and the Open Links / Link Rules selector on the Links page (`settings_model::entry_page`,
 one list editor for all `EntryKind`s, everything from the core: `kind.fields()`,
 `config.entries`, `entry_summary`, `check_entry`,
 `ws.add_entry/set_entry/delete_entry/move_entry`) work like the Profiles page. The first card
@@ -377,7 +377,7 @@ core finds them as the options `links.rules` and `links.open`), nor does the Pro
 which is there only while the config has problems. "Show setting" shows the page of the
 option, scrolls to its card and focuses its control, as "Show setting" of the Problems page
 does (`settings_model::page_of`: a field of a profile is on the Profiles page, `links.rules`
-and `links.open` show the Link Rules and Open Links pages); "Show page" shows the page. Enter
+and `links.open` show the Links page with that rule list selected); "Show page" shows the page. Enter
 in the field shows the first result. A screen reader calls each button by its label and the
 title of its card ("Show setting: Scrollback (MiB)"). After "Show page", and after "Show
 setting" of a list (`links.rules`), the navigation list has the focus. Each key press builds

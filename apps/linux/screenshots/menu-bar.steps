@@ -282,7 +282,7 @@ top-bars alt-again 30
 action-state setting-alt-again menu-bar = false
 # The row of the Settings window shows the setting and writes it.
 do preferences
-prefs appearance
+prefs window
 prefs-combo settings-row Menu bar=[With the Alt key]|Always|Never
 prefs-choose Menu bar=Always
 menu-bar settings-always row

@@ -39,7 +39,7 @@ expect-quick rows-shown shown
 exec /src/docker/quick-frame.sh hotkey-size-gnome top '74,32 1452x372'
 check-grid rows-grid 160x20
 do preferences
-prefs appearance
+prefs window
 prefs-subtitle row GNOME Shell Extension: The extension places the windows of kukka.
 prefs hotkey
 prefs-value height-value Height = 20

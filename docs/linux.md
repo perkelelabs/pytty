@@ -57,7 +57,7 @@ config; GTK mirrors it:
 | `src/ui/profile_picker.rs` | Rows of a profile option in the preferences: a drop-down of "None" and the profiles of the config, and a "Manage Profiles" row that opens the Profiles page |
 | `src/ui/profiles_page.rs` | Profiles page: the list of profiles, "New Profile", and a page per profile that edits its fields, renames, duplicates and deletes it |
 | `src/ui/profile_rules.rs` | The automatic switching rules of a profile on its page: a row per rule with its host, user, directory and program |
-| `src/ui/entry_editor.rs` | The Triggers, Link Rules and Open Links pages: an expander row per entry with a row per field (`EntryKind::fields`), Save, up, down and remove |
+| `src/ui/entry_editor.rs` | The entry editors for Triggers (its own page), Open Links and Link Rules (inline on Links): an expander row per entry with a row per field (`EntryKind::fields`), Save, up, down and remove |
 | `src/ui/env_editor.rs` | Row of an environment option (`terminal.env`, the `env` of a profile): an expander with a `NAME=value` row per variable |
 | `src/ui/editor_chooser.rs` | The `links.editor` rows of the preferences: System Default, the installed editors, a checked custom command |
 | `src/ui/program_field.rs` | The Program field of a rule of Open Links: the installed programs for its kind of link, a program from the file chooser, a checked custom command |
@@ -337,9 +337,9 @@ AdwWindow "Preferences"                       one at a time; the action presents
       content: AdwNavigationView               scheme and profile pages are pushed here
         AdwToolbarView > GtkStack              the AdwViewStack, or the search results
           AdwPreferencesPage                   Problems (only while the config has problems),
-                                               Appearance, Color Schemes, Sidebar, Terminal,
-                                               Profiles, Triggers, Link Rules, Open Links,
-                                               Hotkey Window, Keyboard Shortcuts, Other
+                                               General, Appearance, Color Schemes, Window,
+                                               Sidebar, Terminal, Profiles, Keyboard Shortcuts,
+                                               Hotkey Window, Notifications, Links, Triggers
 ```
 
 Ctrl+F in Preferences opens the search, as the search button does, and puts the focus in
@@ -380,9 +380,11 @@ page scrolls to its header, so its items can be below the visible part.
 
 ## Configuration
 
-- **Preferences are generated from the schema.** `ws.config().options()` lists every option
-  with its section, title, help, kind, default and value; `preferences.rs` only decides which
-  sections go on which page (Appearance, Sidebar, Terminal, Hotkey Window, Other), leaves out
+- **Preferences are generated from the schema and `SETTINGS_PAGES`.** `ws.config().options()`
+  lists every option with its section, title, help, kind, default and value, and
+  `kukka_core::config::SETTINGS_PAGES` gives the cross-platform grouping and order (General,
+  Appearance + Color Schemes, Window, Sidebar, Terminal, Profiles, Keyboard Shortcuts, Hotkey
+  Window, Notifications, Links, Triggers). `preferences.rs` leaves out
   `[colors]`, `[dark_colors]` and `[light_colors]` (see Appearance page), and maps each
   `OptionKind` to a row: `Bool` to `AdwSwitchRow`, `Integer`/`Float` to `AdwSpinRow`,
   `Choice` and `ColorScheme` (from the scheme list, with palette swatches) to `AdwComboRow`,
@@ -441,7 +443,7 @@ page scrolls to its header, so its items can be below the visible part.
   (rules without a field are left out). A pattern that the core refuses shows on its row
   in the error style. Search finds the page, "New Profile" and the field titles
   ("Profiles › Appearance"); the search result shows the Profiles page.
-- **Triggers, Link Rules and Open Links pages** (`entry_editor.rs`). `EntryEditor` serves the
+- **Triggers, Open Links and Link Rules editors** (`entry_editor.rs`). `EntryEditor` serves the
   lists of tables, because the core describes the fields (`EntryKind::fields`, see
   [core-api.md](core-api.md#triggers-and-link-rules-as-entries)). The Triggers page is
   after Profiles in the sidebar; Link Rules and Open Links are the pages after it (the
@@ -518,7 +520,7 @@ page scrolls to its header, so its items can be below the visible part.
   with quotes or backslashes) whose first word is found gets a "Split into Arguments"
   button; it puts the words in the program row and new argument rows (in front of the
   arguments that are there) and writes them.
-- **Editor chooser** (`editor_chooser.rs`, Other > Links): `links.editor` is an
+- **Editor chooser** (`editor_chooser.rs`, Links): `links.editor` is an
   `AdwComboRow` "Editor" (the selection is its subtitle): System Default (the empty value),
   the known editors that are installed (`kukka_core::editors`), and Custom Command. Under
   it, the "Command" entry row shows the command of the selection (hidden for System
@@ -557,7 +559,7 @@ page scrolls to its header, so its items can be below the visible part.
   then `[theme]`, `[font]`, `[window]`. Colours are chosen through schemes: duplicate a
   scheme or add a new one on the Color Schemes page, then edit it. The window has no rows
   for `[colors]`, `[dark_colors]` and `[light_colors]` (the rule is `config::is_color_override_section`
-of the core), also not on "Other" or in search.
+of the core), also not in search.
   If the config sets options of these sections (for example a config that an earlier
   window wrote), one row below the sample names them (for example `colors.foreground`) and
   tells that they replace the colours of the schemes in use. The row starts with a warning
@@ -1986,7 +1988,7 @@ and placement, with different support on each desktop.
    times (preset `extension-gnome`).
 
    **Install, update, turn on, remove**: kukka does them only after a click in
-   Preferences > Appearance, on a worker thread, through the host's programs (`flatpak-spawn --host env
+   Preferences > Window, on a worker thread, through the host's programs (`flatpak-spawn --host env
    PATH=/usr/bin:/bin...`, as `gnome_keys.rs`): `sh` writes the four files to
    `${XDG_DATA_HOME:-~/.local/share}/gnome-shell/extensions/terminal-extensions@kukka.dev/` (each
    through a temporary file), and `gsettings` adds the UUID to `org.gnome.shell
@@ -2016,7 +2018,7 @@ and placement, with different support on each desktop.
    config reload. Only the launch after Relaunch to Update writes the files of an
    installed extension (ADR 0027, see [Relaunch to Update](#relaunch-to-update)).
 
-   **The row** "GNOME Shell Extension" (Preferences > Appearance, group "GNOME Shell"
+   **The row** "GNOME Shell Extension" (Preferences > Window, group "GNOME Shell"
    after the group "Window") shows on GNOME on Wayland, also while the hotkey window is
    off. `gnome_extension::row_state` (unit tested) gives its text and button: not
    installed ("GNOME chooses the screen and the place of each window. With the kukka
@@ -2031,7 +2033,7 @@ and placement, with different support on each desktop.
    window is enabled and the extension is not active, the Hotkey Window page has a row
    "GNOME Shell Extension" ("It puts this window at the screen edge. Find it on the
    Appearance page.") with a button Show that opens the Appearance page at the row; it has
-   no Install button. The row "Restored windows" (page Other) has a note without the
+   no Install button. The row "Restored windows" (page General) has a note without the
    active extension: "GNOME chooses the screen and the place without the kukka
    extension." (elsewhere: "The desktop chooses the place.").
 
@@ -2323,7 +2325,7 @@ frontend shows it and starts the new build.
   failure is only logged. When the notice shows and the extension is not installed (and
   GNOME can run it), the notice has a second line: "With the kukka extension for GNOME
   Shell, the windows come back to their screens and places." and "Show", which opens
-  Preferences > Appearance at the row "GNOME Shell Extension". After a write, the old
+  Preferences > Window at the row "GNOME Shell Extension". After a write, the old
   extension runs until the next login, so a second row says "The kukka extension for GNOME
   Shell is updated. Log out and log in again to start it." with "Dismiss". It shows at
   each launch while the active extension has a lower `VERSION` and the files on disk are
@@ -2938,12 +2940,12 @@ COMPOSITOR=mutter scripts/linux.sh screenshot ended-state  # the pane in the pla
 COMPOSITOR=x11 scripts/linux.sh screenshot ended-quick  # the quick terminal with that
                                              # command: it stays, no loop, a shell answers
                                              # after 4 s ("ended-*-check <name>: ok|FAIL")
-COMPOSITOR=x11 scripts/linux.sh screenshot editor  # editor chooser (Other > Links) with fake
+COMPOSITOR=x11 scripts/linux.sh screenshot editor  # editor chooser (Links) with fake
                                              # `code` and `nvim`: known editors, a Ctrl-click
                                              # at a line, custom commands that are refused,
                                              # the file chooser (xclip and xdotool), Open in
                                              # Text Editor; prints "editor-check <name>: ok|FAIL"
-COMPOSITOR=x11 scripts/linux.sh screenshot open-links  # the Open Links page with fake programs:
+COMPOSITOR=x11 scripts/linux.sh screenshot open-links  # Open Links on the Links page with fake programs:
                                              # two rules made in the window, clicks on links
                                              # that use them, order, remove, search, a narrow
                                              # window; "open-links-check <name>: ok|FAIL"

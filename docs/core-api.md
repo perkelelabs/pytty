@@ -2193,21 +2193,24 @@ word.
 
 The search leaves out the options that no settings window has a row for: the colour
 overrides (`is_color_override_section`) and the tables that only the file edits
-(`links.handlers`). It finds `links.rules` and `links.open`: their rows are the Link Rules
-and Open Links pages. A frontend that has no row for a result removes it and keeps the
+(`links.handlers`). It finds `links.rules` and `links.open`: their rows live inline on the
+Links page. A frontend that has no row for a result removes it and keeps the
 order of the others. It takes about 50 µs for the default config: search on every
 keystroke. `search_options` and `search_shortcuts` use only the first 200 characters of the
 query (`palette::MAX_QUERY_CHARS`), so a long pasted text does not slow each key press.
 
-The settings windows of macOS, Windows and Linux list the results in this order: the
+The settings windows of macOS, Windows and Linux share one canonical page grouping and order
+(`SETTINGS_PAGES` in `crates/kukka-core/src/config/pages.rs`, exposed to macOS via
+`kukka_settings_pages`): General, Appearance (followed by Color Schemes on Linux), Window,
+Sidebar, Terminal, Profiles, Keyboard Shortcuts (hosting `keys.prefix`), Hotkey Window,
+Notifications (with Badge), Links (with Open Links and Link Rules inline), and Triggers. They
+list search results in this order: the
 options of `search_options`; on Linux the shortcuts of `search_shortcuts` (macOS and Windows
 search the shortcuts in a field of their Keyboard Shortcuts page, in the same order); then, in
 sidebar order, a row for each page of the window whose title has each word of the query
-that does not start with `!`, as a substring, case ignored. The frontends apply this page
-rule themselves, because the core does not know their pages. `'`, `^` and `$` stay in the words, so
+that does not start with `!`, as a substring, case ignored. `'`, `^` and `$` stay in the words, so
 "'appearance" finds the option Appearance but not the page; a query of only `!` words gives
-no page row. Link Rules and Open Links get no page row, because the options `links.rules`
-and `links.open` are their rows, and the Problems page gets none, because it is there only
+no page row. The Problems page gets no page row, because it is there only
 while the config has problems.
 
 The C ABI (`crates/kukka-ffi/src/config.rs`): `kukka_app_search_options(app, query,

@@ -28,7 +28,7 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   semantic history (`path:line` opens in the configured editor, chosen in Settings from the
   installed editors or as a checked custom command; it also opens the config file)
 - Rules that select the program for each kind of link, such as a browser for some web addresses or
-  a viewer for images: the Open Links page of the settings, with the installed programs to
+  a viewer for images: Open Links on the Links page of the settings, with the installed programs to
   select from (`[[links.open]]` in the config file); folders open in the file manager
 - Shell integration: OSC 133 A/B/C/D (+ iTerm2 `aid=`, `k=`), jump to previous/next prompt,
   select command output, copy last command and output, exit status marks; OSC 7 and

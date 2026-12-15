@@ -28,7 +28,7 @@ with a warning, and `just uninstall force` goes on.
 `just ext-install` installs or updates the GNOME Shell extension of kukka for the user
 (`scripts/gnome-extension-install.sh`). It writes each file of
 `apps/linux/gnome-shell-extension/` that is not the same as the installed file, as Install
-in Preferences > Appearance does. After a write, it adds the UUID to `enabled-extensions` and
+in Preferences > Window does. After a write, it adds the UUID to `enabled-extensions` and
 removes it from `disabled-extensions`, and tells you to log out and log in: GNOME Shell on
 Wayland loads a new extension only at login. When all files are the same, it says that the
 extension is up to date and does not change the lists. It first removes the extension of an older kukka

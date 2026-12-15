@@ -31,7 +31,7 @@ prefs-row Stop Broadcasting Input
 exec sleep 0.5
 prefs-in-view shortcuts Stop Broadcasting Input
 shot shortcuts
-# A list option with default items on Other, not shown yet.
+# A list option with default items on Terminal, not shown yet.
 prefs search:features
 exec sleep 0.5
 prefs-row Features

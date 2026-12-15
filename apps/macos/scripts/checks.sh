@@ -1777,7 +1777,7 @@ settingsrows:$tmp/search-escape.txt
 settingssearch:$blank
 settingsrows:$tmp/search-blank.txt
 settingssearch:scroll
-settings:font
+settings:appearance
 settingsrows:$tmp/search-outside.txt
 settingssearch:scroll
 settingssearch:
@@ -1857,7 +1857,7 @@ check_snapshot() {
   "$here/smoke.sh" - <<STEPS
 until:prompt
 snapshot:$tmp/snap-terminal.png
-settings:font
+settings:appearance
 snapshot:$tmp/snap-settings.png
 settings:close
 quit

@@ -1,11 +1,12 @@
-//! Preferences window generated from the core's config schema (`Config::options`): every
-//! option becomes a libadwaita row chosen by its `OptionKind`, and edits go through
-//! `Workspace::set_config`, which validates, keeps the file's comments and applies at once.
-//! It is a separate window with a sidebar, so the terminal stays in view and shows each
-//! change. Decided here: the grouping of sections into pages, the colour scheme preview
-//! above the `[theme]` options and search; the Color Schemes page is in `color_schemes`, the
-//! Profiles page in `profiles_page`. Colours are chosen through schemes, so the window has no
-//! rows for the colour override sections (`is_color_override_section` of the core).
+//! Preferences window generated from the core's config schema (`Config::options`) and shared
+//! page layout (`SETTINGS_PAGES`): every option becomes a libadwaita row chosen by its
+//! `OptionKind`, and edits go through `Workspace::set_config`, which validates, keeps the file's
+//! comments and applies at once. It is a separate window with a sidebar, so the terminal stays
+//! in view and shows each change. Decided here: the colour scheme preview above the `[theme]`
+//! options, the Color Schemes page after Appearance and search; the Color Schemes page is in
+//! `color_schemes`, the Profiles page in `profiles_page`. Colours are chosen through schemes, so
+//! the window has no rows for the colour override sections (`is_color_override_section` of the
+//! core).
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -13,10 +14,9 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{glib, pango};
-use kukka_core::config::EntryKind;
 use kukka_core::config::{
-    ColorScheme, ConfigOption, ConfigValue, OptionKind, SchemeInfo, is_color_override_section,
-    load_color_schemes,
+    ColorScheme, ConfigOption, ConfigValue, EntryKind, OptionKind, PREFIX_OPTION_KEY,
+    SETTINGS_PAGES, SchemeInfo, SettingsPageKind, is_color_override_section, load_color_schemes,
 };
 use kukka_core::frame_types::Rgb;
 use kukka_core::{Action, Appearance, Config, ConfigError, Theme, Workspace};
@@ -24,7 +24,7 @@ use kukka_core::{Action, Appearance, Config, ConfigError, Theme, Workspace};
 use super::app::{KukkaApplication, with_ws};
 use super::color_schemes::SchemesPage;
 use super::editor_chooser::{self, EditorChooser};
-use super::entry_editor::{EntryEditor, LINK_RULES_PAGE, OPEN_LINKS_PAGE, TRIGGERS_PAGE};
+use super::entry_editor::EntryEditor;
 use super::env_editor::EnvEditor;
 use super::extent_row::ExtentRow;
 use super::list_editor::ListEditor;
@@ -32,37 +32,30 @@ use super::problems_page::{self, ProblemsPage};
 use super::profile_picker::ProfilePicker;
 use super::profiles_page::ProfilesPage;
 use super::scheme_preview::{SchemePreview, swatch_factory};
-use super::shortcuts_page::{self, ShortcutsPage};
+use super::shortcuts_page::ShortcutsPage;
 
-/// Pages (stack name, title, icon) and the config sections they show, in order; sections
-/// not listed, except the colour override sections, go to "Other". Color Schemes is inserted after
-/// Appearance.
-const PAGES: &[(&str, &str, &str, &[&str])] = &[
-    (
-        "appearance",
-        "Appearance",
-        "preferences-desktop-appearance-symbolic",
-        &["theme", "font", "window"],
-    ),
-    ("sidebar", "Sidebar", "sidebar-show-symbolic", &["sidebar"]),
-    (
-        "terminal",
-        "Terminal",
-        "utilities-terminal-symbolic",
-        &["", "terminal", "clipboard", "notifications"],
-    ),
-    (
-        "hotkey",
-        "Hotkey Window",
-        "input-keyboard-symbolic",
-        &["hotkey"],
-    ),
-];
+/// Adwaita symbolic icon for each page of [`SETTINGS_PAGES`].
+fn page_icon(id: &str) -> &'static str {
+    match id {
+        "general" => "emblem-system-symbolic",
+        "appearance" => "preferences-desktop-appearance-symbolic",
+        "window" => "focus-windows-symbolic",
+        "sidebar" => "sidebar-show-symbolic",
+        "terminal" => "utilities-terminal-symbolic",
+        "profiles" => "system-users-symbolic",
+        "shortcuts" => "preferences-desktop-keyboard-shortcuts-symbolic",
+        "hotkey" => "input-keyboard-symbolic",
+        "notifications" => "preferences-system-notifications-symbolic",
+        "links" => "insert-link-symbolic",
+        "triggers" => "system-run-symbolic",
+        _ => "view-more-symbolic",
+    }
+}
 
-/// The stack name of the Keyboard Shortcuts page, which comes after the Hotkey Window page.
+/// The stack name of the Keyboard Shortcuts page.
 const SHORTCUTS_PAGE: &str = "shortcuts";
 
-/// The stack name of the Profiles page, which comes after the Terminal page.
+/// The stack name of the Profiles page.
 pub const PROFILES_PAGE: &str = "profiles";
 
 thread_local! {
@@ -93,7 +86,7 @@ pub fn present_shortcuts(app: &KukkaApplication, parent: Option<&impl IsA<gtk::W
     }
 }
 
-/// Opens the preferences window at the row of the GNOME Shell extension on the Appearance
+/// Opens the preferences window at the row of the GNOME Shell extension on the Window
 /// page (the button "Show" of the notice of a newer build).
 pub fn present_extension(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Window>>) {
     let new = current().is_none();
@@ -323,7 +316,8 @@ impl Prefs {
                     [&triggers, &link_rules, &open_links],
                 );
             // Also while the Problems page, first in the sidebar, shows.
-            stack.set_visible_child_name("appearance");
+            let first = SETTINGS_PAGES[0];
+            stack.set_visible_child_name(first.id);
 
             let (search_bar, search_entry, results, found) = search_widgets(weak.clone());
             let sidebar = adw::ViewSwitcherSidebar::builder().stack(&stack).build();
@@ -355,7 +349,7 @@ impl Prefs {
             content_view.set_content(Some(&pages_or_results));
             let root = adw::NavigationPage::builder()
                 .tag("root")
-                .title("Appearance")
+                .title(first.title)
                 .child(&content_view)
                 .build();
             let content = adw::NavigationView::new();
@@ -368,7 +362,7 @@ impl Prefs {
                 }
             });
             let content_page = adw::NavigationPage::builder()
-                .title("Appearance")
+                .title(first.title)
                 .child(&content)
                 .build();
             root.bind_property("title", &content_page, "title")
@@ -734,7 +728,7 @@ impl Prefs {
     /// Shows the row of the GNOME Shell extension, on the desktop that has it.
     fn reveal_extension(&self) {
         let found = self.search.iter().find(|item| {
-            item.page == "appearance" && item.key.is_none() && item.title == EXTENSION_TITLE
+            item.page == "window" && item.key.is_none() && item.title == EXTENSION_TITLE
         });
         if let Some(item) = found {
             self.reveal(item.page, &item.row);
@@ -800,8 +794,8 @@ type PageRows = (
     Vec<SearchItem>,
 );
 
-/// Adds the pages generated from the schema, the Color Schemes page after Appearance and
-/// the Profiles page after Terminal, to `stack`.
+/// Adds the pages of [`SETTINGS_PAGES`] in order, with the Color Schemes page after Appearance,
+/// to `stack`.
 fn add_pages(
     app: &KukkaApplication,
     weak: &Weak<Prefs>,
@@ -822,244 +816,204 @@ fn add_pages(
     // The prefix key has its row on the Keyboard Shortcuts page.
     let options: Vec<ConfigOption> = with_ws(|ws| ws.config().options())
         .into_iter()
-        .filter(|o| !is_color_override_section(o.section) && o.key != shortcuts_page::PREFIX_KEY)
+        .filter(|o| !is_color_override_section(o.section) && o.key != PREFIX_OPTION_KEY)
         .collect();
-    let known: Vec<&str> = PAGES
-        .iter()
-        .flat_map(|(.., sections)| sections.iter().copied())
-        .collect();
-    let other: Vec<&str> = options
-        .iter()
-        .map(|o| o.section)
-        .filter(|s| !known.contains(s))
-        .collect();
-    let pages = PAGES.iter().copied().chain(std::iter::once((
-        "other",
-        "Other",
-        "view-more-symbolic",
-        other.as_slice(),
-    )));
-    // The group of the GNOME Shell extension on the Appearance page, which comes first.
+    // The group of the GNOME Shell extension on the Window page, which comes before Hotkey Window.
     let mut extension: Option<adw::PreferencesGroup> = None;
-    for (name, title, icon, sections) in pages {
-        let page = adw::PreferencesPage::new();
-        if name == "hotkey" {
-            page.add(&quick_terminal_status(app, weak.clone()));
-            if let Some(extension) = &extension {
-                page.add(&extension_link(app, weak.clone(), extension));
+    for def in SETTINGS_PAGES {
+        let name = def.id;
+        let title = def.title;
+        let icon = page_icon(name);
+        match def.kind {
+            SettingsPageKind::Profiles => {
+                add_page(stack, &mut search, &profiles_page.page, (name, title, icon));
+                for (row_title, subtitle, row) in profiles_page.search_rows() {
+                    search.push(SearchItem {
+                        title: row_title,
+                        subtitle,
+                        page: name,
+                        row,
+                        key: None,
+                        action: None,
+                    });
+                }
             }
-        }
-        let mut groups: Vec<(&str, adw::PreferencesGroup)> = Vec::new();
-        // `[theme]` first, under the preview; then the sections in schema order.
-        let mut ordered: Vec<&ConfigOption> = options
-            .iter()
-            .filter(|o| sections.contains(&o.section))
-            .collect();
-        ordered.sort_by_key(|o| o.section != "theme");
-        for option in ordered {
-            let group = match groups.iter().find(|(s, _)| *s == option.section) {
-                Some((_, group)) => group.clone(),
-                None => {
-                    if option.section == "theme" {
-                        page.add(&preview_group);
-                        page.add(&overrides.group);
-                    }
-                    let group = adw::PreferencesGroup::builder()
-                        .title(section_title(option))
-                        .build();
-                    page.add(&group);
-                    groups.push((option.section, group.clone()));
-                    group
-                }
-            };
-            // The link rules and the rules of Open Links have pages of their own.
-            if option.kind == OptionKind::Table {
-                continue;
-            }
-            let row = match option.kind {
-                OptionKind::ColorScheme => {
-                    let picker = SchemePicker::new(option, committer(option, weak.clone()));
-                    let row = picker.row.clone().upcast();
-                    pickers.push(picker);
-                    row
-                }
-                OptionKind::TextList => {
-                    let list = ListEditor::new(option, committer(option, weak.clone()));
-                    let row = list.row.clone().upcast();
-                    lists.push(list);
-                    row
-                }
-                OptionKind::Environment => {
-                    let env = EnvEditor::new(option, committer(option, weak.clone()));
-                    let row = env.row.clone().upcast();
-                    envs.push(env);
-                    row
-                }
-                OptionKind::Profile => {
-                    let picker = ProfilePicker::new(option, committer(option, weak.clone()));
-                    let row = picker.row.clone().upcast();
-                    profile_pickers.push(picker);
-                    row
-                }
-                OptionKind::PercentOrCount { .. } => {
-                    let extent = ExtentRow::new(option, committer(option, weak.clone()));
-                    let row = extent.row.clone().upcast();
-                    extents.push(extent);
-                    row
-                }
-                OptionKind::Shortcut => shortcuts.hotkey_row(option),
-                _ if option.key == editor_chooser::EDITOR => {
-                    let chooser = EditorChooser::new(weak.clone());
-                    let row = chooser.program.row.clone().upcast();
-                    editor = Some(chooser);
-                    row
-                }
-                _ => match &editor {
-                    Some(chooser) if option.key == editor_chooser::IN_TERMINAL => {
-                        chooser.in_terminal.clone().upcast()
-                    }
-                    _ => row(option, weak.clone()),
-                },
-            };
-            if let Some(row) = row.downcast_ref::<adw::ActionRow>() {
-                super::quick::adapt_row(row, &option.key, &option.help);
-            }
-            group.add(&row);
-            if option.kind == OptionKind::Profile
-                && let Some(picker) = profile_pickers.last()
-            {
-                group.add(&picker.manage);
-            }
-            if option.key == editor_chooser::EDITOR
-                && let Some(chooser) = &editor
-            {
-                group.add(&chooser.program.command);
-                group.add(&chooser.problem);
-            }
-            search.push(SearchItem {
-                title: option.title.to_owned(),
-                subtitle: format!("{title} › {}", section_title(option)),
-                page: name,
-                row,
-                key: Some(option.key.clone()),
-                action: None,
-            });
-        }
-        if !groups.is_empty() {
-            add_page(stack, &mut search, &page, (name, title, icon));
-        }
-        // After the group "Window", which has the size of the windows.
-        if name == "appearance" {
-            extension = super::gnome_extension::group();
-            if let Some(group) = &extension {
-                page.add(group);
+            SettingsPageKind::Shortcuts => {
+                add_page(stack, &mut search, &shortcuts.page, (name, title, icon));
                 search.push(SearchItem {
-                    title: EXTENSION_TITLE.to_owned(),
-                    subtitle: format!("{title} › GNOME Shell"),
+                    title: "Prefix key".to_owned(),
+                    subtitle: format!("{title} › Key Sequences"),
                     page: name,
-                    row: group.clone().upcast(),
-                    key: None,
+                    row: shortcuts.prefix_row(),
+                    key: Some(PREFIX_OPTION_KEY.to_owned()),
                     action: None,
                 });
+                for (action, row_title, group, row) in shortcuts.search_rows() {
+                    search.push(SearchItem {
+                        title: row_title,
+                        subtitle: format!("{title} › {group}"),
+                        page: name,
+                        row,
+                        key: None,
+                        action: Some(action),
+                    });
+                }
             }
-        }
-        if name == "terminal" {
-            page.add(&config_file_group());
-        }
-        if name == "appearance" {
-            add_page(
-                stack,
-                &mut search,
-                &schemes_page.page,
-                (
-                    "color-schemes",
-                    "Color Schemes",
-                    "applications-graphics-symbolic",
-                ),
-            );
-        }
-        if name == "terminal" {
-            add_page(
-                stack,
-                &mut search,
-                &profiles_page.page,
-                (PROFILES_PAGE, "Profiles", "system-users-symbolic"),
-            );
-            for (title, subtitle, row) in profiles_page.search_rows() {
-                search.push(SearchItem {
-                    title,
-                    subtitle,
-                    page: PROFILES_PAGE,
-                    row,
-                    key: None,
-                    action: None,
-                });
+            SettingsPageKind::Entries(EntryKind::Trigger) => {
+                add_page(stack, &mut search, &triggers.page(), (name, title, icon));
             }
-            add_page(
-                stack,
-                &mut search,
-                &triggers.page(),
-                (TRIGGERS_PAGE, "Triggers", "system-run-symbolic"),
-            );
-            // Link Rules and Open Links are the rows of options (`links.rules`, `links.open`),
-            // which the core search finds.
-            stack.add_titled_with_icon(
-                &link_rules.page(),
-                Some(LINK_RULES_PAGE),
-                "Link Rules",
-                "insert-link-symbolic",
-            );
-            search.push(SearchItem {
-                title: "Link Rules".to_owned(),
-                subtitle: "Link Rules".to_owned(),
-                page: LINK_RULES_PAGE,
-                row: link_rules.add.clone().upcast(),
-                key: Some("links.rules".to_owned()),
-                action: None,
-            });
-            stack.add_titled_with_icon(
-                &open_links.page(),
-                Some(OPEN_LINKS_PAGE),
-                "Open Links",
-                "adw-external-link-symbolic",
-            );
-            search.push(SearchItem {
-                title: "Open Links".to_owned(),
-                subtitle: "Open Links".to_owned(),
-                page: OPEN_LINKS_PAGE,
-                row: open_links.add.clone().upcast(),
-                key: Some("links.open".to_owned()),
-                action: None,
-            });
-        }
-        if name == "hotkey" {
-            add_page(
-                stack,
-                &mut search,
-                &shortcuts.page,
-                (
-                    SHORTCUTS_PAGE,
-                    "Keyboard Shortcuts",
-                    "preferences-desktop-keyboard-shortcuts-symbolic",
-                ),
-            );
-            search.push(SearchItem {
-                title: "Prefix key".to_owned(),
-                subtitle: "Keyboard Shortcuts › Key Sequences".to_owned(),
-                page: SHORTCUTS_PAGE,
-                row: shortcuts.prefix_row(),
-                key: Some(shortcuts_page::PREFIX_KEY.to_owned()),
-                action: None,
-            });
-            for (action, title, group, row) in shortcuts.search_rows() {
-                search.push(SearchItem {
-                    title,
-                    subtitle: format!("Keyboard Shortcuts › {group}"),
-                    page: SHORTCUTS_PAGE,
-                    row,
-                    key: None,
-                    action: Some(action),
-                });
+            SettingsPageKind::Entries(_) => {}
+            SettingsPageKind::Sections => {
+                let page = adw::PreferencesPage::new();
+                if name == "hotkey" {
+                    page.add(&quick_terminal_status(app, weak.clone()));
+                    if let Some(extension) = &extension {
+                        page.add(&extension_link(app, weak.clone(), extension));
+                    }
+                }
+                let mut groups: Vec<(&str, adw::PreferencesGroup)> = Vec::new();
+                for &section in def.sections {
+                    for option in options.iter().filter(|o| o.section == section) {
+                        let group = match groups.iter().find(|(s, _)| *s == option.section) {
+                            Some((_, group)) => group.clone(),
+                            None => {
+                                if option.section == "theme" {
+                                    page.add(&preview_group);
+                                    page.add(&overrides.group);
+                                }
+                                let group = adw::PreferencesGroup::builder()
+                                    .title(section_title(option))
+                                    .build();
+                                page.add(&group);
+                                groups.push((option.section, group.clone()));
+                                group
+                            }
+                        };
+                        // Link Rules and Open Links are shown inline as EntryEditor groups below.
+                        if option.kind == OptionKind::Table {
+                            continue;
+                        }
+                        let row = match option.kind {
+                            OptionKind::ColorScheme => {
+                                let picker =
+                                    SchemePicker::new(option, committer(option, weak.clone()));
+                                let row = picker.row.clone().upcast();
+                                pickers.push(picker);
+                                row
+                            }
+                            OptionKind::TextList => {
+                                let list = ListEditor::new(option, committer(option, weak.clone()));
+                                let row = list.row.clone().upcast();
+                                lists.push(list);
+                                row
+                            }
+                            OptionKind::Environment => {
+                                let env = EnvEditor::new(option, committer(option, weak.clone()));
+                                let row = env.row.clone().upcast();
+                                envs.push(env);
+                                row
+                            }
+                            OptionKind::Profile => {
+                                let picker =
+                                    ProfilePicker::new(option, committer(option, weak.clone()));
+                                let row = picker.row.clone().upcast();
+                                profile_pickers.push(picker);
+                                row
+                            }
+                            OptionKind::PercentOrCount { .. } => {
+                                let extent =
+                                    ExtentRow::new(option, committer(option, weak.clone()));
+                                let row = extent.row.clone().upcast();
+                                extents.push(extent);
+                                row
+                            }
+                            OptionKind::Shortcut => shortcuts.hotkey_row(option),
+                            _ if option.key == editor_chooser::EDITOR => {
+                                let chooser = EditorChooser::new(weak.clone());
+                                let row = chooser.program.row.clone().upcast();
+                                editor = Some(chooser);
+                                row
+                            }
+                            _ => match &editor {
+                                Some(chooser) if option.key == editor_chooser::IN_TERMINAL => {
+                                    chooser.in_terminal.clone().upcast()
+                                }
+                                _ => row(option, weak.clone()),
+                            },
+                        };
+                        if let Some(row) = row.downcast_ref::<adw::ActionRow>() {
+                            super::quick::adapt_row(row, &option.key, &option.help);
+                        }
+                        group.add(&row);
+                        if option.kind == OptionKind::Profile
+                            && let Some(picker) = profile_pickers.last()
+                        {
+                            group.add(&picker.manage);
+                        }
+                        if option.key == editor_chooser::EDITOR
+                            && let Some(chooser) = &editor
+                        {
+                            group.add(&chooser.program.command);
+                            group.add(&chooser.problem);
+                        }
+                        search.push(SearchItem {
+                            title: option.title.to_owned(),
+                            subtitle: format!("{title} › {}", section_title(option)),
+                            page: name,
+                            row,
+                            key: Some(option.key.clone()),
+                            action: None,
+                        });
+                    }
+                }
+                for &kind in def.entries {
+                    let entry_editor = match kind {
+                        EntryKind::LinkOpen => open_links,
+                        EntryKind::LinkRule => link_rules,
+                        EntryKind::Trigger => triggers,
+                    };
+                    page.add(&entry_editor.group);
+                    search.push(SearchItem {
+                        title: kind.title().to_owned(),
+                        subtitle: format!("{title} › {}", kind.title()),
+                        page: name,
+                        row: entry_editor.add.clone().upcast(),
+                        key: Some(kind.key().to_owned()),
+                        action: None,
+                    });
+                }
+                if name == "general" {
+                    page.add(&config_file_group());
+                }
+                if name == "window" {
+                    extension = super::gnome_extension::group();
+                    if let Some(group) = &extension {
+                        page.add(group);
+                        search.push(SearchItem {
+                            title: EXTENSION_TITLE.to_owned(),
+                            subtitle: format!("{title} › GNOME Shell"),
+                            page: name,
+                            row: group.clone().upcast(),
+                            key: None,
+                            action: None,
+                        });
+                    }
+                }
+                if !groups.is_empty() || !def.entries.is_empty() {
+                    add_page(stack, &mut search, &page, (name, title, icon));
+                }
+                if name == "appearance" {
+                    add_page(
+                        stack,
+                        &mut search,
+                        &schemes_page.page,
+                        (
+                            "color-schemes",
+                            "Color Schemes",
+                            "applications-graphics-symbolic",
+                        ),
+                    );
+                }
             }
         }
     }
@@ -1747,7 +1701,7 @@ fn quick_terminal_status(app: &KukkaApplication, prefs: Weak<Prefs>) -> adw::Pre
 
 /// On the Hotkey Window page, while the hotkey window is enabled and the GNOME Shell extension
 /// is not active: a row that leads to the row of the extension (in `extension`) on the
-/// Appearance page. It has no Install button: the extension has one place.
+/// Window page. It has no Install button: the extension has one place.
 fn extension_link(
     app: &KukkaApplication,
     prefs: Weak<Prefs>,
@@ -1762,13 +1716,13 @@ fn extension_link(
         extension,
         move |_| {
             if let Some(prefs) = prefs.upgrade() {
-                prefs.reveal("appearance", extension.upcast_ref());
+                prefs.reveal("window", extension.upcast_ref());
             }
         }
     ));
     let row = adw::ActionRow::builder()
         .title("GNOME Shell Extension")
-        .subtitle("It puts this window at the screen edge. Find it on the Appearance page.")
+        .subtitle("It puts this window at the screen edge. Find it on the Window page.")
         .activatable_widget(&show)
         .build();
     row.add_suffix(&show);

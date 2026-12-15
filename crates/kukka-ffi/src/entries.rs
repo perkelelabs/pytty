@@ -88,6 +88,14 @@ pub type KukkaTextPairCallback = Option<
     unsafe extern "C" fn(userdata: *mut c_void, first: *const c_char, second: *const c_char),
 >;
 
+pub(crate) fn code_of(kind: EntryKind) -> u32 {
+    match kind {
+        EntryKind::Trigger => KUKKA_ENTRY_TRIGGER,
+        EntryKind::LinkRule => KUKKA_ENTRY_LINK_RULE,
+        EntryKind::LinkOpen => KUKKA_ENTRY_LINK_OPEN,
+    }
+}
+
 fn kind_of(kind: u32) -> Option<EntryKind> {
     match kind {
         KUKKA_ENTRY_TRIGGER => Some(EntryKind::Trigger),

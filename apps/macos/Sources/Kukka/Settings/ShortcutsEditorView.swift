@@ -33,6 +33,11 @@ struct ShortcutsEditorView: View {
             }
             List {
                 if filter.isEmpty {
+                    if let prefixOption = model.prefixOption {
+                        Section("Key Sequences") {
+                            OptionRow(model: model, option: prefixOption).id(prefixOption.key)
+                        }
+                    }
                     SendBindingsSection(model: model, profile: nil, error: $error)
                 }
                 Section("Application Shortcuts") {

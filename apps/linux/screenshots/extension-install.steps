@@ -1,4 +1,4 @@
-# Install and Remove in Preferences > Appearance: COMPOSITOR=gnome, without the extension.
+# Install and Remove in Preferences > Window: COMPOSITOR=gnome, without the extension.
 # kukka writes nothing at start or at a config reload. The Hotkey Window page has a row that
 # shows the row of the extension, and the row "Restored windows" says that GNOME places the
 # windows. Install writes the files and turns the extension on in GNOME's list; the running
@@ -11,13 +11,13 @@ exec d=~/.local/share/gnome-shell/extensions/terminal-extensions@kukka.dev; [ ! 
 do preferences
 prefs-resize 900 1400
 prefs hotkey
-prefs-subtitle link GNOME Shell Extension: It puts this window at the screen edge. Find it on the Appearance page.
+prefs-subtitle link GNOME Shell Extension: It puts this window at the screen edge. Find it on the Window page.
 prefs-shows link-no-install GNOME Shell Extension != Install
 prefs-shows offer-position Position = GNOME chooses
 exec sleep 0.5
 shot link
 prefs-cut link-cut
-prefs other
+prefs general
 prefs-subtitle restore-note Restored windows: GNOME chooses the screen and the place without the kukka extension.
 prefs hotkey
 prefs-click GNOME Shell Extension > Show

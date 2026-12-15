@@ -1,5 +1,5 @@
 # The Profiles page of the preferences, the one place where profiles are made and edited,
-# and the two rows that name a profile (Terminal > Default profile, Hotkey Window > Profile),
+# and the two rows that name a profile (General > Default profile, Hotkey Window > Profile),
 # which send the user there. Checks print "profiles-page-check <name>: ok|FAIL".
 exec mkdir -p ~/.config/kukka && printf '# my config\n[terminal]\ncwd = "/tmp"\n' > ~/.config/kukka/config.toml
 do reload_config
@@ -7,7 +7,7 @@ do preferences
 exec sleep 1
 # No profiles: the drop-down rows say so in their subtitle, and "Manage Profiles" goes to
 # the page. Nothing tells the user to edit the file.
-prefs terminal
+prefs general
 prefs-focus Default profile
 prefs-shows rows-none-subtitle Default profile = There are no profiles yet. Create one on the Profiles page.
 prefs-shows rows-none-no-file Default profile != config file
@@ -79,7 +79,7 @@ exec sleep 0.5; c=~/.config/kukka/config.toml; grep -q '^font_size' $c && { echo
 prefs-shows reset-help Font size = Not set: uses the general setting.
 prefs-shows reset-no-button Font size != Reset to the General Setting
 # The list shows what uses a profile: make it the default profile.
-prefs terminal
+prefs general
 prefs-select 1 Default profile
 exec sleep 0.3; grep -q '^default_profile = "Work"$' ~/.config/kukka/config.toml && echo "profiles-page-check default: ok" || echo "profiles-page-check default: FAIL"
 prefs-shows default-subtitle Default profile = Profile that new windows and tabs use.
@@ -111,7 +111,7 @@ shot after-delete
 # user to the Profiles page or to None.
 exec printf '# my config\ndefault_profile = "Petrus"\n\n[profiles.work]\n' > ~/.config/kukka/config.toml
 do reload_config
-prefs terminal
+prefs general
 prefs-focus Default profile
 prefs-shows missing-selected Default profile = Petrus (Missing)
 prefs-shows missing-error Default profile = .error

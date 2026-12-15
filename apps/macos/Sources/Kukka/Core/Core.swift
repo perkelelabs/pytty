@@ -434,6 +434,23 @@ struct SearchError: Error { let message: String }
 
 // MARK: - Config
 
+/// One page in the settings sidebar (`kukka_settings_pages`), in the canonical cross-platform
+/// order (`kukka_core::config::SETTINGS_PAGES`).
+struct SettingsPageDef: Identifiable {
+    enum Kind {
+        case sections
+        case profiles
+        case shortcuts
+        case entries(EntryKind)
+    }
+
+    var id: String
+    var title: String
+    var kind: Kind
+    var sections: [String]
+    var entries: [EntryKind]
+}
+
 /// One option of the config schema (docs/config.md), values as TOML literals.
 struct ConfigOption: Identifiable {
     var key: String
@@ -535,6 +552,30 @@ extension ConfigOption {
 }
 
 extension Core {
+    static func settingsPages() -> [SettingsPageDef] {
+        var result: [SettingsPageDef] = []
+        withUnsafeMutablePointer(to: &result) { sink in
+            kukka_settings_pages({ userdata, page in
+                guard let userdata, let p = page?.pointee else { return }
+                let sections: [String] = UnsafeBufferPointer(start: p.sections, count: p.section_count)
+                    .compactMap { $0.map { String(cString: $0) } }
+                let entries: [EntryKind] = UnsafeBufferPointer(start: p.entries, count: p.entry_count)
+                    .compactMap { EntryKind(rawValue: $0) }
+                let kind: SettingsPageDef.Kind
+                switch p.kind {
+                case KUKKA_SETTINGS_PAGE_KIND_PROFILES: kind = .profiles
+                case KUKKA_SETTINGS_PAGE_KIND_SHORTCUTS: kind = .shortcuts
+                case KUKKA_SETTINGS_PAGE_KIND_ENTRIES: kind = .entries(entries.first ?? .trigger)
+                default: kind = .sections
+                }
+                userdata.assumingMemoryBound(to: [SettingsPageDef].self).pointee.append(SettingsPageDef(
+                    id: String(cString: p.id), title: String(cString: p.title),
+                    kind: kind, sections: sections, entries: entries))
+            }, sink)
+        }
+        return result
+    }
+
     func configOptions() -> [ConfigOption] {
         var result: [ConfigOption] = []
         withUnsafeMutablePointer(to: &result) { sink in

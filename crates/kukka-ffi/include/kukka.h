@@ -103,6 +103,16 @@ typedef enum {
   KUKKA_PASTE_OUTCOME_NEEDS_CONFIRMATION,
 } KukkaPasteOutcome;
 
+/**
+ * What kind of content a settings page shows (`kukka_settings_pages`).
+ */
+typedef enum {
+  KUKKA_SETTINGS_PAGE_KIND_SECTIONS,
+  KUKKA_SETTINGS_PAGE_KIND_PROFILES,
+  KUKKA_SETTINGS_PAGE_KIND_SHORTCUTS,
+  KUKKA_SETTINGS_PAGE_KIND_ENTRIES,
+} KukkaSettingsPageKind;
+
 typedef enum {
   KUKKA_OPTION_KIND_BOOL,
   /**
@@ -751,6 +761,26 @@ typedef struct {
   bool enabled;
   bool checked;
 } KukkaActionState;
+
+/**
+ * One page in the settings sidebar (`kukka_core::config::SETTINGS_PAGES`). Strings and arrays
+ * are valid during the callback.
+ */
+typedef struct {
+  const char *id;
+  const char *title;
+  KukkaSettingsPageKind kind;
+  const char *const *sections;
+  size_t section_count;
+  /**
+   * `KUKKA_ENTRY_*` codes (`KUKKA_ENTRY_TRIGGER`, `KUKKA_ENTRY_LINK_RULE`,
+   * `KUKKA_ENTRY_LINK_OPEN`).
+   */
+  const uint32_t *entries;
+  size_t entry_count;
+} KukkaSettingsPage;
+
+typedef void (*KukkaSettingsPageCallback)(void *userdata, const KukkaSettingsPage *page);
 
 /**
  * One allowed value of a `CHOICE` option. Valid during the callback.
@@ -2146,6 +2176,15 @@ bool kukka_app_send_composer(KukkaApp *app,
                              const char *text,
                              size_t len,
                              bool submit);
+
+/**
+ * Calls `callback` for every settings page in the canonical cross-platform order
+ * (`kukka_core::config::SETTINGS_PAGES`).
+ *
+ * # Safety
+ * `callback` is valid; `userdata` is what it expects.
+ */
+void kukka_settings_pages(KukkaSettingsPageCallback callback, void *userdata);
 
 /**
  * Calls `callback` for every config option in schema order, with its current value.

@@ -60,7 +60,7 @@ exec sleep 0.3
 shot search-jump
 # A list whose default has items (Features): the removal of all items writes `[]`, because
 # without the key the default items apply again.
-prefs other
+prefs terminal
 prefs-focus Feature 4
 shot features-default
 prefs-focus Feature 1

@@ -1164,7 +1164,10 @@ enum DebugAutomation {
                 + "hotkey problem: \(model.hotkeyProblem ?? "nil")\n"
                 + "revealed: \(model.revealed ?? "nil") \(model.reveals)\n"
                 + "editors: \(Core.installedEditors().map { $0.name ?? $0.command }.joined(separator: ", "))\n"
-            var options = model.sections.first { $0.id == (selected ?? "") }?.options ?? []
+            var options = model.pages.first { $0.id == (selected ?? "") }?.groups.flatMap(\.options) ?? []
+            if selected == "shortcuts", let prefix = model.prefixOption {
+                options.insert(prefix, at: 0)
+            }
             if selected == "profiles" {
                 out += "profiles: \(model.profiles.map(\.name).joined(separator: ", "))\n"
                     + "selected profile: \(model.selectedProfile ?? "nil")\n"

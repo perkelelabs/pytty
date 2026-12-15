@@ -23,13 +23,6 @@ use super::app::with_ws;
 use super::preferences::Prefs;
 use super::program_field::{self, Change, Found, ProgramField};
 
-/// The stack name of the Triggers page.
-pub const TRIGGERS_PAGE: &str = "triggers";
-/// The stack name of the Link Rules page.
-pub const LINK_RULES_PAGE: &str = "link-rules";
-/// The stack name of the Open Links page.
-pub const OPEN_LINKS_PAGE: &str = "open-links";
-
 /// A help text of more characters has a button in place of a subtitle: a subtitle of this
 /// length leaves no space for the selection of a combo row.
 const LONG_HELP: usize = 100;

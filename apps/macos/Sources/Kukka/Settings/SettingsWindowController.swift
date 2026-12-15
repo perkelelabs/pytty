@@ -13,12 +13,10 @@ final class SettingsWindowController: NSWindowController {
     let model: SettingsModel
     private let split = SettingsSplitController()
 
-    /// The identifier of the Profiles page, which has no section of the schema.
+    /// The identifier of the Profiles page.
     private static let profilesPage = "profiles"
-    /// The pages of the lists and the shortcuts, after the sections of the schema.
+    /// The identifiers of the Triggers and Keyboard Shortcuts pages.
     static let triggersPage = "triggers"
-    static let linkRulesPage = "link-rules"
-    static let openLinksPage = "open-links"
     static let shortcutsPage = "shortcuts"
     /// The Problems page: first, only while the config has problems.
     static let problemsPage = "problems"
@@ -26,17 +24,18 @@ final class SettingsWindowController: NSWindowController {
     static let accessibilityID = "kukka-settings"
 
     private static let icons: [String: String] = [
-        "font": "textformat", "window": "macwindow", "terminal": "terminal", "theme": "circle.lefthalf.filled",
-        "hotkey": "keyboard", "notifications": "bell", "clipboard": "doc.on.clipboard", "links": "link.circle",
-        "badge": "app.badge", "background": "photo", "startup": "power", "restore": "clock.arrow.circlepath",
+        "general": "gearshape",
+        "appearance": "circle.lefthalf.filled",
+        "window": "macwindow",
         "sidebar": "sidebar.left",
-        "shell_integration": "chevron.left.forwardslash.chevron.right", "images": "photo.on.rectangle",
-        SettingsWindowController.profilesPage: "person.2",
-        SettingsWindowController.triggersPage: "bolt",
-        SettingsWindowController.linkRulesPage: "link",
-        SettingsWindowController.openLinksPage: "arrow.up.forward.app",
-        SettingsWindowController.shortcutsPage: "command",
-        SettingsWindowController.problemsPage: "exclamationmark.triangle",
+        "terminal": "terminal",
+        "profiles": "person.2",
+        "shortcuts": "command",
+        "hotkey": "keyboard",
+        "notifications": "bell",
+        "links": "link.circle",
+        "triggers": "bolt",
+        "problems": "exclamationmark.triangle",
     ]
 
     init(model: SettingsModel) {
@@ -87,28 +86,30 @@ final class SettingsWindowController: NSWindowController {
     /// no page rows.
     private func searchRows(_ query: String) -> [SidebarRow] {
         let options = model.searchOptions(query).map { match in
-            SidebarRow(target: .option(match.key), title: match.title,
-                       symbol: Self.icons[SettingsModel.optionTabs[match.key] ?? match.section] ?? "gearshape",
-                       subtitle: match.sectionTitle, matched: match.matched)
+            let pageID = model.pageID(forOption: match.key, section: match.section)
+            return SidebarRow(target: .option(match.key), title: match.title,
+                              symbol: Self.icons[pageID ?? match.section] ?? "gearshape",
+                              subtitle: match.sectionTitle, matched: match.matched)
         }
-        let skipped = Set(SettingsModel.optionTabs.values).union([Self.problemsPage])
-        let pages = split.pages.filter { !skipped.contains($0.id) && SettingsSearch.pageMatches($0.title, query: query) }
+        let pages = split.pages.filter { $0.id != Self.problemsPage && SettingsSearch.pageMatches($0.title, query: query) }
         return options + pages.map { SidebarRow(target: .page($0.id), title: $0.title, symbol: $0.symbol) }
     }
 
-    /// One page per section, in schema order, Profiles after Terminal, then the lists.
+    /// Pages in the canonical order of the core (`kukka_settings_pages`).
     private func buildPages() {
         var pages: [SettingsPage] = []
-        for section in model.sections {
-            pages.append(page(SettingsSectionView(model: model, sectionID: section.id), id: section.id, title: section.title))
-            if section.id == "terminal" {
-                pages.append(page(ProfilesView(model: model), id: Self.profilesPage, title: "Profiles"))
+        for item in model.pages {
+            switch item.kind {
+            case .sections:
+                pages.append(page(SettingsSectionView(model: model, pageID: item.id), id: item.id, title: item.title))
+            case .profiles:
+                pages.append(page(ProfilesView(model: model), id: item.id, title: item.title))
+            case .shortcuts:
+                pages.append(page(ShortcutsEditorView(model: model), id: item.id, title: item.title))
+            case .entries(let kind):
+                pages.append(page(EntriesView(model: model, kind: kind), id: item.id, title: item.title))
             }
         }
-        pages.append(page(EntriesView(model: model, kind: .trigger), id: Self.triggersPage, title: EntryKind.trigger.title))
-        pages.append(page(EntriesView(model: model, kind: .linkRule), id: Self.linkRulesPage, title: EntryKind.linkRule.title))
-        pages.append(page(EntriesView(model: model, kind: .linkOpen), id: Self.openLinksPage, title: EntryKind.linkOpen.title))
-        pages.append(page(ShortcutsEditorView(model: model), id: Self.shortcutsPage, title: "Keyboard Shortcuts"))
         split.setPages(pages)
     }
 

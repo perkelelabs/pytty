@@ -58,8 +58,8 @@ dialog-response remove
 exec sleep 0.5
 exec c=~/.config/kukka/config.toml; ! grep -q 'build finished' $c && grep -q '^# my config' $c && echo "entries-check remove: ok" || { echo "entries-check remove: FAIL"; cat $c; }
 shot removed
-# Link rules, on the Other page.
-prefs link-rules
+# Link rules, on the Links page.
+prefs links
 prefs-focus Add Link Rule
 prefs-shows rule-list jira = Opens https://jira.example.com/browse/$0
 shot rules

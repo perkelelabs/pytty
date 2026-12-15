@@ -13,7 +13,7 @@ prefs hotkey
 exec sleep 1
 prefs-shows no-row GNOME Shell Extension != GNOME
 shot page
-prefs appearance
+prefs window
 prefs-shows no-appearance-row GNOME Shell Extension != GNOME
 # The search does not find it either.
 prefs search:GNOME Shell
@@ -21,7 +21,7 @@ exec sleep 0.5
 prefs-shows no-search GNOME Shell Extension != GNOME
 prefs search:
 # The desktop places a restored window.
-prefs other
+prefs general
 prefs-subtitle restore-note Restored windows: The desktop chooses the place.
 # kukka serves the object before GTK runs; on GNOME on X11 it removes it.
 exec gdbus introspect --session --dest dev.kukka.Kukka --object-path /dev/kukka/Kukka/ShellExtension | grep -q "interface dev.kukka.Kukka.ShellExtension" && echo "extension-absent-check no-object: FAIL" || echo "extension-absent-check no-object: ok"

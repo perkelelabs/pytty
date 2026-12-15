@@ -14,7 +14,16 @@ final class SettingsModel {
         var options: [ConfigOption]
     }
 
-    private(set) var sections: [Section] = []
+    struct Page: Identifiable {
+        var id: String
+        var title: String
+        var kind: SettingsPageDef.Kind
+        var groups: [Section]
+        var entries: [EntryKind]
+    }
+
+    private(set) var pages: [Page] = []
+    private(set) var prefixOption: ConfigOption?
     private(set) var schemes: [ColorSchemeInfo] = []
     /// The config problems, for the Problems page (ADR 0004).
     private(set) var problems: [ConfigProblemInfo] = []
@@ -74,13 +83,15 @@ final class SettingsModel {
 
     /// Sections with a page of their own: the Profiles page edits profiles, the Keyboard
     /// Shortcuts page `[keybindings]`. The colour override sections are hidden by the core's
-    /// rule (`ConfigOption.isColorOverride`). The top-level section ("", "General") is shown:
-    /// `default_profile` picks a profile.
+    /// rule (`ConfigOption.isColorOverride`).
     static let fileOnlySections: Set<String> = ["profiles", "keybindings"]
-    /// Options that a page of its own edits, with its tab: no row in their section.
-    static let optionTabs = [
-        "links.rules": SettingsWindowController.linkRulesPage,
-        "links.open": SettingsWindowController.openLinksPage,
+    /// The option key of the prefix key, which lives on Keyboard Shortcuts.
+    static let prefixKey = "keys.prefix"
+    /// Options edited inline on a specific page instead of as a plain schema row.
+    static let optionPages = [
+        "links.rules": "links",
+        "links.open": "links",
+        "keys.prefix": "shortcuts",
     ]
 
     init(core: Core) {
@@ -90,19 +101,22 @@ final class SettingsModel {
 
     /// Re-reads values from the core (after any edit or a reload from disk).
     func reload() {
-        var order: [String] = []
         var bySection: [String: Section] = [:]
         let all = core.configOptions()
+        prefixOption = all.first { $0.key == Self.prefixKey }
         colorOverrides = all.filter { $0.isColorOverride && $0.isSetAwayFromDefault }
         for option in all where !Self.fileOnlySections.contains(option.section) && !option.isColorOverride
-            && Self.optionTabs[option.key] == nil {
+            && Self.optionPages[option.key] == nil {
             if bySection[option.section] == nil {
-                order.append(option.section)
-                bySection[option.section] = Section(id: option.section, title: option.sectionTitle, options: [])
+                let title = option.section.isEmpty ? "General" : option.sectionTitle
+                bySection[option.section] = Section(id: option.section, title: title, options: [])
             }
             bySection[option.section]?.options.append(option)
         }
-        sections = order.compactMap { bySection[$0] }
+        pages = Core.settingsPages().map { def in
+            let groups = def.sections.compactMap { bySection[$0] }
+            return Page(id: def.id, title: def.title, kind: def.kind, groups: groups, entries: def.entries)
+        }
         schemes = core.colorSchemes()
         profiles = core.profiles()
         if !profiles.contains(where: { $0.name == selectedProfile }) {
@@ -198,22 +212,31 @@ final class SettingsModel {
     /// then): Reset shows and removes the entry.
     func isSet(_ option: ConfigOption) -> Bool { !option.value.isEmpty || core.configIsSet(option.key) }
 
+    /// The page ID that shows option `key` (or `section`), for search icons and reveal.
+    func pageID(forOption key: String, section: String) -> String? {
+        if let id = Self.optionPages[key] { return id }
+        if key.hasPrefix("profiles.") { return "profiles" }
+        return pages.first { $0.groups.contains { $0.id == section } }?.id
+    }
+
     /// Whether `reveal(key)` can lead to a row.
     func canReveal(_ key: String) -> Bool {
-        if Self.optionTabs[key] != nil { return true }
+        if Self.optionPages[key] != nil { return true }
         if key.hasPrefix("profiles.") {
             let rest = key.dropFirst("profiles.".count)
             return rest.lastIndex(of: ".").map { dot in profiles.contains { $0.name == rest[..<dot] } } ?? false
         }
-        return sections.contains { $0.options.contains { $0.key == key } }
+        return pages.contains { $0.groups.contains { $0.options.contains { $0.key == key } } }
     }
 
     /// Leads to the row of option `key` (`profiles.<name>.<field>` to the page of the
-    /// profile, a list to its page); false when no page has it.
+    /// profile, a list or prefix key to its page); false when no page has it.
     @discardableResult
     func reveal(_ key: String) -> Bool {
-        if let tab = Self.optionTabs[key] {
-            showSection(tab)
+        if let pageID = Self.optionPages[key] {
+            revealed = key
+            reveals += 1
+            showSection(pageID)
             return true
         }
         if key.hasPrefix("profiles.") {
@@ -225,10 +248,10 @@ final class SettingsModel {
             showProfiles()
             return true
         }
-        guard let section = sections.first(where: { $0.options.contains { $0.key == key } }) else { return false }
+        guard let page = pages.first(where: { $0.groups.contains { $0.options.contains { $0.key == key } } }) else { return false }
         revealed = key
         reveals += 1
-        showSection(section.id)
+        showSection(page.id)
         return true
     }
 
@@ -245,7 +268,9 @@ final class SettingsModel {
     }
 
     func option(_ key: String) -> ConfigOption? {
-        sections.lazy.flatMap(\.options).first { $0.key == key } ?? profileOptions.first { $0.key == key }
+        if key == Self.prefixKey { return prefixOption }
+        return pages.lazy.flatMap(\.groups).flatMap(\.options).first { $0.key == key }
+            ?? profileOptions.first { $0.key == key }
     }
 
     // MARK: Triggers, link rules, shortcuts

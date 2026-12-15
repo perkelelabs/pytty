@@ -3,41 +3,69 @@ import KukkaCore
 import KukkaModel
 import SwiftUI
 
-/// One Settings pane: the options of one config section as a grouped form, with
-/// "Open Config File" at the bottom. The config problems are on the Problems page.
+/// One Settings pane: one or more config sections (and any inline entry lists) as a grouped
+/// form, with "Open Config File" at the bottom. The config problems are on the Problems page.
 struct SettingsSectionView: View {
     let model: SettingsModel
-    let sectionID: String
+    let pageID: String
     @State private var confirmResetAll = false
     @State private var resetError: String?
+
+    private var page: SettingsModel.Page? {
+        model.pages.first { $0.id == pageID }
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
             form
                 // The Problems page or the search led to a row of this page.
                 .onChange(of: model.reveals, initial: true) {
-                    guard let key = model.revealed, model.option(key)?.section == sectionID else { return }
+                    guard let key = model.revealed, containsOption(key) else { return }
                     DispatchQueue.main.async { withAnimation { proxy.scrollTo(key, anchor: .center) } }
                 }
         }
     }
 
+    private func containsOption(_ key: String) -> Bool {
+        if SettingsModel.optionPages[key] == pageID { return true }
+        return page?.groups.contains { $0.options.contains { $0.key == key } } ?? false
+    }
+
+    private func entryAnchor(_ kind: EntryKind) -> String {
+        switch kind {
+        case .trigger: return "triggers"
+        case .linkRule: return "links.rules"
+        case .linkOpen: return "links.open"
+        }
+    }
+
     private var form: some View {
-        Form {
-            if sectionID == "theme" {
-                SchemePreviewSection(model: model)
-                ProfileThemeOverridesSection(model: model)
-            }
-            if let section = model.sections.first(where: { $0.id == sectionID }) {
+        let groups = page?.groups ?? []
+        let entries = page?.entries ?? []
+        let showGroupHeaders = groups.count > 1 || !entries.isEmpty
+        return Form {
+            ForEach(groups) { group in
+                if group.id == "theme" {
+                    SchemePreviewSection(model: model)
+                    ProfileThemeOverridesSection(model: model)
+                }
                 Section {
-                    ForEach(section.options) { option in
+                    ForEach(group.options) { option in
                         OptionRow(model: model, option: option).id(option.key)
                     }
+                } header: {
+                    if showGroupHeaders {
+                        Text(group.title)
+                    }
+                }
+                // The colours of the file win over the schemes of this page.
+                if group.id == "theme" {
+                    ColorOverridesSection(model: model, options: model.colorOverrides)
                 }
             }
-            // The colours of the file win over the schemes of this page.
-            if sectionID == "theme" {
-                ColorOverridesSection(model: model, options: model.colorOverrides)
+            ForEach(entries, id: \.rawValue) { kind in
+                EntriesSection(model: model, kind: kind, showTitle: true)
+                    .id(entryAnchor(kind))
             }
             Section {
                 HStack {
@@ -49,7 +77,7 @@ struct SettingsSectionView: View {
                     }
                     Button("Open Config File") { model.openConfigFile() }
                 }
-                if sectionID == "terminal" {
+                if pageID == "terminal" {
                     HStack {
                         if let resetError {
                             Text(resetError).font(.caption).foregroundStyle(.red)

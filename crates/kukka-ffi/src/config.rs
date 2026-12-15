@@ -109,6 +109,75 @@ fn kind(kind: OptionKind) -> (KukkaOptionKind, f64, f64, &'static [Choice]) {
     }
 }
 
+/// What kind of content a settings page shows (`kukka_settings_pages`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KukkaSettingsPageKind {
+    Sections,
+    Profiles,
+    Shortcuts,
+    Entries,
+}
+
+/// One page in the settings sidebar (`kukka_core::config::SETTINGS_PAGES`). Strings and arrays
+/// are valid during the callback.
+#[repr(C)]
+pub struct KukkaSettingsPage {
+    pub id: *const c_char,
+    pub title: *const c_char,
+    pub kind: KukkaSettingsPageKind,
+    pub sections: *const *const c_char,
+    pub section_count: usize,
+    /// `KUKKA_ENTRY_*` codes (`KUKKA_ENTRY_TRIGGER`, `KUKKA_ENTRY_LINK_RULE`,
+    /// `KUKKA_ENTRY_LINK_OPEN`).
+    pub entries: *const u32,
+    pub entry_count: usize,
+}
+
+pub type KukkaSettingsPageCallback =
+    Option<unsafe extern "C" fn(userdata: *mut c_void, page: *const KukkaSettingsPage)>;
+
+/// Calls `callback` for every settings page in the canonical cross-platform order
+/// (`kukka_core::config::SETTINGS_PAGES`).
+///
+/// # Safety
+/// `callback` is valid; `userdata` is what it expects.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_settings_pages(
+    callback: KukkaSettingsPageCallback,
+    userdata: *mut c_void,
+) {
+    let Some(callback) = callback else { return };
+    for page in config::SETTINGS_PAGES {
+        let id = c_string(page.id);
+        let title = c_string(page.title);
+        let section_strings: Vec<CString> = page.sections.iter().map(|s| c_string(s)).collect();
+        let sections: Vec<*const c_char> = section_strings.iter().map(|s| s.as_ptr()).collect();
+        let entries: Vec<u32> = page
+            .entries
+            .iter()
+            .map(|&kind| crate::entries::code_of(kind))
+            .collect();
+        let kind = match page.kind {
+            config::SettingsPageKind::Sections => KukkaSettingsPageKind::Sections,
+            config::SettingsPageKind::Profiles => KukkaSettingsPageKind::Profiles,
+            config::SettingsPageKind::Shortcuts => KukkaSettingsPageKind::Shortcuts,
+            config::SettingsPageKind::Entries(_) => KukkaSettingsPageKind::Entries,
+        };
+        let raw = KukkaSettingsPage {
+            id: id.as_ptr(),
+            title: title.as_ptr(),
+            kind,
+            sections: sections.as_ptr(),
+            section_count: sections.len(),
+            entries: entries.as_ptr(),
+            entry_count: entries.len(),
+        };
+        // SAFETY: guaranteed by the caller; all pointers live until the callback returns.
+        unsafe { callback(userdata, &raw) };
+    }
+}
+
 /// Calls `callback` for every config option in schema order, with its current value.
 ///
 /// # Safety

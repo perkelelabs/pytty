@@ -86,7 +86,7 @@ check editors link-rules
 check_link_rules() {
   : > "$KUKKA_CONFIG"
   drive l1
-  settings_run link-rules
+  settings_run links
   grep -qx '\[\[links.rules\]\]' "$tmp/l-added.toml" && grep -qF 'name = "jira"' "$tmp/l-added.toml" \
     && grep -qF 'url = "https://jira.example.com/browse/$0"' "$tmp/l-added.toml" || fail "link rules: add: $(cat "$tmp/l-added.toml")"
   grep -qF 'name = "jira2"' "$tmp/l-changed.toml" || fail "link rules: change: $(cat "$tmp/l-changed.toml")"

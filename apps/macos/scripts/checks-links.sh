@@ -139,7 +139,7 @@ check_open_links() {
   drive o1
   "$here/smoke.sh" - <<STEPS
 until:prompt
-settings:open-links
+settings:links
 openpanel:/System/Applications/TextEdit.app
 mark:$tmp/ui-ready
 waitfile:$tmp/ui-done

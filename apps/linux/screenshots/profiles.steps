@@ -9,7 +9,7 @@ do reload_config
 do preferences
 exec sleep 1
 # No profiles: only "None", a subtitle that sends to the Profiles page, no file.
-prefs terminal
+prefs general
 prefs-focus Default profile
 prefs-shows none-selected Default profile = None
 prefs-shows none-not-error Default profile != .error
@@ -27,7 +27,7 @@ exec printf '# my config\ndefault_profile = "work"\n\n[profiles.home]\n\n[profil
 do reload_config
 prefs-shows hotkey-two-none Profile = None
 prefs-shows hotkey-two-help Profile = Profile that the hotkey window uses.
-prefs terminal
+prefs general
 prefs-focus Default profile
 prefs-shows two-selected Default profile = work
 prefs-shows two-not-error Default profile != .error

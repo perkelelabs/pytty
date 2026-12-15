@@ -1229,7 +1229,7 @@ a paste; go between two panes, two tabs, two windows and the hidden hotkey panel
 Focused Pane, also after a click that activates a window; and repeat some of it with the
 Japanese input method (`inputsource:`, set back after the run; its keys come from
 `ui-ax keys`). The other checks hold a second key with `hold:` (its repeats stop at the
-window, not in the menu bar), check Settings > Keys,
+window, not in the menu bar), check Settings > Keyboard Shortcuts (Key Sequences),
 the problem of a shortcut on the prefix, Send Prefix Key in the Edit menu and the sequences on
 the Keyboard Shortcuts page (`recordsequence:`).
 
@@ -1316,7 +1316,7 @@ that the image does not have, and with the grant (tried on 2026-12-11) it gave n
 opens it), an app and a link to an app (Finder selects them, the app does not start), a file of a
 "File manager" rule, a file of a "System Default" rule, three programs that do not start (a
 rule's program that is missing, `links.editor = "nosuch"`, `open -a "No Such App"`) with their
-sheets, and two failures that come while no sheet is shown, whose sheets show one after the other. On the Open Links page: add, another kind of link (the list changes, a
+sheets, and two failures that come while no sheet is shown, whose sheets show one after the other. On Open Links (Links page): add, another kind of link (the list changes, a
 program of the old list goes, a typed command stays), a program that is missing, an app that the
 user chose (the sheet keeps its values), remove.
 

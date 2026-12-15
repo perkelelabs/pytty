@@ -170,10 +170,9 @@ in less and Vim, it goes one page down; in Emacs, `C-x C-f` opens a file. To sen
 the program, press Ctrl+F, then F (Send Prefix Key, also in the command palette and in the
 Edit menu).
 
-To turn the prefix off, so that Ctrl+F goes to the program again: on Linux, open
-Preferences > Keyboard Shortcuts > Key Sequences, click Prefix key and press Backspace; on
-Windows, Settings > Keys, Backspace in the recorder; on macOS, Settings > Keys, click the
-recorder and press Delete (the row says so). Or write `prefix = ""` in the config file. The
+To turn the prefix off, so that Ctrl+F goes to the program again: open Settings > Keyboard
+Shortcuts (Preferences > Keyboard Shortcuts on Linux), click Prefix key and press Backspace
+(Delete on macOS). Or write `prefix = ""` in the config file. The
 key sequences of the prefix are then off. `"ctrl+f" = "unbind"` in `[keybindings]` does
 not turn the prefix off: kukka reports it, and the button "Turn the Prefix Off" of the
 problem writes `prefix = ""`. To
@@ -494,7 +493,7 @@ opens the config file (**Open Configuration**, and the edit button next to the f
 Settings); without one, the system's default application for `.toml` files opens it.
 kukka does not read `$EDITOR`.
 
-In Settings, **Editor** (Other > Links on Linux) is a list: **System Default**, the editors
+In Settings, **Editor** (Links > Links) is a list: **System Default**, the editors
 that kukka finds on your computer (each with the command that opens the file at the line
 and column), and **Custom Command**. A known terminal editor, for example Neovim, also turns
 on **Editor runs in a tab**. For a custom command, type it or choose the program with the
@@ -507,8 +506,8 @@ and Settings tells why. A command without `{path}` gets the path at the end, so
 
 A link opens as usual without a rule: a web address in the browser of the system, a folder in the
 file manager, an image in its default application, and another file in the editor, or in its
-default application when no editor is set. The **Open Links** page of Settings (Preferences on Linux)
-is after Link Rules. Its rules select another program for some links.
+default application when no editor is set. **Open Links** on the **Links** page of Settings
+(Preferences on Linux) selects another program for some links.
 
 Some web pages in Microsoft Edge, and all other pages in the browser of the system:
 
@@ -810,7 +809,7 @@ each option that has no effect on your desktop.
   Shell, "Kukka Terminal Extensions". It puts the hotkey window at the chosen edge of the
   chosen screen, above other windows and on every workspace if you want, and it puts each
   other window of kukka back on its screen (see "Session restore and privacy"). The row
-  "GNOME Shell Extension" in Preferences > Appearance > GNOME Shell has an Install button.
+  "GNOME Shell Extension" in Preferences > Window > GNOME Shell has an Install button.
   While the hotkey window is enabled and the extension is not active, the Hotkey Window
   page has a row with a Show button that opens that row. After Install, log out and log in
   again once: GNOME starts a new extension only at login. The row then says "The extension
@@ -1258,12 +1257,12 @@ The size and the place of a window:
 - A window that comes back gets the size it had, and it is maximized or full screen again
   if it was. On the same display its normal size stays the same over any number of quits
   and launches.
-- **Restored windows** in the Session Restore settings (Other > Session Restore on Linux;
+- **Restored windows** in the Session Restore settings (General > Session Restore;
   `restore.window_frame`) changes that: **Default size** opens each window that comes back
   as a new window, with the Columns and Rows of the Window settings. A maximized or full
   screen window stays maximized or full screen. **Last size and position** is the default.
 - A new window (New Window, or a launch with nothing to restore) gets the Columns and Rows
-  of the Window settings (Appearance > Window on Linux; `window.columns`, `window.rows`), at
+  of the Window settings (Window; `window.columns`, `window.rows`), at
   the scale of its display.
 - macOS and Windows put a restored window back where it was.
 - On GNOME on Wayland with the kukka extension (see "Hotkey window"), each window has a

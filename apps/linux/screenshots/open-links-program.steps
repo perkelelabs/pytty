@@ -7,7 +7,7 @@ exec printf '# mine\n[links]\n' > ~/.config/kukka/config.toml
 do reload_config
 do preferences
 exec sleep 1
-prefs open-links
+prefs links
 # A known program sets where it runs: Glow in a window when "Open with" is Program. The user
 # selected a tab: it stays.
 prefs-row Add Rule

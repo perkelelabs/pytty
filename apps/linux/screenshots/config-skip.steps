@@ -23,7 +23,7 @@ in-quick banner reload-quick config.toml:5:1: unknown setting `size` in [hotkey]
 exec sleep 0.3; /src/docker/quick-frame.sh --shot /src/build/linux/config-skip-quick.png
 # The preferences write while the file has faults; the faulty entries stay as written.
 do preferences
-prefs appearance
+prefs window
 prefs-text Rows = 40
 exec sleep 0.5; f=~/.config/kukka/config.toml; grep -qx 'rows = 40' $f && grep -qx 'size = 40' $f && grep -qx 'columns = "wide"' $f && grep -qx 'opactiy = 0.9' $f && echo "config-skip-check prefs-keeps-faults: ok" || echo "config-skip-check prefs-keeps-faults: FAIL"
 banner prefs-banner (and 2 more)
