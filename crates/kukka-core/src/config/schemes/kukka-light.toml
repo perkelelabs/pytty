@@ -1,11 +1,14 @@
-# Kukka Light: the default light colours, the light companion of Kukka Dark.
+# Kukka Light: the default light colours (matching iTerm2's default light preset).
 
-foreground = "#383a42"
+foreground = "#101010"
 background = "#fafafa"
-selection_background = "#cdd5e3"
+cursor = "#000000"
+cursor_text = "#ffffff"
+selection_foreground = "#000000"
+selection_background = "#b3d7ff"
 palette = [
-    "#383a42", "#c82829", "#718c00", "#b07d00", "#4271ae", "#8959a8", "#3e999f", "#a0a1a7",
-    "#696c77", "#e45649", "#50a14f", "#c18401", "#4078f2", "#a626a4", "#0184bc", "#d4d6dc",
+    "#14191e", "#b43c2a", "#00c200", "#c7c400", "#2744c7", "#c040be", "#00c5c7", "#c7c7c7",
+    "#686868", "#dd7975", "#58e790", "#ece100", "#a7abf2", "#e17ee1", "#60fdff", "#ffffff",
 ]
 search_match = "#f3d98b"
 search_match_active = "#f0a43a"

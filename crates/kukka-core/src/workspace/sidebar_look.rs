@@ -159,13 +159,19 @@ mod tests {
         assert_eq!(look.working, theme.foreground);
         assert!(look.working.luminance() < 0.2, "{:?}", look.working);
         assert_eq!(look.blocked, theme.palette[1]);
-        assert_eq!(look.done, theme.palette[3]);
-        // Faint text of Kukka Light has a ratio of 2.7: dim text moves toward the
-        // foreground.
-        let faint = theme.background.mix(theme.foreground, theme.faint_opacity);
-        assert!(faint.contrast(theme.background) < STATE_CONTRAST);
-        assert_ne!(look.dim, faint);
-        assert!(look.dim.contrast(theme.background) < 3.3, "{:?}", look.dim);
+        // Yellow of Kukka Light has a ratio under 3:1 on #fafafa: done moves toward the
+        // foreground to stay readable.
+        assert!(theme.palette[3].contrast(theme.background) < STATE_CONTRAST);
+        assert_ne!(look.done, theme.palette[3]);
+        assert!(
+            look.done.contrast(theme.background) < 3.3,
+            "{:?}",
+            look.done
+        );
+        assert_eq!(
+            look.dim,
+            theme.background.mix(theme.foreground, theme.faint_opacity)
+        );
         assert_eq!(look.unknown, look.dim);
         assert_readable(&look);
     }

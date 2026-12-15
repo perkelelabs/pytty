@@ -307,7 +307,7 @@ section! {
         cursor_text: Option<String> = None, "Cursor text", OptionKind::Color;
         /// Selected text; unset keeps the text colour.
         selection_foreground: Option<String> = None, "Selection text", OptionKind::Color;
-        /// Selection background; default `#3e475c`.
+        /// Selection background; default `#b3d7ff`.
         selection_background: Option<String> = None, "Selection", OptionKind::Color;
         /// The 16 ANSI colours (0-7 normal, 8-15 bright); fewer entries set a prefix.
         palette: Vec<String> = Vec::new(), "ANSI colours", OptionKind::ColorList;
@@ -1287,6 +1287,9 @@ impl Config {
         let profile = self.profile_entry(profile);
         let mut problems = Vec::new();
         let mut theme = Theme {
+            cursor: None,
+            cursor_text: None,
+            selection_foreground: None,
             bold_is_bright: self.terminal.bold_is_bright,
             minimum_contrast: self.terminal.minimum_contrast.max(1.0),
             background_opacity: self.window.opacity.clamp(0.0, 1.0),

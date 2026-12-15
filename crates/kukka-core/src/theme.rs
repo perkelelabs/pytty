@@ -45,15 +45,33 @@ pub const CURSOR_GUIDE: Rgb = Rgb::new(0xa6, 0xe8, 0xff);
 
 impl Default for Theme {
     fn default() -> Self {
-        let colors = TermColors::default();
+        let mut palette = TermColors::default().palette;
+        palette[..16].copy_from_slice(&[
+            Rgb::new(0x14, 0x19, 0x1e),
+            Rgb::new(0xb4, 0x3c, 0x2a),
+            Rgb::new(0x00, 0xc2, 0x00),
+            Rgb::new(0xc7, 0xc4, 0x00),
+            Rgb::new(0x27, 0x44, 0xc7),
+            Rgb::new(0xc0, 0x40, 0xbe),
+            Rgb::new(0x00, 0xc5, 0xc7),
+            Rgb::new(0xc7, 0xc7, 0xc7),
+            Rgb::new(0x68, 0x68, 0x68),
+            Rgb::new(0xdd, 0x79, 0x75),
+            Rgb::new(0x58, 0xe7, 0x90),
+            Rgb::new(0xec, 0xe1, 0x00),
+            Rgb::new(0xa7, 0xab, 0xf2),
+            Rgb::new(0xe1, 0x7e, 0xe1),
+            Rgb::new(0x60, 0xfd, 0xff),
+            Rgb::new(0xff, 0xff, 0xff),
+        ]);
         Self {
-            foreground: Rgb::new(0xd8, 0xdb, 0xe2),
-            background: Rgb::new(0x1c, 0x1e, 0x24),
-            palette: colors.palette,
-            cursor: None,
-            cursor_text: None,
-            selection_background: Some(Rgb::new(0x3e, 0x47, 0x5c)),
-            selection_foreground: None,
+            foreground: Rgb::new(0xdc, 0xdc, 0xdc),
+            background: Rgb::new(0x15, 0x19, 0x1f),
+            palette,
+            cursor: Some(Rgb::WHITE),
+            cursor_text: Some(Rgb::BLACK),
+            selection_background: Some(Rgb::new(0xb3, 0xd7, 0xff)),
+            selection_foreground: Some(Rgb::BLACK),
             search_match: Rgb::new(0x8a, 0x6d, 0x1f),
             search_match_active: Rgb::new(0xd0, 0x8a, 0x18),
             prompt_mark: Rgb::new(0x6c, 0x77, 0x89),
@@ -185,9 +203,15 @@ mod tests {
         let mut theme = Theme::default();
         let (fg, bg) = (Rgb::WHITE, Rgb::BLACK);
         let selection = theme.selection_background.unwrap();
+        let sel_fg = theme.selection_foreground.unwrap();
+        assert_eq!(theme.selected(fg, bg), (sel_fg, selection));
+        theme.selection_foreground = None;
         assert_eq!(theme.selected(fg, bg), (fg, selection));
         theme.selection_background = None;
         assert_eq!(theme.selected(fg, bg), (bg, fg), "inverted");
+        assert_eq!(theme.cursor_colors(fg, bg), (Rgb::WHITE, Rgb::BLACK));
+        theme.cursor = None;
+        theme.cursor_text = None;
         assert_eq!(theme.cursor_colors(fg, bg), (fg, bg));
         theme.cursor = Some(Rgb::new(1, 2, 3));
         assert_eq!(theme.cursor_colors(fg, bg).0, Rgb::new(1, 2, 3));

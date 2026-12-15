@@ -1,11 +1,14 @@
-# Kukka Dark: the default dark colours.
+# Kukka Dark: the default dark colours (matching iTerm2's default dark preset).
 
-foreground = "#d8dbe2"
-background = "#1c1e24"
-selection_background = "#3e475c"
+foreground = "#dcdcdc"
+background = "#15191f"
+cursor = "#ffffff"
+cursor_text = "#000000"
+selection_foreground = "#000000"
+selection_background = "#b3d7ff"
 palette = [
-    "#1d1f21", "#cc6666", "#b5bd68", "#f0c674", "#81a2be", "#b294bb", "#8abeb7", "#c5c8c6",
-    "#666666", "#d54e53", "#b9ca4a", "#e7c547", "#7aa6da", "#c397d8", "#70c0b1", "#eaeaea",
+    "#14191e", "#b43c2a", "#00c200", "#c7c400", "#2744c7", "#c040be", "#00c5c7", "#c7c7c7",
+    "#686868", "#dd7975", "#58e790", "#ece100", "#a7abf2", "#e17ee1", "#60fdff", "#ffffff",
 ]
 search_match = "#8a6d1f"
 search_match_active = "#d08a18"

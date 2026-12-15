@@ -31,7 +31,12 @@ impl ColorScheme {
     /// The colours of one variant alone over kukka's defaults (no `[colors]` layers), for
     /// swatches and previews. Invalid colours are skipped.
     pub fn theme(&self, appearance: Appearance) -> Theme {
-        let mut theme = Theme::default();
+        let mut theme = Theme {
+            cursor: None,
+            cursor_text: None,
+            selection_foreground: None,
+            ..Theme::default()
+        };
         self.variant(appearance).apply(&mut theme, &mut Vec::new());
         theme
     }
@@ -739,7 +744,12 @@ mod tests {
 
     #[test]
     fn kukka_dark_is_the_default_theme() {
-        let mut theme = Theme::default();
+        let mut theme = Theme {
+            cursor: None,
+            cursor_text: None,
+            selection_foreground: None,
+            ..Theme::default()
+        };
         let mut warnings = Vec::new();
         builtin_scheme("kukka-dark")
             .unwrap()
@@ -747,6 +757,42 @@ mod tests {
             .apply(&mut theme, &mut warnings);
         assert!(warnings.is_empty());
         assert_eq!(theme, Theme::default());
+        assert_eq!(theme.background, Rgb::new(0x15, 0x19, 0x1f));
+        assert_eq!(theme.foreground, Rgb::new(0xdc, 0xdc, 0xdc));
+        assert_eq!(theme.cursor, Some(Rgb::WHITE));
+        assert_eq!(theme.cursor_text, Some(Rgb::BLACK));
+        assert_eq!(theme.selection_background, Some(Rgb::new(0xb3, 0xd7, 0xff)));
+        assert_eq!(theme.selection_foreground, Some(Rgb::BLACK));
+    }
+
+    #[test]
+    fn kukka_light_matches_iterm2_default_light() {
+        let theme = builtin_scheme("kukka-light")
+            .unwrap()
+            .theme(Appearance::Light);
+        assert_eq!(theme.background, Rgb::new(0xfa, 0xfa, 0xfa));
+        assert_eq!(theme.foreground, Rgb::new(0x10, 0x10, 0x10));
+        assert_eq!(theme.cursor, Some(Rgb::BLACK));
+        assert_eq!(theme.cursor_text, Some(Rgb::WHITE));
+        assert_eq!(theme.selection_background, Some(Rgb::new(0xb3, 0xd7, 0xff)));
+        assert_eq!(theme.selection_foreground, Some(Rgb::BLACK));
+        assert_eq!(
+            theme.palette[..16],
+            Theme::default().palette[..16],
+            "Kukka Dark and Kukka Light share iTerm2's default ANSI palette"
+        );
+    }
+
+    #[test]
+    fn partial_scheme_does_not_inherit_kukka_dark_cursor_or_selection_text() {
+        let scheme = ColorScheme {
+            colors: toml::from_str("background = \"#ffffff\"\nforeground = \"#111111\"\n").unwrap(),
+            light: None,
+        };
+        let theme = scheme.theme(Appearance::Light);
+        assert_eq!(theme.cursor, None);
+        assert_eq!(theme.cursor_text, None);
+        assert_eq!(theme.selection_foreground, None);
     }
 
     const PRESET: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
