@@ -22,7 +22,7 @@ check-update
 notice no-notice hidden
 exec /src/docker/install-build.sh git-restart-test
 check-update
-notice shown A new build of kukka is installed (git-restart-test). Relaunch to use it: the programs in the panes keep running.
+notice shown New build (git-restart-test) is installed. Relaunch to update. Programs in the panes keep running.
 in-quick notice quick-shown git-restart-test
 notice-buttons buttons Relaunch to Update|Dismiss
 notice-click Relaunch to Update

@@ -1720,8 +1720,8 @@ typedef struct {
  */
 typedef struct {
   /**
-   * The text of the row, such as "kukka 0.4.0 is installed. Relaunch to use it: the
-   * programs in the panes keep running."
+   * The text of the row, such as "New version v0.4.0 is installed. Relaunch to update.
+   * Programs in the panes keep running."
    */
   const char *text;
   /**

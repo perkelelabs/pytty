@@ -588,7 +588,7 @@ STEPS
     || fail "relaunch-update: Relaunch to Update shown before update"
   grep -q 'Relaunch to Update' "$ru/after-menu.txt" \
     || fail "relaunch-update: Relaunch to Update missing from menu after update"
-  grep -q 'kukka 99.0.0 is installed. Relaunch to use it: the programs in the panes keep running.' "$ru/banner.txt" \
+  grep -q 'New version v99.0.0 is installed. Relaunch to update. Programs in the panes keep running.' "$ru/banner.txt" \
     && grep -q 'waits: true' "$ru/banner.txt" \
     && grep -q 'banners: \[true\]' "$ru/banner.txt" \
     || fail "relaunch-update: unexpected update banner: $(cat "$ru/banner.txt")"

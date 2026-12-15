@@ -15,7 +15,7 @@ notice same-release hidden
 check-no-text same-no-change size change 1
 exec /src/docker/install-build.sh 99.0.0
 check-update
-notice newer kukka 99.0.0 is installed.
+notice newer New version v99.0.0 is installed.
 check-text one-change-show size change 1
 exec sleep 1
 check-no-text no-second-change size change 2
@@ -34,10 +34,10 @@ exec sleep 1
 notice declined-again hidden
 exec /src/docker/install-build.sh 99.0.1
 check-update
-notice next-version kukka 99.0.1 is installed.
+notice next-version New version v99.0.1 is installed.
 notice-click Dismiss
 notice dismissed hidden
 exec /src/docker/install-build.sh 99.0.2
 check-update
-notice one-more-build kukka 99.0.2 is installed.
+notice one-more-build New version v99.0.2 is installed.
 exec /src/docker/install-build.sh --remove

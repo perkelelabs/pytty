@@ -214,7 +214,7 @@ mod tests {
         assert!(
             notice
                 .text
-                .ends_with("The relaunch ends the programs in the panes.")
+                .ends_with("Relaunching ends programs in the panes.")
         );
         assert!(ws.update_waits());
 

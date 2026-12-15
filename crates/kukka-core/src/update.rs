@@ -352,14 +352,16 @@ impl UpdateNotice {
     pub(crate) fn new(info: Option<&BuildInfo>, keeps_programs: bool) -> Self {
         let version = info.map(|i| i.version.clone()).filter(|v| !v.is_empty());
         let first = match &version {
-            Some(version) if release(version).is_some() => format!("kukka {version} is installed."),
-            Some(version) => format!("A new build of kukka is installed ({version})."),
-            None => "A new build of kukka is installed.".to_owned(),
+            Some(version) if release(version).is_some() => {
+                format!("New version v{version} is installed.")
+            }
+            Some(version) => format!("New build ({version}) is installed."),
+            None => "A new build is installed.".to_owned(),
         };
         let second = if keeps_programs {
-            "Relaunch to use it: the programs in the panes keep running."
+            "Relaunch to update. Programs in the panes keep running."
         } else {
-            "The relaunch ends the programs in the panes."
+            "Relaunching ends programs in the panes."
         };
         Self {
             version,
@@ -678,19 +680,19 @@ mod tests {
         assert_eq!(notice.version.as_deref(), Some("1.2.4"));
         assert_eq!(
             notice.text,
-            "kukka 1.2.4 is installed. Relaunch to use it: the programs in the panes keep running."
+            "New version v1.2.4 is installed. Relaunch to update. Programs in the panes keep running."
         );
         let dev = info("git-229e5a7640", "229e5a7640", "1");
         assert_eq!(
             UpdateNotice::new(Some(&dev), true).text,
-            "A new build of kukka is installed (git-229e5a7640). \
-             Relaunch to use it: the programs in the panes keep running."
+            "New build (git-229e5a7640) is installed. \
+             Relaunch to update. Programs in the panes keep running."
         );
         let none = UpdateNotice::new(None, false);
         assert_eq!(none.version, None);
         assert_eq!(
             none.text,
-            "A new build of kukka is installed. The relaunch ends the programs in the panes."
+            "A new build is installed. Relaunching ends programs in the panes."
         );
         assert_eq!(UpdateNotice::RELAUNCH, "Relaunch to Update");
         assert_eq!(UpdateNotice::DISMISS, "Dismiss");
