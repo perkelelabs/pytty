@@ -8,10 +8,11 @@ use std::path::Path;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use kukka_core::frame_types::OverlayKind;
 use kukka_core::{
     Action, AgentPaneState, AgentsListRow, AgentsScope, AgentsSort, Config, Direction, Event,
-    KeyBindings, KeyCode, KeyEvent, Mods, Notify, PaneId, Platform, SpawnOptions, Unavailable,
-    WindowId, Workspace, WorkspaceEvent,
+    Frame, KeyBindings, KeyCode, KeyEvent, Mods, Notify, PaneId, Platform, SpawnOptions,
+    Unavailable, WindowId, Workspace, WorkspaceEvent,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -1092,4 +1093,193 @@ fn a_result_in_the_other_pane_of_a_split_stays() {
 
     assert!(h.ws.focus_pane(done));
     assert_eq!(h.ws.pane_state(done), Some(AgentPaneState::Idle));
+}
+
+fn prompt_mark_overlays(frame: &Frame) -> Vec<(u16, Option<bool>)> {
+    frame
+        .overlays
+        .iter()
+        .filter_map(|o| match o.kind {
+            OverlayKind::PromptMark { success } => Some((o.rect.row, success)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// An agent program of `[sidebar] agent_programs` hides shell prompt marks in the left
+/// gutter while it runs (even on the primary screen), and restores them when it exits.
+#[test]
+fn an_agent_program_hides_prompt_marks_until_it_ends() {
+    let dir = std::env::temp_dir().join(format!("kukka-agent-prompt-marks-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pid_file = dir.join("agent.pid");
+    let script = format!(
+        "set -m; printf '\\033]133;A\\033\\\\$ ok\\r\\n\\033]133;D;0\\033\\\\\\033]133;A\\033\\\\$ '; \
+         read x; printf '\\033]133;C\\033\\\\'; /bin/sh -c 'echo $$ > {pid}; exec sleep 60'; \
+         printf '\\033]133;D;0\\033\\\\\\033]133;A\\033\\\\$ '; read y",
+        pid = pid_file.display()
+    );
+    let mut h = Harness::new(|config| {
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), script];
+    });
+    let window = h.ws.open_window(None).unwrap();
+    let pane = h.ws.focused_pane(window).unwrap();
+
+    let mut frame = Frame::default();
+    h.wait_until("initial prompt marks", |ws| {
+        let session = ws.session(pane).unwrap();
+        let mut probe = Frame::default();
+        session.fill_frame(&mut probe).unwrap();
+        prompt_mark_overlays(&probe) == [(0, Some(true)), (1, None)]
+    });
+    h.ws.session(pane).unwrap().fill_frame(&mut frame).unwrap();
+    assert!(h.ws.session(pane).unwrap().prompt_marks());
+    assert_eq!(prompt_mark_overlays(&frame), [(0, Some(true)), (1, None)]);
+
+    // Start the agent program on the primary screen.
+    h.ws.session(pane).unwrap().write(b"\n");
+    h.wait_until("sleep as an agent pane", |ws| ws.agent_pane(pane).is_some());
+    assert!(!h.ws.session(pane).unwrap().prompt_marks());
+    assert!(h.ws.pane_reports_prompts(pane));
+    assert!(h.ws.session(pane).unwrap().fill_frame(&mut frame).unwrap());
+    assert_eq!(prompt_mark_overlays(&frame), []);
+
+    // End the agent program and return to the shell prompt.
+    let pid = std::fs::read_to_string(&pid_file).unwrap();
+    let status = std::process::Command::new("kill")
+        .arg(pid.trim())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    h.wait_until("the shell again", |ws| ws.agent_pane(pane).is_none());
+    assert!(h.ws.session(pane).unwrap().prompt_marks());
+    assert!(h.ws.session(pane).unwrap().fill_frame(&mut frame).unwrap());
+    assert!(
+        !prompt_mark_overlays(&frame).is_empty(),
+        "prompt marks return after the agent exits"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// OSC 7501 and OSC 21337 reports hide prompt marks while they live; OSC 9;4 progress
+/// alone does not make an agent pane and keeps its prompt marks.
+#[test]
+fn agent_status_reports_hide_prompt_marks_and_progress_alone_does_not() {
+    let mut h = Harness::new(|_| {});
+    let window = h.ws.open_window(None).unwrap();
+    let base = h.ws.focused_pane(window).unwrap();
+
+    let osc7501 = h.tab_with(
+        base,
+        &[
+            "/bin/sh",
+            "-c",
+            "printf '\\033]133;A\\033\\\\$ ok\\r\\n\\033]133;D;0\\033\\\\\\033]7501;state=working:app=agy\\033\\\\'; \
+             read x; printf '\\033]133;A\\033\\\\'; read y",
+        ],
+    );
+    let osc21337 = h.tab_with(
+        osc7501,
+        &[
+            "/bin/sh",
+            "-c",
+            "printf '\\033]133;A\\033\\\\$ ok\\r\\n\\033]133;D;0\\033\\\\\\033]21337;status=Working\\033\\\\'; read x",
+        ],
+    );
+    let progress = h.tab_with(
+        osc21337,
+        &[
+            "/bin/sh",
+            "-c",
+            "printf '\\033]133;A\\033\\\\$ ok\\r\\n\\033]133;D;0\\033\\\\\\033]9;4;1;40\\033\\\\'; read x",
+        ],
+    );
+
+    h.wait_until("all three reports", |ws| {
+        ws.agent_pane(osc7501).is_some()
+            && ws.agent_pane(osc21337).is_some()
+            && ws.activity().iter().any(|entry| entry.pane == progress)
+    });
+
+    let marks_of = |ws: &Workspace, pane: PaneId| {
+        let mut frame = Frame::default();
+        ws.session(pane).unwrap().fill_frame(&mut frame).unwrap();
+        prompt_mark_overlays(&frame)
+    };
+    assert_eq!(marks_of(&h.ws, osc7501), []);
+    assert_eq!(marks_of(&h.ws, osc21337), []);
+    assert_eq!(marks_of(&h.ws, progress), [(0, Some(true))]);
+
+    // End the OSC 7501 report with a prompt mark: prompt marks return.
+    h.ws.session(osc7501).unwrap().write(b"\n");
+    h.wait_until("the end of the report", |ws| {
+        ws.agent_pane(osc7501).is_none() && ws.session(osc7501).unwrap().prompt_marks()
+    });
+    assert!(!marks_of(&h.ws, osc7501).is_empty());
+}
+
+/// Removing a program from `[sidebar] agent_programs`, or viewing a background pane whose
+/// only agent signal was an OSC 7501 `done` report, restores its prompt marks.
+#[test]
+fn config_edit_and_viewing_done_report_restore_prompt_marks() {
+    let dir = std::env::temp_dir().join(format!(
+        "kukka-agent-prompt-marks-cfg-{}",
+        std::process::id()
+    ));
+    let text = "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"printf '\\\\033]133;A\\\\033\\\\\\\\$ ok\\\\r\\\\n\\\\033]133;D;0\\\\033\\\\\\\\\\\\033]133;C\\\\033\\\\\\\\'; exec sleep 60\"]\n[sidebar]\nagent_programs = [\"sleep\"]\n";
+    let mut h = Harness::with_config_file(&dir, text);
+    let window = h.ws.open_window(None).unwrap();
+    h.ws.set_window_focused(window, true);
+    let pane = h.ws.focused_pane(window).unwrap();
+
+    h.wait_until("sleep as an agent pane", |ws| {
+        ws.agent_pane(pane).is_some() && ws.pane_reports_prompts(pane)
+    });
+    let mut frame = Frame::default();
+    h.ws.session(pane).unwrap().fill_frame(&mut frame).unwrap();
+    assert_eq!(prompt_mark_overlays(&frame), []);
+
+    h.ws.set_config("sidebar.agent_programs", Vec::<String>::new())
+        .unwrap();
+    assert!(h.ws.session(pane).unwrap().prompt_marks());
+    assert!(h.ws.session(pane).unwrap().fill_frame(&mut frame).unwrap());
+    assert_eq!(prompt_mark_overlays(&frame), [(0, Some(true))]);
+
+    // A background tab that reports `done` hides prompt marks until the user views it.
+    let second = h.tab_with(
+        pane,
+        &[
+            "/bin/sh",
+            "-c",
+            "printf '\\033]133;A\\033\\\\$ ok\\r\\n\\033]133;D;0\\033\\\\'; \
+             read x; printf '\\033]7501;state=done:app=agy\\033\\\\'; read y",
+        ],
+    );
+    h.wait_until("second pane prompt mark", |ws| {
+        ws.pane_reports_prompts(second)
+    });
+    assert!(h.ws.focus_pane(pane));
+    h.ws.session(second).unwrap().write(b"\n");
+    h.wait_until("the done report in the background tab", |ws| {
+        ws.agent_pane(second).is_some() && !ws.session(second).unwrap().prompt_marks()
+    });
+    let mut second_frame = Frame::default();
+    h.ws.session(second)
+        .unwrap()
+        .fill_frame(&mut second_frame)
+        .unwrap();
+    assert_eq!(prompt_mark_overlays(&second_frame), []);
+
+    assert!(h.ws.focus_pane(second));
+    assert!(h.ws.agent_pane(second).is_none());
+    assert!(h.ws.session(second).unwrap().prompt_marks());
+    assert!(
+        h.ws.session(second)
+            .unwrap()
+            .fill_frame(&mut second_frame)
+            .unwrap()
+    );
+    assert_eq!(prompt_mark_overlays(&second_frame), [(0, Some(true))]);
+    let _ = std::fs::remove_dir_all(&dir);
 }

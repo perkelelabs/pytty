@@ -458,8 +458,11 @@ PowerShell automatically when it starts them. Nothing to install, and your dotfi
 not changed. With it:
 
 - Previous and next prompt jump between commands; prompts are marked in the scrollback,
-  with each command's exit status. Copy Last Command and Output (`⇧⌘L`, elsewhere
-  `Ctrl+Shift+L`) copies the last command's prompt, command line and output to the clipboard.
+  with each command's exit status. Prompt marks hide while a pane runs an agent program
+  (programs in `sidebar.agent_programs`, or programs that report their state with OSC 7501
+  or OSC 21337), because some agent programs draw their interface on the normal screen.
+  Copy Last Command and Output (`⇧⌘L`, elsewhere `Ctrl+Shift+L`) copies the last command's
+  prompt, command line and output to the clipboard.
 - Long-running commands notify you when they finish (`notifications.long_command_seconds`,
   only while the pane is in the background by default). The notification goes away from
   the desktop when you look at its pane, and a click on it shows the pane.

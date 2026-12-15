@@ -502,6 +502,8 @@ struct Shared {
     timestamps: AtomicBool,
     /// Rows that repeat the time above get a mark.
     timestamp_repeat_mark: AtomicBool,
+    /// Prompt marks are shown in the left gutter.
+    prompt_marks: AtomicBool,
     /// When the last visual bell rang, while its flash fades.
     flash_since: Mutex<Option<Instant>>,
     /// Variables the program set (OSC 1337 SetUserVar), for badges and scripting.
@@ -575,6 +577,7 @@ impl Shared {
             broadcast: AtomicBool::new(false),
             timestamps: AtomicBool::new(false),
             timestamp_repeat_mark: AtomicBool::new(true),
+            prompt_marks: AtomicBool::new(true),
             flash_since: Mutex::new(None),
             user_vars: Mutex::new(std::collections::BTreeMap::new()),
             triggers: Arc::default(),
@@ -1397,6 +1400,17 @@ impl Session {
 
     pub fn timestamps(&self) -> bool {
         self.shared.timestamps.load(Ordering::Acquire)
+    }
+
+    /// Show or hide prompt marks in the left gutter (`OverlayKind::PromptMark`).
+    pub fn set_prompt_marks(&self, on: bool) {
+        if self.shared.prompt_marks.swap(on, Ordering::AcqRel) != on {
+            self.shared.mark_dirty();
+        }
+    }
+
+    pub fn prompt_marks(&self) -> bool {
+        self.shared.prompt_marks.load(Ordering::Acquire)
     }
 
     /// Mark the rows that repeat the time of the row above (`terminal.timestamp_repeat_mark`;
@@ -2773,6 +2787,7 @@ impl Session {
                 broadcast: self.shared.broadcast.load(Ordering::Acquire),
                 timestamps: timestamps.as_deref(),
                 repeat_mark: self.shared.timestamp_repeat_mark.load(Ordering::Acquire),
+                prompt_marks: self.shared.prompt_marks.load(Ordering::Acquire),
             },
         )?;
         if flash > 0.0 {

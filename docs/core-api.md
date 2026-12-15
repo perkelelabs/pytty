@@ -1305,6 +1305,8 @@ scripts send) the core knows where prompts, commands and their output are:
 - Prompt rows carry an `OverlayKind::PromptMark { success }` overlay (`None` while the
   command runs, then whether it exited 0). `scroll_to_prompt:-1/1` jump between prompts.
   The marks and the jumps use only the prompts of the active screen (normal or alternate).
+  The workspace hides prompt mark overlays while a pane is an agent pane (some agent
+  programs draw their interface on the normal screen), and restores them when it ends.
 - `Event::Semantic(mark)` passes every mark on.
 - `Event::CommandFinished { exit_code, duration, command_line }` follows `D`: `duration`
   runs from `C`, `command_line` is the text between the end of the prompt (`B`) and the
@@ -2048,6 +2050,7 @@ off until the next one.
 | `key`, `paste`, `paste_unchecked`, `mouse`, `write(bytes)` | Input (the workspace versions add shortcuts, focus, clipboard handling, broadcast input and copy mode). `paste_is_safe(text)` tells whether `paste` would take it without asking. |
 | `enter_copy_mode`, `exit_copy_mode`, `copy_mode`, `copy_mode_key(&KeyEvent) -> Option<CopyModeKey>` | [Copy mode](#copy-mode); `copy_mode_key` is `None` when it is off. |
 | `set_timestamps(bool)`, `timestamps()`, `row_timestamps()` | [Timestamps](#timestamps) beside the rows. |
+| `set_prompt_marks(bool)`, `prompt_marks()` | Show or hide `OverlayKind::PromptMark` overlays in the left gutter (on by default; the workspace turns them off while a pane is an agent pane). |
 | `set_timestamp_repeat_mark(bool)` | The ditto mark on rows that repeat the time above (`terminal.timestamp_repeat_mark`; the workspace sets it at each config reload). |
 | `focus(bool)`, `set_cursor_blink_on(bool)`, `cursor_blinking()` | Focus reports and the blink phase; run a blink timer only while `cursor_blinking()` is true. |
 | `set_preedit(Some((text, caret)))` | Input method composition, drawn by the renderer at the cursor (underlined, over the cells) from `Frame::preedit { text, cursor_byte, col, row, fg, bg }`; `caret` is a byte offset into `text`; `None` when composition ends. |

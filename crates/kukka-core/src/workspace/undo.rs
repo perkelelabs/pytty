@@ -412,6 +412,7 @@ impl Workspace {
         self.refresh_badge(pane);
         self.refresh_background(pane);
         self.refresh_timestamps(pane);
+        self.refresh_prompt_marks(pane);
     }
 
     /// Close a pane, keeping it alive for `timeout` so Undo Close can restore it.

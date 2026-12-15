@@ -855,6 +855,7 @@ impl Workspace {
         if self.session(pane).is_some_and(Session::viewed) {
             self.agent_panes.saw(pane);
             self.refresh_timestamps(pane);
+            self.refresh_prompt_marks(pane);
         }
     }
 
@@ -970,6 +971,7 @@ impl Workspace {
             self.agent_panes.revision += 1;
             for &pane in self.panes.keys() {
                 self.refresh_timestamps(pane);
+                self.refresh_prompt_marks(pane);
             }
         }
     }

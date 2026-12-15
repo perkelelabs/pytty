@@ -36,6 +36,8 @@ pub(crate) struct FrameInputs<'a> {
     pub(crate) timestamps: Option<&'a [(u16, String)]>,
     /// Rows that repeat the time above get a mark.
     pub(crate) repeat_mark: bool,
+    /// Show prompt marks in the left gutter.
+    pub(crate) prompt_marks: bool,
 }
 
 /// Cells from `start` to `end` (inclusive, viewport rows and columns), reading order.
@@ -104,7 +106,7 @@ pub(crate) fn fill(
     }
     let colors = render.colors();
     let triggers = render.trigger_highlights();
-    let overlays = overlays(render, theme, &triggers);
+    let overlays = overlays(render, theme, &triggers, inputs.prompt_marks);
     // Trigger highlights can recolour text: (row, first column, last column, colour).
     let trigger_text: Vec<(u16, u16, u16, Rgb)> = triggers
         .iter()
@@ -407,24 +409,29 @@ fn overlays(
     render: &RenderFrame<'_>,
     theme: &Theme,
     triggers: &[kukka_vt::TriggerHighlight],
+    show_prompt_marks: bool,
 ) -> Vec<Overlay> {
-    let marks = render.prompt_marks().iter().map(|&(row, exit_code)| {
-        let success = exit_code.map(|code| code == 0);
-        Overlay {
-            kind: OverlayKind::PromptMark { success },
-            rect: CellRect {
-                col: 0,
-                row,
-                cols: 1,
-                rows: 1,
-            },
-            color: match success {
-                Some(true) => theme.prompt_mark_success,
-                Some(false) => theme.prompt_mark_failure,
-                None => theme.prompt_mark,
-            },
-        }
-    });
+    let marks = show_prompt_marks
+        .then(|| render.prompt_marks())
+        .into_iter()
+        .flatten()
+        .map(|&(row, exit_code)| {
+            let success = exit_code.map(|code| code == 0);
+            Overlay {
+                kind: OverlayKind::PromptMark { success },
+                rect: CellRect {
+                    col: 0,
+                    row,
+                    cols: 1,
+                    rows: 1,
+                },
+                color: match success {
+                    Some(true) => theme.prompt_mark_success,
+                    Some(false) => theme.prompt_mark_failure,
+                    None => theme.prompt_mark,
+                },
+            }
+        });
     let matches = render.search_highlights().into_iter().map(|h| Overlay {
         kind: if h.active {
             OverlayKind::ActiveSearchMatch

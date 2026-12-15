@@ -1470,6 +1470,13 @@ impl Workspace {
         }
     }
 
+    /// Show or hide a pane's prompt marks: off while the pane is an agent pane.
+    pub(super) fn refresh_prompt_marks(&self, pane: PaneId) {
+        if let Some(state) = self.panes.get(&pane) {
+            state.session.set_prompt_marks(!self.is_agent_pane(pane));
+        }
+    }
+
     /// Focus a pane (selecting its tab) and bring its window to the front
     /// ([`WorkspaceEvent::ActivateWindow`]).
     pub fn activate_pane(&mut self, pane: PaneId) -> bool {
@@ -4610,6 +4617,7 @@ impl Workspace {
                     self.refresh_badge(*pane);
                     self.refresh_background(*pane);
                     self.refresh_timestamps(*pane);
+                    self.refresh_prompt_marks(*pane);
                 }
                 for (&pane, state) in &self.panes {
                     let profile = self.pane_profile(pane);
