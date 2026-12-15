@@ -146,7 +146,7 @@ struct ITerm2ImportView: View {
             HStack(alignment: .top, spacing: 14) {
                 Image(nsImage: NSApp.applicationIconImage).resizable().frame(width: 56, height: 56)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Import your iTerm2 profiles, colours, triggers and hotkey window?").font(.headline)
+                    Text("Import your iTerm2 profiles, triggers and hotkey window?").font(.headline)
                     Text(summary(plan)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if offering {
                         Text("You can import later from the kukka menu or Settings.")
@@ -197,7 +197,7 @@ struct ITerm2ImportView: View {
         if plan.triggers > 0 { parts.append("\(plan.triggers) trigger\(plan.triggers == 1 ? "" : "s")") }
         if plan.linkRules > 0 { parts.append("\(plan.linkRules) link rule\(plan.linkRules == 1 ? "" : "s")") }
         return "Adds " + ListFormatter.localizedString(byJoining: parts)
-            + " to kukka's config file, with \(n == 1 ? "its" : "their") colours as colour schemes. "
+            + " to kukka's config file and sets the colour schemes to Kukka Dark and Kukka Light. "
             + "Existing kukka profiles stay as they are; iTerm2's settings are only read."
     }
 

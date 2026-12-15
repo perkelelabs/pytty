@@ -1175,9 +1175,10 @@ kukka import iterm2 --dry-run   # show what would change
 kukka import iterm2             # write it
 ```
 
-This brings over your iTerm2 profiles (font, colours, command, directory, badge, automatic
+This brings over your iTerm2 profiles (font, command, directory, badge, automatic
 switching rules), triggers, smart selection rules that open links, the hotkey window and
-the settings kukka has in common with iTerm2. iTerm2's own files are only read. Anything
+the settings kukka has in common with iTerm2, setting the colour schemes to Kukka Dark and
+Kukka Light. iTerm2's own files are only read. Anything
 that could not be carried over is listed at the end with the reason. On macOS the settings
 window offers the import on first launch when it finds iTerm2's preferences.
 

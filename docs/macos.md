@@ -627,7 +627,7 @@ config. The Swift side mirrors it and does platform work only:
   `~/Applications`.
 - **Import from iTerm2** (`ITerm2ImportWindowController.swift`). On a launch without a
   config file, when iTerm2's settings exist (`kukka_iterm2_available`), a sheet on the first
-  window asks "Import your iTerm2 profiles, colours, triggers and hotkey window?" with a
+  window asks "Import your iTerm2 profiles, triggers and hotkey window?" with a
   summary from `kukka_app_import_iterm2_plan` and "Show details" (the exact config file
   diff and a table of what is not imported and why). Import (default button) writes it
   (`kukka_app_import_iterm2_apply`, the config then reloads by itself); Not Now asks again

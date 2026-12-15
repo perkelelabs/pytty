@@ -8,14 +8,15 @@
 pub mod iterm2;
 pub mod windows_terminal;
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use toml_edit::{ArrayOfTables, DocumentMut, Item, Table};
 
 use crate::config::file::{edit, write_atomically};
 use crate::config::schema::{ConfigValue, validate};
-use crate::config::schemes::ColorScheme;
-use crate::config::{ColorLayer, Config, ConfigError, ConfigFile, TEMPLATE};
+use crate::config::schemes::find_scheme;
+use crate::config::{ColorLayer, Config, ConfigDiagnostic, ConfigError, ConfigFile, TEMPLATE};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ImportError {
@@ -183,7 +184,9 @@ impl Editor {
         place_new_tables(&mut self.doc);
         let new_text = self.doc.to_string();
         let config = Config::parse(&new_text, Some(&self.config_path))?;
-        let before: Vec<String> = Config::parse(&self.old_text, None)
+        let old_config = Config::parse(&self.old_text, Some(&self.config_path)).ok();
+        let before: Vec<String> = old_config
+            .as_ref()
             .map(|old| {
                 old.load_problems()
                     .iter()
@@ -197,6 +200,36 @@ impl Editor {
             .find(|problem| !before.contains(&problem.message))
         {
             return Err(ConfigError::Parse(added.clone()).into());
+        }
+        // Every planned scheme file must parse as a valid TOML colour layer, and every
+        // scheme newly referenced by the resulting config must resolve (planned file,
+        // existing file in themes/, or built-in).
+        let mut planned_schemes = BTreeSet::new();
+        for (path, text) in &self.scheme_files {
+            toml::from_str::<ColorLayer>(text).map_err(|err| {
+                ConfigError::Parse(
+                    ConfigDiagnostic::new(format!("invalid colour scheme: {err}"))
+                        .in_file(Some(path)),
+                )
+            })?;
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                planned_schemes.insert(stem.to_owned());
+            }
+        }
+        let existing_schemes: BTreeSet<String> = old_config
+            .as_ref()
+            .map(|old| old.scheme_names().map(str::to_owned).collect())
+            .unwrap_or_default();
+        for name in config.scheme_names() {
+            if existing_schemes.contains(name) || planned_schemes.contains(name) {
+                continue;
+            }
+            if let Err(message) = find_scheme(name, Some(&self.themes_dir)) {
+                return Err(ConfigError::Parse(
+                    ConfigDiagnostic::new(message).in_file(Some(&self.config_path)),
+                )
+                .into());
+            }
         }
         Ok(ImportPlan {
             config_path: self.config_path,
@@ -277,25 +310,6 @@ impl Editor {
         if let Some(profiles) = profiles.as_table_like_mut() {
             profiles.insert(name, Item::Table(table));
             self.profiles.push(name.to_owned());
-        }
-    }
-
-    /// Write `scheme` as `themes/<file>.toml` (and `<file>-light.toml`) with `comment` on
-    /// top; returns the dark and light scheme names.
-    pub(crate) fn write_scheme(
-        &mut self,
-        file: &str,
-        comment: &str,
-        scheme: &ColorScheme,
-    ) -> (String, String) {
-        self.write_layer(file, comment, &scheme.colors);
-        match &scheme.light {
-            Some(light) => {
-                let light_name = format!("{file}-light");
-                self.write_layer(&light_name, comment, light);
-                (file.to_owned(), light_name)
-            }
-            None => (file.to_owned(), file.to_owned()),
         }
     }
 
@@ -440,4 +454,67 @@ pub(crate) fn regex_problem(err: &regex::Error) -> String {
         .find(|l| !l.trim().is_empty())
         .unwrap_or(&text);
     last.trim().trim_start_matches("error: ").to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_config(name: &str, text: Option<&str>) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("kukka-import-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.toml");
+        if let Some(text) = text {
+            std::fs::write(&config, text).unwrap();
+        }
+        (dir, config)
+    }
+
+    #[test]
+    fn finish_rejects_missing_scheme_set_by_import() {
+        let (dir, config) = temp_config("missing-scheme", None);
+        let mut editor = Editor::open(&config).unwrap();
+        let mut table = Table::new();
+        table["dark_theme"] = toml_edit::value("no-such-scheme");
+        editor.add_profile("Default", table);
+
+        let err = editor.finish().unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("unknown colour scheme `no-such-scheme`"),
+            "{err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finish_accepts_planned_scheme_file() {
+        let (dir, config) = temp_config("planned-scheme", None);
+        let mut editor = Editor::open(&config).unwrap();
+        let colors = ColorLayer {
+            background: Some("#000000".into()),
+            foreground: Some("#bbbbbb".into()),
+            ..ColorLayer::default()
+        };
+        editor.write_layer("wt-custom", "test", &colors);
+        let mut table = Table::new();
+        table["dark_theme"] = toml_edit::value("wt-custom");
+        table["light_theme"] = toml_edit::value("wt-custom");
+        editor.add_profile("Default", table);
+
+        let plan = editor.finish().unwrap();
+        assert_eq!(plan.scheme_files.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn finish_allows_preexisting_missing_scheme_in_config() {
+        let (dir, config) = temp_config("preexisting-missing", Some("[theme]\ndark = \"gone\"\n"));
+        let mut editor = Editor::open(&config).unwrap();
+        editor.set(None, "window.columns", 120_i64);
+
+        editor.finish().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

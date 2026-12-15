@@ -1382,7 +1382,7 @@ impl Config {
     }
 
     /// Scheme names the config refers to.
-    fn scheme_names(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn scheme_names(&self) -> impl Iterator<Item = &str> {
         [self.theme.dark.as_str(), self.theme.light.as_str()]
             .into_iter()
             .chain(self.profiles.values().flat_map(Profile::scheme_names))

@@ -293,10 +293,10 @@ writes the file with the comments kept ([core-api.md](core-api.md#triggers-and-l
 keeping your comments; `--dry-run` prints the diff instead, `--plist`, `--dynamic-profiles`
 and `--config` pick other files. iTerm2's files are only read.
 
-- Every profile becomes `[profiles.<name>]`: font family and size, colours (a scheme file in
-  `themes/`, light and dark when the profile has both), command, working directory, badge
-  and automatic profile switching rules (`when`); the default profile becomes
+- Every profile becomes `[profiles.<name>]`: font family and size, command, working directory,
+  badge and automatic profile switching rules (`when`); the default profile becomes
   `default_profile`.
+- `[theme]` is set to `kukka-dark` and `kukka-light`.
 - From the default profile: cursor, Option-as-Alt, transparency and blur, window size,
   ligatures and spacing, bell, closing on exit; its smart selection rules that open a URL or
   file become `[[links.rules]]`.

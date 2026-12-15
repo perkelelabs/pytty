@@ -1,11 +1,11 @@
-//! Import iTerm2 settings: profiles (font, colours, cursor, transparency, directory,
+//! Import iTerm2 settings: profiles (font, cursor, transparency, directory,
 //! command, badge, triggers, smart selection rules, automatic profile switching), the
 //! hotkey window and the global settings kukka has. iTerm2's preferences (a binary plist)
 //! and dynamic profiles (JSON or plist) are only read, never written.
 //!
 //! Every iTerm2 profile becomes a `[profiles.<name>]` table and the default one becomes
 //! `default_profile`; settings kukka keeps globally (cursor, window, bell...) come from the
-//! default profile. Colours become scheme files in the themes directory. Everything that
+//! default profile, and `[theme]` is set to `kukka-dark` / `kukka-light`. Everything that
 //! could not be carried over is listed in [`ImportPlan::skipped`].
 
 use std::collections::BTreeSet;
@@ -14,9 +14,8 @@ use std::path::{Path, PathBuf};
 use plist::{Dictionary, Value};
 use toml_edit::{Array, InlineTable, Item, Table};
 
-use super::{Editor, read_error, regex_problem, slug};
+use super::{Editor, read_error, regex_problem};
 pub use super::{ImportError, ImportPlan, Skipped};
-use crate::config::schemes::{ColorScheme, iterm2_colors};
 
 /// Where iTerm2 keeps its settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -287,14 +286,6 @@ impl Import {
             self.skip(Some(name), "Non Ascii Font", "use `font.fallback` instead");
         }
 
-        // Colours: a scheme file per profile, dual when it uses separate light/dark colours.
-        let separate = boolean(d, "Use Separate Colors for Light and Dark Mode") == Some(true);
-        if let Some(scheme) = iterm2_colors(d, separate) {
-            let (dark, light) = self.write_scheme(name, &scheme);
-            table["dark_theme"] = toml_edit::value(dark.as_str());
-            table["light_theme"] = toml_edit::value(light.as_str());
-        }
-
         // Command and working directory.
         match string(d, "Custom Command") {
             Some("Yes" | "Custom Shell") => {
@@ -369,6 +360,10 @@ impl Import {
     fn global_from_default(&mut self, profile: &Profile) {
         let name = Some(profile.name.as_str());
         let d = &profile.dict;
+        // Kukka's built-in themes follow iTerm2's defaults; use them globally so
+        // profiles do not override `[theme]` on import.
+        self.set(name, "theme.dark", "kukka-dark");
+        self.set(name, "theme.light", "kukka-light");
         if let Some(t) = integer(d, "Cursor Type") {
             match t {
                 0 => self.set(name, "terminal.cursor_style", "underline"),
@@ -521,14 +516,6 @@ impl Import {
                 "the app-wide show/hide hotkey is not supported; use the hotkey window",
             );
         }
-    }
-
-    /// Write `scheme` as `themes/iterm2-<name>.toml` (and `-light`); returns the dark and
-    /// light scheme names.
-    fn write_scheme(&mut self, profile: &str, scheme: &ColorScheme) -> (String, String) {
-        let comment = format!("Imported from the iTerm2 profile \"{profile}\".");
-        self.0
-            .write_scheme(&format!("iterm2-{}", slug(profile)), &comment, scheme)
     }
 
     /// iTerm2's "Bound Hosts" (automatic profile switching) as `when` rules.

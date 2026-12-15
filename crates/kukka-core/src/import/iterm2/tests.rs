@@ -45,15 +45,14 @@ fn imports_profiles_and_settings() {
     let config = plan.apply().unwrap();
 
     assert_eq!(config.default_profile.as_deref(), Some("Default"));
+    assert_eq!(config.theme.dark, "kukka-dark");
+    assert_eq!(config.theme.light, "kukka-light");
+    assert!(plan.scheme_files.is_empty());
     let default = &config.profiles["Default"];
     assert_eq!(default.font_family.as_deref(), Some("Source Code Pro"));
     assert_eq!(default.font_size, Some(13.0));
-    assert_eq!(default.dark_theme.as_deref(), Some("iterm2-default"));
-    assert_eq!(
-        default.light_theme.as_deref(),
-        Some("iterm2-default"),
-        "one set of colours for both"
-    );
+    assert_eq!(default.dark_theme, None);
+    assert_eq!(default.light_theme, None);
     let prod = &config.profiles["Prod"];
     assert_eq!(
         prod.command.as_deref(),
@@ -61,7 +60,8 @@ fn imports_profiles_and_settings() {
     );
     assert_eq!(prod.cwd.as_deref(), Some("/tmp"));
     assert_eq!(prod.badge.as_deref(), Some("PROD"));
-    assert_eq!(prod.light_theme.as_deref(), Some("iterm2-prod-light"));
+    assert_eq!(prod.dark_theme, None);
+    assert_eq!(prod.light_theme, None);
     assert_eq!(prod.when.len(), 3, "the {{expression}} rule is skipped");
     assert_eq!(prod.when[0].host.as_deref(), Some("*.prod.example.com"));
     assert_eq!(prod.when[1].user.as_deref(), Some("root"));
@@ -124,12 +124,25 @@ fn imports_profiles_and_settings() {
         Some("https://jira.example.com/browse/$0")
     );
 
-    // Colours: the default scheme file exists and resolves.
+    // Colours: built-in kukka-dark / kukka-light themes resolve without problems.
     let (theme, problems) = config.theme(Appearance::Dark, None);
     assert!(problems.is_empty(), "{problems:?}");
-    assert_eq!(theme.background, kukka_frame::Rgb::new(26, 26, 26));
-    let (prod_light, _) = config.theme(Appearance::Light, Some("Prod"));
-    assert_eq!(prod_light.background, kukka_frame::Rgb::new(255, 230, 230));
+    assert_eq!(
+        theme.background,
+        crate::config::builtin_scheme("kukka-dark")
+            .unwrap()
+            .theme(Appearance::Dark)
+            .background
+    );
+    let (prod_light, problems) = config.theme(Appearance::Light, Some("Prod"));
+    assert!(problems.is_empty(), "{problems:?}");
+    assert_eq!(
+        prod_light.background,
+        crate::config::builtin_scheme("kukka-light")
+            .unwrap()
+            .theme(Appearance::Light)
+            .background
+    );
     assert!(
         config
             .diagnostics(crate::action::Platform::MacOs)
@@ -191,7 +204,9 @@ fn keeps_the_users_file_and_never_writes_iterm2s() {
     );
     let diff = plan.diff();
     assert!(diff.contains("+default_profile = \"Default\""), "{diff}");
-    assert!(diff.contains("iterm2-prod-light.toml"), "{diff}");
+    assert!(diff.contains("+dark = \"kukka-dark\""), "{diff}");
+    assert!(diff.contains("+light = \"kukka-light\""), "{diff}");
+    assert!(plan.scheme_files.is_empty());
     assert_eq!(
         std::fs::read_to_string(&config_path).unwrap(),
         mine,
