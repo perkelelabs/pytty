@@ -169,6 +169,9 @@ extension TerminalView {
         } else {
             kukka_app_key(core.handle, pane.raw, &e)
         }
+        if action != KUKKA_KEY_ACTION_RELEASE {
+            updateBlinkTimer()
+        }
     }
 
     /// Text committed outside a plain key (IME commit, dictation, emoji picker): typed
@@ -182,6 +185,7 @@ extension TerminalView {
             e.text = ptr
             kukka_app_key(core.handle, pane.raw, &e)
         }
+        updateBlinkTimer()
     }
 
     /// Sends the IME composition to the core; the renderer draws it at the cursor
@@ -195,6 +199,7 @@ extension TerminalView {
         let caret16 = min(max(markedCaret, 0), (text as NSString).length)
         let index = String.Index(utf16Offset: caret16, in: text)
         core.setPreedit(pane, text: text, caret: text.utf8.distance(from: text.startIndex, to: index))
+        updateBlinkTimer()
     }
 
     /// Swallows AppKit editing commands (moveLeft:, insertNewline:, ...) from

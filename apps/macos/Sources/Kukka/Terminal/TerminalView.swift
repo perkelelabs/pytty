@@ -56,8 +56,11 @@ final class TerminalView: NSView {
     var lastContentGeneration: UInt64 = 0
     /// Display link and rendering on the render thread.
     private let renderer: PaneRenderer
+    private static let blinkInterval: TimeInterval = 0.6
     private var trackingArea: NSTrackingArea?
     private var blinkTimer: Timer?
+    private var blinkOn = true
+    private var lastBlinkEpoch: UInt64 = 0
     /// Selection autoscroll while a drag holds the pointer above or below the pane.
     var autoscrollTimer: Timer?
 
@@ -241,25 +244,51 @@ final class TerminalView: NSView {
         updateFindTranslucency()
     }
 
-    /// Runs a blink timer only while the cursor actually blinks.
-    private func updateBlinkTimer() {
+    /// Runs a blink timer only while the cursor actually blinks, and restarts the cycle
+    /// whenever typing, focus or cursor movement keeps the cursor visible.
+    func updateBlinkTimer() {
         let blinking = core.cursorBlinking(pane)
-        if blinking, blinkTimer == nil {
-            var on = true
-            let timer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    on.toggle()
-                    self.core.setCursorBlink(self.pane, on: on)
-                    self.setNeedsDraw()
+        let epoch = core.cursorBlinkEpoch(pane)
+        let reset = epoch != lastBlinkEpoch
+        lastBlinkEpoch = epoch
+        if blinking {
+            if let timer = blinkTimer {
+                if reset {
+                    let wasOff = !blinkOn
+                    blinkOn = true
+                    timer.fireDate = Date(timeIntervalSinceNow: Self.blinkInterval)
+                    if wasOff {
+                        core.setCursorBlink(pane, on: true)
+                        renderer.wake()
+                    }
                 }
+            } else {
+                blinkOn = true
+                let timer = Timer.scheduledTimer(withTimeInterval: Self.blinkInterval, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        let epoch = self.core.cursorBlinkEpoch(self.pane)
+                        if epoch != self.lastBlinkEpoch {
+                            self.lastBlinkEpoch = epoch
+                            self.blinkOn = true
+                            self.core.setCursorBlink(self.pane, on: true)
+                            self.blinkTimer?.fireDate = Date(timeIntervalSinceNow: Self.blinkInterval)
+                            self.setNeedsDraw()
+                            return
+                        }
+                        self.blinkOn.toggle()
+                        self.core.setCursorBlink(self.pane, on: self.blinkOn)
+                        self.setNeedsDraw()
+                    }
+                }
+                // Lets the system wake for every pane's blink (and other timers) at once.
+                timer.tolerance = 0.05
+                blinkTimer = timer
             }
-            // Lets the system wake for every pane's blink (and other timers) at once.
-            timer.tolerance = 0.05
-            blinkTimer = timer
-        } else if !blinking, let timer = blinkTimer {
+        } else if let timer = blinkTimer {
             timer.invalidate()
             blinkTimer = nil
+            blinkOn = true
             core.setCursorBlink(pane, on: true)
         }
     }

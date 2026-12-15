@@ -2052,7 +2052,7 @@ off until the next one.
 | `set_timestamps(bool)`, `timestamps()`, `row_timestamps()` | [Timestamps](#timestamps) beside the rows. |
 | `set_prompt_marks(bool)`, `prompt_marks()` | Show or hide `OverlayKind::PromptMark` overlays in the left gutter (on by default; the workspace turns them off while a pane is an agent pane). |
 | `set_timestamp_repeat_mark(bool)` | The ditto mark on rows that repeat the time above (`terminal.timestamp_repeat_mark`; the workspace sets it at each config reload). |
-| `focus(bool)`, `set_cursor_blink_on(bool)`, `cursor_blinking()` | Focus reports and the blink phase; run a blink timer only while `cursor_blinking()` is true. |
+| `focus(bool)`, `set_cursor_blink_on(bool)`, `cursor_blinking()`, `cursor_blink_epoch()` | Focus reports and the blink phase; run a blink timer only while `cursor_blinking()` is true, and restart it (showing the cursor) whenever `cursor_blink_epoch()` changes (typing, focus, or visible cursor movement). |
 | `set_preedit(Some((text, caret)))` | Input method composition, drawn by the renderer at the cursor (underlined, over the cells) from `Frame::preedit { text, cursor_byte, col, row, fg, bg }`; `caret` is a byte offset into `text`; `None` when composition ends. |
 | `colors() -> TermColors` | The colours in effect (`foreground`, `background`, `cursor`, `palette`): the theme's unless the program changed them (OSC 10/11/12/4); for tinting window chrome. |
 | `mouse_shape()` | The pointer to show: a hand over an underlined link, else what the program asked for (OSC 22), else the arrow while the program has mouse reporting on, else the I-beam. |

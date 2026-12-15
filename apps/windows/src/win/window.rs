@@ -197,6 +197,7 @@ struct State {
     tab_drag: Option<TabDrag>,
     blink_timer: bool,
     blink_on: bool,
+    blink_epoch: u64,
     /// Dropdown: how it is docked (resize edge) and where its content slides from.
     dock: Option<frame::Dock>,
     slide_away: Option<(f32, f32)>,
@@ -402,6 +403,7 @@ impl Window {
                 tab_drag: None,
                 blink_timer: false,
                 blink_on: true,
+                blink_epoch: 0,
                 dock: None,
                 slide_away: None,
                 dropdown_hiding: false,
@@ -1148,33 +1150,49 @@ impl Window {
         self.update_blink_timer();
     }
 
-    /// Run the caret blink timer only while the focused pane's cursor blinks.
+    /// Run the caret blink timer only while the focused pane's cursor blinks, and restart the
+    /// cycle when typing, focus or cursor movement keeps the cursor visible.
     fn update_blink_timer(&self) {
-        let blinking = {
+        let (blinking, epoch) = {
             let ws = self.app.ws();
             let st = self.state.borrow();
-            st.focused
-                && st
-                    .focused_pane()
+            if st.focused {
+                st.focused_pane()
                     .and_then(|p| ws.session(p))
-                    .is_some_and(|s| s.cursor_blinking())
+                    .map_or((false, 0), |s| {
+                        (s.cursor_blinking(), s.cursor_blink_epoch())
+                    })
+            } else {
+                (false, 0)
+            }
         };
         let mut st = self.state.borrow_mut();
-        if blinking == st.blink_timer {
-            return;
-        }
-        st.blink_timer = blinking;
-        st.blink_on = true;
-        drop(st);
-        // SAFETY: timers on our own window.
-        unsafe {
-            if blinking {
+        let was_running = st.blink_timer;
+        let reset = epoch != st.blink_epoch;
+        st.blink_epoch = epoch;
+        if blinking {
+            if was_running && !reset {
+                return;
+            }
+            let was_off = !st.blink_on;
+            st.blink_timer = true;
+            st.blink_on = true;
+            drop(st);
+            // SAFETY: (re-)arming a timer on our own window.
+            unsafe {
                 SetTimer(Some(self.hwnd()), TIMER_BLINK, GetCaretBlinkTime(), None);
-            } else {
+            }
+            if was_off {
+                self.set_blink(true);
+            }
+        } else if was_running {
+            st.blink_timer = false;
+            st.blink_on = true;
+            drop(st);
+            // SAFETY: timer on our own window.
+            unsafe {
                 let _ = KillTimer(Some(self.hwnd()), TIMER_BLINK);
             }
-        }
-        if !blinking {
             self.set_blink(true);
         }
     }
@@ -1186,16 +1204,6 @@ impl Window {
                 session.set_cursor_blink_on(on);
             }
             self.app.wake_renderer();
-        }
-    }
-
-    /// Typing restarts the blink cycle with the cursor visible.
-    fn restart_blink(&self) {
-        let timer = self.state.borrow().blink_timer;
-        if timer {
-            // SAFETY: re-arming our own timer.
-            unsafe { SetTimer(Some(self.hwnd()), TIMER_BLINK, GetCaretBlinkTime(), None) };
-            self.set_blink(true);
         }
     }
 
@@ -2597,7 +2605,7 @@ impl Window {
         if let Err(err) = result {
             log!("key failed: {err}");
         }
-        self.restart_blink();
+        self.update_blink_timer();
         self.app.wake_renderer();
         self.app.pump();
     }
@@ -4028,8 +4036,19 @@ impl Window {
                 Some(LRESULT(0))
             }
             WM_TIMER if wp.0 == TIMER_BLINK => {
-                let on = !self.state.borrow().blink_on;
-                self.set_blink(on);
+                let moved = {
+                    let ws = self.app.ws();
+                    let st = self.state.borrow();
+                    st.focused_pane()
+                        .and_then(|p| ws.session(p))
+                        .is_some_and(|s| s.cursor_blink_epoch() != st.blink_epoch)
+                };
+                if moved {
+                    self.update_blink_timer();
+                } else {
+                    let on = !self.state.borrow().blink_on;
+                    self.set_blink(on);
+                }
                 Some(LRESULT(0))
             }
             WM_SETTINGCHANGE => {

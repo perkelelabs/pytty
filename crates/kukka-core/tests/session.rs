@@ -1822,3 +1822,133 @@ fn focus_reports_are_not_input_but_typing_is() {
     h.type_text("x");
     assert!(h.session.had_input(), "typing");
 }
+
+#[cfg(unix)]
+#[test]
+fn cursor_blink_resets_on_typing_and_arrows() {
+    use kukka_core::KeyAction;
+
+    let Some(mut h) = Harness::spawn_with(
+        &["/bin/sh", "-c", "stty -echo; printf 'abc'; cat >/dev/null"],
+        |c| {
+            c.cursor_blink = true;
+        },
+    ) else {
+        return;
+    };
+    h.wait_for("blinking cursor after prompt", |h| {
+        h.lines().iter().any(|l| l == "abc") && h.session.cursor_blinking()
+    });
+    assert!(h.frame.cursor.is_some());
+
+    // Toggling the blink phase off hides the cursor without advancing the epoch.
+    let epoch = h.session.cursor_blink_epoch();
+    h.session.set_cursor_blink_on(false);
+    h.session.fill_frame(&mut h.frame).unwrap();
+    assert!(h.frame.cursor.is_none(), "cursor hidden in off phase");
+    assert_eq!(h.session.cursor_blink_epoch(), epoch);
+
+    // Pressing Left arrow forces the cursor visible and advances the epoch.
+    assert!(
+        h.session
+            .key(&KeyEvent::press(KeyCode::ArrowLeft, Mods::empty()))
+            .unwrap()
+    );
+    let epoch = {
+        let next = h.session.cursor_blink_epoch();
+        assert!(next > epoch, "Left press must advance blink epoch");
+        next
+    };
+    assert!(h.session.needs_render());
+    h.session.fill_frame(&mut h.frame).unwrap();
+    assert!(
+        h.frame.cursor.is_some(),
+        "cursor visible right after Left press"
+    );
+
+    // Repeating Right arrow while blinked off also brings the cursor back.
+    h.session.set_cursor_blink_on(false);
+    h.session.fill_frame(&mut h.frame).unwrap();
+    assert!(h.frame.cursor.is_none());
+    let mut right_repeat = KeyEvent::press(KeyCode::ArrowRight, Mods::empty());
+    right_repeat.action = KeyAction::Repeat;
+    assert!(h.session.key(&right_repeat).unwrap());
+    let epoch = {
+        let next = h.session.cursor_blink_epoch();
+        assert!(next > epoch, "Right repeat must advance blink epoch");
+        next
+    };
+    h.session.fill_frame(&mut h.frame).unwrap();
+    assert!(
+        h.frame.cursor.is_some(),
+        "cursor visible right after Right repeat"
+    );
+
+    // Key release and lone modifiers must not reset a blinked-off cursor.
+    h.session.set_cursor_blink_on(false);
+    h.session.fill_frame(&mut h.frame).unwrap();
+    assert!(h.frame.cursor.is_none());
+    let mut release = KeyEvent::press(KeyCode::ArrowRight, Mods::empty());
+    release.action = KeyAction::Release;
+    let _ = h.session.key(&release).unwrap();
+    let _ = h
+        .session
+        .key(&KeyEvent::press(KeyCode::ShiftLeft, Mods::SHIFT))
+        .unwrap();
+    assert_eq!(h.session.cursor_blink_epoch(), epoch);
+    h.session.fill_frame(&mut h.frame).unwrap();
+    assert!(h.frame.cursor.is_none());
+
+    // Typing a character resets blink back to visible.
+    h.type_text("x");
+    assert!(h.session.cursor_blink_epoch() > epoch);
+    h.session.fill_frame(&mut h.frame).unwrap();
+    assert!(h.frame.cursor.is_some());
+}
+
+#[cfg(unix)]
+#[test]
+fn cursor_blink_resets_when_cursor_moves() {
+    let Some(mut h) = Harness::spawn_with(
+        &[
+            "/bin/sh",
+            "-c",
+            "stty -echo; printf 'abcd'; read x; printf '\\033[D'; read x; \
+             printf '\\033[?25l\\033[2;1Hdone\\033[1;4H\\033[?25h'; read x",
+        ],
+        |c| c.cursor_blink = true,
+    ) else {
+        return;
+    };
+    h.wait_for("initial cursor at col 4", |h| {
+        h.frame.cursor.is_some_and(|c| c.col == 4 && c.row == 0) && h.session.cursor_blinking()
+    });
+
+    // Blink off while stationary, then move the cursor left from program output.
+    h.session.set_cursor_blink_on(false);
+    h.session.fill_frame(&mut h.frame).unwrap();
+    assert!(h.frame.cursor.is_none());
+    let epoch = h.session.cursor_blink_epoch();
+
+    h.session.write(b"\n");
+    h.wait_for("cursor moved left and turned visible", |h| {
+        h.frame.cursor.is_some_and(|c| c.col == 3 && c.row == 0)
+    });
+    let epoch = {
+        let next = h.session.cursor_blink_epoch();
+        assert!(next > epoch, "cursor movement must advance blink epoch");
+        next
+    };
+
+    // A status-bar style redraw that hides the cursor, paints another row, and returns to
+    // the same cell before showing it again must not inhibit blinking.
+    h.session.set_cursor_blink_on(false);
+    h.session.fill_frame(&mut h.frame).unwrap();
+    assert!(h.frame.cursor.is_none());
+
+    h.session.write(b"\n");
+    h.wait_for_text("done");
+    assert_eq!(h.session.cursor_blink_epoch(), epoch);
+    assert!(h.frame.cursor.is_none());
+    h.session.write(b"\n");
+}

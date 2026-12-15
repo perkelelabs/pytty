@@ -387,6 +387,7 @@ final class Core {
     func startIPC(socketPath: String?) -> Bool { kukka_app_start_ipc(handle, socketPath) }
 
     func cursorBlinking(_ pane: PaneID) -> Bool { kukka_app_cursor_blinking(handle, pane.raw) }
+    func cursorBlinkEpoch(_ pane: PaneID) -> UInt64 { kukka_app_cursor_blink_epoch(handle, pane.raw) }
     func setCursorBlink(_ pane: PaneID, on: Bool) { kukka_app_set_cursor_blink_on(handle, pane.raw, on) }
 }
 

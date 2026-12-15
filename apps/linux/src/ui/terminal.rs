@@ -94,6 +94,7 @@ mod imp {
         /// Selection autoscroll while a drag holds the pointer above or below the pane.
         pub autoscroll: RefCell<Option<glib::SourceId>>,
         pub blink_on: Cell<bool>,
+        pub blink_epoch: Cell<u64>,
         /// Runs `TRIM_DELAY_MS`, then `DROP_SPARE_DELAY_MS`, after the last render.
         pub trim: RefCell<Option<glib::SourceId>>,
         /// Renderer panics so far (see `recover_renderer`).
@@ -775,6 +776,7 @@ impl TerminalWidget {
         if let Err(err) = session.key(&event) {
             glib::g_warning!("kukka", "commit: {err}");
         }
+        self.update_blink(&session);
     }
 
     /// IME pre-edit at the cursor with the caret at `caret` characters (`None` ends
@@ -784,6 +786,7 @@ impl TerminalWidget {
         if let Some(session) = self.session() {
             let byte = |t: &str| t.char_indices().nth(caret).map_or(t.len(), |(i, _)| i);
             session.set_preedit(text.map(|t| (t, byte(t))));
+            self.update_blink(&session);
         }
         self.queue_frame();
     }
@@ -1204,42 +1207,60 @@ impl TerminalWidget {
         imp.trim.replace(Some(source));
     }
 
-    /// Runs the blink timer only while the cursor blinks and the window has focus.
+    /// Runs the blink timer only while the cursor blinks and the window has focus, and
+    /// restarts the cycle when typing, focus or cursor movement keeps the cursor visible.
     fn update_blink(&self, session: &Session) {
         let imp = self.imp();
         let blinking = self.has_focus() && session.cursor_blinking();
-        // Not borrowed in the `match` itself: the arms replace it.
+        let epoch = session.cursor_blink_epoch();
+        let reset = imp.blink_epoch.replace(epoch) != epoch;
+        // Not borrowed while replacing `imp.blink` below.
         let running = imp.blink.borrow().is_some();
-        match (blinking, running) {
-            (true, false) => {
-                imp.blink_on.set(true);
-                let source = glib::timeout_add_local(
-                    std::time::Duration::from_millis(BLINK_INTERVAL_MS),
-                    glib::clone!(
-                        #[weak(rename_to = term)]
-                        self,
-                        #[upgrade_or]
-                        glib::ControlFlow::Break,
-                        move || {
-                            let on = !term.imp().blink_on.get();
-                            term.imp().blink_on.set(on);
-                            if let Some(session) = term.session() {
-                                session.set_cursor_blink_on(on);
-                            }
-                            term.queue_frame();
-                            glib::ControlFlow::Continue
-                        }
-                    ),
-                );
-                imp.blink.replace(Some(source));
+        if blinking {
+            if running && !reset {
+                return;
             }
-            (false, true) => {
-                if let Some(source) = imp.blink.take() {
-                    source.remove();
-                }
+            if let Some(source) = imp.blink.take() {
+                source.remove();
+            }
+            let was_off = !imp.blink_on.replace(true);
+            if was_off {
                 session.set_cursor_blink_on(true);
+                self.queue_frame();
             }
-            _ => {}
+            let source = glib::timeout_add_local(
+                std::time::Duration::from_millis(BLINK_INTERVAL_MS),
+                glib::clone!(
+                    #[weak(rename_to = term)]
+                    self,
+                    #[upgrade_or]
+                    glib::ControlFlow::Break,
+                    move || {
+                        let Some(session) = term.session() else {
+                            return glib::ControlFlow::Break;
+                        };
+                        if session.cursor_blink_epoch() != term.imp().blink_epoch.get() {
+                            // Returning `Break` removes this source; detach it first so
+                            // `update_blink` installs a fresh one without removing it twice.
+                            let _ = term.imp().blink.take();
+                            term.update_blink(&session);
+                            return glib::ControlFlow::Break;
+                        }
+                        let on = !term.imp().blink_on.get();
+                        term.imp().blink_on.set(on);
+                        session.set_cursor_blink_on(on);
+                        term.queue_frame();
+                        glib::ControlFlow::Continue
+                    }
+                ),
+            );
+            imp.blink.replace(Some(source));
+        } else if running {
+            if let Some(source) = imp.blink.take() {
+                source.remove();
+            }
+            imp.blink_on.set(true);
+            session.set_cursor_blink_on(true);
         }
     }
 
@@ -1348,14 +1369,20 @@ impl TerminalWidget {
     }
 
     fn send_key(&self, pane: PaneId, key: &KeyEvent) -> glib::Propagation {
-        match with_ws(|ws| ws.key(pane, key)) {
+        let result = match with_ws(|ws| ws.key(pane, key)) {
             Ok(true) => glib::Propagation::Stop,
             Ok(false) => glib::Propagation::Proceed,
             Err(err) => {
                 glib::g_warning!("kukka", "key: {err}");
                 glib::Propagation::Proceed
             }
+        };
+        if key.action != KeyAction::Release
+            && let Some(session) = self.session()
+        {
+            self.update_blink(&session);
         }
+        result
     }
 
     /// Pointer position of `event` in this widget's coordinates.

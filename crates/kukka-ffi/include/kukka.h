@@ -2125,6 +2125,15 @@ char *kukka_app_selection_text(KukkaApp *app, uint64_t pane);
 bool kukka_app_cursor_blinking(KukkaApp *app, uint64_t pane);
 
 /**
+ * Monotonic counter that advances when typing, focus or cursor movement forces a blinking
+ * cursor back to visible; frontends restart their blink timer when it changes.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+uint64_t kukka_app_cursor_blink_epoch(KukkaApp *app, uint64_t pane);
+
+/**
  * Blink timer tick: show (`on`) or hide the cursor.
  *
  * # Safety

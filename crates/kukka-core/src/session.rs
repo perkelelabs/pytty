@@ -875,12 +875,13 @@ struct RenderSide {
     badge: Option<String>,
     /// The background image the renderer was given.
     background_sent: Option<u64>,
+    /// Last visible cursor cell, so cursor movement keeps a blinking cursor visible.
+    last_cursor: Option<CellPoint>,
 }
 
 /// Pointer and focus state, touched by input calls.
 struct InputSide {
     focused: bool,
-    blink_on: bool,
     /// Left button held for a selection gesture.
     selecting: bool,
     buttons_down: u8,
@@ -916,6 +917,9 @@ pub struct Session {
     render: Mutex<RenderSide>,
     pointer: Mutex<InputSide>,
     cursor_blinking: AtomicBool,
+    blink_on: AtomicBool,
+    /// Advances when typing, focus or cursor movement forces a blinking cursor visible.
+    blink_epoch: AtomicU64,
     input: Input,
     program: Program,
     /// The pane's size ([`Session::resize`]): the terminal grid and, while the pane shows
@@ -1132,10 +1136,10 @@ impl Session {
                 hover_drawn: None,
                 badge: None,
                 background_sent: None,
+                last_cursor: None,
             }),
             pointer: Mutex::new(InputSide {
                 focused: true,
-                blink_on: true,
                 selecting: false,
                 buttons_down: 0,
                 pointer: (0.0, 0.0),
@@ -1152,6 +1156,8 @@ impl Session {
                 preedit: None,
             }),
             cursor_blinking: AtomicBool::new(false),
+            blink_on: AtomicBool::new(true),
+            blink_epoch: AtomicU64::new(0),
             shared,
             input,
             program,
@@ -1324,6 +1330,9 @@ impl Session {
         }
         if pressed {
             self.scroll_glide_stop();
+            if !event.code.is_modifier() {
+                self.reset_cursor_blink();
+            }
         }
         self.input_sent.store(true, Ordering::Release);
         self.send(bytes);
@@ -1450,6 +1459,7 @@ impl Session {
             vt.take_replies()
         };
         self.scroll_glide_stop();
+        self.reset_cursor_blink();
         self.write(&bytes);
         self.shared.mark_dirty();
         Ok(PasteOutcome::Pasted)
@@ -1743,6 +1753,9 @@ impl Session {
     pub fn focus(&self, focused: bool) {
         self.pointer.lock().focused = focused;
         self.shared.focused.store(focused, Ordering::Release);
+        if focused {
+            self.reset_cursor_blink();
+        }
         let mut bytes = Vec::new();
         self.shared.vt.lock().encode_focus(focused, &mut bytes);
         self.reply(&bytes);
@@ -1756,8 +1769,12 @@ impl Session {
         let preedit = preedit.map(|(text, caret)| (text.to_owned(), caret));
         let mut input = self.pointer.lock();
         if input.preedit != preedit {
+            let active = preedit.is_some();
             input.preedit = preedit;
             drop(input);
+            if active {
+                self.reset_cursor_blink();
+            }
             self.shared.mark_dirty();
         }
     }
@@ -1771,13 +1788,32 @@ impl Session {
     /// Blink phase for a blinking cursor; the frontend drives it with a timer while
     /// [`Session::cursor_blinking`] is true.
     pub fn set_cursor_blink_on(&self, on: bool) {
-        self.pointer.lock().blink_on = on;
+        self.blink_on.store(on, Ordering::Release);
         self.shared.render_dirty.store(true, Ordering::Release);
     }
 
     /// The cursor currently blinks (as of the last frame).
     pub fn cursor_blinking(&self) -> bool {
         self.cursor_blinking.load(Ordering::Acquire)
+    }
+
+    /// Monotonic counter that advances when typing, focus or cursor movement forces a
+    /// blinking cursor back to visible; frontends restart their blink timer when it changes.
+    pub fn cursor_blink_epoch(&self) -> u64 {
+        self.blink_epoch.load(Ordering::Acquire)
+    }
+
+    /// Show a blinking cursor now and advance [`Session::cursor_blink_epoch`] so frontends
+    /// delay the next off-phase by a full blink interval.
+    fn reset_cursor_blink(&self) {
+        if !self.cursor_blinking.load(Ordering::Acquire) {
+            return;
+        }
+        let was_off = !self.blink_on.swap(true, Ordering::AcqRel);
+        self.blink_epoch.fetch_add(1, Ordering::Release);
+        if was_off {
+            self.shared.mark_dirty();
+        }
     }
 
     /// Associate this session with its [`PaneId`] for diagnostics attribution.
@@ -2737,11 +2773,12 @@ impl Session {
         // queued events (`poll_events`), not frame rendering.
         self.shared.render_dirty.store(false, Ordering::SeqCst);
         self.shared.dirty_notified.store(false, Ordering::SeqCst);
-        let (focused, cursor_blink_on, hover, preedit) = {
+        let (focused, hover, preedit) = {
             let input = self.pointer.lock();
             let hover = input.hover.as_ref().map(|hit| (hit.start, hit.end));
-            (input.focused, input.blink_on, hover, input.preedit.clone())
+            (input.focused, hover, input.preedit.clone())
         };
+        let mut cursor_blink_on = self.blink_on.load(Ordering::Acquire);
         let mut side = self.render.lock();
         let side = &mut *side;
         if frame.rows.is_empty() {
@@ -2768,6 +2805,21 @@ impl Session {
         let timestamps = times.map(crate::timestamps::format_rows);
         self.report_search(search);
         let mut render = pending.finish()?;
+        let cursor_state = render.cursor();
+        let visible_cursor = cursor_state
+            .visible
+            .then_some(cursor_state.position)
+            .flatten();
+        if let Some(pos) = visible_cursor
+            && side.last_cursor != Some(pos)
+        {
+            side.last_cursor = Some(pos);
+            if cursor_state.blinking {
+                cursor_blink_on = true;
+                self.blink_on.store(true, Ordering::Release);
+                self.blink_epoch.fetch_add(1, Ordering::Release);
+            }
+        }
         let flash = self.shared.flash();
         let changed = frame::fill(
             frame,
@@ -2797,7 +2849,7 @@ impl Session {
         let changed = self.fill_background(frame, &mut side.background_sent) || changed;
         side.hover_drawn = hover;
         self.cursor_blinking
-            .store(render.cursor().blinking, Ordering::Release);
+            .store(cursor_state.blinking, Ordering::Release);
         side.theme_dirty = false;
         diagnostics::record_op(Op::SessionFillFrame, frame_start.elapsed(), pane, || {
             format!("{}x{}", frame.cols, frame.rows.len())

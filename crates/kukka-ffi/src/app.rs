@@ -650,6 +650,19 @@ pub unsafe extern "C" fn kukka_app_cursor_blinking(app: *mut KukkaApp, pane: u64
         .is_some_and(|s| s.cursor_blinking())
 }
 
+/// Monotonic counter that advances when typing, focus or cursor movement forces a blinking
+/// cursor back to visible; frontends restart their blink timer when it changes.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_cursor_blink_epoch(app: *mut KukkaApp, pane: u64) -> u64 {
+    unsafe { self::app(app) }
+        .ws
+        .session(self::pane(pane))
+        .map_or(0, |s| s.cursor_blink_epoch())
+}
+
 /// Blink timer tick: show (`on`) or hide the cursor.
 ///
 /// # Safety
