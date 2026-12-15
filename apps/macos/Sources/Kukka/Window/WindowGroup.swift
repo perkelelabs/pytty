@@ -245,7 +245,6 @@ final class WindowGroup {
             controller.setShowSpacesPressed(core.actionState("toggle_sidebar", pane: focusedPane).checked)
             controller.show(tab, pinned: layout.pinned, views: views,
                             tmux: tmuxLayout(tab, views: views, window: controller.window))
-            controller.syncComposer(pane: tab.focused, core: core)
             LaunchTrace.mark("views_shown")
             // Views back from a hidden space: what changed meanwhile never reached the screen.
             if adopted.contains(tab.id) { tab.root.panes.forEach { views[$0]?.redraw() } }
@@ -378,7 +377,6 @@ final class WindowGroup {
         controller.group = self
         controller.applySidebarLook(windows.sidebarLook)
         controller.show(active, pinned: layout.pinned, views: views, tmux: tmuxLayout(active, views: views, window: panel))
-        controller.syncComposer(pane: active.focused, core: core)
         hostShared(in: controller, by: "core")
         if let view = views[active.focused] { controller.focus(view) }
     }

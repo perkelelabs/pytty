@@ -45,6 +45,8 @@ pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
             "next_tab",
             "previous_tab",
             "move_tab:",
+            "move_tab_to_first",
+            "move_tab_to_last",
             "select_tab:",
         ],
     ),
@@ -572,11 +574,13 @@ pub fn tab_context(move_to_space: &gio::Menu) -> gio::Menu {
         &[
             Core("move_tab:-1"),
             Core("move_tab:1"),
+            Core("move_tab_to_first"),
+            Core("move_tab_to_last"),
             Ui("Move to New _Window", "win.tab-move-new"),
         ],
         "win.tab-do",
     );
-    moves.insert_submenu(2, Some("Move to _Space"), move_to_space);
+    moves.insert_submenu(4, Some("Move to _Space"), move_to_space);
     menu(&[
         section(&[Ui("_Rename Tab…", "win.tab-rename")], "win.tab-do"),
         moves,
@@ -644,6 +648,8 @@ mod tests {
         let ids = [
             "move_tab:-1",
             "move_tab:1",
+            "move_tab_to_first",
+            "move_tab_to_last",
             "split:right",
             "clear_scrollback",
             "preferences",

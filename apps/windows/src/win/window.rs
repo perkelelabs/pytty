@@ -207,8 +207,10 @@ struct State {
     /// The config problem banner (`ProblemBanner::of` the config problems); `None`: no
     /// banner.
     banner: Option<ProblemBanner>,
-    /// Physical pixel height reserved at the bottom for the docked composer (`0.0`: hidden).
+    /// Physical pixel height reserved at the bottom of `composer_pane` (`0.0`: hidden).
     composer_height: f32,
+    /// Client-area rectangle where the docked composer popup sits (pane-scoped).
+    composer_rect: Option<Rect>,
 }
 
 impl State {
@@ -226,7 +228,7 @@ impl State {
             0.0,
             0.0,
             self.size.0 as f32,
-            (self.size.1 as f32 - top - self.composer_height).max(0.0),
+            (self.size.1 as f32 - top).max(0.0),
         )
     }
 
@@ -406,6 +408,7 @@ impl Window {
                 fit_pending: kind == WindowKind::Normal,
                 banner: app.config_banner(),
                 composer_height: 0.0,
+                composer_rect: None,
             }),
             drop_target: RefCell::new(None),
             destroying: Cell::new(false),
@@ -817,6 +820,11 @@ impl Window {
                 }
             }
 
+            st.composer_rect = None;
+            let composer_target = self.composer_pane.get();
+            let composer_wanted = st.composer_height;
+            let top_offset = st.chrome.height();
+
             for placed in &rects.panes {
                 if placed.collapsed.is_some() {
                     continue;
@@ -824,9 +832,22 @@ impl Window {
                 let Some(session) = live.get(&placed.pane) else {
                     continue;
                 };
-                // The terminal is what the title bar leaves of the pane.
-                let (_, rect) =
+                // The terminal is what the title bar leaves of the pane, minus any docked
+                // composer inside that pane.
+                let (_, mut rect) =
                     pane_bar::split(Rect::from(placed.rect).snapped(), scale, title_bars);
+                if Some(placed.pane) == composer_target && composer_wanted > 0.0 {
+                    let take = composer_wanted.min((rect.h - 40.0).max(0.0));
+                    if take > 0.0 {
+                        rect.h -= take;
+                        st.composer_rect = Some(Rect::new(
+                            rect.x,
+                            top_offset + rect.y + rect.h,
+                            rect.w,
+                            take,
+                        ));
+                    }
+                }
                 let view = st.panes.entry(placed.pane).or_insert_with(|| {
                     let shared = Arc::new(Mutex::new(PaneRender {
                         pane: placed.pane,
@@ -1849,6 +1870,7 @@ impl Window {
     pub fn sync_composer(self: &Rc<Self>) {
         let focused = self.focused_pane();
         let next = focused.filter(|pane| self.app.ws().composer_open(*pane));
+        let prev_pane = self.composer_pane.get();
         let want_h = if let Some(pane) = next {
             if self.composer.borrow().is_none() {
                 let (dark, dpi) = {
@@ -1865,7 +1887,7 @@ impl Window {
             }
             let draft = self.app.ws().composer_draft(pane).to_owned();
             if let Some(bar) = self.composer.borrow().as_ref()
-                && (self.composer_pane.get() != Some(pane) || bar.text() != draft)
+                && (prev_pane != Some(pane) || bar.text() != draft)
             {
                 bar.set_text(&draft);
             }
@@ -1876,13 +1898,13 @@ impl Window {
             self.composer_pane.set(None);
             0.0
         };
-        let height_changed = {
+        let changed = {
             let mut st = self.state.borrow_mut();
-            let changed = (st.composer_height - want_h).abs() > 0.5;
+            let h_changed = (st.composer_height - want_h).abs() > 0.5;
             st.composer_height = want_h;
-            changed
+            h_changed || (want_h > 0.0 && st.composer_rect.is_none()) || prev_pane != next
         };
-        if height_changed {
+        if changed {
             self.sync_panes();
         } else {
             self.place_composer();
@@ -1897,13 +1919,12 @@ impl Window {
             let st = self.state.borrow();
             // SAFETY: plain visibility query.
             let visible = unsafe { IsWindowVisible(self.hwnd()) }.as_bool();
-            let h = st.composer_height;
-            let y = (st.size.1 as f32 - h).max(st.chrome.height());
+            let rect = st.composer_rect.unwrap_or_default();
             (
-                visible && self.composer_pane.get().is_some() && h > 0.0,
+                visible && self.composer_pane.get().is_some() && rect.h > 0.0 && rect.w > 0.0,
                 st.theme.dark,
                 st.dpi,
-                Rect::new(0.0, y, st.size.0 as f32, h),
+                rect,
             )
         };
         if shown {

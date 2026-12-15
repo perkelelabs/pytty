@@ -142,6 +142,8 @@ enum MainMenu {
             action("next_tab"),
             action("move_tab:-1"),
             action("move_tab:1"),
+            action("move_tab_to_first"),
+            action("move_tab_to_last"),
             item("Move Tab to New Window", #selector(NSWindow.moveTabToNewWindow(_:))),
             item("Merge All Windows", #selector(NSWindow.mergeAllWindows(_:))),
             submenuItem("Select Tab", menu("Select Tab", (1...9).map { action("select_tab:\($0)") } + [action("select_tab:0")])),

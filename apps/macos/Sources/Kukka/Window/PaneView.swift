@@ -26,6 +26,7 @@ final class PaneView: NSView {
 
     let terminal: TerminalView
     private var titleBar: PaneTitleBar?
+    private var composer: ComposerView?
     private var dropHighlight: NSView?
     private(set) var title = ""
     private(set) var pin = PinState.unavailable
@@ -74,7 +75,68 @@ final class PaneView: NSView {
             tile()
         }
         terminal.isHidden = collapsed != nil
+        syncComposer(core: terminal.core)
         show()
+    }
+
+    func toggleComposer(core: Core) {
+        let pane = terminal.pane
+        let open = core.composerOpen(pane: pane)
+        let composerFocused = composer.map { window?.firstResponder === $0.textView } ?? false
+        if !open {
+            core.setComposerOpen(true, pane: pane)
+            syncComposer(core: core)
+            composer?.focusEditor()
+        } else if !composerFocused && window?.firstResponder is TerminalView {
+            syncComposer(core: core)
+            composer?.focusEditor()
+        } else {
+            core.setComposerOpen(false, pane: pane)
+            syncComposer(core: core)
+            window?.makeFirstResponder(terminal)
+        }
+    }
+
+    func syncComposer(core: Core) {
+        let pane = terminal.pane
+        let open = collapsed == nil && core.composerOpen(pane: pane)
+        if open {
+            let view = composer ?? {
+                let comp = ComposerView()
+                comp.onChange = { [weak core] text in
+                    core?.setComposerDraft(text, pane: pane)
+                }
+                comp.onSend = { [weak self, weak core] submit in
+                    guard let self, let core else { return }
+                    let text = self.composer?.text ?? ""
+                    guard !text.isEmpty else { return }
+                    core.sendComposer(text, pane: pane, submit: submit)
+                    self.syncComposer(core: core)
+                    self.window?.makeFirstResponder(self.terminal)
+                }
+                comp.onClose = { [weak self, weak core] in
+                    guard let self, let core else { return }
+                    core.setComposerOpen(false, pane: pane)
+                    self.syncComposer(core: core)
+                    self.window?.makeFirstResponder(self.terminal)
+                }
+                comp.onHeightChange = { [weak self] _ in
+                    self?.tile()
+                }
+                addSubview(comp)
+                composer = comp
+                return comp
+            }()
+            let draft = core.composerDraft(pane: pane)
+            if view.text != draft { view.text = draft }
+            if view.isHidden {
+                view.isHidden = false
+                tile()
+            }
+        } else if let view = composer, !view.isHidden {
+            view.isHidden = true
+            tile()
+        }
     }
 
     /// The pane has its tab's focus (the bar of any other pane is dimmed).
@@ -111,7 +173,11 @@ final class PaneView: NSView {
         }
         let bar = titleBar == nil ? 0 : min(Self.barHeight, bounds.height)
         titleBar?.frame = NSRect(x: 0, y: 0, width: bounds.width, height: bar)
-        terminal.frame = NSRect(x: 0, y: bar, width: bounds.width, height: bounds.height - bar)
+        let comp = (composer != nil && composer?.isHidden == false)
+            ? min(composer!.currentHeight, max(0, bounds.height - bar - 40)) : 0
+        let termH = max(0, bounds.height - bar - comp)
+        terminal.frame = NSRect(x: 0, y: bar, width: bounds.width, height: termH)
+        composer?.frame = NSRect(x: 0, y: bar + termH, width: bounds.width, height: comp)
     }
 
     // MARK: Dropping a dragged pane

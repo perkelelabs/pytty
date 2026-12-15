@@ -82,6 +82,10 @@ pub enum Action {
     SelectTab(u8),
     /// Move the current tab left (negative) or right.
     MoveTab(i8),
+    /// Move the current tab to the first position in its space.
+    MoveTabToFirst,
+    /// Move the current tab to the last position in its space.
+    MoveTabToLast,
     /// A new space after the other spaces of the window, with one tab as `new_tab` makes.
     NewSpace,
     /// Close all tabs of the space of the pane. The last space closes its window.
@@ -235,6 +239,16 @@ impl Action {
         ("pin_pane", Action::PinPane, "Show Pane in All Tabs"),
         ("next_tab", Action::NextTab, "Next Tab"),
         ("previous_tab", Action::PreviousTab, "Previous Tab"),
+        (
+            "move_tab_to_first",
+            Action::MoveTabToFirst,
+            "Move Tab to First",
+        ),
+        (
+            "move_tab_to_last",
+            Action::MoveTabToLast,
+            "Move Tab to Last",
+        ),
         ("new_space", Action::NewSpace, "New Space"),
         ("close_space", Action::CloseSpace, "Close Space"),
         ("next_space", Action::NextSpace, "Next Space"),
@@ -435,6 +449,8 @@ impl Action {
             Action::PreviousTab,
             Action::MoveTab(-1),
             Action::MoveTab(1),
+            Action::MoveTabToFirst,
+            Action::MoveTabToLast,
         ];
         all.extend((1..=9).map(Action::SelectTab));
         all.push(Action::SelectTab(0));

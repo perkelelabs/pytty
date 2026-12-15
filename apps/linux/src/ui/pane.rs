@@ -14,6 +14,7 @@ use gtk::{gdk, glib, graphene};
 use kukka_core::{Action, Axis, Direction, PaneId, PaneRect, Rect};
 
 use super::app::{KukkaApplication, with_ws};
+use super::composer::ComposerBar;
 use super::menus;
 use super::split::allocation;
 use super::terminal::TerminalWidget;
@@ -209,11 +210,13 @@ fn popup_bar_menu(parent: &impl IsA<gtk::Widget>, pane: PaneId, x: f64, y: f64) 
 pub struct PaneView {
     id: PaneId,
     root: gtk::Overlay,
+    column: gtk::Box,
     bar: gtk::CenterBox,
     title: gtk::Label,
     pin: gtk::ToggleButton,
     offload: gtk::GraphicsOffload,
     strip: VerticalStrip,
+    composer: RefCell<Option<Rc<ComposerBar>>>,
     collapsed: Rc<Cell<Option<Axis>>>,
     ignore_double: Rc<Cell<bool>>,
     terminal: TerminalWidget,
@@ -269,11 +272,13 @@ impl PaneView {
         let view = Self {
             id,
             root,
+            column,
             bar,
             title,
             pin,
             offload,
             strip,
+            composer: RefCell::new(None),
             collapsed: Rc::new(Cell::new(None)),
             ignore_double: Rc::new(Cell::new(false)),
             terminal,
@@ -539,6 +544,76 @@ impl PaneView {
         &self.terminal
     }
 
+    pub fn composer(&self) -> Option<Rc<ComposerBar>> {
+        self.composer.borrow().clone()
+    }
+
+    pub fn focus_composer(&self) {
+        self.sync_composer();
+        if let Some(bar) = self.composer.borrow().as_ref() {
+            bar.grab_focus();
+        }
+    }
+
+    /// Show or hide the pane's docked bottom composer from the core state, pushing the
+    /// pane's terminal upward without changing sibling splits.
+    pub fn sync_composer(&self) {
+        let pane = self.id;
+        let open = self.collapsed.get().is_none() && with_ws(|ws| ws.composer_open(pane));
+        if open {
+            let mut slot = self.composer.borrow_mut();
+            let bar = slot
+                .get_or_insert_with(|| {
+                    let bar = ComposerBar::new();
+                    self.column.append(&bar.root);
+                    let root_widget = bar.root.clone();
+                    let root_for_close = bar.root.clone();
+                    bar.connect_callbacks(
+                        move |submit| {
+                            if let Some(win) = root_widget
+                                .root()
+                                .and_downcast::<super::window::KukkaWindow>()
+                            {
+                                win.send_composer_for(pane, submit);
+                            }
+                        },
+                        move || {
+                            if let Some(win) = root_for_close
+                                .root()
+                                .and_downcast::<super::window::KukkaWindow>()
+                            {
+                                win.close_composer_for(pane);
+                            }
+                        },
+                        move |text| {
+                            with_ws(|ws| ws.set_composer_draft(pane, text));
+                        },
+                        move || {
+                            if with_ws(|ws| {
+                                ws.window_of(pane).and_then(|w| ws.focused_pane(w)) == Some(pane)
+                            }) {
+                                return;
+                            }
+                            with_ws(|ws| ws.focus_pane(pane));
+                            if let Some(app) = KukkaApplication::get() {
+                                app.pump();
+                            }
+                        },
+                    );
+                    bar
+                })
+                .clone();
+            drop(slot);
+            let draft = with_ws(|ws| ws.composer_draft(pane).to_owned());
+            if bar.text() != draft {
+                bar.set_text(&draft);
+            }
+            bar.set_visible(true);
+        } else if let Some(bar) = self.composer.borrow().as_ref() {
+            bar.set_visible(false);
+        }
+    }
+
     /// Mirrors the core: whether the pane shows its title bar, whether another pane's zoom
     /// collapsed it, its title and its pin.
     pub fn sync(&self, title_bar: bool, collapsed: Option<Axis>) {
@@ -573,6 +648,7 @@ impl PaneView {
         if self.bar.is_visible() {
             refresh_pin(&self.pin, self.id);
         }
+        self.sync_composer();
     }
 
     /// The pane's program changed its title.

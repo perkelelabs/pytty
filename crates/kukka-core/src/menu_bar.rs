@@ -225,6 +225,8 @@ pub const MENU_BAR: &[Menu] = &[
                 action("next_tab"),
                 action("move_tab:-1"),
                 action("move_tab:1"),
+                action("move_tab_to_first"),
+                action("move_tab_to_last"),
                 submenu(
                     "Select Tab",
                     &[&[

@@ -314,10 +314,7 @@ final class TerminalWindows: CoreDelegate {
         case KUKKA_EVENT_KIND_SHOW_FIND:
             paneViews[event.pane]?.showFindBar()
         case KUKKA_EVENT_KIND_TOGGLE_COMPOSER:
-            guard let paneView = paneViews[event.pane] else { return }
-            let controller = groups.values.first { $0.id == core.window(of: event.pane) }?
-                .activeWindow?.windowController as? TabWindowController
-            controller?.toggleComposer(pane: event.pane, core: core, focusAfter: paneView)
+            paneViews[event.pane]?.paneView?.toggleComposer(core: core)
         case KUKKA_EVENT_KIND_SEARCH_UPDATED:
             paneViews[event.pane]?.findStatusChanged(total: Int(event.count), selected: event.index < 0 ? nil : Int(event.index))
             globalFindNeedsRefresh = true

@@ -281,8 +281,9 @@ impl ComposerBar {
         let w = (area.w as i32).max(120);
         let h = (area.h as i32).max(72);
         let btn_h = px(24.0);
-        let btn_w = px(68.0);
         let close_w = px(28.0);
+        let avail_btns = (w - 2 * pad_x - close_w - 2 * gap).max(40);
+        let btn_w = px(68.0).min(avail_btns / 2).max(20);
         let footer_y = h - footer_h + (footer_h - btn_h) / 2;
         let close_x = w - pad_x - close_w;
         let send_x = close_x - gap - btn_w;

@@ -334,11 +334,11 @@ the bar while a dialog, the Insert Path list or the tab overview is open.
 ## Multi-line Composer
 
 Press `Ctrl+Shift+.` on Linux or Windows (`Cmd+Shift+.` on macOS), or choose Composer from the
-Edit menu or command palette, to open a multi-line message editor docked at the bottom of the
-terminal area. Opening the Composer pushes the terminal panes upward so no terminal rows are
-covered, and you can scroll the terminal above while keeping keyboard focus in the Composer.
-Each pane keeps its own open state and draft text when you switch tabs or close the panel
-with Escape.
+Edit menu or command palette, to open a multi-line message editor docked at the bottom
+inside the focused pane. Opening the Composer pushes only that pane's terminal upward so no
+terminal rows are covered and sibling splits keep their full height, while you can scroll
+the terminal above and keep keyboard focus in the Composer. Each pane keeps its own open
+state and draft text when you switch tabs or close the panel with Escape.
 
 In the Composer:
 

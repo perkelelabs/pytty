@@ -383,64 +383,9 @@ final class TabWindowController: NSWindowController, NSWindowDelegate {
     /// Puts keyboard focus on `pane`'s view, unless the docked composer is focused.
     func focus(_ view: TerminalView) {
         guard let window else { return }
-        if window.firstResponder === root.composer.textView { return }
+        if window.firstResponder is ComposerTextView { return }
         guard window.firstResponder !== view else { return }
         window.makeFirstResponder(view)
-    }
-
-    func toggleComposer(pane: PaneID, core: Core, focusAfter: TerminalView?) {
-        let open = core.composerOpen(pane: pane)
-        let composerFocused = window?.firstResponder === root.composer.textView
-        if !open {
-            core.setComposerOpen(true, pane: pane)
-            syncComposer(pane: pane, core: core)
-            root.composer.focusEditor()
-        } else if !composerFocused && window?.firstResponder is TerminalView {
-            syncComposer(pane: pane, core: core)
-            root.composer.focusEditor()
-        } else {
-            core.setComposerOpen(false, pane: pane)
-            syncComposer(pane: pane, core: core)
-            if let focusAfter { window?.makeFirstResponder(focusAfter) }
-        }
-    }
-
-    func syncComposer(pane: PaneID, core: Core) {
-        let open = core.composerOpen(pane: pane)
-        root.composerPane = open ? pane : nil
-        root.composer.onChange = { [weak core] text in
-            core?.setComposerDraft(text, pane: pane)
-        }
-        root.composer.onSend = { [weak self, weak core] submit in
-            guard let self, let core else { return }
-            let text = self.root.composer.text
-            guard !text.isEmpty else { return }
-            core.sendComposer(text, pane: pane, submit: submit)
-            self.syncComposer(pane: pane, core: core)
-            if let view = self.group?.focusedView {
-                self.window?.makeFirstResponder(view)
-            }
-        }
-        root.composer.onClose = { [weak self, weak core] in
-            guard let self, let core else { return }
-            core.setComposerOpen(false, pane: pane)
-            self.syncComposer(pane: pane, core: core)
-            if let view = self.group?.focusedView {
-                self.window?.makeFirstResponder(view)
-            }
-        }
-        root.composer.onHeightChange = { [weak self] next in
-            self?.root.composerHeight = next
-        }
-        if open {
-            let draft = core.composerDraft(pane: pane)
-            if root.composer.text != draft {
-                root.composer.text = draft
-            }
-            root.composerHeight = root.composer.currentHeight
-        } else {
-            root.composerHeight = 0
-        }
     }
 
     /// The core closed this tab: close the window without asking the core again.
@@ -543,9 +488,9 @@ final class TabRootView: NSView {
     let blur = NSVisualEffectView()
     let sidebarSlot = NSView()
     let container = PaneContainerView()
-    let composer = ComposerView()
     /// Takes no keyboard focus and is no accessibility element, as a split divider.
     let grip = DividerView()
+<<<<<<< HEAD
     /// Full-width top bar above the sidebar and panes while an update waits.
     var updateBanner: UpdateBanner? {
         didSet {
@@ -561,6 +506,8 @@ final class TabRootView: NSView {
     /// Height currently taken at the top of the window by `updateBanner`.
     private(set) var topBarHeight: CGFloat = 0
     var onTopBarHeightChange: ((CGFloat) -> Void)?
+=======
+>>>>>>> 15c99ad (fix: Dock composer inside its pane and restore Move Tab to First/Last)
     /// The width that the core keeps; nil hides the sidebar.
     var sidebarWidth: CGFloat? {
         didSet { if oldValue != sidebarWidth { place() } }
@@ -586,8 +533,7 @@ final class TabRootView: NSView {
         blur.isHidden = true
         sidebarSlot.wantsLayer = true
         grip.axis = .horizontal
-        composer.isHidden = true
-        for view in [blur, sidebarSlot, container, composer, grip] { addSubview(view) }
+        for view in [blur, sidebarSlot, container, grip] { addSubview(view) }
         place()
     }
 

@@ -6,6 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
@@ -16,6 +17,7 @@ use kukka_core::{
 };
 
 use super::app::with_ws;
+use super::composer::ComposerBar;
 use super::pane::{DEFAULT_STRIP, PaneView};
 use super::split::{Divider, GAP, allocation};
 use super::terminal::TerminalWidget;
@@ -172,6 +174,43 @@ impl TabContent {
             .borrow()
             .get(&pane)
             .map(|p| p.terminal().clone())
+    }
+
+    pub fn composer(&self, pane: PaneId) -> Option<Rc<ComposerBar>> {
+        self.imp()
+            .panes
+            .borrow()
+            .get(&pane)
+            .and_then(PaneView::composer)
+    }
+
+    pub fn focus_composer(&self, pane: PaneId) {
+        if let Some(view) = self.imp().panes.borrow().get(&pane) {
+            view.focus_composer();
+        }
+    }
+
+    pub fn sync_composer(&self, pane: PaneId) {
+        if let Some(view) = self.imp().panes.borrow().get(&pane) {
+            view.sync_composer();
+        }
+    }
+
+    pub fn sync_composers(&self) {
+        self.imp()
+            .panes
+            .borrow()
+            .values()
+            .for_each(PaneView::sync_composer);
+    }
+
+    pub fn all_composers(&self) -> Vec<Rc<ComposerBar>> {
+        self.imp()
+            .panes
+            .borrow()
+            .values()
+            .filter_map(PaneView::composer)
+            .collect()
     }
 
     /// Title bar height (logical px) above `pane`'s terminal widget.

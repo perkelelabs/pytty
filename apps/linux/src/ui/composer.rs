@@ -53,6 +53,7 @@ pub struct ComposerBar {
     on_send: Callback<bool>,
     on_close: CloseCallback,
     on_change: Callback<String>,
+    on_focus_enter: CloseCallback,
 }
 
 impl ComposerBar {
@@ -114,6 +115,7 @@ impl ComposerBar {
         let hint = gtk::Label::builder()
             .label("Enter: newline   Ctrl+Enter: send   Alt+Enter: paste   Esc: close")
             .ellipsize(gtk::pango::EllipsizeMode::End)
+            .width_chars(0)
             .hexpand(true)
             .xalign(0.0)
             .css_classes(["dim-label", "kukka-composer-hint"])
@@ -171,6 +173,7 @@ impl ComposerBar {
             on_send: Rc::new(RefCell::new(None)),
             on_close: Rc::new(RefCell::new(None)),
             on_change: Rc::new(RefCell::new(None)),
+            on_focus_enter: Rc::new(RefCell::new(None)),
         });
 
         // Update placeholder, button sensitivity, and draft callback on text changes.
@@ -203,9 +206,8 @@ impl ComposerBar {
             move |_, _, dy| {
                 let max_h = bar
                     .root
-                    .root()
-                    .and_downcast::<gtk::Window>()
-                    .map_or(400, |w| (w.height() / 2).max(160));
+                    .parent()
+                    .map_or(300, |p| (p.height() / 2).max(MIN_HEIGHT));
                 let next =
                     (bar.drag_start_height.get() - dy.round() as i32).clamp(MIN_HEIGHT, max_h);
                 if bar.height.replace(next) != next {
@@ -292,6 +294,18 @@ impl ComposerBar {
         ));
         view.add_controller(keys);
 
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_enter(glib::clone!(
+            #[weak]
+            bar,
+            move |_| {
+                if let Some(cb) = bar.on_focus_enter.borrow().as_ref() {
+                    cb();
+                }
+            }
+        ));
+        view.add_controller(focus);
+
         bar
     }
 
@@ -300,10 +314,12 @@ impl ComposerBar {
         on_send: impl Fn(bool) + 'static,
         on_close: impl Fn() + 'static,
         on_change: impl Fn(String) + 'static,
+        on_focus_enter: impl Fn() + 'static,
     ) {
         self.on_send.replace(Some(Box::new(on_send)));
         self.on_close.replace(Some(Box::new(on_close)));
         self.on_change.replace(Some(Box::new(on_change)));
+        self.on_focus_enter.replace(Some(Box::new(on_focus_enter)));
     }
 
     pub fn text(&self) -> String {

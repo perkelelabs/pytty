@@ -34,3 +34,15 @@ focus after-send-focus pane
 check-grid after-send-grid 100x30
 composer-draft after-send-draft 
 expect Second line explaining details
+# Split side-by-side: Composer opens strictly inside the focused right pane at that
+# pane's exact width, shrinking only the right pane while the left pane stays full height.
+do split:right
+do toggle_composer
+composer-panel split-open open
+focus split-focus composer
+composer-inside-pane split-contained
+composer-type Note inside the split pane
+shot split
+do focus_pane:left
+composer-pane-rows left-sibling-full 28
+

@@ -3404,9 +3404,11 @@ impl Workspace {
                 ),
                 false,
             ),
-            Action::NextTab | Action::PreviousTab | Action::MoveTab(_) => {
-                (need(tabs > 1, Unavailable::OneTab), false)
-            }
+            Action::NextTab
+            | Action::PreviousTab
+            | Action::MoveTab(_)
+            | Action::MoveTabToFirst
+            | Action::MoveTabToLast => (need(tabs > 1, Unavailable::OneTab), false),
             Action::SelectTab(n) => {
                 let index = if n == 0 {
                     tabs.checked_sub(1)
@@ -3650,6 +3652,20 @@ impl Workspace {
                 return Ok(self.change_layout(window, |layout| {
                     layout.move_tab(isize::from(delta));
                     layout.tabs().len() > 1
+                }));
+            }
+            Action::MoveTabToFirst | Action::MoveTabToLast => {
+                let to_first = action == Action::MoveTabToFirst;
+                return Ok(self.change_layout(window, |layout| {
+                    let Some(place) = layout.place_showing(target) else {
+                        return false;
+                    };
+                    let len = layout.spaces()[place.space].tabs().len();
+                    let dest = if to_first { 0 } else { len.saturating_sub(1) };
+                    if len < 2 || place.tab == dest {
+                        return false;
+                    }
+                    layout.reorder_tab(place, dest).is_some()
                 }));
             }
             Action::NewSpace => return Ok(self.new_space(target, spawn, None)?.is_some()),
@@ -7149,6 +7165,49 @@ mod tests {
             mac_end.body,
             "6 programs are still running: agy (5), codex. This will end them. Use Quit Kukka (Keep Programs) to leave them running."
         );
+    }
+
+    #[test]
+    fn move_tab_to_first_and_last_moves_targeted_tab() {
+        let (mut ws, _) = workspace();
+        let w = ws.open_window(None).unwrap();
+        let a = ws.focused_pane(w).unwrap();
+        assert_eq!(
+            ws.action_info(Action::MoveTabToFirst, a).unavailable,
+            Some(Unavailable::OneTab)
+        );
+        assert!(!ws.perform(Action::MoveTabToFirst, a).unwrap());
+
+        ws.perform(Action::NewTab, a).unwrap();
+        let b = ws.focused_pane(w).unwrap();
+        ws.perform(Action::NewTab, b).unwrap();
+        let c = ws.focused_pane(w).unwrap();
+        let panes = |ws: &Workspace| -> Vec<PaneId> {
+            ws.snapshot(w)
+                .unwrap()
+                .tabs
+                .iter()
+                .map(|t| t.focused)
+                .collect()
+        };
+        assert_eq!(panes(&ws), [a, b, c]);
+        assert_eq!(ws.focused_pane(w), Some(c));
+
+        // Active tab c moves to first, then back to last.
+        assert!(ws.perform(Action::MoveTabToFirst, c).unwrap());
+        assert_eq!(panes(&ws), [c, a, b]);
+        assert!(!ws.perform(Action::MoveTabToFirst, c).unwrap());
+        assert!(ws.perform(Action::MoveTabToLast, c).unwrap());
+        assert_eq!(panes(&ws), [a, b, c]);
+        assert!(!ws.perform(Action::MoveTabToLast, c).unwrap());
+
+        // Inactive tab b moves to first or last while focus stays on c.
+        assert!(ws.perform(Action::MoveTabToFirst, b).unwrap());
+        assert_eq!(panes(&ws), [b, a, c]);
+        assert_eq!(ws.focused_pane(w), Some(c));
+        assert!(ws.perform(Action::MoveTabToLast, b).unwrap());
+        assert_eq!(panes(&ws), [a, c, b]);
+        assert_eq!(ws.focused_pane(w), Some(c));
     }
 
     #[test]

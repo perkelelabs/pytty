@@ -67,9 +67,6 @@ mod imp {
         pub find_regex: OnceCell<gtk::ToggleButton>,
         pub find_case: OnceCell<gtk::ToggleButton>,
         pub find_pane: Cell<Option<PaneId>>,
-        /// Docked bottom multi-line composer panel (`composer.rs`).
-        pub composer: OnceCell<Rc<crate::ui::composer::ComposerBar>>,
-        pub composer_pane: Cell<Option<PaneId>>,
         /// Set while applying a snapshot, so view signals are not sent back to the core.
         pub syncing: Cell<bool>,
         /// A core layout sync arrived while `AdwTabView` had a tab detached mid-drag; run it
@@ -1183,96 +1180,113 @@ impl KukkaWindow {
         self.focus_terminal();
     }
 
-    /// Toggle or focus the docked bottom composer for `pane`.
-    pub fn toggle_composer(&self, pane: PaneId) {
-        let open = with_ws(|ws| ws.composer_open(pane));
-        if !open {
-            with_ws(|ws| ws.set_composer_open(pane, true));
-            self.sync_composer();
-            self.sync_toggles();
-            self.imp().composer.get().expect("built").grab_focus();
-        } else if !self.composer_has_focus()
-            && gtk::prelude::GtkWindowExt::focus(self).is_some_and(|f| f.is::<TerminalWidget>())
-        {
-            self.sync_composer();
-            self.imp().composer.get().expect("built").grab_focus();
-        } else {
-            self.close_composer();
+    fn composer_of(&self, pane: PaneId) -> Option<Rc<crate::ui::composer::ComposerBar>> {
+        self.pinned_split()
+            .group()
+            .and_then(|group| group.composer(pane))
+            .or_else(|| self.tab_contents().iter().find_map(|t| t.composer(pane)))
+    }
+
+    fn all_composers(&self) -> Vec<Rc<crate::ui::composer::ComposerBar>> {
+        let mut out = self
+            .pinned_split()
+            .group()
+            .map(|g| g.all_composers())
+            .unwrap_or_default();
+        for tab in self.tab_contents() {
+            out.extend(tab.all_composers());
+        }
+        out
+    }
+
+    fn sync_composer_for(&self, pane: PaneId) {
+        if let Some(group) = self.pinned_split().group() {
+            group.sync_composer(pane);
+        }
+        for tab in self.tab_contents() {
+            tab.sync_composer(pane);
         }
     }
 
-    /// Close the docked composer while keeping the pane's draft, and focus the terminal.
-    pub fn close_composer(&self) {
-        if let Some(pane) = self
-            .imp()
-            .composer_pane
-            .get()
-            .or_else(|| self.focused_pane())
+    /// Toggle or focus the docked bottom composer inside `pane`.
+    pub fn toggle_composer(&self, pane: PaneId) {
+        let open = with_ws(|ws| ws.composer_open(pane));
+        let pane_focused = self.composer_of(pane).is_some_and(|c| {
+            c.is_visible()
+                && gtk::prelude::GtkWindowExt::focus(self).is_some_and(|f| c.contains(&f))
+        });
+        if !open {
+            with_ws(|ws| ws.set_composer_open(pane, true));
+            self.sync_composer_for(pane);
+            self.sync_toggles();
+            if let Some(bar) = self.composer_of(pane) {
+                bar.grab_focus();
+            }
+        } else if !pane_focused
+            && gtk::prelude::GtkWindowExt::focus(self).is_some_and(|f| f.is::<TerminalWidget>())
         {
-            with_ws(|ws| ws.set_composer_open(pane, false));
+            self.sync_composer_for(pane);
+            if let Some(bar) = self.composer_of(pane) {
+                bar.grab_focus();
+            }
+        } else {
+            self.close_composer_for(pane);
         }
-        self.sync_composer();
+    }
+
+    /// Close `pane`'s docked composer while keeping its draft, and focus the terminal.
+    pub fn close_composer_for(&self, pane: PaneId) {
+        with_ws(|ws| ws.set_composer_open(pane, false));
+        self.sync_composer_for(pane);
         self.sync_toggles();
         self.focus_terminal();
     }
 
-    /// Send or paste the composer's current text into its target pane, clear the draft, and
-    /// close the composer.
-    pub fn send_composer(&self, submit: bool) {
-        let Some(bar) = self.imp().composer.get() else {
+    /// Send or paste `pane`'s composer text into `pane`, clear its draft, and close it.
+    pub fn send_composer_for(&self, pane: PaneId, submit: bool) {
+        let Some(bar) = self.composer_of(pane) else {
             return;
         };
         let text = bar.text();
         if text.is_empty() {
             return;
         }
-        let Some(pane) = self
-            .imp()
-            .composer_pane
-            .get()
-            .or_else(|| self.focused_pane())
-        else {
-            return;
-        };
         if let Err(err) = with_ws(|ws| ws.send_composer(pane, &text, submit)) {
             glib::g_warning!("kukka", "composer send: {err}");
         }
-        self.sync_composer();
+        self.sync_composer_for(pane);
         self.sync_toggles();
         self.focus_terminal();
     }
 
-    /// Sync the docked composer visibility and draft text with the currently focused pane.
-    pub fn sync_composer(&self) {
-        let Some(bar) = self.imp().composer.get() else {
-            return;
-        };
-        let focused = self.focused_pane();
-        let next = focused.filter(|pane| with_ws(|ws| ws.composer_open(*pane)));
-        if let Some(pane) = next {
-            let draft = with_ws(|ws| ws.composer_draft(pane).to_owned());
-            if self.imp().composer_pane.get() != Some(pane) || bar.text() != draft {
-                bar.set_text(&draft);
-            }
-            self.imp().composer_pane.set(Some(pane));
-            bar.set_visible(true);
-        } else {
-            self.imp().composer_pane.set(None);
-            bar.set_visible(false);
+    pub fn send_composer(&self, submit: bool) {
+        if let Some(pane) = self.focused_pane() {
+            self.send_composer_for(pane, submit);
         }
     }
 
-    /// True while keyboard focus is inside the docked composer bar.
-    pub fn composer_has_focus(&self) -> bool {
-        let Some(bar) = self.imp().composer.get() else {
-            return false;
-        };
-        gtk::prelude::GtkWindowExt::focus(self).is_some_and(|focus| bar.contains(&focus))
+    /// Sync every pane's docked composer visibility and draft text with the core.
+    pub fn sync_composer(&self) {
+        if let Some(group) = self.pinned_split().group() {
+            group.sync_composers();
+        }
+        for tab in self.tab_contents() {
+            tab.sync_composers();
+        }
     }
 
-    /// The docked composer widget (debug scripts).
-    pub fn debug_composer(&self) -> Option<Rc<super::composer::ComposerBar>> {
-        self.imp().composer.get().cloned()
+    /// True while keyboard focus is inside any pane's docked composer bar.
+    pub fn composer_has_focus(&self) -> bool {
+        gtk::prelude::GtkWindowExt::focus(self).is_some_and(|focus| {
+            self.all_composers()
+                .iter()
+                .any(|bar| bar.is_visible() && bar.contains(&focus))
+        })
+    }
+
+    /// The docked composer widget of the focused pane (debug scripts).
+    pub fn debug_composer(&self) -> Option<Rc<crate::ui::composer::ComposerBar>> {
+        self.focused_pane().and_then(|pane| self.composer_of(pane))
     }
 
     /// The find panel while it is open, and the pane that it searches (debug scripts).
@@ -1389,7 +1403,7 @@ impl KukkaWindow {
         tab_overlay.add_overlay(&swipe_overlay);
         let pinned = PinnedSplit::new(&tab_overlay);
         self.watch_tab_swipes(&pinned);
-        let popup_layer = gtk::Overlay::builder().child(&pinned).vexpand(true).build();
+        let popup_layer = gtk::Overlay::builder().child(&pinned).build();
         popup_layer.connect_get_child_position(insert_path::position);
         // In the terminal area, so it shows also without the top row (one tab, hotkey window).
         let prefix_indicator = gtk::Label::builder()
@@ -1403,38 +1417,7 @@ impl KukkaWindow {
             .build();
         popup_layer.add_overlay(&prefix_indicator);
         imp.prefix_indicator.set(prefix_indicator).expect("once");
-        let composer = super::composer::ComposerBar::new();
-        composer.connect_callbacks(
-            glib::clone!(
-                #[weak(rename_to = win)]
-                self,
-                move |submit| win.send_composer(submit)
-            ),
-            glib::clone!(
-                #[weak(rename_to = win)]
-                self,
-                move || win.close_composer()
-            ),
-            glib::clone!(
-                #[weak(rename_to = win)]
-                self,
-                move |text| {
-                    if let Some(pane) = win.imp().composer_pane.get() {
-                        with_ws(|ws| ws.set_composer_draft(pane, text));
-                    }
-                }
-            ),
-        );
-        // Vertical split in the terminal area: panes above shrink upward when composer opens.
-        let terminal_column = gtk::Box::builder()
-            .orientation(gtk::Orientation::Vertical)
-            .spacing(0)
-            .hexpand(true)
-            .vexpand(true)
-            .build();
-        terminal_column.append(&popup_layer);
-        terminal_column.append(&composer.root);
-        toasts.set_child(Some(&terminal_column));
+        toasts.set_child(Some(&popup_layer));
         // The sidebar is next to the panes, under the top row: the prefix indicator and the
         // toasts stay in the terminal area.
         let sidebar = Sidebar::new(&toasts);
@@ -1527,7 +1510,6 @@ impl KukkaWindow {
         imp.overview.set(overview).expect("once");
         imp.toasts.set(toasts).expect("once");
         imp.popup_layer.set(popup_layer).expect("once");
-        let _ = imp.composer.set(composer);
         if imp.top_row.set(top_row).is_err()
             || imp.sidebar.set(sidebar).is_err()
             || imp.banner.set(banner).is_err()

@@ -1628,6 +1628,61 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     &format!("rows={actual} baseline={baseline}"),
                 );
             }
+            "composer-pane-rows" => {
+                let (what, want_str) = arg.split_once(' ').unwrap_or((arg, "0"));
+                let want: u16 = want_str.parse().unwrap_or(0);
+                let rows = || {
+                    win.focused_pane()
+                        .and_then(|p| with_ws(|ws| ws.session(p).map(|s| s.pane_size().rows)))
+                        .unwrap_or(0)
+                };
+                let start = Instant::now();
+                while rows() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                let actual = rows();
+                check(screenshot, what, actual == want, &format!("rows={actual}"));
+            }
+            "composer-inside-pane" => {
+                let what = arg.trim();
+                let check_bounds = || {
+                    let pane = win.focused_pane()?;
+                    let term = win.terminal(pane)?;
+                    let bar = win.debug_composer()?;
+                    if !bar.is_visible() {
+                        return Some((false, "composer hidden".to_owned()));
+                    }
+                    let pane_bounds = super::pane::pane_bounds(&term, win);
+                    let comp_bounds = bar.root.compute_bounds(win)?;
+                    let dx = (comp_bounds.x() - pane_bounds.x()).abs();
+                    let dw = (comp_bounds.width() - pane_bounds.width()).abs();
+                    let inside_v = comp_bounds.y() >= pane_bounds.y() - 1.0
+                        && comp_bounds.y() + comp_bounds.height()
+                            <= pane_bounds.y() + pane_bounds.height() + 2.0;
+                    let narrower_than_window = comp_bounds.width() < win.width() as f32 - 4.0;
+                    let ok = dx <= 2.0 && dw <= 2.0 && inside_v && narrower_than_window;
+                    let detail = format!(
+                        "comp=({:.0},{:.0} {}x{:.0}) pane=({:.0},{:.0} {:.0}x{:.0}) win_w={}",
+                        comp_bounds.x(),
+                        comp_bounds.y(),
+                        comp_bounds.width(),
+                        comp_bounds.height(),
+                        pane_bounds.x(),
+                        pane_bounds.y(),
+                        pane_bounds.width(),
+                        pane_bounds.height(),
+                        win.width()
+                    );
+                    Some((ok, detail))
+                };
+                let start = Instant::now();
+                let (mut ok, mut detail) = check_bounds().unwrap_or((false, "missing".to_owned()));
+                while !ok && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                    (ok, detail) = check_bounds().unwrap_or((false, "missing".to_owned()));
+                }
+                check(screenshot, what, ok, &detail);
+            }
             "insert-path" => {
                 let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
                 let start = Instant::now();
