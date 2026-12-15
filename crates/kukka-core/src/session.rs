@@ -2481,6 +2481,15 @@ impl Session {
         }
     }
 
+    /// Whether `pid` is `ancestor` or a live non-zombie descendant of `ancestor` in this
+    /// session, bounded by `deadline` on remote/Flatpak host agents.
+    pub(crate) fn process_is_descendant(&self, pid: u32, ancestor: u32, deadline: Instant) -> bool {
+        match &self.program {
+            Program::Pty { master, .. } => master.process_is_descendant(pid, ancestor, deadline),
+            Program::Tmux => false,
+        }
+    }
+
     /// How long the program ran, once it ended.
     pub fn lifetime(&self) -> Option<Duration> {
         let ended = (*self.shared.ended_at.lock())?;

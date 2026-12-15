@@ -1841,3 +1841,76 @@ fn a_pinned_pane_keeps_or_leaves_the_focus_across_restore() {
     assert_eq!(snap.pinned.len(), 2);
     assert!(!snap.pinned.contains(&next.focused_pane(restored).unwrap()));
 }
+
+#[test]
+fn set_restore_command_tracks_a_descendant_pid_and_expires_when_it_leaves() {
+    let dir =
+        std::env::temp_dir().join(format!("kukka-descendant-override-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut cfg = Config::default();
+    cfg.terminal.command = vec!["/bin/sh".into()];
+    let (mut ws, _) = Workspace::new(cfg, Arc::new(|_| {}));
+    let window = ws.open_window(None).unwrap();
+    let pane = ws.focused_pane(window).unwrap();
+    let root_pid = ws.session(pane).unwrap().child_pid();
+
+    ws.session(pane).unwrap().write(
+        b"/bin/sh -c 'sleep 30 & pid=$!; echo CHILD=$pid; read x; kill -9 $pid 2>/dev/null || true'\n",
+    );
+    let deadline = Instant::now() + TIMEOUT;
+    let grandchild_pid: u32 = loop {
+        assert!(
+            Instant::now() < deadline,
+            "wrapper did not print CHILD=<pid>: {:?}",
+            screen(&ws, pane)
+        );
+        let text = screen(&ws, pane);
+        if let Some(rest) = text.rsplit("CHILD=").next()
+            && let Some(line) = rest.lines().next()
+            && let Ok(pid) = line.trim().parse::<u32>()
+            && ws
+                .session(pane)
+                .unwrap()
+                .foreground_process()
+                .is_some_and(|p| p.pid != root_pid)
+        {
+            break pid;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+
+    let resume = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "echo GRANDCHILD_OVERRIDE; read y".into(),
+    ];
+    assert_eq!(
+        ws.set_pane_restore_command(pane, Some(resume), Some(grandchild_pid)),
+        Ok(true)
+    );
+    ws.save_session(&dir, false).unwrap();
+    let saved = std::fs::read_to_string(dir.join("session.toml")).unwrap();
+    assert!(saved.contains("GRANDCHILD_OVERRIDE"), "{saved}");
+    assert!(saved.contains("command_override = true"), "{saved}");
+
+    // Ending the wrapper kills the grandchild and returns to the root shell.
+    ws.session(pane).unwrap().write(b"\n");
+    let deadline = Instant::now() + TIMEOUT;
+    while !ws
+        .session(pane)
+        .unwrap()
+        .foreground_process()
+        .is_some_and(|p| p.pid == root_pid)
+    {
+        assert!(Instant::now() < deadline, "shell did not return to prompt");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    ws.save_session(&dir, false).unwrap();
+    let after = std::fs::read_to_string(dir.join("session.toml")).unwrap();
+    assert!(!after.contains("GRANDCHILD_OVERRIDE"), "{after}");
+
+    drop(ws);
+    let _ = std::fs::remove_dir_all(&dir);
+}

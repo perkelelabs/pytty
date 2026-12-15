@@ -616,6 +616,13 @@ impl PtyMaster {
         self.0.process_command(pid, deadline)
     }
 
+    /// Whether `pid` is `ancestor` or a live non-zombie descendant of `ancestor`. Inside a
+    /// Flatpak `false` also when the agent is older than protocol 1.8 or has not answered by
+    /// `deadline`.
+    pub fn process_is_descendant(&self, pid: u32, ancestor: u32, deadline: Instant) -> bool {
+        self.0.process_is_descendant(pid, ancestor, deadline)
+    }
+
     /// Every process started under `shell` (Windows: the whole tree, including the pseudo
     /// console's host); elsewhere the foreground process only.
     pub fn descendants(&self, shell: &Child) -> Vec<ProcessInfo> {

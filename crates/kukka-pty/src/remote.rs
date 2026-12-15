@@ -57,7 +57,8 @@ pub(crate) const PROTOCOL_MAJOR: u16 = 1;
 /// 3: [`Request::Modes`] and the modes of [`Reply::Attached`]. 4: [`Request::ListDir`].
 /// 5: retired (tag 15 request / tag 14 reply reserved). 6: [`Request::ProcessCommand`].
 /// 7: [`Request::Upgrade`].
-pub(crate) const PROTOCOL_MINOR: u16 = 7;
+/// 8: [`Request::ProcessDescendant`].
+pub(crate) const PROTOCOL_MINOR: u16 = 8;
 /// The first minor version that knows [`Request::Upgrade`].
 const UPGRADE_MINOR: u16 = 7;
 
@@ -129,6 +130,16 @@ impl AnyMaster {
             Self::Native(master) => master.process_command(pid),
             Self::Remote(master) if master.client.local => unix::process_command(pid),
             Self::Remote(master) => master.client.process_command(pid, deadline),
+        }
+    }
+
+    pub(crate) fn process_is_descendant(&self, pid: u32, ancestor: u32, deadline: Instant) -> bool {
+        match self {
+            Self::Native(master) => master.process_is_descendant(pid, ancestor),
+            Self::Remote(master) if master.client.local => {
+                unix::process_is_descendant(pid, ancestor)
+            }
+            Self::Remote(master) => master.client.process_is_descendant(pid, ancestor, deadline),
         }
     }
 }
@@ -425,6 +436,12 @@ pub(crate) enum Request {
         program: Vec<u8>,
         args: Vec<Vec<u8>>,
     },
+    /// Whether `pid` is `ancestor` or a live non-zombie descendant of `ancestor`. Wire tag 18.
+    ProcessDescendant {
+        req: u64,
+        pid: u32,
+        ancestor: u32,
+    },
     /// A request of a newer minor version.
     Unknown {
         req: u64,
@@ -511,6 +528,11 @@ pub(crate) enum Reply {
     Upgrade {
         req: u64,
         outcome: UpgradeOutcome,
+    },
+    /// Answer to [`Request::ProcessDescendant`]. Wire tag 17.
+    ProcessDescendant {
+        req: u64,
+        descendant: bool,
     },
     /// A message of a newer minor version.
     Unknown,
@@ -785,6 +807,11 @@ impl Request {
                 }
                 e
             }
+            Request::ProcessDescendant { req, pid, ancestor } => {
+                let mut e = Encoder::message(18, *req);
+                e.u32(*pid).u32(*ancestor);
+                e
+            }
             Request::Unknown { req } => Encoder::message(0, *req),
         };
         e.frame()
@@ -840,6 +867,11 @@ impl Request {
                 args: (0..d.u32()?)
                     .map(|_| d.bytes())
                     .collect::<io::Result<_>>()?,
+            },
+            18 => Request::ProcessDescendant {
+                req,
+                pid: d.u32()?,
+                ancestor: d.u32()?,
             },
             _ => Request::Unknown { req },
         })
@@ -969,6 +1001,11 @@ impl Reply {
                 });
                 e
             }
+            Reply::ProcessDescendant { req, descendant } => {
+                let mut e = Encoder::message(17, *req);
+                e.u8((*descendant).into());
+                e
+            }
             Reply::Unknown => Encoder::message(0, 0),
         };
         e.frame()
@@ -1076,6 +1113,10 @@ impl Reply {
                     code => UpgradeOutcome::Unknown(code),
                 },
             },
+            17 => Reply::ProcessDescendant {
+                req,
+                descendant: d.u8()? != 0,
+            },
             _ => Reply::Unknown,
         })
     }
@@ -1097,7 +1138,8 @@ impl Reply {
             | Reply::PathKind { req, .. }
             | Reply::ListDir { req, .. }
             | Reply::ProcessCommand { req, .. }
-            | Reply::Upgrade { req, .. } => Some(*req),
+            | Reply::Upgrade { req, .. }
+            | Reply::ProcessDescendant { req, .. } => Some(*req),
         }
     }
 
@@ -1649,6 +1691,20 @@ impl Client {
         }
     }
 
+    pub(crate) fn process_is_descendant(&self, pid: u32, ancestor: u32, deadline: Instant) -> bool {
+        let request = |req| Request::ProcessDescendant { req, pid, ancestor };
+        matches!(
+            self.call_until(request, Some(deadline)),
+            Ok((
+                Reply::ProcessDescendant {
+                    descendant: true,
+                    ..
+                },
+                _
+            ))
+        )
+    }
+
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub(crate) fn default_shell(&self) -> io::Result<OsString> {
         match self.call(|req| Request::DefaultShell { req })? {
@@ -2035,6 +2091,10 @@ impl Server {
             Request::ProcessCommand { req, pid } => {
                 let command = unix::process_command(pid);
                 connection.reply(&Reply::ProcessCommand { req, command }, None)
+            }
+            Request::ProcessDescendant { req, pid, ancestor } => {
+                let descendant = unix::process_is_descendant(pid, ancestor);
+                connection.reply(&Reply::ProcessDescendant { req, descendant }, None)
             }
             Request::DefaultShell { req } => {
                 let program = unix::default_shell_program().into_vec();
@@ -2482,6 +2542,11 @@ mod tests {
                     b"/run/a b/ptyd-v1.sock".to_vec(),
                 ],
             },
+            Request::ProcessDescendant {
+                req: 14,
+                pid: 4243,
+                ancestor: 4242,
+            },
         ] {
             let frame = request.encode();
             assert_eq!(Request::decode(&frame[4..]).unwrap(), request);
@@ -2605,6 +2670,14 @@ mod tests {
             Reply::Upgrade {
                 req: 16,
                 outcome: UpgradeOutcome::Unknown(9),
+            },
+            Reply::ProcessDescendant {
+                req: 17,
+                descendant: true,
+            },
+            Reply::ProcessDescendant {
+                req: 18,
+                descendant: false,
             },
         ]) {
             let frame = reply.encode();

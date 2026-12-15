@@ -2617,6 +2617,13 @@ fn capture_live_pane(
     } else {
         None
     };
+    let override_anchor = if root_is_shell && fg_is_child {
+        fg.as_ref().map(|p| p.pid)
+    } else if !root_is_shell && child_pid != 0 {
+        Some(child_pid)
+    } else {
+        None
+    };
     let override_active = meta
         .restore_override
         .as_ref()
@@ -2624,7 +2631,11 @@ fn capture_live_pane(
             None => true,
             Some(pid) => {
                 session.exit_status().is_none()
-                    && (child_pid == pid || fg.as_ref().is_some_and(|p| p.pid == pid))
+                    && (child_pid == pid
+                        || fg.as_ref().is_some_and(|p| p.pid == pid)
+                        || override_anchor.is_some_and(|anchor| {
+                            session.process_is_descendant(pid, anchor, deadline)
+                        }))
             }
         });
 

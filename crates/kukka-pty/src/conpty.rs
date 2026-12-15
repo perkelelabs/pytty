@@ -715,6 +715,16 @@ impl Master {
     pub(crate) fn process_command(&self, pid: u32, _deadline: Instant) -> Option<ProcessCommand> {
         process_command(pid)
     }
+
+    #[expect(clippy::unused_self, reason = "the API of every system")]
+    pub(crate) fn process_is_descendant(
+        &self,
+        pid: u32,
+        ancestor: u32,
+        _deadline: Instant,
+    ) -> bool {
+        process_is_descendant(pid, ancestor)
+    }
 }
 
 /// (pid, parent pid, executable name) of every process, in the order the system lists
@@ -746,6 +756,32 @@ fn processes() -> Option<Vec<(u32, u32, String)>> {
         more = unsafe { Process32NextW(raw(&snapshot), &mut entry) }.is_ok();
     }
     Some(out)
+}
+
+/// Whether `pid` is `ancestor` or a live descendant of `ancestor`.
+pub(crate) fn process_is_descendant(pid: u32, ancestor: u32) -> bool {
+    if pid == 0 || ancestor == 0 {
+        return false;
+    }
+    let Some(list) = processes() else {
+        return false;
+    };
+    let parents: std::collections::HashMap<u32, u32> =
+        list.into_iter().map(|(p, parent, _)| (p, parent)).collect();
+    let mut cur = pid;
+    for _ in 0..64 {
+        let Some(&parent) = parents.get(&cur) else {
+            return false;
+        };
+        if cur == ancestor {
+            return true;
+        }
+        if parent == 0 || parent == cur {
+            return false;
+        }
+        cur = parent;
+    }
+    false
 }
 
 /// Working directory of process `pid`, read from its PEB `RTL_USER_PROCESS_PARAMETERS`.

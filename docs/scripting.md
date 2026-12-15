@@ -162,7 +162,7 @@ except in `report`, which needs `pane`.
 | `focus` | `pane?`, `space?` | `null`; selects the tab and the space of the pane and raises the window. With `space`: shows that space, with the focus in the pane that had it there |
 | `set-title` | `pane?`, `title` (`null` follows the terminal title) | `null`; the pane can be in a space that is not on screen |
 | `set-badge` | `pane?`, `badge` (`null` removes it, showing the profile's badge if any) | `null` |
-| `set-restore-command` | `pane?`, `command?` (`null` or `[]` clears), `pid?` (optional owning process id; expires when that process leaves the pane) | `null` |
+| `set-restore-command` | `pane?`, `command?` (`null` or `[]` clears), `pid?` (optional owning process id; active while that process runs in the pane, including as a descendant of a foreground wrapper) | `null` |
 | `get-text` | `pane?`, `scrollback?` | `{text}` |
 | `get-config` | `key?` | `{key, value, default, title, help}`, or a list of them |
 | `set-config` | `key`, `value` (JSON; `null` resets) | `null`; see [config.md](config.md) |

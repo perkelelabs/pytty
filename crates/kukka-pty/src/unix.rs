@@ -754,6 +754,10 @@ impl Master {
     pub(crate) fn process_command(&self, pid: u32) -> Option<ProcessCommand> {
         process_command(pid)
     }
+
+    pub(crate) fn process_is_descendant(&self, pid: u32, ancestor: u32) -> bool {
+        process_is_descendant(pid, ancestor)
+    }
 }
 
 /// How process `pid` was started on this machine, with its environment diffed against
@@ -1069,6 +1073,71 @@ pub(crate) fn process_exists(pid: u32) -> bool {
     !matches!(rustix::process::test_kill_process(pid), Err(Errno::SRCH))
 }
 
+#[cfg(not(target_vendor = "apple"))]
+fn parse_proc_stat_ppid(stat: &str) -> Option<u32> {
+    let close = stat.rfind(')')?;
+    let rest = stat.get(close + 1..)?;
+    let mut fields = rest.split_ascii_whitespace();
+    let state = fields.next()?;
+    if matches!(state, "Z" | "X" | "x") {
+        return None;
+    }
+    fields.next()?.parse::<u32>().ok()
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn process_parent_alive(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_proc_stat_ppid(&stat)
+}
+
+#[cfg(target_vendor = "apple")]
+fn process_parent_alive(pid: u32) -> Option<u32> {
+    let mut info = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    let size = i32::try_from(std::mem::size_of::<libc::proc_bsdinfo>()).ok()?;
+    // SAFETY: `info` is a writable `proc_bsdinfo` of the size passed.
+    let written = unsafe {
+        libc::proc_pidinfo(
+            i32::try_from(pid).ok()?,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        )
+    };
+    if written != size {
+        return None;
+    }
+    // SAFETY: the kernel filled the whole struct.
+    let info = unsafe { info.assume_init() };
+    // SZOMB = 5 on Darwin: a zombie is no longer running.
+    if info.pbi_status == 5 {
+        return None;
+    }
+    Some(info.pbi_ppid)
+}
+
+/// Whether `pid` is `ancestor` or a live non-zombie descendant of `ancestor`.
+pub(crate) fn process_is_descendant(pid: u32, ancestor: u32) -> bool {
+    if pid == 0 || ancestor == 0 {
+        return false;
+    }
+    let mut cur = pid;
+    for _ in 0..64 {
+        let Some(ppid) = process_parent_alive(cur) else {
+            return false;
+        };
+        if cur == ancestor {
+            return true;
+        }
+        if ppid <= 1 || ppid == cur {
+            return false;
+        }
+        cur = ppid;
+    }
+    false
+}
+
 fn retry_eintr<T>(mut f: impl FnMut() -> rustix::io::Result<T>) -> io::Result<T> {
     loop {
         match f() {
@@ -1290,5 +1359,49 @@ mod tests {
             "a file without execute permission is not a program in PATH"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    #[test]
+    fn proc_stat_ppid_parser_handles_parens_and_zombies() {
+        assert_eq!(parse_proc_stat_ppid("42 (a (b) c) S 10 42 42 0"), Some(10));
+        assert_eq!(parse_proc_stat_ppid("42 (sleep) Z 10 42 42 0"), None);
+        assert_eq!(parse_proc_stat_ppid("42 (sleep) X 10 42 42 0"), None);
+        assert_eq!(parse_proc_stat_ppid("bad"), None);
+    }
+
+    #[test]
+    fn detects_live_descendant_processes() {
+        use std::io::BufRead as _;
+
+        let self_pid = std::process::id();
+        assert!(process_is_descendant(self_pid, self_pid));
+        assert!(!process_is_descendant(0, self_pid));
+        assert!(!process_is_descendant(self_pid, 0));
+
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 30 & echo $!; wait"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let grandchild: u32 = line.trim().parse().unwrap();
+        let child_pid = child.id();
+
+        assert!(process_is_descendant(child_pid, self_pid));
+        assert!(process_is_descendant(grandchild, child_pid));
+        assert!(process_is_descendant(grandchild, self_pid));
+        assert!(!process_is_descendant(self_pid, child_pid));
+
+        let _ = rustix::process::kill_process(
+            Pid::from_raw(i32::try_from(grandchild).unwrap()).unwrap(),
+            Signal::KILL,
+        );
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(!process_is_descendant(child_pid, self_pid));
     }
 }
