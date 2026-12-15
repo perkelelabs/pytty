@@ -66,7 +66,7 @@ extension TerminalView {
         // its text: the core gives it to the program where its shortcut cannot run (a space
         // shortcut in the hotkey window).
         var bound = coreEvent(event, action: action)
-        if kukka_app_key_is_bound_in(core.handle, pane, &bound) {
+        if kukka_app_key_is_bound_in(core.handle, pane.raw, &bound) {
             sendKey(event, action: action, text: event.characters)
             return
         }

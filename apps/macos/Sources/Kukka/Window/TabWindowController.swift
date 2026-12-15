@@ -490,7 +490,6 @@ final class TabRootView: NSView {
     let container = PaneContainerView()
     /// Takes no keyboard focus and is no accessibility element, as a split divider.
     let grip = DividerView()
-<<<<<<< HEAD
     /// Full-width top bar above the sidebar and panes while an update waits.
     var updateBanner: UpdateBanner? {
         didSet {
@@ -506,8 +505,6 @@ final class TabRootView: NSView {
     /// Height currently taken at the top of the window by `updateBanner`.
     private(set) var topBarHeight: CGFloat = 0
     var onTopBarHeightChange: ((CGFloat) -> Void)?
-=======
->>>>>>> 15c99ad (fix: Dock composer inside its pane and restore Move Tab to First/Last)
     /// The width that the core keeps; nil hides the sidebar.
     var sidebarWidth: CGFloat? {
         didSet { if oldValue != sidebarWidth { place() } }
