@@ -1284,8 +1284,8 @@ manager keeps running: run `loginctl enable-linger` once if you want that.
 ### Relaunch to Update
 
 When a package update, the Flatpak or an installer replaces kukka while it runs (Linux;
-the macOS app follows), each window, the hotkey window too, shows a row: "A new build of
-kukka is installed" or "kukka <version> is installed", with three controls:
+the macOS app follows), each window, the hotkey window too, shows a row: "New version
+v<version> is installed." or "New build (<version>) is installed.", with three controls:
 
 - **Relaunch to Update** quits kukka and starts the new build at once. kukka asks first
   only about the programs that the relaunch ends: the panes of `restore.skip`, and all

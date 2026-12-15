@@ -129,7 +129,7 @@ exec touch $dir/ready
 exec while [ ! -e $dir/installed ]; do sleep 0.2; done
 exec test -e /app/.updated && echo "package-flatpak-restart-check updated: ok" >&2 || echo "package-flatpak-restart-check updated: FAIL" >&2
 check-update
-notice shown kukka 99.0.0 is installed
+notice shown New version v99.0.0 is installed.
 notice-click Relaunch to Update
 restarted
 expect-windows 1
