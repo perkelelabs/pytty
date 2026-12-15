@@ -56,7 +56,7 @@
 //! | `in-quick <step>` | Run `step` on the quick terminal (hotkey window) in place of the first window |
 //! | `exec <shell command>` | Run a command (`sh -c`) and wait; output goes to stderr |
 //! | `stats <path>` | Write frame statistics since the last `stats` to `path` (bench) |
-//! | `prefs <page>` / `prefs scheme:<name>` / `prefs profile:<name>` / `prefs search:<text>` / `prefs sidebar` | Show a page (`appearance`, `color-schemes`...), a scheme, a profile, search results or the narrow layout's page list in the open preferences window |
+//! | `prefs <page>` / `prefs scheme:<name>` / `prefs profile:<name>` / `prefs search:<text>` / `prefs pages` | Show a page (`appearance`, `color-schemes`...), a scheme, a profile, search results or the narrow layout's page list in the open preferences window |
 //! | `prefs-row <title>` | Activate the row titled `title` (or button labelled `title`) on the shown preferences page |
 //! | `prefs-click <title> > <button>` | Click the button labelled `button` (or with that tooltip) in the row titled `title` |
 //! | `prefs-text <title> = <text>` | Put `text` in the entry row titled `title` and apply it, or `text` as the value of the spin row titled `title` |

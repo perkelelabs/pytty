@@ -63,7 +63,7 @@ agents other-window-keeps-current # Window 1 · alpha|1 alpha · claude (unknown
 # program below, or compact single-line location + right-aligned program), then This window.
 do preferences
 exec sleep 1
-prefs other
+prefs sidebar
 prefs-choose Order of agents=Priority
 agents priority sh / Win 2 - Tab 1 · codex (blocked, bold)|[Cluster-beacon PR review and deployment fix / beta 1 · pi (idle)]|alpha 1 · claude (unknown)
 agent-label priority-a11y 2 pi, Idle, Window 1 · beta · 1 beta: Cluster-beacon PR review and deployment fix

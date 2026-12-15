@@ -99,7 +99,7 @@ expect HELD-3
 # The setting in the settings window: the window follows the selection.
 do preferences
 exec sleep 1
-prefs other
+prefs sidebar
 prefs-focus Show the selection while navigating
 shot setting
 prefs-row Show the selection while navigating

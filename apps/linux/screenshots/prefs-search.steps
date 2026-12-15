@@ -20,6 +20,8 @@ prefs-results margin margin
 prefs-results quake quake
 prefs-results dropdown dropdown
 prefs-results color color
+prefs-results spaces spaces
+prefs-results sidebar sidebar
 # A page row after the options and the shortcuts, which the title of the page finds.
 prefs-results appearance appearance = theme.appearance|Appearance
 shot appearance

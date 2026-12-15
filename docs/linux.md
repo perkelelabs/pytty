@@ -337,9 +337,9 @@ AdwWindow "Preferences"                       one at a time; the action presents
       content: AdwNavigationView               scheme and profile pages are pushed here
         AdwToolbarView > GtkStack              the AdwViewStack, or the search results
           AdwPreferencesPage                   Problems (only while the config has problems),
-                                               Appearance, Color Schemes, Terminal, Profiles,
-                                               Triggers, Link Rules, Open Links, Hotkey Window,
-                                               Keyboard Shortcuts, Other
+                                               Appearance, Color Schemes, Sidebar, Terminal,
+                                               Profiles, Triggers, Link Rules, Open Links,
+                                               Hotkey Window, Keyboard Shortcuts, Other
 ```
 
 Ctrl+F in Preferences opens the search, as the search button does, and puts the focus in
@@ -382,7 +382,7 @@ page scrolls to its header, so its items can be below the visible part.
 
 - **Preferences are generated from the schema.** `ws.config().options()` lists every option
   with its section, title, help, kind, default and value; `preferences.rs` only decides which
-  sections go on which page (Appearance, Terminal, Hotkey Window, Other), leaves out
+  sections go on which page (Appearance, Sidebar, Terminal, Hotkey Window, Other), leaves out
   `[colors]`, `[dark_colors]` and `[light_colors]` (see Appearance page), and maps each
   `OptionKind` to a row: `Bool` to `AdwSwitchRow`, `Integer`/`Float` to `AdwSpinRow`,
   `Choice` and `ColorScheme` (from the scheme list, with palette swatches) to `AdwComboRow`,
@@ -997,7 +997,7 @@ agents" in the dim colour.
   the order (`grouped`), and the tooltip is "Order of agents: grouped", because a narrow
   sidebar can cut the text to "…". The button does not take the keyboard focus, as the
   rows do not.
-- **Settings**: Preferences > Other > Sidebar has Agents of, Order of agents (Grouped or
+- **Settings**: Preferences > Sidebar has Agents of, Order of agents (Grouped or
   Priority), Agent programs and Show the selection while navigating (the rows that the
   schema of `[sidebar]` makes).
 
@@ -2678,9 +2678,9 @@ scripts/linux.sh screenshot prefs "" light   # preferences window: Appearance, C
 scripts/linux.sh screenshot prefs-search     # search of the preferences: the option rows in
                                              # the order of the core search, page rows; prints
                                              # "prefs-search-check <name>: ok|FAIL"
-COMPOSITOR=x11 scripts/linux.sh screenshot agents-settings  # the group Sidebar on the page
-                                             # Other: a program name added to the agent
-                                             # programs; prints "agents-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot agents-settings  # the Sidebar page: a program
+                                             # name added to the agent programs; prints
+                                             # "agents-check <name>: ok|FAIL"
 scripts/linux.sh screenshot config-error     # syntax error -> banner, old config stays
 COMPOSITOR=x11 scripts/linux.sh screenshot config-skip  # faulty entries skipped, the rest
                                              # applies; banner in each window and the quick

@@ -97,6 +97,8 @@ const KEYWORDS: &[(&str, &str)] = &[
     // Appearance and the colour schemes: the colours of the terminal. The colour overrides
     // have no row (`is_searched`).
     ("theme", "colors colours"),
+    // The sidebar holds both the spaces list and the agents list.
+    ("sidebar", "spaces agents"),
 ];
 
 /// Whether a settings window has a row or a page for `option`.
@@ -246,6 +248,24 @@ mod tests {
         assert_eq!(keys(&config, "hotkey window height")[0], "hotkey.height");
         let found = config.search_options("font size");
         assert_eq!(found[0].matched, [0, 1, 2, 3], "bolds \"Size\"");
+    }
+
+    #[test]
+    fn sidebar_keywords_find_sidebar_options() {
+        let config = Config::default();
+        let sidebar = [
+            "sidebar.agents_scope",
+            "sidebar.agents_sort",
+            "sidebar.agent_programs",
+            "sidebar.navigation_follows",
+        ];
+        assert_eq!(keys(&config, "sidebar"), sidebar);
+        // "On all workspaces" matches "spaces" in its title first; then the sidebar keywords.
+        let spaces = keys(&config, "spaces");
+        assert_eq!(spaces[0], "hotkey.all_workspaces");
+        assert_eq!(&spaces[1..1 + sidebar.len()], sidebar);
+        let agents = keys(&config, "agents");
+        assert_eq!(&agents[..sidebar.len()], sidebar);
     }
 
     #[test]

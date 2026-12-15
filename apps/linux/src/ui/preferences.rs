@@ -44,6 +44,7 @@ const PAGES: &[(&str, &str, &str, &[&str])] = &[
         "preferences-desktop-appearance-symbolic",
         &["theme", "font", "window"],
     ),
+    ("sidebar", "Sidebar", "sidebar-show-symbolic", &["sidebar"]),
     (
         "terminal",
         "Terminal",
@@ -675,10 +676,10 @@ impl Prefs {
     }
 
     /// Shows a page by stack name, a scheme's page with `scheme:<name>`, a profile's page
-    /// with `profile:<name>`, the results of `search:<text>`, or with `sidebar` the page list
+    /// with `profile:<name>`, the results of `search:<text>`, or with `pages` the page list
     /// of the narrow layout.
     pub fn show(&self, target: &str) {
-        if target == "sidebar" {
+        if target == "pages" {
             self.split.set_show_content(false);
             return;
         }

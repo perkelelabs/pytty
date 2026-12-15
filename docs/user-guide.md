@@ -616,8 +616,8 @@ A pane is an agent pane when one of these is true:
 
 - The name of the program that runs in it is in the list of agent programs. The default
   list is `claude`, `codex`, `agy`, `antigravity`, `pi` and `opencode`. To add a name, edit
-  **Agent programs** in the settings window (in the group Sidebar, on the page Other on
-  Linux; on the page Sidebar on macOS), or `agent_programs` in `[sidebar]`. On macOS the name that started the program
+  **Agent programs** in the settings window (on the page Sidebar), or `agent_programs` in
+  `[sidebar]`. On macOS the name that started the program
   is enough: `claude` also when it is a link to a file `2.1.345`.
 - A program in it reports its state (OSC 7501) or a status (OSC 21337), while the report
   stays: a report of work, of a question or of `idle` ends at the next prompt, a report of

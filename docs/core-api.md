@@ -2167,7 +2167,7 @@ matched in lower case, so "Scroll" finds what "scroll" finds and "link" ranks "O
 `crates/kukka-core/src/config/search.rs`) are words that users type for an option or a
 section and that its texts do not have: "transparency" and "transparent" find Opacity,
 "spacing" Line height, "margins" Padding, "quake" and "dropdown" the Hotkey Window options,
-"colors" and "colours" the Theme options. A word finds a keyword that contains it, so
+"colors" and "colours" the Theme options, and "spaces" and "agents" the Sidebar options. A word finds a keyword that contains it, so
 "color" finds "colors". Equal matches keep the schema order. `matched` holds
 the character indices of `title` to embolden; it is empty when only the section title, the
 key, a keyword or the help text has the words. An empty query gives every

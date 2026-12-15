@@ -65,7 +65,7 @@ do preferences
 exec sleep 1
 prefs-resize 400 720
 exec sleep 0.5
-prefs sidebar
+prefs pages
 prefs search:copy on select
 exec sleep 0.5
 prefs-row Copy on select
