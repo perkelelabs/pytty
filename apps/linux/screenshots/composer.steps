@@ -1,0 +1,36 @@
+# Docked bottom Composer: pushes the terminal upward so bottom output remains visible,
+# keeps focus while terminal scrollback is scrolled, preserves draft across Escape, and
+# sends multi-line text while clearing draft and returning full height to the terminal.
+type PS1='$ '; clear; seq 1 40; echo BOTTOM_MARKER\n
+expect BOTTOM_MARKER
+check-grid baseline 100x30
+# Open Composer with Ctrl+Shift+Period (or core action) and verify terminal rows shrank
+# and focus moved to Composer while BOTTOM_MARKER stayed above the panel.
+do toggle_composer
+composer-panel opened open
+focus opened-focus composer
+composer-rows-shrank pushed-up 30
+expect BOTTOM_MARKER
+# Scroll terminal up while typing/composing: focus must stay in Composer.
+composer-type First line of my reply\nSecond line explaining details\nThird line ready to send
+composer-draft draft-saved First line of my reply\nSecond line explaining details\nThird line ready to send
+type \n
+do scroll_line_up
+do scroll_line_up
+focus focus-after-scroll composer
+shot open
+# Escape closes Composer while keeping the draft; reopening restores it.
+do toggle_composer
+composer-panel closed-esc closed
+focus closed-focus pane
+check-grid restored 100x30
+do toggle_composer
+composer-panel reopened open
+composer-draft reopened-draft First line of my reply\nSecond line explaining details\nThird line ready to send
+# Send submits to pane, clears draft, closes Composer, and restores terminal focus.
+composer-send
+composer-panel after-send closed
+focus after-send-focus pane
+check-grid after-send-grid 100x30
+composer-draft after-send-draft 
+expect Second line explaining details

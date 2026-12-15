@@ -1465,6 +1465,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                         }
                     }
                     Some(f) if win.find_panel().is_some_and(|(_, p)| f.is_ancestor(&p)) => "find",
+                    Some(f) if win.debug_composer().is_some_and(|c| c.contains(&f)) => "composer",
                     Some(f) if win.debug_menu_bar().is_some_and(|b| b.contains(&f)) => "menu-bar",
                     Some(_) => "other",
                 };
@@ -1571,6 +1572,61 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 if let Some(clipboard) = KukkaApplication::clipboard(ClipboardTarget::Standard) {
                     clipboard.set_text(&text);
                 }
+            }
+            "composer-panel" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let actual = || {
+                    if win.debug_composer().is_some_and(|c| c.is_visible()) {
+                        "open"
+                    } else {
+                        "closed"
+                    }
+                };
+                let start = Instant::now();
+                while actual() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, actual() == want, actual());
+            }
+            "composer-draft" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let expected = want.replace("\\n", "\n").replace("\\t", "\t");
+                let actual = win
+                    .focused_pane()
+                    .map(|p| with_ws(|ws| ws.composer_draft(p).to_owned()))
+                    .unwrap_or_default();
+                check(screenshot, what, actual == expected, &actual);
+            }
+            "composer-type" => {
+                let text = arg.replace("\\n", "\n").replace("\\t", "\t");
+                if let Some(bar) = win.debug_composer() {
+                    bar.set_text(&text);
+                    if let Some(pane) = win.focused_pane() {
+                        with_ws(|ws| ws.set_composer_draft(pane, text));
+                    }
+                }
+            }
+            "composer-send" => win.send_composer(true),
+            "composer-paste" => win.send_composer(false),
+            "composer-rows-shrank" => {
+                let (what, baseline_str) = arg.split_once(' ').unwrap_or((arg, "0"));
+                let baseline: u16 = baseline_str.parse().unwrap_or(0);
+                let rows = || {
+                    win.focused_pane()
+                        .and_then(|p| with_ws(|ws| ws.session(p).map(|s| s.pane_size().rows)))
+                        .unwrap_or(0)
+                };
+                let start = Instant::now();
+                while !(rows() > 0 && rows() < baseline) && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                let actual = rows();
+                check(
+                    screenshot,
+                    what,
+                    actual > 0 && actual < baseline,
+                    &format!("rows={actual} baseline={baseline}"),
+                );
             }
             "insert-path" => {
                 let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));

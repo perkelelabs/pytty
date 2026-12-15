@@ -265,6 +265,7 @@ in the config file.
 | Paste Selection | - | `Shift+Insert` | `Shift+Insert` | - |
 | Paste Escaped | `⌃⌘V` | `Ctrl+Alt+Shift+V` | `Ctrl+Alt+Shift+V` | - |
 | Insert Path | `⌃⌘I` | `Ctrl+Alt+Shift+I` | `Ctrl+Alt+Shift+I` | - |
+| Composer | `⇧⌘.` | `Ctrl+Shift+.` | `Ctrl+Shift+.` | - |
 | Select All | `⌘A` | `Ctrl+Shift+A` | `Ctrl+Shift+A` | - |
 | Copy Mode | `⇧⌘C` | `Ctrl+Shift+Space` | `Ctrl+Shift+Space` | - |
 | Find | `⌘F` | `Ctrl+Shift+F` | `Ctrl+Shift+F` | - |
@@ -329,6 +330,24 @@ change.
 Alt with another key (for example Alt+B in the shell), Alt with a click, and AltGr still go
 to the program in the pane. F10 opens the main menu, as before. A tap of Alt does not show
 the bar while a dialog, the Insert Path list or the tab overview is open.
+
+## Multi-line Composer
+
+Press `Ctrl+Shift+.` on Linux or Windows (`Cmd+Shift+.` on macOS), or choose Composer from the
+Edit menu or command palette, to open a multi-line message editor docked at the bottom of the
+terminal area. Opening the Composer pushes the terminal panes upward so no terminal rows are
+covered, and you can scroll the terminal above while keeping keyboard focus in the Composer.
+Each pane keeps its own open state and draft text when you switch tabs or close the panel
+with Escape.
+
+In the Composer:
+
+- `Enter` inserts a new line.
+- `Ctrl+Enter` (`Cmd+Enter` on macOS) or **Send** sends the text to the pane, presses Enter,
+  clears the draft, and closes the Composer.
+- `Alt+Enter` (`Option+Enter` on macOS) or **Paste** inserts the text without pressing Enter,
+  clears the draft, and closes the Composer.
+- `Escape` or the close button closes the Composer and preserves the draft for that pane.
 
 To show the bar all the time, select Menu Bar in the View menu or in the main menu, or set
 Settings > Appearance > "Menu bar" to "Always" (`window.menu_bar = "always"`). The bar then

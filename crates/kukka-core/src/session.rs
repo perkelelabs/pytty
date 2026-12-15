@@ -1101,8 +1101,11 @@ impl Session {
         shared.finish_reading();
         let (input, keys) = Input::queued();
         spawn_thread("kukka-tmux-keys", move || {
-            for bytes in keys {
-                gateway.send_keys(pane, &bytes);
+            for chunk in keys {
+                if let Some(delay) = chunk.delay {
+                    std::thread::sleep(delay);
+                }
+                gateway.send_keys(pane, &chunk.bytes);
             }
         })?;
         Self::assemble(config, shared, input, Program::Tmux)
@@ -1195,6 +1198,54 @@ impl Session {
             self.input_sent.store(true, Ordering::Release);
             self.send(bytes.to_vec());
         }
+    }
+
+    /// Send composed multi-line text from the Composer panel. When `submit` is true and
+    /// `text` is sent as a bracketed paste, the Enter key is queued with a short pause on the
+    /// writer thread so TUI editors finish handling the paste burst before submitting.
+    pub fn send_composer(&self, text: &str, submit: bool) -> Result<()> {
+        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        self.exit_copy_mode();
+        let bracketed = { self.shared.vt.lock().bracketed_paste() };
+        if !normalized.is_empty() {
+            self.paste_inner(&normalized, true)?;
+        }
+        if submit {
+            if self.tmux_gateway().is_some() {
+                return Ok(());
+            }
+            let enter = KeyEvent::press(KeyCode::Enter, Mods::empty());
+            let mut enter_bytes = Vec::new();
+            let changed = {
+                let mut vt = self.shared.vt.lock();
+                vt.encode_key(&enter, &mut enter_bytes)?;
+                if enter_bytes.is_empty() {
+                    enter_bytes.push(b'\r');
+                }
+                let scrolled = normalized.is_empty() && vt.scroll_to_bottom();
+                let deselected = end_selection(&mut vt);
+                scrolled || deselected
+            };
+            if normalized.is_empty() {
+                self.scroll_glide_stop();
+            }
+            self.input_sent.store(true, Ordering::Release);
+            if bracketed && !normalized.is_empty() {
+                if self.shared.tmux.lock().is_none() {
+                    self.input
+                        .send_after(enter_bytes, Duration::from_millis(50));
+                }
+            } else {
+                self.send(enter_bytes);
+            }
+            if changed || !normalized.is_empty() {
+                self.shared.mark_dirty();
+            }
+        }
+        if submit || !normalized.is_empty() {
+            self.shared.update_status(StatusTracker::seen);
+        }
+        Ok(())
     }
 
     /// Bytes that answer the program (focus reports, clipboard reads): not input of the
@@ -3323,7 +3374,12 @@ fn decode_user_var(value: &str) -> Option<(String, String)> {
 #[derive(Clone)]
 pub(crate) struct Input {
     queue: Arc<Mutex<Queue>>,
-    tx: Sender<Vec<u8>>,
+    tx: Sender<WriteChunk>,
+}
+
+struct WriteChunk {
+    delay: Option<Duration>,
+    bytes: Vec<u8>,
 }
 
 struct Queue {
@@ -3347,11 +3403,11 @@ impl Input {
     }
 
     /// Input that only queues, for a thread of the caller's to take from.
-    fn queued() -> (Self, Receiver<Vec<u8>>) {
+    fn queued() -> (Self, Receiver<WriteChunk>) {
         Self::new(None)
     }
 
-    fn new(direct: Option<PtyWriter>) -> (Self, Receiver<Vec<u8>>) {
+    fn new(direct: Option<PtyWriter>) -> (Self, Receiver<WriteChunk>) {
         let (tx, rx) = mpsc::channel();
         let queue = Arc::new(Mutex::new(Queue { pending: 0, direct }));
         (Self { queue, tx }, rx)
@@ -3383,15 +3439,44 @@ impl Input {
         } else {
             bytes[written..].to_vec()
         };
-        if self.tx.send(rest).is_ok() {
+        if self
+            .tx
+            .send(WriteChunk {
+                delay: None,
+                bytes: rest,
+            })
+            .is_ok()
+        {
+            queue.pending += 1;
+        }
+    }
+
+    /// Queue `bytes` on the writer thread after sleeping `delay`, preserving FIFO order
+    /// after everything already sent or queued without blocking the caller.
+    pub(crate) fn send_after(&self, bytes: Vec<u8>, delay: Duration) {
+        if bytes.is_empty() {
+            return;
+        }
+        let mut queue = self.queue.lock();
+        if self
+            .tx
+            .send(WriteChunk {
+                delay: Some(delay),
+                bytes,
+            })
+            .is_ok()
+        {
             queue.pending += 1;
         }
     }
 }
 
-fn write_loop(mut writer: PtyWriter, input: &Receiver<Vec<u8>>, queue: &Mutex<Queue>) {
-    for bytes in input {
-        if writer.write_all(&bytes).is_err() {
+fn write_loop(mut writer: PtyWriter, input: &Receiver<WriteChunk>, queue: &Mutex<Queue>) {
+    for chunk in input {
+        if let Some(delay) = chunk.delay {
+            std::thread::sleep(delay);
+        }
+        if writer.write_all(&chunk.bytes).is_err() {
             break;
         }
         queue.lock().pending -= 1;

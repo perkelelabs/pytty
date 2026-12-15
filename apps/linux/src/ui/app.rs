@@ -489,6 +489,20 @@ impl KukkaApplication {
             // backdrop as those of AdwBanner do.
             "banner > revealer > widget:backdrop > box.kukka-banner-buttons > button { ",
             "filter: opacity(0.5); transition: filter 200ms ease-out; }\n",
+            // Docked bottom composer bar (ui/composer.rs): cleanly separated above with a
+            // top border, Adwaita surfaces, subtle drag grip, and comfortable padding.
+            ".kukka-composer { background-color: var(--headerbar-bg-color); ",
+            "color: var(--window-fg-color); border-top: 1px solid var(--border-color); }\n",
+            ".kukka-composer-grip { background: transparent; }\n",
+            ".kukka-composer-grip:hover { background: color-mix(in srgb, var(--accent-bg-color) 45%, transparent); }\n",
+            ".kukka-composer-scroll { background-color: var(--view-bg-color); ",
+            "border-radius: 8px; margin: 2px 10px 4px 10px; ",
+            "box-shadow: inset 0 0 0 1px var(--border-color); }\n",
+            ".kukka-composer-view, .kukka-composer-view text { background: transparent; ",
+            "color: var(--view-fg-color); caret-color: var(--accent-color); }\n",
+            ".kukka-composer-placeholder { margin: 10px 22px; opacity: 0.55; }\n",
+            ".kukka-composer-footer { padding: 2px 10px 8px 10px; }\n",
+            ".kukka-composer-hint { font-size: 0.85em; }\n",
         ));
         gtk::style_context_add_provider_for_display(
             &display,
@@ -835,6 +849,11 @@ impl KukkaApplication {
             WorkspaceEvent::ShowFind { pane } => {
                 if let Some(win) = self.window_of(pane) {
                     win.show_find(pane);
+                }
+            }
+            WorkspaceEvent::ToggleComposer { pane } => {
+                if let Some(win) = self.window_of(pane) {
+                    win.toggle_composer(pane);
                 }
             }
             WorkspaceEvent::SearchUpdated { pane, status } => {

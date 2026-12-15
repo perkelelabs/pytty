@@ -339,6 +339,33 @@ final class Core {
         })
     }
 
+    func composerOpen(pane: PaneID) -> Bool {
+        kukka_app_composer_open(handle, pane.raw)
+    }
+
+    func setComposerOpen(_ open: Bool, pane: PaneID) {
+        kukka_app_set_composer_open(handle, pane.raw, open)
+    }
+
+    func composerDraft(pane: PaneID) -> String {
+        Self.owned(kukka_app_composer_draft(handle, pane.raw)) ?? ""
+    }
+
+    func setComposerDraft(_ text: String, pane: PaneID) {
+        var text = text
+        text.withUTF8 {
+            kukka_app_set_composer_draft(handle, pane.raw, UnsafeRawPointer($0.baseAddress)?.assumingMemoryBound(to: CChar.self), $0.count)
+        }
+    }
+
+    @discardableResult
+    func sendComposer(_ text: String, pane: PaneID, submit: Bool) -> Bool {
+        var text = text
+        return text.withUTF8 {
+            kukka_app_send_composer(handle, pane.raw, UnsafeRawPointer($0.baseAddress)?.assumingMemoryBound(to: CChar.self), $0.count, submit)
+        }
+    }
+
     /// A string the core gave away, freed; nil for NULL.
     static func owned(_ raw: UnsafeMutablePointer<CChar>?) -> String? {
         guard let raw else { return nil }

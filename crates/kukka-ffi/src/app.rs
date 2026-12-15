@@ -660,3 +660,74 @@ pub unsafe extern "C" fn kukka_app_set_cursor_blink_on(app: *mut KukkaApp, pane:
         s.set_cursor_blink_on(on);
     }
 }
+
+/// Whether the docked composer is open for `pane`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_composer_open(app: *mut KukkaApp, pane: u64) -> bool {
+    unsafe { self::app(app) }.ws.composer_open(self::pane(pane))
+}
+
+/// Set whether the docked composer is open for `pane` (keeping any non-empty draft).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_composer_open(app: *mut KukkaApp, pane: u64, open: bool) {
+    unsafe { self::app(app) }
+        .ws
+        .set_composer_open(self::pane(pane), open);
+}
+
+/// The unsent composer draft stored for `pane` (owned, free with `kukka_string_free`).
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_composer_draft(app: *mut KukkaApp, pane: u64) -> *mut c_char {
+    owned_string(
+        unsafe { self::app(app) }
+            .ws
+            .composer_draft(self::pane(pane)),
+    )
+}
+
+/// Update the unsent composer draft stored for `pane`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `text` points to `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_set_composer_draft(
+    app: *mut KukkaApp,
+    pane: u64,
+    text: *const c_char,
+    len: usize,
+) {
+    let app = unsafe { self::app(app) };
+    let text = unsafe { read_bytes(text, len) };
+    app.ws.set_composer_draft(self::pane(pane), text);
+}
+
+/// Sends composed multi-line text to `pane`, optionally submitting with Enter, then clears
+/// its draft and closes the composer for `pane`.
+///
+/// # Safety
+/// `app` is a live `KukkaApp` (main thread); `text` points to `len` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn kukka_app_send_composer(
+    app: *mut KukkaApp,
+    pane: u64,
+    text: *const c_char,
+    len: usize,
+    submit: bool,
+) -> bool {
+    let app = unsafe { self::app(app) };
+    let text = unsafe { read_bytes(text, len) };
+    log_err(
+        "send_composer",
+        app.ws.send_composer(self::pane(pane), &text, submit),
+    )
+    .is_some()
+}

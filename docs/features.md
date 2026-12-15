@@ -86,7 +86,7 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 - Inline images: OSC 1337 File/MultipartFile (imgcat), kitty graphics, sixel
 - Triggers: regex on output -> highlight / notify / send text / set user var. Must not
   slow down the fast path (iTerm2 disables its fast path when triggers exist)
-- Copy mode (vim-style keyboard selection), paste history, advanced paste
+- Copy mode (vim-style keyboard selection), paste history, advanced paste, docked multi-line composer (`toggle_composer`)
 - Instant replay and timestamps
 - Broadcast input (incl. asymmetric source). The shortcut covers the panes of the tab on
   screen only; held down it opens a chooser to add the window's other tabs and its pinned

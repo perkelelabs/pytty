@@ -2,6 +2,7 @@
 
 mod app;
 mod color_schemes;
+mod composer;
 mod config_banner;
 mod debug;
 mod editor_chooser;

@@ -658,6 +658,11 @@ impl App {
                     window.show_find(pane);
                 }
             }
+            WorkspaceEvent::ToggleComposer { pane } => {
+                if let Some(window) = self.window_of_pane(pane) {
+                    window.toggle_composer(pane);
+                }
+            }
             WorkspaceEvent::SearchUpdated { pane, status } => {
                 if let Some(window) = self.window_of_pane(pane) {
                     window.find_status(pane, &status);
@@ -1000,6 +1005,7 @@ impl App {
                 return Err(windows::core::Error::from_thread());
             }
             super::findbar::FindBar::register_class(self.hinstance)?;
+            super::composer::ComposerBar::register_class(self.hinstance)?;
             Settings::register_classes(self.hinstance)?;
             super::palette::Palette::register_class(self.hinstance)?;
             super::shortcuts_overlay::ShortcutsOverlay::register_class(self.hinstance)?;

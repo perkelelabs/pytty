@@ -92,6 +92,7 @@ pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
             "paste_selection",
             "paste_escaped",
             "insert_path",
+            "toggle_composer",
             "select_all",
             "select_last_output",
             "open_link",
@@ -144,6 +145,7 @@ pub const TOGGLES: &[&str] = &[
     "pin_pane",
     "copy_mode",
     "toggle_timestamps",
+    "toggle_composer",
     "broadcast_toggle",
     "broadcast_tab",
     "broadcast_other_tabs",
@@ -326,6 +328,7 @@ pub fn primary() -> gio::Menu {
     new.append_item(&gio::MenuItem::from_model(&space, 0));
     let view = section(
         &[
+            Toggle("toggle_composer"),
             Core("find"),
             Core("find_globally"),
             Core("show_activity"),

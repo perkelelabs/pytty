@@ -116,6 +116,7 @@ pub const MENU_BAR: &[Menu] = &[
                 action("paste"),
                 action("paste_escaped"),
                 action("insert_path"),
+                action("toggle_composer"),
                 action("paste_selection"),
                 action("select_all"),
                 action("select_last_output"),

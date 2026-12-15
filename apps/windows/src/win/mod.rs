@@ -3,6 +3,7 @@
 mod app;
 mod capture;
 mod clipboard;
+mod composer;
 mod compositor;
 mod dialogs;
 mod download;

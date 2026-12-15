@@ -111,6 +111,8 @@ pub enum KukkaEventKind {
     /// `kukka_app_sidebar_shown` again. The mode needs a frontend that shows spaces
     /// (`kukka_app_set_shows_spaces`).
     SidebarNavigation,
+    /// Toggle or focus the docked multi-line composer for `pane`.
+    ToggleComposer,
 }
 
 /// The state a tab indicator shows (`StatusChanged`).
@@ -375,6 +377,11 @@ pub unsafe extern "C" fn kukka_app_poll_events(
             }
             WorkspaceEvent::ShowFind { pane } => {
                 let mut e = Builder::new(KukkaEventKind::ShowFind);
+                e.pane = pane.get();
+                e
+            }
+            WorkspaceEvent::ToggleComposer { pane } => {
+                let mut e = Builder::new(KukkaEventKind::ToggleComposer);
                 e.pane = pane.get();
                 e
             }
@@ -975,6 +982,51 @@ mod tests {
         assert_eq!(paste("a b"), None, "pasted at once");
         assert_eq!(paste(""), None);
         assert_eq!(paste("a\nb").as_deref(), Some("'a\nb'"), "to confirm");
+        unsafe { crate::kukka_app_free(app) };
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn composer_event_and_draft_round_trip_through_ffi() {
+        let dir = std::env::temp_dir().join(format!("kukka-ffi-comp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        std::fs::write(
+            &path,
+            "[terminal]\ncommand = [\"/bin/sh\", \"-c\", \"read x\"]\n",
+        )
+        .unwrap();
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        let app = unsafe { crate::kukka_app_new(c_path.as_ptr(), None, std::ptr::null_mut()) };
+        let window = unsafe { crate::kukka_app_open_window(app) };
+        let pane = unsafe { crate::kukka_app_focused_pane(app, window) };
+        let mut events: Vec<(KukkaEventKind, i32)> = Vec::new();
+        unsafe { kukka_app_poll_events(app, Some(collect_codes), (&raw mut events).cast()) };
+        assert!(unsafe { crate::kukka_app_perform(app, c"toggle_composer".as_ptr(), pane) });
+        events.clear();
+        unsafe { kukka_app_poll_events(app, Some(collect_codes), (&raw mut events).cast()) };
+        assert!(events.contains(&(KukkaEventKind::ToggleComposer, 0)));
+
+        assert!(!unsafe { crate::kukka_app_composer_open(app, pane) });
+        unsafe { crate::kukka_app_set_composer_open(app, pane, true) };
+        assert!(unsafe { crate::kukka_app_composer_open(app, pane) });
+
+        let draft = "hello\nworld";
+        unsafe {
+            crate::kukka_app_set_composer_draft(app, pane, draft.as_ptr().cast(), draft.len())
+        };
+        let got = unsafe { crate::kukka_app_composer_draft(app, pane) };
+        assert_eq!(string(got), draft);
+        unsafe { crate::kukka_string_free(got) };
+
+        assert!(unsafe {
+            crate::kukka_app_send_composer(app, pane, draft.as_ptr().cast(), draft.len(), true)
+        });
+        assert!(!unsafe { crate::kukka_app_composer_open(app, pane) });
+        let cleared = unsafe { crate::kukka_app_composer_draft(app, pane) };
+        assert_eq!(string(cleared), "");
+        unsafe { crate::kukka_string_free(cleared) };
+
         unsafe { crate::kukka_app_free(app) };
         let _ = std::fs::remove_dir_all(&dir);
     }

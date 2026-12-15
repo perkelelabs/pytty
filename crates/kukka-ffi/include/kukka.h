@@ -350,6 +350,10 @@ typedef enum {
    * (`kukka_app_set_shows_spaces`).
    */
   KUKKA_EVENT_KIND_SIDEBAR_NAVIGATION,
+  /**
+   * Toggle or focus the docked multi-line composer for `pane`.
+   */
+  KUKKA_EVENT_KIND_TOGGLE_COMPOSER,
 } KukkaEventKind;
 
 /**
@@ -2097,6 +2101,51 @@ bool kukka_app_cursor_blinking(KukkaApp *app, uint64_t pane);
  * `app` is a live `KukkaApp` (main thread).
  */
 void kukka_app_set_cursor_blink_on(KukkaApp *app, uint64_t pane, bool on);
+
+/**
+ * Whether the docked composer is open for `pane`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+bool kukka_app_composer_open(KukkaApp *app, uint64_t pane);
+
+/**
+ * Set whether the docked composer is open for `pane` (keeping any non-empty draft).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+void kukka_app_set_composer_open(KukkaApp *app, uint64_t pane, bool open);
+
+/**
+ * The unsent composer draft stored for `pane` (owned, free with `kukka_string_free`).
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread).
+ */
+char *kukka_app_composer_draft(KukkaApp *app, uint64_t pane);
+
+/**
+ * Update the unsent composer draft stored for `pane`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `text` points to `len` bytes.
+ */
+void kukka_app_set_composer_draft(KukkaApp *app, uint64_t pane, const char *text, size_t len);
+
+/**
+ * Sends composed multi-line text to `pane`, optionally submitting with Enter, then clears
+ * its draft and closes the composer for `pane`.
+ *
+ * # Safety
+ * `app` is a live `KukkaApp` (main thread); `text` points to `len` bytes.
+ */
+bool kukka_app_send_composer(KukkaApp *app,
+                             uint64_t pane,
+                             const char *text,
+                             size_t len,
+                             bool submit);
 
 /**
  * Calls `callback` for every config option in schema order, with its current value.

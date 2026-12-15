@@ -70,6 +70,7 @@ enum MainMenu {
             action("paste"),
             action("paste_escaped"),
             action("insert_path"),
+            action("toggle_composer"),
             action("select_all"),
             action("open_link"),
             .separator(),

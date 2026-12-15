@@ -104,6 +104,10 @@ pub enum WorkspaceEvent {
     ShowFind {
         pane: PaneId,
     },
+    /// Toggle or focus the docked multi-line composer for a pane.
+    ToggleComposer {
+        pane: PaneId,
+    },
     /// A pane's search changed: match count (new output, the history searched in the
     /// background), selection (find next/previous) or completeness. Refresh a find bar, or
     /// [`Workspace::search_results`] for Find Globally.
@@ -616,6 +620,13 @@ impl HeldSequence {
 const RESIZE_STEP: f32 = 0.05;
 const FONT_SIZE_RANGE: (f32, f32) = (6.0, 72.0);
 
+/// Per-pane state of the docked multi-line composer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ComposerState {
+    open: bool,
+    draft: String,
+}
+
 /// The app model; see the module docs.
 pub struct Workspace {
     config: Config,
@@ -714,6 +725,8 @@ pub struct Workspace {
     updates: crate::update::Updates,
     /// Relaunch to Update, and the launch that follows it.
     restart: relaunch::Restart,
+    /// Per-pane composer open state and unsent draft text.
+    composer: HashMap<PaneId, ComposerState>,
     #[cfg(test)]
     undo_timeout_override: Option<std::time::Duration>,
 }
@@ -798,6 +811,7 @@ impl Workspace {
             undo: undo::UndoClose::default(),
             updates: Default::default(),
             restart: Default::default(),
+            composer: HashMap::new(),
             #[cfg(test)]
             undo_timeout_override: None,
         };
@@ -2846,6 +2860,70 @@ impl Workspace {
         Ok(())
     }
 
+    /// Whether the docked composer is open for `pane`.
+    pub fn composer_open(&self, pane: PaneId) -> bool {
+        self.composer.get(&pane).is_some_and(|state| state.open)
+    }
+
+    /// Set whether the docked composer is open for `pane`, keeping any non-empty draft.
+    pub fn set_composer_open(&mut self, pane: PaneId, open: bool) {
+        if !open {
+            if let Some(state) = self.composer.get_mut(&pane) {
+                if state.draft.is_empty() {
+                    self.composer.remove(&pane);
+                } else {
+                    state.open = false;
+                }
+            }
+            return;
+        }
+        if self.panes.contains_key(&pane) {
+            self.composer.entry(pane).or_default().open = true;
+        }
+    }
+
+    /// The unsent composer draft stored for `pane` (empty when none).
+    pub fn composer_draft(&self, pane: PaneId) -> &str {
+        self.composer
+            .get(&pane)
+            .map_or("", |state| state.draft.as_str())
+    }
+
+    /// Update the unsent composer draft stored for `pane`.
+    pub fn set_composer_draft(&mut self, pane: PaneId, text: String) {
+        if !self.panes.contains_key(&pane) {
+            return;
+        }
+        if text.is_empty() {
+            if let Some(state) = self.composer.get_mut(&pane) {
+                if state.open {
+                    state.draft.clear();
+                } else {
+                    self.composer.remove(&pane);
+                }
+            }
+            return;
+        }
+        self.composer.entry(pane).or_default().draft = text;
+    }
+
+    /// Send composed multi-line text to `pane` (and its broadcast peers), optionally
+    /// submitting with Enter, then clear its draft and close the composer for `pane`.
+    pub fn send_composer(&mut self, pane: PaneId, text: &str, submit: bool) -> Result<()> {
+        self.end_key_sequence();
+        if let Some(session) = self.session(pane) {
+            session.send_composer(text, submit)?;
+            for peer in self.broadcast_peers(pane) {
+                let _ = peer.send_composer(text, submit);
+            }
+            if self.config.restore.commands && (submit || text.contains(['\n', '\r'])) {
+                self.mark_checkpoint_dirty();
+            }
+        }
+        self.composer.remove(&pane);
+        Ok(())
+    }
+
     /// Precise (trackpad) scrolling in lines; negative scrolls up into history. Fractions
     /// accumulate per pane. Routed like wheel events: reported to programs that enabled
     /// mouse reporting, arrow keys on the alternate screen with DECSET 1007, otherwise the
@@ -3389,6 +3467,7 @@ impl Workspace {
                 false,
             ),
             Action::CopyMode => (has_session, session.is_some_and(Session::copy_mode)),
+            Action::ToggleComposer => (has_session, self.composer_open(target)),
             // Only what the terminal reported: the start checks the programs.
             Action::InsertPath => (
                 has_session.or(need(
@@ -3698,6 +3777,7 @@ impl Workspace {
                 }
             }
             Action::Find => self.push(WorkspaceEvent::ShowFind { pane: target }),
+            Action::ToggleComposer => self.push(WorkspaceEvent::ToggleComposer { pane: target }),
             Action::FindNext | Action::FindPrevious => {
                 if !session.search_active() {
                     return Ok(false);
@@ -4295,6 +4375,7 @@ impl Workspace {
     fn drop_pane(&mut self, pane: PaneId) {
         self.auto_profiles.forget(pane);
         self.prompt_panes.remove(&pane);
+        self.composer.remove(&pane);
         self.withdraw_notifications(pane);
         self.forget_focus(pane);
         crate::diagnostics::forget_pane(pane);
@@ -7067,6 +7148,86 @@ mod tests {
         assert_eq!(
             mac_end.body,
             "6 programs are still running: agy (5), codex. This will end them. Use Quit Kukka (Keep Programs) to leave them running."
+        );
+    }
+
+    #[test]
+    fn composer_state_is_per_pane_and_dropped_on_pane_close() {
+        let (mut ws, _) = workspace();
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        ws.perform(Action::Split(Direction::Right), first).unwrap();
+        let second = ws.focused_pane(window).unwrap();
+        assert_ne!(first, second);
+        ws.poll_events();
+
+        ws.perform(Action::ToggleComposer, first).unwrap();
+        assert_eq!(
+            ws.poll_events(),
+            vec![WorkspaceEvent::ToggleComposer { pane: first }]
+        );
+
+        ws.set_composer_open(first, true);
+        ws.set_composer_draft(first, "line one\nline two".into());
+        assert!(ws.composer_open(first));
+        assert!(ws.action_info(Action::ToggleComposer, first).checked);
+        assert_eq!(ws.composer_draft(first), "line one\nline two");
+        assert!(!ws.composer_open(second));
+        assert!(!ws.action_info(Action::ToggleComposer, second).checked);
+        assert_eq!(ws.composer_draft(second), "");
+
+        // Closing keeps the draft; reopening sees it again.
+        ws.set_composer_open(first, false);
+        assert!(!ws.composer_open(first));
+        assert_eq!(ws.composer_draft(first), "line one\nline two");
+
+        // Closing the pane permanently forgets its draft and open state.
+        ws.config.window.undo_close_seconds = 0;
+        ws.perform(Action::ClosePaneNow, first).unwrap();
+        assert!(!ws.composer_open(first));
+        assert_eq!(ws.composer_draft(first), "");
+    }
+
+    #[test]
+    fn composer_send_clears_draft_closes_and_runs_multiline_command() {
+        let dir = std::env::temp_dir().join(format!("kukka-composer-send-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("sent.txt");
+        let spawn = SpawnOptions {
+            command: Some(vec![
+                "/bin/sh".into(),
+                "-c".into(),
+                "IFS= read -r a; IFS= read -r b; printf '%s|%s' \"$a\" \"$b\" > \"$1\"; sleep 2"
+                    .into(),
+                "sh".into(),
+                marker.to_string_lossy().into_owned(),
+            ]),
+            ..SpawnOptions::default()
+        };
+        let (mut ws, _) = workspace();
+        let window = ws.open_window_with(None, &spawn).unwrap();
+        let pane = ws.focused_pane(window).unwrap();
+        ws.set_composer_open(pane, true);
+        ws.set_composer_draft(pane, "first line\nsecond line".into());
+        ws.send_composer(pane, "first line\nsecond line", true)
+            .unwrap();
+        assert!(!ws.composer_open(pane));
+        assert_eq!(ws.composer_draft(pane), "");
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            if let Ok(contents) = std::fs::read_to_string(&marker)
+                && contents == "first line|second line"
+            {
+                let _ = std::fs::remove_dir_all(&dir);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!(
+            "composed output did not arrive at child: {:?}",
+            std::fs::read_to_string(&marker)
         );
     }
 }

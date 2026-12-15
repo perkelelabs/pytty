@@ -35,13 +35,14 @@ use windows::Win32::System::SystemServices::{MK_LBUTTON, MK_MBUTTON, MK_RBUTTON}
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
+    GetFocus, ReleaseCapture, SetCapture, SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
     TrackMouseEvent, VK_CONTROL, VK_ESCAPE, VK_F4, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result};
 
 use super::app::App;
+use super::composer::{self, ComposerBar};
 use super::compositor::{Gpu, Layer, WindowTree};
 use super::dragdrop::{DropTarget, Dropped};
 use super::findbar::FindBar;
@@ -206,6 +207,8 @@ struct State {
     /// The config problem banner (`ProblemBanner::of` the config problems); `None`: no
     /// banner.
     banner: Option<ProblemBanner>,
+    /// Physical pixel height reserved at the bottom for the docked composer (`0.0`: hidden).
+    composer_height: f32,
 }
 
 impl State {
@@ -223,7 +226,7 @@ impl State {
             0.0,
             0.0,
             self.size.0 as f32,
-            (self.size.1 as f32 - top).max(0.0),
+            (self.size.1 as f32 - top - self.composer_height).max(0.0),
         )
     }
 
@@ -328,6 +331,9 @@ pub struct Window {
     /// The find bar (created on first use) and the pane it searches while open.
     find: RefCell<Option<Rc<FindBar>>>,
     find_pane: Cell<Option<PaneId>>,
+    /// The docked bottom composer bar (created on first use) and the pane it edits.
+    composer: RefCell<Option<Rc<ComposerBar>>>,
+    composer_pane: Cell<Option<PaneId>>,
     /// Command palette / shortcut list / Find in All Panes (created on first use).
     palette: RefCell<Option<Rc<Palette>>>,
     /// Multi-column keybindings reference overlay (`prefix+?`, created on first use).
@@ -399,12 +405,15 @@ impl Window {
                 dropdown_hiding: false,
                 fit_pending: kind == WindowKind::Normal,
                 banner: app.config_banner(),
+                composer_height: 0.0,
             }),
             drop_target: RefCell::new(None),
             destroying: Cell::new(false),
             script: RefCell::new(None),
             find: RefCell::new(None),
             find_pane: Cell::new(None),
+            composer: RefCell::new(None),
+            composer_pane: Cell::new(None),
             palette: RefCell::new(None),
             shortcuts_overlay: RefCell::new(None),
             insert_path: RefCell::new(None),
@@ -644,6 +653,7 @@ impl Window {
             ime::cancel(self.hwnd());
         }
         self.sync_panes();
+        self.sync_composer();
         self.update_title();
         self.invalidate();
         self.close_insert_path_without_pane();
@@ -941,6 +951,7 @@ impl Window {
             self.fit_to_grid(cw, ch, pad);
         }
         self.place_find();
+        self.place_composer();
         self.app.wake_renderer();
     }
 
@@ -1531,6 +1542,7 @@ impl Window {
             None => self.with_tree(|tree| tree.set_offset(0.0, 0.0)),
         }
         self.place_find();
+        self.place_composer();
     }
 
     /// The cells of the hotkey window's font at `dpi` with its padding and its tab strip, in
@@ -1573,6 +1585,7 @@ impl Window {
             let _ = unsafe { ShowWindow(hwnd, SW_HIDE) };
             self.state.borrow_mut().dropdown_hiding = false;
             self.place_find();
+            self.place_composer();
             return;
         };
         self.slide(away, false, ms);
@@ -1628,6 +1641,7 @@ impl Window {
             }
         }
         self.place_find();
+        self.place_composer();
         let bar = self.find.borrow().clone();
         if let Some(bar) = bar {
             bar.focus();
@@ -1757,6 +1771,149 @@ impl Window {
         self.app.wake_renderer();
     }
 
+    // ---- composer ----------------------------------------------------------------------------
+
+    pub fn toggle_composer(self: &Rc<Self>, pane: PaneId) {
+        let open = self.app.ws().composer_open(pane);
+        let composer_focused = self.composer.borrow().as_ref().is_some_and(|bar| {
+            // SAFETY: thread-local focus query.
+            let focus = unsafe { GetFocus() };
+            focus == bar.hwnd() || unsafe { IsChild(Some(bar.hwnd()), focus) }.as_bool()
+        });
+        if !open {
+            self.app.ws().set_composer_open(pane, true);
+            self.sync_composer();
+            if let Some(bar) = self.composer.borrow().as_ref() {
+                bar.focus();
+            }
+        } else if !composer_focused && unsafe { GetFocus() } == self.hwnd() {
+            self.sync_composer();
+            if let Some(bar) = self.composer.borrow().as_ref() {
+                bar.focus();
+            }
+        } else {
+            self.close_composer();
+        }
+    }
+
+    pub fn close_composer(self: &Rc<Self>) {
+        if let Some(pane) = self.composer_pane.get().or_else(|| self.focused_pane()) {
+            self.app.ws().set_composer_open(pane, false);
+        }
+        self.sync_composer();
+        // SAFETY: returning focus to our own owner window.
+        unsafe {
+            let _ = SetForegroundWindow(self.hwnd());
+            let _ = SetFocus(Some(self.hwnd()));
+        }
+    }
+
+    pub fn send_composer(self: &Rc<Self>, submit: bool) {
+        let Some(bar) = self.composer.borrow().clone() else {
+            return;
+        };
+        let text = bar.text();
+        if text.is_empty() {
+            return;
+        }
+        let Some(pane) = self.composer_pane.get().or_else(|| self.focused_pane()) else {
+            return;
+        };
+        if let Err(err) = self.app.ws().send_composer(pane, &text, submit) {
+            log!("composer send failed: {err}");
+        }
+        self.sync_composer();
+        // SAFETY: returning focus to our own owner window.
+        unsafe {
+            let _ = SetForegroundWindow(self.hwnd());
+            let _ = SetFocus(Some(self.hwnd()));
+        }
+    }
+
+    pub fn composer_changed(&self) {
+        let (Some(pane), Some(bar)) = (self.composer_pane.get(), self.composer.borrow().clone())
+        else {
+            return;
+        };
+        self.app.ws().set_composer_draft(pane, bar.text());
+    }
+
+    pub fn composer_field_key(self: &Rc<Self>, key: &KeyEvent) -> bool {
+        if self.app.ws().lookup_key(key) != Some(kukka_core::Action::ToggleComposer) {
+            return false;
+        }
+        self.close_composer();
+        true
+    }
+
+    pub fn sync_composer(self: &Rc<Self>) {
+        let focused = self.focused_pane();
+        let next = focused.filter(|pane| self.app.ws().composer_open(*pane));
+        let want_h = if let Some(pane) = next {
+            if self.composer.borrow().is_none() {
+                let (dark, dpi) = {
+                    let st = self.state.borrow();
+                    (st.theme.dark, st.dpi)
+                };
+                match ComposerBar::create(self.app.hinstance(), self, dark, dpi) {
+                    Ok(bar) => *self.composer.borrow_mut() = Some(bar),
+                    Err(err) => {
+                        log!("composer bar failed: {err}");
+                        return;
+                    }
+                }
+            }
+            let draft = self.app.ws().composer_draft(pane).to_owned();
+            if let Some(bar) = self.composer.borrow().as_ref()
+                && (self.composer_pane.get() != Some(pane) || bar.text() != draft)
+            {
+                bar.set_text(&draft);
+            }
+            self.composer_pane.set(Some(pane));
+            let st = self.state.borrow();
+            st.scale().px(composer::DEFAULT_HEIGHT_DIP)
+        } else {
+            self.composer_pane.set(None);
+            0.0
+        };
+        let height_changed = {
+            let mut st = self.state.borrow_mut();
+            let changed = (st.composer_height - want_h).abs() > 0.5;
+            st.composer_height = want_h;
+            changed
+        };
+        if height_changed {
+            self.sync_panes();
+        } else {
+            self.place_composer();
+        }
+    }
+
+    fn place_composer(&self) {
+        let Some(bar) = self.composer.borrow().clone() else {
+            return;
+        };
+        let (shown, dark, dpi, area) = {
+            let st = self.state.borrow();
+            // SAFETY: plain visibility query.
+            let visible = unsafe { IsWindowVisible(self.hwnd()) }.as_bool();
+            let h = st.composer_height;
+            let y = (st.size.1 as f32 - h).max(st.chrome.height());
+            (
+                visible && self.composer_pane.get().is_some() && h > 0.0,
+                st.theme.dark,
+                st.dpi,
+                Rect::new(0.0, y, st.size.0 as f32, h),
+            )
+        };
+        if shown {
+            bar.set_style(dark, dpi);
+            bar.place(self.hwnd(), area);
+        } else {
+            bar.hide();
+        }
+    }
+
     /// Keep the bar at its pane's top right, no wider than the pane, and give the pane the
     /// area that it covers (ADR 0003); hide it while that pane is not visible. Every layout
     /// pass (split, resize, DPI change) ends here.
@@ -1813,6 +1970,11 @@ impl Window {
             .borrow()
             .as_ref()
             .is_some_and(|bar| bar.hwnd() == hwnd)
+            || self
+                .composer
+                .borrow()
+                .as_ref()
+                .is_some_and(|bar| bar.hwnd() == hwnd)
             || self
                 .palette
                 .borrow()
@@ -3343,6 +3505,7 @@ impl Window {
                 theme.backdrop,
             );
             self.place_find();
+            self.place_composer();
             self.app.wake_renderer();
             self.invalidate();
         }
@@ -3564,6 +3727,7 @@ impl Window {
             }
             WM_MOVE => {
                 self.place_find();
+                self.place_composer();
                 None
             }
             WM_TIMER if wp.0 == TIMER_FIND_COUNT => {
@@ -3578,6 +3742,7 @@ impl Window {
                 }
                 self.state.borrow_mut().dropdown_hiding = false;
                 self.place_find();
+                self.place_composer();
                 self.with_tree(|tree| tree.set_offset(0.0, 0.0));
                 Some(LRESULT(0))
             }
