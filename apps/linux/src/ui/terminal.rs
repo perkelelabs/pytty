@@ -1000,6 +1000,57 @@ impl TerminalWidget {
         self.queue_resize();
     }
 
+    /// Resizes the PTY grid of an unmapped pane (hidden space or background tab) to match
+    /// its expected layout allocation without allocating GPU buffers.
+    pub fn sync_hidden_grid(&self, width: i32, height: i32, scale: f64) {
+        if self.is_mapped() || width <= 1 || height <= 1 {
+            return;
+        }
+        let px = |v: i32| (f64::from(v) * scale).round().max(1.0) as u32;
+        let size_px = (px(width), px(height));
+        if size_px.0 <= 1 || size_px.1 <= 1 {
+            return;
+        }
+        let imp = self.imp();
+        if imp.size_px.get() == size_px
+            && (imp.scale.get() - scale).abs() <= 1e-4
+            && !imp.needs_resize.get()
+        {
+            return;
+        }
+        let Some(session) = self.session() else {
+            return;
+        };
+        let padding = self.padding_logical() as f32;
+        let mut renderer = imp.renderer.borrow_mut();
+        let Some(renderer) = renderer.as_mut() else {
+            return;
+        };
+        if let Err(err) = renderer.resize(size_px, scale as f32, padding) {
+            glib::g_warning!("kukka", "hidden resize: {err}");
+        }
+        let (cols, rows) = renderer.grid_size_for(size_px);
+        let (cell_width, cell_height) = renderer.cell_size();
+        let pad = (padding * scale as f32).round() as u32;
+        let grid = GridSize {
+            cols,
+            rows,
+            cell_width,
+            cell_height,
+            padding_x: pad,
+            padding_y: pad,
+        };
+        if session.pane_size() != grid
+            && let Err(err) = session.resize(grid)
+        {
+            glib::g_warning!("kukka", "hidden resize: {err}");
+        }
+        imp.size_px.set(size_px);
+        imp.scale.set(scale);
+        imp.needs_resize.set(false);
+        imp.needs_render.set(true);
+    }
+
     /// The frame tick: render, then let the rest of the UI catch up with what changed.
     fn render_frame(&self) {
         let Some(session) = self.session() else {

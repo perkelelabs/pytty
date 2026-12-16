@@ -114,6 +114,16 @@ mod imp {
                 }
             }
             self.rects.replace(Some(rects));
+            if self.pinned_window.get().is_none()
+                && width > 1
+                && height > 1
+                && let Some(win) = self
+                    .obj()
+                    .root()
+                    .and_downcast::<crate::ui::window::KukkaWindow>()
+            {
+                win.schedule_hidden_grid_sync(width, height);
+            }
         }
     }
 }
@@ -153,6 +163,43 @@ impl TabContent {
 
     pub fn tab(&self) -> Option<TabId> {
         self.imp().tab.get()
+    }
+
+    /// Resizes unmapped panes in this tab to match `width` x `height` at `scale`.
+    pub fn sync_hidden_grid(&self, width: i32, height: i32, scale: f64) {
+        if self.is_mapped() || width <= 1 || height <= 1 || self.imp().pinned_window.get().is_some()
+        {
+            return;
+        }
+        let imp = self.imp();
+        let area = Rect::new(0.0, 0.0, width as f32, height as f32);
+        let strip = imp
+            .panes
+            .borrow()
+            .values()
+            .filter_map(PaneView::bar_strip_height)
+            .fold(0.0_f32, f32::max)
+            .max(DEFAULT_STRIP);
+        let Some(rects) = with_ws(|ws| ws.tab_rects(imp.tab.get()?, area, GAP, strip)) else {
+            return;
+        };
+        for (id, pane) in imp.panes.borrow().iter() {
+            let Some(pane_rect) = rects
+                .panes
+                .iter()
+                .find(|r| r.pane == *id && r.collapsed.is_none())
+            else {
+                continue;
+            };
+            let alloc = allocation(pane_rect.rect, 0.0);
+            let bar = if pane.bar_height() > 0 {
+                pane.bar_height()
+            } else {
+                pane.bar_strip_height().map_or(0, |h| h.round() as i32)
+            };
+            pane.terminal()
+                .sync_hidden_grid(alloc.width(), (alloc.height() - bar).max(1), scale);
+        }
     }
 
     pub fn focused_pane(&self) -> Option<PaneId> {

@@ -94,6 +94,10 @@ mod imp {
         pub tab_swipe: Cell<tab_swipe::TabSwipe>,
         /// Active settle animation tick callback, if any.
         pub swipe_tick: RefCell<Option<gtk::TickCallbackId>>,
+        /// Last allocated size of an active tab container, used to size hidden spaces and tabs.
+        pub hidden_sync_area: Cell<(i32, i32)>,
+        /// Whether an idle sync of hidden spaces and tabs is already queued.
+        pub hidden_sync_pending: Cell<bool>,
     }
 
     #[glib::object_subclass]
@@ -820,6 +824,39 @@ impl KukkaWindow {
             move || {
                 if !win.find_has_focus() && !win.composer_has_focus() {
                     win.focus_terminal();
+                }
+            }
+        ));
+        let (w, h) = imp.hidden_sync_area.get();
+        if w > 1 && h > 1 {
+            self.schedule_hidden_grid_sync(w, h);
+        }
+    }
+
+    /// Schedules an idle sync of hidden spaces and background tabs to match the active tab
+    /// container size so programs in unmapped tabs never stay at the 80x24 default.
+    pub fn schedule_hidden_grid_sync(&self, width: i32, height: i32) {
+        let imp = self.imp();
+        imp.hidden_sync_area.set((width, height));
+        if imp.hidden_sync_pending.replace(true) {
+            return;
+        }
+        glib::idle_add_local_once(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            move || {
+                win.imp().hidden_sync_pending.set(false);
+                let (w, h) = win.imp().hidden_sync_area.get();
+                if w <= 1 || h <= 1 {
+                    return;
+                }
+                let scale = win
+                    .surface()
+                    .map_or(f64::from(win.scale_factor()), |s| s.scale());
+                for tab in win.tab_contents() {
+                    if !tab.is_mapped() {
+                        tab.sync_hidden_grid(w, h, scale);
+                    }
                 }
             }
         ));

@@ -43,7 +43,9 @@ const CHECKPOINT_MAX_WAIT: Duration = Duration::from_secs(10);
 /// Upper bound for querying a single live process on the background checkpoint thread or at quit.
 const PROCESS_QUERY_TIMEOUT: Duration = Duration::from_millis(500);
 /// Upper bound across all panes in a single background checkpoint pass.
-const CHECKPOINT_QUERY_BUDGET: Duration = Duration::from_secs(2);
+const CHECKPOINT_QUERY_BUDGET: Duration = Duration::from_secs(10);
+/// Maximum worker threads used by a background checkpoint pass to query live panes in parallel.
+const MAX_CHECKPOINT_WORKERS: usize = 4;
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -437,10 +439,73 @@ fn checkpoint_worker(shared: Arc<(Mutex<CheckpointShared>, Condvar)>) {
     }
 }
 
+struct RawCheckpointPane {
+    pane: PaneId,
+    profile: Option<String>,
+    font_size: Option<f32>,
+    process: Option<String>,
+    cols: Option<u16>,
+    rows: Option<u16>,
+    skipped: bool,
+    cwd: Option<PathBuf>,
+    cmd: SavedCommand,
+    query_failed: bool,
+}
+
+fn query_checkpoint_pane(
+    entry: CheckpointPane,
+    restore_commands: bool,
+    skip: &[String],
+    skip_commands: &[String],
+    total_deadline: Instant,
+) -> RawCheckpointPane {
+    let skipped = !skip.is_empty()
+        && (entry.session.foreground_process())
+            .is_some_and(|process| matching_program(skip, &process.names()).is_some());
+    if skipped {
+        return RawCheckpointPane {
+            pane: entry.pane,
+            profile: entry.profile,
+            font_size: entry.font_size,
+            process: entry.process,
+            cols: None,
+            rows: None,
+            skipped: true,
+            cwd: None,
+            cmd: SavedCommand::default(),
+            query_failed: false,
+        };
+    }
+    let grid = entry.session.pane_size();
+    let cols = (grid.cols > 0).then_some(grid.cols);
+    let rows = (grid.rows > 0).then_some(grid.rows);
+    let deadline = (Instant::now() + PROCESS_QUERY_TIMEOUT).min(total_deadline);
+    let (cwd, cmd, query_failed) = capture_live_pane(
+        &entry.session,
+        entry.cached_cwd,
+        &entry.meta,
+        restore_commands,
+        skip_commands,
+        deadline,
+    );
+    RawCheckpointPane {
+        pane: entry.pane,
+        profile: entry.profile,
+        font_size: entry.font_size,
+        process: entry.process,
+        cols,
+        rows,
+        skipped: false,
+        cwd,
+        cmd,
+        query_failed,
+    }
+}
+
 fn resolve_checkpoint_job(
     job: CheckpointJob,
     last_pane_cmds: &mut HashMap<PaneId, SavedCommand>,
-    cancelled: &impl Fn() -> bool,
+    cancelled: &(impl Fn() -> bool + Sync),
 ) -> Option<SavedSession> {
     let total_deadline = Instant::now() + CHECKPOINT_QUERY_BUDGET;
     let CheckpointJob {
@@ -450,34 +515,84 @@ fn resolve_checkpoint_job(
         skip,
         skip_commands,
     } = job;
-    let mut prepared: HashMap<PaneId, (Option<String>, Option<f32>, PreparedPane)> =
-        HashMap::with_capacity(panes.len());
-    for entry in panes {
-        if cancelled() {
-            return None;
+    let raw_panes = if panes.len() <= 1 {
+        let mut out = Vec::with_capacity(panes.len());
+        for entry in panes {
+            if cancelled() {
+                return None;
+            }
+            out.push(query_checkpoint_pane(
+                entry,
+                restore_commands,
+                &skip,
+                &skip_commands,
+                total_deadline,
+            ));
         }
-        let skipped = !skip.is_empty()
-            && (entry.session.foreground_process())
-                .is_some_and(|process| matching_program(&skip, &process.names()).is_some());
-        let ready = if skipped {
+        out
+    } else {
+        let workers = panes.len().min(MAX_CHECKPOINT_WORKERS);
+        let chunk_size = panes.len().div_ceil(workers);
+        let mut pane_iter = panes.into_iter();
+        let mut chunks = Vec::with_capacity(workers);
+        loop {
+            let chunk: Vec<_> = pane_iter.by_ref().take(chunk_size).collect();
+            if chunk.is_empty() {
+                break;
+            }
+            chunks.push(chunk);
+        }
+        let skip_ref = &skip;
+        let skip_commands_ref = &skip_commands;
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = chunks
+                .into_iter()
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        let mut out = Vec::with_capacity(chunk.len());
+                        for entry in chunk {
+                            if cancelled() {
+                                break;
+                            }
+                            out.push(query_checkpoint_pane(
+                                entry,
+                                restore_commands,
+                                skip_ref,
+                                skip_commands_ref,
+                                total_deadline,
+                            ));
+                        }
+                        out
+                    })
+                })
+                .collect();
+            let mut out = Vec::new();
+            for handle in handles {
+                if let Ok(results) = handle.join() {
+                    out.extend(results);
+                }
+            }
+            out
+        })
+    };
+    if cancelled() {
+        return None;
+    }
+
+    let mut prepared: HashMap<PaneId, (Option<String>, Option<f32>, PreparedPane)> =
+        HashMap::with_capacity(raw_panes.len());
+    for raw in raw_panes {
+        let ready = if raw.skipped {
             PreparedPane {
                 skipped: true,
                 ..PreparedPane::default()
             }
         } else {
-            let deadline = (Instant::now() + PROCESS_QUERY_TIMEOUT).min(total_deadline);
-            let (cwd, mut cmd, query_failed) = capture_live_pane(
-                &entry.session,
-                entry.cached_cwd,
-                &entry.meta,
-                restore_commands,
-                &skip_commands,
-                deadline,
-            );
+            let mut cmd = raw.cmd;
             // If an agent RPC timed out or failed transiently, preserve the last known
             // command (or its captured env when an explicit override is active) rather
             // than erasing it from session.toml.
-            if query_failed && let Some(prev) = last_pane_cmds.get(&entry.pane) {
+            if raw.query_failed && let Some(prev) = last_pane_cmds.get(&raw.pane) {
                 if cmd.command_override {
                     if cmd.env.is_empty()
                         && cmd.env_remove.is_empty()
@@ -493,24 +608,26 @@ fn resolve_checkpoint_job(
                             cmd.exe.clone_from(&prev.exe);
                         }
                     }
-                    last_pane_cmds.insert(entry.pane, cmd.clone());
+                    last_pane_cmds.insert(raw.pane, cmd.clone());
                 } else {
                     cmd = prev.clone();
                 }
             } else if restore_commands {
-                last_pane_cmds.insert(entry.pane, cmd.clone());
+                last_pane_cmds.insert(raw.pane, cmd.clone());
             } else {
-                last_pane_cmds.remove(&entry.pane);
+                last_pane_cmds.remove(&raw.pane);
             }
             PreparedPane {
                 skipped: false,
-                cwd,
-                process: entry.process,
+                cwd: raw.cwd,
+                process: raw.process,
+                cols: raw.cols,
+                rows: raw.rows,
                 snapshot: None,
                 cmd,
             }
         };
-        prepared.insert(entry.pane, (entry.profile, entry.font_size, ready));
+        prepared.insert(raw.pane, (raw.profile, raw.font_size, ready));
     }
     last_pane_cmds.retain(|pane, _| prepared.contains_key(pane));
 
@@ -645,6 +762,8 @@ struct PreparedPane {
     skipped: bool,
     cwd: Option<PathBuf>,
     process: Option<String>,
+    cols: Option<u16>,
+    rows: Option<u16>,
     snapshot: Option<Vec<u8>>,
     cmd: SavedCommand,
 }
@@ -805,6 +924,13 @@ pub struct SavedPane {
     /// Per-pane font zoom in points (`None` when at the default size).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f32>,
+    /// Last terminal grid width in columns, so restored panes (including hidden spaces and
+    /// background tabs) start at their real size instead of the 80x24 default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cols: Option<u16>,
+    /// Last terminal grid height in rows (paired with `cols`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<u16>,
     /// Command and arguments to run when `process` is gone (empty: profile/default shell).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub command: Vec<String>,
@@ -1436,6 +1562,9 @@ impl Workspace {
         if restore_commands && programs_ended {
             cmd = ended_pane_command(&meta);
         }
+        let grid = session.pane_size();
+        let cols = (grid.cols > 0).then_some(grid.cols);
+        let rows = (grid.rows > 0).then_some(grid.rows);
         let (process, snapshot) = if saving.processes {
             let (id, snap) = session.detach_with_snapshot(saving.contents);
             (id.map(|id| id.to_string()), snap)
@@ -1447,6 +1576,8 @@ impl Workspace {
             skipped: false,
             cwd,
             process,
+            cols,
+            rows,
             snapshot,
             cmd,
         }
@@ -1618,6 +1749,10 @@ impl Workspace {
         dir: &Path,
         saved: SavedPane,
     ) -> Result<PaneId> {
+        let size = match (saved.cols, saved.rows) {
+            (Some(cols), Some(rows)) if cols > 0 && rows > 0 => GridSize::new(cols, rows),
+            _ => size,
+        };
         let cwd = saved
             .cwd
             .filter(|cwd| is_host_path_kind(cwd, kukka_pty::PathKind::Folder));
@@ -2133,6 +2268,8 @@ fn saved_pane_from_prepared(
         contents,
         process: ready.process,
         font_size,
+        cols: ready.cols,
+        rows: ready.rows,
         command: ready.cmd.command,
         exe: ready.cmd.exe,
         env: ready.cmd.env,
@@ -3536,5 +3673,58 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn panes_across_spaces_save_and_restore_their_grid_sizes() {
+        let mut config = crate::Config::default();
+        config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+        let (mut ws, _) = Workspace::new(config, Arc::new(|_| {}));
+        ws.set_shows_spaces(true);
+        let window = ws.open_window(None).unwrap();
+        let first = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::NewSpace, first).unwrap());
+        let second = ws.focused_pane(window).unwrap();
+
+        ws.session(first).unwrap().resize(GridSize::new(132, 43)).unwrap();
+        ws.session(second).unwrap().resize(GridSize::new(110, 37)).unwrap();
+
+        let job = ws.build_checkpoint_job().unwrap();
+        let checkpoint = resolve_checkpoint_job(job, &mut HashMap::new(), &|| false).unwrap();
+        let dir = std::env::temp_dir().join(format!("kukka-space-grid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        ws.save_session(&dir, false).unwrap();
+        let saved = read_session(&dir).unwrap();
+
+        for session in [&checkpoint, &saved] {
+            let win = &session.windows[0];
+            assert_eq!(win.spaces.len(), 2);
+            let SavedNode::Pane { pane: p0, .. } = &win.tabs[0].nodes[0] else {
+                panic!("expected pane in space 0");
+            };
+            let SavedNode::Pane { pane: p1, .. } = &win.tabs[1].nodes[0] else {
+                panic!("expected pane in space 1");
+            };
+            assert_eq!((p0.cols, p0.rows), (Some(132), Some(43)));
+            assert_eq!((p1.cols, p1.rows), (Some(110), Some(37)));
+        }
+
+        let mut next_config = crate::Config::default();
+        next_config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
+        let (mut next, _) = Workspace::new(next_config, Arc::new(|_| {}));
+        next.set_shows_spaces(true);
+        let windows = next.restore_session(&dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(windows.len(), 1);
+        let spaces = next.spaces(windows[0]).unwrap();
+        assert_eq!(spaces.spaces.len(), 2);
+        let restored_first = next.space_pane(spaces.spaces[0].id).unwrap();
+        let restored_second = next.space_pane(spaces.spaces[1].id).unwrap();
+        let g0 = next.session(restored_first).unwrap().pane_size();
+        let g1 = next.session(restored_second).unwrap().pane_size();
+        assert_eq!((g0.cols, g0.rows), (132, 43));
+        assert_eq!((g1.cols, g1.rows), (110, 37));
     }
 }
