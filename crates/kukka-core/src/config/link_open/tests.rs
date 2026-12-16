@@ -75,9 +75,14 @@ fn words(argv: &[&str]) -> Vec<String> {
 }
 
 fn command(argv: &[&str], place: OpenPlace) -> OpenWith {
+    command_with_exit(argv, place, LinkExit::Close)
+}
+
+fn command_with_exit(argv: &[&str], place: OpenPlace, on_exit: LinkExit) -> OpenWith {
     OpenWith::Command {
         argv: words(argv),
         place,
+        on_exit,
     }
 }
 
@@ -601,6 +606,7 @@ fn reports_bad_rules_with_their_place() {
             "{url}",
         ),
         ("open = \"system\"", "program", "not used"),
+        ("on_exit = \"stay\"", "on_exit", "window, tab or split pane"),
         ("open = \"editor\"", "open", "web address"),
         ("open = \"file_manager\"", "open", "web address"),
     ];
@@ -637,13 +643,62 @@ fn reports_bad_rules_with_their_place() {
 
 #[test]
 fn a_program_is_necessary_for_each_place() {
-    for open in ["program", "window", "tab"] {
+    for open in ["program", "window", "tab", "split_right", "split_down"] {
         let toml = format!("[[links.open]]\nkind = \"file\"\nopen = \"{open}\"\n");
         let problems = Config::from_toml(&toml).unwrap().link_open_diagnostics();
         assert_eq!(problems.len(), 1, "{open}");
         assert_eq!(problems[0].key.as_deref(), Some("links.open.0.program"));
         assert_eq!((problems[0].line, problems[0].column), (Some(1), Some(1)));
     }
+}
+
+#[test]
+fn on_exit_is_rejected_for_non_pane_openers() {
+    for open in ["system", "editor", "file_manager"] {
+        let toml =
+            format!("[[links.open]]\nkind = \"file\"\nopen = \"{open}\"\non_exit = \"stay\"\n");
+        let problems = Config::from_toml(&toml).unwrap().link_open_diagnostics();
+        assert_eq!(problems.len(), 1, "{open}: {problems:?}");
+        assert_eq!(problems[0].key.as_deref(), Some("links.open.0.on_exit"));
+        assert!(problems[0].message.contains("not used"), "{problems:?}");
+    }
+}
+
+#[test]
+fn splits_and_on_exit_configure_the_opened_pane() {
+    let parsed = config(
+        r#"
+        [[links.open]]
+        kind = "file"
+        pattern = "/tmp/*.sh"
+        open = "split_down"
+        program = "bash {path}"
+        on_exit = "shell"
+
+        [[links.open]]
+        kind = "file"
+        pattern = "*.log"
+        open = "split_right"
+        program = "less {path}"
+        on_exit = "stay"
+        "#,
+    );
+    assert_eq!(
+        parsed.open_with(&file(Path::new("/tmp/fix.sh"))),
+        command_with_exit(
+            &["bash", "/tmp/fix.sh"],
+            OpenPlace::SplitDown,
+            LinkExit::Shell,
+        )
+    );
+    assert_eq!(
+        parsed.open_with(&file(Path::new("/var/log/app.log"))),
+        command_with_exit(
+            &["less", "/var/log/app.log"],
+            OpenPlace::SplitRight,
+            LinkExit::Stay,
+        )
+    );
 }
 
 #[test]

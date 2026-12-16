@@ -34,6 +34,7 @@ use kukka_vt::{KeyAction, KeyCode, KeyEvent, Mods};
 
 use super::{Broadcast, PaneId, PaneStart, Result, SpawnOptions, WindowId, Workspace};
 use crate::action::{Key, KeyChord};
+use crate::config::LinkExit;
 use crate::session::SessionConfig;
 
 /// A program that ends sooner than this after it started, with no input, ended at once.
@@ -50,8 +51,8 @@ pub(super) struct Start {
     spawn: SpawnOptions,
     /// The program and arguments; empty for the login shell.
     command: Vec<String>,
-    /// It opens a link.
-    link: bool,
+    /// It opens a link, and how it ends.
+    link: Option<LinkExit>,
     /// It ended and its pane stays: Enter starts it again, Ctrl+D closes the pane.
     ended: bool,
     /// It is a program that started again at launch.
@@ -75,7 +76,7 @@ enum Program {
     /// The login shell: the config has no command, or it runs in the place of one.
     LoginShell,
     /// The program that opens a link.
-    Link,
+    Link(LinkExit),
     /// A command that the caller gave.
     Given,
     /// A program that started again at launch.
@@ -88,8 +89,10 @@ enum Outcome {
     Close,
     /// The pane stays with a notice; Enter starts the program again, Ctrl+D closes it.
     Stay,
-    /// The login shell starts in the place of the command, below its output.
+    /// The login shell starts in the place of the config command, below its output.
     LoginShell,
+    /// The login shell starts in the place of a link command, below its output.
+    LinkShell,
     /// The usual program of the pane starts in the place of a resumed one.
     Usual,
 }
@@ -102,7 +105,7 @@ impl Start {
                 ..spawn.clone()
             },
             command: config.command.clone(),
-            link: false,
+            link: None,
             ended: false,
             resumed: None,
         }
@@ -114,7 +117,7 @@ impl Start {
         Self {
             spawn: usual.clone(),
             command: argv.to_vec(),
-            link: false,
+            link: None,
             ended: false,
             resumed: Some(Resumed {
                 usual,
@@ -130,8 +133,8 @@ impl Start {
             Program::LoginShell
         } else if self.spawn.command.is_none() {
             Program::Config
-        } else if self.link {
-            Program::Link
+        } else if let Some(on_exit) = self.link {
+            Program::Link(on_exit)
         } else {
             Program::Given
         }
@@ -162,7 +165,7 @@ impl Start {
                 .resumed
                 .as_ref()
                 .map_or_else(String::new, |r| r.name.clone()),
-            Program::Config | Program::Link | Program::Given => display_command(&self.command),
+            Program::Config | Program::Link(_) | Program::Given => display_command(&self.command),
         }
     }
 }
@@ -178,7 +181,9 @@ fn outcome(program: Program, at_once: bool, status: ExitStatus, close_on_exit: b
         Program::Resumed => Outcome::Usual,
         Program::Config if at_once => Outcome::LoginShell,
         Program::LoginShell if at_once => Outcome::Stay,
-        Program::Link if at_once && !status.success() => Outcome::Stay,
+        Program::Link(LinkExit::Stay) => Outcome::Stay,
+        Program::Link(LinkExit::Shell) => Outcome::LinkShell,
+        Program::Link(LinkExit::Close) if at_once && !status.success() => Outcome::Stay,
         _ if close_on_exit => Outcome::Close,
         _ => Outcome::Stay,
     }
@@ -246,10 +251,10 @@ fn how_it_ended(status: ExitStatus, output: Option<&str>) -> String {
 }
 
 impl Workspace {
-    /// `pane` opens a link: it stays when its program ends at once with an error.
-    pub(super) fn keep_on_error(&mut self, pane: PaneId) {
+    /// `pane` opens a link: record what happens when its program ends.
+    pub(super) fn set_link_exit(&mut self, pane: PaneId, on_exit: LinkExit) {
         if let Some(start) = self.panes.get_mut(&pane).and_then(|p| p.start.as_mut()) {
-            start.link = true;
+            start.link = Some(on_exit);
         }
     }
 
@@ -285,6 +290,7 @@ impl Workspace {
                 );
             }
             Outcome::LoginShell => self.login_shell_instead(pane, &start, status),
+            Outcome::LinkShell => self.link_shell_instead(pane, &start, status),
             Outcome::Usual => self.usual_instead(pane, &start, at_once, status),
         }
     }
@@ -380,6 +386,18 @@ impl Workspace {
         }
     }
 
+    /// The program of a link rule with `on_exit = "shell"` ended: start the login shell below
+    /// its output.
+    fn link_shell_instead(&mut self, pane: PaneId, start: &Start, status: ExitStatus) {
+        self.notice(
+            pane,
+            &format!("{} ended ({}).", start.name(), describe(status)),
+        );
+        if let Err(err) = self.replace_pane(pane, &start.login_shell()) {
+            self.hold(pane, &format!("Your login shell cannot start: {err}."));
+        }
+    }
+
     /// Keep `pane` after its program ended, with `what` happened, until Enter or Ctrl+D.
     fn hold(&mut self, pane: PaneId, what: &str) {
         self.notice(
@@ -406,7 +424,11 @@ impl Workspace {
         };
         let (window, size, contents) = (p.window, p.session.pane_size(), p.session.snapshot());
         let (badge, timestamps) = (p.badge.clone(), p.timestamps);
-        let link = p.start.as_ref().is_some_and(|start| start.link);
+        let link = p
+            .start
+            .as_ref()
+            .and_then(|start| start.link)
+            .filter(|_| !spawn.command.as_ref().is_some_and(Vec::is_empty));
         let start = PaneStart::below(contents.as_deref());
         let new = self.spawn_pane_with(window, size, None, spawn, start)?;
         if let Some(p) = self.panes.get_mut(&new) {
@@ -416,8 +438,8 @@ impl Workspace {
                 p.session.set_timestamps(on);
             }
         }
-        if link {
-            self.keep_on_error(new);
+        if let Some(on_exit) = link {
+            self.set_link_exit(new, on_exit);
         }
         self.refresh_badge(new);
         // Before the layout changes: the change forgets broadcast panes that left it.
@@ -511,7 +533,7 @@ mod tests {
         for program in [
             Program::Config,
             Program::LoginShell,
-            Program::Link,
+            Program::Link(LinkExit::Close),
             Program::Given,
         ] {
             for status in [SUCCESS, EXITED] {
@@ -536,10 +558,47 @@ mod tests {
             signal: Some(9),
         };
         for status in [EXITED, killed] {
-            assert_eq!(outcome(Program::Link, true, status, true), Outcome::Stay);
+            assert_eq!(
+                outcome(Program::Link(LinkExit::Close), true, status, true),
+                Outcome::Stay
+            );
         }
-        assert_eq!(outcome(Program::Link, true, SUCCESS, true), Outcome::Close);
-        assert_eq!(outcome(Program::Link, true, SUCCESS, false), Outcome::Stay);
+        assert_eq!(
+            outcome(Program::Link(LinkExit::Close), true, SUCCESS, true),
+            Outcome::Close
+        );
+        assert_eq!(
+            outcome(Program::Link(LinkExit::Close), true, SUCCESS, false),
+            Outcome::Stay
+        );
+    }
+
+    #[test]
+    fn a_program_of_a_link_with_stay_or_shell_follows_its_on_exit() {
+        for at_once in [true, false] {
+            for close_on_exit in [true, false] {
+                for status in [SUCCESS, EXITED] {
+                    assert_eq!(
+                        outcome(
+                            Program::Link(LinkExit::Stay),
+                            at_once,
+                            status,
+                            close_on_exit
+                        ),
+                        Outcome::Stay
+                    );
+                    assert_eq!(
+                        outcome(
+                            Program::Link(LinkExit::Shell),
+                            at_once,
+                            status,
+                            close_on_exit
+                        ),
+                        Outcome::LinkShell
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -550,7 +609,7 @@ mod tests {
                 ..SpawnOptions::default()
             },
             command: command.iter().map(|s| (*s).to_owned()).collect(),
-            link: false,
+            link: None,
             ended: false,
             resumed: None,
         };
@@ -560,10 +619,10 @@ mod tests {
         assert_eq!(start(&[], Some(&[])).program(), Program::LoginShell);
         assert_eq!(start(&["vim"], Some(&["vim"])).program(), Program::Given);
         let link = Start {
-            link: true,
+            link: Some(LinkExit::Close),
             ..start(&["vim"], Some(&["vim"]))
         };
-        assert_eq!(link.program(), Program::Link);
+        assert_eq!(link.program(), Program::Link(LinkExit::Close));
         assert_eq!(link.again().command, Some(vec!["vim".to_owned()]));
         assert_eq!(start(&["zsh"], None).again().command, None);
         assert_eq!(

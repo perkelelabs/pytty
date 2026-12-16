@@ -55,6 +55,8 @@ impl ProgramChoice {
             OpenPlace::Detached => LinkOpener::Program,
             OpenPlace::Window => LinkOpener::Window,
             OpenPlace::Tab => LinkOpener::Tab,
+            OpenPlace::SplitRight => LinkOpener::SplitRight,
+            OpenPlace::SplitDown => LinkOpener::SplitDown,
         };
         opener.as_str()
     }
@@ -478,7 +480,7 @@ mod tests {
         let config = Config::from_toml(&text).unwrap();
         assert_eq!(config.diagnostics(Platform::Linux), [], "{text}");
         match config.open_with(&link(kind)) {
-            OpenWith::Command { argv, place } => {
+            OpenWith::Command { argv, place, .. } => {
                 assert_eq!(place, choice.place, "{choice:?}");
                 argv
             }

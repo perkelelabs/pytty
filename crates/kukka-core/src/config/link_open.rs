@@ -29,9 +29,20 @@ choice! {
         Program => "program", "Program";
         Window => "window", "Program in a new window";
         Tab => "tab", "Program in a new tab";
+        SplitRight => "split_right", "Program in a pane to the right";
+        SplitDown => "split_down", "Program in a pane below";
         Editor => "editor", "Editor";
         FileManager => "file_manager", "File manager";
         System => "system", "System default";
+    }
+}
+
+choice! {
+    /// What happens to the pane of a link rule when its program ends.
+    pub enum LinkExit {
+        Close => "close", "Close";
+        Stay => "stay", "Keep open";
+        Shell => "shell", "Start login shell";
     }
 }
 
@@ -45,9 +56,11 @@ pub struct LinkOpenConfig {
     /// A glob for the address or the file; unset: all links of the kind.
     pub pattern: Option<String>,
     pub open: LinkOpener,
-    /// For `program`, `window` and `tab`: the command, with `{url}`, or with `{path}`,
-    /// `{line}` and `{column}`.
+    /// For `program`, `window`, `tab`, `split_right` and `split_down`: the command, with
+    /// `{url}`, or with `{path}`, `{line}` and `{column}`.
     pub program: Option<String>,
+    /// For `window`, `tab`, `split_right` and `split_down`: what happens when the program ends.
+    pub on_exit: Option<LinkExit>,
 }
 
 impl LinkKind {
@@ -103,7 +116,11 @@ pub enum OpenWith {
     /// Start the editor `argv`, in a tab with `links.editor_in_terminal`.
     Editor { argv: Vec<String> },
     /// Start `argv` (the program and its arguments, not for a shell) at `place`.
-    Command { argv: Vec<String>, place: OpenPlace },
+    Command {
+        argv: Vec<String>,
+        place: OpenPlace,
+        on_exit: LinkExit,
+    },
 }
 
 /// Where the program of [`OpenWith::Command`] runs.
@@ -115,6 +132,10 @@ pub enum OpenPlace {
     Window,
     /// A new kukka tab.
     Tab,
+    /// A split pane to the right of the pane.
+    SplitRight,
+    /// A split pane below the pane.
+    SplitDown,
 }
 
 impl OpenItem<'_> {
@@ -305,6 +326,7 @@ enum Opener {
     Command {
         words: Vec<String>,
         place: OpenPlace,
+        on_exit: LinkExit,
     },
 }
 
@@ -345,6 +367,8 @@ impl Opener {
             LinkOpener::Program => return Self::command(rule, OpenPlace::Detached),
             LinkOpener::Window => return Self::command(rule, OpenPlace::Window),
             LinkOpener::Tab => return Self::command(rule, OpenPlace::Tab),
+            LinkOpener::SplitRight => return Self::command(rule, OpenPlace::SplitRight),
+            LinkOpener::SplitDown => return Self::command(rule, OpenPlace::SplitDown),
             LinkOpener::Editor => Self::Editor,
             LinkOpener::FileManager => Self::FileManager,
             LinkOpener::System => Self::System,
@@ -365,10 +389,25 @@ impl Opener {
                 ),
             ));
         }
+        if rule.on_exit.is_some() {
+            return Err((
+                "on_exit",
+                format!(
+                    "`on_exit` is not used when `open` is `{}`",
+                    rule.open.as_str()
+                ),
+            ));
+        }
         Ok(opener)
     }
 
     fn command(rule: &LinkOpenConfig, place: OpenPlace) -> Result<Self, Problem> {
+        if place == OpenPlace::Detached && rule.on_exit.is_some() {
+            return Err((
+                "on_exit",
+                "`on_exit` is only for a rule that runs in a window, tab or split pane".to_owned(),
+            ));
+        }
         let command = rule.program.as_deref().unwrap_or_default();
         let problem = |message: String| ("program", message);
         let program = command_program(command)
@@ -394,6 +433,7 @@ impl Opener {
         Ok(Self::Command {
             words: shlex::split(command).unwrap_or_default(),
             place,
+            on_exit: rule.on_exit.unwrap_or_default(),
         })
     }
 }
@@ -488,18 +528,31 @@ impl Config {
         match (opener, *item) {
             (Opener::System, _) => OpenWith::System,
             (Opener::FileManager, _) => OpenWith::FileManager,
-            (Opener::Command { words, place }, OpenItem::Address(address)) => OpenWith::Command {
+            (
+                Opener::Command {
+                    words,
+                    place,
+                    on_exit,
+                },
+                OpenItem::Address(address),
+            ) => OpenWith::Command {
                 argv: fill(words, URL, address),
                 place: *place,
+                on_exit: *on_exit,
             },
             (
-                Opener::Command { words, place },
+                Opener::Command {
+                    words,
+                    place,
+                    on_exit,
+                },
                 OpenItem::File {
                     path, line, column, ..
                 },
             ) => OpenWith::Command {
                 argv: fill_path(words, path, line, column),
                 place: *place,
+                on_exit: *on_exit,
             },
             (
                 Opener::Editor,

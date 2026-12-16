@@ -31,6 +31,7 @@ fn the_rule_of_the_template_opens_links() {
         OpenWith::Command {
             argv: vec!["firefox".into(), address.into()],
             place: OpenPlace::Detached,
+            on_exit: LinkExit::Close,
         }
     );
 }

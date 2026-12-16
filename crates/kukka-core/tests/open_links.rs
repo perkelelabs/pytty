@@ -8,8 +8,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use kukka_core::{
-    Action, CellPoint, Config, Event, GridSize, KeyCode, KeyEvent, Mods, Notify, PaneId,
-    SpawnOptions, WindowId, Workspace, WorkspaceEvent,
+    Action, Axis, CellPoint, Config, Event, GridSize, KeyCode, KeyEvent, LayoutNodeKind, Mods,
+    Notify, PaneId, SpawnOptions, WindowId, Workspace, WorkspaceEvent,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -736,4 +736,134 @@ fn open_configuration_without_an_editor_is_for_the_frontend() {
     h.poll();
     assert!(h.events.contains(&WorkspaceEvent::OpenConfig(path)));
     assert_eq!(h.asked(pane), []);
+}
+
+fn tab_panes(ws: &Workspace, window: WindowId) -> Vec<PaneId> {
+    let snap = ws.snapshot(window).unwrap();
+    snap.tabs[snap.active_tab]
+        .nodes
+        .iter()
+        .filter_map(|node| match node.kind {
+            LayoutNodeKind::Pane(id) => Some(id),
+            LayoutNodeKind::Split { .. } => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_split_pane_of_a_rule_splits_the_pane_in_its_direction() {
+    let files = Files::new("split");
+    let note = files.path("note.md");
+    let main = files.path("main.rs");
+    let config = [
+        rule("file", "*.md", "split_right", VIEWER),
+        rule("file", "*.rs", "split_down", VIEWER),
+    ]
+    .concat();
+    let (mut h, pane) = Harness::window(&config, &[note.to_str().unwrap(), main.to_str().unwrap()]);
+    let window = h.ws.window_of(pane).unwrap();
+
+    for (index, file, expected_axis) in [(0, &note, Axis::Horizontal), (1, &main, Axis::Vertical)] {
+        h.click(pane, index);
+        assert_eq!(h.ws.windows(), [window]);
+        assert_eq!(h.tabs(window), 1);
+        let panes = tab_panes(&h.ws, window);
+        assert_eq!(panes.len(), 2);
+        let snap = h.ws.snapshot(window).unwrap();
+        assert!(matches!(
+            snap.tabs[snap.active_tab].nodes[0].kind,
+            LayoutNodeKind::Split { axis, .. } if axis == expected_axis
+        ));
+        let opened = h.ws.focused_pane(window).unwrap();
+        assert_ne!(opened, pane);
+        h.wait_until("the viewer", |h| h.screen(opened).contains("in:"));
+        let text = h.screen(opened);
+        assert!(
+            text.contains(&format!("viewer:{}", file.display()))
+                && text.contains(&format!("in:{}", files.dir.display())),
+            "{text}"
+        );
+
+        h.ws.session(opened).unwrap().write(b"\n");
+        h.wait_until("the split pane closes", |h| {
+            tab_panes(&h.ws, window) == [pane]
+        });
+        assert_eq!(h.ws.focused_pane(window), Some(pane));
+    }
+}
+
+#[test]
+fn a_rule_with_on_exit_stay_keeps_the_pane_after_a_clean_exit() {
+    let files = Files::new("on-exit-stay");
+    let note = files.path("note.md");
+    let config = format!(
+        "{}on_exit = \"stay\"\n",
+        rule(
+            "file",
+            "*.md",
+            "split_down",
+            r#"/bin/sh -c "echo done; exit 0""#
+        )
+    );
+    let (mut h, pane) = Harness::window(&config, &[note.to_str().unwrap()]);
+    let window = h.ws.window_of(pane).unwrap();
+
+    h.click(pane, 0);
+    let opened = h.ws.focused_pane(window).unwrap();
+    assert_ne!(opened, pane);
+    h.wait_until("the stay notice", |h| {
+        h.screen(opened).contains("exit status 0")
+            && h.screen(opened)
+                .contains("Press Enter to start it again, or Ctrl+D to close this pane.")
+    });
+    assert!(h.screen(opened).contains("done"));
+
+    let enter = KeyEvent::press(KeyCode::Enter, Mods::empty());
+    assert!(h.ws.key(opened, &enter).unwrap());
+    h.wait_until("the second notice", |h| {
+        let current = h.ws.focused_pane(window);
+        current.is_some_and(|p| h.screen(p).matches("Press Enter").count() == 2)
+    });
+    let again = h.ws.focused_pane(window).unwrap();
+    let ctrl_d = KeyEvent::text(KeyCode::KeyD, Mods::CTRL, "d");
+    assert!(h.ws.key(again, &ctrl_d).unwrap());
+    h.wait_until("the pane closes", |h| tab_panes(&h.ws, window) == [pane]);
+}
+
+#[test]
+fn a_rule_with_on_exit_shell_starts_a_login_shell_below_the_output() {
+    let files = Files::new("on-exit-shell");
+    let note = files.path("note.md");
+    let config = format!(
+        "{}on_exit = \"shell\"\n",
+        rule(
+            "file",
+            "*.md",
+            "split_down",
+            r#"/bin/sh -c "echo script-out; exit 0""#,
+        )
+    );
+    let (mut h, pane) = Harness::window(&config, &[note.to_str().unwrap()]);
+    let window = h.ws.window_of(pane).unwrap();
+
+    h.click(pane, 0);
+    let opened = h.ws.focused_pane(window).unwrap();
+    assert_ne!(opened, pane);
+    h.wait_until("the shell notice", |h| {
+        h.ws.focused_pane(window).is_some_and(|current| {
+            current != pane
+                && current != opened
+                && h.screen(current).contains("script-out")
+                && h.screen(current).contains("ended (exit status 0).")
+        })
+    });
+
+    // The pane now runs a login shell: a command runs in it and `exit` closes it.
+    let current = h.ws.focused_pane(window).unwrap();
+    h.ws.session(current)
+        .unwrap()
+        .write(b"echo shell-alive-marker; exit\n");
+    h.wait_until("the shell runs and exits", |h| {
+        tab_panes(&h.ws, window) == [pane]
+    });
 }

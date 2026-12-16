@@ -3574,14 +3574,7 @@ impl Workspace {
                 return Ok(self.open_tab(target, None, spawn, at_start)?.is_some());
             }
             Action::Split(dir) => {
-                if !self
-                    .window(window)
-                    .is_some_and(|w| w.layout.contains(target))
-                {
-                    return Ok(false);
-                }
-                let pane = self.spawn_pane(window, half(size, dir), Some(target), spawn)?;
-                self.change_layout(window, |layout| layout.split(target, dir, pane));
+                return Ok(self.split_pane(target, dir, spawn)?.is_some());
             }
             Action::PinPane => return self.set_pane_pinned(target, None),
             Action::ClosePaneNow => self.close(Action::ClosePane, target),
@@ -4767,6 +4760,32 @@ impl Drop for Workspace {
         for pane in self.panes.values() {
             pane.session.close();
         }
+    }
+}
+
+impl Workspace {
+    /// Split `target` in `dir`, starting the new pane with `spawn`.
+    pub(super) fn split_pane(
+        &mut self,
+        target: PaneId,
+        dir: Direction,
+        spawn: &SpawnOptions,
+    ) -> Result<Option<PaneId>> {
+        let Some(window) = self.window_of(target) else {
+            return Ok(None);
+        };
+        if !self
+            .window(window)
+            .is_some_and(|w| w.layout.contains(target))
+        {
+            return Ok(None);
+        }
+        let Some(size) = self.session(target).map(|session| session.pane_size()) else {
+            return Ok(None);
+        };
+        let pane = self.spawn_pane(window, half(size, dir), Some(target), spawn)?;
+        self.change_layout(window, |layout| layout.split(target, dir, pane));
+        Ok(Some(pane))
     }
 }
 

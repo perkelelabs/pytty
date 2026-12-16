@@ -43,7 +43,9 @@ pub use diagnostic::ConfigDiagnostic;
 pub use entries::{EntryField, EntryFieldKind, EntryKind, EntryValues, FieldProblem, check_regex};
 pub use file::{ConfigFile, ConfigWatcher};
 pub(crate) use link_open::PLACEHOLDERS;
-pub use link_open::{LinkKind, LinkOpenConfig, LinkOpener, OpenItem, OpenPlace, OpenWith};
+pub use link_open::{
+    LinkExit, LinkKind, LinkOpenConfig, LinkOpener, OpenItem, OpenPlace, OpenWith,
+};
 pub use link_rules::{LinkActionName, LinkRuleConfig};
 pub use pages::{
     PREFIX_OPTION_KEY, SETTINGS_PAGES, SettingsPageDef, SettingsPageKind, settings_page,

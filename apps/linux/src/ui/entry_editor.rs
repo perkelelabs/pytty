@@ -489,7 +489,7 @@ impl Item {
             })
     }
 
-    /// Selects what `choice` runs in. A program of the terminal stays in a tab.
+    /// Selects what `choice` runs in. A program of the terminal stays in a tab or split pane.
     fn set_opener(&self, choice: &ProgramChoice) {
         let Some((row, options)) = self.fields.iter().find_map(|(field, widget)| match widget {
             FieldWidget::Combo(row, options) if field.key == "open" => Some((row, options)),
@@ -498,8 +498,14 @@ impl Item {
             return;
         };
         let at = |opener: &str| options.iter().position(|o| o.as_deref() == Some(opener));
-        let in_tab = at(LinkOpener::Tab.as_str()) == Some(row.selected() as usize);
-        if choice.place == OpenPlace::Window && in_tab {
+        let keep_in_tab_or_split = [
+            LinkOpener::Tab,
+            LinkOpener::SplitRight,
+            LinkOpener::SplitDown,
+        ]
+        .iter()
+        .any(|opener| at(opener.as_str()) == Some(row.selected() as usize));
+        if choice.place == OpenPlace::Window && keep_in_tab_or_split {
             return;
         }
         if let Some(index) = at(choice.open()) {

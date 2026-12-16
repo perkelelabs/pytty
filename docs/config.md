@@ -236,8 +236,9 @@ Configuration** uses `editor` and no rule.
 | `name` | A name for the rule (optional) |
 | `kind` | `web` (default), `folder`, `image`, `file_line` or `file`. Each link has one kind |
 | `pattern` | The links of the kind that the rule is for; unset: all |
-| `open` | `program` (default), `window` (the program in a new kukka window), `tab` (the program in a new kukka tab), `editor`, `file_manager` or `system` (the default application) |
-| `program` | For `program`, `window` and `tab`: the command |
+| `open` | `program` (default), `window` (the program in a new kukka window), `tab` (the program in a new kukka tab), `split_right` (a split pane to the right), `split_down` (a split pane below), `editor`, `file_manager` or `system` (the default application) |
+| `program` | For `program`, `window`, `tab`, `split_right` and `split_down`: the command |
+| `on_exit` | For `window`, `tab`, `split_right` and `split_down`: `close` (default), `stay` (keep open until Ctrl+D, Enter runs again) or `shell` (start login shell below output) |
 
 | `kind` | Links | Without a rule |
 |---|---|---|
@@ -266,13 +267,16 @@ address; for files `{path}` is the full path, and `{line}` and `{column}` are th
 `links.editor` (with `editor_in_terminal` in a tab, in the directory of its pane), and is the
 default application when that is empty.
 
-A new window has the size of the settings, also when you click in the hotkey window. A new tab
-opens in the window that you click in; in a window of tmux (`tmux -CC`) it is a tab of kukka, not a
-window of tmux. Both start in the folder that you click, or in the folder of the file; for a web
-address a window starts where new windows do and a tab in the directory of its pane. They close when
-the program ends (`close_on_exit`), but they stay open when it ends with an error less than 3 seconds after it
-starts, before you type: then a line tells the exit status, Enter starts the program again and Ctrl+D
-closes the pane. When a program cannot start, kukka tells the reason.
+A new window has the size of the settings, also when you click in the hotkey window. A new tab or
+split pane opens in the window that you click in; in a window of tmux (`tmux -CC`) both open a
+tab of kukka, not a window of tmux. Each starts in the folder that you click, or in the folder of
+the file; for a web address a window starts where new windows do and a tab or split pane in the
+directory of its pane. With `on_exit = "close"` (the default) they close when the program ends
+(`close_on_exit`), but stay open when it ends with an error less than 3 seconds after it starts,
+before you type: then a line tells the exit status, Enter starts the program again and Ctrl+D closes
+the pane. With `on_exit = "stay"` the pane always stays until Ctrl+D (or Enter to run again), and
+with `on_exit = "shell"` your login shell starts below the output when the program ends. When a
+program cannot start, kukka tells the reason.
 
 A rule with a problem is not used: a bad pattern, a command that does not parse or is missing, a
 placeholder or an `open` that does not fit the kind.
@@ -297,6 +301,14 @@ kind = "file"
 pattern = "*.md"
 open = "window"
 program = "glow -p {path}"
+
+[[links.open]]
+name = "Temp scripts"
+kind = "file"
+pattern = "/tmp/*.sh"
+open = "split_down"
+program = "bash {path}"
+on_exit = "shell"
 ```
 
 ## `[badge]` Badge

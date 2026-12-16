@@ -1929,6 +1929,15 @@ mod tests {
                 "#field:program",
             ]
         );
+        let split = open_rule(&[
+            ("kind", "file"),
+            ("open", "split_down"),
+            ("program", "bash {path}"),
+            ("on_exit", "shell"),
+        ]);
+        let split_rows = entry_page(&config, kind, Some((None, &split)));
+        let split_keys: Vec<&str> = split_rows.iter().map(|r| r.key.as_str()).collect();
+        assert!(split_keys.contains(&"#field:on_exit"), "{split_keys:?}");
         assert!(rows.iter().all(|r| r.section == OPEN_LINKS));
         assert_eq!(rows[0].default, ConfigValue::from("New rule"));
         assert_eq!(rows[4].value, ConfigValue::from("image"));

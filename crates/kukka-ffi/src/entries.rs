@@ -473,7 +473,8 @@ mod tests {
                 "kind: false",
                 "pattern: false",
                 "open: false",
-                "program: true"
+                "program: true",
+                "on_exit: false"
             ]
         );
     }

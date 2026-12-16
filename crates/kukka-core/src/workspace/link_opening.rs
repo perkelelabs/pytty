@@ -8,7 +8,8 @@
 use std::path::{Path, PathBuf};
 
 use super::{PaneId, SpawnOptions, Workspace, WorkspaceEvent};
-use crate::config::{OpenItem, OpenPlace, OpenWith, ProgramError};
+use crate::action::Direction;
+use crate::config::{LinkExit, OpenItem, OpenPlace, OpenWith, ProgramError};
 use crate::session::{Error, Event};
 
 /// The link that `event` asks to open, if it is such an event.
@@ -51,8 +52,12 @@ impl Workspace {
             return;
         };
         let event = match self.config.open_with(&item) {
-            OpenWith::Command { argv, place } => {
-                return self.start_for(pane, argv, place, folder(&item));
+            OpenWith::Command {
+                argv,
+                place,
+                on_exit,
+            } => {
+                return self.start_for(pane, argv, place, on_exit, folder(&item));
             }
             OpenWith::Editor { argv } => return self.start_editor(pane, argv),
             OpenWith::FileManager => match event {
@@ -81,17 +86,18 @@ impl Workspace {
         } else {
             OpenPlace::Detached
         };
-        self.start_for(pane, argv, place, None);
+        self.start_for(pane, argv, place, LinkExit::Close, None);
     }
 
-    /// Start the program `argv` for `pane` at `place`; in a window or a tab it starts in
-    /// `folder`, or where new windows and tabs do. [`Event::ProgramFailed`] follows when it
+    /// Start the program `argv` for `pane` at `place`; in a window, tab or split pane it starts
+    /// in `folder`, or where new windows and tabs do. [`Event::ProgramFailed`] follows when it
     /// does not start.
     fn start_for(
         &mut self,
         pane: PaneId,
         argv: Vec<String>,
         place: OpenPlace,
+        on_exit: LinkExit,
         folder: Option<&Path>,
     ) {
         let program = argv.first().cloned().unwrap_or_default();
@@ -111,11 +117,24 @@ impl Workspace {
             OpenPlace::Tab => self
                 .open_tab(pane, None, &spawn, false)
                 .map(|opened| opened.map(|tab| tab.pane)),
+            OpenPlace::SplitRight | OpenPlace::SplitDown => {
+                if self.panes.get(&pane).is_some_and(|p| p.tmux.is_some()) {
+                    self.open_tab(pane, None, &spawn, false)
+                        .map(|opened| opened.map(|tab| tab.pane))
+                } else {
+                    let dir = if place == OpenPlace::SplitRight {
+                        Direction::Right
+                    } else {
+                        Direction::Down
+                    };
+                    self.split_pane(pane, dir, &spawn)
+                }
+            }
         };
         match opened {
             Ok(opened) => {
                 if let Some(opened) = opened {
-                    self.keep_on_error(opened);
+                    self.set_link_exit(opened, on_exit);
                 }
             }
             Err(err) => {

@@ -16,7 +16,9 @@
 
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
-use super::link_open::{LinkKind, LinkOpenConfig, LinkOpener, check_rule as check_open_rule};
+use super::link_open::{
+    LinkExit, LinkKind, LinkOpenConfig, LinkOpener, check_rule as check_open_rule,
+};
 use super::link_rules::{LinkRuleConfig, check_rule};
 use super::profiles::{comment_lines, keep_comments, last_position};
 use super::schema::{Choice, OptionKind, Setting};
@@ -242,17 +244,31 @@ const LINK_OPEN_FIELDS: &[EntryField] = &[
         ..field(
             "open",
             "Open with",
-            "Program: starts a program. Program in a new window or tab: kukka runs it there, for a program of the terminal such as Glow. Editor: the editor of the Links settings. File manager: shows the folder, and selects the file. System default: the application that your system uses.",
+            "Program: starts a program. Program in a new window, tab or split pane: kukka runs it there, for a program of the terminal such as Glow. Editor: the editor of the Links settings. File manager: shows the folder, and selects the file. System default: the application that your system uses.",
             EntryFieldKind::Choice,
         )
     },
     EntryField {
-        only_when: Some(("open", &["program", "window", "tab"])),
+        only_when: Some((
+            "open",
+            &["program", "window", "tab", "split_right", "split_down"],
+        )),
         ..field(
             "program",
             "Program",
             "The program that opens the link, such as firefox, or a command such as glow -p {path}. {url} is the web address, {path} the file, {line} and {column} the place in it. Without {url} or {path}, the link goes at the end.",
             EntryFieldKind::Program,
+        )
+    },
+    EntryField {
+        choices: choices::<LinkExit>(),
+        default: "close",
+        only_when: Some(("open", &["window", "tab", "split_right", "split_down"])),
+        ..field(
+            "on_exit",
+            "When the program ends",
+            "Close: closes the pane as close_on_exit says (stays on a quick error). Keep open: keeps the output until Ctrl+D, and Enter runs the program again. Start login shell: opens your shell below the output.",
+            EntryFieldKind::Choice,
         )
     },
 ];
@@ -493,7 +509,9 @@ impl EntryKind {
             .zip(self.normalized(values))
             .map(|(field, value)| {
                 let value = match (field.kind, value) {
-                    (EntryFieldKind::Choice, None) if self != Self::LinkRule => {
+                    (EntryFieldKind::Choice, None)
+                        if self != Self::LinkRule && field.only_when.is_none() =>
+                    {
                         Some(Value::from(field.default))
                     }
                     (_, None) => None,
@@ -1306,7 +1324,10 @@ program = "glow -p {path}"
         let kind = EntryKind::LinkOpen;
         assert_eq!((kind.key(), kind.title()), ("links.open", "Open Links"));
         let keys: Vec<&str> = kind.fields().iter().map(|f| f.key).collect();
-        assert_eq!(keys, ["name", "kind", "pattern", "open", "program"]);
+        assert_eq!(
+            keys,
+            ["name", "kind", "pattern", "open", "program", "on_exit"]
+        );
         for field in kind.fields() {
             assert!(!field.title.is_empty() && !field.help.is_empty());
             let choices: Vec<&str> = field.choices.iter().map(|c| c.value).collect();
@@ -1316,10 +1337,13 @@ program = "glow -p {path}"
                     "program",
                     "window",
                     "tab",
+                    "split_right",
+                    "split_down",
                     "editor",
                     "file_manager",
                     "system",
                 ],
+                "on_exit" => &["close", "stay", "shell"],
                 _ => &[],
             };
             assert_eq!(choices, expected);
@@ -1328,7 +1352,16 @@ program = "glow -p {path}"
         assert_eq!(program.kind, EntryFieldKind::Program);
         assert_eq!(
             program.only_when,
-            Some(("open", &["program", "window", "tab"][..]))
+            Some((
+                "open",
+                &["program", "window", "tab", "split_right", "split_down"][..]
+            ))
+        );
+        let on_exit = &kind.fields()[5];
+        assert_eq!(on_exit.kind, EntryFieldKind::Choice);
+        assert_eq!(
+            on_exit.only_when,
+            Some(("open", &["window", "tab", "split_right", "split_down"][..]))
         );
 
         let config = file.load().unwrap();
@@ -1399,6 +1432,16 @@ program = "glow -p {path}"
                 "tab",
                 "glow -p {path}",
                 "Other file: Glow (Markdown) in a new tab",
+            ),
+            (
+                "split_right",
+                "glow -p {path}",
+                "Other file: Glow (Markdown) in a pane to the right",
+            ),
+            (
+                "split_down",
+                "bash {path}",
+                "Other file: bash in a pane below",
             ),
             ("tab", "", "Other file: Program in a new tab"),
             ("editor", "", "Other file: Editor"),
@@ -1553,6 +1596,40 @@ program = "glow -p {path}"
             );
             let _ = std::fs::remove_dir_all(dir);
         }
+
+        let (dir, file) = temp_file("open-create-split", "");
+        let split = entry(
+            kind,
+            &[
+                ("kind", "file"),
+                ("pattern", "/tmp/*.sh"),
+                ("open", "split_down"),
+                ("program", "bash {path}"),
+                ("on_exit", "shell"),
+            ],
+        );
+        let config = file.add_entry(kind, &split).unwrap();
+        assert_eq!(
+            config.entries(kind),
+            [entry(
+                kind,
+                &[
+                    ("kind", "file"),
+                    ("pattern", "/tmp/*.sh"),
+                    ("open", "split_down"),
+                    ("program", "bash {path}"),
+                    ("on_exit", "shell"),
+                ]
+            )]
+        );
+        let written = text_of(&file);
+        assert!(
+            written.contains(
+                "open = \"split_down\"\nprogram = \"bash {path}\"\non_exit = \"shell\"\n"
+            ),
+            "{written}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
