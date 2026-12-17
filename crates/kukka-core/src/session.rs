@@ -2464,10 +2464,20 @@ impl Session {
         self.shared.vt.lock().has_last_command()
     }
 
-    /// The last command's prompt, command line and output (OSC 133) as plain text, without
-    /// changing the selection.
+    /// The last command's prompt, command line and output (OSC 133 or ended program) as plain
+    /// text, without changing the selection.
     pub fn last_command_text(&self) -> Result<Option<String>> {
         Ok(self.shared.vt.lock().last_command_text()?)
+    }
+
+    /// Record a direct program's command line and output range before any `[kukka]` exit notice.
+    pub(crate) fn record_program_command(&self, header: Option<String>) {
+        self.shared.vt.lock().record_program_command(header);
+    }
+
+    /// Carry a finished program's command and output text into a replacement pane.
+    pub(crate) fn set_carried_last_command(&self, text: String) {
+        self.shared.vt.lock().set_carried_last_command(text);
     }
 
     /// Replace the smart selection and link rules (config reload).

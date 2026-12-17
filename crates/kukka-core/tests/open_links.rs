@@ -8,8 +8,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use kukka_core::{
-    Action, Axis, CellPoint, Config, Event, GridSize, KeyCode, KeyEvent, LayoutNodeKind, Mods,
-    Notify, PaneId, SpawnOptions, WindowId, Workspace, WorkspaceEvent,
+    Action, Axis, CellPoint, ClipboardTarget, Config, Event, GridSize, KeyCode, KeyEvent,
+    LayoutNodeKind, Mods, Notify, PaneId, SpawnOptions, WindowId, Workspace, WorkspaceEvent,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -818,6 +818,29 @@ fn a_rule_with_on_exit_stay_keeps_the_pane_after_a_clean_exit() {
     });
     assert!(h.screen(opened).contains("done"));
 
+    assert!(h.ws.action_info(Action::CopyLastCommand, opened).enabled);
+    h.events.clear();
+    assert!(h.ws.perform(Action::CopyLastCommand, opened).unwrap());
+    h.poll();
+    let copied = h.events.iter().find_map(|event| match event {
+        WorkspaceEvent::CopyToClipboard {
+            text,
+            target: ClipboardTarget::Standard,
+        } => Some(text.clone()),
+        _ => None,
+    });
+    let copied = copied.expect("CopyLastCommand should copy to clipboard");
+    assert!(copied.contains("/bin/sh -c"), "{copied:?}");
+    assert!(copied.ends_with("\ndone"), "{copied:?}");
+    assert!(!copied.contains("[kukka]"), "{copied:?}");
+    assert!(!copied.contains("Press Enter"), "{copied:?}");
+
+    assert!(h.ws.perform(Action::SelectLastOutput, opened).unwrap());
+    assert_eq!(
+        h.ws.session(opened).unwrap().selected_text().as_deref(),
+        Some("done")
+    );
+
     let enter = KeyEvent::press(KeyCode::Enter, Mods::empty());
     assert!(h.ws.key(opened, &enter).unwrap());
     h.wait_until("the second notice", |h| {
@@ -825,6 +848,21 @@ fn a_rule_with_on_exit_stay_keeps_the_pane_after_a_clean_exit() {
         current.is_some_and(|p| h.screen(p).matches("Press Enter").count() == 2)
     });
     let again = h.ws.focused_pane(window).unwrap();
+    h.events.clear();
+    assert!(h.ws.perform(Action::CopyLastCommand, again).unwrap());
+    h.poll();
+    let copied_again = h.events.iter().find_map(|event| match event {
+        WorkspaceEvent::CopyToClipboard {
+            text,
+            target: ClipboardTarget::Standard,
+        } => Some(text.clone()),
+        _ => None,
+    });
+    let copied_again = copied_again.expect("CopyLastCommand after re-run");
+    assert!(copied_again.ends_with("\ndone"), "{copied_again:?}");
+    assert!(!copied_again.contains("[kukka]"), "{copied_again:?}");
+    assert!(!copied_again.contains("Press Enter"), "{copied_again:?}");
+
     let ctrl_d = KeyEvent::text(KeyCode::KeyD, Mods::CTRL, "d");
     assert!(h.ws.key(again, &ctrl_d).unwrap());
     h.wait_until("the pane closes", |h| tab_panes(&h.ws, window) == [pane]);
@@ -858,8 +896,25 @@ fn a_rule_with_on_exit_shell_starts_a_login_shell_below_the_output() {
         })
     });
 
-    // The pane now runs a login shell: a command runs in it and `exit` closes it.
+    // The replacement shell pane carries the finished link script's command and output.
     let current = h.ws.focused_pane(window).unwrap();
+    assert!(h.ws.action_info(Action::CopyLastCommand, current).enabled);
+    h.events.clear();
+    assert!(h.ws.perform(Action::CopyLastCommand, current).unwrap());
+    h.poll();
+    let copied = h.events.iter().find_map(|event| match event {
+        WorkspaceEvent::CopyToClipboard {
+            text,
+            target: ClipboardTarget::Standard,
+        } => Some(text.clone()),
+        _ => None,
+    });
+    let copied = copied.expect("CopyLastCommand in replacement shell");
+    assert!(copied.contains("/bin/sh -c"), "{copied:?}");
+    assert!(copied.ends_with("\nscript-out"), "{copied:?}");
+    assert!(!copied.contains("[kukka]"), "{copied:?}");
+
+    // The pane now runs a login shell: a command runs in it and `exit` closes it.
     h.ws.session(current)
         .unwrap()
         .write(b"echo shell-alive-marker; exit\n");

@@ -1433,3 +1433,102 @@ fn kitty_keyboard_active_tracks_protocol_stack() {
     assert!(!vt.alt_screen());
     assert!(!vt.kitty_keyboard_active());
 }
+
+#[test]
+fn records_direct_program_command_and_excludes_exit_notice() {
+    let mut vt = Vt::new(40, 10).unwrap();
+    vt.feed(b"first line\r\nsecond line\r\n");
+    vt.record_program_command(Some("bash /tmp/test.sh".into()));
+    // Simulated `[kukka]` notice written after recording.
+    vt.feed(b"\x1b[0;1m[kukka] bash /tmp/test.sh ended (exit status 0).\x1b[0m\r\n");
+
+    assert!(vt.has_last_command());
+    assert_eq!(
+        vt.last_command_text().unwrap().as_deref(),
+        Some("bash /tmp/test.sh\nfirst line\nsecond line")
+    );
+    assert!(vt.select_command_output(None).unwrap());
+    assert_eq!(
+        vt.selection_text().as_deref(),
+        Some("first line\nsecond line")
+    );
+
+    // A single line without trailing newline and an exact full-width line (pending wrap).
+    let mut partial = Vt::new(10, 4).unwrap();
+    partial.feed(b"no-nl");
+    partial.record_program_command(Some("echo -n".into()));
+    assert_eq!(
+        partial.last_command_text().unwrap().as_deref(),
+        Some("echo -n\nno-nl")
+    );
+
+    let mut exact = Vt::new(5, 4).unwrap();
+    exact.feed(b"12345");
+    exact.record_program_command(Some("exact".into()));
+    assert_eq!(
+        exact.last_command_text().unwrap().as_deref(),
+        Some("exact\n12345")
+    );
+
+    // Empty output keeps only the header and leaves select_command_output false.
+    let mut empty = Vt::new(40, 6).unwrap();
+    empty.record_program_command(Some("true".into()));
+    assert!(empty.has_last_command());
+    assert_eq!(empty.last_command_text().unwrap().as_deref(), Some("true"));
+    assert!(!empty.select_command_output(None).unwrap());
+
+    // Existing OSC 133 command is never overwritten by record_program_command.
+    let mut semantic = Vt::new(40, 8).unwrap();
+    semantic.feed(
+        b"\x1b]133;A\x07$ \x1b]133;B\x07uptime\r\n\x1b]133;C\x07up 1 day\r\n\x1b]133;D;0\x07\x1b]133;A\x07$ \x1b]133;B\x07",
+    );
+    semantic.record_program_command(Some("ignored".into()));
+    assert_eq!(
+        semantic.last_command_text().unwrap().as_deref(),
+        Some("$ uptime\nup 1 day")
+    );
+}
+
+#[test]
+fn records_direct_program_command_across_restores_and_carried_text() {
+    let mut first = Vt::new(40, 12).unwrap();
+    first.feed(b"run 1\r\n");
+    first.record_program_command(Some("script.sh".into()));
+    first.feed(b"[kukka] script.sh ended (exit status 0).\r\n");
+    let snap = first.snapshot().unwrap();
+
+    // Re-run via Vt::restore with new output copies only the new run's output.
+    let mut second = Vt::restore(&snap).unwrap();
+    second.feed(b"run 2\r\n");
+    second.record_program_command(Some("script.sh".into()));
+    second.feed(b"[kukka] script.sh ended (exit status 0).\r\n");
+    assert_eq!(
+        second.last_command_text().unwrap().as_deref(),
+        Some("script.sh\nrun 2")
+    );
+    assert!(second.select_command_output(None).unwrap());
+    assert_eq!(second.selection_text().as_deref(), Some("run 2"));
+
+    // Empty re-run via Vt::restore never captures the first run's notice.
+    let mut empty_rerun = Vt::restore(&snap).unwrap();
+    empty_rerun.record_program_command(Some("script.sh".into()));
+    assert_eq!(
+        empty_rerun.last_command_text().unwrap().as_deref(),
+        Some("script.sh")
+    );
+    assert!(!empty_rerun.select_command_output(None).unwrap());
+
+    // Carried text survives until a subsequent OSC 133 command replaces it.
+    let mut shell = Vt::restore(&snap).unwrap();
+    shell.set_carried_last_command("script.sh\nrun 1".into());
+    assert!(shell.has_last_command());
+    assert_eq!(
+        shell.last_command_text().unwrap().as_deref(),
+        Some("script.sh\nrun 1")
+    );
+    shell.feed(b"\x1b]133;A\x07$ \x1b]133;B\x07pwd\r\n\x1b]133;C\x07/tmp\r\n\x1b]133;D;0\x07");
+    assert_eq!(
+        shell.last_command_text().unwrap().as_deref(),
+        Some("$ pwd\n/tmp")
+    );
+}

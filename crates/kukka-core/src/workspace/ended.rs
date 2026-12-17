@@ -284,6 +284,7 @@ impl Workspace {
                 } else {
                     ""
                 };
+                self.record_ended_command(pane, &start);
                 self.hold(
                     pane,
                     &format!("{} ended{when} ({}).", start.name(), describe(status)),
@@ -316,6 +317,7 @@ impl Workspace {
         let Some(resumed) = &start.resumed else {
             return;
         };
+        let carried = self.record_and_capture_ended_command(pane, start);
         if at_once {
             self.notice(
                 pane,
@@ -326,11 +328,20 @@ impl Workspace {
                 ),
             );
         }
-        if let Err(err) = self.replace_pane(pane, &resumed.usual) {
-            self.notice(
-                pane,
-                &format!("The shell of this pane cannot start: {err}."),
-            );
+        match self.replace_pane(pane, &resumed.usual) {
+            Ok(new) => {
+                if let Some(text) = carried
+                    && let Some(session) = self.session(new)
+                {
+                    session.set_carried_last_command(text);
+                }
+            }
+            Err(err) => {
+                self.notice(
+                    pane,
+                    &format!("The shell of this pane cannot start: {err}."),
+                );
+            }
         }
     }
 
@@ -368,6 +379,7 @@ impl Workspace {
         };
         let output = p.session.last_output_line();
         let profile = p.profile.clone();
+        let carried = self.record_and_capture_ended_command(pane, start);
         self.command_ended(
             profile.as_deref(),
             &start.command,
@@ -381,21 +393,54 @@ impl Workspace {
                 describe(status)
             ),
         );
-        if let Err(err) = self.replace_pane(pane, &start.login_shell()) {
-            self.hold(pane, &format!("Your login shell cannot start: {err}."));
+        match self.replace_pane(pane, &start.login_shell()) {
+            Ok(new) => {
+                if let Some(text) = carried
+                    && let Some(session) = self.session(new)
+                {
+                    session.set_carried_last_command(text);
+                }
+            }
+            Err(err) => {
+                self.hold(pane, &format!("Your login shell cannot start: {err}."));
+            }
         }
     }
 
     /// The program of a link rule with `on_exit = "shell"` ended: start the login shell below
     /// its output.
     fn link_shell_instead(&mut self, pane: PaneId, start: &Start, status: ExitStatus) {
+        let carried = self.record_and_capture_ended_command(pane, start);
         self.notice(
             pane,
             &format!("{} ended ({}).", start.name(), describe(status)),
         );
-        if let Err(err) = self.replace_pane(pane, &start.login_shell()) {
-            self.hold(pane, &format!("Your login shell cannot start: {err}."));
+        match self.replace_pane(pane, &start.login_shell()) {
+            Ok(new) => {
+                if let Some(text) = carried
+                    && let Some(session) = self.session(new)
+                {
+                    session.set_carried_last_command(text);
+                }
+            }
+            Err(err) => {
+                self.hold(pane, &format!("Your login shell cannot start: {err}."));
+            }
         }
+    }
+
+    fn record_ended_command(&self, pane: PaneId, start: &Start) {
+        let Some(session) = self.session(pane) else {
+            return;
+        };
+        let header = (start.program() != Program::LoginShell).then(|| start.name());
+        session.record_program_command(header);
+    }
+
+    fn record_and_capture_ended_command(&self, pane: PaneId, start: &Start) -> Option<String> {
+        self.record_ended_command(pane, start);
+        self.session(pane)
+            .and_then(|s| s.last_command_text().ok().flatten())
     }
 
     /// Keep `pane` after its program ended, with `what` happened, until Enter or Ctrl+D.

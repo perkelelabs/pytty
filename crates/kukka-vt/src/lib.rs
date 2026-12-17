@@ -287,15 +287,29 @@ struct PromptMark {
     exit_code: Option<i32>,
 }
 
-/// The last command executed in this terminal (OSC 133), so its prompt, command line and
-/// output can be copied together.
+/// Where a [`LastCommand`]'s output lives.
+enum LastCommandOutput {
+    /// An OSC 133 `C` command whose output bounds are tracked by the engine.
+    Semantic(TrackedGridRef),
+    /// A direct program without OSC 133 marks: output between `start` (or screen top if
+    /// evicted) and `end`, recorded before any `[kukka]` exit notice.
+    Range {
+        start: Option<TrackedGridRef>,
+        end: Option<TrackedGridRef>,
+    },
+    /// Command and output text carried over when a replacement shell started in the pane.
+    Carried(String),
+}
+
+/// The last command executed in this terminal (OSC 133 or a direct pane program), so its
+/// command line and output can be copied together.
 struct LastCommand {
     /// The prompt and command line as shown when execution started (OSC 133 `A`..`C`),
-    /// without any right prompt. `None` when the shell only emitted `C`.
+    /// without any right prompt, or the displayed command name for a direct program.
     header: Option<String>,
-    /// Where the command's output starts (OSC 133 `C`).
-    output_start: TrackedGridRef,
-    /// Which screen the command ran on; `output_start` belongs to that screen.
+    /// The command's output (or carried command+output text).
+    output: LastCommandOutput,
+    /// Which screen the command ran on; tracked refs belong to that screen.
     alt_screen: bool,
 }
 
@@ -348,6 +362,9 @@ pub struct Vt {
     /// Bumped whenever the screen contents may have changed, so searches know to catch up.
     generation: u64,
     marks: Vec<PromptMark>,
+    /// Where the current program started writing on the primary screen (for non-OSC-133
+    /// direct commands).
+    program_start: Option<TrackedGridRef>,
     /// Where the current prompt starts (OSC 133 `A`).
     prompt_start: Option<TrackedGridRef>,
     /// Where the user started typing the current command (OSC 133 `B`).
@@ -380,7 +397,9 @@ unsafe impl Send for Vt {}
 
 impl Vt {
     pub fn new(cols: u16, rows: u16) -> Result<Self> {
-        Self::with_terminal(Terminal::new(cols.max(1), rows.max(1))?)
+        let mut vt = Self::with_terminal(Terminal::new(cols.max(1), rows.max(1))?)?;
+        vt.program_start = vt.track_cursor();
+        Ok(vt)
     }
 
     /// A terminal restored from a [`Vt::snapshot`]: screen and scrollback as they were,
@@ -401,6 +420,7 @@ impl Vt {
             vt.term.vt_write(b"\r\n");
         }
         vt.start_line_times_at_cursor();
+        vt.program_start = vt.track_cursor();
         Ok(vt)
     }
 
@@ -472,6 +492,7 @@ impl Vt {
             content_counter: 0,
             generation: 0,
             marks: Vec::new(),
+            program_start: None,
             prompt_start: None,
             command_start: None,
             last_output: None,
@@ -751,7 +772,7 @@ impl Vt {
                 if !empty_input && let Some(output_start) = self.track_cursor() {
                     self.last_command = Some(LastCommand {
                         header,
-                        output_start,
+                        output: LastCommandOutput::Semantic(output_start),
                         alt_screen: self.alt_screen(),
                     });
                 }
@@ -766,6 +787,7 @@ impl Vt {
                 self.primary_rows.reset();
                 self.line_times.clear();
                 self.marks.clear();
+                self.program_start = self.track_cursor();
                 self.prompt_start = None;
                 self.command_start = None;
                 self.last_output = None;
@@ -928,34 +950,175 @@ impl Vt {
         (!text.trim().is_empty()).then(|| text.to_owned())
     }
 
+    fn range_selection(
+        &self,
+        start: Option<&TrackedGridRef>,
+        end: &TrackedGridRef,
+    ) -> Result<Option<Selection<'_>>> {
+        let Some(end_ref) = end.snapshot(&self.term)? else {
+            return Ok(None);
+        };
+        let start_ref = match start.and_then(|r| r.snapshot(&self.term).ok().flatten()) {
+            Some(start_ref) => start_ref,
+            None => self
+                .term
+                .grid_ref(Point::Screen(PointCoordinate { x: 0, y: 0 }))?,
+        };
+        let Some(start_pos) = self
+            .term
+            .point_from_grid_ref(&start_ref, PointSpace::Screen)?
+        else {
+            return Ok(None);
+        };
+        let Some(end_pos) = self
+            .term
+            .point_from_grid_ref(&end_ref, PointSpace::Screen)?
+        else {
+            return Ok(None);
+        };
+        if (start_pos.y, start_pos.x) > (end_pos.y, end_pos.x) {
+            return Ok(None);
+        }
+        Ok(Some(Selection::new(start_ref, end_ref, false)))
+    }
+
+    fn format_range(
+        &self,
+        start: Option<&TrackedGridRef>,
+        end: &TrackedGridRef,
+    ) -> Result<Option<String>> {
+        let Some(selection) = self.range_selection(start, end)? else {
+            return Ok(None);
+        };
+        let options = FormatOptions::new()
+            .with_unwrap(true)
+            .with_trim(true)
+            .with_selection(&selection);
+        let Some(bytes) = self.term.format_selection_alloc(None, options)? else {
+            return Ok(None);
+        };
+        let raw = String::from_utf8_lossy(&bytes);
+        let text = raw.trim_end_matches(['\n', '\r']);
+        Ok((!text.trim().is_empty()).then(|| text.to_owned()))
+    }
+
+    /// Record a direct pane program's command line and output range when it ends without
+    /// emitting OSC 133 marks, before any `[kukka]` exit notice is written.
+    pub fn record_program_command(&mut self, header: Option<String>) {
+        if self.alt_screen() {
+            self.feed(b"\x1b[?1049l");
+        }
+        if self.has_last_command() {
+            return;
+        }
+        let cursor = self
+            .track_cursor()
+            .and_then(|r| r.point(PointSpace::Screen).ok().flatten());
+        let end_screen = cursor.and_then(|c| {
+            let last_col = self.size.cols.saturating_sub(1);
+            if c.x > 0 {
+                Some(PointCoordinate {
+                    x: last_col,
+                    y: c.y,
+                })
+            } else {
+                c.y.checked_sub(1)
+                    .map(|y| PointCoordinate { x: last_col, y })
+            }
+        });
+        let end_tracked =
+            end_screen.and_then(|coord| self.term.track_grid_ref(Point::Screen(coord)).ok());
+        let start_before_end = match (
+            self.program_start
+                .as_ref()
+                .and_then(|r| r.point(PointSpace::Screen).ok().flatten()),
+            end_screen,
+        ) {
+            (Some(s), Some(e)) => (s.y, s.x) <= (e.y, e.x),
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        let end = end_tracked.filter(|end_ref| {
+            start_before_end
+                && matches!(
+                    self.format_range(self.program_start.as_ref(), end_ref),
+                    Ok(Some(_))
+                )
+        });
+        let start = self.program_start.take().filter(|_| end.is_some());
+        if header.is_none() && end.is_none() {
+            return;
+        }
+        self.last_command = Some(LastCommand {
+            header,
+            output: LastCommandOutput::Range { start, end },
+            alt_screen: false,
+        });
+    }
+
+    /// Carry `text` as the last command into a replacement pane until an OSC 133 command
+    /// supersedes it.
+    pub fn set_carried_last_command(&mut self, text: String) {
+        if text.is_empty() || self.has_last_command() {
+            return;
+        }
+        self.last_command = Some(LastCommand {
+            header: None,
+            output: LastCommandOutput::Carried(text),
+            alt_screen: false,
+        });
+    }
+
     /// Select the output of the command at viewport cell `at` (OSC 133 marks), or with
     /// `None` of the last command run. Returns whether there was one.
     pub fn select_command_output(&mut self, at: Option<CellPoint>) -> Result<bool> {
-        let grid_ref = match at {
-            Some(at) => viewport_ref(&self.term, self.size, at)?,
+        let selection = match at {
+            Some(at) => {
+                let grid_ref = viewport_ref(&self.term, self.size, at)?;
+                self.term.select_output(grid_ref)?
+            }
             None => match self.last_output.as_ref().map(|r| r.snapshot(&self.term)) {
-                Some(Ok(Some(grid_ref))) => grid_ref,
-                _ => return Ok(false),
+                Some(Ok(Some(grid_ref))) => self.term.select_output(grid_ref)?,
+                _ => match self.last_command.as_ref() {
+                    Some(last) if last.alt_screen == self.alt_screen() => match &last.output {
+                        LastCommandOutput::Range {
+                            start,
+                            end: Some(end),
+                        } => self.range_selection(start.as_ref(), end)?,
+                        _ => None,
+                    },
+                    _ => None,
+                },
             },
         };
-        let Some(selection) = self.term.select_output(grid_ref)? else {
+        let Some(selection) = selection else {
             return Ok(false);
         };
         self.term.set_selection(Some(&selection))?;
         Ok(true)
     }
 
-    /// Whether a previous command (OSC 133) is available to copy on the active screen.
+    /// Whether a previous command (OSC 133 or ended program) is available to copy on the
+    /// active screen.
     pub fn has_last_command(&self) -> bool {
         let Some(last) = self.last_command.as_ref() else {
             return false;
         };
-        last.alt_screen == self.alt_screen() && last.output_start.has_value()
+        if last.alt_screen != self.alt_screen() {
+            return false;
+        }
+        match &last.output {
+            LastCommandOutput::Semantic(output_start) => output_start.has_value(),
+            LastCommandOutput::Range { end, .. } => {
+                last.header.is_some() || end.as_ref().is_some_and(TrackedGridRef::has_value)
+            }
+            LastCommandOutput::Carried(text) => !text.is_empty(),
+        }
     }
 
-    /// The last command's prompt, command line and output (OSC 133) as plain text, without
-    /// changing the selection. `None` when no command has been run on the active screen or
-    /// its marks were cleared.
+    /// The last command's prompt, command line and output (OSC 133 or ended program) as plain
+    /// text, without changing the selection. `None` when no command has been run on the
+    /// active screen or its marks were cleared.
     pub fn last_command_text(&self) -> Result<Option<String>> {
         let Some(last) = self.last_command.as_ref() else {
             return Ok(None);
@@ -963,21 +1126,32 @@ impl Vt {
         if last.alt_screen != self.alt_screen() {
             return Ok(None);
         }
-        let Some(grid_ref) = last.output_start.snapshot(&self.term)? else {
-            return Ok(None);
-        };
-        let output = match self.term.select_output(grid_ref)? {
-            Some(selection) => {
-                let options = FormatOptions::new()
-                    .with_unwrap(true)
-                    .with_trim(true)
-                    .with_selection(&selection);
-                self.term
-                    .format_selection_alloc(None, options)?
-                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
-                    .filter(|s| !s.is_empty())
+        let output = match &last.output {
+            LastCommandOutput::Semantic(output_start) => {
+                let Some(grid_ref) = output_start.snapshot(&self.term)? else {
+                    return Ok(None);
+                };
+                match self.term.select_output(grid_ref)? {
+                    Some(selection) => {
+                        let options = FormatOptions::new()
+                            .with_unwrap(true)
+                            .with_trim(true)
+                            .with_selection(&selection);
+                        self.term
+                            .format_selection_alloc(None, options)?
+                            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                            .filter(|s| !s.is_empty())
+                    }
+                    None => None,
+                }
             }
-            None => None,
+            LastCommandOutput::Range { start, end } => match end {
+                Some(end) => self.format_range(start.as_ref(), end)?,
+                None => None,
+            },
+            LastCommandOutput::Carried(text) => {
+                return Ok((!text.is_empty()).then(|| text.clone()));
+            }
         };
         Ok(match (last.header.as_deref(), output) {
             (Some(header), Some(output)) => Some(format!("{header}\n{output}")),
@@ -1122,9 +1296,25 @@ impl Vt {
             || self
                 .last_command
                 .as_ref()
-                .is_some_and(|last| !last.output_start.has_value())
+                .is_some_and(|last| match &last.output {
+                    LastCommandOutput::Semantic(output_start) => !output_start.has_value(),
+                    LastCommandOutput::Range { end, .. } => {
+                        last.header.is_none()
+                            && end
+                                .as_ref()
+                                .is_none_or(|output_end| !output_end.has_value())
+                    }
+                    LastCommandOutput::Carried(_) => false,
+                })
         {
             self.last_command = None;
+        }
+        if self
+            .program_start
+            .as_ref()
+            .is_some_and(|start| !start.has_value())
+        {
+            self.program_start = None;
         }
         if at_prompt
             || self
@@ -1194,6 +1384,7 @@ impl Vt {
         self.primary_rows.reset();
         self.line_times.clear();
         self.marks.clear();
+        self.program_start = self.track_cursor();
         self.prompt_start = None;
         self.command_start = None;
         self.last_output = None;
