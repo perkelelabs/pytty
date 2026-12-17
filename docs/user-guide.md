@@ -986,11 +986,11 @@ Right-click a row for Rename Space…, Move Up, Move Down and Close Space. Drag 
 change the order of the spaces. With the keyboard, use Move Space Up and Move Space Down
 in the Window menu of the menu bar (on Linux, press Alt to show the bar) or in the command
 palette. On Linux, to move a tab to another space, right-click the tab and select the
-space in "Move to Space", or drag the tab onto the row of the space. The tab can also come from the tab bar
+space in "Move to Space", drag the tab onto the row of the space (even when the space has
+a single tab, since the tab bar stays visible), or use Move Tab to Space in the Window menu
+of the menu bar or in the command palette. The tab can also come from the tab bar
 of another window. A row highlights only when the tab can go there. A tab that you drop
-beside the rows goes back to its place. A space with one tab shows no tab bar: to move
-that tab, use Move Tab to Space in the Window menu of the menu bar or in the command
-palette. On macOS, you can also drag a tab from a tab bar onto a space row in the sidebar
+beside the rows goes back to its place. On macOS, you can also drag a tab from a tab bar onto a space row in the sidebar
 (of the same window or another window), or right-click a space row and choose Move Tab Here,
 in addition to Move Tab to Space in the Window menu and the command palette. On Linux and
 macOS, the Show Spaces button (the sidebar icon), the New Space button and the New Tab button

@@ -125,7 +125,7 @@
 //! | `tab-menu <n> [<item>]` | Fill the tab context menu for tab `n` (from 1) of the space on screen, as a right click does; with `item`, run the item of its submenu "Move to Space" with this label |
 //! | `tab-menu-items <what> = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the submenu "Move to Space" of the tab context menu, as it was filled last, has the item labels `items`, as `space-menu-items` writes them |
 //! | `drag <what> tab\|space <n> space <m>` | Drag tab `n` (from 1) of the tab bar or the row of space `n` with the mouse onto the row of space `m` (`0`: the heading of the agents list) through `docker/mouse-drag.sh` (COMPOSITOR=x11), and print `<stem>-check <what>-window: ok\|FAIL`: ok when the window kept its place (the press did not drag the window) |
-//! | `drag-from-newest <what> tab <n> space <m>` | Put the newest window over this one, click its selected tab, drag its tab `n` with the mouse onto the row of space `m` of this window (`docker/mouse-drag-windows.sh`, COMPOSITOR=x11), and print `<stem>-check <what>-window: ok\|FAIL`: ok when the newest window kept its place |
+//! | `drag-from-newest <what> tab <n> space\|tab <m>` | Put the newest window over this one, click its selected tab, drag its tab `n` with the mouse onto the row of space `m` or tab `m` of this window (`docker/mouse-drag-windows.sh`, COMPOSITOR=x11), and print `<stem>-check <what>-window: ok\|FAIL`: ok when the newest window kept its place or closed |
 //! | `row-accepts <what> tab <n> space <m> = yes\|no` | Whether the row of space `m` takes a drop of tab `n` (from 1) of the space on screen: the core can move the tab there. The row highlights during a drag only then |
 //! | `in-newest <step>` | Run `step` on the newest terminal window that the core made, in place of the first window |
 //! | `views <what> <tabs>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the tab views of this window show `tabs`: the number of tabs of each space, separated by `\|`, then `tabs, same as the core` (each view has the tabs of its space in the order of the core) or `tabs, not as the core` |
@@ -960,19 +960,21 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                             format!("{shot}{script} --check {check} stays {from} {to} 0.5")
                         })
                     }
-                    ("drag-from-newest", [what, "tab", number, "space", to]) => (|| {
+                    (
+                        "drag-from-newest",
+                        [what, "tab", number, to_kind @ ("space" | "tab"), to],
+                    ) => (|| {
                         let newest = newest.as_ref()?;
                         let (from_xid, selected) = newest.debug_x11()?;
                         let (to_xid, _) = win.debug_x11()?;
                         let click = widget(newest, "tab", &selected.to_string())?;
                         let from = widget(newest, "tab", number)?;
-                        let to = widget(win, "space", to)?;
+                        let to = widget(win, to_kind, to)?;
                         let check = check(what);
                         let ids = format!("{from_xid} {to_xid}");
                         let script = "/src/docker/mouse-drag-windows.sh";
                         Some(format!("{script} '{check}' {ids} {click} {from} {to}"))
-                    })(
-                    ),
+                    })(),
                     _ => None,
                 };
                 match command {

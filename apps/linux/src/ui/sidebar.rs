@@ -44,7 +44,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 use kukka_core::{
     AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, AgentsSort, PaneId,
-    SIDEBAR_WIDTH_MIN, SidebarItem, SidebarNavigation, SpaceId, WindowId, Workspace,
+    SIDEBAR_WIDTH_MIN, SidebarItem, SidebarNavigation, SpaceId, TabId, WindowId, Workspace,
 };
 
 use super::app::{KukkaApplication, with_ws};
@@ -52,7 +52,7 @@ use super::sidebar_lists::{Section, SidebarLists};
 use super::sidebar_look::state_class;
 use super::sidebar_split::SidebarSplit;
 use super::tab::TabContent;
-use super::window::KukkaWindow;
+use super::window::{KukkaWindow, SingleTabDrag, transfer_single_tab_to_space};
 
 /// The CSS class of the row that navigation mode selects (the frame of `app.rs`).
 const NAVIGATION_CLASS: &str = "kukka-navigation";
@@ -1395,7 +1395,11 @@ fn drag_source(spaces: &Rc<RefCell<Vec<SpaceId>>>) -> gtk::DragSource {
 /// its place, and opens no new window.
 fn drop_target(spaces: &Rc<RefCell<Vec<SpaceId>>>, list: &gtk::ListBox) -> gtk::DropTarget {
     let target = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::MOVE);
-    target.set_types(&[adw::TabPage::static_type(), SpaceDrag::static_type()]);
+    target.set_types(&[
+        adw::TabPage::static_type(),
+        SingleTabDrag::static_type(),
+        SpaceDrag::static_type(),
+    ]);
     // The row of the spaces list under the point `x`, `y` of the lists.
     let row_under = |target: &gtk::DropTarget, x: f64, y: f64| {
         let lists = target.widget().and_downcast::<SidebarLists>()?;
@@ -1450,6 +1454,18 @@ fn drop_target(spaces: &Rc<RefCell<Vec<SpaceId>>>, list: &gtk::ListBox) -> gtk::
                 drop_tab(page, row.map(|(_, space)| space));
                 return true;
             }
+            if let Ok(SingleTabDrag(raw)) = value.get::<SingleTabDrag>() {
+                let tab = TabId::from_raw(raw);
+                if let Some((_, space)) = row
+                    && with_ws(|ws| ws.move_tab_to_space_unavailable(tab, space)).is_none()
+                    && let Some(dest_window) = with_ws(|ws| ws.window_of_space(space))
+                {
+                    glib::idle_add_local_once(move || {
+                        transfer_single_tab_to_space(tab, dest_window, space);
+                    });
+                }
+                return true;
+            }
             match (value.get::<SpaceDrag>(), row) {
                 (Ok(SpaceDrag(space)), Some((index, _))) => {
                     drop_space(SpaceId::from_raw(space), index, &list)
@@ -1473,6 +1489,10 @@ fn accepts_drop(value: &glib::Value, space: SpaceId) -> bool {
         return tab.is_some_and(|tab| {
             with_ws(|ws| ws.move_tab_to_space_unavailable(tab, space)).is_none()
         });
+    }
+    if let Ok(SingleTabDrag(raw)) = value.get::<SingleTabDrag>() {
+        return with_ws(|ws| ws.move_tab_to_space_unavailable(TabId::from_raw(raw), space))
+            .is_none();
     }
     value.get::<SpaceDrag>().is_ok_and(|SpaceDrag(dragged)| {
         let dragged = SpaceId::from_raw(dragged);

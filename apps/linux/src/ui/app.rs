@@ -419,13 +419,11 @@ impl KukkaApplication {
             "color: var(--accent-color); }\n",
             // The top row (ui/top_row.rs): 24 pixels of content, 3 above and below it. The
             // heights are minimums, in place of the larger ones of libadwaita. 14pt is a line
-            // of text at the text scale of the desktop: at a large scale, too, the row has one
-            // height for the title and the tabs.
+            // of text at the text scale of the desktop.
             ".kukka-bars > .top-bar .collapse-spacing { padding-top: 0; padding-bottom: 0; }\n",
             ".kukka-top-row { min-height: max(24px, 14pt); padding: 3px 6px; border-spacing: 2px; }\n",
             ".kukka-top-row > button, .kukka-top-row > menubutton > button, ",
             ".kukka-top-row > tabbutton > button { min-height: 24px; min-width: 22px; padding: 0 3px; }\n",
-            ".kukka-top-row windowtitle { margin-top: 0; margin-bottom: 0; }\n",
             ".kukka-top-row tabbox { min-height: 0; padding-top: 0; padding-bottom: 0; }\n",
             ".kukka-top-row tab { min-height: 24px; padding-top: 0; padding-bottom: 0; }\n",
             ".kukka-top-row tab button { min-height: 20px; min-width: 20px; }\n",

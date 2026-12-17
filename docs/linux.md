@@ -28,7 +28,7 @@ config; GTK mirrors it:
 | `src/a11y_text.rs` | Accessible-text math: screen text, offsets, word/line boundaries, minimal diffs |
 | `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal toggle |
 | `src/ui/window.rs` | `KukkaWindow`: one `AdwTabView` for each space (in a `GtkStack`) and the `AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
-| `src/ui/top_row.rs` | `TopRow`: the row at the top of a window: window controls, buttons (with Show Spaces), and the title or the `AdwTabBar` |
+| `src/ui/top_row.rs` | `TopRow`: the row at the top of a window: window controls, buttons (with Show Spaces), and `AdwTabBar` |
 | `src/ui/sidebar_split.rs` | `SidebarSplit`: the sidebar, the panes next to it and the grip over the edge; the sidebar shows narrower in a narrow window, so that the panes keep 240 px |
 | `src/ui/sidebar_lists.rs` | `SidebarLists`: the spaces list above the agents list, each with its heading in its own scrolled window, and the divider between them; the place of the divider comes from `Workspace::sidebar_split` |
 | `src/ui/sidebar.rs` | `Sidebar`: the list of the spaces of a window and the agents list, at its left edge, the selection of navigation mode, the drag of a row and the drop of a tab on a row (see "Spaces") |
@@ -86,11 +86,8 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
           GtkWindowHandle .kukka-menu-row      (MenuBar) in this box or over the top row
             GtkBox .kukka-menu-bar             the titles File ... Help; their one GtkPopoverMenu
         GtkBox .kukka-top-row (TopRow)         window controls (start) | Show Spaces | new space | new tab |
-                                               GtkStack | drag gap | AdwTabButton | primary menu |
-                                               window controls (end)
-          GtkStack                             one of:
-            AdwWindowTitle                     one tab: the active tab title
-            AdwTabBar                          two tabs or more; drag to reorder, between windows, or out
+                                               AdwTabBar | drag gap | AdwTabButton | primary menu |
+                                               window controls (end); drag to reorder, between windows, or out
         ConfigBanner                           while the config has problems
         SidebarSplit                           the sidebar, the panes next to it, and the grip
                                                over the edge (a drag changes the width)
@@ -135,10 +132,11 @@ PaneView (GtkOverlay; the overlay is the drop highlight)
 One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of content and
 3 px above and below it.
 
-- **Title or tabs**: the stack shows the title or the tab bar as `AdwTabBar:tabs-revealed`
-  says. libadwaita reveals the tabs with two tabs or more, and with one tab while a tab of
-  any window is dragged. The stack is vertically homogeneous, so the row has one height for
-  both, and the terminal keeps its rows when a second tab opens or closes.
+- **Tabs always shown**: normal windows keep `AdwTabBar:autohide` off so even a single
+  tab of a window or space can be dragged to another window or space and right-clicked for
+  its context menu. The hotkey window (`show_only_tabs`) sets `autohide(true)` and binds
+  the row's visibility to `tabs-revealed`, so it still hides its row when it has one tab.
+  The terminal keeps its rows in normal windows across tab opens and closes.
 - **Many tabs**: a tab is never narrower than libadwaita makes it; when the tabs do not fit,
   the tab bar scrolls. libadwaita scrolls to each tab that opens, and to a tab that is
   selected while it has a place in the bar (`select_page` in `adw-tab-box.c` ignores a tab
@@ -165,8 +163,10 @@ One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of 
   has no spaces and no button. `window.tab_bar_buttons = false` hides Show Spaces, New Space
   and New Tab in the top row.
 - **Moving the window**: the window handle of `AdwToolbarView` moves the window from the
-  title, the Show Spaces, new space, new tab, overview and menu buttons, and the drag gap of
-  46 px, which is always empty. A drag on a tab moves the tab.
+  Show Spaces, new space, new tab, overview and menu buttons, and the drag gap of 46 px,
+  which is always empty. A drag on a tab moves the tab; dragging the sole tab of a window
+  with no other spaces or pinned pane out of the bar cancels in `create-window` instead of
+  opening a duplicate window.
 - **Full screen** hides the row (`fullscreened`); the config problem banner, which is also a
   top bar, stays, as on Windows. F10 then goes to the program in the terminal (see "Menu
   bar" for F10 in a window). With the mouse, Toggle Full Screen in the right-click menu of
@@ -939,10 +939,13 @@ and no sidebar.
   (`detach_into_new_window` in `adw-tab-box.c`; tested with 1.5 and 1.9, the same code up
   to 1.10). Check the drop when the libadwaita of the Flatpak runtime changes. A new drag
   forgets a drop that did not land.
-- **The only tab of a space**: a space with one tab has no tab bar (`autohide`), so its
-  tab has no place to drag and no place for a right click. Move Tab to Space of the Window
-  menu of the menu bar (a tap of Alt shows the bar) and the command palette
-  (`move_tab_to_space:N`) move it.
+- **The only tab of a space**: a space with one tab still shows its tab in the tab bar, so
+  it can be dragged to a space row or another window and right-clicked for its tab context
+  menu (Move to Space, Close Tab). Because libadwaita's `AdwTabBox` skips `begin_drag` when
+  `n_pages <= 1`, `KukkaWindow` attaches a capture-phase `GtkGestureDrag` (`gdk::Drag::begin`,
+  `KukkaSingleTabDrag`) on `tab_bar` for single-tab spaces, accepted by other windows'
+  `tab_bar`, `view_stack`, and `Sidebar`. Move Tab to Space in the Window menu of the menu
+  bar and the command palette (`move_tab_to_space:N`) also move it.
 
 ### Agents list
 
@@ -2559,10 +2562,11 @@ scripts/linux.sh screenshot tabs-restore     # 21 tabs: the selected one (first,
                                              # view after three relaunches and after full screen;
                                              # prints "tabs-restore<-relaunch n>-check <name>:
                                              # ok|FAIL"
-COMPOSITOR=x11 scripts/linux.sh screenshot top-row-mouse  # drags with the mouse: the window from
-                                             # the title, the drag gap and the new tab button, a
-                                             # tab, a pane over a tab; the wheel over 20 tabs; prints
-                                             # "top-row-mouse-check <name>: ok|FAIL"
+COMPOSITOR=x11 scripts/linux.sh screenshot top-row-mouse  # drags with the mouse: a single tab,
+                                             # the drag gap and the buttons, dragging the last
+                                             # tab of a second window onto the first, a tab
+                                             # reorder, a pane over a tab; the wheel over 20
+                                             # tabs; prints "top-row-mouse-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot pane-menu  # the right-click menu of a pane, with the
                                              # mouse: full screen and back, the keys reach the
                                              # shell, a program with mouse reporting gets the

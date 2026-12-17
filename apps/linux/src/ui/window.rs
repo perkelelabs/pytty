@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use adw::subclass::prelude::*;
-use gtk::{gdk, gio, glib};
+use gtk::{gdk, gio, glib, graphene};
 use kukka_core::config::{ProblemBanner, ProblemFix};
 use kukka_core::window_placement::{PlaceReport, WindowPlace};
 use kukka_core::workspace::WindowState;
@@ -116,6 +116,13 @@ pub struct SpaceView {
     pub space: Option<SpaceId>,
     pub view: adw::TabView,
 }
+
+/// What a dragged sole tab of a space carries: the tab's core id.
+/// Libadwaita's `AdwTabBox` skips `begin_drag` when `n_pages <= 1` (`adw-tab-box.c`), so
+/// `KukkaWindow` handles dragging a single-tab space's tab with its own `GtkDragSource`.
+#[derive(Clone, Copy, glib::Boxed)]
+#[boxed_type(name = "KukkaSingleTabDrag")]
+pub struct SingleTabDrag(pub u64);
 
 glib::wrapper! {
     pub struct KukkaWindow(ObjectSubclass<imp::KukkaWindow>)
@@ -590,7 +597,18 @@ impl KukkaWindow {
         imp.active_view.replace(Some(view.clone()));
         imp.view_stack.get().expect("built").set_visible_child(view);
         let top_row = self.top_row();
+        // Libadwaita 1.9's `adw_tab_box_set_view` frees `TabInfo` entries without skipping
+        // running close/appear animations, causing a double-free if a space switch happens
+        // within 200 ms of closing a tab. Unmapping the bar first lets `AdwAnimation`'s
+        // unmap handler skip and clean up every in-flight animation before `set_view`.
+        let was_visible = top_row.tab_bar.get_visible();
+        if was_visible {
+            top_row.tab_bar.set_visible(false);
+        }
         top_row.tab_bar.set_view(Some(view));
+        if was_visible {
+            top_row.tab_bar.set_visible(true);
+        }
         top_row.overview_button.set_view(Some(view));
         self.show_overview_view();
         // The tab bar scrolls to the selected tab on this signal, after its new tabs have
@@ -871,7 +889,6 @@ impl KukkaWindow {
         }
         if let Some(active) = snapshot.tabs.get(snapshot.active_tab) {
             self.set_title(Some(&active.title));
-            self.top_row().title.set_title(&active.title);
         }
     }
 
@@ -911,7 +928,7 @@ impl KukkaWindow {
         );
     }
 
-    /// The row at the top: window controls, buttons, and the title or the tabs.
+    /// The row at the top: window controls, buttons, and the tabs.
     pub fn top_row(&self) -> &TopRow {
         self.imp().top_row.get().expect("built")
     }
@@ -948,21 +965,9 @@ impl KukkaWindow {
     /// The tab `number` (from 1) of the tab bar as it shows, from left to right (debug
     /// scripts).
     pub fn debug_tab_widget(&self, number: usize) -> Option<gtk::Widget> {
-        fn tabs(widget: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
-            let mut child = widget.first_child();
-            while let Some(widget) = child {
-                if widget.type_().name() == "AdwTab" && widget.is_mapped() {
-                    out.push(widget.clone());
-                }
-                tabs(&widget, out);
-                child = widget.next_sibling();
-            }
-        }
-        let mut all = Vec::new();
-        tabs(self.top_row().tab_bar.upcast_ref(), &mut all);
-        let x = |w: &gtk::Widget| w.compute_bounds(self).map_or(0.0, |b| b.x());
-        all.sort_by(|a, b| x(a).total_cmp(&x(b)));
-        all.into_iter().nth(number.checked_sub(1)?)
+        tab_widgets(&self.top_row().tab_bar, self)
+            .into_iter()
+            .nth(number.checked_sub(1)?)
     }
 
     /// The X window id of this window and the number (from 1) of its selected tab (debug
@@ -1460,6 +1465,7 @@ impl KukkaWindow {
         ));
         self.set_content(Some(&overview));
         self.track_tab_drags(&overview, &top_row.tab_bar);
+        self.setup_single_tab_drag(&top_row.tab_bar, &view_stack);
         Self::show_selected_tab(&top_row.tab_bar);
 
         // Shortcuts while focus is outside a terminal (buttons and tabs of the top row, text
@@ -1615,6 +1621,9 @@ impl KukkaWindow {
                 if let Some(drop) = app.space_drop() {
                     return Some(drop_view(&app, view, drop));
                 }
+                if view.n_pages() == 0 && win.views().len() <= 1 && win.pinned_panes().is_empty() {
+                    return None;
+                }
                 let target = KukkaWindow::new_pending(&app);
                 target.present_for_tab();
                 Some(target.tab_view())
@@ -1626,6 +1635,12 @@ impl KukkaWindow {
             move |_, page| {
                 if let Some(page) = page {
                     win.fill_move_to_space(page);
+                }
+                if let Some(action) = win
+                    .lookup_action("tab-move-new")
+                    .and_downcast::<gio::SimpleAction>()
+                {
+                    action.set_enabled(win.can_move_tab_to_new_window());
                 }
                 win.imp().menu_page.replace(page.cloned());
             }
@@ -2529,6 +2544,240 @@ impl KukkaWindow {
         self.add_controller(pointer);
     }
 
+    /// Libadwaita's `AdwTabBox` skips `begin_drag` when `n_pages <= 1`, so handle dragging a
+    /// single-tab space's tab between windows, onto spaces, or out to a new window here.
+    /// Uses `GestureDrag` rather than `GtkDragSource`, because `GtkDragSource` waits 100 ms
+    /// before preparing while `AdwTabBox`'s bubble-phase drag gesture claims fast drags first.
+    fn setup_single_tab_drag(&self, bar: &adw::TabBar, view_stack: &gtk::Stack) {
+        struct PendingSingleTabDrag {
+            tab: TabId,
+            tab_widget: gtk::Widget,
+            start_x: f64,
+            start_y: f64,
+        }
+
+        let drag = gtk::GestureDrag::new();
+        drag.set_button(gdk::BUTTON_PRIMARY);
+        drag.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let pending: Rc<RefCell<Option<PendingSingleTabDrag>>> = Rc::new(RefCell::new(None));
+        let active_drag: Rc<RefCell<Option<gdk::Drag>>> = Rc::new(RefCell::new(None));
+
+        drag.connect_drag_begin(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            bar,
+            #[strong]
+            pending,
+            move |gesture, start_x, start_y| {
+                pending.borrow_mut().take();
+                if gesture
+                    .device()
+                    .is_some_and(|d| d.source() == gdk::InputSource::Touchscreen)
+                {
+                    return;
+                }
+                let view = win.tab_view();
+                if view.n_pages() != 1 {
+                    return;
+                }
+                let Some(tab_widget) = tab_widget_at(&bar, start_x, start_y) else {
+                    return;
+                };
+                let page = view.nth_page(0);
+                let Some(tab) = tab_of(&page) else {
+                    return;
+                };
+                pending.borrow_mut().replace(PendingSingleTabDrag {
+                    tab,
+                    tab_widget,
+                    start_x,
+                    start_y,
+                });
+            }
+        ));
+        drag.connect_drag_update(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            bar,
+            #[strong]
+            pending,
+            #[strong]
+            active_drag,
+            move |gesture, offset_x, offset_y| {
+                if pending.borrow().is_none() {
+                    return;
+                }
+                let threshold = f64::from(bar.settings().gtk_dnd_drag_threshold());
+                if offset_x.abs() <= threshold && offset_y.abs() <= threshold {
+                    return;
+                }
+                let Some(info) = pending.borrow_mut().take() else {
+                    return;
+                };
+                gesture.set_state(gtk::EventSequenceState::Claimed);
+                let (Some(native), Some(device)) = (bar.native(), gesture.current_event_device())
+                else {
+                    return;
+                };
+                let Some(surface) = native.surface() else {
+                    return;
+                };
+                let Some(pt) = bar.compute_point(
+                    &win,
+                    &graphene::Point::new(info.start_x as f32, info.start_y as f32),
+                ) else {
+                    return;
+                };
+                let (sx, sy) = native.surface_transform();
+                let dx = f64::from(pt.x()) + sx;
+                let dy = f64::from(pt.y()) + sy;
+                let content =
+                    gdk::ContentProvider::for_value(&SingleTabDrag(info.tab.get()).to_value());
+                let Some(gdk_drag) =
+                    gdk::Drag::begin(&surface, &device, &content, gdk::DragAction::MOVE, dx, dy)
+                else {
+                    return;
+                };
+                let paintable: gdk::Paintable = snapshot_widget(&info.tab_widget)
+                    .map(|t| t.upcast())
+                    .unwrap_or_else(|| gtk::WidgetPaintable::new(Some(&info.tab_widget)).upcast());
+                gtk::DragIcon::set_from_paintable(
+                    &gdk_drag,
+                    &paintable,
+                    info.tab_widget.width() / 2,
+                    info.tab_widget.height() / 2,
+                );
+                active_drag.borrow_mut().replace(gdk_drag.clone());
+                win.set_tab_dragging(true);
+                let win_weak = win.downgrade();
+                let active_for_finish = active_drag.clone();
+                gdk_drag.connect_dnd_finished(move |gdk_drag| {
+                    gdk_drag.drop_done(true);
+                    active_for_finish.borrow_mut().take();
+                    if let Some(win) = win_weak.upgrade() {
+                        win.finish_tab_gesture();
+                    }
+                });
+                let win_weak = win.downgrade();
+                let active_for_cancel = active_drag.clone();
+                gdk_drag.connect_cancel(move |gdk_drag, reason| {
+                    let moved = if let Some(win) = win_weak.upgrade() {
+                        let view = win.tab_view();
+                        let moved = reason == gdk::DragCancelReason::NoTarget
+                            && win.can_move_tab_to_new_window()
+                            && view.n_pages() == 1;
+                        if moved {
+                            let page = view.nth_page(0);
+                            let win_idle = win.downgrade();
+                            glib::idle_add_local_once(move || {
+                                if let Some(win) = win_idle.upgrade() {
+                                    win.move_to_new_window(&page);
+                                }
+                            });
+                        }
+                        moved
+                    } else {
+                        false
+                    };
+                    gdk_drag.drop_done(moved);
+                    active_for_cancel.borrow_mut().take();
+                    if let Some(win) = win_weak.upgrade() {
+                        win.finish_tab_gesture();
+                    }
+                });
+            }
+        ));
+        drag.connect_drag_end(glib::clone!(
+            #[strong]
+            pending,
+            move |_, _, _| {
+                pending.borrow_mut().take();
+            }
+        ));
+        bar.add_controller(drag);
+
+        let bar_drop = gtk::DropTarget::new(SingleTabDrag::static_type(), gdk::DragAction::MOVE);
+        bar_drop.set_preload(true);
+        bar_drop.connect_motion(|target, _, _| match target.value() {
+            Some(value) if value.get::<SingleTabDrag>().is_ok() => gdk::DragAction::MOVE,
+            _ => gdk::DragAction::empty(),
+        });
+        bar_drop.connect_drop(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[weak]
+            bar,
+            #[upgrade_or]
+            false,
+            move |_, value, x, _| {
+                let Ok(SingleTabDrag(raw)) = value.get::<SingleTabDrag>() else {
+                    return false;
+                };
+                let Some(dest_id) = win.id() else {
+                    return false;
+                };
+                let tab = TabId::from_raw(raw);
+                if find_tab_page(&win, tab).is_some() {
+                    return true;
+                }
+                let centers: Vec<f64> = tab_widgets(&bar, &bar)
+                    .into_iter()
+                    .filter_map(|w| {
+                        let bounds = w.compute_bounds(&bar)?;
+                        Some(f64::from(bounds.x() + bounds.width() * 0.5))
+                    })
+                    .collect();
+                let index = drop_tab_index(x, &centers);
+                glib::idle_add_local_once(move || {
+                    transfer_single_tab_to_window(tab, dest_id, index);
+                });
+                true
+            }
+        ));
+        bar.add_controller(bar_drop);
+
+        let view_drop = gtk::DropTarget::new(SingleTabDrag::static_type(), gdk::DragAction::MOVE);
+        view_drop.set_preload(true);
+        view_drop.connect_motion(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            gdk::DragAction::empty(),
+            move |target, _, _| {
+                let accepts = target
+                    .value()
+                    .as_ref()
+                    .and_then(|v| single_tab_from_other_window(&win, v))
+                    .is_some();
+                if accepts {
+                    gdk::DragAction::MOVE
+                } else {
+                    gdk::DragAction::empty()
+                }
+            }
+        ));
+        view_drop.connect_drop(glib::clone!(
+            #[weak(rename_to = win)]
+            self,
+            #[upgrade_or]
+            false,
+            move |_, value, _, _| {
+                let (Some(tab), Some(dest_id)) =
+                    (single_tab_from_other_window(&win, value), win.id())
+                else {
+                    return false;
+                };
+                glib::idle_add_local_once(move || {
+                    transfer_single_tab_to_window(tab, dest_id, usize::MAX);
+                });
+                true
+            }
+        ));
+        view_stack.add_controller(view_drop);
+    }
+
     /// Scrolls the tab bar to the selected tab each time the bar comes on screen. libadwaita
     /// scrolls to each tab that opens, but not to a tab that is selected before it has a place
     /// in the bar: a restored window would show its last tab.
@@ -2632,8 +2881,17 @@ impl KukkaWindow {
         idle_pump();
     }
 
+    /// Whether moving a tab to a new window would leave anything in this window (another tab,
+    /// another space, or a pinned pane).
+    fn can_move_tab_to_new_window(&self) -> bool {
+        self.views().len() > 1 || self.tab_view().n_pages() > 1 || !self.pinned_panes().is_empty()
+    }
+
     /// Moves a tab into a new window, keeping its page and pane views.
     fn move_to_new_window(&self, page: &adw::TabPage) {
+        if !self.can_move_tab_to_new_window() {
+            return;
+        }
         let Some(app) = KukkaApplication::get() else {
             return;
         };
@@ -3118,6 +3376,136 @@ fn drop_view(app: &KukkaApplication, source: &adw::TabView, drop: SpaceDrop) -> 
     }
 }
 
+/// Renders `widget` to a detached texture so a drag icon outlives a closing source window.
+fn snapshot_widget(widget: &gtk::Widget) -> Option<gdk::Texture> {
+    let paintable = gtk::WidgetPaintable::new(Some(widget));
+    let snapshot = gtk::Snapshot::new();
+    paintable.snapshot(
+        &snapshot,
+        f64::from(widget.width()),
+        f64::from(widget.height()),
+    );
+    let node = snapshot.to_node()?;
+    let renderer = widget.native()?.renderer()?;
+    Some(renderer.render_texture(&node, None))
+}
+
+/// Mapped `AdwTab` widgets inside `bar`, sorted from left to right in `relative_to`'s space.
+fn tab_widgets(bar: &adw::TabBar, relative_to: &impl IsA<gtk::Widget>) -> Vec<gtk::Widget> {
+    fn collect(widget: &gtk::Widget, out: &mut Vec<gtk::Widget>) {
+        let mut child = widget.first_child();
+        while let Some(widget) = child {
+            if widget.type_().name() == "AdwTab" && widget.is_mapped() {
+                out.push(widget.clone());
+            }
+            collect(&widget, out);
+            child = widget.next_sibling();
+        }
+    }
+    let mut all = Vec::new();
+    collect(bar.upcast_ref(), &mut all);
+    let x = |w: &gtk::Widget| w.compute_bounds(relative_to).map_or(0.0, |b| b.x());
+    all.sort_by(|a, b| x(a).total_cmp(&x(b)));
+    all
+}
+
+/// The `AdwTab` widget at `(x, y)` inside `bar`, excluding clicks on buttons inside the tab.
+fn tab_widget_at(bar: &adw::TabBar, x: f64, y: f64) -> Option<gtk::Widget> {
+    let mut current = bar.pick(x, y, gtk::PickFlags::DEFAULT)?;
+    loop {
+        if current.is::<gtk::Button>() {
+            return None;
+        }
+        if current.type_().name() == "AdwTab" {
+            return Some(current);
+        }
+        if current == *bar.upcast_ref::<gtk::Widget>() {
+            return None;
+        }
+        current = current.parent()?;
+    }
+}
+
+/// Insertion index for a tab dropped at horizontal coordinate `x` across tabs whose
+/// horizontal centers are `centers` (in left-to-right order).
+fn drop_tab_index(x: f64, centers: &[f64]) -> usize {
+    centers
+        .iter()
+        .position(|&center| x < center)
+        .unwrap_or(centers.len())
+}
+
+fn single_tab_from_other_window(win: &KukkaWindow, value: &glib::Value) -> Option<TabId> {
+    let SingleTabDrag(raw) = value.get::<SingleTabDrag>().ok()?;
+    win.id()?;
+    let tab = TabId::from_raw(raw);
+    find_tab_page(win, tab).is_none().then_some(tab)
+}
+
+fn find_tab_page(win: &KukkaWindow, tab: TabId) -> Option<(adw::TabView, adw::TabPage)> {
+    for view in win.views() {
+        for page in pages_of(&view) {
+            if tab_of(&page) == Some(tab) {
+                return Some((view, page));
+            }
+        }
+    }
+    None
+}
+
+fn find_tab_in_app(
+    app: &KukkaApplication,
+    tab: TabId,
+) -> Option<(KukkaWindow, adw::TabView, adw::TabPage)> {
+    app.kukka_windows().into_iter().find_map(|win| {
+        let (view, page) = find_tab_page(&win, tab)?;
+        Some((win, view, page))
+    })
+}
+
+/// Moves a sole tab dragged via [`SingleTabDrag`] into `dest_window` at `index`.
+pub(super) fn transfer_single_tab_to_window(tab: TabId, dest_window: WindowId, index: usize) {
+    let Some(app) = KukkaApplication::get() else {
+        return;
+    };
+    let Some((source_win, source_view, page)) = find_tab_in_app(&app, tab) else {
+        return;
+    };
+    if source_win.id() == Some(dest_window) {
+        return;
+    }
+    let Some(dest_win) = app.window(dest_window) else {
+        return;
+    };
+    let dest_view = dest_win.tab_view();
+    let pos = index.min(dest_view.n_pages().max(0) as usize) as i32;
+    source_view.transfer_page(&page, &dest_view, pos);
+}
+
+/// Moves a sole tab dragged via [`SingleTabDrag`] into `space` of `dest_window`.
+pub(super) fn transfer_single_tab_to_space(tab: TabId, dest_window: WindowId, space: SpaceId) {
+    if with_ws(|ws| ws.move_tab_to_space_unavailable(tab, space)).is_some() {
+        return;
+    }
+    let Some(app) = KukkaApplication::get() else {
+        return;
+    };
+    let Some((_, source_view, page)) = find_tab_in_app(&app, tab) else {
+        return;
+    };
+    let Some(dest_win) = app.window(dest_window) else {
+        return;
+    };
+    let Some(dest_view) = dest_win.view_of_space(space) else {
+        return;
+    };
+    app.set_space_drop(Some(SpaceDrop {
+        page: page.clone(),
+        to: Some(space),
+    }));
+    source_view.transfer_page(&page, &dest_view, dest_view.n_pages());
+}
+
 /// Drains workspace events on the next main-loop turn (from inside view signal handlers).
 fn idle_pump() {
     glib::idle_add_local_once(|| {
@@ -3276,5 +3664,17 @@ mod tests {
             "window - 1 s after map: saved none, size 800x600, maximized, screen none"
         );
         assert!(line(WindowState::Fullscreen).contains(", fullscreen, "));
+    }
+
+    #[test]
+    fn drop_tab_index_places_before_first_tab_past_x() {
+        assert_eq!(drop_tab_index(10.0, &[]), 0);
+        assert_eq!(drop_tab_index(49.0, &[50.0]), 0);
+        assert_eq!(drop_tab_index(50.0, &[50.0]), 1);
+        assert_eq!(drop_tab_index(51.0, &[50.0]), 1);
+        assert_eq!(drop_tab_index(10.0, &[50.0, 150.0, 250.0]), 0);
+        assert_eq!(drop_tab_index(120.0, &[50.0, 150.0, 250.0]), 1);
+        assert_eq!(drop_tab_index(200.0, &[50.0, 150.0, 250.0]), 2);
+        assert_eq!(drop_tab_index(300.0, &[50.0, 150.0, 250.0]), 3);
     }
 }

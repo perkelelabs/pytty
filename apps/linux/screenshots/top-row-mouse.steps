@@ -1,14 +1,30 @@
 # Drags with the mouse in the top row: COMPOSITOR=x11 (docker/mouse-drag.sh). The window moves
-# from the title (one tab), the drag gap and the buttons, and a drag on a button does not
-# click it. A drag on a tab moves the tab, not the window. A pane dragged by its title bar
-# over a tab selects that tab. The mouse wheel scrolls many tabs away from the selected one;
-# the next selected tab comes in view. Checks print "top-row-mouse-check <name>: ok|FAIL".
+# from the drag gap and the buttons, and a drag on a button does not click it. A drag on a
+# tab (even the only tab) drags the tab, not the window: dragging a window's only tab out
+# does not open a duplicate window, while dragging a second window's only tab onto another
+# window moves the tab and closes the source window. A pane dragged by its title bar over a
+# tab selects that tab. The mouse wheel scrolls many tabs away from the selected one; the
+# next selected tab comes in view. Checks print "top-row-mouse-check <name>: ok|FAIL".
 type PS1='$ '; clear; echo tab-o''ne\n
 expect tab-one
-exec /src/docker/mouse-drag.sh --check top-row-mouse title moves 370 15 470 95
+exec /src/docker/mouse-drag.sh --check top-row-mouse single-tab stays 370 15 470 95
+check-window single-tab-stays windows=1 tabs=1 panes=1 size=912x582
+tab-click 1 3
+exec sleep 0.3 && xdotool key Escape && sleep 0.2
 exec /src/docker/mouse-drag.sh --check top-row-mouse gap moves -169 15 -269 -65
 exec /src/docker/mouse-drag.sh --check top-row-mouse new-tab-button moves 82 15 182 95
 check-window no-new-tab windows=1 tabs=1 panes=1 size=912x582
+do new_window
+expect-windows 2
+in-newest type PS1='$ '; clear; echo moved-la''st\n
+in-newest expect moved-last
+drag-from-newest last-tab tab 1 tab 1
+expect-windows 1
+check-window merged-last windows=1 tabs=2 panes=2 size=912x582
+check-text merged-last-text moved-last
+do close_tab
+check-text back-to-one tab-one
+exec xdotool windowmove "$(xdotool search --onlyvisible --class kukka | tail -1)" 339 204 && sleep 0.3
 do new_tab
 type PS1='$ '; clear; echo tab-t''wo\n
 expect tab-two

@@ -9,7 +9,10 @@
 type PS1='$ '; clear\n
 exec mkdir -p ~/alpha ~/beta ~/gamma
 type cd ~/alpha; clear\n
-# One space: "Move to Space" gives the reason.
+# One space, one tab: the tab bar is shown and right-clicking tab 1 works.
+tab-menu 1
+tab-menu-items one-tab-one-space = (Needs 2 or more spaces)
+# One space, two tabs: "Move to Space" gives the reason.
 do new_tab
 type PS1='$ '; cd ~/alpha; clear\n
 tab-menu 2
@@ -118,7 +121,11 @@ views cross-shown 2|3|3 tabs, same as the core
 expect-windows 2
 check-text cross-shown-text cross-zero
 shot after-cross
-# The shell of the last tab of the second window ends, and the window closes.
-in-newest type exit\n
+# The last tab of the second window dropped on space 3 of the first window moves there and
+# closes the second window; close it afterwards so the restored state matches spaces-order.steps2.
+drag-from-newest cross-last tab 1 space 3
+views cross-last 2|3|4 tabs, same as the core
 expect-windows 1
+check-text cross-last-text cross-one
+do close_tab
 do select_space:2
