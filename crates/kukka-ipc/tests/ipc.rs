@@ -136,6 +136,25 @@ fn drives_the_workspace() {
             pid: None,
         })
         .unwrap();
+        // SetPaneTitle updates pane.title and automatic tab.title without clobbering SetTitle.
+        c.call(Command::SetPaneTitle {
+            pane: Some(second),
+            title: Some("Agent session".into()),
+        })
+        .unwrap();
+        assert!(matches!(
+            c.call(Command::SetPaneTitle {
+                pane: Some(second),
+                title: Some("bad\ntitle".into()),
+            }),
+            Err(ClientError::Failed(_))
+        ));
+        let windows = list(&mut c);
+        let tab = &windows[0].tabs[0];
+        let pane = tab.panes.iter().find(|p| p.id == second).unwrap();
+        assert_eq!(pane.title, "Agent session");
+        assert!(tab.title.contains("Agent session"), "{:?}", tab.title);
+
         c.call(Command::SetTitle {
             pane: Some(second),
             title: Some("scripted".into()),
@@ -146,8 +165,20 @@ fn drives_the_workspace() {
         assert_eq!(tab.title, "scripted");
         assert_eq!(tab.panes.len(), 2);
         let pane = tab.panes.iter().find(|p| p.id == second).unwrap();
+        assert_eq!(pane.title, "Agent session");
         assert_eq!(pane.badge.as_deref(), Some("PROD"));
         assert!(pane.focused);
+
+        c.call(Command::SetPaneTitle {
+            pane: Some(second),
+            title: None,
+        })
+        .unwrap();
+        let windows = list(&mut c);
+        let tab = &windows[0].tabs[0];
+        assert_eq!(tab.title, "scripted");
+        let pane = tab.panes.iter().find(|p| p.id == second).unwrap();
+        assert_ne!(pane.title, "Agent session");
 
         c.call(Command::SendText {
             pane: Some(second),

@@ -137,6 +137,12 @@ enum Cmd {
         pane: PaneArg,
         title: Option<String>,
     },
+    /// Set a pane's dynamic reported title (none: follow the terminal title again)
+    SetPaneTitle {
+        #[command(flatten)]
+        pane: PaneArg,
+        title: Option<String>,
+    },
     /// Set a pane's badge (none: remove it)
     SetBadge {
         #[command(flatten)]
@@ -481,6 +487,10 @@ fn execute(cmd: Cmd) -> Result<(), ClientError> {
             space,
         },
         Cmd::SetTitle { pane, title } => Command::SetTitle {
+            pane: pane.pane,
+            title,
+        },
+        Cmd::SetPaneTitle { pane, title } => Command::SetPaneTitle {
             pane: pane.pane,
             title,
         },
@@ -1022,6 +1032,17 @@ mod tests {
         assert_eq!(spawn.command, ["htop", "-d", "5"]);
         let cli = Cli::try_parse_from(["kukka", "activity"]).unwrap();
         assert!(matches!(cli.command, Cmd::Activity));
+        let cli = Cli::try_parse_from(["kukka", "set-pane-title", "--pane", "5", "Session name"])
+            .unwrap();
+        assert!(matches!(
+            cli.command,
+            Cmd::SetPaneTitle {
+                pane: PaneArg { pane: Some(5) },
+                title: Some(ref t),
+            } if t == "Session name"
+        ));
+        let cli = Cli::try_parse_from(["kukka", "set-pane-title"]).unwrap();
+        assert!(matches!(cli.command, Cmd::SetPaneTitle { title: None, .. }));
         Cli::command().debug_assert();
     }
 

@@ -330,6 +330,17 @@ fn execute(
             ws.set_tab_title(tab, title);
             Ok(Value::Null)
         }
+        Command::SetPaneTitle { pane, title } => {
+            let target = target(ws, pane)?;
+            ws.set_pane_reported_title(target, title).map_err(|e| {
+                if e == "pane has no running program" {
+                    format!("pane {} has no running program", target.get())
+                } else {
+                    e.to_owned()
+                }
+            })?;
+            Ok(Value::Null)
+        }
         Command::SetBadge { pane, badge } => {
             let target = target(ws, pane)?;
             ws.set_pane_badge(target, badge);

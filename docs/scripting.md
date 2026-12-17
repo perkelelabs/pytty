@@ -17,6 +17,7 @@ kukka split --direction down -- htop
 kukka send-text 'make test\n'               # typed into this pane (or the focused one)
 kukka send-text --paste < notes.txt         # pasted (bracketed), from stdin
 kukka set-title "deploy"                    # this pane's tab; no argument resets it
+kukka set-pane-title "session"              # this pane's reported title; no argument resets it
 kukka set-badge PROD                        # big translucent label; no argument removes it
 kukka set-restore-command --pid $PPID -- nvim -S sess.vim  # override saved restore command (--clear resets)
 kukka get-text --scrollback > log.txt
@@ -161,6 +162,7 @@ except in `report`, which needs `pane`.
 | `send-text` | `pane?`, `text`, `paste?` (bracketed paste instead of typing); only into that pane, also while it broadcasts input | `null` |
 | `focus` | `pane?`, `space?` | `null`; selects the tab and the space of the pane and raises the window. With `space`: shows that space, with the focus in the pane that had it there |
 | `set-title` | `pane?`, `title` (`null` follows the terminal title) | `null`; the pane can be in a space that is not on screen |
+| `set-pane-title` | `pane?`, `title` (`null` follows the terminal title) | `null`; sets a per-pane reported title (shown in pane title bars, automatic tab titles, and the agents list) until cleared, superseded by an OSC title, prompt mark, reset, or program exit |
 | `set-badge` | `pane?`, `badge` (`null` removes it, showing the profile's badge if any) | `null` |
 | `set-restore-command` | `pane?`, `command?` (`null` or `[]` clears), `pid?` (optional owning process id; active while that process runs in the pane, including as a descendant of a foreground wrapper) | `null` |
 | `get-text` | `pane?`, `scrollback?` | `{text}` |

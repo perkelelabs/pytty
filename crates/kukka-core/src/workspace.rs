@@ -2073,6 +2073,52 @@ impl Workspace {
         self.find_tab(tab).and_then(|t| t.title.clone())
     }
 
+    /// Report a dynamic program title for `pane`, overriding its VT OSC title until cleared
+    /// (`None`) or superseded by a new OSC title, prompt mark, reset, or program exit.
+    /// Does not overwrite any manual user-set tab title.
+    pub fn set_pane_reported_title(
+        &mut self,
+        pane: PaneId,
+        title: Option<String>,
+    ) -> std::result::Result<bool, &'static str> {
+        let cleaned = match title {
+            None => None,
+            Some(raw) => {
+                if raw.chars().any(char::is_control) {
+                    return Err("title must not contain control characters");
+                }
+                if raw.len() > 2048 {
+                    return Err("title is too long (at most 2048 bytes)");
+                }
+                let stripped: String = raw
+                    .chars()
+                    .filter(|&c| {
+                        !matches!(
+                            c,
+                            '\u{202a}'..='\u{202e}'
+                                | '\u{2066}'..='\u{2069}'
+                                | '\u{200e}'
+                                | '\u{200f}'
+                                | '\u{061c}'
+                        )
+                    })
+                    .collect();
+                let trimmed = stripped.trim();
+                (!trimmed.is_empty()).then(|| trimmed.to_owned())
+            }
+        };
+        let Some(session) = self.session_handle(pane) else {
+            return Ok(false);
+        };
+        if cleaned.is_some() && session.exit_status().is_some() {
+            return Err("pane has no running program");
+        }
+        if session.set_reported_title(cleaned) {
+            self.mark_checkpoint_dirty();
+        }
+        Ok(true)
+    }
+
     fn title_tab(&mut self, tab: TabId, title: Option<String>) -> bool {
         let Some(window) = self.window_of_tab(tab) else {
             return false;

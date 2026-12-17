@@ -508,6 +508,7 @@ fn resolve_checkpoint_job(
                 process: entry.process,
                 snapshot: None,
                 cmd,
+                reported_title: entry.session.reported_title(),
             }
         };
         prepared.insert(entry.pane, (entry.profile, entry.font_size, ready));
@@ -647,6 +648,7 @@ struct PreparedPane {
     process: Option<String>,
     snapshot: Option<Vec<u8>>,
     cmd: SavedCommand,
+    reported_title: Option<String>,
 }
 
 fn collect_node_panes(node: &Node, out: &mut Vec<PaneId>) {
@@ -843,6 +845,9 @@ pub struct SavedPane {
     /// The pane's own explicit root unset environment variables when `foreground` is true.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub launch_env_remove: Vec<String>,
+    /// Per-pane reported title active while the attached daemon process is still running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_title: Option<String>,
 }
 
 /// What a save takes along.
@@ -1449,6 +1454,7 @@ impl Workspace {
             process,
             snapshot,
             cmd,
+            reported_title: session.reported_title(),
         }
     }
 
@@ -1716,6 +1722,11 @@ impl Workspace {
                     }
                     if saved.foreground && saved.foreground_root && !saved.command.is_empty() {
                         self.mark_resumed(pane, usual.clone(), &saved.command);
+                    }
+                    if let Some(title) = saved.reported_title.clone()
+                        && let Some(session) = self.session(pane)
+                    {
+                        session.set_reported_title(Some(title));
                     }
                     Some(pane)
                 }
@@ -2144,6 +2155,7 @@ fn saved_pane_from_prepared(
         launch_command: ready.cmd.launch_command,
         launch_env: ready.cmd.launch_env,
         launch_env_remove: ready.cmd.launch_env_remove,
+        reported_title: ready.reported_title,
     }
 }
 

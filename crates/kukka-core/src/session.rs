@@ -512,6 +512,9 @@ struct Shared {
     triggers: Arc<crate::triggers::Triggers>,
     /// The configured background image, and its pixels once decoded.
     background: Mutex<Option<(BackgroundImageConfig, Option<Arc<ImageData>>)>>,
+    /// Per-pane title reported via IPC/scripting, overriding the VT OSC title until cleared
+    /// or superseded by a new OSC title, prompt mark, reset, or program exit.
+    reported_title: Mutex<Option<String>>,
 }
 
 /// What programs may do with the clipboard (OSC 52), and reads waiting for the frontend.
@@ -582,7 +585,37 @@ impl Shared {
             user_vars: Mutex::new(std::collections::BTreeMap::new()),
             triggers: Arc::default(),
             background: Mutex::new(None),
+            reported_title: Mutex::new(None),
         }
+    }
+
+    fn title(&self) -> String {
+        if let Some(reported) = self.reported_title.lock().clone() {
+            return reported;
+        }
+        self.vt.lock().title()
+    }
+
+    fn reported_title(&self) -> Option<String> {
+        self.reported_title.lock().clone()
+    }
+
+    fn set_reported_title(&self, title: Option<String>) -> bool {
+        let next = title.map(|t| t.trim().to_owned()).filter(|t| !t.is_empty());
+        let prev = {
+            let mut slot = self.reported_title.lock();
+            if *slot == next {
+                return false;
+            }
+            std::mem::replace(&mut *slot, next.clone())
+        };
+        let vt_title = (prev.is_none() || next.is_none()).then(|| self.vt.lock().title());
+        let prev_effective = prev.or_else(|| vt_title.clone()).unwrap_or_default();
+        let effective = next.or(vt_title).unwrap_or_default();
+        if effective != prev_effective {
+            self.push_events([Event::TitleChanged(effective)]);
+        }
+        true
     }
 
     /// How strongly the visual bell still flashes: 1.0 when it rang, easing out to 0 over
@@ -655,10 +688,18 @@ impl Shared {
         }
         let mut out = Vec::new();
         let mut status_changed = false;
+        let mut clear_reported_title = false;
         let mut commands = self.commands.lock();
         for event in events {
             status_changed |= self.status.lock().apply(&event);
             match &event {
+                VtEvent::TitleChanged(_) => {
+                    *self.reported_title.lock() = None;
+                    clear_reported_title = false;
+                }
+                VtEvent::Semantic(SemanticMark::PromptStart { .. }) | VtEvent::FullReset => {
+                    clear_reported_title = true;
+                }
                 VtEvent::Semantic(SemanticMark::CommandExecuted) => {
                     commands.running = Some((Instant::now(), None));
                 }
@@ -736,6 +777,10 @@ impl Shared {
             out.extend(Event::from_vt(event));
         }
         drop(commands);
+        if clear_reported_title && self.reported_title.lock().take().is_some() {
+            let vt_title = self.vt.lock().title();
+            out.push(Event::TitleChanged(vt_title));
+        }
         self.push_events(out);
         if status_changed {
             self.update_status(|_| true);
@@ -1081,6 +1126,10 @@ impl Session {
                     // notifications and text arrive first.
                     shared.wait_reader_done(EXIT_DRAIN_TIMEOUT);
                     shared.update_status(StatusTracker::program_ended);
+                    if shared.reported_title.lock().take().is_some() {
+                        let vt_title = shared.vt.lock().title();
+                        shared.push_events([Event::TitleChanged(vt_title)]);
+                    }
                     shared.push_events([Event::ChildExited(status)]);
                 }
             }
@@ -2504,7 +2553,18 @@ impl Session {
     }
 
     pub fn title(&self) -> String {
-        self.shared.vt.lock().title()
+        self.shared.title()
+    }
+
+    pub fn reported_title(&self) -> Option<String> {
+        self.shared.reported_title()
+    }
+
+    /// Override the title returned by [`Session::title`] until cleared, superseded by an OSC
+    /// title, a prompt mark, a terminal reset, or program exit. Returns whether the stored
+    /// override changed.
+    pub fn set_reported_title(&self, title: Option<String>) -> bool {
+        self.shared.set_reported_title(title)
     }
 
     pub fn cwd(&self) -> Option<Cwd> {
@@ -3892,5 +3952,71 @@ mod tests {
         assert_eq!(cell_at(size, 0.0, 0.0), CellPoint { col: 0, row: 0 });
         assert_eq!(cell_at(size, 26.0, 46.0), CellPoint { col: 2, row: 2 });
         assert_eq!(cell_at(size, 1e6, 1e6), CellPoint { col: 79, row: 23 });
+    }
+
+    #[test]
+    fn reported_title_overrides_and_clears_on_vt_events() {
+        let shared = Shared::new(Vt::new(10, 2).unwrap(), None);
+        let take_events = || std::mem::take(&mut *shared.events.lock());
+        let set_and_events = |title: Option<&str>| {
+            let changed = shared.set_reported_title(title.map(str::to_owned));
+            let events = take_events();
+            (changed, events)
+        };
+
+        assert_eq!(shared.title(), "");
+        assert_eq!(shared.reported_title(), None);
+
+        let (changed, events) = set_and_events(Some("  Investigate tab sync  "));
+        assert!(changed);
+        assert_eq!(shared.title(), "Investigate tab sync");
+        assert_eq!(
+            shared.reported_title().as_deref(),
+            Some("Investigate tab sync")
+        );
+        assert_eq!(
+            events,
+            vec![Event::TitleChanged("Investigate tab sync".into())]
+        );
+
+        // Idempotent update returns false and emits no event.
+        assert_eq!(
+            set_and_events(Some("Investigate tab sync")),
+            (false, vec![])
+        );
+
+        // Clearing restores the underlying VT title and emits TitleChanged.
+        let (changed, events) = set_and_events(None);
+        assert!(changed);
+        assert_eq!(shared.title(), "");
+        assert_eq!(shared.reported_title(), None);
+        assert_eq!(events, vec![Event::TitleChanged(String::new())]);
+
+        // OSC title supersedes reported_title.
+        assert!(shared.set_reported_title(Some("Agent session".into())));
+        let _ = take_events();
+        process_output(&shared, b"\x1b]2;nvim\x07", None, None);
+        assert_eq!(shared.reported_title(), None);
+        assert_eq!(shared.title(), "nvim");
+        assert_eq!(take_events(), vec![Event::TitleChanged("nvim".into())]);
+
+        // PromptStart clears reported_title and restores VT title.
+        assert!(shared.set_reported_title(Some("Agent session".into())));
+        let _ = take_events();
+        shared.vt_events(vec![VtEvent::Semantic(SemanticMark::PromptStart {
+            aid: None,
+        })]);
+        assert_eq!(shared.reported_title(), None);
+        assert_eq!(shared.title(), "nvim");
+        let events = take_events();
+        assert!(events.contains(&Event::TitleChanged("nvim".into())));
+
+        // FullReset clears reported_title and restores VT title.
+        assert!(shared.set_reported_title(Some("Agent session".into())));
+        let _ = take_events();
+        shared.vt_events(vec![VtEvent::FullReset]);
+        assert_eq!(shared.reported_title(), None);
+        let events = take_events();
+        assert!(events.contains(&Event::TitleChanged("nvim".into())));
     }
 }

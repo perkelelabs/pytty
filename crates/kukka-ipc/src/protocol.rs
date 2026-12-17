@@ -104,6 +104,13 @@ pub enum Command {
         pane: Option<u64>,
         title: Option<String>,
     },
+    /// Set a dynamic reported title on the pane itself (shown in pane title bars, automatic
+    /// tab titles, and the agents list); `null` clears it back to the terminal title.
+    SetPaneTitle {
+        #[serde(default)]
+        pane: Option<u64>,
+        title: Option<String>,
+    },
     /// Set the pane's badge; `null` removes it.
     SetBadge {
         #[serde(default)]
