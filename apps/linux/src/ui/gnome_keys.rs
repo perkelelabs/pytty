@@ -1,9 +1,9 @@
 //! GNOME's own keyboard shortcuts, read and changed with the host's `gsettings` (through
 //! `flatpak-spawn --host` inside Flatpak, see docs/linux.md#packaging-and-flatpak). The
-//! shortcut editor shows the GNOME shortcuts that take a kukka shortcut first, and can
+//! shortcut editor shows the GNOME shortcuts that take a pytty shortcut first, and can
 //! remove one accelerator from such a GNOME setting. The same schemas as the Rektangel
 //! extension. Where the desktop has no GlobalShortcuts portal, the hotkey window gets a
-//! custom shortcut of GNOME Settings that only kukka changes ([`set_hotkey`]). Every function
+//! custom shortcut of GNOME Settings that only pytty changes ([`set_hotkey`]). Every function
 //! here that runs `gsettings` blocks: call it through `gio::spawn_blocking`.
 
 use std::process::Command;
@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use gtk::gdk;
 use gtk::glib::{self, prelude::ToVariant, translate::IntoGlib};
-use kukka_core::{KeyChord, Mods};
+use pytty_core::{KeyChord, Mods};
 
 use super::keys;
 
@@ -29,11 +29,11 @@ const MEDIA_KEYS: &str = "org.gnome.settings-daemon.plugins.media-keys";
 const CUSTOM: &str = "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding";
 /// The key of `MEDIA_KEYS` that lists the paths of the custom shortcuts.
 const CUSTOM_LIST: &str = "custom-keybindings";
-/// The custom shortcut of the hotkey window. kukka changes no other custom shortcut.
+/// The custom shortcut of the hotkey window. pytty changes no other custom shortcut.
 const HOTKEY_PATH: &str =
-    "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/kukka-hotkey-window/";
+    "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/pytty-hotkey-window/";
 /// Its name in Settings > Keyboard > Custom Shortcuts.
-const HOTKEY_NAME: &str = "kukka Hotkey Window";
+const HOTKEY_NAME: &str = "pytty Hotkey Window";
 /// One change of the hotkey shortcut at a time: each one reads and writes the list.
 static HOTKEY_LOCK: Mutex<()> = Mutex::new(());
 
@@ -55,8 +55,8 @@ impl GnomeBinding {
         self.schema.starts_with(CUSTOM)
     }
 
-    /// The custom shortcut that kukka keeps for the hotkey window ([`set_hotkey`]).
-    pub fn is_kukka_hotkey(&self) -> bool {
+    /// The custom shortcut that pytty keeps for the hotkey window ([`set_hotkey`]).
+    pub fn is_pytty_hotkey(&self) -> bool {
         self.schema == hotkey_schema()
     }
 }
@@ -94,7 +94,7 @@ fn chord_accel(chord: &KeyChord) -> Option<Accel> {
 }
 
 /// `<Super><Shift>d` or `<Primary>Page_Down` as compared. `None` when the accelerator has
-/// a modifier that kukka shortcuts never have (Hyper, Meta, Mod3...) or an unknown key.
+/// a modifier that pytty shortcuts never have (Hyper, Meta, Mod3...) or an unknown key.
 fn parse_accel(accel: &str, above_tab: Option<&str>) -> Option<Accel> {
     let mut mods = Mods::empty();
     let mut rest = accel.trim();
@@ -333,14 +333,14 @@ fn hotkey_schema() -> String {
     format!("{CUSTOM}:{HOTKEY_PATH}")
 }
 
-/// Gives kukka's custom shortcut of GNOME Settings the accelerator `accel` (`<Control>grave`)
+/// Gives pytty's custom shortcut of GNOME Settings the accelerator `accel` (`<Control>grave`)
 /// and `command`, and adds it to the list of custom shortcuts. Safe to repeat. Blocks.
 pub fn set_hotkey(accel: &str, command: &str) -> Result<(), String> {
     let _one_at_a_time = HOTKEY_LOCK.lock();
     run_all(set_hotkey_args(&custom_list()?, accel, command))
 }
 
-/// Removes kukka's custom shortcut of GNOME Settings, if there is one. Blocks.
+/// Removes pytty's custom shortcut of GNOME Settings, if there is one. Blocks.
 pub fn remove_hotkey() -> Result<(), String> {
     let _one_at_a_time = HOTKEY_LOCK.lock();
     run_all(remove_hotkey_args(&custom_list()?))
@@ -360,7 +360,7 @@ fn run_all(runs: Vec<Vec<String>>) -> Result<(), String> {
     Ok(())
 }
 
-/// The `gsettings` runs that make kukka's custom shortcut run `command` on `accel`, for the
+/// The `gsettings` runs that make pytty's custom shortcut run `command` on `accel`, for the
 /// list of custom shortcuts `list`. The keys come first, so GNOME never sees the shortcut
 /// without its binding. The list keeps every other entry, in its order.
 fn set_hotkey_args(list: &[String], accel: &str, command: &str) -> Vec<Vec<String>> {
@@ -388,7 +388,7 @@ fn set_hotkey_args(list: &[String], accel: &str, command: &str) -> Vec<Vec<Strin
     runs
 }
 
-/// The `gsettings` runs that remove kukka's custom shortcut from `list` and clear its keys;
+/// The `gsettings` runs that remove pytty's custom shortcut from `list` and clear its keys;
 /// none when the list does not have it.
 fn remove_hotkey_args(list: &[String]) -> Vec<Vec<String>> {
     if !list.iter().any(|path| path == HOTKEY_PATH) {
@@ -520,12 +520,12 @@ mod tests {
             lines(set_hotkey_args(
                 &list,
                 "<Control>grave",
-                "gapplication action dev.kukka.Kukka toggle-quick-terminal"
+                "gapplication action com.perkelelabs.PyTTY toggle-quick-terminal"
             )),
             [
-                format!("set {schema} name 'kukka Hotkey Window'"),
+                format!("set {schema} name 'pytty Hotkey Window'"),
                 format!(
-                    "set {schema} command 'gapplication action dev.kukka.Kukka toggle-quick-terminal'"
+                    "set {schema} command 'gapplication action com.perkelelabs.PyTTY toggle-quick-terminal'"
                 ),
                 format!("set {schema} binding '<Control>grave'"),
                 format!("set {MEDIA_KEYS} custom-keybindings ['{OTHER}', '{HOTKEY_PATH}']"),
@@ -537,11 +537,11 @@ mod tests {
     fn changes_the_hotkey_in_place() {
         let schema = format!("{CUSTOM}:{HOTKEY_PATH}");
         let list = vec![HOTKEY_PATH.to_owned(), OTHER.to_owned()];
-        let args = lines(set_hotkey_args(&list, "<Super>F12", "'/opt/my kukka' -q"));
+        let args = lines(set_hotkey_args(&list, "<Super>F12", "'/opt/my pytty' -q"));
         assert_eq!(args.len(), 3, "the list stays: {args:?}");
         assert_eq!(
             args[1],
-            format!(r#"set {schema} command "'/opt/my kukka' -q""#)
+            format!(r#"set {schema} command "'/opt/my pytty' -q""#)
         );
         assert_eq!(args[2], format!("set {schema} binding '<Super>F12'"));
     }
@@ -579,8 +579,8 @@ mod tests {
             schema: format!("{CUSTOM}:{OTHER}"),
             ..own.clone()
         };
-        assert!(own.is_kukka_hotkey() && own.is_custom());
-        assert!(!other.is_kukka_hotkey() && other.is_custom());
+        assert!(own.is_pytty_hotkey() && own.is_custom());
+        assert!(!other.is_pytty_hotkey() && other.is_custom());
     }
 
     #[test]

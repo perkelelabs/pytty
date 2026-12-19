@@ -2,7 +2,7 @@
 # checks of the places that the quit before saved, the change of the session file for the
 # next case, the pointer, and the place that the window must have.
 q=/src/docker/quick-frame.sh
-f=~/.local/state/kukka/session.toml
+f=~/.local/state/pytty/session.toml
 block() { sed -n "/^\[windows\.$1\]/,/^$/p" "$f" | tr '\n' ' '; }
 check() {
     if [[ "$(block "$2")" == $3 ]]; then
@@ -26,7 +26,7 @@ case $1 in
         away+='product = "MetaVirtualMonitor"\nserial = "0x01"\nx = 0.0\ny = 0.0\n'
         away+='width = 1000.0\nheight = 600.0\nscale = 1.5\n\n'
         sed -i "0,/^\[\[windows\.tabs\]\]$/s//${away}[[windows.tabs]]/" "$f"
-        $q --main 'kukkaPointerOn("Meta-2"); kukkaWatchFrames()'
+        $q --main 'pyttyPointerOn("Meta-2"); pyttyWatchFrames()'
         echo 'Meta-1 40,30 700x450 normal' > /tmp/window-place-away.want
         echo 'Meta-1 *' > /tmp/window-place-away.centred ;;
     2)
@@ -34,16 +34,16 @@ case $1 in
         check away-1 away.screen '*connector = "Meta-1"*'
         # No temporary place.
         sed -i '/^\[windows\.away/,/^\[\[windows\.tabs\]\]$/{/^\[\[windows\.tabs\]\]$/!d}' "$f"
-        $q --main 'kukkaPointerOn("Meta-0")'
+        $q --main 'pyttyPointerOn("Meta-0")'
         echo 'Meta-0 * normal' > /tmp/window-place-away.want
         echo 'Meta-0 0,0' > /tmp/window-place-away.centred ;;
     *)
         home 2
         check away-2 away.screen '*connector = "Meta-0"*'
-        # No screen: the file of an older kukka.
+        # No screen: the file of an older pytty.
         sed -i '/^\[windows\.screen\]/,/^$/d' "$f"
         sed -i '/^\[windows\.away/,/^\[\[windows\.tabs\]\]$/{/^\[\[windows\.tabs\]\]$/!d}' "$f"
-        $q --main 'kukkaPointerOn("Meta-2")'
+        $q --main 'pyttyPointerOn("Meta-2")'
         echo 'Meta-2 * 800x500 normal' > /tmp/window-place-away.want
         echo 'Meta-2 0,0' > /tmp/window-place-away.centred ;;
 esac

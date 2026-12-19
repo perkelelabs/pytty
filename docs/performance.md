@@ -2,7 +2,7 @@
 
 Speed is the main reason people leave iTerm2, so it is measured, not assumed. Run
 `apps/macos/scripts/bench.sh` (macOS; `--no-build` reuses the last bench build). It drives
-the release-optimized `bench` build of Kukka.app through `DebugAutomation` in no-focus smoke
+the release-optimized `bench` build of PyTTY.app through `DebugAutomation` in no-focus smoke
 mode (it never takes the keyboard) and writes everything to `target/macos/bench/<time>/`.
 GUI runs happen in the Tart VM: `just macos bench` or `apps/macos/scripts/vm.sh bench`
 (results in `target/macos/vm/<time>-bench/`). VM numbers are relative only
@@ -17,14 +17,14 @@ On Linux, `just linux bench` (`scripts/linux.sh bench`) runs the same phases in 
 |---|---|
 | Throughput | `/usr/bin/time -p cat` of a 100 MB file of shell-like lines with 256-colour and truecolour SGR (generated once, deterministic), then `seq 1 5000000`, typed into the shell. `cat` returns when the PTY has taken all output, i.e. the terminal has parsed all but the last PTY buffer. |
 | PTY floor | The same two commands under `script -q /dev/null ... > /dev/null`: a PTY with no terminal emulator. It is the reference for the times of the terminal, not a strict lower bound (see [vtebench](#vtebench)). |
-| Render cost | `RenderStats` (automation builds only) times every display-link tick on the render thread: thread CPU time and wall time of `kukka_surface_draw` (fill frame + render + present). |
+| Render cost | `RenderStats` (automation builds only) times every display-link tick on the render thread: thread CPU time and wall time of `pytty_surface_draw` (fill frame + render + present). |
 | Thread load | `sample` of the whole process for 3 s during `seq`: share of main-thread and PTY-reader samples not waiting, and samples the render thread spent blocked in `-[CAMetalLayer nextDrawable]`. |
 | Memory | Physical footprint (Activity Monitor's "Memory") and resident size after `seq 1 1000000` in 1 pane, then in each of 4 panes; right after the output and 6 s later. |
 | Idle CPU | 4 idle panes with `cursor_blink = true` and core focus on (blinking), CPU time over 10 s from `ps`. |
 | 4 busy panes | `seq 1 3000000` in 4 panes at once: per-pane tick counts and **frame interval** (time between a pane's consecutive presents while it keeps rendering: its frame rate as the user sees it). |
 | vtebench | Phase V: the 12 default workloads of [vtebench](#vtebench) in one pane of 100 by 37 cells, and on the PTY floor. `just macos bench-vtebench` runs only this phase. |
 
-`BENCH_PHASES=AD` runs a subset. `KUKKA_SHARED_RENDER_THREAD=1` (automation builds) puts all
+`BENCH_PHASES=AD` runs a subset. `PYTTY_SHARED_RENDER_THREAD=1` (automation builds) puts all
 panes on one render thread instead of one each, for A/B runs.
 
 ## Results
@@ -33,7 +33,7 @@ panes on one render thread instead of one each, for A/B runs.
 per pane), bench build at the end of macOS phase 2. Three runs on a machine that was also
 running other builds, so throughput varies; ranges are shown.
 
-| | Kukka | PTY floor |
+| | PyTTY | PTY floor |
 |---|---|---|
 | `cat` 100 MB ANSI | 1.35 to 2.9 s | 1.0 to 1.1 s |
 | `seq 1 5000000` | 4.2 to 6.2 s | 4.6 to 4.8 s |
@@ -62,10 +62,10 @@ numbers can be added by hand with the same commands and the same data file.
 
 ## Triggers do not slow output
 
-iTerm2 turns off its fast output path when triggers are configured. kukka's reader only
+iTerm2 turns off its fast output path when triggers are configured. pytty's reader only
 copies output into a buffer for the trigger worker, which strips escape sequences and
 matches every line on its own thread, without the terminal lock; highlights are placed in
-batches (core-api.md, Triggers). `cargo run --release -p kukka-core --example
+batches (core-api.md, Triggers). `cargo run --release -p pytty-core --example
 trigger_throughput -- 100 11` times `cat` of the 100 MB benchmark file (734,046 lines, one in
 500 matching a trigger) in a headless session with no triggers and with 20 typical ones,
 interleaved, and checks the worker matched every line:
@@ -83,7 +83,7 @@ only 1 % of the lines of a flood.
 
 The times behind Show Timestamps are recorded for every read of output, shown or not. Rows
 written in the same second share one tracked position, so the work per read is a clock read
-and a few engine lookups near the cursor: `cargo run --release -p kukka-vt --example
+and a few engine lookups near the cursor: `cargo run --release -p pytty-vt --example
 feed_throughput` feeds 100 MB of coloured lines through `Vt::feed` in 64 KiB chunks (239 MB/s
 on an Apple M5 Pro, 2026-10-20) and times that bookkeeping alone: 30 ns per chunk, 0.01 % of
 its parse time. Positions are counted from the active area: counting from the top of the
@@ -92,9 +92,9 @@ history made it 140 ns.
 ## One render thread per pane
 
 All panes used to share one render thread, so panes with heavy output could wait for each
-other's drawables. Each pane now has its own render thread (kukka-render serializes the
+other's drawables. Each pane now has its own render thread (pytty-render serializes the
 shared device internally). Interleaved A/B runs of the 4-busy-panes phase
-(`KUKKA_SHARED_RENDER_THREAD=1` vs default) on 2026-10-19 18:10:
+(`PYTTY_SHARED_RENDER_THREAD=1` vs default) on 2026-10-19 18:10:
 
 | | shared thread | one per pane |
 |---|---|---|
@@ -301,14 +301,14 @@ samples are in `vtebench.dat` and `vtebench-floor.dat` of the same directory.
   table that Tecolot publishes. `results.txt` shows the size that the shell got
   (`stty size`). The workloads read the size with `tput ... < $tty`, but
   `scrolling_top_region` sets its scroll region with a plain `tput lines`. vtebench runs it
-  with no terminal, so `tput` gives 24, and the region is rows 2 to 24 of the 37, in kukka
+  with no terminal, so `tput` gives 24, and the region is rows 2 to 24 of the 37, in pytty
   and on the floor alike.
 - For each workload the table gives the mean time to write one sample in ms (lower is
   better), the 90th percentile, the standard deviation and the number of samples, then the
   sum of the means. vtebench records whole milliseconds.
 - The PTY floor is the same run under `script(1)`: a PTY with no terminal emulator, with the
-  `TERM` of a kukka pane (the workloads ask `tput` for the size of the terminal). It is not
-  a lower bound: `script(1)` reads the PTY and copies the output itself, and kukka was
+  `TERM` of a pytty pane (the workloads ask `tput` for the size of the terminal). It is not
+  a lower bound: `script(1)` reads the PTY and copies the output itself, and pytty was
   faster than it in one run (run 1 on the AMD Ryzen machine below, in the five `y\n`
   workloads).
 
@@ -344,8 +344,8 @@ and PTY. Compare terminals on the same machine at the same time.
 Linux 6.17.0-1033-oem, rootless podman 4.9.3, Fedora 44 container, headless weston,
 release build of `203a1aa`. Five runs of `just linux bench-vtebench`: runs 1 and 2 one
 directly after the other, runs 3 to 5 each after a pause of 3 minutes. Each run measured
-kukka first and then the floor. AC power and the ACPI platform profile `performance` are
-recorded for runs 3 to 5 only. Runs 1 and 2 have no such record, and in the kukka part of
+pytty first and then the floor. AC power and the ACPI platform profile `performance` are
+recorded for runs 3 to 5 only. Runs 1 and 2 have no such record, and in the pytty part of
 run 1 the battery supplied the power for 44 s (20:12:41 to 20:13:25, 57.7 W, in the
 battery history of upower). No other container ran: `docker ps` showed none before and
 after each run, and in runs 3 to 5 a sample each 5 s found no other container cgroup. The
@@ -357,7 +357,7 @@ the kernel threads, also the kernel work for the PTY of the bench.
 
 Sum of the means, in ms:
 
-| Run | Start | kukka | PTY floor |
+| Run | Start | pytty | PTY floor |
 |---|---|---|---|
 | 1 | 20:11 | 868.96 | 905.82 |
 | 2 | 20:16 | 1292.65 | 904.50 |
@@ -368,7 +368,7 @@ Sum of the means, in ms:
 Mean time to write one sample, in ms: the median of the five runs, and the range from the
 lowest to the highest run:
 
-| Workload | kukka, median | kukka, range | PTY floor, median | PTY floor, range |
+| Workload | pytty, median | pytty, range | PTY floor, median | PTY floor, range |
 |---|---|---|---|---|
 | `cursor_motion` | 9.93 | 5.78 to 10.88 | 1.17 | 1.14 to 1.29 |
 | `dense_cells` | 18.83 | 11.47 to 22.40 | 3.02 | 2.95 to 3.05 |
@@ -383,31 +383,31 @@ lowest to the highest run:
 | `sync_medium_cells` | 4.77 | 4.65 to 4.96 | 2.01 | 2.00 to 2.01 |
 | `unicode` | 1.16 | 1.10 to 1.27 | 1.00 | 1.00 to 1.01 |
 
-- **The floor repeats, kukka does not.** The five floor sums are 892.24 to 905.82 ms.
-  The kukka sum is 868.96 ms in run 1 and 1166.95 to 1292.65 ms in runs 2 to 5. In runs 2
+- **The floor repeats, pytty does not.** The five floor sums are 892.24 to 905.82 ms.
+  The pytty sum is 868.96 ms in run 1 and 1166.95 to 1292.65 ms in runs 2 to 5. In runs 2
   to 5 the workloads took 1.2 to 2.0 times as long as in run 1, but not
   `sync_medium_cells` and `unicode` (1.0 to 1.15 times) and not `scrolling_fullscreen` in
   run 4 (0.8 times). The cause is not known. One difference of run 1 is in the records:
-  for 44 s of its kukka part the battery supplied the power. This is a record, not a
+  for 44 s of its pytty part the battery supplied the power. This is a record, not a
   cause: the workloads of run 1 before and after these 44 s were also fast (from the
   time of each workload, an estimate).
 - **Clock and temperature (runs 3 to 5).** These runs also recorded the CPU clock, the
   temperature and the power each 5 s. The sampler did not record which workload ran: the
   samples were put to the workloads by time (about two samples of 5 s for each workload,
   an estimate). The clock is the highest `scaling_cur_freq` of the 32 CPUs, not the
-  clock of the CPU that ran kukka. The slow workloads did not come with a lower clock or
+  clock of the CPU that ran pytty. The slow workloads did not come with a lower clock or
   a higher temperature: in them the highest clock was 4.6 to 5.0 GHz and Tctl 63 to
   76 °C, in `sync_medium_cells` and `unicode` 4.5 to 4.8 GHz and 81 to 99 °C. These two
-  are the last workloads of the kukka part, so their higher temperature can be the heat
+  are the last workloads of the pytty part, so their higher temperature can be the heat
   of the workloads before them. This compares records only and does not show a cause,
-  and run 1 has no such record. Compare kukka numbers over several runs, not from one
+  and run 1 has no such record. Compare pytty numbers over several runs, not from one
   run.
 - **The five workloads that write only `y\n`** (`scrolling` and the four `*_region` ones:
   524,288 line feeds in each sample) take 171 to 181 ms on the floor in all five runs.
-  kukka took 162 to 169 ms in run 1, less than the floor, and 201 to 281 ms in runs 2 to
+  pytty took 162 to 169 ms in run 1, less than the floor, and 201 to 281 ms in runs 2 to
   5. So the floor is not a lower bound for these workloads. They are most of the sum, so
   compare the other workloads one by one, not the sum.
-- **On the other seven workloads kukka takes more time than the floor in all five runs.**
+- **On the other seven workloads pytty takes more time than the floor in all five runs.**
   `cursor_motion` has the highest ratio in each run (4.5 to 8.8 times: a cursor move
   before each character), and `dense_cells` the second highest (3.9 to 7.3 times: two
   colours, bold, italic and underline in each cell). `unicode` is the nearest to the
@@ -425,7 +425,7 @@ from 20:19 to 20:23 EET. No other build, test, VM run or bench ran on the Mac (a
 load average of the Mac was 4.2 to 7.7 on its 18 cores while phase V ran. Mean time to
 write one sample, in ms:
 
-| Workload | kukka | PTY floor |
+| Workload | pytty | PTY floor |
 |---|---|---|
 | `cursor_motion` | 7.55 | 5.90 |
 | `dense_cells` | 12.56 | 9.12 |
@@ -442,13 +442,13 @@ write one sample, in ms:
 | Sum | 503.42 | 425.30 |
 
 - It is one run, so it does not show how much the numbers change from run to run. On the
-  machine above, the kukka numbers changed much between runs.
-- **kukka takes more time than the floor in 11 of the 12 workloads.** `unicode` is the
+  machine above, the pytty numbers changed much between runs.
+- **pytty takes more time than the floor in 11 of the 12 workloads.** `unicode` is the
   same as the floor (3.88 against 3.92 ms).
 - **The five workloads that write only `y\n`** take 77.5 to 77.9 ms on the floor and 87.1
-  to 92.6 ms in kukka (1.12 to 1.19 times the floor). So in this run kukka is slower than
-  the floor on them. In run 1 on the machine above, kukka was faster than the floor.
-- **On the other seven workloads kukka takes 0.99 to 1.51 times the floor**: the most on
+  to 92.6 ms in pytty (1.12 to 1.19 times the floor). So in this run pytty is slower than
+  the floor on them. In run 1 on the machine above, pytty was faster than the floor.
+- **On the other seven workloads pytty takes 0.99 to 1.51 times the floor**: the most on
   `scrolling_fullscreen` (1.51 times) and `dense_cells` (1.38 times). `sync_medium_cells`
   (1.04 times) and `unicode` (0.99 times) are near the floor.
 - The VM, the CPU architecture (aarch64) and the kernel are not the same as on the
@@ -459,12 +459,12 @@ write one sample, in ms:
 2026-12-04, MacBook Pro (Mac17,8), Apple M5 Pro (18 cores: 6 Super, 12 Performance), 48 GB
 memory, macOS 27.2.1, the bench build of the app code `203a1aa`. One run of phase V on the
 host, from 22:24 to 22:28 EET:
-`KUKKA_ALLOW_HOST_GUI=1 BENCH_PHASES=V apps/macos/scripts/bench.sh --no-build`. No other
+`PYTTY_ALLOW_HOST_GUI=1 BENCH_PHASES=V apps/macos/scripts/bench.sh --no-build`. No other
 build, test, VM run or bench ran on the Mac (a check each 30 s): Docker Desktop was shut
 down, and colima and the Tart VM were stopped. The load average of the Mac was 1.8 to 3.8
 on its 18 cores. Mean time to write one sample, in ms:
 
-| Workload | kukka | PTY floor |
+| Workload | pytty | PTY floor |
 |---|---|---|
 | `cursor_motion` | 10.38 | 7.06 |
 | `dense_cells` | 16.11 | 12.74 |
@@ -481,26 +481,26 @@ on its 18 cores. Mean time to write one sample, in ms:
 | Sum | 123.06 | 95.19 |
 
 - It is one run, so it does not show how much the numbers change from run to run.
-- **kukka takes 1.29 times the floor in the sum**, and more time than the floor in 9 of
+- **pytty takes 1.29 times the floor in the sum**, and more time than the floor in 9 of
   the 12 workloads.
 - **Most of the difference is in the five workloads that write only `y\n`**: 20.0 of the
-  27.9 ms. They take 9.0 ms on the floor. kukka takes 11.4 to 12.1 ms on the four
+  27.9 ms. They take 9.0 ms on the floor. pytty takes 11.4 to 12.1 ms on the four
   `*_region` ones (1.26 to 1.34 times the floor) and 18.29 ms on `scrolling` (2.03 times,
   with the highest standard deviation of the run, 3.65 ms).
-- **On the other seven workloads kukka takes 0.85 to 1.47 times the floor**: the most on
+- **On the other seven workloads pytty takes 0.85 to 1.47 times the floor**: the most on
   `cursor_motion` (1.47 times), and 1.26 to 1.28 times on `dense_cells`, `medium_cells` and
-  `sync_medium_cells`. kukka is faster than the floor on `unicode` (0.85 times),
+  `sync_medium_cells`. pytty is faster than the floor on `unicode` (0.85 times),
   `light_cells` and `scrolling_fullscreen` (0.96 times).
 
 #### macOS in a Tart VM on Apple M5 Pro
 
-2026-12-04, the Tart VM `kukka-vm` (6 CPUs, 12 GiB, [macOS](macos.md#gui-runs-in-the-vm)) on
+2026-12-04, the Tart VM `pytty-vm` (6 CPUs, 12 GiB, [macOS](macos.md#gui-runs-in-the-vm)) on
 the Mac above, with the same bench build. One run of
 `just macos bench-vtebench --no-build` at 22:19 EET, just before the host run. As in that
 run, no other job ran, and Docker Desktop and colima were off. VM numbers are relative
 only: compare builds in the VM. Mean time to write one sample, in ms:
 
-| Workload | kukka | PTY floor |
+| Workload | pytty | PTY floor |
 |---|---|---|
 | `cursor_motion` | 23.90 | 22.76 |
 | `dense_cells` | 38.33 | 36.59 |
@@ -518,13 +518,13 @@ only: compare builds in the VM. Mean time to write one sample, in ms:
 
 - It is one run. Two earlier runs of the branch, while Docker Desktop ran on the Mac, gave
   1.03 and 1.12 times the floor in the sum.
-- **kukka takes 1.01 to 1.07 times the floor in all 12 workloads**, and 1.05 times in the
+- **pytty takes 1.01 to 1.07 times the floor in all 12 workloads**, and 1.05 times in the
   sum.
 - In the VM the floor itself is slow: 241.01 ms, against 95.19 ms on the host of the same
-  Mac. And kukka takes 11.2 ms more than the floor in the sum, against 27.9 ms on the
+  Mac. And pytty takes 11.2 ms more than the floor in the sum, against 27.9 ms on the
   host. Probably the time to make the bytes decides the result in the VM more than the
-  terminal does, so the VM shows little of the difference between kukka and the floor.
-  Compare kukka with the floor on the host.
+  terminal does, so the VM shows little of the difference between pytty and the floor.
+  Compare pytty with the floor on the host.
 
 ### Ghostty in the Docker image
 

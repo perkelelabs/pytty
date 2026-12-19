@@ -1,7 +1,7 @@
 # Core API
 
-How a frontend drives the shared core. Rust frontends (Windows, Linux) use `kukka-core`
-directly; the Swift frontend goes through `kukka-ffi`, which wraps the same calls. Every
+How a frontend drives the shared core. Rust frontends (Windows, Linux) use `pytty-core`
+directly; the Swift frontend goes through `pytty-ffi`, which wraps the same calls. Every
 id is a plain `u64` (`id.get()`, `Id::from_raw`), every action has a stable string id,
 and every snapshot is flat plain data, so the C ABI stays thin.
 
@@ -9,16 +9,16 @@ Crates, bottom up:
 
 | Crate | Role |
 |---|---|
-| `kukka-pty` | PTY per platform: Unix (`posix_openpt` + `posix_spawn`, login shell, `TIOCSWINSZ`) and Windows ConPTY (sideloaded `conpty.dll`, kernel32 fallback) |
-| `kukka-vt` | The terminal engine (libghostty-vt) behind kukka's own API: parsing, render state, input encoding, selection, search, OSC events |
-| `kukka-core` | `Workspace` (windows, tabs, splits, actions, config), `Session` (one terminal), frame building, themes, shortcuts |
-| `kukka-frame` | The plain-data `Frame` the core fills and the renderer draws |
+| `pytty-pty` | PTY per platform: Unix (`posix_openpt` + `posix_spawn`, login shell, `TIOCSWINSZ`) and Windows ConPTY (sideloaded `conpty.dll`, kernel32 fallback) |
+| `pytty-vt` | The terminal engine (libghostty-vt) behind pytty's own API: parsing, render state, input encoding, selection, search, OSC events |
+| `pytty-core` | `Workspace` (windows, tabs, splits, actions, config), `Session` (one terminal), frame building, themes, shortcuts |
+| `pytty-frame` | The plain-data `Frame` the core fills and the renderer draws |
 
 ## The frontend loop
 
 ```rust
 use std::sync::Arc;
-use kukka_core::{Notify, Workspace, WorkspaceEvent};
+use pytty_core::{Notify, Workspace, WorkspaceEvent};
 
 // 1. The notifier: called from any thread; only schedule work on the UI thread.
 let notifier = Arc::new(move |what: Notify| ui_queue.post(what));
@@ -59,9 +59,9 @@ Rules:
 | `windows()` | Open window ids. |
 | `snapshot(window) -> WindowSnapshot` | The window as plain data (below): the tabs that it shows, which are the tabs of its active space. |
 | `spaces(window) -> WindowSpaces` | All spaces of the window with their tabs as plain data (below), also the tabs that the window does not show. The palette, the activity list and scripting read it. Each window has one space until `new_space` makes a second one (ADR 0030). |
-| `set_shows_spaces(shows)`, `shows_spaces() -> bool` | The frontend shows the spaces of a window: it has a control that selects a space. Call it one time at start, before a restore. Without it, each window has one space, because the tabs of a space that is not on screen would have no tab button: the space actions are not available (`Unavailable::NoSpaces`), `lookup_key` finds no shortcut of a space action (the key goes to the program), `palette_items`, `shortcuts` and `search_shortcuts` do not list the space actions, and a restore puts all tabs of a window into one space. The C ABI has `kukka_app_set_shows_spaces`. The Linux and macOS frontends call it; Windows does not yet. |
-| `new_space(pane, &SpawnOptions, name) -> Result<Option<OpenedTab { space, tab, pane }>>` | The `new_space` action with a result: a new space after the other spaces of the window of `pane`, on screen. Its one tab is the tab that `new_tab` makes (profile, `window.new_tab_split`), in the directory of `pane` when the options have none. From a pane of tmux it is a tab of kukka. `name` is the name of the user; `None` or an empty name follows the directory. `None` when the frontend does not show spaces, in the hotkey window, and when `pane` is gone. |
-| `new_tab(pane, space: Option<SpaceId>, &SpawnOptions) -> Result<Option<OpenedTab>>` | A new tab at the end of `space` (default: the space of `pane`), in the directory of `pane` when the options have none. The tab becomes the active tab of its space, and the window shows the same space as before. `None` when `pane` or `space` is gone, and when `pane` shows tmux and no `space` is given (tmux makes the tab later). With a `space`, the tab is always a tab of kukka. |
+| `set_shows_spaces(shows)`, `shows_spaces() -> bool` | The frontend shows the spaces of a window: it has a control that selects a space. Call it one time at start, before a restore. Without it, each window has one space, because the tabs of a space that is not on screen would have no tab button: the space actions are not available (`Unavailable::NoSpaces`), `lookup_key` finds no shortcut of a space action (the key goes to the program), `palette_items`, `shortcuts` and `search_shortcuts` do not list the space actions, and a restore puts all tabs of a window into one space. The C ABI has `pytty_app_set_shows_spaces`. The Linux and macOS frontends call it; Windows does not yet. |
+| `new_space(pane, &SpawnOptions, name) -> Result<Option<OpenedTab { space, tab, pane }>>` | The `new_space` action with a result: a new space after the other spaces of the window of `pane`, on screen. Its one tab is the tab that `new_tab` makes (profile, `window.new_tab_split`), in the directory of `pane` when the options have none. From a pane of tmux it is a tab of pytty. `name` is the name of the user; `None` or an empty name follows the directory. `None` when the frontend does not show spaces, in the hotkey window, and when `pane` is gone. |
+| `new_tab(pane, space: Option<SpaceId>, &SpawnOptions) -> Result<Option<OpenedTab>>` | A new tab at the end of `space` (default: the space of `pane`), in the directory of `pane` when the options have none. The tab becomes the active tab of its space, and the window shows the same space as before. `None` when `pane` or `space` is gone, and when `pane` shows tmux and no `space` is given (tmux makes the tab later). With a `space`, the tab is always a tab of pytty. |
 | `rename_space(space, name: Option<String>) -> bool` | Set the name of a space. `None` or an empty name follows the directory again. The answer to `AppUi::RenameSpace`. |
 | `select_space(space) -> bool`, `move_space_to(space, index) -> bool` | A row of a list of spaces: a click shows the space in its window, and a drag moves it among the spaces of its window (the window shows the same space as before). `false` when nothing changed. |
 | `move_space_by(space, delta) -> bool`, `move_space_unavailable(space, delta) -> Option<Unavailable>` | Move Up and Move Down of a row: move the space by `delta` places among the spaces of its window (the window shows the same space as before). The reason: `OneSpace`, `FirstSpace` (`delta` below 0), `LastSpace` (above 0), `NoSpaces` or `HotkeyWindow` for the window, `NotNow` when the space is gone. `move_space:-1` and `move_space:1` give the same reason for the space on screen. |
@@ -69,11 +69,11 @@ Rules:
 | `move_tab_to_space_unavailable(tab, space) -> Option<Unavailable>` | Why `move_tab_to_space` cannot move the tab: `SameSpace`, `TmuxTab`, `HotkeyWindow` or `NoSpaces` for the window of the space, `NotNow` when the tab or the space is gone. A drop target reads it before it accepts a tab, and a menu gives the reason. `move_tab_to_space:N` gives the same reason for the tab of the pane. |
 | `space_showing(pane) -> Option<SpaceId>`, `tab_showing(pane) -> Option<TabId>`, `space_pane(space) -> Option<PaneId>`, `window_of_space(space) -> Option<WindowId>` | Lookups in all spaces: the space and the tab that show a pane (for a pinned pane: the ones on screen), the pane that gets the focus when a space shows (`activate_pane` with it shows the space and raises the window), and the window of a space. |
 | `panes_of_space(space) -> Vec<PaneId>` | The panes of all tabs of a space, tab by tab, without the pinned panes: they show in each tab, but they are in no tab. The status of a space in a sidebar uses these panes, as the indicator of a tab uses the panes of the tab. Empty when the space is gone. |
-| `space_name(window, space) -> Option<String>` | The name of a space for people (`SpaceSnapshot::name` has the same text): the name that the user gave (`custom_name`); else the name of the git repository of the directory of the space; else the name of that directory (`~` for the home folder); else `Space N`. The directory of a space is that of the focused pane of its first tab in the order of the user (not the attention order): the directory that the shell reported (OSC 7), else the one that the pane started in. The repository is the nearest directory, of that directory and its 9 parents, that has `.git`; a git worktree (`.git` is a file) gives the name of its own directory. The search ends before the home folder: a home folder that is a repository (dotfiles) does not give its name to the directories in it. The search runs on a thread through `kukka_pty::path_kind` (ADR 0021), the core keeps each answer and asks again when a read finds it older than 30 seconds. Until the first answer the name is the answer of the nearest parent directory that has one (so a `cd` in a repository keeps the name), else that of the directory. An answer that changes a name of a window with two or more spaces changes `spaces_revision()`; nothing shows the name of the one space of a window. A directory on another machine gives its last path component, with no search. |
+| `space_name(window, space) -> Option<String>` | The name of a space for people (`SpaceSnapshot::name` has the same text): the name that the user gave (`custom_name`); else the name of the git repository of the directory of the space; else the name of that directory (`~` for the home folder); else `Space N`. The directory of a space is that of the focused pane of its first tab in the order of the user (not the attention order): the directory that the shell reported (OSC 7), else the one that the pane started in. The repository is the nearest directory, of that directory and its 9 parents, that has `.git`; a git worktree (`.git` is a file) gives the name of its own directory. The search ends before the home folder: a home folder that is a repository (dotfiles) does not give its name to the directories in it. The search runs on a thread through `pytty_pty::path_kind` (ADR 0021), the core keeps each answer and asks again when a read finds it older than 30 seconds. Until the first answer the name is the answer of the nearest parent directory that has one (so a `cd` in a repository keeps the name), else that of the directory. An answer that changes a name of a window with two or more spaces changes `spaces_revision()`; nothing shows the name of the one space of a window. A directory on another machine gives its last path component, with no search. |
 | `sidebar_shown(window) -> bool` | Whether the window shows its sidebar (the list of its spaces): while [navigation mode](#navigation-mode) is on in the window, else the override of the `toggle_sidebar` action when the user set one, else when the window has two or more spaces. Always `false` in the hotkey window and while the frontend does not show spaces. The session file keeps the override (`sidebar` of a window). `new_space` clears an override that hides the sidebar, so the new space shows in the sidebar; an override that shows it stays. The `toggle_sidebar` action sends `LayoutChanged`, and its `ActionInfo::checked` is this value without navigation mode. |
-| `sidebar_width(window) -> u32`, `set_sidebar_width(window, width) -> bool` | The width of the sidebar of a window in logical pixels (macOS: points). A new window has `SIDEBAR_WIDTH` (200). The frontend calls `set_sidebar_width` when the user drags the edge of the sidebar; the core puts the width in the limits `SIDEBAR_WIDTH_MIN` (140: a row still shows its icon, its number and some letters of its name) and `SIDEBAR_WIDTH_MAX` (480: a window of normal size keeps room for its panes), so read `sidebar_width` for the width to show. A frontend can show a narrower sidebar in a narrow window and keep the width of the core (Linux leaves the panes 240 px). `false` when the width did not change. The width is state of the window, not a setting: it has no config key, and the session file keeps it (`sidebar_width` of a window). It sends no event. The C ABI has `kukka_app_sidebar_width` and `kukka_app_set_sidebar_width`. The Linux and macOS frontends use them (macOS also leaves the panes 240 pt); Windows does not yet. |
-| `sidebar_look() -> SidebarLook` | The colours and the font of the sidebar, so that it looks like a part of the terminal. The sidebar looks like a new pane with no profile of its own: the colours come from `Config::theme(appearance, None)`, so they follow the colour scheme of the appearance and the colours of `default_profile`. The font is `[font]`, not the font of `default_profile`, and the zoom of a window does not change it. The colours: `background`, `foreground`, `dim` (text of less importance: the colour of faint text in the terminal, the foreground mixed half into the background), `selected` (the background of a selected row: the selection colour of the scheme, else the foreground mixed 20 % into the background), `selected_foreground` (the text of a selected row: the selection text colour of the scheme, else the foreground), and one colour for each `AgentPaneState` (`state_color(state)`): `blocked` and `error` are palette colour 1 (red), `done` is palette colour 3 (yellow), `working` is the foreground, `idle` is palette colour 12 (bright blue) mixed half with the foreground (a blue-grey) and `unknown` is `dim`. Each state colour and `dim` have a contrast ratio of at least `STATE_CONTRAST` (3:1) with `background`: a colour with less moves toward the foreground until it has 3:1 (`Rgb::ensure_contrast_toward`). When the foreground itself has less than 3:1, the colour moves toward black or white (`Rgb::ensure_contrast`). A light scheme thus gives a dark `working` colour. `font_family` is `[font] family` (`None`: the monospace font of the platform) and `font_size` is `[font] size`. It sends no event: read it again at `ConfigReloaded` and after `set_appearance`. The C ABI has `kukka_app_sidebar_look(app)`, which returns a `KukkaSidebarLook` with the colours as 0xRRGGBB and the font size, `kukka_app_sidebar_font_family(app)`, which returns the family as an owned string (NULL: the monospace font of the platform; free it with `kukka_string_free`), and `kukka_app_sidebar_font_files(app, callback, userdata)`, which yields resolved `[font] files` paths. The Linux and macOS frontends use it; Windows does not yet. |
-| `sidebar_split(window) -> Option<u32>`, `set_sidebar_split(window, share) -> bool` | The place of the divider between the spaces list and the agents list of the sidebar of a window: the share of the spaces list in the height of the sidebar, in parts of 1000. `None` until the user drags the divider: then the frontend puts the divider below the last row of the spaces list, with some empty room between them, so that a short list does not look cramped (Linux: five rows of the spaces list, less when the agents list needs the room for its heading and two rows). The frontend calls `set_sidebar_split` when the user drags the divider; the core puts the share in the limits `SIDEBAR_SPLIT_MIN` (100) and `SIDEBAR_SPLIT_MAX` (900), so read `sidebar_split` for the place to show. `None` puts the divider back to its place with no drag. `false` when the share did not change. Each window has its own divider; a new window has none. It is state of the window, not a setting: the session file keeps it (`sidebar_split` of a window, only when it is set). It sends no event. The C ABI has `kukka_app_sidebar_split` and `kukka_app_set_sidebar_split`, with 0 for none. The Linux and macOS frontends use them; Windows does not yet. |
+| `sidebar_width(window) -> u32`, `set_sidebar_width(window, width) -> bool` | The width of the sidebar of a window in logical pixels (macOS: points). A new window has `SIDEBAR_WIDTH` (200). The frontend calls `set_sidebar_width` when the user drags the edge of the sidebar; the core puts the width in the limits `SIDEBAR_WIDTH_MIN` (140: a row still shows its icon, its number and some letters of its name) and `SIDEBAR_WIDTH_MAX` (480: a window of normal size keeps room for its panes), so read `sidebar_width` for the width to show. A frontend can show a narrower sidebar in a narrow window and keep the width of the core (Linux leaves the panes 240 px). `false` when the width did not change. The width is state of the window, not a setting: it has no config key, and the session file keeps it (`sidebar_width` of a window). It sends no event. The C ABI has `pytty_app_sidebar_width` and `pytty_app_set_sidebar_width`. The Linux and macOS frontends use them (macOS also leaves the panes 240 pt); Windows does not yet. |
+| `sidebar_look() -> SidebarLook` | The colours and the font of the sidebar, so that it looks like a part of the terminal. The sidebar looks like a new pane with no profile of its own: the colours come from `Config::theme(appearance, None)`, so they follow the colour scheme of the appearance and the colours of `default_profile`. The font is `[font]`, not the font of `default_profile`, and the zoom of a window does not change it. The colours: `background`, `foreground`, `dim` (text of less importance: the colour of faint text in the terminal, the foreground mixed half into the background), `selected` (the background of a selected row: the selection colour of the scheme, else the foreground mixed 20 % into the background), `selected_foreground` (the text of a selected row: the selection text colour of the scheme, else the foreground), and one colour for each `AgentPaneState` (`state_color(state)`): `blocked` and `error` are palette colour 1 (red), `done` is palette colour 3 (yellow), `working` is the foreground, `idle` is palette colour 12 (bright blue) mixed half with the foreground (a blue-grey) and `unknown` is `dim`. Each state colour and `dim` have a contrast ratio of at least `STATE_CONTRAST` (3:1) with `background`: a colour with less moves toward the foreground until it has 3:1 (`Rgb::ensure_contrast_toward`). When the foreground itself has less than 3:1, the colour moves toward black or white (`Rgb::ensure_contrast`). A light scheme thus gives a dark `working` colour. `font_family` is `[font] family` (`None`: the monospace font of the platform) and `font_size` is `[font] size`. It sends no event: read it again at `ConfigReloaded` and after `set_appearance`. The C ABI has `pytty_app_sidebar_look(app)`, which returns a `PyTTYSidebarLook` with the colours as 0xRRGGBB and the font size, `pytty_app_sidebar_font_family(app)`, which returns the family as an owned string (NULL: the monospace font of the platform; free it with `pytty_string_free`), and `pytty_app_sidebar_font_files(app, callback, userdata)`, which yields resolved `[font] files` paths. The Linux and macOS frontends use it; Windows does not yet. |
+| `sidebar_split(window) -> Option<u32>`, `set_sidebar_split(window, share) -> bool` | The place of the divider between the spaces list and the agents list of the sidebar of a window: the share of the spaces list in the height of the sidebar, in parts of 1000. `None` until the user drags the divider: then the frontend puts the divider below the last row of the spaces list, with some empty room between them, so that a short list does not look cramped (Linux: five rows of the spaces list, less when the agents list needs the room for its heading and two rows). The frontend calls `set_sidebar_split` when the user drags the divider; the core puts the share in the limits `SIDEBAR_SPLIT_MIN` (100) and `SIDEBAR_SPLIT_MAX` (900), so read `sidebar_split` for the place to show. `None` puts the divider back to its place with no drag. `false` when the share did not change. Each window has its own divider; a new window has none. It is state of the window, not a setting: the session file keeps it (`sidebar_split` of a window, only when it is set). It sends no event. The C ABI has `pytty_app_sidebar_split` and `pytty_app_set_sidebar_split`, with 0 for none. The Linux and macOS frontends use them; Windows does not yet. |
 | `spaces_revision() -> u64` | A number that changes each time the list of the spaces of a window can change: a layout change (a space opens, closes, moves, shows or gets a name, and each change of its tabs and panes), a new directory of a pane (the name of a space follows it, and a `cd` sends no layout event), and the answer of a repository search. While a list of spaces shows, read `spaces(window)` again when the number is different after `poll_events` and the handling of its events, as for `activity_revision()`. The read does not wait for the PTY. |
 | `layout_rects(tab, area, gap, strip) -> LayoutRects` | Pane and divider rectangles for a tab inside `area` (any unit), `gap` between panes and `strip` units for sibling panes collapsed by zoom. Zoomed tabs keep the panes outside the zoom root as thin strips (`PaneRect::collapsed = Some(axis)`) with non-draggable dividers (`DividerRect::draggable = false`); a split zoom root keeps its own layout and draggable dividers. The window's pinned subtree and all its dividers are part of every tab, zoomed or not. |
 | `pinned_panes(window)`, `set_pane_pinned(pane, Some(true/false) or None)` | Members of the pinned group in visual order, and pinning, unpinning or toggling a pane (the `pin_pane` action). See [Pinned pane](#pinned-pane). |
@@ -83,7 +83,7 @@ Rules:
 | `select_tab(window, tab)` | Select a tab (e.g. its tab button was clicked). A tab of another space shows with its space. |
 | `set_tab_dragging(window, dragging)` | Hold automatic ordering during a native tab drag. Report the drop before clearing the hold, including when the tab crosses windows. Clear it on cancellation too. |
 | `move_tab_to(tab, Some(window) or None, index) -> Option<WindowId>` | Tab drag-reorder (same window), drag between windows, drag-out / "Move Tab to New Window" (`None` creates a window), "Merge All Windows" (move each tab). `index` is clamped; the moved tab keeps its panes, splits and title. It becomes active except for moves within an attention-ordered window, which preserve selection. Emits `LayoutChanged` for both windows, `WindowOpened` for a new window and `WindowClosed` when the source lost its last tab. Returns the destination, `None` for an unknown tab or window. |
-| `set_tab_title(tab, Some(title))` | User-set tab title; `None` follows the focused pane again (its directory basename first, then its terminal title, e.g. `kukka: agy`). `tab_custom_title(tab)` reads the user-set title (`None` when automatic). |
+| `set_tab_title(tab, Some(title))` | User-set tab title; `None` follows the focused pane again (its directory basename first, then its terminal title, e.g. `pytty: agy`). `tab_custom_title(tab)` reads the user-set title (`None` when automatic). |
 | `set_pane_reported_title(pane, Some(title))` | Per-pane dynamic title reported via IPC (`set-pane-title`), delegating to `Session::set_reported_title`; overrides the VT OSC title in `pane_title`, automatic tab titles, and the agents list until cleared (`None`), superseded by an OSC title, prompt mark, reset, or program exit. |
 | `move_pane(pane, target, dir) -> bool` | A pane dragged by its title bar and dropped on `target`: it moves to the `dir` side of `target`, sharing its space. `PaneRect::drop_side(x, y)` turns the pointer position into `dir` (the nearest side). Works across tabs and windows (`LayoutChanged` for both, `WindowClosed` for a window left empty); a tab left empty closes. A pinned pane moved this way is unpinned; `false` for the same pane, a pinned target and panes of a tmux client. |
 | `set_split_ratio(split, ratio)` | Divider drag. `DividerRect::ratio_at(x, y)` converts a pointer position. Clamped to 0.05..0.95. |
@@ -95,7 +95,7 @@ Rules:
 | `set_appearance(Appearance::Light/Dark)` | Report the system appearance (at start and on change); panes switch between `theme.dark` and `theme.light` live. |
 | `set_config(key, value)`, `font_config(window)` | Edit one option in the file and apply it; the renderer font for a window. See [Config](#config). |
 | `reload_config() -> bool` | Load the config file and the schemes it names again and apply them (`ConfigReloaded` or `ConfigFailed`). Call it after a change to a scheme file in use: the watcher sees only the config file. `false` without a file. |
-| `open_window_with(size, &SpawnOptions)`, `perform_with(action, pane, &SpawnOptions)` | Like `open_window` / `perform`, but `new_window`, `new_tab` and `split:*` start their session with `SpawnOptions { cwd, command, profile }` (scripting). Sessions get `KUKKA_PANE` (their pane id) and whatever `set_session_env` added (`KUKKA_SOCKET`). |
+| `open_window_with(size, &SpawnOptions)`, `perform_with(action, pane, &SpawnOptions)` | Like `open_window` / `perform`, but `new_window`, `new_tab` and `split:*` start their session with `SpawnOptions { cwd, command, profile }` (scripting). Sessions get `PYTTY_PANE` (their pane id) and whatever `set_session_env` added (`PYTTY_SOCKET`). |
 | `activate_pane(pane)`, `focused_window()` | Focus a pane and emit `ActivateWindow`; the window with keyboard focus. |
 | `last_pane(current) -> Option<PaneId>`, `set_focus_history_paused(paused)` | The focus history of the app: each pane that gets the keyboard focus by any path (key, click, `focus_pane`, `activate_pane`, window activation) goes in, in all windows and the hotkey window. The pane that a window activation (`set_window_focused`) records is provisional: the next focus change in that window replaces it, unless a key press (`key`) or a click (`mouse`) went to it first. So a click that activates a window records only the clicked pane. It keeps 16 panes, each once, and drops a pane that closes or waits for Undo Close. `last_pane` is the most recent other pane, where `focus_last_pane` goes. While paused, focus changes do not go in; the end of the pause records the pane with the keyboard focus then. A mode that moves the focus through panes the user only passes ([navigation mode](#navigation-mode) with `navigation_follows`) pauses it. When such a mode ends in another window, it gives the focus back to its first pane in the old window before the end of the pause: the old window keeps the keyboard focus until the other window comes to the front. |
 | `sidebar_navigation(window) -> Option<SidebarNavigation>`, `end_sidebar_navigation()` | [Navigation mode](#navigation-mode): the selection while the mode is on in the window; end the mode where the window is now (a click on a row of the sidebar). |
@@ -131,22 +131,22 @@ focused pane of the tab: a pane, or a split (Zoom Pane Group, `zoom_pane_group`)
 root keeps its own layout, and every subtree outside it collapses to thin strips.
 `zoomed_pane` is the focused pane of the tab while zoomed (not always `focused`, which can
 be a pinned pane); it is the zoom root when `zoomed_split` is `None`. `zoomed_split` is the
-split that is the zoom root. The C form (`KukkaTabSnapshot`) has the same fields, with 0
+split that is the zoom root. The C form (`PyTTYTabSnapshot`) has the same fields, with 0
 for none.
 
-The C ABI (`crates/kukka-ffi/src/spaces.rs`) gives the spaces as `kukka_app_spaces(app,
-window)` (a `KukkaWindowSpaces`, free with `kukka_spaces_free`; each `KukkaSpaceSnapshot`
-has its tabs as `KukkaTabSnapshot`s, `custom_name` is NULL for a name that follows the
-directory), `kukka_app_spaces_revision`, `kukka_app_sidebar_shown`,
-`kukka_app_space_state` (a `KukkaProgramState`, `NONE` for no state),
-`kukka_app_panes_of_space`, `kukka_app_pane_place` (owned), `kukka_app_space_pane` and
-`kukka_app_activate_pane`. The calls of a row: `kukka_app_select_space`,
-`kukka_app_rename_space` (NULL or empty: the directory again), `kukka_app_move_space_by`,
-`kukka_app_move_space_to` and `kukka_app_move_tab_to_space`; `kukka_app_move_space_unavailable`
-and `kukka_app_move_tab_to_space_unavailable` give the reason as owned text, NULL when the
-call can run. `KUKKA_UI_RENAME_SPACE` (the space in `count`) asks for the rename field,
-`KUKKA_CLOSE_ACTION_SPACE` is the close question of a space, and
-`kukka_program_state_title` gives a state in words ("Needs you").
+The C ABI (`crates/pytty-ffi/src/spaces.rs`) gives the spaces as `pytty_app_spaces(app,
+window)` (a `PyTTYWindowSpaces`, free with `pytty_spaces_free`; each `PyTTYSpaceSnapshot`
+has its tabs as `PyTTYTabSnapshot`s, `custom_name` is NULL for a name that follows the
+directory), `pytty_app_spaces_revision`, `pytty_app_sidebar_shown`,
+`pytty_app_space_state` (a `PyTTYProgramState`, `NONE` for no state),
+`pytty_app_panes_of_space`, `pytty_app_pane_place` (owned), `pytty_app_space_pane` and
+`pytty_app_activate_pane`. The calls of a row: `pytty_app_select_space`,
+`pytty_app_rename_space` (NULL or empty: the directory again), `pytty_app_move_space_by`,
+`pytty_app_move_space_to` and `pytty_app_move_tab_to_space`; `pytty_app_move_space_unavailable`
+and `pytty_app_move_tab_to_space_unavailable` give the reason as owned text, NULL when the
+call can run. `PYTTY_UI_RENAME_SPACE` (the space in `count`) asks for the rename field,
+`PYTTY_CLOSE_ACTION_SPACE` is the close question of a space, and
+`pytty_program_state_title` gives a state in words ("Needs you").
 
 `LayoutRects { panes: Vec<PaneRect { pane, rect, collapsed }>, dividers: Vec<DividerRect {
 split, axis, rect, split_rect, draggable }> }`: `rect` of a divider is the gap (hit
@@ -377,11 +377,11 @@ value is the action and the entries of its default chords, so all defaults come 
 `ctrl+t`). Both write like `set_config` (comments kept, applied at once,
 `ConfigReloaded`); `ConfigFile::set_keybindings(&[KeybindingEdit])` does the same without
 a workspace, and `shortcuts::set_shortcut_edits` / `add_shortcut_edits` / `remove_shortcut_edits` /
-`revert_shortcut_edits` compute the edits. The C ABI (`crates/kukka-ffi/src/shortcuts.rs`):
-`kukka_app_shortcuts` (a `KukkaShortcutInfo` for each action: id, title, the chords in effect
-and the defaults as text such as `ctrl+shift+t`, `overridden`), `kukka_app_search_shortcuts`
-(the same for the results of `search_shortcuts`), `kukka_app_shortcut_owner`,
-`kukka_app_add_shortcut`, `kukka_app_remove_shortcut` and `kukka_app_revert_shortcut`.
+`revert_shortcut_edits` compute the edits. The C ABI (`crates/pytty-ffi/src/shortcuts.rs`):
+`pytty_app_shortcuts` (a `PyTTYShortcutInfo` for each action: id, title, the chords in effect
+and the defaults as text such as `ctrl+shift+t`, `overridden`), `pytty_app_search_shortcuts`
+(the same for the results of `search_shortcuts`), `pytty_app_shortcut_owner`,
+`pytty_app_add_shortcut`, `pytty_app_remove_shortcut` and `pytty_app_revert_shortcut`.
 `ShortcutInfo::sequences` lists the key sequences in config spelling (`prefix+t`), a
 sequence of the prefix also while the prefix is off; `ActionInfo::sequences` lists only the
 sequences that work now. `add_sequence` writes `"<sequence>" = "<action>"` at the end of the
@@ -389,13 +389,13 @@ table (another action loses the sequence); `remove_sequence` removes its entries
 `"unbind"` for a default sequence; `revert_shortcut` also brings the default sequences back.
 A shortcut editor checks a new chord with `chord_use`: a shortcut on the prefix turns the
 prefix off, and a shortcut on the first key of a sequence turns the sequence off (the config
-problem names it). The C ABI has `KukkaShortcutInfo::sequences` and `default_sequences`,
-`kukka_app_chord_use`, `kukka_app_sequence_owner`, `kukka_app_sequence_label`,
-`kukka_app_add_sequence`, `kukka_app_remove_sequence` and `kukka_shortcut_blocks_typing`
-(`KeyChord::blocks_typing`: a first key of a sequence that the terminal needs); for input `kukka_app_key_is_bound`
-(now `key_is_bound`), `kukka_app_prefix_pending`, `kukka_app_pending_sequence_label`,
-`kukka_app_end_key_sequence`, `kukka_app_held_key` and `kukka_app_held_key_released` (with
-the key code of the platform) and the event `KUKKA_EVENT_KIND_PREFIX_PENDING`. `from_key_event` gives `None` for a modifier key alone, a release, a composing key
+problem names it). The C ABI has `PyTTYShortcutInfo::sequences` and `default_sequences`,
+`pytty_app_chord_use`, `pytty_app_sequence_owner`, `pytty_app_sequence_label`,
+`pytty_app_add_sequence`, `pytty_app_remove_sequence` and `pytty_shortcut_blocks_typing`
+(`KeyChord::blocks_typing`: a first key of a sequence that the terminal needs); for input `pytty_app_key_is_bound`
+(now `key_is_bound`), `pytty_app_prefix_pending`, `pytty_app_pending_sequence_label`,
+`pytty_app_end_key_sequence`, `pytty_app_held_key` and `pytty_app_held_key_released` (with
+the key code of the platform) and the event `PYTTY_EVENT_KIND_PREFIX_PENDING`. `from_key_event` gives `None` for a modifier key alone, a release, a composing key
 and keys the syntax cannot write (keypad); a letter of a non-Latin layout gives the US
 letter of its key.
 `KeyChord::label(platform)` renders a shortcut (`⇧⌘T` on macOS, `Ctrl+Shift+T` elsewhere);
@@ -424,7 +424,7 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `undo_close` | Undo Close | Reopen the last closed pane, tab or window within `window.undo_close_seconds` (`LayoutChanged` / `WindowOpened` + `ActivateWindow`); works even with no open pane (`PaneId(0)`). `cmd+z` on macOS, `ctrl+shift+alt+z` elsewhere |
 | `next_tab` `previous_tab` `move_tab:-1` `move_tab:1` `move_tab_to_first` `move_tab_to_last` | Next Tab... | `LayoutChanged` |
 | `select_tab:1`...`select_tab:9`, `select_tab:0` (last) | Select Tab N | `LayoutChanged` |
-| `new_space` | New Space | `LayoutChanged`: a new space after the other spaces of the window, on screen, with the tab that `new_tab` makes. A sidebar that the user hid with `toggle_sidebar` shows again. It starts in the directory of the source pane. From a pane of tmux it is a tab of kukka |
+| `new_space` | New Space | `LayoutChanged`: a new space after the other spaces of the window, on screen, with the tab that `new_tab` makes. A sidebar that the user hid with `toggle_sidebar` shows again. It starts in the directory of the source pane. From a pane of tmux it is a tab of pytty |
 | `close_space` | Close Space | Closes all tabs of the space of the pane (`LayoutChanged`), and the window shows the next space. It asks first (`AppUi::ConfirmClose`, "Close Space?") when programs would end, and `undo_close` brings the space back with its name, its position and its tabs. The last space closes its window, as `close_window` does. tmux closes its own tabs, and their space stays until tmux did: a tmux client that has all its tabs in the space detaches (`detach-client`, as for `close_window`, and tmux keeps running), and a client that also has tabs in another space gets `kill-window` for each tab of the space, as for `close_tab` |
 | `next_space` `previous_space` `select_space:1`...`select_space:9` | Next Space... | `LayoutChanged`: the window shows another space, with the focus in its active tab. Next and previous wrap around |
 | `move_space:-1` `move_space:1` | Move Space Up / Down | `LayoutChanged`: the space on screen moves in the order of the spaces. Not past an end of the list (`FirstSpace`, `LastSpace`) |
@@ -493,7 +493,7 @@ not in the hotkey window (`key`). `increase_font_size` has `cmd+plus` / `ctrl+pl
 US layouts. The full tables are `MAC_DEFAULTS`, `PC_DEFAULTS`, `LINUX_DEFAULTS`,
 `WINDOWS_DEFAULTS` and `SPACE_DEFAULTS` (macOS uses `MAC_DEFAULTS`, then `SPACE_DEFAULTS`;
 Windows uses `WINDOWS_DEFAULTS`, then `PC_DEFAULTS`; Linux uses `LINUX_DEFAULTS`,
-`SPACE_DEFAULTS`, then `PC_DEFAULTS`) in `crates/kukka-core/src/action.rs`, and
+`SPACE_DEFAULTS`, then `PC_DEFAULTS`) in `crates/pytty-core/src/action.rs`, and
 `PREFIX_DEFAULTS` for the key sequences of the prefix (the same on each platform);
 `[keybindings]` in the config overrides them.
 
@@ -517,7 +517,7 @@ Windows uses `WINDOWS_DEFAULTS`, then `PC_DEFAULTS`; Linux uses `LINUX_DEFAULTS`
 | `ConfigReloaded { warnings }`, `ConfigFailed(diagnostic)` | Re-read `ws.config()` (font, padding, window options); show problems in a non-modal banner (`ConfigDiagnostic` has line and column); the old config stays on failure. `ConfigReloaded` also comes without a reload when the warnings change (a command that cannot start, see [Problems](#problems)). |
 | `PaneAppearanceChanged { pane }` | A pane's font zoom, profile or badge changed: re-read `pane_font_config(pane)` (re-rasterize if it differs) and `pane_badge(pane)`. Colours update by themselves. |
 | `InsertPathReady { pane }` | The folder that the Insert Path list of the pane asked for is read: call `insert_path_items` again (see [Insert Path](#insert-path)). |
-| `UpdateInstalled` | A newer build of kukka is installed, or the notice changed: show or hide the row of `update_notice()` in each terminal window, the hotkey window too, and update the menu item of `update_waits()` (see [Relaunch to Update](#relaunch-to-update)). |
+| `UpdateInstalled` | A newer build of pytty is installed, or the notice changed: show or hide the row of `update_notice()` in each terminal window, the hotkey window too, and update the menu item of `update_waits()` (see [Relaunch to Update](#relaunch-to-update)). |
 | `PrefixPending { window, pane, pending }` | Show (`pending`) or hide the indicator of a waiting [key sequence](#key-sequences) in `window`, with `pending_sequence_label()`. |
 | `SidebarNavigation(window)` | [Navigation mode](#navigation-mode) of the window started, ended or moved its selection: draw the selection of `sidebar_navigation(window)` again, and show or hide the sidebar as `sidebar_shown(window)` says. |
 | `WithdrawNotifications(ids)` | Remove these desktop notifications (`register_notification`) from the desktop: their pane came into view or closed. An id that the user cleared already must be harmless. |
@@ -545,16 +545,16 @@ is not its tab's focused pane, a veil of the pane's background colour at opacity
 ## Shell integration
 
 Prompt marks, jump to prompt, select output, command notifications, `CommandFinished` and
-profile rules need the shell to report its prompts, commands and directory. kukka makes
+profile rules need the shell to report its prompts, commands and directory. pytty makes
 zsh, bash 4.4+, fish, nushell and PowerShell do that by themselves: nothing to install, the
-user's dotfiles untouched (`crates/kukka-core/src/shell_integration.rs`, scripts under
+user's dotfiles untouched (`crates/pytty-core/src/shell_integration.rs`, scripts under
 `shell_integration/`). The workspace calls `config.prepare_shell_integration(&mut
 session_config)` right before each session starts; with `[shell_integration] enabled`
 (default) it rewrites the command and environment of interactive shells only:
 
 | Shell | How it is loaded |
 |---|---|
-| zsh | `ZDOTDIR` points at kukka's `.zshenv`, which restores `ZDOTDIR`, sources the user's `.zshenv` and loads the hooks; zsh then reads the user's `.zprofile`, `.zshrc`, `.zlogin` |
+| zsh | `ZDOTDIR` points at pytty's `.zshenv`, which restores `ZDOTDIR`, sources the user's `.zshenv` and loads the hooks; zsh then reads the user's `.zprofile`, `.zshrc`, `.zlogin` |
 | bash 4.4+ | `bash --posix` with `ENV` set: the script leaves POSIX mode and runs the startup files bash would have (`/etc/profile` and `~/.bash_profile`/`~/.bash_login`/`~/.profile` for login shells, else `~/.bashrc`). macOS's `/bin/bash` 3.2 is left alone |
 | fish | `vendor_conf.d` script through `XDG_DATA_DIRS` (restored at once); fish 4 emits OSC 133 itself, so only the directory and host are added |
 | nushell | `nu --execute 'source ...'` after the user's config; turns on nushell's own OSC 133/7/2 and adds the host |
@@ -576,7 +576,7 @@ user). Programs and shells given a script or `-c` (and so `tmux -CC`) are never 
 ## Importing from iTerm2
 
 ```rust
-use kukka_core::import::iterm2;
+use pytty_core::import::iterm2;
 let sources = iterm2::Sources::detect();          // iTerm2's plist and dynamic profiles, if present
 if !sources.is_empty() { /* offer "Import from iTerm2" (e.g. on first launch) */ }
 let plan = iterm2::plan(&sources, ws.config_path().unwrap())?;   // reads only; writes nothing
@@ -589,14 +589,14 @@ plan.apply()?;          // writes themes/*.toml and config.toml; the watcher rel
 `plan` maps every iTerm2 profile to `[profiles.<name>]` (font, colours as scheme files,
 command, directory, badge, switching rules), global settings from the default profile and
 iTerm2's preferences, triggers, the default profile's smart selection rules and the hotkey
-window; see config.md "Importing from iTerm2". Existing kukka profiles with the same name
+window; see config.md "Importing from iTerm2". Existing pytty profiles with the same name
 are left alone, and the result is validated before anything is written. The CLI is
-`kukka import iterm2 [--dry-run]`.
+`pytty import iterm2 [--dry-run]`.
 
 Windows Terminal has the same shape, for the Windows frontend's first-launch offer:
 
 ```rust
-use kukka_core::import::windows_terminal;
+use pytty_core::import::windows_terminal;
 let sources = windows_terminal::Sources::detect(); // settings.json of the install used last
 if !sources.is_empty() { /* offer "Import from Windows Terminal" */ }
 let plan = windows_terminal::plan(&sources, ws.config_path().unwrap())?;
@@ -606,7 +606,7 @@ plan.keybindings;       // also: profiles, diff(), skipped_table(), skipped, app
 It maps `profiles.defaults` to the top level, each visible profile to `[profiles.<name>]`,
 the default profile's window settings, key bindings to `[keybindings]` and the quake window
 to `[hotkey]`; see config.md "Importing from Windows Terminal". `ImportPlan`, `Skipped` and
-`ImportError` are shared (`kukka_core::import`). The CLI is `kukka import windows-terminal
+`ImportError` are shared (`pytty_core::import`). The CLI is `pytty import windows-terminal
 [--settings FILE] [--dry-run]`.
 
 ## Triggers
@@ -631,7 +631,7 @@ trigger.
 - `session.trigger_stats()` has `lines`, `fired`, `lost_bytes` (output the worker fell more
   than the buffer behind on) and `unplaced` (highlights and marks not found on the screen).
   `cat` of 100 MB with 20 triggers matches all 734,046 lines, places all 4,404 highlights
-  and takes 1-2 % longer than without (`cargo run --release -p kukka-core --example
+  and takes 1-2 % longer than without (`cargo run --release -p pytty-core --example
   trigger_throughput`; performance.md).
 - Instant triggers also match the unfinished line once output pauses for 30 ms, and fire
   once per line.
@@ -657,7 +657,7 @@ background), so frontends only draw a native list. `subtitle` is a human categor
 actions; `Profile`; `Colour scheme, dark/light (current)`; the tab's position and directory.
 The tab rows are the tabs of all spaces of all windows, also the tabs that a window does not
 show; `run_palette_item` shows the space of the tab. The position is `Tab 3`, then the name
-of the space when the window has two or more spaces (`Tab 3 of kukka`, with the number of
+of the space when the window has two or more spaces (`Tab 3 of pytty`, with the number of
 the tab in its space), then ` in window 2` when two or more windows are open.
 The palette leaves out the space actions while the frontend does not show spaces
 (`set_shows_spaces`). It also lists the actions that cannot run now, so that users see
@@ -689,13 +689,13 @@ after the pane `target`, `Action::NewWindow` a window, both with
 `SpawnOptions { profile: Some(name), .. }`; without `target` a window. It gives `Ok(false)`
 and opens nothing for a profile that the config does not have (a menu from before a
 rename or a delete) and for other actions. A menu lists `ws.config().profiles` again on
-each `ConfigReloaded`. The C ABI call is `kukka_app_open_with_profile(app, "new_tab" |
+each `ConfigReloaded`. The C ABI call is `pytty_app_open_with_profile(app, "new_tab" |
 "new_window", pane, name)` (pane 0: a window).
 
 ## Menu bar layout
 
 ```rust
-kukka_core::menu_bar::MENU_BAR: &[Menu { title, sections: &[&[Item]] }]
+pytty_core::menu_bar::MENU_BAR: &[Menu { title, sections: &[&[Item]] }]
 Item::Action { id, title: Option<&str> } | Item::Submenu(Menu) | Item::Slot(Slot)
 ```
 
@@ -743,7 +743,7 @@ ws.activity_revision() -> u64                  // changes when the list can chan
   title of the pane. `place` is `Tab 3`, `Tab 3 in window 2` (with two or more windows) or
   `Pinned`, the same text as the tab rows of the palette. In a window with two or more
   spaces it names the space, and the number is the number of the tab in its space:
-  `Tab 3 of kukka`, `Tab 3 of kukka in window 2`. `tab` and `space` (a `SpaceId`) are `None`
+  `Tab 3 of pytty`, `Tab 3 of pytty in window 2`. `tab` and `space` (a `SpaceId`) are `None`
   for a pinned pane.
   `ActivityEntry::subtitle()` gives the group, the place and the directory that the shell
   reports (OSC 7), with `~` for the home folder: `Needs you · Tab 3 · ~/src`. `cwd` is the
@@ -764,18 +764,18 @@ ws.activity_revision() -> u64                  // changes when the list can chan
   `register_notification` adds a notification. A frontend that registers notifications
   while it handles the events sees that change in the same comparison.
 
-The C ABI (`crates/kukka-ffi/src/features.rs`) has the same contract: `SHOW_UI` with
-`KUKKA_UI_ACTIVITY` asks for the popup. `kukka_app_activity_items(app, query, callback,
-userdata)` gives the rows as `KukkaPaletteItem`s (kind `KUKKA_PALETTE_KIND_PANE`), and
-`kukka_app_run_palette_item` goes to the pane. While the popup shows, compare
-`kukka_app_activity_revision(app)` after `kukka_app_poll_events` and the handling of its
+The C ABI (`crates/pytty-ffi/src/features.rs`) has the same contract: `SHOW_UI` with
+`PYTTY_UI_ACTIVITY` asks for the popup. `pytty_app_activity_items(app, query, callback,
+userdata)` gives the rows as `PyTTYPaletteItem`s (kind `PYTTY_PALETTE_KIND_PANE`), and
+`pytty_app_run_palette_item` goes to the pane. While the popup shows, compare
+`pytty_app_activity_revision(app)` after `pytty_app_poll_events` and the handling of its
 events, and read the rows again when it is different.
 
 ## Agents list
 
 The agents list shows the agent panes of all windows, or of one window: the panes of agent
 programs and of the programs that report their state (ADR 0031). Next Agent and Previous
-Agent go through it, and `kukka list --json` gives the agent program of each agent pane.
+Agent go through it, and `pytty list --json` gives the agent program of each agent pane.
 
 ```rust
 ws.agents_list(window) -> Vec<AgentsListRow>  // Heading(AgentsHeading { window, space, title }) or Agent(row)
@@ -817,12 +817,12 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   the setting clears the choice of each window, so the last change wins. A choice that is
   the same as the setting is no choice: the action back to the order of the setting
   clears it, and a restore drops a saved choice that is the same as the setting (the
-  setting changed while kukka was closed). The session file keeps the choice
+  setting changed while pytty was closed). The session file keeps the choice
   (`agents_sort` of a window, only when it is set). The action changes
-  `agent_panes_revision`. The C ABI has `kukka_app_agents_sort(app, window)`.
+  `agent_panes_revision`. The C ABI has `pytty_app_agents_sort(app, window)`.
   `AgentsSort::label()` is the text of the sort label of the agents list: `grouped` or
   `priority`, the title of the value in the settings window in lower case. The C ABI
-  has `kukka_agents_sort_label(sort)` (a static string, never free it).
+  has `pytty_agents_sort_label(sort)` (a static string, never free it).
 - `agent_panes(window)` lists the agent panes of all windows, or of `window` only with
   `[sidebar] agents_scope = "window"`. With the order `spaces` (default) it is
   window by window, the spaces of a window in their order, the tabs of a space in the
@@ -840,7 +840,7 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   window prefix; rows in another normal window (when two or more normal windows are open
   with `agents_scope = "all"`) use `Win <number> - `, and rows in the hotkey window use
   `Hotkey Window - `. With two or more spaces or another window, `heading` uses a compact
-  location: `<space> <tab number>` (for example `Beacon 2`, `Win 1 - kukka 1`), `Tab <tab
+  location: `<space> <tab number>` (for example `Beacon 2`, `Win 1 - pytty 1`), `Tab <tab
   number>` when another window has one space (`Win 1 - Tab 1`, `Hotkey Window - Tab 1`), or
   `Pinned` (`Pinned`, `Win 1 - Pinned`, `Hotkey Window - Pinned`). In that mode, `title` is
   the non-redundant program title, or falls back to the tab name (or pinned pane title)
@@ -884,7 +884,7 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
 - `space_state(window, space)` is the status of a space: the most urgent `AgentPaneState`
   of the panes of `panes_of_space(space)`, also of the panes that are not agent panes, with
   no `Unknown`. A pinned pane is in no space, so it gives no state. `None` when no pane of
-  the space reports a state. `kukka list --json` gives it as `status` of a space.
+  the space reports a state. `pytty list --json` gives it as `status` of a space.
 - A read never asks the PTY. The core keeps the foreground program of each pane, and a
   worker thread reads it (ADR 0019): at once for a new pane and at an OSC 133 mark, a title
   or a status of the pane, and every 2 s for a pane with no shell integration or with a
@@ -902,22 +902,22 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   `spaces_revision()` changes (a row names its space).
 - The sidebars of Linux and macOS show the rows and read them again when this number
   changes. Their space rows take their status from `space_state`, so a space row, the
-  agents list and `kukka list --json` agree ([linux.md](linux.md#agents-list),
+  agents list and `pytty list --json` agree ([linux.md](linux.md#agents-list),
   [macos.md](macos.md)).
-- The C ABI: `kukka_app_agents_list(app, window, callback, userdata)` gives a
-  `KukkaAgentPaneRow` for each row of `agents_list` as the sidebar shows them, with the
+- The C ABI: `pytty_app_agents_list(app, window, callback, userdata)` gives a
+  `PyTTYAgentPaneRow` for each row of `agents_list` as the sidebar shows them, with the
   `heading` and the `title` of the order (`title` is NULL for none), and with `kind`
-  (`KUKKA_AGENT_ROW_KIND_AGENT` or `KUKKA_AGENT_ROW_KIND_HEADING`; a heading row has `pane`
-  0, its title in `heading` and `accessible_label`, and `KUKKA_PROGRAM_STATE_NONE`). A row
+  (`PYTTY_AGENT_ROW_KIND_AGENT` or `PYTTY_AGENT_ROW_KIND_HEADING`; a heading row has `pane`
+  0, its title in `heading` and `accessible_label`, and `PYTTY_PROGRAM_STATE_NONE`). A row
   has the fields of `AgentPaneRow`, the `name`, `state` and `label` of the agent, and the
   texts of a row from the core: `subtitle` (`AgentPane::subtitle`), `state_text`
   (`AgentPane::state_text`) and `accessible_label` (`AgentPaneRow::accessible_label`).
-  `kukka_app_agent_panes_revision` gives `agent_panes_revision()`. The field `attention` is
+  `pytty_app_agent_panes_revision` gives `agent_panes_revision()`. The field `attention` is
   `needs_attention()` of the state (`false` for a heading row): show the row in bold. The
-  state `Unknown` is `KUKKA_PROGRAM_STATE_UNKNOWN`. `kukka_program_state_symbol(state)`
+  state `Unknown` is `PYTTY_PROGRAM_STATE_UNKNOWN`. `pytty_program_state_symbol(state)`
   gives the symbol of a state (`symbol()`) as a static string: never free it. It is NULL for
-  `KUKKA_PROGRAM_STATE_NONE`, as `kukka_program_state_title` is. The worker can change the
-  number in `kukka_app_poll_events` with no event: compare it after each poll, also one with
+  `PYTTY_PROGRAM_STATE_NONE`, as `pytty_program_state_title` is. The worker can change the
+  number in `pytty_app_poll_events` with no event: compare it after each poll, also one with
   no events.
 
 ## Navigation mode
@@ -992,10 +992,10 @@ ws.end_sidebar_navigation()
   [linux.md](linux.md#navigation-mode). macOS draws the frame of the selection on the space
   and agent rows, scrolls it into view and tells each new row to VoiceOver with an
   announcement ([macos.md](macos.md)). Windows
-  shows no sidebar yet, so the mode cannot start there. The C ABI has the event `KUKKA_EVENT_KIND_SIDEBAR_NAVIGATION`,
-  `kukka_app_sidebar_navigation(app, window)` (a `KukkaSidebarNavigation`: `on`, the
+  shows no sidebar yet, so the mode cannot start there. The C ABI has the event `PYTTY_EVENT_KIND_SIDEBAR_NAVIGATION`,
+  `pytty_app_sidebar_navigation(app, window)` (a `PyTTYSidebarNavigation`: `on`, the
   `kind` of the row, the `id` of its space or pane, and `row`) and
-  `kukka_app_end_sidebar_navigation`.
+  `pytty_app_end_sidebar_navigation`.
 
 ## Quoting of dropped paths
 
@@ -1004,12 +1004,12 @@ ws.dropped_paths(pane, paths) -> DroppedPaths { text, confirm }
 ```
 
 What a frontend types for files dropped on a pane (all frontends call it; the C ABI is
-`kukka_app_dropped_paths(app, pane, paths, count, &confirm)`, free the text with
-`kukka_string_free`). A path that is not valid Unicode is skipped by the frontend: another
+`pytty_app_dropped_paths(app, pane, paths, count, &confirm)`, free the text with
+`pytty_string_free`). A path that is not valid Unicode is skipped by the frontend: another
 name would reach the shell. `text` has each path quoted for the shell that reads it, joined
 with spaces; a trailing space is the frontend's choice. When `confirm` is set, ask before
-typing: the dialog says `shell_quote::WARNING` (C ABI `kukka_dropped_paths_warning`) and
-shows `shell_quote::preview(text)` (`kukka_text_preview`: control characters as `^A`, `\r`,
+typing: the dialog says `shell_quote::WARNING` (C ABI `pytty_dropped_paths_warning`) and
+shows `shell_quote::preview(text)` (`pytty_text_preview`: control characters as `^A`, `\r`,
 `\n`, a long text cut in the middle); on yes call `paste_unchecked`, otherwise `paste`. The
 same `preview` belongs in the dialog of every other `NeedsConfirmation`. `confirm` is set
 when a path has a control character (in any mode: Ctrl-A, Ctrl-K and CR in a file name edit
@@ -1028,9 +1028,9 @@ Otherwise nothing is typed and `NeedsConfirmation` has the quoted text: show
 `shell_quote::WARNING` and `preview(quoted)`, and on yes call `paste_unchecked(pane, quoted)`.
 One line ending at the end of the text (`\n` or `\r\n`, which a copy often takes with the
 text) is dropped first; any other control character asks first. Empty text types nothing.
-The C ABI is `kukka_app_paste_escaped(app, pane, text, len)`:
-NULL when it pasted, else the quoted text to confirm (free with `kukka_string_free`); the
-event is `KUKKA_EVENT_KIND_PASTE_ESCAPED_REQUESTED`. Clipboard text can hold what a path
+The C ABI is `pytty_app_paste_escaped(app, pane, text, len)`:
+NULL when it pasted, else the quoted text to confirm (free with `pytty_string_free`); the
+event is `PYTTY_EVENT_KIND_PASTE_ESCAPED_REQUESTED`. Clipboard text can hold what a path
 cannot: a `"` ends the quotes of cmd, and cmd reads `<`, `>` and `|` (on Windows they ask
 first, see above; the cmd quoting puts them in double quotes).
 
@@ -1087,12 +1087,12 @@ ws.insert_path_end(pane)                                         // the list clo
   Names that start with a dot only when the query starts with a dot. `MAX_PATH_ITEMS` (500)
   at most; a name that is not valid Unicode is left out (another name would reach the shell).
   `matched` holds the character indices of `name` to embolden. The first call for a folder
-  gives `Loading` and starts to read it on a worker thread (`kukka_pty::list_dir`; in the
+  gives `Loading` and starts to read it on a worker thread (`pytty_pty::list_dir`; in the
   Flatpak the host agent reads the folder of the host, protocol 1.4 `ListDir`). When the read
   is done, `poll_events` gives `InsertPathReady { pane }`: call `insert_path_items` again.
   After that the call only filters, so call it on every keystroke. `Failed` has a text to
   show: "The list is not available: " and the system's error for a folder that cannot be
-  read, or "The list needs a newer host agent (kukka-host-agent)." from a host agent older
+  read, or "The list needs a newer host agent (pytty-host-agent)." from a host agent older
   than protocol 1.4. The core keeps one folder, the last one asked for: a late result of
   another folder is dropped.
 - `insert_path_end(pane)`: call it when the list of the pane closes. It forgets the folder,
@@ -1119,22 +1119,22 @@ ws.insert_path_end(pane)                                         // the list clo
   `preview(quoted)`, and on yes call `paste_unchecked(pane, quoted)`. A path that is not
   valid Unicode types nothing.
 - Threading: the UI thread never waits for a disk or the agent for the list. Each read of a
-  folder has a thread (`kukka-insert-path`). On a disk that hangs the thread stays until the
+  folder has a thread (`pytty-insert-path`). On a disk that hangs the thread stays until the
   disk answers, and the list stays `Loading`; Escape closes it (`insert_path_end`), and
   another folder starts another read.
 
-The C ABI: `KUKKA_UI_INSERT_PATH` (with `pane`) asks for the list, and
-`KUKKA_EVENT_KIND_INSERT_PATH_READY` says that a folder is read.
-`kukka_app_insert_path_start(app, pane, &reason)` gives the folder (owned), or NULL and the
-reason (owned; `reason` can be NULL). `kukka_app_insert_path_end(app, pane)` when the list
-closes. `kukka_app_insert_path_items(app, pane, directory, query, callback,
-userdata, &failure)` gives `KUKKA_PATH_LIST_LOADING`, `_READY` (each `KukkaPathItem { name,
+The C ABI: `PYTTY_UI_INSERT_PATH` (with `pane`) asks for the list, and
+`PYTTY_EVENT_KIND_INSERT_PATH_READY` says that a folder is read.
+`pytty_app_insert_path_start(app, pane, &reason)` gives the folder (owned), or NULL and the
+reason (owned; `reason` can be NULL). `pytty_app_insert_path_end(app, pane)` when the list
+closes. `pytty_app_insert_path_items(app, pane, directory, query, callback,
+userdata, &failure)` gives `PYTTY_PATH_LIST_LOADING`, `_READY` (each `PyTTYPathItem { name,
 folder, matched, matched_count }` went to the callback) or `_FAILED` (`failure`, owned; `failure` can be NULL).
-`kukka_app_insert_path_complete(app, directory, query, selected, &text)` gives
-`KUKKA_PATH_COMPLETION_NONE`, `_QUERY` (new filter text in `text`, owned) or `_FOLDER` (folder
+`pytty_app_insert_path_complete(app, directory, query, selected, &text)` gives
+`PYTTY_PATH_COMPLETION_NONE`, `_QUERY` (new filter text in `text`, owned) or `_FOLDER` (folder
 path in `text`, owned; `text` can be NULL).
-`kukka_app_insert_path_commit(app, pane, path)` gives NULL when it typed the path, else the
-quoted text to confirm (owned), as `kukka_app_paste_escaped` does.
+`pytty_app_insert_path_commit(app, pane, path)` gives NULL when it typed the path, else the
+quoted text to confirm (owned), as `pytty_app_paste_escaped` does.
 
 ## Search
 
@@ -1149,7 +1149,7 @@ let status = ws.search_query(pane, &query)?;   // ws.search(pane, "text"): liter
   and removes the highlights.
 - `regex: false` matches the text literally; `true` takes a Rust `regex` pattern (linear
   time, so no backreferences or lookaround). An invalid pattern returns
-  `Error::Vt(kukka_vt::Error::InvalidPattern(message))` for the bar to show; the previous
+  `Error::Vt(pytty_vt::Error::InvalidPattern(message))` for the bar to show; the previous
   search stays. `query.validate()` checks a pattern without searching.
 - `SearchCase::Smart` (default) ignores case unless the pattern has an uppercase letter;
   `Sensitive` and `Insensitive` force it. Case folding is Unicode-aware.
@@ -1239,7 +1239,7 @@ a file target when it names no host or a local one, its decoded path exists and 
 is not in a remote directory; a `:line` or `:line:column` at its end counts. Any other
 `file://` address is a URL.
 
-`kukka_pty::path_kind` tells if a path exists: the host agent in the Flatpak, which gets
+`pytty_pty::path_kind` tells if a path exists: the host agent in the Flatpak, which gets
 100 ms, and the file system elsewhere. The core keeps each answer for one second, because a
 hover asks on each pointer motion. Without an answer, the text is not a file link.
 
@@ -1276,11 +1276,11 @@ if held && ws.open_link(pane, Some(cell)) { /* do not pass the click to ws.mouse
 | `OpenUrl(url)` | Open the address with the default application of the system (the browser for a web address) |
 | `OpenFile { path, line, column, directory }` | Open the file or the folder with its default application of the system. `path` is absolute; `line` and `column` are for an application that can use them |
 | `ShowInFileManager { path, directory }` | `directory`: show the folder `path`. Else: show the folder of the file `path` with the file selected |
-| `ProgramFailed { program, error }` | Tell the user "Cannot start `program`: `error`". `error` is a short reason without a period at the end. C ABI: `KUKKA_EVENT_KIND_PROGRAM_FAILED` (`title` is the program, `text` the reason) |
+| `ProgramFailed { program, error }` | Tell the user "Cannot start `program`: `error`". `error` is a short reason without a period at the end. C ABI: `PYTTY_EVENT_KIND_PROGRAM_FAILED` (`title` is the program, `text` the reason) |
 | `WorkspaceEvent::WindowOpened`, `LayoutChanged` | As always: the program of a rule can run in a new window or tab |
 
 - A window of a rule has the size of the config. A tab opens in the window of the pane, also in a
-  window of tmux's, where it is a tab of kukka (`perform_with(NewTab)` asks tmux for a window and
+  window of tmux's, where it is a tab of pytty (`perform_with(NewTab)` asks tmux for a window and
   drops the command). Both start in the folder of the link. The editor in a tab
   (`links.editor_in_terminal`) starts in the directory of the pane.
 - `session.start_program(argv)` starts a program of the user outside the terminal (the core
@@ -1336,7 +1336,7 @@ Programs report their own state, the "which pane waits for me" of agent workflow
   into view (ADR 0002), or the user types in it (see [Agents list](#agents-list)). `error`
   stays until the user types in the pane.
 - `session.report_status(ProgramStatusReport::new(state, kind, app, msg)?)` gives a report
-  that does not come from the terminal (`kukka report`, for a hook of an agent program).
+  that does not come from the terminal (`pytty report`, for a hook of an agent program).
   `ProgramStatusReport::new` has the checks of an OSC 7501 report, with `msg` as plain
   text, and gives an error that names the field that is not valid. The report replaces
   the root record, and the same end rules apply.
@@ -1355,8 +1355,8 @@ notifications stay `Event::Notification`.
 ## Session restore
 
 The workspace can be saved on quit and opened again at the next launch, kept apart from the
-config in the state directory (`default_state_dir()`: `$XDG_STATE_HOME/kukka`, by default
-`~/.local/state/kukka`, on macOS and Linux; `%LOCALAPPDATA%\kukka` on Windows):
+config in the state directory (`default_state_dir()`: `$XDG_STATE_HOME/pytty`, by default
+`~/.local/state/pytty`, on macOS and Linux; `%LOCALAPPDATA%\pytty` on Windows):
 
 ```rust
 // launch: the last session when `[restore] enabled` (default on)
@@ -1434,7 +1434,7 @@ Which windows are saved:
   one space that has no name has no `spaces`: its file has the form of a file from before
   the spaces. A file with no `spaces` restores as one space. A frontend that does not
   show spaces (`set_shows_spaces`) also gets all tabs of a window in one space, and its
-  next save has no spaces. An older kukka ignores the added keys: it opens all tabs of a
+  next save has no spaces. An older pytty ignores the added keys: it opens all tabs of a
   window in one list and loses the spaces at its next save. A space with no saved tab
   (only tabs of tmux, or only panes that `restore.skip` names) is not in the file.
 - With contents, each pane's terminal is saved as an engine snapshot (`pane-N.snapshot`)
@@ -1449,7 +1449,7 @@ Which windows are saved:
 
 ### Window places
 
-Where kukka can place its windows (GNOME on Wayland with kukka's GNOME Shell extension), a
+Where pytty can place its windows (GNOME on Wayland with pytty's GNOME Shell extension), a
 terminal window has two saved places, each a `window_placement::WindowPlace` (a screen or
 none, the frame of the normal state, a state; and from the extension the index of its
 `workspace`, `all_workspaces` and `minimized`, which are absent elsewhere): its home place, where it belongs, and its
@@ -1489,7 +1489,7 @@ let (home, away) = (ws.window_home(window), ws.window_away(window));
 - Opening: the home place when its screen is connected, else the temporary place when its
   screen is connected, else `WindowPlace::default()` (the default size in the normal
   state, no screen). A home place without a screen (a new window, a file of an older
-  kukka, a window that was never placed) is the opening as it is: its size and state. A
+  pytty, a window that was never placed) is the opening as it is: its size and state. A
   place with a screen names the connected screen with its present connector, and the
   window goes to the position of the frame on it. A place without a screen opens on the
   screen with the pointer, centred with a cascade, with the size of its frame, or with
@@ -1539,12 +1539,12 @@ let (home, away) = (ws.window_home(window), ws.window_away(window));
 - `window_placement::fit` and `window_placement::centred` (with a cascade of
   `CASCADE_STEP`) are the two rules that need the work area, which only the extension
   knows. The extension has a JavaScript copy, checked against the shared cases in
-  `crates/kukka-core/src/window_placement/cases.json`.
+  `crates/pytty-core/src/window_placement/cases.json`.
 - In `session.toml` the home screen is `[windows.screen]` and the temporary place is
-  `[windows.away]` with its own `frame` and `screen`. An older kukka ignores the two tables
+  `[windows.away]` with its own `frame` and `screen`. An older pytty ignores the two tables
   and restores the size and the state of the home place. The keys `workspace`,
   `all_workspaces` and `minimized` of a window (and of `[windows.away]`) are absent when
-  they are none or false; an older kukka ignores them. `forget_screens` also forgets the
+  they are none or false; an older pytty ignores them. `forget_screens` also forgets the
   workspace and `all_workspaces`, and keeps `minimized`. A restore applies the saved
   workspace only when the file has the restart flag (ADR 0028): after a quit GNOME can
   remove an empty workspace and renumber the later ones, so the window opens on the
@@ -1555,7 +1555,7 @@ let (home, away) = (ws.window_home(window), ws.window_away(window));
 ### Programs that outlive the app
 
 With `[restore] processes` (default on, macOS and Linux) the programs themselves come back,
-not new shells: panes run as sessions of the daemon `kukka-ptyd`
+not new shells: panes run as sessions of the daemon `pytty-ptyd`
 ([architecture](architecture.md#the-pty-daemon)) instead of as children of the app.
 
 ```rust
@@ -1566,10 +1566,10 @@ if let Some(program) = Workspace::find_process_daemon() {
 }
 ```
 
-- `find_process_daemon()` looks at `KUKKA_PTYD`, then for `kukka-ptyd` next to the app's
+- `find_process_daemon()` looks at `PYTTY_PTYD`, then for `pytty-ptyd` next to the app's
   executable, in `../Helpers` (a macOS bundle) and in `../libexec` (Linux packages).
   `enable_process_daemon_in(program, dir)` names the state directory itself. Inside a
-  Flatpak sandbox it is `/app/libexec/kukka-host-agent`, which `kukka-pty` starts on the
+  Flatpak sandbox it is `/app/libexec/pytty-host-agent`, which `pytty-pty` starts on the
   host in its daemon mode.
 - The daemon is started when the first pane needs it. When it cannot be reached (logged,
   retried after 30 s) panes run as children of the app.
@@ -1606,13 +1606,13 @@ if let Some(program) = Workspace::find_process_daemon() {
 
 ### Relaunch to Update
 
-A package manager or an app store can replace the files of kukka while it runs. The core
+A package manager or an app store can replace the files of pytty while it runs. The core
 sees this and tells the frontend, which shows a row with the button "Relaunch to Update"
-in each terminal window. Not on Windows: there setup does not replace a running kukka.
+in each terminal window. Not on Windows: there setup does not replace a running pytty.
 
 ```rust
 // once, at start, after enable_process_daemon
-ws.watch_installed_build(kukka_version::VERSION);
+ws.watch_installed_build(pytty_version::VERSION);
 // when the app becomes active (optional): look now, without the wait of 10 s
 ws.check_installed_build();
 ```
@@ -1621,7 +1621,7 @@ ws.check_installed_build();
   (another inode) at the path of the app's executable or of the daemon, or in a Flatpak
   the file `/app/.updated`. The core waits until the files stay the same for 10 s, then
   reads the `build-info` file of the installed build ([building](building.md#version)):
-  `../share/kukka/build-info` from the executable (`../Resources/build-info` in a macOS
+  `../share/pytty/build-info` from the executable (`../Resources/build-info` in a macOS
   bundle), or in a Flatpak the file of the installed deployment on the host, through
   `flatpak-spawn --host`.
 - When the running build is a release, an installed release is newer when its semver
@@ -1654,14 +1654,14 @@ the quit path with these differences.
   `set_hotkey_window_shown(shown)`: call it when the hotkey window shows and hides.
 - `restarting()` is true after the action. The frontend reads it after its normal shutdown
   and starts the new build: on Linux an `execv` of the same program with
-  `KUKKA_RESTARTED=1` in the environment; in a Flatpak the `Spawn` of the portal
+  `PYTTY_RESTARTED=1` in the environment; in a Flatpak the `Spawn` of the portal
   `org.freedesktop.portal.Flatpak` with flag 2 (the latest version) after `ui::run()`
   returned; on macOS a helper that opens the bundle when the app is gone.
 - The next launch (`restore_on_launch()`, `restarted()` is true) restores the windows with
   their last frames and their workspaces, also with `window_frame = "default"` or
   `[restore] enabled` off. With
   `enabled` off it then removes the file, so the restart comes back one time only. The first
-  checkpoint writes the file again without the flag and the hotkey window. An older kukka
+  checkpoint writes the file again without the flag and the hotkey window. An older pytty
   ignores both keys.
 - The hotkey window comes back with its programs and its screens, but with no
   `WindowOpened`: it waits for the hotkey. `open_hotkey_window()` gives it, with its
@@ -1675,20 +1675,20 @@ the quit path with these differences.
   window: the frontend has that one. A quit before the first
   press ends its programs, as for each hotkey window.
 
-The C ABI: `KUKKA_EVENT_KIND_UPDATE_INSTALLED`, `kukka_app_watch_installed_build`,
-`kukka_app_check_installed_build`, `kukka_app_update_notice` (a `KukkaUpdateNotice` to a
-callback, no call when there is no row), `kukka_app_dismiss_update_notice`,
-`kukka_app_update_waits`, `kukka_app_restarting`, `kukka_app_restarted`,
-`kukka_app_set_hotkey_window_shown`, `kukka_app_hotkey_was_shown`,
-`kukka_app_waiting_hotkey_window` (0: none), and `KUKKA_CLOSE_ACTION_RELAUNCH_TO_UPDATE` in a
-`KukkaCloseRequest`. The minimized state and Space / workspace of a window:
-`kukka_app_set_window_minimized` (`PlaceReport::Minimized`), `kukka_app_window_minimized`,
-`kukka_app_set_window_workspace` (`PlaceReport::Workspace`), and `kukka_app_window_workspace`
+The C ABI: `PYTTY_EVENT_KIND_UPDATE_INSTALLED`, `pytty_app_watch_installed_build`,
+`pytty_app_check_installed_build`, `pytty_app_update_notice` (a `PyTTYUpdateNotice` to a
+callback, no call when there is no row), `pytty_app_dismiss_update_notice`,
+`pytty_app_update_waits`, `pytty_app_restarting`, `pytty_app_restarted`,
+`pytty_app_set_hotkey_window_shown`, `pytty_app_hotkey_was_shown`,
+`pytty_app_waiting_hotkey_window` (0: none), and `PYTTY_CLOSE_ACTION_RELAUNCH_TO_UPDATE` in a
+`PyTTYCloseRequest`. The minimized state and Space / workspace of a window:
+`pytty_app_set_window_minimized` (`PlaceReport::Minimized`), `pytty_app_window_minimized`,
+`pytty_app_set_window_workspace` (`PlaceReport::Workspace`), and `pytty_app_window_workspace`
 (the home place; workspace applies only after a relaunch, ADR 0028).
 
 ### Command and environment restore
 
-When `restore.commands` is enabled (the default), kukka saves how each pane and its running
+When `restore.commands` is enabled (the default), pytty saves how each pane and its running
 foreground program were started (`argv`, executable path, and environment changes relative
 to the host baseline) in the private `session.toml` state file, both on quit and in debounced
 background checkpoints while running. Frontends need nothing extra.
@@ -1698,20 +1698,20 @@ background checkpoints while running. Frontends need nothing extra.
   with a custom command or custom environment remember those pre-shell-integration launch
   values so restoring never drops them back to a bare login shell with default environment.
 - **Live process inspection.** For interactive shell panes with a foreground child running,
-  kukka reads the foreground process's `argv`, executable path, and environment from the OS
+  pytty reads the foreground process's `argv`, executable path, and environment from the OS
   (`PtyMaster::process_command`: Linux `/proc/<pid>/{cmdline,environ,exe}`, via
-  `kukka-host-agent` / `kukka-ptyd` protocol 1.6 in Flatpak; macOS `sysctl KERN_PROCARGS2`;
+  `pytty-host-agent` / `pytty-ptyd` protocol 1.6 in Flatpak; macOS `sysctl KERN_PROCARGS2`;
   Windows PEB `RTL_USER_PROCESS_PARAMETERS`). Ephemeral boot/session/terminal variables
   (`WAYLAND_DISPLAY`, `DISPLAY`, `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`,
-  `XDG_RUNTIME_DIR`, `KUKKA_*`, `SHLVL`, `PWD`, etc.) are omitted so restored panes inherit
+  `XDG_RUNTIME_DIR`, `PYTTY_*`, `SHLVL`, `PWD`, etc.) are omitted so restored panes inherit
   fresh desktop session sockets while keeping per-pane variables like `CLAUDE_CONFIG_DIR`,
   `XDG_CONFIG_HOME`, `HOME`, `PATH`, and `VIRTUAL_ENV`.
 - **Explicit restore overrides.** Stateful programs (or external hooks) whose resume
   command differs from their initial `argv` can call `Workspace::set_pane_restore_command`
-  (IPC `set-restore-command` / CLI `kukka set-restore-command [--pid PID] -- <argv...>`)
+  (IPC `set-restore-command` / CLI `pytty set-restore-command [--pid PID] -- <argv...>`)
   to override the saved `command` for a pane while keeping its captured `cwd` and
   environment diff. When `pid` is given, the override applies only while that process is
-  still the pane's live root or foreground process (and is preserved across `kukka-ptyd`
+  still the pane's live root or foreground process (and is preserved across `pytty-ptyd`
   re-attaches until the process ends; after a fresh respawn, the stale pre-reboot override
   is dropped because the respawned process already carries the saved `argv`).
 - **Background live checkpoints.** Live checkpointing snapshots layout metadata and clones
@@ -1733,7 +1733,7 @@ Programs can show images with any of the three common protocols. Frames carry th
 `Frame::images` (placements), `new_images` (pixels the renderer does not have yet) and
 `dropped_images` (uploads to free); see [rendering.md](rendering.md) for how they are drawn.
 
-| Protocol | Sequences | What kukka does |
+| Protocol | Sequences | What pytty does |
 |---|---|---|
 | kitty graphics | `ESC _ G ... ESC \` | The engine's implementation: transmission (direct, file, temporary file, shared memory; PNG, RGB, RGBA, gray, zlib), placement at the cursor or relative to another, deletion, queries, `z`, source rectangles, `c`/`r` scaling, sub-cell offsets. |
 | iTerm2 files | `OSC 1337 ; File=args : base64 ST`, or `MultipartFile=args`, `FilePart=base64`..., `FileEnd` | `inline=1` shows PNG, JPEG, GIF (first frame), WebP, BMP, TIFF and ICO. `width`/`height` in cells, `Npx`, `N%` of the grid or `auto`; given both ways with `preserveAspectRatio` (default) the image fits inside that box. Too wide for the rest of the row, it is scaled down to fit. The cursor ends right of the image on its last row, as in iTerm2. `inline=0` (`it2dl`) sends `Event::Download { name, data }`: ask before saving it. |
@@ -1799,7 +1799,7 @@ typing; Esc in it detaches. Frontends need nothing new: the window arrives as
   bytes with `-H` on tmux 3.0a and later). tmux answers its programs' queries itself, and
   takes the screen-style window names (`ESC k` name `ESC \`) programs send it, which never
   reach the pane as text.
-- Sizes: tmux decides each pane's grid. On attaching, kukka asks for the size new windows
+- Sizes: tmux decides each pane's grid. On attaching, pytty asks for the size new windows
   have here (`[window] columns` and `rows`), so the window opens at it. `Session::resize`
   on a tmux pane records the room its view has and takes the cell metrics; the workspace
   asks tmux to make the selected tmux tab that big (`refresh-client -C`, borders counted, its
@@ -1810,8 +1810,8 @@ typing; Esc in it detaches. Frontends need nothing new: the window arrives as
   between them (draw the dividers there; dragging them still works through
   `set_split_ratio`). Then views and tmux's panes match exactly and no resize follows a
   split.
-- Flow control (tmux 3.2 and later): `pause-after=10`. A pane kukka falls ten seconds
-  behind is paused by tmux (`%pause`); kukka then shows what the pane shows now and lets
+- Flow control (tmux 3.2 and later): `pause-after=10`. A pane pytty falls ten seconds
+  behind is paused by tmux (`%pause`); pytty then shows what the pane shows now and lets
   its output go on, skipping what came meanwhile.
 - tmux panes have no local process: `Session::child_pid()` is 0, `foreground_process()`
   `None`, and they are left out of saved sessions.
@@ -1823,7 +1823,7 @@ typing; Esc in it detaches. Frontends need nothing new: the window arrives as
 As iTerm2's Broadcast Input: what is typed or pasted in a pane of a window's broadcast
 group goes to every pane of the group, each encoding keys for its own program (cursor key
 modes, kitty keyboard protocol). A pane outside the group types only into itself.
-Shortcuts run once, on their own pane; mouse input and scripted text (`kukka send-text`)
+Shortcuts run once, on their own pane; mouse input and scripted text (`pytty send-text`)
 go only to the pane they address, and tmux gateways get no broadcast input.
 
 ```rust
@@ -1876,7 +1876,7 @@ into the pinned panes and the tab on screen (when that tab is in the group).
   source in it. A window has one kind of group at a time; another kind replaces it.
 - Pastes ask (`NeedsConfirmation`) when the text could run commands in any pane of the
   group, and go nowhere until `paste_unchecked`.
-- Panes in the group have `Frame::broadcast` set, and kukka-render stripes them (as iTerm2
+- Panes in the group have `Frame::broadcast` set, and pytty-render stripes them (as iTerm2
   does). Changes emit `LayoutChanged(window)`; check the menu items with
   `action_info(action, pane).checked`. Closed or moved-away panes and tabs leave the group,
   and a group with none left ends. A pane pinned out of a tab leaves the tab's group and
@@ -1944,7 +1944,7 @@ cursor stays on its text as output scrolls it.
 
 Other keys are swallowed. Shortcuts come before copy mode. A key of the table does not
 start a [key sequence](#key-sequences) while copy mode is on
-(`kukka_vt::is_copy_mode_command`): with the prefix `ctrl+f`, Ctrl-F is a page down there.
+(`pytty_vt::is_copy_mode_command`): with the prefix `ctrl+f`, Ctrl-F is a page down there.
 Another first key of a sequence (Ctrl-G of `ctrl+g t`) starts the wait as usual, and so
 does each first key in [navigation mode](#navigation-mode), which takes the keys before
 copy mode. Send Prefix Key types nothing while the pane is in copy mode. Input that goes to
@@ -1956,10 +1956,10 @@ the normal and the alternate screen.
 
 ## Timestamps
 
-As iTerm2's View > Show Timestamps: kukka-vt notes when output went over each row of the
+As iTerm2's View > Show Timestamps: pytty-vt notes when output went over each row of the
 normal screen (not the alternate one), always, so turning timestamps on shows them for the
 history too. Rows written in the same second share one tracked position, so this costs about
-30 ns per PTY read whatever the output (`cargo run --release -p kukka-vt --example
+30 ns per PTY read whatever the output (`cargo run --release -p pytty-vt --example
 feed_throughput`). Positions follow their rows as the history scrolls, is trimmed, cleared
 or reflows; a row the cursor came back to (a progress bar, a redraw) takes the newer time.
 Rows restored from a snapshot (`Vt::restore`, `Vt::resume`) have no time; output after the
@@ -1978,7 +1978,7 @@ the pane closes; else `Config::timestamps` for the pane's profile (`SessionConfi
 when it starts). It applies a change at once: on a config reload (`set_config`, a file edit)
 and when automatic switching changes the pane's profile.
 
-While a pane shows them, the pane gives `kukka_frame::TIMESTAMP_COLUMNS` (10) columns at
+While a pane shows them, the pane gives `pytty_frame::TIMESTAMP_COLUMNS` (10) columns at
 its right to a timestamp column: the terminal grid is that much narrower, and the program
 gets the normal size change (SIGWINCH) when they turn on or off. The column shows only on
 the normal screen of a pane at least 20 columns wide that runs a program of its own: on the
@@ -1989,7 +1989,7 @@ keeps its grid until it is.
 
 The frames of such a pane carry the times in `Frame::timestamps`: a dimmed foreground, the
 visible rows that have a time, and `repeat_mark` (`terminal.timestamp_repeat_mark`).
-kukka-render draws each in the timestamp column, right-aligned and smaller than the
+pytty-render draws each in the timestamp column, right-aligned and smaller than the
 terminal text. A time that repeats the row above is left out: with `repeat_mark`, a ditto
 mark shows in its place ([rendering.md](rendering.md#frame-contract-as-the-renderer-reads-it)).
 
@@ -2090,14 +2090,14 @@ off until the next one.
 
 One TOML file, everything optional, reloaded on save. Every option, its type, default and
 help is in [config.md](config.md), which is generated from the schema. Location:
-`Config::default_path()` (`~/.config/kukka/config.toml` on macOS and Linux,
-`%APPDATA%\kukka\config.toml` on Windows); colour scheme files in `themes/` next to it
+`Config::default_path()` (`~/.config/pytty/config.toml` on macOS and Linux,
+`%APPDATA%\pytty\config.toml` on Windows); colour scheme files in `themes/` next to it
 (`Config::themes_dir(path)`); state such as session restore and recent searches goes in
 `Config::state_dir()`, never in the config; `config::read_state(name)` and
 `config::write_state(name, value)` read and write one small private file there (0600, a
 `None` value removes it), such as the GNOME Shell extension's contract of the last run.
 The commented template
-(`crates/kukka-core/src/config_template.toml`, `config::TEMPLATE`) is written by the
+(`crates/pytty-core/src/config_template.toml`, `config::TEMPLATE`) is written by the
 `open_config` action and by the first `set_config`.
 
 ### Schema for settings UIs
@@ -2146,7 +2146,7 @@ there is no profile or the profile is missing, and sends the user to the Profile
 the settings window (show it below the drop-down, with a way to that page). Profiles are
 made on that page (see "Profiles" below), in the file, or by an import from iTerm2 or
 Windows Terminal. The C ABI gives the same entries as `choices` of a
-`KUKKA_OPTION_KIND_PROFILE` option (value `""` for "None"), with `note` and `missing`.
+`PYTTY_OPTION_KIND_PROFILE` option (value `""` for "None"), with `note` and `missing`.
 
 Sections are declared with the `section!` macro in `config.rs`, which emits the serde
 struct, its `Default` and its schema from one declaration, so they cannot drift; tests
@@ -2184,7 +2184,7 @@ removes options: it works only together with a positive word, and a query of onl
 gives nothing. Case never matters, also not for the score: the query and the texts are
 matched in lower case, so "Scroll" finds what "scroll" finds and "link" ranks "Open Links"
 (a word start) above "Blinking cursor". The search keywords (`KEYWORDS` in
-`crates/kukka-core/src/config/search.rs`) are words that users type for an option or a
+`crates/pytty-core/src/config/search.rs`) are words that users type for an option or a
 section and that its texts do not have: "transparency" and "transparent" find Opacity,
 "spacing" Line height, "margins" Padding, "quake" and "dropdown" the Hotkey Window options,
 "colors" and "colours" the Theme options, and "spaces" and "agents" the Sidebar options. A word finds a keyword that contains it, so
@@ -2204,8 +2204,8 @@ keystroke. `search_options` and `search_shortcuts` use only the first 200 charac
 query (`palette::MAX_QUERY_CHARS`), so a long pasted text does not slow each key press.
 
 The settings windows of macOS, Windows and Linux share one canonical page grouping and order
-(`SETTINGS_PAGES` in `crates/kukka-core/src/config/pages.rs`, exposed to macOS via
-`kukka_settings_pages`): General, Appearance (followed by Color Schemes on Linux), Window,
+(`SETTINGS_PAGES` in `crates/pytty-core/src/config/pages.rs`, exposed to macOS via
+`pytty_settings_pages`): General, Appearance (followed by Color Schemes on Linux), Window,
 Sidebar, Terminal, Profiles, Keyboard Shortcuts (hosting `keys.prefix`), Hotkey Window,
 Notifications (with Badge), Links (with Open Links and Link Rules inline), and Triggers. They
 list search results in this order: the
@@ -2217,11 +2217,11 @@ that does not start with `!`, as a substring, case ignored. `'`, `^` and `$` sta
 no page row. The Problems page gets no page row, because it is there only
 while the config has problems.
 
-The C ABI (`crates/kukka-ffi/src/config.rs`): `kukka_app_search_options(app, query,
-callback, userdata)` calls `callback` with a `KukkaOptionMatch` (`key`, `section`,
+The C ABI (`crates/pytty-ffi/src/config.rs`): `pytty_app_search_options(app, query,
+callback, userdata)` calls `callback` with a `PyTTYOptionMatch` (`key`, `section`,
 `section_title`, `title`, `matched`, `matched_count`) for each result, in order.
-`kukka_app_search_shortcuts(app, query, callback, userdata)` gives the results of
-`search_shortcuts` as `kukka_app_shortcuts` gives all actions.
+`pytty_app_search_shortcuts(app, query, callback, userdata)` gives the results of
+`search_shortcuts` as `pytty_app_shortcuts` gives all actions.
 
 ### Editing
 
@@ -2233,7 +2233,7 @@ ws.set_config("window.opacity", ConfigValue::Unset)?; // back to the default
 
 The value is validated against the schema (type, range, choice, colour, shortcut, existing
 scheme, existing profile); nothing is written otherwise (`ConfigError::Invalid { key,
-message }`, or `Parse` if the file has a syntax error now). Entries of the file that kukka
+message }`, or `Parse` if the file has a syntax error now). Entries of the file that pytty
 skips ([Problems](#problems)) do not stop a write and stay as they are, but for those of
 the option that the write replaces. The
 edit goes through `toml_edit`, so the user's comments, ordering and formatting stay; a
@@ -2246,7 +2246,7 @@ without a workspace (`load`, `set`, `watch`, `create_if_missing`).
 ### Profiles
 
 A settings window makes and edits profiles through the core, with the same writer as
-`set_config` (comments kept, a file with a syntax error is not written, entries that kukka
+`set_config` (comments kept, a file with a syntax error is not written, entries that pytty
 skips stay):
 
 ```rust
@@ -2284,7 +2284,7 @@ methods (`create_profile`, `duplicate_profile`, `rename_profile`, `delete_profil
 `Config::profile_options(name)` gives each field of the profile (all but `when`) as a
 `ConfigOption` with the key `profiles.<name>.<field>` (`profiles."My Work".cwd`,
 `profiles.work.colors.background`), so `Config::option(key)`, `set_config(key, value)` and
-`kukka_app_config_get` / `kukka_app_set_config` work with it;
+`pytty_app_config_get` / `pytty_app_set_config` work with it;
 `config::split_profile_key(key)` gives back the profile name and the field (`("My Work",
 "command")`), so no frontend parses the quotes. Its `section` is the group to
 show it in (`startup`: command, cwd, env; `appearance`: dark_theme, light_theme,
@@ -2303,17 +2303,17 @@ is not valid); `set_profile_rules` refuses such a rule with the key
 of profiles ("Default profile, hotkey window, switches automatically, 2 triggers"), and
 `delete_text()` the body of the question before a delete.
 
-The C ABI gives the same to Swift (`crates/kukka-ffi/src/profiles.rs`):
-`kukka_profiles_description`, `kukka_app_profiles` (name and summary of each profile),
-`kukka_app_profile_options` (the fields as `KukkaConfigOption`, written with
-`kukka_app_set_config`), `kukka_app_check_profile_name` (NULL or why not),
-`kukka_app_create_profile`, `kukka_app_duplicate_profile`, `kukka_app_rename_profile`,
-`kukka_app_delete_profile` (false and an owned message on failure),
-`kukka_app_profile_delete_text`, `kukka_app_profile_rules` and
-`kukka_app_set_profile_rules` (`KukkaProfileRule`, NULL for a field that a rule does not
-set). `KUKKA_OPTION_KIND_PERCENT_OR_COUNT` is the last value of `KukkaOptionKind`, so the
+The C ABI gives the same to Swift (`crates/pytty-ffi/src/profiles.rs`):
+`pytty_profiles_description`, `pytty_app_profiles` (name and summary of each profile),
+`pytty_app_profile_options` (the fields as `PyTTYConfigOption`, written with
+`pytty_app_set_config`), `pytty_app_check_profile_name` (NULL or why not),
+`pytty_app_create_profile`, `pytty_app_duplicate_profile`, `pytty_app_rename_profile`,
+`pytty_app_delete_profile` (false and an owned message on failure),
+`pytty_app_profile_delete_text`, `pytty_app_profile_rules` and
+`pytty_app_set_profile_rules` (`PyTTYProfileRule`, NULL for a field that a rule does not
+set). `PYTTY_OPTION_KIND_PERCENT_OR_COUNT` is the last value of `PyTTYOptionKind`, so the
 others keep their numbers; its `min` and `max` are the limits of the number and `unit` (the
-last field of `KukkaConfigOption`) names what it counts.
+last field of `PyTTYConfigOption`) names what it counts.
 
 ### Triggers and link rules as entries
 
@@ -2341,7 +2341,7 @@ ws.move_entry(kind, from, to)?      // the entries between move by one
   `check_regex`), `Color` (`#rrggbb` or a name), `Choice` (one of `choices`; `default` applies
   when the value is `None`, so a form that has the default selected passes `None`, and
   `config.entries` gives `None` for it), `Bool`, `Profile` (a profile name or `None` for all),
-  `Program` (a command that starts a program: see `kukka_core::link_programs` under
+  `Program` (a command that starts a program: see `pytty_core::link_programs` under
   [Links](#links-and-semantic-history)). `only_when: Some((field, values))` says that a field
   matters only while another field has one of the values (the colour of a trigger only for
   `highlight`): the form hides it, and the core ignores its value when it is hidden.
@@ -2364,7 +2364,7 @@ ws.move_entry(kind, from, to)?      // the entries between move by one
   a command, a placeholder or an `open` that does not fit. The edits refuse an entry with a
   problem: `ConfigError::Invalid` with the key `triggers.<index>.<field>`
   (`links.rules.<index>.<field>`, `links.open.<index>.<field>`); nothing is written.
-- An `index` is the place in `config.entries(kind)`. The items that kukka skips (ADR 0004)
+- An `index` is the place in `config.entries(kind)`. The items that pytty skips (ADR 0004)
   are not in that list and stay in the file as written; the writer finds the right item of the
   file. The order of the file is the order of the list: triggers all run in that order, and
   the first link rule and the first rule of Open Links that matches wins.
@@ -2376,35 +2376,35 @@ ws.move_entry(kind, from, to)?      // the entries between move by one
   of the list (below the comments that end the file) and a missing list is made. A list
   that the file writes as `triggers = [{ ... }]` is edited as such.
 
-The C ABI gives the same to Swift (`crates/kukka-ffi/src/entries.rs`; `kind` is
-`KUKKA_ENTRY_TRIGGER`, `KUKKA_ENTRY_LINK_RULE` or `KUKKA_ENTRY_LINK_OPEN`; an entry is an array
-of `count` strings with NULL for a value that is not set): `kukka_entry_text(kind, which)`
-(0 title, 1 description, 2 add label, 3 noun, 4 empty text; owned), `kukka_entry_fields` (one
-`KukkaEntryField` for each field), `kukka_app_entries` (a `KukkaEntry` for each entry: the
-values, the title and subtitle, and its first problem or NULL), `kukka_app_entry_summary`
-(title and subtitle of a draft), `kukka_app_check_entry` (calls back for each problem of a
-draft, returns true when there is none), `kukka_check_regex` (NULL or why not; owned),
-`kukka_app_add_entry`, `kukka_app_set_entry`, `kukka_app_delete_entry` and
-`kukka_app_move_entry` (false and an owned message on failure).
+The C ABI gives the same to Swift (`crates/pytty-ffi/src/entries.rs`; `kind` is
+`PYTTY_ENTRY_TRIGGER`, `PYTTY_ENTRY_LINK_RULE` or `PYTTY_ENTRY_LINK_OPEN`; an entry is an array
+of `count` strings with NULL for a value that is not set): `pytty_entry_text(kind, which)`
+(0 title, 1 description, 2 add label, 3 noun, 4 empty text; owned), `pytty_entry_fields` (one
+`PyTTYEntryField` for each field), `pytty_app_entries` (a `PyTTYEntry` for each entry: the
+values, the title and subtitle, and its first problem or NULL), `pytty_app_entry_summary`
+(title and subtitle of a draft), `pytty_app_check_entry` (calls back for each problem of a
+draft, returns true when there is none), `pytty_check_regex` (NULL or why not; owned),
+`pytty_app_add_entry`, `pytty_app_set_entry`, `pytty_app_delete_entry` and
+`pytty_app_move_entry` (false and an owned message on failure).
 
 ### Problems
 
 Config errors never crash. `Config::parse` (and `ConfigFile::load`, `Config::load`) fails
-only on a TOML syntax error (`ConfigError::Parse`). Each other entry that kukka cannot use is
+only on a TOML syntax error (`ConfigError::Parse`). Each other entry that pytty cannot use is
 skipped and the rest of the file applies (ADR 0004, `config/check.rs`): an unknown key or
 section, a value of the wrong type, a number outside the range of its option, a value that
 the kind of its option does not take (`PercentOrCount`). The skipped option has its default
 (a field of a profile: the general setting), also when the previous file had a good value
 for it. An item of `[[triggers]]`, `[[links.rules]]`, `[[links.open]]` or
 `profiles.<name>.when` with a fault is skipped as a whole. `config.load_problems()` lists the
-skipped entries in file order, with messages for a person who does not know TOML (``unknown setting `size` in [hotkey]: kukka
+skipped entries in file order, with messages for a person who does not know TOML (``unknown setting `size` in [hotkey]: pytty
 ignores it; use height and width in its place``, ``` `size` in [font] must be a number from 4
-to 72, not "big": kukka uses the default ```); `config.is_set(key)` is true for a skipped
-value, so a reset button can remove it (C ABI: `kukka_app_config_is_set`).
+to 72, not "big": pytty uses the default ```); `config.is_set(key)` is true for a skipped
+value, so a reset button can remove it (C ABI: `pytty_app_config_is_set`).
 `config::is_color_override_section(section)` tells whether an option's `section` is
 `colors`, `dark_colors` or `light_colors` (also for the `colors` of a profile); a settings
 window shows no page of them and lists only the options that the file sets (C ABI
-`kukka_config_is_color_override_section`).
+`pytty_config_is_color_override_section`).
 `ConfigFile::set` and the other writes work while the file has skipped entries and keep them
 as written; a new value or a reset of an option replaces the skipped entries in it. The
 importers refuse a result with a skipped entry that the file did not have before.
@@ -2430,13 +2430,13 @@ the last warning.
 The core also decides what the user can do about each problem without the file
 (`config/problems.rs`), so every frontend shows the same buttons with the same words.
 `ws.config_problems() -> Vec<ConfigProblem>` gives the problems of the last
-`ConfigReloaded` in banner order; while the file has a syntax error, only that error (kukka
+`ConfigReloaded` in banner order; while the file has a syntax error, only that error (pytty
 reads none of the file, the other warnings are of an older text). A `ConfigProblem` has the
 `diagnostic`; `text()` (the banner line, also its identity in the C ABI); `title()` (the
 message with a capital letter, for a problem list); `subtitle()` ("Line 5: `size = 40`":
 where it is and what its fix removes); `option` (the key of the option that it is about,
 or of the option that holds it: `terminal.env` for `terminal.env.A`); and `fix`, for an
-entry that kukka skips (`config.problem(diagnostic)` builds it from the check). A
+entry that pytty skips (`config.problem(diagnostic)` builds it from the check). A
 `ProblemFix` has its button `label` ("Remove" for an unknown key or section or for an entry
 that is not an option; for a wrong value of an option the words of the reset button of its
 row, "Reset to the Default", in a profile "Reset to the General Setting"; `resets()` tells
@@ -2453,8 +2453,8 @@ place (the same keys, an item of a list by its index in the file, and the same v
 it returns `ConfigError::Changed`, writes nothing and loads the file again. The comment at
 the end of the line of the entry goes with it; the comments and blank lines above it go
 above the next entry, so they and the rest of the file stay. A success applies the file
-like `set_config` (`ConfigReloaded` follows). C ABI: `kukka_app_config_problems`,
-`kukka_app_config_banner`, `kukka_app_fix_config_problem` (by the text of the problem).
+like `set_config` (`ConfigReloaded` follows). C ABI: `pytty_app_config_problems`,
+`pytty_app_config_banner`, `pytty_app_fix_config_problem` (by the text of the problem).
 
 A command that cannot start never stops a window from opening. After each config load the
 workspace checks the program of `terminal.command` and of each profile's `command` on a
@@ -2482,7 +2482,7 @@ the warnings of the last `ConfigReloaded`, for a settings window that shows the 
 an option at its row (`ConfigDiagnostic::key`).
 
 Settings UIs write a list option with `config::schema::list_value(items, &option.default)`
-(C ABI `kukka_list_value(items, count, default_literal)`, a TOML literal or empty): items
+(C ABI `pytty_list_value(items, count, default_literal)`, a TOML literal or empty): items
 trimmed, empty items left out, no items remove the key (`Unset`), unless the default has
 items, then `[]`, because without the key the default items apply again. A UI must not
 decide this itself. They title the items of a list option with
@@ -2496,7 +2496,7 @@ but its first word is.
 
 ### Fonts
 
-`ws.font_config(window) -> kukka_text::FontConfig` (the type `kukka_render` re-exports)
+`ws.font_config(window) -> pytty_text::FontConfig` (the type `pytty_render` re-exports)
 maps `[font]` once for every frontend, at the window's current size:
 `renderer.set_font(ws.font_config(window))`. `config.font_config(points)` does the same for
 any size. Family, fallbacks, weights, OpenType features (ligatures off adds `-calt -liga`),
@@ -2513,7 +2513,7 @@ layered: the scheme named by `theme.dark` or `theme.light` (or the profile's `da
 profile's `colors`. Switching appearance re-themes every pane live.
 
 Schemes: 21 built-in (`config::builtin_scheme(name)`, listed in config.md), or files in the
-themes directory: kukka TOML (the keys of `[colors]`) or iTerm2 `.itermcolors` (presets
+themes directory: pytty TOML (the keys of `[colors]`) or iTerm2 `.itermcolors` (presets
 with "(Light)"/"(Dark)" colours use the matching variant). Migration helpers:
 `config::import_itermcolors(bytes) -> ColorScheme { colors, light }` converts a preset, and
 `config::import_scheme(path, &themes_dir) -> Vec<String>` writes it as TOML scheme files and
@@ -2531,7 +2531,7 @@ is `color_schemes` with the colours of each scheme, and reads each file one time
 resolves as in the config: `<name>.toml`, else `<name>.itermcolors`, else the built-in
 scheme. When that file does not load, the name is not in the list. Of a `ColorScheme`,
 `variant(appearance) -> &ColorLayer` is what the file sets, and `theme(appearance) ->
-Theme` is the colours of that variant alone over kukka's defaults (no `[colors]`
+Theme` is the colours of that variant alone over pytty's defaults (no `[colors]`
 overrides). `config::scheme_colors(name, themes_dir, appearance) -> ColorLayer` and
 `config::scheme_theme(...) -> Theme` do the same for one scheme by name.
 `config::SchemeColor` names one colour of a scheme (`Foreground`, `Background`, `Cursor`,
@@ -2570,7 +2570,7 @@ system's handler. The core runs it, in a new tab with `links.editor_in_terminal`
 detached process. The `open_config` action uses the editor and no rule; without an editor it
 sends `WorkspaceEvent::OpenConfig(path)` for the system's handler.
 
-`kukka_core::editors` is for the editor chooser of a settings window.
+`pytty_core::editors` is for the editor chooser of a settings window.
 `known_editors(platform)` is the table of known editors (name, programs to look for,
 arguments, terminal editor or not). `editor_programs(platform)` lists the programs to look
 for (`~/` expanded), and `installed_editors(platform, state)` gives an
@@ -2603,7 +2603,7 @@ with a problem is not used, and the problem is one of `config.diagnostics`. The
 `Handler` of an OSC 8 hyperlink (`links.handlers`) comes before `open_with`. Only the workspace
 calls `open_with` (see [Links](#links-and-smart-selection)).
 
-`kukka_core::link_programs` is for the `Program` field of a rule. `known_programs(platform, kind)`
+`pytty_core::link_programs` is for the `Program` field of a rule. `known_programs(platform, kind)`
 is the table of known programs for a `LinkKind` (browsers, image viewers, programs of the terminal
 for files). `programs_to_find`, `installed_programs(platform, kind, state)` and
 `program_for_path(platform, kind, path)` are as for editors and give a
@@ -2613,11 +2613,11 @@ path)` is the command for a chosen program that is not known (`open -a` for a ma
 `editors::check_command` checks that the program of a command exists. `describe_command(platform,
 kind, command)` is the command for a person, as `config.entry_summary` shows it: the name of a known
 program ("Microsoft Edge"), else the command without its placeholders. The C ABI
-(`crates/kukka-ffi/src/link_programs.rs`; `kind` is the value of the field, NULL for its default):
-`kukka_installed_link_programs(kind, callback, userdata)` gives a `KukkaLinkProgram { name, command,
-open }` for each known program that is installed, `kukka_link_program_for_path(kind, program,
+(`crates/pytty-ffi/src/link_programs.rs`; `kind` is the value of the field, NULL for its default):
+`pytty_installed_link_programs(kind, callback, userdata)` gives a `PyTTYLinkProgram { name, command,
+open }` for each known program that is installed, `pytty_link_program_for_path(kind, program,
 callback, userdata)` gives one for a program or an app that the user chose (`name` is NULL when it
-is not known; `open` is NULL when the form keeps its value), and `kukka_editor_problem` is
+is not known; `open` is NULL when the form keeps its value), and `pytty_editor_problem` is
 `check_command`.
 
 ### Sections
@@ -2648,11 +2648,11 @@ columns; not set, they follow `position` (`HotkeyPosition::default_size`,
 `HotkeyConfig::height_in_effect`). `hotkey_frame::hotkey_lengths(&config.hotkey, cells)`
 makes them `Length::Share` or `Length::Pixels`: `cells` (`Cells`) has the cell size of
 `ws.hotkey_font_config(window)` (the font of `hotkey.profile` at the window's zoom) at the
-scale of the target screen, from `kukka_render::cell_metrics`, and what the window adds
+scale of the target screen, from `pytty_render::cell_metrics`, and what the window adds
 (the padding on both sides, a tab strip that always shows). `hotkey_frame(position, height,
 width, work, screen)` gives the frame: never more than the work area, centred along its
 edge. Linux, Windows and the GNOME Shell extension (`frame.js`) use it; the shared cases are
-in `crates/kukka-core/src/hotkey_frame/cases.json`. `kukka_app_hotkey_frame` gives the
+in `crates/pytty-core/src/hotkey_frame/cases.json`. `pytty_app_hotkey_frame` gives the
 whole frame to macOS (points, origin at the top left), which `HotkeyWindowController` uses
 through `Core.hotkeyFrame`. ADR 0001 has the reasons.
 
@@ -2696,9 +2696,9 @@ the zoom root; when the split of the zoom root goes away, the child that stays i
 root. A resize of a split in the zoom root keeps the zoom; a resize outside it, equalizing
 and docking the pinned pane end it.
 
-## Engine (`kukka-vt`)
+## Engine (`pytty-vt`)
 
-`Vt` is kukka's terminal engine API; only `kukka-vt` touches libghostty-vt, pinned to
+`Vt` is pytty's terminal engine API; only `pytty-vt` touches libghostty-vt, pinned to
 libghostty-rs `d2036ba` (Ghostty `3425025e`, 2026-10-04) through the vendored
 `third_party/libghostty-vt-sys` (see its README). It covers: VT parsing with reflow on
 resize, render state with per-row dirty tracking (two-phase: `begin_render` under the
@@ -2714,7 +2714,7 @@ OSC 1337 Copy writes, OSC 133 marks with the command line read off the screen, O
 and OSC 21337 status reports and OSC 1337 pass-through. `default_palette()` and
 `parse_color()` expose Ghostty's palette and colour syntax.
 
-## PTY (`kukka-pty`)
+## PTY (`pytty-pty`)
 
 `spawn(&Command, PtySize) -> Pty { reader, writer, master, child }`; each part can live on
 its own thread. `master.foreground_process(&child)` names the program in front
@@ -2730,9 +2730,9 @@ allocation races with other processes), and the child is started with
 inherited on macOS), opening the slave as its stdin. On Linux that makes the PTY its
 controlling terminal; macOS runs the file actions before `SETSID`, so the child there is a
 tiny exec helper (`helper/ctty_exec.c`) that does `TIOCSCTTY` and execs the program. The
-helper is embedded and written once to a private `$TMPDIR/kukka-<uid>/`; an app bundle
-calls `kukka_pty::set_ctty_helper(path)` once before the first spawn to use its own signed
-copy (`Kukka.app/Contents/Helpers/kukka-ctty-exec`) and never write one. Not `fork`: forking the multithreaded app process can kill the child on macOS
+helper is embedded and written once to a private `$TMPDIR/pytty-<uid>/`; an app bundle
+calls `pytty_pty::set_ctty_helper(path)` once before the first spawn to use its own signed
+copy (`PyTTY.app/Contents/Helpers/pytty-ctty-exec`) and never write one. Not `fork`: forking the multithreaded app process can kill the child on macOS
 (libSystem's atfork handlers abort when another thread is initialising a library). The
 default command is the login shell (`$SHELL`, else the password database, started with a
 leading dash). Before the spawn the program is found as `posix_spawnp` would, but in the
@@ -2751,7 +2751,7 @@ waits for the disk and the agent with no limit: call it on a worker thread.
 `spawn_on_host(argv, failed)` starts a program outside the terminal: in Flatpak with `flatpak-spawn --host`, elsewhere as
 `spawn_detached` does. `failed` gets the reason, on another thread, when the program ends with an
 error in the first 3 s (not on Windows, where the exit status does not tell). The environment gets
-`TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=kukka` and
+`TERM=xterm-256color`, `COLORTERM=truecolor`, `TERM_PROGRAM=pytty` and
 `TERM_PROGRAM_VERSION`. `Child::wait` blocks without reaping first, so `hangup` (SIGHUP to
 the process group) can never signal a recycled pid. Windows: ConPTY from a sideloaded
 `conpty.dll` (with `OpenConsole.exe`) next to the executable when present, which also gets
@@ -2764,7 +2764,7 @@ text in them (`&`, `|`, `%VAR%`, `"`) cannot run a command (see
 [windows.md](windows.md#conpty)).
 
 Terminals can also live in another process (Unix): `Daemon::connect(dir, program)` reaches
-the persistent daemon `kukka-ptyd` for a private state directory (starting it when none
+the persistent daemon `pytty-ptyd` for a private state directory (starting it when none
 runs), and `daemon.spawn(&Command, PtySize)` returns the same `Pty`, whose master descriptor
 came over the daemon's socket. The program gets the caller's environment, not the
 daemon's. `child.session()` is its `SessionId`; `child.stop_reading()` and

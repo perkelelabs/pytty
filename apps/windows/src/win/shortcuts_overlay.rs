@@ -7,7 +7,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use kukka_core::{
+use pytty_core::{
     ShortcutOverlayGroup, filter_shortcuts_overlay, layout_overlay_columns, overlay_column_count,
 };
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
@@ -35,7 +35,7 @@ use windows::core::{PCWSTR, w};
 use super::util::{hiword, loword, wide};
 use super::window::Window;
 
-pub const CLASS_NAME: PCWSTR = w!("KukkaShortcutsOverlay");
+pub const CLASS_NAME: PCWSTR = w!("PyTTYShortcutsOverlay");
 
 const ID_SEARCH: u16 = 1;
 const ID_PREFIX_ONLY: u16 = 2;
@@ -468,7 +468,7 @@ impl ShortcutsOverlay {
         *self.gdi.borrow_mut() = Some(gdi);
     }
 
-    fn item_height(&self, item: &kukka_core::ShortcutOverlayItem) -> i32 {
+    fn item_height(&self, item: &pytty_core::ShortcutOverlayItem) -> i32 {
         let lines = (item.chords.len() + item.sequences.len()).max(1) as i32;
         lines * self.px(LINE_H_DIP) + self.px(4.0)
     }
@@ -775,7 +775,7 @@ impl ShortcutsOverlay {
         &self,
         hdc: HDC,
         gdi: &Gdi,
-        item: &kukka_core::ShortcutOverlayItem,
+        item: &pytty_core::ShortcutOverlayItem,
         right_edge: i32,
         top: i32,
         line_h: i32,

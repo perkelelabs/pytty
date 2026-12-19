@@ -1,7 +1,7 @@
-# Linux build + headless test image for kukka (GTK 4.22, libadwaita 1.9).
+# Linux build + headless test image for pytty (GTK 4.22, libadwaita 1.9).
 # Used through scripts/linux.sh; the repo is bind-mounted at /src, cargo registry and
 # target dir live in named volumes (never in the macOS bind mount).
-# KUKKA_EXTRA_CA_CERTS: docker_build (scripts/ci/lib.sh) sets BASE to a copy that trusts them.
+# PYTTY_EXTRA_CA_CERTS: docker_build (scripts/ci/lib.sh) sets BASE to a copy that trusts them.
 ARG BASE=docker.io/library/fedora:44
 FROM ${BASE}
 
@@ -24,10 +24,10 @@ RUN dnf -y install --setopt=install_weak_deps=False \
     && fc-cache -f
 
 # Zig 0.16.0 for libghostty-vt.
-ENV KUKKA_UA="kukka-dev (https://github.com/matti/kukka)"
+ENV PYTTY_UA="pytty-dev (https://github.com/perkelelabs/pytty)"
 ARG ZIG_VERSION=0.16.0
 RUN arch="$(uname -m)" \
-    && curl -fsSL -A "$KUKKA_UA" "https://ziglang.org/download/${ZIG_VERSION}/zig-${arch}-linux-${ZIG_VERSION}.tar.xz" \
+    && curl -fsSL -A "$PYTTY_UA" "https://ziglang.org/download/${ZIG_VERSION}/zig-${arch}-linux-${ZIG_VERSION}.tar.xz" \
        | tar -xJ -C /opt \
     && ln -s "/opt/zig-${arch}-linux-${ZIG_VERSION}/zig" /usr/local/bin/zig \
     && zig version
@@ -36,7 +36,7 @@ ENV RUSTUP_HOME=/usr/local/rustup \
     CARGO_HOME=/usr/local/cargo \
     CARGO_TARGET_DIR=/target \
     PATH=/usr/local/cargo/bin:$PATH
-RUN curl -fsSL -A "$KUKKA_UA" https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
+RUN curl -fsSL -A "$PYTTY_UA" https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
         --component clippy,rustfmt \
     && rustc --version
 

@@ -42,7 +42,7 @@ if let current = CGDisplayCopyDisplayMode(display), !matches(current) {
 
 // After long without input (seen 2026-12-01, 42 h after the guest booted; nothing in the VM
 // is input but this) the window server reports every window occluded although it draws
-// them. Kukka then presents no frame at all, and the checks of what panes show pass or fail
+// them. PyTTY then presents no frame at all, and the checks of what panes show pass or fail
 // for nothing. Input ends it: a mouse move to where the pointer already is. A window shown
 // for a moment then has to be visible, or the run stops here.
 let pointer = CGEvent(source: nil)?.location ?? .zero

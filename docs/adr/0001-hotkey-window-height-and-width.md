@@ -25,7 +25,7 @@ different sizes wants the same line length on each screen.
   take rows from the terminal while they show; the window does not grow. A part of the
   window that always shows (the padding, the frame and the empty area of the top bars of
   the window, the tab strip of Windows) is added to the rows and columns.
-- kukka turns rows and columns into pixels with the font of the hotkey window (the font of
+- pytty turns rows and columns into pixels with the font of the hotkey window (the font of
   `hotkey.profile` at the window's zoom) at the scale of the target screen
   (`hotkey_frame::hotkey_lengths`). The GNOME Shell extension gets the result, a share or
   logical pixels, in contract 2 of its D-Bus interface; it needs no font.
@@ -40,17 +40,17 @@ different sizes wants the same line length on each screen.
 - Count the tab bar outside the rows: the window would change its size when a second tab
   opens, and a window at the bottom edge would move.
 - Turn rows into pixels in the GNOME Shell extension: the extension would need the font
-  metrics of kukka; the core does it once for all frontends.
+  metrics of pytty; the core does it once for all frontends.
 - Read the old `size` as a height or width: decision of the user, less code.
 
 ## Consequences
 
 - With timestamps on, `tput cols` in the hotkey window is the width less 10; with two tabs
   on Linux, `tput lines` is the height less the rows of the tab bar.
-- A config file with `size` gives the problem of an unknown key in the banner. kukka skips
+- A config file with `size` gives the problem of an unknown key in the banner. pytty skips
   the key and applies the rest of the file, so `height` and `width`, or their defaults,
   give the size (ADR 0004).
 - An installed GNOME Shell extension of contract 1 does not place the window until the user
-  selects Update and logs in again; until then GNOME places it and kukka sets its size.
+  selects Update and logs in again; until then GNOME places it and pytty sets its size.
 - The size follows the font and the scale of the screen: a change of the zoom or of the
   profile of the hotkey window, or another screen, changes its size in pixels.

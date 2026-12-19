@@ -21,84 +21,84 @@ export function init() {
     const seat = Clutter.get_default_backend().get_default_seat();
     devices = [Clutter.InputDeviceType.KEYBOARD_DEVICE, Clutter.InputDeviceType.POINTER_DEVICE]
         .map(type => seat.create_virtual_device(type));
-    // For Eval: kukkaPointerTo(x, y) moves the pointer (docker/quick-frame.sh --pointer). Two
+    // For Eval: pyttyPointerTo(x, y) moves the pointer (docker/quick-frame.sh --pointer). Two
     // times: of the first motion of the virtual pointer, Mutter takes only the y.
-    globalThis.kukkaPointerTo = (x, y) => {
+    globalThis.pyttyPointerTo = (x, y) => {
         for (let i = 0; i < 2; i++)
             devices[1].notify_absolute_motion(GLib.get_monotonic_time(), x, y);
     };
-    globalThis.kukkaWatchEffects = watchEffects;
-    globalThis.kukkaWatchFrames = watchFrames;
-    globalThis.kukkaPrimary = setPrimary;
-    globalThis.kukkaMonitor = switchMonitor;
-    globalThis.kukkaLayout = setLayout;
-    globalThis.kukkaLayoutResult = () => layoutResult;
-    globalThis.kukkaPointerAtCreate = pointerAtCreate;
-    globalThis.kukkaPointerHook = () => pointerHook;
-    globalThis.kukkaWindows = () => terminalWindows().map(describe).join('; ');
-    globalThis.kukkaCentred = () => terminalWindows().map(centredBy).join('; ');
-    globalThis.kukkaDesk = desk;
-    // Relaunch to Update (restart-places): each terminal window as kukkaWindows gives it,
+    globalThis.pyttyWatchEffects = watchEffects;
+    globalThis.pyttyWatchFrames = watchFrames;
+    globalThis.pyttyPrimary = setPrimary;
+    globalThis.pyttyMonitor = switchMonitor;
+    globalThis.pyttyLayout = setLayout;
+    globalThis.pyttyLayoutResult = () => layoutResult;
+    globalThis.pyttyPointerAtCreate = pointerAtCreate;
+    globalThis.pyttyPointerHook = () => pointerHook;
+    globalThis.pyttyWindows = () => terminalWindows().map(describe).join('; ');
+    globalThis.pyttyCentred = () => terminalWindows().map(centredBy).join('; ');
+    globalThis.pyttyDesk = desk;
+    // Relaunch to Update (restart-places): each terminal window as pyttyWindows gives it,
     // with its workspace ("all" for all of them) and " min" when minimized, sorted, so that
-    // the windows of two launches compare. kukkaWatchRemoved() counts from then on the
-    // workspaces that GNOME removes (kukkaRemoved()).
-    globalThis.kukkaPlaces = () => terminalWindows().map(w => `${describe(w)} ` +
+    // the windows of two launches compare. pyttyWatchRemoved() counts from then on the
+    // workspaces that GNOME removes (pyttyRemoved()).
+    globalThis.pyttyPlaces = () => terminalWindows().map(w => `${describe(w)} ` +
         `${w.is_on_all_workspaces() ? 'all' : `ws${w.get_workspace()?.index()}`}` +
         `${w.minimized ? ' min' : ''}`).sort().join('; ');
-    globalThis.kukkaWatchRemoved = () => {
+    globalThis.pyttyWatchRemoved = () => {
         removed = 0;
         global.workspace_manager.connect('workspace-removed', () => removed++);
     };
-    globalThis.kukkaRemoved = () => removed;
+    globalThis.pyttyRemoved = () => removed;
     // The workspaces of the windows (window-place-desk): dynamic as on a GNOME desktop (the
     // GNOME 46 image has static ones), and changes of the n-th terminal window.
-    globalThis.kukkaDynamicWorkspaces = () => new Gio.Settings({schema_id: 'org.gnome.mutter'})
+    globalThis.pyttyDynamicWorkspaces = () => new Gio.Settings({schema_id: 'org.gnome.mutter'})
         .set_boolean('dynamic-workspaces', true);
-    globalThis.kukkaWorkspaces = () => global.workspace_manager.n_workspaces;
-    globalThis.kukkaToWorkspace = (n, index) =>
+    globalThis.pyttyWorkspaces = () => global.workspace_manager.n_workspaces;
+    globalThis.pyttyToWorkspace = (n, index) =>
         terminalWindows()[n].change_workspace_by_index(index, true);
-    globalThis.kukkaShowWorkspace = index => global.workspace_manager
+    globalThis.pyttyShowWorkspace = index => global.workspace_manager
         .get_workspace_by_index(index).activate(global.get_current_time());
-    globalThis.kukkaMinimize = n => terminalWindows()[n].minimize();
-    // kukkaClose(n): the n-th terminal window asks kukka to close, as its close button does.
-    globalThis.kukkaClose = n => terminalWindows()[n].delete(global.get_current_time());
-    // kukkaActivate(n): the n-th terminal window shows and gets the focus, as a click on it
+    globalThis.pyttyMinimize = n => terminalWindows()[n].minimize();
+    // pyttyClose(n): the n-th terminal window asks pytty to close, as its close button does.
+    globalThis.pyttyClose = n => terminalWindows()[n].delete(global.get_current_time());
+    // pyttyActivate(n): the n-th terminal window shows and gets the focus, as a click on it
     // in the dock: GNOME unminimizes it and goes to its workspace.
-    globalThis.kukkaActivate = n => Main.activateWindow(terminalWindows()[n]);
-    globalThis.kukkaSize = (n, width, height) => {
+    globalThis.pyttyActivate = n => Main.activateWindow(terminalWindows()[n]);
+    globalThis.pyttySize = (n, width, height) => {
         const w = terminalWindows()[n];
         const r = w.get_frame_rect();
         w.move_resize_frame(true, r.x, r.y, width, height);
     };
-    // kukkaPointerOn(connector): the pointer to the centre of that monitor.
-    globalThis.kukkaPointerOn = connector => {
+    // pyttyPointerOn(connector): the pointer to the centre of that monitor.
+    globalThis.pyttyPointerOn = connector => {
         const g = global.display.get_monitor_geometry(monitorIndex(connector));
-        globalThis.kukkaPointerTo(g.x + g.width / 2, g.y + g.height / 2);
+        globalThis.pyttyPointerTo(g.x + g.width / 2, g.y + g.height / 2);
     };
-    // kukkaPointerAtCreateOn(connector): kukkaPointerAtCreate to the centre of that monitor.
-    globalThis.kukkaPointerAtCreateOn = connector => {
+    // pyttyPointerAtCreateOn(connector): pyttyPointerAtCreate to the centre of that monitor.
+    globalThis.pyttyPointerAtCreateOn = connector => {
         const g = global.display.get_monitor_geometry(monitorIndex(connector));
         pointerAtCreate(g.x + g.width / 2, g.y + g.height / 2);
     };
-    // kukkaMove(n, connector, x, y): the n-th terminal window (0 the oldest) to x, y logical
+    // pyttyMove(n, connector, x, y): the n-th terminal window (0 the oldest) to x, y logical
     // pixels from the top left corner of that monitor, as a move of the user.
-    globalThis.kukkaMove = (n, connector, x, y) => {
+    globalThis.pyttyMove = (n, connector, x, y) => {
         const index = monitorIndex(connector);
         const g = global.display.get_monitor_geometry(index);
         const f = physicalLayout ? global.display.get_monitor_scale(index) : 1;
         terminalWindows()[n].move_frame(true, g.x + x * f, g.y + y * f);
     };
-    // kukkaMaximize(n): GNOME maximizes the n-th terminal window (0 the oldest).
-    globalThis.kukkaMaximize = n => {
+    // pyttyMaximize(n): GNOME maximizes the n-th terminal window (0 the oldest).
+    globalThis.pyttyMaximize = n => {
         const window = terminalWindows()[n];
         if (window.set_unmaximize_flags)
             window.maximize();
         else
             window.maximize(Meta.MaximizeFlags.BOTH);
     };
-    // kukkaStrut(connector, height): a panel of `height` logical pixels at the bottom of that
+    // pyttyStrut(connector, height): a panel of `height` logical pixels at the bottom of that
     // monitor that makes its work area smaller, as a dock does; 0 removes it.
-    globalThis.kukkaStrut = (connector, height) => {
+    globalThis.pyttyStrut = (connector, height) => {
         strut?.destroy();
         strut = null;
         if (!height)
@@ -109,24 +109,24 @@ export function init() {
         strut = new St.Widget({x: g.x, y: g.y + g.height - h, width: g.width, height: h});
         Main.layoutManager.addChrome(strut, {affectsStruts: true});
     };
-    // kukkaKey(name, pressed) presses (true) or releases (false) the key of the keysym `name`
+    // pyttyKey(name, pressed) presses (true) or releases (false) the key of the keysym `name`
     // (Alt_L, F10, b) on the virtual keyboard (docker/input.sh).
-    globalThis.kukkaKey = (name, pressed) => devices[0].notify_keyval(GLib.get_monotonic_time(),
+    globalThis.pyttyKey = (name, pressed) => devices[0].notify_keyval(GLib.get_monotonic_time(),
         Clutter[`KEY_${name}`], pressed ? Clutter.KeyState.PRESSED : Clutter.KeyState.RELEASED);
-    // kukkaPoint(x, y): the pointer to x, y logical pixels of the newest terminal window.
-    globalThis.kukkaPoint = (x, y) => {
+    // pyttyPoint(x, y): the pointer to x, y logical pixels of the newest terminal window.
+    globalThis.pyttyPoint = (x, y) => {
         const r = terminalWindows().at(-1).get_frame_rect();
-        globalThis.kukkaPointerTo(r.x + x, r.y + y);
+        globalThis.pyttyPointerTo(r.x + x, r.y + y);
     };
-    // kukkaClick(x, y): a left click at x, y logical pixels of the newest terminal window.
-    globalThis.kukkaClick = (x, y) => {
-        globalThis.kukkaPoint(x, y);
+    // pyttyClick(x, y): a left click at x, y logical pixels of the newest terminal window.
+    globalThis.pyttyClick = (x, y) => {
+        globalThis.pyttyPoint(x, y);
         for (const state of [Clutter.ButtonState.PRESSED, Clutter.ButtonState.RELEASED])
             devices[1].notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY, state);
     };
-    // kukkaButton(pressed): presses (true) or releases (false) the left button where the
+    // pyttyButton(pressed): presses (true) or releases (false) the left button where the
     // pointer is, for a click that a hand holds.
-    globalThis.kukkaButton = pressed => {
+    globalThis.pyttyButton = pressed => {
         devices[1].notify_button(GLib.get_monotonic_time(), Clutter.BUTTON_PRIMARY,
             pressed ? Clutter.ButtonState.PRESSED : Clutter.ButtonState.RELEASED);
     };
@@ -134,10 +134,10 @@ export function init() {
 
 let strut = null;
 
-// The terminal windows of kukka (each window but Preferences), from the oldest.
+// The terminal windows of pytty (each window but Preferences), from the oldest.
 function terminalWindows() {
     return global.get_window_actors().map(a => a.meta_window)
-        .filter(w => w.get_gtk_application_id() === 'dev.kukka.Kukka' &&
+        .filter(w => w.get_gtk_application_id() === 'com.perkelelabs.PyTTY' &&
             w.get_title() !== 'Preferences')
         .sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence());
 }
@@ -163,7 +163,7 @@ function logical(index, n) {
     return physicalLayout ? Math.round(n / global.display.get_monitor_scale(index)) : n;
 }
 
-// For Eval: kukkaWindows() describes each terminal window as kukka's extension reports it:
+// For Eval: pyttyWindows() describes each terminal window as pytty's extension reports it:
 // "<connector> <x>,<y> <width>x<height> <normal|maximized|fullscreen|other>", the position
 // from the top left corner of its monitor, in logical pixels, separated by "; ".
 function describe(w) {
@@ -182,7 +182,7 @@ function describe(w) {
         state;
 }
 
-// For Eval: kukkaDesk() gives the workspaces of the terminal windows, each window by its size:
+// For Eval: pyttyDesk() gives the workspaces of the terminal windows, each window by its size:
 // "ws<index>: <the windows that show, from the bottom of the stack>" for each workspace with
 // a window, "min: <the minimized windows>", and "focus: <the window with the focus>", separated
 // by " | ". The sizes are the frames in logical pixels.
@@ -209,7 +209,7 @@ function desk() {
     return parts.join(' | ');
 }
 
-// For Eval: kukkaCentred() gives, for each terminal window, "<connector> <dx>,<dy>": how far
+// For Eval: pyttyCentred() gives, for each terminal window, "<connector> <dx>,<dy>": how far
 // its frame is from the centre of the work area of its monitor (0,0 centred, 32,32 one step
 // of the cascade, in logical pixels), separated by "; ". The centre is rounded in logical
 // pixels, as the extension rounds it (frame.js).
@@ -223,32 +223,32 @@ function centredBy(w) {
         `${off(r.y - a.y, a.height - r.height)}`;
 }
 
-// For Eval: kukkaPointerAtCreate(x, y) moves the pointer to x, y when Mutter creates its next
+// For Eval: pyttyPointerAtCreate(x, y) moves the pointer to x, y when Mutter creates its next
 // window: after Mutter gave the window the monitor of the pointer, before its first buffer
 // (GNOME places a window on the monitor of the pointer at its first show).
-// kukkaPointerHook() reads "armed", or "fired: created on monitor <n>, pointer to <x>,<y>".
+// pyttyPointerHook() reads "armed", or "fired: created on monitor <n>, pointer to <x>,<y>".
 let pointerHook = 'none';
 function pointerAtCreate(x, y) {
     pointerHook = 'armed';
     const id = global.display.connect('window-created', (_display, window) => {
         global.display.disconnect(id);
-        globalThis.kukkaPointerTo(x, y);
+        globalThis.pyttyPointerTo(x, y);
         pointerHook = `fired: created on monitor ${window.get_monitor()}, pointer to ${x},${y}`;
     });
 }
 
-// For Eval: kukkaLayout([{scale, x, y, primary}, ...]) sets the scale, the origin (logical
+// For Eval: pyttyLayout([{scale, x, y, primary}, ...]) sets the scale, the origin (logical
 // pixels) and the primary flag of each monitor, in the order of their connectors (Meta-0,
 // Meta-1...), through org.gnome.Mutter.DisplayConfig.ApplyMonitorsConfig (temporary, logical
 // layout mode, as on a desktop with fractional scaling). Each scale becomes the nearest one
 // that Mutter supports for the mode (1.5 can be 1.5009...). GNOME 46 has fractional scales
 // and the logical layout mode only with Mutter's experimental feature
-// scale-monitor-framebuffer: kukkaLayout turns it on first. With KUKKA_LAYOUT=physical (the
+// scale-monitor-framebuffer: pyttyLayout turns it on first. With PYTTY_LAYOUT=physical (the
 // environment of GNOME Shell) it sets the physical layout mode instead, as on a desktop with
 // no fractional scaling: each scale becomes the nearest whole one that Mutter supports, and
-// the monitors are in one row in the order of their x. kukkaLayoutResult() reads "pending",
+// the monitors are in one row in the order of their x. pyttyLayoutResult() reads "pending",
 // "ok" or "error: <message>" (`docker/quick-frame.sh --check` waits for "ok").
-const physicalLayout = GLib.getenv('KUKKA_LAYOUT') === 'physical';
+const physicalLayout = GLib.getenv('PYTTY_LAYOUT') === 'physical';
 let layoutResult = 'none';
 function setLayout(monitors) {
     layoutResult = 'pending';
@@ -301,7 +301,7 @@ function setLayout(monitors) {
     apply();
 }
 
-// For Eval: kukkaPrimary(index) makes monitor `index` the primary monitor and keeps the place
+// For Eval: pyttyPrimary(index) makes monitor `index` the primary monitor and keeps the place
 // of each monitor (org.gnome.Mutter.DisplayConfig.ApplyMonitorsConfig, temporary). At start
 // Mutter makes the monitor with the most pixels primary, so this is the way to a narrow
 // primary monitor. The calls are asynchronous: the shell that runs Eval answers them.
@@ -323,16 +323,16 @@ function setPrimary(index) {
     });
 }
 
-// For kukkaMonitor: the order of the monitors from the left at its first call, and the scale
+// For pyttyMonitor: the order of the monitors from the left at its first call, and the scale
 // of each connector when it was last on.
 let monitorOrder = null;
 const monitorScales = new Map();
 
-// For Eval: kukkaMonitor(index, on, scale) turns the virtual monitor `index` (the order of
-// KUKKA_MONITORS: connector Meta-<index>) off or on, with `scale` or the scale that it had,
+// For Eval: pyttyMonitor(index, on, scale) turns the virtual monitor `index` (the order of
+// PYTTY_MONITORS: connector Meta-<index>) off or on, with `scale` or the scale that it had,
 // through ApplyMonitorsConfig (temporary), as a dock that goes away and comes back. The
 // primary monitor stays, or the first one from the left becomes primary. Asynchronous, as
-// kukkaPrimary.
+// pyttyPrimary.
 // ponytail: one row at y 0 in the order of the first call (a config must have no gap); a
 // layout with monitors above each other is not kept.
 function switchMonitor(index, on, scale) {
@@ -383,20 +383,20 @@ function switchMonitor(index, on, scale) {
     });
 }
 
-// For Eval: kukkaWatchFrames() records, for each kukka window that opens from now on (not the
+// For Eval: pyttyWatchFrames() records, for each pytty window that opens from now on (not the
 // Preferences window), each frame that a monitor paints while the window can be seen on it:
 // its actor, and the copy that GNOME's size change animation moves from the old place
 // (`actor.__animationInfo.clone`, windowManager.js _prepareAnimationInfo). An item can be seen
 // when it is mapped, its paint opacity is above 0 and its transformed box overlaps the
-// monitor. kukkaFrames(target) reads the newest window 1 s after its map: "shown=<frames>
+// monitor. pyttyFrames(target) reads the newest window 1 s after its map: "shown=<frames>
 // wrong=<frames on a monitor other than target> monitors=<monitor>:<frames>,...
 // sizes=<frame sizes> map=<size at the map> animated=<yes: a frame was not fully opaque|no>",
-// or "pending"; kukkaFramesAt (below) checks each frame against one rectangle.
-// kukkaFrameLog() lists its frames and moves: "<ms after map> m<monitor> <actor|clone>
+// or "pending"; pyttyFramesAt (below) checks each frame against one rectangle.
+// pyttyFrameLog() lists its frames and moves: "<ms after map> m<monitor> <actor|clone>
 // op=<opacity> <x>,<y> <w>x<h> rect=<frame rect>" (with "hidden" for an item
 // that a monitor painted but cannot show), and "<ms> <map|moved|resized> rect=<frame rect>".
 function watchFrames() {
-    if (globalThis.kukkaFrames)
+    if (globalThis.pyttyFrames)
         return;
     const after = Math.max(0, ...global.get_window_actors()
         .map(a => a.meta_window.get_stable_sequence()));
@@ -408,7 +408,7 @@ function watchFrames() {
         return `rect=${r.x},${r.y} ${r.width}x${r.height}`;
     };
     const hotkey = window => window.get_stable_sequence() > after &&
-        window.get_gtk_application_id() === 'dev.kukka.Kukka' &&
+        window.get_gtk_application_id() === 'com.perkelelabs.PyTTY' &&
         window.get_title() !== 'Preferences';
     global.window_manager.connect('map', (_wm, actor) => {
         const window = actor.meta_window;
@@ -461,7 +461,7 @@ function watchFrames() {
         }
     });
     const last = () => [...shows.values()].pop();
-    globalThis.kukkaFrames = target => {
+    globalThis.pyttyFrames = target => {
         const show = last();
         if (!show || ms() - show.mapped < 1000)
             return 'pending';
@@ -475,10 +475,10 @@ function watchFrames() {
             `monitors=${[...count].map(([m, n]) => `${m}:${n}`).join(',')} sizes=${sizes.join(',')} ` +
             `map=${show.size} animated=${animated}`;
     };
-    // kukkaFramesAt('<x>,<y> <w>x<h>'): "ok shown=<frames>" when each frame that showed the
+    // pyttyFramesAt('<x>,<y> <w>x<h>'): "ok shown=<frames>" when each frame that showed the
     // newest window showed its actor with this frame rectangle (stage pixels), else
     // "FAIL shown=<frames> off=<other frames> first=<actor|clone> <rect>"; or "pending".
-    globalThis.kukkaFramesAt = want => {
+    globalThis.pyttyFramesAt = want => {
         const show = last();
         if (!show || ms() - show.mapped < 1000)
             return 'pending';
@@ -488,22 +488,22 @@ function watchFrames() {
             ? `FAIL shown=${shown} off=${off.length} first=${off[0]?.rect ?? 'none'}`
             : `ok shown=${shown}`;
     };
-    // kukkaFramesFinal(): kukkaFramesAt with the frame rectangle that the newest window has
+    // pyttyFramesFinal(): pyttyFramesAt with the frame rectangle that the newest window has
     // now, its final place.
-    globalThis.kukkaFramesFinal = () => {
+    globalThis.pyttyFramesFinal = () => {
         const r = [...shows.keys()].pop()?.get_frame_rect();
-        return r ? globalThis.kukkaFramesAt(`${r.x},${r.y} ${r.width}x${r.height}`) : 'pending';
+        return r ? globalThis.pyttyFramesAt(`${r.x},${r.y} ${r.width}x${r.height}`) : 'pending';
     };
-    globalThis.kukkaFrameLog = () => last()?.log.join(' | ') ?? 'none';
+    globalThis.pyttyFrameLog = () => last()?.log.join(' | ') ?? 'none';
 }
 
-// For Eval: kukkaWatchEffects() records GNOME's animations of kukka windows from now on, and
-// kukkaEffects() reads the last show and hide (docker/quick-frame.sh --effects). It connects
+// For Eval: pyttyWatchEffects() records GNOME's animations of pytty windows from now on, and
+// pyttyEffects() reads the last show and hide (docker/quick-frame.sh --effects). It connects
 // after GNOME's window manager and after the extensions, so it sees what they did: GNOME's
 // open animation starts with opacity 0 and a small scale, and its close animation keeps the
 // window on the screen for 150 ms or more after the window goes.
 function watchEffects() {
-    if (globalThis.kukkaEffects)
+    if (globalThis.pyttyEffects)
         return;
     let map = 'none', close = 'none';
     const look = actor => {
@@ -513,7 +513,7 @@ function watchEffects() {
     };
     global.window_manager.connect('map', (_wm, actor) => {
         const window = actor.meta_window;
-        if (window?.get_gtk_application_id() !== 'dev.kukka.Kukka' ||
+        if (window?.get_gtk_application_id() !== 'com.perkelelabs.PyTTY' ||
             window.get_title() === 'Preferences')
             return;
         const animated = actor.opacity < 255 || actor.scale_x < 1 ? 'animated' : 'instant';
@@ -532,7 +532,7 @@ function watchEffects() {
             });
         });
     });
-    globalThis.kukkaEffects = () => `map=${map} close=${close}`;
+    globalThis.pyttyEffects = () => `map=${map} close=${close}`;
 }
 
 // The shell runs this after its start and quits when it ends.

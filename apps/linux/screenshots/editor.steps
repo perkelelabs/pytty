@@ -4,8 +4,8 @@
 # Checks print "editor-check <name>: ok|FAIL".
 # Fake editors: `code` and `nvim` in PATH, and "/opt/ed/my editor". Each writes its
 # arguments to /src/build/linux/editor-ran.txt.
-exec mkdir -p ~/.config/kukka /opt/ed && printf '#!/bin/sh\necho "$0 $*" > /src/build/linux/editor-ran.txt\n' > /usr/local/bin/code && cp /usr/local/bin/code /usr/local/bin/nvim && cp /usr/local/bin/code "/opt/ed/my editor" && chmod 755 /usr/local/bin/code /usr/local/bin/nvim "/opt/ed/my editor" && printf 'text\n' | tee /opt/ed/notes.txt > /tmp/note.txt && rm -f /src/build/linux/editor-ran.txt
-exec printf '# mine\n[links]\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty /opt/ed && printf '#!/bin/sh\necho "$0 $*" > /src/build/linux/editor-ran.txt\n' > /usr/local/bin/code && cp /usr/local/bin/code /usr/local/bin/nvim && cp /usr/local/bin/code "/opt/ed/my editor" && chmod 755 /usr/local/bin/code /usr/local/bin/nvim "/opt/ed/my editor" && printf 'text\n' | tee /opt/ed/notes.txt > /tmp/note.txt && rm -f /src/build/linux/editor-ran.txt
+exec printf '# mine\n[links]\n' > ~/.config/pytty/config.toml
 do reload_config
 do preferences
 exec sleep 1
@@ -16,7 +16,7 @@ shot default
 # A known editor writes its command; a terminal editor also turns on the tab.
 prefs-choose Editor=Visual Studio Code
 exec sleep 0.3
-exec c=~/.config/kukka/config.toml; grep -qx 'editor = "code --goto {path}:{line}:{column}"' $c && ! grep -q editor_in_terminal $c && grep -q '^# mine' $c && echo "editor-check vscode: ok" || { echo "editor-check vscode: FAIL"; cat $c; }
+exec c=~/.config/pytty/config.toml; grep -qx 'editor = "code --goto {path}:{line}:{column}"' $c && ! grep -q editor_in_terminal $c && grep -q '^# mine' $c && echo "editor-check vscode: ok" || { echo "editor-check vscode: FAIL"; cat $c; }
 shot vscode
 # A click on a path with a line runs the command of the choice.
 type clear && echo /tmp/note.txt:$((1+2))\n
@@ -25,31 +25,31 @@ ctrl-click 3 0
 exec for i in $(seq 100); do [ -s /src/build/linux/editor-ran.txt ] && break; sleep 0.05; done; grep -qE '/code --goto /tmp/note.txt:3:1$' /src/build/linux/editor-ran.txt && echo "editor-check click-line: ok" || { echo "editor-check click-line: FAIL"; cat /src/build/linux/editor-ran.txt; }
 prefs-choose Editor=Neovim
 exec sleep 0.3
-exec c=~/.config/kukka/config.toml; grep -qx "editor = \"nvim '+call cursor({line},{column})' {path}\"" $c && grep -qx 'editor_in_terminal = true' $c && echo "editor-check neovim: ok" || { echo "editor-check neovim: FAIL"; cat $c; }
+exec c=~/.config/pytty/config.toml; grep -qx "editor = \"nvim '+call cursor({line},{column})' {path}\"" $c && grep -qx 'editor_in_terminal = true' $c && echo "editor-check neovim: ok" || { echo "editor-check neovim: FAIL"; cat $c; }
 shot neovim
 # Custom Command puts the focus in the Command row. A program that does not exist, or a
 # file that cannot run, is not written: the row below says why.
 prefs-choose Editor=Custom Command
 exec sleep 0.3
 exec xdotool key ctrl+a && xdotool type --delay 5 'nosuch-editor +{line} {path}' && xdotool key Return && sleep 0.5
-exec c=~/.config/kukka/config.toml; grep -q nosuch $c && { echo "editor-check missing: FAIL"; cat $c; } || echo "editor-check missing: ok"
+exec c=~/.config/pytty/config.toml; grep -q nosuch $c && { echo "editor-check missing: FAIL"; cat $c; } || echo "editor-check missing: ok"
 prefs-in-view missing-shown Cannot find the program “nosuch-editor”
 shot missing
 exec xdotool key ctrl+a && xdotool type --delay 5 '/opt/ed/notes.txt' && xdotool key Return && sleep 0.5
-exec c=~/.config/kukka/config.toml; grep -q notes $c && { echo "editor-check noexec: FAIL"; cat $c; } || echo "editor-check noexec: ok"
+exec c=~/.config/pytty/config.toml; grep -q notes $c && { echo "editor-check noexec: FAIL"; cat $c; } || echo "editor-check noexec: ok"
 prefs-in-view noexec-shown “/opt/ed/notes.txt” is not an executable file
 # A program that exists is written; the tab setting stays.
 exec xdotool key ctrl+a && xdotool type --delay 5 '/usr/local/bin/code -r' && xdotool key Return && sleep 0.5
-exec c=~/.config/kukka/config.toml; grep -qx 'editor = "/usr/local/bin/code -r"' $c && grep -qx 'editor_in_terminal = true' $c && echo "editor-check custom: ok" || { echo "editor-check custom: FAIL"; cat $c; }
+exec c=~/.config/pytty/config.toml; grep -qx 'editor = "/usr/local/bin/code -r"' $c && grep -qx 'editor_in_terminal = true' $c && echo "editor-check custom: ok" || { echo "editor-check custom: FAIL"; cat $c; }
 prefs-combo custom-shown Editor=System Default|Visual Studio Code|Neovim|[Custom Command]
 shot custom
 # A command in the file shows as it is: a known one as its editor, another as custom, with
 # the problem when its program is missing.
-exec sed -i 's|^editor = .*|editor = "code --goto {path}:{line}:{column}"|' ~/.config/kukka/config.toml
+exec sed -i 's|^editor = .*|editor = "code --goto {path}:{line}:{column}"|' ~/.config/pytty/config.toml
 do reload_config
 exec sleep 0.3
 prefs-combo file-known Editor=System Default|[Visual Studio Code]|Neovim|Custom Command
-exec sed -i 's|^editor = .*|editor = "gone-editor {path}"|' ~/.config/kukka/config.toml
+exec sed -i 's|^editor = .*|editor = "gone-editor {path}"|' ~/.config/pytty/config.toml
 do reload_config
 exec sleep 0.5
 prefs-combo file-custom Editor=System Default|Visual Studio Code|Neovim|[Custom Command]
@@ -59,20 +59,20 @@ shot file-custom
 # path is pasted (Ctrl+L, Ctrl+V): the location entry completes typed text.
 prefs-row Choose Program
 exec sleep 1.5 && printf %s '/usr/local/bin/nvim' | xclip -selection clipboard >/dev/null 2>&1 && xdotool key ctrl+l && sleep 0.3 && xdotool key ctrl+a ctrl+v && sleep 0.5 && xdotool key Return && sleep 1
-exec c=~/.config/kukka/config.toml; grep -qx "editor = \"/usr/local/bin/nvim '+call cursor({line},{column})' {path}\"" $c && grep -qx 'editor_in_terminal = true' $c && echo "editor-check chooser-known: ok" || { echo "editor-check chooser-known: FAIL"; cat $c; }
+exec c=~/.config/pytty/config.toml; grep -qx "editor = \"/usr/local/bin/nvim '+call cursor({line},{column})' {path}\"" $c && grep -qx 'editor_in_terminal = true' $c && echo "editor-check chooser-known: ok" || { echo "editor-check chooser-known: FAIL"; cat $c; }
 prefs-row Choose Program
 # A full-screen shot of the file chooser: editor-dialog.png.
 exec sleep 1.5 && printf %s '/opt/ed/my editor' | xclip -selection clipboard >/dev/null 2>&1 && xdotool key ctrl+l && sleep 0.3 && xdotool key ctrl+a ctrl+v && sleep 0.5 && import -window root /src/build/linux/editor-dialog.png && xdotool key Return && sleep 1
-exec c=~/.config/kukka/config.toml; grep -qx "editor = \"'/opt/ed/my editor'\"" $c && echo "editor-check chooser-quoted: ok" || { echo "editor-check chooser-quoted: FAIL"; cat $c; }
+exec c=~/.config/pytty/config.toml; grep -qx "editor = \"'/opt/ed/my editor'\"" $c && echo "editor-check chooser-quoted: ok" || { echo "editor-check chooser-quoted: FAIL"; cat $c; }
 shot chosen
 # The config file button opens the file with the editor too.
 prefs general
 prefs-row Open in Text Editor
-exec for i in $(seq 100); do grep -q config.toml /src/build/linux/editor-ran.txt 2>/dev/null && break; sleep 0.05; done; grep -qx '/opt/ed/my editor /root/.config/kukka/config.toml' /src/build/linux/editor-ran.txt && echo "editor-check open-config: ok" || { echo "editor-check open-config: FAIL"; cat /src/build/linux/editor-ran.txt; }
+exec for i in $(seq 100); do grep -q config.toml /src/build/linux/editor-ran.txt 2>/dev/null && break; sleep 0.05; done; grep -qx '/opt/ed/my editor /root/.config/pytty/config.toml' /src/build/linux/editor-ran.txt && echo "editor-check open-config: ok" || { echo "editor-check open-config: FAIL"; cat /src/build/linux/editor-ran.txt; }
 # System Default removes both keys and keeps the comments.
 prefs links
 prefs-choose Editor=System Default
 exec sleep 0.3
-exec c=~/.config/kukka/config.toml; ! grep -q editor $c && grep -q '^# mine' $c && echo "editor-check system-default: ok" || { echo "editor-check system-default: FAIL"; cat $c; }
+exec c=~/.config/pytty/config.toml; ! grep -q editor $c && grep -q '^# mine' $c && echo "editor-check system-default: ok" || { echo "editor-check system-default: FAIL"; cat $c; }
 prefs-focus Editor
 shot system

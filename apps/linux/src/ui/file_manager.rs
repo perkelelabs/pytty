@@ -1,6 +1,6 @@
 //! Shows a folder, or a file selected in its folder, in the file manager of the desktop: the
 //! D-Bus service `org.freedesktop.FileManager1` (GNOME Files, Dolphin, Nemo, Thunar...). It runs
-//! on the host, also when kukka is in the sandbox of the Flatpak.
+//! on the host, also when pytty is in the sandbox of the Flatpak.
 
 use std::path::Path;
 

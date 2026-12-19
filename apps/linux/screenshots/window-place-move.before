@@ -2,7 +2,7 @@
 # checks of the places that the quit before saved, the change of the session file, and the
 # move of the next launch ("<monitor> <x> <y>").
 q=/src/docker/quick-frame.sh
-f=~/.local/state/kukka/session.toml
+f=~/.local/state/pytty/session.toml
 block() { sed -n "/^\[windows\.$1\]/,/^$/p" "$f" | tr '\n' ' '; }
 check() {
     if [[ "$(block "$2")" == $3 ]]; then
@@ -11,7 +11,7 @@ check() {
         echo "window-place-move-check $1: FAIL ($(block "$2"))"
     fi
 }
-$q --main 'kukkaPointerOn("Meta-0")'
+$q --main 'pyttyPointerOn("Meta-0")'
 case $1 in
     1)
         # The home screen is connected: the move changes the home place.

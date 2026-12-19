@@ -7,7 +7,7 @@
 # `hotkey.shortcut`, as on Sway where `bindsym` runs the toggle command: the desktop action
 # toggle-quick-terminal shows the window (restart-update has a shortcut).
 keep-programs
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/pytty/config.toml
 do reload_config
 type clear; echo "marker-$((40+2))"\n
 expect marker-42

@@ -1,5 +1,5 @@
-// The frames of kukka's windows: the same rules as kukka's core
-// (crates/kukka-core/src/hotkey_frame.rs and window_placement.rs). test-frame.js checks both
+// The frames of pytty's windows: the same rules as pytty's core
+// (crates/pytty-core/src/hotkey_frame.rs and window_placement.rs). test-frame.js checks both
 // against the tables of the core. autoMaximizes is Mutter's rule, and the target keys,
 // raiseOrder and WorkspaceHolds are rules of windows.js; each has a table of its own in
 // test-frame.js.
@@ -7,7 +7,7 @@
 /**
  * @param {string} position - top, bottom, left, right, center or fullscreen
  * @param {{share: number}|{pixels: number}} height - a share of the work area (0 to 1), or
- *   logical pixels (kukka turns rows into pixels)
+ *   logical pixels (pytty turns rows into pixels)
  * @param {{share: number}|{pixels: number}} width - the same, with columns
  * @param {{x: number, y: number, width: number, height: number}} work - the screen
  *   without panels and docks
@@ -130,12 +130,12 @@ export function raiseOrder(shown, windows) {
     return [shown, ...above.sort((a, b) => a.order - b.order)];
 }
 
-// The hold of a workspace with a terminal window that closes. kukka sends `Restarting`
+// The hold of a workspace with a terminal window that closes. pytty sends `Restarting`
 // before it closes its windows, but the signal goes through the bus daemon and the unmaps
 // go directly to Mutter, so a window can close first. GNOME then removes its workspace at
 // once, and the saved numbers are wrong.
 export const CLOSE_HOLD_MS = 1000;
-// The hold of `Restarting`: the new kukka opens the windows again in this time.
+// The hold of `Restarting`: the new pytty opens the windows again in this time.
 export const RESTART_HOLD_MS = 10000;
 
 /**
@@ -180,4 +180,47 @@ export class WorkspaceHolds {
         for (const workspace of held)
             this._keep(workspace, RESTART_HOLD_MS);
     }
+}
+
+/**
+ * Decides what pressing the Quake visor shortcut does for the main PyTTY window(s).
+ * No separate visor window is created: the normal PyTTY window slides down/up.
+ */
+export function visorDecision({windows, focusedId, phase = 'idle'}) {
+    if (!windows || windows.length === 0)
+        return {action: 'launch'};
+    let target = focusedId !== null ? windows.find(w => w.id === focusedId) : null;
+    if (!target) {
+        const pool = windows.filter(w => !w.minimized && w.onActiveWorkspace);
+        const list = pool.length > 0 ? pool : windows;
+        target = list.reduce((best, w) => w.userTime > best.userTime ? w : best);
+    }
+    if (phase === 'showing')
+        return {action: 'hide', id: target.id};
+    if (phase === 'hiding')
+        return {action: 'show', id: target.id};
+    if (!target.minimized && target.onActiveWorkspace && target.id === focusedId)
+        return {action: 'hide', id: target.id};
+    return {action: 'show', id: target.id};
+}
+
+/**
+ * Negative translation_y that lifts the window's bottom edge cleanly above the top edge
+ * of its monitor.
+ */
+export function visorOffscreenY(frame, monitor) {
+    return Math.min(-1, -(frame.y - monitor.y + frame.height));
+}
+
+/**
+ * Remaining animation duration in milliseconds when starting (or reversing mid-flight)
+ * from `currentY` toward `targetY`.
+ */
+export function visorRemainingMs(currentY, targetY, totalDistance, fullMs) {
+    if (fullMs <= 0)
+        return 0;
+    const dist = Math.abs(targetY - currentY);
+    if (dist <= 0.5)
+        return 0;
+    return Math.max(1, Math.round(fullMs * Math.min(1, dist / Math.max(1, totalDistance))));
 }

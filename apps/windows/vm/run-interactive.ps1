@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Runs a PowerShell command in admin's logged-in desktop session of kukka-win-vm and waits.
+Runs a PowerShell command in admin's logged-in desktop session of pytty-win-vm and waits.
 
 .DESCRIPTION
 An SSH session runs in session 0, where windows are never shown or drawn; the self-test needs
@@ -13,12 +13,12 @@ The pwsh command line, run in -WorkingDirectory.
 #>
 param(
     [Parameter(Mandatory)] [string] $Command,
-    [string] $WorkingDirectory = 'C:\kukka',
+    [string] $WorkingDirectory = 'C:\pytty',
     [int] $TimeoutSec = 1200
 )
 $ErrorActionPreference = 'Stop'
 $id = [guid]::NewGuid().ToString('N').Substring(0, 8)
-$dir = "C:\kukka-vm\runs\$id"
+$dir = "C:\pytty-vm\runs\$id"
 New-Item -ItemType Directory -Force $dir | Out-Null
 # The wrapper keeps the command's output and exit code where this session can read them.
 @"
@@ -39,13 +39,13 @@ if (-not $pwsh) { $pwsh = (Get-Command powershell).Source }
 $action = New-ScheduledTaskAction -Execute $pwsh -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $dir\run.ps1"
 $principal = New-ScheduledTaskPrincipal -UserId admin -LogonType Interactive -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit (New-TimeSpan -Seconds $TimeoutSec) -AllowStartIfOnBatteries
-Register-ScheduledTask -TaskName "kukka-$id" -Action $action -Principal $principal -Settings $settings -Force | Out-Null
+Register-ScheduledTask -TaskName "pytty-$id" -Action $action -Principal $principal -Settings $settings -Force | Out-Null
 try {
-    Start-ScheduledTask -TaskName "kukka-$id"
+    Start-ScheduledTask -TaskName "pytty-$id"
     $deadline = (Get-Date).AddSeconds($TimeoutSec)
     while (-not (Test-Path "$dir\exit") -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
 } finally {
-    Unregister-ScheduledTask -TaskName "kukka-$id" -Confirm:$false
+    Unregister-ScheduledTask -TaskName "pytty-$id" -Confirm:$false
 }
 if (Test-Path "$dir\out.log") { Get-Content "$dir\out.log" }
 if (-not (Test-Path "$dir\exit")) { Write-Error "timed out after $TimeoutSec s: $Command"; exit 124 }

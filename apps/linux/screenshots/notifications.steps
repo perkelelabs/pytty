@@ -1,12 +1,12 @@
 # A desktop notification of a pane goes away when the pane comes into view: COMPOSITOR=gnome
 # (GNOME Shell 50; `just linux screenshot-gnome46 notifications` for GNOME Shell 46). The shell is
-# the notification service, and docker/notifications.sh counts kukka's notifications in its
+# the notification service, and docker/notifications.sh counts pytty's notifications in its
 # list (the list that the dock counts). A pane in a tab that is not selected posts two (OSC 9
 # and OSC 777): to select the tab removes both, also when the user closed one first. A click
 # on one of them shows its pane and removes both, with no new window. A pane that closes
 # removes its notifications. The hidden hotkey window posts two (OSC 9 and a bell): to show
 # it removes both. The log of the shell has no JS error.
-# notifications.steps2 checks that kukka leaves none when it quits (SIGTERM).
+# notifications.steps2 checks that pytty leaves none when it quits (SIGTERM).
 # Checks print "notifications-check <name>: ok|FAIL".
 exec /src/docker/notifications.sh --install
 exec printf 'sleep 2\nprintf "\\033]9;first\\007"\nprintf "\\033]777;notify;second;from a tab\\007"\n' > /tmp/notify-twice.sh
@@ -51,7 +51,7 @@ gaction app.toggle-quick-terminal
 expect-windows 2
 exec sleep 0.5; /src/docker/quick-frame.sh --activate
 expect-quick shown shown
-exec printf 'sh /tmp/notify-hotkey.sh\n' | /target/debug/kukka-linux send-text
+exec printf 'sh /tmp/notify-hotkey.sh\n' | /target/debug/pytty-linux send-text
 gaction app.toggle-quick-terminal
 expect-quick hidden hidden
 exec /src/docker/notifications.sh notifications hotkey-hidden 2

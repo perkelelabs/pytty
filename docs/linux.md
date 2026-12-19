@@ -1,21 +1,21 @@
 for drivers without `VK_EXT_image_drm_format_modifier` # Linux frontend
 
-`apps/linux` (crate `kukka-linux`, installed binary `kukka`, app id `dev.kukka.Kukka`, same as
+`apps/linux` (crate `pytty-linux`, installed binary `pytty`, app id `com.perkelelabs.PyTTY`, same as
 the macOS bundle id). Rust + `gtk4` 0.11 + `libadwaita` 0.9, targeting GTK 4.22 and
-libadwaita 1.9 (Fedora 44 / GNOME 50), driving `kukka-core` and `kukka-render`. Build and
+libadwaita 1.9 (Fedora 44 / GNOME 50), driving `pytty-core` and `pytty-render`. Build and
 verify with `scripts/linux.sh`; see [building.md](building.md#linux-docker).
 
 ## Principle: the core is the only model
 
-The frontend keeps no layout, action or keybinding state of its own. `kukka_core::Workspace`
-(owned by `KukkaApplication`) holds windows, tabs, splits, focus, actions, shortcuts and
+The frontend keeps no layout, action or keybinding state of its own. `pytty_core::Workspace`
+(owned by `PyTTYApplication`) holds windows, tabs, splits, focus, actions, shortcuts and
 config; GTK mirrors it:
 
 - Every user gesture goes to the core (`key`, `mouse`, `scroll`, `perform_id`,
   `select_tab`, `move_tab_to`, `set_split_ratio`, `close_window`...).
 - The core's notifier hops to the main loop (`MainContext::spawn_with_priority`, never
   synchronous), marks the pane dirty and drains `poll_events`; `LayoutChanged` re-reads
-  `snapshot(window)` and `KukkaWindow::sync` reconciles pages and panes.
+  `snapshot(window)` and `PyTTYWindow::sync` reconciles pages and panes.
 - Workspace access goes through `app::with_ws(|ws| ...)` (a `RefCell` borrow). Never call
   GTK inside it: GTK can re-enter our handlers. Collect, return, then act.
 
@@ -24,10 +24,10 @@ config; GTK mirrors it:
 | File | What |
 |---|---|
 | `src/main.rs` | Entry point; non-Linux hosts get a stub `main` so `cargo build --workspace` works on macOS |
-| `src/logger.rs` | `KUKKA_LOG`: kukka's `log` records to stderr (see "Debug log") |
+| `src/logger.rs` | `PYTTY_LOG`: pytty's `log` records to stderr (see "Debug log") |
 | `src/a11y_text.rs` | Accessible-text math: screen text, offsets, word/line boundaries, minimal diffs |
-| `src/ui/app.rs` | `KukkaApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal toggle |
-| `src/ui/window.rs` | `KukkaWindow`: one `AdwTabView` for each space (in a `GtkStack`) and the `AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
+| `src/ui/app.rs` | `PyTTYApplication`: owns the `Workspace`, notifier, event pump, window/pane registries, clipboard and paste confirmation, notifications, progress, config diagnostics, quick terminal toggle |
+| `src/ui/window.rs` | `PyTTYWindow`: one `AdwTabView` for each space (in a `GtkStack`) and the `AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
 | `src/ui/top_row.rs` | `TopRow`: the row at the top of a window: window controls, buttons (with Show Spaces), and `AdwTabBar` |
 | `src/ui/sidebar_split.rs` | `SidebarSplit`: the sidebar, the panes next to it and the grip over the edge; the sidebar shows narrower in a narrow window, so that the panes keep 240 px |
 | `src/ui/sidebar_lists.rs` | `SidebarLists`: the spaces list above the agents list, each with its heading in its own scrolled window, and the divider between them; the place of the divider comes from `Workspace::sidebar_split` |
@@ -44,7 +44,7 @@ config; GTK mirrors it:
 | `src/ui/pane.rs` | `PaneView`: one pane's view (title bar with pin button and drag handle, terminal in a `GtkGraphicsOffload`), drop target for dragged panes |
 | `src/ui/split.rs` | `Divider` (line + grip, drags set split ratios) and the allocation maths, shared by the two |
 | `src/ui/terminal.rs` | `TerminalWidget`: one pane; keys through the IME, mouse, scroll, drop, frame-clock rendering, pre-edit |
-| `src/ui/render.rs` | `PaneRenderer`: `kukka-render` dmabuf target into `GdkDmabufTexture`, offscreen + `GdkMemoryTexture` fallback |
+| `src/ui/render.rs` | `PaneRenderer`: `pytty-render` dmabuf target into `GdkDmabufTexture`, offscreen + `GdkMemoryTexture` fallback |
 | `src/ui/keys.rs` | GDK key event to core `KeyEvent`; core `KeyChord` to GTK accelerator strings (display only) |
 | `src/ui/menus.rs` | Primary, terminal and tab menus built from core action ids, titles and shortcuts, with "Move to Space" of the tab menu; the profile submenus of the primary menu; the menu bar from the core's `menu_bar::MENU_BAR` |
 | `src/ui/menu_bar.rs` | The menu bar widget: the tap of Alt that shows it (`AltTap`), its place over the top row or in a row of its own, the titles and the one menu that they share (ADR 0024) |
@@ -65,12 +65,12 @@ config; GTK mirrors it:
 | `src/ui/file_manager.rs` | Shows a folder, or a file in its folder, with the D-Bus service `org.freedesktop.FileManager1` |
 | `src/ui/host.rs` | Programs on the host (`flatpak-spawn --host` inside Flatpak): look for programs, the host path of a file from the portal |
 | `src/ui/shortcuts_page.rs` | Keyboard Shortcuts page: a row per core action, the dialog that records a shortcut, Revert, GNOME conflicts; the same row for `hotkey.shortcut` on the Hotkey Window page |
-| `src/ui/gnome_keys.rs` | GNOME's own shortcuts through the host's `gsettings`: read, find the ones that use a chord, remove one accelerator; kukka's custom shortcut for the hotkey window |
+| `src/ui/gnome_keys.rs` | GNOME's own shortcuts through the host's `gsettings`: read, find the ones that use a chord, remove one accelerator; pytty's custom shortcut for the hotkey window |
 | `src/ui/color_schemes.rs` | Color Schemes page: scheme cards, a page per scheme, add, duplicate, edit and delete user schemes |
 | `src/ui/scheme_preview.rs` | Sample session in a scheme's colours, palette swatches, run-time CSS for both |
 | `src/ui/hotkey.rs` | Global hotkey: GlobalShortcuts portal client (ashpd), else a GNOME custom shortcut; the toggle commands |
 | `src/ui/quick.rs` | Quick terminal: `[hotkey]` on each kind of desktop (layer-shell, X11 through Xlib, GNOME and other Wayland desktops), the slide, and `Desktop::note` for the rows of options without effect |
-| `src/ui/debug.rs` | `KUKKA_DEBUG_SCRIPT` / `KUKKA_SCREENSHOT` scripted test hooks |
+| `src/ui/debug.rs` | `PYTTY_DEBUG_SCRIPT` / `PYTTY_SCREENSHOT` scripted test hooks |
 | `screenshots/*.steps` | Scripts for `scripts/linux.sh screenshot <name>` |
 | `../../docker/a11y-check.py` | AT-SPI check run from the `a11y` preset |
 | `data/` | Desktop file and scalable app icon |
@@ -78,20 +78,20 @@ config; GTK mirrors it:
 ## Widget tree
 
 ```
-KukkaWindow (AdwApplicationWindow)            one per core WindowId
+PyTTYWindow (AdwApplicationWindow)            one per core WindowId
   AdwTabOverview                               live thumbnails, "New Tab" -> core new_tab
     GtkOverlay                                 its overlay child: the menu bar over the top row
       AdwToolbarView
         GtkBox                                 the row of the menu bar with `menu_bar = "always"`
-          GtkWindowHandle .kukka-menu-row      (MenuBar) in this box or over the top row
-            GtkBox .kukka-menu-bar             the titles File ... Help; their one GtkPopoverMenu
-        GtkBox .kukka-top-row (TopRow)         window controls (start) | Show Spaces | new space | new tab |
+          GtkWindowHandle .pytty-menu-row      (MenuBar) in this box or over the top row
+            GtkBox .pytty-menu-bar             the titles File ... Help; their one GtkPopoverMenu
+        GtkBox .pytty-top-row (TopRow)         window controls (start) | Show Spaces | new space | new tab |
                                                AdwTabBar | drag gap | AdwTabButton | primary menu |
                                                window controls (end); drag to reorder, between windows, or out
         ConfigBanner                           while the config has problems
         SidebarSplit                           the sidebar, the panes next to it, and the grip
                                                over the edge (a drag changes the width)
-          GtkBox .kukka-sidebar (Sidebar)      the list of the spaces, the agents list and a
+          GtkBox .pytty-sidebar (Sidebar)      the list of the spaces, the agents list and a
                                                separator, in the colours and the font of the
                                                terminal; hidden while Workspace::sidebar_shown
                                                is false (see "Spaces")
@@ -123,7 +123,7 @@ KukkaWindow (AdwApplicationWindow)            one per core WindowId
 
 PaneView (GtkOverlay; the overlay is the drop highlight)
   GtkBox (vertical)
-    GtkCenterBox .kukka-pane-title           title bar, while TabSnapshot::title_bars: title | pin
+    GtkCenterBox .pytty-pane-title           title bar, while TabSnapshot::title_bars: title | pin
     GtkGraphicsOffload > TerminalWidget
 ```
 
@@ -172,7 +172,7 @@ One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of 
   bar" for F10 in a window). With the mouse, Toggle Full Screen in the right-click menu of
   a pane (`terminal_context`) ends full screen. The hotkey window keeps its tabs: there
   full screen is a `position`.
-- **Height**: the CSS in `KukkaApplication::load_css` replaces the larger heights of
+- **Height**: the CSS in `PyTTYApplication::load_css` replaces the larger heights of
   libadwaita with minimum heights, so a larger text scale makes the row higher. It uses
   nodes and classes of libadwaita itself (`tabbox`, `tab`, `.collapse-spacing`). If a later
   version renames one, the row becomes higher and still works.
@@ -181,7 +181,7 @@ One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of 
 
 `window.menu_bar` (`alt`, `always`, `never`; only Linux has a menu bar now) is the core's. The bar
 (`menu_bar.rs`) shows the menu model that `menus::menu_bar` builds from the core's
-layout (`kukka_core::menu_bar::MENU_BAR`): File, Edit, View, Profiles, Window, Help. Each
+layout (`pytty_core::menu_bar::MENU_BAR`): File, Edit, View, Profiles, Window, Help. Each
 action of the command palette (`Action::all`) has one place in it, and a core test fails
 when a new action has none. The items show the core's title and shortcut, as the other
 menus do (see "Actions, keyboard and menus"). The window builds the bar again on each
@@ -204,7 +204,7 @@ menus do (see "Actions, keyboard and menus"). The window builds the bar again on
   window sees only the pointer leave: a leave also stops a tap. A tap does not open the
   bar while a dialog of the window (`visible_dialog`), the Insert Path list or the tab
   overview is open: the keys and the focus stay theirs.
-- **Over the top row.** With `alt`, a tap shows the row of the bar (`.kukka-menu-row`, a
+- **Over the top row.** With `alt`, a tap shows the row of the bar (`.pytty-menu-row`, a
   `GtkWindowHandle`) as an overlay child of the `GtkOverlay` around the toolbar view, as
   high as the top row and over it, and opens File (one frame after the row shows, as F10
   does in GTK). The terminal keeps its grid, so a program gets no `SIGWINCH`. Escape, a
@@ -220,7 +220,7 @@ menus do (see "Actions, keyboard and menus"). The window builds the bar again on
   remembered at the first open (`MenuBar::keeps_return_focus`). A loss of the
   window focus with the bar shown and no menu open also hides it.
 - **One menu for all titles** (ADR 0024). The titles are labels in a box
-  (`.kukka-menu-bar`, `.kukka-menu-title`, drawn as Adwaita draws the items of a
+  (`.pytty-menu-bar`, `.pytty-menu-title`, drawn as Adwaita draws the items of a
   `GtkPopoverMenuBar`), and they share one `GtkPopoverMenu` (`NESTED`, a child of the box).
   A move to another menu changes the model of the open menu and the rectangle that it
   points to (`set_pointing_to`): GTK moves the open popup (`xdg_popup.reposition`) and
@@ -247,7 +247,7 @@ menus do (see "Actions, keyboard and menus"). The window builds the bar again on
   on the bar so keeps a menu open, and a click outside the bar closes the bar. The menu
   does not open again after a close on purpose: Escape, Return or Space in the menu, or
   `disengage` (`MenuBar::take_closing`). On GNOME Shell 46 the menu opens again only while
-  the button is down (the serial of the press): a click that ends before kukka opens the
+  the button is down (the serial of the press): a click that ends before pytty opens the
   menu again closes the bar. `docker/input.sh hold` clicks as a hand does.
 - **A row of its own.** With `always`, the row is the first top bar of the toolbar view, and
   the terminal has that much less height. Full screen hides it, as it hides the top row;
@@ -274,11 +274,11 @@ menus do (see "Actions, keyboard and menus"). The window builds the bar again on
   `focus`;
   preset `menu-bar` (COMPOSITOR=x11 or gnome, also on GNOME 46: `docker/input.sh` sends
   real keys and clicks, `input.sh slow` holds each arrow key 0.1 s, as a hand does, or
-  `KUKKA_KEY_HOLD` seconds, and `input.sh hold` holds a click 0.1 s), and
+  `PYTTY_KEY_HOLD` seconds, and `input.sh hold` holds a click 0.1 s), and
   `menu-bar-gnome46` for the rules of GNOME Shell 46 (only `just linux
   screenshot-gnome46`). Run them also with the GTK of the Flatpak (`just linux gtk-libs`,
-  then `KUKKA_GTK_LIBS=$PWD/build/gtk-libs`): the Flatpak runtime can have a newer GTK
-  than the images. With `KUKKA_LOG=debug` the window writes `menu bar: ...` lines: the keys
+  then `PYTTY_GTK_LIBS=$PWD/build/gtk-libs`): the Flatpak runtime can have a newer GTK
+  than the images. With `PYTTY_LOG=debug` the window writes `menu bar: ...` lines: the keys
   and clicks while the bar is open, and each open, move and close of the menu, with the
   state of the bar (`MenuBar::trace`).
 
@@ -302,7 +302,7 @@ and the session resizes with it.
   Group, Close Pane). The right-click menu of the terminal and the primary menu have Zoom
   Pane Group after Zoom Pane too.
 - **Drag** moves the pane: a `GtkDragSource` on the bar carries the pane id as a private
-  boxed type (`KukkaPaneDrag`, so only panes of this process take it, in any window), and
+  boxed type (`PyTTYPaneDrag`, so only panes of this process take it, in any window), and
   every `PaneView` is a `GtkDropTarget`. While hovering, the half nearest the pointer
   (`PaneRect::drop_side`) is highlighted; the drop calls `move_pane`. The pane itself and
   the pinned pane show no highlight and refuse the drop (the core refuses them too).
@@ -382,7 +382,7 @@ page scrolls to its header, so its items can be below the visible part.
 
 - **Preferences are generated from the schema and `SETTINGS_PAGES`.** `ws.config().options()`
   lists every option with its section, title, help, kind, default and value, and
-  `kukka_core::config::SETTINGS_PAGES` gives the cross-platform grouping and order (General,
+  `pytty_core::config::SETTINGS_PAGES` gives the cross-platform grouping and order (General,
   Appearance + Color Schemes, Window, Sidebar, Terminal, Profiles, Keyboard Shortcuts, Hotkey
   Window, Notifications, Links, Triggers). `preferences.rs` leaves out
   `[colors]`, `[dark_colors]` and `[light_colors]` (see Appearance page), and maps each
@@ -431,7 +431,7 @@ page scrolls to its header, so its items can be below the visible part.
   the profile does not set (`ListEditor::set_help` for the command row, which shows the
   problem of the command in place of the help, for example a program that ended right
   after it started). A set field has a reset button (`edit-undo-symbolic`) that
-  writes `Unset`, also a field whose value kukka skips (`Config::is_set`): the row shows
+  writes `Unset`, also a field whose value pytty skips (`Config::is_set`): the row shows
   the general setting, and the button removes the value. The rows of `option_row` show a
   value from outside only when they are built again: a refresh builds the page again in
   place when such a row must show another value than it wrote (a reset, a change in the
@@ -467,7 +467,7 @@ page scrolls to its header, so its items can be below the visible part.
   up and down call `ws.move_entry`. Search finds "Triggers", "Link Rules" and "Open Links".
 - **Program field** (`program_field.rs`, the program of a rule of Open Links). The value is a
   command. The list has "Select a Program" (no command), the known programs that are installed
-  for the kind of link of the rule (`kukka_core::link_programs`), "Choose Program…" and Custom
+  for the kind of link of the rule (`pytty_core::link_programs`), "Choose Program…" and Custom
   Command. The Command row shows only for Custom Command, which starts with the command
   that was selected. One host command finds the known programs of all kinds when the window
   opens. A known program also sets "Open with" (`ProgramChoice::open`): a program of
@@ -487,7 +487,7 @@ page scrolls to its header, so its items can be below the visible part.
   lists, `shell_integration.features`) is an `AdwExpanderRow` with the item count as a
   suffix. It has one `AdwEntryRow` for each item, in list order, with a Remove button, and
   an "Add" row at the end, which adds an empty item and gives it the focus. The titles come
-  from `kukka_core::config::schema::ListLabels::of(key)`: a command (`terminal.command`,
+  from `pytty_core::config::schema::ListLabels::of(key)`: a command (`terminal.command`,
   `profiles.<name>.command`) has "Path to command", then "Argument 1", "Argument 2", and
   its button says "Add Path to Command" for an empty list, else "Add Argument". The other
   lists number a noun of their own ("Family 1", "Feature 1", "File 1", "Variation 1",
@@ -508,7 +508,7 @@ page scrolls to its header, so its items can be below the visible part.
   it builds the item rows again only when the two are different. Thus its own writes and
   changes of other options keep the focus and a half-typed item. A change of the same list
   in the file replaces the rows, and an item that is not applied is lost.
-  For a command (`kukka_core::config::COMMAND_OPTIONS`: `terminal.command`, and
+  For a command (`pytty_core::config::COMMAND_OPTIONS`: `terminal.command`, and
   `profiles.<name>.command` with the `PATH` of that profile), a write that changes the
   program (the first item, also after a removal) waits for `Config::find_program` on a
   worker thread (`gio::spawn_blocking`): in the Flatpak it asks the host. When the program
@@ -522,7 +522,7 @@ page scrolls to its header, so its items can be below the visible part.
   arguments that are there) and writes them.
 - **Editor chooser** (`editor_chooser.rs`, Links): `links.editor` is an
   `AdwComboRow` "Editor" (the selection is its subtitle): System Default (the empty value),
-  the known editors that are installed (`kukka_core::editors`), and Custom Command. Under
+  the known editors that are installed (`pytty_core::editors`), and Custom Command. Under
   it, the "Command" entry row shows the command of the selection (hidden for System
   Default) and has a "Choose Program" button (`GtkFileDialog`). These two rows and the check
   are `program_chooser.rs`, which the Program field of Open Links uses too. The chooser also owns the
@@ -575,7 +575,7 @@ of the core), also not in search.
   (its background, 16 ANSI swatches, its name in its text colour), user schemes first, tagged
   "Dark Mode" / "Light Mode" when `theme.dark` / `theme.light` names it. A scheme's page shows
   the sample session and every colour, "Use in Dark Mode" / "Use in Light Mode" (`set_config`)
-  and "Duplicate…". "Add New" copies `kukka-dark`. New schemes go through
+  and "Duplicate…". "Add New" copies `pytty-dark`. New schemes go through
   `config::create_scheme`, which never replaces a file; the name dialog checks the name with
   the same `config::check_new_scheme`. User TOML schemes are edited in place
   (`GtkColorDialogButton` per colour, `config::set_scheme_color`) and can be deleted after a
@@ -584,7 +584,7 @@ of the core), also not in search.
   default first, and the file (`config::delete_scheme`) goes only if that worked. If the
   config still uses the name after the delete (a profile, or the built-in scheme that the
   file hid), the window calls `ws.reload_config()`. A profile keeps the name in the file:
-  kukka uses its default scheme for it and shows the problem banner. The dialog tells this
+  pytty uses its default scheme for it and shows the problem banner. The dialog tells this
   before the delete. Built-in schemes and `.itermcolors` files are read only; their page
   shows swatches, and a refresh that finds other colours in the file builds the page again
   in place. The config watcher does not see `themes/`, so after a change to a scheme that
@@ -632,7 +632,7 @@ of the core), also not in search.
   light) for the chrome; while it follows the system, `notify::dark` feeds
   `set_appearance`, so the core picks `theme.dark` or `theme.light` live.
 - **Window**: `window.opacity` below 1 makes the window background transparent (CSS class
-  `kukka-translucent`) so the renderer's translucent background shows through.
+  `pytty-translucent`) so the renderer's translucent background shows through.
   `window.blur` is not available to GTK clients (KDE's blur protocol is not exposed; GNOME
   has none).
 - **Notifications** (`[notifications]`): OSC 9/777 notifications and the core's own
@@ -649,7 +649,7 @@ of the core), also not in search.
   pane comes to the front, with its tab and the pane focused; the hidden hotkey window
   shows. In the Flatpak the same ids go through the notification portal
   (`AddNotification`, `RemoveNotification`); xdg-desktop-portal-gtk passes them to GNOME
-  Shell. `kukka notify` is about no pane and stays until the user clears it.
+  Shell. `pytty notify` is about no pane and stays until the user clears it.
 - **Tab status** (`StatusChanged`, `Progress`): each tab shows its most urgent pane status
   from `session.status()`: blocked (question icon), error or failed progress (error icon),
   done (check mark), working or OSC 9;4 progress (static `content-loading-symbolic` icon,
@@ -657,7 +657,7 @@ of the core), also not in search.
   record's app, title and message are the tooltip. Blocked, error and done tabs ask for
   attention (`AdwTabPage:needs-attention`) until selected. The average determinate progress
   also goes to `com.canonical.Unity.LauncherEntry.Update` on the session bus
-  (`application://dev.kukka.Kukka.desktop`), which Dash to Dock, Ubuntu Dock and KDE's
+  (`application://com.perkelelabs.PyTTY.desktop`), which Dash to Dock, Ubuntu Dock and KDE's
   task manager show on the app icon.
 - **Clipboard** (`[clipboard]`): the core enforces `osc52_write`, `copy_on_select` and
   `confirm_paste`. OSC 52 reads arrive as `ClipboardReadRequest { target, confirm }`; with
@@ -682,7 +682,7 @@ of the core), also not in search.
   desktop other than GNOME on Wayland, and on GNOME on Wayland when the extension was not
   there in the run before (no state file) and has not greeted yet: no extension reports
   places then, and a saved place with a screen changes only by such a report
-  (`KUKKA_LOG=info` writes `session: the screens of the saved places are forgotten` when a
+  (`PYTTY_LOG=info` writes `session: the screens of the saved places are forgotten` when a
   place had one). Each terminal window gets the size and the state of `window_opening`
   (`set_default_size`, `maximize()`, `fullscreen()`, or `fullscreen_on_monitor()` for a
   place on a screen that GDK has) before it is presented (X11 maps it at once); with no
@@ -713,9 +713,9 @@ of the core), also not in search.
   `window.columns` x `window.rows` at any scale (Mutter at 1, 1.25, 1.5, 1.75 and 2).
 - **Programs outlive the app** (`[restore] processes`, default on; the model is in
   [architecture](architecture.md#the-pty-daemon)): at startup the app enables the pty
-  daemon the core finds (`Workspace::find_process_daemon`: `kukka-ptyd` next to the
-  executable in a build tree, `/usr/libexec/kukka-ptyd` from the packages, or
-  `KUKKA_PTYD`). Panes then run in the daemon and quitting leaves their programs running;
+  daemon the core finds (`Workspace::find_process_daemon`: `pytty-ptyd` next to the
+  executable in a build tree, `/usr/libexec/pytty-ptyd` from the packages, or
+  `PYTTY_PTYD`). Panes then run in the daemon and quitting leaves their programs running;
   the next launch attaches to them. The app ends with its last window, so its close
   button (or Alt+F4; the request goes through `close_windows`) is a quit: its
   programs keep running and come back with it, and the question names only the programs
@@ -723,15 +723,15 @@ of the core), also not in search.
   Close Window (also of the last window) and closing a pane or tab. While the quick terminal exists, closing the last
   normal window is a close (the app runs on). The quick terminal is not saved, so quitting
   ends its programs (and asks first when one is busy). Surviving a logout needs the user's
-  systemd manager to outlive the session: `loginctl enable-linger` (kukka does not turn it
+  systemd manager to outlive the session: `loginctl enable-linger` (pytty does not turn it
   on; see "The pty daemon and systemd"). The daemon's socket, lock and log are in the state
-  directory (`~/.local/state/kukka/ptyd-v1.sock`, `ptyd-v1.lock`, `ptyd.log`).
+  directory (`~/.local/state/pytty/ptyd-v1.sock`, `ptyd-v1.lock`, `ptyd.log`).
   When `[restore] processes` is active with the daemon, Quit shows as **Quit (Keep
   Programs)** and **Quit and End Programs** (`quit_and_end_programs`) appears in the main
   menu, in File of the menu bar and in the command palette (and can be bound). Without the
-  daemon binary (a bare `cargo build -p kukka-linux`) or with `restore.processes = false`,
+  daemon binary (a bare `cargo build -p pytty-linux`) or with `restore.processes = false`,
   Quit shows as plain **Quit** and programs end with the app. Scripted runs
-  (`KUKKA_DEBUG_SCRIPT`) end the programs when they quit unless the script has a
+  (`PYTTY_DEBUG_SCRIPT`) end the programs when they quit unless the script has a
   `keep-programs` step. In the Flatpak the daemon is the host agent's `--ptyd` mode on the
   host (below, "The pty daemon and systemd").
 - **Downloads** (`Event::Download { name, data }`, OSC 1337 File `inline=0`): never saved
@@ -750,11 +750,11 @@ moves and selection changes, so screen readers hear only what changed.
 
 ## Scripting socket
 
-`KukkaApplication` starts `kukka_ipc::Server` after `Workspace::load` (if another instance
+`PyTTYApplication` starts `pytty_ipc::Server` after `Workspace::load` (if another instance
 owns the socket it logs and carries on) and drains it at the start of every event pump,
 before `poll_events`; `AppRequest::ToggleHotkeyWindow` toggles the quick terminal and
-`AppRequest::Notify` sends a `GNotification`. The installed `kukka` binary is also the CLI
-(`kukka_cli::run` in `main.rs`, docs/scripting.md); `kukka --toggle-quick-terminal` uses the
+`AppRequest::Notify` sends a `GNotification`. The installed `pytty` binary is also the CLI
+(`pytty_cli::run` in `main.rs`, docs/scripting.md); `pytty --toggle-quick-terminal` uses the
 socket when an instance is running and falls back to GApplication activation otherwise.
 
 ## Tabs and windows
@@ -768,18 +768,18 @@ socket when an instance is running and falls back to GApplication activation oth
 | Tab menu "Rename Tab" | `set_tab_title(tab, Some(title))`, or `None` when left empty |
 | Tab menu "Move to Space" | `move_tab_to_space(tab, space)` for the space of the item (see "Spaces") |
 | Drop on a space row of the sidebar | `page-attached` in the view of that space: `move_tab_to_space(tab, space)` (see "Spaces") |
-| Drag out / "Move to New Window" | a pending `KukkaWindow` receives the page, calls `move_tab_to(tab, None, 0)` and adopts the window id the core returns |
+| Drag out / "Move to New Window" | a pending `PyTTYWindow` receives the page, calls `move_tab_to(tab, None, 0)` and adopts the window id the core returns |
 | Overview "New Tab" | `new_tab`, then the pump runs synchronously to return the new page |
 | Window close button | `close_windows`: `close_window`, or `quit` for the last window when programs are kept |
 
 Moving pages keeps their `TabContent` and terminal views (renderer, frame, IME state).
-While `AdwTabView:is-transferring-page` is true (a tab is detached mid-drag), `KukkaWindow::sync`
+While `AdwTabView:is-transferring-page` is true (a tab is detached mid-drag), `PyTTYWindow::sync`
 and `notify::selected-page` defer until the transfer finishes so the source window never creates
 ghost views for the in-flight tab.
 
 ## Spaces
 
-The Linux frontend shows spaces: `KukkaApplication` calls `Workspace::set_shows_spaces(true)`
+The Linux frontend shows spaces: `PyTTYApplication` calls `Workspace::set_shows_spaces(true)`
 before the restore, so the restore keeps the spaces of the session file and the space
 actions and their shortcuts operate (`docs/core-api.md`). The hotkey window has one space
 and no sidebar.
@@ -800,16 +800,16 @@ and no sidebar.
   background with the opacity of the window (`window.opacity`), the text colour, a dim
   colour, the colours of a selected row and of each state, and the family and the size of
   `[font]` (no family: `monospace`). `SidebarStyle` (`sidebar_look.rs`) writes them in one
-  CSS provider for the class `.kukka-sidebar`, and loads it again at a config reload and
+  CSS provider for the class `.pytty-sidebar`, and loads it again at a config reload and
   at a change of the system appearance. The font is a CSS font, not a Pango attribute list
   on each label: a reload changes all labels at once, also the headings and the
   placeholder. A family from `[font] files` is not known to GTK, so `SidebarStyle` gives
-  each file (`kukka_text::font_files`: the files of a folder, 16 folders deep at most, as
+  each file (`pytty_text::font_files`: the files of a folder, 16 folders deep at most, as
   fontique scans them) to Pango (`pango_font_map_add_font_file`, Pango 1.56). Pango keeps the fonts that it found for a family: a family that the sidebar used
-  before its file came into `[font] files` keeps the fallback font until kukka starts
+  before its file came into `[font] files` keeps the fallback font until pytty starts
   again. The size is in pixels (`size` times 96/72), as the terminal has it: the text
   scale of the desktop does not change it, and a window zoom does not change it either. The
-  layout of the rows is in the static CSS of `KukkaApplication::load_css`: the lists have no
+  layout of the rows is in the static CSS of `PyTTYApplication::load_css`: the lists have no
   `navigation-sidebar` class, and a row has 0 px above and below it, 6 px at the sides and
   no round corners. A space row has one line of text. An agent row has two lines, or three
   when the title of the tab has its own line (see "Agents list"). The headings `spaces` and
@@ -818,7 +818,7 @@ and no sidebar.
   scheme; the dim text in it has the text colour of the selection.
 - **State symbol**: a label at the start of a row with `AgentPaneState::symbol` (`×`
   blocked, `!` error, `✓` done, `●` working, `○` idle, `·` unknown) in the colour of the
-  state (the CSS class `kukka-state-<id>`). Its column is two cells of the font wide (the
+  state (the CSS class `pytty-state-<id>`). Its column is two cells of the font wide (the
   symbol and one cell of space), also in a row with no state, so the names align. A row
   sets its symbol only when the state changes, because the rows are filled again at each
   title change.
@@ -898,7 +898,7 @@ and no sidebar.
   the directory again. One `GtkPopoverMenu`, parented to the sidebar, gets the menu of the
   row at each right click.
 - **Status of a space**: `Workspace::space_state`, the most urgent state of the panes of
-  all its tabs, the same rule as the `status` of a space in `kukka list --json`. The pinned
+  all its tabs, the same rule as the `status` of a space in `pytty list --json`. The pinned
   pane is in no tab, so its status shows in no row. The row shows the state symbol; an
   unknown state does not count for a space, so a space with no other state has no symbol.
   The tab indicators show the same states with icons, except for idle: the tab indicator
@@ -909,7 +909,7 @@ and no sidebar.
 - **New Space**: the button in the top row, the main menu and the Window menu of the menu
   bar. The Keyboard Shortcuts page has a "Spaces" section.
 - **Order of the spaces**: a drag of a row (a `GtkDragSource` on the list) carries the id
-  of the space as a private boxed type (`KukkaSpaceDrag`), so no other drop target takes
+  of the space as a private boxed type (`PyTTYSpaceDrag`), so no other drop target takes
   it. A drop on a row runs `move_space_to(space, index of that row)`; the window keeps the
   space on screen. Only a space of the same window moves. During a drag, a row highlights
   only when the drop on it does something: a space row of the same window, or a tab that
@@ -925,7 +925,7 @@ and no sidebar.
 - **Drop of a tab on a space row**: a `GtkDropTarget` for `AdwTabPage` on the content of
   the sidebar. libadwaita detaches the page at the start of the drag, and its public API
   cannot attach a detached page. So the drop handler only writes the drop on the app
-  (`KukkaApplication::space_drop`: the page and the space, or no space) and returns true.
+  (`PyTTYApplication::space_drop`: the page and the space, or no space) and returns true.
   libadwaita then emits `create-window` on the tab view where the drag started, and the
   handler returns the view of the space of the drop (also in another window, or a view
   that does not show). libadwaita attaches the page at position 0 there, and
@@ -942,8 +942,8 @@ and no sidebar.
 - **The only tab of a space**: a space with one tab still shows its tab in the tab bar, so
   it can be dragged to a space row or another window and right-clicked for its tab context
   menu (Move to Space, Close Tab). Because libadwaita's `AdwTabBox` skips `begin_drag` when
-  `n_pages <= 1`, `KukkaWindow` attaches a capture-phase `GtkGestureDrag` (`gdk::Drag::begin`,
-  `KukkaSingleTabDrag`) on `tab_bar` for single-tab spaces, accepted by other windows'
+  `n_pages <= 1`, `PyTTYWindow` attaches a capture-phase `GtkGestureDrag` (`gdk::Drag::begin`,
+  `PyTTYSingleTabDrag`) on `tab_bar` for single-tab spaces, accepted by other windows'
   `tab_bar`, `view_stack`, and `Sidebar`. Move Tab to Space in the Window menu of the menu
   bar and the command palette (`move_tab_to_space:N`) also move it.
 
@@ -962,17 +962,17 @@ agents" in the dim colour.
   - In the **grouped** order, the first line shows `<tab number> <tab name>` followed in
     the dim colour by ` · ` and the agent program (with the OSC 21337 label when present).
     When the pane has a non-redundant program title (`AgentPaneRow::title`), it wraps to at
-    most two lines below and the row gets subtle vertical padding (`kukka-agent-multiline`).
-  - In the **priority** order (`kukka-agents-priority`), rows get breathing room between
-    items and a 1 px horizontal divider (`kukka-tier-separator`, via
+    most two lines below and the row gets subtle vertical padding (`pytty-agent-multiline`).
+  - In the **priority** order (`pytty-agents-priority`), rows get breathing room between
+    items and a 1 px horizontal divider (`pytty-tier-separator`, via
     `GtkListBox::set_header_func`) separates attention rows (`Blocked`, `Error`, `Done`)
     from other rows (`Working`, `Idle`, `Unknown`). When `AgentPaneRow::title` is present,
     the task title sits on top (wrapped to at most two lines with an ellipsis) and
-    `<location> · <program>` sits below in a slightly smaller dim line (`kukka-agent-meta`).
+    `<location> · <program>` sits below in a slightly smaller dim line (`pytty-agent-meta`).
     When `AgentPaneRow::title` is `None`, the row collapses to one compact line with
-    `<location>` on the left and the dim program name right-aligned (`kukka-agent-program`,
+    `<location>` on the left and the dim program name right-aligned (`pytty-agent-program`,
     ellipsized when narrow). Rows in the current window omit the window prefix; other normal
-    windows use `Win <N> - ` (`Win 1 - Tab 2`, `Win 1 - kukka 1`, `Win 1 - Pinned`) and the
+    windows use `Win <N> - ` (`Win 1 - Tab 2`, `Win 1 - pytty 1`, `Win 1 - Pinned`) and the
     hotkey window uses `Hotkey Window - `. Redundant self-titles (`agy` for `agy`,
     `Claude Code` for `claude`, or a tab directory matching the space name) are suppressed.
 - **Heading row**: in the grouped order only, one row before the agent rows of each
@@ -986,7 +986,7 @@ agents" in the dim colour.
   is unknown), then the place, also under a heading row, for example "codex, Needs you,
   Window 2 · 1 sh". The tooltip has the place, the name and the state on three lines. The
   accessible label of a heading row is its text.
-- **Click**: `Workspace::activate_pane`, the path of `kukka focus --pane`. The space and
+- **Click**: `Workspace::activate_pane`, the path of `pytty focus --pane`. The space and
   the tab of the pane show, the pane gets the focus, and its window comes to the front,
   also the hotkey window. A click on a heading row does the same with the focused pane of
   its space (`Workspace::space_pane`), so the space shows. The `Pinned` heading row is not
@@ -1020,7 +1020,7 @@ window sends no releases; the mode needs the releases to wrap at the ends of a l
 
 - **Drawing**: at each refresh (the end of each pump, after the event
   `SidebarNavigation`) the sidebar reads `Workspace::sidebar_navigation` and gives the
-  selected row the CSS class `kukka-navigation`: a frame of 2 px in the accent colour.
+  selected row the CSS class `pytty-navigation`: a frame of 2 px in the accent colour.
   The row of the space on screen keeps its selection colour, so the two can differ. The
   selected row scrolls into view in the scrolled window of its list.
 - **Screen reader**: the lists have no keyboard focus, so a screen reader does not read
@@ -1052,7 +1052,7 @@ does not hold the window content is no longer child-visible (`overview_busy`). A
 a closed space that the overview still has stays in the stack, with its pages but
 without their pane views, until then. While the overview waits, its button does not open
 it. A limit: at the end of the close, libadwaita gives the focus back to the terminal that
-had it at the open, which is in the space that no longer shows, and kukka gives the focus
+had it at the open, which is in the space that no longer shows, and pytty gives the focus
 to the terminal of the new space at the next check of the wait (at most 50 ms later). So
 when the user changes the space while the overview is open and types at once, one or two
 keys at the end of the close do not arrive. A close of the overview with no change of the
@@ -1116,7 +1116,7 @@ the bell (the debug step `bells` counts the sounds), the two dialogs and the ind
   release to `held_key_released`: GTK gives the repeats of a held key to the widget with
   the focus, so a held `prefix+r` (Rename Space) would type r in the name.
   On `PrefixPending` the window shows the first key ("Ctrl+F …", an `osd` label at the top right of
-  `KukkaWindow::popup_layer`, so also without the top row) and announces it to screen
+  `PyTTYWindow::popup_layer`, so also without the top row) and announces it to screen
   readers. The Keyboard Shortcuts page has the group "Key Sequences" with the row of
   `keys.prefix` (the same recorder as the hotkey, but it writes `keys.prefix`; Backspace
   turns the prefix off). The button "Add a Key Sequence" of a row (keyboard icon, next to
@@ -1163,7 +1163,7 @@ the bell (the debug step `bells` counts the sounds), the two dialogs and the ind
   the focus there), and when the terminal unmaps (pane closed, tab switched, hotkey window
   hidden). One popup is open at a time, as the core reads one folder. A
   `NeedsConfirmation` of the commit shows the dialog of dropped files (see Clipboard). The
-  popup is a child of the window (`KukkaWindow::popup_layer`, a `GtkOverlay` over the
+  popup is a child of the window (`PyTTYWindow::popup_layer`, a `GtkOverlay` over the
   panes, under the toasts), not a `GtkPopover`: a popover is a surface of its own, and when
   it takes the keyboard the window becomes inactive, which hides the hotkey window with
   `hide_on_focus_loss` (issue 30). In the window the popup takes the keyboard as the find
@@ -1178,7 +1178,7 @@ the bell (the debug step `bells` counts the sounds), the two dialogs and the ind
   resize the focused pane: GNOME on Ubuntu 24.04 binds Ctrl+Shift+Alt+Down (move the
   window one workspace down), and it binds no Ctrl+Super+arrow. The Ctrl-based chords
   (Ctrl+Shift+O/E, Ctrl+Page Down/Up, Ctrl+Tab, Ctrl+Shift+Alt+arrows) also stay. Menus, the palette and
-  Keyboard Shortcuts show the Super chords. A desktop that binds Super+D keeps the key, so kukka never gets it:
+  Keyboard Shortcuts show the Super chords. A desktop that binds Super+D keeps the key, so pytty never gets it:
   - Ubuntu: the `ubuntu-settings` package binds Super+D, Ctrl+Super+D and Ctrl+Alt+D to
     "Hide all normal windows" (`show-desktop`). The Keyboard Shortcuts page shows this on
     the Split Right row, and its "Remove from GNOME" button removes `<Super>d` only. The
@@ -1212,7 +1212,7 @@ the bell (the debug step `bells` counts the sounds), the two dialogs and the ind
     first; `keys::chord` turns the GDK event into a core chord with
     `KeyChord::from_key_event`. While the dialog is open it asks the compositor to pause
     the system shortcuts (`gdk::Toplevel::inhibit_system_shortcuts`), else GNOME Shell
-    takes Super+D before kukka sees it; GNOME can ask the user first. A shortcut that
+    takes Super+D before pytty sees it; GNOME can ask the user first. A shortcut that
     `KeyChord::blocks_typing` (a letter without Ctrl, Alt or Super, a plain Enter or
     arrow) is refused. Without a conflict the dialog calls `ws.set_shortcut` and closes.
     The plus button opens the same dialog in add mode ("Add Shortcut for ...", Backspace
@@ -1364,18 +1364,18 @@ the bell (the debug step `bells` counts the sounds), the two dialogs and the ind
   `Renderer::drop_spare`, and the pane keeps only the frame GTK shows. The next frame
   creates a buffer again (about 1 ms more for a 4010x3236 pane on radv). The timers hold
   the pane weakly and do not render or draw. A render stops the pending timer. After the
-  second timer, no timer runs until the next render. `KUKKA_LOG=debug` shows each step and
+  second timer, no timer runs until the next render. `PYTTY_LOG=debug` shows each step and
   what GTK holds at that time (see "Debug log").
 - **Textures.** Preferred: the renderer's dmabuf target, wrapped in a `GdkDmabufTexture`
   (XB24 for opaque panes with premultiplied AB24 fallback, LINEAR) whose release callback returns the buffer
   through a queue drained before the next render or trim. The pane sits in a
   `GtkGraphicsOffload` widget with offload disabled by default (opt in with
-  `KUKKA_GRAPHICS_OFFLOAD=1`), because GTK 4.24's Wayland subsurface path overwrites
+  `PYTTY_GRAPHICS_OFFLOAD=1`), because GTK 4.24's Wayland subsurface path overwrites
   `has_pending_subsurface_commits` across split panes and leaks `wl_surface.frame` callbacks
   on bufferless subsurfaces (GTK #6993); `GdkDmabufTexture` still composites zero-copy in GSK.
-  Fallback (`KUKKA_RENDER=offscreen`, or the driver cannot export, for example lavapipe without
-  `/dev/udmabuf`): offscreen render + `read_pixels` into a `GdkMemoryTexture`. `KUKKA_LOG=warn`
-  shows the reason, `KUKKA_LOG=debug` shows the export path (see "Debug log").
+  Fallback (`PYTTY_RENDER=offscreen`, or the driver cannot export, for example lavapipe without
+  `/dev/udmabuf`): offscreen render + `read_pixels` into a `GdkMemoryTexture`. `PYTTY_LOG=warn`
+  shows the reason, `PYTTY_LOG=debug` shows the export path (see "Debug log").
 - **Size and scale.** Device pixels = allocation x `GdkSurface::scale()` (fractional,
   updated on `notify::scale`). The renderer computes the grid (`grid_size_for`, padding from
   `[window] padding`), and `Session::resize` gets cols, rows, cell size and padding. Font
@@ -1440,7 +1440,7 @@ the bell (the debug step `bells` counts the sounds), the two dialogs and the ind
   preset `paste-escaped`.
 - **Dim inactive panes.** Panes other than the focused one (the pinned pane included) get
   a background veil of `window.dim_inactive_panes` opacity (0 turns it off).
-- **Per-pane appearance.** `PaneAppearanceChanged` (automatic profile switching, `kukka
+- **Per-pane appearance.** `PaneAppearanceChanged` (automatic profile switching, `pytty
   set-badge`) re-reads `ws.pane_font_config(pane)` for the renderer. Badges and the visual
   bell are drawn by the renderer from the frame; the frontend only plays the bell sound.
 - **Cursor blink** runs a 600 ms timer only while the pane has focus and
@@ -1457,7 +1457,7 @@ Probed with a throwaway program (wgpu 30.0.1 + ash 0.38 + gtk4 0.11.5) under hea
   readback of a 64x32 RGBA8 target in about 1 ms.
 - **dmabuf export needs `/dev/udmabuf` and `/dev/dma_heap/system`** in the container. Without
   them lavapipe reports LINEAR RGBA8 `DMA_BUF` memory as importable only. The colima VM kernel
-  has both, so `scripts/linux.sh` passes them by default (`KUKKA_NO_DMABUF=1` disables). With
+  has both, so `scripts/linux.sh` passes them by default (`PYTTY_NO_DMABUF=1` disables). With
   them: wgpu enables `VK_KHR_external_memory_fd` itself, `VULKAN_EXTERNAL_MEMORY_DMA_BUF`
   (import) becomes available, and exporting works.
 - **Export recipe that works**: ash `VkImage` R8G8B8A8_UNORM, `LINEAR` tiling,
@@ -1512,7 +1512,7 @@ Probed with a throwaway program (wgpu 30.0.1 + ash 0.38 + gtk4 0.11.5) under hea
   exporter prefers `DEVICE_LOCAL | HOST_VISIBLE` memory, then `HOST_VISIBLE` memory, so that
   CPU readers can map the dmabuf.
 - **GTK shows these dmabufs correctly under headless weston** (2026-11-22,
-  `KUKKA_GPU=1 KUKKA_LOG=trace just linux screenshot tour`: the fedora:44 container with the render
+  `PYTTY_GPU=1 PYTTY_LOG=trace just linux screenshot tour`: the fedora:44 container with the render
   node of the host, radv of Mesa 26.2.6). The screenshots are correct. GTK releases the
   previous frame approximately 2 ms after it gets the next frame, thus each pane keeps 2
   buffers. Mutter is not verified yet.
@@ -1540,26 +1540,26 @@ and placement, with different support on each desktop.
    `org.freedesktop.portal.GlobalShortcuts` interface and ashpd returns
    `PortalNotFound`). When the portal or its session cannot be made,
    `XDG_CURRENT_DESKTOP` names GNOME and the config file sets `hotkey.shortcut`
-   (the recorder writes the line), kukka keeps
+   (the recorder writes the line), pytty keeps
    one custom shortcut of GNOME Settings (`gnome_keys::set_hotkey`), which
    gnome-settings-daemon runs: path
-   `/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/kukka-hotkey-window/`,
-   name "kukka Hotkey Window", binding `hotkey.shortcut` as a GTK accelerator
-   (`<Control>grave`). The command is `gapplication action dev.kukka.Kukka
+   `/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/pytty-hotkey-window/`,
+   name "pytty Hotkey Window", binding `hotkey.shortcut` as a GTK accelerator
+   (`<Control>grave`). The command is `gapplication action com.perkelelabs.PyTTY
    toggle-quick-terminal` in the Flatpak (the app action over D-Bus; D-Bus activation
-   starts kukka when it does not run, and no sandbox starts per press), else this program
-   with `--toggle-quick-terminal`. kukka writes the binding, the command and the name first,
+   starts pytty when it does not run, and no sandbox starts per press), else this program
+   with `--toggle-quick-terminal`. pytty writes the binding, the command and the name first,
    then adds its path to the end of `custom-keybindings`; the other custom shortcuts and
    their order stay. A change of `hotkey.shortcut` writes it again; an empty shortcut (also no
    `shortcut` line: the default) or an active portal removes the path from the list and
-   resets the three keys. kukka adds a GNOME shortcut only for a shortcut that the user
+   resets the three keys. pytty adds a GNOME shortcut only for a shortcut that the user
    recorded or wrote: that is a lasting change of another program's settings, which stays
    after an uninstall. Writes go through the same host
    `gsettings` as the Keyboard Shortcuts page (`env PATH=<system directories>`, see "GNOME
    shortcuts from the Flatpak"), on a worker thread, one change at a time. The status says
    "Active: Ctrl+` through a GNOME custom shortcut", the `gsettings` error, or without a
-   `shortcut` line "Off: record a shortcut below to turn the hotkey window on". The shortcut stays when kukka
-   quits, so the hotkey also starts kukka; remove it with an empty shortcut (Backspace in
+   `shortcut` line "Off: record a shortcut below to turn the hotkey window on". The shortcut stays when pytty
+   quits, so the hotkey also starts pytty; remove it with an empty shortcut (Backspace in
    the recorder), with Revert, or in Settings > Keyboard. gnome-settings-daemon 46 starts the command without a startup notification
    ID (`G_APP_INFO_CREATE_NONE`), so the press brings no activation token. In the Mutter 46
    source, a window that maps without a timestamp takes the focus, but an activation
@@ -1568,20 +1568,20 @@ and placement, with different support on each desktop.
    not come to the front. With `hide_on_focus_loss` (the default) the quick terminal is
    always hidden before a press shows it. (Read from the source, not yet tested on a GNOME
    session.)
-3. **Fallback everywhere else** (Sway, X11 WMs, or portal disabled): `kukka
+3. **Fallback everywhere else** (Sway, X11 WMs, or portal disabled): `pytty
    --toggle-quick-terminal` asks the running instance over the scripting socket (or starts
-   kukka showing the quick terminal), so it can be bound as a custom shortcut in any
-   desktop. In the Flatpak the command is `flatpak run dev.kukka.Kukka
-   --toggle-quick-terminal` (the host has no `kukka`). The "Toggle Command" row of the
+   pytty showing the quick terminal), so it can be bound as a custom shortcut in any
+   desktop. In the Flatpak the command is `flatpak run com.perkelelabs.PyTTY
+   --toggle-quick-terminal` (the host has no `pytty`). The "Toggle Command" row of the
    Hotkey Window page shows the command of this install with a copy button. The desktop
    file also exposes it as a jump-list action (`app.toggle-quick-terminal` over D-Bus).
 4. **Recording the shortcut**: the Shortcut row of the Hotkey Window page is the row of the
    Keyboard Shortcuts page (`ShortcutsPage::hotkey_row`, a `Target::Hotkey`): a click opens
    the same dialog, Escape cancels, Backspace writes `shortcut = ""` (off), a recorded key
    is always written. Revert removes the line: the hotkey window is off again (the default
-   is empty), kukka drops the portal session or removes its GNOME custom shortcut, and the
+   is empty), pytty drops the portal session or removes its GNOME custom shortcut, and the
    Status row says that it is off. The dialog names GNOME's shortcuts that use the chord,
-   but not kukka's own custom shortcut, and a kukka action that has the chord ("The
+   but not pytty's own custom shortcut, and a pytty action that has the chord ("The
    hotkey takes it first"; Set Anyway).
 5. **Drop-down placement** (`src/ui/quick.rs`). Wayland gives clients no window position;
    a quake-style panel needs `wlr-layer-shell`, which KDE, wlroots compositors and Hyprland
@@ -1591,27 +1591,27 @@ and placement, with different support on each desktop.
 
    | Option | layer-shell (KDE, Sway, Hyprland) | X11 (any EWMH window manager) | GNOME on Wayland, other Wayland |
    |---|---|---|---|
-   | `position` | anchors: its edge, and the two edges across when the window is as wide (or high) as the screen; a smaller window is anchored to its edge only and the compositor centres it; all four edges for `fullscreen` | kukka moves and sizes the window (Xlib) | only the size: the compositor chooses the place; `fullscreen` is the full-screen state |
+   | `position` | anchors: its edge, and the two edges across when the window is as wide (or high) as the screen; a smaller window is anchored to its edge only and the compositor centres it; all four edges for `fullscreen` | pytty moves and sizes the window (Xlib) | only the size: the compositor chooses the place; `fullscreen` is the full-screen state |
    | `height`, `width` | a share of the screen, or rows and columns | a share of the work area (`_NET_WORKAREA`, `_GTK_WORKAREAS`), or rows and columns | a share of the screen, or rows and columns; Mutter keeps the window in the work area |
    | `screen` | `primary` is the first monitor of GDK (on layer-shell its order can change between runs; on X11 it is the primary monitor); `pointer` and `focused` let the compositor choose | pointer (`XQueryPointer`), active window (`_NET_ACTIVE_WINDOW`), primary | no effect: Mutter opens a new window on the screen with the pointer |
    | `animation_ms` | slide: the margin of the anchored edge | slide: the window moves in from its edge | no effect: the compositor animates the window |
    | `all_workspaces` | always: a layer surface is on every workspace | `_NET_WM_DESKTOP` = all, after each map | no effect: a new window opens on the workspace in use |
    | `hide_on_focus_loss` | yes | yes | yes |
 
-   With kukka's GNOME Shell extension (item 6), GNOME on Wayland gets the X11 column, but
+   With pytty's GNOME Shell extension (item 6), GNOME on Wayland gets the X11 column, but
    for `animation_ms`: there is no slide; 0 turns GNOME's open and close animations off for
    the window, more than 0 keeps them.
 
-   `animation_ms = 0` turns the slide off: kukka sets no slide (`quick::slide_state` is
+   `animation_ms = 0` turns the slide off: pytty sets no slide (`quick::slide_state` is
    `none`), so the window shows when it maps and hides at once (`set_visible(false)`). In
    the preferences the Animation row shows 0 as "Off" (`quick::show_off`: the spin row
    takes letters, its `output` signal writes "Off" and `input` reads it back). The default
    stays 150.
 
-   `height` and `width` in rows and columns become logical pixels in kukka
+   `height` and `width` in rows and columns become logical pixels in pytty
    (`quick::lengths`, the core's `hotkey_lengths`): the cell size of the font of the hotkey
    window (`hotkey.profile` at the window's zoom, `Workspace::hotkey_font_config`) at the
-   scale of the screen (`gdk::Monitor::scale`, from `kukka_render::cell_metrics`), plus the
+   scale of the screen (`gdk::Monitor::scale`, from `pytty_render::cell_metrics`), plus the
    padding on both sides and what the window always adds (`quick::window_frame`: the CSS
    border and padding of the window, 5 pixels at each side on X11 without a compositor), in
    whole logical pixels that hold the cells, as the terminal widget measures itself. The
@@ -1623,7 +1623,7 @@ and placement, with different support on each desktop.
    calls `quick::config_changed`) at once while the window shows, and the screen that the
    window enters (`enter-monitor`). In the preferences, Height and Width are spin rows with
    a drop-down of the unit ("%", "rows" or "columns") and a reset button when the file sets
-   them, also to a value that kukka skips (`ExtentRow`, `src/ui/extent_row.rs`); not set or
+   them, also to a value that pytty skips (`ExtentRow`, `src/ui/extent_row.rs`); not set or
    skipped, they show the default of the selected position.
 
    The quick terminal opens with `hotkey.profile` (`Workspace::open_hotkey_window`), and so
@@ -1645,12 +1645,12 @@ and placement, with different support on each desktop.
    output on the output next to it (preset `quick-screens`, two outputs; also with a window
    of 20 rows at the centre of the right edge). The window then
    shows and hides at once, as with 0. On layer-shell with Screen "Pointer" or "Focused"
-   the compositor chooses the output, so kukka checks the screen that it guessed.
+   the compositor chooses the output, so pytty checks the screen that it guessed.
    A change of the
    config applies at once to a quick terminal on screen (`quick::config_changed` from
    `ConfigReloaded`), and to a hidden one when it shows. On GNOME and other Wayland
    desktops the size follows the screen that the window enters (`enter-monitor`), and the
-   size from before full screen comes back first when the window leaves it, so kukka sets
+   size from before full screen comes back first when the window leaves it, so pytty sets
    its size again after that.
 
    **GNOME (Mutter 46, the source of Ubuntu 24.04's mutter 46.2)**: a client cannot choose
@@ -1665,7 +1665,7 @@ and placement, with different support on each desktop.
    marks every Wayland window undecorated (`src/wayland/meta-window-wayland.c` line 853;
    `place.c` line 941). `constrain_fully_onscreen` (`src/core/constraints.c`, lines 1733
    to 1758) shrinks a new window that asks for more than the work area to fit in it. Requests that
-   look like ways to place a window, and why kukka does not use them: `xdg_positioner` is
+   look like ways to place a window, and why pytty does not use them: `xdg_positioner` is
    only for popups, which need a parent surface, take the keyboard only with a grab, and
    close on a click elsewhere; `xdg_toplevel.set_maximized` fills the whole work area and
    Mutter ignores the maximum size of a maximized window (`constraints.c` line 1245); the
@@ -1673,7 +1673,7 @@ and placement, with different support on each desktop.
    `xdg_toplevel.set_fullscreen(output)` moves the window to that monitor
    (`src/wayland/meta-wayland-xdg-shell.c` lines 493 to 520), but only for full screen;
    `gtk_surface1.set_modal` makes a modal dialog, which Mutter centres, a side effect of a
-   modal hint that kukka must not depend on. GNOME 46 has no D-Bus or portal interface
+   modal hint that pytty must not depend on. GNOME 46 has no D-Bus or portal interface
    that places another app's window (`org.gnome.Shell.Eval` works only in unsafe mode).
    Measured with headless GNOME Shell 50.6 (`COMPOSITOR=gnome`, `quick-gnome` preset):
    main c0ac456 put the quick terminal in the centre for each position and did not go
@@ -1686,42 +1686,42 @@ and placement, with different support on each desktop.
    `animation_ms` and `all_workspaces` add one sentence that says what GNOME does instead
    (`Desktop::note`); while the extension is active, only `animation_ms` has a note:
    "GNOME animates it unless it is Off."
-6. **GNOME Shell extension "Kukka Terminal Extensions"** (`apps/linux/gnome-shell-extension/`:
+6. **GNOME Shell extension "PyTTY Terminal Extensions"** (`apps/linux/gnome-shell-extension/`:
    `extension.js`, `windows.js` for the terminal windows, `frame.js`; UUID
-   `terminal-extensions@kukka.dev`; kukka's side in `src/ui/gnome_extension.rs`). It runs
+   `pytty@perkelelabs.com`; pytty's side in `src/ui/gnome_extension.rs`). It runs
    in GNOME Shell, which can move a window: it puts the hotkey window where `[hotkey]`
    says, and each terminal window at the place that the core gives it (its home place, ADR
    0022).
 
    **Only GNOME on Wayland**: `Desktop::uses_extension` (`src/ui/quick.rs`, unit-tested
    for GNOME, KDE, Sway, Hyprland, GNOME on X11 and an unknown Wayland desktop) is true for
-   `Desktop::Gnome` only. Everywhere else kukka serves no D-Bus object, runs no host
+   `Desktop::Gnome` only. Everywhere else pytty serves no D-Bus object, runs no host
    command for the extension, shows no row and writes no log line about it; GNOME on X11
-   gets the Xlib placement. No package installs the extension: the files are in the kukka
+   gets the Xlib placement. No package installs the extension: the files are in the pytty
    binary (`include_str!`) until the user selects Install. From a source tree,
    `just install` and `just ext-install` also install it on GNOME (below).
-   `metadata.json` lists GNOME Shell versions only. The extension stays idle where kukka
+   `metadata.json` lists GNOME Shell versions only. The extension stays idle where pytty
    serves no object (GNOME on X11).
 
-   **D-Bus contract 3.** kukka is the service on its own name `dev.kukka.Kukka` (no new
+   **D-Bus contract 3.** pytty is the service on its own name `com.perkelelabs.PyTTY` (no new
    Flatpak permission: the D-Bus proxy of Flatpak lets any peer outside the sandbox call
    methods of the app and lets the app send signals, `flatpak-proxy.c` of xdg-dbus-proxy,
-   lines 85 to 105 and 2999 to 3028, main branch). Object `/dev/kukka/Kukka/ShellExtension`,
-   interface `dev.kukka.Kukka.ShellExtension`:
+   lines 85 to 105 and 2999 to 3028, main branch). Object `/com/perkelelabs/PyTTY/ShellExtension`,
+   interface `com.perkelelabs.PyTTY.ShellExtension`:
 
    | Member | Direction | Content |
    |---|---|---|
    | Property `Version` | read | `u`, 3: the contract |
-   | Method `Hello` | extension to kukka | `a{sv}`: `version` (`u`, the extension), `contract` (`u`, the `Version` that it reads), `shell` (`s`, the GNOME Shell version) |
-   | Method `Goodbye` | extension to kukka | none |
-   | Method `Screens` | extension to kukka | `aa{sv}`, one for each connected screen (a logical monitor of `GetCurrentState`): `connector`, `vendor`, `product`, `serial` (`s`), `x`, `y` (`d`, its origin in the arrangement), `width`, `height` (`d`), `scale` (`d`), `primary` (`b`); all lengths in logical pixels. Sent after `Hello`, and after each change of the monitors or of a work area, also when the list is the same |
-   | Method `GetHotkey` | extension to kukka | `a{sv}`: `window` (`s`, the GTK window object path of the hotkey window, empty when there is none), `position` (`s`), `screen` (`s`), `height` and `width` (each `a{sv}` with `share` (`d`, a share of the work area) or `pixels` (`d`, the logical pixels of its rows or columns)), `animation_ms` (`u`), `all_workspaces` (`b`) |
-   | Signal `HotkeyChanged` | kukka to extension | the same `a{sv}`, when it changes; kukka sends it once when it serves the object |
-   | Method `GetWindows` | extension to kukka | `(u aa{sv})`: the serial of the list, and for each terminal window `window` (`s`, its GTK window object path) and, while it waits for a place, `target` (`a{sv}`, below) |
-   | Signal `WindowsChanged` | kukka to extension | `u`, the new serial: a target came, changed or went |
-   | Signal `Restarting` | kukka to extension | none: kukka restarts (an update), its windows close and the new kukka opens them again. The extension (`VERSION` 5) keeps each workspace with a terminal window for 10 s (`Main.wm.keepWorkspaceAlive`), so that GNOME does not remove a workspace that is empty for a moment. The signal goes through the bus daemon, but the unmaps go directly to Mutter, so a window can close before the signal comes. Thus the extension keeps the workspace of each terminal window that closes for 1 s, and `Restarting` in that time keeps it for 10 s too (`WorkspaceHolds` in `frame.js`; a 1 s hold does not shorten a hold of `Restarting`). After a normal close an empty workspace goes 1 s later |
-   | Method `Applied` | extension to kukka | `u`: the serial of the list that the extension has now |
-   | Method `WindowFrame` | extension to kukka | `a{sv}`: `window` (`s`), `screen` (`s`, a connector), `state` (`s`: `normal`, `maximized`, `fullscreen`, or `other` for a window that GNOME tiled), with `normal` also `x`, `y`, `width`, `height` (`d`, logical pixels from the corner of the screen), `placed` (`b`: the confirmation of a target), and from `VERSION` 5 `workspace` (`u`, the index; absent on all workspaces), `all_workspaces` and `minimized` (`b`) |
+   | Method `Hello` | extension to pytty | `a{sv}`: `version` (`u`, the extension), `contract` (`u`, the `Version` that it reads), `shell` (`s`, the GNOME Shell version) |
+   | Method `Goodbye` | extension to pytty | none |
+   | Method `Screens` | extension to pytty | `aa{sv}`, one for each connected screen (a logical monitor of `GetCurrentState`): `connector`, `vendor`, `product`, `serial` (`s`), `x`, `y` (`d`, its origin in the arrangement), `width`, `height` (`d`), `scale` (`d`), `primary` (`b`); all lengths in logical pixels. Sent after `Hello`, and after each change of the monitors or of a work area, also when the list is the same |
+   | Method `GetHotkey` | extension to pytty | `a{sv}`: `window` (`s`, the GTK window object path of the hotkey window, empty when there is none), `position` (`s`), `screen` (`s`), `height` and `width` (each `a{sv}` with `share` (`d`, a share of the work area) or `pixels` (`d`, the logical pixels of its rows or columns)), `animation_ms` (`u`), `all_workspaces` (`b`) |
+   | Signal `HotkeyChanged` | pytty to extension | the same `a{sv}`, when it changes; pytty sends it once when it serves the object |
+   | Method `GetWindows` | extension to pytty | `(u aa{sv})`: the serial of the list, and for each terminal window `window` (`s`, its GTK window object path) and, while it waits for a place, `target` (`a{sv}`, below) |
+   | Signal `WindowsChanged` | pytty to extension | `u`, the new serial: a target came, changed or went |
+   | Signal `Restarting` | pytty to extension | none: pytty restarts (an update), its windows close and the new pytty opens them again. The extension (`VERSION` 5) keeps each workspace with a terminal window for 10 s (`Main.wm.keepWorkspaceAlive`), so that GNOME does not remove a workspace that is empty for a moment. The signal goes through the bus daemon, but the unmaps go directly to Mutter, so a window can close before the signal comes. Thus the extension keeps the workspace of each terminal window that closes for 1 s, and `Restarting` in that time keeps it for 10 s too (`WorkspaceHolds` in `frame.js`; a 1 s hold does not shorten a hold of `Restarting`). After a normal close an empty workspace goes 1 s later |
+   | Method `Applied` | extension to pytty | `u`: the serial of the list that the extension has now |
+   | Method `WindowFrame` | extension to pytty | `a{sv}`: `window` (`s`), `screen` (`s`, a connector), `state` (`s`: `normal`, `maximized`, `fullscreen`, or `other` for a window that GNOME tiled), with `normal` also `x`, `y`, `width`, `height` (`d`, logical pixels from the corner of the screen), `placed` (`b`: the confirmation of a target), and from `VERSION` 5 `workspace` (`u`, the index; absent on all workspaces), `all_workspaces` and `minimized` (`b`) |
 
    A `target` has `state` (`normal`, `maximized` or `fullscreen`), and `screen` (a
    connector of the last `Screens`; absent: the screen with the pointer), `x` and `y`
@@ -1729,36 +1729,36 @@ and placement, with different support on each desktop.
    step of 32 pixels down and to the right while another terminal window has its corner
    there), `width` and `height` (logical pixels; absent: the size that the window has).
    The extension does not read the frame of a target that is not `normal`; a full screen
-   target at the opening has only `state`, as kukka asks GTK for full screen on its
+   target at the opening has only `state`, as pytty asks GTK for full screen on its
    monitor. A target of a window that has not shown can also have `workspace` (`u`, an
    index), `all_workspaces` and `minimized` (`b`, sent only when true), and a restored
-   window has `order` (`u`, its place in the session file, which kukka writes in the order
+   window has `order` (`u`, its place in the session file, which pytty writes in the order
    of the last focus) and `focus` (`b`, the window that had the focus last). An extension
    older than `VERSION` 5 ignores these keys (ADR 0026).
 
    The extension watches the name (never with auto start), reads `Version`, says `Hello`,
-   sends `Screens` and reads `GetHotkey` and `GetWindows`. kukka serves the object in
+   sends `Screens` and reads `GetHotkey` and `GetWindows`. pytty serves the object in
    `dbus_register`, before it asks for its bus name, so an extension that sees the name
    finds the object; `startup` removes it on GNOME on X11. An extension that asked too
-   early (a remote error, which it does not log) greets at the first signal. kukka knows
+   early (a remote error, which it does not log) greets at the first signal. pytty knows
    that the extension is active between a `Hello` with `contract` 3 and `Goodbye`, or until
    the sender leaves the bus. A new key in an `a{sv}` needs no new `Version`; a change that
    an old extension cannot use does, and the preferences then offer Update (the
-   extension's `VERSION` is older than kukka's, or its files differ). The constants in
+   extension's `VERSION` is older than pytty's, or its files differ). The constants in
    `extension.js` and `gnome_extension.rs` are checked against each other by a unit test.
-   The extension of an older kukka (contracts 1 and 2, another UUID and another object)
+   The extension of an older pytty (contracts 1 and 2, another UUID and another object)
    finds no object and does nothing, also next to this one (preset `extension-two`);
    `just ext-uninstall <uuid>` removes it (ADR 0022 names its UUID), and `just install`
    removes it before it installs this one.
 
-   kukka ignores a `Hello` without `contract` 3, and takes `Screens`, `Applied` and
+   pytty ignores a `Hello` without `contract` 3, and takes `Screens`, `Applied` and
    `WindowFrame` only from the sender of the last valid `Hello`. It checks `Screens` (at
    most 16 screens; each `connector` there, not empty and unique; each text at most 128
    bytes; each number finite; the width, the height and the scale above 0) and
    `WindowFrame` (an open terminal window that is not the hotkey window, a connector of
    the last `Screens`, a known state; with `normal` the width and the height from 1 to
    32767, `x` and `y` from -32767 to 32767). Each call succeeds, also an ignored one;
-   `KUKKA_LOG=debug` shows each message as `extension: ...`, and the reason of an ignored
+   `PYTTY_LOG=debug` shows each message as `extension: ...`, and the reason of an ignored
    one.
 
    **The targets and the show gate** (`src/ui/gnome_extension/gate.rs`, a pure state
@@ -1769,7 +1769,7 @@ and placement, with different support on each desktop.
    screen on the monitor; a window that a tab leaves for `normal`). The core gets each
    `Screens` (`set_screens`), and each window gets the target of its home place or none
    (T1). Each change of a target gets the next serial of the list, and the turn of the main
-   loop ends with one `WindowsChanged`. kukka shows a new window after the extension says
+   loop ends with one `WindowsChanged`. pytty shows a new window after the extension says
    `Applied` with its serial or a later one, at the latest 250 ms after the activation at a
    cold start and 100 ms after a later window opens; at that limit the window shows and
    keeps its target while the extension is there (it then applies the target to the window
@@ -1779,10 +1779,10 @@ and placement, with different support on each desktop.
    a target. A target that is not confirmed in 2 s goes. `Goodbye` or the end of the
    extension's bus name ends each target and shows each held window.
 
-   **The state file** `gnome-extension` in the state directory (`~/.local/state/kukka`, in
+   **The state file** `gnome-extension` in the state directory (`~/.local/state/pytty`, in
    the Flatpak its own) has the contract of the extension that greeted, `3`: a `Hello`
    writes it. A start with the file waits up to 250 ms from the activation for the
-   extension's `Screens` before it opens the first windows (kukka holds the application,
+   extension's `Screens` before it opens the first windows (pytty holds the application,
    which has no window yet, and a quit then does not save the session); with no greeting
    in that time it removes the file, and the next start forgets the screens of the saved
    places. A start
@@ -1790,7 +1790,7 @@ and placement, with different support on each desktop.
    window has a target.
 
    **The window.** GTK 4 gives Mutter the application id, the window object path
-   (`/dev/kukka/Kukka/window/<id>` of a `GtkApplicationWindow`; `KukkaWindow` is an
+   (`/com/perkelelabs/PyTTY/window/<id>` of a `GtkApplicationWindow`; `PyTTYWindow` is an
    `AdwApplicationWindow`) and the unique bus name of each new toplevel
    (`gtk_surface1.set_dbus_properties`, gtk 4.22.5 `gdk/wayland/gdktoplevel-wayland.c`
    lines 1016 to 1018 and 2443 to 2467, `gtk/gtkapplication-wayland.c` line 139), again for
@@ -1798,19 +1798,19 @@ and placement, with different support on each desktop.
    `get_toplevel` (`src/wayland/meta-wayland-xdg-shell.c` line 2122) and emits
    `window-created` at once, before the properties; they come with
    `notify::gtk-window-object-path` (`src/core/window.c` lines 7274 to 7310). The
-   extension accepts a window only when the three values are the ones of the kukka that
-   owns `dev.kukka.Kukka`, and the path is the `window` of `GetHotkey` (the hotkey window)
+   extension accepts a window only when the three values are the ones of the pytty that
+   owns `com.perkelelabs.PyTTY`, and the path is the `window` of `GetHotkey` (the hotkey window)
    or a path of the last `GetWindows` (a terminal window, below). Each other window of
-   kukka, such as Preferences, is never touched. For the hotkey window it then: chooses
+   pytty, such as Preferences, is never touched. For the hotkey window it then: chooses
    the monitor (`screen`: pointer, the monitor of the focus window, or primary), computes the frame in
    the monitor's work area with `frame.js` (the core's rule, see below), moves the window
    to that monitor and its frame, keeps it above, sticks or unsticks it
    (`all_workspaces`), and at map places it again and gives it the focus
-   (`Main.activateWindow`). In full screen it only chooses the monitor; kukka asks for the
+   (`Main.activateWindow`). In full screen it only chooses the monitor; pytty asks for the
    state. It places the window again on `HotkeyChanged`, when the monitors or work
    areas change, and when the window leaves full screen. The first visible frame is at
    the right place: the extension moves the window in the `map` signal, before GNOME
-   draws it. Its size is kukka's own guess (the share of the whole screen) for one round
+   draws it. Its size is pytty's own guess (the share of the whole screen) for one round
    trip (about 0.1 s): Mutter 46 sends the first configure with 0x0 and takes the
    extension's size only after the first buffer (`WAYLAND_DEBUG` trace in the evidence).
    No slide: GNOME's open animation ends with `_mapWindowDone`, which removes the window
@@ -1821,7 +1821,7 @@ and placement, with different support on each desktop.
    (`meta_backend_get_current_logical_monitor`, `src/core/place.c`), and each show of the
    hotkey window is a new window. No frame may show the window on another monitor (preset
    `extension-screen`). Mutter moves a Wayland window at once only when its size stays: a
-   move with a new size waits until kukka answers with a buffer of that size, one round
+   move with a new size waits until pytty answers with a buffer of that size, one round
    trip (`src/wayland/meta-window-wayland.c` lines 393 to 448). So the extension first
    moves the window with its present size into the work area of the target monitor
    (`move_frame`; the constraints never change the size of a move, `src/core/constraints.c`
@@ -1836,8 +1836,8 @@ and placement, with different support on each desktop.
    first size of the window (the signal `size-changed` of its first buffer, which comes
    before the map: the show waits for `META_QUEUE_CALC_SHOWING`,
    `src/wayland/meta-wayland-shell-surface.c` line 227) is larger than the work area of the
-   target monitor, no move can put it fully there before kukka's answer. GNOME opens a new
-   window on the screen with the pointer, with the size that kukka computed for the target
+   target monitor, no move can put it fully there before pytty's answer. GNOME opens a new
+   window on the screen with the pointer, with the size that pytty computed for the target
    screen. When that size covers more than 80 % of the area of the work area where it opens,
    Mutter maximizes the window (its `auto-maximize` setting; before the map, and in GNOME 49
    and 50 also in an idle source after it). The extension then gives the window its frame:
@@ -1853,7 +1853,7 @@ and placement, with different support on each desktop.
    work area); the terminal windows use it too. A full-screen window is on its monitor from its
    first buffer: Mutter does not place it (`place_window_if_needed` in `constraints.c`), and
    the extension moved it there with `move_to_monitor` before that buffer. Measured for
-   each painted frame (`kukkaWatchFrames` of `docker/gnome-shell-test.js`) on GNOME 50.6 and
+   each painted frame (`pyttyWatchFrames` of `docker/gnome-shell-test.js`) on GNOME 50.6 and
    46.0: before this, 10 of the 13 shows of `extension-screen` had frames on the other
    monitor (all but Full Screen and Screen "Pointer"); now none, and with 150 GNOME's open
    animation runs on the target monitor, except for a window that GNOME maximized.
@@ -1863,7 +1863,7 @@ and placement, with different support on each desktop.
    `maximized` with a `screen` moves the window with `move_to_monitor` before its first
    buffer (a window with no size has an unconstrained frame of 0x0, so Mutter plays no move
    effect: it is maximized there from its first frame, with GNOME's open animation);
-   `fullscreen` moves nothing (kukka asked GTK for the monitor). For `normal`, at the first
+   `fullscreen` moves nothing (pytty asked GTK for the monitor). For `normal`, at the first
    size (`size-changed` of the first buffer, before the map) the extension computes the
    frame in the work area of the target's screen, or of the screen with the pointer: `fit`
    of the saved position, or `centred`. GTK made the size fit the screen where Mutter
@@ -1906,14 +1906,14 @@ and placement, with different support on each desktop.
    when the index is not there), on all workspaces (`stick`), and minimizes it, before the
    first buffer. A window that is then minimized or on another workspace does not map: the
    extension places it at its first size as a window that shows, and confirms it with no
-   map. kukka shows a restored window (a target with `order`) with `set_visible`, not
+   map. pytty shows a restored window (a target with `order`) with `set_visible`, not
    `present`, when the extension has `VERSION` 5: the XDG activation of `present` takes
    GNOME to the workspace of the window, unminimizes it and raises it. At each map of a
    restored window, less than 2 s after its target, the extension raises it and then the
    restored windows of its workspace with a larger `order`, so they are in their order;
    from an idle source of low priority it activates the `focus` window when that window
    shows on the workspace in use (GNOME 46 gives the focus to the window that mapped last,
-   after the map). A target of a window that shows has none of these keys: kukka does not
+   after the map). A target of a window that shows has none of these keys: pytty does not
    move a window to another workspace. The core gives the saved workspace only after a
    relaunch (ADR 0028): `Restarting` keeps the numbers then. After a quit GNOME removes the
    empty workspaces and renumbers the later ones, so a restored window opens on the
@@ -1934,7 +1934,7 @@ and placement, with different support on each desktop.
    `monitors-changed` and `workareas-changed` it holds the reports, reads
    `GetCurrentState` (asynchronous, a timeout of 1 s, asked again at most 3 times: a busy
    shell at its start answers late), sends `Screens`, and then the reports: Mutter moves
-   the windows before it sends these signals, so kukka gets the new list before the move
+   the windows before it sends these signals, so pytty gets the new list before the move
    that GNOME made. The lengths are logical pixels from the corner of the screen: in the
    physical layout the extension divides by the scale of the monitor.
 
@@ -1958,27 +1958,27 @@ and placement, with different support on each desktop.
    plays no close animation for it (not checked why; `_shouldAnimateActor` plays nothing
    for an actor without a texture).
 
-   **The frame rule** is one function in the core, `kukka_core::hotkey_frame` (a height
+   **The frame rule** is one function in the core, `pytty_core::hotkey_frame` (a height
    and a width that are each a share of the work area or pixels, never more than the work
    area; a window smaller than the work area along its edge is at the centre of that edge;
    sizes and offsets rounded half away from zero, the offset never negative), which Linux
-   and Windows use. kukka sends the extension the height and the width as it resolved them
+   and Windows use. pytty sends the extension the height and the width as it resolved them
    (a share, or the logical pixels of the rows and columns), so the extension needs no font.
    Without fractional scaling Mutter lays out the monitors in physical pixels: the extension
    reads `layout-mode` of `org.gnome.Mutter.DisplayConfig.GetCurrentState` (an asynchronous
    call at enable and when the monitors change; 2 is physical) and then multiplies the
-   pixels of kukka by the scale of the monitor. GDK gives such a monitor the scale 1, so
-   kukka takes the scale of the window's surface on it (`quick::screen_scale`); at the first
+   pixels of pytty by the scale of the monitor. GDK gives such a monitor the scale 1, so
+   pytty takes the scale of the window's surface on it (`quick::screen_scale`); at the first
    show on such a monitor the size is right one round trip after the window maps. Preset
    `hotkey-size-scale`: the logical and the physical layout at scale 2.
    `frame.js` is a copy for the extension, also of the core's `fit` and `centred`
-   (`kukka_core::window_placement`) for the terminal windows: `just linux ext-test` (gjs,
+   (`pytty_core::window_placement`) for the terminal windows: `just linux ext-test` (gjs,
    `apps/linux/gnome-shell-extension/test-frame.js`) checks it against
-   `crates/kukka-core/src/hotkey_frame/cases.json` and
-   `crates/kukka-core/src/window_placement/cases.json`, the tables of the core tests, and
+   `crates/pytty-core/src/hotkey_frame/cases.json` and
+   `crates/pytty-core/src/window_placement/cases.json`, the tables of the core tests, and
    `autoMaximizes`, `raiseOrder`, the target keys and `WorkspaceHolds` against tables of
    their own in `test-frame.js`. The macOS
-   frontend gets the frame from the core (`kukka_app_hotkey_frame`).
+   frontend gets the frame from the core (`pytty_app_hotkey_frame`).
 
    **Safety in GNOME Shell.** No synchronous D-Bus call, no change of GNOME Shell code;
    its timers and idle sources (the 500 ms limit of a hidden window and of a target, the
@@ -1990,23 +1990,23 @@ and placement, with different support on each desktop.
    disables extensions on the lock screen; enable after disable works any number of
    times (preset `extension-gnome`).
 
-   **Install, update, turn on, remove**: kukka does them only after a click in
+   **Install, update, turn on, remove**: pytty does them only after a click in
    Preferences > Window, on a worker thread, through the host's programs (`flatpak-spawn --host env
    PATH=/usr/bin:/bin...`, as `gnome_keys.rs`): `sh` writes the four files to
-   `${XDG_DATA_HOME:-~/.local/share}/gnome-shell/extensions/terminal-extensions@kukka.dev/` (each
+   `${XDG_DATA_HOME:-~/.local/share}/gnome-shell/extensions/pytty@perkelelabs.com/` (each
    through a temporary file), and `gsettings` adds the UUID to `org.gnome.shell
    enabled-extensions` (and takes it from `disabled-extensions`); Remove takes it from the
-   list and deletes that directory. Without kukka, `just ext-uninstall`
+   list and deletes that directory. Without pytty, `just ext-uninstall`
    (`scripts/gnome-extension-uninstall.sh`) takes the UUID from both lists and deletes the
    directory (preset `ext-uninstall`); `just ext-uninstall <uuid>` does it for another
-   UUID, such as that of the extension of an older kukka. Also without kukka,
+   UUID, such as that of the extension of an older pytty. Also without pytty,
    `just ext-install` (`scripts/gnome-extension-install.sh`, also a step of `just install`
    and `just install-fast`) writes each of the four files of the source tree that is not the
    same as the installed file, also through a temporary file, so the row then shows the
    files as the same. After a write, it changes the two lists as Install does. When all
    four files are the same, it says that the extension is up to date and does not change
    the lists, so an extension that the user turned off stays off. It first removes the
-   extension of an older kukka (`hotkey-window@kukka.dev`) with
+   extension of an older pytty (`hotkey-window@pytty.dev`) with
    `scripts/gnome-extension-uninstall.sh`. When `XDG_CURRENT_DESKTOP` does not contain
    `GNOME`, it writes one line and stops with exit status 0, so that `just install` also
    works on other desktops (preset `ext-install`). GNOME Shell reads the extension
@@ -2017,19 +2017,19 @@ and placement, with different support on each desktop.
    the list changes. Update writes the files again: all of them as `.new` files first,
    and then a rename of each, so a failed write leaves the old files. The row reads the state with the
    host's `gnome-shell --version`, `gnome-extensions info`, `gsettings` and the installed
-   files (compared with the files in the binary); kukka writes nothing at start or at a
+   files (compared with the files in the binary); pytty writes nothing at start or at a
    config reload. Only the launch after Relaunch to Update writes the files of an
    installed extension (ADR 0027, see [Relaunch to Update](#relaunch-to-update)).
 
    **The row** "GNOME Shell Extension" (Preferences > Window, group "GNOME Shell"
    after the group "Window") shows on GNOME on Wayland, also while the hotkey window is
    off. `gnome_extension::row_state` (unit tested) gives its text and button: not
-   installed ("GNOME chooses the screen and the place of each window. With the kukka
+   installed ("GNOME chooses the screen and the place of each window. With the pytty
    extension for GNOME Shell, a window comes back where it was, and the hotkey window
    opens at the screen edge.", Install), installed but not loaded ("Log out and log in
    again to start the extension.", Remove), turned off (Turn On), active ("The extension
-   places the windows of kukka.", Remove), older files (Update), an older running
-   extension with the files of this kukka on disk ("The new version of the extension
+   places the windows of pytty.", Remove), older files (Update), an older running
+   extension with the files of this pytty on disk ("The new version of the extension
    starts at the next login. Log out and log in again.", Remove: Update would write the
    same files again), a GNOME version that is not in `metadata.json`, or GNOME with all extensions
    turned off (no button), an error of GNOME or of the check (Install). While the hotkey
@@ -2037,11 +2037,11 @@ and placement, with different support on each desktop.
    "GNOME Shell Extension" ("It puts this window at the screen edge. Find it on the
    Appearance page.") with a button Show that opens the Appearance page at the row; it has
    no Install button. The row "Restored windows" (page General) has a note without the
-   active extension: "GNOME chooses the screen and the place without the kukka
+   active extension: "GNOME chooses the screen and the place without the pytty
    extension." (elsewhere: "The desktop chooses the place.").
 
    **A new GNOME release** (each six months): run `COMPOSITOR=gnome
-   KUKKA_GNOME_EXTENSION=on just linux screenshot extension-gnome` with the new GNOME Shell in
+   PYTTY_GNOME_EXTENSION=on just linux screenshot extension-gnome` with the new GNOME Shell in
    the image (Fedora's next release), or check in the new GNOME Shell and Mutter source
    that each API below still exists; then add the major version to `shell-version` in
    `metadata.json` and to `SHELL_VERSIONS` in `gnome_extension.rs` (a unit test checks that
@@ -2087,54 +2087,54 @@ and placement, with different support on each desktop.
 
    **Tests**: unit tests (decision, notes, row states, `a{sv}`, the versions of both
    sides, the frame table); `just linux ext-test` with gjs; presets on headless GNOME Shell 50
-   (`extension-gnome` with `KUKKA_GNOME_EXTENSION=on`, `extension-later` with `off`,
+   (`extension-gnome` with `PYTTY_GNOME_EXTENSION=on`, `extension-later` with `off`,
    `extension-install`, `extension-rows` with `on` (the Appearance page with the row in
    each state, the row of the Hotkey Window page that leads there, the note of Restored
    windows, stand-in programs for a broken GNOME, the search, and `prefs-cut` on the
    Hotkey Window page: no label cut short with "..."), `extension-animation` with `on`
-   (show and hide with 0, 150 and full screen, measured in the shell by `kukkaWatchEffects` of
+   (show and hide with 0, 150 and full screen, measured in the shell by `pyttyWatchEffects` of
    `docker/gnome-shell-test.js`), `extension-screen` with `on` (each painted frame of each
-   show, by `kukkaWatchFrames`: no frame on a monitor other than the target, for Screen
+   show, by `pyttyWatchFrames`: no frame on a monitor other than the target, for Screen
    "Primary", "Focused" and "Pointer", Right, Full Screen, Off and 150, the first show and
-   later ones; its `.steps2` is the first show with 150 in a second launch of kukka), and
+   later ones; its `.steps2` is the first show with 150 in a second launch of pytty), and
    `hotkey-size-screens` with `on` (the same probe for a window of 160 columns that fits one
    screen and not the other: Screen "Primary" and "Focused", both ways, Off and 150; for
-   a narrow primary screen `kukkaPrimary` of `docker/gnome-shell-test.js` changes the
+   a narrow primary screen `pyttyPrimary` of `docker/gnome-shell-test.js` changes the
    primary monitor, as Mutter makes the monitor with the most pixels primary), and
    `extension-scale` with `on` at monitor scale 1, 1.5
    and 2 as `quick-scale`; the terminal windows: `window-place-new`, `-restore`, `-state`,
    `-many`, `-away`, `-default`, `-layout`, `-move`, `-workarea`, `-disconnect`,
    `-connect`, `-back` and `-gone`, each with `on` and three screens
-   (`KUKKA_MONITORS="3200x2000 1500x900 800x1280"` at the scales 2, 1.5 and 1, as the
-   screens of issue #35; a `.steps2` relaunches kukka, a `.before` changes the session file
-   or moves the pointer before it; also with `KUKKA_LAYOUT=physical` on GNOME 46)), each of
+   (`PYTTY_MONITORS="3200x2000 1500x900 800x1280"` at the scales 2, 1.5 and 1, as the
+   screens of issue #35; a `.steps2` relaunches pytty, a `.before` changes the session file
+   or moves the pointer before it; also with `PYTTY_LAYOUT=physical` on GNOME 46)), each of
    them also against GNOME Shell 46 of Ubuntu 24.04 with
-   `just linux screenshot-gnome46 <preset>` (`scripts/gnome46.sh`; it takes `KUKKA_MONITORS`, but not
-   `KUKKA_SCALE`: GNOME 46 has no `gdctl`), `extension-absent` and `window-place-absent`
-   on Sway with `KUKKA_DESKTOP=KDE` and on X11 with `KUKKA_DESKTOP=GNOME`, and
+   `just linux screenshot-gnome46 <preset>` (`scripts/gnome46.sh`; it takes `PYTTY_MONITORS`, but not
+   `PYTTY_SCALE`: GNOME 46 has no `gdctl`), `extension-absent` and `window-place-absent`
+   on Sway with `PYTTY_DESKTOP=KDE` and on X11 with `PYTTY_DESKTOP=GNOME`, and
    `extension-two` (not in CI: its header says how to take the files of the extension of
-   an older kukka from the repository) with the two extensions on. The CI screenshot step
+   an older pytty from the repository) with the two extensions on. The CI screenshot step
    (`step_screenshots` in `scripts/ci/linux.sh`) runs each of them with its variables. Each GNOME preset ends with
    a check that the log of GNOME Shell has no "JS ERROR" and no line of the extension. The
    preferences search finds the row only while it shows. `quick`, `quick-x11` and
-   `quick-gnome` check kukka's own slide with `quick-slide` (none with 0, and none on
+   `quick-gnome` check pytty's own slide with `quick-slide` (none with 0, and none on
    GNOME).
 
 ## X11
 
-GTK picks X11 when there is no Wayland display (or with `GDK_BACKEND=x11`); nothing in kukka
+GTK picks X11 when there is no Wayland display (or with `GDK_BACKEND=x11`); nothing in pytty
 is Wayland-only except the layer-shell quick terminal. Verified (2026-10-20) with
 `COMPOSITOR=x11 scripts/linux.sh screenshot x11`: Xvfb + openbox, GTK's GL renderer over
 EGL (llvmpipe), and the pane still gets the dmabuf texture path.
 
 - **Keyboard**: real X key events from `xdotool` reach the shell.
-- **Clipboard**: a selection copied in kukka reads back through `xclip` from both CLIPBOARD
+- **Clipboard**: a selection copied in pytty reads back through `xclip` from both CLIPBOARD
   and PRIMARY; text another X client owns pastes into the pane.
 - **Input method**: ibus (GTK 4's ibus module, sync mode) with the Hangul engine; the
   pre-edit is drawn at the cursor, and Return commits the last syllable and then runs the
   line. ibus commits a finished pre-edit *during* `filter_keypress` of a key it does not
   take, so that text goes to the shell before the key (`TerminalWidget::on_key`).
-- **Hotkey fallback**: an openbox key binding (Ctrl+grave) runs `kukka
+- **Hotkey fallback**: an openbox key binding (Ctrl+grave) runs `pytty
   --toggle-quick-terminal`: the first press shows the quick terminal (45 % of the screen
   high, at the top, focused), the second hides it. The `quick-x11` preset checks the place
   of each position from the X server (`xdotool`), the taskbar and desktop hints (`xprop`),
@@ -2143,15 +2143,15 @@ EGL (llvmpipe), and the pane still gets the dmabuf texture path.
 ## Packaging and Flatpak
 
 Native packages and the Flatpak are built by `scripts/linux.sh package` (see
-[building.md](building.md#linux-packages)). App id `dev.kukka.Kukka` everywhere; the desktop
+[building.md](building.md#linux-packages)). App id `com.perkelelabs.PyTTY` everywhere; the desktop
 file is `DBusActivatable`, so desktop actions arrive as the app's `new-window` and
 `toggle-quick-terminal` GActions.
 
-**Flatpak** (`apps/linux/flatpak/dev.kukka.Kukka.yml`, GNOME 51 runtime, offline build from
+**Flatpak** (`apps/linux/flatpak/com.perkelelabs.PyTTY.yml`, GNOME 51 runtime, offline build from
 `cargo-sources.json` and Ghostty's `zig-packages.json` at the pinned commit): a terminal in a
-sandbox must run the user's shell on the host. kukka follows Ptyxis: `kukka-pty`'s
-`flatpak` module starts `kukka-host-agent` on the host (`flatpak-spawn --host --watch-bus
---forward-fd=3 <app-path>/libexec/kukka-host-agent --socket-fd=3`, `app-path` from
+sandbox must run the user's shell on the host. pytty follows Ptyxis: `pytty-pty`'s
+`flatpak` module starts `pytty-host-agent` on the host (`flatpak-spawn --host --watch-bus
+--forward-fd=3 <app-path>/libexec/pytty-host-agent --socket-fd=3`, `app-path` from
 `/.flatpak-info`), which opens the PTYs and spawns the shells there with the native Unix
 code and passes each PTY master back with `SCM_RIGHTS`. Reading, writing and resizing then
 use the descriptor directly; foreground process, process working directory, the default
@@ -2161,7 +2161,7 @@ not say hello within 3 s, terminals run inside the sandbox. Finish args: `--devi
 (GPU rendering and host PTYs; it includes `dri`), Wayland/X11,
 `--talk-name=org.freedesktop.Flatpak` (`flatpak-spawn --host`),
 `--talk-name=org.freedesktop.FileManager1` (a click on a folder) and
-`--filesystem=xdg-config/kukka:create` (the host's config; the core prefers
+`--filesystem=xdg-config/pytty:create` (the host's config; the core prefers
 `$HOST_XDG_CONFIG_HOME` in Flatpak).
 
 **GNOME shortcuts from the Flatpak.** The Keyboard Shortcuts page runs
@@ -2171,41 +2171,41 @@ the Flatpak session helper finds the program with its own `PATH`. This needs no 
 permission: `--talk-name=org.freedesktop.Flatpak` is there for the host shells, and with it
 the app can already run any command on the host as the user. The page reads GNOME's
 shortcuts with it, and writes one GNOME setting only when the user clicks "Remove from
-GNOME" (or Undo). Without the GlobalShortcuts portal, kukka also writes its own custom
+GNOME" (or Undo). Without the GlobalShortcuts portal, pytty also writes its own custom
 shortcut for the hotkey window with it (see "Quick terminal and global hotkey"); it never
 changes another custom shortcut. The other way, dconf access (`--filesystem=xdg-run/dconf`,
 `--filesystem=~/.config/dconf`, `--talk-name=ca.desrt.dconf`,
 `--env=DCONF_USER_CONFIG_DIR=.config/dconf`), is a new and wide permission (write access to
 every desktop setting) and does not work alone: the GNOME runtime has no mutter,
 gnome-shell and gnome-settings-daemon schemas, and the distribution's defaults (Ubuntu's
-Super+D) are in the host's schemas, not in the dconf database. If kukka ever drops the
-host permission, the page can still show kukka's own conflicts, but not GNOME's.
-Verified (2026-11-16) with the installed bundle in the `kukka-linux` container (the
+Super+D) are in the host's schemas, not in the dconf database. If pytty ever drops the
+host permission, the page can still show pytty's own conflicts, but not GNOME's.
+Verified (2026-11-16) with the installed bundle in the `pytty-linux` container (the
 container is the "host"): the page names `show-desktop` as "Hide all normal windows" (the
 runtime has that schema), and "Remove from GNOME" left `['<Super>h']` of
-`['<Super>d', '<Super>h']`. `KUKKA_PTY_NATIVE=1` forces in-sandbox
-terminals, `KUKKA_HOST_AGENT` overrides the agent path.
+`['<Super>d', '<Super>h']`. `PYTTY_PTY_NATIVE=1` forces in-sandbox
+terminals, `PYTTY_HOST_AGENT` overrides the agent path.
 
 **Links in the Flatpak.** The sandbox has the GNOME runtime (it has `nano`, but no `code`
 and no browser), it does not have the home directory, and its `/tmp` and `/usr` are not
 those of the host. Thus these parts of a link use the host:
 
-- **The path.** A path is a link only when it exists. `kukka_pty::path_kind` asks the host
+- **The path.** A path is a link only when it exists. `pytty_pty::path_kind` asks the host
   agent (`PathKind` request, ADR 0021) and waits for 100 ms at most. The core keeps each
   answer, also no answer, for one second (`path_kinds.rs`). Without an answer the text is
   not a link. The first lookup starts an agent that does not run (panes of the pty daemon
   do not need it), so the text can become a link one second later.
 - **The program.** A program of `links.handlers`, a rule (`[[links.open]]`) and an editor that
   are not in a window or a tab start
-  with `flatpak-spawn --host` (`Session::start_program`, `kukka_pty::spawn_on_host`). There
+  with `flatpak-spawn --host` (`Session::start_program`, `pytty_pty::spawn_on_host`). There
   is no fallback to the sandbox. The Flatpak session helper finds the program in its own
   `PATH` (the systemd user environment of the host, which can have `~/.linuxbrew/bin`
   first). Windows and tabs use the same `PATH` (the host agent runs from the same helper), and
   the editor chooser too (`flatpak-spawn --host /bin/sh -c ...`). `flatpak-spawn` itself
   always starts, so a program that ends with an error in the first 3 s is a failure. The
   host agent (`FindProgram`) then tells if the program is missing; else the toast gives the
-  exit status. kukka does not read the error text of `flatpak-spawn`: the program gets the
-  same stderr, and a pipe there breaks when kukka quits before the program ends.
+  exit status. pytty does not read the error text of `flatpak-spawn`: the program gets the
+  same stderr, and a pipe there breaks when pytty quits before the program ends.
 - **The system application.** A web address goes to `GtkUriLauncher`, because the portal
   runs on the host. A file or folder of `OpenFile` opens with `xdg-open` on the host:
   `GtkFileLauncher` gives the portal an open file, and the sandbox cannot open the file.
@@ -2216,9 +2216,9 @@ those of the host. Thus these parts of a link use the host:
   on the host opens the folder.
 
 `startup.run` starts in the sandbox. The real sandbox of the installed Flatpak was tested
-(2026-11-30) with a small program that uses this `kukka-pty` and this agent: paths in the
+(2026-11-30) with a small program that uses this `pytty-pty` and this agent: paths in the
 home directory and `/usr/bin/nautilus` have the correct kind (0.03 to 0.07 ms for each
-lookup), `/app/bin/kukka` is missing, a host program starts, and each failure comes back: a
+lookup), `/app/bin/pytty` is missing, a host program starts, and each failure comes back: a
 program that is missing, that is not executable or that ends with status 4. The screenshot
 preset `links-flatpak` runs the native app with a fake `flatpak-spawn`. Not tested: the
 complete app in a real Flatpak (`docker/flatpak-test.sh` has a check for it).
@@ -2229,41 +2229,41 @@ A program from the file chooser portal comes as a path in the document portal
 verified in a real Flatpak (the screenshot presets run the native binary).
 
 **The config file in the Flatpak.** Inside the sandbox, `XDG_CONFIG_HOME` is
-`~/.var/app/dev.kukka.Kukka/config`. Flatpak mounts the host directory of
-`xdg-config/kukka` two times: at its host path (`~/.config/kukka`) and at `kukka` in that
+`~/.var/app/com.perkelelabs.PyTTY/config`. Flatpak mounts the host directory of
+`xdg-config/pytty` two times: at its host path (`~/.config/pytty`) and at `pytty` in that
 private directory. Both mounts show the same files, but on the host the private
-`~/.var/app/dev.kukka.Kukka/config/kukka` is empty. Thus kukka uses the host path to load,
+`~/.var/app/com.perkelelabs.PyTTY/config/pytty` is empty. Thus pytty uses the host path to load,
 watch, show and open the file, and for the `themes/` directory next to it
-(`Config::default_path`): `$HOST_XDG_CONFIG_HOME/kukka`, else `$HOME/.config/kukka`.
+(`Config::default_path`): `$HOST_XDG_CONFIG_HOME/pytty`, else `$HOME/.config/pytty`.
 Flatpak finds the `xdg-config` directory with the host's `XDG_CONFIG_HOME` (else
 `~/.config`), and it sets `HOST_XDG_CONFIG_HOME` only when the host sets
 `XDG_CONFIG_HOME`. Thus the two always agree, also for a custom host config directory. If
-that directory is not in the sandbox (the permission was removed), kukka uses the private
+that directory is not in the sandbox (the permission was removed), pytty uses the private
 directory: then it is a plain directory of the app, at the same path on the host.
 "Open in Text Editor" needs the host path: `GtkFileLauncher` sends a file descriptor to
 the OpenURI portal, and the portal refuses the file if the path of the descriptor does
-not show the same file on the host. `~/.var/app/dev.kukka.Kukka` holds only the private
-data of the app: state (`.local/state/kukka`: session restore, recent searches), cache
+not show the same file on the host. `~/.var/app/com.perkelelabs.PyTTY` holds only the private
+data of the app: state (`.local/state/pytty`: session restore, recent searches), cache
 and GTK settings. It does not hold the config. Verified (2026-11-17) with the installed
-bundle in the `kukka-linux` container, with `xdg-desktop-portal-gtk` and one text editor
-added: the Terminal page shows `/root/.config/kukka/config.toml` and the portal gives that
-path to the editor. With `KUKKA_CONFIG` set to the private path (the earlier behaviour),
+bundle in the `pytty-linux` container, with `xdg-desktop-portal-gtk` and one text editor
+added: the Terminal page shows `/root/.config/pytty/config.toml` and the portal gives that
+path to the editor. With `PYTTY_CONFIG` set to the private path (the earlier behaviour),
 the portal refuses the file and the toast says "The application launch failed". With
 `XDG_CONFIG_HOME=/root/dots` on the host, the page shows and opens
-`/root/dots/kukka/config.toml`.
+`/root/dots/pytty/config.toml`.
 
-**Pane scopes in the Flatpak.** The session helper runs `kukka-host-agent` in
+**Pane scopes in the Flatpak.** The session helper runs `pytty-host-agent` in
 `flatpak-session-helper.service`, which has `PartOf=graphical-session.target`. At logout
 systemd stops that unit and kills each process in its control group, also a detached daemon
 such as a tmux or herdr server. `systemd-oomd` also kills a whole control group, thus it
 killed all panes together. Therefore the agent starts each pane program through
-`kukka-host-agent --scope-exec PROGRAM ARGV0 [ARG...]`. This mode asks the systemd user
+`pytty-host-agent --scope-exec PROGRAM ARGV0 [ARG...]`. This mode asks the systemd user
 manager (`busctl --user ... StartTransientUnit`) for a transient scope
-`kukka-spawn-<uuid>.scope` in the slice `app-dev.kukka.Kukka.slice`. It waits at most 500 ms
+`pytty-spawn-<uuid>.scope` in the slice `app-com.perkelelabs.PyTTY.slice`. It waits at most 500 ms
 for its own control group to change, then replaces itself with the program (`exec`). The PID
 stays the same, so the protocol does not change. A scope has no `PartOf`, like the
 `vte-spawn-*.scope` of the VTE terminals, so the logout does not stop it. One drop-in file
-for the slice can limit all Kukka panes.
+for the slice can limit all PyTTY panes.
 
 - No `/run/systemd/system` on the host: the agent gives no launcher and starts the program
   directly.
@@ -2273,7 +2273,7 @@ for the slice can limit all Kukka panes.
   the scopes stop with it.
 - Native packages (deb, rpm) use the launcher only through the pty daemon (next section).
 
-The tests are in `crates/kukka-host-agent/tests/`: one without a user manager (the
+The tests are in `crates/pytty-host-agent/tests/`: one without a user manager (the
 fallback), and one with a user manager (the scope), which skips itself in Docker.
 
 ### Relaunch to Update
@@ -2294,27 +2294,27 @@ frontend shows it and starts the new build.
   show and one for the dismiss (preset `update-notice`). The size of the hotkey window
   does not count the shown rows (`quick::window_frame`), as with the config problem banner. The primary menu has Relaunch to Update
   above Quit while `update_waits()`, also after a dismiss; the menu bar has it in the
-  kukka menu.
+  pytty menu.
 - **The relaunch** (`relaunch.rs`): the quit path saves the session with the restart
   flag, and the app sets `set_hotkey_window_shown` from the hotkey window at its
   shutdown. When the workspace is `restarting()`, `gnome_extension::restarting()` sends
   the signal `Restarting` before the windows close, and after `ui::run()` returned the
   process starts the installed build. Native: an `execv` of the path of the start
   (`current_exe()` read at the start, because the link of a replaced file ends in
-  "(deleted)") with the first arguments and `KUKKA_RESTARTED=1`; the PID stays, so the
+  "(deleted)") with the first arguments and `PYTTY_RESTARTED=1`; the PID stays, so the
   systemd unit of a D-Bus activated app stays too. Flatpak: the `Spawn` of the portal
   `org.freedesktop.portal.Flatpak` with the flag 2 (the latest version), which starts a
   new sandbox of the installed deployment (spike S3 of issue #43). A failure is logged and
   the exit status is 1; the session file has the restart, so a start by hand restores all
   of it.
-- **The new launch** takes `KUKKA_RESTARTED` out of its environment before any thread
+- **The new launch** takes `PYTTY_RESTARTED` out of its environment before any thread
   starts, so the programs of new panes do not get it. After the native `execv` it is still
   the parent of the children of the old build (without the daemon its shells, which end
   after the hang-up, and a daemon that the old build started): a thread for each reaps it
   when it ends, so no zombie process stays. In service mode (D-Bus activation)
   it opens its windows without an `Activate`. The windows come back with their frames;
   without an extension that holds them, a window that was minimized is minimized again at
-  its first show. Only X11 tells kukka when the user unminimizes a window, so elsewhere
+  its first show. Only X11 tells pytty when the user unminimizes a window, so elsewhere
   the place then forgets the state: else the window would be minimized at each launch
   (preset `window-place-minimized`). The hotkey window (`waiting_hotkey_window()`) gets its native window at
   once: it shows when it was on the screen (`hotkey_was_shown()`), else it stays hidden
@@ -2326,10 +2326,10 @@ frontend shows it and starts the new build.
   files of an installed extension when they are not the files in the binary (also a
   turned-off one, which stays off), on a worker thread, through the host's programs. A
   failure is only logged. When the notice shows and the extension is not installed (and
-  GNOME can run it), the notice has a second line: "With the kukka extension for GNOME
+  GNOME can run it), the notice has a second line: "With the pytty extension for GNOME
   Shell, the windows come back to their screens and places." and "Show", which opens
   Preferences > Window at the row "GNOME Shell Extension". After a write, the old
-  extension runs until the next login, so a second row says "The kukka extension for GNOME
+  extension runs until the next login, so a second row says "The pytty extension for GNOME
   Shell is updated. Log out and log in again to start it." with "Dismiss". It shows at
   each launch while the active extension has a lower `VERSION` and the files on disk are
   the files of the binary (also after `just install`), until the login or "Dismiss", which
@@ -2350,21 +2350,21 @@ Flatpak. Where they live decides what a quit, a crash and a logout do to them:
 
 | | Native (deb, rpm, build tree) | Flatpak |
 |---|---|---|
-| The daemon is | `/usr/libexec/kukka-ptyd` | `<app-path>/libexec/kukka-host-agent --ptyd`, on the host |
+| The daemon is | `/usr/libexec/pytty-ptyd` | `<app-path>/libexec/pytty-host-agent --ptyd`, on the host |
 | Started by | the app (`posix_spawn`, own session) | the app through `flatpak-spawn --host`, without `--watch-bus`; the agent with `--detach` starts the daemon in a new session and exits, so `flatpak-spawn` returns at once and the sandbox ends with the app |
-| Starts in the control group of | the app's unit (`app-*.scope`, or `dbus-...dev.kukka.Kukka@N.service` when D-Bus activated) | `flatpak-session-helper.service` |
-| Socket | `~/.local/state/kukka/ptyd-v1.sock` | `~/.var/app/dev.kukka.Kukka/.local/state/kukka/ptyd-v1.sock` (the same path in the sandbox) |
+| Starts in the control group of | the app's unit (`app-*.scope`, or `dbus-...com.perkelelabs.PyTTY@N.service` when D-Bus activated) | `flatpak-session-helper.service` |
+| Socket | `~/.local/state/pytty/ptyd-v1.sock` | `~/.var/app/com.perkelelabs.PyTTY/.local/state/pytty/ptyd-v1.sock` (the same path in the sandbox) |
 
 Both starting places are wrong for something that must outlive the app: systemd kills what
-is left in a service's control group when the service stops (a D-Bus activated kukka is
+is left in a service's control group when the service stops (a D-Bus activated pytty is
 one, and so is the session helper, which is `PartOf=graphical-session.target` and stops at
 logout). So on a systemd host (`/run/systemd/system` exists):
 
 - **The daemon** asks the user manager for a transient scope holding itself
-  (`kukka-spawn-<uuid>.scope`, description "Kukka terminal: kukka-ptyd", in
-  `app-dev.kukka.Kukka.slice`) before it listens, and waits at most 500 ms for it.
+  (`pytty-spawn-<uuid>.scope`, description "PyTTY terminal: pytty-ptyd", in
+  `app-com.perkelelabs.PyTTY.slice`) before it listens, and waits at most 500 ms for it.
 - **Each program** starts through the daemon's `--scope-exec` launcher (the same code as
-  the host agent's, `kukka-pty`'s `scope` module), which gets a `kukka-spawn-<uuid>.scope`
+  the host agent's, `pytty-pty`'s `scope` module), which gets a `pytty-spawn-<uuid>.scope`
   of its own in the same slice and then execs the program. One scope per pane also means
   `systemd-oomd` ends one pane, not all of them, and one drop-in for the slice limits them
   all.
@@ -2378,7 +2378,7 @@ What then happens to a pane's program:
 | Quit (`quit`), the close button of the last window | keeps running in its scope; the next launch attaches to it |
 | `quit_and_end_programs`, closing its pane or tab, Close Window, the close button of a window that is not the last | is hung up |
 | The app crashes or is killed, its unit is stopped | keeps running; the next launch shows it |
-| The app is updated (package or Flatpak) | keeps running. Each window shows the notice of the new build; its "Relaunch to Update" quits and starts the new build at once ([Relaunch to Update](#relaunch-to-update)). The next launch of the app asks the daemon to replace itself with the daemon file of the new build (ADR 0023); the daemon keeps its process id, its scope and its programs. A daemon older than protocol 1.7 cannot, and serves the new app until its last program ends (the log and `kukka doctor` say so). `just linux flatpak-check` (also the last step of `just install`) shows the Flatpak commit of the daemon and if it runs the same file as the installed daemon |
+| The app is updated (package or Flatpak) | keeps running. Each window shows the notice of the new build; its "Relaunch to Update" quits and starts the new build at once ([Relaunch to Update](#relaunch-to-update)). The next launch of the app asks the daemon to replace itself with the daemon file of the new build (ADR 0023); the daemon keeps its process id, its scope and its programs. A daemon older than protocol 1.7 cannot, and serves the new app until its last program ends (the log and `pytty doctor` say so). `just linux flatpak-check` (also the last step of `just install`) shows the Flatpak commit of the daemon and if it runs the same file as the installed daemon |
 | Logout | keeps running if the user's systemd manager does: with `loginctl enable-linger`, or while another session of the user is open. Otherwise the manager stops after the last session ends and takes every scope with it, the shells too |
 | Host without systemd | daemon and programs stay in the session they started in; logout does to them what it does to any background process (`KillUserProcesses`) |
 
@@ -2386,12 +2386,12 @@ This was decided deliberately: a program in the daemon follows the rule the Flat
 scopes already set for a detached tmux server (it survives the logout when linger is on),
 and it now applies to the pane's shell too, which is the point of `processes`. The native
 packages get the same protection as the Flatpak. A daemon without linger does not survive
-the user manager; kukka does not turn linger on for the user.
+the user manager; pytty does not turn linger on for the user.
 
-Tested: the launcher's argument form (`kukka-pty`), the launcher itself without a user
+Tested: the launcher's argument form (`pytty-pty`), the launcher itself without a user
 manager and, where one answers, the scope it lands in
-(`crates/kukka-host-agent/tests/scope_exec.rs`, which skips that case in Docker), and the
-daemon end to end without systemd (`crates/kukka-ptyd/tests`, in the container).
+(`crates/pytty-host-agent/tests/scope_exec.rs`, which skips that case in Docker), and the
+daemon end to end without systemd (`crates/pytty-ptyd/tests`, in the container).
 `docker/flatpak-test.sh` runs the installed Flatpak twice: after the first quit `flatpak ps`
 must have no instance while the daemon runs (the detached start), and the second launch
 must show the first one's shell. Then it tests Relaunch to Update: it installs a bundle B
@@ -2400,9 +2400,9 @@ that ostree makes it another file) while a program runs, and expects `/app/.upda
 notice of B, after the relaunch the commit of B in the new instance, the same program, the
 same daemon PID with the agent file of B, and no deployment in `.removed` after one more
 install. `docker/package-test.sh` runs the preset `restart-update` with the rpm and the
-deb: the package manager installs the package again over the running kukka. The
+deb: the package manager installs the package again over the running pytty. The
 replacement of the daemon is tested with a copy of the daemon binary as the new build
-(`crates/kukka-ptyd/tests/daemon.rs` and `upgrade.rs`).
+(`crates/pytty-ptyd/tests/daemon.rs` and `upgrade.rs`).
 Not tested: the scopes under a real user manager, and a logout.
 
 Build notes: Flathub's `rust-stable` extension (rustc 1.98.0) ships no musl standard
@@ -2413,7 +2413,7 @@ extension.
 A Flatpak that is not a release adds its [version](building.md#version) to the installed
 metainfo as a release of the type `snapshot` (a build command of the manifest), because
 `flatpak info` and `flatpak list` show the version of the newest release there. The manifest
-gets `KUKKA_GIT_DESCRIBE` from the environment of `flatpak-builder` with `secret-env`,
+gets `PYTTY_GIT_DESCRIBE` from the environment of `flatpak-builder` with `secret-env`,
 because the value of a variable in `env` is fixed.
 
 ### Before publishing
@@ -2424,14 +2424,14 @@ private. `flatpak-builder-lint` finds three of them; the check names are in pare
 only new findings. When you fix an item, remove its checks from that file.
 `just install-fast` does not run the lint, so use `just linux flatpak` to see the findings.
 
-- **App id domain** (`appid-url-not-reachable`): `dev.kukka.Kukka` implies `kukka.dev`,
+- **App id domain** (`appid-url-not-reachable`): `com.perkelelabs.PyTTY` implies `pytty.dev`,
   which must be reachable and verifiable by Flathub; otherwise the id becomes
-  `io.github.matti.kukka` (and the macOS bundle id, desktop file, D-Bus names and icons
+  `com.perkelelabs.PyTTY` (and the macOS bundle id, desktop file, D-Bus names and icons
   follow).
 - **Flathub exceptions** (`finish-args-flatpak-spawn-access`):
   `--talk-name=org.freedesktop.Flatpak` (shells on the host, and the host's `gsettings`
   for the shortcut editor; Ptyxis and Ghostty have the same exception) and
-  `--filesystem=xdg-config/kukka:create` (the host's config file).
+  `--filesystem=xdg-config/pytty:create` (the host's config file).
 - **Screenshots** (`metainfo-missing-screenshots`,
   `appstream-screenshots-not-mirrored-in-ostree`): the AppStream metainfo needs
   `<screenshots>` with publicly hosted images.
@@ -2439,20 +2439,20 @@ only new findings. When you fix an item, remove its checks from that file.
 
 ## Debug log
 
-The Rust crates write diagnostic records with the `log` macros. By default kukka has no
-logger: the records go nowhere and the macros cost almost nothing. Set `KUKKA_LOG` to
+The Rust crates write diagnostic records with the `log` macros. By default pytty has no
+logger: the records go nowhere and the macros cost almost nothing. Set `PYTTY_LOG` to
 `error`, `warn`, `info`, `debug` or `trace` (any letter case) to write the records to
 stderr, one line for each record:
 
 ```
-kukka 1.819 DEBUG kukka_linux::ui::terminal: trim timer fires: pane 1 912x552, dmabuf false
+pytty 1.819 DEBUG pytty_linux::ui::terminal: trim timer fires: pane 1 912x552, dmabuf false
 ```
 
-The number is the time in seconds since kukka started. The logger shows only the records
-of kukka's crates (targets that start with `kukka`), because wgpu and naga write too many
+The number is the time in seconds since pytty started. The logger shows only the records
+of pytty's crates (targets that start with `pytty`), because wgpu and naga write too many
 lines at `debug`. An empty value or `off` sets no logger. A different value writes one
-line to stderr and sets no logger. `scripts/linux.sh` gives `KUKKA_LOG` to the container,
-for example `KUKKA_LOG=debug just linux screenshot tour`.
+line to stderr and sets no logger. `scripts/linux.sh` gives `PYTTY_LOG` to the container,
+for example `PYTTY_LOG=debug just linux screenshot tour`.
 
 Lines about the dmabuf pool (see "Trim" in "Terminal pane"). `#<n>` is the number of the
 pool, unique in the process. A pane gets a new pool when it gets a new renderer. Buffer ids
@@ -2490,8 +2490,8 @@ saved size and state, for example a window that GNOME maximized or put on anothe
 A restored window that was maximized:
 
 ```
-kukka 0.128 INFO  kukka_linux::ui::window: window 1 at map: saved 1000x650, size 1000x650, maximized, screen Meta-0
-kukka 1.131 INFO  kukka_linux::ui::window: window 1 1 s after map: saved 1000x650, size 1000x650, maximized, screen Meta-0
+pytty 0.128 INFO  pytty_linux::ui::window: window 1 at map: saved 1000x650, size 1000x650, maximized, screen Meta-0
+pytty 1.131 INFO  pytty_linux::ui::window: window 1 1 s after map: saved 1000x650, size 1000x650, maximized, screen Meta-0
 ```
 
 | Level | Line | Shows |
@@ -2500,7 +2500,7 @@ kukka 1.131 INFO  kukka_linux::ui::window: window 1 1 s after map: saved 1000x65
 | `info` | `window <id> 1 s after map: ...` | The same fields one second later. `size` is the normal size that GTK keeps, also while the window is maximized; GTK fits it to the size bounds that the desktop sends |
 
 The id is the core's window id, `-` for a tab that was dragged out to a new window. To have
-these lines at each start of the installed Flatpak, set `KUKKA_LOG=info` as below.
+these lines at each start of the installed Flatpak, set `PYTTY_LOG=info` as below.
 
 Lines about the GNOME Shell extension of contract 3 and the targets of the terminal windows
 (see "GNOME Shell extension"). `<ms> ms after the activation` counts from the first
@@ -2518,30 +2518,30 @@ window, the last part of its object path:
 | `info` | `window <key>: target cancelled (<reason>)` | A target went: its screen is not in a new `Screens`, or no confirmation came in 2 s |
 | `info` | `extension: gone` | `Goodbye`, or the extension left the bus: each target went |
 | `info` | `session: the screens of the saved places are forgotten` | The first activation removed the screens of the saved places |
-| `debug` | `extension: ignored <method> of <sender>: <reason>` | A message that kukka ignored, and why |
+| `debug` | `extension: ignored <method> of <sender>: <reason>` | A message that pytty ignored, and why |
 
 The installed Flatpak:
 
 ```
-flatpak override --user --env=KUKKA_LOG=debug dev.kukka.Kukka
+flatpak override --user --env=PYTTY_LOG=debug com.perkelelabs.PyTTY
 ```
 
-Then quit kukka (close all windows) and start it again. A kukka that runs keeps its
-environment: a new start only opens a window in it. When GNOME starts kukka, the user
-journal gets its stderr. The logger lines have the identifier `dev.kukka.Kukka` (the
+Then quit pytty (close all windows) and start it again. A pytty that runs keeps its
+environment: a new start only opens a window in it. When GNOME starts pytty, the user
+journal gets its stderr. The logger lines have the identifier `com.perkelelabs.PyTTY` (the
 Flatpak app id):
 
 ```
-journalctl --user -t dev.kukka.Kukka -f
+journalctl --user -t com.perkelelabs.PyTTY -f
 ```
 
 Or select the lines of one process with `journalctl --user _PID=<pid>`. Only the GLib
-messages of kukka (for example `g_warning`) have the identifier `kukka`.
+messages of pytty (for example `g_warning`) have the identifier `pytty`.
 
-To stop the log, remove the variable and restart kukka:
+To stop the log, remove the variable and restart pytty:
 
 ```
-flatpak override --user --unset-env=KUKKA_LOG dev.kukka.Kukka
+flatpak override --user --unset-env=PYTTY_LOG com.perkelelabs.PyTTY
 ```
 
 ## Verification
@@ -2663,13 +2663,13 @@ COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-look  # the look of the sideb
                                              # colours and the font of the terminal, the state
                                              # symbols, bold rows, the frame of navigation
                                              # mode, a size that the text scale does not
-                                             # change, with kukka-dark (sidebar-look-dark.png),
+                                             # change, with pytty-dark (sidebar-look-dark.png),
                                              # solarized-light (sidebar-look-light.png) and a
                                              # family from [font] files
                                              # (sidebar-look-font-file.png); prints
                                              # "sidebar-look-check <name>: ok|FAIL"
 just linux gtk-libs                          # GTK of the Flatpak runtime -> build/gtk-libs;
-                                             # KUKKA_GTK_LIBS=$PWD/build/gtk-libs runs the
+                                             # PYTTY_GTK_LIBS=$PWD/build/gtk-libs runs the
                                              # presets with it
 scripts/linux.sh screenshot find             # find panel: no grid change, a match scrolled clear
                                              # of it, translucent on a first screen, a split, a
@@ -2717,26 +2717,26 @@ COMPOSITOR=gnome scripts/linux.sh screenshot notifications  # GNOME Shell's noti
                                              # one), a clicked notification, a closed pane,
                                              # the hotkey window that shows, a quit
                                              # (.steps2); notifications-list.png
-COMPOSITOR=gnome KUKKA_MONITORS=3200x2000 KUKKA_SCALE=2 scripts/linux.sh screenshot quick-scale
+COMPOSITOR=gnome PYTTY_MONITORS=3200x2000 PYTTY_SCALE=2 scripts/linux.sh screenshot quick-scale
                                              # quick terminal at a scale (also 2400x1500 at 1.5)
-COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-gnome
+COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-gnome
                                              # the GNOME Shell extension places the window:
                                              # positions, screens, hot reload, off and on;
-                                             # also extension-later (KUKKA_GNOME_EXTENSION=off),
+                                             # also extension-later (PYTTY_GNOME_EXTENSION=off),
                                              # extension-install (no variable), and
                                              # extension-absent (COMPOSITOR=sway
-                                             # KUKKA_DESKTOP=KDE, COMPOSITOR=x11
-                                             # KUKKA_DESKTOP=GNOME); just linux screenshot-gnome46
+                                             # PYTTY_DESKTOP=KDE, COMPOSITOR=x11
+                                             # PYTTY_DESKTOP=GNOME); just linux screenshot-gnome46
                                              # <preset> runs them on GNOME Shell 46
-COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS="3200x2000 1500x900 800x1280" scripts/linux.sh screenshot window-place-restore
+COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_MONITORS="3200x2000 1500x900 800x1280" scripts/linux.sh screenshot window-place-restore
                                              # the extension places a terminal window: a
                                              # restored one at its home place from its first
                                              # frame; also each window-place-* preset of
                                              # "GNOME Shell extension" (Tests), on GNOME
-                                             # Shell 46 also with KUKKA_LAYOUT=physical, and
-                                             # extension-two (the extension of an older kukka
+                                             # Shell 46 also with PYTTY_LAYOUT=physical, and
+                                             # extension-two (the extension of an older pytty
                                              # next to it; its header says how; not in CI)
-COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1000 scripts/linux.sh screenshot window-place-desk
+COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_MONITORS=1600x1000 scripts/linux.sh screenshot window-place-desk
                                              # after a relaunch: restored windows on their
                                              # workspaces, minimized, in their order, with
                                              # the focus; Restarting keeps the workspaces;
@@ -2758,29 +2758,29 @@ scripts/linux.sh screenshot restart-hotkey   # the hotkey window, hidden at the 
                                              # stays hidden and keeps the app when the last
                                              # terminal window closes; its programs run on;
                                              # no hotkey.shortcut: the toggle shows it
-KUKKA_GIT_DESCRIBE=v<version>-0-g0123456789 scripts/linux.sh screenshot update-notice
+PYTTY_GIT_DESCRIBE=v<version>-0-g0123456789 scripts/linux.sh screenshot update-notice
                                              # (a release build) no notice for the same
                                              # release; one size change for the show and one
                                              # for the dismiss; "Do not show again" and a
                                              # plain Dismiss; the next build shows it again
-COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_LOG=info scripts/linux.sh screenshot restart-places
+COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_LOG=info scripts/linux.sh screenshot restart-places
                                              # three windows on two screens and workspaces,
                                              # one minimized: after the relaunch the same
                                              # places, order and focus, no workspace removed;
                                              # also on GNOME Shell 46; its header has a run
                                              # with an older extension
-COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1000 KUKKA_LOG=info scripts/linux.sh screenshot restart-unmap-first
+COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_MONITORS=1600x1000 PYTTY_LOG=info scripts/linux.sh screenshot restart-unmap-first
                                              # a window closes before Restarting comes: its
                                              # workspace stays 10 s, then GNOME removes it
-COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_GNOME_EXTENSION_VERSION=4 KUKKA_LOG=info scripts/linux.sh screenshot restart-extension
+COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_GNOME_EXTENSION_VERSION=4 PYTTY_LOG=info scripts/linux.sh screenshot restart-extension
                                              # the relaunch writes the files of the installed
                                              # (older) extension, the lists stay, the reminder
                                              # to log out, no reminder after its Dismiss
                                              # (.steps2); restart-extension-absent (no
                                              # extension: the second line, Show) and
-                                             # restart-extension-off (KUKKA_GNOME_EXTENSION=off:
+                                             # restart-extension-off (PYTTY_GNOME_EXTENSION=off:
                                              # new files, still off); also on GNOME Shell 46
-COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot ext-uninstall
+COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on scripts/linux.sh screenshot ext-uninstall
                                              # just ext-uninstall: the UUID out of the two
                                              # lists, the directory gone, the shell turns the
                                              # extension off, a second run, the guards; also
@@ -2791,22 +2791,22 @@ COMPOSITOR=gnome scripts/linux.sh screenshot ext-install
                                              # run (up to date), an update of a changed
                                              # file, the removal of the older UUID, another
                                              # desktop, XDG_DATA_HOME; also on GNOME Shell 46
-COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-screen
+COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on scripts/linux.sh screenshot extension-screen
                                              # each frame of each show is on the target
                                              # screen (no frame on the other screen)
-COMPOSITOR=gnome KUKKA_MONITORS="1600x1000 1280x800 1600x1200" scripts/linux.sh screenshot monitor-switch
-                                             # kukkaMonitor of docker/gnome-shell-test.js
+COMPOSITOR=gnome PYTTY_MONITORS="1600x1000 1280x800 1600x1200" scripts/linux.sh screenshot monitor-switch
+                                             # pyttyMonitor of docker/gnome-shell-test.js
                                              # turns a monitor off and on, also with
                                              # another scale (a dock that goes away and
                                              # comes back; also on GNOME Shell 46)
-COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on scripts/linux.sh screenshot hotkey-size-gnome
+COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on scripts/linux.sh screenshot hotkey-size-gnome
                                              # height and width in rows and columns with
                                              # the extension, on a wide and a narrow screen;
                                              # also hotkey-size-screens (no frame on the
                                              # other screen), hotkey-size-x11 (COMPOSITOR=x11),
                                              # hotkey-size-sway (COMPOSITOR=sway),
                                              # hotkey-size-scale (scale 2, also with
-                                             # KUKKA_LAYOUT=physical) and hotkey-profile-times
+                                             # PYTTY_LAYOUT=physical) and hotkey-profile-times
                                              # (COMPOSITOR=x11: no times in the hotkey window
                                              # through its profile)
 scripts/linux.sh screenshot quick-quit       # dock Quit with the quick terminal shown; also
@@ -2896,22 +2896,22 @@ scripts/linux.sh screenshot quit-action      # app.quit over D-Bus (GNOME Shell'
 scripts/linux.sh screenshot sigterm          # SIGTERM saves both windows; relaunch check
 COMPOSITOR=mutter scripts/linux.sh screenshot window-size   # new window 100x30 cells, then
                                              # the same size over three launches (also with
-                                             # KUKKA_SCALE=2 KUKKA_MONITORS=3200x2000)
+                                             # PYTTY_SCALE=2 PYTTY_MONITORS=3200x2000)
 COMPOSITOR=mutter scripts/linux.sh screenshot window-state  # maximized over three launches,
                                              # normal size kept
 scripts/linux.sh screenshot images           # OSC 1337 and kitty PNGs (apps/linux/screenshots/make-png.py)
 COMPOSITOR=sway scripts/linux.sh screenshot download # OSC 1337 inline=0 -> save dialog (download-output.png)
 scripts/linux.sh screenshot ipc              # CLI over the socket: badge, dimming, hotkey toggle
-COMPOSITOR=sway KUKKA_SCALE=1.25 scripts/linux.sh screenshot scale  # HiDPI, see below
+COMPOSITOR=sway PYTTY_SCALE=1.25 scripts/linux.sh screenshot scale  # HiDPI, see below
 COMPOSITOR=x11 scripts/linux.sh screenshot x11  # Xvfb + openbox: keys, X selections, ibus, hotkey (## X11)
 COMPOSITOR=x11 scripts/linux.sh screenshot shortcuts  # Keyboard Shortcuts page: xdotool keys into the
                                              # record dialog, Revert, Move Here, Backspace, Remove from
                                              # GNOME (gsettings + dconf in the container, and a
                                              # no-op gsettings first in PATH); prints
                                              # "shortcuts-check <name>: ok|FAIL"
-COMPOSITOR=x11 KUKKA_DESKTOP=GNOME scripts/linux.sh screenshot hotkey  # Hotkey Window page:
+COMPOSITOR=x11 PYTTY_DESKTOP=GNOME scripts/linux.sh screenshot hotkey  # Hotkey Window page:
                                              # the recorder, no GNOME write for the default
-                                             # alone, kukka's GNOME custom shortcut (a
+                                             # alone, pytty's GNOME custom shortcut (a
                                              # stand-in media-keys schema, a user's custom
                                              # shortcut that must stay), its command toggling
                                              # the quick terminal (focus, hide, focus loss),
@@ -2985,34 +2985,34 @@ layer-shell, like GNOME), with `COMPOSITOR=sway` headless sway (wlroots, layer-s
 `grim` captures the whole output), with `COMPOSITOR=x11` Xvfb and openbox
 (`GDK_BACKEND=x11`, `GTK_IM_MODULE=ibus`; `xwd -root` captures the screen), with
 `COMPOSITOR=mutter` headless Mutter, GNOME's compositor (window placement, size limits and
-automatic maximize as on GNOME; image `kukka-linux-gnome:dev`, see below; one virtual
-monitor per size in `KUKKA_MONITORS`, default
-`1600x1000`; `KUKKA_SCALE` sets the scale of the first one with `gdctl`; Mutter's own bus
+automatic maximize as on GNOME; image `pytty-linux-gnome:dev`, see below; one virtual
+monitor per size in `PYTTY_MONITORS`, default
+`1600x1000`; `PYTTY_SCALE` sets the scale of the first one with `gdctl`; Mutter's own bus
 address is in `$XDG_RUNTIME_DIR/mutter-bus`; no capture of the whole output), or with
 `COMPOSITOR=gnome` headless GNOME Shell (Mutter with the top bar and its work area, with
 its animations (`--force-animations`: it turns them off with software rendering); the app
-runs on the shell's session bus, as on a GNOME desktop; `KUKKA_GNOME_EXTENSION=on` or `off`
-installs kukka's GNOME Shell extension in the container before the shell starts (`KUKKA_GNOME_EXTENSION_FROM` takes the files from other directories of the repository, separated by spaces, one extension each, such as an older version for `extension-two`; `KUKKA_GNOME_EXTENSION_VERSION` sets its `VERSION`, an older extension with other files for `restart-extension`); `KUKKA_MONITORS` default `1600x1000 1280x800`, and
-`KUKKA_SCALE` as for mutter (`KUKKA_LAYOUT=physical` with it: the layout of GNOME without fractional scaling); the shell on its own session bus and a private stand-in for
+runs on the shell's session bus, as on a GNOME desktop; `PYTTY_GNOME_EXTENSION=on` or `off`
+installs pytty's GNOME Shell extension in the container before the shell starts (`PYTTY_GNOME_EXTENSION_FROM` takes the files from other directories of the repository, separated by spaces, one extension each, such as an older version for `extension-two`; `PYTTY_GNOME_EXTENSION_VERSION` sets its `VERSION`, an older extension with other files for `restart-extension`); `PYTTY_MONITORS` default `1600x1000 1280x800`, and
+`PYTTY_SCALE` as for mutter (`PYTTY_LAYOUT=physical` with it: the layout of GNOME without fractional scaling); the shell on its own session bus and a private stand-in for
 the system bus, `XDG_CURRENT_DESKTOP=GNOME`; `docker/gnome-shell-test.js` turns on unsafe
 mode and adds a virtual keyboard and pointer, and `docker/quick-frame.sh` reads window
 frames through `org.gnome.Shell.Eval`, moves the pointer and captures the screen; helpers
-for Eval set the scale, the origin and the primary flag of each monitor (`kukkaLayout`,
+for Eval set the scale, the origin and the primary flag of each monitor (`pyttyLayout`,
 also on GNOME 46, which has no `gdctl`), move the pointer when Mutter creates the next
-window (`kukkaPointerAtCreate`) and check each painted frame of a window against one
-rectangle (`kukkaFramesAt`, `quick-frame.sh --frames-at`; the preset `gnome-harness`
-checks them); `kukkaWindows` and `kukkaCentred` describe each terminal window in logical
-pixels, from the corner of its screen or from the centre of the work area; `kukkaMove`,
-`kukkaPointerOn`, `kukkaMaximize` and `kukkaStrut` move a window or the pointer to a
+window (`pyttyPointerAtCreate`) and check each painted frame of a window against one
+rectangle (`pyttyFramesAt`, `quick-frame.sh --frames-at`; the preset `gnome-harness`
+checks them); `pyttyWindows` and `pyttyCentred` describe each terminal window in logical
+pixels, from the corner of its screen or from the centre of the work area; `pyttyMove`,
+`pyttyPointerOn`, `pyttyMaximize` and `pyttyStrut` move a window or the pointer to a
 monitor (by its connector), maximize a window, or make a work area smaller as a dock does;
-with `KUKKA_LAYOUT=physical` `kukkaLayout` keeps the physical layout mode, also on GNOME
-46; the hot corner is off; the virtual monitors are equal monitors for kukka (vendor
+with `PYTTY_LAYOUT=physical` `pyttyLayout` keeps the physical layout mode, also on GNOME
+46; the hot corner is off; the virtual monitors are equal monitors for pytty (vendor
 `MetaVendor`, product `MetaVirtualMonitor`, only the serial differs), so the home screen of a
 window that goes away is found on another one, and a preset gets a home screen that is not
 connected through another vendor in the session file), runs the
-debug build under `dbus-run-session` with `KUKKA_DEBUG_SCRIPT` (the preset's steps),
-`XDG_CURRENT_DESKTOP` from `KUKKA_DESKTOP` (empty by default, never the host's) and
-`KUKKA_SCREENSHOT=build/linux/<name>.png`. Steps (`ui/debug.rs`): `do <core action>`,
+debug build under `dbus-run-session` with `PYTTY_DEBUG_SCRIPT` (the preset's steps),
+`XDG_CURRENT_DESKTOP` from `PYTTY_DESKTOP` (empty by default, never the host's) and
+`PYTTY_SCREENSHOT=build/linux/<name>.png`. Steps (`ui/debug.rs`): `do <core action>`,
 `gaction <app.x>`, `type <text>` (`\n` is Enter), `expect <text>` (waits for screen
 content), `select c1 r1 c2 r2` (mouse drag through the core), `preedit` / `commit` (IME),
 `find` / `find-regex`, `find-close`, `find-panel` (checks the place and state of the find
@@ -3058,15 +3058,15 @@ maximize|unmaximize|fullscreen|unfullscreen`, `check-window` / `check-text` /
 `keep-programs` (quitting leaves the programs running in the pty daemon; without it a
 scripted run ends them). A
 `<name>.steps2` file runs a second launch in the same container (session restore); its line
-`# relaunches: <n>` (or `KUKKA_RELAUNCHES`) runs it n times, as `<name>-relaunch`,
+`# relaunches: <n>` (or `PYTTY_RELAUNCHES`) runs it n times, as `<name>-relaunch`,
 `<name>-relaunch2`... Before each of them `/tmp/before-launch`, when a preset wrote it
 (the `window-place-*` presets copy their `<name>.before`), runs with the number of the
-launch: it can change the session file or move the pointer. `/tmp/kukka.log` has the
-stderr of each launch (`KUKKA_LOG`). Each step and each screenshot waits until no pane has
+launch: it can change the session file or move the pointer. `/tmp/pytty.log` has the
+stderr of each launch (`PYTTY_LOG`). Each step and each screenshot waits until no pane has
 a frame pending, at most 5 s (GNOME sends no frame callbacks to a window that another window
 covers); screenshots then render the window through `GtkWidgetPaintable`, so dialogs are included.
 
-Both GNOME options run in the image `kukka-linux-gnome:dev` (`docker/linux-gnome.Dockerfile`:
+Both GNOME options run in the image `pytty-linux-gnome:dev` (`docker/linux-gnome.Dockerfile`:
 Mutter and GNOME Shell on top of the main image, which keeps its tag). Mutter brings
 gnome-settings-daemon and its schemas; in the main image they made the `hotkey` preset's
 check `gsettings-error` fail, as that check removes the stand-in schema and expects an
@@ -3077,15 +3077,15 @@ the frame of a window as the shell sees it, the keyboard focus (a virtual keyboa
 pointer on a second screen, or a capture of the screen (`quick-gnome`). `just linux
 screenshot-gnome46 <preset>` (`scripts/gnome46.sh`) runs a `gnome` preset against GNOME
 Shell 46.0 of Ubuntu 24.04 (`docker/linux-gnome46.Dockerfile`, started by
-`docker/gnome46-shell.sh`): kukka needs GTK 4.22 and runs in the GNOME image, the shell in
+`docker/gnome46-shell.sh`): pytty needs GTK 4.22 and runs in the GNOME image, the shell in
 its own container; they share the runtime directory (Wayland socket, session bus, log), the
-dconf database and the extension directory. kukka starts when the shell is ready and, with
-`KUKKA_GNOME_EXTENSION=on`, the extension is enabled. GNOME Shell 46 at times stalls
+dconf database and the extension directory. pytty starts when the shell is ready and, with
+`PYTTY_GNOME_EXTENSION=on`, the extension is enabled. GNOME Shell 46 at times stalls
 minutes at its start and then keeps the extension off: after 30 s the script prints "GNOME
 Shell not ready in 30 s" and starts a second shell. A `<preset>.steps2` runs in a second
-launch of kukka against the same shell, n times with `# relaunches: <n>`, as with `just
-linux screenshot`. With `KUKKA_LINUX_PREBUILT=1` the script builds no image: it uses
-`kukka-linux-gnome:dev` and `kukka-linux-gnome46:dev` as they are, as `scripts/linux.sh`
+launch of pytty against the same shell, n times with `# relaunches: <n>`, as with `just
+linux screenshot`. With `PYTTY_LINUX_PREBUILT=1` the script builds no image: it uses
+`pytty-linux-gnome:dev` and `pytty-linux-gnome46:dev` as they are, as `scripts/linux.sh`
 does with its images.
 
 The `tour` preset covers the phase 2 acceptance criteria: a real login shell, `printf
@@ -3105,7 +3105,7 @@ tab, and a window resize with reflow.
   render thread later if profiling asks for it.
 - Session restore places windows on their screens only on GNOME on Wayland with the
   extension: elsewhere Wayland lets clients choose only their size, and GTK 4 has no call
-  that moves a window on X11 (kukka does not use Xlib for it).
+  that moves a window on X11 (pytty does not use Xlib for it).
 - Scaling has been verified on headless sway, and the size of a new window on headless
   Mutter at 1, 1.25, 1.5, 1.75 and 2, with the software renderer only; real GPUs and a
   real GNOME session remain to be checked.
@@ -3113,22 +3113,22 @@ tab, and a window resize with reflow.
   for them).
 - GNOME conflicts are read when the page opens or is shown, and after a removal; a change
   in GNOME Settings while the page is open shows after the next of these. Only GNOME
-  schemas are read: KDE, Sway and others show kukka's own conflicts only.
+  schemas are read: KDE, Sway and others show pytty's own conflicts only.
 - The GNOME check compares accelerators by keyval: a GNOME accelerator written with a
-  shifted symbol (`<Control>question`) does not match kukka's `ctrl+shift+/`.
+  shifted symbol (`<Control>question`) does not match pytty's `ctrl+shift+/`.
 - The 16 ANSI colours and the single colours of a profile have no editor: the page selects
   its colour schemes, and removes the colours that the file sets.
 - The GNOME custom shortcut of the hotkey window was tested with gsettings and dconf in the
   container only, not on a GNOME Shell session. When the user removes it in GNOME
-  Settings, the status still says "Active" until kukka starts again or the shortcut
-  changes; then kukka adds it again (the file still sets the shortcut). A Flatpak
+  Settings, the status still says "Active" until pytty starts again or the shortcut
+  changes; then pytty adds it again (the file still sets the shortcut). A Flatpak
   uninstall leaves it in GNOME Settings (remove it there, or turn the hotkey off first).
 - The Flatpak shows a pointer that is too large (2x at scale 2) on GNOME 46, for example
   Ubuntu 24.04, when a monitor scale is more than 1. Mutter 46 does not have the cursor-shape
   protocol, and it ignores `wp_viewporter` on cursor surfaces. GTK 4.16 and later load the
   cursor image at the monitor scale and make it smaller only with the viewport. This
   occurs in all GTK 4.16+ Flatpak apps; Mutter 47.4 and later are correct (mutter!3859).
-  kukka has no workaround: the workaround makes the pointer image soft.
+  pytty has no workaround: the workaround makes the pointer image soft.
 - In the Flatpak, the host agent is a static musl binary, and musl does not load NSS
   modules. When the environment of the Flatpak session helper has no `SHELL`, the agent
   reads the login shell from `/etc/passwd` only, so a user from LDAP, SSSD or
@@ -3141,5 +3141,5 @@ tab, and a window resize with reflow.
 - Of the native build, the GUI run that shows programs outliving the app
   (`scripts/linux.sh screenshot processes`) prints its checks but does not fail on them,
   as the other presets; the daemon and the core's use of it are asserted by `cargo test`
-  (`crates/kukka-ptyd/tests`). The Flatpak install test (`docker/flatpak-test.sh`) fails
+  (`crates/pytty-ptyd/tests`). The Flatpak install test (`docker/flatpak-test.sh`) fails
   when the program of the first launch does not answer in the second.

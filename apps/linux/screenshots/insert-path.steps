@@ -8,7 +8,7 @@
 # COMPOSITOR=x11: xdotool sends real keys. The steps trim the end of a line, so `''` stands
 # before the typed path (an empty word, joined with it). Checks print
 # "insert-path-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nanimation_ms = 0\nposition = "center"\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nanimation_ms = 0\nposition = "center"\n' > ~/.config/pytty/config.toml
 do reload_config
 exec mkdir -p '/tmp/ip/sub dir' && cd /tmp/ip && touch "it's" '$HOME' 'a b' ax 'sub dir/inner file' "$(printf 'tab\there')"
 type PS1='$ '; cd /tmp/ip; printf '\\033]7;file:///tmp/ip\\007'; clear; echo re''ady\n
@@ -154,7 +154,7 @@ expect-quick quick-after shown
 # that the filter found.
 gaction app.toggle-quick-terminal
 expect-quick quick-hidden hidden
-exec xdotool windowactivate --sync "$(xdotool search --onlyvisible --class kukka | head -1)"; sleep 0.5
+exec xdotool windowactivate --sync "$(xdotool search --onlyvisible --class pytty | head -1)"; sleep 0.5
 type \n
 type cd /tmp/ip; clear\n
 exec touch /tmp/ip/한글

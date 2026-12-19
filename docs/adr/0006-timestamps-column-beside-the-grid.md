@@ -28,5 +28,5 @@ change the size of the other panes of the window.
 
 - A display option changes the size that the program sees. Full-screen programs draw
   again at a toggle.
-- `kukka_frame::TIMESTAMP_COLUMNS` and `Frame::timestamps` are part of the contract
+- `pytty_frame::TIMESTAMP_COLUMNS` and `Frame::timestamps` are part of the contract
   between the core and the renderer.

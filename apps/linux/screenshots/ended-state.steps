@@ -5,7 +5,7 @@
 resize 1000 650
 window-state maximize
 check-size maximized 1000x650 maximized
-exec mkdir -p ~/.config/kukka && printf '[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > ~/.config/pytty/config.toml
 do reload_config
 exec sleep 0.5
 do new_tab

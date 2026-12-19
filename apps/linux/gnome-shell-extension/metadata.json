@@ -1,7 +1,7 @@
 {
-  "uuid": "terminal-extensions@kukka.dev",
-  "name": "Kukka Terminal Extensions",
-  "description": "Lets the kukka terminal put each window back on its screen, at its place and with its size, and puts the hotkey window at the screen edge that kukka's preferences choose. kukka installs it from its preferences.",
+  "uuid": "pytty@perkelelabs.com",
+  "name": "PyTTY Terminal Extensions",
+  "description": "Lets the pytty terminal put each window back on its screen, at its place and with its size, and puts the hotkey window at the screen edge that pytty's preferences choose. pytty installs it from its preferences.",
   "shell-version": ["46", "47", "48", "49", "50"],
-  "url": "https://github.com/matti/kukka"
+  "url": "https://github.com/perkelelabs/pytty"
 }

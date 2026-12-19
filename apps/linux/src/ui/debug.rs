@@ -1,6 +1,6 @@
 //! Scripted test hooks for headless verification (`docker/screenshot.sh`, `docker/bench.sh`).
 //!
-//! `KUKKA_DEBUG_SCRIPT` holds one step per line, run against the first window once it maps:
+//! `PYTTY_DEBUG_SCRIPT` holds one step per line, run against the first window once it maps:
 //!
 //! | Step | Does |
 //! |---|---|
@@ -9,7 +9,7 @@
 //! | `type <text>` | Write to the focused pane as typed (`\n`, `\t`, `\e` escapes) |
 //! | `expect <text>` | Wait (up to 15 s) until the focused pane shows `text` |
 //! | `save-texture <path>` | Save the focused pane's rendered frame (device pixels) |
-//! | `timestamps <what> on\|off` / `timestamps-quick <what> on\|off` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok within 15 s when the last frame of the focused pane (of the quick terminal for `timestamps-quick`) shows a time on at least one row and its grid leaves the timestamp column free (`on`), or shows none and its grid is as wide as the pane (`off`) |
+//! | `timestamps <what> on\|off` / `timestamps-quick <what> on\|off` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok within 15 s when the last frame of the focused pane (of the quick terminal for `timestamps-quick`) shows a time on at least one row and its grid leaves the timestamp column free (`on`), or shows none and its grid is as wide as the pane (`off`) |
 //! | `timestamp-marks <what> on\|off` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane's last frame has times with repeat marks on and at least one row that repeats the time above (`on`), or with repeat marks off (`off`) |
 //! | `windows` | Print every window's id, visibility, mapping and size, the size of its content, its tabs and its focused terminal, and each monitor with its scale |
 //! | `panes` | Print every pane view of the window: place in the window, pinned, shown, focus, title bar |
@@ -17,7 +17,7 @@
 //! | `move-pane <n> <fx> <fy>` | Drop the focused pane on the `n`th pane (as `panes` lists them) at that fraction of its view: what a title bar drag does on drop |
 //! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
 //! | `extension-restarting` | Send the signal `Restarting` to the GNOME Shell extension, as a restart of an update does |
-//! | `close-window` | Save the final screenshot (`KUKKA_SCREENSHOT`), then close the window as its close button does. The app ends with its last window, so later steps can be lost |
+//! | `close-window` | Save the final screenshot (`PYTTY_SCREENSHOT`), then close the window as its close button does. The app ends with its last window, so later steps can be lost |
 //! | `close-all` | Save the final screenshot, then ask every terminal window to close in one main-loop turn, as the desktop does for "Quit" in the GNOME dock. Later steps can be lost |
 //! | `sigterm` | Save the final screenshot, then send SIGTERM to the app, as the end of the desktop session does. Later steps are lost |
 //! | `window-state maximize\|unmaximize\|fullscreen\|unfullscreen` | Ask the window manager to change the state of this window |
@@ -26,7 +26,7 @@
 //! | `selected-tab <what> in-view\|out-of-view` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when all of the selected tab is in the visible part of the tab bar of this window (`in-view`), or not (`out-of-view`) |
 //! | `gtk-setting <name> <value>` | Set a GTK setting of the app, as the desktop does (`gtk-decoration-layout`, `gtk-xft-dpi`: the text scale times 98304) |
 //! | `check-grid <what> <cols>x<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane of the newest window has `cols` columns and `rows` rows |
-//! | `check-window <what> <expected>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when `windows=<n> tabs=<n> panes=<n> size=<w>x<h>` (all windows; the size of this window) is `expected` |
+//! | `check-window <what> <expected>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when `windows=<n> tabs=<n> panes=<n> size=<w>x<h>` (all windows; the size of this window) is `expected` |
 //! | `check-text <what> <text>` | Like `expect`, then print `<stem>-check <what>: ok\|FAIL` |
 //! | `type-all <text>` / `check-text-all <what> <text>` | `type` and `check-text` for the focused pane of every terminal window (the quick terminal too); the check gives the number of windows |
 //! | `config-problem <what> <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when a config problem of the banner contains `text` within 15 s |
@@ -41,7 +41,7 @@
 //! | `check-selection <what> <min lines>` | Print `<stem>-check <what>: ok\|FAIL`: the selection has at least that many lines |
 //! | `hover <c> <r>` / `ctrl-click <c> <r>` | Hover a cell with Ctrl held / Ctrl-click it (links) |
 //! | `dialog-text <text>` | Type into the focused text field (palette, find dialogs, a dialog of the preferences) |
-//! | `dialog-shows <what> = <text>` / `... != <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the open alert dialog (of a window or the preferences) shows `text` in a mapped label (or does not) |
+//! | `dialog-shows <what> = <text>` / `... != <text>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the open alert dialog (of a window or the preferences) shows `text` in a mapped label (or does not) |
 //! | `expect-dialog <what> = <text>` / `... != <text>` | The same as `dialog-shows`, but it waits up to 15 s until the check is ok (the result of a reload or of a key) |
 //! | `dialog-response <id>` | Answer the open alert dialog (`close`, `cancel`...), also in the preferences |
 //! | `clipboard <text>` | Put `text` on the clipboard (`\n` and `\t`: a line ending and a tab) |
@@ -61,34 +61,34 @@
 //! | `prefs-click <title> > <button>` | Click the button labelled `button` (or with that tooltip) in the row titled `title` |
 //! | `prefs-text <title> = <text>` | Put `text` in the entry row titled `title` and apply it, or `text` as the value of the spin row titled `title` |
 //! | `prefs-focus <title>` | Focus the row titled `title` on the shown preferences page, which scrolls it into view |
-//! | `prefs-in-view <what> <title>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` is mapped and in the visible part of its scrolled window. With the focus in the row it measures the focus widget (an expander row's header); a widget taller than the view needs only its top part in view |
+//! | `prefs-in-view <what> <title>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` is mapped and in the visible part of its scrolled window. With the focus in the row it measures the focus widget (an expander row's header); a widget taller than the view needs only its top part in view |
 //! | `prefs-subtitle <what> <title>: <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the subtitle of the row (action or expander row) titled `title` has `text` within 15 s (an empty `text`: when the subtitle is empty) |
 //! | `shortcut-revert <id>` / `shortcut-conflicts <id>` / `shortcut-remove <id>` / `shortcut-add <id>` / `shortcut-add-sequence <id>` / `shortcut-drop <id> <n>` | On the Keyboard Shortcuts page, the row of core action `id`: click its Revert button, open its GNOME conflict popover, click the popover's first "Remove from GNOME" button, click its Add button or its "Add a Key Sequence" button (a dialog records the shortcut), or click the cross of its shortcut or key sequence `n` (from 0) |
 //! | `key-sequence <what> <shown> [tabs=<n>]` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the indicator of a waiting key sequence shows `shown` ("Ctrl+B …") or `hidden`, and the window has `n` tabs |
 //! | `expect-quick <what> shown\|visible\|hidden` | Print `<stem>-check <what>: ok\|FAIL`: ok when the quick terminal is visible and focused (`shown`), visible, or hidden or not open, within 15 s |
-//! | `quick-slide <what> none\|ready\|running` | Print `<stem>-check <what>: ok\|FAIL`: ok when kukka's own slide of the quick terminal is in this state now (`quick::slide_state`): `none` shows and hides it at once |
+//! | `quick-slide <what> none\|ready\|running` | Print `<stem>-check <what>: ok\|FAIL`: ok when pytty's own slide of the quick terminal is in this state now (`quick::slide_state`): `none` shows and hides it at once |
 //! | `quick-size <what> <w>x<h>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the quick terminal has this size (logical pixels) within 5 s |
 //! | `prefs-color <#rrggbb> <title>` | Pick a colour with the colour button of row `title` |
 //! | `prefs-select <n> <title>` | Select entry `n` (from 0) of the drop-down row titled `title`, as a click does |
-//! | `prefs-shows <what> <title> = <text>` / `... != <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` shows `text` (or does not; a row that is not shown shows nothing): the text of a mapped label, an icon name or a tooltip in it, or `.class` for a style class of the row |
+//! | `prefs-shows <what> <title> = <text>` / `... != <text>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the row titled `title` shows `text` (or does not; a row that is not shown shows nothing): the text of a mapped label, an icon name or a tooltip in it, or `.class` for a style class of the row |
 //! | `prefs-choose <title>=<item>` | Select the item labelled `item` in the combo row titled `title`, or in the drop-down of that row (the unit of Height and Width) |
-//! | `prefs-combo <what> <title>=<items>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the items of the combo row `title` are `items`, separated by `\|`, with the selected one in brackets (`[System Default]\|Vim`) |
+//! | `prefs-combo <what> <title>=<items>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the items of the combo row `title` are `items`, separated by `\|`, with the selected one in brackets (`[System Default]\|Vim`) |
 //! | `prefs-resize <w> <h>` | Resize the open preferences window (logical pixels) |
-//! | `prefs-value <what> <title> = <text>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the text field of the row titled `title` (a spin or entry row) shows `text` |
-//! | `prefs-cut <what>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when no shown label of the open preferences window is cut short with "..." (a drop-down value that has no space) |
-//! | `menu-items <what> <submenu> = <items>` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the submenu titled `submenu` of the main menu has the item labels `items` (as written in the menu model), separated by `\|`, with `-` between sections |
+//! | `prefs-value <what> <title> = <text>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the text field of the row titled `title` (a spin or entry row) shows `text` |
+//! | `prefs-cut <what>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when no shown label of the open preferences window is cut short with "..." (a drop-down value that has no space) |
+//! | `menu-items <what> <submenu> = <items>` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the submenu titled `submenu` of the main menu has the item labels `items` (as written in the menu model), separated by `\|`, with `-` between sections |
 //! | `main-menu-items <what> = <items>` | The same check for the main menu itself |
 //! | `main-menu <what> open\|closed` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the main menu is open (F10 opens it) or closed |
 //! | `menu-bar <what> <state>[\|<state>...]` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the menu bar of this window is in one `state`: `hidden`, `overlay` (over the top row) or `row` (a row of its own), then the title of its open menu (`overlay File`), or the highlighted title of a menu that the compositor refused (`overlay (Edit)`) |
 //! | `focus <what> pane\|pinned\|tab\|find\|menu-bar\|other\|none` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the keyboard focus of this window is in a terminal (or specifically a pinned or tab terminal, matching the core's focused pane), the find panel, the menu bar, elsewhere, or nowhere |
 //! | `menu-bar-items <what> <menu>[ > <submenu>...] = <items>` | Print `<stem>-check <what>: ok\|FAIL`: ok when that menu of the menu bar has the item labels `items`, as `menu-items` writes them |
-//! | `action-state <what> <action> = <state>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the window action `action` (`menu-bar`, `dark-scheme`) has the state `state`, in GVariant text (`true`, `'Kukka Dark'`) |
+//! | `action-state <what> <action> = <state>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the window action `action` (`menu-bar`, `dark-scheme`) has the state `state`, in GVariant text (`true`, `'PyTTY Dark'`) |
 //! | `menu-activate [<submenu> > ]<item>` | Activate the item labelled `item` of the main menu, or of its submenu titled `submenu` |
 //! | `menu-open [<submenu>]` / `menu-close` | Open the main menu, or show its submenu titled `submenu` as a popover at the menu button (a screenshot of the output shows it); close it |
 //! | `prefs-close` | Close the open preferences window; the next `do preferences` builds a new one |
-//! | `prefs-search <what> open\|closed` | Print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the preferences window is open and its search is open with the focus in the search entry (`open`), or closed (`closed`) |
-//! | `prefs-results <what> <query>` / `... <query> = <rows>` | Search the open preferences window for `query` and print `<KUKKA_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the first results are the options of the core search for `query` (`Config::search_options`) in its order, and with `=` when all results are `rows`, separated by `\|` (an option by its key, another row by its title; nothing after `=`: no results) |
-//! | `shot <name>` | Save `<KUKKA_SCREENSHOT stem>-<name>.png`, and the open preferences window as `<stem>-<name>-preferences.png` |
+//! | `prefs-search <what> open\|closed` | Print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the preferences window is open and its search is open with the focus in the search entry (`open`), or closed (`closed`) |
+//! | `prefs-results <what> <query>` / `... <query> = <rows>` | Search the open preferences window for `query` and print `<PYTTY_SCREENSHOT stem>-check <what>: ok\|FAIL`: ok when the first results are the options of the core search for `query` (`Config::search_options`) in its order, and with `=` when all results are `rows`, separated by `\|` (an option by its key, another row by its title; nothing after `=`: no results) |
+//! | `shot <name>` | Save `<PYTTY_SCREENSHOT stem>-<name>.png`, and the open preferences window as `<stem>-<name>-preferences.png` |
 //! | `keep-programs` | Anywhere in the script: quitting leaves the programs running in the pty daemon as for a user (`[restore] processes`). Without it a scripted run ends them when it quits |
 //! | `restarted` | The steps after this line run in the launch after Relaunch to Update (the same process after an `execv`, or the new Flatpak instance), the steps before it in the first launch. Each part has its own `keep-programs`. The checks of the second part print `<stem>-restarted-check` |
 //! | `check-update` | Look for a newer installed build now, without the wait of 10 s (`Workspace::check_installed_build`) |
@@ -96,7 +96,7 @@
 //! | `notice-buttons <what> <labels>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the shown buttons of the notice and the reminder of this window have the labels `labels`, separated by `\|` (`none`: no button) |
 //! | `notice-decline` | Turn on the check box "Do not show again for this version" of the notice of this window |
 //! | `notice-click <label>` | Click the button labelled `label` of the notice (`Dismiss Reminder`: "Dismiss" of the reminder). For "Relaunch to Update" it saves `<stem>.before-relaunch.png` first |
-//! | `sidebar <what> hidden` / `sidebar <what> <rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar of this window is hidden, or shows the rows `rows` (`<number> <name>`, then ` (<state id>)` when a space has a state symbol: `(blocked)`, `(idle)`), separated by `\|`, with the row of the space on screen in brackets (`[1 kukka]\|2 logs`) |
+//! | `sidebar <what> hidden` / `sidebar <what> <rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar of this window is hidden, or shows the rows `rows` (`<number> <name>`, then ` (<state id>)` when a space has a state symbol: `(blocked)`, `(idle)`), separated by `\|`, with the row of the space on screen in brackets (`[1 pytty]\|2 logs`) |
 //! | `sidebar-width <what> <px> [<core>]` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the lists of the sidebar of this window show `px` logical pixels wide and the core has the width `core` (default: `px`) for the window (`Workspace::sidebar_width`) |
 //! | `sidebar-drag <dx>` | Drag the grip at the edge of the sidebar of this window by `dx` pixels with the X pointer (xdotool, X11 only), in four moves |
 //! | `sidebar-look <what> <family> <size>px <#rrggbb>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when Pango draws the text of the sidebar of this window in the font family `family` (the font that it finds, not the font that the CSS asks for) at `size` logical pixels (one decimal), and the sidebar has the background colour `#rrggbb` below its lists |
@@ -134,7 +134,7 @@
 //! | `switch-time <what> <action> <back> <times>` | Perform core action `action`, then `back`, `times` times each, as a shortcut does (`select_space:2 select_space:1`, `next_tab previous_tab`), and print `<stem>-switch-time <what>: ...`: for each action the time until the window shows the result (`sync_ms`), the time until each shown pane has drawn (`drawn_ms`), and the number of times GTK drew a pane with no frame of its terminal (`blank`) |
 //! | `check-no-text <what> <text>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the focused pane does not show `text` now |
 //!
-//! With `KUKKA_SCREENSHOT=<png>` the app saves a final screenshot there and quits.
+//! With `PYTTY_SCREENSHOT=<png>` the app saves a final screenshot there and quits.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -142,14 +142,14 @@ use std::time::{Duration, Instant};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use kukka_core::frame_types::{RowTimestamp, TIMESTAMP_COLUMNS};
-use kukka_core::update::UpdateNotice;
-use kukka_core::{ClipboardTarget, MouseAction, MouseButton, PaneId};
+use pytty_core::frame_types::{RowTimestamp, TIMESTAMP_COLUMNS};
+use pytty_core::update::UpdateNotice;
+use pytty_core::{ClipboardTarget, MouseAction, MouseButton, PaneId};
 
-use super::app::{KukkaApplication, with_ws};
+use super::app::{PyTTYApplication, with_ws};
 use super::pane;
 use super::terminal::TerminalWidget;
-use super::window::KukkaWindow;
+use super::window::PyTTYWindow;
 use super::{insert_path, preferences, quick};
 
 const EXPECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -198,10 +198,10 @@ pub fn record_blank() {
     BLANKS.set(BLANKS.get() + 1);
 }
 
-pub fn install(app: &KukkaApplication, win: &KukkaWindow) {
-    let script = std::env::var("KUKKA_DEBUG_SCRIPT").unwrap_or_default();
+pub fn install(app: &PyTTYApplication, win: &PyTTYWindow) {
+    let script = std::env::var("PYTTY_DEBUG_SCRIPT").unwrap_or_default();
     let script = script_part(&script, super::relaunch::restarted());
-    let screenshot = std::env::var_os("KUKKA_SCREENSHOT").map(PathBuf::from);
+    let screenshot = std::env::var_os("PYTTY_SCREENSHOT").map(PathBuf::from);
     if script.trim().is_empty() && screenshot.is_none() {
         return;
     }
@@ -249,7 +249,7 @@ fn script_part(script: &str, restarted: bool) -> String {
     }
 }
 
-async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Path>) {
+async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Path>) {
     for line in script
         .lines()
         .map(str::trim)
@@ -257,12 +257,12 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
     {
         let (step, arg) = line.split_once(' ').unwrap_or((line, ""));
         settle(win).await;
-        let Some(app) = KukkaApplication::get() else {
+        let Some(app) = PyTTYApplication::get() else {
             return;
         };
         let quick = match step {
             "in-quick" if app.quick_window().is_none() => {
-                eprintln!("KUKKA_DEBUG_SCRIPT: {line:?}: no quick terminal");
+                eprintln!("PYTTY_DEBUG_SCRIPT: {line:?}: no quick terminal");
                 continue;
             }
             "in-quick" => app.quick_window(),
@@ -291,9 +291,9 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             }
             "type-all" => {
                 for pane in app
-                    .kukka_windows()
+                    .pytty_windows()
                     .iter()
-                    .filter_map(KukkaWindow::focused_pane)
+                    .filter_map(PyTTYWindow::focused_pane)
                 {
                     with_ws(|ws| ws.session(pane).map(|s| s.write(unescape(arg).as_bytes())));
                 }
@@ -302,7 +302,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 let (what, text) = arg.split_once(' ').unwrap_or((arg, ""));
                 let start = Instant::now();
                 let shows = || {
-                    let windows = app.kukka_windows();
+                    let windows = app.pytty_windows();
                     let all = windows.iter().all(|w| {
                         w.focused_terminal()
                             .is_some_and(|t| t.screen_text().contains(text))
@@ -355,7 +355,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             }
             "banner-click" => {
                 if !win.banner().is_some_and(|b| b.click(arg)) {
-                    eprintln!("KUKKA_DEBUG_SCRIPT: banner-click {arg:?}: no such button");
+                    eprintln!("PYTTY_DEBUG_SCRIPT: banner-click {arg:?}: no such button");
                 }
             }
             "check-update" => with_ws(|ws| ws.check_installed_build()),
@@ -405,7 +405,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     shot(win, &path.with_extension("before-relaunch.png")).await;
                 }
                 if !win.notice_rows().is_some_and(|r| r.click(arg)) {
-                    eprintln!("KUKKA_DEBUG_SCRIPT: notice-click {arg:?}: no such button");
+                    eprintln!("PYTTY_DEBUG_SCRIPT: notice-click {arg:?}: no such button");
                 }
             }
             "problems" => {
@@ -442,7 +442,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     .is_some_and(|t| t.screen_text().contains(arg))
                 {
                     if start.elapsed() > EXPECT_TIMEOUT {
-                        eprintln!("KUKKA_DEBUG_SCRIPT: timed out waiting for {arg:?}");
+                        eprintln!("PYTTY_DEBUG_SCRIPT: timed out waiting for {arg:?}");
                         break;
                     }
                     glib::timeout_future(POLL).await;
@@ -452,16 +452,16 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 let want: usize = arg.trim().parse().unwrap_or(1);
                 let start = Instant::now();
                 loop {
-                    let windows = app.kukka_windows();
+                    let windows = app.pytty_windows();
                     let drawn = windows
                         .iter()
-                        .flat_map(KukkaWindow::terminals)
+                        .flat_map(PyTTYWindow::terminals)
                         .all(|t| !t.is_mapped() || t.has_texture());
                     if windows.len() >= want && drawn {
                         break;
                     }
                     if start.elapsed() > EXPECT_TIMEOUT {
-                        eprintln!("KUKKA_DEBUG_SCRIPT: timed out waiting for {want} drawn windows");
+                        eprintln!("PYTTY_DEBUG_SCRIPT: timed out waiting for {want} drawn windows");
                         break;
                     }
                     glib::timeout_future(POLL).await;
@@ -479,7 +479,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 if let Some(path) = screenshot {
                     shot(win, path).await;
                 }
-                for window in app.kukka_windows() {
+                for window in app.pytty_windows() {
                     window.close();
                 }
             }
@@ -495,7 +495,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 "unmaximize" => win.unmaximize(),
                 "fullscreen" => win.fullscreen(),
                 "unfullscreen" => win.unfullscreen(),
-                _ => eprintln!("KUKKA_DEBUG_SCRIPT: window-state {arg:?}"),
+                _ => eprintln!("PYTTY_DEBUG_SCRIPT: window-state {arg:?}"),
             },
             "check-size" => {
                 let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));
@@ -512,7 +512,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             "check-grid" => {
                 let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));
                 let actual = || {
-                    app.kukka_windows()
+                    app.pytty_windows()
                         .into_iter()
                         .max_by_key(|w| w.id().map(|id| id.get()))
                         .and_then(|newest| newest.focused_pane())
@@ -604,12 +604,12 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             // window by `dx` pixels, with the X pointer (xdotool) in four moves.
             "sidebar-drag" => match arg.trim().parse::<i32>() {
                 Ok(dx) => drag_grip(win, win.sidebar().debug_grip(), dx, 0).await,
-                Err(_) => eprintln!("KUKKA_DEBUG_SCRIPT: sidebar-drag <dx>: not a number"),
+                Err(_) => eprintln!("PYTTY_DEBUG_SCRIPT: sidebar-drag <dx>: not a number"),
             },
             // `sidebar-divider-drag <dy>`: the same for the divider between the lists.
             "sidebar-divider-drag" => match arg.trim().parse::<i32>() {
                 Ok(dy) => drag_grip(win, win.sidebar().debug_divider_grip(), 0, dy).await,
-                Err(_) => eprintln!("KUKKA_DEBUG_SCRIPT: sidebar-divider-drag <dy>: not a number"),
+                Err(_) => eprintln!("PYTTY_DEBUG_SCRIPT: sidebar-divider-drag <dy>: not a number"),
             },
             "sidebar-divider-double-click" => {
                 let grip = win.sidebar().debug_divider_grip();
@@ -628,7 +628,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                         ))
                         .await
                     }
-                    _ => eprintln!("KUKKA_DEBUG_SCRIPT: {step}: no grip on screen"),
+                    _ => eprintln!("PYTTY_DEBUG_SCRIPT: {step}: no grip on screen"),
                 }
             }
             // `sidebar-grip <name>`: the grip shows the resize pointer and takes no keyboard
@@ -791,7 +791,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             "agent-click" => {
                 let number = arg.trim().parse().unwrap_or(0);
                 if !win.sidebar().debug_agent_activate(number) {
-                    eprintln!("KUKKA_DEBUG_SCRIPT: {step} {arg:?}: no such row");
+                    eprintln!("PYTTY_DEBUG_SCRIPT: {step} {arg:?}: no such row");
                 }
             }
             "tab-indicators" => {
@@ -864,7 +864,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     _ => sidebar.debug_menu(number, item),
                 };
                 if !done {
-                    eprintln!("KUKKA_DEBUG_SCRIPT: {step} {arg:?}: no such row");
+                    eprintln!("PYTTY_DEBUG_SCRIPT: {step} {arg:?}: no such row");
                 }
             }
             "views" => {
@@ -895,7 +895,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 let words: Vec<&str> = head.split_whitespace().collect();
                 let [what, "tab", tab, "space", row] = words.as_slice() else {
                     eprintln!(
-                        "KUKKA_DEBUG_SCRIPT: {line:?}: row-accepts <what> tab <n> space <m> = yes|no"
+                        "PYTTY_DEBUG_SCRIPT: {line:?}: row-accepts <what> tab <n> space <m> = yes|no"
                     );
                     continue;
                 };
@@ -922,7 +922,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 if win.debug_tab_menu(number, item) {
                     app.pump();
                 } else {
-                    eprintln!("KUKKA_DEBUG_SCRIPT: {step} {arg:?}: no such tab or item");
+                    eprintln!("PYTTY_DEBUG_SCRIPT: {step} {arg:?}: no such tab or item");
                 }
             }
             "tab-click" | "drag" | "drag-from-newest" => {
@@ -931,7 +931,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 const FRAME: f64 = 5.0;
                 let words: Vec<&str> = arg.split_whitespace().collect();
                 let newest = newest_window(&app);
-                let widget = |win: &KukkaWindow, kind: &str, number: &str| {
+                let widget = |win: &PyTTYWindow, kind: &str, number: &str| {
                     let number = number.parse().unwrap_or(usize::MAX);
                     let widget = match kind {
                         "tab" => win.debug_tab_widget(number),
@@ -979,7 +979,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 };
                 match command {
                     Some(command) => exec(&command).await,
-                    None => eprintln!("KUKKA_DEBUG_SCRIPT: {step} {arg:?}: no such tab or row"),
+                    None => eprintln!("PYTTY_DEBUG_SCRIPT: {step} {arg:?}: no such tab or row"),
                 }
             }
             // X11 with no compositor (Xvfb, openbox) does not draw a popup that is fully inside the
@@ -1000,8 +1000,8 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 });
                 match saved {
                     Some(Ok(())) => {}
-                    Some(Err(err)) => eprintln!("KUKKA_DEBUG_SCRIPT: {step}: {err}"),
-                    None => eprintln!("KUKKA_DEBUG_SCRIPT: {step}: the menu is not open"),
+                    Some(Err(err)) => eprintln!("PYTTY_DEBUG_SCRIPT: {step}: {err}"),
+                    None => eprintln!("PYTTY_DEBUG_SCRIPT: {step}: the menu is not open"),
                 }
             }
             "new-space-button" => win.top_row().new_space.emit_clicked(),
@@ -1026,7 +1026,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             }
             "check-window" => {
                 let (what, expected) = arg.split_once(' ').unwrap_or((arg, ""));
-                let windows = app.kukka_windows();
+                let windows = app.pytty_windows();
                 let tabs: i32 = windows.iter().map(|w| w.tab_view().n_pages()).sum();
                 let panes: usize = windows.iter().map(|w| w.terminals().len()).sum();
                 let actual = format!(
@@ -1061,7 +1061,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     .focused_terminal()
                     .map(|t| t.save_texture(std::path::Path::new(arg)))
                 {
-                    eprintln!("KUKKA_DEBUG_SCRIPT: save-texture: {err}");
+                    eprintln!("PYTTY_DEBUG_SCRIPT: save-texture: {err}");
                 }
             }
             "timestamps" | "timestamps-quick" => {
@@ -1143,7 +1143,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 check(screenshot, what, ok(marks()), &detail);
             }
             "windows" => {
-                for w in app.kukka_windows() {
+                for w in app.pytty_windows() {
                     let (normal_width, normal_height) = w.default_size();
                     let size = |widget: Option<gtk::Widget>| {
                         widget.map_or_else(String::new, |w| format!("{}x{}", w.width(), w.height()))
@@ -1227,8 +1227,8 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                         },
                         match collapsed {
                             None => "",
-                            Some(kukka_core::Axis::Vertical) => " collapsed=bar",
-                            Some(kukka_core::Axis::Horizontal) => " collapsed=strip",
+                            Some(pytty_core::Axis::Vertical) => " collapsed=bar",
+                            Some(pytty_core::Axis::Horizontal) => " collapsed=strip",
                         }
                     );
                 }
@@ -1240,7 +1240,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 .filter(|b| b.is_mapped())
             {
                 Some(button) => button.emit_clicked(),
-                None => eprintln!("KUKKA_DEBUG_SCRIPT: the focused pane shows no pin button"),
+                None => eprintln!("PYTTY_DEBUG_SCRIPT: the focused pane shows no pin button"),
             },
             "move-pane" => {
                 let mut terminals = win.terminals();
@@ -1262,14 +1262,14 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                         );
                         app.pump();
                     }
-                    _ => eprintln!("KUKKA_DEBUG_SCRIPT: move-pane <n> <fx> <fy>"),
+                    _ => eprintln!("PYTTY_DEBUG_SCRIPT: move-pane <n> <fx> <fy>"),
                 }
             }
             "select" => select(win, arg),
             "mouse" => mouse(win, arg),
             "glide" => match (win.focused_terminal(), arg.trim().parse::<f64>()) {
                 (Some(term), Ok(lines_per_second)) => term.start_glide(lines_per_second),
-                _ => eprintln!("KUKKA_DEBUG_SCRIPT: glide <lines per second>"),
+                _ => eprintln!("PYTTY_DEBUG_SCRIPT: glide <lines per second>"),
             },
             "check-selection" => {
                 let (what, min) = arg.split_once(' ').unwrap_or((arg, "1"));
@@ -1299,7 +1299,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     if step == "hover" {
                         term.hover_cell(col, row, true);
                     } else if !term.click_link(col, row) {
-                        eprintln!("KUKKA_DEBUG_SCRIPT: no link at {col} {row}");
+                        eprintln!("PYTTY_DEBUG_SCRIPT: no link at {col} {row}");
                     }
                 }
                 app.pump();
@@ -1313,7 +1313,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     dialog.emit_by_name::<()>("response", &[&arg]);
                     dialog.close();
                 }
-                None => eprintln!("KUKKA_DEBUG_SCRIPT: no alert dialog open"),
+                None => eprintln!("PYTTY_DEBUG_SCRIPT: no alert dialog open"),
             },
             "dialog-text" => match gtk::prelude::RootExt::focus(win)
                 .and_downcast::<gtk::Text>()
@@ -1326,7 +1326,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     // Search fields fire `search-changed` after their search delay (150 ms).
                     glib::timeout_future(SEARCH_DELAY).await;
                 }
-                None => eprintln!("KUKKA_DEBUG_SCRIPT: no focused text field"),
+                None => eprintln!("PYTTY_DEBUG_SCRIPT: no focused text field"),
             },
             "preedit" => win
                 .focused_terminal()
@@ -1341,7 +1341,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             "keep-programs" => {}
             "stats" => {
                 if let Err(err) = std::fs::write(arg, frame_stats()) {
-                    eprintln!("KUKKA_DEBUG_SCRIPT: stats {arg}: {err}");
+                    eprintln!("PYTTY_DEBUG_SCRIPT: stats {arg}: {err}");
                 }
             }
             "find" | "find-regex" => {
@@ -1357,7 +1357,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
             {
                 // What Escape in the field does.
                 Some(entry) => entry.emit_by_name::<()>("stop-search", &[]),
-                None => eprintln!("KUKKA_DEBUG_SCRIPT: find-close: the find panel is closed"),
+                None => eprintln!("PYTTY_DEBUG_SCRIPT: find-close: the find panel is closed"),
             },
             "find-panel" => {
                 let mut words = arg.split_whitespace();
@@ -1505,11 +1505,11 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     Some((action, target)) => {
                         if let Err(err) = WidgetExt::activate_action(win, &action, target.as_ref())
                         {
-                            eprintln!("KUKKA_DEBUG_SCRIPT: menu-activate {arg:?}: {err}");
+                            eprintln!("PYTTY_DEBUG_SCRIPT: menu-activate {arg:?}: {err}");
                         }
                         app.pump();
                     }
-                    None => eprintln!("KUKKA_DEBUG_SCRIPT: menu-activate {arg:?}: no such item"),
+                    None => eprintln!("PYTTY_DEBUG_SCRIPT: menu-activate {arg:?}: no such item"),
                 }
             }
             "menu-open" if arg.is_empty() => win.menu_button().popup(),
@@ -1520,7 +1520,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     popover.popup();
                     MENU_POPOVER.with_borrow_mut(|open| *open = Some(popover));
                 }
-                None => eprintln!("KUKKA_DEBUG_SCRIPT: menu-open {arg:?}: no such submenu"),
+                None => eprintln!("PYTTY_DEBUG_SCRIPT: menu-open {arg:?}: no such submenu"),
             },
             "menu-close" => {
                 win.menu_button().popdown();
@@ -1567,11 +1567,11 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                         row.activate();
                     }
                 }
-                None => eprintln!("KUKKA_DEBUG_SCRIPT: no preferences row {arg:?}"),
+                None => eprintln!("PYTTY_DEBUG_SCRIPT: no preferences row {arg:?}"),
             },
             "clipboard" => {
                 let text = arg.replace("\\n", "\n").replace("\\t", "\t");
-                if let Some(clipboard) = KukkaApplication::clipboard(ClipboardTarget::Standard) {
+                if let Some(clipboard) = PyTTYApplication::clipboard(ClipboardTarget::Standard) {
                     clipboard.set_text(&text);
                 }
             }
@@ -1744,7 +1744,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 });
                 match found.and_downcast::<gtk::Button>() {
                     Some(button) => button.emit_clicked(),
-                    None => eprintln!("KUKKA_DEBUG_SCRIPT: prefs-click {arg:?}: no such button"),
+                    None => eprintln!("PYTTY_DEBUG_SCRIPT: prefs-click {arg:?}: no such button"),
                 }
             }
             "prefs-text" => {
@@ -1759,14 +1759,14 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 ) {
                     row.set_value(value);
                 } else {
-                    eprintln!("KUKKA_DEBUG_SCRIPT: prefs-text {arg:?}: no entry or spin row");
+                    eprintln!("PYTTY_DEBUG_SCRIPT: prefs-text {arg:?}: no entry or spin row");
                 }
             }
             "prefs-focus" => match preferences_row(arg) {
                 Some(row) => {
                     row.grab_focus();
                 }
-                None => eprintln!("KUKKA_DEBUG_SCRIPT: no preferences row {arg:?}"),
+                None => eprintln!("PYTTY_DEBUG_SCRIPT: no preferences row {arg:?}"),
             },
             "prefs-in-view" => {
                 let (what, title) = arg.split_once(' ').unwrap_or((arg, ""));
@@ -1863,7 +1863,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     (what, _) => (arg, what.to_owned()),
                 };
                 if !preferences::debug_shortcut_click(arg, &what) {
-                    eprintln!("KUKKA_DEBUG_SCRIPT: {step} {arg:?}: no such button");
+                    eprintln!("PYTTY_DEBUG_SCRIPT: {step} {arg:?}: no such button");
                 }
             }
             "prefs-color" => {
@@ -1873,7 +1873,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     .and_downcast::<gtk::ColorDialogButton>();
                 match (button, gtk::gdk::RGBA::parse(color)) {
                     (Some(button), Ok(rgba)) => button.set_rgba(&rgba),
-                    _ => eprintln!("KUKKA_DEBUG_SCRIPT: prefs-color {arg:?}"),
+                    _ => eprintln!("PYTTY_DEBUG_SCRIPT: prefs-color {arg:?}"),
                 }
             }
             "prefs-select" => {
@@ -1881,7 +1881,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 let row = preferences_row(title).and_downcast::<adw::ComboRow>();
                 match (row, entry.parse()) {
                     (Some(row), Ok(entry)) => row.set_selected(entry),
-                    _ => eprintln!("KUKKA_DEBUG_SCRIPT: prefs-select {arg:?}"),
+                    _ => eprintln!("PYTTY_DEBUG_SCRIPT: prefs-select {arg:?}"),
                 }
             }
             "prefs-shows" => {
@@ -1936,7 +1936,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                 match (row, unit, index) {
                     (Some(row), _, Some(index)) => row.set_selected(index),
                     (None, Some(unit), Some(index)) => unit.set_selected(index),
-                    _ => eprintln!("KUKKA_DEBUG_SCRIPT: prefs-choose {arg:?}: no such item"),
+                    _ => eprintln!("PYTTY_DEBUG_SCRIPT: prefs-choose {arg:?}: no such item"),
                 }
             }
             "prefs-combo" => {
@@ -1970,7 +1970,7 @@ async fn run(win: &KukkaWindow, script: &str, screenshot: Option<&std::path::Pat
                     shot(win, &base.with_file_name(format!("{stem}-{arg}.png"))).await;
                 }
             }
-            _ => eprintln!("KUKKA_DEBUG_SCRIPT: unknown step {line:?}"),
+            _ => eprintln!("PYTTY_DEBUG_SCRIPT: unknown step {line:?}"),
         }
     }
 }
@@ -1982,7 +1982,7 @@ fn menu_label(model: &gio::MenuModel, index: i32) -> Option<String> {
 }
 
 /// The submenu titled `title` of the main menu of `win`, also inside a section.
-fn main_submenu(win: &KukkaWindow, title: &str) -> Option<gio::MenuModel> {
+fn main_submenu(win: &PyTTYWindow, title: &str) -> Option<gio::MenuModel> {
     submenu(&win.menu_button().menu_model()?, title)
 }
 
@@ -2033,7 +2033,7 @@ fn menu_item_action(
 }
 
 /// The file stem of the screenshot, which starts the lines of the checks.
-/// The stem of `KUKKA_SCREENSHOT` for the lines of the checks; after a relaunch with
+/// The stem of `PYTTY_SCREENSHOT` for the lines of the checks; after a relaunch with
 /// `-restarted`.
 fn stem(screenshot: Option<&std::path::Path>) -> String {
     let stem = screenshot
@@ -2101,7 +2101,7 @@ fn in_view(row: &gtk::Widget) -> Result<String, String> {
 
 /// For `find-field`: the text of the find field, its selection (`selected`: all of the
 /// text), and whether its pane has a search.
-fn find_field_state(win: &KukkaWindow) -> String {
+fn find_field_state(win: &PyTTYWindow) -> String {
     let Some((pane, panel)) = win.find_panel() else {
         return "closed".into();
     };
@@ -2122,7 +2122,7 @@ fn find_field_state(win: &KukkaWindow) -> String {
 /// For `find-panel`: whether the find panel of `win` is in state `want` (`closed`, `open`,
 /// `clear` or `see-through`) and, with `focus` (`focused` or `unfocused`), whether the searched
 /// pane has the focus; and the geometry, in logical pixels of the searched pane.
-fn find_panel_state(win: &KukkaWindow, want: &str, focus: Option<&str>) -> (bool, String) {
+fn find_panel_state(win: &PyTTYWindow, want: &str, focus: Option<&str>) -> (bool, String) {
     let Some((pane, panel)) = win.find_panel() else {
         return (want == "closed", "closed".into());
     };
@@ -2145,7 +2145,7 @@ fn find_panel_state(win: &KukkaWindow, want: &str, focus: Option<&str>) -> (bool
         frame
             .overlays
             .iter()
-            .find(|o| o.kind == kukka_core::frame_types::OverlayKind::ActiveSearchMatch)
+            .find(|o| o.kind == pytty_core::frame_types::OverlayKind::ActiveSearchMatch)
             .map(|o| (o.rect.row, o.rect.col))
     };
     let focused = win.focused_pane() == Some(pane);
@@ -2172,7 +2172,7 @@ fn find_panel_state(win: &KukkaWindow, want: &str, focus: Option<&str>) -> (bool
     (ok, detail)
 }
 
-fn window_state(win: &KukkaWindow) -> &'static str {
+fn window_state(win: &PyTTYWindow) -> &'static str {
     if win.is_fullscreen() {
         "fullscreen"
     } else if win.is_maximized() {
@@ -2185,7 +2185,7 @@ fn window_state(win: &KukkaWindow) -> &'static str {
 /// `insert-path`: whether the Insert Path popup of `win` is open, has the focus and is next
 /// to the cursor cell (`open`), or is closed with the focus in the focused pane; and what
 /// it found.
-fn insert_path_state(win: &KukkaWindow, open: bool) -> (bool, String) {
+fn insert_path_state(win: &PyTTYWindow, open: bool) -> (bool, String) {
     let focus = gtk::prelude::RootExt::focus(win);
     let Some((popup, cell)) = insert_path::debug_open(win) else {
         let focused = win.focused_terminal().is_some_and(|t| t.has_focus());
@@ -2219,14 +2219,14 @@ fn insert_path_state(win: &KukkaWindow, open: bool) -> (bool, String) {
 
 /// The `switch-time` step: the time of a change of what the window shows, and the frames of
 /// panes that had nothing to show.
-async fn switch_time(win: &KukkaWindow, screenshot: Option<&std::path::Path>, arg: &str) {
+async fn switch_time(win: &PyTTYWindow, screenshot: Option<&std::path::Path>, arg: &str) {
     let mut args = arg.split_whitespace();
     let (Some(what), Some(action), Some(back)) = (args.next(), args.next(), args.next()) else {
-        eprintln!("KUKKA_DEBUG_SCRIPT: switch-time {arg:?}: <what> <action> <back> <times>");
+        eprintln!("PYTTY_DEBUG_SCRIPT: switch-time {arg:?}: <what> <action> <back> <times>");
         return;
     };
     let times: usize = args.next().and_then(|n| n.parse().ok()).unwrap_or(5);
-    let Some(app) = KukkaApplication::get() else {
+    let Some(app) = PyTTYApplication::get() else {
         return;
     };
     let drawn = || {
@@ -2266,13 +2266,13 @@ async fn switch_time(win: &KukkaWindow, screenshot: Option<&std::path::Path>, ar
 
 /// A drag of `grip` of the window `win` by `dx`, `dy` pixels with the X pointer (xdotool),
 /// in four moves. No `--sync`, so that a move at the edge of the screen cannot hang.
-async fn drag_grip(win: &KukkaWindow, grip: &gtk::Box, dx: i32, dy: i32) {
+async fn drag_grip(win: &PyTTYWindow, grip: &gtk::Box, dx: i32, dy: i32) {
     let point = grip
         .is_mapped()
         .then(|| win.debug_surface_point(grip.upcast_ref(), 0.5, 0.5))
         .flatten();
     let (Some((xid, _)), Some((x, y))) = (win.debug_x11(), point) else {
-        eprintln!("KUKKA_DEBUG_SCRIPT: drag of a grip: no grip on screen");
+        eprintln!("PYTTY_DEBUG_SCRIPT: drag of a grip: no grip on screen");
         return;
     };
     let part = |d: i32, i: i32| d * (i + 1) / 4 - d * i / 4;
@@ -2294,13 +2294,13 @@ async fn drag_grip(win: &KukkaWindow, grip: &gtk::Box, dx: i32, dy: i32) {
 }
 
 /// A click of the X pointer (xdotool) in the middle of `widget`.
-async fn click(win: &KukkaWindow, widget: &impl IsA<gtk::Widget>) {
+async fn click(win: &PyTTYWindow, widget: &impl IsA<gtk::Widget>) {
     let point = widget
         .is_mapped()
         .then(|| win.debug_surface_point(widget.upcast_ref(), 0.5, 0.5))
         .flatten();
     let (Some((xid, _)), Some((x, y))) = (win.debug_x11(), point) else {
-        eprintln!("KUKKA_DEBUG_SCRIPT: click: the widget is not on screen");
+        eprintln!("PYTTY_DEBUG_SCRIPT: click: the widget is not on screen");
         return;
     };
     exec(&format!(
@@ -2327,7 +2327,7 @@ fn check_grip(screenshot: Option<&std::path::Path>, what: &str, grip: &gtk::Box,
     check(screenshot, what, ok, &detail);
 }
 
-/// Prints `<KUKKA_SCREENSHOT stem>-check <what>: ok|FAIL (<detail>)`.
+/// Prints `<PYTTY_SCREENSHOT stem>-check <what>: ok|FAIL (<detail>)`.
 fn check(screenshot: Option<&std::path::Path>, what: &str, ok: bool, detail: &str) {
     let stem = stem(screenshot);
     let result = if ok { "ok" } else { "FAIL" };
@@ -2410,7 +2410,7 @@ fn find(root: &gtk::Widget, matches: &dyn Fn(&gtk::Widget) -> bool) -> Option<gt
 }
 
 /// The height of the top bars of `win` without the banner rows.
-fn top_bars_height(win: &KukkaWindow) -> i32 {
+fn top_bars_height(win: &PyTTYWindow) -> i32 {
     let bars = find(win.upcast_ref(), &|w| w.is::<adw::ToolbarView>())
         .and_downcast::<adw::ToolbarView>()
         .map_or(0, |view| view.top_bar_height());
@@ -2419,7 +2419,7 @@ fn top_bars_height(win: &KukkaWindow) -> i32 {
 
 /// For `selected-tab`: whether all of the selected tab is in the visible part of the tab bar,
 /// and where it is. `AdwTab` is not public; the selected one has the `SELECTED` state.
-fn selected_tab(win: &KukkaWindow) -> (bool, String) {
+fn selected_tab(win: &PyTTYWindow) -> (bool, String) {
     let bar = &win.top_row().tab_bar;
     let selected = find(bar.upcast_ref(), &|w| {
         w.type_().name() == "AdwTab" && w.state_flags().contains(gtk::StateFlags::SELECTED)
@@ -2470,10 +2470,10 @@ fn shown_text(row: &gtk::Widget) -> String {
     parts.join(" | ")
 }
 
-/// The kukka window that the core made last (not the hotkey window), for `in-newest`.
-fn newest_window(app: &KukkaApplication) -> Option<KukkaWindow> {
+/// The pytty window that the core made last (not the hotkey window), for `in-newest`.
+fn newest_window(app: &PyTTYApplication) -> Option<PyTTYWindow> {
     let quick = app.quick_window();
-    let windows = app.kukka_windows().into_iter();
+    let windows = app.pytty_windows().into_iter();
     let windows = windows.filter(|w| Some(w) != quick.as_ref());
     windows
         .filter(|w| w.id().is_some())
@@ -2485,9 +2485,9 @@ async fn exec(command: &str) {
     match gio::Subprocess::newv(&["sh".as_ref(), "-c".as_ref(), command.as_ref()], flags) {
         Ok(process) => match process.communicate_utf8_future(None).await {
             Ok((output, _)) => eprint!("{}", output.as_deref().unwrap_or_default()),
-            Err(err) => eprintln!("KUKKA_DEBUG_SCRIPT: exec {command:?}: {err}"),
+            Err(err) => eprintln!("PYTTY_DEBUG_SCRIPT: exec {command:?}: {err}"),
         },
-        Err(err) => eprintln!("KUKKA_DEBUG_SCRIPT: exec {command:?}: {err}"),
+        Err(err) => eprintln!("PYTTY_DEBUG_SCRIPT: exec {command:?}: {err}"),
     }
 }
 
@@ -2571,7 +2571,7 @@ fn unescape(s: &str) -> String {
 }
 
 /// Drag-selects between two cells of the focused pane through the core's mouse handling.
-fn select(win: &KukkaWindow, arg: &str) {
+fn select(win: &PyTTYWindow, arg: &str) {
     let v: Vec<f64> = arg
         .split_whitespace()
         .filter_map(|v| v.parse().ok())
@@ -2598,17 +2598,17 @@ fn select(win: &KukkaWindow, arg: &str) {
 
 /// One left-button event (`down`, `drag` or `up`) at a cell of the focused pane, through the
 /// widget's mouse path; fractional and out-of-pane cells (negative, past the last row) allowed.
-fn mouse(win: &KukkaWindow, arg: &str) {
+fn mouse(win: &PyTTYWindow, arg: &str) {
     let mut words = arg.split_whitespace();
     let action = match words.next() {
         Some("down") => MouseAction::Press,
         Some("drag") => MouseAction::Motion,
         Some("up") => MouseAction::Release,
-        _ => return eprintln!("KUKKA_DEBUG_SCRIPT: mouse down|drag|up <col> <row>"),
+        _ => return eprintln!("PYTTY_DEBUG_SCRIPT: mouse down|drag|up <col> <row>"),
     };
     let v: Vec<f64> = words.filter_map(|v| v.parse().ok()).collect();
     let (Some(term), &[col, row]) = (win.focused_terminal(), v.as_slice()) else {
-        return eprintln!("KUKKA_DEBUG_SCRIPT: mouse down|drag|up <col> <row>");
+        return eprintln!("PYTTY_DEBUG_SCRIPT: mouse down|drag|up <col> <row>");
     };
     let ((cw, ch), padding) = term.cell_geometry();
     term.send_mouse(
@@ -2622,38 +2622,38 @@ fn mouse(win: &KukkaWindow, arg: &str) {
 
 /// Waits until no visible pane (in any window) has a frame pending for a few polls in a row
 /// (panes in hidden tabs get no frame clock ticks until shown), at most [`SETTLE_MAX`].
-async fn settle(_win: &KukkaWindow) {
+async fn settle(_win: &PyTTYWindow) {
     let start = Instant::now();
     let mut quiet = 0;
     while quiet < SETTLE_POLLS {
         if start.elapsed() >= SETTLE_MAX {
             eprintln!(
-                "KUKKA_DEBUG_SCRIPT: a frame is pending after {SETTLE_MAX:?} (a covered window?)"
+                "PYTTY_DEBUG_SCRIPT: a frame is pending after {SETTLE_MAX:?} (a covered window?)"
             );
             return;
         }
         glib::timeout_future(POLL).await;
-        let windows = KukkaApplication::get()
-            .map(|app| app.kukka_windows())
+        let windows = PyTTYApplication::get()
+            .map(|app| app.pytty_windows())
             .unwrap_or_default();
         let busy = windows
             .iter()
-            .flat_map(KukkaWindow::terminals)
+            .flat_map(PyTTYWindow::terminals)
             .any(|t| t.is_mapped() && t.frame_pending());
         quiet = if busy { 0 } else { quiet + 1 };
     }
 }
 
-async fn shot(win: &KukkaWindow, path: &std::path::Path) {
+async fn shot(win: &PyTTYWindow, path: &std::path::Path) {
     settle(win).await;
     if let Err(err) = save_png(win.upcast_ref(), path) {
-        eprintln!("KUKKA_SCREENSHOT: {err}");
+        eprintln!("PYTTY_SCREENSHOT: {err}");
     }
     if let Some(prefs) = preferences::debug_window().filter(|p| p.is_mapped()) {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
         let path = path.with_file_name(format!("{stem}-preferences.png"));
         if let Err(err) = save_png(prefs.upcast_ref(), &path) {
-            eprintln!("KUKKA_SCREENSHOT: {err}");
+            eprintln!("PYTTY_SCREENSHOT: {err}");
         }
     }
 }

@@ -1,6 +1,6 @@
 //! Colour scheme previews for the preferences window: a short sample session in a scheme's
 //! colours (the dark and the light scheme in use above the scheme pickers, one scheme on
-//! its page) and palette swatches. Static styles are in `KukkaApplication::load_css`.
+//! its page) and palette swatches. Static styles are in `PyTTYApplication::load_css`.
 
 use std::cell::Cell;
 use std::fmt::Write as _;
@@ -8,8 +8,8 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{glib, pango};
-use kukka_core::frame_types::Rgb;
-use kukka_core::{Appearance, Theme};
+use pytty_core::frame_types::Rgb;
+use pytty_core::{Appearance, Theme};
 
 use super::app::with_ws;
 
@@ -27,12 +27,12 @@ enum Ink {
 use Ink::*;
 
 const SAMPLE: &[&[(Ink, &str)]] = &[
-    &[(Bold(4), "~/kukka"), (Fg, " $ git diff")],
+    &[(Bold(4), "~/pytty"), (Fg, " $ git diff")],
     &[(BoldFg, "diff --git a/hello b/hello")],
     &[(Ansi(6), "@@ -1 +1 @@")],
     &[(Ansi(1), "-Hello, world")],
-    &[(Ansi(2), "+Hello, kukka!")],
-    &[(Bold(4), "~/kukka"), (Fg, " $ ls")],
+    &[(Ansi(2), "+Hello, pytty!")],
+    &[(Bold(4), "~/pytty"), (Fg, " $ ls")],
     &[
         (Bold(4), "docs"),
         (Fg, "  "),
@@ -43,7 +43,7 @@ const SAMPLE: &[&[(Ink, &str)]] = &[
         (Bold(2), "run.sh"),
     ],
     &[
-        (Bold(4), "~/kukka"),
+        (Bold(4), "~/pytty"),
         (Fg, " $ echo "),
         (Selected, "selected"),
         (Fg, " "),
@@ -83,7 +83,7 @@ impl Drop for Css {
 /// A CSS class name no other widget uses, for a rule with one widget's colours.
 pub fn unique_class() -> String {
     thread_local!(static NEXT: Cell<u64> = const { Cell::new(0) });
-    format!("kukka-scheme-{}", NEXT.replace(NEXT.get() + 1))
+    format!("pytty-scheme-{}", NEXT.replace(NEXT.get() + 1))
 }
 
 /// A sample session pane with an optional caption above it.
@@ -105,7 +105,7 @@ impl Sample {
         let text = gtk::Label::builder()
             .xalign(0.0)
             .use_markup(true)
-            .css_classes(["kukka-scheme-preview", class.as_str()])
+            .css_classes(["pytty-scheme-preview", class.as_str()])
             .build();
         let widget = gtk::Box::new(gtk::Orientation::Vertical, 6);
         widget.append(&caption);

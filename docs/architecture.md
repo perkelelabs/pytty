@@ -1,6 +1,6 @@
 # Architecture
 
-kukka is a terminal emulator with iTerm2's essential features on macOS, Windows and Linux.
+pytty is a terminal emulator with iTerm2's essential features on macOS, Windows and Linux.
 One shared Rust core does everything that is not platform UI; each OS gets a fully native
 frontend. Decisions below were researched on 2026-10-19 (versions pinned at that date).
 
@@ -24,43 +24,43 @@ frontend. Decisions below were researched on 2026-10-19 (versions pinned at that
 
 ```
 crates/
-  kukka-pty      PTY: Unix (rustix posix_openpt + posix_spawn), Windows ConPTY (sideloaded conpty.dll, kernel32 fallback);
+  pytty-pty      PTY: Unix (rustix posix_openpt + posix_spawn), Windows ConPTY (sideloaded conpty.dll, kernel32 fallback);
                  terminals owned by another process (the pty daemon, the Flatpak host agent)
-  kukka-vt       Thin safe wrapper over libghostty-vt behind our own `Vt` API (swappable engine)
-  kukka-core     Workspace (windows, tabs, splits, actions), sessions and IO threads, frame
+  pytty-vt       Thin safe wrapper over libghostty-vt behind our own `Vt` API (swappable engine)
+  pytty-core     Workspace (windows, tabs, splits, actions), sessions and IO threads, frame
                  building, keybindings, config with hot reload, themes, search, shell
                  integration (OSC 133/7/1337), inline images, tmux control mode, profiles,
                  triggers, broadcast input, copy mode, timestamps. API: core-api.md
-  kukka-text     Fonts: discovery/fallback, shaping (harfrust), rasterizer trait
+  pytty-text     Fonts: discovery/fallback, shaping (harfrust), rasterizer trait
                  (CoreText / DirectWrite / swash), procedural sprites (box drawing etc.)
-  kukka-render   wgpu renderer: cell grid -> instanced quads + glyph atlas; surface abstraction
-  kukka-frame    The core <-> renderer contract: plain-data `Frame`, no locks, no GPU types
-  kukka-ipc      Scripting socket (Unix socket / named pipe), versioned JSON lines: server and client
-  kukka-cli      The `kukka` command line over kukka-ipc; the Windows and Linux binaries embed it
-  kukka-version  The version that kukka shows to people (docs/building.md#version)
-  kukka-ffi      C ABI over kukka-core + kukka-render for Swift (cbindgen -> include/kukka.h)
-  kukka-ptyd     The pty daemon (macOS, Linux): owns the terminals and their programs so they
+  pytty-render   wgpu renderer: cell grid -> instanced quads + glyph atlas; surface abstraction
+  pytty-frame    The core <-> renderer contract: plain-data `Frame`, no locks, no GPU types
+  pytty-ipc      Scripting socket (Unix socket / named pipe), versioned JSON lines: server and client
+  pytty-cli      The `pytty` command line over pytty-ipc; the Windows and Linux binaries embed it
+  pytty-version  The version that pytty shows to people (docs/building.md#version)
+  pytty-ffi      C ABI over pytty-core + pytty-render for Swift (cbindgen -> include/pytty.h)
+  pytty-ptyd     The pty daemon (macOS, Linux): owns the terminals and their programs so they
                  outlive the app (`[restore] processes`); see "The pty daemon" below
-  kukka-host-agent  Flatpak only: runs terminals on the host (static musl, ADR 0018; see docs/linux.md)
+  pytty-host-agent  Flatpak only: runs terminals on the host (static musl, ADR 0018; see docs/linux.md)
 third_party/
   libghostty-vt-sys  Vendored fork of the libghostty-rs -sys crate: Ghostty pin, MSVC cross-build patch
 apps/
-  macos          Swift 6 + AppKit, links KukkaCore.xcframework built from kukka-ffi
+  macos          Swift 6 + AppKit, links PyTTYCore.xcframework built from pytty-ffi
   windows        Rust + windows-rs: Win32, DWM Mica, custom tab strip, DirectComposition surface
   linux          Rust + gtk4-rs + libadwaita: AdwTabView, dmabuf texture + GtkGraphicsOffload
-  windows-installer  `kukka-setup`: the Windows installer and uninstaller, one exe, per user
+  windows-installer  `pytty-setup`: the Windows installer and uninstaller, one exe, per user
 docs/            this documentation
 ```
 
-Rust frontends (Windows, Linux) use the Rust API of `kukka-core` directly. Only Swift goes
+Rust frontends (Windows, Linux) use the Rust API of `pytty-core` directly. Only Swift goes
 through the C ABI.
 
 ## Stack (versions as of 2026-10-19)
 
 | Concern | Choice | Notes |
 |---|---|---|
-| VT engine | `libghostty-vt` from libghostty-rs git `d2036ba` (Ghostty `3425025e`, 2026-10-04; MIT) | crates.io 0.2.2 pins a July Ghostty without search, notifications, progress, render hold and dirty-row iteration. Needs Zig 0.16. The -sys crate is vendored in `third_party/` so Windows MSVC builds cross-compile from macOS. API is unstable upstream: everything goes through `kukka-vt`. Fallback engine: `alacritty_terminal` 0.26. |
-| PTY | own `kukka-pty` on `rustix` 1.1 / `windows` 0.62 | Do not use portable-pty's ConPTY flags: bit 0x8 now means GLYPH_WIDTH_GRAPHEMES. |
+| VT engine | `libghostty-vt` from libghostty-rs git `d2036ba` (Ghostty `3425025e`, 2026-10-04; MIT) | crates.io 0.2.2 pins a July Ghostty without search, notifications, progress, render hold and dirty-row iteration. Needs Zig 0.16. The -sys crate is vendored in `third_party/` so Windows MSVC builds cross-compile from macOS. API is unstable upstream: everything goes through `pytty-vt`. Fallback engine: `alacritty_terminal` 0.26. |
+| PTY | own `pytty-pty` on `rustix` 1.1 / `windows` 0.62 | Do not use portable-pty's ConPTY flags: bit 0x8 now means GLYPH_WIDTH_GRAPHEMES. |
 | GPU | `wgpu` 30 behind a narrow backend trait | On macOS the renderer acquires and presents `CAMetalLayer` drawables itself (fetched ahead on a helper thread) while wgpu renders into them; a full native Metal backend was evaluated 2026-10-19 and is not needed ([rendering.md](rendering.md#latency-and-live-resize-measured)). |
 | Shaping | `harfrust` 0.14 | Same shaper on all platforms = identical ligatures. rustybuzz is archived. |
 | Font parsing, COLRv1 | `skrifa` 0.48 / `read-fonts` | |
@@ -95,15 +95,15 @@ With `[restore] processes` (default on, macOS and Linux) the programs in the pan
 the app: a quit, a crash or an update of the app does not end them, and the next launch
 shows them again. No tmux in between. The model is iTerm2's session restoration.
 
-- **Who owns what.** `kukka-ptyd` opens every PTY and is the parent of the program in it.
+- **Who owns what.** `pytty-ptyd` opens every PTY and is the parent of the program in it.
   The app is its client: it asks for a terminal over a Unix socket and gets the PTY master
   descriptor back (`SCM_RIGHTS`), then reads, writes and resizes the terminal directly.
   Throughput and latency are those of a terminal the app opened itself; the daemon is not
   in the data path while an app is attached.
-- **One protocol, two agents.** `kukka-pty`'s `remote` module holds the protocol, its
-  client and the agent's side. The Flatpak host agent (`kukka-host-agent`) serves one client
+- **One protocol, two agents.** `pytty-pty`'s `remote` module holds the protocol, its
+  client and the agent's side. The Flatpak host agent (`pytty-host-agent`) serves one client
   over a socket pair and hangs everything up when it leaves; the daemon (`daemon` module,
-  `kukka-ptyd` binary) listens on a socket and keeps sessions. Frames are a `u32` length
+  `pytty-ptyd` binary) listens on a socket and keeps sessions. Frames are a `u32` length
   and a payload of tag, request number and fields, all little-endian.
 - **Detached.** When the app goes away the daemon reads each terminal into a ring of the
   last 4 MiB, so a program never blocks on a terminal nobody reads. The next app attaches:
@@ -166,7 +166,7 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
   1.6 added `ProcessCommand` (request tag 16, reply tag 15), which reads a host process's
   `argv`, executable path, and non-ephemeral environment diff against the host baseline so
   session restore preserves commands and environments without Flatpak sandbox contamination;
-  an older agent fails it and kukka falls back to explicit launch metadata.
+  an older agent fails it and pytty falls back to explicit launch metadata.
   1.7 added `Upgrade` (request tag 17, reply tag 16), next item; the client keeps the minor
   version of the hello and does not send it to an older daemon).
   An incompatible change bumps the
@@ -185,7 +185,7 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
   the children, the lock and the scope stay; a client that connects meanwhile waits in
   the queue of the socket. On success the connection closes at the `exec` and the app
   connects again; on a failure the daemon goes on as before and answers with the reason.
-  Linux only for now: the macOS daemon refuses the request. `kukka doctor` shows the
+  Linux only for now: the macOS daemon refuses the request. `pytty doctor` shows the
   daemon's pid, its protocol version and (Linux) its file.
 - **Environment.** A program gets the environment of the app that asked for it, sent with
   the request, not the daemon's (which may be days older). Its login shell is that
@@ -203,8 +203,8 @@ shows them again. No tmux in between. The model is iTerm2's session restoration.
   with the command's changes.
 - **systemd.** On a systemd host the daemon moves itself into a transient scope of its own
   when it starts, and starts every program through its `--scope-exec` launcher, which puts
-  the program in a scope of its own (`kukka-spawn-<uuid>.scope` in
-  `app-dev.kukka.Kukka.slice`, no `PartOf=`; `kukka-pty`'s `scope` module, shared with the
+  the program in a scope of its own (`pytty-spawn-<uuid>.scope` in
+  `app-com.perkelelabs.PyTTY.slice`, no `PartOf=`; `pytty-pty`'s `scope` module, shared with the
   host agent). Neither is in the control group of the app's unit or of the Flatpak session
   helper, so stopping those does not touch them. See [linux.md](linux.md) for what that
   means at quit, crash and logout.

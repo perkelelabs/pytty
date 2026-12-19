@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
-use kukka_core::config::{ConfigOption, ConfigValue, ProfileChoices};
+use pytty_core::config::{ConfigOption, ConfigValue, ProfileChoices};
 
 use super::app::with_ws;
 use super::preferences::show_profiles;

@@ -4,7 +4,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 set positional-arguments
 
-# Build the debug Kukka.app
+# Build the debug PyTTY.app
 [macos]
 build:
     apps/macos/scripts/bundle.sh

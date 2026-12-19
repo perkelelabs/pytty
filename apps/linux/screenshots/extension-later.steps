@@ -1,13 +1,13 @@
-# kukka starts before the extension: COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=off (installed
+# pytty starts before the extension: COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=off (installed
 # but turned off). GNOME places the open quick terminal first; when the extension is turned
-# on, it finds kukka and its open window and places it. Checks print
+# on, it finds pytty and its open window and places it. Checks print
 # "extension-later-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\nposition = "bottom"\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\nposition = "bottom"\n' > ~/.config/pytty/config.toml
 exec /src/docker/quick-frame.sh --pointer 800 500
 do reload_config
 gaction app.toggle-quick-terminal
 expect-windows 2
 exec sleep 0.5; /src/docker/quick-frame.sh extension-later gnome-places '*,* 1280x800'
-exec gnome-extensions enable terminal-extensions@kukka.dev
+exec gnome-extensions enable pytty@perkelelabs.com
 exec /src/docker/quick-frame.sh extension-later extension-places '160,226 1280x774'
 exec /src/docker/quick-frame.sh --shell-log extension-later

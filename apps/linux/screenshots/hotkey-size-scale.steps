@@ -1,12 +1,12 @@
-# Rows and columns at a monitor scale of 2 with kukka's GNOME Shell extension:
-# COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=3200x2000 KUKKA_SCALE=2, once in
-# the logical layout of GNOME (fractional scaling) and once with KUKKA_LAYOUT=physical
+# Rows and columns at a monitor scale of 2 with pytty's GNOME Shell extension:
+# COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_MONITORS=3200x2000 PYTTY_SCALE=2, once in
+# the logical layout of GNOME (fractional scaling) and once with PYTTY_LAYOUT=physical
 # (GNOME without fractional scaling: the stage is in physical pixels, and the extension
-# turns the logical pixels of kukka into stage pixels; GDK gives the monitor the scale 1, so
-# kukka takes the scale of the window's surface). The terminal has the rows and columns of
+# turns the logical pixels of pytty into stage pixels; GDK gives the monitor the scale 1, so
+# pytty takes the scale of the window's surface). The terminal has the rows and columns of
 # the options in both, also when it shows again. Checks print
 # "hotkey-size-scale-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\nwidth = 100\nheight = 20\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\nwidth = 100\nheight = 20\n' > ~/.config/pytty/config.toml
 do reload_config
 gaction app.toggle-quick-terminal
 expect-windows 2

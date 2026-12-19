@@ -8,9 +8,9 @@
 # gets 10 columns less. A second tab keeps the size of the window. The find panel (an
 # overlay) adds no height, also while a larger font (zoom) makes the window larger with
 # the same rows and columns, at the centre of its edge. The old key of one size is an
-# unknown key: kukka skips it, and the window has the default size. Checks print
+# unknown key: pytty skips it, and the window has the default size. Checks print
 # "hotkey-size-x11-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nsize = 50\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nsize = 50\n' > ~/.config/pytty/config.toml
 do reload_config
 config-problem old-key unknown setting `size` in [hotkey]
 exec xdotool key ctrl+grave
@@ -19,7 +19,7 @@ expect-quick old-key-shown shown
 exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 old-key-defaults '160,0 1280x800*'
 exec xdotool key ctrl+grave
 expect-quick old-key-hidden hidden
-exec printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\nheight = 20\nwidth = 100\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
+exec printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\nheight = 20\nwidth = 100\n[shell_integration]\nenabled = false\n' > ~/.config/pytty/config.toml
 do reload_config
 gaction app.toggle-quick-terminal
 expect-quick shown shown
@@ -57,7 +57,7 @@ check-grid too-wide-grid 175x20
 # A percentage of the width and rows of the height; then the reverse.
 prefs-text Width = 50
 prefs-choose Width=%
-exec sleep 0.3; c=~/.config/kukka/config.toml; grep -q '^width = "50%"$' $c && echo "hotkey-size-x11-check width-percent-file: ok" || { echo "hotkey-size-x11-check width-percent-file: FAIL"; cat $c; }
+exec sleep 0.3; c=~/.config/pytty/config.toml; grep -q '^width = "50%"$' $c && echo "hotkey-size-x11-check width-percent-file: ok" || { echo "hotkey-size-x11-check width-percent-file: FAIL"; cat $c; }
 exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 width-percent '400,0 800x382*'
 prefs-choose Height=%
 prefs-text Height = 30
@@ -85,7 +85,7 @@ prefs-text Width = 100
 prefs-choose Width=columns
 exec sleep 0.3; /src/docker/quick-frame.sh hotkey-size-x11 top-again '339,0 922x382*'
 # With timestamps on: the window keeps its width of 100 columns, the text has 90.
-exec printf '[terminal]\ntimestamps = true\n' >> ~/.config/kukka/config.toml
+exec printf '[terminal]\ntimestamps = true\n' >> ~/.config/pytty/config.toml
 do reload_config
 check-grid times-grid 90x20
 timestamps-quick times on

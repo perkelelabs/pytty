@@ -1,4 +1,4 @@
-// Reads and presses the controls of the Kukka Settings window through the accessibility API, for
+// Reads and presses the controls of the PyTTY Settings window through the accessibility API, for
 // the checks in the VM (docs/macos.md, "GUI runs in the VM"): SwiftUI controls are not
 // NSControls, so the debug steps of the app cannot reach them, and a SwiftUI button has no name
 // in the accessibility tree, so a control is chosen by its place among the controls of its role,
@@ -35,7 +35,7 @@
 //                                  lies inside the window and the visible part of its scroll
 //                                  view. (No hit test: smoke runs' windows ignore the mouse, so
 //                                  one lands on the menu bar or the desktop.)
-// The window is the Settings window (AX identifier "kukka-settings"; else the one with a
+// The window is the Settings window (AX identifier "pytty-settings"; else the one with a
 // toolbar); a sheet on it is searched instead when there is one. The controls are counted
 // without the sidebar (AX identifier "settings-sidebar") and its search field
 // ("settings-search"), so they do not move the indexes.
@@ -90,7 +90,7 @@ let fetched = [kAXRoleAttribute, kAXValueAttribute, kAXPlaceholderValueAttribute
 /// The page list of the Settings window and its search field, which no check counts controls in.
 let sidebarID = "settings-sidebar"
 let skipped = [sidebarID, "settings-search"]
-let settingsID = "kukka-settings"
+let settingsID = "pytty-settings"
 
 /// The descendants of `root` in the order of System Events' `entire contents`: depth first,
 /// each element before its children.
@@ -129,7 +129,7 @@ func dump(_ nodes: [Node]) -> String {
 }
 
 func application() -> AXUIElement? {
-    NSWorkspace.shared.runningApplications.first { $0.localizedName == "Kukka" }
+    NSWorkspace.shared.runningApplications.first { $0.localizedName == "PyTTY" }
         .map { AXUIElementCreateApplication($0.processIdentifier) }
 }
 

@@ -1,4 +1,4 @@
-# A config file with faulty entries (ADR 0004): kukka skips each one, applies the rest of
+# A config file with faulty entries (ADR 0004): pytty skips each one, applies the rest of
 # the file, and the banner of each window, the hotkey window too, names the faults until
 # the file has none. Run with COMPOSITOR=x11 (the hotkey window, as timestamps-quick). This
 # first launch gets the faults with a reload; the second launch (config-skip.steps2,
@@ -7,12 +7,12 @@
 # valid value in a row or its reset button removes the fault of that option. A syntax
 # error still keeps the previous config. Checks print "config-skip-check <name>: ok|FAIL"
 # ("config-skip-relaunch-check" in the second launch).
-exec mkdir -p ~/.config/kukka && printf '[terminal]\ntimestamps = true\n\n[hotkey]\nsize = 40\nhide_on_focus_loss = false\nanimation_ms = 0\n\n[window]\ncolumns = "wide"\nopactiy = 0.9\n\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[terminal]\ntimestamps = true\n\n[hotkey]\nsize = 40\nhide_on_focus_loss = false\nanimation_ms = 0\n\n[window]\ncolumns = "wide"\nopactiy = 0.9\n\n[shell_integration]\nenabled = false\n' > ~/.config/pytty/config.toml
 do reload_config
-config-problem reload-old-key config.toml:5:1: unknown setting `size` in [hotkey]: kukka ignores it; use height and width in its place
-config-problem reload-wrong-type config.toml:10:1: `columns` in [window] must be a whole number from 10 to 1000, not "wide": kukka uses the default
-config-problem reload-unknown-key config.toml:11:1: unknown setting `opactiy` in [window]: kukka ignores it
-banner reload-banner config.toml:5:1: unknown setting `size` in [hotkey]: kukka ignores it; use height and width in its place (and 2 more)
+config-problem reload-old-key config.toml:5:1: unknown setting `size` in [hotkey]: pytty ignores it; use height and width in its place
+config-problem reload-wrong-type config.toml:10:1: `columns` in [window] must be a whole number from 10 to 1000, not "wide": pytty uses the default
+config-problem reload-unknown-key config.toml:11:1: unknown setting `opactiy` in [window]: pytty ignores it
+banner reload-banner config.toml:5:1: unknown setting `size` in [hotkey]: pytty ignores it; use height and width in its place (and 2 more)
 type PS1='$ '; clear; echo one; echo two\n
 expect two
 timestamps reload-good on
@@ -25,21 +25,21 @@ exec sleep 0.3; /src/docker/quick-frame.sh --shot /src/build/linux/config-skip-q
 do preferences
 prefs window
 prefs-text Rows = 40
-exec sleep 0.5; f=~/.config/kukka/config.toml; grep -qx 'rows = 40' $f && grep -qx 'size = 40' $f && grep -qx 'columns = "wide"' $f && grep -qx 'opactiy = 0.9' $f && echo "config-skip-check prefs-keeps-faults: ok" || echo "config-skip-check prefs-keeps-faults: FAIL"
+exec sleep 0.5; f=~/.config/pytty/config.toml; grep -qx 'rows = 40' $f && grep -qx 'size = 40' $f && grep -qx 'columns = "wide"' $f && grep -qx 'opactiy = 0.9' $f && echo "config-skip-check prefs-keeps-faults: ok" || echo "config-skip-check prefs-keeps-faults: FAIL"
 banner prefs-banner (and 2 more)
 # A basic user corrects the faulty value in its row: the fault goes.
 prefs-text Columns = 120
-exec sleep 0.5; grep -qx 'columns = 120' ~/.config/kukka/config.toml && echo "config-skip-check prefs-fixes-value: ok" || echo "config-skip-check prefs-fixes-value: FAIL"
+exec sleep 0.5; grep -qx 'columns = 120' ~/.config/pytty/config.toml && echo "config-skip-check prefs-fixes-value: ok" || echo "config-skip-check prefs-fixes-value: FAIL"
 banner prefs-fixed (and 1 more)
 shot prefs
 prefs-close
 # The corrected file: no banner in either window.
-exec printf '[terminal]\ntimestamps = true\n\n[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
+exec printf '[terminal]\ntimestamps = true\n\n[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n\n[shell_integration]\nenabled = false\n' > ~/.config/pytty/config.toml
 do reload_config
 banner corrected hidden
 in-quick banner corrected-quick hidden
 # A syntax error stops the whole file: the previous config (timestamps on) stays.
-exec printf '[terminal]\ntimestamps = false\n[window\n' > ~/.config/kukka/config.toml
+exec printf '[terminal]\ntimestamps = false\n[window\n' > ~/.config/pytty/config.toml
 do reload_config
 config-problem syntax-problem config.toml:3:
 banner syntax-banner config.toml:3:
@@ -48,16 +48,16 @@ type echo three\n
 expect three
 timestamps syntax-keeps on
 # The reset button of a row removes the faulty value of its option.
-exec printf '[terminal]\ntimestamps = true\n\n[hotkey]\nheight = "40"\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/kukka/config.toml
+exec printf '[terminal]\ntimestamps = true\n\n[hotkey]\nheight = "40"\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/pytty/config.toml
 do reload_config
 config-problem height-problem `height` in [hotkey] is wrong ("40" has no %
 do preferences
 prefs hotkey
 prefs-click Height > Reset to the Default
-exec sleep 0.5; grep -q '^height' ~/.config/kukka/config.toml && echo "config-skip-check reset-removes: FAIL" || echo "config-skip-check reset-removes: ok"
+exec sleep 0.5; grep -q '^height' ~/.config/pytty/config.toml && echo "config-skip-check reset-removes: FAIL" || echo "config-skip-check reset-removes: ok"
 banner reset-hidden hidden
 prefs-close
 # The faulty file for the second launch.
-exec printf '[terminal]\ntimestamps = true\n\n[hotkey]\nsize = 40\nhide_on_focus_loss = false\nanimation_ms = 0\n\n[window]\ncolumns = "wide"\nopactiy = 0.9\n\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
+exec printf '[terminal]\ntimestamps = true\n\n[hotkey]\nsize = 40\nhide_on_focus_loss = false\nanimation_ms = 0\n\n[window]\ncolumns = "wide"\nopactiy = 0.9\n\n[shell_integration]\nenabled = false\n' > ~/.config/pytty/config.toml
 do reload_config
 banner last-banner (and 2 more)

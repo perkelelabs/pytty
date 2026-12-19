@@ -1,27 +1,27 @@
 #!/usr/bin/env bash
-# Runs inside kukka-linux:dev, privileged: installs build/linux/packages/kukka.flatpak and
+# Runs inside pytty-linux:dev, privileged: installs build/linux/packages/pytty.flatpak and
 # runs it headless. The script checks that the shell runs on the host (here: the container),
 # not in the sandbox, and that quitting names the running `sleep` (the foreground process
-# can only be read on the host): kukka-host-agent at work. package-flatpak-host-shell.png
+# can only be read on the host): pytty-host-agent at work. package-flatpak-host-shell.png
 # shows the host shell, package-flatpak.png the quit confirmation. The output of the app and
 # of its headless session goes to build/linux/package-flatpak.log, because in a container it
 # has many normal portal, D-Bus and input method messages. The script shows the end of the
 # log only when the test fails. Last, Relaunch to Update with a bundle B.
 set -euo pipefail
 
-flatpak install -y --noninteractive --reinstall --bundle /src/build/linux/packages/kukka.flatpak >/dev/null
-# The build-info of the deployment names the version of the app. A running kukka reads it
+flatpak install -y --noninteractive --reinstall --bundle /src/build/linux/packages/pytty.flatpak >/dev/null
+# The build-info of the deployment names the version of the app. A running pytty reads it
 # on the host through the link `active`, because the sandbox sees only its own deployment.
-info=$(flatpak info --show-location dev.kukka.Kukka)/../active/files/share/kukka/build-info
+info=$(flatpak info --show-location com.perkelelabs.PyTTY)/../active/files/share/pytty/build-info
 cat "$info"
-grep -qx "version = \"$(flatpak run dev.kukka.Kukka --version 2>/dev/null | cut -d' ' -f2)\"" "$info" \
-    || { echo "flatpak: $info does not name the version of kukka" >&2; exit 1; }
-export KUKKA_FLATPAK=1
+grep -qx "version = \"$(flatpak run com.perkelelabs.PyTTY --version 2>/dev/null | cut -d' ' -f2)\"" "$info" \
+    || { echo "flatpak: $info does not name the version of pytty" >&2; exit 1; }
+export PYTTY_FLATPAK=1
 # One session bus for all launches, as in a desktop session: its Flatpak session helper runs
 # what the app starts on the host (the host agent, the pty daemon) and outlives each launch.
-KUKKA_SHELL_BUS=$(dbus-daemon --session --fork --print-address)
-export KUKKA_SHELL_BUS
-export KUKKA_DEBUG_SCRIPT=$'type test -e /.flatpak-info && echo "shell in the SANDBOX" || echo "shell on the HOST: $(. /etc/os-release; echo $PRETTY_NAME)"\\n\nexpect shell \nexpect-windows 1\nshot host-shell\ntype sleep 600\\n\ndo quit'
+PYTTY_SHELL_BUS=$(dbus-daemon --session --fork --print-address)
+export PYTTY_SHELL_BUS
+export PYTTY_DEBUG_SCRIPT=$'type test -e /.flatpak-info && echo "shell in the SANDBOX" || echo "shell on the HOST: $(. /etc/os-release; echo $PRETTY_NAME)"\\n\nexpect shell \nexpect-windows 1\nshot host-shell\ntype sleep 600\\n\ndo quit'
 log=build/linux/package-flatpak.log
 : >"/src/$log"
 # One headless run of the app, its output appended to the log; on failure the end of it.
@@ -45,14 +45,14 @@ run package-flatpak.png
 # Ctrl-click starts the editor on the host. A folder goes to the file manager of the host (a fake
 # one), which the sandbox sees with --talk-name. (The first lookup can come before the agent is
 # ready. That answer counts for a second, so the script hovers, waits and then clicks.)
-link=/opt/kukka-link
-mkdir -p ~/.config/kukka "$link"
-printf '[links]\neditor = "%s/editor {path}"\n' "$link" >~/.config/kukka/config.toml
+link=/opt/pytty-link
+mkdir -p ~/.config/pytty "$link"
+printf '[links]\neditor = "%s/editor {path}"\n' "$link" >~/.config/pytty/config.toml
 printf '#!/bin/sh\necho "$1" >%s/opened\n' "$link" >"$link/editor"
 chmod +x "$link/editor"
 touch "$link/note.txt"
-export KUKKA_DEBUG_SCRIPT=$'type clear && echo '"$link"$'/note.txt $((1+2))\\n\nexpect note.txt 3\nhover 3 0\nexec sleep 1.5\nctrl-click 3 0\nexec sleep 1\ntype clear && echo '"$link"$' is a folder $((2+3))\\n\nexpect folder 5\nhover 3 0\nexec sleep 1.5\nctrl-click 3 0\nexec sleep 1'
-DBUS_SESSION_BUS_ADDRESS="$KUKKA_SHELL_BUS" \
+export PYTTY_DEBUG_SCRIPT=$'type clear && echo '"$link"$'/note.txt $((1+2))\\n\nexpect note.txt 3\nhover 3 0\nexec sleep 1.5\nctrl-click 3 0\nexec sleep 1\ntype clear && echo '"$link"$' is a folder $((2+3))\\n\nexpect folder 5\nhover 3 0\nexec sleep 1.5\nctrl-click 3 0\nexec sleep 1'
+DBUS_SESSION_BUS_ADDRESS="$PYTTY_SHELL_BUS" \
     python3 -I /src/apps/linux/screenshots/file-manager.py "$link/shown" 2>>"/src/$log" &
 file_manager=$!
 run package-flatpak-link.png
@@ -61,7 +61,7 @@ kill "$file_manager"
     || fail "Ctrl-click on a path of the host did not start the editor on the host"
 grep -q "^ShowFolders file://$link " "$link/shown" \
     || fail "Ctrl-click on a folder of the host did not call the file manager of the host"
-rm ~/.config/kukka/config.toml
+rm ~/.config/pytty/config.toml
 
 # Programs outlive the app (`[restore] processes`): the daemon is the host agent's --ptyd
 # mode on the host. The first launch leaves a program waiting for input and quits
@@ -69,23 +69,23 @@ rm ~/.config/kukka/config.toml
 # program, which answers into a file on the host. That run ends the programs, and the
 # daemon must be gone afterwards. The daemon starts detached, so no sandbox stays after a
 # quit. (No systemd here: scopes and logout are not exercised.)
-marker=/tmp/kukka-flatpak-reattach
+marker=/tmp/pytty-flatpak-reattach
 rm -f "$marker"
-daemon() { pgrep -f 'kukka-host-agent --ptyd' >/dev/null; }
-export KUKKA_DEBUG_SCRIPT=$'keep-programs\ntype sh -c \'echo waiting; read word; echo "got-$word" | tee '"$marker"$'\'\\n\nexpect waiting'
+daemon() { pgrep -f 'pytty-host-agent --ptyd' >/dev/null; }
+export PYTTY_DEBUG_SCRIPT=$'keep-programs\ntype sh -c \'echo waiting; read word; echo "got-$word" | tee '"$marker"$'\'\\n\nexpect waiting'
 run package-flatpak-keep.png
 daemon || fail "no pty daemon on the host after the app quit"
 # The daemon started detached: no `flatpak-spawn` waits for it, so the sandbox of the first
 # launch ended with the app. `flatpak ps` lists an instance for some seconds after its
 # processes are gone.
-pgrep -af 'kukka-host-agent --ptyd' | grep -q -- --detach \
+pgrep -af 'pytty-host-agent --ptyd' | grep -q -- --detach \
     && fail "the pty daemon still has --detach: the agent did not start it again"
 pgrep -f 'flatpak-spawn.*--ptyd' >/dev/null && fail "flatpak-spawn waits for the pty daemon"
-for _ in $(seq 100); do flatpak ps --columns=application | grep -q dev.kukka.Kukka || break; sleep 0.1; done
-flatpak ps --columns=application | grep -q dev.kukka.Kukka \
+for _ in $(seq 100); do flatpak ps --columns=application | grep -q com.perkelelabs.PyTTY || break; sleep 0.1; done
+flatpak ps --columns=application | grep -q com.perkelelabs.PyTTY \
     && fail "the sandbox of the first launch outlived the app"
 daemon || fail "the pty daemon ended with the sandbox"
-export KUKKA_DEBUG_SCRIPT=$'expect-windows 1\nexpect waiting\ntype again\\n\nexpect got-again'
+export PYTTY_DEBUG_SCRIPT=$'expect-windows 1\nexpect waiting\ntype again\\n\nexpect got-again'
 run package-flatpak-reattach.png
 [[ $(cat "$marker" 2>/dev/null) == got-again ]] \
     || fail "the program of the first launch did not answer in the second"
@@ -99,27 +99,27 @@ if daemon; then fail "the pty daemon outlived its last program"; fi
 # commit of B, shows the same program, and the daemon runs the file of B (ADR 0023). The new
 # instance has only the permissions of the app (the override), and its output goes to the
 # bus, so this bus writes to the log.
-app=dev.kukka.Kukka
+app=com.perkelelabs.PyTTY
 commit_a=$(flatpak info --show-commit $app)
-b=/tmp/kukka-b
-rm -rf "$b" /tmp/kukka-b-repo
+b=/tmp/pytty-b
+rm -rf "$b" /tmp/pytty-b-repo
 cp -a "$(flatpak info --show-location $app)" "$b"
-sed -i 's/^version = .*/version = "99.0.0"/' "$b/files/share/kukka/build-info"
+sed -i 's/^version = .*/version = "99.0.0"/' "$b/files/share/pytty/build-info"
 # ostree keeps a file of the same content as one file (one inode): one more byte at the end
 # makes the agent of B another file, so the daemon must replace itself with it.
-printf '\0' >> "$b/files/libexec/kukka-host-agent"
-flatpak build-export /tmp/kukka-b-repo "$b" stable >/dev/null
-flatpak build-bundle /tmp/kukka-b-repo /tmp/kukka-b.flatpak $app stable
+printf '\0' >> "$b/files/libexec/pytty-host-agent"
+flatpak build-export /tmp/pytty-b-repo "$b" stable >/dev/null
+flatpak build-bundle /tmp/pytty-b-repo /tmp/pytty-b.flatpak $app stable
 dir=/src/build/linux/flatpak-restart
 rm -rf "$dir"
 mkdir -p "$dir"
-flatpak override --filesystem=/src/build/linux --env=KUKKA_LOG=info $app
-KUKKA_SHELL_BUS=unix:path=$(mktemp -u /tmp/kukka-bus.XXXXXX)
-dbus-daemon --session --nofork --address="$KUKKA_SHELL_BUS" 2>>"/src/$log" &
+flatpak override --filesystem=/src/build/linux --env=PYTTY_LOG=info $app
+PYTTY_SHELL_BUS=unix:path=$(mktemp -u /tmp/pytty-bus.XXXXXX)
+dbus-daemon --session --nofork --address="$PYTTY_SHELL_BUS" 2>>"/src/$log" &
 bus=$!
-for _ in $(seq 50); do [[ -S ${KUKKA_SHELL_BUS#unix:path=} ]] && break; sleep 0.1; done
+for _ in $(seq 50); do [[ -S ${PYTTY_SHELL_BUS#unix:path=} ]] && break; sleep 0.1; done
 host() { echo "exec flatpak-spawn --host sh -c '$1' > $dir/$2"; }
-KUKKA_DEBUG_SCRIPT=$(cat <<STEPS
+PYTTY_DEBUG_SCRIPT=$(cat <<STEPS
 keep-programs
 type clear; echo "marker-\$((40+2))"; sleep 600\\n
 expect marker-42
@@ -140,10 +140,10 @@ $(host 'pgrep -f "^sleep 600"' sleep-after)
 $(host 'd=$(pgrep -f "[k]ukka-host-agent --ptyd"); echo "$d $(readlink /proc/$d/exe)"' daemon)
 STEPS
 )
-export KUKKA_DEBUG_SCRIPT
+export PYTTY_DEBUG_SCRIPT
 (
     for _ in $(seq 600); do [[ -e $dir/ready ]] && break; sleep 0.1; done
-    flatpak install -y --noninteractive --bundle /tmp/kukka-b.flatpak >>"/src/$log" 2>&1
+    flatpak install -y --noninteractive --bundle /tmp/pytty-b.flatpak >>"/src/$log" 2>&1
     touch "$dir/installed"
 ) &
 run package-flatpak-restart.png
@@ -163,7 +163,7 @@ grep -q "^$(cat "$dir/daemon-before") .*/$commit_b/" "$dir/daemon" \
 [[ -s $dir/sleep-before && $(cat "$dir/sleep-before") == $(cat "$dir/sleep-after") ]] \
     || fail "the program did not stay: $(cat "$dir/sleep-before") / $(cat "$dir/sleep-after")"
 # One more install removes the deployment of A, which no instance uses now.
-flatpak install -y --noninteractive --bundle /src/build/linux/packages/kukka.flatpak >>"/src/$log" 2>&1
+flatpak install -y --noninteractive --bundle /src/build/linux/packages/pytty.flatpak >>"/src/$log" 2>&1
 removed=$(find /var/lib/flatpak -maxdepth 7 -path '*/.removed/*' -prune -print)
 [[ -z $removed ]] || fail "deployments stay in .removed: $removed"
 echo "Flatpak install test passed (programs outlive the app, Relaunch to Update), log: $log"

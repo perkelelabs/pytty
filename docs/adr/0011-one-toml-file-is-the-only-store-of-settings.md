@@ -3,7 +3,7 @@
 Status: accepted.
 
 iTerm2 keeps its settings in a binary plist that a user cannot read, compare or put in
-version control. kukka keeps each setting in one TOML file with hot reload. The native
+version control. pytty keeps each setting in one TOML file with hot reload. The native
 settings window of each frontend is made from the option schema of the core
 (`Config::options()`, `OptionKind`) and writes to the same file through the core.
 

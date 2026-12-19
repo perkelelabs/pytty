@@ -1,6 +1,6 @@
-//! Removing kukka: its files (all or nothing), the shortcut, the registry entries and the
-//! PATH entry, then the uninstaller itself. Settings and state (`%APPDATA%\kukka`,
-//! `%LOCALAPPDATA%\kukka`) stay, as do files in the folder that setup did not install.
+//! Removing pytty: its files (all or nothing), the shortcut, the registry entries and the
+//! PATH entry, then the uninstaller itself. Settings and state (`%APPDATA%\pytty`,
+//! `%LOCALAPPDATA%\pytty`) stay, as do files in the folder that setup did not install.
 
 use std::fs;
 use std::io;
@@ -30,7 +30,7 @@ pub fn uninstall(installed: &Installed, report: &dyn Report) -> Result<()> {
         .filter(|path| !(running_inside && path == SETUP))
         .collect();
 
-    report.step("Removing kukka's files");
+    report.step("Removing pytty's files");
     fsops::delete_all_or_nothing(dir, &files)?;
     log!("removed {} files from {}", files.len(), dir.display());
     report.fraction(0.6);
@@ -58,7 +58,7 @@ pub fn uninstall(installed: &Installed, report: &dyn Report) -> Result<()> {
 
     if running_inside {
         // Moves this exe out of the folder; a copy deletes it once this process has exited.
-        self_replace::self_delete_outside_path(dir).context("cannot remove kukka-setup.exe")?;
+        self_replace::self_delete_outside_path(dir).context("cannot remove pytty-setup.exe")?;
     }
     remove_folders(dir);
     reg::delete(UNINSTALL)?;
@@ -93,7 +93,7 @@ fn remove_path_entry(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The install folder and its `bin` once empty, and `%LOCALAPPDATA%\Programs` when kukka
+/// The install folder and its `bin` once empty, and `%LOCALAPPDATA%\Programs` when pytty
 /// was the last thing in it.
 fn remove_folders(dir: &Path) {
     let parent = dir.parent().unwrap_or(dir);

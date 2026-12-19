@@ -2,7 +2,7 @@
 
 Status: accepted. Changes ADR 0005: one write without a click of the user.
 
-ADR 0005 lets kukka write the files of its GNOME Shell extension only after a click in the
+ADR 0005 lets pytty write the files of its GNOME Shell extension only after a click in the
 preferences. Each new build then costs the user a click on Update and a logout. The
 launch after "Relaunch to Update" now writes the files of an installed extension by
 itself, because the user started the restart to get the new build, and the extension is
@@ -31,8 +31,8 @@ part of the build.
 ## Considered Options
 
 - Keep the click (ADR 0005 as it was): the user who installed the extension runs an
-  old extension with a new kukka until a click that the user must remember.
-- Write at each start when the files differ: also a start of an older kukka would write
+  old extension with a new pytty until a click that the user must remember.
+- Write at each start when the files differ: also a start of an older pytty would write
   its older files, and a user who wants other files (`just ext-install` from another tree)
   would lose them at each start.
 - Install the extension at the restart when it is not installed: that turns on code in
@@ -43,5 +43,5 @@ part of the build.
 - The running GNOME Shell keeps the old extension until the login. The restart of this
   run places the windows with it, so the places come back only as far as the old
   extension can (an extension older than `VERSION` 5 gives no workspaces and no order).
-- A development build that changes the files but not `VERSION` gives no reminder: kukka
+- A development build that changes the files but not `VERSION` gives no reminder: pytty
   sees only the `version` of the `Hello` of the running extension.

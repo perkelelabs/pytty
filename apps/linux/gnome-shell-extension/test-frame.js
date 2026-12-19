@@ -1,4 +1,4 @@
-// Checks frame.js against the tables of kukka's core tests. Run from the repository root:
+// Checks frame.js against the tables of pytty's core tests. Run from the repository root:
 //   gjs -m apps/linux/gnome-shell-extension/test-frame.js
 // Prints "frame-check <table> <n> cases: ok" for each table, the cases that differ, and
 // "frame-check <n> cases: ok|FAIL"; exits 1 on a difference.
@@ -6,11 +6,11 @@ import GLib from 'gi://GLib';
 import System from 'system';
 
 import {TARGET_KEYS, WorkspaceHolds, autoMaximizes, centred, fit, hotkeyFrame, raiseOrder,
-    sameTarget} from './frame.js';
+    sameTarget, visorDecision, visorOffscreenY, visorRemainingMs} from './frame.js';
 
 const here = GLib.path_get_dirname(GLib.filename_from_uri(import.meta.url)[0]);
 const read = (...path) => {
-    const file = GLib.build_filenamev([here, '..', '..', '..', 'crates', 'kukka-core', 'src',
+    const file = GLib.build_filenamev([here, '..', '..', '..', 'crates', 'pytty-core', 'src',
         ...path]);
     return JSON.parse(new TextDecoder().decode(GLib.file_get_contents(file)[1]));
 };
@@ -76,7 +76,7 @@ const SAME_TARGET_CASES = [
 const HOLD_CASES = [
     // The unmap comes before Restarting (the signal goes through the bus daemon).
     {events: [[0, 'close', 'A'], [300, 'restarting', []]], until: {A: 10300}},
-    // Restarting first, as kukka sends it: a later close does not shorten the hold.
+    // Restarting first, as pytty sends it: a later close does not shorten the hold.
     {events: [[0, 'restarting', ['A']], [100, 'close', 'A']], until: {A: 10000}},
     // A close more than 1 s before Restarting: only its own hold.
     {events: [[0, 'close', 'A'], [1500, 'restarting', ['B']]], until: {A: 1000, B: 11500}},
@@ -84,6 +84,97 @@ const HOLD_CASES = [
     {events: [[0, 'close', null], [100, 'restarting', []]], until: {}},
     // A close after the hold of Restarting ended: its own hold again.
     {events: [[0, 'restarting', ['A']], [10500, 'close', 'A']], until: {A: 11500}},
+];
+
+const VISOR_DECISION_CASES = [
+    {input: {windows: [], focusedId: null, phase: 'idle'}, want: {action: 'launch'}},
+    {
+        input: {
+            windows: [{id: 1, minimized: false, onActiveWorkspace: true, userTime: 10}],
+            focusedId: 1,
+            phase: 'idle',
+        },
+        want: {action: 'hide', id: 1},
+    },
+    {
+        input: {
+            windows: [{id: 1, minimized: false, onActiveWorkspace: true, userTime: 10}],
+            focusedId: 99,
+            phase: 'idle',
+        },
+        want: {action: 'show', id: 1},
+    },
+    {
+        input: {
+            windows: [{id: 1, minimized: true, onActiveWorkspace: true, userTime: 10}],
+            focusedId: 1,
+            phase: 'idle',
+        },
+        want: {action: 'show', id: 1},
+    },
+    {
+        input: {
+            windows: [{id: 1, minimized: false, onActiveWorkspace: false, userTime: 10}],
+            focusedId: 99,
+            phase: 'idle',
+        },
+        want: {action: 'show', id: 1},
+    },
+    {
+        input: {
+            windows: [
+                {id: 1, minimized: false, onActiveWorkspace: true, userTime: 5},
+                {id: 2, minimized: false, onActiveWorkspace: true, userTime: 20},
+                {id: 3, minimized: false, onActiveWorkspace: false, userTime: 99},
+            ],
+            focusedId: 1,
+            phase: 'idle',
+        },
+        want: {action: 'hide', id: 1},
+    },
+    {
+        input: {
+            windows: [
+                {id: 1, minimized: false, onActiveWorkspace: true, userTime: 5},
+                {id: 2, minimized: false, onActiveWorkspace: true, userTime: 20},
+                {id: 3, minimized: false, onActiveWorkspace: false, userTime: 99},
+            ],
+            focusedId: 99,
+            phase: 'idle',
+        },
+        want: {action: 'show', id: 2},
+    },
+    {
+        input: {
+            windows: [{id: 1, minimized: false, onActiveWorkspace: true, userTime: 10}],
+            focusedId: 1,
+            phase: 'showing',
+        },
+        want: {action: 'hide', id: 1},
+    },
+    {
+        input: {
+            windows: [{id: 1, minimized: false, onActiveWorkspace: true, userTime: 10}],
+            focusedId: 1,
+            phase: 'hiding',
+        },
+        want: {action: 'show', id: 1},
+    },
+];
+
+const VISOR_OFFSCREEN_CASES = [
+    {frame: {x: 0, y: 32, width: 1728, height: 1048}, monitor: {x: 0, y: 0, width: 1728, height: 1080}, want: -1080},
+    {frame: {x: 100, y: 532, width: 800, height: 600}, monitor: {x: 0, y: 500, width: 1920, height: 1080}, want: -632},
+    {frame: {x: 0, y: 0, width: 800, height: 0}, monitor: {x: 0, y: 0, width: 800, height: 600}, want: -1},
+];
+
+const VISOR_REMAINING_CASES = [
+    {args: [-1000, 0, 1000, 150], want: 150},
+    {args: [-500, 0, 1000, 150], want: 75},
+    {args: [-1000, 0, 1000, 0], want: 0},
+    {args: [0, 0, 1000, 150], want: 0},
+    {args: [-1, -1000, 1000, 100], want: 100},
+    {args: [-999, -1000, 1000, 100], want: 1},
 ];
 
 /** When each workspace of a case may go, after all its events. */
@@ -114,7 +205,7 @@ const tables = [
         c => centred({width: c.size[0], height: c.size[1]}, rect(c.work), c.taken),
         c => rect(c.result), c => `${c.size} in ${c.work} taken ${JSON.stringify(c.taken)}`],
     // Mutter's rule, not the core's: a window that opens with more than 80 % of the area of
-    // the work area is maximized. The hotkey window that kukka sized for a screen of
+    // the work area is maximized. The hotkey window that pytty sized for a screen of
     // 1600x968 opens on a screen of 1280x800 (extension-gnome, hotkey-size-screens).
     ['autoMaximizes', AUTO_MAXIMIZE_CASES, c => autoMaximizes(c.size, c.work),
         c => c.result,
@@ -125,6 +216,12 @@ const tables = [
         c => c.key ?? JSON.stringify(c.b)],
     ['WorkspaceHolds', HOLD_CASES, holdsAfter, c => c.until,
         c => JSON.stringify(c.events)],
+    ['visorDecision', VISOR_DECISION_CASES, c => visorDecision(c.input), c => c.want,
+        c => JSON.stringify(c.input)],
+    ['visorOffscreenY', VISOR_OFFSCREEN_CASES, c => visorOffscreenY(c.frame, c.monitor), c => c.want,
+        c => `${JSON.stringify(c.frame)} on ${JSON.stringify(c.monitor)}`],
+    ['visorRemainingMs', VISOR_REMAINING_CASES, c => visorRemainingMs(...c.args), c => c.want,
+        c => JSON.stringify(c.args)],
 ];
 
 let failed = 0, total = 0;

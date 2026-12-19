@@ -6,7 +6,7 @@
 #
 #   apps/windows/scripts/vm.sh create <iso>       one-time: install, then provision
 #   apps/windows/scripts/vm.sh provision          (re)install the build tools (provision.ps1)
-#   apps/windows/scripts/vm.sh build [cargo args] cargo build -p kukka-windows
+#   apps/windows/scripts/vm.sh build [cargo args] cargo build -p pytty-windows
 #   apps/windows/scripts/vm.sh test [cargo args]  workspace tests, then the render goldens
 #   apps/windows/scripts/vm.sh selftest           debug build + ConPTY + self-test.ps1
 #   apps/windows/scripts/vm.sh install-test       release build + package.ps1 + test-install.ps1
@@ -14,16 +14,16 @@
 #   apps/windows/scripts/vm.sh up | stop          boot / shut down the VM
 #
 # Results (logs, screenshots, golden diffs) -> build/windows/vm/<time>-<command>/. The tree is
-# copied to C:\kukka; cargo's target dir (C:\kukka-target) and caches stay in the guest. The
+# copied to C:\pytty; cargo's target dir (C:\pytty-target) and caches stay in the guest. The
 # self-tests run in admin's desktop session (apps/windows/vm/run-interactive.ps1), as on CI's
 # runners. Nothing opens on the host: QEMU runs with -display none; VNC on 127.0.0.1:5959 only
-# (KUKKA_WIN_VNC=0 turns it off). Env: KUKKA_VM_TIMEOUT (seconds), KUKKA_VM_STOP=1.
+# (PYTTY_WIN_VNC=0 turns it off). Env: PYTTY_VM_TIMEOUT (seconds), PYTTY_VM_STOP=1.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../../.." && pwd -P)
 source "$root/scripts/vm/lib.sh"
-VM=kukka-win-vm
+VM=pytty-win-vm
 dir=$HOME/VMs/$VM
-port=${KUKKA_WIN_SSH_PORT:-22022}
+port=${PYTTY_WIN_SSH_PORT:-22022}
 target=aarch64-pc-windows-msvc
 cmd=${1:-}
 shift || true
@@ -41,7 +41,7 @@ boot() {
   local display=(-device 'virtio-gpu-pci,xres=1920,yres=1080')
   [[ -f $dir/installed ]] || display=(-device ramfb)
   local vnc=(-vnc 127.0.0.1:59)
-  [[ ${KUKKA_WIN_VNC:-1} == 0 ]] && vnc=()
+  [[ ${PYTTY_WIN_VNC:-1} == 0 ]] && vnc=()
   echo "vm: booting $VM (headless; SSH 127.0.0.1:$port${vnc:+, VNC 127.0.0.1:5959})"
   rm -f "$dir/monitor.sock"
   qemu-system-aarch64 -name "$VM" -machine virt,highmem=on,gic-version=3 -accel hvf -cpu host -smp 6 -m 8192 \
@@ -49,7 +49,7 @@ boot() {
     -drive if=pflash,format=raw,file="$dir/efivars.fd" \
     "${display[@]}" -device qemu-xhci -device usb-kbd -device usb-tablet \
     -drive if=none,id=sys,file="$dir/disk.qcow2",format=qcow2,discard=unmap,detect-zeroes=unmap \
-    -device nvme,drive=sys,serial=kukka-sys,bootindex=1 \
+    -device nvme,drive=sys,serial=pytty-sys,bootindex=1 \
     -netdev user,id=net0,hostfwd=tcp:127.0.0.1:"$port"-:22 -device virtio-net-pci,netdev=net0 \
     -display none ${vnc[@]+"${vnc[@]}"} -monitor unix:"$dir/monitor.sock",server,nowait \
     -daemonize -pidfile "$dir/qemu.pid" "$@" 2>>"$dir/qemu.log" \
@@ -64,10 +64,10 @@ shutdown_vm() {
 }
 
 # The guest's PATH from the registry (sshd keeps the one it started with), cargo's target dir.
-envsetup='$env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User"); $env:CARGO_TARGET_DIR = "C:\kukka-target"; $env:CARGO_TERM_COLOR = "always"; $env:RUST_BACKTRACE = "1"; $ErrorActionPreference = "Stop"; $PSNativeCommandUseErrorActionPreference = $true; Set-Location C:\kukka'
+envsetup='$env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User"); $env:CARGO_TARGET_DIR = "C:\pytty-target"; $env:CARGO_TERM_COLOR = "always"; $env:RUST_BACKTRACE = "1"; $ErrorActionPreference = "Stop"; $PSNativeCommandUseErrorActionPreference = $true; Set-Location C:\pytty'
 guest() { ssh_vm "$envsetup; $1"; }
 # Runs a command in admin's desktop session (session 1), where windows are drawn.
-interactive() { guest "C:\kukka\apps\windows\vm\run-interactive.ps1 -Command '${1//\'/\'\'}' -TimeoutSec ${2:-600}"; }
+interactive() { guest "C:\pytty\apps\windows\vm\run-interactive.ps1 -Command '${1//\'/\'\'}' -TimeoutSec ${2:-600}"; }
 
 create() {
   local iso=${1:?usage: vm.sh create <Windows 11 ARM64 ISO>} virtio=$HOME/VMs/downloads/virtio-win.iso cfg
@@ -81,7 +81,7 @@ create() {
   # first-logon script and its helpers.
   cfg=$(mktemp -d)
   cp "$root/apps/windows/vm/autounattend.xml" "$root/apps/windows/vm/"*.ps1 "$cfg/"
-  hdiutil makehybrid -quiet -iso -joliet -default-volume-name KUKKACFG -o "$dir/config.iso" "$cfg"
+  hdiutil makehybrid -quiet -iso -joliet -default-volume-name PYTTYCFG -o "$dir/config.iso" "$cfg"
   rm -rf "$cfg"
   boot -drive if=none,id=inst,media=cdrom,readonly=on,file="$iso" -device usb-storage,drive=inst,bootindex=0 \
     -drive if=none,id=virtio,media=cdrom,readonly=on,file="$virtio" -device usb-storage,drive=virtio \
@@ -97,7 +97,7 @@ create() {
     sleep 15
   done
   vm_ssh_connect admin admin 127.0.0.1 "$port"
-  until ssh_vm 'Test-Path C:\kukka-vm\ready' 2>/dev/null | grep -q True; do sleep 10; done
+  until ssh_vm 'Test-Path C:\pytty-vm\ready' 2>/dev/null | grep -q True; do sleep 10; done
   # Without the install media from now on, with the virtio GPU.
   shutdown_vm
   touch "$dir/installed"
@@ -107,19 +107,19 @@ create() {
 }
 
 provision() {
-  ssh_vm 'New-Item -ItemType Directory -Force C:\kukka-vm | Out-Null'
-  scp_vm "$root/apps/windows/vm/provision.ps1" "$root/apps/windows/vm/run-interactive.ps1" "admin@127.0.0.1:C:/kukka-vm/"
-  ssh_vm 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\kukka-vm\provision.ps1'
+  ssh_vm 'New-Item -ItemType Directory -Force C:\pytty-vm | Out-Null'
+  scp_vm "$root/apps/windows/vm/provision.ps1" "$root/apps/windows/vm/run-interactive.ps1" "admin@127.0.0.1:C:/pytty-vm/"
+  ssh_vm 'powershell -NoProfile -ExecutionPolicy Bypass -File C:\pytty-vm\provision.ps1'
 }
 
 # The tree as tar (git's file list: tracked and untracked, not ignored), unpacked into a fresh
-# C:\kukka; tar keeps the mtimes, so cargo only rebuilds what changed.
+# C:\pytty; tar keeps the mtimes, so cargo only rebuilds what changed.
 sync_tree() {
   echo "vm: syncing to $VM"
   (cd "$root" && git ls-files -co --exclude-standard -z | xargs -0 tar -cf "$out/tree.tar" --no-mac-metadata 2>/dev/null)
-  scp_vm "$out/tree.tar" "admin@127.0.0.1:C:/kukka-vm/tree.tar"
+  scp_vm "$out/tree.tar" "admin@127.0.0.1:C:/pytty-vm/tree.tar"
   rm -f "$out/tree.tar"
-  ssh_vm 'if (Test-Path C:\kukka) { Remove-Item -Recurse -Force C:\kukka }; New-Item -ItemType Directory C:\kukka | Out-Null; tar -xf C:\kukka-vm\tree.tar -C C:\kukka'
+  ssh_vm 'if (Test-Path C:\pytty) { Remove-Item -Recurse -Force C:\pytty }; New-Item -ItemType Directory C:\pytty | Out-Null; tar -xf C:\pytty-vm\tree.tar -C C:\pytty'
 }
 
 # fetch <guest dir> : copies a guest folder's files to $out.
@@ -130,7 +130,7 @@ case $cmd in
   *) usage ;;
 esac
 vm_lock "$VM"
-vm_limit "${KUKKA_VM_TIMEOUT:-$([[ $cmd == create ]] && echo 10800 || echo 3600)}"
+vm_limit "${PYTTY_VM_TIMEOUT:-$([[ $cmd == create ]] && echo 10800 || echo 3600)}"
 [[ $cmd == create ]] && { create "$@"; exit; }
 [[ -f $dir/disk.qcow2 ]] || { echo "vm: no $VM: apps/windows/scripts/vm.sh create <iso>" >&2; exit 1; }
 if [[ $cmd == stop ]]; then
@@ -150,34 +150,34 @@ start=$(date +%s)
 status=0
 {
   case $cmd in
-    build) guest "cargo build -p kukka-windows --target $target $(qargs "$@")" ;;
+    build) guest "cargo build -p pytty-windows --target $target $(qargs "$@")" ;;
     run) guest "$*" ;;
     test)
       # As CI: everything but the render goldens, then the goldens (even after a failure).
       t=0
-      guest "cargo test --workspace --exclude kukka-ffi --target $target $(qargs "$@") -- --skip golden_images" || t=$?
-      guest "cargo test -p kukka-render --target $target --test golden" || t=$?
-      fetch "C:/kukka-target/$target/tmp/golden/windows"
+      guest "cargo test --workspace --exclude pytty-ffi --target $target $(qargs "$@") -- --skip golden_images" || t=$?
+      guest "cargo test -p pytty-render --target $target --test golden" || t=$?
+      fetch "C:/pytty-target/$target/tmp/golden/windows"
       exit $t
       ;;
     selftest)
-      guest "cargo build -p kukka-windows --target $target; bash apps/windows/scripts/fetch-conpty.sh $target debug; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue C:\kukka-vm\out; New-Item -ItemType Directory C:\kukka-vm\out | Out-Null"
+      guest "cargo build -p pytty-windows --target $target; bash apps/windows/scripts/fetch-conpty.sh $target debug; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue C:\pytty-vm\out; New-Item -ItemType Directory C:\pytty-vm\out | Out-Null"
       t=0
-      interactive "\$exe = 'C:\kukka-target\\$target\debug\kukka.exe'; apps/windows/scripts/self-test.ps1 -Exe \$exe -Cli \$exe -Out C:\kukka-vm\out" 600 || t=$?
-      fetch C:/kukka-vm/out
+      interactive "\$exe = 'C:\pytty-target\\$target\debug\pytty.exe'; apps/windows/scripts/self-test.ps1 -Exe \$exe -Cli \$exe -Out C:\pytty-vm\out" 600 || t=$?
+      fetch C:/pytty-vm/out
       exit $t
       ;;
     install-test)
-      guest "cargo build --release -p kukka-windows --target $target; bash apps/windows/scripts/fetch-conpty.sh $target release; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue C:\kukka-vm\dist, C:\kukka-vm\out; apps/windows/packaging/package.ps1 -Target $target -OutDir C:\kukka-vm\dist"
+      guest "cargo build --release -p pytty-windows --target $target; bash apps/windows/scripts/fetch-conpty.sh $target release; Remove-Item -Recurse -Force -ErrorAction SilentlyContinue C:\pytty-vm\dist, C:\pytty-vm\out; apps/windows/packaging/package.ps1 -Target $target -OutDir C:\pytty-vm\dist"
       t=0
-      interactive "apps/windows/packaging/test-install.ps1 -Setup (Get-Item C:\kukka-vm\dist\kukka-setup-*.exe).FullName -Out C:\kukka-vm\out" 900 || t=$?
-      fetch C:/kukka-vm/out
-      fetch C:/kukka-vm/dist
+      interactive "apps/windows/packaging/test-install.ps1 -Setup (Get-Item C:\pytty-vm\dist\pytty-setup-*.exe).FullName -Out C:\pytty-vm\out" 900 || t=$?
+      fetch C:/pytty-vm/out
+      fetch C:/pytty-vm/dist
       exit $t
       ;;
   esac
 } 2>&1 | tee "$out/run.log" || status=${PIPESTATUS[0]}
-{ echo "kukka-windows $cmd in $VM (QEMU, Windows 11 ARM64), $(date '+%Y-%m-%d %H:%M')"; vm_host_note; } >"$out/vm.txt"
+{ echo "pytty-windows $cmd in $VM (QEMU, Windows 11 ARM64), $(date '+%Y-%m-%d %H:%M')"; vm_host_note; } >"$out/vm.txt"
 echo "vm: $cmd $([[ $status == 0 ]] && echo PASSED || echo "FAILED ($status)") in $(($(date +%s) - start))s; results $out"
-[[ ${KUKKA_VM_STOP:-0} != 1 ]] || shutdown_vm
+[[ ${PYTTY_VM_STOP:-0} != 1 ]] || shutdown_vm
 exit "$status"

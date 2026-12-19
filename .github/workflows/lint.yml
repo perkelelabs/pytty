@@ -1,6 +1,6 @@
 # Lint: the checks that need no particular platform, on every push and pull request: actionlint
 # and shellcheck, rustfmt, generated files are current (docs/config.md, the user guide's
-# shortcut table, kukka.h), clippy for the Linux host. The cheap workflow that also runs for
+# shortcut table, pytty.h), clippy for the Linux host. The cheap workflow that also runs for
 # docs-only changes. Steps: scripts/ci/lint.sh (runs the same locally). Docs: docs/ci.md#lint
 name: lint
 
@@ -41,14 +41,14 @@ jobs:
         with:
           components: clippy
 
-      # libghostty-vt (kukka-vt) builds with Zig; its packages are cached with the target dir.
+      # libghostty-vt (pytty-vt) builds with Zig; its packages are cached with the target dir.
       - uses: mlugg/setup-zig@v2
         if: ${{ !cancelled() }}
         with:
           version: 0.16.0
           use-cache: false
 
-      # kukka-text links fontconfig on Linux.
+      # pytty-text links fontconfig on Linux.
       - name: System libraries
         if: ${{ !cancelled() }}
         run: sudo apt-get install -y --no-install-recommends libfontconfig-dev

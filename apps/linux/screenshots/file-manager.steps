@@ -2,7 +2,7 @@
 # org.freedesktop.FileManager1 (the fake service file-manager.py writes the calls to a file).
 # Without the service the system's handler opens the folder, or the folder of the file.
 # Checks print "file-manager-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka "/tmp/a b" /tmp/refuse && echo x > "/tmp/a b/c.md" && rm -f /src/build/linux/file-manager-*.txt && printf '[[links.open]]\nkind = "file"\npattern = "*.md"\nopen = "file_manager"\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty "/tmp/a b" /tmp/refuse && echo x > "/tmp/a b/c.md" && rm -f /src/build/linux/file-manager-*.txt && printf '[[links.open]]\nkind = "file"\npattern = "*.md"\nopen = "file_manager"\n' > ~/.config/pytty/config.toml
 do reload_config
 # OSC 8 hyperlinks: a path with a space is no link in plain text.
 exec printf '\033]8;;file:///tmp/a%%20b\033\\folder\033]8;;\033\\ \033]8;;file:///tmp/a%%20b/c.md\033\\a-file\033]8;;\033\\ \033]8;;file:///tmp/refuse\033\\locked\033]8;;\033\\ here\n' > /tmp/osc8.txt

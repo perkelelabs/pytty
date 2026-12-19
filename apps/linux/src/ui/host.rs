@@ -1,4 +1,4 @@
-//! Looks for programs on the host. Inside Flatpak, kukka does so with `flatpak-spawn --host`
+//! Looks for programs on the host. Inside Flatpak, pytty does so with `flatpak-spawn --host`
 //! (see docs/linux.md#packaging-and-flatpak), and a file from the file chooser portal has a
 //! path in the document portal, not its path on the host.
 
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use gtk::gio::prelude::*;
 use gtk::{gio, glib};
-use kukka_core::editors::ProgramState;
+use pytty_core::editors::ProgramState;
 
 pub fn in_flatpak() -> bool {
     Path::new("/.flatpak-info").exists()

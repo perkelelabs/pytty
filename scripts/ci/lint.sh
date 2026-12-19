@@ -5,8 +5,8 @@
 #     workflows  actionlint on .github/ (shellcheck on its run: blocks), shellcheck on scripts/ci
 #     fmt        cargo fmt --check
 #     generated  generated files are current: docs/config.md and the user guide's shortcut
-#                table (kukka-core tests), crates/kukka-ffi/include/kukka.h (cbindgen)
-#     clippy     clippy for this host, warnings are errors; on Linux without kukka-linux (it
+#                table (pytty-core tests), crates/pytty-ffi/include/pytty.h (cbindgen)
+#     clippy     clippy for this host, warnings are errors; on Linux without pytty-linux (it
 #                needs GTK 4.22: the Linux workflow lints it in the Fedora image)
 set -euo pipefail
 # shellcheck source=scripts/ci/lib.sh
@@ -46,18 +46,18 @@ workflows() {
 fmt() { cargo fmt --all --check; }
 
 generated() {
-  cargo test --locked -p kukka-core --lib -- config_reference_is_current user_guide_shortcuts_are_current
-  local header=crates/kukka-ffi/include/kukka.h cbindgen fresh
+  cargo test --locked -p pytty-core --lib -- config_reference_is_current user_guide_shortcuts_are_current
+  local header=crates/pytty-ffi/include/pytty.h cbindgen fresh
   cbindgen=$(cbindgen_bin)
   fresh=$(mktemp)
-  "$cbindgen" --quiet --config crates/kukka-ffi/cbindgen.toml --crate kukka-ffi --output "$fresh" crates/kukka-ffi
+  "$cbindgen" --quiet --config crates/pytty-ffi/cbindgen.toml --crate pytty-ffi --output "$fresh" crates/pytty-ffi
   diff -u "$header" "$fresh" || die "$header is stale: apps/macos/scripts/build-core.sh regenerates it (cbindgen $CBINDGEN_VERSION)"
   rm -f "$fresh"
 }
 
 clippy() {
   local exclude=()
-  [[ $(uname -s) != Linux ]] || exclude=(--exclude kukka-linux)
+  [[ $(uname -s) != Linux ]] || exclude=(--exclude pytty-linux)
   cargo clippy --locked --workspace ${exclude[@]+"${exclude[@]}"} --all-targets -- -D warnings
 }
 

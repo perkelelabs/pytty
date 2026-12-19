@@ -1,4 +1,4 @@
-// The terminal windows of kukka (docs/linux.md, "GNOME Shell extension"): the list of
+// The terminal windows of pytty (docs/linux.md, "GNOME Shell extension"): the list of
 // `GetWindows` with the target of each window, the work on each window until it is at its
 // target, and the reports of where each window is.
 //
@@ -65,11 +65,11 @@ const sameRect = (a, b) => a.x === b.x && a.y === b.y && a.width === b.width &&
 const nowMs = () => GLib.get_monotonic_time() / 1000;
 const workspaceOf = w => w.is_on_all_workspaces() ? null : w.get_workspace();
 
-/** The terminal windows of the kukka that owns the name. */
+/** The terminal windows of the pytty that owns the name. */
 export class Windows {
     constructor(link) {
         this._link = link;
-        // The last list of kukka: object path -> target or null.
+        // The last list of pytty: object path -> target or null.
         this._list = new Map();
         this._wins = new Map();
         // The messages to send: Win -> {confirm, report}, in the order of the first one.
@@ -80,7 +80,7 @@ export class Windows {
             (workspace, ms) => Main.wm.keepWorkspaceAlive(workspace, ms), nowMs);
     }
 
-    /** Shows each hidden window and forgets all: disable(), or kukka left. */
+    /** Shows each hidden window and forgets all: disable(), or pytty left. */
     destroy() {
         if (this._idle)
             GLib.source_remove(this._idle);
@@ -154,7 +154,7 @@ export class Windows {
     }
 
     /**
-     * kukka restarts (`Restarting`): each workspace with a terminal window, or with one
+     * pytty restarts (`Restarting`): each workspace with a terminal window, or with one
      * that closed just before, stays for RESTART_HOLD_MS (frame.js), also when its last
      * window closes, so the saved numbers stay right.
      */
@@ -206,7 +206,7 @@ export class Windows {
         const entry = this._queue.get(win) ?? {confirm: false, report: false};
         entry[kind] = true;
         // A report from before the confirmation is old: the confirmation has the frame of
-        // now. Sent after it, kukka would file it as a change of the window.
+        // now. Sent after it, pytty would file it as a change of the window.
         if (kind === 'confirm')
             entry.report = false;
         this._queue.set(win, entry);
@@ -358,7 +358,7 @@ class Win {
         if (sameTarget(target, this.target))
             return;
         if (!target) {
-            // kukka cancelled the target: show the window, no confirmation.
+            // pytty cancelled the target: show the window, no confirmation.
             this._end();
             this.target = null;
             this.opening = false;
@@ -548,7 +548,7 @@ class Win {
         } else if (t.state === 'maximized' && t.screen && this.index >= 0) {
             this._wait();
         } else {
-            // Full screen (kukka chose the monitor), maximized with no screen, a screen that
+            // Full screen (pytty chose the monitor), maximized with no screen, a screen that
             // is not there: confirm.
             this._confirm();
         }
@@ -785,7 +785,7 @@ class Win {
             this._show();
     }
 
-    /** The window is at its target, or the extension does not move it: tell kukka. */
+    /** The window is at its target, or the extension does not move it: tell pytty. */
     _confirm() {
         this._end();
         this.target = null;
@@ -836,7 +836,7 @@ class Win {
             this._windows.queue(this, 'report');
     }
 
-    /** A change that is not the work on a target: kukka files it. */
+    /** A change that is not the work on a target: pytty files it. */
     _report() {
         if (this.phase === 'shown' && !this.target && !this.grabbed)
             this._windows.queue(this, 'report');
@@ -885,7 +885,7 @@ class Win {
         const state = stateOf(w);
         const r = state === 'normal' ? this._screens.toLogical(index, w.get_frame_rect()) : null;
         const desk = this._deskNow();
-        // A report of what kukka has already (GNOME sizes a maximized window again after
+        // A report of what pytty has already (GNOME sizes a maximized window again after
         // its move to a monitor) would make the screen of the window its home: none.
         const sent = JSON.stringify([screen, state, r, desk]);
         if (!placed && sent === this._sent)

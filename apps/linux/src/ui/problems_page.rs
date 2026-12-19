@@ -2,7 +2,7 @@
 //! of the banner, where it is, and the button of its fix (`ConfigProblem`). A problem about
 //! an option leads to the row of that option. The page is first in the sidebar, only while
 //! the file has problems; the "Show Problems" button of the banner opens it. The list
-//! follows each `ConfigReloaded`, also after an edit of the file outside kukka. In a narrow
+//! follows each `ConfigReloaded`, also after an edit of the file outside pytty. In a narrow
 //! window the fix buttons show an icon in place of their label, as the reset buttons of the
 //! option rows do.
 
@@ -11,9 +11,9 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::glib;
-use kukka_core::config::{ConfigProblem, ProblemFix};
+use pytty_core::config::{ConfigProblem, ProblemFix};
 
-use super::app::KukkaApplication;
+use super::app::PyTTYApplication;
 use super::preferences::Prefs;
 
 /// The stack name of the page.
@@ -35,7 +35,7 @@ impl ProblemsPage {
         let group = adw::PreferencesGroup::builder()
             .title("Problems in the Configuration File")
             .description(
-                "kukka cannot use these lines of the configuration file and ignores them. Remove a line or reset its setting with the button of the line, or open the file and correct the line.",
+                "pytty cannot use these lines of the configuration file and ignores them. Remove a line or reset its setting with the button of the line, or open the file and correct the line.",
             )
             .build();
         let open = adw::ButtonRow::builder()
@@ -43,7 +43,7 @@ impl ProblemsPage {
             .start_icon_name("document-edit-symbolic")
             .build();
         open.connect_activated(|_| {
-            if let Some(app) = KukkaApplication::get() {
+            if let Some(app) = PyTTYApplication::get() {
                 app.perform("open_config", None);
             }
         });
@@ -55,7 +55,7 @@ impl ProblemsPage {
         let none = adw::StatusPage::builder()
             .icon_name("object-select-symbolic")
             .title("No Problems")
-            .description("kukka can use all of the configuration file.")
+            .description("pytty can use all of the configuration file.")
             .build();
         let page = gtk::Stack::new();
         page.add_named(&list, Some("list"));

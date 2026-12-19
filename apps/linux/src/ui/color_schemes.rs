@@ -1,6 +1,6 @@
 //! The Color Schemes preferences page: every scheme as a card in its own colours, a page per
 //! scheme with all its colours, and editing of user schemes (files in the themes
-//! directory). The files are written by the core (`kukka_core::config::save_scheme`...);
+//! directory). The files are written by the core (`pytty_core::config::save_scheme`...);
 //! a changed scheme that is in use is applied with `Workspace::reload_config`, because the
 //! config watcher does not see the themes directory.
 
@@ -11,20 +11,20 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::glib;
-use kukka_core::config::{
+use pytty_core::config::{
     ConfigError, ConfigValue, SchemeColor, SchemeInfo, builtin_scheme, check_new_scheme,
     create_scheme, delete_scheme, scheme_colors, set_scheme_color,
 };
-use kukka_core::{Appearance, Config, Theme, Workspace};
+use pytty_core::{Appearance, Config, Theme, Workspace};
 
-use super::app::{KukkaApplication, with_ws};
+use super::app::{PyTTYApplication, with_ws};
 use super::preferences::{
     PerAppearance, Prefs, SchemeList, rgb_of, rgba_of, scheme_key, schemes_in_use,
 };
 use super::scheme_preview::{Css, Sample, swatches, unique_class};
 
-/// What "Add New" starts from: kukka's default colours.
-const NEW_SCHEME_SOURCE: &str = "kukka-dark";
+/// What "Add New" starts from: pytty's default colours.
+const NEW_SCHEME_SOURCE: &str = "pytty-dark";
 
 const ANSI_NAMES: [&str; 8] = [
     "Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White",
@@ -75,7 +75,7 @@ impl SchemesPage {
         let lists = [0, 1].map(|i| {
             let list = gtk::ListBox::builder()
                 .selection_mode(gtk::SelectionMode::None)
-                .css_classes(["boxed-list-separate", "kukka-scheme-list"])
+                .css_classes(["boxed-list-separate", "pytty-scheme-list"])
                 .build();
             list.connect_row_activated(glib::clone!(
                 #[strong]
@@ -240,7 +240,7 @@ fn in_use_tags(list: &SchemeList, name: &str) -> Vec<&'static str> {
 fn card(info: &SchemeInfo, theme: &Theme, tags: &[&str], class: &str) -> gtk::ListBoxRow {
     let content = gtk::Box::builder()
         .spacing(16)
-        .css_classes(["kukka-scheme-card", class])
+        .css_classes(["pytty-scheme-card", class])
         .build();
     content.append(&swatches(theme.palette[..16].to_vec(), 8, 14));
     let name = gtk::Label::builder()
@@ -262,7 +262,7 @@ fn card(info: &SchemeInfo, theme: &Theme, tags: &[&str], class: &str) -> gtk::Li
             row.append(
                 &gtk::Label::builder()
                     .label(*tag)
-                    .css_classes(["kukka-scheme-tag"])
+                    .css_classes(["pytty-scheme-tag"])
                     .build(),
             );
         }
@@ -579,7 +579,7 @@ fn themes_dir() -> Option<PathBuf> {
 /// (the `ConfigReloaded` refreshes the window), else refresh the window.
 fn scheme_file_changed(prefs: &Prefs, scheme: &str) {
     let in_use = with_ws(|ws| ws.config().uses_scheme(scheme));
-    match KukkaApplication::get().filter(|_| in_use) {
+    match PyTTYApplication::get().filter(|_| in_use) {
         Some(app) => {
             with_ws(|ws| ws.reload_config());
             app.pump();
@@ -589,7 +589,7 @@ fn scheme_file_changed(prefs: &Prefs, scheme: &str) {
 }
 
 /// Asks for a new scheme's name, then saves a copy of `source` (in `appearance`) under it
-/// and opens it. Kukka's TOML scheme format has one variant, so a copy of an iTerm2 preset
+/// and opens it. PyTTY's TOML scheme format has one variant, so a copy of an iTerm2 preset
 /// with dark and light colours keeps only the variant of `appearance`.
 fn ask_name(prefs: &Rc<Prefs>, source: &str, appearance: Appearance, duplicate: bool) {
     let list = prefs.scheme_list();
@@ -729,7 +729,7 @@ fn confirm_delete(prefs: &Rc<Prefs>, name: &str) {
             prefs.toast(&err.to_string());
         }
         // A `ConfigReloaded` or `ConfigFailed` refreshes the window, without the scheme.
-        match KukkaApplication::get().filter(|_| applied) {
+        match PyTTYApplication::get().filter(|_| applied) {
             Some(app) => app.pump(),
             None => prefs.refresh(),
         }
@@ -771,12 +771,12 @@ fn delete_body(list: &SchemeList, name: &str, file: &str) -> String {
         return body;
     }
     if !used_in(&list.in_use, name).is_empty() {
-        body.push_str(" Where it is the Dark Mode or Light Mode scheme, kukka goes back to its default scheme.");
+        body.push_str(" Where it is the Dark Mode or Light Mode scheme, pytty goes back to its default scheme.");
     }
     let profiles = with_ws(|ws| ws.config().profiles_using_scheme(name).join(", "));
     if !profiles.is_empty() {
         body.push_str(&format!(
-            " The profiles that name it ({profiles}) keep the name in the configuration file: kukka uses its default scheme for them and shows a configuration problem."
+            " The profiles that name it ({profiles}) keep the name in the configuration file: pytty uses its default scheme for them and shows a configuration problem."
         ));
     }
     body

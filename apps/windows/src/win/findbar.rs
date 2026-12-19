@@ -38,7 +38,7 @@ use super::window::Window;
 use crate::find_layout::{self, Control, SEE_THROUGH_ALPHA};
 use crate::geometry::Rect;
 
-pub const CLASS_NAME: PCWSTR = w!("KukkaFindBar");
+pub const CLASS_NAME: PCWSTR = w!("PyTTYFindBar");
 
 const ID_EDIT: u16 = 1;
 const ID_REGEX: u16 = 2;
@@ -331,7 +331,7 @@ impl FindBar {
 
     /// Show over the top right corner of `pane` (client area of the owner, physical pixels)
     /// with the controls that fit there. Returns what the bar covers of the pane, in pixels
-    /// from its top left corner (`kukka_core::SearchCover`).
+    /// from its top left corner (`pytty_core::SearchCover`).
     pub fn place(&self, owner: HWND, pane: Rect) -> (u32, u32) {
         let layout = find_layout::layout(pane, self.dpi.get());
         let mut origin = windows::Win32::Foundation::POINT {

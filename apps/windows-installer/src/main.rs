@@ -1,4 +1,4 @@
-//! kukka-setup: kukka's Windows installer, upgrader and uninstaller in one self-contained exe.
+//! pytty-setup: pytty's Windows installer, upgrader and uninstaller in one self-contained exe.
 //! Per user, no elevation, no installer toolchain: the payload (the app's files) is packed into
 //! this binary by the build script. See docs/windows.md#packaging.
 //!
@@ -26,7 +26,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(not(windows))]
 fn main() {
     eprintln!(
-        "kukka-setup only runs on Windows; build it with `cargo xwin build --target x86_64-pc-windows-msvc -p kukka-setup`"
+        "pytty-setup only runs on Windows; build it with `cargo xwin build --target x86_64-pc-windows-msvc -p pytty-setup`"
     );
     std::process::exit(1);
 }

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # macOS CI steps (docs/ci.md#macos), the same commands a local run uses:
-#   scripts/ci/macos.sh build        KukkaCore.xcframework and the debug Kukka.app (bundle.sh debug),
+#   scripts/ci/macos.sh build        PyTTYCore.xcframework and the debug PyTTY.app (bundle.sh debug),
 #                                    failing on a warning of the Swift build
 #   scripts/ci/macos.sh test         cargo tests of the macOS crates (not the render goldens), swift test
-#   scripts/ci/macos.sh goldens      render goldens (crates/kukka-render/tests/golden/macos)
+#   scripts/ci/macos.sh goldens      render goldens (crates/pytty-render/tests/golden/macos)
 #   scripts/ci/macos.sh gui [dir]    smoke run with snapshots into dir (default build/macos), then
 #                                    checks.sh. Like every GUI run it refuses the developer's
 #                                    screen (host-gui-guard.sh; locally use apps/macos/scripts/vm.sh);
@@ -23,31 +23,31 @@ host=$(rustc -vV | sed -n 's/^host: //p')
 
 step_build() {
   cbindgen_bin >/dev/null
-  KUKKA_SWIFT_WARNINGS_AS_ERRORS=1 "$scripts/bundle.sh" debug
+  PYTTY_SWIFT_WARNINGS_AS_ERRORS=1 "$scripts/bundle.sh" debug
 }
 
-# The crates the macOS app is built from; kukka-windows, kukka-setup, kukka-linux and the
+# The crates the macOS app is built from; pytty-windows, pytty-setup, pytty-linux and the
 # Flatpak host agent are tested on their own platforms.
 step_test() {
-  cargo test --target "$host" --workspace --exclude kukka-windows --exclude kukka-setup \
-    --exclude kukka-linux --exclude kukka-host-agent -- --skip golden_images
+  cargo test --target "$host" --workspace --exclude pytty-windows --exclude pytty-setup \
+    --exclude pytty-linux --exclude pytty-host-agent -- --skip golden_images
   swift test --package-path "$ROOT/apps/macos"
 }
 
 # Failures leave <case>.actual.png and .diff.png in $CARGO_TARGET_DIR/<host>/tmp/golden/macos.
-step_goldens() { cargo test --target "$host" -p kukka-render --test golden; }
+step_goldens() { cargo test --target "$host" -p pytty-render --test golden; }
 
 step_gui() {
   local out=${1:-$ROOT/build/macos}
   # GitHub's own runners only: a self-hosted runner may be someone's Mac.
   if [[ ${CI:-} == true && ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted ]]; then
-    export KUKKA_ALLOW_HOST_GUI=1
+    export PYTTY_ALLOW_HOST_GUI=1
   fi
   mkdir -p "$out"
   local tmp
   tmp=$(mktemp -d)
-  export KUKKA_CONFIG=$tmp/config.toml KUKKA_STATE_DIR=$tmp/state
-  : >"$KUKKA_CONFIG"
+  export PYTTY_CONFIG=$tmp/config.toml PYTTY_STATE_DIR=$tmp/state
+  : >"$PYTTY_CONFIG"
   group "smoke (snapshots in $out)"
   "$scripts/smoke.sh" - <<STEPS
 wait:2
@@ -87,7 +87,7 @@ signing() {
     echo "signing: no Developer ID secrets, ad hoc signature (not notarized)"
     return
   fi
-  local keychain=${RUNNER_TEMP:-$TMPDIR}/kukka-signing.keychain-db password
+  local keychain=${RUNNER_TEMP:-$TMPDIR}/pytty-signing.keychain-db password
   password=$(openssl rand -hex 24)
   security create-keychain -p "$password" "$keychain"
   security set-keychain-settings -lut 21600 "$keychain"
@@ -98,13 +98,13 @@ signing() {
   security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
   security default-keychain -s "$keychain"
   security list-keychains -d user -s "$keychain"
-  export KUKKA_SIGN_IDENTITY=$MACOS_SIGN_IDENTITY
+  export PYTTY_SIGN_IDENTITY=$MACOS_SIGN_IDENTITY
   if [[ -n ${MACOS_NOTARY_KEY:-} ]]; then
     echo "$MACOS_NOTARY_KEY" | base64 --decode >"$keychain.p8"
-    xcrun notarytool store-credentials kukka-notary --key "$keychain.p8" \
+    xcrun notarytool store-credentials pytty-notary --key "$keychain.p8" \
       --key-id "$MACOS_NOTARY_KEY_ID" --issuer "$MACOS_NOTARY_ISSUER"
     rm -f "$keychain.p8"
-    export KUKKA_NOTARY_PROFILE=kukka-notary
+    export PYTTY_NOTARY_PROFILE=pytty-notary
   fi
 }
 
@@ -114,12 +114,12 @@ step_dmg() {
   signing
   "$scripts/dmg.sh"
   local dmg mnt
-  dmg=$ROOT/target/macos/dmg/Kukka-$(workspace_version).dmg
+  dmg=$ROOT/target/macos/dmg/PyTTY-$(workspace_version).dmg
   # The third-party notices next to the app and inside it.
   mnt=$(mktemp -d)
   hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg" >/dev/null
   local ok=true
-  [[ -f $mnt/Licenses.md && -f $mnt/Kukka.app/Contents/Resources/licenses.md ]] || ok=false
+  [[ -f $mnt/Licenses.md && -f $mnt/PyTTY.app/Contents/Resources/licenses.md ]] || ok=false
   hdiutil detach "$mnt" >/dev/null
   $ok || die "$(basename "$dmg") lacks Licenses.md or the app's licenses.md"
   mkdir -p "$ROOT/dist"

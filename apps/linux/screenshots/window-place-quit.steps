@@ -1,18 +1,18 @@
 # After a quit, not a relaunch, a restored window opens on the workspace in use, not on its
 # saved workspace: GNOME removes an empty workspace and renumbers the later ones, so the
-# saved numbers can be wrong (ADR 0028). COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on
-# KUKKA_MONITORS=1600x1000, also with GNOME Shell 46. Two windows, each with its own size: A
+# saved numbers can be wrong (ADR 0028). COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on
+# PYTTY_MONITORS=1600x1000, also with GNOME Shell 46. Two windows, each with its own size: A
 # on workspace 0, B on workspace 1; the focus went B, A. window-place-quit.before checks the
 # session file. Checks print "window-place-quit-check <name>: ok|FAIL" (the launch after the
 # quit: "window-place-quit-launch-check").
 exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1
-exec /src/docker/quick-frame.sh --main 'kukkaDynamicWorkspaces()'; sleep 1
+exec /src/docker/quick-frame.sh --main 'pyttyDynamicWorkspaces()'; sleep 1
 exec sleep 2; /src/docker/quick-frame.sh --check window-place-quit no-overview 'Main.overview.hide(); Main.overview.visible' false
-exec /src/docker/quick-frame.sh --main 'kukkaSize(0, 700, 400)'
+exec /src/docker/quick-frame.sh --main 'pyttySize(0, 700, 400)'
 do new_window
-exec sleep 2; /src/docker/quick-frame.sh --main 'kukkaSize(1, 600, 350)'
-exec sleep 1; /src/docker/quick-frame.sh --main 'kukkaToWorkspace(1, 1)'
-exec sleep 1; /src/docker/quick-frame.sh --main 'kukkaActivate(0)'
-exec sleep 2; /src/docker/quick-frame.sh --check window-place-quit desk 'kukkaDesk()' 'ws0: 700x400 | ws1: 600x350 | min: none | focus: 700x400'
+exec sleep 2; /src/docker/quick-frame.sh --main 'pyttySize(1, 600, 350)'
+exec sleep 1; /src/docker/quick-frame.sh --main 'pyttyToWorkspace(1, 1)'
+exec sleep 1; /src/docker/quick-frame.sh --main 'pyttyActivate(0)'
+exec sleep 2; /src/docker/quick-frame.sh --check window-place-quit desk 'pyttyDesk()' 'ws0: 700x400 | ws1: 600x350 | min: none | focus: 700x400'
 exec cp /src/apps/linux/screenshots/window-place-quit.before /tmp/before-launch
 exec /src/docker/quick-frame.sh --shell-log window-place-quit

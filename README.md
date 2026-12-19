@@ -1,6 +1,6 @@
-# kukka
+# pytty
 
-kukka is a terminal emulator with iTerm2's essential features on macOS, Windows and
+pytty is a terminal emulator with iTerm2's essential features on macOS, Windows and
 Linux: tabs and splits, a hotkey window, profiles that switch automatically, shell
 integration, search across panes, smart selection, inline images, tmux `-CC` integration
 and scripting from the command line.
@@ -21,8 +21,8 @@ macOS app bundle, Linux packages and a Flatpak (see the building docs).
   windows that keep your comments. No binary settings, no secrets in the config.
 - Shell integration loads automatically into zsh, bash, fish, nushell and PowerShell:
   nothing to install.
-- `kukka import iterm2` brings over iTerm2 profiles, colours, triggers and the hotkey
-  window; `kukka import windows-terminal` brings over Windows Terminal profiles, schemes,
+- `pytty import iterm2` brings over iTerm2 profiles, colours, triggers and the hotkey
+  window; `pytty import windows-terminal` brings over Windows Terminal profiles, schemes,
   key bindings and the quake window.
 - Scrollback has a memory budget: no unbounded memory growth.
 - No AI features.
@@ -40,16 +40,16 @@ notes in [docs/macos.md](docs/macos.md), [docs/windows.md](docs/windows.md) and
 
 | Document | What is in it |
 |---|---|
-| [User guide](docs/user-guide.md) | Using kukka: shortcuts, profiles, shell integration, search, scripting, migrating |
+| [User guide](docs/user-guide.md) | Using pytty: shortcuts, profiles, shell integration, search, scripting, migrating |
 | [Configuration reference](docs/config.md) | Every option, generated from the schema |
-| [Scripting](docs/scripting.md) | The `kukka` command line and its socket protocol |
-| [Features and scope](docs/features.md) | What kukka covers of iTerm2, and what it leaves out |
+| [Scripting](docs/scripting.md) | The `pytty` command line and its socket protocol |
+| [Features and scope](docs/features.md) | What pytty covers of iTerm2, and what it leaves out |
 | [Architecture](docs/architecture.md) | How the core, renderer and frontends fit together |
 | [Core API](docs/core-api.md) | How a frontend drives the core |
 | [Rendering](docs/rendering.md) | The GPU renderer and text pipeline |
 | [Roadmap](docs/roadmap.md) | Milestones |
-| [Licenses](docs/licenses.md) | Third-party licences shipped with kukka |
+| [Licenses](docs/licenses.md) | Third-party licences shipped with pytty |
 
 ## License
 
-MIT.
+Copyright (c) 2026 Perkele Labs. Licensed under the GNU General Public License v2.0 or later (`GPL-2.0-or-later`). See [LICENSE](LICENSE).

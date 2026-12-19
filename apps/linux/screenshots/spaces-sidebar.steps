@@ -143,7 +143,7 @@ check-text moved moved-tab
 view-same moved-view
 panes
 do select_space:1
-# Close Space from the context menu: kukka asks, because sleep runs in the space.
+# Close Space from the context menu: pytty asks, because sleep runs in the space.
 space-menu 2 Close Space
 expect-dialog close-asks = Closing this space will end it
 shot close-question
@@ -185,7 +185,7 @@ prefs-close
 # The hotkey window has no spaces: the space shortcuts go to its program (`cat -v` writes
 # them), as the keys that have no shortcut do (Ctrl+Shift+B as `\e[98;6u`, not nothing),
 # and the main window keeps its one space (its sidebar shows: the override of Show Sidebar).
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/pytty/config.toml
 do reload_config
 exec xdotool key ctrl+grave
 expect-windows 2

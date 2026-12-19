@@ -71,11 +71,11 @@ pub fn log_line(msg: &str) {
         }
         None => false,
     };
-    let line = wide(&format!("kukka: {msg}\n"));
+    let line = wide(&format!("pytty: {msg}\n"));
     // SAFETY: `line` is NUL-terminated and outlives the call.
     unsafe { OutputDebugStringW(pcwstr(&line)) };
     if cfg!(debug_assertions) || capturing {
-        eprintln!("kukka: {msg}");
+        eprintln!("pytty: {msg}");
     }
 }
 

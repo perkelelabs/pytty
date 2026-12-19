@@ -11,7 +11,7 @@ use std::cell::{Cell, OnceCell};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{glib, graphene, gsk};
-use kukka_core::SIDEBAR_WIDTH;
+use pytty_core::SIDEBAR_WIDTH;
 
 /// The grab area of the grip on each side of the line at the edge of the sidebar, in
 /// logical pixels (as the grip of a split divider).
@@ -53,7 +53,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for SidebarSplit {
-        const NAME: &'static str = "KukkaSidebarSplit";
+        const NAME: &'static str = "PyTTYSidebarSplit";
         type Type = super::SidebarSplit;
         type ParentType = gtk::Widget;
     }

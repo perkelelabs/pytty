@@ -41,7 +41,7 @@ some keys from the programs: the prefix key `ctrl+f` on each platform, `alt+shif
 - A prefix with Ctrl+Shift (`ctrl+shift+f`). Rejected: Ctrl+Shift+F is Find on Windows and
   Linux, and a prefix with two modifiers is slow to press two times (`prefix+prefix`).
 - `ctrl+b`, the default of tmux and herdr. Rejected: a tmux or a herdr with its default
-  prefix in a kukka pane then gets its prefix only through `prefix+f`. With `ctrl+f`, only
+  prefix in a pytty pane then gets its prefix only through `prefix+f`. With `ctrl+f`, only
   a user who sets that chord in tmux or herdr (as the owner does in herdr) has this cost.
 
 ## Consequences
@@ -51,7 +51,7 @@ some keys from the programs: the prefix key `ctrl+f` on each platform, `alt+shif
   `C-x C-f` in Emacs. On Linux and Windows, `alt+shift+up` and `alt+shift+down` do not go to
   the program. On Linux, `alt+up` and `alt+down` (fish, some editors) and `ctrl+1` to
   `ctrl+9` (`ctrl+2` to `ctrl+8` send old control codes) do not go to the program either.
-- A config of an older kukka that binds `ctrl+f` shows a problem until the user takes the
+- A config of an older pytty that binds `ctrl+f` shows a problem until the user takes the
   fix or changes the entry.
 - Each frontend must show that a key sequence waits, and must send the second key past
   its input method (ADR 0029). Without this, a user of the default prefix sees nothing

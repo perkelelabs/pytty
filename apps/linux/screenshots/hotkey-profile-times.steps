@@ -5,14 +5,14 @@
 # on and off (each with the reset button). The hotkey window is 100 columns wide: its text
 # has all 100 with no times, and 90 with the times. Cells of 9x18 pixels. Checks print
 # "hotkey-profile-times-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\nwidth = 100\nheight = 20\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\nwidth = 100\nheight = 20\n[shell_integration]\nenabled = false\n' > ~/.config/pytty/config.toml
 do reload_config
 type echo main window\n
 expect main window
 do preferences
 prefs terminal
 prefs-row Timestamps
-exec sleep 0.3; grep -q '^timestamps = true$' ~/.config/kukka/config.toml && echo "hotkey-profile-times-check general-on: ok" || { echo "hotkey-profile-times-check general-on: FAIL"; cat ~/.config/kukka/config.toml; }
+exec sleep 0.3; grep -q '^timestamps = true$' ~/.config/pytty/config.toml && echo "hotkey-profile-times-check general-on: ok" || { echo "hotkey-profile-times-check general-on: FAIL"; cat ~/.config/pytty/config.toml; }
 # The times are in the hotkey window too, with no profile: 90 of the 100 columns.
 gaction app.toggle-quick-terminal
 expect-windows 2
@@ -38,13 +38,13 @@ prefs-shows field-no-reset Timestamps != Reset to the General Setting
 prefs-focus Timestamps
 shot field-unset
 prefs-row Timestamps
-exec sleep 0.5; c=~/.config/kukka/config.toml; sed -n '/^\[profiles.Hotkey\]/,/^\[/p' $c | grep -q '^timestamps = false$' && echo "hotkey-profile-times-check field-off: ok" || { echo "hotkey-profile-times-check field-off: FAIL"; cat $c; }
+exec sleep 0.5; c=~/.config/pytty/config.toml; sed -n '/^\[profiles.Hotkey\]/,/^\[/p' $c | grep -q '^timestamps = false$' && echo "hotkey-profile-times-check field-off: ok" || { echo "hotkey-profile-times-check field-off: FAIL"; cat $c; }
 prefs-shows field-reset Timestamps = Reset to the General Setting
 prefs-focus Timestamps
 shot field-off
 prefs hotkey
 prefs-choose Profile=Hotkey
-exec sleep 0.3; grep -q '^profile = "Hotkey"$' ~/.config/kukka/config.toml && echo "hotkey-profile-times-check hotkey-profile: ok" || { echo "hotkey-profile-times-check hotkey-profile: FAIL"; cat ~/.config/kukka/config.toml; }
+exec sleep 0.3; grep -q '^profile = "Hotkey"$' ~/.config/pytty/config.toml && echo "hotkey-profile-times-check hotkey-profile: ok" || { echo "hotkey-profile-times-check hotkey-profile: FAIL"; cat ~/.config/pytty/config.toml; }
 shot hotkey-page
 prefs-close
 # The hotkey window: no times and all 100 columns; the main window keeps its times.

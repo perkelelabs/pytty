@@ -5,15 +5,15 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleExecutable</key>
-	<string>Kukka</string>
+	<string>PyTTY</string>
 	<key>CFBundleIdentifier</key>
-	<string>dev.kukka.Kukka</string>
+	<string>com.perkelelabs.PyTTY</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Kukka</string>
+	<string>PyTTY</string>
 	<key>CFBundleDisplayName</key>
-	<string>Kukka</string>
+	<string>PyTTY</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -35,28 +35,28 @@
 	<key>NSSupportsSuddenTermination</key>
 	<false/>
 	<key>NSHumanReadableCopyright</key>
-	<string>MIT License</string>
-	<!-- Programs run in the terminal are attributed to Kukka by TCC; these strings
+	<string>Copyright © 2026 Perkele Labs. GPL-2.0-or-later.</string>
+	<!-- Programs run in the terminal are attributed to PyTTY by TCC; these strings
 	     explain their requests. -->
 	<key>NSAppleEventsUsageDescription</key>
-	<string>A program running in Kukka wants to control another application.</string>
+	<string>A program running in PyTTY wants to control another application.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>A program running in Kukka wants to use the camera.</string>
+	<string>A program running in PyTTY wants to use the camera.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>A program running in Kukka wants to use the microphone.</string>
+	<string>A program running in PyTTY wants to use the microphone.</string>
 	<key>NSContactsUsageDescription</key>
-	<string>A program running in Kukka wants to access your contacts.</string>
+	<string>A program running in PyTTY wants to access your contacts.</string>
 	<key>NSCalendarsUsageDescription</key>
-	<string>A program running in Kukka wants to access your calendars.</string>
+	<string>A program running in PyTTY wants to access your calendars.</string>
 	<key>NSRemindersUsageDescription</key>
-	<string>A program running in Kukka wants to access your reminders.</string>
+	<string>A program running in PyTTY wants to access your reminders.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>A program running in Kukka wants to access your photo library.</string>
+	<string>A program running in PyTTY wants to access your photo library.</string>
 	<key>NSLocationUsageDescription</key>
-	<string>A program running in Kukka wants to use your location.</string>
+	<string>A program running in PyTTY wants to use your location.</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>A program running in Kukka wants to use Bluetooth.</string>
+	<string>A program running in PyTTY wants to use Bluetooth.</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>A program running in Kukka wants to access devices on your local network.</string>
+	<string>A program running in PyTTY wants to access devices on your local network.</string>
 </dict>
 </plist>

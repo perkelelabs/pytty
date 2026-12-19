@@ -68,15 +68,15 @@ impl Rect {
     }
 }
 
-impl From<kukka_core::Rect> for Rect {
-    fn from(r: kukka_core::Rect) -> Self {
+impl From<pytty_core::Rect> for Rect {
+    fn from(r: pytty_core::Rect) -> Self {
         Self::new(r.x, r.y, r.width, r.height)
     }
 }
 
 impl Rect {
-    pub fn to_core(self) -> kukka_core::Rect {
-        kukka_core::Rect::new(self.x, self.y, self.w, self.h)
+    pub fn to_core(self) -> pytty_core::Rect {
+        pytty_core::Rect::new(self.x, self.y, self.w, self.h)
     }
 }
 

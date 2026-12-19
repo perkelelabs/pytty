@@ -63,9 +63,9 @@ step_draft() {
     [[ $draft == true ]] || die "release $tag is already published; not changing it"
     gh release upload "$tag" "${files[@]}" --clobber
   else
-    local notes=(--generate-notes) title="kukka $version"
+    local notes=(--generate-notes) title="pytty $version"
     if [[ $dry_run == true ]]; then
-      title="kukka $version (dry run ${GITHUB_RUN_NUMBER:-})"
+      title="pytty $version (dry run ${GITHUB_RUN_NUMBER:-})"
       notes=(--prerelease --notes "Dry run of .github/workflows/release.yml: every package, nothing published. Delete this draft.")
     fi
     gh release create "$tag" --draft --target "${GITHUB_SHA:-$(git -C "$ROOT" rev-parse HEAD)}" \

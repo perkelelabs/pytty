@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Unattended install of kukka-win-vm (apps/windows/scripts/vm.sh create; docs/building.md,
+  Unattended install of pytty-win-vm (apps/windows/scripts/vm.sh create; docs/building.md,
   Local VMs): Windows 11 Pro ARM64 on QEMU, a local account admin/admin that logs in
   automatically, then first-logon.ps1 from the same config disk (virtio drivers, OpenSSH
   Server, power settings, Defender exclusions). A test VM only: the password is not a secret.
@@ -54,7 +54,7 @@
   </settings>
   <settings pass="specialize">
     <component name="Microsoft-Windows-Shell-Setup" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-      <ComputerName>KUKKA-WIN-VM</ComputerName>
+      <ComputerName>PYTTY-WIN-VM</ComputerName>
       <TimeZone>UTC</TimeZone>
     </component>
     <component name="Microsoft-Windows-Deployment" processorArchitecture="arm64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
@@ -100,7 +100,7 @@
         <SynchronousCommand wcm:action="add">
           <Order>1</Order>
           <CommandLine>cmd /c for %d in (D E F G H I J) do if exist %d:\first-logon.ps1 powershell -NoProfile -ExecutionPolicy Bypass -File %d:\first-logon.ps1 &gt; C:\first-logon.log 2&gt;&amp;1</CommandLine>
-          <Description>kukka-win-vm setup</Description>
+          <Description>pytty-win-vm setup</Description>
         </SynchronousCommand>
       </FirstLogonCommands>
     </component>

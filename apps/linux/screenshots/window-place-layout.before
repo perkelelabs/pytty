@@ -2,19 +2,19 @@
 # check of the home place in the session file (P2: the fitted frame is not saved), the
 # layout of the screens, and the place that the window must have.
 q=/src/docker/quick-frame.sh
-f=~/.local/state/kukka/session.toml
+f=~/.local/state/pytty/session.toml
 home=$(sed -n '/^\[windows\.frame\]/,/^$/p' "$f" | tr '\n' ' ')
 [[ "$home" == *'x = 2000.0 y = 1200.0 width = 1000.0 height = 600.0'* ]] &&
     echo "window-place-layout-check file-$1: ok" || echo "window-place-layout-check file-$1: FAIL ($home)"
 case $1 in
     1)
-        $q --main 'kukkaLayout([{scale: 2, x: 0, y: 0, primary: true}, {scale: 1.5, x: 1600, y: 0}, {scale: 1, x: 2600, y: 0}])'
+        $q --main 'pyttyLayout([{scale: 2, x: 0, y: 0, primary: true}, {scale: 1.5, x: 1600, y: 0}, {scale: 1, x: 2600, y: 0}])'
         echo 'Meta-0 600,400 1000x600 normal' > /tmp/window-place-layout.want ;;
     *)
-        $q --main 'kukkaLayout([{scale: 1, x: 1000, y: 0, primary: true}, {scale: 1.5, x: 0, y: 0}, {scale: 1, x: 4200, y: 0}])'
+        $q --main 'pyttyLayout([{scale: 1, x: 1000, y: 0, primary: true}, {scale: 1.5, x: 0, y: 0}, {scale: 1, x: 4200, y: 0}])'
         echo 'Meta-0 2000,1200 1000x600 normal' > /tmp/window-place-layout.want ;;
 esac
-$q --check window-place-layout "layout-$1" 'kukkaLayoutResult()' ok
+$q --check window-place-layout "layout-$1" 'pyttyLayoutResult()' ok
 sleep 2
 $q --check window-place-layout "no-overview-$1" 'Main.overview.hide(); Main.overview.visible' false
-$q --main 'kukkaPointerOn("Meta-1")'
+$q --main 'pyttyPointerOn("Meta-1")'

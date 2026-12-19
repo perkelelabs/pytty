@@ -1,7 +1,7 @@
 //! `hotkey.shortcut` (core `KeyChord` syntax) to `RegisterHotKey` modifiers and virtual key.
 
-use kukka_core::action::Key;
-use kukka_core::{KeyChord, KeyCode, Mods};
+use pytty_core::action::Key;
+use pytty_core::{KeyChord, KeyCode, Mods};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MAPVK_VSC_TO_VK_EX, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN,
     MapVirtualKeyW, VkKeyScanW,

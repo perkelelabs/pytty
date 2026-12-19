@@ -1,9 +1,9 @@
 # Second launch: the faults are in the file from the start. The banner names them, the
 # good setting (timestamps) applies, and the hotkey window has the banner too.
 expect-windows 1
-banner start-banner config.toml:5:1: unknown setting `size` in [hotkey]: kukka ignores it; use height and width in its place (and 2 more)
-config-problem start-wrong-type config.toml:10:1: `columns` in [window] must be a whole number from 10 to 1000, not "wide": kukka uses the default
-config-problem start-unknown-key config.toml:11:1: unknown setting `opactiy` in [window]: kukka ignores it
+banner start-banner config.toml:5:1: unknown setting `size` in [hotkey]: pytty ignores it; use height and width in its place (and 2 more)
+config-problem start-wrong-type config.toml:10:1: `columns` in [window] must be a whole number from 10 to 1000, not "wide": pytty uses the default
+config-problem start-unknown-key config.toml:11:1: unknown setting `opactiy` in [window]: pytty ignores it
 type PS1='$ '; clear; echo one; echo two\n
 expect two
 timestamps start-good on

@@ -9,7 +9,7 @@
 
 use std::time::{Duration, Instant};
 
-use kukka_core::{Axis, Direction, PaneId, PaneRect};
+use pytty_core::{Axis, Direction, PaneId, PaneRect};
 
 use crate::geometry::{Rect, Scale};
 
@@ -364,12 +364,12 @@ mod tests {
         vec![
             PaneRect {
                 pane: a,
-                rect: kukka_core::Rect::new(0.0, 0.0, 200.0, 100.0),
+                rect: pytty_core::Rect::new(0.0, 0.0, 200.0, 100.0),
                 collapsed: None,
             },
             PaneRect {
                 pane: b,
-                rect: kukka_core::Rect::new(202.0, 0.0, 200.0, 100.0),
+                rect: pytty_core::Rect::new(202.0, 0.0, 200.0, 100.0),
                 collapsed: None,
             },
         ]

@@ -2,15 +2,15 @@
 
 Status: accepted. ADR 0008 says that a TOML syntax error still blocks the writer.
 
-An unknown key or a value of the wrong type made the whole config file fail: at start kukka
+An unknown key or a value of the wrong type made the whole config file fail: at start pytty
 used the defaults for all settings, so one stale key (such as `[hotkey] size`, which a new
-version removed) took away every setting of the user. Now kukka skips only the entries that it
+version removed) took away every setting of the user. Now pytty skips only the entries that it
 cannot use, applies the rest of the file and shows each skipped entry in the config problem
 banner until the file is correct.
 
 ## Decision
 
-- Only a TOML syntax error stops the whole file. Then kukka keeps the previous config (at
+- Only a TOML syntax error stops the whole file. Then pytty keeps the previous config (at
   start: the defaults), as before.
 - Each other fault skips its entry: an unknown key or section, a value of the wrong type, a
   number outside the range of its option, a value that the kind of its option does not take.
@@ -47,7 +47,7 @@ banner until the file is correct.
 ## Consequences
 
 - A file can have entries that do nothing. The banner stays until they are gone, and
-  `kukka doctor` lists them.
+  `pytty doctor` lists them.
 - The words of three problems come from the text of serde's errors ("unknown field",
   "invalid type", "unknown variant"); the tests of each kind of fault show a change.
 - A write of a whole value replaces its skipped parts: a variable of `env` that is not text,

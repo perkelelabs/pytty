@@ -1,11 +1,11 @@
-//! "Import from Windows Terminal" (`kukka_core::import::windows_terminal`): offered once on
+//! "Import from Windows Terminal" (`pytty_core::import::windows_terminal`): offered once on
 //! first launch, as the macOS app offers iTerm2's settings, and from Settings any time.
 //! Windows Terminal's `settings.json` is only read; nothing is written before Import.
 
 use std::path::Path;
 use std::rc::Rc;
 
-use kukka_core::import::windows_terminal::{self, Sources};
+use pytty_core::import::windows_terminal::{self, Sources};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_DWORD, RegGetValueW, RegSetKeyValueW,
@@ -17,9 +17,9 @@ use super::dialogs::{self, ImportChoice, ImportOffer};
 use super::util::log;
 use crate::import_model;
 
-/// `HKCU\Software\kukka\WindowsTerminalImportDeclined` = 1 once the first-launch offer was
-/// answered with Import or "Don't ask again" (kukka-setup removes the key on uninstall).
-const KEY: windows::core::PCWSTR = w!("Software\\kukka");
+/// `HKCU\Software\PyTTY\WindowsTerminalImportDeclined` = 1 once the first-launch offer was
+/// answered with Import or "Don't ask again" (pytty-setup removes the key on uninstall).
+const KEY: windows::core::PCWSTR = w!("Software\\PyTTY");
 const DECLINED: windows::core::PCWSTR = w!("WindowsTerminalImportDeclined");
 
 /// Whether Windows Terminal's settings exist to import from.
@@ -41,7 +41,7 @@ pub fn run(app: &Rc<App>, owner: HWND, first_launch: bool) {
         Some(path) => {
             windows_terminal::plan(&Sources::detect(), &path).map_err(|err| err.to_string())
         }
-        None => Err("kukka has no config file location".to_owned()),
+        None => Err("pytty has no config file location".to_owned()),
     };
     let plan = match plan {
         Ok(plan) => plan,
@@ -56,7 +56,7 @@ pub fn run(app: &Rc<App>, owner: HWND, first_launch: bool) {
     let summary = import_model::summary(&plan);
     let details = import_model::details(&plan.skipped);
     let show_changes = || {
-        let path = std::env::temp_dir().join("kukka-windows-terminal-import.txt");
+        let path = std::env::temp_dir().join("pytty-windows-terminal-import.txt");
         match std::fs::write(&path, import_model::changes(&plan)) {
             Ok(()) => super::app::open_file(&path),
             Err(err) => log!("cannot write {}: {err}", path.display()),
@@ -78,7 +78,7 @@ pub fn run(app: &Rc<App>, owner: HWND, first_launch: bool) {
                 Ok(_) => dialogs::notice(
                     owner,
                     "Imported from Windows Terminal",
-                    "kukka now uses your Windows Terminal profiles; the config file has every setting.",
+                    "pytty now uses your Windows Terminal profiles; the config file has every setting.",
                     false,
                 ),
                 Err(err) => dialogs::notice(owner, "The import failed", &err.to_string(), true),

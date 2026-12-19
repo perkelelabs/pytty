@@ -1,6 +1,6 @@
 # The launch of window-place-absent after the quit.
 expect-windows 1
 check-size restored 700x450 normal
-exec gdbus introspect --session --dest dev.kukka.Kukka --object-path /dev/kukka/Kukka/ShellExtension | grep -q "interface dev.kukka.Kukka.ShellExtension" && echo "window-place-absent-relaunch-check no-object: FAIL" || echo "window-place-absent-relaunch-check no-object: ok"
-exec [ ! -e ~/.local/state/kukka/gnome-extension ] && echo "window-place-absent-relaunch-check no-state-file: ok" || echo "window-place-absent-relaunch-check no-state-file: FAIL"
-exec grep -q 'extension:' /tmp/kukka.log && echo "window-place-absent-relaunch-check no-wait: FAIL ($(grep -m1 'extension:' /tmp/kukka.log))" || echo "window-place-absent-relaunch-check no-wait: ok"
+exec gdbus introspect --session --dest com.perkelelabs.PyTTY --object-path /com/perkelelabs/PyTTY/ShellExtension | grep -q "interface com.perkelelabs.PyTTY.ShellExtension" && echo "window-place-absent-relaunch-check no-object: FAIL" || echo "window-place-absent-relaunch-check no-object: ok"
+exec [ ! -e ~/.local/state/pytty/gnome-extension ] && echo "window-place-absent-relaunch-check no-state-file: ok" || echo "window-place-absent-relaunch-check no-state-file: FAIL"
+exec grep -q 'extension:' /tmp/pytty.log && echo "window-place-absent-relaunch-check no-wait: FAIL ($(grep -m1 'extension:' /tmp/pytty.log))" || echo "window-place-absent-relaunch-check no-wait: ok"

@@ -1,5 +1,5 @@
 # The menu bar on GNOME Shell 46 (`just linux screenshot-gnome46 menu-bar-gnome46`, also with
-# KUKKA_GTK_LIBS, the GTK of the Flatpak). GNOME Shell 46 accepts a new menu only with the
+# PYTTY_GTK_LIBS, the GTK of the Flatpak). GNOME Shell 46 accepts a new menu only with the
 # serial of a key or a click that came after the last change of the keyboard focus. The bar
 # keeps one menu open and changes its content (ui/menu_bar.rs), so the pointer after a key
 # opens the next menu as on the other compositors, the keys go round while the pointer rests
@@ -54,15 +54,15 @@ exec /src/docker/input.sh point 62 12
 menu-bar user-hover overlay Edit
 exec /src/docker/input.sh hold 62 12
 menu-bar user-click-keeps overlay Edit
-exec KUKKA_KEY_HOLD=0.04 /src/docker/input.sh slow Right
+exec PYTTY_KEY_HOLD=0.04 /src/docker/input.sh slow Right
 menu-bar user-short-view overlay View
-exec KUKKA_KEY_HOLD=0.04 /src/docker/input.sh slow Right
+exec PYTTY_KEY_HOLD=0.04 /src/docker/input.sh slow Right
 menu-bar user-short-profiles overlay Profiles
-exec KUKKA_KEY_HOLD=0.07 /src/docker/input.sh slow Left
+exec PYTTY_KEY_HOLD=0.07 /src/docker/input.sh slow Left
 menu-bar user-short-view-again overlay View
-exec KUKKA_KEY_HOLD=0.07 /src/docker/input.sh slow Left Left
+exec PYTTY_KEY_HOLD=0.07 /src/docker/input.sh slow Left Left
 menu-bar user-short-file overlay File
-exec KUKKA_KEY_HOLD=0.07 /src/docker/input.sh slow Left
+exec PYTTY_KEY_HOLD=0.07 /src/docker/input.sh slow Left
 menu-bar user-short-help overlay Help
 # A click on another title, on the open title and on the empty part of the bar keeps a
 # menu open; a click on the terminal closes the bar.

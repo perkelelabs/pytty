@@ -1,4 +1,4 @@
 # Before the launch of window-place-many.steps2: the pointer on the small screen, and an
 # empty log for the line of the acknowledgement.
-/src/docker/quick-frame.sh --main 'kukkaPointerOn("Meta-1"); kukkaWatchFrames()'
-: > /tmp/kukka.log
+/src/docker/quick-frame.sh --main 'pyttyPointerOn("Meta-1"); pyttyWatchFrames()'
+: > /tmp/pytty.log

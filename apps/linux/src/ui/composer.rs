@@ -8,7 +8,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::gdk;
 use gtk::glib;
-use kukka_core::{Action, KeyAction};
+use pytty_core::{Action, KeyAction};
 
 use super::app::with_ws;
 use super::keys;
@@ -38,7 +38,7 @@ pub fn is_editor_action(action: Action) -> bool {
 type Callback<T = ()> = Rc<RefCell<Option<Box<dyn Fn(T)>>>>;
 type CloseCallback = Rc<RefCell<Option<Box<dyn Fn()>>>>;
 
-/// Docked bottom multi-line composer bar (`KukkaWindow`).
+/// Docked bottom multi-line composer bar (`PyTTYWindow`).
 pub struct ComposerBar {
     pub root: gtk::Box,
     scroll: gtk::ScrolledWindow,
@@ -64,13 +64,13 @@ impl ComposerBar {
             .hexpand(true)
             .vexpand(false)
             .visible(false)
-            .css_classes(["kukka-composer"])
+            .css_classes(["pytty-composer"])
             .build();
 
         let grip = gtk::Box::builder()
             .height_request(GRIP_HEIGHT)
             .hexpand(true)
-            .css_classes(["kukka-composer-grip"])
+            .css_classes(["pytty-composer-grip"])
             .tooltip_text("Drag to resize composer")
             .build();
         grip.set_cursor_from_name(Some("ns-resize"));
@@ -86,7 +86,7 @@ impl ComposerBar {
             .bottom_margin(8)
             .hexpand(true)
             .vexpand(true)
-            .css_classes(["kukka-composer-view", "monospace"])
+            .css_classes(["pytty-composer-view", "monospace"])
             .build();
         view.update_property(&[gtk::accessible::Property::Label("Composer editor")]);
 
@@ -98,7 +98,7 @@ impl ComposerBar {
             .hexpand(true)
             .vexpand(false)
             .child(&view)
-            .css_classes(["kukka-composer-scroll"])
+            .css_classes(["pytty-composer-scroll"])
             .build();
 
         let placeholder = gtk::Label::builder()
@@ -106,7 +106,7 @@ impl ComposerBar {
             .halign(gtk::Align::Start)
             .valign(gtk::Align::Start)
             .can_target(false)
-            .css_classes(["kukka-composer-placeholder", "monospace"])
+            .css_classes(["pytty-composer-placeholder", "monospace"])
             .build();
 
         let editor_overlay = gtk::Overlay::builder().child(&scroll).build();
@@ -118,7 +118,7 @@ impl ComposerBar {
             .width_chars(0)
             .hexpand(true)
             .xalign(0.0)
-            .css_classes(["dim-label", "kukka-composer-hint"])
+            .css_classes(["dim-label", "pytty-composer-hint"])
             .build();
 
         let paste_button = gtk::Button::builder()
@@ -148,7 +148,7 @@ impl ComposerBar {
         let footer = gtk::Box::builder()
             .orientation(gtk::Orientation::Horizontal)
             .spacing(6)
-            .css_classes(["kukka-composer-footer"])
+            .css_classes(["pytty-composer-footer"])
             .build();
         footer.append(&hint);
         footer.append(&paste_button);

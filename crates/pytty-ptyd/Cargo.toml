@@ -1,0 +1,20 @@
+[package]
+name = "pytty-ptyd"
+description = "Owns pytty's terminals and the programs in them, so they outlive the app (see pytty-pty's daemon module)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# Shipped next to the app: `PyTTY.app/Contents/Helpers/pytty-ptyd` on macOS, beside the
+# `pytty` binary on Linux. Nothing to run on Windows.
+[dependencies]
+pytty-pty = { version = "0.1.0", path = "../pytty-pty" }
+
+[target.'cfg(unix)'.dev-dependencies]
+# tests/workspace.rs drives the daemon through the core, as the app does.
+pytty-core = { version = "0.1.0", path = "../pytty-core" }
+libc = "0.2.191"
+
+[lints]
+workspace = true

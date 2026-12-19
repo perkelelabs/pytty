@@ -1,25 +1,25 @@
-//! Everything kukka-setup writes to the registry, as data (all under HKCU). `win/reg.rs`
+//! Everything pytty-setup writes to the registry, as data (all under HKCU). `win/reg.rs`
 //! applies a [`Tree`] by replacing the whole key; uninstalling deletes the same keys.
 
 /// Apps & features entry; also where an upgrade finds the installed version and folder.
-pub const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\kukka";
+pub const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\pytty";
 /// The app's own key (`WindowsTerminalImportDeclined`); removed on uninstall.
-pub const APP_KEY: &str = r"Software\kukka";
+pub const APP_KEY: &str = r"Software\PyTTY";
 /// The AppUserModelID the app adopts; the shortcut carries it (taskbar pins group with it).
-pub const AUMID: &str = "Kukka.Terminal";
+pub const AUMID: &str = "PerkeleLabs.PyTTY";
 /// Toast registration, the same key and values `apps/windows/src/win/notify.rs` writes.
-pub const AUMID_KEY: &str = r"Software\Classes\AppUserModelId\Kukka.Terminal";
-/// "Open kukka here" on folder backgrounds, folders and drives.
+pub const AUMID_KEY: &str = r"Software\Classes\AppUserModelId\PerkeleLabs.PyTTY";
+/// "Open PyTTY here" on folder backgrounds, folders and drives.
 pub const VERBS: [&str; 3] = [
-    r"Software\Classes\Directory\Background\shell\kukka",
-    r"Software\Classes\Directory\shell\kukka",
-    r"Software\Classes\Drive\shell\kukka",
+    r"Software\Classes\Directory\Background\shell\pytty",
+    r"Software\Classes\Directory\shell\pytty",
+    r"Software\Classes\Drive\shell\pytty",
 ];
 pub const ENVIRONMENT: &str = "Environment";
 pub const PATH: &str = "Path";
 
-pub const PUBLISHER: &str = "Matti Paksula";
-pub const URL: &str = "https://github.com/matti/kukka";
+pub const PUBLISHER: &str = "Perkele Labs";
+pub const URL: &str = "https://github.com/perkelelabs/pytty";
 /// Our list of installed files (payload paths) in the uninstall entry: what an upgrade or the
 /// uninstaller may delete; anything else in the folder is someone else's and stays.
 pub const FILES: &str = "InstalledFiles";
@@ -39,7 +39,7 @@ pub struct Key {
     pub values: Vec<(&'static str, Data)>,
 }
 
-/// A key kukka-setup owns outright: written from scratch, deleted whole.
+/// A key pytty-setup owns outright: written from scratch, deleted whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tree {
     pub root: &'static str,
@@ -50,7 +50,7 @@ fn s(text: impl Into<String>) -> Data {
     Data::Str(text.into())
 }
 
-/// One "Open kukka here" verb. `%V\.`: a drive root's trailing backslash would otherwise
+/// One "Open PyTTY here" verb. `%V\.`: a drive root's trailing backslash would otherwise
 /// escape the closing quote; the app makes the path absolute, which drops the `.`.
 pub fn verb(root: &'static str, app: &str) -> Tree {
     Tree {
@@ -58,7 +58,7 @@ pub fn verb(root: &'static str, app: &str) -> Tree {
         keys: vec![
             Key {
                 path: "",
-                values: vec![("", s("Open kukka here")), ("Icon", s(app))],
+                values: vec![("", s("Open PyTTY here")), ("Icon", s(app))],
             },
             Key {
                 path: "command",
@@ -68,13 +68,13 @@ pub fn verb(root: &'static str, app: &str) -> Tree {
     }
 }
 
-/// `icon`: `%LOCALAPPDATA%\kukka\kukka.png` expanded, which the app writes at startup.
+/// `icon`: `%LOCALAPPDATA%\pytty\pytty.png` expanded, which the app writes at startup.
 pub fn aumid(icon: &str) -> Tree {
     Tree {
         root: AUMID_KEY,
         keys: vec![Key {
             path: "",
-            values: vec![("DisplayName", s("kukka")), ("IconUri", s(icon))],
+            values: vec![("DisplayName", s("PyTTY")), ("IconUri", s(icon))],
         }],
     }
 }
@@ -91,16 +91,16 @@ pub struct Install<'a> {
 
 pub fn uninstall_entry(install: &Install) -> Tree {
     let dir = install.dir;
-    let setup = format!(r"{dir}\kukka-setup.exe");
+    let setup = format!(r"{dir}\pytty-setup.exe");
     Tree {
         root: UNINSTALL,
         keys: vec![Key {
             path: "",
             values: vec![
-                ("DisplayName", s("kukka")),
+                ("DisplayName", s("PyTTY")),
                 ("DisplayVersion", s(install.version)),
                 ("Publisher", s(PUBLISHER)),
-                ("DisplayIcon", s(format!(r"{dir}\kukka.exe,0"))),
+                ("DisplayIcon", s(format!(r"{dir}\pytty.exe,0"))),
                 ("InstallLocation", s(dir)),
                 ("InstallDate", s(install.date)),
                 ("UninstallString", s(format!(r#""{setup}" --uninstall"#))),
@@ -133,56 +133,56 @@ mod tests {
 
     #[test]
     fn verb_quotes_the_app_and_the_folder() {
-        let tree = verb(VERBS[2], r"D:\My Apps\kukka\kukka.exe");
-        assert_eq!(value(&tree, "", ""), &s("Open kukka here"));
-        assert_eq!(value(&tree, "", "Icon"), &s(r"D:\My Apps\kukka\kukka.exe"));
+        let tree = verb(VERBS[2], r"D:\My Apps\pytty\pytty.exe");
+        assert_eq!(value(&tree, "", ""), &s("Open PyTTY here"));
+        assert_eq!(value(&tree, "", "Icon"), &s(r"D:\My Apps\pytty\pytty.exe"));
         assert_eq!(
             value(&tree, "command", ""),
-            &s(r#""D:\My Apps\kukka\kukka.exe" --cwd "%V\.""#)
+            &s(r#""D:\My Apps\pytty\pytty.exe" --cwd "%V\.""#)
         );
     }
 
     #[test]
     fn aumid_matches_what_the_app_registers() {
-        let tree = aumid(r"C:\Users\u\AppData\Local\kukka\kukka.png");
+        let tree = aumid(r"C:\Users\u\AppData\Local\pytty\pytty.png");
         assert_eq!(
             tree.root,
             format!(r"Software\Classes\AppUserModelId\{AUMID}")
         );
-        assert_eq!(value(&tree, "", "DisplayName"), &s("kukka"));
+        assert_eq!(value(&tree, "", "DisplayName"), &s("PyTTY"));
         assert_eq!(
             value(&tree, "", "IconUri"),
-            &s(r"C:\Users\u\AppData\Local\kukka\kukka.png")
+            &s(r"C:\Users\u\AppData\Local\pytty\pytty.png")
         );
     }
 
     #[test]
     fn uninstall_entry_runs_the_installed_setup() {
         let tree = uninstall_entry(&Install {
-            dir: r"C:\Program Files Here\kukka",
+            dir: r"C:\Program Files Here\pytty",
             version: "0.1.0",
             size_kib: 41_000,
             date: "20261106",
-            files: vec!["kukka.exe".into(), "bin/kukka.exe".into()],
+            files: vec!["pytty.exe".into(), "bin/pytty.exe".into()],
         });
         assert_eq!(
             value(&tree, "", "UninstallString"),
-            &s(r#""C:\Program Files Here\kukka\kukka-setup.exe" --uninstall"#)
+            &s(r#""C:\Program Files Here\pytty\pytty-setup.exe" --uninstall"#)
         );
         assert_eq!(
             value(&tree, "", "QuietUninstallString"),
-            &s(r#""C:\Program Files Here\kukka\kukka-setup.exe" --uninstall --quiet"#)
+            &s(r#""C:\Program Files Here\pytty\pytty-setup.exe" --uninstall --quiet"#)
         );
         assert_eq!(
             value(&tree, "", "DisplayIcon"),
-            &s(r"C:\Program Files Here\kukka\kukka.exe,0")
+            &s(r"C:\Program Files Here\pytty\pytty.exe,0")
         );
-        assert_eq!(value(&tree, "", "Publisher"), &s("Matti Paksula"));
+        assert_eq!(value(&tree, "", "Publisher"), &s("Perkele Labs"));
         assert_eq!(value(&tree, "", "EstimatedSize"), &Data::Dword(41_000));
         assert_eq!(value(&tree, "", "NoRepair"), &Data::Dword(1));
         assert_eq!(
             value(&tree, "", FILES),
-            &Data::Multi(vec!["kukka.exe".into(), "bin/kukka.exe".into()])
+            &Data::Multi(vec!["pytty.exe".into(), "bin/pytty.exe".into()])
         );
     }
 }

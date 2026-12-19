@@ -15,12 +15,12 @@ use std::sync::Arc;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene};
-use kukka_core::{
+use pytty_core::{
     ClipboardTarget, Frame, GridSize, KeyAction, KeyEvent, MouseAction, MouseButton, MouseEvent,
     MouseOutcome, MouseShape, PaneId, SELECTION_AUTOSCROLL_INTERVAL, SearchCover, Session,
 };
 
-use super::app::{KukkaApplication, with_ws};
+use super::app::{PyTTYApplication, with_ws};
 use super::render::PaneRenderer;
 use super::touch_scroll::{TouchEnd, TouchScroll, TouchUpdate, TouchpadPinch, TwoFingerUpdate};
 use super::{keys, menus};
@@ -129,7 +129,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for TerminalWidget {
-        const NAME: &'static str = "KukkaTerminalWidget";
+        const NAME: &'static str = "PyTTYTerminalWidget";
         type Type = super::TerminalWidget;
         type ParentType = gtk::Widget;
         type Interfaces = (gtk::AccessibleText,);
@@ -180,7 +180,7 @@ mod imp {
             if let Some(id) = self.tick.take() {
                 id.remove();
             }
-            if let (Some(pane), Some(app)) = (self.pane.get(), KukkaApplication::get()) {
+            if let (Some(pane), Some(app)) = (self.pane.get(), PyTTYApplication::get()) {
                 app.unregister_terminal(pane, &self.obj());
             }
         }
@@ -211,7 +211,7 @@ mod imp {
         fn map(&self) {
             self.parent_map();
             let obj = self.obj();
-            if let (Some(pane), Some(app)) = (self.pane.get(), KukkaApplication::get()) {
+            if let (Some(pane), Some(app)) = (self.pane.get(), PyTTYApplication::get()) {
                 app.register_terminal(pane, &obj);
             }
             if self.texture.borrow().is_none()
@@ -379,7 +379,7 @@ glib::wrapper! {
         @implements gtk::Accessible, gtk::AccessibleText, gtk::Buildable, gtk::ConstraintTarget;
 }
 
-fn rgba(c: kukka_core::frame_types::Rgb, alpha: f32) -> gdk::RGBA {
+fn rgba(c: pytty_core::frame_types::Rgb, alpha: f32) -> gdk::RGBA {
     gdk::RGBA::new(
         f32::from(c.r) / 255.0,
         f32::from(c.g) / 255.0,
@@ -425,7 +425,7 @@ impl TerminalWidget {
         if let Some(session) = with_ws(|ws| ws.session_handle(pane)) {
             let _ = term.imp().session.set(session);
         }
-        if let Some(app) = KukkaApplication::get() {
+        if let Some(app) = PyTTYApplication::get() {
             app.register_terminal(pane, &term);
         }
         term.create_renderer();
@@ -450,7 +450,7 @@ impl TerminalWidget {
             .is_some_and(|w| w.is_active());
         if !win_active {
             // Keep scripted headless runs snappy while throttling real background windows.
-            if std::env::var_os("KUKKA_DEBUG_SCRIPT").is_some() {
+            if std::env::var_os("PYTTY_DEBUG_SCRIPT").is_some() {
                 return None;
             }
             return Some(std::time::Duration::from_millis(UNFOCUSED_WINDOW_FRAME_MS));
@@ -602,7 +602,7 @@ impl TerminalWidget {
         if imp.size_px.get() != (width_px, height_px) || imp.needs_resize.take() {
             let padding = self.padding_logical() as f32;
             if let Err(err) = renderer.resize((width_px, height_px), scale_f32, padding) {
-                glib::g_warning!("kukka", "swipe preview resize: {err}");
+                glib::g_warning!("pytty", "swipe preview resize: {err}");
             }
             let (cols, rows) = renderer.grid_size_for((width_px, height_px));
             let (cell_width, cell_height) = renderer.cell_size();
@@ -616,7 +616,7 @@ impl TerminalWidget {
                 padding_y: pad,
             };
             if let Err(err) = session.resize(grid) {
-                glib::g_warning!("kukka", "swipe preview session resize: {err}");
+                glib::g_warning!("pytty", "swipe preview session resize: {err}");
             }
             imp.size_px.set((width_px, height_px));
         }
@@ -694,7 +694,7 @@ impl TerminalWidget {
             return;
         };
         let pane = self.pane();
-        let _phase = kukka_core::diagnostics::enter_ui_phase(kukka_core::Op::UiA11yUpdate, pane);
+        let _phase = pytty_core::diagnostics::enter_ui_phase(pytty_core::Op::UiA11yUpdate, pane);
         let start = std::time::Instant::now();
         let a11y = session.accessibility_text();
         let (text, caret) = (a11y.text, a11y.cursor.map(|c| c as u32));
@@ -718,8 +718,8 @@ impl TerminalWidget {
         if imp.a11y_selection.replace(selection) != selection {
             self.update_selection_bound();
         }
-        kukka_core::diagnostics::record_op(
-            kukka_core::Op::UiA11yUpdate,
+        pytty_core::diagnostics::record_op(
+            pytty_core::Op::UiA11yUpdate,
             start.elapsed(),
             pane,
             || format!("text_bytes={text_len}"),
@@ -732,7 +732,7 @@ impl TerminalWidget {
         if let Some(renderer) = self.imp().renderer.borrow_mut().as_mut()
             && let Err(err) = renderer.set_font(font)
         {
-            glib::g_warning!("kukka", "font: {err}");
+            glib::g_warning!("pytty", "font: {err}");
         }
         self.imp().needs_resize.set(true);
         self.queue_resize();
@@ -774,7 +774,7 @@ impl TerminalWidget {
             ..KeyEvent::default()
         };
         if let Err(err) = session.key(&event) {
-            glib::g_warning!("kukka", "commit: {err}");
+            glib::g_warning!("pytty", "commit: {err}");
         }
         self.update_blink(&session);
     }
@@ -807,7 +807,7 @@ impl TerminalWidget {
         let Some(pane) = self.pane() else {
             return false;
         };
-        with_ws(|ws| ws.open_link(pane, Some(kukka_core::CellPoint { col, row })))
+        with_ws(|ws| ws.open_link(pane, Some(pytty_core::CellPoint { col, row })))
     }
 
     /// The find panel covers this pane right of `left` and above `bottom` (logical pixels
@@ -857,7 +857,7 @@ impl TerminalWidget {
                 Some(outcome)
             }
             Err(err) => {
-                glib::g_warning!("kukka", "mouse: {err}");
+                glib::g_warning!("pytty", "mouse: {err}");
                 None
             }
         }
@@ -880,7 +880,7 @@ impl TerminalWidget {
                 glib::ControlFlow::Break,
                 move || {
                     let keep = with_ws(|ws| ws.selection_autoscroll_tick(pane))
-                        .inspect_err(|err| glib::g_warning!("kukka", "autoscroll: {err}"))
+                        .inspect_err(|err| glib::g_warning!("pytty", "autoscroll: {err}"))
                         .unwrap_or(false);
                     if keep {
                         glib::ControlFlow::Continue
@@ -902,7 +902,7 @@ impl TerminalWidget {
     }
 
     /// The pane's font (its profile's `[font]` at the window's size), mapped by the core.
-    fn font_config(&self) -> kukka_render::FontConfig {
+    fn font_config(&self) -> pytty_render::FontConfig {
         let pane = self.pane();
         with_ws(|ws| match pane {
             Some(pane) => ws.pane_font_config(pane),
@@ -938,12 +938,12 @@ impl TerminalWidget {
         imp.renderer.replace(None);
         if failures > MAX_RENDERER_FAILURES {
             glib::g_critical!(
-                "kukka",
+                "pytty",
                 "pane renderer failed {failures} times; this pane stops drawing"
             );
             return;
         }
-        glib::g_critical!("kukka", "pane renderer failed; starting a new one");
+        glib::g_critical!("pytty", "pane renderer failed; starting a new one");
         self.create_renderer();
         imp.needs_resize.set(true);
         self.queue_frame();
@@ -954,7 +954,7 @@ impl TerminalWidget {
         match PaneRenderer::new((1, 1), self.imp().scale.get() as f32, font) {
             Ok(renderer) => {
                 glib::g_debug!(
-                    "kukka",
+                    "pytty",
                     "pane renderer: {}",
                     if renderer.is_dmabuf() {
                         "dmabuf"
@@ -964,7 +964,7 @@ impl TerminalWidget {
                 );
                 self.imp().renderer.replace(Some(renderer));
             }
-            Err(err) => glib::g_critical!("kukka", "cannot create a renderer: {err}"),
+            Err(err) => glib::g_critical!("pytty", "cannot create a renderer: {err}"),
         }
     }
 
@@ -997,7 +997,7 @@ impl TerminalWidget {
         if let Some(renderer) = imp.renderer.borrow_mut().as_mut() {
             let padding = self.padding_logical() as f32;
             if let Err(err) = renderer.resize(imp.size_px.get(), imp.scale.get() as f32, padding) {
-                glib::g_warning!("kukka", "resize: {err}");
+                glib::g_warning!("pytty", "resize: {err}");
             }
         }
         self.queue_resize();
@@ -1009,7 +1009,7 @@ impl TerminalWidget {
             return;
         };
         let pane = self.pane();
-        let _phase = kukka_core::diagnostics::enter_ui_phase(kukka_core::Op::UiRenderFrame, pane);
+        let _phase = pytty_core::diagnostics::enter_ui_phase(pytty_core::Op::UiRenderFrame, pane);
         let start = std::time::Instant::now();
         let (changed, rendered_gpu) = self.render(&session);
         if changed {
@@ -1017,7 +1017,7 @@ impl TerminalWidget {
             self.update_im_cursor();
             self.update_pointer_shape(&session);
             if let Some(pane) = pane {
-                if let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>() {
+                if let Some(win) = self.root().and_downcast::<super::window::PyTTYWindow>() {
                     win.pane_rendered(pane, &session);
                 }
                 super::debug::record_frame(pane, start);
@@ -1025,8 +1025,8 @@ impl TerminalWidget {
         }
         let elapsed = start.elapsed();
         if let Some((gpu_elapsed, dmabuf, gpu_bytes)) = rendered_gpu {
-            kukka_core::diagnostics::record_op(
-                kukka_core::Op::UiRenderFrame,
+            pytty_core::diagnostics::record_op(
+                pytty_core::Op::UiRenderFrame,
                 elapsed,
                 pane,
                 || {
@@ -1038,7 +1038,7 @@ impl TerminalWidget {
                 },
             );
             if let Some(pane) = pane {
-                kukka_core::diagnostics::record_pane_render(
+                pytty_core::diagnostics::record_pane_render(
                     pane,
                     elapsed,
                     gpu_elapsed,
@@ -1078,7 +1078,7 @@ impl TerminalWidget {
         if imp.needs_resize.take() {
             let padding = self.padding_logical() as f32;
             if let Err(err) = renderer.resize((width, height), scale, padding) {
-                glib::g_warning!("kukka", "resize: {err}");
+                glib::g_warning!("pytty", "resize: {err}");
             }
             let (cols, rows) = renderer.grid_size_for((width, height));
             let (cell_width, cell_height) = renderer.cell_size();
@@ -1092,28 +1092,28 @@ impl TerminalWidget {
                 padding_y: pad,
             };
             if let Err(err) = session.resize(grid) {
-                glib::g_warning!("kukka", "resize: {err}");
+                glib::g_warning!("pytty", "resize: {err}");
             }
             imp.needs_render.set(true);
         }
         let mut frame = imp.frame.borrow_mut();
         let changed = session.needs_render()
             && session.fill_frame(&mut frame).unwrap_or_else(|err| {
-                glib::g_warning!("kukka", "frame: {err}");
+                glib::g_warning!("pytty", "frame: {err}");
                 false
             });
         let mut rendered_gpu = None;
         if changed || imp.needs_render.take() {
             let pane = self.pane();
             let _gpu_phase =
-                kukka_core::diagnostics::enter_ui_phase(kukka_core::Op::UiGpuRender, pane);
+                pytty_core::diagnostics::enter_ui_phase(pytty_core::Op::UiGpuRender, pane);
             let gpu_start = std::time::Instant::now();
             let result = renderer.render(&frame);
             let gpu_elapsed = gpu_start.elapsed();
             let dmabuf = renderer.is_dmabuf();
             let gpu_bytes = renderer.gpu_memory_bytes();
-            kukka_core::diagnostics::record_op(
-                kukka_core::Op::UiGpuRender,
+            pytty_core::diagnostics::record_op(
+                pytty_core::Op::UiGpuRender,
                 gpu_elapsed,
                 pane,
                 || format!("{width}x{height} dmabuf={dmabuf}"),
@@ -1126,7 +1126,7 @@ impl TerminalWidget {
                     self.queue_draw();
                     self.schedule_trim();
                 }
-                Err(err) => glib::g_warning!("kukka", "render: {err}"),
+                Err(err) => glib::g_warning!("pytty", "render: {err}"),
             }
         }
         (changed, rendered_gpu)
@@ -1373,7 +1373,7 @@ impl TerminalWidget {
             Ok(true) => glib::Propagation::Stop,
             Ok(false) => glib::Propagation::Proceed,
             Err(err) => {
-                glib::g_warning!("kukka", "key: {err}");
+                glib::g_warning!("pytty", "key: {err}");
                 glib::Propagation::Proceed
             }
         };
@@ -1485,7 +1485,7 @@ impl TerminalWidget {
             match button {
                 Some(MouseButton::Right) => self.popup_context_menu(x, y),
                 Some(MouseButton::Middle) => {
-                    if let Some(app) = KukkaApplication::get() {
+                    if let Some(app) = PyTTYApplication::get() {
                         app.paste_from(pane, ClipboardTarget::Primary);
                     }
                 }
@@ -1541,7 +1541,7 @@ impl TerminalWidget {
                     let was_swipe = touch.end_two_finger();
                     imp.touch_scroll.set(touch);
                     if was_swipe
-                        && let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
+                        && let Some(win) = self.root().and_downcast::<super::window::PyTTYWindow>()
                     {
                         win.touch_swipe_end();
                     }
@@ -1570,14 +1570,14 @@ impl TerminalWidget {
                         }
                         TwoFingerUpdate::SwipeStartPx(offset_px) => {
                             if let Some(win) =
-                                self.root().and_downcast::<super::window::KukkaWindow>()
+                                self.root().and_downcast::<super::window::PyTTYWindow>()
                             {
                                 win.touch_swipe_start(offset_px);
                             }
                         }
                         TwoFingerUpdate::SwipeDeltaPx(delta_px) => {
                             if let Some(win) =
-                                self.root().and_downcast::<super::window::KukkaWindow>()
+                                self.root().and_downcast::<super::window::PyTTYWindow>()
                             {
                                 win.touch_swipe_update(delta_px);
                             }
@@ -1597,17 +1597,17 @@ impl TerminalWidget {
                     TouchUpdate::ScrollPx(px) => {
                         let lines = px / self.cell_size_logical().1;
                         if let Err(err) = with_ws(|ws| ws.scroll(pane, lines)) {
-                            glib::g_warning!("kukka", "touch scroll: {err}");
+                            glib::g_warning!("pytty", "touch scroll: {err}");
                         }
                     }
                     TouchUpdate::SwipeStartPx(offset_px) => {
-                        if let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
+                        if let Some(win) = self.root().and_downcast::<super::window::PyTTYWindow>()
                         {
                             win.touch_swipe_start(offset_px);
                         }
                     }
                     TouchUpdate::SwipeDeltaPx(delta_px) => {
-                        if let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
+                        if let Some(win) = self.root().and_downcast::<super::window::PyTTYWindow>()
                         {
                             win.touch_swipe_update(delta_px);
                         }
@@ -1630,7 +1630,7 @@ impl TerminalWidget {
                     let was_swipe = touch.end_two_finger();
                     imp.touch_scroll.set(touch);
                     if was_swipe
-                        && let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
+                        && let Some(win) = self.root().and_downcast::<super::window::PyTTYWindow>()
                     {
                         win.touch_swipe_end();
                     }
@@ -1650,7 +1650,7 @@ impl TerminalWidget {
                         self.start_glide(vel_px / self.cell_size_logical().1);
                     }
                     TouchEnd::SwipeEnd => {
-                        if let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
+                        if let Some(win) = self.root().and_downcast::<super::window::PyTTYWindow>()
                         {
                             win.touch_swipe_end();
                         }
@@ -1671,7 +1671,7 @@ impl TerminalWidget {
                 };
                 imp.touch_scroll.set(touch);
                 if was_swipe
-                    && let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>()
+                    && let Some(win) = self.root().and_downcast::<super::window::PyTTYWindow>()
                 {
                     win.touch_swipe_end();
                 }
@@ -1719,7 +1719,7 @@ impl TerminalWidget {
         if steps == 0 {
             return;
         }
-        if let Some(win) = self.root().and_downcast::<super::window::KukkaWindow>() {
+        if let Some(win) = self.root().and_downcast::<super::window::PyTTYWindow>() {
             let action = if steps > 0 {
                 "increase_font_size"
             } else {
@@ -1738,7 +1738,7 @@ impl TerminalWidget {
         let Some(pane) = self.pane() else { return };
         let lines = dy * self.lines_per_unit(controller.unit());
         if let Err(err) = with_ws(|ws| ws.scroll(pane, lines)) {
-            glib::g_warning!("kukka", "scroll: {err}");
+            glib::g_warning!("pytty", "scroll: {err}");
         }
     }
 
@@ -1774,7 +1774,7 @@ impl TerminalWidget {
             let dt = u64::try_from(now - last.replace(now)).unwrap_or(0);
             let keep =
                 with_ws(|ws| ws.scroll_glide_tick(pane, std::time::Duration::from_micros(dt)))
-                    .inspect_err(|err| glib::g_warning!("kukka", "glide: {err}"))
+                    .inspect_err(|err| glib::g_warning!("pytty", "glide: {err}"))
                     .unwrap_or(false);
             if keep {
                 glib::ControlFlow::Continue
@@ -1829,7 +1829,7 @@ impl TerminalWidget {
                 // A click on the find bar or a button ends the wait of a key sequence, as a
                 // click in a pane does. After this handler: GTK can move the focus while
                 // the workspace is borrowed.
-                glib::idle_add_local_once(|| with_ws(kukka_core::Workspace::end_key_sequence));
+                glib::idle_add_local_once(|| with_ws(pytty_core::Workspace::end_key_sequence));
                 term.queue_frame();
             }
         ));
@@ -1887,7 +1887,7 @@ impl TerminalWidget {
             #[upgrade_or]
             false,
             move |_, value, _, _| {
-                let (Some(app), Some(pane)) = (KukkaApplication::get(), term.pane()) else {
+                let (Some(app), Some(pane)) = (PyTTYApplication::get(), term.pane()) else {
                     return false;
                 };
                 if let Ok(files) = value.get::<gdk::FileList>() {

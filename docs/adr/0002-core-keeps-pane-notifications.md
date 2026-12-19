@@ -3,7 +3,7 @@
 Status: accepted.
 
 A desktop notification of a pane must go away when the user looks at the pane, when the pane
-closes and when kukka quits. The core keeps the ids of the notifications of each pane and tells
+closes and when pytty quits. The core keeps the ids of the notifications of each pane and tells
 the frontend when to remove them, because the core already knows the focus of each window, tab
 and pane, so the rule is in one place for the three frontends.
 
@@ -20,7 +20,7 @@ and pane, so the rule is in one place for the three frontends.
   closes. When the app ends, the frontend removes the ids that
   `Workspace::take_notifications` gives: an app can end in ways that the core does not see
   (a signal, the end of the desktop session).
-- A notification from `kukka notify` is about no pane. The core does not keep it.
+- A notification from `pytty notify` is about no pane. The core does not keep it.
 
 ## Considered Options
 

@@ -1,19 +1,19 @@
-# restore.window_frame = "default" (O5): COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on
-# KUKKA_MONITORS="3200x2000 1500x900 800x1280", also with GNOME Shell 46
-# (KUKKA_LAYOUT=physical too). The screens as in window-place-new. The window has a home
+# restore.window_frame = "default" (O5): COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on
+# PYTTY_MONITORS="3200x2000 1500x900 800x1280", also with GNOME Shell 46
+# (PYTTY_LAYOUT=physical too). The screens as in window-place-new. The window has a home
 # place on the portrait screen, with another size. With the pointer on the large screen
 # the restored window has the default grid, centred on the large screen; maximized, it
 # comes back maximized there, and has the default grid when it is unmaximized. Checks print
 # "window-place-default-check <name>: ok|FAIL" (the relaunches:
 # "window-place-default-relaunch-check").
-exec mkdir -p ~/.config/kukka && printf '[restore]\nwindow_frame = "default"\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[restore]\nwindow_frame = "default"\n' > ~/.config/pytty/config.toml
 do reload_config
 exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1
-exec /src/docker/quick-frame.sh --main 'kukkaLayout([{scale: 2, x: 1000, y: 0, primary: true}, {scale: 1.5, x: 0, y: 0}, {scale: 1, x: 2600, y: 0}])'
-exec /src/docker/quick-frame.sh --check window-place-default layout 'kukkaLayoutResult()' ok
+exec /src/docker/quick-frame.sh --main 'pyttyLayout([{scale: 2, x: 1000, y: 0, primary: true}, {scale: 1.5, x: 0, y: 0}, {scale: 1, x: 2600, y: 0}])'
+exec /src/docker/quick-frame.sh --check window-place-default layout 'pyttyLayoutResult()' ok
 exec sleep 2; /src/docker/quick-frame.sh --check window-place-default no-overview 'Main.overview.hide(); Main.overview.visible' false
 resize 600 400
-exec /src/docker/quick-frame.sh --main 'kukkaMove(0, "Meta-2", 50, 300)'; sleep 1
-exec /src/docker/quick-frame.sh --check window-place-default home 'kukkaWindows()' 'Meta-2 50,300 600x400 normal'
+exec /src/docker/quick-frame.sh --main 'pyttyMove(0, "Meta-2", 50, 300)'; sleep 1
+exec /src/docker/quick-frame.sh --check window-place-default home 'pyttyWindows()' 'Meta-2 50,300 600x400 normal'
 exec cp /src/apps/linux/screenshots/window-place-default.before /tmp/before-launch
 exec /src/docker/quick-frame.sh --shell-log window-place-default

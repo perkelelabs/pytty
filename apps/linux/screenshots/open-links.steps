@@ -3,8 +3,8 @@
 # open-links-program. Checks print "open-links-check <name>: ok|FAIL".
 # Fake programs in PATH. Each writes its name and arguments to /src/build/linux/open-links-ran.txt;
 # glow then waits for a line, as a pager does.
-exec mkdir -p ~/.config/kukka /tmp/notes && printf '#!/bin/sh\necho "${0##*/} $* in $(pwd)" >> /src/build/linux/open-links-ran.txt\n' > /usr/local/bin/firefox && for p in microsoft-edge eog glow; do cp /usr/local/bin/firefox /usr/local/bin/$p; done && printf 'echo "Glow shows $*"\nread x\n' >> /usr/local/bin/glow && chmod 755 /usr/local/bin/* && rm -f /src/build/linux/open-links-ran.txt && echo '# note' > /tmp/notes/a.md && echo x > /tmp/notes/a.png
-exec printf '# mine\n[links]\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty /tmp/notes && printf '#!/bin/sh\necho "${0##*/} $* in $(pwd)" >> /src/build/linux/open-links-ran.txt\n' > /usr/local/bin/firefox && for p in microsoft-edge eog glow; do cp /usr/local/bin/firefox /usr/local/bin/$p; done && printf 'echo "Glow shows $*"\nread x\n' >> /usr/local/bin/glow && chmod 755 /usr/local/bin/* && rm -f /src/build/linux/open-links-ran.txt && echo '# note' > /tmp/notes/a.md && echo x > /tmp/notes/a.png
+exec printf '# mine\n[links]\n' > ~/.config/pytty/config.toml
 do reload_config
 do preferences
 exec sleep 1
@@ -36,7 +36,7 @@ prefs-cut edge-cut
 shot edge
 prefs-row Save
 exec sleep 0.5
-exec c=~/.config/kukka/config.toml; printf '%s\n' '# mine' '[links]' '' '[[links.open]]' 'kind = "web"' 'pattern = "https://github.com/AMD-*"' 'open = "program"' 'program = "microsoft-edge {url}"' | diff - $c && echo "open-links-check web-written: ok" || { echo "open-links-check web-written: FAIL"; cat $c; }
+exec c=~/.config/pytty/config.toml; printf '%s\n' '# mine' '[links]' '' '[[links.open]]' 'kind = "web"' 'pattern = "https://github.com/AMD-*"' 'open = "program"' 'program = "microsoft-edge {url}"' | diff - $c && echo "open-links-check web-written: ok" || { echo "open-links-check web-written: FAIL"; cat $c; }
 prefs-shows web-summary https://github.com/AMD-* = Web address: Microsoft Edge
 shot saved
 # The second rule: Other file, a pattern, "Program in a new window", Glow, Save.
@@ -53,7 +53,7 @@ prefs-cut glow-cut
 shot glow
 prefs-row Save
 exec sleep 0.5
-exec c=~/.config/kukka/config.toml; grep -qx 'kind = "file"' $c && grep -qx 'pattern = "\*.md"' $c && grep -qx 'open = "window"' $c && grep -qx 'program = "glow -p {path}"' $c && grep -q '^# mine' $c && echo "open-links-check file-written: ok" || { echo "open-links-check file-written: FAIL"; cat $c; }
+exec c=~/.config/pytty/config.toml; grep -qx 'kind = "file"' $c && grep -qx 'pattern = "\*.md"' $c && grep -qx 'open = "window"' $c && grep -qx 'program = "glow -p {path}"' $c && grep -q '^# mine' $c && echo "open-links-check file-written: ok" || { echo "open-links-check file-written: FAIL"; cat $c; }
 prefs-shows file-summary *.md = Other file: Glow (Markdown) in a new window
 shot two-rules
 # A click uses them: Edge for the page, Glow in a window for the note. Another page starts neither.
@@ -85,10 +85,10 @@ prefs-click Image > Move Up
 exec sleep 0.5
 prefs-click Image > Move Up
 exec sleep 0.5
-exec c=~/.config/kukka/config.toml; [ "$(grep kind $c | tr '\n' ' ')" = 'kind = "image" kind = "web" kind = "file" ' ] && echo "open-links-check up: ok" || { echo "open-links-check up: FAIL"; cat $c; }
+exec c=~/.config/pytty/config.toml; [ "$(grep kind $c | tr '\n' ' ')" = 'kind = "image" kind = "web" kind = "file" ' ] && echo "open-links-check up: ok" || { echo "open-links-check up: FAIL"; cat $c; }
 prefs-click Image > Move Down
 exec sleep 0.5
-exec c=~/.config/kukka/config.toml; [ "$(grep kind $c | tr '\n' ' ')" = 'kind = "web" kind = "image" kind = "file" ' ] && echo "open-links-check down: ok" || { echo "open-links-check down: FAIL"; cat $c; }
+exec c=~/.config/pytty/config.toml; [ "$(grep kind $c | tr '\n' ' ')" = 'kind = "web" kind = "image" kind = "file" ' ] && echo "open-links-check down: ok" || { echo "open-links-check down: FAIL"; cat $c; }
 shot order
 # Remove asks first.
 prefs-click Image > Remove rule
@@ -96,7 +96,7 @@ exec sleep 0.3
 dialog-shows ask-remove = The rule Image is removed
 dialog-response remove
 exec sleep 0.5
-exec c=~/.config/kukka/config.toml; ! grep -q image $c && grep -q '^# mine' $c && grep -q 'microsoft-edge' $c && echo "open-links-check remove: ok" || { echo "open-links-check remove: FAIL"; cat $c; }
+exec c=~/.config/pytty/config.toml; ! grep -q image $c && grep -q '^# mine' $c && grep -q 'microsoft-edge' $c && echo "open-links-check remove: ok" || { echo "open-links-check remove: FAIL"; cat $c; }
 # Search finds the page.
 prefs search:open links
 exec sleep 0.5
@@ -115,14 +115,14 @@ shot narrow-program
 # A rule that has a problem in the file: the Problems page leads to the Open Links page. The rule
 # in the place of one that was open stays open, and shows its problem.
 prefs-resize 900 720
-exec printf '[[links.open]]\nname = "Wrong"\nkind = "file"\npattern = "notes/*.md"\nprogram = "eog"\n' > ~/.config/kukka/config.toml
+exec printf '[[links.open]]\nname = "Wrong"\nkind = "file"\npattern = "notes/*.md"\nprogram = "eog"\n' > ~/.config/pytty/config.toml
 do reload_config
 exec sleep 0.5
 prefs problems
 exec sleep 0.3
 problems problem start it with /
-prefs-row A pattern with a / is the full path: start it with /, ~/ or **/: kukka ignores this rule
+prefs-row A pattern with a / is the full path: start it with /, ~/ or **/: pytty ignores this rule
 exec sleep 0.5
 prefs-in-view problem-page A pattern with a / is the full path: start it with /, ~/ or **/
 shot problem
-exec echo "final config:"; cat ~/.config/kukka/config.toml
+exec echo "final config:"; cat ~/.config/pytty/config.toml

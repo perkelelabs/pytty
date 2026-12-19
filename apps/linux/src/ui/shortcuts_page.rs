@@ -14,12 +14,12 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use kukka_core::config::{ConfigOption, ConfigValue};
-use kukka_core::{
+use pytty_core::config::{ConfigOption, ConfigValue};
+use pytty_core::{
     Action, ChordUse, Config, KeyChord, KeySequence, Platform, SequenceKey, ShortcutInfo,
 };
 
-use super::app::{KukkaApplication, with_ws};
+use super::app::{PyTTYApplication, with_ws};
 use super::gnome_keys::{self, GnomeBinding, GnomeKeys};
 use super::keys;
 use super::menus::{NOT_ON_LINUX, SHORTCUT_SECTIONS, id_matches};
@@ -69,13 +69,13 @@ impl Target {
         }
     }
 
-    /// The GNOME settings that take `chord` first. kukka's own GNOME custom shortcut for the
+    /// The GNOME settings that take `chord` first. pytty's own GNOME custom shortcut for the
     /// hotkey window is not a conflict of the hotkey.
     fn conflicts<'a>(self, gnome: &'a GnomeKeys, chord: &KeyChord) -> Vec<&'a GnomeBinding> {
         gnome
             .conflicts(chord)
             .into_iter()
-            .filter(|binding| self != Target::Hotkey || !binding.is_kukka_hotkey())
+            .filter(|binding| self != Target::Hotkey || !binding.is_pytty_hotkey())
             .collect()
     }
 }
@@ -335,7 +335,7 @@ impl ShortcutsPage {
 
     fn write(
         &self,
-        change: impl FnOnce(&mut kukka_core::Workspace) -> Result<(), kukka_core::ConfigError>,
+        change: impl FnOnce(&mut pytty_core::Workspace) -> Result<(), pytty_core::ConfigError>,
     ) {
         if let Err(err) = with_ws(change)
             && let Some(prefs) = self.prefs.upgrade()
@@ -343,7 +343,7 @@ impl ShortcutsPage {
             prefs.toast(&err.to_string());
         }
         // `ConfigReloaded` refreshes the window.
-        if let Some(app) = KukkaApplication::get() {
+        if let Some(app) = PyTTYApplication::get() {
             app.pump();
         }
     }
@@ -826,10 +826,10 @@ impl Capture {
         }
         let (problem, button) = match (chord_use, self.target) {
             (None, _) => (None, "Set Anyway"),
-            // The global shortcut takes the key first; kukka keeps it in the file.
+            // The global shortcut takes the key first; pytty keeps it in the file.
             (Some(used), Target::Hotkey) => (
                 Some(format!(
-                    "{} is {} in kukka. The hotkey takes it first.",
+                    "{} is {} in pytty. The hotkey takes it first.",
                     label(&chord),
                     use_text(used)
                 )),
@@ -1125,7 +1125,7 @@ impl Row {
         for chord in &info.chords {
             let keycaps = gtk::Box::builder()
                 .spacing(4)
-                .css_classes(["kukka-keys"])
+                .css_classes(["pytty-keys"])
                 .build();
             for key in super::palette::keycaps(&label(chord)) {
                 keycaps.append(
@@ -1170,7 +1170,7 @@ impl Row {
             let together = gtk::Box::new(gtk::Orientation::Horizontal, 2);
             let keycaps = gtk::Box::builder()
                 .spacing(4)
-                .css_classes(["kukka-keys"])
+                .css_classes(["pytty-keys"])
                 .build();
             let text = sequence_label(sequence);
             super::palette::append_keycaps(&keycaps, &text);

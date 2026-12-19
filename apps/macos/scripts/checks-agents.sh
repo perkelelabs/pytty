@@ -7,7 +7,7 @@
 
 # The folders of the spaces and the link named claude.
 agents_files() {
-  rm -rf "$KUKKA_STATE_DIR" "$tmp/ag" "$tmp"/ag-*
+  rm -rf "$PYTTY_STATE_DIR" "$tmp/ag" "$tmp"/ag-*
   mkdir -p "$tmp/ag/alpha" "$tmp/ag/beta" "$tmp/ag/gamma"
   ln -s /bin/sleep "$tmp/ag/claude"
 }
@@ -56,7 +56,7 @@ STEPS
 # click shows the hidden panel. Order of agents and Agents of change the rows.
 check agents agents-list
 check_agents_list() {
-  printf '[hotkey]\nanimation_ms = 0\n' > "$KUKKA_CONFIG"
+  printf '[hotkey]\nanimation_ms = 0\n' > "$PYTTY_CONFIG"
   agents_files
   "$here/smoke.sh" - <<STEPS
 until:prompt
@@ -169,7 +169,7 @@ STEPS
 check agents agents-keyboard
 check_agents_keyboard() {
   keyboard_vm agents-keyboard || return 0
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   agents_files
   (
     until [[ -e $tmp/ag-ready1 ]]; do sleep 0.1; done
@@ -181,7 +181,7 @@ check_agents_keyboard() {
     touch "$tmp/ag-done2"
   ) &
   local driver=$! status
-  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || { status=$?; kill "$driver" 2>/dev/null; exit "$status"; }
+  PYTTY_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || { status=$?; kill "$driver" 2>/dev/null; exit "$status"; }
 until:prompt
 until:key:TerminalWindow
 $(agents_steps appkey:enter apptype:)
@@ -247,15 +247,15 @@ agents_settings() {
 }
 check agents agents-settings
 check_agents_settings() {
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   agents_files
   drive agents_settings
   settings_run sidebar
-  [[ $(cfg agents_scope) == 'agents_scope = "window"' ]] || fail "agents settings: Agents of: $(cat "$KUKKA_CONFIG")"
-  [[ $(cfg agents_sort) == 'agents_sort = "priority"' ]] || fail "agents settings: Order of agents: $(cat "$KUKKA_CONFIG")"
+  [[ $(cfg agents_scope) == 'agents_scope = "window"' ]] || fail "agents settings: Agents of: $(cat "$PYTTY_CONFIG")"
+  [[ $(cfg agents_sort) == 'agents_sort = "priority"' ]] || fail "agents settings: Order of agents: $(cat "$PYTTY_CONFIG")"
   [[ $(cfg agent_programs) == 'agent_programs = ["claude", "codex", "agy", "antigravity", "pi", "opencode", "aider"]' ]] \
-    || fail "agents settings: Add Program: $(cat "$KUKKA_CONFIG")"
-  [[ $(cfg navigation_follows) == 'navigation_follows = true' ]] || fail "agents settings: the switch: $(cat "$KUKKA_CONFIG")"
+    || fail "agents settings: Add Program: $(cat "$PYTTY_CONFIG")"
+  [[ $(cfg navigation_follows) == 'navigation_follows = true' ]] || fail "agents settings: the switch: $(cat "$PYTTY_CONFIG")"
   ln -s /bin/sleep "$tmp/ag/aider"
   "$here/smoke.sh" - <<STEPS
 until:prompt
@@ -267,7 +267,7 @@ sidebar:$tmp/ag-aider.txt
 quit
 STEPS
   grep -q '^agent | .* | aider | Unknown | current | - | ' "$tmp/ag-aider.txt" || fail "agents settings: aider is no agent: $(cat "$tmp/ag-aider.txt")"
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   echo "checks: agents settings ok"
 }
 
@@ -275,8 +275,8 @@ STEPS
 # [font], live reload on light/dark colour scheme change, state symbols and bold attention.
 check agents sidebar-look
 check_sidebar_look() {
-  rm -rf "$KUKKA_STATE_DIR" "$tmp"/sl-*
-  printf '[theme]\nappearance = "dark"\ndark = "kukka-dark"\nlight = "solarized-light"\n[font]\nsize = 14\n' > "$KUKKA_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR" "$tmp"/sl-*
+  printf '[theme]\nappearance = "dark"\ndark = "pytty-dark"\nlight = "solarized-light"\n[font]\nsize = 14\n' > "$PYTTY_CONFIG"
   "$here/smoke.sh" - <<STEPS
 until:prompt
 core:toggle_sidebar
@@ -303,8 +303,8 @@ STEPS
 # new window starts at default, space drag over agents heading ignores scrolled-out rows.
 check agents sidebar-divider
 check_sidebar_divider() {
-  rm -rf "$KUKKA_STATE_DIR" "$tmp"/sd-*
-  : > "$KUKKA_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR" "$tmp"/sd-*
+  : > "$PYTTY_CONFIG"
   "$here/smoke.sh" - <<STEPS
 until:prompt
 core:new_space
@@ -384,8 +384,8 @@ STEPS
 # Sort label, View menu item, heading click and Show Spaces button (issue 54).
 check agents sidebar-sort-and-button
 check_sidebar_sort_and_button() {
-  rm -rf "$KUKKA_STATE_DIR" "$tmp"/ss-*
-  printf '[hotkey]\nanimation_ms = 0\n' > "$KUKKA_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR" "$tmp"/ss-*
+  printf '[hotkey]\nanimation_ms = 0\n' > "$PYTTY_CONFIG"
   agents_files
   "$here/smoke.sh" - <<STEPS
 until:prompt
@@ -462,14 +462,14 @@ STEPS
   echo "checks: sidebar sort label, View menu and Show Spaces button ok"
 }
 
-# Seen rule and `kukka report` on macOS (issue 54, keyboard run so the focused pane is in view).
+# Seen rule and `pytty report` on macOS (issue 54, keyboard run so the focused pane is in view).
 check agents sidebar-seen-and-report
 check_sidebar_seen_and_report() {
   keyboard_vm sidebar-seen-and-report || return 0
-  rm -rf "$KUKKA_STATE_DIR" "$tmp"/sr-*
-  printf '[sidebar]\nagent_programs = ["sleep"]\n' > "$KUKKA_CONFIG"
-  local cli="$KUKKA_APP/Contents/Resources/bin/kukka"
-  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
+  rm -rf "$PYTTY_STATE_DIR" "$tmp"/sr-*
+  printf '[sidebar]\nagent_programs = ["sleep"]\n' > "$PYTTY_CONFIG"
+  local cli="$PYTTY_APP/Contents/Resources/bin/pytty"
+  PYTTY_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
 until:prompt
 until:key:TerminalWindow
 core:toggle_sidebar
@@ -542,17 +542,17 @@ STEPS
     || fail "report: background --state done did not show ✓ bold: $(cat "$tmp/sr-rep-done.txt")"
   grep -q 'Idle | current | .* | sym:○' "$tmp/sr-rep-seen.txt" && ! grep -q 'sym:✓' "$tmp/sr-rep-seen.txt" \
     || fail "report: viewing done pane did not turn ✓ to ○: $(cat "$tmp/sr-rep-seen.txt")"
-  echo "checks: seen rule and kukka report ok"
+  echo "checks: seen rule and pytty report ok"
 }
 
 # Option B priority layout, 2-tier divider, grouped padding, dark/light selection contrast,
 # narrow sidebar width, and runtime sort switching (issue 63).
 check agents agents-priority-layout
 check_agents_priority_layout() {
-  rm -rf "$KUKKA_STATE_DIR" "$tmp"/ap-*
+  rm -rf "$PYTTY_STATE_DIR" "$tmp"/ap-*
   agents_files
   ln -s /bin/sleep "$tmp/ag/agy"
-  printf '[theme]\nappearance = "dark"\ndark = "kukka-dark"\nlight = "solarized-light"\n[font]\nsize = 14\n[sidebar]\nagents_sort = "priority"\n' > "$KUKKA_CONFIG"
+  printf '[theme]\nappearance = "dark"\ndark = "pytty-dark"\nlight = "solarized-light"\n[font]\nsize = 14\n[sidebar]\nagents_sort = "priority"\n' > "$PYTTY_CONFIG"
   "$here/smoke.sh" - <<STEPS
 until:prompt
 type:cd $tmp/ag/alpha; clear; echo ag-\$((6*7))

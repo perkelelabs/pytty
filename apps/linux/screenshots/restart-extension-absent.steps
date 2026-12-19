@@ -6,7 +6,7 @@
 keep-programs
 exec /src/docker/install-build.sh git-restart-absent
 check-update
-notice second-line keep running. | With the kukka extension for GNOME Shell, the windows come back to their screens and places.
+notice second-line keep running. | With the pytty extension for GNOME Shell, the windows come back to their screens and places.
 notice-buttons buttons Relaunch to Update|Dismiss|Show
 exec sleep 0.5
 shot notice
@@ -19,7 +19,7 @@ notice still-shown git-restart-absent
 notice-click Relaunch to Update
 restarted
 expect-windows 1
-exec sleep 2; [ ! -e ~/.local/share/gnome-shell/extensions/terminal-extensions@kukka.dev ] && echo "restart-extension-absent-restarted-check nothing-written: ok" >&2 || echo "restart-extension-absent-restarted-check nothing-written: FAIL" >&2
+exec sleep 2; [ ! -e ~/.local/share/gnome-shell/extensions/pytty@perkelelabs.com ] && echo "restart-extension-absent-restarted-check nothing-written: ok" >&2 || echo "restart-extension-absent-restarted-check nothing-written: FAIL" >&2
 reminder no-reminder hidden
 notice no-notice hidden
 exec /src/docker/install-build.sh --remove

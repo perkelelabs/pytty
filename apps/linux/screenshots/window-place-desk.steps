@@ -1,25 +1,25 @@
 # After a relaunch a restored window comes back on its workspace, minimized or not, in the
 # stack order of the windows, and the window that had the focus has it again: COMPOSITOR=gnome
-# KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1000, also with GNOME Shell 46. Four windows,
+# PYTTY_GNOME_EXTENSION=on PYTTY_MONITORS=1600x1000, also with GNOME Shell 46. Four windows,
 # each with its own size: A and D on workspace 0, B on workspace 1, C minimized; the focus
-# went A, B, C, D. At the quit kukka sends Restarting, and the extension keeps the
+# went A, B, C, D. At the quit pytty sends Restarting, and the extension keeps the
 # workspaces of the windows while they close (window-place-desk.before checks it, and gives
 # the session file the restart flag of a relaunch). Checks
 # print "window-place-desk-check <name>: ok|FAIL" (the relaunch:
 # "window-place-desk-relaunch-check").
 exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1
-exec /src/docker/quick-frame.sh --main 'kukkaDynamicWorkspaces()'; sleep 1
+exec /src/docker/quick-frame.sh --main 'pyttyDynamicWorkspaces()'; sleep 1
 exec sleep 2; /src/docker/quick-frame.sh --check window-place-desk no-overview 'Main.overview.hide(); Main.overview.visible' false
-exec /src/docker/quick-frame.sh --main 'kukkaSize(0, 700, 400)'
+exec /src/docker/quick-frame.sh --main 'pyttySize(0, 700, 400)'
 do new_window
-exec sleep 2; /src/docker/quick-frame.sh --main 'kukkaSize(1, 600, 350)'
+exec sleep 2; /src/docker/quick-frame.sh --main 'pyttySize(1, 600, 350)'
 do new_window
-exec sleep 2; /src/docker/quick-frame.sh --main 'kukkaSize(2, 500, 300)'
+exec sleep 2; /src/docker/quick-frame.sh --main 'pyttySize(2, 500, 300)'
 do new_window
-exec sleep 2; /src/docker/quick-frame.sh --main 'kukkaSize(3, 650, 380)'
-exec sleep 1; /src/docker/quick-frame.sh --main 'kukkaToWorkspace(1, 1); kukkaMinimize(2)'
-exec sleep 2; /src/docker/quick-frame.sh --check window-place-desk desk 'kukkaDesk()' 'ws0: 700x400,650x380 | ws1: 600x350 | min: 500x300 ws0 | focus: 650x380'
-exec /src/docker/quick-frame.sh --check window-place-desk workspaces 'kukkaWorkspaces()' 3
+exec sleep 2; /src/docker/quick-frame.sh --main 'pyttySize(3, 650, 380)'
+exec sleep 1; /src/docker/quick-frame.sh --main 'pyttyToWorkspace(1, 1); pyttyMinimize(2)'
+exec sleep 2; /src/docker/quick-frame.sh --check window-place-desk desk 'pyttyDesk()' 'ws0: 700x400,650x380 | ws1: 600x350 | min: 500x300 ws0 | focus: 650x380'
+exec /src/docker/quick-frame.sh --check window-place-desk workspaces 'pyttyWorkspaces()' 3
 exec cp /src/apps/linux/screenshots/window-place-desk.before /tmp/before-launch
 extension-restarting
 exec sleep 1

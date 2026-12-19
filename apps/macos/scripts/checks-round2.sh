@@ -40,7 +40,7 @@ b3() {
 }
 check round2 command-rows
 check_command_rows() {
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   drive b3
   settings_run terminal
   [[ $(cat "$tmp/b3-path.txt") == 'command = ["/bin/zsh"]' ]] || fail "B3: Add Path to Command: $(cat "$tmp/b3-path.txt")"
@@ -56,7 +56,7 @@ check_command_rows() {
 b4() { axs | sed -n 1,2p > "$tmp/b4-buttons.txt"; }
 check round2 program-row-remove-off
 check_program_row_remove_off() {
-  printf '[terminal]\ncommand = ["/bin/zsh", "-l"]\n' > "$KUKKA_CONFIG"
+  printf '[terminal]\ncommand = ["/bin/zsh", "-l"]\n' > "$PYTTY_CONFIG"
   drive b4
   settings_run terminal
   grep -q 'AXButton | 0 |  |  | enabled false' "$tmp/b4-buttons.txt" || fail "B4: Remove of the program is on while arguments exist: $(cat "$tmp/b4-buttons.txt")"
@@ -72,7 +72,7 @@ b5() {
 }
 check round2 fallback-families
 check_fallback_families() {
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   drive b5
   settings_run appearance
   [[ $(cat "$tmp/b5-one.txt") == 'fallback = ["Menlo"]' ]] || fail "B5: one family: $(cat "$tmp/b5-one.txt")"
@@ -87,18 +87,18 @@ b8() {
   ui press 0  # New Profile...
   ui set 0 ""; texts > "$tmp/p-new-empty.txt"
   ui set 0 "work"; ui press 1  # Create
-  cp "$KUKKA_CONFIG" "$tmp/p-created.toml"
+  cp "$PYTTY_CONFIG" "$tmp/p-created.toml"
   ui press 0  # New Profile... with the name of another profile
   ui set 0 "WORK"; texts > "$tmp/p-new-same.txt"
   ui press 0  # Cancel
   ui press 1  # Rename...
   ui set 0 "office"; ui press 1
-  cp "$KUKKA_CONFIG" "$tmp/p-renamed.toml"
+  cp "$PYTTY_CONFIG" "$tmp/p-renamed.toml"
   ui press 2  # Duplicate...
   ui set 0 "home"; ui press 1
-  cp "$KUKKA_CONFIG" "$tmp/p-duplicated.toml"
-  printf 'default_profile = "home"\n' | cat - "$KUKKA_CONFIG" > "$tmp/p-with-default.toml"
-  cp "$tmp/p-with-default.toml" "$KUKKA_CONFIG"
+  cp "$PYTTY_CONFIG" "$tmp/p-duplicated.toml"
+  printf 'default_profile = "home"\n' | cat - "$PYTTY_CONFIG" > "$tmp/p-with-default.toml"
+  cp "$tmp/p-with-default.toml" "$PYTTY_CONFIG"
   # The app reloads a file it did not write, which nothing on the page shows: the question is
   # asked again (Cancel) until it has the core's text of the new default, 10 s at most.
   local try
@@ -110,11 +110,11 @@ b8() {
     sleep 0.5
   done
   ui press 1  # Delete
-  cp "$KUKKA_CONFIG" "$tmp/p-deleted.toml"
+  cp "$PYTTY_CONFIG" "$tmp/p-deleted.toml"
 }
 check round2 profiles-tab
 check_profiles_tab() {
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   drive b8
   settings_run profiles
   grep -qF 'There are no profiles yet. New Profile makes one: it uses the general settings until you change them.' "$tmp/p-empty.txt" \
@@ -133,17 +133,17 @@ check_profiles_tab() {
 b9() {
   ui press 4; ui type 0 /bin/zsh  # Command: Add Path to Command
   ui press 5; ui type 1 -l  # Add Argument
-  cp "$KUKKA_CONFIG" "$tmp/q-command.toml"
+  cp "$PYTTY_CONFIG" "$tmp/q-command.toml"
   ui type 3 16  # Font size
-  cp "$KUKKA_CONFIG" "$tmp/q-size.toml"
+  cp "$PYTTY_CONFIG" "$tmp/q-size.toml"
   ui items 2 > "$tmp/q-light.txt"; ui items 1 > "$tmp/q-dark.txt"
   texts > "$tmp/q-texts.txt"
-  ui press 11; cp "$KUKKA_CONFIG" "$tmp/q-reset-size.toml"  # Reset of the font size
-  ui press 7; cp "$KUKKA_CONFIG" "$tmp/q-reset-command.toml"  # Reset of the command
+  ui press 11; cp "$PYTTY_CONFIG" "$tmp/q-reset-size.toml"  # Reset of the font size
+  ui press 7; cp "$PYTTY_CONFIG" "$tmp/q-reset-command.toml"  # Reset of the command
 }
 check round2 profile-fields
 check_profile_fields() {
-  printf '[profiles.office]\n' > "$KUKKA_CONFIG"
+  printf '[profiles.office]\n' > "$PYTTY_CONFIG"
   drive b9
   settings_run profiles
   grep -qx 'command = \["/bin/zsh", "-l"\]' "$tmp/q-command.toml" || fail "B10: the command of a profile: $(cat "$tmp/q-command.toml")"
@@ -152,8 +152,8 @@ check_profile_fields() {
   grep -q font_size "$tmp/q-reset-size.toml" && fail "B9: Reset left font_size: $(cat "$tmp/q-reset-size.toml")"
   grep -q '^command' "$tmp/q-reset-size.toml" || fail "B9: Reset of the size removed the command: $(cat "$tmp/q-reset-size.toml")"
   grep -q '^command' "$tmp/q-reset-command.toml" && fail "B10: Reset left command: $(cat "$tmp/q-reset-command.toml")"
-  grep -q 'Kukka Light' "$tmp/q-light.txt" && grep -q 'Catppuccin Latte' "$tmp/q-light.txt" || fail "B9: light schemes: $(cat "$tmp/q-light.txt")"
-  grep -qE 'Dracula|Kukka Dark|Mocha|Tokyo Night(,|$)' "$tmp/q-light.txt" && fail "B9: the light picker lists a dark scheme: $(cat "$tmp/q-light.txt")"
+  grep -q 'PyTTY Light' "$tmp/q-light.txt" && grep -q 'Catppuccin Latte' "$tmp/q-light.txt" || fail "B9: light schemes: $(cat "$tmp/q-light.txt")"
+  grep -qE 'Dracula|PyTTY Dark|Mocha|Tokyo Night(,|$)' "$tmp/q-light.txt" && fail "B9: the light picker lists a dark scheme: $(cat "$tmp/q-light.txt")"
   grep -q 'uses the general setting' "$tmp/q-texts.txt" && grep -q 'A terminal switches to this profile' "$tmp/q-texts.txt" \
     || fail "B10: the text at the bottom: $(tail -3 "$tmp/q-texts.txt")"
   echo "checks: profile fields, command list and Reset ok (B9, B10)"
@@ -162,7 +162,7 @@ check_profile_fields() {
 # --- Manage Profiles... (B11, B15) ------------------------------------------------------
 check round2 manage-profiles
 check_manage_profiles() {
-  printf '[profiles.home]\n\n[profiles.work]\n' > "$KUKKA_CONFIG"
+  printf '[profiles.home]\n\n[profiles.work]\n' > "$PYTTY_CONFIG"
   drive ui press 0                       # General > Default profile: Manage Profiles…
   settings_run general
   grep -q '^profiles: home, work' "$tmp/last-options.txt" || fail "B11: Manage Profiles… of General did not select the Profiles tab: $(head -3 "$tmp/last-options.txt")"
@@ -186,12 +186,12 @@ STEPS
 c12() {
   texts > "$tmp/c-texts.txt"
   ui press 0  # Remove the first colour that the file sets
-  cp "$KUKKA_CONFIG" "$tmp/c-removed.toml"
+  cp "$PYTTY_CONFIG" "$tmp/c-removed.toml"
 }
 c12p() { texts > "$tmp/cp-texts.txt"; }
 check round2 color-overrides
 check_color_overrides() {
-  printf '[colors]\nbackground = "#101820"\n\n[dark_colors]\nforeground = "#ffeedd"\n\n[profiles.work]\n\n[profiles.work.colors]\ncursor = "#ff0000"\n' > "$KUKKA_CONFIG"
+  printf '[colors]\nbackground = "#101820"\n\n[dark_colors]\nforeground = "#ffeedd"\n\n[profiles.work]\n\n[profiles.work.colors]\ncursor = "#ff0000"\n' > "$PYTTY_CONFIG"
   drive c12
   settings_run appearance
   grep -q '^tabs:.*\(Colors\|Dark Colors\|Light Colors\)' "$tmp/last-options.txt" && fail "I12: a colour override section is a tab: $(head -2 "$tmp/last-options.txt")"
@@ -213,7 +213,7 @@ b12() {
 }
 check round2 hotkey-animation
 check_hotkey_animation() {
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   drive b12
   settings_run hotkey
   grep -qF 'Slide animation length in milliseconds; 0 turns it off: it shows and hides at once.' "$tmp/h-texts.txt" \
@@ -229,7 +229,7 @@ bh() {
 }
 check round2 hotkey-percent
 check_hotkey_percent() {
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   drive bh
   settings_run hotkey
   [[ $(cat "$tmp/h-height.txt") == 'height = "30%"' ]] || fail "hotkey height row: $(cat "$tmp/h-height.txt")"
@@ -239,7 +239,7 @@ check_hotkey_percent() {
 b7() { ui toggle 3; cfg timestamp_repeat_mark > "$tmp/mark.txt"; }
 check round2 repeat-mark
 check_repeat_mark() {
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   drive b7
   settings_run terminal
   [[ $(cat "$tmp/mark.txt") == 'timestamp_repeat_mark = false' ]] || fail "A7: the repeat mark switch: $(cat "$tmp/mark.txt")"
@@ -249,8 +249,8 @@ check_repeat_mark() {
 # --- B14: the profile items open a tab after the focused pane, or a window ---------------
 check round2 profile-items
 check_profile_items() {
-  printf '[profiles.work]\nbadge = "WORK"\n' > "$KUKKA_CONFIG"
-  export KUKKA_STATE_DIR=$tmp/state-profile-items
+  printf '[profiles.work]\nbadge = "WORK"\n' > "$PYTTY_CONFIG"
+  export PYTTY_STATE_DIR=$tmp/state-profile-items
   "$here/smoke.sh" - <<STEPS
 until:prompt
 openprofile:new_tab:work
@@ -271,8 +271,8 @@ STEPS
 # ADR 0025: 80 % both ways at the centre of its edge, rounded half up like the core.
 check round2 hotkey-frame
 check_hotkey_frame() {
-  export KUKKA_STATE_DIR=$tmp/state-hotkey-frame
-  printf '[hotkey]\nanimation_ms = 0\n' > "$KUKKA_CONFIG"
+  export PYTTY_STATE_DIR=$tmp/state-hotkey-frame
+  printf '[hotkey]\nanimation_ms = 0\n' > "$PYTTY_CONFIG"
   "$here/smoke.sh" - <<STEPS
 until:prompt
 hotkey
@@ -301,8 +301,8 @@ STEPS
 # --- A1, A2: a command that ends at once: the notice, the login shell, in a new tab too ----
 check round2 command-ends-new-tab
 check_command_ends_new_tab() {
-  printf '[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > "$KUKKA_CONFIG"
-  export KUKKA_STATE_DIR=$tmp/state-quick
+  printf '[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > "$PYTTY_CONFIG"
+  export PYTTY_STATE_DIR=$tmp/state-quick
   "$here/smoke.sh" - <<STEPS
 until:text:This pane runs your login shell instead.
 ax:$tmp/qe-1.txt
@@ -317,7 +317,7 @@ layout:$tmp/qe-layout.txt
 quit
 STEPS
   for n in 1 2; do
-    sed -n '/^value:/,$p' "$tmp/qe-$n.txt" | grep -qF '[kukka] /bin/sh "echo toinen" ended right after it started (exit status 127).' \
+    sed -n '/^value:/,$p' "$tmp/qe-$n.txt" | grep -qF '[pytty] /bin/sh "echo toinen" ended right after it started (exit status 127).' \
       || fail "A$n: no notice in the pane: $(sed -n '/^value:/,$p' "$tmp/qe-$n.txt" | head -8 | tr '\n' '|')"
     sed -n '/^value:/,$p' "$tmp/qe-$n.txt" | grep -qF 'This pane runs your login shell instead.' || fail "A$n: no login shell line"
   done
@@ -330,8 +330,8 @@ STEPS
 # `sleep 4` is the time under test: longer than the 3 s of a program that ends at once.
 check round2 close-on-exit
 check_close_on_exit() {
-  : > "$KUKKA_CONFIG"
-  export KUKKA_STATE_DIR=$tmp/state-later
+  : > "$PYTTY_CONFIG"
+  export PYTTY_STATE_DIR=$tmp/state-later
   "$here/smoke.sh" - <<STEPS
 until:prompt
 core:new_tab
@@ -343,8 +343,8 @@ layout:$tmp/later-closed.txt
 quit
 STEPS
   grep -q 'core tabs \[[0-9]*\]' "$tmp/later-closed.txt" || fail "A3: the pane of a program that ended after 4 s did not close: $(cat "$tmp/later-closed.txt")"
-  printf '[terminal]\nclose_on_exit = false\n' > "$KUKKA_CONFIG"
-  export KUKKA_STATE_DIR=$tmp/state-later2
+  printf '[terminal]\nclose_on_exit = false\n' > "$PYTTY_CONFIG"
+  export PYTTY_STATE_DIR=$tmp/state-later2
   # wait:2: until the shell runs again; its prompt looks like the one before.
   "$here/smoke.sh" - <<STEPS
 until:prompt
@@ -379,8 +379,8 @@ STEPS
 # --- A4: quit asks once and names sleep; the windows come back with their tabs -----------
 check round2 quit-restore
 check_quit_restore() {
-  : > "$KUKKA_CONFIG"
-  export KUKKA_STATE_DIR=$tmp/state-restore
+  : > "$PYTTY_CONFIG"
+  export PYTTY_STATE_DIR=$tmp/state-restore
   "$here/smoke.sh" - <<STEPS 2> "$tmp/restore-err.txt"
 until:prompt
 type:sleep 600
@@ -401,8 +401,8 @@ layout:$tmp/restore-layout-after.txt
 quit
 STEPS
   # The smoke run's quit is Quit and End Programs.
-  grep -q 'Quit Kukka and end programs?.*sleep' "$tmp/restore-err.txt" || fail "A4: Quit did not ask with sleep: $(grep -i 'confirm' "$tmp/restore-err.txt")"
-  [[ $(grep -c 'Quit Kukka' "$tmp/restore-err.txt") == 1 ]] || fail "A4: Quit asked more than once: $(grep -i 'confirm' "$tmp/restore-err.txt")"
+  grep -q 'Quit PyTTY and end programs?.*sleep' "$tmp/restore-err.txt" || fail "A4: Quit did not ask with sleep: $(grep -i 'confirm' "$tmp/restore-err.txt")"
+  [[ $(grep -c 'Quit PyTTY' "$tmp/restore-err.txt") == 1 ]] || fail "A4: Quit asked more than once: $(grep -i 'confirm' "$tmp/restore-err.txt")"
   [[ $(layout_windows "$tmp/restore-layout-after.txt") == 2 ]] || fail "A4: the windows did not come back: $(cat "$tmp/restore-layout-after.txt")"
   grep -q 'core tabs \[[0-9]*, [0-9]*\]' "$tmp/restore-layout-after.txt" || fail "A4: the tabs did not come back: $(cat "$tmp/restore-layout-after.txt")"
   [[ $(grep -o 'NSWindow frame ([^)]*)' "$tmp/restore-before.txt" | sort) == $(grep -o 'NSWindow frame ([^)]*)' "$tmp/restore-after.txt" | sort) ]] \
@@ -413,8 +413,8 @@ STEPS
 # --- A5: the size of a new window, with and without the timestamp column -----------------
 check round2 new-window-size
 check_new_window_size() {
-  : > "$KUKKA_CONFIG"
-  export KUKKA_STATE_DIR=$tmp/state-size
+  : > "$PYTTY_CONFIG"
+  export PYTTY_STATE_DIR=$tmp/state-size
   "$here/smoke.sh" - <<STEPS
 until:prompt
 $(size_steps "$tmp/size-plain.txt")
@@ -453,8 +453,8 @@ STEPS
 # --- ADR 0001: height and width of the hotkey window (rows, columns, shares) ---------------
 check round2 hotkey-size
 check_hotkey_size() {
-  export KUKKA_STATE_DIR=$tmp/state-hotkey-size
-  printf '[hotkey]\nanimation_ms = 0\nheight = 20\nwidth = 100\n' > "$KUKKA_CONFIG"
+  export PYTTY_STATE_DIR=$tmp/state-hotkey-size
+  printf '[hotkey]\nanimation_ms = 0\nheight = 20\nwidth = 100\n' > "$PYTTY_CONFIG"
   "$here/smoke.sh" - <<STEPS
 until:prompt
 hotkey
@@ -491,8 +491,8 @@ STEPS
 # --- A11: the command palette opens a profile ----------------------------------------------
 check round2 palette-profile
 check_palette_profile() {
-  printf '[profiles.work]\nbadge = "WORK"\n' > "$KUKKA_CONFIG"
-  export KUKKA_STATE_DIR=$tmp/state-palette
+  printf '[profiles.work]\nbadge = "WORK"\n' > "$PYTTY_CONFIG"
+  export PYTTY_STATE_DIR=$tmp/state-palette
   "$here/smoke.sh" - <<STEPS
 until:prompt
 palette:work
@@ -511,29 +511,29 @@ STEPS
 check round2 relaunch-update
 check_relaunch_update() {
   keyboard_vm relaunch-update || return 0
-  local src=${KUKKA_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/Kukka.app}
+  local src=${PYTTY_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/PyTTY.app}
   local ru=$tmp/ru state=$tmp/ru-state
   rm -rf "$ru" "$state"
   mkdir -p "$ru/install" "$ru/staging" "$ru/staging2" "$state"
-  cp -R "$src" "$ru/install/Kukka.app"
-  cp -R "$src" "$ru/staging/Kukka.app"
-  cp -R "$src" "$ru/staging2/Kukka.app"
+  cp -R "$src" "$ru/install/PyTTY.app"
+  cp -R "$src" "$ru/staging/PyTTY.app"
+  cp -R "$src" "$ru/staging2/PyTTY.app"
   printf 'version = "99.0.0"\ndescribe = "v99.0.0-0-g0123456789"\nbuild = "beefcafe"\n' \
-    > "$ru/staging/Kukka.app/Contents/Resources/build-info"
+    > "$ru/staging/PyTTY.app/Contents/Resources/build-info"
   printf 'version = "100.0.0"\ndescribe = "v100.0.0-0-g0123456789"\nbuild = "cafebabe"\n' \
-    > "$ru/staging2/Kukka.app/Contents/Resources/build-info"
-  printf '[restore]\nenabled = true\nprocesses = true\n' > "$KUKKA_CONFIG"
+    > "$ru/staging2/PyTTY.app/Contents/Resources/build-info"
+  printf '[restore]\nenabled = true\nprocesses = true\n' > "$PYTTY_CONFIG"
 
-  # Background driver waits for the pane to signal do-swap, captures kukka-ptyd's PID,
+  # Background driver waits for the pane to signal do-swap, captures pytty-ptyd's PID,
   # and atomically replaces Build A with Build B (as install.sh does).
   (
     set +e
     for _ in $(seq 200); do [[ -f "$ru/do-swap" ]] && break; sleep 0.1; done
     [[ -f "$ru/do-swap" ]] || exit 0
-    ps -eo pid=,args= | awk -v s="$state/kukka/ptyd-v1.sock" \
-      'index($0, "kukka-ptyd") && index($0, s) { print $1; exit }' > "$ru/ptyd-before.pid"
-    mv "$ru/install/Kukka.app" "$ru/install/Kukka.app.old"
-    mv "$ru/staging/Kukka.app" "$ru/install/Kukka.app"
+    ps -eo pid=,args= | awk -v s="$state/pytty/ptyd-v1.sock" \
+      'index($0, "pytty-ptyd") && index($0, s) { print $1; exit }' > "$ru/ptyd-before.pid"
+    mv "$ru/install/PyTTY.app" "$ru/install/PyTTY.app.old"
+    mv "$ru/staging/PyTTY.app" "$ru/install/PyTTY.app"
     touch "$ru/swapped"
   ) &
   local driver=$!
@@ -544,7 +544,7 @@ until:prompt
 wait:0.5
 spaceinfo:$ru/after-space.txt
 updatebanner:$ru/after-banner.txt
-type:ps -p \$(cat '$ru/sleep.pid') -o pid= > '$ru/sleep-alive.txt'; lsof -Fn -p \$(cat '$ru/ptyd-before.pid') > '$ru/ptyd-lsof.txt'; ps -eo pid=,args= | awk -v s='$state/kukka/ptyd-v1.sock' 'index(\$0, "kukka-ptyd") && index(\$0, s) { print \$1; exit }' > '$ru/ptyd-after.pid'; echo verify-""done
+type:ps -p \$(cat '$ru/sleep.pid') -o pid= > '$ru/sleep-alive.txt'; lsof -Fn -p \$(cat '$ru/ptyd-before.pid') > '$ru/ptyd-lsof.txt'; ps -eo pid=,args= | awk -v s='$state/pytty/ptyd-v1.sock' 'index(\$0, "pytty-ptyd") && index(\$0, s) { print \$1; exit }' > '$ru/ptyd-after.pid'; echo verify-""done
 enter
 until:text:verify-done
 quit
@@ -552,10 +552,10 @@ POST
 )
 
   local status=0
-  KUKKA_APP="$ru/install/Kukka.app" \
-  KUKKA_SMOKE_KEYBOARD=1 \
-  KUKKA_STATE_DIR="$state" \
-  KUKKA_RELAUNCH_DEBUG_SCRIPT="$post_script" \
+  PYTTY_APP="$ru/install/PyTTY.app" \
+  PYTTY_SMOKE_KEYBOARD=1 \
+  PYTTY_STATE_DIR="$state" \
+  PYTTY_RELAUNCH_DEBUG_SCRIPT="$post_script" \
   "$here/smoke.sh" - <<STEPS || status=$?
 until:prompt
 until:key:TerminalWindow
@@ -580,7 +580,7 @@ STEPS
 
   # Wait for the relaunched Build B to finish its verification script and exit.
   for _ in $(seq 250); do
-    [[ -f "$ru/ptyd-after.pid" ]] && ! pgrep -x Kukka >/dev/null 2>&1 && break
+    [[ -f "$ru/ptyd-after.pid" ]] && ! pgrep -x PyTTY >/dev/null 2>&1 && break
     sleep 0.1
   done
 
@@ -609,10 +609,10 @@ STEPS
   ptyd_before=$(tr -d ' \n' < "$ru/ptyd-before.pid")
   ptyd_after=$(tr -d ' \n' < "$ru/ptyd-after.pid")
   [[ -n $ptyd_before && $ptyd_before == "$ptyd_after" ]] \
-    || fail "relaunch-update: kukka-ptyd pid changed ($ptyd_before -> $ptyd_after)"
-  grep -q 'install/Kukka.app/Contents/Helpers/kukka-ptyd' "$ru/ptyd-lsof.txt" \
-    && ! grep -q 'Kukka.app.old' "$ru/ptyd-lsof.txt" \
-    || fail "relaunch-update: kukka-ptyd did not self-exec to Build B: $(grep kukka-ptyd "$ru/ptyd-lsof.txt" || true)"
+    || fail "relaunch-update: pytty-ptyd pid changed ($ptyd_before -> $ptyd_after)"
+  grep -q 'install/PyTTY.app/Contents/Helpers/pytty-ptyd' "$ru/ptyd-lsof.txt" \
+    && ! grep -q 'PyTTY.app.old' "$ru/ptyd-lsof.txt" \
+    || fail "relaunch-update: pytty-ptyd did not self-exec to Build B: $(grep pytty-ptyd "$ru/ptyd-lsof.txt" || true)"
   grep -q 'notice: nil' "$ru/after-banner.txt" && grep -q 'waits: false' "$ru/after-banner.txt" \
     || fail "relaunch-update: Build B still showed an update banner: $(cat "$ru/after-banner.txt")"
 
@@ -622,14 +622,14 @@ STEPS
     set +e
     for _ in $(seq 200); do [[ -f "$ru/do-swap2" ]] && break; sleep 0.1; done
     [[ -f "$ru/do-swap2" ]] || exit 0
-    mv "$ru/install/Kukka.app" "$ru/install/Kukka.app.old2"
-    mv "$ru/staging2/Kukka.app" "$ru/install/Kukka.app"
+    mv "$ru/install/PyTTY.app" "$ru/install/PyTTY.app.old2"
+    mv "$ru/staging2/PyTTY.app" "$ru/install/PyTTY.app"
     touch "$ru/swapped2"
   ) &
   local driver2=$!
-  KUKKA_APP="$ru/install/Kukka.app" \
-  KUKKA_SMOKE_KEYBOARD=1 \
-  KUKKA_STATE_DIR="$state" \
+  PYTTY_APP="$ru/install/PyTTY.app" \
+  PYTTY_SMOKE_KEYBOARD=1 \
+  PYTTY_STATE_DIR="$state" \
   "$here/smoke.sh" - <<STEPS
 until:prompt
 until:key:TerminalWindow
@@ -649,8 +649,8 @@ STEPS
     || fail "relaunch-update: decline did not hide banner while keeping waits: $(cat "$ru/declined.txt")"
   grep -q 'Relaunch to Update' "$ru/declined-menu.txt" \
     || fail "relaunch-update: Relaunch to Update disappeared from menu after decline"
-  grep -qx '100.0.0' "$state/kukka/update-declined" \
-    || fail "relaunch-update: update-declined missing 100.0.0: $(cat "$state/kukka/update-declined" 2>/dev/null || true)"
+  grep -qx '100.0.0' "$state/pytty/update-declined" \
+    || fail "relaunch-update: update-declined missing 100.0.0: $(cat "$state/pytty/update-declined" 2>/dev/null || true)"
   rm -rf "$ru" "$state"
   echo "checks: relaunch to update ok (banner, menu, waiter, ptyd self-exec, sleep=$sleep_pid, ptyd=$ptyd_before, frame, decline)"
 }

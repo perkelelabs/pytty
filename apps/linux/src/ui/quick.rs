@@ -1,10 +1,10 @@
 //! The quick terminal (hotkey window): how each `[hotkey]` option works on this desktop.
 //!
 //! - wlr-layer-shell (KDE Plasma, Sway, Hyprland): a layer surface anchored to `position`.
-//! - X11: kukka sizes the window for the work area of the chosen screen and moves it there
+//! - X11: pytty sizes the window for the work area of the chosen screen and moves it there
 //!   with Xlib after each map (GTK 4 has no move call).
 //! - GNOME on Wayland and other Wayland desktops without layer-shell: the compositor places
-//!   every new window itself (Mutter: on the screen with the pointer), so kukka sets only
+//!   every new window itself (Mutter: on the screen with the pointer), so pytty sets only
 //!   the size for `position`, or full screen.
 //!
 //! On the first two it slides in and out from its edge over `animation_ms` ([`Slide`]); with
@@ -21,15 +21,15 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use gtk4_layer_shell::{Edge, LayerShell};
-use kukka_core::config::{HotkeyConfig, HotkeyPosition, HotkeyScreen};
-use kukka_core::hotkey_frame::{Cells, Frame, Length, hotkey_frame, hotkey_lengths};
-use kukka_core::window_placement::WindowScreen;
+use pytty_core::config::{HotkeyConfig, HotkeyPosition, HotkeyScreen};
+use pytty_core::hotkey_frame::{Cells, Frame, Length, hotkey_frame, hotkey_lengths};
+use pytty_core::window_placement::WindowScreen;
 
 use super::app::with_ws;
-use super::window::KukkaWindow;
+use super::window::PyTTYWindow;
 use super::{gnome_extension, gnome_keys};
 
-/// What the desktop lets kukka do with the quick terminal.
+/// What the desktop lets pytty do with the quick terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Desktop {
     /// A Wayland compositor with wlr-layer-shell.
@@ -68,8 +68,8 @@ impl Desktop {
         }
     }
 
-    /// Whether kukka's GNOME Shell extension places the hotkey window here: GNOME on
-    /// Wayland only. On every other desktop kukka places it itself (layer-shell, Xlib) or
+    /// Whether pytty's GNOME Shell extension places the hotkey window here: GNOME on
+    /// Wayland only. On every other desktop pytty places it itself (layer-shell, Xlib) or
     /// cannot, and nothing of the extension runs (`gnome_extension`).
     pub fn uses_extension(self) -> bool {
         self == Desktop::Gnome
@@ -107,7 +107,7 @@ impl Desktop {
             }
             (LayerShell, "hotkey.all_workspaces") => "No effect: it shows on every workspace here.",
             (Gnome, "restore.window_frame") => {
-                "GNOME chooses the screen and the place without the kukka extension."
+                "GNOME chooses the screen and the place without the pytty extension."
             }
             (_, "restore.window_frame") => "The desktop chooses the place.",
             _ => return None,
@@ -170,7 +170,7 @@ fn show_off(row: &adw::SpinRow) {
     output(row);
 }
 
-/// Whether kukka slides the quick terminal: `none` (it shows and hides at once), `ready`
+/// Whether pytty slides the quick terminal: `none` (it shows and hides at once), `ready`
 /// (the next show and hide slide) or `running` (a slide is in progress). For scripted
 /// checks (`ui/debug.rs`).
 pub fn slide_state() -> &'static str {
@@ -211,19 +211,19 @@ pub type Lengths = (Length, Length);
 /// the padding and the frame of the window (`hotkey_lengths`). The tab bar is not counted:
 /// it shows only with two tabs or more, and then the terminal gets fewer rows.
 pub fn lengths(
-    win: Option<&KukkaWindow>,
+    win: Option<&PyTTYWindow>,
     config: &HotkeyConfig,
     monitor: Option<&gdk::Monitor>,
 ) -> Lengths {
     let scale = screen_scale(win, monitor);
     let (font, padding) = with_ws(|ws| {
-        let window = win.and_then(KukkaWindow::id);
+        let window = win.and_then(PyTTYWindow::id);
         (ws.hotkey_font_config(window), ws.config().window.padding)
     });
-    let (width, height) = match kukka_render::cell_metrics(&font, scale as f32) {
+    let (width, height) = match pytty_render::cell_metrics(&font, scale as f32) {
         Ok(metrics) => (metrics.cell_width, metrics.cell_height),
         Err(err) => {
-            glib::g_warning!("kukka", "quick terminal cells: {err}");
+            glib::g_warning!("pytty", "quick terminal cells: {err}");
             (8, 16)
         }
     };
@@ -245,7 +245,7 @@ pub fn lengths(
 /// when it shows on it, else the last one seen there, else the scale of the monitor. GDK
 /// gives a monitor of the physical layout of Mutter (GNOME without fractional scaling) the
 /// scale 1, but the window draws at the scale of the monitor.
-fn screen_scale(win: Option<&KukkaWindow>, monitor: Option<&gdk::Monitor>) -> f64 {
+fn screen_scale(win: Option<&PyTTYWindow>, monitor: Option<&gdk::Monitor>) -> f64 {
     let Some(monitor) = monitor else {
         return 1.0;
     };
@@ -270,7 +270,7 @@ fn screen_scale(win: Option<&KukkaWindow>, monitor: Option<&gdk::Monitor>) -> f6
 /// the area of the top bars adds around them. The row of the tabs and the banner rows (the
 /// config problems, the notice of a newer build) do not count: they take rows from the
 /// terminal while they show (ADR 0001).
-fn window_frame(win: &KukkaWindow) -> (i32, i32) {
+fn window_frame(win: &PyTTYWindow) -> (i32, i32) {
     use gtk::Orientation::Vertical;
     let Some(content) = win.content() else {
         return (0, 0);
@@ -371,7 +371,7 @@ fn slide_stays_on(monitor: &gdk::Monitor, start: Rect) -> bool {
         .all(|other| !overlap(start, Rect::from(other.geometry())))
 }
 
-/// How the quick terminal slides in from its edge: on X11 kukka moves the window from `from`
+/// How the quick terminal slides in from its edge: on X11 pytty moves the window from `from`
 /// to `to`; with layer-shell it moves the margin of the anchored `edge` from about `-extent`
 /// to 0.
 #[derive(Clone, Copy)]
@@ -382,7 +382,7 @@ enum Slide {
 
 impl Slide {
     /// Puts the window at `t` of the way in: 0 is out of view, 1 is in place.
-    fn step(self, win: &KukkaWindow, t: f64) {
+    fn step(self, win: &PyTTYWindow, t: f64) {
         let lerp = |a: i32, b: i32| a + (f64::from(b - a) * t).round() as i32;
         match self {
             Slide::Move { from, to } => x11::move_to(
@@ -418,7 +418,7 @@ thread_local! {
 
 /// Makes `win` the quick terminal: no title bar, the desktop's way to place it, and hiding
 /// when it loses the focus. Then [`prepare`] sizes it for its first show.
-pub fn setup(win: &KukkaWindow) {
+pub fn setup(win: &PyTTYWindow) {
     use gtk4_layer_shell::{KeyboardMode, Layer};
 
     win.add_css_class("quick-terminal");
@@ -428,11 +428,11 @@ pub fn setup(win: &KukkaWindow) {
     // No menu bar: the window is the hotkey window now (`hides_on_close`).
     win.apply_menu_bar();
     let desktop = Desktop::current();
-    glib::g_info!("kukka", "quick terminal: {:?}", desktop);
+    glib::g_info!("pytty", "quick terminal: {:?}", desktop);
     match desktop {
         Desktop::LayerShell => {
             win.init_layer_shell();
-            win.set_namespace(Some("kukka-quick-terminal"));
+            win.set_namespace(Some("pytty-quick-terminal"));
             win.set_layer(Layer::Top);
             win.set_keyboard_mode(KeyboardMode::OnDemand);
             win.connect_map(slide_in);
@@ -488,7 +488,7 @@ pub fn setup(win: &KukkaWindow) {
 }
 
 /// Shows the quick terminal on the screen of `[hotkey] screen`.
-pub fn present(win: &KukkaWindow) {
+pub fn present(win: &PyTTYWindow) {
     if !win.is_visible() {
         prepare(win);
     }
@@ -496,7 +496,7 @@ pub fn present(win: &KukkaWindow) {
 }
 
 /// Hides the quick terminal; it slides out first where it slides in.
-pub fn hide(win: &KukkaWindow) {
+pub fn hide(win: &PyTTYWindow) {
     match SLIDE.get() {
         Some(slide) => animate(win, slide, true, |win| win.set_visible(false)),
         None => win.set_visible(false),
@@ -504,7 +504,7 @@ pub fn hide(win: &KukkaWindow) {
 }
 
 /// The window mapped: it slides in from its edge, if it has a slide.
-fn slide_in(win: &KukkaWindow) {
+fn slide_in(win: &PyTTYWindow) {
     if let Some(slide) = SLIDE.get() {
         slide.step(win, 0.0);
         animate(win, slide, false, |_| {});
@@ -514,7 +514,7 @@ fn slide_in(win: &KukkaWindow) {
 /// The config or the font size changed: when `[hotkey]` or the size of its rows and
 /// columns changed, a quick terminal on screen takes the new place and size at once; a
 /// hidden one takes them when it shows.
-pub fn config_changed(win: &KukkaWindow) {
+pub fn config_changed(win: &PyTTYWindow) {
     let config = hotkey();
     let monitor = current_monitor(win);
     let shown = (
@@ -531,7 +531,7 @@ pub fn config_changed(win: &KukkaWindow) {
 /// Applies the config on `monitor` after the frame of the compositor's change in progress (a
 /// new screen, the end of full screen): GTK lays out that frame in the compositor's size and
 /// keeps it as the default size, which would undo a size set before.
-fn apply_soon(win: &KukkaWindow, monitor: Option<gdk::Monitor>) {
+fn apply_soon(win: &PyTTYWindow, monitor: Option<gdk::Monitor>) {
     let Some(clock) = win.frame_clock() else {
         return;
     };
@@ -552,7 +552,7 @@ fn apply_soon(win: &KukkaWindow, monitor: Option<gdk::Monitor>) {
     clock.request_phase(gdk::FrameClockPhase::AFTER_PAINT);
 }
 
-fn current_monitor(win: &KukkaWindow) -> Option<gdk::Monitor> {
+fn current_monitor(win: &PyTTYWindow) -> Option<gdk::Monitor> {
     let surface = win.surface()?;
     WidgetExt::display(win).monitor_at_surface(&surface)
 }
@@ -565,7 +565,7 @@ fn hotkey() -> HotkeyConfig {
 /// screen where it shows, else on the screen where it will show.
 pub fn lengths_now() -> Lengths {
     let config = hotkey();
-    let win = super::app::KukkaApplication::get().and_then(|app| app.quick_window());
+    let win = super::app::PyTTYApplication::get().and_then(|app| app.quick_window());
     let monitor = win
         .as_ref()
         .filter(|win| win.is_mapped())
@@ -575,14 +575,14 @@ pub fn lengths_now() -> Lengths {
 }
 
 /// Before a show: the config on the screen of `[hotkey] screen`.
-fn prepare(win: &KukkaWindow) {
+fn prepare(win: &PyTTYWindow) {
     let config = hotkey();
     let monitor = chosen_monitor(&config);
     apply(win, &config, monitor);
 }
 
 /// Applies `config` to `win` on `monitor` (`None`: the first one).
-fn apply(win: &KukkaWindow, config: &HotkeyConfig, monitor: Option<gdk::Monitor>) {
+fn apply(win: &PyTTYWindow, config: &HotkeyConfig, monitor: Option<gdk::Monitor>) {
     let Some(monitor) = monitor.or_else(first_monitor) else {
         return;
     };
@@ -636,7 +636,7 @@ fn apply(win: &KukkaWindow, config: &HotkeyConfig, monitor: Option<gdk::Monitor>
     }
 }
 
-fn layer_shell(win: &KukkaWindow, config: &HotkeyConfig, lengths: Lengths, monitor: &gdk::Monitor) {
+fn layer_shell(win: &PyTTYWindow, config: &HotkeyConfig, lengths: Lengths, monitor: &gdk::Monitor) {
     let screen = Rect::from(monitor.geometry());
     let frame = frame(config.position, lengths, screen, screen);
     let anchors = layer_anchors(config.position, frame, screen);
@@ -692,9 +692,9 @@ fn layer_anchors(position: HotkeyPosition, frame: Rect, screen: Rect) -> Vec<Edg
         .collect()
 }
 
-/// The monitor for `[hotkey] screen`. On X11 kukka asks the X server; on Wayland a client
+/// The monitor for `[hotkey] screen`. On X11 pytty asks the X server; on Wayland a client
 /// cannot know the pointer or the focused window of another app, so it is the monitor of
-/// the active kukka window, else the first one (the compositor chooses, see
+/// the active pytty window, else the first one (the compositor chooses, see
 /// [`Desktop::note`]).
 fn chosen_monitor(config: &HotkeyConfig) -> Option<gdk::Monitor> {
     let display = gdk::Display::default()?;
@@ -704,7 +704,7 @@ fn chosen_monitor(config: &HotkeyConfig) -> Option<gdk::Monitor> {
     if config.screen == HotkeyScreen::Primary {
         return first_monitor();
     }
-    let app = super::app::KukkaApplication::get()?;
+    let app = super::app::PyTTYApplication::get()?;
     let active = app.active_window()?.surface()?;
     display.monitor_at_surface(&active)
 }
@@ -768,12 +768,12 @@ pub(super) fn window_screen(
     }
 }
 
-fn x11_surface(win: &KukkaWindow) -> Option<gdk4_x11::X11Surface> {
+fn x11_surface(win: &PyTTYWindow) -> Option<gdk4_x11::X11Surface> {
     win.surface().and_downcast::<gdk4_x11::X11Surface>()
 }
 
 /// Slides `win` in (or `out`) over `animation_ms`, then runs `done`.
-fn animate(win: &KukkaWindow, slide: Slide, out: bool, done: impl Fn(&KukkaWindow) + 'static) {
+fn animate(win: &PyTTYWindow, slide: Slide, out: bool, done: impl Fn(&PyTTYWindow) + 'static) {
     if let Some(running) = RUNNING.take() {
         running.remove();
     }
@@ -806,9 +806,9 @@ mod x11 {
     use gdk4_x11::x11::xlib;
     use gtk::gdk;
     use gtk::prelude::*;
-    use kukka_core::config::HotkeyScreen;
+    use pytty_core::config::HotkeyScreen;
 
-    use super::{KukkaWindow, Rect, x11_surface};
+    use super::{PyTTYWindow, Rect, x11_surface};
 
     /// `_NET_WM_DESKTOP` value for "every desktop".
     const ALL_DESKTOPS: u32 = 0xFFFF_FFFF;
@@ -818,7 +818,7 @@ mod x11 {
     }
 
     /// Moves the top-left corner of `win` to `rect`; the size is GTK's.
-    pub fn move_to(win: &KukkaWindow, rect: Rect) {
+    pub fn move_to(win: &PyTTYWindow, rect: Rect) {
         let (Some(surface), Some(display)) = (x11_surface(win), x11_display()) else {
             return;
         };
@@ -837,7 +837,7 @@ mod x11 {
 
     /// `_NET_WM_DESKTOP`: every desktop, or the one in use.
     #[allow(deprecated)]
-    pub fn set_all_workspaces(win: &KukkaWindow, all: bool) {
+    pub fn set_all_workspaces(win: &PyTTYWindow, all: bool) {
         if let Some(surface) = x11_surface(win) {
             if all {
                 surface.move_to_desktop(ALL_DESKTOPS);
@@ -1193,7 +1193,7 @@ mod tests {
         assert!(!uses(session(false, true, "KDE")));
         assert!(!uses(session(false, true, "sway")));
         assert!(!uses(session(false, true, "Hyprland")));
-        // GNOME on X11 (Ubuntu on Xorg): kukka places the window with Xlib.
+        // GNOME on X11 (Ubuntu on Xorg): pytty places the window with Xlib.
         assert!(!uses(session(true, false, "ubuntu:GNOME")));
         assert!(!uses(session(false, false, "Weston")));
         assert!(!uses(session(false, false, "")));
@@ -1279,13 +1279,13 @@ mod tests {
         }
     }
 
-    /// The row "Restored windows" says who places a restored window where kukka cannot.
+    /// The row "Restored windows" says who places a restored window where pytty cannot.
     #[test]
     fn restore_note_names_who_places_the_window() {
         let key = "restore.window_frame";
         assert_eq!(
             Desktop::Gnome.note(key, false),
-            Some("GNOME chooses the screen and the place without the kukka extension.")
+            Some("GNOME chooses the screen and the place without the pytty extension.")
         );
         assert_eq!(Desktop::Gnome.note(key, true), None);
         for desktop in [Desktop::OtherWayland, Desktop::LayerShell, Desktop::X11] {

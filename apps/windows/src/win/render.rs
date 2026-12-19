@@ -15,9 +15,9 @@
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use kukka_core::frame_types::Rgb;
-use kukka_core::{Frame, PaneId, Session};
-use kukka_render::Renderer;
+use pytty_core::frame_types::Rgb;
+use pytty_core::{Frame, PaneId, Session};
+use pytty_render::Renderer;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWM_TIMING_INFO, DwmFlush, DwmGetCompositionTimingInfo};
 use windows::Win32::System::Performance::QueryPerformanceFrequency;
@@ -176,7 +176,7 @@ impl RenderThread {
         let signal: Arc<Signal> = Arc::default();
         let (thread_panes, thread_signal) = (panes.clone(), signal.clone());
         std::thread::Builder::new()
-            .name("kukka-render".into())
+            .name("pytty-render".into())
             .spawn(move || run(&thread_panes, &thread_signal))
             .expect("spawn render thread");
         Self { panes, signal }

@@ -212,7 +212,7 @@ mod tests {
     #[test]
     fn restore_puts_back_exactly_what_was_there() {
         // Its own key: tests run in parallel and on real HKCU.
-        const ROOT: &str = r"Software\kukka-setup-test-restore";
+        const ROOT: &str = r"Software\PyTTY-setup-test-restore";
         delete(ROOT).unwrap();
         assert!(snapshot(ROOT).unwrap().is_none());
         let before = Tree {

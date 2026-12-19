@@ -1,12 +1,12 @@
 # Third-party licenses
 
-Assets kukka compiles into its binaries, and the notices their licenses require. Ship this
+Assets PyTTY compiles into its binaries, and the notices their licenses require. Ship this
 file with every package (the macOS app bundle, the Windows installer, Linux packages).
 Rust crates and libghostty-vt are covered by their own license files.
 
 ## Symbols Nerd Font
 
-`crates/kukka-text/fonts/SymbolsNerdFont-Regular.ttf`, compiled into `kukka-text` and used as
+`crates/pytty-text/fonts/SymbolsNerdFont-Regular.ttf`, compiled into `pytty-text` and used as
 a fallback for Nerd Font icons: Symbols Nerd Font 3.5.1 from Nerd Fonts
 (https://github.com/ryanoasis/nerd-fonts), unmodified. Nerd Fonts releases the font under the
 MIT License, Copyright (c) 2014 Ryan L McIntyre. Its glyphs come from these icon sets, under
@@ -32,7 +32,7 @@ their own licenses (as listed by Nerd Fonts' `src/glyphs/README.md` and `license
 **Attribution (CC BY 4.0).** Font Awesome Free icons by Fonticons, Inc. and Codicons by
 Microsoft Corporation are licensed under the Creative Commons Attribution 4.0 International
 License (https://creativecommons.org/licenses/by/4.0/). Nerd Fonts rescaled them and
-re-encoded them as Symbols Nerd Font glyphs; kukka scales and positions them to its cell grid
+re-encoded them as Symbols Nerd Font glyphs; PyTTY scales and positions them to its cell grid
 when drawing.
 
 **Reserved Font Names.** The font is distributed as Nerd Fonts names it, Symbols Nerd Font;
@@ -40,14 +40,14 @@ the Reserved Font Names "Font Awesome" and "Pomicons" are not used.
 
 ## ConPTY (Windows packages)
 
-`conpty.dll` and `OpenConsole.exe` next to `kukka.exe` in the Windows zip and installer come
+`conpty.dll` and `OpenConsole.exe` next to `pytty.exe` in the Windows zip and installer come
 unmodified from Microsoft's `Microsoft.Windows.Console.ConPTY` NuGet package (built from
 https://github.com/microsoft/terminal; version pinned in `apps/windows/scripts/fetch-conpty.sh`).
 MIT License, Copyright (c) Microsoft Corporation.
 
 ## Not shipped
 
-JetBrains Mono (`crates/kukka-text/testdata/fonts`, SIL OFL 1.1, Copyright 2020 The JetBrains
+JetBrains Mono (`crates/pytty-text/testdata/fonts`, SIL OFL 1.1, Copyright 2020 The JetBrains
 Mono Project Authors) is used by the tests only.
 
 ## License texts

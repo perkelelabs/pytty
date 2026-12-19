@@ -1,7 +1,7 @@
-# Windows: workspace tests (including PTY/ConPTY runtime tests), render goldens, the kukka.exe
+# Windows: workspace tests (including PTY/ConPTY runtime tests), render goldens, the pytty.exe
 # build, and a scripted self-test of the real app (spawns the shell through the sideloaded
 # ConPTY, types a command, waits for its output, captures the window) uploaded as artifacts, on
-# x64 and arm64. Packages (kukka-setup and the zip, install-tested) on main, and in pull requests
+# x64 and arm64. Packages (pytty-setup and the zip, install-tested) on main, and in pull requests
 # that change packaging (package-windows.yml).
 # Shared setup: .github/actions/windows-setup. Docs: docs/windows.md#scripted-self-test-and-ci
 name: windows
@@ -64,7 +64,7 @@ jobs:
           zig: ${{ matrix.zig }}
           cache-key: ${{ matrix.target }}
 
-      # kukka-ffi is the macOS frontend's C ABI (Metal surfaces): not built on Windows.
+      # pytty-ffi is the macOS frontend's C ABI (Metal surfaces): not built on Windows.
       # The shell-integration tests skip shells that are missing: make sure pwsh (preinstalled
       # on both images) is the one on PATH, so its test really runs.
       - name: Check pwsh
@@ -73,11 +73,11 @@ jobs:
           pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
 
       - name: Build tests
-        run: cargo test --workspace --exclude kukka-ffi --target ${{ matrix.target }} --no-run
+        run: cargo test --workspace --exclude pytty-ffi --target ${{ matrix.target }} --no-run
 
       # Render goldens get their own step (and artifact) below.
       - name: Test (workspace except render goldens)
-        run: cargo test --workspace --exclude kukka-ffi --target ${{ matrix.target }} -- --skip golden_images
+        run: cargo test --workspace --exclude pytty-ffi --target ${{ matrix.target }} -- --skip golden_images
 
       - name: Render goldens
         # Run even when tests failed: one regression must not hide app-level results.
@@ -85,11 +85,11 @@ jobs:
         # and leaves <case>.actual.png (and .diff.png) for the golden-diffs artifact. The same
         # package selection as the tests, so no dependency is built again with other features.
         if: success() || failure()
-        run: cargo test --workspace --exclude kukka-ffi --target ${{ matrix.target }} --test golden
+        run: cargo test --workspace --exclude pytty-ffi --target ${{ matrix.target }} --test golden
 
-      - name: Build kukka.exe
+      - name: Build pytty.exe
         if: success() || failure()
-        run: cargo build -p kukka-windows --target ${{ matrix.target }}
+        run: cargo build -p pytty-windows --target ${{ matrix.target }}
 
       - name: Fetch ConPTY
         if: success() || failure()
@@ -103,7 +103,7 @@ jobs:
         if: success() || failure()
         timeout-minutes: 5
         run: |
-          $exe = "$env:CARGO_TARGET_DIR\${{ matrix.target }}\debug\kukka.exe"
+          $exe = "$env:CARGO_TARGET_DIR\${{ matrix.target }}\debug\pytty.exe"
           apps/windows/scripts/self-test.ps1 -Exe $exe -Cli $exe -Out artifacts
 
       - uses: actions/upload-artifact@v7
@@ -140,7 +140,7 @@ jobs:
           apps/windows-installer .github/actions/windows-setup .github/workflows/windows.yml
           .github/workflows/package-windows.yml
 
-  # Release build, kukka-setup and the zip, install-tested; parallel to the tests (the release
+  # Release build, pytty-setup and the zip, install-tested; parallel to the tests (the release
   # build, thin LTO and its own libghostty-vt build, does not slow their feedback).
   package:
     needs: packaging

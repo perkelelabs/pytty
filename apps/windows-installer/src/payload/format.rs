@@ -2,7 +2,7 @@
 //! (`mod.rs` reads it). Little-endian throughout:
 //!
 //! ```text
-//! magic    b"KUKKAPAY"
+//! magic    b"PYTTYPAY"
 //! format   u32 = 1
 //! count    u32                     number of files
 //! count x  { len u16, path [len], size u64 }   UTF-8, '/'-separated, relative
@@ -11,18 +11,18 @@
 //! ```
 //!
 //! A payload without files (and without a stream) is what builds without a staged app
-//! carry: that binary only uninstalls, and is what gets installed as `kukka-setup.exe`.
+//! carry: that binary only uninstalls, and is what gets installed as `pytty-setup.exe`.
 
-pub const MAGIC: &[u8; 8] = b"KUKKAPAY";
+pub const MAGIC: &[u8; 8] = b"PYTTYPAY";
 pub const FORMAT: u32 = 1;
 pub const HASH_LEN: usize = 32;
 
-/// The app, started by the shortcut, the verbs and `bin\kukka.exe`.
-pub const APP: &str = "kukka.exe";
+/// The app, started by the shortcut, the verbs and `bin\pytty.exe`.
+pub const APP: &str = "pytty.exe";
 /// The console CLI; only its folder goes on PATH.
-pub const CLI: &str = "bin/kukka.exe";
-/// The uninstaller (a payload-less build of kukka-setup), registered in Apps & features.
-pub const SETUP: &str = "kukka-setup.exe";
+pub const CLI: &str = "bin/pytty.exe";
+/// The uninstaller (a payload-less build of pytty-setup), registered in Apps & features.
+pub const SETUP: &str = "pytty-setup.exe";
 /// Every payload has these; the build script refuses to pack a stage without them.
 pub const REQUIRED: [&str; 7] = [
     APP,

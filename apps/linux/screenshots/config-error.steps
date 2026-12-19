@@ -1,7 +1,7 @@
 # A config file with a TOML syntax error: the banner shows path:line:column and the old
 # config stays. (A faulty entry in a file without a syntax error is skipped: config-skip.)
 # Checks print "config-error-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[font]\nsize = 20\n[window\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[font]\nsize = 20\n[window\n' > ~/.config/pytty/config.toml
 do reload_config
 config-problem syntax config.toml:3:
 banner banner config.toml:3:

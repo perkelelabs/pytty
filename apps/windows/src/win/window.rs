@@ -1,6 +1,6 @@
-//! A native window mirroring one `kukka_core` window: the tab strip shows the core's tabs,
+//! A native window mirroring one `pytty_core` window: the tab strip shows the core's tabs,
 //! panes are positioned from `Workspace::layout_rects`, and every pane has a composition
-//! visual with its own `kukka_render::Renderer`.
+//! visual with its own `pytty_render::Renderer`.
 //!
 //! Re-entrancy rule: `DefWindowProc`, `SetWindowPos`, `ShowWindow`, `DestroyWindow`,
 //! `MessageBox` and friends send messages synchronously back into `wndproc`. Never hold the
@@ -13,16 +13,16 @@ use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use kukka_core::config::{BannerMore, ProblemBanner};
-use kukka_core::frame_types::Rgb;
-use kukka_core::hotkey_frame::{Cells, hotkey_lengths};
-use kukka_core::workspace::WindowState;
-use kukka_core::{
+use pytty_core::config::{BannerMore, ProblemBanner};
+use pytty_core::frame_types::Rgb;
+use pytty_core::hotkey_frame::{Cells, hotkey_lengths};
+use pytty_core::workspace::WindowState;
+use pytty_core::{
     CellPoint, DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton,
     MouseEvent, MouseOutcome, PaneId, PaneRect, PathCompletion, PathItemKind, SearchCase,
     SearchCover, SearchQuery, Session, TabId, WindowId, WindowSnapshot,
 };
-use kukka_render::{FontConfig, Padding, Renderer, SurfaceTarget, WindowsTarget};
+use pytty_render::{FontConfig, Padding, Renderer, SurfaceTarget, WindowsTarget};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, InvalidateRect, MONITOR_DEFAULTTONEAREST,
@@ -72,7 +72,7 @@ mod debug;
 
 pub use debug::Script;
 
-pub const CLASS_NAME: PCWSTR = windows::core::w!("KukkaWindow");
+pub const CLASS_NAME: PCWSTR = windows::core::w!("PyTTYWindow");
 const DEFAULT_SIZE_DIP: (f32, f32) = (1024.0, 640.0);
 const MIN_SIZE_DIP: (f32, f32) = (480.0, 300.0);
 const PANE_GAP_DIP: f32 = 2.0;
@@ -176,7 +176,7 @@ struct State {
     terminal_bg: Option<Rgb>,
     preedit: Preedit,
     /// Program status per pane (OSC 7501 / 21337), for the tab dots.
-    statuses: HashMap<PaneId, kukka_core::PaneStatus>,
+    statuses: HashMap<PaneId, pytty_core::PaneStatus>,
     /// The first key of a key sequence that waits for its second key (`Ctrl+F`): the
     /// selected tab shows it before its title.
     key_sequence: Option<String>,
@@ -442,7 +442,7 @@ impl Window {
         // The window procedure takes ownership of this reference in WM_NCCREATE and releases
         // it in WM_NCDESTROY.
         let raw = Rc::into_raw(window.clone());
-        let title = wide("kukka");
+        let title = wide("pytty");
         // SAFETY: class registered by App; `raw` stays valid until WM_NCDESTROY.
         let hwnd = unsafe {
             CreateWindowExW(
@@ -624,10 +624,10 @@ impl Window {
             st.snapshot
                 .as_ref()
                 .and_then(|s| s.tabs.get(s.active_tab))
-                .map_or_else(|| "kukka".to_owned(), |t| t.title.clone())
+                .map_or_else(|| "pytty".to_owned(), |t| t.title.clone())
         };
         let title = if title.is_empty() {
-            "kukka".to_owned()
+            "pytty".to_owned()
         } else {
             title
         };
@@ -686,7 +686,7 @@ impl Window {
     }
 
     /// What a pane's programs report changed: redraw its tab's status dot.
-    pub fn pane_status_changed(&self, pane: PaneId, status: kukka_core::PaneStatus) {
+    pub fn pane_status_changed(&self, pane: PaneId, status: pytty_core::PaneStatus) {
         let mut st = self.state.borrow_mut();
         if status.records.is_empty() && status.indicator.is_none() {
             st.statuses.remove(&pane);
@@ -734,7 +734,7 @@ impl Window {
             // The pin button is there for panes `pin_pane` applies to.
             let bars = PaneBars::compute(
                 rects.panes.iter().map(|p| {
-                    let can_pin = ws.action_info(kukka_core::Action::PinPane, p.pane).enabled;
+                    let can_pin = ws.action_info(pytty_core::Action::PinPane, p.pane).enabled;
                     (p.pane, Rect::from(p.rect).snapped(), can_pin, p.collapsed)
                 }),
                 scale,
@@ -1050,7 +1050,7 @@ impl Window {
     // ---- accessibility (UI Automation, see uia.rs) ---------------------------------------------
 
     /// The focused pane's visible text for screen readers.
-    pub fn accessibility_text(&self) -> Option<(PaneId, kukka_core::AccessibilityText)> {
+    pub fn accessibility_text(&self) -> Option<(PaneId, pytty_core::AccessibilityText)> {
         let pane = self.focused_pane()?;
         let text = self.app.ws().session(pane)?.accessibility_text();
         Some((pane, text))
@@ -1585,7 +1585,7 @@ impl Window {
                 f32::from(ws.config().window.padding),
             )
         };
-        let (width, height) = match kukka_render::cell_metrics(&font, scale.0) {
+        let (width, height) = match pytty_render::cell_metrics(&font, scale.0) {
             Ok(m) => (m.cell_width, m.cell_height),
             Err(err) => {
                 log!("hotkey window cells: {err}");
@@ -1689,7 +1689,7 @@ impl Window {
             return false;
         };
         let action = self.app.ws().lookup_key(key);
-        if action != Some(kukka_core::Action::Find) {
+        if action != Some(pytty_core::Action::Find) {
             return false;
         }
         self.show_find(pane);
@@ -1739,7 +1739,7 @@ impl Window {
     }
 
     /// `SearchUpdated` from the core (F3 in the terminal, or our own steps).
-    pub fn find_status(&self, pane: PaneId, status: &kukka_core::SearchStatus) {
+    pub fn find_status(&self, pane: PaneId, status: &pytty_core::SearchStatus) {
         if self.find_pane.get() != Some(pane) {
             return;
         }
@@ -1868,7 +1868,7 @@ impl Window {
     }
 
     pub fn composer_field_key(self: &Rc<Self>, key: &KeyEvent) -> bool {
-        if self.app.ws().lookup_key(key) != Some(kukka_core::Action::ToggleComposer) {
+        if self.app.ws().lookup_key(key) != Some(pytty_core::Action::ToggleComposer) {
             return false;
         }
         self.close_composer();
@@ -2315,7 +2315,7 @@ impl Window {
 
     /// Esc (`focus_back`) or focus elsewhere: a global find ends every pane's search (and its
     /// highlights), the Insert Path list forgets its folder. Only Esc takes the focus back:
-    /// after a click on another window (of kukka too) that would undo the click.
+    /// after a click on another window (of pytty too) that would undo the click.
     pub fn palette_dismissed(&self, mode: PaletteMode, focus_back: bool) {
         match mode {
             PaletteMode::FindGlobally => {
@@ -2557,8 +2557,8 @@ impl Window {
 
     /// Terminal bell, as `[notifications] bell` and `bell_attention` say. The visual bell is
     /// the core's (`Frame::flash`, drawn by the renderer).
-    pub fn bell(&self, style: kukka_core::config::BellStyle, attention: bool) {
-        use kukka_core::config::BellStyle;
+    pub fn bell(&self, style: pytty_core::config::BellStyle, attention: bool) {
+        use pytty_core::config::BellStyle;
         if matches!(style, BellStyle::Sound | BellStyle::Both) {
             // The user's "Default Beep" system sound.
             // SAFETY: plain call.
@@ -2717,7 +2717,7 @@ impl Window {
             return;
         }
         self.state.borrow_mut().autoscroll_pane = Some(pane);
-        let ms = u32::try_from(kukka_core::SELECTION_AUTOSCROLL_INTERVAL.as_millis()).unwrap_or(20);
+        let ms = u32::try_from(pytty_core::SELECTION_AUTOSCROLL_INTERVAL.as_millis()).unwrap_or(20);
         // SAFETY: a timer on our own window.
         unsafe { SetTimer(Some(self.hwnd()), TIMER_SELECTION_AUTOSCROLL, ms, None) };
     }
@@ -3206,7 +3206,7 @@ impl Window {
                 // A dragged pane: whether it can land where the pointer is.
                 (_, Some(drag)) if drag.target().is_some() => IDC_SIZEALL,
                 (_, Some(_)) => IDC_NO,
-                (Some(d), _) if d.axis == kukka_core::Axis::Horizontal => IDC_SIZEWE,
+                (Some(d), _) if d.axis == pytty_core::Axis::Horizontal => IDC_SIZEWE,
                 (Some(_), _) => IDC_SIZENS,
                 (None, _) if st.chrome.hit(x, y) != ChromeHit::None => IDC_ARROW,
                 (None, _) => match st.pane_at(x, y) {
@@ -3263,8 +3263,8 @@ impl Window {
         true
     }
 
-    /// Released a dragged tab: outside every kukka window it gets a window of its own;
-    /// over another kukka window it joins that window's tabs.
+    /// Released a dragged tab: outside every pytty window it gets a window of its own;
+    /// over another pytty window it joins that window's tabs.
     fn finish_tab_drag(&self, tab: TabId, lp: LPARAM) {
         let (cx, cy) = lparam_point(lp);
         let mut pt = POINT { x: cx, y: cy };
@@ -3342,7 +3342,7 @@ impl Window {
         if !normal || unsafe { GetWindowRect(hwnd, &mut r) }.is_err() {
             return;
         }
-        let frame = kukka_core::workspace::WindowFrame {
+        let frame = pytty_core::workspace::WindowFrame {
             x: f64::from(r.left),
             y: f64::from(r.top),
             width: f64::from(r.right - r.left),
@@ -3476,8 +3476,8 @@ impl Window {
         let name = self.profile_names.borrow().get(index).cloned();
         if let Some(name) = name {
             let action = match opens {
-                Opens::Tab => kukka_core::Action::NewTab,
-                Opens::Window => kukka_core::Action::NewWindow,
+                Opens::Tab => pytty_core::Action::NewTab,
+                Opens::Window => pytty_core::Action::NewWindow,
             };
             let pane = self.focused_pane();
             let result = self.app.ws().open_with_profile(action, pane, &name);
@@ -4171,8 +4171,8 @@ fn drop_renderer(view: &mut PaneView) {
 }
 
 /// The system cursor for the shape a pane asks for.
-fn cursor_for(shape: kukka_core::MouseShape) -> PCWSTR {
-    use kukka_core::MouseShape;
+fn cursor_for(shape: pytty_core::MouseShape) -> PCWSTR {
+    use pytty_core::MouseShape;
     match shape {
         MouseShape::Text => IDC_IBEAM,
         MouseShape::Pointer => IDC_HAND,
@@ -4190,8 +4190,8 @@ fn cursor_for(shape: kukka_core::MouseShape) -> PCWSTR {
 
 /// A status's tab dot and its urgency (lower first): the program's own indicator colour
 /// (OSC 21337), else by state: blocked orange, error red, done green, working accent.
-fn status_dot(status: &kukka_core::PaneStatus) -> Option<(u8, Color)> {
-    use kukka_core::ProgramState;
+fn status_dot(status: &pytty_core::PaneStatus) -> Option<(u8, Color)> {
+    use pytty_core::ProgramState;
     let record = status.attention();
     let rank = match record.map(|r| r.state) {
         Some(ProgramState::Blocked) => 0,
@@ -4235,8 +4235,8 @@ fn rect_of(r: RECT) -> Rect {
 }
 
 /// Work area, full rectangle and DPI of the monitor `[hotkey] screen` names.
-fn dropdown_monitor(screen: kukka_core::config::HotkeyScreen) -> Option<(Rect, Rect, u32)> {
-    use kukka_core::config::HotkeyScreen;
+fn dropdown_monitor(screen: pytty_core::config::HotkeyScreen) -> Option<(Rect, Rect, u32)> {
+    use pytty_core::config::HotkeyScreen;
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()

@@ -1,12 +1,12 @@
-# The height and the width in rows and columns with kukka's GNOME Shell extension:
-# COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on, also with GNOME Shell 46 (`just
+# The height and the width in rows and columns with pytty's GNOME Shell extension:
+# COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on, also with GNOME Shell 46 (`just
 # linux screenshot-gnome46 hotkey-size-gnome`). Screens: 1600x1000 with the top bar (work
 # area 1600x968 at y 32) and 1280x800 at its right. Cells of 9x18 pixels and a padding
-# of 6 at each side: 160 columns are 1452 pixels, 20 rows 372. kukka sends the extension
+# of 6 at each side: 160 columns are 1452 pixels, 20 rows 372. pytty sends the extension
 # the pixels, and the extension puts the window
 # at the centre of its edge. On the narrower second screen 160 columns do not fit: the
 # window is as wide as that screen. Checks print "hotkey-size-gnome-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\nwidth = 160\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\nwidth = 160\n[shell_integration]\nenabled = false\n' > ~/.config/pytty/config.toml
 exec /src/docker/quick-frame.sh --pointer 800 500
 do reload_config
 gaction app.toggle-quick-terminal
@@ -30,7 +30,7 @@ check-grid narrow-grid 140x34
 exec /src/docker/quick-frame.sh --shot /src/build/linux/hotkey-size-gnome-narrow.png
 # Back on the wide screen, with 20 rows: each position.
 exec /src/docker/quick-frame.sh --pointer 800 500
-exec sed -i 's/^width = 160/&\nheight = 20/' ~/.config/kukka/config.toml
+exec sed -i 's/^width = 160/&\nheight = 20/' ~/.config/pytty/config.toml
 do reload_config
 gaction app.toggle-quick-terminal
 expect-quick hide-again hidden
@@ -40,7 +40,7 @@ exec /src/docker/quick-frame.sh hotkey-size-gnome top '74,32 1452x372'
 check-grid rows-grid 160x20
 do preferences
 prefs window
-prefs-subtitle row GNOME Shell Extension: The extension places the windows of kukka.
+prefs-subtitle row GNOME Shell Extension: The extension places the windows of pytty.
 prefs hotkey
 prefs-value height-value Height = 20
 prefs-shows height-unit Height = rows

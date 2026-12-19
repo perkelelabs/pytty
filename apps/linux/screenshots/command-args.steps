@@ -2,7 +2,7 @@
 # arguments, Ctrl+F in the preferences, and a command that ends right after it started.
 # Run with COMPOSITOR=x11: xdotool sends real X key events. Checks print
 # "command-args-check <name>: ok|FAIL". The second launch is command-args.steps2.
-exec mkdir -p ~/.config/kukka && printf '[terminal]\nenv = { PATH = "/usr/bin:/bin" }\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[terminal]\nenv = { PATH = "/usr/bin:/bin" }\n' > ~/.config/pytty/config.toml
 do reload_config
 do preferences
 exec sleep 1
@@ -14,17 +14,17 @@ shot empty
 # A program typed with its arguments: not written, and a button splits it.
 prefs-row Add Path to Command
 exec xdotool type --delay 5 'sh -l' && xdotool key Return && sleep 0.5
-exec grep -q '^command' ~/.config/kukka/config.toml && echo "command-args-check spaces-not-written: FAIL" || echo "command-args-check spaces-not-written: ok"
+exec grep -q '^command' ~/.config/pytty/config.toml && echo "command-args-check spaces-not-written: FAIL" || echo "command-args-check spaces-not-written: ok"
 prefs-in-view spaces-shown Path to command: the program is not in PATH (/usr/bin:/bin)
 prefs-shows split-offered Path to command: the program is not in PATH (/usr/bin:/bin) = Split into Arguments
 shot split-offered
 prefs-row Split into Arguments
-exec sleep 0.5; grep -q '^command = \["sh", "-l"\]$' ~/.config/kukka/config.toml && echo "command-args-check split-written: ok" || { echo "command-args-check split-written: FAIL"; cat ~/.config/kukka/config.toml; }
+exec sleep 0.5; grep -q '^command = \["sh", "-l"\]$' ~/.config/pytty/config.toml && echo "command-args-check split-written: ok" || { echo "command-args-check split-written: FAIL"; cat ~/.config/pytty/config.toml; }
 prefs-in-view argument-1 Argument 1
 # An argument is not a program: it is written as it is, with its space, and not checked.
 prefs-row Add Argument
 exec xdotool type --delay 5 'echo toinen' && xdotool key Return && sleep 0.5
-exec grep -q '^command = \["sh", "-l", "echo toinen"\]$' ~/.config/kukka/config.toml && echo "command-args-check argument-written: ok" || { echo "command-args-check argument-written: FAIL"; cat ~/.config/kukka/config.toml; }
+exec grep -q '^command = \["sh", "-l", "echo toinen"\]$' ~/.config/pytty/config.toml && echo "command-args-check argument-written: ok" || { echo "command-args-check argument-written: FAIL"; cat ~/.config/pytty/config.toml; }
 prefs-shows argument-not-checked Argument 2 != .error
 prefs-focus Command
 shot arguments
@@ -50,13 +50,13 @@ prefs-close
 # A command that ends right after it started (the user's report: the shell reads its
 # argument as a script file and ends with status 127). After a reload, new tabs and
 # splits keep their place and run the login shell under the output and a notice.
-exec printf '[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > ~/.config/kukka/config.toml
+exec printf '[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > ~/.config/pytty/config.toml
 do reload_config
 exec sleep 0.5
 do new_tab
 check-text new-tab-notice This pane runs your login shell instead.
 check-text new-tab-output echo toinen: No such file or directory
-type echo $KUKKA_PANE $((6*7)) > /tmp/quick-tab\n
+type echo $PYTTY_PANE $((6*7)) > /tmp/quick-tab\n
 exec sleep 0.5; b=$(cat /tmp/quick-tab 2>/dev/null); [ "${b#* }" = 42 ] && echo "command-args-check new-tab-shell: ok" || echo "command-args-check new-tab-shell: FAIL ($b)"
 do split:right
 check-text split-notice This pane runs your login shell instead.
@@ -73,7 +73,7 @@ shot problem
 prefs-close
 # With close_on_exit off, an ended pane stays: Enter starts the program again, Ctrl+D
 # closes the pane.
-exec printf '[terminal]\nclose_on_exit = false\ncommand = ["/bin/sh", "-c", "echo run >> /tmp/runs; read x"]\n' > ~/.config/kukka/config.toml
+exec printf '[terminal]\nclose_on_exit = false\ncommand = ["/bin/sh", "-c", "echo run >> /tmp/runs; read x"]\n' > ~/.config/pytty/config.toml
 do reload_config
 exec sleep 0.5
 do new_tab
@@ -87,4 +87,4 @@ check-text held-again Press Enter to start it again
 exec xdotool key ctrl+d && sleep 0.5
 check-text ctrl-d-closes marker-42
 # The second launch starts with the command that ends at once.
-exec printf '[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > ~/.config/kukka/config.toml
+exec printf '[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > ~/.config/pytty/config.toml

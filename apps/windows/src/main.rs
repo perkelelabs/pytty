@@ -1,4 +1,4 @@
-//! kukka for Windows: Win32 window with a custom Windows 11 title bar (tab strip in the client
+//! pytty for Windows: Win32 window with a custom Windows 11 title bar (tab strip in the client
 //! area, Mica backdrop, snap layouts), DirectComposition visual tree, and the input plumbing a
 //! terminal needs. See docs/windows.md.
 //!
@@ -25,8 +25,8 @@ mod win;
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
-    // `kukka <subcommand>` is the scripting CLI (docs/scripting.md); anything else is the app.
-    if let Some(code) = kukka_cli::run(std::env::args_os()) {
+    // `pytty <subcommand>` is the scripting CLI (docs/scripting.md); anything else is the app.
+    if let Some(code) = pytty_cli::run(std::env::args_os()) {
         return code;
     }
     let launch = match launch::Launch::parse(std::env::args_os()) {
@@ -48,7 +48,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(not(windows))]
 fn main() {
     eprintln!(
-        "kukka-windows only runs on Windows; build it with `cargo xwin build --target x86_64-pc-windows-msvc -p kukka-windows`"
+        "pytty-windows only runs on Windows; build it with `cargo xwin build --target x86_64-pc-windows-msvc -p pytty-windows`"
     );
     std::process::exit(1);
 }

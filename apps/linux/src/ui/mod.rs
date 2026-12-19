@@ -59,12 +59,12 @@ use adw::prelude::*;
 pub fn run() -> std::process::ExitCode {
     use std::process::Termination;
     relaunch::capture();
-    let code = app::KukkaApplication::new().run().report();
+    let code = app::PyTTYApplication::new().run().report();
     // Relaunch to Update: the installed build replaces this process, or starts beside it.
     match relaunch::start_new_build() {
         Ok(()) => code,
         Err(err) => {
-            log::error!("relaunch: kukka cannot start again: {err}");
+            log::error!("relaunch: pytty cannot start again: {err}");
             std::process::ExitCode::FAILURE
         }
     }

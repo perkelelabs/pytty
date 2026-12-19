@@ -8,7 +8,7 @@
 //! says why: Escape, Enter and Space close it, and any other key closes it and goes to the
 //! pane.
 //!
-//! The popup is a child of the window (`KukkaWindow::popup_layer`), not a `GtkPopover`: a
+//! The popup is a child of the window (`PyTTYWindow::popup_layer`), not a `GtkPopover`: a
 //! popover is a surface of its own, and when it takes the keyboard the window becomes
 //! inactive, which hides the hotkey window (issue 30). In the window it takes the keyboard as
 //! the find panel does.
@@ -19,12 +19,12 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
-use kukka_core::{PaneId, PathCompletion, PathItem, PathItemKind, PathList};
+use pytty_core::{PaneId, PathCompletion, PathItem, PathItemKind, PathList};
 
-use super::app::{KukkaApplication, with_ws};
+use super::app::{PyTTYApplication, with_ws};
 use super::palette::highlight;
 use super::terminal::TerminalWidget;
-use super::window::KukkaWindow;
+use super::window::PyTTYWindow;
 
 /// The width of the list (logical pixels), less in a narrower window.
 const WIDTH: i32 = 360;
@@ -64,7 +64,7 @@ struct List {
 
 /// `AppUi::InsertPath`: opens the list at the cursor of `terminal` (or says why there is
 /// none), in place of an open one.
-pub fn open(win: &KukkaWindow, terminal: &TerminalWidget, pane: PaneId) {
+pub fn open(win: &PyTTYWindow, terminal: &TerminalWidget, pane: PaneId) {
     if let Some(open) = OPEN.with_borrow(Clone::clone) {
         close(&open);
     }
@@ -79,7 +79,7 @@ pub fn open(win: &KukkaWindow, terminal: &TerminalWidget, pane: PaneId) {
     let root = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
-        .css_classes(["kukka-insert-path"])
+        .css_classes(["pytty-insert-path"])
         .accessible_role(match start {
             Ok(_) => gtk::AccessibleRole::Group,
             Err(_) => gtk::AccessibleRole::Alert,
@@ -195,7 +195,7 @@ fn place(anchor: gdk::Rectangle, size: (i32, i32), area: (i32, i32)) -> (i32, i3
 }
 
 /// The popup is open in `win`.
-pub fn is_open(win: &KukkaWindow) -> bool {
+pub fn is_open(win: &PyTTYWindow) -> bool {
     let layer = win.popup_layer().upcast_ref::<gtk::Widget>().clone();
     OPEN.with_borrow(|open| {
         open.as_ref()
@@ -205,7 +205,7 @@ pub fn is_open(win: &KukkaWindow) -> bool {
 
 /// The open popup of `win`: its root and the cursor cell in the coordinates of the popup
 /// layer (debug scripts).
-pub fn debug_open(win: &KukkaWindow) -> Option<(gtk::Widget, gdk::Rectangle)> {
+pub fn debug_open(win: &PyTTYWindow) -> Option<(gtk::Widget, gdk::Rectangle)> {
     let popup = OPEN.with_borrow(Clone::clone)?;
     let layer = win.popup_layer();
     if popup.root.parent().as_ref() != Some(layer.upcast_ref()) {
@@ -352,7 +352,7 @@ impl Popup {
         let pane = self.pane;
         close(self);
         let typed = with_ws(|ws| ws.insert_path_commit(pane, &path));
-        if let Some(app) = KukkaApplication::get() {
+        if let Some(app) = PyTTYApplication::get() {
             app.paste_quoted(pane, typed);
         }
     }

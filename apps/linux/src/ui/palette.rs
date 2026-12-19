@@ -12,11 +12,11 @@ use std::cell::RefCell;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use kukka_core::palette::PaletteItem;
+use pytty_core::palette::PaletteItem;
 
-use super::app::{KukkaApplication, with_ws};
+use super::app::{PyTTYApplication, with_ws};
 use super::menus::NOT_ON_LINUX;
-use super::window::KukkaWindow;
+use super::window::PyTTYWindow;
 
 /// What the popup lists.
 #[derive(Clone, Copy)]
@@ -76,11 +76,11 @@ thread_local! {
     static ACTIVITY: RefCell<Vec<OpenActivity>> = const { RefCell::new(Vec::new()) };
 }
 
-pub fn present(win: &KukkaWindow) {
+pub fn present(win: &PyTTYWindow) {
     open(win, Source::Commands);
 }
 
-pub fn present_activity(win: &KukkaWindow) {
+pub fn present_activity(win: &PyTTYWindow) {
     open(win, Source::Activity);
 }
 
@@ -154,7 +154,7 @@ fn changed_rows<T: PartialEq>(
     (removed > 0 || !added.is_empty()).then_some((start, removed, added))
 }
 
-fn open(win: &KukkaWindow, source: Source) {
+fn open(win: &PyTTYWindow, source: Source) {
     let (title, placeholder) = match source {
         Source::Commands => ("Command Palette", "Run a command, open a tab or profile"),
         Source::Activity => ("Activity", "Go to a pane"),
@@ -224,9 +224,9 @@ fn open(win: &KukkaWindow, source: Source) {
             }
             dialog.close();
             if let Err(err) = with_ws(|ws| ws.run_palette_item(&id)) {
-                glib::g_warning!("kukka", "palette {id}: {err}");
+                glib::g_warning!("pytty", "palette {id}: {err}");
             }
-            if let Some(app) = KukkaApplication::get() {
+            if let Some(app) = PyTTYApplication::get() {
                 app.pump();
             }
         }
@@ -341,7 +341,7 @@ fn row_factory() -> gtk::SignalListItemFactory {
         let keys = gtk::Box::builder()
             .spacing(4)
             .valign(gtk::Align::Center)
-            .css_classes(["kukka-keys"])
+            .css_classes(["pytty-keys"])
             .build();
         let row = gtk::Box::builder()
             .spacing(12)

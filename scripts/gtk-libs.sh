@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Copies GTK 4 and the Pango and GLib libraries that it needs from an installed Flatpak
-# runtime to build/gtk-libs. With KUKKA_GTK_LIBS=$PWD/build/gtk-libs the screenshot
-# harness (scripts/linux.sh, scripts/gnome46.sh) runs kukka, built for the GTK of the image,
+# runtime to build/gtk-libs. With PYTTY_GTK_LIBS=$PWD/build/gtk-libs the screenshot
+# harness (scripts/linux.sh, scripts/gnome46.sh) runs pytty, built for the GTK of the image,
 # with the GTK of the Flatpak: the Flatpak can have a newer GTK than the image.
 #   scripts/gtk-libs.sh [runtime]   default org.gnome.Platform//51
 set -euo pipefail

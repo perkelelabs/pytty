@@ -1,0 +1,4 @@
+module PyTTYCore {
+    header "pytty.h"
+    export *
+}

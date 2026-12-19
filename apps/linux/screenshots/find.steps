@@ -66,7 +66,7 @@ find-panel narrow open focused
 shot narrow
 resize 900 600
 # The timestamp column: the panel stays at the right edge of the pane, over the times.
-exec mkdir -p ~/.config/kukka && printf '[terminal]\ntimestamps = true\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[terminal]\ntimestamps = true\n' > ~/.config/pytty/config.toml
 do reload_config
 type PS1='$ '; clear; for i in 1 2 3; do printf '%*s\\n' $(tput cols) T$i-$((6*7)); done\n
 expect T3-42
@@ -75,7 +75,7 @@ find-regex T\d-\d+
 find-panel timestamps open focused
 shot timestamps
 # The light colour scheme, opaque and translucent (T3 is on the first screen, under it).
-exec printf '[terminal]\ntimestamps = true\n[theme]\nappearance = "light"\n' > ~/.config/kukka/config.toml
+exec printf '[terminal]\ntimestamps = true\n[theme]\nappearance = "light"\n' > ~/.config/pytty/config.toml
 do reload_config
 find-panel light open focused
 shot light

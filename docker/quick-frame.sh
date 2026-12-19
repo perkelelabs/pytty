@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The frame of the quick terminal as the display server has it (COMPOSITOR=x11 or gnome, see
-# session.sh): the newest visible kukka window that is not the Preferences window.
+# session.sh): the newest visible pytty window that is not the Preferences window.
 #   quick-frame.sh <stem> <name> <pattern>  prints "<stem>-check <name>: ok|FAIL (<frame>)":
 #                                           ok when the frame matches the bash pattern
 #                                           within 3 s (a compositor can take a while)
@@ -12,12 +12,12 @@
 #   quick-frame.sh --flags <stem> <name> <pattern>
 #                                           the same check for "above=<bool> sticky=<bool>"
 #                                           (GNOME: above other windows, on all workspaces)
-#   quick-frame.sh --main <js>              runs <js> in GNOME Shell with `w`, the first kukka
+#   quick-frame.sh --main <js>              runs <js> in GNOME Shell with `w`, the first pytty
 #                                           window (`w.move_to_monitor(1)`)
 #   quick-frame.sh --shell-log <stem>       prints "<stem>-check shell-log: ok|FAIL": the log of
 #                                           GNOME Shell has no "JS ERROR" and no line of
-#                                           kukka's extension
-#   quick-frame.sh --watch-effects          GNOME: records the animations of kukka windows
+#                                           pytty's extension
+#   quick-frame.sh --watch-effects          GNOME: records the animations of pytty windows
 #   quick-frame.sh --effects <stem> <name> <pattern>
 #                                           the same check for the last show and hide:
 #                                           "map=<animated|instant> map: <look>; first
@@ -27,44 +27,44 @@
 #   quick-frame.sh --monitors <stem> <name> <pattern>
 #                                           GNOME: the same check for the monitors from the
 #                                           left: "<x>,<y> <w>x<h>@<scale>[ primary] ..."
-#   quick-frame.sh --watch-frames           GNOME: records each frame of each new kukka window
+#   quick-frame.sh --watch-frames           GNOME: records each frame of each new pytty window
 #   quick-frame.sh --frames <stem> <name> <monitor> [<pattern>]
 #                                           GNOME: "<stem>-check <name>: ok|FAIL": ok when
-#                                           the newest kukka window showed in frames, in no
+#                                           the newest pytty window showed in frames, in no
 #                                           frame on a monitor other than <monitor> (its
-#                                           index), and the summary of kukkaFrames
+#                                           index), and the summary of pyttyFrames
 #                                           (gnome-shell-test.js) matches the bash pattern;
 #                                           then "<stem>-frames <name>: <each frame>"
 #   quick-frame.sh --frames-at <stem> <name> '<x>,<y> <w>x<h>'
 #                                           GNOME: the same, ok when each frame that showed
-#                                           the newest kukka window showed it with this
-#                                           frame rectangle (kukkaFramesAt)
+#                                           the newest pytty window showed it with this
+#                                           frame rectangle (pyttyFramesAt)
 #   quick-frame.sh --value <js>             GNOME: prints the value of <js> in GNOME Shell
 #   quick-frame.sh --check <stem> <name> <js> <pattern>
 #                                           GNOME: "<stem>-check <name>: ok|FAIL (<value>)":
 #                                           ok when the value of <js> in GNOME Shell matches
 #                                           the bash pattern within 5 s
-#                                           (`kukkaLayoutResult()` ok after a kukkaLayout)
+#                                           (`pyttyLayoutResult()` ok after a pyttyLayout)
 # The frame is "x,y wxh", then on GNOME " fullscreen" for a full-screen window, on X11
 # " skip-taskbar" and " all-desktops" for those window manager hints.
 set -uo pipefail
 
 # Runs JavaScript in the test shell (gnome-shell-test.js turns on unsafe mode).
 shell_eval() {
-    DBUS_SESSION_BUS_ADDRESS="$KUKKA_SHELL_BUS" gdbus call --session --dest org.gnome.Shell \
+    DBUS_SESSION_BUS_ADDRESS="$PYTTY_SHELL_BUS" gdbus call --session --dest org.gnome.Shell \
         --object-path /org/gnome/Shell --method org.gnome.Shell.Eval "$1"
 }
 
 if [[ "$1" == --pointer ]]; then
     case "$COMPOSITOR" in
-        gnome) shell_eval "kukkaPointerTo($2, $3)" > /dev/null ;;
+        gnome) shell_eval "pyttyPointerTo($2, $3)" > /dev/null ;;
         x11) xdotool mousemove "$2" "$3" ;;
     esac
     exit
 fi
 if [[ "$1" == --shot ]]; then
     case "$COMPOSITOR" in
-        gnome) DBUS_SESSION_BUS_ADDRESS="$KUKKA_SHELL_BUS" gdbus call --session \
+        gnome) DBUS_SESSION_BUS_ADDRESS="$PYTTY_SHELL_BUS" gdbus call --session \
             --dest org.gnome.Shell --object-path /org/gnome/Shell/Screenshot \
             --method org.gnome.Shell.Screenshot.Screenshot false false "$2" > /dev/null ;;
         x11) xwd -root -silent | magick xwd:- "png:$2" ;;
@@ -73,10 +73,10 @@ if [[ "$1" == --shot ]]; then
 fi
 
 quick='global.get_window_actors().map(a => a.meta_window)
-    .filter(w => w.get_wm_class() === "dev.kukka.Kukka" && w.get_title() !== "Preferences")
+    .filter(w => w.get_wm_class() === "com.perkelelabs.PyTTY" && w.get_title() !== "Preferences")
     .sort((a, b) => b.get_stable_sequence() - a.get_stable_sequence())[0]'
 x11_quick() {
-    comm -23 <(xdotool search --onlyvisible --class kukka | sort) \
+    comm -23 <(xdotool search --onlyvisible --class pytty | sort) \
         <(xdotool search --onlyvisible --name '^Preferences$' | sort) | sort -n | tail -1
 }
 
@@ -90,12 +90,12 @@ fi
 
 if [[ "$1" == --main ]]; then
     shell_eval "const w = global.get_window_actors().map(a => a.meta_window)
-        .filter(w => w.get_wm_class() === 'dev.kukka.Kukka' && w.get_title() !== 'Preferences')
+        .filter(w => w.get_wm_class() === 'com.perkelelabs.PyTTY' && w.get_title() !== 'Preferences')
         .sort((a, b) => a.get_stable_sequence() - b.get_stable_sequence())[0]; $2" > /dev/null
     exit
 fi
 if [[ "$1" == --shell-log ]]; then
-    found=$(grep -E "JS ERROR|@kukka.dev" "$XDG_RUNTIME_DIR/compositor.log")
+    found=$(grep -E "JS ERROR|@pytty.dev" "$XDG_RUNTIME_DIR/compositor.log")
     if [[ -z "$found" ]]; then
         echo "$2-check shell-log: ok"
     else
@@ -106,11 +106,11 @@ if [[ "$1" == --shell-log ]]; then
 fi
 
 if [[ "$1" == --watch-effects ]]; then
-    shell_eval "kukkaWatchEffects()" > /dev/null
+    shell_eval "pyttyWatchEffects()" > /dev/null
     exit
 fi
 if [[ "$1" == --watch-frames ]]; then
-    shell_eval "kukkaWatchFrames()" > /dev/null
+    shell_eval "pyttyWatchFrames()" > /dev/null
     exit
 fi
 unquote() { sed -E "s/^\(true, '\"?//; s/\"?'\)$//"; }
@@ -143,19 +143,19 @@ if [[ "$1" == --check ]]; then
 fi
 if [[ "$1" == --frames-at ]]; then
     for _ in $(seq 30); do
-        summary=$(shell_eval "kukkaFramesAt('$4')" | unquote)
+        summary=$(shell_eval "pyttyFramesAt('$4')" | unquote)
         [[ "$summary" != pending ]] && break
         sleep 0.1
     done
     result=FAIL
     [[ "$summary" == ok* ]] && result=ok
     echo "$2-check $3: $result ($summary, expected each frame at $4)"
-    echo "$2-frames $3: $(shell_eval 'kukkaFrameLog()' | unquote)"
+    echo "$2-frames $3: $(shell_eval 'pyttyFrameLog()' | unquote)"
     exit
 fi
 if [[ "$1" == --frames ]]; then
     for _ in $(seq 30); do
-        summary=$(shell_eval "kukkaFrames($4)" | unquote)
+        summary=$(shell_eval "pyttyFrames($4)" | unquote)
         [[ "$summary" != pending ]] && break
         sleep 0.1
     done
@@ -165,7 +165,7 @@ if [[ "$1" == --frames ]]; then
     else
         echo "$2-check $3: FAIL ($summary, expected no frame off monitor $4 and ${5:-*})"
     fi
-    echo "$2-frames $3: $(shell_eval 'kukkaFrameLog()' | unquote)"
+    echo "$2-frames $3: $(shell_eval 'pyttyFrameLog()' | unquote)"
     exit
 fi
 
@@ -184,7 +184,7 @@ frame() {
     case "$COMPOSITOR" in
         gnome)
             if [[ -n "$effects" ]]; then
-                shell_eval "kukkaEffects()"
+                shell_eval "pyttyEffects()"
             elif [[ -n "$flags" ]]; then
                 shell_eval "const w = $quick;
                     w ? \`above=\${w.is_above()} sticky=\${w.is_on_all_workspaces()}\` : 'none'"

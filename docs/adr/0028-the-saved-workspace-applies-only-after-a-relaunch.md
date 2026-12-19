@@ -27,5 +27,5 @@ restart flag; after a quit and a launch each window opens on the workspace in us
 
 ## Consequences
 
-- A user who puts kukka windows on several workspaces finds all of them on one workspace
+- A user who puts pytty windows on several workspaces finds all of them on one workspace
   after a quit and a launch. The window order, the minimized state and the places stay.

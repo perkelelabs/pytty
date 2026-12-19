@@ -1,7 +1,7 @@
 //! Global hotkey for the quick terminal. First choice: the xdg-desktop-portal GlobalShortcuts
 //! portal (GNOME 48+, KDE Plasma 5.27+, Hyprland; not wlroots/Sway). The desktop asks the user
 //! to approve the binding and owns the final key; we only suggest one. Without the portal, on
-//! GNOME (46 and older) kukka keeps a custom shortcut of GNOME Settings that runs the toggle
+//! GNOME (46 and older) pytty keeps a custom shortcut of GNOME Settings that runs the toggle
 //! command ([`gnome_keys::set_hotkey`]), when the config file sets the shortcut (the user
 //! recorded it). Elsewhere users bind [`toggle_command`] by hand (see docs/linux.md).
 
@@ -13,9 +13,9 @@ use ashpd::desktop::Session;
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use futures_util::StreamExt;
 use gtk::{gio, glib};
-use kukka_core::{KeyChord, Platform};
+use pytty_core::{KeyChord, Platform};
 
-use super::app::{KukkaApplication, TOGGLE_QUICK};
+use super::app::{PyTTYApplication, TOGGLE_QUICK};
 use super::{gnome_keys, keys};
 use crate::APP_ID;
 
@@ -23,7 +23,7 @@ const QUICK_TERMINAL: &str = "quick-terminal";
 /// Registers `hotkey.shortcut` (core syntax, e.g. `ctrl+grave`; empty, the default, turns
 /// it off) and toggles the quick terminal when it fires. The status of the preferences says
 /// which way it is active, or why not. Aborting the returned handle drops the portal session.
-pub fn spawn(app: &KukkaApplication, shortcut: &str) -> glib::JoinHandle<()> {
+pub fn spawn(app: &PyTTYApplication, shortcut: &str) -> glib::JoinHandle<()> {
     let off = shortcut.trim().is_empty();
     app.set_hotkey_status(if off {
         "Off: record a shortcut below to turn the hotkey window on"
@@ -72,7 +72,7 @@ async fn connect() -> ashpd::Result<(GlobalShortcuts, Session<GlobalShortcuts>)>
 }
 
 async fn listen(
-    app: &glib::WeakRef<KukkaApplication>,
+    app: &glib::WeakRef<PyTTYApplication>,
     portal: GlobalShortcuts,
     session: Session<GlobalShortcuts>,
     trigger: Option<&str>,
@@ -81,7 +81,7 @@ async fn listen(
         Some(win) => WindowIdentifier::from_native(&win).await,
         None => None,
     };
-    let shortcut = NewShortcut::new(QUICK_TERMINAL, "Show or hide the kukka quick terminal")
+    let shortcut = NewShortcut::new(QUICK_TERMINAL, "Show or hide the pytty quick terminal")
         .preferred_trigger(trigger);
     let bound = portal
         .bind_shortcuts(&session, &[shortcut], parent.as_ref(), Default::default())
@@ -137,7 +137,7 @@ async fn without_portal(chord: Option<KeyChord>, err: ashpd::Error) -> String {
     }
 }
 
-/// Removes kukka's GNOME custom shortcut, on GNOME only.
+/// Removes pytty's GNOME custom shortcut, on GNOME only.
 async fn remove_gnome_hotkey() -> Result<(), String> {
     if !on_gnome() {
         return Ok(());
@@ -156,7 +156,7 @@ fn in_flatpak() -> bool {
 }
 
 fn exe() -> PathBuf {
-    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("kukka"))
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("pytty"))
 }
 
 /// The command that toggles the hotkey window in this install, to bind by hand.
@@ -174,7 +174,7 @@ fn toggle_command(flatpak: bool, exe: &Path) -> String {
     }
 }
 
-/// The command of the GNOME custom shortcut. In the Flatpak it asks the running kukka over
+/// The command of the GNOME custom shortcut. In the Flatpak it asks the running pytty over
 /// D-Bus (D-Bus activation starts it), which is much faster than a new sandbox per press.
 fn gnome_command(flatpak: bool, exe: &Path) -> String {
     if flatpak {
@@ -203,26 +203,26 @@ mod tests {
 
     #[test]
     fn toggle_commands_for_each_install_type() {
-        let packaged = Path::new("/usr/bin/kukka");
+        let packaged = Path::new("/usr/bin/pytty");
         assert_eq!(
-            toggle_command(true, Path::new("/app/bin/kukka")),
-            "flatpak run dev.kukka.Kukka --toggle-quick-terminal"
+            toggle_command(true, Path::new("/app/bin/pytty")),
+            "flatpak run com.perkelelabs.PyTTY --toggle-quick-terminal"
         );
         assert_eq!(
-            gnome_command(true, Path::new("/app/bin/kukka")),
-            "gapplication action dev.kukka.Kukka toggle-quick-terminal"
+            gnome_command(true, Path::new("/app/bin/pytty")),
+            "gapplication action com.perkelelabs.PyTTY toggle-quick-terminal"
         );
         assert_eq!(
             toggle_command(false, packaged),
-            "/usr/bin/kukka --toggle-quick-terminal"
+            "/usr/bin/pytty --toggle-quick-terminal"
         );
         assert_eq!(
             gnome_command(false, packaged),
-            "/usr/bin/kukka --toggle-quick-terminal"
+            "/usr/bin/pytty --toggle-quick-terminal"
         );
         assert_eq!(
-            gnome_command(false, Path::new("/home/me/my apps/kukka")),
-            "'/home/me/my apps/kukka' --toggle-quick-terminal"
+            gnome_command(false, Path::new("/home/me/my apps/pytty")),
+            "'/home/me/my apps/pytty' --toggle-quick-terminal"
         );
     }
 }

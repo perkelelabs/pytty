@@ -1,16 +1,16 @@
 [package]
-name = "kukka-linux"
-description = "kukka Linux frontend: GTK 4 + libadwaita"
-homepage = "https://github.com/matti/kukka"
+name = "pytty-linux"
+description = "pytty Linux frontend: GTK 4 + libadwaita"
+homepage = "https://perkelelabs.com"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
-# Installed as `kukka`; the cargo name differs so it does not collide with kukka-windows'
-# `kukka` binary in workspace-wide builds.
+# Installed as `pytty`; the cargo name differs so it does not collide with pytty-windows'
+# `pytty` binary in workspace-wide builds.
 [[bin]]
-name = "kukka-linux"
+name = "pytty-linux"
 path = "src/main.rs"
 
 [dependencies]
@@ -18,14 +18,14 @@ log = "0.4"
 
 # Everything that touches GTK lives in `src/ui` and only builds on Linux, so a plain
 # `cargo build --workspace` on macOS keeps working. Layout, actions and keybindings come from
-# kukka-core; the frontend mirrors them.
+# pytty-core; the frontend mirrors them.
 [target.'cfg(target_os = "linux")'.dependencies]
-kukka-cli = { version = "0.1.0", path = "../../crates/kukka-cli" }
-kukka-core = { version = "0.1.0", path = "../../crates/kukka-core" }
-kukka-ipc = { version = "0.1.0", path = "../../crates/kukka-ipc" }
-kukka-render = { version = "0.1.0", path = "../../crates/kukka-render" }
-kukka-text = { version = "0.1.0", path = "../../crates/kukka-text" }
-kukka-version = { version = "0.1.0", path = "../../crates/kukka-version" }
+pytty-cli = { version = "0.1.0", path = "../../crates/pytty-cli" }
+pytty-core = { version = "0.1.0", path = "../../crates/pytty-core" }
+pytty-ipc = { version = "0.1.0", path = "../../crates/pytty-ipc" }
+pytty-render = { version = "0.1.0", path = "../../crates/pytty-render" }
+pytty-text = { version = "0.1.0", path = "../../crates/pytty-text" }
+pytty-version = { version = "0.1.0", path = "../../crates/pytty-version" }
 gtk = { package = "gtk4", version = "0.11.5", features = ["v4_22"] }
 adw = { package = "libadwaita", version = "0.9.2", features = ["v1_9"] }
 ashpd = { version = "0.13.13", default-features = false, features = ["async-io", "global_shortcuts", "gtk4"] }
@@ -39,66 +39,66 @@ libc = "0.2.191"
 gdk4-x11 = { version = "0.11.5", features = ["xlib"] }
 
 # Native packages: `scripts/linux.sh package` (docs/building.md#linux-packages). Both install the
-# binary as `kukka`, the pty daemon as `/usr/libexec/kukka-ptyd`, the desktop file (D-Bus activatable), its D-Bus service, AppStream
+# binary as `pytty`, the pty daemon as `/usr/libexec/pytty-ptyd`, the desktop file (D-Bus activatable), its D-Bus service, AppStream
 # metainfo, hicolor icons (PNGs rendered from the SVG by the package step) and the licenses.
 # Shell-integration scripts are compiled into the binary. Runtime dependencies are found
 # automatically from the binary's shared libraries (find-requires / dpkg-shlibdeps).
 [package.metadata.generate-rpm]
-name = "kukka"
+name = "pytty"
 summary = "Fast terminal with tabs, splits and a quick terminal"
-url = "https://github.com/matti/kukka"
+url = "https://github.com/perkelelabs/pytty"
 assets = [
-    { source = "target/release/kukka-linux", dest = "/usr/bin/kukka", mode = "755" },
-    { source = "target/release/kukka-ptyd", dest = "/usr/libexec/kukka-ptyd", mode = "755" },
-    { source = "target/release/build-info", dest = "/usr/share/kukka/build-info", mode = "644" },
-    { source = "apps/linux/data/dev.kukka.Kukka.desktop", dest = "/usr/share/applications/dev.kukka.Kukka.desktop", mode = "644" },
-    { source = "apps/linux/data/dev.kukka.Kukka.service", dest = "/usr/share/dbus-1/services/dev.kukka.Kukka.service", mode = "644" },
-    { source = "apps/linux/data/dev.kukka.Kukka.metainfo.xml", dest = "/usr/share/metainfo/dev.kukka.Kukka.metainfo.xml", mode = "644" },
-    { source = "apps/linux/data/icons/hicolor/scalable/apps/dev.kukka.Kukka.svg", dest = "/usr/share/icons/hicolor/scalable/apps/dev.kukka.Kukka.svg", mode = "644" },
-    { source = "apps/linux/data/icons/hicolor/symbolic/apps/dev.kukka.Kukka-symbolic.svg", dest = "/usr/share/icons/hicolor/symbolic/apps/dev.kukka.Kukka-symbolic.svg", mode = "644" },
-    { source = "apps/linux/data/icons/hicolor/16x16/apps/dev.kukka.Kukka.png", dest = "/usr/share/icons/hicolor/16x16/apps/dev.kukka.Kukka.png", mode = "644" },
-    { source = "apps/linux/data/icons/hicolor/24x24/apps/dev.kukka.Kukka.png", dest = "/usr/share/icons/hicolor/24x24/apps/dev.kukka.Kukka.png", mode = "644" },
-    { source = "apps/linux/data/icons/hicolor/32x32/apps/dev.kukka.Kukka.png", dest = "/usr/share/icons/hicolor/32x32/apps/dev.kukka.Kukka.png", mode = "644" },
-    { source = "apps/linux/data/icons/hicolor/48x48/apps/dev.kukka.Kukka.png", dest = "/usr/share/icons/hicolor/48x48/apps/dev.kukka.Kukka.png", mode = "644" },
-    { source = "apps/linux/data/icons/hicolor/64x64/apps/dev.kukka.Kukka.png", dest = "/usr/share/icons/hicolor/64x64/apps/dev.kukka.Kukka.png", mode = "644" },
-    { source = "apps/linux/data/icons/hicolor/128x128/apps/dev.kukka.Kukka.png", dest = "/usr/share/icons/hicolor/128x128/apps/dev.kukka.Kukka.png", mode = "644" },
-    { source = "apps/linux/data/icons/hicolor/256x256/apps/dev.kukka.Kukka.png", dest = "/usr/share/icons/hicolor/256x256/apps/dev.kukka.Kukka.png", mode = "644" },
-    { source = "apps/linux/data/icons/hicolor/512x512/apps/dev.kukka.Kukka.png", dest = "/usr/share/icons/hicolor/512x512/apps/dev.kukka.Kukka.png", mode = "644" },
-    { source = "LICENSE", dest = "/usr/share/licenses/kukka/LICENSE", mode = "644", doc = true },
-    { source = "docs/licenses.md", dest = "/usr/share/doc/kukka/licenses.md", mode = "644", doc = true },
+    { source = "target/release/pytty-linux", dest = "/usr/bin/pytty", mode = "755" },
+    { source = "target/release/pytty-ptyd", dest = "/usr/libexec/pytty-ptyd", mode = "755" },
+    { source = "target/release/build-info", dest = "/usr/share/pytty/build-info", mode = "644" },
+    { source = "apps/linux/data/com.perkelelabs.PyTTY.desktop", dest = "/usr/share/applications/com.perkelelabs.PyTTY.desktop", mode = "644" },
+    { source = "apps/linux/data/com.perkelelabs.PyTTY.service", dest = "/usr/share/dbus-1/services/com.perkelelabs.PyTTY.service", mode = "644" },
+    { source = "apps/linux/data/com.perkelelabs.PyTTY.metainfo.xml", dest = "/usr/share/metainfo/com.perkelelabs.PyTTY.metainfo.xml", mode = "644" },
+    { source = "apps/linux/data/icons/hicolor/scalable/apps/com.perkelelabs.PyTTY.svg", dest = "/usr/share/icons/hicolor/scalable/apps/com.perkelelabs.PyTTY.svg", mode = "644" },
+    { source = "apps/linux/data/icons/hicolor/symbolic/apps/com.perkelelabs.PyTTY-symbolic.svg", dest = "/usr/share/icons/hicolor/symbolic/apps/com.perkelelabs.PyTTY-symbolic.svg", mode = "644" },
+    { source = "apps/linux/data/icons/hicolor/16x16/apps/com.perkelelabs.PyTTY.png", dest = "/usr/share/icons/hicolor/16x16/apps/com.perkelelabs.PyTTY.png", mode = "644" },
+    { source = "apps/linux/data/icons/hicolor/24x24/apps/com.perkelelabs.PyTTY.png", dest = "/usr/share/icons/hicolor/24x24/apps/com.perkelelabs.PyTTY.png", mode = "644" },
+    { source = "apps/linux/data/icons/hicolor/32x32/apps/com.perkelelabs.PyTTY.png", dest = "/usr/share/icons/hicolor/32x32/apps/com.perkelelabs.PyTTY.png", mode = "644" },
+    { source = "apps/linux/data/icons/hicolor/48x48/apps/com.perkelelabs.PyTTY.png", dest = "/usr/share/icons/hicolor/48x48/apps/com.perkelelabs.PyTTY.png", mode = "644" },
+    { source = "apps/linux/data/icons/hicolor/64x64/apps/com.perkelelabs.PyTTY.png", dest = "/usr/share/icons/hicolor/64x64/apps/com.perkelelabs.PyTTY.png", mode = "644" },
+    { source = "apps/linux/data/icons/hicolor/128x128/apps/com.perkelelabs.PyTTY.png", dest = "/usr/share/icons/hicolor/128x128/apps/com.perkelelabs.PyTTY.png", mode = "644" },
+    { source = "apps/linux/data/icons/hicolor/256x256/apps/com.perkelelabs.PyTTY.png", dest = "/usr/share/icons/hicolor/256x256/apps/com.perkelelabs.PyTTY.png", mode = "644" },
+    { source = "apps/linux/data/icons/hicolor/512x512/apps/com.perkelelabs.PyTTY.png", dest = "/usr/share/icons/hicolor/512x512/apps/com.perkelelabs.PyTTY.png", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/pytty/LICENSE", mode = "644", doc = true },
+    { source = "docs/licenses.md", dest = "/usr/share/doc/pytty/licenses.md", mode = "644", doc = true },
 ]
 
 [package.metadata.deb]
-name = "kukka"
-maintainer = "The kukka contributors"
-copyright = "Matti Paksula"
-# Debian convention: the license text goes to /usr/share/doc/kukka/copyright.
+name = "pytty"
+maintainer = "Perkele Labs"
+copyright = "Copyright (c) 2026 Perkele Labs"
+# Debian convention: the license text goes to /usr/share/doc/pytty/copyright.
 license-file = ["../../LICENSE", "0"]
 extended-description = """\
-kukka is a terminal emulator with the features people rely on in iTerm2 (tabs, split \
+pytty is a terminal emulator with the features people rely on in iTerm2 (tabs, split \
 panes, a drop-down quick terminal, shell integration, regex search, inline images) on one \
 shared core with a native GTK and libadwaita interface, configured by one text file."""
 depends = "$auto"
 section = "x11"
 priority = "optional"
 assets = [
-    ["target/release/kukka-linux", "usr/bin/kukka", "755"],
-    ["target/release/kukka-ptyd", "usr/libexec/kukka-ptyd", "755"],
-    ["target/release/build-info", "usr/share/kukka/build-info", "644"],
-    ["data/dev.kukka.Kukka.desktop", "usr/share/applications/", "644"],
-    ["data/dev.kukka.Kukka.service", "usr/share/dbus-1/services/", "644"],
-    ["data/dev.kukka.Kukka.metainfo.xml", "usr/share/metainfo/", "644"],
-    ["data/icons/hicolor/scalable/apps/dev.kukka.Kukka.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
-    ["data/icons/hicolor/symbolic/apps/dev.kukka.Kukka-symbolic.svg", "usr/share/icons/hicolor/symbolic/apps/", "644"],
-    ["data/icons/hicolor/16x16/apps/dev.kukka.Kukka.png", "usr/share/icons/hicolor/16x16/apps/", "644"],
-    ["data/icons/hicolor/24x24/apps/dev.kukka.Kukka.png", "usr/share/icons/hicolor/24x24/apps/", "644"],
-    ["data/icons/hicolor/32x32/apps/dev.kukka.Kukka.png", "usr/share/icons/hicolor/32x32/apps/", "644"],
-    ["data/icons/hicolor/48x48/apps/dev.kukka.Kukka.png", "usr/share/icons/hicolor/48x48/apps/", "644"],
-    ["data/icons/hicolor/64x64/apps/dev.kukka.Kukka.png", "usr/share/icons/hicolor/64x64/apps/", "644"],
-    ["data/icons/hicolor/128x128/apps/dev.kukka.Kukka.png", "usr/share/icons/hicolor/128x128/apps/", "644"],
-    ["data/icons/hicolor/256x256/apps/dev.kukka.Kukka.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
-    ["data/icons/hicolor/512x512/apps/dev.kukka.Kukka.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
-    ["../../docs/licenses.md", "usr/share/doc/kukka/", "644"],
+    ["target/release/pytty-linux", "usr/bin/pytty", "755"],
+    ["target/release/pytty-ptyd", "usr/libexec/pytty-ptyd", "755"],
+    ["target/release/build-info", "usr/share/pytty/build-info", "644"],
+    ["data/com.perkelelabs.PyTTY.desktop", "usr/share/applications/", "644"],
+    ["data/com.perkelelabs.PyTTY.service", "usr/share/dbus-1/services/", "644"],
+    ["data/com.perkelelabs.PyTTY.metainfo.xml", "usr/share/metainfo/", "644"],
+    ["data/icons/hicolor/scalable/apps/com.perkelelabs.PyTTY.svg", "usr/share/icons/hicolor/scalable/apps/", "644"],
+    ["data/icons/hicolor/symbolic/apps/com.perkelelabs.PyTTY-symbolic.svg", "usr/share/icons/hicolor/symbolic/apps/", "644"],
+    ["data/icons/hicolor/16x16/apps/com.perkelelabs.PyTTY.png", "usr/share/icons/hicolor/16x16/apps/", "644"],
+    ["data/icons/hicolor/24x24/apps/com.perkelelabs.PyTTY.png", "usr/share/icons/hicolor/24x24/apps/", "644"],
+    ["data/icons/hicolor/32x32/apps/com.perkelelabs.PyTTY.png", "usr/share/icons/hicolor/32x32/apps/", "644"],
+    ["data/icons/hicolor/48x48/apps/com.perkelelabs.PyTTY.png", "usr/share/icons/hicolor/48x48/apps/", "644"],
+    ["data/icons/hicolor/64x64/apps/com.perkelelabs.PyTTY.png", "usr/share/icons/hicolor/64x64/apps/", "644"],
+    ["data/icons/hicolor/128x128/apps/com.perkelelabs.PyTTY.png", "usr/share/icons/hicolor/128x128/apps/", "644"],
+    ["data/icons/hicolor/256x256/apps/com.perkelelabs.PyTTY.png", "usr/share/icons/hicolor/256x256/apps/", "644"],
+    ["data/icons/hicolor/512x512/apps/com.perkelelabs.PyTTY.png", "usr/share/icons/hicolor/512x512/apps/", "644"],
+    ["../../docs/licenses.md", "usr/share/doc/pytty/", "644"],
 ]
 
 [lints]

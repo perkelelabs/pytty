@@ -3,9 +3,9 @@
 # pixels, 20 rows 372. The layer surface is anchored to
 # its edge only, and the compositor puts it at the centre of that edge (see the grim
 # captures); as wide as the screen, it is anchored to both sides. Headless sway gives
-# the layer surface no keyboard focus, so the preset types into it through kukka. Checks
+# the layer surface no keyboard focus, so the preset types into it through pytty. Checks
 # print "hotkey-size-sway-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\nheight = 20\nwidth = 100\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\nheight = 20\nwidth = 100\n[shell_integration]\nenabled = false\n' > ~/.config/pytty/config.toml
 do reload_config
 type seq 1 60\n
 expect 60

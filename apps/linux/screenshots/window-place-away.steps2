@@ -1,6 +1,6 @@
 # relaunches: 3
 # Each launch of window-place-away: the place that window-place-away.before wants.
 expect-windows 1
-exec /src/docker/quick-frame.sh --check window-place-away-relaunch place 'kukkaWindows()' "$(cat /tmp/window-place-away.want)"
-exec /src/docker/quick-frame.sh --check window-place-away-relaunch centred 'kukkaCentred()' "$(cat /tmp/window-place-away.centred)"
+exec /src/docker/quick-frame.sh --check window-place-away-relaunch place 'pyttyWindows()' "$(cat /tmp/window-place-away.want)"
+exec /src/docker/quick-frame.sh --check window-place-away-relaunch centred 'pyttyCentred()' "$(cat /tmp/window-place-away.centred)"
 exec /src/docker/quick-frame.sh --shell-log window-place-away-relaunch

@@ -8,7 +8,7 @@
 //!   "latest version". The new instance is a new sandbox of the installed deployment and
 //!   lives on after this process.
 //!
-//! `KUKKA_RESTARTED=1` tells the new instance that it follows a relaunch: an instance in
+//! `PYTTY_RESTARTED=1` tells the new instance that it follows a relaunch: an instance in
 //! service mode then opens its windows without an `Activate`.
 
 use std::collections::HashMap;
@@ -21,10 +21,10 @@ use gtk::prelude::*;
 use gtk::{gio, glib};
 
 /// The variable of the instance that follows a relaunch.
-const RESTARTED: &str = "KUKKA_RESTARTED";
+const RESTARTED: &str = "PYTTY_RESTARTED";
 /// Variables of a scripted run that the new Flatpak instance gets too: the portal starts it
 /// with the environment of the app, not with that of this process.
-const PASSED: &[&str] = &["KUKKA_DEBUG_SCRIPT", "KUKKA_SCREENSHOT", "KUKKA_LOG"];
+const PASSED: &[&str] = &["PYTTY_DEBUG_SCRIPT", "PYTTY_SCREENSHOT", "PYTTY_LOG"];
 /// The portal flag of `Spawn`: run the latest installed version of the app.
 const SPAWN_LATEST_VERSION: u32 = 2;
 
@@ -40,7 +40,7 @@ struct Start {
 static START: OnceLock<Start> = OnceLock::new();
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 
-/// Keeps the start path and the arguments, and takes `KUKKA_RESTARTED` out of the
+/// Keeps the start path and the arguments, and takes `PYTTY_RESTARTED` out of the
 /// environment, so that the programs in the panes do not get it. Call it first in
 /// `ui::run`, before any thread starts.
 pub fn capture() {
@@ -74,7 +74,7 @@ fn reap_inherited_children() {
             unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
         };
         let thread = std::thread::Builder::new()
-            .name("kukka-inherited".into())
+            .name("pytty-inherited".into())
             .stack_size(64 * 1024)
             .spawn(reap);
         if let Err(err) = thread {
@@ -108,7 +108,7 @@ pub fn start_new_build() -> Result<(), String> {
         log::info!("relaunch: the portal started the installed build ({pid})");
         return Ok(());
     }
-    let exe = start.exe.as_ref().ok_or("the path of kukka is not known")?;
+    let exe = start.exe.as_ref().ok_or("the path of pytty is not known")?;
     use std::os::unix::process::CommandExt;
     let mut command = std::process::Command::new(exe);
     if let Some((first, rest)) = start.args.split_first() {
@@ -128,7 +128,7 @@ fn spawn_latest() -> Result<u32, glib::Error> {
     envs.insert(RESTARTED.to_owned(), "1".to_owned());
     // `ay` values are strings with a final NUL, which the text form `b'...'` gives.
     let text = format!(
-        "(b'/', [b'kukka'], @a{{uh}} {{}}, {}, uint32 {SPAWN_LATEST_VERSION}, @a{{sv}} {{}})",
+        "(b'/', [b'pytty'], @a{{uh}} {{}}, {}, uint32 {SPAWN_LATEST_VERSION}, @a{{sv}} {{}})",
         envs.to_variant().print(true)
     );
     let parameters = glib::Variant::parse(None, &text)?;

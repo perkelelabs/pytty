@@ -1,4 +1,4 @@
-# macOS: KukkaCore.xcframework and the debug app (bundle.sh), the macOS crates' tests, swift
+# macOS: PyTTYCore.xcframework and the debug app (bundle.sh), the macOS crates' tests, swift
 # test, render goldens, then a GUI smoke run with snapshots and checks.sh on the runner's own
 # screen (a disposable VM: docs/ci.md#macos). The most expensive runner, so it runs only for
 # changes to the macOS app or the crates it is built from, and `[skip macos]` in the head
@@ -11,7 +11,7 @@ on:
     paths: &macos
       - apps/macos/**
       - crates/**
-      - "!crates/kukka-host-agent/**"
+      - "!crates/pytty-host-agent/**"
       - third_party/**
       - Cargo.toml
       - Cargo.lock
@@ -44,7 +44,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      # libghostty-vt (kukka-vt) builds with Zig; its packages are cached with the target dir.
+      # libghostty-vt (pytty-vt) builds with Zig; its packages are cached with the target dir.
       - uses: mlugg/setup-zig@v2
         with:
           version: 0.16.0

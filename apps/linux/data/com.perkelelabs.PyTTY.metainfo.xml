@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>com.perkelelabs.PyTTY</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0-or-later</project_license>
+  <name>PyTTY</name>
+  <summary>Fast terminal with tabs, splits and a quick terminal</summary>
+  <developer id="com.perkelelabs">
+    <name>Perkele Labs</name>
+  </developer>
+  <description>
+    <p>
+      pytty is a terminal emulator with the features people rely on in iTerm2, built on one
+      shared core with a native GTK and libadwaita interface.
+    </p>
+    <ul>
+      <li>Tabs, split panes and a drop-down quick terminal on a global shortcut</li>
+      <li>Shell integration: jump between prompts, notifications when long commands finish</li>
+      <li>Search with regular expressions, in one pane or across all of them</li>
+      <li>Clickable links and file paths, inline images, true colour, ligatures and emoji</li>
+      <li>One text configuration file, applied as soon as you save it</li>
+      <li>Scripting through the pytty command and its socket</li>
+    </ul>
+  </description>
+  <url type="homepage">https://perkelelabs.com</url>
+  <url type="bugtracker">https://github.com/perkelelabs/pytty/issues</url>
+  <launchable type="desktop-id">com.perkelelabs.PyTTY.desktop</launchable>
+  <provides>
+    <binary>pytty</binary>
+    <id>com.perkelelabs.PyTTY.desktop</id>
+  </provides>
+  <categories>
+    <category>System</category>
+    <category>TerminalEmulator</category>
+  </categories>
+  <keywords>
+    <keyword>terminal</keyword>
+    <keyword>shell</keyword>
+    <keyword>console</keyword>
+    <keyword>command line</keyword>
+  </keywords>
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+  <requires>
+    <display_length compare="ge">360</display_length>
+  </requires>
+  <branding>
+    <color type="primary" scheme_preference="light">#f6d5d1</color>
+    <color type="primary" scheme_preference="dark">#3d3846</color>
+  </branding>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-10-19">
+      <description>
+        <p>First release.</p>
+      </description>
+    </release>
+  </releases>
+</component>

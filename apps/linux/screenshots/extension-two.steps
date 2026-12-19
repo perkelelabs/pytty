@@ -1,21 +1,21 @@
-# The extension of an older kukka next to this one, both on (ADR 0022): the old one asks
-# for an object that kukka does not serve, gets a D-Bus error and does nothing. The new
+# The extension of an older pytty next to this one, both on (ADR 0022): the old one asks
+# for an object that pytty does not serve, gets a D-Bus error and does nothing. The new
 # one places the hotkey window and the terminal windows, each one time, and GNOME Shell
 # logs no line of either. Not in CI: it needs the files of the old extension (contract 2,
 # UUID hotkey-window@kukka.dev) from the history of the repository. From the root:
 #   mkdir -p build/extension-v2 && for f in metadata.json extension.js frame.js; do
 #       git show a8208cb:apps/linux/gnome-shell-extension/$f > build/extension-v2/$f; done
-#   COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on \
-#       KUKKA_GNOME_EXTENSION_FROM="build/extension-v2 apps/linux/gnome-shell-extension" \
+#   COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on \
+#       PYTTY_GNOME_EXTENSION_FROM="build/extension-v2 apps/linux/gnome-shell-extension" \
 #       just linux screenshot extension-two
 # and the same variables but COMPOSITOR with `just linux screenshot-gnome46 extension-two`.
 # Screens as in extension-gnome. Checks print "extension-two-check <name>: ok|FAIL".
-exec /src/docker/quick-frame.sh --check extension-two both-active '["hotkey-window@kukka.dev", "terminal-extensions@kukka.dev"].map(u => Main.extensionManager.lookup(u)?.state).join()' 1,1
-# The old one saw kukka on the bus, and its greeting ended with the error: no Hello, no
+exec /src/docker/quick-frame.sh --check extension-two both-active '["hotkey-window@kukka.dev", "pytty@perkelelabs.com"].map(u => Main.extensionManager.lookup(u)?.state).join()' 1,1
+# The old one saw pytty on the bus, and its greeting ended with the error: no Hello, no
 # placement.
 exec /src/docker/quick-frame.sh --check extension-two old-idle 'const p = Main.extensionManager.lookup("hotkey-window@kukka.dev").stateObj._placer; [p._owner !== null, p._greeting, p._greeted, p._placement].join()' 'true,false,false,'
 # The hotkey window, as in extension-gnome.
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/pytty/config.toml
 exec /src/docker/quick-frame.sh --pointer 800 500
 do reload_config
 gaction app.toggle-quick-terminal
@@ -27,12 +27,12 @@ gaction app.toggle-quick-terminal
 expect-quick hidden hidden
 # A new terminal window: centred in the work area of the screen with the pointer, each
 # painted frame at its final place. The first window goes out of the way first.
-exec /src/docker/quick-frame.sh --main 'kukkaWatchFrames()'
-exec /src/docker/quick-frame.sh --main 'kukkaMove(0, "Meta-0", 0, 400)'; sleep 1
-exec /src/docker/quick-frame.sh --check extension-two first 'kukkaWindows()' 'Meta-0 0,400 * normal'
+exec /src/docker/quick-frame.sh --main 'pyttyWatchFrames()'
+exec /src/docker/quick-frame.sh --main 'pyttyMove(0, "Meta-0", 0, 400)'; sleep 1
+exec /src/docker/quick-frame.sh --check extension-two first 'pyttyWindows()' 'Meta-0 0,400 * normal'
 do new_window
 expect-windows 2
-exec /src/docker/quick-frame.sh --check extension-two centred 'kukkaCentred()' '*; Meta-0 0,0'
-exec /src/docker/quick-frame.sh --check extension-two frames 'kukkaFramesFinal()' 'ok shown=*'
+exec /src/docker/quick-frame.sh --check extension-two centred 'pyttyCentred()' '*; Meta-0 0,0'
+exec /src/docker/quick-frame.sh --check extension-two frames 'pyttyFramesFinal()' 'ok shown=*'
 exec /src/docker/quick-frame.sh --check extension-two old-still-idle 'const p = Main.extensionManager.lookup("hotkey-window@kukka.dev").stateObj._placer; [p._greeted, p._placement].join()' 'false,'
 exec /src/docker/quick-frame.sh --shell-log extension-two

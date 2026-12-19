@@ -14,8 +14,8 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use kukka_core::config::schema::{ListLabels, list_value};
-use kukka_core::config::{
+use pytty_core::config::schema::{ListLabels, list_value};
+use pytty_core::config::{
     COMMAND_OPTIONS, ConfigOption, ConfigValue, ProgramError, split_command_line, split_profile_key,
 };
 
@@ -399,9 +399,9 @@ impl ListEditor {
 
 /// Where a new pane of `profile` finds `program` (with that profile's `PATH`), and when it
 /// is not found, the program and arguments in it when its first word is a program. Blocks
-/// like [`Config::find_program`](kukka_core::Config::find_program).
+/// like [`Config::find_program`](pytty_core::Config::find_program).
 fn check_program(
-    config: &kukka_core::Config,
+    config: &pytty_core::Config,
     profile: Option<&str>,
     program: &str,
 ) -> (Result<PathBuf, ProgramError>, Option<Vec<String>>) {
@@ -471,7 +471,7 @@ fn count_label(count: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use kukka_core::Config;
+    use pytty_core::Config;
 
     use super::*;
 
@@ -520,10 +520,10 @@ mod tests {
     fn the_command_of_a_profile_is_checked_with_the_path_of_the_profile() {
         use std::os::unix::fs::PermissionsExt;
 
-        let dir = std::env::temp_dir().join(format!("kukka-list-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("pytty-list-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let tool = dir.join("kukka-tool");
+        let tool = dir.join("pytty-tool");
         std::fs::write(&tool, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
         let config = Config::from_toml(&format!(
@@ -538,16 +538,16 @@ mod tests {
         };
 
         assert_eq!(
-            check("profiles.\"My Work\".command", "kukka-tool").0,
+            check("profiles.\"My Work\".command", "pytty-tool").0,
             Ok(tool.clone())
         );
         assert_eq!(
-            check("terminal.command", "kukka-tool").0,
+            check("terminal.command", "pytty-tool").0,
             Err(ProgramError::NotInPath("/no/such/dir".to_owned()))
         );
-        let (found, split) = check("profiles.\"My Work\".command", "kukka-tool -l");
+        let (found, split) = check("profiles.\"My Work\".command", "pytty-tool -l");
         assert!(found.is_err());
-        assert_eq!(split, Some(items(&["kukka-tool", "-l"])));
+        assert_eq!(split, Some(items(&["pytty-tool", "-l"])));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -577,7 +577,7 @@ mod tests {
         let features = config.option("shell_integration.features").unwrap();
 
         assert_eq!(items_of(&command), Vec::<String>::new());
-        assert_eq!(items_of(&features), kukka_core::shell_integration::FEATURES);
+        assert_eq!(items_of(&features), pytty_core::shell_integration::FEATURES);
     }
 
     #[test]

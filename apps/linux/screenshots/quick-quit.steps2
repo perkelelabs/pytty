@@ -1,6 +1,6 @@
 # Next launch: the two normal windows, not the quick terminal.
 expect-windows 2
-exec cat ~/.local/state/kukka/session.toml
+exec cat ~/.local/state/pytty/session.toml
 windows
 check-window layout windows=2 tabs=2 panes=2 size=912x582
 expect-quick not-restored hidden

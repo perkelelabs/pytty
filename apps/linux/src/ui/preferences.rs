@@ -14,14 +14,14 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{glib, pango};
-use kukka_core::config::{
+use pytty_core::config::{
     ColorScheme, ConfigOption, ConfigValue, EntryKind, OptionKind, PREFIX_OPTION_KEY,
     SETTINGS_PAGES, SchemeInfo, SettingsPageKind, is_color_override_section, load_color_schemes,
 };
-use kukka_core::frame_types::Rgb;
-use kukka_core::{Action, Appearance, Config, ConfigError, Theme, Workspace};
+use pytty_core::frame_types::Rgb;
+use pytty_core::{Action, Appearance, Config, ConfigError, Theme, Workspace};
 
-use super::app::{KukkaApplication, with_ws};
+use super::app::{PyTTYApplication, with_ws};
 use super::color_schemes::SchemesPage;
 use super::editor_chooser::{self, EditorChooser};
 use super::entry_editor::EntryEditor;
@@ -68,7 +68,7 @@ fn current() -> Option<Rc<Prefs>> {
 }
 
 /// Opens the preferences window, or brings the open one to the front.
-pub fn present(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Window>>) {
+pub fn present(app: &PyTTYApplication, parent: Option<&impl IsA<gtk::Window>>) {
     let prefs = current().unwrap_or_else(|| {
         let prefs = Prefs::new(app);
         PREFS.set(Some(prefs.clone()));
@@ -79,7 +79,7 @@ pub fn present(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Window>>) {
 }
 
 /// Opens the preferences window on the Keyboard Shortcuts page (`show_shortcuts`).
-pub fn present_shortcuts(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Window>>) {
+pub fn present_shortcuts(app: &PyTTYApplication, parent: Option<&impl IsA<gtk::Window>>) {
     present(app, parent);
     if let Some(prefs) = current() {
         prefs.show(SHORTCUTS_PAGE);
@@ -88,7 +88,7 @@ pub fn present_shortcuts(app: &KukkaApplication, parent: Option<&impl IsA<gtk::W
 
 /// Opens the preferences window at the row of the GNOME Shell extension on the Window
 /// page (the button "Show" of the notice of a newer build).
-pub fn present_extension(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Window>>) {
+pub fn present_extension(app: &PyTTYApplication, parent: Option<&impl IsA<gtk::Window>>) {
     let new = current().is_none();
     present(app, parent);
     let Some(prefs) = current() else {
@@ -103,7 +103,7 @@ pub fn present_extension(app: &KukkaApplication, parent: Option<&impl IsA<gtk::W
 
 /// Opens the preferences window on the Problems page (the "Show Problems" button of the
 /// config problem banner).
-pub fn present_problems(app: &KukkaApplication, parent: Option<&impl IsA<gtk::Window>>) {
+pub fn present_problems(app: &PyTTYApplication, parent: Option<&impl IsA<gtk::Window>>) {
     present(app, parent);
     if let Some(prefs) = current() {
         prefs.show(problems_page::PAGE);
@@ -283,7 +283,7 @@ pub struct Prefs {
 }
 
 impl Prefs {
-    fn new(app: &KukkaApplication) -> Rc<Self> {
+    fn new(app: &PyTTYApplication) -> Rc<Self> {
         Rc::new_cyclic(|weak: &Weak<Self>| {
             let window = adw::Window::builder()
                 .title("Preferences")
@@ -600,7 +600,7 @@ impl Prefs {
             self.toast(&err.to_string());
             self.refresh();
         }
-        if let Some(app) = KukkaApplication::get() {
+        if let Some(app) = PyTTYApplication::get() {
             app.pump();
         }
         self.config_only.set(false);
@@ -706,7 +706,7 @@ impl Prefs {
     /// Whether the window has a row for the option at `key`: a field of a profile is on the
     /// page of its profile.
     pub fn has_row(&self, key: &str) -> bool {
-        match kukka_core::config::split_profile_key(key) {
+        match pytty_core::config::split_profile_key(key) {
             Some((profile, _)) => with_ws(|ws| ws.config().profiles.contains_key(&profile)),
             None => self
                 .search
@@ -718,7 +718,7 @@ impl Prefs {
     /// Shows the row of the option at `key`, or the page of the profile of a field of a
     /// profile (a problem of the Problems page leads there).
     pub fn reveal_option(&self, key: &str) {
-        if let Some((profile, _)) = kukka_core::config::split_profile_key(key) {
+        if let Some((profile, _)) = pytty_core::config::split_profile_key(key) {
             self.show(&format!("profile:{profile}"));
         } else if let Some(item) = self.search.iter().find(|i| i.key.as_deref() == Some(key)) {
             self.reveal(item.page, &item.row);
@@ -797,7 +797,7 @@ type PageRows = (
 /// Adds the pages of [`SETTINGS_PAGES`] in order, with the Color Schemes page after Appearance,
 /// to `stack`.
 fn add_pages(
-    app: &KukkaApplication,
+    app: &PyTTYApplication,
     weak: &Weak<Prefs>,
     stack: &adw::ViewStack,
     (schemes_page, profiles_page): (&SchemesPage, &ProfilesPage),
@@ -1567,7 +1567,7 @@ fn suffix_row(option: &ConfigOption, widget: &impl IsA<gtk::Widget>) -> gtk::Wid
     row.upcast()
 }
 
-/// The config file as kukka resolves it (inside Flatpak the host's file).
+/// The config file as pytty resolves it (inside Flatpak the host's file).
 pub fn config_file_path() -> PathBuf {
     with_ws(|ws| ws.config_path().map(std::path::Path::to_path_buf))
         .or_else(Config::default_path)
@@ -1644,7 +1644,7 @@ pub fn config_file_buttons(path: &std::path::Path) -> [gtk::Button; 2] {
     let open = button("document-edit-symbolic", "Open in Text Editor");
     // The core writes the commented template if the file is missing, then asks to open it.
     open.connect_clicked(|_| {
-        if let Some(app) = KukkaApplication::get() {
+        if let Some(app) = PyTTYApplication::get() {
             app.perform("open_config", None);
         }
     });
@@ -1658,10 +1658,10 @@ pub fn toast(message: &str) -> bool {
 
 /// How the global shortcut is registered, and the command to bind by hand, above the
 /// `[hotkey]` options.
-fn quick_terminal_status(app: &KukkaApplication, prefs: Weak<Prefs>) -> adw::PreferencesGroup {
+fn quick_terminal_status(app: &PyTTYApplication, prefs: Weak<Prefs>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Global Shortcut")
-        .description("kukka registers the shortcut with the desktop's GlobalShortcuts portal (GNOME 48+, KDE Plasma, Hyprland), which can ask you to confirm it. On GNOME without the portal, kukka adds a shortcut that you record as a custom shortcut in Settings > Keyboard.")
+        .description("pytty registers the shortcut with the desktop's GlobalShortcuts portal (GNOME 48+, KDE Plasma, Hyprland), which can ask you to confirm it. On GNOME without the portal, pytty adds a shortcut that you record as a custom shortcut in Settings > Keyboard.")
         .build();
     // The status can quote the portal's error or key description, which are not markup.
     let status = adw::ActionRow::builder()
@@ -1703,7 +1703,7 @@ fn quick_terminal_status(app: &KukkaApplication, prefs: Weak<Prefs>) -> adw::Pre
 /// is not active: a row that leads to the row of the extension (in `extension`) on the
 /// Window page. It has no Install button: the extension has one place.
 fn extension_link(
-    app: &KukkaApplication,
+    app: &PyTTYApplication,
     prefs: Weak<Prefs>,
     extension: &adw::PreferencesGroup,
 ) -> adw::PreferencesGroup {

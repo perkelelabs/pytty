@@ -4,7 +4,7 @@
 
 use gtk::prelude::*;
 use gtk::{glib, graphene};
-use kukka_core::{Axis, DividerRect, Rect, SplitId};
+use pytty_core::{Axis, DividerRect, Rect, SplitId};
 
 use super::app::with_ws;
 

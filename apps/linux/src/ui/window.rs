@@ -1,4 +1,4 @@
-//! `KukkaWindow`: the native window of one core window. `AdwTabView` pages mirror the core's
+//! `PyTTYWindow`: the native window of one core window. `AdwTabView` pages mirror the core's
 //! tabs (order, titles, selection); user gestures on the tab bar (select, close, reorder,
 //! drag between windows or out, overview "new tab") go to the core, and the next
 //! `LayoutChanged` brings the view in line. The window's pinned pane sits next to the tab
@@ -10,15 +10,15 @@ use std::rc::Rc;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
-use kukka_core::config::{ProblemBanner, ProblemFix};
-use kukka_core::window_placement::{PlaceReport, WindowPlace};
-use kukka_core::workspace::WindowState;
-use kukka_core::{
+use pytty_core::config::{ProblemBanner, ProblemFix};
+use pytty_core::window_placement::{PlaceReport, WindowPlace};
+use pytty_core::workspace::WindowState;
+use pytty_core::{
     Action, Appearance, KeyAction, LayoutNode, LayoutNodeKind, MenuBarMode, PaneId, SearchCase,
     SearchQuery, SearchStatus, SpaceId, TabId, TabSnapshot, WindowId, WindowSpaces,
 };
 
-use super::app::{KukkaApplication, with_ws};
+use super::app::{PyTTYApplication, with_ws};
 use super::config_banner::{BannerActions, ConfigBanner};
 use super::find_panel::FindPanel;
 use super::menu_bar::{self, MenuBar};
@@ -39,7 +39,7 @@ mod imp {
     use super::*;
 
     #[derive(Default)]
-    pub struct KukkaWindow {
+    pub struct PyTTYWindow {
         pub id: Cell<Option<WindowId>>,
         /// A tab view for each space, in `view_stack`.
         pub views: RefCell<Vec<SpaceView>>,
@@ -73,7 +73,7 @@ mod imp {
         /// once the transfer ends so we never create ghost views for the in-flight tab.
         pub sync_deferred: Cell<bool>,
         /// The tab overview waits for the end of its close to get the view of the space on
-        /// screen (`KukkaWindow::show_overview_view`).
+        /// screen (`PyTTYWindow::show_overview_view`).
         pub overview_waits: Cell<bool>,
         /// The views of closed spaces that the waiting overview still has.
         pub retired_views: RefCell<Vec<adw::TabView>>,
@@ -97,17 +97,17 @@ mod imp {
     }
 
     #[glib::object_subclass]
-    impl ObjectSubclass for KukkaWindow {
-        const NAME: &'static str = "KukkaWindow";
-        type Type = super::KukkaWindow;
+    impl ObjectSubclass for PyTTYWindow {
+        const NAME: &'static str = "PyTTYWindow";
+        type Type = super::PyTTYWindow;
         type ParentType = adw::ApplicationWindow;
     }
 
-    impl ObjectImpl for KukkaWindow {}
-    impl WidgetImpl for KukkaWindow {}
-    impl WindowImpl for KukkaWindow {}
-    impl ApplicationWindowImpl for KukkaWindow {}
-    impl AdwApplicationWindowImpl for KukkaWindow {}
+    impl ObjectImpl for PyTTYWindow {}
+    impl WidgetImpl for PyTTYWindow {}
+    impl WindowImpl for PyTTYWindow {}
+    impl ApplicationWindowImpl for PyTTYWindow {}
+    impl AdwApplicationWindowImpl for PyTTYWindow {}
 }
 
 /// The tab view of a space. `space` is `None` until the first sync of a window that the core
@@ -119,13 +119,13 @@ pub struct SpaceView {
 
 /// What a dragged sole tab of a space carries: the tab's core id.
 /// Libadwaita's `AdwTabBox` skips `begin_drag` when `n_pages <= 1` (`adw-tab-box.c`), so
-/// `KukkaWindow` handles dragging a single-tab space's tab with its own `GtkDragSource`.
+/// `PyTTYWindow` handles dragging a single-tab space's tab with its own `GtkDragSource`.
 #[derive(Clone, Copy, glib::Boxed)]
-#[boxed_type(name = "KukkaSingleTabDrag")]
+#[boxed_type(name = "PyTTYSingleTabDrag")]
 pub struct SingleTabDrag(pub u64);
 
 glib::wrapper! {
-    pub struct KukkaWindow(ObjectSubclass<imp::KukkaWindow>)
+    pub struct PyTTYWindow(ObjectSubclass<imp::PyTTYWindow>)
         @extends adw::ApplicationWindow, gtk::ApplicationWindow, gtk::Window, gtk::Widget,
         @implements gio::ActionGroup, gio::ActionMap, gtk::Accessible, gtk::Buildable,
             gtk::ConstraintTarget, gtk::Native, gtk::Root, gtk::ShortcutManager;
@@ -149,8 +149,8 @@ fn subtrees<'a>(tab: &'a TabSnapshot, pinned: &[PaneId]) -> (&'a [LayoutNode], &
     (&tab.nodes, &[])
 }
 
-impl KukkaWindow {
-    pub fn new(app: &KukkaApplication, id: WindowId) -> Self {
+impl PyTTYWindow {
+    pub fn new(app: &PyTTYApplication, id: WindowId) -> Self {
         let win = Self::new_pending(app);
         win.imp().id.set(Some(id));
         win
@@ -189,15 +189,15 @@ impl KukkaWindow {
 
     /// A window the core does not know yet: the target of a tab drag-out. It adopts the core
     /// window that `move_tab_to` creates when the page lands (see `on_page_attached`).
-    pub fn new_pending(app: &KukkaApplication) -> Self {
+    pub fn new_pending(app: &PyTTYApplication) -> Self {
         let win: Self = glib::Object::builder()
             .property("application", app)
-            .property("title", "kukka")
+            .property("title", "pytty")
             .build();
         win.build_ui();
         win.setup_actions();
         win.apply_menu_bar();
-        // The close button goes to the core (`KukkaApplication::request_close`): it closes the
+        // The close button goes to the core (`PyTTYApplication::request_close`): it closes the
         // window (asking first, `AppUi::ConfirmClose`, when programs still run) and
         // `WindowClosed` destroys it. The last window with `[restore] processes` is a quit
         // instead (`Quit`): its programs run on in the pty daemon.
@@ -209,7 +209,7 @@ impl KukkaWindow {
             let Some(id) = imp.id.get() else {
                 return glib::Propagation::Proceed;
             };
-            match (win.focused_pane(), KukkaApplication::get()) {
+            match (win.focused_pane(), PyTTYApplication::get()) {
                 (Some(_), Some(app)) => {
                     app.request_close(id);
                     glib::Propagation::Stop
@@ -378,7 +378,7 @@ impl KukkaWindow {
     fn close_and_forget(&self) {
         let imp = self.imp();
         if !imp.core_closed.replace(true)
-            && let (Some(id), Some(app)) = (imp.id.get(), KukkaApplication::get())
+            && let (Some(id), Some(app)) = (imp.id.get(), PyTTYApplication::get())
         {
             app.forget_window(id);
             with_ws(|ws| ws.close_window(id));
@@ -677,7 +677,7 @@ impl KukkaWindow {
             // `AdwTabView` temporarily detaches a dragged tab from its source view before
             // `page-attached` updates the core. Syncing mid-transfer would create ghost
             // `TabContent`/`TerminalWidget` views for the in-flight tab, overwriting and then
-            // unregistering the live terminals in `KukkaApplication::panes`.
+            // unregistering the live terminals in `PyTTYApplication::panes`.
             self.imp().sync_deferred.set(true);
             return;
         }
@@ -1076,7 +1076,7 @@ impl KukkaWindow {
     /// when `recommend`, and the reminder to log out when `reminder`.
     pub fn show_notice_rows(
         &self,
-        notice: Option<&kukka_core::update::UpdateNotice>,
+        notice: Option<&pytty_core::update::UpdateNotice>,
         recommend: bool,
         reminder: bool,
     ) {
@@ -1118,9 +1118,9 @@ impl KukkaWindow {
     /// `window.opacity` below 1 needs a transparent window background behind the panes.
     fn apply_opacity(&self) {
         if with_ws(|ws| ws.config().window.opacity) < 1.0 {
-            self.add_css_class("kukka-translucent");
+            self.add_css_class("pytty-translucent");
         } else {
-            self.remove_css_class("kukka-translucent");
+            self.remove_css_class("pytty-translucent");
         }
     }
 
@@ -1257,7 +1257,7 @@ impl KukkaWindow {
             return;
         }
         if let Err(err) = with_ws(|ws| ws.send_composer(pane, &text, submit)) {
-            glib::g_warning!("kukka", "composer send: {err}");
+            glib::g_warning!("pytty", "composer send: {err}");
         }
         self.sync_composer_for(pane);
         self.sync_toggles();
@@ -1321,7 +1321,7 @@ impl KukkaWindow {
 
     /// A pane rendered a new frame: refresh the match count while it is being searched, and
     /// make the find panel translucent while the selected match is under it.
-    pub fn pane_rendered(&self, pane: PaneId, session: &kukka_core::Session) {
+    pub fn pane_rendered(&self, pane: PaneId, session: &pytty_core::Session) {
         let imp = self.imp();
         if imp.find_pane.get() != Some(pane) {
             return;
@@ -1418,7 +1418,7 @@ impl KukkaWindow {
             .margin_end(8)
             .can_target(false)
             .visible(false)
-            .css_classes(["osd", "kukka-prefix-indicator"])
+            .css_classes(["osd", "pytty-prefix-indicator"])
             .build();
         popup_layer.add_overlay(&prefix_indicator);
         imp.prefix_indicator.set(prefix_indicator).expect("once");
@@ -1428,7 +1428,7 @@ impl KukkaWindow {
         let sidebar = Sidebar::new(&toasts);
 
         let toolbar = adw::ToolbarView::builder()
-            .css_classes(["kukka-bars"])
+            .css_classes(["pytty-bars"])
             .build();
         // The row of the menu bar with `window.menu_bar = "always"`.
         let menu_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -1617,14 +1617,14 @@ impl KukkaWindow {
             #[upgrade_or]
             None,
             move |view| {
-                let app = win.application().and_downcast::<KukkaApplication>()?;
+                let app = win.application().and_downcast::<PyTTYApplication>()?;
                 if let Some(drop) = app.space_drop() {
                     return Some(drop_view(&app, view, drop));
                 }
                 if view.n_pages() == 0 && win.views().len() <= 1 && win.pinned_panes().is_empty() {
                     return None;
                 }
-                let target = KukkaWindow::new_pending(&app);
+                let target = PyTTYWindow::new_pending(&app);
                 target.present_for_tab();
                 Some(target.tab_view())
             }
@@ -1653,7 +1653,7 @@ impl KukkaWindow {
                 if view.is_transferring_page() {
                     win.set_tab_dragging(true);
                     // A drop on a space row of an earlier drag that did not land.
-                    if let Some(app) = KukkaApplication::get() {
+                    if let Some(app) = PyTTYApplication::get() {
                         app.set_space_drop(None);
                     }
                     // Reconcile selection and any layout updates once the transfer ends,
@@ -2003,7 +2003,7 @@ impl KukkaWindow {
         }
         // Drop unused preview textures first so GTK queues their dmabuf release callbacks,
         // then reclaim spare buffers on any unmapped neighbor panes we previewed.
-        let reclaim_panes: Vec<kukka_core::PaneId> = unused
+        let reclaim_panes: Vec<pytty_core::PaneId> = unused
             .iter()
             .filter(|v| v.rendered_on_demand)
             .flat_map(|v| v.panes.iter().map(|p| p.pane))
@@ -2048,7 +2048,7 @@ impl KukkaWindow {
             .native()
             .and_then(|n| n.surface())
             .map_or(1.0, |s| s.scale());
-        let area = kukka_core::Rect::new(0.0, 0.0, width as f32, height as f32);
+        let area = pytty_core::Rect::new(0.0, 0.0, width as f32, height as f32);
         let rects = with_ws(|ws| ws.tab_rects(tab_id, area, GAP, super::pane::DEFAULT_STRIP))?;
         let mut panes = Vec::with_capacity(rects.panes.len());
         let mut background = gdk::RGBA::new(0.0, 0.0, 0.0, 1.0);
@@ -2306,7 +2306,7 @@ impl KukkaWindow {
     /// Writes one option through the core (ADR 0008); a problem shows as a toast.
     fn set_option(&self, key: &str, value: &str) {
         let result = with_ws(|ws| ws.set_config(key, value.to_owned()));
-        if let Some(app) = KukkaApplication::get() {
+        if let Some(app) = PyTTYApplication::get() {
             app.pump();
         }
         if let Err(err) = result {
@@ -2331,7 +2331,7 @@ impl KukkaWindow {
             #[strong]
             win,
             move || {
-                if let (Some(win), Some(app)) = (win.upgrade(), KukkaApplication::get()) {
+                if let (Some(win), Some(app)) = (win.upgrade(), PyTTYApplication::get()) {
                     preferences::present_problems(&app, Some(&win));
                 }
             }
@@ -2361,14 +2361,14 @@ impl KukkaWindow {
             }
         );
         let show_extension = move || {
-            if let (Some(win), Some(app)) = (win.upgrade(), KukkaApplication::get()) {
+            if let (Some(win), Some(app)) = (win.upgrade(), PyTTYApplication::get()) {
                 preferences::present_extension(&app, Some(&win));
             }
         };
         NoticeRows::new(RowActions {
             relaunch: Box::new(relaunch),
             dismiss: Box::new(|never_again| {
-                if let Some(app) = KukkaApplication::get() {
+                if let Some(app) = PyTTYApplication::get() {
                     app.dismiss_update_notice(never_again);
                 }
             }),
@@ -2381,7 +2381,7 @@ impl KukkaWindow {
     /// the banner of every window.
     fn fix_config_problem(&self, fix: &ProblemFix) {
         let result = with_ws(|ws| ws.fix_config_problem(fix));
-        if let Some(app) = KukkaApplication::get() {
+        if let Some(app) = PyTTYApplication::get() {
             app.pump();
         }
         if let Err(err) = result {
@@ -2847,7 +2847,7 @@ impl KukkaWindow {
             return;
         }
         let Some(tab) = tab_of(page) else { return };
-        let Some(app) = KukkaApplication::get() else {
+        let Some(app) = PyTTYApplication::get() else {
             return;
         };
         let drop = app.take_space_drop(page);
@@ -2892,10 +2892,10 @@ impl KukkaWindow {
         if !self.can_move_tab_to_new_window() {
             return;
         }
-        let Some(app) = KukkaApplication::get() else {
+        let Some(app) = PyTTYApplication::get() else {
             return;
         };
-        let target = KukkaWindow::new_pending(&app);
+        let target = PyTTYWindow::new_pending(&app);
         target.present_for_tab();
         self.tab_view().transfer_page(page, &target.tab_view(), 0);
     }
@@ -2936,7 +2936,7 @@ impl KukkaWindow {
                         let trimmed = text.trim();
                         let title = (!trimmed.is_empty()).then(|| trimmed.to_owned());
                         with_ws(|ws| ws.set_tab_title(tab, title));
-                        if let Some(app) = KukkaApplication::get() {
+                        if let Some(app) = PyTTYApplication::get() {
                             app.pump();
                         }
                     }
@@ -2989,7 +2989,7 @@ impl KukkaWindow {
                     if response == "rename" {
                         let name = Some(entry.text().trim().to_owned());
                         with_ws(|ws| ws.rename_space(space, name));
-                        if let Some(app) = KukkaApplication::get() {
+                        if let Some(app) = PyTTYApplication::get() {
                             app.pump();
                         }
                     }
@@ -3046,7 +3046,7 @@ impl KukkaWindow {
         let page = page.or_else(|| self.tab_view().selected_page());
         if let Some(tab) = page.as_ref().and_then(tab_of)
             && with_ws(|ws| ws.move_tab_to_space(tab, space))
-            && let Some(app) = KukkaApplication::get()
+            && let Some(app) = PyTTYApplication::get()
         {
             app.pump();
         }
@@ -3056,14 +3056,14 @@ impl KukkaWindow {
     /// (Move Up and Move Down of the context menu of its row).
     fn move_space(&self, space: SpaceId, delta: isize) {
         if with_ws(|ws| ws.move_space_by(space, delta))
-            && let Some(app) = KukkaApplication::get()
+            && let Some(app) = PyTTYApplication::get()
         {
             app.pump();
         }
     }
 
     pub(crate) fn perform(&self, id: &str, pane: Option<PaneId>) {
-        if let Some(app) = KukkaApplication::get() {
+        if let Some(app) = PyTTYApplication::get() {
             app.perform(id, pane.or_else(|| self.focused_pane()));
         }
     }
@@ -3072,9 +3072,9 @@ impl KukkaWindow {
     fn open_with_profile(&self, action: Action, profile: &str) {
         let pane = self.focused_pane();
         if let Err(err) = with_ws(|ws| ws.open_with_profile(action, pane, profile)) {
-            glib::g_warning!("kukka", "{action:?} with profile {profile}: {err}");
+            glib::g_warning!("pytty", "{action:?} with profile {profile}: {err}");
         }
-        if let Some(app) = KukkaApplication::get() {
+        if let Some(app) = PyTTYApplication::get() {
             app.pump();
         }
     }
@@ -3085,7 +3085,7 @@ impl KukkaWindow {
     }
 
     fn setup_actions(&self) {
-        type Entry = gio::ActionEntry<KukkaWindow>;
+        type Entry = gio::ActionEntry<PyTTYWindow>;
         let string = Some(glib::VariantTy::STRING);
         // The items of View > Color Scheme.
         self.add_action_entries(menus::SCHEME_ACTIONS.iter().map(|&(_, name, key)| {
@@ -3223,7 +3223,7 @@ impl KukkaWindow {
                 .build(),
             Entry::builder("manage-profiles")
                 .activate(|win: &Self, _, _| {
-                    if let Some(app) = KukkaApplication::get() {
+                    if let Some(app) = PyTTYApplication::get() {
                         preferences::present(&app, Some(win));
                         preferences::show_profiles();
                     }
@@ -3362,7 +3362,7 @@ fn take_pane_views(page: &adw::TabPage, spare: &mut Vec<PaneView>) {
 /// of `create-window`: libadwaita only checks that it is a tab view, and attaches the page
 /// at position 0 (`detach_into_new_window` in `adw-tab-box.c`, the same from 1.5 to 1.9).
 /// Check this hook when the libadwaita of the Flatpak runtime changes.
-fn drop_view(app: &KukkaApplication, source: &adw::TabView, drop: SpaceDrop) -> adw::TabView {
+fn drop_view(app: &PyTTYApplication, source: &adw::TabView, drop: SpaceDrop) -> adw::TabView {
     let target = drop.to.and_then(|space| {
         let window = with_ws(|ws| ws.window_of_space(space))?;
         app.window(window)?.view_of_space(space)
@@ -3435,14 +3435,14 @@ fn drop_tab_index(x: f64, centers: &[f64]) -> usize {
         .unwrap_or(centers.len())
 }
 
-fn single_tab_from_other_window(win: &KukkaWindow, value: &glib::Value) -> Option<TabId> {
+fn single_tab_from_other_window(win: &PyTTYWindow, value: &glib::Value) -> Option<TabId> {
     let SingleTabDrag(raw) = value.get::<SingleTabDrag>().ok()?;
     win.id()?;
     let tab = TabId::from_raw(raw);
     find_tab_page(win, tab).is_none().then_some(tab)
 }
 
-fn find_tab_page(win: &KukkaWindow, tab: TabId) -> Option<(adw::TabView, adw::TabPage)> {
+fn find_tab_page(win: &PyTTYWindow, tab: TabId) -> Option<(adw::TabView, adw::TabPage)> {
     for view in win.views() {
         for page in pages_of(&view) {
             if tab_of(&page) == Some(tab) {
@@ -3454,10 +3454,10 @@ fn find_tab_page(win: &KukkaWindow, tab: TabId) -> Option<(adw::TabView, adw::Ta
 }
 
 fn find_tab_in_app(
-    app: &KukkaApplication,
+    app: &PyTTYApplication,
     tab: TabId,
-) -> Option<(KukkaWindow, adw::TabView, adw::TabPage)> {
-    app.kukka_windows().into_iter().find_map(|win| {
+) -> Option<(PyTTYWindow, adw::TabView, adw::TabPage)> {
+    app.pytty_windows().into_iter().find_map(|win| {
         let (view, page) = find_tab_page(&win, tab)?;
         Some((win, view, page))
     })
@@ -3465,7 +3465,7 @@ fn find_tab_in_app(
 
 /// Moves a sole tab dragged via [`SingleTabDrag`] into `dest_window` at `index`.
 pub(super) fn transfer_single_tab_to_window(tab: TabId, dest_window: WindowId, index: usize) {
-    let Some(app) = KukkaApplication::get() else {
+    let Some(app) = PyTTYApplication::get() else {
         return;
     };
     let Some((source_win, source_view, page)) = find_tab_in_app(&app, tab) else {
@@ -3487,7 +3487,7 @@ pub(super) fn transfer_single_tab_to_space(tab: TabId, dest_window: WindowId, sp
     if with_ws(|ws| ws.move_tab_to_space_unavailable(tab, space)).is_some() {
         return;
     }
-    let Some(app) = KukkaApplication::get() else {
+    let Some(app) = PyTTYApplication::get() else {
         return;
     };
     let Some((_, source_view, page)) = find_tab_in_app(&app, tab) else {
@@ -3509,7 +3509,7 @@ pub(super) fn transfer_single_tab_to_space(tab: TabId, dest_window: WindowId, sp
 /// Drains workspace events on the next main-loop turn (from inside view signal handlers).
 fn idle_pump() {
     glib::idle_add_local_once(|| {
-        if let Some(app) = KukkaApplication::get() {
+        if let Some(app) = PyTTYApplication::get() {
             app.pump();
         }
     });
@@ -3522,7 +3522,7 @@ fn idle_pump() {
 /// window, and on each dialog with a text field: a dialog can get its keys apart from the
 /// window.
 pub fn keep_held_key_from_fields(widget: &impl IsA<gtk::Widget>) {
-    fn held(ctl: &gtk::EventControllerKey) -> Option<kukka_core::KeyCode> {
+    fn held(ctl: &gtk::EventControllerKey) -> Option<pytty_core::KeyCode> {
         let event = ctl.current_event()?.downcast::<gdk::KeyEvent>().ok()?;
         let focus = ctl.widget()?.root()?.focus();
         if focus.is_some_and(|f| f.ancestor(TerminalWidget::static_type()).is_some()) {
@@ -3548,8 +3548,8 @@ pub fn keep_held_key_from_fields(widget: &impl IsA<gtk::Widget>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kukka_core::window_placement::{WindowPlaces, WindowScreen};
-    use kukka_core::workspace::WindowFrame;
+    use pytty_core::window_placement::{WindowPlaces, WindowScreen};
+    use pytty_core::workspace::WindowFrame;
 
     /// A monitor of the GNOME harness as GDK gives it: no serial.
     fn gdk_screen(connector: &str, x: i32) -> WindowScreen {

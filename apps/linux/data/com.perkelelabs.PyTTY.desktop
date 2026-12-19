@@ -1,0 +1,23 @@
+[Desktop Entry]
+Type=Application
+Name=PyTTY
+GenericName=Terminal
+Comment=Fast terminal with tabs, split panes and a quick terminal
+Exec=pytty
+Icon=com.perkelelabs.PyTTY
+Terminal=false
+Categories=System;TerminalEmulator;GTK;
+Keywords=shell;prompt;command;commandline;cmd;terminal;console;
+StartupNotify=true
+StartupWMClass=com.perkelelabs.PyTTY
+DBusActivatable=true
+X-GNOME-UsesNotifications=true
+Actions=new-window;toggle-quick-terminal;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=pytty
+
+[Desktop Action toggle-quick-terminal]
+Name=Show or Hide Quick Terminal
+Exec=pytty --toggle-quick-terminal

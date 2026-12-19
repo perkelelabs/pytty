@@ -1,7 +1,7 @@
 //! Pure parts of Win32 keyboard translation (unit-tested on every host): modifier state to
 //! core [`Mods`], AltGr detection, and which modifiers the layout consumed to produce text.
 
-use kukka_core::Mods;
+use pytty_core::Mods;
 
 /// Physical modifier keys as `GetKeyState` reports them for the current message.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

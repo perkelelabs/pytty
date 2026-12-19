@@ -1,0 +1,15 @@
+[package]
+name = "pytty-host-agent"
+description = "Runs pytty's terminals on the host for the Flatpak build (see pytty-pty's flatpak module)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# Built as a static musl binary for the Flatpak (`/app/libexec/pytty-host-agent`) so it runs
+# against any host's libc, the way Ptyxis builds ptyxis-agent with libc-compat.
+[target.'cfg(target_os = "linux")'.dependencies]
+pytty-pty = { version = "0.1.0", path = "../pytty-pty" }
+
+[lints]
+workspace = true

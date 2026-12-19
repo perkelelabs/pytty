@@ -3,8 +3,8 @@
 # asks, and the next launch shows it. Checks print "processes-close-relaunch-check <name>:
 # ok|FAIL".
 keep-programs
-type echo $$ > /tmp/kukka-shell; clear; sh -c 'echo "inner-$((6*7))"; read word; echo "got-$word"'\n
+type echo $$ > /tmp/pytty-shell; clear; sh -c 'echo "inner-$((6*7))"; read word; echo "got-$word"'\n
 expect inner-42
 save-texture /src/build/linux/processes-close.png
 exec /src/docker/mouse-click.sh 894 15 1
-exec timeout 8 tail --pid=$PPID -f /dev/null; [ $? != 124 ] || touch /tmp/kukka-still-open
+exec timeout 8 tail --pid=$PPID -f /dev/null; [ $? != 124 ] || touch /tmp/pytty-still-open

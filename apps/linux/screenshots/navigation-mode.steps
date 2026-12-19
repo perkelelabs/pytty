@@ -5,7 +5,7 @@
 # follow the selection. Run with COMPOSITOR=x11: xdotool sends real X key events, so the
 # keys go through the key path of the terminal. Checks print
 # "navigation-mode-check <name>: ok|FAIL".
-exec mkdir -p ~/alpha ~/beta ~/gamma ~/.config/kukka && printf '[keybindings]\n"ctrl+shift+g" = "navigate_sidebar"\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/alpha ~/beta ~/gamma ~/.config/pytty && printf '[keybindings]\n"ctrl+shift+g" = "navigate_sidebar"\n' > ~/.config/pytty/config.toml
 do reload_config
 type PS1='$ '; cd ~/alpha; clear\n
 # One space: no sidebar until the mode starts, and none after it.
@@ -40,7 +40,7 @@ agents codex # beta|1 beta · codex (blocked, bold)
 # The keyboard focus is on the main menu button (a click opens its menu, Escape closes it).
 # The mode gives the keyboard to the terminal, so each key of the mode comes with its
 # release, and each new press of j wraps.
-exec printf '%s\n' 'W=$(xdotool search --onlyvisible --class kukka | sort -n | head -1); eval "$(xdotool getwindowgeometry --shell $W)"; xdotool mousemove $((X+$1)) $((Y+$2))' > /tmp/to.sh
+exec printf '%s\n' 'W=$(xdotool search --onlyvisible --class pytty | sort -n | head -1); eval "$(xdotool getwindowgeometry --shell $W)"; xdotool mousemove $((X+$1)) $((Y+$2))' > /tmp/to.sh
 exec sh /tmp/to.sh 808 19; sleep 0.3; xdotool click 1; sleep 1
 exec xdotool key Escape; sleep 0.7
 focus button-focus other
@@ -103,7 +103,7 @@ prefs sidebar
 prefs-focus Show the selection while navigating
 shot setting
 prefs-row Show the selection while navigating
-exec c=~/.config/kukka/config.toml; for i in $(seq 50); do grep -q '^navigation_follows = true$' $c && break; sleep 0.1; done; grep -q '^navigation_follows = true$' $c && echo "navigation-mode-check setting: ok" || { echo "navigation-mode-check setting: FAIL"; cat $c; }
+exec c=~/.config/pytty/config.toml; for i in $(seq 50); do grep -q '^navigation_follows = true$' $c && break; sleep 0.1; done; grep -q '^navigation_follows = true$' $c && echo "navigation-mode-check setting: ok" || { echo "navigation-mode-check setting: FAIL"; cat $c; }
 prefs-close
 exec sleep 0.5
 exec xdotool key ctrl+shift+g k

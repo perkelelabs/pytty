@@ -30,27 +30,27 @@ t1() {
   ui set 0 'error: (.*)'
   if save_enabled; then echo on; else echo off; fi > "$tmp/t-save-ok.txt"
   save
-  cp "$KUKKA_CONFIG" "$tmp/t-added.toml"
+  cp "$PYTTY_CONFIG" "$tmp/t-added.toml"
   ui press 4  # Add Trigger (one row above)
   ui set 0 'warn'; save
-  cp "$KUKKA_CONFIG" "$tmp/t-two.toml"
+  cp "$PYTTY_CONFIG" "$tmp/t-two.toml"
   ui press 4  # Move Up of the second row
-  cp "$KUKKA_CONFIG" "$tmp/t-moved.toml"
+  cp "$PYTTY_CONFIG" "$tmp/t-moved.toml"
   ui press 2  # Edit the first row (warn)
   ui set 0 'warn2'; save
-  cp "$KUKKA_CONFIG" "$tmp/t-changed.toml"
+  cp "$PYTTY_CONFIG" "$tmp/t-changed.toml"
   ui press 3  # Remove the first row: the question
   texts > "$tmp/t-question.txt"
   axs > "$tmp/t-question-buttons.txt"
   ui press 0  # Cancel (the buttons of an alert are in screen order)
-  cp "$KUKKA_CONFIG" "$tmp/t-cancelled.toml"
+  cp "$PYTTY_CONFIG" "$tmp/t-cancelled.toml"
   ui press 3
   ui press 1  # Remove
-  cp "$KUKKA_CONFIG" "$tmp/t-removed.toml"
+  cp "$PYTTY_CONFIG" "$tmp/t-removed.toml"
 }
 check editors triggers
 check_triggers() {
-  printf '# my config\nfont_size = 14\n' > "$KUKKA_CONFIG"
+  printf '# my config\nfont_size = 14\n' > "$PYTTY_CONFIG"
   drive t1
   settings_run triggers
   grep -qi 'invalid regex' "$tmp/t-problem.txt" || fail "triggers: no problem text for a broken regex: $(cat "$tmp/t-problem.txt")"
@@ -75,16 +75,16 @@ l1() {
   ui press 0  # Add Link Rule
   ui set 0 jira; ui set 1 '\b[A-Z]+-\d+\b'; ui set 2 'https://jira.example.com/browse/$0'
   save
-  cp "$KUKKA_CONFIG" "$tmp/l-added.toml"
+  cp "$PYTTY_CONFIG" "$tmp/l-added.toml"
   ui press 2  # Edit
   ui set 0 jira2; save
-  cp "$KUKKA_CONFIG" "$tmp/l-changed.toml"
+  cp "$PYTTY_CONFIG" "$tmp/l-changed.toml"
   ui press 3; ui press 1  # Remove, confirmed
-  cp "$KUKKA_CONFIG" "$tmp/l-removed.toml"
+  cp "$PYTTY_CONFIG" "$tmp/l-removed.toml"
 }
 check editors link-rules
 check_link_rules() {
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   drive l1
   settings_run links
   grep -qx '\[\[links.rules\]\]' "$tmp/l-added.toml" && grep -qF 'name = "jira"' "$tmp/l-added.toml" \
@@ -96,13 +96,13 @@ check_link_rules() {
 
 # --- Keyboard Shortcuts: a second and a third shortcut, removal of one ---------------------
 s1() {
-  cp "$KUKKA_CONFIG" "$tmp/s-three.toml"
+  cp "$PYTTY_CONFIG" "$tmp/s-three.toml"
   ui press 0  # Remove the first shortcut of the first action
-  cp "$KUKKA_CONFIG" "$tmp/s-removed.toml"
+  cp "$PYTTY_CONFIG" "$tmp/s-removed.toml"
 }
 check editors shortcuts
 check_shortcuts() {
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   drive s1
   "$here/smoke.sh" - <<STEPS
 until:prompt
@@ -137,21 +137,21 @@ after() {
 env_rows() {
   ui press "$(after AXButton Environment)"  # Add Variable
   ui type "$(after AXTextField Environment)" 'EDITOR=vim'
-  cp "$KUKKA_CONFIG" "$tmp/e-one.toml"
+  cp "$PYTTY_CONFIG" "$tmp/e-one.toml"
   ui press "$(after AXButton Environment 2)"  # Add Variable (after the Remove of the first)
   ui type "$(after AXTextField Environment 2)" 'PAGER=less is more'
-  cp "$KUKKA_CONFIG" "$tmp/e-two.toml"
+  cp "$PYTTY_CONFIG" "$tmp/e-two.toml"
   ui type "$(after AXTextField Environment)" 'NOEQUALS'
-  cp "$KUKKA_CONFIG" "$tmp/e-bad.toml"
+  cp "$PYTTY_CONFIG" "$tmp/e-bad.toml"
   ui type "$(after AXTextField Environment)" 'EDITOR=vim'
   ui press "$(after AXButton Environment)"  # Remove the first variable
-  cp "$KUKKA_CONFIG" "$tmp/e-removed.toml"
+  cp "$PYTTY_CONFIG" "$tmp/e-removed.toml"
   ui press "$(after AXButton Environment)"  # and the other one
-  cp "$KUKKA_CONFIG" "$tmp/e-none.toml"
+  cp "$PYTTY_CONFIG" "$tmp/e-none.toml"
 }
 check editors env-terminal
 check_env_terminal() {
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   drive env_rows
   settings_run terminal
   grep -qF 'env = { EDITOR = "vim" }' "$tmp/e-one.toml" || fail "environment: one variable: $(cat "$tmp/e-one.toml")"
@@ -165,7 +165,7 @@ check_env_terminal() {
 
 check editors env-profile
 check_env_profile() {
-  printf '[profiles.office]\n' > "$KUKKA_CONFIG"
+  printf '[profiles.office]\n' > "$PYTTY_CONFIG"
   drive env_rows
   settings_run profiles
   grep -qF 'env = { EDITOR = "vim" }' "$tmp/e-one.toml" && grep -q '^\[profiles.office\]' "$tmp/e-one.toml" || fail "environment of a profile: $(cat "$tmp/e-one.toml")"
@@ -178,16 +178,16 @@ rules() {
   ui press "$(after AXButton 'A terminal switches')"  # Add Rule
   ui type "$(after AXTextField 'A terminal switches' 1)" 'prod-*'  # Host
   ui type "$(after AXTextField 'A terminal switches' 4)" 'ssh'  # Program
-  cp "$KUKKA_CONFIG" "$tmp/r-one.toml"
+  cp "$PYTTY_CONFIG" "$tmp/r-one.toml"
   ui press "$(after AXButton 'A terminal switches' 2)"  # Add Rule (after the Remove of the first)
   ui type "$(after AXTextField 'A terminal switches' 6)" 'root'  # User of the second
-  cp "$KUKKA_CONFIG" "$tmp/r-two.toml"
+  cp "$PYTTY_CONFIG" "$tmp/r-two.toml"
   ui press "$(after AXButton 'A terminal switches')"  # Remove Rule 1
-  cp "$KUKKA_CONFIG" "$tmp/r-removed.toml"
+  cp "$PYTTY_CONFIG" "$tmp/r-removed.toml"
 }
 check editors profile-rules
 check_profile_rules() {
-  printf '[profiles.office]\n' > "$KUKKA_CONFIG"
+  printf '[profiles.office]\n' > "$PYTTY_CONFIG"
   drive rules
   settings_run profiles
   grep -qF 'host = "prod-*"' "$tmp/r-one.toml" && grep -qF 'command = "ssh"' "$tmp/r-one.toml" \

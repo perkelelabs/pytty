@@ -1,8 +1,8 @@
 //! The mark of the most urgent status of some panes, for the indicator of a tab. The status
-//! comes from OSC 7501 and OSC 21337 records and OSC 9;4 progress (`kukka_core::PaneStatus`).
+//! comes from OSC 7501 and OSC 21337 records and OSC 9;4 progress (`pytty_core::PaneStatus`).
 //! The rows of the sidebar show the state of the core with its symbol (`ui/sidebar.rs`).
 
-use kukka_core::{PaneId, PaneStatus, ProgramRecord, ProgramState, Progress, Workspace};
+use pytty_core::{PaneId, PaneStatus, ProgramRecord, ProgramState, Progress, Workspace};
 
 const BLOCKED: &str = "dialog-question-symbolic";
 const ERROR: &str = "dialog-error-symbolic";

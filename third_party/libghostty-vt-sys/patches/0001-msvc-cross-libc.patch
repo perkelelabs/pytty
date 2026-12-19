@@ -7,7 +7,7 @@ index d09cc177d..292a6efdf 100644
          try translations_step.addError("cannot update translations when i18n is disabled", .{});
      }
 +
-+    // kukka: cross-compiling to windows-msvc needs the MSVC CRT and Windows SDK,
++    // pytty: cross-compiling to windows-msvc needs the MSVC CRT and Windows SDK,
 +    // which Zig does not ship. GHOSTTY_MSVC_LIBC names a `zig libc` file for
 +    // them; apply it to every msvc compile step but leave host tools alone.
 +    if (b.graph.environ_map.get("GHOSTTY_MSVC_LIBC")) |path| {
@@ -39,7 +39,7 @@ index 71919377d..c5f241c8c 100644
                      inline else => |paths| break :libc_file paths.libc,
                  }
 +            } else if (options.target.result.abi == .msvc) msvc: {
-+                // kukka: see setMsvcLibc in the root build.zig.
++                // pytty: see setMsvcLibc in the root build.zig.
 +                const path = b.graph.environ_map.get("GHOSTTY_MSVC_LIBC") orelse break :msvc null;
 +                break :msvc .{ .cwd_relative = path };
              } else null,

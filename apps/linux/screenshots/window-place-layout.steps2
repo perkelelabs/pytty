@@ -2,5 +2,5 @@
 # Each launch of window-place-layout: the home place fitted into the work area of the new
 # layout, then the full home place with the first layout again.
 expect-windows 1
-exec /src/docker/quick-frame.sh --check window-place-layout-relaunch place 'kukkaWindows()' "$(cat /tmp/window-place-layout.want)"
+exec /src/docker/quick-frame.sh --check window-place-layout-relaunch place 'pyttyWindows()' "$(cat /tmp/window-place-layout.want)"
 exec /src/docker/quick-frame.sh --shell-log window-place-layout-relaunch

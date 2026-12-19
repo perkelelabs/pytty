@@ -2,7 +2,7 @@
 # Last Focused Pane (part 3), with the default prefix ctrl+f, and of navigation mode (ADR 0032,
 # part 6). Sourced by checks.sh (groups keys and navigation:
 # `apps/macos/scripts/vm.sh checks keys navigation`). The keyboard checks are keyboard runs
-# (KUKKA_SMOKE_KEYBOARD, only in the VM; smoke.sh activates the app): their keys go through
+# (PYTTY_SMOKE_KEYBOARD, only in the VM; smoke.sh activates the app): their keys go through
 # NSApp.sendEvent to the key window (appkey:, apptype:, appdown:, apprepeat:, appup:), as the
 # window server delivers them, past the key equivalents and the main menu. In each pane `cat -v`
 # shows what reached the program.
@@ -35,9 +35,9 @@ ks_tabs() { block "$tmp/ks.txt" "$1" | grep '^window ' | sed -n "${2:-1}p" | sed
 check keys key-sequences-keyboard
 check_key_sequences_keyboard() {
   keyboard_vm key-sequences-keyboard || return 0
-  : > "$KUKKA_CONFIG"
-  rm -rf "$KUKKA_STATE_DIR" "$tmp/ks.txt"
-  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
+  : > "$PYTTY_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR" "$tmp/ks.txt"
+  PYTTY_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
 until:prompt
 until:key:TerminalWindow
 apptype:cat -v
@@ -179,10 +179,10 @@ STEPS
 check keys key-sequences-held
 check_key_sequences_held() {
   keyboard_vm key-sequences-held || return 0
-  : > "$KUKKA_CONFIG"
-  rm -rf "$KUKKA_STATE_DIR" "$tmp/ks.txt" "$tmp/kh-ready" "$tmp/kh-done"
-  local app=${KUKKA_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/Kukka.app}
-  # The driver: another app becomes active, then Kukka again (Cmd+Tab and back).
+  : > "$PYTTY_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR" "$tmp/ks.txt" "$tmp/kh-ready" "$tmp/kh-done"
+  local app=${PYTTY_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/PyTTY.app}
+  # The driver: another app becomes active, then PyTTY again (Cmd+Tab and back).
   (
     until [[ -e $tmp/kh-ready ]]; do sleep 0.1; done
     open -a Finder
@@ -191,7 +191,7 @@ check_key_sequences_held() {
     touch "$tmp/kh-done"
   ) &
   local driver=$! status
-  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || { status=$?; kill "$driver" 2>/dev/null; exit "$status"; }
+  PYTTY_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || { status=$?; kill "$driver" 2>/dev/null; exit "$status"; }
 until:prompt
 until:key:TerminalWindow
 apptype:cat -v
@@ -324,8 +324,8 @@ STEPS
 check keys last-focused-pane
 check_last_focused_pane() {
   keyboard_vm last-focused-pane || return 0
-  printf '[hotkey]\nanimation_ms = 0\n' > "$KUKKA_CONFIG"
-  rm -rf "$KUKKA_STATE_DIR" "$tmp"/kl-*.txt
+  printf '[hotkey]\nanimation_ms = 0\n' > "$PYTTY_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR" "$tmp"/kl-*.txt
   local n=0 steps=""
   # A step that writes where the keyboard is, as kl-<n>.txt.
   at() { n=$((n + 1)); steps+="wait:0.5"$'\n'"focus:$tmp/kl-$n.txt"$'\n'; }
@@ -356,7 +356,7 @@ check_last_focused_pane() {
   last # 13: pane5 in the panel, shown again
   steps+="windows:$tmp/kl-shown.txt"$'\n'
   last # 14: pane1
-  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
+  PYTTY_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
 until:prompt
 until:key:TerminalWindow
 $steps
@@ -389,8 +389,8 @@ STEPS
 check keys key-sequences-input-method
 check_key_sequences_input_method() {
   keyboard_vm key-sequences-input-method || return 0
-  : > "$KUKKA_CONFIG"
-  rm -rf "$KUKKA_STATE_DIR" "$tmp/ks.txt" "$tmp"/ki-*
+  : > "$PYTTY_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR" "$tmp/ks.txt" "$tmp"/ki-*
   local before status=0
   before=$(defaults read com.apple.HIToolbox AppleCurrentKeyboardLayoutInputSourceID 2>/dev/null || echo com.apple.keylayout.ABC)
   # The driver: the keys of each step, when the app is ready for them.
@@ -407,7 +407,7 @@ check_key_sequences_input_method() {
     keys 5 ctrl+f
   ) &
   local driver=$!
-  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || status=$?
+  PYTTY_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || status=$?
 until:prompt
 until:key:TerminalWindow
 apptype:cat
@@ -470,8 +470,8 @@ STEPS
 # which only ends the wait) opens none.
 check keys held-second-key
 check_held_second_key() {
-  : > "$KUKKA_CONFIG"
-  rm -rf "$KUKKA_STATE_DIR"
+  : > "$PYTTY_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR"
   "$here/smoke.sh" - <<STEPS
 until:prompt
 key:ctrl+f
@@ -506,8 +506,8 @@ kp1() {
 }
 check keys prefix-settings
 check_prefix_settings() {
-  printf '[hotkey]\nshortcut = "ctrl+§"\n' > "$KUKKA_CONFIG"
-  rm -rf "$KUKKA_STATE_DIR"
+  printf '[hotkey]\nshortcut = "ctrl+§"\n' > "$PYTTY_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR"
   drive kp1
   "$here/smoke.sh" - <<STEPS
 until:prompt
@@ -535,10 +535,10 @@ STEPS
   ! grep -q 'not a key that macOS can register' "$tmp/kp-dump.txt" || fail "prefix settings: the hotkey problem shows under the prefix"
   grep -qx '  Send Prefix Key' "$tmp/kp-menu.txt" || fail "prefix settings: Send Prefix Key is not on, or has a key: $(grep -i prefix "$tmp/kp-menu.txt")"
   grep -qx '  Send Prefix Key (disabled)' "$tmp/kp-menu-off.txt" || fail "prefix settings: Send Prefix Key is on with no prefix: $(grep -i prefix "$tmp/kp-menu-off.txt")"
-  grep -qx 'prefix = ""' "$KUKKA_CONFIG" || fail "prefix settings: Delete did not write prefix = \"\": $(cat "$KUKKA_CONFIG")"
+  grep -qx 'prefix = ""' "$PYTTY_CONFIG" || fail "prefix settings: Delete did not write prefix = \"\": $(cat "$PYTTY_CONFIG")"
   local entry
   for entry in find unbind; do
-    printf '[keybindings]\n"ctrl+f" = "%s"\n' "$entry" > "$KUKKA_CONFIG"
+    printf '[keybindings]\n"ctrl+f" = "%s"\n' "$entry" > "$PYTTY_CONFIG"
     "$here/smoke.sh" - <<STEPS
 until:prompt
 problem:$tmp/kp-problem.txt
@@ -549,8 +549,8 @@ quit
 STEPS
     grep -q '^problem: .*prefix' "$tmp/kp-problem.txt" && grep -qx 'fix: Turn the Prefix Off' "$tmp/kp-problem.txt" \
       || fail "prefix settings: no problem with its fix for \"ctrl+f\" = \"$entry\": $(cat "$tmp/kp-problem.txt")"
-    grep -qx 'prefix = ""' "$KUKKA_CONFIG" && grep -q '^problem: nil' "$tmp/kp-fixed.txt" \
-      || fail "prefix settings: the fix did not turn the prefix off for $entry: $(cat "$KUKKA_CONFIG" "$tmp/kp-fixed.txt")"
+    grep -qx 'prefix = ""' "$PYTTY_CONFIG" && grep -q '^problem: nil' "$tmp/kp-fixed.txt" \
+      || fail "prefix settings: the fix did not turn the prefix off for $entry: $(cat "$PYTTY_CONFIG" "$tmp/kp-fixed.txt")"
   done
   echo "checks: the prefix in Settings > Keys, its problems and Send Prefix Key ok"
 }
@@ -562,12 +562,12 @@ ksq1() {
   dumped > "$tmp/ksq-dump.txt"
   "$ui_tool" labels "Keyboard Shortcuts" > "$tmp/ksq-labels.txt"
   "$ui_tool" axpress "Keyboard Shortcuts" "Remove ⌃G, T" > /dev/null
-  cp "$KUKKA_CONFIG" "$tmp/ksq-removed.toml"
+  cp "$PYTTY_CONFIG" "$tmp/ksq-removed.toml"
 }
 check keys sequence-editor
 check_sequence_editor() {
-  : > "$KUKKA_CONFIG"
-  rm -rf "$KUKKA_STATE_DIR"
+  : > "$PYTTY_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR"
   drive ksq1
   "$here/smoke.sh" - <<STEPS
 until:prompt
@@ -577,7 +577,7 @@ recordsequence:ctrl+g escape
 wait:1
 recordsequence:ctrl+g t
 wait:1.5
-type:cp '$KUKKA_CONFIG' '$tmp/ksq-added.toml'
+type:cp '$PYTTY_CONFIG' '$tmp/ksq-added.toml'
 enter
 recordsequence:ctrl+f c
 until:sheet:Move
@@ -586,7 +586,7 @@ alertpress:Cancel
 until:nosheet
 recordsequence:ctrl+f y
 wait:1.5
-type:cp '$KUKKA_CONFIG' '$tmp/ksq-space.toml'
+type:cp '$PYTTY_CONFIG' '$tmp/ksq-space.toml'
 enter
 wait:0.5
 mark:$tmp/ui-ready
@@ -639,10 +639,10 @@ nv_space() { block "$1" "$2" | sed -n 's/.* shown \([0-9]*\) sidebar \([a-z]*\)\
 check navigation navigation-keyboard
 check_navigation_keyboard() {
   keyboard_vm navigation-keyboard || return 0
-  : > "$KUKKA_CONFIG"
-  rm -rf "$KUKKA_STATE_DIR" "$tmp/nv.txt" "$tmp/nv-ready" "$tmp/nv-done"
-  local app=${KUKKA_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/Kukka.app}
-  # The driver: another app becomes active, then Kukka again.
+  : > "$PYTTY_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR" "$tmp/nv.txt" "$tmp/nv-ready" "$tmp/nv-done"
+  local app=${PYTTY_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/PyTTY.app}
+  # The driver: another app becomes active, then PyTTY again.
   (
     until [[ -e $tmp/nv-ready ]]; do sleep 0.1; done
     open -a Finder
@@ -651,7 +651,7 @@ check_navigation_keyboard() {
     touch "$tmp/nv-done"
   ) &
   local driver=$! status
-  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || { status=$?; kill "$driver" 2>/dev/null; exit "$status"; }
+  PYTTY_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || { status=$?; kill "$driver" 2>/dev/null; exit "$status"; }
 until:prompt
 until:key:TerminalWindow
 apptype:cat -v
@@ -848,8 +848,8 @@ STEPS
 check navigation navigation-input-method
 check_navigation_input_method() {
   keyboard_vm navigation-input-method || return 0
-  : > "$KUKKA_CONFIG"
-  rm -rf "$KUKKA_STATE_DIR" "$tmp/nv.txt" "$tmp"/ni-*
+  : > "$PYTTY_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR" "$tmp/nv.txt" "$tmp"/ni-*
   local before status=0
   before=$(defaults read com.apple.HIToolbox AppleCurrentKeyboardLayoutInputSourceID 2>/dev/null || echo com.apple.keylayout.ABC)
   (
@@ -863,7 +863,7 @@ check_navigation_input_method() {
     keys 3 k a return return
   ) &
   local driver=$!
-  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || status=$?
+  PYTTY_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || status=$?
 until:prompt
 until:key:TerminalWindow
 apptype:cat
@@ -924,9 +924,9 @@ STEPS
 check navigation navigation-key-window
 check_navigation_key_window() {
   keyboard_vm navigation-key-window || return 0
-  printf '[sidebar]\nnavigation_follows = true\n' > "$KUKKA_CONFIG"
-  rm -rf "$KUKKA_STATE_DIR" "$tmp/nv.txt" "$tmp"/nk-*
-  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
+  printf '[sidebar]\nnavigation_follows = true\n' > "$PYTTY_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR" "$tmp/nv.txt" "$tmp"/nk-*
+  PYTTY_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
 until:prompt
 until:key:TerminalWindow
 core:new_space
@@ -1017,9 +1017,9 @@ STEPS
 check navigation navigation-agents
 check_navigation_agents() {
   keyboard_vm navigation-agents || return 0
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   agents_files
-  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
+  PYTTY_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
 until:prompt
 until:key:TerminalWindow
 apptype:cd $tmp/ag/alpha; clear; printf '\033]0;claude-a\007'; (until [ -e $tmp/na-title ]; do sleep 0.1; done; printf '\033]0;claude-b\007') & $tmp/ag/claude 600
@@ -1072,10 +1072,10 @@ STEPS
 check navigation navigation-resize
 check_navigation_resize() {
   keyboard_vm navigation-resize || return 0
-  : > "$KUKKA_CONFIG"
-  rm -rf "$KUKKA_STATE_DIR" "$tmp/nv.txt"
+  : > "$PYTTY_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR" "$tmp/nv.txt"
   winch_script
-  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
+  PYTTY_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
 until:prompt
 until:key:TerminalWindow
 apptype:perl $tmp/winch.pl
@@ -1130,8 +1130,8 @@ voiceover() {
 check navigation navigation-voiceover
 check_navigation_voiceover() {
   keyboard_vm navigation-voiceover || return 0
-  : > "$KUKKA_CONFIG"
-  rm -rf "$KUKKA_STATE_DIR" "$tmp/nv.txt" "$tmp"/nvo-*
+  : > "$PYTTY_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR" "$tmp/nv.txt" "$tmp"/nvo-*
   local status=0
   voiceover on
   pgrep -qx VoiceOver || { voiceover off; fail "voiceover: VoiceOver did not start"; }
@@ -1145,7 +1145,7 @@ check_navigation_voiceover() {
     keys 2 2
   ) &
   local driver=$!
-  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || status=$?
+  PYTTY_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || status=$?
 until:prompt
 until:key:TerminalWindow
 core:new_space

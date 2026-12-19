@@ -7,18 +7,18 @@ use std::cell::RefCell;
 
 use adw::prelude::*;
 use gtk::glib;
-use kukka_core::workspace::PaneMatches;
-use kukka_core::{PaneId, SearchCase, SearchQuery};
+use pytty_core::workspace::PaneMatches;
+use pytty_core::{PaneId, SearchCase, SearchQuery};
 
-use super::app::{KukkaApplication, with_ws};
-use super::window::KukkaWindow;
+use super::app::{PyTTYApplication, with_ws};
+use super::window::PyTTYWindow;
 
 thread_local! {
     /// The open dialog's list and status label, refreshed by `refresh`.
     static OPEN: RefCell<Option<(glib::WeakRef<gtk::ListBox>, glib::WeakRef<gtk::Label>)>> = const { RefCell::new(None) };
 }
 
-pub fn present(win: &KukkaWindow) {
+pub fn present(win: &PyTTYWindow) {
     let entry = gtk::SearchEntry::builder()
         .placeholder_text("Find in all panes")
         .hexpand(true)
@@ -68,9 +68,9 @@ pub fn present(win: &KukkaWindow) {
     list.connect_row_activated(|_, row| {
         let pane = PaneId::from_raw(row.widget_name().parse().unwrap_or_default());
         if let Err(err) = with_ws(|ws| ws.reveal_match(pane, 0)) {
-            glib::g_warning!("kukka", "reveal match: {err}");
+            glib::g_warning!("pytty", "reveal match: {err}");
         }
-        if let Some(app) = KukkaApplication::get() {
+        if let Some(app) = PyTTYApplication::get() {
             app.pump();
         }
     });

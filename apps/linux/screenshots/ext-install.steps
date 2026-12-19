@@ -1,10 +1,10 @@
 # `just ext-install` (scripts/gnome-extension-install.sh, also a step of `just install`)
-# installs or updates kukka's GNOME Shell extension: the four files of the preferences
+# installs or updates pytty's GNOME Shell extension: the four files of the preferences
 # window, the UUID in enabled-extensions and out of disabled-extensions. Run with
 # COMPOSITOR=gnome (GNOME Shell 50, no extension at the start) and with
 # just linux screenshot-gnome46 ext-install (GNOME Shell 46). The lines that start with
 # "#> " are the helpers of the steps. Checks print "ext-install-check <name>: ok|FAIL".
-#> u=terminal-extensions@kukka.dev
+#> u=pytty@perkelelabs.com
 #> o=hotkey-window@kukka.dev
 #> e=$HOME/.local/share/gnome-shell/extensions
 #> s=/src/apps/linux/gnome-shell-extension
@@ -23,8 +23,8 @@ exec . /tmp/ei.sh; run; check second-run "$(state)" "exit=0 login=0 current=1 ['
 # An older version of the same UUID, turned off by the user: the update turns it on again,
 # as Update in the preferences window does.
 exec . /tmp/ei.sh; echo '// older' >> "$e/$u/extension.js"; lists "['a@test.dev']" "['$u']"; run; check updated "$(state)" "exit=0 login=1 current=0 ['a@test.dev', '$u'] @as [] same=yes files=extension.js,frame.js,metadata.json,windows.js"
-# The extension of an older kukka (another UUID) next to an older version of this one.
-exec . /tmp/ei.sh; mkdir -p "$e/$o" && echo '{"uuid": "hotkey-window@kukka.dev"}' > "$e/$o/metadata.json"; echo '// older' >> "$e/$u/frame.js"; lists "['$o', 'a@test.dev', '$u']" "@as []"; run; check old-uuid "$(state) older=$(said 'older kukka') old-dir=$(test -e "$e/$o" && echo yes || echo no)" "exit=0 login=1 current=0 ['a@test.dev', '$u'] @as [] same=yes files=extension.js,frame.js,metadata.json,windows.js older=1 old-dir=no"
+# The extension of an older pytty (another UUID) next to an older version of this one.
+exec . /tmp/ei.sh; mkdir -p "$e/$o" && echo '{"uuid": "hotkey-window@kukka.dev"}' > "$e/$o/metadata.json"; echo '// older' >> "$e/$u/frame.js"; lists "['$o', 'a@test.dev', '$u']" "@as []"; run; check old-uuid "$(state) older=$(said 'older pytty') old-dir=$(test -e "$e/$o" && echo yes || echo no)" "exit=0 login=1 current=0 ['a@test.dev', '$u'] @as [] same=yes files=extension.js,frame.js,metadata.json,windows.js older=1 old-dir=no"
 # Another desktop: nothing changes.
 exec . /tmp/ei.sh; rm -rf "$e/$u"; lists "@as []" "@as []"; (export XDG_CURRENT_DESKTOP=KDE; run); check other-desktop "$(state) skip=$(said 'not GNOME')" "exit=0 login=0 current=0 @as [] @as [] same=no files= skip=1"
 exec . /tmp/ei.sh; (export XDG_DATA_HOME=/tmp/xdg; run); check xdg-data-home "$(state /tmp/xdg/gnome-shell/extensions/$u) home=$(test -e "$e/$u" && echo yes || echo no)" "exit=0 login=1 current=0 ['$u'] @as [] same=yes files=extension.js,frame.js,metadata.json,windows.js home=no"

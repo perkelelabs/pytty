@@ -1,5 +1,5 @@
 # Linux: the workspace in the Fedora 44 image of scripts/linux.sh (GTK 4.22, libadwaita 1.9,
-# lavapipe), on x64 and arm64: tests, clippy for kukka-linux, render goldens and every headless
+# lavapipe), on x64 and arm64: tests, clippy for pytty-linux, render goldens and every headless
 # screenshot preset (weston, sway, Xvfb), uploaded as artifacts. Packages (rpm, deb, Flatpak) on
 # main, and in pull requests that change packaging (package-linux.yml). The image comes from
 # GHCR, tagged with the Dockerfile's hash. Steps: scripts/ci/linux.sh. Docs: docs/ci.md#linux
@@ -62,7 +62,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ". -> target/linux"
-          key: ${{ env.KUKKA_LINUX_IMAGE_TAG }}-${{ hashFiles('third_party/libghostty-vt-sys/build.rs') }}
+          key: ${{ env.PYTTY_LINUX_IMAGE_TAG }}-${{ hashFiles('third_party/libghostty-vt-sys/build.rs') }}
           cache-directories: ~/.cache/zig
           cache-workspace-crates: "true"
           cache-on-failure: "true"
@@ -72,7 +72,7 @@ jobs:
         run: scripts/ci/linux.sh test
 
       # The app-level steps run even when an earlier one failed.
-      - name: Clippy (kukka-linux)
+      - name: Clippy (pytty-linux)
         if: success() || failure()
         run: scripts/ci/linux.sh clippy
 

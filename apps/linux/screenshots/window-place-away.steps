@@ -1,6 +1,6 @@
 # A restored window whose home screen is not connected (O2, O3, O4, P3, P4):
-# COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS="3200x2000 1500x900 800x1280",
-# also with GNOME Shell 46 (KUKKA_LAYOUT=physical too). The screens as in window-place-new.
+# COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_MONITORS="3200x2000 1500x900 800x1280",
+# also with GNOME Shell 46 (PYTTY_LAYOUT=physical too). The screens as in window-place-new.
 # The window gets a home place on the large screen; window-place-away.before then names
 # another monitor in the file. With a temporary place on the small screen the window opens
 # there (O2). With none it opens with the default grid (window-place-default checks the
@@ -9,11 +9,11 @@
 # pointer's screen (O4). Checks print "window-place-away-check <name>: ok|FAIL" (the
 # relaunches: "window-place-away-relaunch-check").
 exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1
-exec /src/docker/quick-frame.sh --main 'kukkaLayout([{scale: 2, x: 1000, y: 0, primary: true}, {scale: 1.5, x: 0, y: 0}, {scale: 1, x: 2600, y: 0}])'
-exec /src/docker/quick-frame.sh --check window-place-away layout 'kukkaLayoutResult()' ok
+exec /src/docker/quick-frame.sh --main 'pyttyLayout([{scale: 2, x: 1000, y: 0, primary: true}, {scale: 1.5, x: 0, y: 0}, {scale: 1, x: 2600, y: 0}])'
+exec /src/docker/quick-frame.sh --check window-place-away layout 'pyttyLayoutResult()' ok
 exec sleep 2; /src/docker/quick-frame.sh --check window-place-away no-overview 'Main.overview.hide(); Main.overview.visible' false
 resize 800 500
-exec /src/docker/quick-frame.sh --main 'kukkaMove(0, "Meta-0", 200, 150)'; sleep 1
-exec /src/docker/quick-frame.sh --check window-place-away home 'kukkaWindows()' 'Meta-0 200,150 800x500 normal'
+exec /src/docker/quick-frame.sh --main 'pyttyMove(0, "Meta-0", 200, 150)'; sleep 1
+exec /src/docker/quick-frame.sh --check window-place-away home 'pyttyWindows()' 'Meta-0 200,150 800x500 normal'
 exec cp /src/apps/linux/screenshots/window-place-away.before /tmp/before-launch
 exec /src/docker/quick-frame.sh --shell-log window-place-away

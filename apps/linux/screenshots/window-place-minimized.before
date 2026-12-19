@@ -1,5 +1,5 @@
 # Before each relaunch of window-place-minimized (the number of the launch is $1).
-f=~/.local/state/kukka/session.toml
+f=~/.local/state/pytty/session.toml
 case "$1" in
     1)
         sed -i 's/^\[\[windows\]\]$/[[windows]]\nminimized = true/' "$f"

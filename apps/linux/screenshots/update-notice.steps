@@ -1,5 +1,5 @@
 # The notice of a newer build (COMPOSITOR=weston, the default, and a release build:
-# KUKKA_GIT_DESCRIBE=v<workspace version>-0-g0123456789, as scripts/ci/linux.sh gives).
+# PYTTY_GIT_DESCRIBE=v<workspace version>-0-g0123456789, as scripts/ci/linux.sh gives).
 # docker/install-build.sh "installs" each build. A release over the same release gives no
 # notice. A newer release gives it; a program in the pane counts its size changes (SIGWINCH):
 # one for the show, one for the dismiss. "Dismiss" with the check box hides the notice of this
@@ -27,7 +27,7 @@ notice declined hidden
 check-text one-change-dismiss size change 2
 exec sleep 1
 check-no-text no-third-change size change 3
-exec grep -q '99.0.0' ~/.local/state/kukka/update-declined && echo "update-notice-check declined-file: ok" >&2 || echo "update-notice-check declined-file: FAIL ($(cat ~/.local/state/kukka/update-declined))" >&2
+exec grep -q '99.0.0' ~/.local/state/pytty/update-declined && echo "update-notice-check declined-file: ok" >&2 || echo "update-notice-check declined-file: FAIL ($(cat ~/.local/state/pytty/update-declined))" >&2
 exec /src/docker/install-build.sh 99.0.0
 check-update
 exec sleep 1

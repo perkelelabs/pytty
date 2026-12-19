@@ -7,9 +7,9 @@
 
 use gtk::gio;
 use gtk::prelude::*;
-use kukka_core::config::{Config, color_schemes};
-use kukka_core::menu_bar::{Item, MENU_BAR, Menu, Slot};
-use kukka_core::{Action, Appearance, KeyBindings, KeyChord, PaneId, Platform};
+use pytty_core::config::{Config, color_schemes};
+use pytty_core::menu_bar::{Item, MENU_BAR, Menu, Slot};
+use pytty_core::{Action, Appearance, KeyBindings, KeyChord, PaneId, Platform};
 
 use super::app::with_ws;
 use super::keys;
@@ -258,7 +258,7 @@ pub fn broadcast_chooser(pane: PaneId) -> (gio::Menu, gio::SimpleActionGroup) {
         let action = gio::SimpleAction::new_stateful(&name, None, &info.checked.to_variant());
         action.set_enabled(info.enabled);
         action.connect_activate(move |_, _| {
-            if let Some(app) = super::app::KukkaApplication::get() {
+            if let Some(app) = super::app::PyTTYApplication::get() {
                 app.perform(&info.id, Some(pane));
             }
         });
@@ -371,7 +371,7 @@ pub fn primary() -> gio::Menu {
             &[
                 Core("preferences"),
                 Core("show_shortcuts"),
-                Ui("_About kukka", "app.about"),
+                Ui("_About pytty", "app.about"),
             ],
             "win.do",
         ),
@@ -388,7 +388,7 @@ fn menu_bar_item() -> gio::MenuItem {
     item
 }
 
-/// The menu bar from the core's layout (`kukka_core::menu_bar::MENU_BAR`). The profiles
+/// The menu bar from the core's layout (`pytty_core::menu_bar::MENU_BAR`). The profiles
 /// and the colour schemes are those of the config when it is built.
 pub fn menu_bar() -> gio::Menu {
     let bar = gio::Menu::new();
@@ -548,7 +548,7 @@ pub fn pane_bar_context(pane: PaneId) -> (gio::Menu, gio::SimpleActionGroup) {
         action.set_enabled(info.enabled);
         let action_id = id.to_owned();
         action.connect_activate(move |_, _| {
-            if let Some(app) = super::app::KukkaApplication::get() {
+            if let Some(app) = super::app::PyTTYApplication::get() {
                 app.perform(&action_id, Some(pane));
             }
         });

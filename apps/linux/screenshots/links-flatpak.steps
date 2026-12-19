@@ -1,6 +1,6 @@
 # Links in the Flatpak: all programs start through `flatpak-spawn --host` (here a script that
 # records its arguments and runs the program, with /.flatpak-info as the sign of a sandbox).
-exec mkdir -p ~/.config/kukka && rm -f /src/build/linux/links-flatpak-*.txt && printf '[links.handlers]\ntest = ["record"]\ngone = ["no-such-handler"]\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && rm -f /src/build/linux/links-flatpak-*.txt && printf '[links.handlers]\ntest = ["record"]\ngone = ["no-such-handler"]\n' > ~/.config/pytty/config.toml
 do reload_config
 exec printf '#!/bin/sh\necho "$*" >> /src/build/linux/links-flatpak-spawn.txt\nshift\nexec "$@"\n' > /usr/local/bin/flatpak-spawn && printf '#!/bin/sh\necho "$*" >> /src/build/linux/links-flatpak-ran.txt\n' > /usr/local/bin/record && cp /usr/local/bin/record /usr/local/bin/xdg-open && chmod +x /usr/local/bin/flatpak-spawn /usr/local/bin/record /usr/local/bin/xdg-open
 exec echo note > /tmp/note.txt && mkdir -p /tmp/folder && touch /.flatpak-info
@@ -17,7 +17,7 @@ type clear && cat /tmp/osc8.txt\n
 expect linked text
 ctrl-click 2 0
 exec sleep 0.5; tail -1 /src/build/linux/links-flatpak-spawn.txt | grep -qx -- '--host record test:x' && tail -1 /src/build/linux/links-flatpak-ran.txt | grep -qx 'test:x' && echo "links-flatpak-check handler: ok" || { echo "links-flatpak-check handler: FAIL"; cat /src/build/linux/links-flatpak-*.txt; }
-exec printf '[links]\neditor = "record {path}"\n[links.handlers]\ngone = ["no-such-handler"]\n' > ~/.config/kukka/config.toml
+exec printf '[links]\neditor = "record {path}"\n[links.handlers]\ngone = ["no-such-handler"]\n' > ~/.config/pytty/config.toml
 do reload_config
 type clear && echo /tmp/note.txt:$((1+2))\n
 expect /tmp/note.txt:3
@@ -25,7 +25,7 @@ ctrl-click 3 0
 exec sleep 0.5; tail -1 /src/build/linux/links-flatpak-spawn.txt | grep -qx -- '--host record /tmp/note.txt' && echo "links-flatpak-check editor: ok" || { echo "links-flatpak-check editor: FAIL"; cat /src/build/linux/links-flatpak-*.txt; }
 # Rules of [[links.open]]: the program of a rule is on the host too, and a rule with a window runs its
 # program in a terminal, without `flatpak-spawn`.
-exec printf '[[links.open]]\npattern = "https://example.com/*"\nprogram = "record --new-window {url}"\n[[links.open]]\nkind = "file"\npattern = "*.txt"\nopen = "window"\nprogram = "sh -c \\"record window $1 in $(pwd); read x\\" sh {path}"\n[links.handlers]\ngone = ["no-such-handler"]\n' > ~/.config/kukka/config.toml
+exec printf '[[links.open]]\npattern = "https://example.com/*"\nprogram = "record --new-window {url}"\n[[links.open]]\nkind = "file"\npattern = "*.txt"\nopen = "window"\nprogram = "sh -c \\"record window $1 in $(pwd); read x\\" sh {path}"\n[links.handlers]\ngone = ["no-such-handler"]\n' > ~/.config/pytty/config.toml
 do reload_config
 type clear && echo https://example.com/$((1+1)) /tmp/note.txt\n
 expect https://example.com/2 /tmp/note.txt

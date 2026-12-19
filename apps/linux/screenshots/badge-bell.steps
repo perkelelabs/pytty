@@ -1,7 +1,7 @@
 # Badge and visual bell drawn by the renderer from Frame::badge / Frame::flash (no overlay).
-exec mkdir -p ~/.config/kukka && printf '[notifications]\nbell = "visual"\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[notifications]\nbell = "visual"\n' > ~/.config/pytty/config.toml
 do reload_config
-type /target/debug/kukka-linux set-badge PROD && echo badge-set\n
+type /target/debug/pytty-linux set-badge PROD && echo badge-set\n
 expect badge-set
 shot badge
 type printf '\\a'; echo rang\n

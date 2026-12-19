@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Performance check of Kukka.app (docs/performance.md). Runs the release-optimized "bench"
+# Performance check of PyTTY.app (docs/performance.md). Runs the release-optimized "bench"
 # build through DebugAutomation in no-focus smoke mode (it never takes the keyboard), each
 # phase in its own launch:
 #   L  launch: process start to the first frame and to the prompt on screen, with a minimal
@@ -19,7 +19,7 @@
 #   V  vtebench (scripts/vtebench.sh): its 12 default workloads in one pane of 100 x 37 cells,
 #      the mean time to write one sample to the PTY
 # Usage: apps/macos/scripts/bench.sh [--no-build]
-# BENCH_PHASES=AD runs a subset (default LNSABCDV); extra env (e.g. KUKKA_SHARED_RENDER_THREAD=1)
+# BENCH_PHASES=AD runs a subset (default LNSABCDV); extra env (e.g. PYTTY_SHARED_RENDER_THREAD=1)
 # is passed to the app.
 # Output: target/macos/bench/<timestamp>/ (results.txt plus raw files).
 set -euo pipefail
@@ -30,9 +30,9 @@ repo=$(cd "$pkg/../.." && pwd)
 bench=$repo/target/macos/bench
 out=$bench/$(date +%Y%m%d-%H%M%S)
 mkdir -p "$out"
-# KUKKA_APP runs another build (an older one, for before/after numbers) without building.
-app=${KUKKA_APP:-$repo/target/macos/app/bench/Kukka.app}
-[[ ${1:-} == --no-build || -n ${KUKKA_APP:-} ]] || "$pkg/scripts/bundle.sh" bench >/dev/null
+# PYTTY_APP runs another build (an older one, for before/after numbers) without building.
+app=${PYTTY_APP:-$repo/target/macos/app/bench/PyTTY.app}
+[[ ${1:-} == --no-build || -n ${PYTTY_APP:-} ]] || "$pkg/scripts/bundle.sh" bench >/dev/null
 
 # 100 MB of shell-like output with 256-colour and truecolour SGR, deterministic.
 data=$bench/ansi-100mb.txt
@@ -65,7 +65,7 @@ seconds() { awk -F: '{ if (NF == 3) print $1 * 3600 + $2 * 60 + $3; else print $
 # Runs the app with a step script in the background; sets $pid.
 launch() {
   local config=$1 script=$2
-  KUKKA_CONFIG=$config KUKKA_DEBUG_SCRIPT="$script" "$app/Contents/MacOS/Kukka" >>"$out/app.log" 2>&1 &
+  PYTTY_CONFIG=$config PYTTY_DEBUG_SCRIPT="$script" "$app/Contents/MacOS/PyTTY" >>"$out/app.log" 2>&1 &
   pid=$!
 }
 wait_for() { local f=$1; for _ in $(seq 1 6000); do [[ -f $f ]] && return; sleep 0.05; done; echo "timeout: $f" >&2; return 1; }
@@ -110,7 +110,7 @@ for shell in sh login; do
   config=$out/config-sh.toml
   [[ $shell == login ]] && config=$out/config.toml
   for i in $(seq 0 10); do
-    KUKKA_STATE_DIR=$out/state-$shell launch "$config" "launch:$out/launch-$shell-$i.txt
+    PYTTY_STATE_DIR=$out/state-$shell launch "$config" "launch:$out/launch-$shell-$i.txt
 quit"
     finish
   done
@@ -309,7 +309,7 @@ EOF
 )"
 finish
 # The PTY floor: the same run with no terminal emulator. The workloads ask tput for the size,
-# so they need the TERM of a Kukka pane, and COLUMNS and LINES.
+# so they need the TERM of a PyTTY pane, and COLUMNS and LINES.
 TERM=xterm-256color COLUMNS=100 LINES=37 script -q /dev/null sh -c "stty cols 100 rows 37; $vtebench/vtebench --benchmarks $vtebench/benchmarks --dat $out/vtebench-floor.dat" >/dev/null
 fi
 after=$(frontmost)
@@ -340,7 +340,7 @@ milestone() {
 newpane() { awk -v a="$1" -v m="$2" '$1 == a { for (i = 2; i <= NF; i++) { split($i, kv, "="); if (kv[1] == m) print kv[2] } }' "$out/newpane.txt" | spread; }
 
 {
-  echo "Kukka bench $(date '+%Y-%m-%d %H:%M'), $(sysctl -n machdep.cpu.brand_string), macOS $(sw_vers -productVersion)"
+  echo "PyTTY bench $(date '+%Y-%m-%d %H:%M'), $(sysctl -n machdep.cpu.brand_string), macOS $(sw_vers -productVersion)"
   # Times on screen come from Metal's presentation times, which a VM does not report ("-").
   if has L; then
     for shell in sh login; do
@@ -367,7 +367,7 @@ newpane() { awk -v a="$1" -v m="$2" '$1 == a { for (i = 2; i <= NF; i++) { split
   echo "render ticks during cat:"; sed 's/^/  /' "$out/stats-cat.txt"
   echo "render ticks during seq:"; sed 's/^/  /' "$out/stats-seq.txt"
   echo "busy during seq (share of samples not waiting): main thread $(busy com.apple.main-thread __CFRunLoopServiceMachPort)," \
-    "pty reader $(busy kukka-pty-reader 'read  (in libsystem_kernel')"
+    "pty reader $(busy pytty-pty-reader 'read  (in libsystem_kernel')"
   echo "render thread blocked in -[CAMetalLayer nextDrawable]: $(grep -m1 'CAMetalLayerPrivateNextDrawableLocked' "$out/sample-seq.txt" | awk '{for (i = 1; i <= NF; i++) if ($i ~ /^[0-9]+$/) { print $i; exit }}') samples"
   echo "pty floor (no terminal: script -q /dev/null ... > /dev/null): cat $floor_cat s, seq $floor_seq s"
   echo "memory:"; sed 's/^/  /' "$out/mem.txt"
@@ -391,4 +391,4 @@ newpane() { awk -v a="$1" -v m="$2" '$1 == a { for (i = 2; i <= NF; i++) { split
   echo "frontmost app before/after: $before / $after"
 } | tee "$out/results.txt"
 # The user switching between their own apps during the minutes of runs is not a failure.
-[[ $after != dev.kukka.Kukka ]] || { echo "bench: FAIL, Kukka is the frontmost app" >&2; exit 4; }
+[[ $after != com.perkelelabs.PyTTY ]] || { echo "bench: FAIL, PyTTY is the frontmost app" >&2; exit 4; }

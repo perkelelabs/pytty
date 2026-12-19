@@ -29,7 +29,7 @@ status.
 - The new image (`--resume-fd N`) takes the lock and the socket from the state, makes
   each session again (the child from its pid, a drain that starts with the saved ring,
   the snapshot, the modes), and reaps the programs that were hung up and not gone yet.
-- The state format (`kukka-pty`'s `remote/state.rs`) is a contract of its own, beside the
+- The state format (`pytty-pty`'s `remote/state.rs`) is a contract of its own, beside the
   wire protocol and `session.toml`: a daemon reads each format from 1 to its own and
   refuses a newer one. The layout of `Upgrade` never changes, so that a client of a later
   major version can still send it to a 1.7 daemon.
@@ -63,4 +63,4 @@ status.
   320 MiB in the daemon and 160 MiB in the check.
 - A daemon older than protocol 1.7 answers `Upgrade` with "unknown request" (the app does
   not send it to one that said an older minor version in its hello) and stays until its
-  last program ends. `kukka doctor` and the log say so; the app shows nothing.
+  last program ends. `pytty doctor` and the log say so; the app shows nothing.

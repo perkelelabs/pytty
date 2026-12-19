@@ -1,4 +1,4 @@
-//! The files kukka-setup installs, packed into the exe by the build script (`format.rs` has the
+//! The files pytty-setup installs, packed into the exe by the build script (`format.rs` has the
 //! layout). [`Payload::parse`] checks the SHA-256 before anything else reads the payload;
 //! [`Payload::extract`] then streams the zstd frame into the files.
 
@@ -43,7 +43,7 @@ impl<'a> Payload<'a> {
             "the setup file is damaged (payload SHA-256 mismatch): download it again"
         );
         let mut reader = Reader(body);
-        ensure!(reader.take(MAGIC.len())? == MAGIC, "not a kukka payload");
+        ensure!(reader.take(MAGIC.len())? == MAGIC, "not a pytty payload");
         let format = reader.u32()?;
         ensure!(
             format == FORMAT,
@@ -249,7 +249,7 @@ mod tests {
     fn extract_refuses_to_overwrite() {
         let blob = pack(&files(), 1).unwrap();
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("kukka.exe"), b"old").unwrap();
+        fs::write(dir.path().join("pytty.exe"), b"old").unwrap();
         let err = Payload::parse(&blob)
             .unwrap()
             .extract(dir.path(), |_| ())
@@ -297,7 +297,7 @@ mod tests {
             .filter(|(path, _)| path != CLI)
             .collect();
         let err = Payload::parse(&pack(&files, 1).unwrap()).err().unwrap();
-        assert!(err.to_string().contains("no bin/kukka.exe"), "{err:#}");
+        assert!(err.to_string().contains("no bin/pytty.exe"), "{err:#}");
     }
 
     #[test]
@@ -313,8 +313,8 @@ mod tests {
     #[test]
     fn paths() {
         for ok in [
-            "kukka.exe",
-            "bin/kukka.exe",
+            "pytty.exe",
+            "bin/pytty.exe",
             "a b/c-d_e.f",
             "console.exe",
             "com10",

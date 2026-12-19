@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use kukka_core::{KeyChord, Platform, SendBinding, SendBindingInfo, SendKind, SendScope, Shortcut};
+use pytty_core::{KeyChord, Platform, SendBinding, SendBindingInfo, SendKind, SendScope, Shortcut};
 use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::Graphics::Gdi::{DEFAULT_GUI_FONT, GetStockObject, HBRUSH, HFONT};
 use windows::Win32::System::SystemServices::{SS_LEFT, SS_NOPREFIX};
@@ -23,7 +23,7 @@ use windows::core::{PCWSTR, w};
 
 use super::util::{pcwstr, wide};
 
-const CLASS: PCWSTR = w!("KukkaSendBindingDialog");
+const CLASS: PCWSTR = w!("PyTTYSendBindingDialog");
 
 const ID_RECORD: u16 = 101;
 const ID_KIND: u16 = 102;
@@ -410,7 +410,7 @@ pub fn show(
             if state.recording.get() && (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN)
             {
                 let event = super::input::shortcut_key(msg.wParam, msg.lParam);
-                if event.code == kukka_core::KeyCode::Escape {
+                if event.code == pytty_core::KeyCode::Escape {
                     state.recording.set(false);
                     state.refresh_record_button();
                     continue;

@@ -3,7 +3,7 @@
 Status: accepted. ADR 0021 adds the questions about paths.
 
 A shell inside the Flatpak sandbox does not see the programs, the process ids and the
-working directories of the host. Inside Flatpak, `kukka-pty` starts `kukka-host-agent`
+working directories of the host. Inside Flatpak, `pytty-pty` starts `pytty-host-agent`
 on the host one time with `flatpak-spawn --host`. The agent opens each PTY, starts each
 shell and sends the PTY file descriptor back, and it answers the questions about host
 processes (foreground process, working directory, login shell, exit status). The agent
@@ -18,7 +18,7 @@ is a static musl binary, so it needs no loader and no library of the host.
   cannot read `/proc` of the host, so each question about the foreground process or the
   working directory is one more process on the host. Tilix ships a helper on the host
   for these questions. The systemd scope of each pane also needs code on the host before
-  `exec`. `kukka-pty` would need a D-Bus client.
+  `exec`. `pytty-pty` would need a D-Bus client.
 - The `flatpak-spawn` program for each shell: it opens no PTY and does not pass a
   resize on.
 - A glibc agent with old symbol versions (`libc-compat` of Ptyxis): does not run on

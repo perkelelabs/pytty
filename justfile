@@ -22,11 +22,11 @@ mod windows
 default:
     @just --list --list-submodules
 
-# Build the app for this host (macOS: debug Kukka.app; Linux: kukka-linux in Docker)
+# Build the app for this host (macOS: debug PyTTY.app; Linux: pytty-linux in Docker)
 [macos]
 build: macos::build
 
-# Build the app for this host (macOS: debug Kukka.app; Linux: kukka-linux in Docker)
+# Build the app for this host (macOS: debug PyTTY.app; Linux: pytty-linux in Docker)
 [linux]
 build: linux::build
 
@@ -70,16 +70,16 @@ install: linux::install
 [linux]
 install-fast: linux::install-fast
 
-# Remove kukka from this machine (the Flatpak and the .deb); `force`: also while kukka runs
+# Remove pytty from this machine (the Flatpak and the .deb); `force`: also while pytty runs
 [linux]
 uninstall mode="": (linux::uninstall mode)
 
-# Install or update kukka's GNOME Shell extension for this user (on GNOME only)
+# Install or update pytty's GNOME Shell extension for this user (on GNOME only)
 [linux]
 ext-install:
     @"{{ just_executable() }}" linux ext-install
 
-# Remove kukka's GNOME Shell extension of this user, or the extension with this UUID
+# Remove pytty's GNOME Shell extension of this user, or the extension with this UUID
 [linux]
 ext-uninstall *uuid:
     @"{{ just_executable() }}" linux ext-uninstall "$@"

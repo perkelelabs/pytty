@@ -1,5 +1,5 @@
 //! Procedural app icon, the same design as the macOS (`apps/macos/scripts/make-icon.swift`) and
-//! Linux icons: a dark rounded body with a prompt chevron and a five-petal flower ("kukka" is
+//! Linux icons: a dark rounded body with a prompt chevron and a five-petal flower ("pytty" is
 //! Finnish for flower). Rendered at build time so no binary assets live in the repository.
 //! Coordinates are taken from the macOS 1024-point design and mapped onto the fuller Windows
 //! icon body.

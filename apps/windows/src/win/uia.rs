@@ -10,7 +10,7 @@
 use std::cell::Cell;
 use std::rc::{Rc, Weak};
 
-use kukka_core::{CellPoint, PaneId};
+use pytty_core::{CellPoint, PaneId};
 use windows::Win32::Foundation::{
     E_FAIL, E_INVALIDARG, E_NOTIMPL, HWND, VARIANT_FALSE, VARIANT_TRUE,
 };
@@ -170,7 +170,7 @@ impl IRawElementProviderSimple_Impl for TerminalProvider_Impl {
         } else if property == UIA_NamePropertyId {
             variant_str("Terminal")
         } else if property == UIA_AutomationIdPropertyId {
-            variant_str("KukkaTerminal")
+            variant_str("PyTTYTerminal")
         } else if property == UIA_IsKeyboardFocusablePropertyId
             || property == UIA_IsTextPatternAvailablePropertyId
         {

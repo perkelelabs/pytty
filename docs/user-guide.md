@@ -1,39 +1,39 @@
 # User guide
 
-How to use kukka day to day. Every option mentioned here is described in the
+How to use pytty day to day. Every option mentioned here is described in the
 [configuration reference](config.md); the command line is in [scripting.md](scripting.md).
 
 ## Getting started
 
-kukka keeps all settings in one TOML file, `~/.config/kukka/config.toml` on macOS and Linux
-and `%APPDATA%\kukka\config.toml` on Windows. Open it with **Open Configuration** (in the
-app menu, the command palette or the settings window); kukka writes a commented template the
+pytty keeps all settings in one TOML file, `~/.config/pytty/config.toml` on macOS and Linux
+and `%APPDATA%\pytty\config.toml` on Windows. Open it with **Open Configuration** (in the
+app menu, the command palette or the settings window); pytty writes a commented template the
 first time. Changes apply as soon as you save. When a line has a problem (a setting that
-kukka does not know, or a value that it cannot use), kukka ignores only that line, uses the
+pytty does not know, or a value that it cannot use), pytty ignores only that line, uses the
 default for it and applies all other settings. A banner at the top of each terminal window
 says which lines are wrong and stays until you correct them. Its first button corrects the
-first line: **Remove** removes a setting that kukka does not know, and **Reset to the
+first line: **Remove** removes a setting that pytty does not know, and **Reset to the
 Default** removes a wrong value, so the default applies. When there are more lines, **Show
 Problems** opens the Problems page of the settings window, which lists each line with the
 same button; a click on a line that belongs to a setting shows that setting, where you can
-choose another value. Before kukka removes a whole section or a trigger, it asks and names
+choose another value. Before pytty removes a whole section or a trigger, it asks and names
 the settings that go. **Open Configuration** opens the file, if you prefer to correct a line
 there (on macOS this is the only way for now). Only when the file is not
-valid TOML (for example a missing quote or bracket) does kukka read none of it: the banner
+valid TOML (for example a missing quote or bracket) does pytty read none of it: the banner
 gives the line, and the previous settings stay in effect (at start, the defaults).
 
-If something does not work as expected, run `kukka doctor` in a kukka window: it checks the
+If something does not work as expected, run `pytty doctor` in a pytty window: it checks the
 config, fonts, shell integration and the terminal setup and says what to fix. When you report
-a problem, give the version: `kukka --version` prints it (in the Flatpak, outside kukka:
-`flatpak run dev.kukka.Kukka --version`). A release has a number such as `1.2.3`; a build of
+a problem, give the version: `pytty --version` prints it (in the Flatpak, outside pytty:
+`flatpak run com.perkelelabs.PyTTY --version`). A release has a number such as `1.2.3`; a build of
 another commit has the name of that commit, such as `git-4ec246b4f4`.
 
 The settings window edits the same file and keeps your comments. From a shell:
 
 ```sh
-kukka set-config font.size 14
-kukka set-config theme.dark dracula
-kukka set-config window.opacity --reset
+pytty set-config font.size 14
+pytty set-config theme.dark dracula
+pytty set-config window.opacity --reset
 ```
 
 To find a setting, type in the search field of the settings window. Each word must match,
@@ -74,18 +74,18 @@ argument in its own row. On Windows the Command field of the settings takes the 
 separated by commas (`pwsh.exe, -NoLogo`). On macOS, Settings > Terminal > Command has
 the same rows as on Linux. In the file this is `terminal.command = ["/bin/zsh", "-l"]`.
 
-If kukka cannot start the program (for example, the path is wrong), the pane starts your
+If pytty cannot start the program (for example, the path is wrong), the pane starts your
 login shell, and on macOS and Linux the banner tells why. If the program ends right after
 it starts (for example, an argument that the program does not accept), the pane keeps its
 output, a line under it names the command and its exit status, and the pane runs your login
 shell. The banner, and on Linux the Command row of the preferences, show the command, its
-exit status and its last line of output. Thus a wrong command never stops kukka from
+exit status and its last line of output. Thus a wrong command never stops pytty from
 opening a window. A program that you end yourself (`exit`, Ctrl+D) closes its pane as
 before. The settings window checks the program before it saves the command, and shows the
 problem on the row (Linux) or in its status line (Windows). A program typed together with
 its arguments (`zsh -l`) is not a program: Linux offers "Split into Arguments", Windows
 tells how to write it. In the Flatpak, the program runs on the host: give its path on the
-host. The [configuration reference](config.md#commands) tells how kukka finds a program and
+host. The [configuration reference](config.md#commands) tells how pytty finds a program and
 what happens when a program ends at once.
 
 With `close_on_exit = false` (Terminal > Close on exit), a pane stays when its program
@@ -150,7 +150,7 @@ Cmd+9 and Alt+9 select the last tab.
 ### Key sequences and the prefix key
 
 A shortcut can also be a key sequence: two keys, one after the other, as in tmux. After
-the first key, kukka waits for the second key with no time limit, and shows the first key
+the first key, pytty waits for the second key with no time limit, and shows the first key
 in the window (Linux and macOS: at the top right of the terminal area; Windows: before the
 title of the selected tab). On Linux and macOS the second key does not go to an input
 method, so a key sequence works also while a Japanese, Chinese or Korean input source is
@@ -174,7 +174,7 @@ To turn the prefix off, so that Ctrl+F goes to the program again: open Settings 
 Shortcuts (Preferences > Keyboard Shortcuts on Linux), click Prefix key and press Backspace
 (Delete on macOS). Or write `prefix = ""` in the config file. The
 key sequences of the prefix are then off. `"ctrl+f" = "unbind"` in `[keybindings]` does
-not turn the prefix off: kukka reports it, and the button "Turn the Prefix Off" of the
+not turn the prefix off: pytty reports it, and the button "Turn the Prefix Off" of the
 problem writes `prefix = ""`. To
 keep the prefix but give one key of its table back, or to set another prefix key:
 
@@ -191,7 +191,7 @@ prefix = "ctrl+b"           # another prefix key; "" turns the prefix off
 A sequence of the prefix moves with the prefix: a new prefix key keeps all these key
 sequences. The prefix key and the first key of a key sequence are not shortcuts alone. If
 the config file gives the prefix key to an action (for example a config from an older
-kukka with `"ctrl+f" = "find"`), the action keeps it and the prefix is off; the problem
+pytty with `"ctrl+f" = "find"`), the action keeps it and the prefix is off; the problem
 banner has the button "Turn the Prefix Off", which writes `prefix = ""`. While the pane is
 in copy mode, Send Prefix Key does nothing. On Linux, the "Add a Key Sequence" button of an
 action on the Keyboard Shortcuts page records a key sequence, and on macOS the "Add
@@ -442,7 +442,7 @@ colours of a profile (`colors = { ... }`), a row of the page names them and remo
 
 ## Colours and appearance
 
-kukka uses the dark appearance by default (`theme.appearance = "dark"`). Set `"light"` for
+pytty uses the dark appearance by default (`theme.appearance = "dark"`). Set `"light"` for
 the light appearance, or `"system"` to follow the light or dark setting of your desktop and
 switch live. `theme.dark` and `theme.light` name the
 colour schemes: one of the built-in ones (listed in config.md), a `.toml` file in
@@ -453,7 +453,7 @@ such a colour wins over the colour scheme that you choose.
 
 ## Shell integration
 
-kukka loads its shell integration into zsh, bash 4.4 and newer, fish, nushell and
+pytty loads its shell integration into zsh, bash 4.4 and newer, fish, nushell and
 PowerShell automatically when it starts them. Nothing to install, and your dotfiles are
 not changed. With it:
 
@@ -494,14 +494,14 @@ manager and images in their default application, also with an editor. A terminal
 the directory of the pane that you click in. The editor also
 opens the config file (**Open Configuration**, and the edit button next to the file in
 Settings); without one, the system's default application for `.toml` files opens it.
-kukka does not read `$EDITOR`.
+pytty does not read `$EDITOR`.
 
 In Settings, **Editor** (Links > Links) is a list: **System Default**, the editors
-that kukka finds on your computer (each with the command that opens the file at the line
+that pytty finds on your computer (each with the command that opens the file at the line
 and column), and **Custom Command**. A known terminal editor, for example Neovim, also turns
 on **Editor runs in a tab**. For a custom command, type it or choose the program with the
 file chooser: a chosen program of a known editor gets the arguments of that editor, and a
-path with spaces gets quotes. A command whose program kukka cannot find or run is not saved,
+path with spaces gets quotes. A command whose program pytty cannot find or run is not saved,
 and Settings tells why. A command without `{path}` gets the path at the end, so
 `editor = "code"` opens the file, but not at its line.
 
@@ -521,7 +521,7 @@ Some web pages in Microsoft Edge, and all other pages in the browser of the syst
 5. **Program**: Microsoft Edge.
 6. Click **Save** (Windows: **Add Rule**).
 
-Markdown files in Glow, in a new kukka window that closes when Glow ends:
+Markdown files in Glow, in a new pytty window that closes when Glow ends:
 
 1. Click **Add Rule** (Windows: **New rule**).
 2. **Kind of link**: Other file.
@@ -530,11 +530,11 @@ Markdown files in Glow, in a new kukka window that closes when Glow ends:
 5. **Program**: Glow (Markdown).
 6. Click **Save** (Windows: **Add Rule**).
 
-The **Program** list has the programs that kukka finds on your computer for this kind of link. For
-another program, choose its file, or type a command. A program that kukka cannot find is not saved,
+The **Program** list has the programs that pytty finds on your computer for this kind of link. For
+another program, choose its file, or type a command. A program that pytty cannot find is not saved,
 and Settings tells why. The first rule that matches a link wins, so move a rule up to put it before
 another. Remove asks first. A program from the list also sets **Open with**: a program of the
-terminal such as Glow opens in a new kukka window. (On Linux a tab that you selected stays.)
+terminal such as Glow opens in a new pytty window. (On Linux a tab that you selected stays.)
 
 The kinds of link are: **Web address**, **Folder**, **Image** (by the extension of the file), **File
 with a line number** (such as `main.rs:12`) and **Other file**. **Open with** can also be a pane
@@ -562,7 +562,7 @@ kind = "image"
 open = "program"
 program = "eog {path}"
 
-# Markdown files in Glow, in a new kukka window that closes when Glow ends.
+# Markdown files in Glow, in a new pytty window that closes when Glow ends.
 [[links.open]]
 name = "Markdown"
 kind = "file"
@@ -572,7 +572,7 @@ program = "glow -p {path}"
 ```
 
 `kind` is `web`, `folder`, `image`, `file_line` or `file`. `open` is `program`, `window`, `tab`,
-`split_right` or `split_down` (the program in a new kukka window, tab or split pane), `editor`,
+`split_right` or `split_down` (the program in a new pytty window, tab or split pane), `editor`,
 `file_manager` or `system`. `on_exit` is `close` (default), `stay` or `shell` for `window`, `tab`,
 `split_right` and `split_down`. The patterns and placeholders are in
 [config.md](config.md#linksopen-the-program-that-opens-a-link).
@@ -634,15 +634,15 @@ A pane is in the list only when its program reports its state (OSC 7501, or OSC 
 progress) or sends a desktop notification. Each row shows the title, then the group, the
 tab, the space (when the window has two or more spaces), the window (when two or more
 windows are open) and the directory. Type to filter the rows. Enter goes to the pane:
-kukka selects its tab, brings its window to the front and gives the pane the focus. While
+pytty selects its tab, brings its window to the front and gives the pane the focus. While
 the list shows, it changes when a pane changes. When no pane is in the list, it shows "No
 pane needs you".
 
-Scripts get the same list with `kukka activity` (see [scripting.md](scripting.md)).
+Scripts get the same list with `pytty activity` (see [scripting.md](scripting.md)).
 
 ## Agents
 
-kukka keeps a list of the panes where an agent program runs, the agent panes. **Next Agent**
+pytty keeps a list of the panes where an agent program runs, the agent panes. **Next Agent**
 (Ctrl+F, then A; also Alt+Shift+Down, ⌥⇧↓ on macOS) and **Previous Agent** (Ctrl+F,
 then Shift+A; also Alt+Shift+Up, ⌥⇧↑ on macOS) go to the next or previous agent pane, also
 in another window. They are in the command palette, in the Window menu on macOS and in the
@@ -665,7 +665,7 @@ A pane is an agent pane when one of these is true:
   a result when you see it (see below), a report of an error when you type in the pane.
   An OSC 21337 status stays until the program removes it.
 
-Progress alone (OSC 9;4, for example of a build tool) does not make an agent pane. kukka
+Progress alone (OSC 9;4, for example of a build tool) does not make an agent pane. pytty
 does not read the screen of a pane.
 
 On Linux and macOS the agents list is in the sidebar, below the spaces, so it shows when
@@ -674,7 +674,7 @@ shows "no agents". Each row has the state symbol of the pane, its location or ta
 the name of the agent program. In the Grouped order, the first line shows the tab name and
 agent program (`1 cluster-beacon · claude`) with a separate task title wrapped to at most two
 lines below. In the Priority order, rows in the current window omit the window prefix and
-other windows use `Win <N> - ` (`Win 1 - Tab 2`, `Win 1 - kukka 1`, `Win 1 - Pinned`).
+other windows use `Win <N> - ` (`Win 1 - Tab 2`, `Win 1 - pytty 1`, `Win 1 - Pinned`).
 Priority puts the task title on top (wrapped to at most two lines) with a
 compact dim location and program line below (`tennesee 1 · claude`); when a pane has no
 distinct task title, the row collapses to one line with the location on the left and the dim
@@ -699,7 +699,7 @@ the order of the list of one window only. The label at the right of the `agents`
 shows the order of the window (`grouped` or `priority`): click it to change the order. Sort
 Agents by Priority is also in the main menu on Linux, in the View menu of the menu bar and
 in the command palette. The window keeps this choice, also after a restart, until you change
-Order of agents. When you change Order of agents while kukka is closed, all windows use the
+Order of agents. When you change Order of agents while pytty is closed, all windows use the
 new order after the restart. **Agents of** (`agents_scope`) selects the agent panes of all
 windows (the default) or of the window only.
 
@@ -711,7 +711,7 @@ new work or ends. A pane that is an agent pane only through the report leaves th
 The tab indicator and the activity list show the result until it ends. A failure (Failed)
 stays until you type in the pane. In navigation mode with **Show the selection while
 navigating**, a result stays in the panes that you only move through: it ends in the
-pane where you end the mode. Text from a script (`kukka send-text`) does not end a
+pane where you end the mode. Text from a script (`pytty send-text`) does not end a
 result.
 
 The name of the program has limits:
@@ -724,18 +724,18 @@ The name of the program has limits:
 - A program in ssh, tmux, herdr or another wrapper has the name of that program. A tmux
   pane of `tmux -CC` has no program on this machine. Such a pane is an agent pane only
   when it reports its state.
-- kukka usually finds a new program at once in a shell with shell integration, else in at
+- pytty usually finds a new program at once in a shell with shell integration, else in at
   most two seconds.
 
 Claude Code reports its state by itself, so it needs no hook. An agent program that does
 not report its state can report it with a hook: a command that the program runs at an
 event, for example when it finishes its work. A hook has no terminal, so it cannot write
-the report to the terminal. Use `kukka report` in the hook. It sends the report to the pane
-in `KUKKA_PANE`, which kukka sets for each program in a pane. kukka does not install hooks:
+the report to the terminal. Use `pytty report` in the hook. It sends the report to the pane
+in `PYTTY_PANE`, which pytty sets for each program in a pane. pytty does not install hooks:
 add them yourself. For example, a hook that the program runs when it finishes its work:
 
 ```sh
-kukka report --state done --app myagent
+pytty report --state done --app myagent
 ```
 
 The states are `working`, `blocked` (with `--kind permission`, `question` or `auth`),
@@ -743,15 +743,15 @@ The states are `working`, `blocked` (with `--kind permission`, `question` or `au
 list, and `--msg` is one line of text for the activity list. Each report replaces the
 report before it, also a report that the program wrote to the terminal. The end rules
 above apply: `working`, `blocked` and `idle` end at the next prompt of the shell or when
-the program ends, so `kukka report --state working` that you type at a prompt with shell
-integration ends at once. In herdr in a kukka pane, all programs have the same
-`KUKKA_PANE`, so their reports replace one report. In tmux, `KUKKA_PANE` is the pane where
+the program ends, so `pytty report --state working` that you type at a prompt with shell
+integration ends at once. In herdr in a pytty pane, all programs have the same
+`PYTTY_PANE`, so their reports replace one report. In tmux, `PYTTY_PANE` is the pane where
 the tmux server started, and that can be another pane. So in tmux (when `TMUX` is set),
-`kukka report` does not use `KUKKA_PANE`: give the pane with `--pane`.
+`pytty report` does not use `PYTTY_PANE`: give the pane with `--pane`.
 
-Test the hook command in a shell of the pane first. `kukka report` exits with status 1 when
-it has no pane (`KUKKA_PANE` is not set because the program does not run in a kukka pane,
-or the program runs in tmux and the command has no `--pane`), when kukka does not run, when
+Test the hook command in a shell of the pane first. `pytty report` exits with status 1 when
+it has no pane (`PYTTY_PANE` is not set because the program does not run in a pytty pane,
+or the program runs in tmux and the command has no `--pane`), when pytty does not run, when
 the pane is closed or when the program of the pane has ended, and with 2 for an incorrect
 option. Some programs, for example
 Claude Code, give a special meaning to exit status 2 of a hook. See
@@ -759,7 +759,7 @@ Claude Code, give a special meaning to exit status 2 of a hook. See
 send the same report as an OSC 7501 sequence (see
 [core-api.md](core-api.md#shell-integration-and-program-status)).
 
-Scripts get the agent program of each agent pane and its state with `kukka list --json` (see
+Scripts get the agent program of each agent pane and its state with `pytty list --json` (see
 [scripting.md](scripting.md)).
 
 ## Hotkey window
@@ -788,16 +788,16 @@ To keep timestamps out of the hotkey window while the other windows show them, m
 profile on the Profiles page, set its Timestamps to off, and select that profile in Hotkey
 Window > Profile.
 
-On Linux, kukka registers the hotkey through the desktop's global shortcuts portal (GNOME
+On Linux, pytty registers the hotkey through the desktop's global shortcuts portal (GNOME
 48 and later, KDE Plasma, Hyprland), which can ask you to confirm it. On older GNOME (for
-example Ubuntu 24.04) the hotkey is not active until you record one: then kukka adds it as
-a custom shortcut "kukka Hotkey Window" in Settings > Keyboard > Custom Shortcuts. To
-remove it, turn the hotkey off in kukka (Backspace in the recorder) or click Revert. On
+example Ubuntu 24.04) the hotkey is not active until you record one: then pytty adds it as
+a custom shortcut "pytty Hotkey Window" in Settings > Keyboard > Custom Shortcuts. To
+remove it, turn the hotkey off in pytty (Backspace in the recorder) or click Revert. On
 other desktops, bind the command in Settings > Hotkey Window > Toggle Command
-(`kukka --toggle-quick-terminal`, or `flatpak run dev.kukka.Kukka --toggle-quick-terminal`
+(`pytty --toggle-quick-terminal`, or `flatpak run com.perkelelabs.PyTTY --toggle-quick-terminal`
 for the Flatpak) as a custom shortcut in your desktop's keyboard settings.
 
-On Linux the desktop decides how much of the placement kukka can do. Settings says so under
+On Linux the desktop decides how much of the placement pytty can do. Settings says so under
 each option that has no effect on your desktop.
 
 - **X11** (any desktop): every option works. The window opens at the chosen edge of the
@@ -811,20 +811,20 @@ each option that has no effect on your desktop.
   for Left and Right, smaller for Center, or the whole screen for Full Screen. The
   animation and "On all workspaces" have no effect: GNOME animates the window and opens it
   on the workspace in use.
-- **GNOME on Wayland with the kukka extension**: kukka has a small extension for GNOME
-  Shell, "Kukka Terminal Extensions". It puts the hotkey window at the chosen edge of the
+- **GNOME on Wayland with the pytty extension**: pytty has a small extension for GNOME
+  Shell, "PyTTY Terminal Extensions". It puts the hotkey window at the chosen edge of the
   chosen screen, above other windows and on every workspace if you want, and it puts each
-  other window of kukka back on its screen (see "Session restore and privacy"). The row
+  other window of pytty back on its screen (see "Session restore and privacy"). The row
   "GNOME Shell Extension" in Preferences > Window > GNOME Shell has an Install button.
   While the hotkey window is enabled and the extension is not active, the Hotkey Window
   page has a row with a Show button that opens that row. After Install, log out and log in
   again once: GNOME starts a new extension only at login. The row then says "The extension
-  places the windows of kukka." There is no slide: GNOME animates the hotkey window on its
+  places the windows of pytty." There is no slide: GNOME animates the hotkey window on its
   screen, and with Animation "Off" it shows and hides at once.
   Remove takes the extension away again; you can also turn
-  it off in GNOME's Extensions app. kukka installs nothing by itself, and the extension
+  it off in GNOME's Extensions app. pytty installs nothing by itself, and the extension
   does nothing on other desktops. Relaunch to Update updates an installed extension (see
-  "Relaunch to Update"). If you build kukka from its source, `just install` also
+  "Relaunch to Update"). If you build pytty from its source, `just install` also
   installs or updates the extension (see [building](building.md)).
 
 To turn the slide off, set Animation to 0: the row shows "Off", and the window shows and
@@ -896,7 +896,7 @@ Names that start with a dot show when the filter starts with a dot.
 
 The list needs the folder of the shell, on this machine. When the shell runs on another
 machine (in `ssh`, or a shell that reports another host), it says "Needs a shell on this
-machine". On macOS and Linux kukka asks the system for the folder of a local shell when the
+machine". On macOS and Linux pytty asks the system for the folder of a local shell when the
 shell does not report it. On Windows only the shell can report its folder, with [shell
 integration](#shell-integration) (OSC 7): in a shell that reports none, such as plain
 `cmd.exe`, the list says "Needs the folder of the shell".
@@ -932,7 +932,7 @@ in copy mode.
 
 ## Timestamps
 
-kukka can show when each line was written, in a column at the right of the pane: the time
+pytty can show when each line was written, in a column at the right of the pane: the time
 of day for today's lines (`14:03:59`), the weekday and the minute for the past week
 (`Mon 14:03`), and the date before that (`2026-10-12`). The times are smaller and dimmer
 than the text and never cover it: while they show, the pane gives 10 columns to them, so
@@ -965,7 +965,7 @@ output: `less` with `-X` (for example `LESS=-RFX`), and the programs that use `l
 their pager, such as `bat` and `glow`. Without `-X` (`LESS=-RF` is enough with less 530 or
 later), less uses the alternate screen, shows no times and gives the screen back when it
 quits. Shell integration is not necessary. Lines restored from the last session (`restore.contents`) have no time,
-because kukka does not know when they were written.
+because pytty does not know when they were written.
 
 A new window has the configured size (Columns and Rows in the preferences, `window.columns`
 and `window.rows`) whether or not it shows times; the times then take their 10 columns from
@@ -1029,14 +1029,14 @@ with the line at this place. After a drag, the line keeps its part of the height
 when the window gets taller or shorter. In navigation mode, the selected row scrolls
 into view.
 
-On Windows, kukka does not show spaces yet: each window has one space, the
+On Windows, pytty does not show spaces yet: each window has one space, the
 command palette and the keyboard shortcut settings do not list the space actions, the key
 sequences of the space actions (for example Ctrl+F, then 1) do nothing, and the scripts
 below tell "not available".
 
 On Linux and macOS, the shortcuts of the table above (`Ctrl+Shift+S`, `Alt+Down`,
 `Alt+Up`, `Ctrl+1` through `Ctrl+9` and `Ctrl+Shift+B`; on macOS `⌃⇧S`, `⌥↓`, `⌥↑`, `⌃1`
-through `⌃9` and `⌃⇧B`) go to kukka, not to the program in the pane. To give
+through `⌃9` and `⌃⇧B`) go to pytty, not to the program in the pane. To give
 one of these keys back to your programs, remove its shortcut in the keyboard shortcut
 settings, or write `"unbind"` for it in `[keybindings]`:
 
@@ -1059,9 +1059,9 @@ The actions do this:
 - **Move Tab to Space 1** through **Move Tab to Space 9** move the tab to another space
   of the window. The window keeps the space that it shows. A tab of tmux does not move.
   The order of the spaces and the tabs that moved come back after a restart.
-- **Close Space** closes all tabs of the space. When programs still run in them, kukka
+- **Close Space** closes all tabs of the space. When programs still run in them, pytty
   asks first. Undo Close brings the space back with its name, its position and its tabs.
-  When all tabs of a tmux session (`tmux -CC`) are in the space, kukka detaches from
+  When all tabs of a tmux session (`tmux -CC`) are in the space, pytty detaches from
   tmux, as Close Window does: the session and its programs continue. When the session
   also has tabs in another space, its tabs in the closed space close as with Close Tab,
   and tmux ends the programs in them.
@@ -1076,10 +1076,10 @@ The actions do this:
 The hotkey window has one space and no space actions. The program in its pane gets the
 keys of the space shortcuts.
 
-Scripts have `kukka new-space`, `kukka rename-space`, `kukka new-tab --space` and
-`kukka focus --space`, and `kukka list` shows the spaces of each window (see
+Scripts have `pytty new-space`, `pytty rename-space`, `pytty new-tab --space` and
+`pytty focus --space`, and `pytty list` shows the spaces of each window (see
 [scripting.md](scripting.md)). On Windows, these commands tell "not available" until
-kukka shows spaces there.
+pytty shows spaces there.
 
 ### Navigation mode
 
@@ -1194,19 +1194,19 @@ Input to This Pane to choose panes one by one. Typing and pasting in any
 pane of the group then reaches all of it, which red stripes mark; the same action again,
 or Stop Broadcasting Input, ends it. Broadcast Input Only From This Pane makes one pane the
 sender: typing in the others then stays in each. Pastes that could run commands ask once
-for the whole group. `kukka send-text` still types only into the pane it names.
+for the whole group. `pytty send-text` still types only into the pane it names.
 
 ## Scripting
 
-The `kukka` command controls the running app: open windows, tabs and splits with a
+The `pytty` command controls the running app: open windows, tabs and splits with a
 directory or command, type or paste text, read a pane's text, set titles and badges, change
 settings and send notifications.
 
 ```sh
-kukka new-tab --cwd ~/src -- nvim
-kukka split --direction down -- htop
-kukka send-text 'make test\n'
-kukka get-text --scrollback > log.txt
+pytty new-tab --cwd ~/src -- nvim
+pytty split --direction down -- htop
+pytty send-text 'make test\n'
+pytty get-text --scrollback > log.txt
 ```
 
 See [scripting.md](scripting.md) for every command and the JSON protocol underneath.
@@ -1214,48 +1214,48 @@ See [scripting.md](scripting.md) for every command and the JSON protocol underne
 ## Migrating from iTerm2
 
 ```sh
-kukka import iterm2 --dry-run   # show what would change
-kukka import iterm2             # write it
+pytty import iterm2 --dry-run   # show what would change
+pytty import iterm2             # write it
 ```
 
 This brings over your iTerm2 profiles (font, command, directory, badge, automatic
 switching rules), triggers, smart selection rules that open links, the hotkey window and
-the settings kukka has in common with iTerm2, setting the colour schemes to Kukka Dark and
-Kukka Light. iTerm2's own files are only read. Anything
+the settings pytty has in common with iTerm2, setting the colour schemes to PyTTY Dark and
+PyTTY Light. iTerm2's own files are only read. Anything
 that could not be carried over is listed at the end with the reason. On macOS the settings
 window offers the import on first launch when it finds iTerm2's preferences.
 
 ## Migrating from Windows Terminal
 
 ```sh
-kukka import windows-terminal --dry-run   # show what would change
-kukka import windows-terminal             # write it
+pytty import windows-terminal --dry-run   # show what would change
+pytty import windows-terminal             # write it
 ```
 
 This brings over your Windows Terminal profiles (command line, starting directory,
-environment, font, colour schemes), the defaults all profiles share, key bindings kukka has
-an action for, the quake window as kukka's hotkey window, and opacity, acrylic, cursor,
+environment, font, colour schemes), the defaults all profiles share, key bindings pytty has
+an action for, the quake window as pytty's hotkey window, and opacity, acrylic, cursor,
 padding and bell. `settings.json` is only read; anything left out is listed with the
 reason.
 
 ## Session restore and privacy
 
-kukka reopens your windows, tabs, splits and their directories at the next launch
+pytty reopens your windows, tabs, splits and their directories at the next launch
 (`restore.enabled`), with the size and the place of each window, and maximized or full
 screen if it was:
 
-- Quit (kukka's menu or shortcut, "Quit" in the GNOME dock or app menu, "Close all windows"
+- Quit (pytty's menu or shortcut, "Quit" in the GNOME dock or app menu, "Close all windows"
   in the Windows taskbar, "Quit" in the macOS Dock, also logout and shutdown): every window
-  that is open comes back. When programs still run, kukka asks one question for all
+  that is open comes back. When programs still run, pytty asks one question for all
   windows; Cancel keeps all of them open.
-- On Linux and Windows kukka ends when you close its last window. That window comes back,
+- On Linux and Windows pytty ends when you close its last window. That window comes back,
   also when you closed it with its close button and confirmed the question about running
   programs. If you cancel the question, nothing closes.
 - A window that you close while other windows stay open does not come back.
 - A window that ends with its last tab or pane (`exit`, Close Tab) does not come back.
 - The hotkey window does not come back: the hotkey opens a new one. After Relaunch to
   Update (below) it comes back with its programs.
-- On macOS kukka stays open when you close its last window, so only the windows open when
+- On macOS pytty stays open when you close its last window, so only the windows open when
   you quit come back.
 
 The size and the place of a window:
@@ -1271,7 +1271,7 @@ The size and the place of a window:
   of the Window settings (Window; `window.columns`, `window.rows`), at
   the scale of its display.
 - macOS and Windows put a restored window back where it was.
-- On GNOME on Wayland with the kukka extension (see "Hotkey window"), each window has a
+- On GNOME on Wayland with the pytty extension (see "Hotkey window"), each window has a
   home place: a display, a place on it, a size and a state. While the home display is
   connected, the home place follows each change of the window, also a move to another
   display, which is then the home display. A window comes back at its home place. When its
@@ -1279,15 +1279,15 @@ The size and the place of a window:
   display was away (its temporary place), or as a new window. A new window opens in the
   centre of the display under the pointer, each next one a step lower and to the right,
   and that display is its home. A window is never larger than the free area of its
-  display, and a window that kukka makes smaller to fit keeps its larger home size.
+  display, and a window that pytty makes smaller to fit keeps its larger home size.
 - With the extension, a window also comes back minimized if it was minimized, and on all
   workspaces if it was there. The windows come back in the order of their last focus: the
   window that you used last is on top and gets the focus again. After Relaunch to Update
   (below) each window also comes back on its workspace. After a quit the windows open on
   the workspace in use: GNOME removes a workspace when its last window closes, so the
-  numbers of the workspaces can change. The extension of an older kukka gives the places
+  numbers of the workspaces can change. The extension of an older pytty gives the places
   only.
-- While kukka runs, a window jumps to its home place when its home display connects, also
+- While pytty runs, a window jumps to its home place when its home display connects, also
   when you put it on another display meanwhile. It also goes back there when another
   display or a panel changes, so what GNOME changes then is not kept. A window that you
   drag at that moment stays where you drop it, and that place is its home. To keep a window
@@ -1305,14 +1305,14 @@ The size and the place of a window:
 It does not save what was on screen unless you turn on
 `restore.contents`: scrollback often holds passwords or tokens a command printed, so keeping
 it on disk is your choice. Restored state lives in a directory only your user can read
-(`~/.local/state/kukka`, `%LOCALAPPDATA%\kukka` on Windows), never in the config file.
+(`~/.local/state/pytty`, `%LOCALAPPDATA%\pytty` on Windows), never in the config file.
 
-On macOS and Linux the programs in your panes also keep running when you quit kukka, when
+On macOS and Linux the programs in your panes also keep running when you quit pytty, when
 it crashes and when you update it (`restore.processes`, on by default): the next launch
 shows the same shells and programs where they were, with their screens. A small helper
-(`kukka-ptyd`) holds them meanwhile; it keeps each screen and the end of what the programs
+(`pytty-ptyd`) holds them meanwhile; it keeps each screen and the end of what the programs
 print in memory, never on disk, and exits when the last program has ended. Closing a
-pane, tab or window ends its programs as always; on Linux, where kukka ends with its last
+pane, tab or window ends its programs as always; on Linux, where pytty ends with its last
 window, the close button of that window is a quit and keeps them (Close Window, its
 shortcut and `exit` still end them). When this is active, the menu labels Quit as **Quit
 (Keep Programs)** and shows **Quit and End Programs** (`quit_and_end_programs`; on Linux
@@ -1324,19 +1324,19 @@ manager keeps running: run `loginctl enable-linger` once if you want that.
 
 ### Relaunch to Update
 
-When a package update, the Flatpak or an installer replaces kukka while it runs (Linux;
+When a package update, the Flatpak or an installer replaces pytty while it runs (Linux;
 the macOS app follows), each window, the hotkey window too, shows a row: "New version
 v<version> is installed." or "New build (<version>) is installed.", with three controls:
 
-- **Relaunch to Update** quits kukka and starts the new build at once. kukka asks first
+- **Relaunch to Update** quits pytty and starts the new build at once. pytty asks first
   only about the programs that the relaunch ends: the panes of `restore.skip`, and all
   panes when `restore.processes` is off. Each window comes back with its size and place,
   also when you set Restored windows to Default size or turned session restore off. The
   hotkey window comes back with its programs, on the screen if it was there, else at the
   next press of the hotkey or of your shortcut for the Toggle Command. With the GNOME Shell extension the windows also come back on
   their workspaces, minimized if they were, in their order.
-- **Dismiss** hides the row in all windows until kukka starts again. The menu item
-  Relaunch to Update stays (in the main menu above Quit, and in the kukka menu of the menu
+- **Dismiss** hides the row in all windows until pytty starts again. The menu item
+  Relaunch to Update stays (in the main menu above Quit, and in the pytty menu of the menu
   bar).
 - **Do not show again for this version**, then Dismiss: the row does not come again for
   this version. A newer version shows it again.
@@ -1344,23 +1344,23 @@ v<version> is installed." or "New build (<version>) is installed.", with three c
 The row takes its height from the panes, so a program in a pane gets one size change when
 the row shows and one when it goes.
 
-On GNOME the relaunch also updates the kukka GNOME Shell extension when you installed it,
+On GNOME the relaunch also updates the pytty GNOME Shell extension when you installed it,
 also when you turned it off (it stays off). GNOME starts the new extension only at the next
 login, so a second row asks you to log out and log in again; its Dismiss hides it for this
 version of the extension. When the extension is not installed, the row of the update has a
 second line that recommends it, with a button Show that opens its row in the preferences.
-kukka installs the extension only when you click Install there.
+pytty installs the extension only when you click Install there.
 
-On Windows there is no row: setup does not replace a running kukka.
+On Windows there is no row: setup does not replace a running pytty.
 
 ### Commands and environments that come back
 
 When a pane's process is no longer running at the next launch (for example after a
-restart of the computer), kukka does not blindly open a bare login shell with the default
+restart of the computer), pytty does not blindly open a bare login shell with the default
 environment. With **Restore running commands** (`restore.commands`, on by default):
 
-- Panes launched with a custom command or custom environment (via a profile, `kukka
-  new-tab --env KEY=VALUE -- ...`, or `kukka split`) come back with that same command and
+- Panes launched with a custom command or custom environment (via a profile, `pytty
+  new-tab --env KEY=VALUE -- ...`, or `pytty split`) come back with that same command and
   environment.
 - Interactive shell panes running a foreground program (such as an editor, `ssh`, or a
   CLI tool started with custom environment variables) restart that command in its working
@@ -1368,11 +1368,11 @@ environment. With **Restore running commands** (`restore.commands`, on by defaul
   the same directory keep their own configuration variables. When the restored foreground
   program ends, the pane starts its usual shell.
 - Stateful programs or hooks whose resume arguments differ from their initial command line
-  can also override a pane's saved command with `kukka set-restore-command [--pid PID] --
+  can also override a pane's saved command with `pytty set-restore-command [--pid PID] --
   <command...>` (keeping the pane's working directory and environment diff intact; scoped to
   that process when `--pid` is given).
 - Ephemeral boot and desktop variables (`WAYLAND_DISPLAY`, `DISPLAY`,
-  `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `XDG_RUNTIME_DIR`, `KUKKA_*`, `SHLVL`,
+  `DBUS_SESSION_BUS_ADDRESS`, `SSH_AUTH_SOCK`, `XDG_RUNTIME_DIR`, `PYTTY_*`, `SHLVL`,
   `PWD`, etc.) are never saved, so restored programs pick up the new desktop session.
 - Destructive and one-shot foreground commands listed in **Skip commands on restore**
   (`restore.skip_commands`, such as `rm`, `sudo`, `reboot`, `git`, `cargo`) are not
@@ -1381,16 +1381,16 @@ environment. With **Restore running commands** (`restore.commands`, on by defaul
 - After **Quit and End Programs** nothing comes back that it ended: no foreground
   program, no custom command and no `set-restore-command` override. The panes come back
   with their working directories, their launch environments and their shells.
-- Saved commands and environments are stored only in `session.toml` inside kukka's
+- Saved commands and environments are stored only in `session.toml` inside pytty's
   private per-user state directory (0700 directory, 0600 file on macOS and Linux), never
-  in `config.toml`, and are checkpointed in the background while kukka runs so they
+  in `config.toml`, and are checkpointed in the background while pytty runs so they
   survive crashes too. Panes omitted by `restore.skip` are not saved.
 
 Programs can read the clipboard through OSC 52 only after you allow it
 (`clipboard.osc52_read = "ask"`, or `"deny"`); writing to it is allowed by default
-(`clipboard.osc52_write`). kukka asks before it pastes text with line breaks into a
+(`clipboard.osc52_write`). pytty asks before it pastes text with line breaks into a
 program that would run each line at once (`clipboard.confirm_paste`). zsh, fish and most
-editors turn on bracketed paste and take the text without running it, so kukka does not
+editors turn on bracketed paste and take the text without running it, so pytty does not
 ask there. Files a program sends for download (iTerm2's `it2dl`) are never saved without
 asking (`images.downloads`). The clipboard question and the Save Download dialog name the
 tab of the program, for example "Tab 1 of logs", because the program can be in a tab or a

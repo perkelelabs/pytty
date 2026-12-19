@@ -19,7 +19,7 @@ func render(_ px: Int) -> Data {
                ending: NSColor(calibratedRed: 0.06, green: 0.06, blue: 0.09, alpha: 1))!
         .draw(in: shape, angle: -90)
 
-    // "kukka" is Finnish for flower: five petals around a centre.
+    // "pytty" is Finnish for flower: five petals around a centre.
     let centre = NSPoint(x: 600 * s, y: 420 * s)
     NSColor(calibratedRed: 0.98, green: 0.62, blue: 0.75, alpha: 1).setFill()
     for i in 0..<5 {

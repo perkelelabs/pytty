@@ -59,7 +59,7 @@ pub struct FindBarLayout {
     /// The controls that show, in the coordinates of the bar. The others hide.
     pub controls: Vec<(Control, Rect)>,
     /// What the bar covers, in pixels from the pane's top left corner: everything right of
-    /// `.0` and above `.1` (`kukka_core::SearchCover`).
+    /// `.0` and above `.1` (`pytty_core::SearchCover`).
     pub cover: (u32, u32),
 }
 

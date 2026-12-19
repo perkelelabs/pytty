@@ -181,7 +181,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for SidebarLists {
-        const NAME: &'static str = "KukkaSidebarLists";
+        const NAME: &'static str = "PyTTYSidebarLists";
         type Type = super::SidebarLists;
         type ParentType = gtk::Widget;
     }

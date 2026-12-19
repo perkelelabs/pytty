@@ -1,9 +1,9 @@
 # Next launch: the same shell (its pid) and program. The first line fails when the app did not
 # end by itself: the runner quits it after the last step, which keeps the programs as well.
-exec [ -e /tmp/kukka-still-open ] && r=FAIL || r=ok; echo "processes-close-relaunch-check ended-by-close: $r"
+exec [ -e /tmp/pytty-still-open ] && r=FAIL || r=ok; echo "processes-close-relaunch-check ended-by-close: $r"
 expect-windows 1
 check-text screen inner-42
 type again\n
 check-text program got-again
-type [ $$ = $(cat /tmp/kukka-shell) ] && echo same-$((40+2))\n
+type [ $$ = $(cat /tmp/pytty-shell) ] && echo same-$((40+2))\n
 check-text shell same-42

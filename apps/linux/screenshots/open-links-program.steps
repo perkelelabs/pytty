@@ -2,8 +2,8 @@
 # where it runs, Custom Command and its check, the file chooser, rules of the file, and a
 # check whose result comes late. Run with COMPOSITOR=x11: xdotool types into the Command row and
 # pastes into the file chooser. Checks print "open-links-program-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka /opt/view && printf '#!/bin/sh\n' > /usr/local/bin/firefox && for p in /usr/local/bin/microsoft-edge /usr/local/bin/eog /usr/local/bin/glow "/opt/view/my viewer"; do cp /usr/local/bin/firefox "$p"; done && chmod 755 /usr/local/bin/* "/opt/view/my viewer" && echo text > /opt/view/notes.txt
-exec printf '# mine\n[links]\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty /opt/view && printf '#!/bin/sh\n' > /usr/local/bin/firefox && for p in /usr/local/bin/microsoft-edge /usr/local/bin/eog /usr/local/bin/glow "/opt/view/my viewer"; do cp /usr/local/bin/firefox "$p"; done && chmod 755 /usr/local/bin/* "/opt/view/my viewer" && echo text > /opt/view/notes.txt
+exec printf '# mine\n[links]\n' > ~/.config/pytty/config.toml
 do reload_config
 do preferences
 exec sleep 1
@@ -47,7 +47,7 @@ exec sleep 0.3
 exec xdotool type --delay 5 'nosuch-viewer {path}' && sleep 0.8
 prefs-in-view missing-shown Cannot find the program “nosuch-viewer”
 prefs-row Save
-exec sleep 0.3; grep -q nosuch ~/.config/kukka/config.toml && echo "open-links-program-check missing-not-saved: FAIL" || echo "open-links-program-check missing-not-saved: ok"
+exec sleep 0.3; grep -q nosuch ~/.config/pytty/config.toml && echo "open-links-program-check missing-not-saved: FAIL" || echo "open-links-program-check missing-not-saved: ok"
 shot missing
 exec xdotool key ctrl+a && xdotool type --delay 5 '/opt/view/notes.txt' && sleep 0.8
 prefs-in-view noexec-shown “/opt/view/notes.txt” is not an executable file
@@ -57,7 +57,7 @@ prefs-in-view url-shown {url} is not for this kind of link: use {path}
 exec xdotool key ctrl+a && xdotool type --delay 5 'eog --fullscreen' && sleep 0.8
 prefs-row Save
 exec sleep 0.5
-exec c=~/.config/kukka/config.toml; grep -qx 'program = "eog --fullscreen"' $c && grep -qx 'kind = "image"' $c && grep -qx 'open = "program"' $c && echo "open-links-program-check custom-written: ok" || { echo "open-links-program-check custom-written: FAIL"; cat $c; }
+exec c=~/.config/pytty/config.toml; grep -qx 'program = "eog --fullscreen"' $c && grep -qx 'kind = "image"' $c && grep -qx 'open = "program"' $c && echo "open-links-program-check custom-written: ok" || { echo "open-links-program-check custom-written: FAIL"; cat $c; }
 prefs-shows custom-summary Image = Image: eog --fullscreen
 shot custom
 # The file chooser: the path is pasted (Ctrl+L, Ctrl+V), the location entry completes typed text.
@@ -74,10 +74,10 @@ exec sleep 1.5 && printf %s '/opt/view/my viewer' | xclip -selection clipboard >
 prefs-value chosen-quoted Command = '/opt/view/my viewer'
 prefs-row Save
 exec sleep 0.5
-exec c=~/.config/kukka/config.toml; grep -qx "program = \"'/opt/view/my viewer'\"" $c && echo "open-links-program-check chosen-written: ok" || { echo "open-links-program-check chosen-written: FAIL"; cat $c; }
+exec c=~/.config/pytty/config.toml; grep -qx "program = \"'/opt/view/my viewer'\"" $c && echo "open-links-program-check chosen-written: ok" || { echo "open-links-program-check chosen-written: FAIL"; cat $c; }
 # Rules of the file: a known command shows as its program, and one that is missing shows why, with
 # no edit. The first rule is open, because the rule in its place was.
-exec printf '[[links.open]]\nname = "Docs"\npattern = "docs.example.com"\nprogram = "firefox {url}"\n\n[[links.open]]\nname = "Old"\nkind = "file"\nopen = "window"\nprogram = "gone-viewer {path}"\n' > ~/.config/kukka/config.toml
+exec printf '[[links.open]]\nname = "Docs"\npattern = "docs.example.com"\nprogram = "firefox {url}"\n\n[[links.open]]\nname = "Old"\nkind = "file"\nopen = "window"\nprogram = "gone-viewer {path}"\n' > ~/.config/pytty/config.toml
 do reload_config
 exec sleep 0.8
 prefs-combo file-known Program=Select a Program|[Firefox]|Microsoft Edge|Choose Program…|Custom Command
@@ -89,7 +89,7 @@ prefs-combo file-custom Program=Select a Program|Glow (Markdown)|less|Choose Pro
 prefs-in-view file-problem Cannot find the program “gone-viewer”
 shot file-problem
 # A result that comes after a later edit does not count. The lookup of one program is slow here:
-# /.flatpak-info makes kukka use `flatpak-spawn`, a script that waits for that program.
+# /.flatpak-info makes pytty use `flatpak-spawn`, a script that waits for that program.
 exec printf '#!/bin/sh\ncase "$*" in *slow-viewer*) touch /tmp/slow-started; sleep 1.2 ;; esac\nshift\nexec "$@"\n' > /usr/local/bin/flatpak-spawn && chmod +x /usr/local/bin/flatpak-spawn && touch /.flatpak-info
 prefs-text Command = slow-viewer {path}
 exec sleep 0.6
@@ -98,5 +98,5 @@ exec sleep 1.5; [ -e /tmp/slow-started ] && echo "open-links-program-check late-
 prefs-shows late-ignored Cannot find the program “slow-viewer” != Cannot
 prefs-row Save
 exec sleep 0.5
-exec c=~/.config/kukka/config.toml; grep -qx 'program = "glow {path}"' $c && ! grep -q slow $c && echo "open-links-program-check late-saved: ok" || { echo "open-links-program-check late-saved: FAIL"; cat $c; }
-exec echo "final config:"; cat ~/.config/kukka/config.toml
+exec c=~/.config/pytty/config.toml; grep -qx 'program = "glow {path}"' $c && ! grep -q slow $c && echo "open-links-program-check late-saved: ok" || { echo "open-links-program-check late-saved: FAIL"; cat $c; }
+exec echo "final config:"; cat ~/.config/pytty/config.toml

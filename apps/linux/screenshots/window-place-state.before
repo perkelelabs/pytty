@@ -1,7 +1,7 @@
 # Before each launch of window-place-state.steps2, with the number of the launch: the
 # pointer on the small screen, and the state that the window must have.
 q=/src/docker/quick-frame.sh
-$q --main 'kukkaPointerOn("Meta-1"); kukkaWatchFrames()'
+$q --main 'pyttyPointerOn("Meta-1"); pyttyWatchFrames()'
 case $1 in
     1) echo maximized ;;
     *) echo fullscreen ;;

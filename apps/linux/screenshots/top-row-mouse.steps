@@ -24,7 +24,7 @@ check-window merged-last windows=1 tabs=2 panes=2 size=912x582
 check-text merged-last-text moved-last
 do close_tab
 check-text back-to-one tab-one
-exec xdotool windowmove "$(xdotool search --onlyvisible --class kukka | tail -1)" 339 204 && sleep 0.3
+exec xdotool windowmove "$(xdotool search --onlyvisible --class pytty | tail -1)" 339 204 && sleep 0.3
 do new_tab
 type PS1='$ '; clear; echo tab-t''wo\n
 expect tab-two
@@ -63,7 +63,7 @@ do new_tab
 do select_tab:1
 exec sleep 0.5
 selected-tab first-tab in-view
-exec w=$(xdotool search --onlyvisible --class kukka | tail -1); eval $(xdotool getwindowgeometry --shell $w); xdotool mousemove $((X + 335)) $((Y + 20)); sleep 0.5; xdotool click --repeat 5 --delay 100 5; sleep 1.5
+exec w=$(xdotool search --onlyvisible --class pytty | tail -1); eval $(xdotool getwindowgeometry --shell $w); xdotool mousemove $((X + 335)) $((Y + 20)); sleep 0.5; xdotool click --repeat 5 --delay 100 5; sleep 1.5
 selected-tab wheel-scrolls out-of-view
 do next_tab
 exec sleep 0.5

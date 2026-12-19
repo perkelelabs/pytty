@@ -76,7 +76,7 @@ window-state fullscreen
 top-bars full-screen 0
 check-grid full-screen-grid 140x44
 shot full-screen
-exec mkdir -p ~/.config/kukka && printf '[window\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[window\n' > ~/.config/pytty/config.toml
 do reload_config
 banner full-screen-banner config.toml:1:
 top-bars full-screen-banner-only 0
@@ -88,7 +88,7 @@ banner banner-stays config.toml:1:
 shot banner
 window-state fullscreen
 top-bars full-screen-again 0
-exec rm ~/.config/kukka/config.toml
+exec rm ~/.config/pytty/config.toml
 do reload_config
 banner no-banner hidden
 top-bars full-screen-no-banner 0

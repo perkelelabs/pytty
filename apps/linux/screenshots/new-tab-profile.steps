@@ -4,7 +4,7 @@
 # without a profile. Run with COMPOSITOR=sway: `grim` saves the whole output with the open
 # menu. Checks print "new-tab-profile-check <name>: ok|FAIL".
 # Each pane of a profile writes its name to /tmp/profile-panes, then runs a shell.
-exec rm -f /tmp/profile-panes; mkdir -p ~/.config/kukka && printf '[profiles.home]\ncommand = ["/bin/sh", "-c", "echo home >> /tmp/profile-panes; echo profile-home-$((40+2)); exec sh"]\n\n[profiles.my_work]\ncommand = ["/bin/sh", "-c", "echo my_work >> /tmp/profile-panes; echo profile-work-$((40+2)); exec sh"]\nbadge = "WORK"\n' > ~/.config/kukka/config.toml
+exec rm -f /tmp/profile-panes; mkdir -p ~/.config/pytty && printf '[profiles.home]\ncommand = ["/bin/sh", "-c", "echo home >> /tmp/profile-panes; echo profile-home-$((40+2)); exec sh"]\n\n[profiles.my_work]\ncommand = ["/bin/sh", "-c", "echo my_work >> /tmp/profile-panes; echo profile-work-$((40+2)); exec sh"]\nbadge = "WORK"\n' > ~/.config/pytty/config.toml
 do reload_config
 # Two profiles: their names (`_` doubled: GTK would read one as a mnemonic), then the
 # Profiles page.
@@ -25,7 +25,7 @@ menu-activate New Window with Profile > home
 expect-windows 2
 exec sleep 0.5; [ "$(tr '\n' ' ' < /tmp/profile-panes)" = "my_work home " ] && echo "new-tab-profile-check window-runs-profile: ok" || echo "new-tab-profile-check window-runs-profile: FAIL ($(cat /tmp/profile-panes))"
 # The list follows the file at once: special characters and a long name.
-exec printf '[profiles.home]\n\n[profiles."R&D <prod>"]\n\n[profiles."A very long profile name for the production database servers"]\n' > ~/.config/kukka/config.toml
+exec printf '[profiles.home]\n\n[profiles."R&D <prod>"]\n\n[profiles."A very long profile name for the production database servers"]\n' > ~/.config/pytty/config.toml
 do reload_config
 menu-items follows-file New Tab with Profile = A very long profile name for the produc…|R&D <prod>|home|-|Manage Profiles…
 menu-open New Tab with Profile
@@ -42,7 +42,7 @@ dialog-response create
 prefs-close
 menu-items follows-page New Window with Profile = A very long profile name for the produc…|Office|R&D <prod>|home|-|Manage Profiles…
 # Without a profile: only "Manage Profiles…", which opens the Profiles page.
-exec printf '# no profiles\n' > ~/.config/kukka/config.toml
+exec printf '# no profiles\n' > ~/.config/pytty/config.toml
 do reload_config
 menu-items tab-none New Tab with Profile = Manage Profiles…
 menu-items window-none New Window with Profile = Manage Profiles…

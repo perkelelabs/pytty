@@ -36,7 +36,7 @@ impl Color {
         Self { a, ..self }
     }
 
-    pub fn from_rgb(c: kukka_core::frame_types::Rgb, alpha: f32) -> Self {
+    pub fn from_rgb(c: pytty_core::frame_types::Rgb, alpha: f32) -> Self {
         Self {
             r: f32::from(c.r) / 255.0,
             g: f32::from(c.g) / 255.0,
@@ -71,21 +71,21 @@ pub struct Theme {
 }
 
 /// The OS light/dark setting (reported to the core with `set_appearance`).
-pub fn system_appearance() -> kukka_core::Appearance {
+pub fn system_appearance() -> pytty_core::Appearance {
     if read_dark_mode().unwrap_or(true) {
-        kukka_core::Appearance::Dark
+        pytty_core::Appearance::Dark
     } else {
-        kukka_core::Appearance::Light
+        pytty_core::Appearance::Light
     }
 }
 
 impl Theme {
     /// The chrome theme for a window: the config's `theme.appearance` (or the OS setting) and
     /// `window.opacity` / `window.blur`. `slides` windows (the dropdown) never use Mica.
-    pub fn from_config(config: &kukka_core::Config, slides: bool) -> Self {
-        use kukka_core::config::AppearanceMode;
+    pub fn from_config(config: &pytty_core::Config, slides: bool) -> Self {
+        use pytty_core::config::AppearanceMode;
         let dark = match config.theme.appearance {
-            AppearanceMode::System => system_appearance() == kukka_core::Appearance::Dark,
+            AppearanceMode::System => system_appearance() == pytty_core::Appearance::Dark,
             AppearanceMode::Dark => true,
             AppearanceMode::Light => false,
         };

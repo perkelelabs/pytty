@@ -25,7 +25,7 @@ keys stay, and it writes nothing unless the changed file still loads.
 ## Consequences
 
 - While the file has a TOML syntax error, no settings window can change a setting: the
-  writer never writes such a file. Entries that kukka skips (ADR 0004) do not block a
+  writer never writes such a file. Entries that pytty skips (ADR 0004) do not block a
   write. They stay as they are, but for the entry of the changed option.
 - Colour scheme files in `themes/` are an exception: an edit rewrites the file and loses
   its comments.

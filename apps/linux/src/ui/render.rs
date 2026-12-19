@@ -1,15 +1,15 @@
-//! One `kukka-render` renderer per pane, turning frames into `GdkTexture`s.
+//! One `pytty-render` renderer per pane, turning frames into `GdkTexture`s.
 //!
 //! Preferred: the dmabuf target, wrapped zero-copy in `GdkDmabufTexture` (which
 //! `GtkGraphicsOffload` can put on a compositor subsurface). Fallback when the driver cannot
-//! export dmabufs (or `KUKKA_RENDER=offscreen`): the offscreen target read back into a
+//! export dmabufs (or `PYTTY_RENDER=offscreen`): the offscreen target read back into a
 //! `GdkMemoryTexture`.
 
 use std::sync::{Arc, Mutex};
 
 use gtk::{gdk, glib};
-use kukka_core::Frame;
-use kukka_render::{FontConfig, Padding, RenderError, Renderer, SurfaceTarget};
+use pytty_core::Frame;
+use pytty_render::{FontConfig, Padding, RenderError, Renderer, SurfaceTarget};
 
 /// DRM_FORMAT_XBGR8888: same 32-bit R8G8B8X8 layout as AB24 but opaque, allowing GTK's
 /// `GtkGraphicsOffload` and the compositor to skip alpha blending on opaque terminals.
@@ -32,7 +32,7 @@ pub struct PaneRenderer {
 
 impl PaneRenderer {
     pub fn new(size_px: (u32, u32), scale: f32, font: FontConfig) -> Result<Self, RenderError> {
-        let offscreen = std::env::var("KUKKA_RENDER").is_ok_and(|v| v == "offscreen");
+        let offscreen = std::env::var("PYTTY_RENDER").is_ok_and(|v| v == "offscreen");
         if !offscreen {
             match Renderer::new(SurfaceTarget::Dmabuf, size_px, scale, font.clone()) {
                 Ok(renderer) => {
@@ -47,7 +47,7 @@ impl PaneRenderer {
                 Err(err) => {
                     log::warn!("dmabuf rendering unavailable ({err}); using offscreen");
                     glib::g_info!(
-                        "kukka",
+                        "pytty",
                         "dmabuf rendering unavailable ({err}); using offscreen"
                     );
                 }

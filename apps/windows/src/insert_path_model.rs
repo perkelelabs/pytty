@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use kukka_core::{PathCompletion, PathItem, PathList};
+use pytty_core::{PathCompletion, PathItem, PathList};
 
 /// A row of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,7 +113,7 @@ mod tests {
 
     use std::path::PathBuf;
 
-    use kukka_core::PathItemKind;
+    use pytty_core::PathItemKind;
 
     fn item(name: &str, kind: PathItemKind) -> PathItem {
         PathItem {

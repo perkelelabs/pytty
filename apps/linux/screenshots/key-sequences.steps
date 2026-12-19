@@ -3,7 +3,7 @@
 # "key-sequences-check <name>: ok|FAIL".
 # The default prefix is Ctrl+F (ADR 0033): with an empty config file it waits for the second
 # key, and Ctrl+F, then F types Ctrl+F in the program (cat -v shows ^F).
-exec mkdir -p ~/.config/kukka && : > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && : > ~/.config/pytty/config.toml
 do reload_config
 type PS1='$ '; clear\n
 exec xdotool key ctrl+f
@@ -29,7 +29,7 @@ check-no-text held-last-pane-text ^F
 shot held-last-pane
 exec xdotool key ctrl+c
 type clear\n
-exec mkdir -p ~/.config/kukka && printf '[keys]\nprefix = "ctrl+b"\n\n[keybindings]\n"prefix+c" = "new_tab"\n"prefix+b" = "send_prefix"\n"prefix+x" = "close_pane"\n"prefix+r" = "rename_space"\n"prefix+o" = "preferences"\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[keys]\nprefix = "ctrl+b"\n\n[keybindings]\n"prefix+c" = "new_tab"\n"prefix+b" = "send_prefix"\n"prefix+x" = "close_pane"\n"prefix+r" = "rename_space"\n"prefix+o" = "preferences"\n' > ~/.config/pytty/config.toml
 do reload_config
 type PS1='$ '; clear\n
 exec xdotool key ctrl+b
@@ -90,12 +90,12 @@ exec xdotool key ctrl+b
 exec sleep 0.3
 shot record-first
 exec xdotool key y && sleep 0.5
-exec c=~/.config/kukka/config.toml; grep -q '^"prefix+y" = "copy"' $c && echo "key-sequences-check record: ok" || { echo "key-sequences-check record: FAIL"; cat $c; }
+exec c=~/.config/pytty/config.toml; grep -q '^"prefix+y" = "copy"' $c && echo "key-sequences-check record: ok" || { echo "key-sequences-check record: FAIL"; cat $c; }
 # Escape cancels the dialog also after the first key: nothing is written.
 shortcut-add-sequence paste
 exec sleep 0.3
 exec xdotool key ctrl+b Escape && sleep 0.5
-exec c=~/.config/kukka/config.toml; grep -q '"paste"' $c && { echo "key-sequences-check record-escape: FAIL"; cat $c; } || echo "key-sequences-check record-escape: ok"
+exec c=~/.config/pytty/config.toml; grep -q '"paste"' $c && { echo "key-sequences-check record-escape: FAIL"; cat $c; } || echo "key-sequences-check record-escape: ok"
 prefs-focus Copy
 shot recorded
-exec echo "final config:"; cat ~/.config/kukka/config.toml
+exec echo "final config:"; cat ~/.config/pytty/config.toml

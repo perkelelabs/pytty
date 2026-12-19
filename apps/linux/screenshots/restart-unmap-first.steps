@@ -1,17 +1,17 @@
 # The windows of a relaunch can close before the signal Restarting comes: the signal goes
 # through the bus daemon, the unmaps go directly to Mutter. The extension then still keeps
 # the workspace of a window that closed in the last second (COMPOSITOR=gnome
-# KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1000 KUKKA_LOG=info; also with GNOME Shell
-# 46). A on workspace 0, B alone on workspace 1. B closes, and when it is gone kukka sends
+# PYTTY_GNOME_EXTENSION=on PYTTY_MONITORS=1600x1000 PYTTY_LOG=info; also with GNOME Shell
+# 46). A on workspace 0, B alone on workspace 1. B closes, and when it is gone pytty sends
 # Restarting: workspace 1 stays for the 10 s of Restarting, and then GNOME removes it.
 # Checks print "restart-unmap-first-check <name>: ok|FAIL".
 exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1
-exec /src/docker/quick-frame.sh --main 'kukkaDynamicWorkspaces()'; sleep 1
+exec /src/docker/quick-frame.sh --main 'pyttyDynamicWorkspaces()'; sleep 1
 do new_window
-exec sleep 2; /src/docker/quick-frame.sh --main 'kukkaToWorkspace(1, 1)'
-exec sleep 1; /src/docker/quick-frame.sh --check restart-unmap-first before 'kukkaWorkspaces()' 3
-exec q=/src/docker/quick-frame.sh; $q --main 'kukkaClose(1)'; for _ in $(seq 40); do [ "$($q --value 'kukkaWindows().split("; ").length')" = 1 ] && break; sleep 0.02; done
+exec sleep 2; /src/docker/quick-frame.sh --main 'pyttyToWorkspace(1, 1)'
+exec sleep 1; /src/docker/quick-frame.sh --check restart-unmap-first before 'pyttyWorkspaces()' 3
+exec q=/src/docker/quick-frame.sh; $q --main 'pyttyClose(1)'; for _ in $(seq 40); do [ "$($q --value 'pyttyWindows().split("; ").length')" = 1 ] && break; sleep 0.02; done
 extension-restarting
-exec sleep 2; /src/docker/quick-frame.sh --check restart-unmap-first kept 'kukkaWorkspaces()' 3
-exec sleep 9; /src/docker/quick-frame.sh --check restart-unmap-first gone 'kukkaWorkspaces()' 2
+exec sleep 2; /src/docker/quick-frame.sh --check restart-unmap-first kept 'pyttyWorkspaces()' 3
+exec sleep 9; /src/docker/quick-frame.sh --check restart-unmap-first gone 'pyttyWorkspaces()' 2
 exec /src/docker/quick-frame.sh --shell-log restart-unmap-first

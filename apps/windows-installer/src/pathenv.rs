@@ -1,5 +1,5 @@
 //! Editing the user's PATH value (`HKCU\Environment\Path`) as text. Only entries naming
-//! kukka's `bin` folder are touched; everything else keeps its text, order and empty slots.
+//! pytty's `bin` folder are touched; everything else keeps its text, order and empty slots.
 //! The registry side (`win/reg.rs`) keeps the value's type (REG_EXPAND_SZ or REG_SZ) and
 //! broadcasts the change.
 
@@ -62,7 +62,7 @@ fn normalize(entry: &str) -> String {
 mod tests {
     use super::*;
 
-    const BIN: &str = r"C:\Users\u\AppData\Local\Programs\kukka\bin";
+    const BIN: &str = r"C:\Users\u\AppData\Local\Programs\pytty\bin";
 
     fn expand(text: &str) -> String {
         text.replace("%LOCALAPPDATA%", r"C:\Users\u\AppData\Local")
@@ -93,7 +93,7 @@ mod tests {
             format!(r"{BIN};C:\a"),
             format!(r"C:\a;{}\;C:\b", BIN.to_uppercase()),
             format!(r#"C:\a;"{BIN}""#),
-            r"C:\a;%LOCALAPPDATA%\Programs\kukka\bin".to_string(),
+            r"C:\a;%LOCALAPPDATA%\Programs\pytty\bin".to_string(),
             BIN.replace('\\', "/"),
         ] {
             assert_eq!(add(&present), None, "{present}");
@@ -101,7 +101,7 @@ mod tests {
     }
 
     #[test]
-    fn removes_only_kukka() {
+    fn removes_only_pytty() {
         assert_eq!(remove(&format!(r"C:\a;{BIN};C:\b")).unwrap(), r"C:\a;C:\b");
         assert_eq!(remove(BIN).unwrap(), "");
         assert_eq!(
@@ -109,10 +109,10 @@ mod tests {
             r"C:\a;;%USERPROFILE%\x;"
         );
         assert_eq!(
-            remove(r"C:\a;%LOCALAPPDATA%\Programs\kukka\bin").unwrap(),
+            remove(r"C:\a;%LOCALAPPDATA%\Programs\pytty\bin").unwrap(),
             r"C:\a"
         );
-        assert_eq!(remove(r"C:\a;C:\kukka\bin"), None);
+        assert_eq!(remove(r"C:\a;C:\pytty\bin"), None);
         assert_eq!(remove(""), None);
         // Every copy goes (a second install over a hand-added entry).
         assert_eq!(remove(&format!("{BIN};C:\\a;{BIN}")).unwrap(), r"C:\a");
@@ -133,7 +133,7 @@ mod tests {
 
     #[test]
     fn moving_the_install_replaces_its_entry() {
-        let old = r"C:\old\kukka\bin";
+        let old = r"C:\old\pytty\bin";
         let path = format!(r"C:\a;{old};C:\b");
         assert_eq!(
             with_entry(&path, BIN, &[old], &expand).unwrap(),

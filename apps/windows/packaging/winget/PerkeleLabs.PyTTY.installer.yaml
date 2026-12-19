@@ -1,0 +1,50 @@
+# Draft, not submitted (docs/windows.md#winget). yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
+# The URLs assume GitHub release assets named as package.ps1 names them. The hashes are
+# placeholders: use the SHA-256 lines package.ps1 prints for the released installers.
+PackageIdentifier: PerkeleLabs.PyTTY
+PackageVersion: 0.1.0
+# The sideloaded ConPTY is Windows Terminal's, which needs Windows 10 2004.
+MinimumOSVersion: 10.0.19041.0
+# pytty-setup (apps/windows-installer): per user, never elevates.
+InstallerType: exe
+Scope: user
+InstallModes:
+- interactive
+- silent
+- silentWithProgress
+InstallerSwitches:
+  Silent: --quiet
+  SilentWithProgress: --quiet
+  InstallLocation: --dir "<INSTALLPATH>"
+  Log: --log "<LOGPATH>"
+# pytty-setup's exit codes (docs/windows.md#packaging). 4: pytty is running, which winget
+# reports as "close the application and try again" (setup does not close a terminal unasked).
+ExpectedReturnCodes:
+- InstallerReturnCode: 2
+  ReturnResponse: invalidParameter
+- InstallerReturnCode: 3
+  ReturnResponse: cancelledByUser
+- InstallerReturnCode: 4
+  ReturnResponse: packageInUse
+- InstallerReturnCode: 5
+  ReturnResponse: downgrade
+- InstallerReturnCode: 6
+  ReturnResponse: installInProgress
+UpgradeBehavior: install
+Commands:
+- pytty
+# The Apps & features entry pytty-setup writes: HKCU\...\CurrentVersion\Uninstall\pytty.
+ProductCode: pytty
+AppsAndFeaturesEntries:
+- DisplayName: pytty
+  Publisher: Perkele Labs
+  ProductCode: pytty
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/perkelelabs/pytty/releases/download/v0.1.0/pytty-setup-0.1.0-x64.exe
+  InstallerSha256: '0000000000000000000000000000000000000000000000000000000000000000'
+- Architecture: arm64
+  InstallerUrl: https://github.com/perkelelabs/pytty/releases/download/v0.1.0/pytty-setup-0.1.0-arm64.exe
+  InstallerSha256: '0000000000000000000000000000000000000000000000000000000000000000'
+ManifestType: installer
+ManifestVersion: 1.12.0

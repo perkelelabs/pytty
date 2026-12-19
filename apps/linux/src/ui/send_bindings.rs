@@ -6,12 +6,12 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use kukka_core::{
+use pytty_core::{
     ChordUse, KeyAction, KeyChord, Platform, SendBinding, SendBindingInfo, SendKind, SendScope,
     Shortcut,
 };
 
-use super::app::{KukkaApplication, with_ws};
+use super::app::{PyTTYApplication, with_ws};
 use super::keys;
 use super::preferences::Prefs;
 
@@ -710,14 +710,14 @@ impl SendBindingsSection {
 
     fn write(
         &self,
-        change: impl FnOnce(&mut kukka_core::Workspace) -> Result<(), kukka_core::ConfigError>,
+        change: impl FnOnce(&mut pytty_core::Workspace) -> Result<(), pytty_core::ConfigError>,
     ) {
         if let Err(err) = with_ws(change)
             && let Some(prefs) = self.prefs.upgrade()
         {
             prefs.toast(&err.to_string());
         }
-        if let Some(app) = KukkaApplication::get() {
+        if let Some(app) = PyTTYApplication::get() {
             app.pump();
         }
     }

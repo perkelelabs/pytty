@@ -22,7 +22,7 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 - Selection autoscroll: dragging a selection above or below a pane scrolls the history,
   faster the farther out the pointer is, and the selection follows
 - Touchpad scrolling with a glide after the fingers lift, also in programs with mouse
-  reporting: on Linux kukka makes it, at the speed of GTK applications; on macOS and
+  reporting: on Linux pytty makes it, at the speed of GTK applications; on macOS and
   Windows the system makes it
 - Smart selection (regex rules), Cmd/Ctrl-click URLs, OSC 8 hyperlinks,
   semantic history (`path:line` opens in the configured editor, chosen in Settings from the
@@ -41,7 +41,7 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 - Window/session restore: the windows open at quit come back (also "Quit" in the GNOME dock
   and "Close all windows" in the Windows taskbar, which ask each window to close), with
   their size and maximized or full screen state, and on their screen at their place on
-  macOS, Windows and GNOME on Wayland with kukka's GNOME Shell extension (a home place, and
+  macOS, Windows and GNOME on Wayland with pytty's GNOME Shell extension (a home place, and
   a temporary place while the home screen is not connected; with the extension also their
   minimized state, stack order and focus, and after Relaunch to Update their workspace).
   `restore.window_frame` set to
@@ -54,22 +54,22 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   active tab is omitted, the next surviving tab in manual order is selected, or the last one
 - Programs outlive the app (`restore.processes`, on by default; macOS and Linux): quitting,
   a crash or an update leaves the programs in the panes running in a small daemon
-  (`kukka-ptyd`), and the next launch shows them again with their screens, without tmux.
+  (`pytty-ptyd`), and the next launch shows them again with their screens, without tmux.
   Closing a pane, tab or window ends its programs as always (on Linux the close
   button of the last window quits, so they run on); `quit_and_end_programs` quits and ends them all. On
   Linux, also in the Flatpak, the daemon and each program run in systemd scopes of their
   own. Windows ends programs with the app.
 - Relaunch to Update (Linux; the macOS app follows): when a package, the Flatpak or an
-  installer replaces kukka while it runs, each window, the hotkey window too, shows a row
+  installer replaces pytty while it runs, each window, the hotkey window too, shows a row
   with "Relaunch to Update", "Dismiss" and "Do not show again for this version", and the
   menu has Relaunch to Update while the new build waits. The relaunch quits and starts the
   new build at once: the windows come back with their places, the programs in the panes
   keep running (not those of `restore.skip`), and the hotkey window comes back with its
-  programs, on the screen if it was there. On GNOME it also updates an installed kukka
+  programs, on the screen if it was there. On GNOME it also updates an installed pytty
   GNOME Shell extension, which starts at the next login. Windows has no notice: setup does
-  not replace a running kukka.
+  not replace a running pytty.
 - Command and environment restore (`restore.commands`, on by default): when a pane's
-  daemon process is gone (for example after a reboot), kukka restarts panes with their
+  daemon process is gone (for example after a reboot), pytty restarts panes with their
   saved command (`argv`), working directory, and non-ephemeral environment changes
   (captured from explicit launch options or the live OS process: Linux `/proc`, macOS
   `KERN_PROCARGS2`, Windows PEB), so multiple sessions in the same directory keep separate
@@ -110,15 +110,15 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   `"manual"`. The activity list (`show_activity`, in the command palette and in the menus,
   no default shortcut) shows the panes of all windows that need you, failed, finished or
   work, or that have desktop notifications that you did not see; Enter goes to the pane.
-  `kukka activity` prints it for scripts.
+  `pytty activity` prints it for scripts.
   Agent panes: the panes of agent programs (`claude`, `codex`, `agy`, `antigravity`, `pi`,
   `opencode` and the names in `[sidebar] agent_programs`) and the panes whose program
   reports a state (OSC 7501, OSC 21337). Next Agent and Previous Agent (Alt+Shift+Down and
-  Alt+Shift+Up, ⌥⇧↓ and ⌥⇧↑ on macOS) go through them in all windows; `kukka list --json`
-  gives the agent program of each agent pane. kukka does not read the screen (ADR 0031).
+  Alt+Shift+Up, ⌥⇧↓ and ⌥⇧↑ on macOS) go through them in all windows; `pytty list --json`
+  gives the agent program of each agent pane. pytty does not read the screen (ADR 0031).
   The state of an agent pane: Needs you, Failed, Finished, Working, Idle or Unknown. A
   finished agent pane shows Idle after you saw it. A hook of an agent program, which has
-  no terminal, reports the state with `kukka report`.
+  no terminal, reports the state with `pytty report`.
 - Spaces: a level of groups of tabs in a window, for example one space for each project
   (ADR 0030). A space has a name that the user gives, or the name of its git repository or
   directory. On Linux and macOS a sidebar at the left edge of the window shows the spaces, with the
@@ -151,7 +151,7 @@ password manager, background image, cursor guide, session archives, OSC 1337 Set
 
 ## Designed-out iTerm2 problems
 
-| iTerm2 problem | kukka answer |
+| iTerm2 problem | pytty answer |
 |---|---|
 | Slow output, latency with big scrollback or triggers | Ghostty-grade VT engine, render on vsync only when dirty, triggers run off the hot path |
 | Unbounded memory (100 GB reports) | Scrollback has a byte budget; old pages compressed or spilled to disk |

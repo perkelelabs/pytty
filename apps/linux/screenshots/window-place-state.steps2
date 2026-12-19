@@ -2,8 +2,8 @@
 # Each launch of window-place-state: the state of the home place on the large screen from
 # the first painted frame. Then full screen, for the next launch.
 expect-windows 1
-exec /src/docker/quick-frame.sh --check window-place-state-relaunch state 'kukkaWindows()' "Meta-0 * $(cat /tmp/window-place-state.want)"
-exec /src/docker/quick-frame.sh --check window-place-state-relaunch frames 'kukkaFramesFinal()' 'ok shown=*'
+exec /src/docker/quick-frame.sh --check window-place-state-relaunch state 'pyttyWindows()' "Meta-0 * $(cat /tmp/window-place-state.want)"
+exec /src/docker/quick-frame.sh --check window-place-state-relaunch frames 'pyttyFramesFinal()' 'ok shown=*'
 window-state fullscreen
 check-size fullscreen 800x500 fullscreen
 exec /src/docker/quick-frame.sh --shell-log window-place-state-relaunch

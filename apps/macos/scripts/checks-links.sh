@@ -14,14 +14,14 @@
 check links link-events
 check_link_events() {
   local dir
-  dir=$(mktemp -d /tmp/kukka-links-XXXXXX) # short: a path must fit in one row
+  dir=$(mktemp -d /tmp/pytty-links-XXXXXX) # short: a path must fit in one row
   mkdir "$dir/folder" "$dir/Some.app"
   ln -s Some.app "$dir/link"
   touch "$dir/a.sel" "$dir/a.def" "$dir/a.bad" "$dir/a.txt"
   # shellcheck disable=SC2016 # $0 is for late.sh
   printf '#!/bin/sh\nsleep 1\n[ -e "$0.ran" ] && exit 4\ntouch "$0.ran"\nexit 3\n' > "$dir/late.sh"
   chmod +x "$dir/late.sh"
-  cat > "$KUKKA_CONFIG" <<TOML
+  cat > "$PYTTY_CONFIG" <<TOML
 [links]
 editor = "nosuch"
 
@@ -107,7 +107,7 @@ o1() {
   ui pick 2 Safari
   ui set 1 'https://github.com/acme-*'
   save
-  cp "$KUKKA_CONFIG" "$tmp/o-safari.toml"
+  cp "$PYTTY_CONFIG" "$tmp/o-safari.toml"
   ui press 2  # Edit
   ui set 1 '*.md'
   ui pick 0 'Other file'
@@ -115,7 +115,7 @@ o1() {
   if save_enabled; then echo on; else echo off; fi > "$tmp/o-kind.txt"
   ui pick 2 less
   save
-  cp "$KUKKA_CONFIG" "$tmp/o-less.toml"
+  cp "$PYTTY_CONFIG" "$tmp/o-less.toml"
   ui press 4  # Add Rule (one row above)
   ui pick 2 'Custom Command'
   ui set 2 'nosuch {url}'
@@ -129,13 +129,13 @@ o1() {
   ui press "$(after AXButton 'Program: starts a program')"  # Choose… (openpanel:)
   texts > "$tmp/o-app.txt"
   save
-  cp "$KUKKA_CONFIG" "$tmp/o-app.toml"
+  cp "$PYTTY_CONFIG" "$tmp/o-app.toml"
   ui press 3; ui press 1  # Remove the first rule, confirmed
-  cp "$KUKKA_CONFIG" "$tmp/o-removed.toml"
+  cp "$PYTTY_CONFIG" "$tmp/o-removed.toml"
 }
 check links open-links
 check_open_links() {
-  printf '# my config\n' > "$KUKKA_CONFIG"
+  printf '# my config\n' > "$PYTTY_CONFIG"
   drive o1
   "$here/smoke.sh" - <<STEPS
 until:prompt

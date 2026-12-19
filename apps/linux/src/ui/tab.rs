@@ -11,7 +11,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::glib;
-use kukka_core::{
+use pytty_core::{
     Axis, LayoutNode, LayoutNodeKind, LayoutRects, PaneId, Rect, SplitId, TabId, TabSnapshot,
     WindowId,
 };
@@ -43,7 +43,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for TabContent {
-        const NAME: &'static str = "KukkaTabContent";
+        const NAME: &'static str = "PyTTYTabContent";
         type Type = super::TabContent;
         type ParentType = gtk::Widget;
     }

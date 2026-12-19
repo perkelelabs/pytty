@@ -1,10 +1,10 @@
-# libghostty-vt-sys (kukka fork)
+# libghostty-vt-sys (pytty fork)
 
 Raw FFI bindings for libghostty-vt. Vendored from
 [libghostty-rs](https://github.com/uzaaft/libghostty-rs) at
 `d2036baeb605d31d09a9e2ba6d0c923e04c34d54` (Ghostty `3425025e585a3403340d4dc6d65132f42e05e605`)
 and wired in with `[patch]` in the workspace root. Differences from upstream, all marked
-`kukka:` in `build.rs`:
+`pytty:` in `build.rs`:
 
 - `patches/*.patch` are applied to the fetched Ghostty checkout (the stamp file records
   them, so editing a patch triggers a fresh checkout).
@@ -16,14 +16,14 @@ and wired in with `[patch]` in the workspace root. Differences from upstream, al
   included: Zig's native Windows target is the GNU ABI, whose static library cannot link
   into an MSVC binary.
 - The Zig optimize mode follows `OPT_LEVEL` instead of `DEBUG`.
-- The installed library is cached per user outside the target dir (`KUKKA_GHOSTTY_CACHE`,
-  default `kukka/ghostty` in the user's cache directory; `off` disables it), keyed by
+- The installed library is cached per user outside the target dir (`PYTTY_GHOSTTY_CACHE`,
+  default `pytty/ghostty` in the user's cache directory; `off` disables it), keyed by
   everything that changes its output (`ZigBuild::cache_key`), and copied into `OUT_DIR` on a
   hit. `GHOSTTY_SOURCE_DIR` builds bypass it. See docs/building.md (Core crates).
 - When bumping the pin: update `GHOSTTY_COMMIT`, regenerate `src/bindings.rs` with the
   `gen-bindings` tool, re-check the patches and bump the `libghostty-vt` git rev in
-  `crates/kukka-vt/Cargo.toml` to the matching libghostty-rs commit. When the test
-  `the_snapshot_format_is_version_1` of `kukka-vt` fails, the snapshot format changed: say
+  `crates/pytty-vt/Cargo.toml` to the matching libghostty-rs commit. When the test
+  `the_snapshot_format_is_version_1` of `pytty-vt` fails, the snapshot format changed: say
   so in the commit message, because the snapshots of running programs do not decode after
   the update.
 

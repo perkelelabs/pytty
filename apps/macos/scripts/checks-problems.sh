@@ -9,7 +9,7 @@
 # --- Part A step 3: three problems, the banner everywhere, a clean file ---------------------
 check problems banner-three-problems
 check_banner_three_problems() {
-  cat > "$KUKKA_CONFIG" <<'TOML'
+  cat > "$PYTTY_CONFIG" <<'TOML'
 opactiy = 0.9
 
 [hotkey]
@@ -24,7 +24,7 @@ timestamps = true
 TOML
   (
     until [[ -e $tmp/a3-ready ]]; do sleep 0.2; done
-    printf '[hotkey]\nshortcut = "ctrl+grave"\n\n[terminal]\ntimestamps = true\n' > "$KUKKA_CONFIG"
+    printf '[hotkey]\nshortcut = "ctrl+grave"\n\n[terminal]\ntimestamps = true\n' > "$PYTTY_CONFIG"
     touch "$tmp/a3-go"
   ) &
   rm -f "$tmp/a3-ready" "$tmp/a3-go"
@@ -54,7 +54,7 @@ STEPS
 # --- B4.6: Remove in the banner, the next problem, a section that asks, a syntax error ------
 check problems banner-fixes
 check_banner_fixes() {
-  cat > "$KUKKA_CONFIG" <<'TOML'
+  cat > "$PYTTY_CONFIG" <<'TOML'
 [hotkey]
 shortcut = "ctrl+grave"
 # the old size
@@ -97,8 +97,8 @@ STEPS
   grep -q 'unknown section' "$tmp/b4-4.txt" && fail "B4: the section stayed after Remove: $(cat "$tmp/b4-4.txt")"
   grep -q '^problem: .*columns' "$tmp/b4-4.txt" || fail "B4: the banner after the section went: $(cat "$tmp/b4-4.txt")"
   grep -qx 'more: Open Configuration' "$tmp/b4-4.txt" || fail "B4: the only problem has no Open Configuration: $(cat "$tmp/b4-4.txt")"
-  grep -qx '# the old size' "$KUKKA_CONFIG" || fail "B4: the comment above size went: $(cat "$KUKKA_CONFIG")"
-  grep -q 'size = 40\|\[fonts\]' "$KUKKA_CONFIG" && fail "B4: entries stayed: $(cat "$KUKKA_CONFIG")"
+  grep -qx '# the old size' "$PYTTY_CONFIG" || fail "B4: the comment above size went: $(cat "$PYTTY_CONFIG")"
+  grep -q 'size = 40\|\[fonts\]' "$PYTTY_CONFIG" && fail "B4: entries stayed: $(cat "$PYTTY_CONFIG")"
   echo "checks: banner fixes, confirmation, Cancel, the next problem ok (B4.2, B4.3, B4.6)"
 }
 
@@ -106,10 +106,10 @@ STEPS
 # arrives (a command that ends at once) (B1.4).
 check problems syntax-error
 check_syntax_error() {
-  printf '[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > "$KUKKA_CONFIG"
+  printf '[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > "$PYTTY_CONFIG"
   (
     until [[ -e $tmp/se-ready ]]; do sleep 0.2; done
-    printf '[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n[hotkey\n' > "$KUKKA_CONFIG"
+    printf '[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n[hotkey\n' > "$PYTTY_CONFIG"
     touch "$tmp/se-go"
   ) &
   rm -f "$tmp/se-ready" "$tmp/se-go"
@@ -140,7 +140,7 @@ STEPS
 # the Reset button calls). B4.4: the Problems page, first, with the count; its fix button.
 check problems problems-page
 check_problems_page() {
-  cat > "$KUKKA_CONFIG" <<'TOML'
+  cat > "$PYTTY_CONFIG" <<'TOML'
 [window]
 columns = "wide"
 rows = 30
@@ -166,11 +166,11 @@ STEPS
   head -1 "$tmp/pp-options.txt" | grep -q '^tabs: Problems (2), ' || fail "B4.4: the Problems page is not first with the count: $(head -1 "$tmp/pp-options.txt")"
   [[ $(wc -l < "$tmp/pp-rows.txt") -eq 2 ]] || fail "B4.4: rows of the Problems page: $(cat "$tmp/pp-rows.txt")"
   grep -q '| Reset to the Default' "$tmp/pp-rows.txt" || fail "B4.4: no fix label in a row: $(cat "$tmp/pp-rows.txt")"
-  grep -q 'columns' "$KUKKA_CONFIG" && fail "B1.3: Reset left columns in the file: $(cat "$KUKKA_CONFIG")"
+  grep -q 'columns' "$PYTTY_CONFIG" && fail "B1.3: Reset left columns in the file: $(cat "$PYTTY_CONFIG")"
   [[ $(wc -l < "$tmp/pp-rows-reset.txt") -eq 1 ]] || fail "B1.3: the Problems page after Reset: $(cat "$tmp/pp-rows-reset.txt")"
   head -1 "$tmp/pp-reset.txt" | grep -q '^tabs: Problems (1), ' || fail "B4.4: the count after Reset: $(head -1 "$tmp/pp-reset.txt")"
   [[ ! -s $tmp/pp-rows-fixed.txt ]] || fail "B4.4: a problem stayed after its fix: $(cat "$tmp/pp-rows-fixed.txt")"
   head -1 "$tmp/pp-fixed.txt" | grep -q '^tabs: Problems' && fail "B4.4: the Problems page stayed with no problems: $(head -1 "$tmp/pp-fixed.txt")"
-  grep -q 'opacity' "$KUKKA_CONFIG" && fail "B4.4: the fix left opacity: $(cat "$KUKKA_CONFIG")"
+  grep -q 'opacity' "$PYTTY_CONFIG" && fail "B4.4: the fix left opacity: $(cat "$PYTTY_CONFIG")"
   echo "checks: Reset of a skipped value, the Problems page with its count and fix ok (B1.3, B4.4)"
 }

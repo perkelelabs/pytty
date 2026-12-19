@@ -1,51 +1,51 @@
 # Scripting
 
-kukka is scripted through the `kukka` command line, which talks to the running app over a
+pytty is scripted through the `pytty` command line, which talks to the running app over a
 local socket. There is no Python runtime or plugin API: anything that can run a program or
 write a line of JSON can drive it.
 
 ```sh
-kukka list                                  # windows, tabs, panes (--json for scripts)
-kukka activity                              # panes that need you, as JSON lines
-kukka new-tab --cwd ~/src/kukka -- nvim     # program after `--`
-kukka new-tab --env FOO=bar --unset BAZ -- cmd  # per-pane environment overrides
-kukka new-space --name logs --cwd /var/log   # a space with one tab; prints the ids of space, tab and pane
-kukka new-tab --space 7                     # a tab in the space with this id; the window keeps its space
-kukka rename-space build                    # the space of this pane (or --space N); no argument follows the directory
-kukka focus --space 7                       # show a space
-kukka split --direction down -- htop
-kukka send-text 'make test\n'               # typed into this pane (or the focused one)
-kukka send-text --paste < notes.txt         # pasted (bracketed), from stdin
-kukka set-title "deploy"                    # this pane's tab; no argument resets it
-kukka set-pane-title "session"              # this pane's reported title; no argument resets it
-kukka set-badge PROD                        # big translucent label; no argument removes it
-kukka set-restore-command --pid $PPID -- nvim -S sess.vim  # override saved restore command (--clear resets)
-kukka get-text --scrollback > log.txt
-kukka set-config theme.dark dracula         # edits config.toml, keeping your comments
-kukka set-config font.size --reset
-kukka perform clear_scrollback              # any action id from core-api.md#actions
-kukka focus --pane 12
-kukka toggle-hotkey-window                  # also `kukka --toggle-quick-terminal`
-kukka notify --title Build "finished"
-kukka report --state done --app myagent     # state of the program in this pane, for a hook (never the focused pane)
-kukka status                                # version and protocol of the running app
-kukka diagnostics                           # memory, CPU, slow ops, stalls, per-pane stats (--json, --reset, --log)
-kukka --version                             # version of this program, also without the app
-kukka import iterm2 --dry-run               # iTerm2 settings into config.toml (config.md)
-kukka import windows-terminal --dry-run     # Windows Terminal settings.json, the same way
-kukka doctor                                # check config, fonts, shell integration, app, pty daemon, terminfo, GPU
+pytty list                                  # windows, tabs, panes (--json for scripts)
+pytty activity                              # panes that need you, as JSON lines
+pytty new-tab --cwd ~/src/pytty -- nvim     # program after `--`
+pytty new-tab --env FOO=bar --unset BAZ -- cmd  # per-pane environment overrides
+pytty new-space --name logs --cwd /var/log   # a space with one tab; prints the ids of space, tab and pane
+pytty new-tab --space 7                     # a tab in the space with this id; the window keeps its space
+pytty rename-space build                    # the space of this pane (or --space N); no argument follows the directory
+pytty focus --space 7                       # show a space
+pytty split --direction down -- htop
+pytty send-text 'make test\n'               # typed into this pane (or the focused one)
+pytty send-text --paste < notes.txt         # pasted (bracketed), from stdin
+pytty set-title "deploy"                    # this pane's tab; no argument resets it
+pytty set-pane-title "session"              # this pane's reported title; no argument resets it
+pytty set-badge PROD                        # big translucent label; no argument removes it
+pytty set-restore-command --pid $PPID -- nvim -S sess.vim  # override saved restore command (--clear resets)
+pytty get-text --scrollback > log.txt
+pytty set-config theme.dark dracula         # edits config.toml, keeping your comments
+pytty set-config font.size --reset
+pytty perform clear_scrollback              # any action id from core-api.md#actions
+pytty focus --pane 12
+pytty toggle-hotkey-window                  # also `pytty --toggle-quick-terminal`
+pytty notify --title Build "finished"
+pytty report --state done --app myagent     # state of the program in this pane, for a hook (never the focused pane)
+pytty status                                # version and protocol of the running app
+pytty diagnostics                           # memory, CPU, slow ops, stalls, per-pane stats (--json, --reset, --log)
+pytty --version                             # version of this program, also without the app
+pytty import iterm2 --dry-run               # iTerm2 settings into config.toml (config.md)
+pytty import windows-terminal --dry-run     # Windows Terminal settings.json, the same way
+pytty doctor                                # check config, fonts, shell integration, app, pty daemon, terminfo, GPU
 ```
 
-`--pane N` takes ids from `kukka list`. Without it, a command acts on the pane it runs in
-(every session gets `KUKKA_PANE`), else on the focused pane of the focused window. Only
-`kukka report` does not use the focused pane: without `--pane` and `KUKKA_PANE` it fails
-with "no pane: KUKKA_PANE is not set (use --pane)" and sends nothing, because a report to a
-wrong pane is worse than none. For the same reason it does not use `KUKKA_PANE` in tmux
-(when `TMUX` is set): there `KUKKA_PANE` is the pane where the tmux server started, which
+`--pane N` takes ids from `pytty list`. Without it, a command acts on the pane it runs in
+(every session gets `PYTTY_PANE`), else on the focused pane of the focused window. Only
+`pytty report` does not use the focused pane: without `--pane` and `PYTTY_PANE` it fails
+with "no pane: PYTTY_PANE is not set (use --pane)" and sends nothing, because a report to a
+wrong pane is worse than none. For the same reason it does not use `PYTTY_PANE` in tmux
+(when `TMUX` is set): there `PYTTY_PANE` is the pane where the tmux server started, which
 can be another pane. In tmux it needs `--pane`. Relative `--cwd` directories are resolved by the CLI. Errors
 go to stderr with exit status 1; usage errors exit with 2.
 
-`kukka report` is for a hook of an agent program: a hook has no terminal, so it cannot
+`pytty report` is for a hook of an agent program: a hook has no terminal, so it cannot
 write an OSC 7501 report. The command gives the same report: `--state` (`blocked`, `error`,
 `done`, `working`, `idle`, or `clear` to remove the report), `--kind` (`permission`,
 `question` or `auth`, only with `--state blocked`), `--app` (the name in the agents list)
@@ -53,22 +53,22 @@ and `--msg` (one line of plain text). It replaces the root record of the pane an
 end rules of an OSC 7501 report (see [the user guide](user-guide.md#agents)). It prints
 nothing. It fails with exit status 1 when the pane is closed, when the program of the pane
 has ended (`pane 12 has no running program`: no prompt or program exit would end the
-report), when kukka does not run, or when kukka refuses a value (an `--app` with a space, a
+report), when pytty does not run, or when pytty refuses a value (an `--app` with a space, a
 `--msg` with a control character).
 
-`--space N` takes the id of a space from `kukka list`. The space commands (`new-space`,
+`--space N` takes the id of a space from `pytty list`. The space commands (`new-space`,
 `rename-space`, and `--space` of `new-tab` and `focus`) need an app that shows spaces. The
-Linux and macOS apps show spaces. On Windows, kukka does not show spaces yet, so these
-commands fail with "not available: this kukka does not show spaces yet". They also fail when the app that runs is an older build that
-has no spaces (after an update, before you start kukka again): the CLI asks the app first,
-because an older app does not read `--space`. The text of `kukka list` shows the spaces of
+Linux and macOS apps show spaces. On Windows, pytty does not show spaces yet, so these
+commands fail with "not available: this pytty does not show spaces yet". They also fail when the app that runs is an older build that
+has no spaces (after an update, before you start pytty again): the CLI asks the app first,
+because an older app does not read `--space`. The text of `pytty list` shows the spaces of
 a window that has two or more:
 
 ```text
 window 1 (focused)
-  space 5: kukka
+  space 5: pytty
     tab 2 (active): nvim
-      pane 12*: nvim [120x40, pid 4242] /home/me/src/kukka
+      pane 12*: nvim [120x40, pid 4242] /home/me/src/pytty
   space 6 (active): logs
     tab 4 (active): tail
       pane 14*: tail [120x40, pid 4250] /var/log
@@ -76,58 +76,58 @@ window 1 (focused)
 
 `(active)` marks the space on screen, and in each space the tab that the space shows.
 
-`kukka activity` prints the [activity list](core-api.md#activity-list) of the app, one JSON
+`pytty activity` prints the [activity list](core-api.md#activity-list) of the app, one JSON
 object for each pane, in the order of the list: first the panes whose program waits for you,
 then the ones that failed, finished or work, then the panes with desktop notifications that
 you did not see. When no pane is in the list, it prints nothing. For example, to go to the
 first one:
 
 ```sh
-kukka activity | head -n 1 | jq '.pane' | xargs -r -I{} kukka focus --pane {}
+pytty activity | head -n 1 | jq '.pane' | xargs -r -I{} pytty focus --pane {}
 ```
 
-The [version](building.md#version) of `kukka --version` is the one of the installed program;
-`kukka status` gives the one of the app that runs, which is the older one after an update
-until you start kukka again. In the Flatpak, start the commands with
-`flatpak run dev.kukka.Kukka`, for example `flatpak run dev.kukka.Kukka status`. It finds the
+The [version](building.md#version) of `pytty --version` is the one of the installed program;
+`pytty status` gives the one of the app that runs, which is the older one after an update
+until you start pytty again. In the Flatpak, start the commands with
+`flatpak run com.perkelelabs.PyTTY`, for example `flatpak run com.perkelelabs.PyTTY status`. It finds the
 app that runs when the two have the same `$XDG_RUNTIME_DIR` on the host, as in one desktop
 session: Flatpak then gives them one runtime directory in the sandbox, where the socket is.
 
-`kukka --toggle-quick-terminal` is an alias of `toggle-hotkey-window` that also starts kukka
+`pytty --toggle-quick-terminal` is an alias of `toggle-hotkey-window` that also starts pytty
 with the hotkey window shown when it is not running (bind it as a desktop shortcut where
 there is no global shortcuts portal). The Windows app has no console of its own; CLI output
 is written to the console of the shell that ran it, which may print after its next prompt.
 
-`kukka doctor` checks the setup and prints one line per finding: whether the config loads
-(and every ignored entry with its line), the font kukka resolves and any common characters
+`pytty doctor` checks the setup and prints one line per finding: whether the config loads
+(and every ignored entry with its line), the font pytty resolves and any common characters
 no installed font has (box drawing, powerline, Nerd Font icons, emoji, CJK), whether shell
-integration is active in the pane it runs in (the shell exports `KUKKA_SHELL_INTEGRATION`,
+integration is active in the pane it runs in (the shell exports `PYTTY_SHELL_INTEGRATION`,
 and the app reports whether prompts were seen), whether the app answers on its socket, the
 pty daemon that keeps the programs of the panes (its process id, its protocol version and,
-on Linux, its file; a note when it is older than this kukka and so cannot change to the
+on Linux, its file; a note when it is older than this pytty and so cannot change to the
 installed build), and `TERM` with its terminfo entry, and the GPU adapter the renderer would use (warning on a
 software one). It exits with status 1 when something needs fixing.
 
 A `startup.run` command can call the CLI as soon as the initial windows open. It runs
-once per app launch, after session restore, and inherits `KUKKA_SOCKET` for this instance
+once per app launch, after session restore, and inherits `PYTTY_SOCKET` for this instance
 when its scripting server is available.
 
 ## The binary
 
-| Platform | `kukka` is |
+| Platform | `pytty` is |
 |---|---|
-| Linux, Windows | the app itself: `kukka` with a subcommand, `--help` or `--version` runs the CLI and exits, anything else starts the app (`kukka_cli::run(args)` at the top of `main`) |
-| macOS | a separate binary (cargo target `kukka-cli`) in `Kukka.app/Contents/Resources/bin/kukka`; the app's "Install Command Line Tool" menu item links it into your `PATH` (or `ln -s /Applications/Kukka.app/Contents/Resources/bin/kukka /usr/local/bin/kukka`) |
+| Linux, Windows | the app itself: `pytty` with a subcommand, `--help` or `--version` runs the CLI and exits, anything else starts the app (`pytty_cli::run(args)` at the top of `main`) |
+| macOS | a separate binary (cargo target `pytty-cli`) in `PyTTY.app/Contents/Resources/bin/pytty`; the app's "Install Command Line Tool" menu item links it into your `PATH` (or `ln -s /Applications/PyTTY.app/Contents/Resources/bin/pytty /usr/local/bin/pytty`) |
 
 ## The socket
 
 | Platform | Location |
 |---|---|
-| Linux | `$XDG_RUNTIME_DIR/kukka/ipc.sock` |
-| macOS (and Linux without `XDG_RUNTIME_DIR`) | `~/.local/state/kukka/ipc.sock` (`$XDG_STATE_HOME/kukka`) |
-| Windows | named pipe `\\.\pipe\kukka-<user>` |
+| Linux | `$XDG_RUNTIME_DIR/pytty/ipc.sock` |
+| macOS (and Linux without `XDG_RUNTIME_DIR`) | `~/.local/state/pytty/ipc.sock` (`$XDG_STATE_HOME/pytty`) |
+| Windows | named pipe `\\.\pipe\pytty-<user>` |
 
-`KUKKA_SOCKET` overrides it; the app sets it for every session, so the CLI inside a pane
+`PYTTY_SOCKET` overrides it; the app sets it for every session, so the CLI inside a pane
 always reaches the app that owns the pane. Only your user can connect: on Unix the socket
 directory is mode 0700 and the socket 0600, and the server also checks the peer's user id;
 on Windows the pipe's security descriptor grants access to its owner and SYSTEM only. A
@@ -152,10 +152,10 @@ except in `report`, which needs `pane`.
 | `cmd` | Fields | Result |
 |---|---|---|
 | `hello` | | `{version, protocol, pid, capabilities}`; `version` is a text for people ([version](building.md#version)), do not compare it. `capabilities` is a list of names: `"spaces"` when the app knows the space commands and the `space` fields below. An app from before the spaces sends no `capabilities`, and it ignores a `space` field: check the name before you send one |
-| `list` | | `[{id, focused, sidebar, spaces: [{id, name, number, active, status?}], tabs: [{id, title, active, space, active_in_space, panes: [{id, title, focused, pinned?, cwd?, pid, columns, rows, profile?, badge?, prompt_marks, agent?, agent_state?}]}]}]`; each pinned member is listed under every tab of its window with `pinned: true`. Splitting one with `kukka split` adds the new pane to that group. See [Spaces in `list`](#spaces-in-list) for `sidebar`, `spaces`, `space` and `active_in_space`. `agent` and `agent_state` are only in a pane of the agents list (see [the user guide](user-guide.md#agents)): the name of the agent program, and `blocked`, `error`, `done`, `working`, `idle` or `unknown` |
-| `activity` | | `[{pane, window, tab, space, group, title, subtitle, cwd?}]`, in the order of the activity list; `group` is `blocked`, `error`, `done`, `working` or `notifications`; `tab` and `space` (the id of the space of the tab) are `null` for a pinned pane; `subtitle` is the text of the list, with `~` for the home folder (`Needs you · Tab 3 · ~/src`; in a window with two or more spaces it names the space: `Needs you · Tab 3 of kukka · ~/src`); `cwd` is the full path. An app older than this command answers `bad request`, and an app from before the spaces sends no `space` |
+| `list` | | `[{id, focused, sidebar, spaces: [{id, name, number, active, status?}], tabs: [{id, title, active, space, active_in_space, panes: [{id, title, focused, pinned?, cwd?, pid, columns, rows, profile?, badge?, prompt_marks, agent?, agent_state?}]}]}]`; each pinned member is listed under every tab of its window with `pinned: true`. Splitting one with `pytty split` adds the new pane to that group. See [Spaces in `list`](#spaces-in-list) for `sidebar`, `spaces`, `space` and `active_in_space`. `agent` and `agent_state` are only in a pane of the agents list (see [the user guide](user-guide.md#agents)): the name of the agent program, and `blocked`, `error`, `done`, `working`, `idle` or `unknown` |
+| `activity` | | `[{pane, window, tab, space, group, title, subtitle, cwd?}]`, in the order of the activity list; `group` is `blocked`, `error`, `done`, `working` or `notifications`; `tab` and `space` (the id of the space of the tab) are `null` for a pinned pane; `subtitle` is the text of the list, with `~` for the home folder (`Needs you · Tab 3 · ~/src`; in a window with two or more spaces it names the space: `Needs you · Tab 3 of pytty · ~/src`); `cwd` is the full path. An app older than this command answers `bad request`, and an app from before the spaces sends no `space` |
 | `new-window` | `cwd?`, `command?`, `profile?` | `{window, pane}` |
-| `new-tab` | `pane?`, `space?`, `cwd?`, `command?`, `profile?` | `{space, tab, pane}`; the tab opens at the end of `space`, else of the space of `pane`, and is the active tab of that space. When that space is not on screen, the space on screen stays. The directory is that of `pane` without `cwd`. From a pane of tmux, tmux makes the tab without `space`, and the answer then has the tab on screen. With `space`, the tab is a tab of kukka |
+| `new-tab` | `pane?`, `space?`, `cwd?`, `command?`, `profile?` | `{space, tab, pane}`; the tab opens at the end of `space`, else of the space of `pane`, and is the active tab of that space. When that space is not on screen, the space on screen stays. The directory is that of `pane` without `cwd`. From a pane of tmux, tmux makes the tab without `space`, and the answer then has the tab on screen. With `space`, the tab is a tab of pytty |
 | `new-space` | `pane?`, `name?`, `cwd?`, `command?`, `profile?` | `{space, tab, pane}`; a new space after the other spaces of the window of `pane`, on screen, with one tab. Without `name`, or with an empty one, the name follows the directory. A sidebar that the user hid (`toggle_sidebar`) shows again |
 | `rename-space` | `pane?`, `space?`, `name` (`null` follows the directory) | `null`; the space with the id `space`, else the space of `pane` |
 | `split` | `pane?`, `direction?` (`right` default, `down`, `left`, `up`), `cwd?`, `command?`, `profile?` | `{pane}` |
@@ -213,7 +213,7 @@ platform.
 ## In a frontend
 
 ```rust
-let ipc = kukka_ipc::Server::start(&mut ws)?;   // after Workspace::load; log errors
+let ipc = pytty_ipc::Server::start(&mut ws)?;   // after Workspace::load; log errors
 // On the UI thread, for every notification, before ws.poll_events():
 for request in ipc.process(&mut ws) {
     match request {

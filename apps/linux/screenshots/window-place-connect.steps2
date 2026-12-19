@@ -2,17 +2,17 @@
 # and their frames, the third its home on Meta-1; each at its home place. Then the large
 # monitor comes back with another scale, and one more change of the monitors.
 expect-windows 3
-exec n=$(sed -n '/^\[windows\.screen\]/,/^$/p' ~/.local/state/kukka/session.toml | grep -c 'connector = "Meta-0"'); [ "$n" = 2 ] && echo "window-place-connect-relaunch-check home-screens: ok" || echo "window-place-connect-relaunch-check home-screens: FAIL ($n)"
-exec n=$(sed -n '/^\[windows\.frame\]/,/^$/p' ~/.local/state/kukka/session.toml | grep -c '^x = 300.0$'); [ "$n" = 1 ] && echo "window-place-connect-relaunch-check home-frame: ok" || echo "window-place-connect-relaunch-check home-frame: FAIL ($n)"
-exec /src/docker/quick-frame.sh --check window-place-connect-relaunch places 'kukkaWindows()' "$(cat /tmp/window-place-connect.want)"
+exec n=$(sed -n '/^\[windows\.screen\]/,/^$/p' ~/.local/state/pytty/session.toml | grep -c 'connector = "Meta-0"'); [ "$n" = 2 ] && echo "window-place-connect-relaunch-check home-screens: ok" || echo "window-place-connect-relaunch-check home-screens: FAIL ($n)"
+exec n=$(sed -n '/^\[windows\.frame\]/,/^$/p' ~/.local/state/pytty/session.toml | grep -c '^x = 300.0$'); [ "$n" = 1 ] && echo "window-place-connect-relaunch-check home-frame: ok" || echo "window-place-connect-relaunch-check home-frame: FAIL ($n)"
+exec /src/docker/quick-frame.sh --check window-place-connect-relaunch places 'pyttyWindows()' "$(cat /tmp/window-place-connect.want)"
 # Back with the scale 2.5 first and its own scale 200 ms later: the full home frame.
 # The restore stacks the maximized window on top: it goes under the others (a window that
 # it covers gets no frame callbacks, and each step would wait for its frame).
 exec /src/docker/quick-frame.sh --main 'w.lower()'
-exec /src/docker/quick-frame.sh --main 'kukkaMonitor(0, false)'; sleep 2
-exec /src/docker/quick-frame.sh --main 'kukkaMonitor(0, true, 2.5)'; sleep 0.2; /src/docker/quick-frame.sh --main 'kukkaMonitor(0, true, 2)'; sleep 2
-exec /src/docker/quick-frame.sh --check window-place-connect-relaunch back-scale 'kukkaWindows()' "$(cat /tmp/window-place-connect.want)"
+exec /src/docker/quick-frame.sh --main 'pyttyMonitor(0, false)'; sleep 2
+exec /src/docker/quick-frame.sh --main 'pyttyMonitor(0, true, 2.5)'; sleep 0.2; /src/docker/quick-frame.sh --main 'pyttyMonitor(0, true, 2)'; sleep 2
+exec /src/docker/quick-frame.sh --check window-place-connect-relaunch back-scale 'pyttyWindows()' "$(cat /tmp/window-place-connect.want)"
 # One more change of the monitors: the windows stay at home (spike S8).
-exec /src/docker/quick-frame.sh --main 'kukkaMonitor(2, false)'; sleep 1; /src/docker/quick-frame.sh --main 'kukkaMonitor(2, true)'; sleep 2
-exec /src/docker/quick-frame.sh --check window-place-connect-relaunch stays 'kukkaWindows()' "$(cat /tmp/window-place-connect.want)"
+exec /src/docker/quick-frame.sh --main 'pyttyMonitor(2, false)'; sleep 1; /src/docker/quick-frame.sh --main 'pyttyMonitor(2, true)'; sleep 2
+exec /src/docker/quick-frame.sh --check window-place-connect-relaunch stays 'pyttyWindows()' "$(cat /tmp/window-place-connect.want)"
 exec /src/docker/quick-frame.sh --shell-log window-place-connect-relaunch

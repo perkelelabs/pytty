@@ -1,0 +1,23 @@
+[package]
+name = "pytty-ffi"
+description = "C ABI over pytty-core and pytty-render for the Swift macOS frontend"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+# staticlib for the XCFramework, lib for cargo test.
+crate-type = ["staticlib", "lib"]
+
+[dependencies]
+pytty-core = { path = "../pytty-core" }
+pytty-ipc = { path = "../pytty-ipc" }
+pytty-pty = { path = "../pytty-pty" }
+pytty-render = { path = "../pytty-render" }
+pytty-text = { path = "../pytty-text" }
+pytty-version = { path = "../pytty-version" }
+log = "0.4"
+
+[lints]
+workspace = true

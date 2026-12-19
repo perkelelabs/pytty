@@ -1,8 +1,8 @@
 //! The windows: one task dialog whose page follows the job (TDM_NAVIGATE_PAGE): what will
-//! happen, kukka is running, progress, done or failed. Task dialogs are the system's own
+//! happen, pytty is running, progress, done or failed. Task dialogs are the system's own
 //! dialogs (Common Controls 6, per-monitor DPI aware through the manifest), so they look
 //! like the rest of Windows 11. The work runs on a thread; the dialog's timer (TDN_TIMER,
-//! about every 200 ms) polls it, and a running kukka while setup waits for it to close.
+//! about every 200 ms) polls it, and a running pytty while setup waits for it to close.
 
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -36,9 +36,9 @@ use crate::payload::Payload;
 use crate::registry::URL;
 use crate::version::Change;
 
-const TITLE: &str = "kukka Setup";
+const TITLE: &str = "pytty Setup";
 const ID_GO: i32 = 100;
-const ID_CLOSE_KUKKA: i32 = 101;
+const ID_CLOSE_PYTTY: i32 = 101;
 const ID_LAUNCH: i32 = 102;
 const PROGRESS_MAX: usize = 1000;
 /// In dialog units: the same width for every page, so the window does not jump.
@@ -58,18 +58,18 @@ pub fn uninstall(installed: Installed) -> Exit {
 pub fn not_installed() {
     simple(
         Icon::App,
-        "kukka is not installed",
+        "pytty is not installed",
         "There is nothing to remove.",
     );
 }
 
 pub fn error(message: &str) {
-    simple(Icon::Error, "kukka Setup ran into a problem", message);
+    simple(Icon::Error, "pytty Setup ran into a problem", message);
 }
 
 /// Text such as `--help`, when there is no console to print it to.
 pub fn message(text: &str) {
-    simple(Icon::App, "kukka Setup", text);
+    simple(Icon::App, "pytty Setup", text);
 }
 
 fn simple(icon: Icon, instruction: &str, content: &str) {
@@ -268,9 +268,9 @@ impl Wizard {
                     (S_FALSE, vec![self.navigate(page)])
                 }
             }
-            (Stage::AskClose, ID_CLOSE_KUKKA) => {
+            (Stage::AskClose, ID_CLOSE_PYTTY) => {
                 let running = self.running();
-                log!("asked {} kukka windows to close", process::close(&running));
+                log!("asked {} pytty windows to close", process::close(&running));
                 self.stage = Stage::Waiting;
                 let page = self.waiting();
                 (S_FALSE, vec![self.navigate(page)])
@@ -388,11 +388,11 @@ impl Wizard {
                     .and_then(|i| i.version.clone())
                     .unwrap_or_else(|| "?".into());
                 let (instruction, button) = match plan.change {
-                    Change::Fresh => (format!("Install kukka {VERSION}"), "Install"),
-                    Change::Upgrade => (format!("Update kukka {old} to {VERSION}"), "Update"),
-                    Change::Same => (format!("Reinstall kukka {VERSION}"), "Reinstall"),
+                    Change::Fresh => (format!("Install pytty {VERSION}"), "Install"),
+                    Change::Upgrade => (format!("Update pytty {old} to {VERSION}"), "Update"),
+                    Change::Same => (format!("Reinstall pytty {VERSION}"), "Reinstall"),
                     Change::Downgrade => (
-                        format!("Replace kukka {old} with the older {VERSION}?"),
+                        format!("Replace pytty {old} with the older {VERSION}?"),
                         "Replace",
                     ),
                 };
@@ -402,11 +402,11 @@ impl Wizard {
                     ""
                 };
                 let content = format!(
-                    "For you only, no administrator rights needed:\n{}\n\nSetup adds kukka to the Start menu and the kukka command to your PATH.{kept}",
+                    "For you only, no administrator rights needed:\n{}\n\nSetup adds pytty to the Start menu and the pytty command to your PATH.{kept}",
                     plan.dir.display()
                 );
                 let footer = format!(
-                    "Free software under the MIT license: <a href=\"{URL}\">github.com/matti/kukka</a>"
+                    "Free software under the GPL v2 license: <a href=\"{URL}\">github.com/perkelelabs/pytty</a>"
                 );
                 self.page(Spec {
                     instruction: &instruction,
@@ -414,7 +414,7 @@ impl Wizard {
                     buttons: &[(ID_GO, button)],
                     common: TDCBF_CANCEL_BUTTON,
                     verification: Some((
-                        "Add \"Open kukka here\" to folder context menus",
+                        "Add \"Open PyTTY here\" to folder context menus",
                         plan.context_menu,
                     )),
                     footer: Some(&footer),
@@ -424,11 +424,11 @@ impl Wizard {
             Job::Uninstall { installed } => {
                 let version = installed.version.as_deref().unwrap_or("");
                 let content = format!(
-                    "Removes kukka from {}, its Start menu shortcut, the kukka command from your PATH and \"Open kukka here\".\n\nYour settings and history in %APPDATA%\\kukka and %LOCALAPPDATA%\\kukka stay.",
+                    "Removes pytty from {}, its Start menu shortcut, the pytty command from your PATH and \"Open PyTTY here\".\n\nYour settings and history in %APPDATA%\\pytty and %LOCALAPPDATA%\\pytty stay.",
                     installed.dir.display()
                 );
                 self.page(Spec {
-                    instruction: &format!("Uninstall kukka {version}?"),
+                    instruction: &format!("Uninstall pytty {version}?"),
                     content: &content,
                     buttons: &[(ID_GO, "Uninstall")],
                     common: TDCBF_CANCEL_BUTTON,
@@ -440,14 +440,14 @@ impl Wizard {
 
     fn ask_close(&self, running: &[process::Running]) -> Box<Page> {
         let content = format!(
-            "kukka is running ({}). Setup can close its windows: kukka keeps your session, and asks first about tabs where programs still run.",
+            "pytty is running ({}). Setup can close its windows: pytty keeps your session, and asks first about tabs where programs still run.",
             process::describe(running)
         );
         self.page(Spec {
-            instruction: "Close kukka to continue",
+            instruction: "Close pytty to continue",
             content: &content,
             icon: Icon::Warning,
-            buttons: &[(ID_CLOSE_KUKKA, "Close kukka")],
+            buttons: &[(ID_CLOSE_PYTTY, "Close pytty")],
             common: TDCBF_CANCEL_BUTTON,
             ..Spec::default()
         })
@@ -455,8 +455,8 @@ impl Wizard {
 
     fn waiting(&self) -> Box<Page> {
         self.page(Spec {
-            instruction: "Waiting for kukka to close",
-            content: "If kukka asks about programs still running, answer it to go on.",
+            instruction: "Waiting for pytty to close",
+            content: "If pytty asks about programs still running, answer it to go on.",
             common: TDCBF_CANCEL_BUTTON,
             progress: Progress::Marquee,
             ..Spec::default()
@@ -466,10 +466,10 @@ impl Wizard {
     fn working(&self) -> Box<Page> {
         let instruction = match &self.job {
             Job::Install { plan, .. } if plan.change == Change::Upgrade => {
-                format!("Updating kukka to {VERSION}")
+                format!("Updating pytty to {VERSION}")
             }
-            Job::Install { .. } => format!("Installing kukka {VERSION}"),
-            Job::Uninstall { .. } => "Uninstalling kukka".to_string(),
+            Job::Install { .. } => format!("Installing pytty {VERSION}"),
+            Job::Uninstall { .. } => "Uninstalling pytty".to_string(),
         };
         self.page(Spec {
             instruction: &instruction,
@@ -484,20 +484,20 @@ impl Wizard {
         match &self.job {
             Job::Install { plan, .. } => {
                 let instruction = match plan.change {
-                    Change::Upgrade => format!("kukka is updated to {VERSION}"),
-                    _ => format!("kukka {VERSION} is installed"),
+                    Change::Upgrade => format!("pytty is updated to {VERSION}"),
+                    _ => format!("pytty {VERSION} is installed"),
                 };
                 self.page(Spec {
                     instruction: &instruction,
-                    content: "Start it from the Start menu, or type kukka in a new terminal window.",
-                    buttons: &[(ID_LAUNCH, "Launch kukka")],
+                    content: "Start it from the Start menu, or type pytty in a new terminal window.",
+                    buttons: &[(ID_LAUNCH, "Launch pytty")],
                     common: TDCBF_CLOSE_BUTTON,
                     ..Spec::default()
                 })
             }
             Job::Uninstall { .. } => self.page(Spec {
-                instruction: "kukka is uninstalled",
-                content: "Your settings stay in %APPDATA%\\kukka, in case you come back.",
+                instruction: "pytty is uninstalled",
+                content: "Your settings stay in %APPDATA%\\pytty, in case you come back.",
                 common: TDCBF_CLOSE_BUTTON,
                 ..Spec::default()
             }),
@@ -507,10 +507,10 @@ impl Wizard {
     fn failed(&self, message: &str) -> Box<Page> {
         let (instruction, content) = match &self.job {
             Job::Install { .. } => (
-                "kukka could not be installed",
+                "pytty could not be installed",
                 format!("{message}\n\nNothing was changed."),
             ),
-            Job::Uninstall { .. } => ("kukka could not be uninstalled", message.to_string()),
+            Job::Uninstall { .. } => ("pytty could not be uninstalled", message.to_string()),
         };
         let details = log::text();
         self.page(Spec {
@@ -669,7 +669,7 @@ impl Page {
     }
 }
 
-/// kukka's icon from this exe's resources, at the size the dialog draws it (loaded once).
+/// pytty's icon from this exe's resources, at the size the dialog draws it (loaded once).
 fn app_icon() -> HICON {
     static ICON: OnceLock<isize> = OnceLock::new();
     let icon = *ICON.get_or_init(|| {

@@ -9,7 +9,7 @@
 # "restart-update-check <name>: ok|FAIL", after the relaunch
 # "restart-update-restarted-check <name>: ok|FAIL".
 keep-programs
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/pytty/config.toml
 do reload_config
 type clear; echo "marker-$((40+2))"; sleep 600\n
 expect marker-42
@@ -17,7 +17,7 @@ gaction app.toggle-quick-terminal
 expect-quick quick-shown visible
 in-quick type clear; echo "quick-$((50+5))"; sleep 700\n
 in-quick expect quick-55
-exec sleep 0.5; echo $PPID > /tmp/restart-app; pgrep -x sleep | sort > /tmp/restart-sleeps; pgrep -x kukka-ptyd > /tmp/restart-daemon; cat /tmp/restart-sleeps /tmp/restart-daemon >&2
+exec sleep 0.5; echo $PPID > /tmp/restart-app; pgrep -x sleep | sort > /tmp/restart-sleeps; pgrep -x pytty-ptyd > /tmp/restart-daemon; cat /tmp/restart-sleeps /tmp/restart-daemon >&2
 check-update
 notice no-notice hidden
 exec /src/docker/install-build.sh git-restart-test
@@ -34,6 +34,6 @@ in-quick check-text quick-marker quick-55
 notice no-notice hidden
 in-quick notice quick-no-notice hidden
 exec [ "$(pgrep -x sleep | sort)" = "$(cat /tmp/restart-sleeps)" ] && echo "restart-update-restarted-check programs: ok" >&2 || echo "restart-update-restarted-check programs: FAIL ($(pgrep -x sleep | tr '\n' ' '))" >&2
-exec d=$(cat /tmp/restart-daemon); e=$(readlink /proc/$d/exe); [ -n "$d" ] && [ -e "$e" ] && [ "$(stat -L -c %i /proc/$d/exe)" = "$(stat -c %i "$e")" ] && echo "restart-update-restarted-check daemon: ok ($d $e)" >&2 || echo "restart-update-restarted-check daemon: FAIL ($d $e; now $(pgrep -x kukka-ptyd))" >&2
+exec d=$(cat /tmp/restart-daemon); e=$(readlink /proc/$d/exe); [ -n "$d" ] && [ -e "$e" ] && [ "$(stat -L -c %i /proc/$d/exe)" = "$(stat -c %i "$e")" ] && echo "restart-update-restarted-check daemon: ok ($d $e)" >&2 || echo "restart-update-restarted-check daemon: FAIL ($d $e; now $(pgrep -x pytty-ptyd))" >&2
 exec [ "$(cat /tmp/restart-app)" = "$PPID" ] && echo "restart-update-restarted-check same-process: ok" >&2 || echo "restart-update-restarted-check same-process: FAIL ($(cat /tmp/restart-app) $PPID)" >&2
 exec /src/docker/install-build.sh --remove

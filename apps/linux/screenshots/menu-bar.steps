@@ -6,10 +6,10 @@
 # keeps it open; a click outside the bar closes the bar. Alt+b, Alt+click and F10 do what
 # they did before the bar. View > Menu Bar gives the bar a row of its own (`always`); F10
 # then opens File. Run with COMPOSITOR=x11, COMPOSITOR=gnome or `just linux
-# screenshot-gnome46 menu-bar`, also with KUKKA_GTK_LIBS (the GTK of the Flatpak, `just
+# screenshot-gnome46 menu-bar`, also with PYTTY_GTK_LIBS (the GTK of the Flatpak, `just
 # linux gtk-libs`): docker/input.sh sends real keys and clicks. Checks print
 # "menu-bar-check <name>: ok|FAIL". Arrow keys are `slow`, as a hand presses them.
-exec mkdir -p ~/.config/kukka && printf '[profiles.home]\n\n[profiles.my_work]\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[profiles.home]\n\n[profiles.my_work]\n' > ~/.config/pytty/config.toml
 do reload_config
 type PS1='$ '; clear; echo re''ady\n
 expect ready
@@ -17,7 +17,7 @@ exec /src/docker/quick-frame.sh --activate
 menu-bar start hidden
 top-bars start 30
 action-state setting-alt menu-bar = false
-action-state scheme-in-use dark-scheme = 'kukka-dark'
+action-state scheme-in-use dark-scheme = 'pytty-dark'
 # Import Settings is not on Linux: there is nothing to import.
 menu-bar-items file File = New Window|New Tab|New Tab at Start|-|Split Right|Split Down|Split Left|Split Up|-|Close Pane|Close Pane Without Asking (Ctrl+F, X)|Close Tab|Close Window|Undo Close|-|Reset Terminal|-|Quit (Keep Programs)|Quit and End Programs
 menu-bar-items edit Edit = Copy|Copy Last Command and Output|Paste|Paste Escaped|Insert Path|Composer|Paste Selection|Select All|Select Output of Last Command|Open Link|-|Find|-|Broadcast Input|-|Send Prefix Key (Ctrl+F, F)|Clear Scrollback|-|Settings|Open Configuration|Reload Configuration
@@ -26,8 +26,8 @@ menu-bar-items view View = Menu Bar|Show Sidebar|Sort Agents by Priority|Navigat
 menu-bar-items profiles Profiles = home|my__work|-|New Window with Profile|-|Manage Profiles…
 menu-bar-items new-window-profiles Profiles > New Window with Profile = home|my__work
 menu-bar-items window Window = Previous Tab|Next Tab|Move Tab Left|Move Tab Right|Move Tab to First|Move Tab to Last|Select Tab|Activity|Previous Agent|Next Agent|-|New Space|Rename Space (Ctrl+F, Shift+W)|Close Space (Ctrl+F, Shift+D)|Previous Space|Next Space|Move Space Up|Move Space Down|Select Space|Move Tab to Space|-|Previous Pane|Next Pane|Last Focused Pane (Ctrl+F, Ctrl+F)|Focus Pane Up|Focus Pane Down|Focus Pane Left|Focus Pane Right|-|Hotkey Window
-menu-bar-items help Help = Keyboard Shortcuts|Shortcuts Overlay (Ctrl+F, ?)|Command Palette|-|About kukka
-main-menu-items main-menu = New Window|New Tab|New Window with Profile|New Tab with Profile|New Space|-|Split Right|Split Down|Zoom Pane|Zoom Pane Group|Show Pane in All Tabs|-|Composer|Find|Find in All Panes|Activity|Command Palette|Toggle Full Screen|Show Sidebar|Sort Agents by Priority|Menu Bar|-|Settings|Keyboard Shortcuts|_About kukka|-|Quit (Keep Programs)|Quit and End Programs
+menu-bar-items help Help = Keyboard Shortcuts|Shortcuts Overlay (Ctrl+F, ?)|Command Palette|-|About pytty
+main-menu-items main-menu = New Window|New Tab|New Window with Profile|New Tab with Profile|New Space|-|Split Right|Split Down|Zoom Pane|Zoom Pane Group|Show Pane in All Tabs|-|Composer|Find|Find in All Panes|Activity|Command Palette|Toggle Full Screen|Show Sidebar|Sort Agents by Priority|Menu Bar|-|Settings|Keyboard Shortcuts|_About pytty|-|Quit (Keep Programs)|Quit and End Programs
 # A program in the pane notes each resize while the bar shows and hides.
 type sh -c 'trap "echo resize >> /tmp/resizes" WINCH; while [ ! -e /tmp/stop ]; do sleep 0.1; done'\n
 exec sleep 0.5
@@ -110,13 +110,13 @@ exec /src/docker/input.sh slow Right
 menu-bar user-right-view overlay View
 exec /src/docker/input.sh slow Right
 menu-bar user-right-profiles overlay Profiles
-exec KUKKA_KEY_HOLD=0.04 /src/docker/input.sh slow Right
+exec PYTTY_KEY_HOLD=0.04 /src/docker/input.sh slow Right
 menu-bar user-short-window overlay Window
-exec KUKKA_KEY_HOLD=0.04 /src/docker/input.sh slow Left
+exec PYTTY_KEY_HOLD=0.04 /src/docker/input.sh slow Left
 menu-bar user-short-profiles overlay Profiles
-exec KUKKA_KEY_HOLD=0.04 /src/docker/input.sh slow Left Left Left
+exec PYTTY_KEY_HOLD=0.04 /src/docker/input.sh slow Left Left Left
 menu-bar user-short-file overlay File
-exec KUKKA_KEY_HOLD=0.04 /src/docker/input.sh slow Left
+exec PYTTY_KEY_HOLD=0.04 /src/docker/input.sh slow Left
 menu-bar user-short-help overlay Help
 # Clicks on the bar keep a menu open: on another title, on the open title, on the empty
 # part of the bar. A click on the terminal closes the bar.
@@ -214,7 +214,7 @@ menu-bar view overlay View
 exec /src/docker/input.sh key Return
 menu-bar always row
 action-state setting-always menu-bar = true
-exec grep -q '^menu_bar = "always"' ~/.config/kukka/config.toml && echo "menu-bar-check written: ok" || echo "menu-bar-check written: FAIL"
+exec grep -q '^menu_bar = "always"' ~/.config/pytty/config.toml && echo "menu-bar-check written: ok" || echo "menu-bar-check written: FAIL"
 top-bars always-row >30
 type clear; echo typed''-after-item\n
 check-text keys-after-item typed-after-item

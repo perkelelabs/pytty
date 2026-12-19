@@ -2,7 +2,7 @@
 //! for. The core puts a window's pinned pane (`pin_pane`, shown in every tab) into every
 //! tab's nodes, so "the panes of this tab" needs care wherever it means more than layout.
 
-use kukka_core::{LayoutNodeKind, PaneId, TabSnapshot, WindowSnapshot};
+use pytty_core::{LayoutNodeKind, PaneId, TabSnapshot, WindowSnapshot};
 
 /// Every pane in a tab's nodes, in visual order: the tab's own and the window's pinned pane.
 pub fn panes(tab: &TabSnapshot) -> impl Iterator<Item = PaneId> + '_ {
@@ -32,8 +32,8 @@ pub fn status_panes(snapshot: &WindowSnapshot) -> Vec<Vec<PaneId>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kukka_core::layout::WindowLayout;
-    use kukka_core::{Direction, WindowId};
+    use pytty_core::layout::WindowLayout;
+    use pytty_core::{Direction, WindowId};
 
     /// `a | b` in the first tab, `c` in the second (active), as the core snapshots it.
     fn window(pin: bool) -> (WindowLayout, [PaneId; 3]) {

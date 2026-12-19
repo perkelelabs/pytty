@@ -132,7 +132,7 @@ fn build_vendored(link_mode: LinkMode, target: &str) {
         install_prefix.join("include").display()
     );
 
-    // kukka: the installed library is shared by every target directory through a
+    // pytty: the installed library is shared by every target directory through a
     // per-user cache (see `artifact_cache_root`), so a new worktree, profile or
     // `cargo clean` copies it instead of running the whole zig build again.
     let build = ZigBuild::new(link_mode, target, &out_dir);
@@ -197,7 +197,7 @@ struct ZigBuild<'a> {
     optimize: &'static str,
     cpu: String,
     ios_platform: Option<&'static str>,
-    /// kukka: the `zig libc` file of an MSVC cross build (see `write_msvc_libc_file`).
+    /// pytty: the `zig libc` file of an MSVC cross build (see `write_msvc_libc_file`).
     msvc_libc: Option<PathBuf>,
 }
 
@@ -239,7 +239,7 @@ impl<'a> ZigBuild<'a> {
             );
         }
 
-        // kukka: Zig ships no MSVC CRT, so a cross build for windows-msvc needs the
+        // pytty: Zig ships no MSVC CRT, so a cross build for windows-msvc needs the
         // CRT and Windows SDK from elsewhere (cargo-xwin's cache). The Ghostty patch
         // in patches/ applies this libc file to msvc compile steps only.
         let msvc_libc = (target.ends_with("windows-msvc") && !host.contains("windows"))
@@ -304,7 +304,7 @@ impl<'a> ZigBuild<'a> {
         // Pass -Dtarget for non-iOS cross targets; native builds let zig
         // auto-detect the host. iOS builds run host-native inside the xcframework
         // emit, so they must not pass -Dtarget or a global --sysroot.
-        // kukka: always pass it for windows-msvc. Zig's native Windows target is the
+        // pytty: always pass it for windows-msvc. Zig's native Windows target is the
         // GNU ABI, whose static library does not link into an MSVC binary.
         let msvc = self.target.ends_with("windows-msvc");
         if (self.target != self.host || msvc) && self.ios_platform.is_none() {
@@ -338,7 +338,7 @@ impl<'a> ZigBuild<'a> {
             extract_xcframework_lib(install_prefix, platform);
         }
 
-        // kukka: `zig ar` writes host-format (BSD) archives on a macOS host, and rustc
+        // pytty: `zig ar` writes host-format (BSD) archives on a macOS host, and rustc
         // warns when a COFF target links one. Rewrite the archive as COFF.
         if self.target.contains("windows")
             && !self.host.contains("windows")
@@ -348,7 +348,7 @@ impl<'a> ZigBuild<'a> {
         }
     }
 
-    /// kukka: everything the installed library depends on, as text: the Ghostty pin
+    /// pytty: everything the installed library depends on, as text: the Ghostty pin
     /// and patches, this build script, Zig (its version, the native target it
     /// detects with the OS and libc versions, and the environment it reads), the
     /// zig build arguments and the environment of the Apple SDKs. Any change makes
@@ -413,7 +413,7 @@ impl<'a> ZigBuild<'a> {
     }
 }
 
-/// kukka: environment variables that change the zig build's output without
+/// pytty: environment variables that change the zig build's output without
 /// showing in `zig env` (the Apple SDK and deployment targets).
 const CACHE_KEY_ENV: &[&str] = &[
     "MACOSX_DEPLOYMENT_TARGET",
@@ -438,21 +438,21 @@ fn zig_system_dir() -> Option<PathBuf> {
     Some(zig_system_dir)
 }
 
-/// kukka: the per-user cache of built libraries: `KUKKA_GHOSTTY_CACHE`, else
-/// `kukka/ghostty` in the user's cache directory (`~/Library/Caches` on macOS,
+/// pytty: the per-user cache of built libraries: `PYTTY_GHOSTTY_CACHE`, else
+/// `pytty/ghostty` in the user's cache directory (`~/Library/Caches` on macOS,
 /// `%LOCALAPPDATA%` on Windows, `$XDG_CACHE_HOME` or `~/.cache` elsewhere).
-/// `None` (build into OUT_DIR as upstream does) when KUKKA_GHOSTTY_CACHE is
+/// `None` (build into OUT_DIR as upstream does) when PYTTY_GHOSTTY_CACHE is
 /// `off` or empty, when GHOSTTY_SOURCE_DIR points at a checkout that may change
 /// under the same key, and when no cache directory is known.
 fn artifact_cache_root() -> Option<PathBuf> {
-    println!("cargo:rerun-if-env-changed=KUKKA_GHOSTTY_CACHE");
+    println!("cargo:rerun-if-env-changed=PYTTY_GHOSTTY_CACHE");
     for var in CACHE_KEY_ENV {
         println!("cargo:rerun-if-env-changed={var}");
     }
     if env::var_os("GHOSTTY_SOURCE_DIR").is_some() {
         return None;
     }
-    if let Some(dir) = env::var_os("KUKKA_GHOSTTY_CACHE") {
+    if let Some(dir) = env::var_os("PYTTY_GHOSTTY_CACHE") {
         return (!dir.is_empty() && dir != "off").then(|| PathBuf::from(dir));
     }
     let home = env::var_os("HOME").map(PathBuf::from);
@@ -465,10 +465,10 @@ fn artifact_cache_root() -> Option<PathBuf> {
             .map(PathBuf::from)
             .or_else(|| home.map(|home| home.join(".cache")))
     };
-    cache.map(|cache| cache.join("kukka").join("ghostty"))
+    cache.map(|cache| cache.join("pytty").join("ghostty"))
 }
 
-/// kukka: the directory of `key` in the cache `root`, made by `make` on a miss.
+/// pytty: the directory of `key` in the cache `root`, made by `make` on a miss.
 ///
 /// An entry is `<root>/<fnv of key>/` with the full key in `key.txt`, so a hit
 /// needs the exact key, not only its hash. It is made in a temporary directory
@@ -631,7 +631,7 @@ fn emit_include_metadata(include_paths: &[PathBuf]) {
 /// values are the four Zig `OptimizeMode` names (`Debug`, `ReleaseSafe`, `ReleaseFast`,
 /// `ReleaseSmall`).
 ///
-/// kukka: follows `OPT_LEVEL` rather than `DEBUG`, so a dev profile that optimizes
+/// pytty: follows `OPT_LEVEL` rather than `DEBUG`, so a dev profile that optimizes
 /// dependencies also gets an optimized VT engine: `0` is `Debug`, `s` or `z` is
 /// `ReleaseSmall`, anything else is `ReleaseFast`.
 fn zig_optimize_mode() -> &'static str {
@@ -707,7 +707,7 @@ fn fetch_ghostty(out_dir: &Path) -> PathBuf {
     for (path, _) in &patches {
         let mut apply = Command::new("git");
         apply.arg("apply").arg(path).current_dir(&src_dir);
-        run(apply, "git apply kukka patch");
+        run(apply, "git apply pytty patch");
     }
 
     std::fs::write(&stamp, stamp_contents).unwrap_or_else(|e| panic!("failed to write stamp: {e}"));
@@ -830,7 +830,7 @@ fn zig_target(target: &str) -> String {
     value.to_owned()
 }
 
-/// kukka: patches applied to the fetched Ghostty checkout, sorted by file name.
+/// pytty: patches applied to the fetched Ghostty checkout, sorted by file name.
 fn read_patches() -> Vec<(PathBuf, String)> {
     let dir =
         PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR must be set"))
@@ -849,7 +849,7 @@ fn read_patches() -> Vec<(PathBuf, String)> {
     patches
 }
 
-/// kukka: write a `zig libc` file describing the MSVC CRT and Windows SDK for
+/// pytty: write a `zig libc` file describing the MSVC CRT and Windows SDK for
 /// `target` and return its path.
 ///
 /// The SDK root uses cargo-xwin's layout (`crt/` and `sdk/`). It is taken from
@@ -922,7 +922,7 @@ fn msvc_sysroot(target: &str) -> PathBuf {
     cache.join("cargo-xwin/xwin")
 }
 
-/// kukka: rewrite a static archive in COFF format with `zig ar`'s MRI mode.
+/// pytty: rewrite a static archive in COFF format with `zig ar`'s MRI mode.
 fn rewrite_archive_as_coff(path: &Path) {
     let tmp = path.with_extension("coff.tmp");
     let script = format!(
@@ -954,7 +954,7 @@ fn rewrite_archive_as_coff(path: &Path) {
     });
 }
 
-/// kukka: what cargo-xwin downloaded into an MSVC sysroot (its `DONE` file lists
+/// pytty: what cargo-xwin downloaded into an MSVC sysroot (its `DONE` file lists
 /// the CRT and SDK packages with their versions), as a hash.
 fn msvc_sysroot_manifest(root: &Path) -> Option<String> {
     let done = std::fs::read(root.join("DONE")).ok()?;

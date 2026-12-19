@@ -1,6 +1,6 @@
 //! The `links.editor` and `links.editor_in_terminal` rows of the preferences window. The
 //! editor is "System Default" (the empty value), one of the known editors that are
-//! installed on the host (`kukka_core::editors`), or "Custom Command". The Command row shows
+//! installed on the host (`pytty_core::editors`), or "Custom Command". The Command row shows
 //! the command of the selection and takes a custom command, typed or chosen with the file
 //! chooser. A custom command is written only when its program is found on the host; else
 //! the row below it tells why. That row also shows why a command from the file cannot run.
@@ -11,9 +11,9 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
-use kukka_core::Platform;
-use kukka_core::config::ConfigValue;
-use kukka_core::editors::{self, EditorChoice, ProgramState};
+use pytty_core::Platform;
+use pytty_core::config::ConfigValue;
+use pytty_core::editors::{self, EditorChoice, ProgramState};
 
 use super::app::with_ws;
 use super::preferences::Prefs;

@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::glib;
-use kukka_core::config::{ConfigOption, ConfigValue};
+use pytty_core::config::{ConfigOption, ConfigValue};
 
 use super::app::with_ws;
 

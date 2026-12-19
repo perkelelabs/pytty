@@ -1,0 +1,29 @@
+[package]
+name = "pytty-cli"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+# The standalone CLI for macOS, installed as `PyTTY.app/Contents/Resources/bin/pytty`. The
+# Windows and Linux apps are `pytty` themselves (their `main` calls `pytty_cli::run`), so the
+# cargo name differs to avoid an output collision with pytty-windows.
+[[bin]]
+name = "pytty-cli"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4.6.7", features = ["derive", "env"] }
+pytty-core = { version = "0.1.0", path = "../pytty-core" }
+pytty-ipc = { version = "0.1.0", path = "../pytty-ipc" }
+pytty-pty = { version = "0.1.0", path = "../pytty-pty" }
+pytty-render = { version = "0.1.0", path = "../pytty-render" }
+pytty-text = { version = "0.1.0", path = "../pytty-text" }
+pytty-version = { version = "0.1.0", path = "../pytty-version" }
+serde_json = "1.0.154"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
+
+[lints]
+workspace = true

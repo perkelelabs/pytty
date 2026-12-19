@@ -28,7 +28,7 @@ its kind. `[[links.rules]]` finds the text of links and selects no program.
 ## Considered Options
 
 - More keys in `[[links.rules]]`: these rules find text with a regular expression, before
-  kukka knows if the text is a file or a folder. A program for all web addresses needs a copy
+  pytty knows if the text is a file or a folder. A program for all web addresses needs a copy
   of the built-in expression for addresses, and an OSC 8 hyperlink has no rule.
 - One key for the browser (and one for each other kind): no program for only some addresses
   or file names, and each new kind is a new key.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Linux performance check (docs/performance.md), inside the kukka-linux image on a headless
+# Linux performance check (docs/performance.md), inside the pytty-linux image on a headless
 # display server (COMPOSITOR, default weston; see session.sh) with software rendering
 # (lavapipe/llvmpipe, so CPU-bound). Headless weston and sway have no keyboard, so windows
 # never get focus and cursors do not blink; COMPOSITOR=x11 (Xvfb) has one. The release build
@@ -16,7 +16,7 @@ set -euo pipefail
 
 out="$1"
 mkdir -p "$out"
-app="${KUKKA_APP:-${CARGO_TARGET_DIR:-/target}/release/kukka-linux}"
+app="${PYTTY_APP:-${CARGO_TARGET_DIR:-/target}/release/pytty-linux}"
 source "$(dirname "$0")/session.sh"
 
 data="${CARGO_TARGET_DIR:-/target}/bench/ansi-100mb.txt"
@@ -50,7 +50,7 @@ chmod +x "$bin"/*
 
 # Each launch has a new state directory: else it reopens the panes of the last launch.
 launch() {
-    XDG_STATE_HOME="$(mktemp -d)" KUKKA_CONFIG="$1" KUKKA_DEBUG_SCRIPT="$2" timeout 900 dbus-run-session -- "$app" >>"$out/app.log" 2>&1 || true
+    XDG_STATE_HOME="$(mktemp -d)" PYTTY_CONFIG="$1" PYTTY_DEBUG_SCRIPT="$2" timeout 900 dbus-run-session -- "$app" >>"$out/app.log" 2>&1 || true
 }
 
 printf '' >"$out/config.toml"
@@ -142,7 +142,7 @@ do quit
 EOF
 )"
     # The PTY floor: the same run with no terminal emulator. The workloads ask tput for the
-    # size, so they need the TERM of a kukka pane.
+    # size, so they need the TERM of a pytty pane.
     TERM=xterm-256color script -qc "stty cols 100 rows 37; $vtebench/vtebench --benchmarks $vtebench/benchmarks --dat $out/vtebench-floor.dat" /dev/null >/dev/null
 fi
 
@@ -152,7 +152,7 @@ for f in cat-time seq-time stats-cat stats-seq mem idle-cpu stats-idle stats-4pa
 done
 indent() { sed 's/^/  /' "$1"; }
 {
-    echo "kukka Linux bench $(date '+%Y-%m-%d %H:%M'), $(nproc) CPUs ($(uname -m), $(awk -F': ' '/^(model name|CPU part)/ {print $2; exit}' /proc/cpuinfo)), $(. /etc/os-release && echo "$PRETTY_NAME"), ${COMPOSITOR:-weston} headless, lavapipe/llvmpipe (software rendering: CPU-bound)"
+    echo "pytty Linux bench $(date '+%Y-%m-%d %H:%M'), $(nproc) CPUs ($(uname -m), $(awk -F': ' '/^(model name|CPU part)/ {print $2; exit}' /proc/cpuinfo)), $(. /etc/os-release && echo "$PRETTY_NAME"), ${COMPOSITOR:-weston} headless, lavapipe/llvmpipe (software rendering: CPU-bound)"
     echo "cat 100 MB ANSI: $(cat "$out/cat-time.txt") s"
     echo "seq 1 5000000:   $(cat "$out/seq-time.txt") s"
     echo "pty floor (script -qc ... /dev/null > /dev/null): cat $floor_cat s, seq $floor_seq s"

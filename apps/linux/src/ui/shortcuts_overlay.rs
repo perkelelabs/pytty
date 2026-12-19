@@ -7,13 +7,13 @@ use std::cell::RefCell;
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use kukka_core::{
+use pytty_core::{
     ShortcutOverlayGroup, ShortcutOverlayItem, filter_shortcuts_overlay, layout_overlay_columns,
     overlay_column_count,
 };
 
 use super::app::with_ws;
-use super::window::KukkaWindow;
+use super::window::PyTTYWindow;
 
 /// Share of the window width and height that the overlay tries to fill.
 const OVERLAY_FRACTION: f64 = 0.80;
@@ -65,7 +65,7 @@ fn focus_in_widget(dialog: &adw::Dialog, widget: &impl IsA<gtk::Widget>) -> bool
         .is_some_and(|focused| focused == *widget.as_ref() || focused.is_ancestor(widget))
 }
 
-pub fn present(win: &KukkaWindow) {
+pub fn present(win: &PyTTYWindow) {
     if let Some(existing) = OPEN.with_borrow(|slot| slot.as_ref().and_then(glib::WeakRef::upgrade))
     {
         existing.close();
@@ -112,7 +112,7 @@ pub fn present(win: &KukkaWindow) {
         } else {
             "Prefix key is off"
         })
-        .css_classes(["kukka-shortcuts-check"])
+        .css_classes(["pytty-shortcuts-check"])
         .build();
 
     let search_entry = gtk::SearchEntry::builder()
@@ -120,13 +120,13 @@ pub fn present(win: &KukkaWindow) {
         .width_chars(10)
         .hexpand(true)
         .valign(gtk::Align::Center)
-        .css_classes(["kukka-shortcuts-search"])
+        .css_classes(["pytty-shortcuts-search"])
         .build();
     let close_button = gtk::Button::builder()
         .icon_name("window-close-symbolic")
         .tooltip_text("Close (Esc)")
         .valign(gtk::Align::Center)
-        .css_classes(["circular", "flat", "kukka-shortcuts-close"])
+        .css_classes(["circular", "flat", "pytty-shortcuts-close"])
         .build();
 
     let header_grid = gtk::Grid::builder()
@@ -185,7 +185,7 @@ pub fn present(win: &KukkaWindow) {
 
     let header = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .css_classes(["kukka-shortcuts-header"])
+        .css_classes(["pytty-shortcuts-header"])
         .build();
     header.append(&header_grid);
     header.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -198,7 +198,7 @@ pub fn present(win: &KukkaWindow) {
         .margin_bottom(16)
         .margin_start(SIDE_MARGIN_PX)
         .margin_end(SIDE_MARGIN_PX)
-        .css_classes(["kukka-shortcuts-overlay"])
+        .css_classes(["pytty-shortcuts-overlay"])
         .build();
 
     let empty = gtk::Label::builder()
@@ -394,13 +394,13 @@ fn build_group(group: &ShortcutOverlayGroup) -> gtk::Box {
     let section = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(6)
-        .css_classes(["kukka-shortcuts-group"])
+        .css_classes(["pytty-shortcuts-group"])
         .build();
     let heading = gtk::Label::builder()
         .label(&group.title)
         .xalign(0.0)
         .ellipsize(gtk::pango::EllipsizeMode::End)
-        .css_classes(["kukka-shortcuts-heading"])
+        .css_classes(["pytty-shortcuts-heading"])
         .build();
     section.append(&heading);
     for item in &group.items {
@@ -425,7 +425,7 @@ fn build_row(item: &ShortcutOverlayItem) -> gtk::Box {
     let container = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
         .spacing(3)
-        .css_classes(["kukka-shortcuts-row"])
+        .css_classes(["pytty-shortcuts-row"])
         .build();
 
     let first_row = gtk::Box::builder()
@@ -474,9 +474,9 @@ fn append_pills(container: &gtk::Box, parts: &[&str], sequence: bool) {
             .label(*part)
             .valign(gtk::Align::BaselineCenter)
             .css_classes(if sequence {
-                &["kukka-shortcut-key", "kukka-shortcut-seq"][..]
+                &["pytty-shortcut-key", "pytty-shortcut-seq"][..]
             } else {
-                &["kukka-shortcut-key"][..]
+                &["pytty-shortcut-key"][..]
             })
             .build();
         container.append(&pill);

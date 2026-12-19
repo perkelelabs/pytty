@@ -1,5 +1,5 @@
 {
-  "dev.kukka.Kukka": [
+  "com.perkelelabs.PyTTY": [
     "appid-url-not-reachable",
     "metainfo-missing-screenshots",
     "appstream-screenshots-not-mirrored-in-ostree",

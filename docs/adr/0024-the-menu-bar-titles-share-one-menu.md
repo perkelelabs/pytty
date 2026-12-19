@@ -33,12 +33,12 @@ it.
 - GTK closes the open menu at a press outside it, also on the bar. The window opens a menu
   again when the pointer is on the bar after such a close (`MenuBar::reopen_at`): the menu
   of the title there, else the menu that was open. On GNOME 46 this works while the button
-  is down; a click that ends before kukka opens the menu again (a script, a very fast tap)
+  is down; a click that ends before pytty opens the menu again (a script, a very fast tap)
   closes the bar.
-- The keys Left and Right, the motion of the pointer and the clicks on titles are kukka's
+- The keys Left and Right, the motion of the pointer and the clicks on titles are pytty's
   code, not GTK's.
 - A change of the content does not make GTK forget an open submenu (seen with GTK
-  4.24), and the next key then uses the freed submenu. Kukka closes the submenus first,
+  4.24), and the next key then uses the freed submenu. PyTTY closes the submenus first,
   with the Left move of GTK (`Menus::close_submenus`).
 - The submenus (Edit > Find) are still popovers of their own: a submenu that opens on
   hover after a key can still be refused on GNOME 46.

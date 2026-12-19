@@ -42,38 +42,38 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
-use kukka_core::{
+use pytty_core::{
     AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, AgentsSort, PaneId,
     SIDEBAR_WIDTH_MIN, SidebarItem, SidebarNavigation, SpaceId, TabId, WindowId, Workspace,
 };
 
-use super::app::{KukkaApplication, with_ws};
+use super::app::{PyTTYApplication, with_ws};
 use super::sidebar_lists::{Section, SidebarLists};
 use super::sidebar_look::state_class;
 use super::sidebar_split::SidebarSplit;
 use super::tab::TabContent;
-use super::window::{KukkaWindow, SingleTabDrag, transfer_single_tab_to_space};
+use super::window::{PyTTYWindow, SingleTabDrag, transfer_single_tab_to_space};
 
 /// The CSS class of the row that navigation mode selects (the frame of `app.rs`).
-const NAVIGATION_CLASS: &str = "kukka-navigation";
+const NAVIGATION_CLASS: &str = "pytty-navigation";
 /// The CSS class of text of less importance: the dim colour of the sidebar.
-const DIM_CLASS: &str = "kukka-dim";
+const DIM_CLASS: &str = "pytty-dim";
 /// The CSS class of bold text: the headings, and the primary line of an agent row that needs
 /// the user.
-const BOLD_CLASS: &str = "kukka-bold";
+const BOLD_CLASS: &str = "pytty-bold";
 /// The CSS class on the agents list while it shows in `priority` order.
-const PRIORITY_CLASS: &str = "kukka-agents-priority";
+const PRIORITY_CLASS: &str = "pytty-agents-priority";
 /// The CSS class on a grouped agent row that shows a second wrapped title line.
-const MULTILINE_CLASS: &str = "kukka-agent-multiline";
+const MULTILINE_CLASS: &str = "pytty-agent-multiline";
 /// The CSS class on the secondary metadata line of a 2-line `priority` agent row.
-const AGENT_META_CLASS: &str = "kukka-agent-meta";
+const AGENT_META_CLASS: &str = "pytty-agent-meta";
 /// The CSS class on the right-aligned program label of a 1-line `priority` agent row.
-const AGENT_PROGRAM_CLASS: &str = "kukka-agent-program";
+const AGENT_PROGRAM_CLASS: &str = "pytty-agent-program";
 /// The CSS class on the 1 px horizontal divider between attention and non-attention rows.
-const TIER_SEPARATOR_CLASS: &str = "kukka-tier-separator";
+const TIER_SEPARATOR_CLASS: &str = "pytty-tier-separator";
 
 /// A tab that the user dropped on a space row, until its page lands in a tab view
-/// ([`KukkaApplication::space_drop`]).
+/// ([`PyTTYApplication::space_drop`]).
 ///
 /// libadwaita detaches the page at the start of the drag, and the public API cannot attach
 /// it again. After a drop that the row accepts, libadwaita asks the tab view where the drag
@@ -92,7 +92,7 @@ pub struct SpaceDrop {
 /// The content of the drag of a space row: the id of its space. It is a type of its own, so
 /// that no other drop target takes it (a terminal takes text).
 #[derive(Clone, Copy, Debug, glib::Boxed)]
-#[boxed_type(name = "KukkaSpaceDrag")]
+#[boxed_type(name = "PyTTYSpaceDrag")]
 struct SpaceDrag(u64);
 
 /// The widgets of one row.
@@ -276,7 +276,7 @@ impl Sidebar {
         // Left to right also in a right-to-left locale: `SidebarSplit` keeps the sidebar at
         // the left, so the separator and the grip are at its right edge.
         let root = gtk::Box::builder()
-            .css_classes(["kukka-sidebar"])
+            .css_classes(["pytty-sidebar"])
             .visible(false)
             .build();
         root.set_direction(gtk::TextDirection::Ltr);
@@ -718,7 +718,7 @@ fn drag_now<P: IsA<gtk::Widget>>(
 
 /// The core window of the window of `widget`.
 fn window_of(widget: &impl IsA<gtk::Widget>) -> Option<WindowId> {
-    widget.root().and_downcast::<KukkaWindow>()?.id()
+    widget.root().and_downcast::<PyTTYWindow>()?.id()
 }
 
 /// The drag of the grip: it moves the edge of the sidebar with the pointer and gives each
@@ -1068,7 +1068,7 @@ fn sort_label(text: &gtk::Label) -> gtk::Button {
         .action_target(&"toggle_agents_sort".to_variant())
         .focusable(false)
         .focus_on_click(false)
-        .css_classes(["flat", "kukka-sort", DIM_CLASS])
+        .css_classes(["flat", "pytty-sort", DIM_CLASS])
         // The margins of `section_heading`: the label is on the line of the heading.
         .margin_top(6)
         .margin_bottom(2)
@@ -1244,13 +1244,13 @@ fn set_label(row: &gtk::ListBoxRow, shown: &RefCell<String>, label: String) {
 }
 
 /// A click on an agent row: the pane gets the focus, its tab and its space show, and its
-/// window comes to the front, as with `kukka focus --pane`.
+/// window comes to the front, as with `pytty focus --pane`.
 fn go_to(pane: PaneId) {
     with_ws(Workspace::end_sidebar_navigation);
     if !with_ws(|ws| ws.activate_pane(pane)) {
         return;
     }
-    if let Some(app) = KukkaApplication::get() {
+    if let Some(app) = PyTTYApplication::get() {
         app.pump();
         // The pane had the focus already: the focus goes back to its terminal.
         if let Some(win) = with_ws(|ws| ws.window_of(pane)).and_then(|w| app.window(w)) {
@@ -1262,7 +1262,7 @@ fn go_to(pane: PaneId) {
 /// A click on a row: the space shows in its window, and the focus goes to its pane.
 fn select(space: SpaceId) {
     let changed = with_ws(|ws| ws.select_space(space));
-    if let Some(app) = KukkaApplication::get() {
+    if let Some(app) = PyTTYApplication::get() {
         app.pump();
         // The space shows already: the focus goes back to its terminal.
         if !changed
@@ -1302,7 +1302,7 @@ fn row_menu(space: SpaceId) -> gio::Menu {
 
 /// Enables Move Up and Move Down for the row of `space`.
 fn enable_moves(list: &gtk::ListBox, space: SpaceId) {
-    if let Some(window) = list.root().and_downcast::<KukkaWindow>() {
+    if let Some(window) = list.root().and_downcast::<PyTTYWindow>() {
         window.enable_space_moves(space);
     }
 }
@@ -1311,7 +1311,7 @@ fn enable_moves(list: &gtk::ListBox, space: SpaceId) {
 /// enabled.
 fn action_enabled(widget: &impl IsA<gtk::Widget>, action: &str) -> bool {
     let (group, name) = action.split_once('.').unwrap_or(("", action));
-    let window = widget.as_ref().root().and_downcast::<KukkaWindow>();
+    let window = widget.as_ref().root().and_downcast::<PyTTYWindow>();
     group != "win" || window.is_some_and(|w| w.is_action_enabled(name))
 }
 
@@ -1503,7 +1503,7 @@ fn accepts_drop(value: &glib::Value, space: SpaceId) -> bool {
 /// A tab dropped on the row of `space` (`None`: not on a row). The page lands where
 /// [`SpaceDrop`] says.
 fn drop_tab(page: adw::TabPage, space: Option<SpaceId>) {
-    let Some(app) = KukkaApplication::get() else {
+    let Some(app) = PyTTYApplication::get() else {
         return;
     };
     let tab = page
@@ -1522,13 +1522,13 @@ fn drop_tab(page: adw::TabPage, space: Option<SpaceId>) {
 fn drop_space(space: SpaceId, index: usize, list: &gtk::ListBox) -> bool {
     let window = list
         .root()
-        .and_downcast::<KukkaWindow>()
+        .and_downcast::<PyTTYWindow>()
         .and_then(|w| w.id());
     if window.is_none() || with_ws(|ws| ws.window_of_space(space)) != window {
         return false;
     }
     if with_ws(|ws| ws.move_space_to(space, index))
-        && let Some(app) = KukkaApplication::get()
+        && let Some(app) = PyTTYApplication::get()
     {
         app.pump();
     }

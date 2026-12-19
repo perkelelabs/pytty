@@ -28,7 +28,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for FindPanel {
-        const NAME: &'static str = "KukkaFindPanel";
+        const NAME: &'static str = "PyTTYFindPanel";
         type Type = super::FindPanel;
         type ParentType = gtk::Widget;
 
@@ -42,7 +42,7 @@ mod imp {
         fn constructed(&self) {
             self.parent_constructed();
             let obj = self.obj();
-            obj.add_css_class("kukka-find-panel");
+            obj.add_css_class("pytty-find-panel");
             // Clips a field that does not fit even alone, and the rounded corners.
             obj.set_overflow(gtk::Overflow::Hidden);
         }

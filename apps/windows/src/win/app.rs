@@ -1,4 +1,4 @@
-//! Process-level state: the `kukka_core::Workspace`, window classes, the shared GPU device,
+//! Process-level state: the `pytty_core::Workspace`, window classes, the shared GPU device,
 //! the window list, frame pacing, the global hotkey and the UI-thread message loop.
 //!
 //! A message-only window (`HWND_MESSAGE`) receives the core's notifications (posted from any
@@ -11,9 +11,9 @@ use std::cell::{Cell, RefCell, RefMut};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 
-use kukka_core::config::{ProblemBanner, ProblemFix};
-use kukka_core::shell_quote::QuotedPaste;
-use kukka_core::{
+use pytty_core::config::{ProblemBanner, ProblemFix};
+use pytty_core::shell_quote::QuotedPaste;
+use pytty_core::{
     ClipboardTarget, ConfigError, Event, NotificationId, Notify, PaneId, PasteOutcome, WindowId,
     Workspace, WorkspaceEvent,
 };
@@ -48,7 +48,7 @@ use super::util::{log, pcwstr, wide};
 use super::window::{self, Window, WindowKind};
 use crate::settings_model;
 
-const MESSAGE_CLASS: PCWSTR = w!("KukkaMessages");
+const MESSAGE_CLASS: PCWSTR = w!("PyTTYMessages");
 /// Core notification: wParam 0 = workspace, 1 = pane (lParam = pane id).
 const WM_APP_NOTIFY: u32 = WM_APP + 1;
 /// Posted once the first window is up: offer to import Windows Terminal's settings.
@@ -59,9 +59,9 @@ const TIMER_CLOSE_REQUESTS: usize = 2;
 /// How long close requests are collected to go to the core together: "Close all windows"
 /// in the taskbar sends one to each window.
 const CLOSE_REQUESTS_MS: u32 = 100;
-/// `KUKKA_SMOKE_EXIT_MS=<ms>`: start even without a GPU, log the first pane's screen and quit
+/// `PYTTY_SMOKE_EXIT_MS=<ms>`: start even without a GPU, log the first pane's screen and quit
 /// after that many milliseconds (Wine and CI smoke runs).
-const SMOKE_EXIT_ENV: &str = "KUKKA_SMOKE_EXIT_MS";
+const SMOKE_EXIT_ENV: &str = "PYTTY_SMOKE_EXIT_MS";
 /// Resource id of the icon group embedded by build/main.rs.
 const IDI_APP: u16 = 1;
 
@@ -81,7 +81,7 @@ pub struct App {
     /// Where the next new window goes (tab dragged out of a window), screen pixels.
     next_window_at: Cell<Option<POINT>>,
     taskbar: RefCell<Option<ITaskbarList3>>,
-    /// Self-test script for the first window (`KUKKA_DEBUG_SCRIPT`).
+    /// Self-test script for the first window (`PYTTY_DEBUG_SCRIPT`).
     debug_script: RefCell<Option<window::Script>>,
     exit_code: Cell<i32>,
     toaster: RefCell<Option<Toaster>>,
@@ -90,8 +90,8 @@ pub struct App {
     /// Why `hotkey.shortcut` is not registered, for the Settings window.
     hotkey_problem: RefCell<Option<String>>,
     settings: RefCell<Option<Rc<Settings>>>,
-    /// Scripting server (`kukka-ipc`), polled on every notification.
-    ipc: RefCell<Option<kukka_ipc::Server>>,
+    /// Scripting server (`pytty-ipc`), polled on every notification.
+    ipc: RefCell<Option<pytty_ipc::Server>>,
     /// Windows asked to close in the last `CLOSE_REQUESTS_MS` (`request_close`).
     closing: RefCell<Vec<WindowId>>,
     /// The config problem banner of each window (`ProblemBanner::of` the config problems),
@@ -141,7 +141,7 @@ impl App {
     fn load_workspace(&self) {
         let target = self.message_hwnd.get().0 as isize;
         let render = self.renderer.signal();
-        let notifier: kukka_core::Notifier = Arc::new(move |what: Notify| {
+        let notifier: pytty_core::Notifier = Arc::new(move |what: Notify| {
             let (wp, lp) = match what {
                 Notify::Workspace => (0, 0),
                 Notify::Pane(pane) => {
@@ -162,8 +162,8 @@ impl App {
         });
         let (mut workspace, diagnostics) = Workspace::load(None, notifier);
         workspace.set_appearance(theme::system_appearance());
-        // Scripting: `kukka <command>` from any terminal talks to us over a named pipe.
-        match kukka_ipc::Server::start(&mut workspace) {
+        // Scripting: `pytty <command>` from any terminal talks to us over a named pipe.
+        match pytty_ipc::Server::start(&mut workspace) {
             Ok(server) => *self.ipc.borrow_mut() = Some(server),
             Err(err) => log!("scripting server unavailable: {err}"),
         }
@@ -304,7 +304,7 @@ impl App {
     /// Restore the last session's windows (`Workspace::restore_on_launch` applies
     /// `[restore]`); whether any came back. Debug-script runs always start fresh.
     fn restore_session(&self) -> bool {
-        if std::env::var_os("KUKKA_DEBUG_SCRIPT").is_some() {
+        if std::env::var_os("PYTTY_DEBUG_SCRIPT").is_some() {
             return false;
         }
         let restored = self.ws().restore_on_launch();
@@ -331,7 +331,7 @@ impl App {
     fn confirm_close_request(
         self: &Rc<Self>,
         window: WindowId,
-        id: kukka_core::workspace::CloseRequestId,
+        id: pytty_core::workspace::CloseRequestId,
     ) {
         let Some(prompt) = self.ws().close_prompt(id) else {
             return;
@@ -376,7 +376,7 @@ impl App {
 
     /// Log each config problem and show the banner of the problems of the workspace in each
     /// window (the hotkey window too); none removes the banners.
-    fn set_config_problems(&self, problems: &[kukka_core::ConfigDiagnostic]) {
+    fn set_config_problems(&self, problems: &[pytty_core::ConfigDiagnostic]) {
         for problem in problems {
             log!("config: {problem}");
         }
@@ -538,9 +538,9 @@ impl App {
     }
 
     /// An action asked for platform UI.
-    fn show_ui(self: &Rc<Self>, window: WindowId, ui: kukka_core::workspace::AppUi) {
+    fn show_ui(self: &Rc<Self>, window: WindowId, ui: pytty_core::workspace::AppUi) {
         use super::palette::Mode;
-        use kukka_core::workspace::AppUi;
+        use pytty_core::workspace::AppUi;
         let mode = match ui {
             AppUi::Preferences => return self.open_settings(),
             AppUi::ToggleHotkeyWindow => return self.toggle_dropdown(),
@@ -579,10 +579,10 @@ impl App {
     }
 
     /// What a script asked of the app itself (not of the workspace).
-    fn app_request(self: &Rc<Self>, request: kukka_ipc::AppRequest) {
+    fn app_request(self: &Rc<Self>, request: pytty_ipc::AppRequest) {
         match request {
-            kukka_ipc::AppRequest::ToggleHotkeyWindow => self.toggle_dropdown(),
-            kukka_ipc::AppRequest::Notify { title, body } => {
+            pytty_ipc::AppRequest::ToggleHotkeyWindow => self.toggle_dropdown(),
+            pytty_ipc::AppRequest::Notify { title, body } => {
                 let target = self.live_windows().into_iter().next();
                 let Some(window) = target else { return };
                 let pane = self.ws().focused_pane(window.core_id());
@@ -641,7 +641,7 @@ impl App {
                 }
             }
             // Windows does not watch for an installed build (setup does not replace a
-            // running kukka).
+            // running pytty).
             WorkspaceEvent::UpdateInstalled => {}
             WorkspaceEvent::PrefixPending {
                 window, pending, ..
@@ -832,7 +832,7 @@ impl App {
                     } else if let Some(record) = status.attention() {
                         self.set_progress(window.hwnd(), record_progress(record));
                     } else {
-                        self.set_progress(window.hwnd(), kukka_core::Progress::Remove);
+                        self.set_progress(window.hwnd(), pytty_core::Progress::Remove);
                     }
                     window.pane_status_changed(pane, status);
                 }
@@ -900,18 +900,18 @@ impl App {
             Ok(PasteOutcome::NeedsConfirmation) => {
                 let owner = self.window_of_pane(pane).map(|w| w.hwnd());
                 let why = if dropped {
-                    kukka_core::shell_quote::WARNING
+                    pytty_core::shell_quote::WARNING
                 } else {
                     "The text you are pasting contains line breaks or control characters and could run commands."
                 };
-                let preview = kukka_core::shell_quote::preview(text);
+                let preview = pytty_core::shell_quote::preview(text);
                 let message = wide(&format!("{why}\n\n{preview}\n\nPaste anyway?"));
                 // SAFETY: modal message box; no borrows are held.
                 let answer = unsafe {
                     MessageBoxW(
                         owner,
                         pcwstr(&message),
-                        w!("kukka"),
+                        w!("pytty"),
                         MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2,
                     )
                 };
@@ -927,7 +927,7 @@ impl App {
 
     /// What `paste_escaped` or `insert_path_commit` did: a quoted text that needs a
     /// confirmation asks as dropped paths do, then goes to `paste_unchecked`.
-    pub fn paste_quoted(&self, pane: PaneId, outcome: kukka_core::session::Result<QuotedPaste>) {
+    pub fn paste_quoted(&self, pane: PaneId, outcome: pytty_core::session::Result<QuotedPaste>) {
         match outcome {
             Ok(QuotedPaste::Pasted) => {}
             Ok(QuotedPaste::NeedsConfirmation(quoted)) => self.paste_confirmed(pane, &quoted, true),
@@ -936,8 +936,8 @@ impl App {
     }
 
     /// OSC 9;4 progress on the taskbar button.
-    fn set_progress(&self, hwnd: HWND, progress: kukka_core::Progress) {
-        use kukka_core::Progress;
+    fn set_progress(&self, hwnd: HWND, progress: pytty_core::Progress) {
+        use pytty_core::Progress;
         use windows::Win32::UI::Shell::{
             TBPF_ERROR, TBPF_INDETERMINATE, TBPF_NOPROGRESS, TBPF_NORMAL, TBPF_PAUSED,
         };
@@ -1085,7 +1085,7 @@ impl App {
             let Some(session) = ws.session(pane) else {
                 continue;
             };
-            let mut frame = kukka_core::Frame::default();
+            let mut frame = pytty_core::Frame::default();
             match session.fill_frame(&mut frame) {
                 Ok(_) => {
                     let lines: Vec<String> = frame
@@ -1149,7 +1149,7 @@ fn toast_tag(id: NotificationId) -> String {
 }
 
 /// Take pane toasts away from the notification center: their pane came into view or
-/// closed, or kukka quits.
+/// closed, or pytty quits.
 fn remove_toasts(ids: &[NotificationId]) {
     for &id in ids {
         if let Err(err) = notify::remove(&toast_tag(id)) {
@@ -1198,8 +1198,8 @@ fn shell_open(target: &str, fallback: Option<&str>) {
 }
 
 /// A program record's progress for the taskbar button.
-fn record_progress(record: &kukka_core::ProgramRecord) -> kukka_core::Progress {
-    use kukka_core::{ProgramState, Progress};
+fn record_progress(record: &pytty_core::ProgramRecord) -> pytty_core::Progress {
+    use pytty_core::{ProgramState, Progress};
     match record.state {
         ProgramState::Working => record
             .progress
@@ -1265,7 +1265,7 @@ fn run_app(launch: crate::launch::Launch) -> Result<i32> {
         .ok()
         .and_then(|v| v.parse::<u32>().ok());
     // Test runs (smoke exit or a debug script) keep going without a GPU and log instead.
-    let scripted = std::env::var_os("KUKKA_DEBUG_SCRIPT").is_some();
+    let scripted = std::env::var_os("PYTTY_DEBUG_SCRIPT").is_some();
     if scripted {
         super::util::capture_logs();
     }
@@ -1281,13 +1281,13 @@ fn run_app(launch: crate::launch::Launch) -> Result<i32> {
         // SAFETY: timer on our own message window.
         unsafe { SetTimer(Some(app.message_hwnd.get()), TIMER_SMOKE_EXIT, ms, None) };
     }
-    // A hotkey window, or a window in the directory asked for ("Open kukka here"), else the
+    // A hotkey window, or a window in the directory asked for ("Open PyTTY here"), else the
     // last session's windows (`[restore]`), else one new window.
     let opened = if launch.hotkey_window {
         app.toggle_dropdown();
         Ok(())
     } else if let Some(cwd) = launch.cwd {
-        let options = kukka_core::workspace::SpawnOptions {
+        let options = pytty_core::workspace::SpawnOptions {
             cwd: Some(cwd),
             ..Default::default()
         };
@@ -1345,7 +1345,7 @@ fn run_app(launch: crate::launch::Launch) -> Result<i32> {
 
 pub fn fatal(message: &str) {
     log!("fatal: {message}");
-    let text = wide(&format!("kukka could not start:\n\n{message}"));
+    let text = wide(&format!("pytty could not start:\n\n{message}"));
     // SAFETY: modal message box with NUL-terminated strings.
-    unsafe { MessageBoxW(None, pcwstr(&text), w!("kukka"), MB_OK | MB_ICONERROR) };
+    unsafe { MessageBoxW(None, pcwstr(&text), w!("pytty"), MB_OK | MB_ICONERROR) };
 }

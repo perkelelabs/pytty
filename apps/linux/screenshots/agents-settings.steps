@@ -1,7 +1,7 @@
 # The settings of the agents list (`[sidebar]`) in the preferences: the Sidebar page, with
 # the list of agent programs. Run with COMPOSITOR=x11: xdotool sends real X key events to
 # the item rows. Checks print "agents-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '# my config\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '# my config\n' > ~/.config/pytty/config.toml
 do reload_config
 do preferences
 exec sleep 1
@@ -12,7 +12,7 @@ shot agents
 # the default names.
 prefs-row Add Program
 exec xdotool type --delay 5 'aider' && xdotool key Return && sleep 0.3
-exec c=~/.config/kukka/config.toml; grep -q '^agent_programs = \["claude", "codex", "agy", "antigravity", "pi", "opencode", "aider"\]$' $c && echo "agents-check add-program: ok" || { echo "agents-check add-program: FAIL"; cat $c; }
+exec c=~/.config/pytty/config.toml; grep -q '^agent_programs = \["claude", "codex", "agy", "antigravity", "pi", "opencode", "aider"\]$' $c && echo "agents-check add-program: ok" || { echo "agents-check add-program: FAIL"; cat $c; }
 prefs-focus Agent programs
 shot agents-added
-exec echo "final config:"; cat ~/.config/kukka/config.toml
+exec echo "final config:"; cat ~/.config/pytty/config.toml

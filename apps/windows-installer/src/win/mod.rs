@@ -112,7 +112,7 @@ pub fn main(blob: &'static [u8]) -> ExitCode {
 
 fn run(cli: &Cli, blob: &'static [u8]) -> Result<Exit> {
     if !single_instance() {
-        return Err(coded(Exit::Busy, "Another kukka setup is running."));
+        return Err(coded(Exit::Busy, "Another pytty setup is running."));
     }
     let payload = Payload::parse(blob)?;
     if cli.uninstall || payload.is_empty() {
@@ -124,7 +124,7 @@ fn run(cli: &Cli, blob: &'static [u8]) -> Result<Exit> {
 
 fn install(cli: &Cli, payload: Payload<'static>) -> Result<Exit> {
     let plan = Plan::new(cli.dir.as_deref(), cli.context_menu())?;
-    log!("kukka-setup {VERSION}: {}", plan.describe());
+    log!("pytty-setup {VERSION}: {}", plan.describe());
     if !cli.quiet {
         return Ok(ui::install(payload, plan));
     }
@@ -133,7 +133,7 @@ fn install(cli: &Cli, payload: Payload<'static>) -> Result<Exit> {
         return Err(coded(
             Exit::Newer,
             format!(
-                "kukka {} is installed, newer than this setup's {VERSION}: pass --allow-downgrade to replace it",
+                "pytty {} is installed, newer than this setup's {VERSION}: pass --allow-downgrade to replace it",
                 installed.unwrap_or("?")
             ),
         ));
@@ -149,14 +149,14 @@ fn install(cli: &Cli, payload: Payload<'static>) -> Result<Exit> {
 
 fn uninstall(cli: &Cli) -> Result<Exit> {
     let Some(installed) = Installed::find() else {
-        log!("kukka is not installed");
+        log!("pytty is not installed");
         if !cli.quiet {
             ui::not_installed();
         }
         return Ok(Exit::Ok);
     };
     log!(
-        "kukka-setup {VERSION}: uninstalling kukka {} from {}",
+        "pytty-setup {VERSION}: uninstalling pytty {} from {}",
         installed.version.as_deref().unwrap_or("?"),
         installed.dir.display()
     );
@@ -168,17 +168,17 @@ fn uninstall(cli: &Cli) -> Result<Exit> {
     Ok(Exit::Ok)
 }
 
-/// `--quiet` while kukka runs: close it when asked to, give it `--wait`, else fail with 4.
+/// `--quiet` while pytty runs: close it when asked to, give it `--wait`, else fail with 4.
 fn wait_until_closed(dirs: &[&Path], cli: &Cli) -> Result<()> {
     let running = process::running_in(dirs);
     if running.is_empty() {
         return Ok(());
     }
-    log!("kukka is running: {}", process::describe(&running));
+    log!("pytty is running: {}", process::describe(&running));
     if cli.close_running {
-        log!("asked {} kukka windows to close", process::close(&running));
+        log!("asked {} pytty windows to close", process::close(&running));
     }
-    // Look again after each wait: a closing kukka can still start a ConPTY host.
+    // Look again after each wait: a closing pytty can still start a ConPTY host.
     let deadline = Instant::now() + cli.wait();
     loop {
         let left = process::running_in(dirs);
@@ -196,7 +196,7 @@ fn wait_until_closed(dirs: &[&Path], cli: &Cli) -> Result<()> {
 /// One setup at a time (a second one would race the first's swap).
 fn single_instance() -> bool {
     // SAFETY: the handle is deliberately kept open for the life of the process.
-    match unsafe { CreateMutexW(None, false, w!(r"Local\kukka-setup")) } {
+    match unsafe { CreateMutexW(None, false, w!(r"Local\pytty-setup")) } {
         // SAFETY: read right after the call that set it.
         Ok(_) => (unsafe { GetLastError() }) != ERROR_ALREADY_EXISTS,
         Err(_) => true,

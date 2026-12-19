@@ -1,36 +1,39 @@
-// Kukka Terminal Extensions: puts each terminal window of the kukka terminal on its screen,
+// PyTTY Terminal Extensions: puts each terminal window of the pytty terminal on its screen,
 // at its place and with its size, and a restored window on its workspace, minimized and in
-// its order, as kukka gives them (windows.js); keeps the workspaces of the terminal windows
-// while kukka restarts (Restarting); and puts the hotkey window
-// where kukka's preferences say ([hotkey] position, screen, height, width, all_workspaces),
+// its order, as pytty gives them (windows.js); keeps the workspaces of the terminal windows
+// while pytty restarts (Restarting); and puts the hotkey window
+// where pytty's preferences say ([hotkey] position, screen, height, width, all_workspaces),
 // with animation_ms = 0 shown and hidden with no animation. GNOME places every new window
 // itself, and an application cannot move its own window on Wayland.
 //
-// kukka serves the object /dev/kukka/Kukka/ShellExtension on its bus name dev.kukka.Kukka
-// (docs/linux.md, "GNOME Shell extension"), contract 3. The extension tells kukka the
+// pytty serves the object /com/perkelelabs/PyTTY/ShellExtension on its bus name com.perkelelabs.PyTTY
+// (docs/linux.md, "GNOME Shell extension"), contract 3. The extension tells pytty the
 // screens, reads the hotkey window and the terminal windows with their targets from it, and
 // reports where each terminal window is. It accepts a window only when its GTK application
-// id, window object path and unique bus name are the ones of that kukka. It never starts
-// kukka and has no settings of its own.
+// id, window object path and unique bus name are the ones of that pytty. It never starts
+// pytty and has no settings of its own.
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as Config from 'resource:///org/gnome/shell/misc/config.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
-import {hotkeyFrame} from './frame.js';
+import {hotkeyFrame, visorDecision, visorOffscreenY, visorRemainingMs} from './frame.js';
 import {Windows, maximizedAny, plain, unmaximize, willMaximize} from './windows.js';
 
-const BUS_NAME = 'dev.kukka.Kukka';
-const OBJECT_PATH = '/dev/kukka/Kukka/ShellExtension';
-const INTERFACE = 'dev.kukka.Kukka.ShellExtension';
+const BUS_NAME = 'com.perkelelabs.PyTTY';
+const OBJECT_PATH = '/com/perkelelabs/PyTTY/ShellExtension';
+const INTERFACE = 'com.perkelelabs.PyTTY.ShellExtension';
 // The `Version` of the D-Bus contract that this extension understands.
 const CONTRACT = 3;
-// The version of this extension, which kukka compares with its own copy.
-const VERSION = 5;
+// The version of this extension, which pytty compares with its own copy.
+const VERSION = 6;
 
-// The longest time that a hotkey window stays invisible while it goes to its screen; kukka's
+// The longest time that a hotkey window stays invisible while it goes to its screen; pytty's
 // answer to a new size usually takes about 0.1 s.
 const HIDDEN_MAX_MS = 500;
 // The longest wait for the state of the monitors; the reports wait for it. A busy GNOME
@@ -38,18 +41,19 @@ const HIDDEN_MAX_MS = 500;
 const STATE_TIMEOUT_MS = 1000;
 const STATE_TRIES = 3;
 
-/** One connection to kukka: from enable() to disable(), for each owner of the bus name. */
+/** One connection to pytty: from enable() to disable(), for each owner of the bus name. */
 class Link {
-    constructor(log) {
+    constructor(log, visor) {
         this._log = log;
+        this._visor = visor;
         this._owner = null;
         this._cancellable = null;
         this._subscription = 0;
         this._greeting = false;
         this._greeted = false;
-        // kukka has contract 3: it reads the messages of this extension.
+        // pytty has contract 3: it reads the messages of this extension.
         this.understood = false;
-        // Windows of kukka that wait for their object path or a list: MetaWindow ->
+        // Windows of pytty that wait for their object path or a list: MetaWindow ->
         // {ids: signal ids, mapped: GNOME showed it}.
         this._pending = new Map();
         this.screens = new Screens(this);
@@ -109,7 +113,7 @@ class Link {
 
     /**
      * Runs a handler of a signal, a reply or a source; an error goes to the log, never
-     * further. A cancelled call (kukka left, or disable()) is no error.
+     * further. A cancelled call (pytty left, or disable()) is no error.
      */
     guard(handler) {
         try {
@@ -125,7 +129,7 @@ class Link {
     }
 
     /**
-     * kukka runs. It serves the object only where it needs the extension (GNOME on
+     * pytty runs. It serves the object only where it needs the extension (GNOME on
      * Wayland); elsewhere, as on GNOME on X11, the extension stays idle and silent. An
      * extension that asked before the object was there greets at the first signal.
      */
@@ -167,7 +171,7 @@ class Link {
                     throw e;
                 }
                 this._greeted = true;
-                // kukka offers an update when this extension is older than its copy.
+                // pytty offers an update when this extension is older than its copy.
                 this.call('Hello', new GLib.Variant('(a{sv})', [{
                     version: new GLib.Variant('u', VERSION),
                     contract: new GLib.Variant('u', CONTRACT),
@@ -212,8 +216,8 @@ class Link {
     }
 
     /**
-     * A method call to kukka without a reply (each one succeeds in kukka): the message has
-     * the flag "no reply expected", so a kukka that just left writes no line in the log.
+     * A method call to pytty without a reply (each one succeeds in pytty): the message has
+     * the flag "no reply expected", so a pytty that just left writes no line in the log.
      */
     call(method, parameters) {
         if (!this._owner)
@@ -225,6 +229,7 @@ class Link {
     _hotkeyChanged(placement) {
         if (!this._owner)
             return;
+        this._visor?.configure(placement);
         this.hotkey.setPlacement(placement);
         this.examinePending();
         const window = this.hotkey.window;
@@ -248,7 +253,7 @@ class Link {
 
     /**
      * A new window, one whose GTK properties came later, or one that the last list of
-     * kukka has now. `mapped`: GNOME showed it already.
+     * pytty has now. `mapped`: GNOME showed it already.
      */
     examine(window, mapped = false) {
         const kind = this._kind(window);
@@ -283,9 +288,9 @@ class Link {
     }
 
     /**
-     * 'hotkey' or 'terminal' for a window of the kukka that owns the name, with the path of
+     * 'hotkey' or 'terminal' for a window of the pytty that owns the name, with the path of
      * the hotkey window or a path of the last list of terminal windows; else null. Each
-     * other window of kukka (Preferences, a dialog) is never touched.
+     * other window of pytty (Preferences, a dialog) is never touched.
      */
     _kind(window) {
         if (!this.understood || window.get_gtk_application_id() !== BUS_NAME ||
@@ -303,6 +308,7 @@ class Link {
             pending.mapped = true;
         this.hotkey.mapped(actor);
         this.windows.mapped(actor);
+        this._visor?.onMapped(actor);
     }
 }
 
@@ -310,7 +316,7 @@ class Link {
  * The monitors: their state from Mutter's DisplayConfig, the list for `Screens`, and the
  * conversions between the stage and the logical pixels of a monitor. While the state is
  * read after a change of the monitors or of a work area, the reports wait (`held`), so
- * kukka gets the new list before them.
+ * pytty gets the new list before them.
  */
 class Screens {
     constructor(link) {
@@ -352,7 +358,7 @@ class Screens {
                         this.settle(tries + 1);
                         return;
                     }
-                    // No Screens: kukka keeps its list. The reports go.
+                    // No Screens: pytty keeps its list. The reports go.
                     this._link.log(e);
                     read = false;
                 }
@@ -383,7 +389,7 @@ class Screens {
         }
     }
 
-    /** Sends `Screens` to kukka, when the state is read and kukka reads it. */
+    /** Sends `Screens` to pytty, when the state is read and pytty reads it. */
     send() {
         if (!this._list || this.held || !this._link.understood)
             return;
@@ -433,7 +439,7 @@ class Screens {
     }
 }
 
-/** The hotkey window of kukka: where [hotkey] says, above the other windows. */
+/** The hotkey window of pytty: where [hotkey] says, above the other windows. */
 class Hotkey {
     constructor(link) {
         this._link = link;
@@ -478,7 +484,7 @@ class Hotkey {
                 this.place();
                 this._skipEffect();
             })),
-            // The window goes (kukka hides it): just before GNOME's close animation, which
+            // The window goes (pytty hides it): just before GNOME's close animation, which
             // then owns the actor.
             window.connect('unmanaging', guard(() => {
                 this._hidden = false;
@@ -499,7 +505,7 @@ class Hotkey {
             window.connect('notify::maximized-horizontally', guard(() => this._maximizeChanged())),
             window.connect('notify::maximized-vertically', guard(() => this._maximizeChanged())),
         ];
-        // At its first show kukka can name the window after its first buffer.
+        // At its first show pytty can name the window after its first buffer.
         if (!mapped && window.get_frame_rect().width > 0)
             this._hideUntilPlaced();
         this.place();
@@ -510,9 +516,9 @@ class Hotkey {
      * Before GNOME shows the window: when Mutter cannot put it fully on its screen at once,
      * the window stays invisible until it is there (mapped, _showWhenPlaced), and GNOME
      * skips its open animation for this show. Mutter moves a window at once only when its
-     * size stays (a new size waits for kukka's answer), so this is for a window larger than
+     * size stays (a new size waits for pytty's answer), so this is for a window larger than
      * the work area of its screen, and for a window that GNOME maximizes on the screen
-     * where it opens (kukka sized it for a larger screen). A full-screen window is on its
+     * where it opens (pytty sized it for a larger screen). A full-screen window is on its
      * screen from its first buffer: Mutter does not place it, and place() chose its monitor
      * before.
      */
@@ -634,7 +640,7 @@ class Hotkey {
         else
             window.unstick();
         window.make_above();
-        // In full screen kukka asks for the state; the extension chooses the monitor.
+        // In full screen pytty asks for the state; the extension chooses the monitor.
         if (placement.position === 'fullscreen' || window.is_fullscreen()) {
             this._goal = null;
             if (window.get_monitor() !== monitor)
@@ -649,7 +655,7 @@ class Hotkey {
                 Main.wm.skipNextEffect(actor);
             unmaximize(window);
         }
-        // kukka gives rows and columns in logical pixels. In the physical layout one of them
+        // pytty gives rows and columns in logical pixels. In the physical layout one of them
         // is `scale` pixels of the stage.
         const scale = this._link.screens.factor(monitor);
         const stage = size => 'pixels' in size ? {pixels: size.pixels * scale} : size;
@@ -660,7 +666,7 @@ class Hotkey {
         // First a move that keeps the size, into the work area: Mutter does it at once, also
         // to another monitor, and GNOME animates nothing (move_to_monitor starts GNOME's size
         // change animation, which shows the window on the old monitor). The new size waits
-        // for kukka's answer (one round trip); Mutter keeps the place until then.
+        // for pytty's answer (one round trip); Mutter keeps the place until then.
         const work = window.get_work_area_for_monitor(monitor);
         const now = window.get_frame_rect();
         window.move_frame(false,
@@ -697,13 +703,289 @@ class Hotkey {
     }
 }
 
-export default class KukkaTerminalExtensions extends Extension {
+/**
+ * Quake visor for the main PyTTY window(s): pressing the shortcut (default `section`, §)
+ * drops PyTTY down from the top edge of the monitor, and pressing it again slides it quickly
+ * back up and hides (minimizes) it. No separate visor window is created.
+ */
+class Visor {
+    constructor(log) {
+        this._log = log;
+        this._link = null;
+        this._enabled = true;
+        this._shortcut = 'section';
+        this._showMs = 150;
+        this._hideMs = 100;
+        this._action = Meta.KeyBindingAction.NONE;
+        this._phase = 'idle';
+        this._animWindow = null;
+        this._pendingDrop = false;
+        this._pendingTimeout = 0;
+        this._signalId = global.display.connect('accelerator-activated',
+            (_display, action, _device, timestamp) => this._guard(() => {
+                if (this._action !== Meta.KeyBindingAction.NONE && action === this._action)
+                    this.toggle(timestamp);
+            }));
+        this._grab();
+    }
+
+    setLink(link) {
+        this._link = link;
+    }
+
+    _guard(handler) {
+        try {
+            handler();
+        } catch (e) {
+            this._log(e);
+        }
+    }
+
+    configure(placement) {
+        if (!placement)
+            return;
+        const enabled = 'visor_enabled' in placement ? Boolean(placement.visor_enabled) : this._enabled;
+        const shortcut = 'visor_shortcut' in placement ? String(placement.visor_shortcut ?? '') : this._shortcut;
+        const showMs = 'visor_show_ms' in placement ? Number(placement.visor_show_ms) : this._showMs;
+        const hideMs = 'visor_hide_ms' in placement ? Number(placement.visor_hide_ms) : this._hideMs;
+        const regrab = enabled !== this._enabled || shortcut !== this._shortcut;
+        this._enabled = enabled;
+        this._shortcut = shortcut;
+        if (Number.isFinite(showMs) && showMs >= 0)
+            this._showMs = showMs;
+        if (Number.isFinite(hideMs) && hideMs >= 0)
+            this._hideMs = hideMs;
+        if (regrab)
+            this._grab();
+    }
+
+    _ungrab() {
+        if (this._action === Meta.KeyBindingAction.NONE)
+            return;
+        global.display.ungrab_accelerator(this._action);
+        Main.wm.allowKeybinding(Meta.external_binding_name_for_action(this._action),
+            Shell.ActionMode.NONE);
+        this._action = Meta.KeyBindingAction.NONE;
+    }
+
+    _grab() {
+        this._ungrab();
+        if (!this._enabled || !this._shortcut)
+            return;
+        const action = global.display.grab_accelerator(this._shortcut,
+            Meta.KeyBindingFlags.IGNORE_AUTOREPEAT);
+        if (action === Meta.KeyBindingAction.NONE) {
+            console.warn(`PyTTY Visor: cannot grab accelerator ${this._shortcut}`);
+            return;
+        }
+        Main.wm.allowKeybinding(Meta.external_binding_name_for_action(action),
+            Shell.ActionMode.NORMAL);
+        this._action = action;
+    }
+
+    _isCandidate(window) {
+        if (!window)
+            return false;
+        return window.get_gtk_application_id() === BUS_NAME &&
+            window.get_window_type() === Meta.WindowType.NORMAL &&
+            !window.is_skip_taskbar() &&
+            window !== this._link?.hotkey?.window;
+    }
+
+    _candidateWindows() {
+        return global.get_window_actors()
+            .map(actor => actor.meta_window)
+            .filter(window => this._isCandidate(window));
+    }
+
+    _clearPending() {
+        this._pendingDrop = false;
+        if (this._pendingTimeout) {
+            GLib.source_remove(this._pendingTimeout);
+            this._pendingTimeout = 0;
+        }
+    }
+
+    toggle(timestamp) {
+        const activeWs = global.workspace_manager.get_active_workspace();
+        const focusedId = global.display.focus_window?.get_id() ?? null;
+        const candidates = this._candidateWindows();
+        const decision = visorDecision({
+            windows: candidates.map(window => ({
+                id: window.get_id(),
+                minimized: window.minimized,
+                onActiveWorkspace: window.located_on_workspace(activeWs),
+                userTime: window.get_user_time(),
+            })),
+            focusedId,
+            phase: this._phase,
+        });
+        if (decision.action === 'launch') {
+            this._clearPending();
+            this._pendingDrop = true;
+            this._pendingTimeout = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 5000, () => {
+                this._pendingTimeout = 0;
+                this._pendingDrop = false;
+                return GLib.SOURCE_REMOVE;
+            });
+            const app = Shell.AppSystem.get_default().lookup_app(`${BUS_NAME}.desktop`);
+            if (app)
+                app.activate();
+            return;
+        }
+        const window = candidates.find(w => w.get_id() === decision.id);
+        if (!window)
+            return;
+        if (decision.action === 'hide')
+            this._slideUp(window);
+        else
+            this._slideDown(window, timestamp, activeWs);
+    }
+
+    _slideDown(window, timestamp, activeWs) {
+        const actor = window.get_compositor_private();
+        if (activeWs && !window.located_on_workspace(activeWs))
+            window.change_workspace(activeWs);
+        const curMon = global.display.get_current_monitor();
+        if (curMon >= 0 && window.get_monitor() !== curMon) {
+            if (actor)
+                Main.wm.skipNextEffect(actor);
+            window.move_to_monitor(curMon);
+        }
+        if (window.minimized) {
+            if (actor)
+                Main.wm.skipNextEffect(actor);
+            window.unminimize();
+        }
+        window.raise();
+        Main.activateWindow(window, timestamp);
+        if (!actor || this._showMs <= 0) {
+            if (actor) {
+                actor.remove_all_transitions();
+                actor.translation_y = 0;
+            }
+            this._phase = 'idle';
+            this._animWindow = null;
+            return;
+        }
+        const monitor = window.get_monitor();
+        const offY = visorOffscreenY(plain(window.get_frame_rect()),
+            plain(global.display.get_monitor_geometry(monitor)));
+        const startY = (this._phase === 'hiding' || this._phase === 'showing') &&
+            this._animWindow === window ? actor.translation_y : offY;
+        const duration = visorRemainingMs(startY, 0, Math.abs(offY), this._showMs);
+        actor.remove_all_transitions();
+        if (duration <= 0) {
+            actor.translation_y = 0;
+            this._phase = 'idle';
+            this._animWindow = null;
+            return;
+        }
+        actor.translation_y = startY;
+        this._phase = 'showing';
+        this._animWindow = window;
+        actor.ease({
+            translation_y: 0,
+            duration,
+            mode: Clutter.AnimationMode.EASE_OUT_CUBIC,
+            onStopped: finished => {
+                if (finished && this._animWindow === window) {
+                    actor.translation_y = 0;
+                    this._phase = 'idle';
+                    this._animWindow = null;
+                }
+            },
+        });
+    }
+
+    _slideUp(window) {
+        const actor = window.get_compositor_private();
+        if (!actor || this._hideMs <= 0) {
+            if (actor) {
+                Main.wm.skipNextEffect(actor);
+                actor.remove_all_transitions();
+                actor.translation_y = 0;
+            }
+            window.minimize();
+            this._phase = 'idle';
+            this._animWindow = null;
+            return;
+        }
+        const monitor = window.get_monitor();
+        const offY = visorOffscreenY(plain(window.get_frame_rect()),
+            plain(global.display.get_monitor_geometry(monitor)));
+        const startY = (this._phase === 'showing' || this._phase === 'hiding') &&
+            this._animWindow === window ? actor.translation_y : 0;
+        const duration = visorRemainingMs(startY, offY, Math.abs(offY), this._hideMs);
+        actor.remove_all_transitions();
+        if (duration <= 0) {
+            Main.wm.skipNextEffect(actor);
+            window.minimize();
+            actor.translation_y = 0;
+            this._phase = 'idle';
+            this._animWindow = null;
+            return;
+        }
+        actor.translation_y = startY;
+        this._phase = 'hiding';
+        this._animWindow = window;
+        actor.ease({
+            translation_y: offY,
+            duration,
+            mode: Clutter.AnimationMode.EASE_IN_QUAD,
+            onStopped: finished => {
+                if (finished && this._animWindow === window) {
+                    Main.wm.skipNextEffect(actor);
+                    window.minimize();
+                    actor.translation_y = 0;
+                    this._phase = 'idle';
+                    this._animWindow = null;
+                }
+            },
+        });
+    }
+
+    onMapped(actor) {
+        if (!this._pendingDrop)
+            return;
+        const window = actor.meta_window;
+        if (!this._isCandidate(window))
+            return;
+        this._clearPending();
+        this._slideDown(window, global.get_current_time(),
+            global.workspace_manager.get_active_workspace());
+    }
+
+    destroy() {
+        this._clearPending();
+        this._ungrab();
+        if (this._signalId) {
+            global.display.disconnect(this._signalId);
+            this._signalId = 0;
+        }
+        const actor = this._animWindow?.get_compositor_private();
+        if (actor) {
+            actor.remove_all_transitions();
+            actor.translation_y = 0;
+        }
+        this._animWindow = null;
+        this._phase = 'idle';
+        this._link = null;
+    }
+}
+
+export default class PyTTYTerminalExtensions extends Extension {
     enable() {
-        this._link = new Link(e => console.error(`${this.uuid}:`, e));
+        const log = e => console.error(`${this.uuid}:`, e);
+        this._visor = new Visor(log);
+        this._link = new Link(log, this._visor);
+        this._visor.setLink(this._link);
     }
 
     disable() {
         this._link?.destroy();
         this._link = null;
+        this._visor?.destroy();
+        this._visor = null;
     }
 }

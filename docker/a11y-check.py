@@ -1,6 +1,6 @@
-"""Queries kukka's terminal through AT-SPI, as a screen reader would.
+"""Queries pytty's terminal through AT-SPI, as a screen reader would.
 
-Usage (from a KUKKA_DEBUG_SCRIPT `exec` step, app started with GTK_A11Y=atspi):
+Usage (from a PYTTY_DEBUG_SCRIPT `exec` step, app started with GTK_A11Y=atspi):
     python3 -I /src/docker/a11y-check.py EXPECTED_TEXT
 Exits 0 when a ROLE_TERMINAL object's text contains EXPECTED_TEXT.
     python3 -I /src/docker/a11y-check.py --named NAME ROLE [DESCRIPTION]
@@ -21,16 +21,16 @@ def walk(accessible):
             yield from walk(child)
 
 
-def kukka_apps():
+def pytty_apps():
     for app in pyatspi.Registry.getDesktop(0):
-        if app is not None and "kukka" in (app.name or "").lower():
+        if app is not None and "pytty" in (app.name or "").lower():
             yield app
 
 
 def named(name, role, description=None):
     found = [
         (a.getRoleName(), a.description)
-        for app in kukka_apps()
+        for app in pytty_apps()
         for a in walk(app)
         if a.name == name
     ]
@@ -41,7 +41,7 @@ def named(name, role, description=None):
 
 def main(expected):
     for app in pyatspi.Registry.getDesktop(0):
-        if app is None or "kukka" not in (app.name or "").lower():
+        if app is None or "pytty" not in (app.name or "").lower():
             continue
         for accessible in walk(app):
             if accessible.getRole() != pyatspi.ROLE_TERMINAL:

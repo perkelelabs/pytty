@@ -8,10 +8,10 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::glib;
-use kukka_core::ConfigError;
-use kukka_core::config::ProfileRule;
+use pytty_core::ConfigError;
+use pytty_core::config::ProfileRule;
 
-use super::app::{KukkaApplication, with_ws};
+use super::app::{PyTTYApplication, with_ws};
 use super::preferences::Prefs;
 
 /// The fields of a rule: the key of the core's error, the title and the help.
@@ -183,7 +183,7 @@ impl RulesEditor {
         match with_ws(|ws| ws.set_profile_rules(&self.profile, &rules)) {
             Ok(()) => {
                 // The `ConfigReloaded` refreshes the window.
-                if let Some(app) = KukkaApplication::get() {
+                if let Some(app) = PyTTYApplication::get() {
                     app.pump();
                 }
             }

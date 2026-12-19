@@ -5,7 +5,7 @@
 # the open quick terminal, and the rows say what has no effect here. Headless sway gives the
 # layer surface no keyboard focus, so a toggle cannot hide it here (quick-x11 and quick-gnome
 # check hiding). Checks print "quick-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nheight = "45%%"\nanimation_ms = 1000\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nhide_on_focus_loss = false\nheight = "45%%"\nanimation_ms = 1000\n' > ~/.config/pytty/config.toml
 do reload_config
 type seq 1 60\n
 expect 60
@@ -16,7 +16,7 @@ exec sleep 1.2; grim /src/build/linux/quick-output.png
 windows
 quick-size top 1280x450
 quick-slide slide-ready ready
-exec sed -i 's/^animation_ms.*/animation_ms = 0/' ~/.config/kukka/config.toml
+exec sed -i 's/^animation_ms.*/animation_ms = 0/' ~/.config/pytty/config.toml
 do reload_config
 # 0: no slide, the window shows and hides at once; the row says "Off".
 quick-slide no-slide none

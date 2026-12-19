@@ -1,6 +1,6 @@
 [package]
-name = "kukka-setup"
-description = "kukka's Windows installer and uninstaller: one self-contained exe, per user, no elevation"
+name = "pytty-setup"
+description = "pytty's Windows installer and uninstaller: one self-contained exe, per user, no elevation"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
@@ -8,7 +8,7 @@ rust-version.workspace = true
 build = "build/main.rs"
 
 [[bin]]
-name = "kukka-setup"
+name = "pytty-setup"
 path = "src/main.rs"
 
 # The logic that does not touch Win32 (payload format, PATH editing, version policy, the

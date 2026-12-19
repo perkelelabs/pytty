@@ -1,5 +1,5 @@
 //! The menu bar of a terminal window: File, Edit, View, Profiles, Window and Help, which
-//! `menus::menu_bar` builds from the core's layout (`kukka_core::menu_bar`). With
+//! `menus::menu_bar` builds from the core's layout (`pytty_core::menu_bar`). With
 //! `window.menu_bar = "alt"` a tap of Alt ([`AltTap`]) shows it over the top row (a
 //! `GtkOverlay` child), so the grid keeps its size and programs get no resize. With
 //! `"always"` it is the first top bar of the toolbar view. A tap opens its first menu, as F10
@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
-use kukka_core::MenuBarMode;
+use pytty_core::MenuBarMode;
 
 /// A key or pointer event for [`AltTap`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -412,7 +412,7 @@ impl MenuBar {
         // Focusable: when the menu closes, GTK gives the focus to the nearest ancestor of the
         // menu that takes it, and the window then knows that the focus was in the bar.
         let titles = gtk::Box::builder()
-            .css_classes(["kukka-menu-bar"])
+            .css_classes(["pytty-menu-bar"])
             .accessible_role(gtk::AccessibleRole::MenuBar)
             .focusable(true)
             .build();
@@ -425,7 +425,7 @@ impl MenuBar {
         menu.set_parent(&titles);
         let row = gtk::WindowHandle::builder()
             .child(&titles)
-            .css_classes(["kukka-menu-row"])
+            .css_classes(["pytty-menu-row"])
             .visible(false)
             .build();
         overlay.add_overlay(&row);
@@ -505,7 +505,7 @@ impl MenuBar {
                 .unwrap_or_default();
             let title = gtk::Label::builder()
                 .label(label)
-                .css_classes(["kukka-menu-title"])
+                .css_classes(["pytty-menu-title"])
                 .accessible_role(gtk::AccessibleRole::MenuItem)
                 .build();
             menus.titles.append(&title);
@@ -670,7 +670,7 @@ impl MenuBar {
         }
     }
 
-    /// A record of the debug log (`KUKKA_LOG=debug`): `what` happened, then
+    /// A record of the debug log (`PYTTY_LOG=debug`): `what` happened, then
     /// [`Self::debug_state`].
     pub fn trace(&self, what: std::fmt::Arguments) {
         if log::log_enabled!(log::Level::Debug) {

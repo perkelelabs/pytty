@@ -4,9 +4,9 @@
 # file stay. A fix that removes settings without a fault (an unknown section, an item of a
 # list) asks first. Run with COMPOSITOR=x11 (the hotkey window, as config-skip). Checks print
 # "config-fix-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '# my settings\n[terminal]\ntimestamps = true\n\n[hotkey]\n# from the old version\nsize = 40\nhide_on_focus_loss = false\nanimation_ms = 0\n\n[window]\ncolumns = "wide"\nopactiy = 0.9\n\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '# my settings\n[terminal]\ntimestamps = true\n\n[hotkey]\n# from the old version\nsize = 40\nhide_on_focus_loss = false\nanimation_ms = 0\n\n[window]\ncolumns = "wide"\nopactiy = 0.9\n\n[shell_integration]\nenabled = false\n' > ~/.config/pytty/config.toml
 do reload_config
-banner three config.toml:7:1: unknown setting `size` in [hotkey]: kukka ignores it; use height and width in its place (and 2 more)
+banner three config.toml:7:1: unknown setting `size` in [hotkey]: pytty ignores it; use height and width in its place (and 2 more)
 banner-buttons three-buttons Remove|Show Problems
 type PS1='$ '; clear; echo one\n
 expect one
@@ -18,8 +18,8 @@ exec sleep 0.3; /src/docker/quick-frame.sh --shot /src/build/linux/config-fix-qu
 # Remove in the banner of the hotkey window: the line goes, the comment above it stays, and
 # the banner of each window shows the next problem.
 in-quick banner-click Remove
-exec sleep 0.5; f=~/.config/kukka/config.toml; ! grep -q '^size' $f && grep -qx '# from the old version' $f && grep -qx 'hide_on_focus_loss = false' $f && echo "config-fix-check remove-line: ok" || echo "config-fix-check remove-line: FAIL"
-banner next-problem config.toml:11:1: `columns` in [window] must be a whole number from 10 to 1000, not "wide": kukka uses the default (and 1 more)
+exec sleep 0.5; f=~/.config/pytty/config.toml; ! grep -q '^size' $f && grep -qx '# from the old version' $f && grep -qx 'hide_on_focus_loss = false' $f && echo "config-fix-check remove-line: ok" || echo "config-fix-check remove-line: FAIL"
+banner next-problem config.toml:11:1: `columns` in [window] must be a whole number from 10 to 1000, not "wide": pytty uses the default (and 1 more)
 in-quick banner next-problem-quick config.toml:11:1: `columns` in [window]
 banner-buttons reset-buttons Reset to the Default|Show Problems
 shot banner
@@ -29,18 +29,18 @@ problems-page page-shown shown
 problems list `columns` in [window]|Unknown setting `opactiy` in [window]
 shot problems
 # Remove in the list: the line goes from the file, the list and the banners.
-prefs-click Unknown setting `opactiy` in [window]: kukka ignores it > Remove
-exec sleep 0.5; grep -q 'opactiy' ~/.config/kukka/config.toml && echo "config-fix-check list-remove: FAIL" || echo "config-fix-check list-remove: ok"
+prefs-click Unknown setting `opactiy` in [window]: pytty ignores it > Remove
+exec sleep 0.5; grep -q 'opactiy' ~/.config/pytty/config.toml && echo "config-fix-check list-remove: FAIL" || echo "config-fix-check list-remove: ok"
 problems list-one `columns` in [window]
 banner one-left config.toml:11:1: `columns` in [window]
 banner-buttons one-buttons Reset to the Default|Open Configuration
 # A problem of an option leads to the row of the option.
-prefs-row `columns` in [window] must be a whole number from 10 to 1000, not "wide": kukka uses the default
+prefs-row `columns` in [window] must be a whole number from 10 to 1000, not "wide": pytty uses the default
 prefs-in-view leads-to-row Columns
 prefs problems
 # Reset to the Default in the list removes the faulty value; the file is as expected.
-prefs-click `columns` in [window] must be a whole number from 10 to 1000, not "wide": kukka uses the default > Reset to the Default
-exec sleep 0.5; printf '# my settings\n[terminal]\ntimestamps = true\n\n[hotkey]\n# from the old version\nhide_on_focus_loss = false\nanimation_ms = 0\n\n[window]\n\n[shell_integration]\nenabled = false\n' > /tmp/want.toml; diff /tmp/want.toml ~/.config/kukka/config.toml >&2 && echo "config-fix-check file-content: ok" || echo "config-fix-check file-content: FAIL"
+prefs-click `columns` in [window] must be a whole number from 10 to 1000, not "wide": pytty uses the default > Reset to the Default
+exec sleep 0.5; printf '# my settings\n[terminal]\ntimestamps = true\n\n[hotkey]\n# from the old version\nhide_on_focus_loss = false\nanimation_ms = 0\n\n[window]\n\n[shell_integration]\nenabled = false\n' > /tmp/want.toml; diff /tmp/want.toml ~/.config/pytty/config.toml >&2 && echo "config-fix-check file-content: ok" || echo "config-fix-check file-content: FAIL"
 banner fixed hidden
 in-quick banner fixed-quick hidden
 problems none-left none
@@ -50,33 +50,33 @@ prefs appearance
 problems-page page-gone hidden
 prefs-close
 # An unknown section with settings: Remove asks first. Cancel keeps it.
-exec printf '[terminal]\ntimestamps = true\n\n[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n\n[fonts]\nsize = 3\nfamily = "Mono"\n\n[[triggers]]\nregex = "x"\naction = "notfiy"\n\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
+exec printf '[terminal]\ntimestamps = true\n\n[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n\n[fonts]\nsize = 3\nfamily = "Mono"\n\n[[triggers]]\nregex = "x"\naction = "notfiy"\n\n[shell_integration]\nenabled = false\n' > ~/.config/pytty/config.toml
 do reload_config
-banner section config.toml:8:2: unknown section [fonts]: kukka ignores it and the settings in it (and 1 more)
+banner section config.toml:8:2: unknown section [fonts]: pytty ignores it and the settings in it (and 1 more)
 banner-buttons section-buttons Remove|Show Problems
 banner-click Remove
 dialog-shows ask-section = [fonts] and its 2 settings go from the configuration file: family = "Mono", size = 3.
 shot confirm
 dialog-response cancel
-exec sleep 0.5; grep -qx '\[fonts\]' ~/.config/kukka/config.toml && echo "config-fix-check cancel-keeps: ok" || echo "config-fix-check cancel-keeps: FAIL"
+exec sleep 0.5; grep -qx '\[fonts\]' ~/.config/pytty/config.toml && echo "config-fix-check cancel-keeps: ok" || echo "config-fix-check cancel-keeps: FAIL"
 banner-click Remove
 dialog-response remove
-exec sleep 0.5; grep -q 'fonts\|Mono' ~/.config/kukka/config.toml && echo "config-fix-check section-removed: FAIL" || echo "config-fix-check section-removed: ok"
+exec sleep 0.5; grep -q 'fonts\|Mono' ~/.config/pytty/config.toml && echo "config-fix-check section-removed: FAIL" || echo "config-fix-check section-removed: ok"
 banner trigger-left config.toml:10:1: `action` in trigger 1
 in-quick banner trigger-left-quick config.toml:10:1: `action` in trigger 1
 # The faulty trigger from the list: Remove asks first, then the whole trigger goes.
 do preferences
 prefs problems
 problems trigger-list `action` in trigger 1
-prefs-click `action` in trigger 1 must be one of "highlight", "notify", "send_text", "set_user_var", "mark", not "notfiy": kukka ignores this trigger > Remove
+prefs-click `action` in trigger 1 must be one of "highlight", "notify", "send_text", "set_user_var", "mark", not "notfiy": pytty ignores this trigger > Remove
 dialog-shows ask-trigger = Trigger 1 and its 2 settings go from the configuration file
 dialog-response remove
-exec sleep 0.5; grep -q 'triggers\|notfiy' ~/.config/kukka/config.toml && echo "config-fix-check trigger-removed: FAIL" || echo "config-fix-check trigger-removed: ok"
+exec sleep 0.5; grep -q 'triggers\|notfiy' ~/.config/pytty/config.toml && echo "config-fix-check trigger-removed: FAIL" || echo "config-fix-check trigger-removed: ok"
 banner trigger-fixed hidden
 in-quick banner trigger-fixed-quick hidden
 prefs-close
 # A narrow window: the banner text wraps and its buttons go below it; nothing is cut.
-exec printf '[terminal]\ntimestamps = true\n\n[hotkey]\nsize = 40\nhide_on_focus_loss = false\nanimation_ms = 0\n\n[window]\ncolumns = "wide"\nopactiy = 0.9\n' > ~/.config/kukka/config.toml
+exec printf '[terminal]\ntimestamps = true\n\n[hotkey]\nsize = 40\nhide_on_focus_loss = false\nanimation_ms = 0\n\n[window]\ncolumns = "wide"\nopactiy = 0.9\n' > ~/.config/pytty/config.toml
 do reload_config
 banner narrow-banner (and 2 more)
 resize 420 520

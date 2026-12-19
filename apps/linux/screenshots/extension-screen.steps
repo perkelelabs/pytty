@@ -1,5 +1,5 @@
 # The hotkey window shows only on the screen where it opens, from its first frame: COMPOSITOR=gnome
-# KUKKA_GNOME_EXTENSION=on (GNOME Shell runs with its animations). Screens: 0 is 1600x1000
+# PYTTY_GNOME_EXTENSION=on (GNOME Shell runs with its animations). Screens: 0 is 1600x1000
 # (primary, top bar), 1 is 1280x800 at its right. GNOME opens a new window on the screen with
 # the pointer, and each show of the hotkey window is a new window for GNOME. With Screen
 # "Primary" and the pointer on screen 1, no frame of the window (or of the copy that GNOME's
@@ -8,15 +8,15 @@
 # (0) shows it at once; with 150 GNOME's open animation runs there, unless the window is
 # invisible until it has its frame. The first show here (Off),
 # later shows, and the first show with 150 in extension-screen.steps2 (a second launch).
-# kukkaWatchFrames of docker/gnome-shell-test.js records each painted frame. Checks print
+# pyttyWatchFrames of docker/gnome-shell-test.js records each painted frame. Checks print
 # "extension-screen-check <name>: ok|FAIL"; "extension-screen-frames <name>" lists the frames.
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\nscreen = "primary"\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\nscreen = "primary"\n' > ~/.config/pytty/config.toml
 exec /src/docker/quick-frame.sh --pointer 2200 400
 do reload_config
 # GNOME Shell can show its overview after its start; there it shows no window itself.
 exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1
 exec /src/docker/quick-frame.sh --watch-frames
-# Off, the first show: kukka makes the hotkey window now.
+# Off, the first show: pytty makes the hotkey window now.
 gaction app.toggle-quick-terminal
 expect-windows 2
 expect-quick off-first-shown shown
@@ -33,7 +33,7 @@ expect-quick off-again-hidden hidden
 # 150. GNOME opens the window on screen 1 with the size of screen 0 and maximizes it
 # there: the extension keeps it invisible until it has its frame on screen 0, and GNOME
 # skips its open animation for these shows.
-exec sed -i 's/^animation_ms.*/animation_ms = 150/' ~/.config/kukka/config.toml
+exec sed -i 's/^animation_ms.*/animation_ms = 150/' ~/.config/pytty/config.toml
 do reload_config
 exec /src/docker/quick-frame.sh --pointer 2200 400
 gaction app.toggle-quick-terminal
@@ -49,7 +49,7 @@ exec /src/docker/quick-frame.sh extension-screen on-again-frame '160,32 *'
 gaction app.toggle-quick-terminal
 expect-quick on-again-hidden hidden
 # Right, next to screen 1, as high as screen 0: higher than screen 1 (see below).
-exec sed -i 's/^screen = .*/&\nposition = "right"\nheight = "100%"\nwidth = "40%"/' ~/.config/kukka/config.toml
+exec sed -i 's/^screen = .*/&\nposition = "right"\nheight = "100%"\nwidth = "40%"/' ~/.config/pytty/config.toml
 do reload_config
 gaction app.toggle-quick-terminal
 expect-quick right-shown shown
@@ -57,14 +57,14 @@ exec /src/docker/quick-frame.sh --frames extension-screen right 0 '*animated=yes
 gaction app.toggle-quick-terminal
 expect-quick right-hidden hidden
 # Full screen on screen 0, Off and 150.
-exec sed -i 's/^position = .*/position = "fullscreen"/; s/^animation_ms.*/animation_ms = 0/' ~/.config/kukka/config.toml
+exec sed -i 's/^position = .*/position = "fullscreen"/; s/^animation_ms.*/animation_ms = 0/' ~/.config/pytty/config.toml
 do reload_config
 gaction app.toggle-quick-terminal
 expect-quick full-off-shown shown
 exec /src/docker/quick-frame.sh --frames extension-screen full-off 0 '*animated=no'
 gaction app.toggle-quick-terminal
 expect-quick full-off-hidden hidden
-exec sed -i 's/^animation_ms.*/animation_ms = 150/' ~/.config/kukka/config.toml
+exec sed -i 's/^animation_ms.*/animation_ms = 150/' ~/.config/pytty/config.toml
 do reload_config
 gaction app.toggle-quick-terminal
 expect-quick full-on-shown shown
@@ -72,12 +72,12 @@ exec /src/docker/quick-frame.sh --frames extension-screen full-on 0 '*animated=y
 exec /src/docker/quick-frame.sh extension-screen full-on-frame '0,0 1600x1000 fullscreen'
 gaction app.toggle-quick-terminal
 expect-quick full-on-hidden hidden
-exec sed -i '/^position = /d; /^height = /d; /^width = /d' ~/.config/kukka/config.toml
+exec sed -i '/^position = /d; /^height = /d; /^width = /d' ~/.config/pytty/config.toml
 # Screen with the focused window: the main window on screen 1 has the focus, the pointer is
 # on screen 0. Then the reverse. 150, then Off. After full screen the window opens with its
 # size from before (640x968, Right on screen 0), which is higher than screen 1: the extension
-# keeps it invisible until kukka's new size, and GNOME skips its animation for that show.
-exec sed -i 's/^screen = .*/screen = "focused"/' ~/.config/kukka/config.toml
+# keeps it invisible until pytty's new size, and GNOME skips its animation for that show.
+exec sed -i 's/^screen = .*/screen = "focused"/' ~/.config/pytty/config.toml
 do reload_config
 exec /src/docker/quick-frame.sh --pointer 400 500; /src/docker/quick-frame.sh --main 'w.move_to_monitor(1); Main.activateWindow(w)'; sleep 0.5
 gaction app.toggle-quick-terminal
@@ -92,7 +92,7 @@ expect-quick focused-on-0-shown shown
 exec /src/docker/quick-frame.sh --frames extension-screen focused-on-0 0 '*animated=no'
 gaction app.toggle-quick-terminal
 expect-quick focused-on-0-hidden hidden
-exec sed -i 's/^animation_ms.*/animation_ms = 0/' ~/.config/kukka/config.toml
+exec sed -i 's/^animation_ms.*/animation_ms = 0/' ~/.config/pytty/config.toml
 do reload_config
 exec /src/docker/quick-frame.sh --main 'Main.activateWindow(w)'; sleep 0.5
 gaction app.toggle-quick-terminal
@@ -107,12 +107,12 @@ exec /src/docker/quick-frame.sh --frames extension-screen focused-off-1 1 '*anim
 gaction app.toggle-quick-terminal
 expect-quick focused-off-1-hidden hidden
 # Control: Screen with the pointer, on screen 1 (where GNOME opens the window anyway).
-exec sed -i 's/^screen = .*/screen = "pointer"/; s/^animation_ms.*/animation_ms = 150/' ~/.config/kukka/config.toml
+exec sed -i 's/^screen = .*/screen = "pointer"/; s/^animation_ms.*/animation_ms = 150/' ~/.config/pytty/config.toml
 do reload_config
 exec /src/docker/quick-frame.sh --pointer 2200 400
 gaction app.toggle-quick-terminal
 expect-quick pointer-shown shown
 exec /src/docker/quick-frame.sh --frames extension-screen pointer 1 '*animated=yes'
 # The next launch (extension-screen.steps2) starts with the first show at 150, Primary.
-exec sed -i 's/^screen = .*/screen = "primary"/' ~/.config/kukka/config.toml
+exec sed -i 's/^screen = .*/screen = "primary"/' ~/.config/pytty/config.toml
 exec /src/docker/quick-frame.sh --shell-log extension-screen

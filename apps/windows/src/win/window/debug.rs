@@ -1,5 +1,5 @@
 //! Scripted self-test (CI and local checks), the Windows counterpart of the macOS and Linux
-//! `KUKKA_DEBUG_SCRIPT` hooks. One step per line, run against the first window:
+//! `PYTTY_DEBUG_SCRIPT` hooks. One step per line, run against the first window:
 //!
 //! | Step | Does |
 //! |---|---|
@@ -18,7 +18,7 @@
 //! | `shot <png>` | Capture the window (`PrintWindow`, includes DirectComposition content) |
 //! | `quit` | Exit with status 0 (1 if a step failed) |
 //!
-//! Lines starting with `#` are comments. `KUKKA_SCREENSHOT=<png>` captures a final shot after
+//! Lines starting with `#` are comments. `PYTTY_SCREENSHOT=<png>` captures a final shot after
 //! the script and quits. Steps run from a 16 ms timer on the UI thread, so the app keeps
 //! handling messages (and the render thread keeps drawing) between them.
 
@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use kukka_core::{Direction, KeyAction, KeyCode, KeyEvent, Mods, MouseAction, MouseButton};
+use pytty_core::{Direction, KeyAction, KeyCode, KeyEvent, Mods, MouseAction, MouseButton};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, KillTimer, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SetTimer,
     SetWindowPos,
@@ -61,10 +61,10 @@ pub struct Script {
 }
 
 impl Script {
-    /// From `KUKKA_DEBUG_SCRIPT` / `KUKKA_SCREENSHOT`; `None` when neither is set.
+    /// From `PYTTY_DEBUG_SCRIPT` / `PYTTY_SCREENSHOT`; `None` when neither is set.
     pub fn from_env() -> Option<Self> {
-        let script = std::env::var("KUKKA_DEBUG_SCRIPT").unwrap_or_default();
-        let screenshot = std::env::var_os("KUKKA_SCREENSHOT").map(PathBuf::from);
+        let script = std::env::var("PYTTY_DEBUG_SCRIPT").unwrap_or_default();
+        let screenshot = std::env::var_os("PYTTY_SCREENSHOT").map(PathBuf::from);
         if script.trim().is_empty() && screenshot.is_none() {
             return None;
         }

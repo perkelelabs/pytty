@@ -1,11 +1,11 @@
 # Relaunch to Update and a turned-off GNOME Shell extension (COMPOSITOR=gnome
-# KUKKA_GNOME_EXTENSION=off KUKKA_GNOME_EXTENSION_VERSION=4, also with GNOME Shell 46). The
+# PYTTY_GNOME_EXTENSION=off PYTTY_GNOME_EXTENSION_VERSION=4, also with GNOME Shell 46). The
 # extension is installed with VERSION 4 and turned off. After the relaunch it has the files
-# of this kukka, it stays off (GNOME's lists are the same), and no reminder shows. Checks
+# of this pytty, it stays off (GNOME's lists are the same), and no reminder shows. Checks
 # print "restart-extension-off-check <name>: ok|FAIL", after the relaunch
 # "restart-extension-off-restarted-check <name>: ok|FAIL".
 keep-programs
-exec gsettings get org.gnome.shell enabled-extensions > /tmp/enabled; gsettings get org.gnome.shell disabled-extensions > /tmp/disabled; grep -q '^const VERSION = 4;' ~/.local/share/gnome-shell/extensions/terminal-extensions@kukka.dev/extension.js && echo "restart-extension-off-check old-files: ok" >&2 || echo "restart-extension-off-check old-files: FAIL" >&2
+exec gsettings get org.gnome.shell enabled-extensions > /tmp/enabled; gsettings get org.gnome.shell disabled-extensions > /tmp/disabled; grep -q '^const VERSION = 4;' ~/.local/share/gnome-shell/extensions/pytty@perkelelabs.com/extension.js && echo "restart-extension-off-check old-files: ok" >&2 || echo "restart-extension-off-check old-files: FAIL" >&2
 exec /src/docker/install-build.sh git-restart-off
 check-update
 notice shown git-restart-off
@@ -13,7 +13,7 @@ notice-buttons no-second-line Relaunch to Update|Dismiss
 notice-click Relaunch to Update
 restarted
 expect-windows 1
-exec sleep 3; e=/src/apps/linux/gnome-shell-extension; d=~/.local/share/gnome-shell/extensions/terminal-extensions@kukka.dev; for f in metadata.json extension.js frame.js windows.js; do cmp -s "$d/$f" "$e/$f" || bad="$bad $f"; done; [ -z "$bad" ] && echo "restart-extension-off-restarted-check new-files: ok" >&2 || echo "restart-extension-off-restarted-check new-files: FAIL ($bad)" >&2
+exec sleep 3; e=/src/apps/linux/gnome-shell-extension; d=~/.local/share/gnome-shell/extensions/pytty@perkelelabs.com; for f in metadata.json extension.js frame.js windows.js; do cmp -s "$d/$f" "$e/$f" || bad="$bad $f"; done; [ -z "$bad" ] && echo "restart-extension-off-restarted-check new-files: ok" >&2 || echo "restart-extension-off-restarted-check new-files: FAIL ($bad)" >&2
 exec [ "$(gsettings get org.gnome.shell enabled-extensions)" = "$(cat /tmp/enabled)" ] && [ "$(gsettings get org.gnome.shell disabled-extensions)" = "$(cat /tmp/disabled)" ] && echo "restart-extension-off-restarted-check still-off: ok ($(cat /tmp/enabled))" >&2 || echo "restart-extension-off-restarted-check still-off: FAIL ($(gsettings get org.gnome.shell enabled-extensions))" >&2
 reminder no-reminder hidden
 notice no-notice hidden

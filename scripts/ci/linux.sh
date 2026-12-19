@@ -4,15 +4,15 @@
 #   scripts/ci/linux.sh disk                 (CI) frees disk space on the runner (Flatpak SDK, tests)
 #   scripts/ci/linux.sh image [fedora|deb]   the build image (deb: Ubuntu, for .deb packages)
 #   scripts/ci/linux.sh test                 workspace tests (not the render goldens) + desktop file
-#   scripts/ci/linux.sh clippy               clippy for kukka-linux (the lint workflow does the rest)
-#   scripts/ci/linux.sh goldens              render goldens (crates/kukka-render/tests/golden/linux)
+#   scripts/ci/linux.sh clippy               clippy for pytty-linux (the lint workflow does the rest)
+#   scripts/ci/linux.sh goldens              render goldens (crates/pytty-render/tests/golden/linux)
 #   scripts/ci/linux.sh screenshots          every preset in apps/linux/screenshots -> build/linux
 #   scripts/ci/linux.sh package rpm|deb|flatpak   install-tested package -> dist/
 #   scripts/ci/linux.sh finish               (CI) hands the cached directories back to the runner
 # On GitHub Actions `image` pulls the image from GHCR, tagged with its Dockerfile's hash (built
 # and pushed when that tag is missing), and binds scripts/linux.sh's volumes to directories
 # the workflow caches. Locally it builds the image, as scripts/linux.sh would (with
-# KUKKA_EXTRA_CA_CERTS too).
+# PYTTY_EXTRA_CA_CERTS too).
 set -euo pipefail
 # shellcheck source=scripts/ci/lib.sh
 source "$(dirname "$0")/lib.sh"
@@ -21,8 +21,8 @@ linux=$ROOT/scripts/linux.sh
 step_image() {
   local name file
   case ${1:-fedora} in
-    fedora) name=kukka-linux file=linux.Dockerfile ;;
-    deb) name=kukka-linux-deb file=linux-deb.Dockerfile ;;
+    fedora) name=pytty-linux file=linux.Dockerfile ;;
+    deb) name=pytty-linux-deb file=linux-deb.Dockerfile ;;
     *) usage ;;
   esac
   if ! on_ci; then
@@ -44,20 +44,20 @@ step_image() {
     docker push -q "$ref" || echo "::warning::could not push $ref; the next run builds it again"
   fi
   docker tag "$ref" "$name:dev"
-  export_env KUKKA_LINUX_PREBUILT 1
-  export_env KUKKA_LINUX_IMAGE_TAG "${ref##*:}" # part of the build cache's key
+  export_env PYTTY_LINUX_PREBUILT 1
+  export_env PYTTY_LINUX_IMAGE_TAG "${ref##*:}" # part of the build cache's key
   volumes
   dmabuf
 }
 
 # scripts/linux.sh's named volumes as binds of runner directories: the cargo registry and git
 # checkouts where rust-cache looks (~/.cargo), the target dirs under target/, the Zig cache
-# (Ghostty's packages) in ~/.cache/zig, the built libghostty-vt in ~/.cache/kukka.
+# (Ghostty's packages) in ~/.cache/zig, the built libghostty-vt in ~/.cache/pytty.
 volumes() {
   local volume dir
-  for volume in kukka-cargo-registry="$HOME/.cargo/registry" kukka-cargo-git="$HOME/.cargo/git" \
-    kukka-target="$ROOT/target/linux" kukka-target-deb="$ROOT/target/linux-deb" \
-    kukka-zig-cache="$HOME/.cache/zig" kukka-ghostty-cache="$HOME/.cache/kukka"; do
+  for volume in pytty-cargo-registry="$HOME/.cargo/registry" pytty-cargo-git="$HOME/.cargo/git" \
+    pytty-target="$ROOT/target/linux" pytty-target-deb="$ROOT/target/linux-deb" \
+    pytty-zig-cache="$HOME/.cache/zig" pytty-ghostty-cache="$HOME/.cache/pytty"; do
     dir=${volume#*=}
     mkdir -p "$dir"
     docker volume create --driver local --opt type=none --opt o=bind --opt "device=$dir" "${volume%%=*}" >/dev/null
@@ -65,23 +65,23 @@ volumes() {
 }
 
 # lavapipe exports dmabufs through /dev/udmabuf and the system dma-heap; without them the
-# tests and screenshots use the offscreen path (KUKKA_NO_DMABUF).
+# tests and screenshots use the offscreen path (PYTTY_NO_DMABUF).
 dmabuf() {
   [[ -e /dev/udmabuf ]] || sudo modprobe udmabuf 2>/dev/null || true
   if [[ -e /dev/udmabuf && -e /dev/dma_heap/system ]]; then
     echo "dmabuf: /dev/udmabuf and /dev/dma_heap/system present"
   else
-    echo "dmabuf: devices missing, offscreen rendering (KUKKA_NO_DMABUF=1)"
-    export_env KUKKA_NO_DMABUF 1
+    echo "dmabuf: devices missing, offscreen rendering (PYTTY_NO_DMABUF=1)"
+    export_env PYTTY_NO_DMABUF 1
   fi
 }
 
 step_test() { "$linux" test -- --skip golden_images; }
 
-step_clippy() { "$linux" cargo clippy -p kukka-linux --all-targets -- -D warnings; }
+step_clippy() { "$linux" cargo clippy -p pytty-linux --all-targets -- -D warnings; }
 
 # Failures leave <case>.actual.png and .diff.png in target/linux/tmp/golden/linux.
-step_goldens() { "$linux" cargo test -p kukka-render --test golden; }
+step_goldens() { "$linux" cargo test -p pytty-render --test golden; }
 
 # Every preset, each in the environment its header comment names; all run even when one fails.
 step_screenshots() {
@@ -93,53 +93,53 @@ step_screenshots() {
     style=dark
     case $name in
       quick | quick-screens | download | new-tab-profile | hotkey-size-sway) vars=(COMPOSITOR=sway) ;;
-      scale) vars=(COMPOSITOR=sway KUKKA_SCALE=1.25) ;;
+      scale) vars=(COMPOSITOR=sway PYTTY_SCALE=1.25) ;;
       x11 | lists | bad-command | command-args | profile-command | ended-quick | quick-x11 | timestamps-quick | find-quick | find-keys | editor | shortcuts | palette | hotkey-size-x11 | hotkey-profile-times | config-skip | config-fix | top-row-mouse | pane-menu | open-links | open-links-program | processes-close | activity | insert-path | insert-path-reason) vars=(COMPOSITOR=x11) ;;
       window-size | window-state | ended-state | timestamps-restore | file-manager) vars=(COMPOSITOR=mutter) ;;
       quick-gnome | notifications | insert-path-gnome | ext-install) vars=(COMPOSITOR=gnome) ;;
-      quick-scale) vars=(COMPOSITOR=gnome KUKKA_MONITORS=1600x1000) ;;
-      monitor-switch) vars=(COMPOSITOR=gnome "KUKKA_MONITORS=1600x1000 1280x800 1600x1200") ;;
-      gnome-harness) vars=(COMPOSITOR=gnome "KUKKA_MONITORS=3200x2000 1500x900 800x1280") ;;
-      hotkey) vars=(COMPOSITOR=x11 KUKKA_DESKTOP=GNOME) ;;
+      quick-scale) vars=(COMPOSITOR=gnome PYTTY_MONITORS=1600x1000) ;;
+      monitor-switch) vars=(COMPOSITOR=gnome "PYTTY_MONITORS=1600x1000 1280x800 1600x1200") ;;
+      gnome-harness) vars=(COMPOSITOR=gnome "PYTTY_MONITORS=3200x2000 1500x900 800x1280") ;;
+      hotkey) vars=(COMPOSITOR=x11 PYTTY_DESKTOP=GNOME) ;;
       # docker/input.sh has real keys and clicks on these two.
       menu-bar)
         vars=(COMPOSITOR=gnome)
         again=(COMPOSITOR=x11) ;;
-      extension-gnome | extension-animation | extension-screen | hotkey-size-gnome | hotkey-size-screens) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on) ;;
+      extension-gnome | extension-animation | extension-screen | hotkey-size-gnome | hotkey-size-screens) vars=(COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on) ;;
       # It needs the files of an older extension (its header says how to run it).
       extension-two) continue ;;
       # Only for GNOME Shell 46 (just linux screenshot-gnome46), which CI does not have.
       menu-bar-gnome46) continue ;;
-      extension-later) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=off) ;;
-      extension-install) vars=(COMPOSITOR=gnome KUKKA_MONITORS=1600x1500) ;;
-      extension-rows) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1500) ;;
+      extension-later) vars=(COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=off) ;;
+      extension-install) vars=(COMPOSITOR=gnome PYTTY_MONITORS=1600x1500) ;;
+      extension-rows) vars=(COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_MONITORS=1600x1500) ;;
       extension-scale)
-        vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1000)
-        again=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=3200x2000 KUKKA_SCALE=2) ;;
+        vars=(COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_MONITORS=1600x1000)
+        again=(COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_MONITORS=3200x2000 PYTTY_SCALE=2) ;;
       hotkey-size-scale)
-        vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=3200x2000 KUKKA_SCALE=2)
-        again=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=3200x2000 KUKKA_SCALE=2 KUKKA_LAYOUT=physical) ;;
+        vars=(COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_MONITORS=3200x2000 PYTTY_SCALE=2)
+        again=(COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_MONITORS=3200x2000 PYTTY_SCALE=2 PYTTY_LAYOUT=physical) ;;
       extension-absent)
-        vars=(COMPOSITOR=sway KUKKA_DESKTOP=KDE)
-        again=(COMPOSITOR=x11 KUKKA_DESKTOP=GNOME) ;;
+        vars=(COMPOSITOR=sway PYTTY_DESKTOP=KDE)
+        again=(COMPOSITOR=x11 PYTTY_DESKTOP=GNOME) ;;
       window-place-absent)
-        vars=(COMPOSITOR=sway KUKKA_DESKTOP=KDE KUKKA_LOG=info)
-        again=(COMPOSITOR=x11 KUKKA_DESKTOP=GNOME KUKKA_LOG=info) ;;
-      window-place-desk | window-place-quit) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1000) ;;
+        vars=(COMPOSITOR=sway PYTTY_DESKTOP=KDE PYTTY_LOG=info)
+        again=(COMPOSITOR=x11 PYTTY_DESKTOP=GNOME PYTTY_LOG=info) ;;
+      window-place-desk | window-place-quit) vars=(COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_MONITORS=1600x1000) ;;
       # A release build: the version of the workspace at a clean tag.
-      update-notice) vars=(COMPOSITOR=weston "KUKKA_GIT_DESCRIBE=v$(workspace_version)-0-g0123456789") ;;
-      restart-places) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_LOG=info) ;;
-      restart-unmap-first) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS=1600x1000 KUKKA_LOG=info) ;;
-      restart-extension) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_GNOME_EXTENSION_VERSION=4 KUKKA_LOG=info) ;;
-      restart-extension-absent) vars=(COMPOSITOR=gnome KUKKA_LOG=info) ;;
-      restart-extension-off) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=off KUKKA_GNOME_EXTENSION_VERSION=4 KUKKA_LOG=info) ;;
+      update-notice) vars=(COMPOSITOR=weston "PYTTY_GIT_DESCRIBE=v$(workspace_version)-0-g0123456789") ;;
+      restart-places) vars=(COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_LOG=info) ;;
+      restart-unmap-first) vars=(COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_MONITORS=1600x1000 PYTTY_LOG=info) ;;
+      restart-extension) vars=(COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_GNOME_EXTENSION_VERSION=4 PYTTY_LOG=info) ;;
+      restart-extension-absent) vars=(COMPOSITOR=gnome PYTTY_LOG=info) ;;
+      restart-extension-off) vars=(COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=off PYTTY_GNOME_EXTENSION_VERSION=4 PYTTY_LOG=info) ;;
       # Weston, the default: Wayland without the extension.
       window-place-minimized) ;;
-      window-place-many) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on KUKKA_LOG=info "KUKKA_MONITORS=3200x2000 1500x900 800x1280") ;;
-      window-place-*) vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on "KUKKA_MONITORS=3200x2000 1500x900 800x1280") ;;
+      window-place-many) vars=(COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on PYTTY_LOG=info "PYTTY_MONITORS=3200x2000 1500x900 800x1280") ;;
+      window-place-*) vars=(COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on "PYTTY_MONITORS=3200x2000 1500x900 800x1280") ;;
       # Again with no GNOME Shell: Mutter has the schemas and gjs of GNOME.
       ext-uninstall)
-        vars=(COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on)
+        vars=(COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on)
         again=(COMPOSITOR=mutter) ;;
       a11y) vars+=(GTK_A11Y=atspi) ;;
       prefs) style=light ;;
@@ -167,9 +167,9 @@ step_package() {
   local out=$ROOT/build/linux/packages
   mkdir -p "$ROOT/dist"
   case $kind in
-    rpm) cp "$out"/kukka-*.rpm "$ROOT/dist/" ;;
-    deb) cp "$out"/kukka_*.deb "$ROOT/dist/" ;;
-    flatpak) cp "$out/kukka.flatpak" "$ROOT/dist/kukka-$(workspace_version)-$(uname -m).flatpak" ;;
+    rpm) cp "$out"/pytty-*.rpm "$ROOT/dist/" ;;
+    deb) cp "$out"/pytty_*.deb "$ROOT/dist/" ;;
+    flatpak) cp "$out/pytty.flatpak" "$ROOT/dist/pytty-$(workspace_version)-$(uname -m).flatpak" ;;
   esac
   ls -l "$ROOT/dist"
 }
@@ -187,7 +187,7 @@ step_disk() {
 # Files the containers wrote are root's; the cache steps after the job run as the runner user.
 step_finish() {
   on_ci || return 0
-  sudo chown -R "$(id -u):$(id -g)" "$HOME/.cargo" "$HOME/.cache/zig" "$HOME/.cache/kukka" "$ROOT/target" "$ROOT/build" 2>/dev/null || true
+  sudo chown -R "$(id -u):$(id -g)" "$HOME/.cargo" "$HOME/.cache/zig" "$HOME/.cache/pytty" "$ROOT/target" "$ROOT/build" 2>/dev/null || true
   df -h / | tail -1
 }
 

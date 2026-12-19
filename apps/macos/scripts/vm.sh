@@ -1,20 +1,20 @@
 #!/usr/bin/env bash
-# Runs a GUI test script inside the headless Tart macOS VM `kukka-vm`, so no test window ever
+# Runs a GUI test script inside the headless Tart macOS VM `pytty-vm`, so no test window ever
 # appears on the user's screen (docs/macos.md, "GUI runs in the VM").
 #   apps/macos/scripts/vm.sh smoke steps.txt     or     ... | apps/macos/scripts/vm.sh smoke -
 #   apps/macos/scripts/vm.sh checks  [name|group ...]     (all without; --list names them, no VM)
 #   apps/macos/scripts/vm.sh bench   [bench.sh args]      (BENCH_PHASES etc. are passed on)
 #   apps/macos/scripts/vm.sh latency [samples]
 #   apps/macos/scripts/vm.sh paths steps.txt   (the output files of a step script; no VM)
-# Builds Kukka.app on the host (bundle.sh debug for smoke/checks, bench for bench/latency;
-# --no-build first reuses the existing bundle, KUKKA_APP=<path> ships another build, and
-# KUKKA_OLDER_APP=<path> a second one for the check older-build), boots
+# Builds PyTTY.app on the host (bundle.sh debug for smoke/checks, bench for bench/latency;
+# --no-build first reuses the existing bundle, PYTTY_APP=<path> ships another build, and
+# PYTTY_OLDER_APP=<path> a second one for the check older-build), boots
 # the VM if needed, syncs the bundle and the scripts to the same path in the guest, runs the
 # script in the guest's logged-in GUI session and copies the results back to
 # target/macos/vm/<time>/. Files a smoke script writes (snapshot:, ax:, layout: ... paths)
 # are also copied to the same paths on the host, so a VM run is a drop-in for a host run.
-# Env: KUKKA_VM (default kukka-vm), KUKKA_VM_TIMEOUT (seconds), KUKKA_VM_DISPLAY (guest display
-# mode in points at 2x, 60 Hz; default 1504x940), KUKKA_VM_STOP=1 shuts the VM down afterwards.
+# Env: PYTTY_VM (default pytty-vm), PYTTY_VM_TIMEOUT (seconds), PYTTY_VM_DISPLAY (guest display
+# mode in points at 2x, 60 Hz; default 1504x940), PYTTY_VM_STOP=1 shuts the VM down afterwards.
 # Numbers from the VM are relative only (paravirtualized GPU, Metal reports no presented times).
 set -euo pipefail
 pkg=$(cd "$(dirname "$0")/.." && pwd -P) # physical: the guest mirrors this path
@@ -66,7 +66,7 @@ esac
 # bench.sh/latency.sh take --no-build themselves; the guest never builds anyway.
 if [[ ${1:-} == --no-build ]]; then build=0; shift; fi
 
-VM=${KUKKA_VM:-kukka-vm}
+VM=${PYTTY_VM:-pytty-vm}
 out=$repo/target/macos/vm/$(date +%Y%m%d-%H%M%S)-$mode
 mkdir -p "$out"
 
@@ -86,15 +86,15 @@ case $mode in
   checks | latency) default_limit=1800 ;;
   bench) default_limit=5400 ;;
 esac
-vm_limit "${KUKKA_VM_TIMEOUT:-$default_limit}"
+vm_limit "${PYTTY_VM_TIMEOUT:-$default_limit}"
 
 command -v sshpass >/dev/null || { echo "vm: sshpass missing: brew install cirruslabs/cli/sshpass" >&2; exit 1; }
 "$TART" list --quiet --source local 2>/dev/null | grep -qx "$VM" \
   || { echo "vm: VM '$VM' not found, see docs/macos.md (GUI runs in the VM) for the one-time setup" >&2; exit 1; }
 
 # Build first (while the VM boots): the host has the toolchains, the guest needs none.
-app=${KUKKA_APP:-$repo/target/macos/app/$config/Kukka.app}
-if [[ -z ${KUKKA_APP:-} && $build == 1 ]]; then
+app=${PYTTY_APP:-$repo/target/macos/app/$config/PyTTY.app}
+if [[ -z ${PYTTY_APP:-} && $build == 1 ]]; then
   "$pkg/scripts/bundle.sh" "$config" >"$out/build.log" 2>&1 &
   build_pid=$!
 fi
@@ -118,7 +118,7 @@ tart_boot "$VM" "$repo/target/macos/vm/$VM-run.log" --vnc
 if [[ -n ${build_pid:-} ]]; then
   wait "$build_pid" || { tail -30 "$out/build.log" >&2; echo "vm: build failed, log $out/build.log" >&2; exit 1; }
 fi
-[[ -x $app/Contents/MacOS/Kukka ]] || { echo "vm: no app at $app" >&2; exit 1; }
+[[ -x $app/Contents/MacOS/PyTTY ]] || { echo "vm: no app at $app" >&2; exit 1; }
 
 IP=$(tart_ip "$VM")
 vm_ssh_connect admin admin "$IP"
@@ -129,20 +129,20 @@ gui="sudo -n launchctl asuser 501 sudo -n -u admin env HOME=/Users/admin USER=ad
 
 # The guest mirrors the repo at the same path, so the scripts and absolute step paths work
 # unchanged. Only what the GUI scripts need goes in: the bundle, the scripts, the fixtures.
-guest_app=$repo/target/macos/app/$config/Kukka.app
-echo "vm: syncing $(basename "$(dirname "$app")")/Kukka.app to $VM ($IP)"
+guest_app=$repo/target/macos/app/$config/PyTTY.app
+echo "vm: syncing $(basename "$(dirname "$app")")/PyTTY.app to $VM ($IP)"
 # The repo's path is the host user's (/Users/<name>/...), which admin cannot create.
 ssh_vm "[ -w '$repo' ] || { sudo -n mkdir -p '$repo' && sudo -n chown admin '$repo'; }"
-ssh_vm "mkdir -p '$guest_app' '$repo/apps/macos' '$repo/crates/kukka-core/tests' '$repo/target/macos/vm'"
+ssh_vm "mkdir -p '$guest_app' '$repo/apps/macos' '$repo/crates/pytty-core/tests' '$repo/target/macos/vm'"
 rsync_vm --delete "$app/" "admin@$IP:$guest_app/"
-# A second build for the check older-build (KUKKA_OLDER_APP), at the same path in the guest.
-if [[ -n ${KUKKA_OLDER_APP:-} ]]; then
-  ssh_vm "mkdir -p '$KUKKA_OLDER_APP'"
-  rsync_vm --delete "$KUKKA_OLDER_APP/" "admin@$IP:$KUKKA_OLDER_APP/"
+# A second build for the check older-build (PYTTY_OLDER_APP), at the same path in the guest.
+if [[ -n ${PYTTY_OLDER_APP:-} ]]; then
+  ssh_vm "mkdir -p '$PYTTY_OLDER_APP'"
+  rsync_vm --delete "$PYTTY_OLDER_APP/" "admin@$IP:$PYTTY_OLDER_APP/"
 fi
 rsync_vm "$display_tool" "$repo/target/macos/vm/ui-ax" "admin@$IP:$repo/target/macos/vm/"
 rsync_vm --delete "$pkg/scripts" "admin@$IP:$repo/apps/macos/"
-rsync_vm --delete "$repo/crates/kukka-core/tests/fixtures" "admin@$IP:$repo/crates/kukka-core/tests/"
+rsync_vm --delete "$repo/crates/pytty-core/tests/fixtures" "admin@$IP:$repo/crates/pytty-core/tests/"
 # The built vtebench without its source, and the script that makes its table.
 if [[ -n ${vtebench:-} ]]; then
   ssh_vm "mkdir -p '$repo/scripts' '$vtebench'"
@@ -161,9 +161,9 @@ ssh_vm "$gui"' bash -c '"'"'defaults write com.apple.Terminal NSQuitAlwaysKeepsW
   killall Terminal "System Settings" Photos UserNotificationCenter VoiceOver 2>/dev/null
   defaults write com.apple.universalaccess voiceOverOnOffKey -bool false
   defaults delete com.apple.VoiceOverTraining doNotShowSplashScreen 2>/dev/null
-  pkill -x Kukka'"'" >/dev/null 2>&1 || true # a timed-out earlier run can leave its app behind
+  pkill -x PyTTY'"'" >/dev/null 2>&1 || true # a timed-out earlier run can leave its app behind
 # A fixed display mode, so runs are comparable (render cost scales with the pixels).
-display=$(ssh_vm "$gui $(printf %q "$display_tool") ${KUKKA_VM_DISPLAY:-1504x940}")
+display=$(ssh_vm "$gui $(printf %q "$display_tool") ${PYTTY_VM_DISPLAY:-1504x940}")
 
 # The files the smoke script writes (snapshot:/tmp/a.png, latency:20:/x/y.txt ...): stale
 # copies are removed first and their directories made (the app writes into them, it does not
@@ -171,29 +171,29 @@ display=$(ssh_vm "$gui $(printf %q "$display_tool") ${KUKKA_VM_DISPLAY:-1504x940
 paths=()
 if [[ $mode == smoke ]]; then
   while IFS= read -r p; do paths+=("$p"); done < <(output_paths <"$out/steps.txt")
-  rsync_vm "$out/steps.txt" "admin@$IP:/tmp/kukka-vm-steps.txt"
+  rsync_vm "$out/steps.txt" "admin@$IP:/tmp/pytty-vm-steps.txt"
   if ((${#paths[@]} > 0)); then
     dirs=()
     for p in "${paths[@]}"; do dirs+=("$(dirname "$p")"); done
     ssh_vm "rm -f $(printf '%q ' "${paths[@]}") && mkdir -p $(printf '%q ' "${dirs[@]}")"
   fi
-  args=(/tmp/kukka-vm-steps.txt)
+  args=(/tmp/pytty-vm-steps.txt)
 else
   args=("$@")
   # Earlier runs' result directories (the bench's generated input data stays).
   [[ $mode == checks ]] || ssh_vm "mkdir -p '$repo/target/macos/$mode' && find '$repo/target/macos/$mode' -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +"
 fi
 
-# Environment the scripts read is passed through (BENCH_PHASES, KUKKA_SHARED_RENDER_THREAD ...),
-# but not what a Kukka pane on the host sets for its shell (KUKKA_SOCKET, KUKKA_PANE ...).
+# Environment the scripts read is passed through (BENCH_PHASES, PYTTY_SHARED_RENDER_THREAD ...),
+# but not what a PyTTY pane on the host sets for its shell (PYTTY_SOCKET, PYTTY_PANE ...).
 envs=()
 while IFS='=' read -r name _; do
   case $name in
-    KUKKA_APP | KUKKA_VM* | KUKKA_SOCKET | KUKKA_PANE | KUKKA_SHELL_INTEGRATION*) ;;
-    BENCH_* | KUKKA_*) envs+=("$name=${!name}") ;;
+    PYTTY_APP | PYTTY_VM* | PYTTY_SOCKET | PYTTY_PANE | PYTTY_SHELL_INTEGRATION*) ;;
+    BENCH_* | PYTTY_*) envs+=("$name=${!name}") ;;
   esac
 done < <(env)
-envs+=("KUKKA_APP=$guest_app")
+envs+=("PYTTY_APP=$guest_app")
 
 # The app's windows open in the guest's session, on the guest's display only.
 remote="cd $(printf %q "$repo") && $gui $(printf '%q ' "${envs[@]}")"
@@ -218,11 +218,11 @@ elif [[ $mode == bench || $mode == latency ]]; then
   # The input data (100 MB) and the app's state stay in the guest.
   rsync_vm --exclude ansi-100mb.txt --exclude 'state*' "admin@$IP:$repo/target/macos/$mode/" "$out/$mode/" || true
 fi
-{ echo "Kukka $mode in $VM, $(date '+%Y-%m-%d %H:%M'), guest macOS $(ssh_vm 'sw_vers -productVersion' || echo '?'),"
+{ echo "PyTTY $mode in $VM, $(date '+%Y-%m-%d %H:%M'), guest macOS $(ssh_vm 'sw_vers -productVersion' || echo '?'),"
   vm_host_note
-  echo "guest display $display (KUKKA_VM_DISPLAY), Apple Paravirtual GPU"
+  echo "guest display $display (PYTTY_VM_DISPLAY), Apple Paravirtual GPU"
   echo "VM numbers are relative only (paravirtualized GPU; Metal reports no presented times, so nothing is \"on screen\")."
 } >"$out/vm.txt"
 echo "vm: $mode $([[ $status == 0 ]] && echo PASSED || echo "FAILED ($status)") in $(($(date +%s) - start))s; results $out"
-[[ ${KUKKA_VM_STOP:-0} != 1 ]] || "$TART" stop "$VM" >/dev/null
+[[ ${PYTTY_VM_STOP:-0} != 1 ]] || "$TART" stop "$VM" >/dev/null
 exit "$status"

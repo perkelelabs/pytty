@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Installs or updates kukka's GNOME Shell extension for this user (`just ext-install`, also
+# Installs or updates pytty's GNOME Shell extension for this user (`just ext-install`, also
 # a step of `just install`). Writes the files that the preferences window installs (FILES
 # in apps/linux/src/ui/gnome_extension.rs) to the same directory, each through a temporary
 # file, and puts the UUID in enabled-extensions of org.gnome.shell (and takes it out of
 # disabled-extensions). When all files are already the same, the lists do not change.
-# Removes the extension of an older kukka (UUID hotkey-window@kukka.dev) with
-# scripts/gnome-extension-uninstall.sh. On a desktop that is not GNOME it does nothing.
+# Removes the extensions of an older kukka/pytty (terminal-extensions@kukka.dev,
+# hotkey-window@kukka.dev) with scripts/gnome-extension-uninstall.sh. On a desktop that is
+# not GNOME it does nothing.
 set -euo pipefail
 
 if [[ "${XDG_CURRENT_DESKTOP:-}" != *GNOME* ]]; then
@@ -16,14 +17,16 @@ fi
 scripts="$(dirname "$0")"
 from="$scripts/../apps/linux/gnome-shell-extension"
 extensions="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions"
-uuid=terminal-extensions@kukka.dev
-old=hotkey-window@kukka.dev
+uuid=pytty@perkelelabs.com
+old_uuids=("terminal-extensions@kukka.dev" "hotkey-window@kukka.dev")
 dir="$extensions/$uuid"
 
-if [[ -d "$extensions/$old" ]]; then
-    echo "Removes the extension of an older kukka ($old)"
-    "$scripts/gnome-extension-uninstall.sh" "$old"
-fi
+for old in "${old_uuids[@]}"; do
+    if [[ -d "$extensions/$old" ]]; then
+        echo "Removes the extension of an older PyTTY ($old)"
+        "$scripts/gnome-extension-uninstall.sh" "$old"
+    fi
+done
 
 written=0
 mkdir -p "$dir"

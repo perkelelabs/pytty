@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Runs in the GNOME Shell 46 image (scripts/gnome46.sh): headless GNOME Shell on the runtime
-# directory /run46, which the kukka container shares (Wayland socket, session bus, log).
-# KUKKA_GNOME_EXTENSION=on or off installs kukka's extension first, turned on or off.
-# KUKKA_MONITORS: one virtual monitor per size, as for COMPOSITOR=gnome (no KUKKA_SCALE:
+# directory /run46, which the pytty container shares (Wayland socket, session bus, log).
+# PYTTY_GNOME_EXTENSION=on or off installs pytty's extension first, turned on or off.
+# PYTTY_MONITORS: one virtual monitor per size, as for COMPOSITOR=gnome (no PYTTY_SCALE:
 # GNOME 46 has no gdctl).
 # WAYLAND_DISPLAY before the bus: services that the bus starts get it (the GTK service
 # org.gnome.Shell.Extensions behind `gnome-extensions info` exits without a display).
@@ -13,25 +13,25 @@ dbus-daemon --session --address="$bus" --fork >/dev/null
 dbus-daemon --session --address="$system_bus" --fork >/dev/null
 export DBUS_SESSION_BUS_ADDRESS="$bus" DBUS_SYSTEM_BUS_ADDRESS="$system_bus"
 uuids=()
-if [[ -n "${KUKKA_GNOME_EXTENSION:-}" ]]; then
-    for dir in ${KUKKA_GNOME_EXTENSION_FROM:-apps/linux/gnome-shell-extension}; do
+if [[ -n "${PYTTY_GNOME_EXTENSION:-}" ]]; then
+    for dir in ${PYTTY_GNOME_EXTENSION_FROM:-apps/linux/gnome-shell-extension}; do
         from="/src/$dir"
         uuid="$(sed -n 's/^ *"uuid": "\(.*\)",$/\1/p' "$from/metadata.json")"
         extension="/root/.local/share/gnome-shell/extensions/$uuid"
         mkdir -p "$extension"
         cp "$from"/metadata.json "$from"/*.js "$extension/"
-        # KUKKA_GNOME_EXTENSION_VERSION: an older extension, with other files (restart-extension).
-        [[ -z "${KUKKA_GNOME_EXTENSION_VERSION:-}" ]] || sed -i \
-            "s/^const VERSION = .*/const VERSION = $KUKKA_GNOME_EXTENSION_VERSION;/" "$extension/extension.js"
+        # PYTTY_GNOME_EXTENSION_VERSION: an older extension, with other files (restart-extension).
+        [[ -z "${PYTTY_GNOME_EXTENSION_VERSION:-}" ]] || sed -i \
+            "s/^const VERSION = .*/const VERSION = $PYTTY_GNOME_EXTENSION_VERSION;/" "$extension/extension.js"
         uuids+=("'$uuid'")
     done
     list="@as []"
-    [[ "$KUKKA_GNOME_EXTENSION" == on ]] && list="[$(IFS=,; echo "${uuids[*]}")]"
+    [[ "$PYTTY_GNOME_EXTENSION" == on ]] && list="[$(IFS=,; echo "${uuids[*]}")]"
     gsettings set org.gnome.shell enabled-extensions "$list"
 fi
 gnome-shell --version > /run46/version.txt
 monitors=()
-for size in ${KUKKA_MONITORS:-1600x1000 1280x800}; do monitors+=(--virtual-monitor "$size"); done
+for size in ${PYTTY_MONITORS:-1600x1000 1280x800}; do monitors+=(--virtual-monitor "$size"); done
 gnome-shell --headless --wayland --no-x11 --wayland-display="$WAYLAND_DISPLAY" --force-animations \
     "${monitors[@]}" \
     --automation-script=/src/docker/gnome-shell-test.js > /run46/compositor.log 2>&1 &
@@ -43,7 +43,7 @@ shell_eval() {
 }
 ready='Main.overview.hide(); true'
 list="[$(IFS=,; echo "${uuids[*]}")]"
-[[ "${KUKKA_GNOME_EXTENSION:-}" == on ]] &&
+[[ "${PYTTY_GNOME_EXTENSION:-}" == on ]] &&
     ready="Main.overview.hide(); $list.every(u => Main.extensionManager.lookup(u)?.state === 1)"
 SECONDS=0
 until shell_eval "$ready" | grep -q "'true'"; do

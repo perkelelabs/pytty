@@ -1,4 +1,4 @@
-//! Keyboard and mouse translation into `kukka_core` input events.
+//! Keyboard and mouse translation into `pytty_core` input events.
 //!
 //! Keys: on `WM_KEYDOWN`/`WM_SYSKEYDOWN` we look ahead (PeekMessage) for the `WM_CHAR`s that
 //! `TranslateMessage` queued for the same key and fold them into one [`KeyEvent`] carrying the
@@ -9,7 +9,7 @@
 //! Text that arrives without a key (emoji panel, `SendInput` unicode, VK_PACKET) comes through
 //! `WM_CHAR`/`WM_UNICHAR` and is pasted as plain text by the window.
 
-use kukka_core::{KeyAction, KeyCode, KeyEvent, Mods};
+use pytty_core::{KeyAction, KeyCode, KeyEvent, Mods};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, GetKeyboardState, MAPVK_VK_TO_CHAR, MAPVK_VK_TO_VSC_EX, MapVirtualKeyW, ToUnicode,

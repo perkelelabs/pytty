@@ -1,22 +1,22 @@
-# kukka
+# pytty
 
 - Cross-platform terminal: iTerm2's essential features, shared Rust core, fully native frontends
 - Detail lives in `docs/`: [architecture](docs/architecture.md), [features](docs/features.md), [roadmap](docs/roadmap.md), [building](docs/building.md), [core API](docs/core-api.md), [config](docs/config.md), [scripting](docs/scripting.md), [rendering](docs/rendering.md), [macOS](docs/macos.md), [Windows](docs/windows.md), [Linux](docs/linux.md)
 - Everything that is not platform UI belongs in `crates/` (core); frontends in `apps/` stay thin
-- `kukka-frame` is the core <-> renderer contract; change it deliberately, update both sides
-- Frontends: macOS = Swift 6 + AppKit via `kukka-ffi` C ABI; Windows = Rust + windows-rs; Linux = Rust + gtk4-rs/libadwaita
+- `pytty-frame` is the core <-> renderer contract; change it deliberately, update both sides
+- Frontends: macOS = Swift 6 + AppKit via `pytty-ffi` C ABI; Windows = Rust + windows-rs; Linux = Rust + gtk4-rs/libadwaita
 - Several agents share one working tree: it must compile at every save. Land cross-crate changes in one compiling step (add new API first, switch callers, then remove old)
 - No async runtime in the core; never block the UI thread on a PTY
 - On macOS, never `fork()` from the (multithreaded) app: spawn with `posix_spawn` (macOS can kill a fork child before `exec` while another thread initialises a system library; ADR 0015). Code that runs only on Linux can fork
 - Config is one TOML file, hot-reloaded; no binary settings, no secrets in config. State that is not a setting (a one-time "declined" flag, the state of a menu item) can be in the store of the platform or in the state directory
 - A basic user must be able to do each settings task in the settings window. To edit the config file is for power users: do not make the file the only way to do a task
 - No AI features
-- Never send the user's email/identity to external services (User-Agent: `kukka-dev (https://github.com/matti/kukka)`)
+- Never send the user's email/identity to external services (User-Agent: `pytty-dev (https://github.com/perkelelabs/pytty)`)
 - Every installer/package ships `docs/licenses.md` (bundled Symbols Nerd Font: MIT/OFL/Apache/CC BY attribution)
-- GUI runs happen in the Tart VM (`apps/macos/scripts/vm.sh`); host GUI runs only with `KUKKA_ALLOW_HOST_GUI=1` and the user's OK
-- GUI test runs must never take focus on the host: accessory activation policy, no `activate()`, scripted input only. Exception: keyboard runs (`KUKKA_SMOKE_KEYBOARD=1`) may activate the app and click through the window server, because they run only inside the Tart VM. The app and `smoke.sh` check `kern.hv_vmm_present`; never weaken that check
+- GUI runs happen in the Tart VM (`apps/macos/scripts/vm.sh`); host GUI runs only with `PYTTY_ALLOW_HOST_GUI=1` and the user's OK
+- GUI test runs must never take focus on the host: accessory activation policy, no `activate()`, scripted input only. Exception: keyboard runs (`PYTTY_SMOKE_KEYBOARD=1`) may activate the app and click through the window server, because they run only inside the Tart VM. The app and `smoke.sh` check `kern.hv_vmm_present`; never weaken that check
 - Verify every platform before calling work done: macOS native, Windows via `just windows`, Linux via Docker `fedora:44`
-- Pin libghostty-vt (Ghostty commit) and wrap it in `kukka-vt`; nothing else touches it. Its -sys crate is vendored in `third_party/` (pin + MSVC cross-build patch, see its README)
+- Pin libghostty-vt (Ghostty commit) and wrap it in `pytty-vt`; nothing else touches it. Its -sys crate is vendored in `third_party/` (pin + MSVC cross-build patch, see its README)
 - Keep docs/ accurate when behaviour or commands change
 - Run tasks with `just` recipes (`just` lists them), not with the commands behind them. If a task you do more than once has no recipe, add one to the `justfile`. A new recipe of one platform goes to the module of that platform (`linux.just`, `macos.just`, `windows.just`)
 - All Rust code uses the default rustfmt style (no `rustfmt.toml`). Run `just fmt` before each commit: the lint workflow fails on unformatted files, and `just fmt-check` lists them

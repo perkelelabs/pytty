@@ -1,5 +1,5 @@
 //! The shell side: known folders, the Start-menu shortcut (with the AppUserModelID),
-//! starting kukka, opening links.
+//! starting pytty, opening links.
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -67,11 +67,11 @@ pub fn local_app_data() -> Result<PathBuf> {
     known_folder(&FOLDERID_LocalAppData).context("cannot find %LOCALAPPDATA%")
 }
 
-/// `%APPDATA%\Microsoft\Windows\Start Menu\Programs\kukka.lnk`.
+/// `%APPDATA%\Microsoft\Windows\Start Menu\Programs\pytty.lnk`.
 pub fn shortcut_path() -> Result<PathBuf> {
     Ok(known_folder(&FOLDERID_Programs)
         .context("cannot find the Start menu")?
-        .join("kukka.lnk"))
+        .join("pytty.lnk"))
 }
 
 /// Writes the Start-menu shortcut to `app`, carrying the AppUserModelID the app adopts, so
@@ -82,7 +82,7 @@ pub fn create_shortcut(lnk: &Path, app: &Path) -> Result<()> {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER)
             .context("cannot create a shell link")?;
         link.SetPath(&HSTRING::from(app.as_os_str()))?;
-        link.SetDescription(w!("kukka terminal"))?;
+        link.SetDescription(w!("pytty terminal"))?;
         let store: IPropertyStore = link.cast()?;
         // From a BSTR to the property's canonical type (VT_LPWSTR).
         let mut id = PROPVARIANT::from(AUMID);
@@ -96,7 +96,7 @@ pub fn create_shortcut(lnk: &Path, app: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Starts kukka from the user's profile folder with a fresh environment, as Explorer would
+/// Starts pytty from the user's profile folder with a fresh environment, as Explorer would
 /// after the PATH change (this process still has the old PATH).
 pub fn launch(app: &Path) -> Result<()> {
     let home = known_folder(&FOLDERID_Profile)?;
@@ -118,7 +118,7 @@ pub fn launch(app: &Path) -> Result<()> {
         let mut env: *mut c_void = std::ptr::null_mut();
         let made = CreateEnvironmentBlock(&mut env, Some(token), false);
         let _ = CloseHandle(token);
-        made.context("cannot build the environment for kukka")?;
+        made.context("cannot build the environment for pytty")?;
         let startup = STARTUPINFOW {
             cb: size_of::<STARTUPINFOW>() as u32,
             ..Default::default()
@@ -170,7 +170,7 @@ mod tests {
     fn shortcut_carries_target_and_app_id() {
         let _com = Com::init().unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let lnk = dir.path().join("kukka.lnk");
+        let lnk = dir.path().join("pytty.lnk");
         let target = std::env::current_exe().unwrap();
         create_shortcut(&lnk, &target).unwrap();
 
@@ -204,7 +204,7 @@ mod tests {
         assert!(local.is_dir(), "{}", local.display());
         let lnk = shortcut_path().unwrap();
         assert!(
-            lnk.ends_with(r"Start Menu\Programs\kukka.lnk"),
+            lnk.ends_with(r"Start Menu\Programs\pytty.lnk"),
             "{}",
             lnk.display()
         );

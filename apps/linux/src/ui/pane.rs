@@ -11,9 +11,9 @@ use std::rc::Rc;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib, graphene};
-use kukka_core::{Action, Axis, Direction, PaneId, PaneRect, Rect};
+use pytty_core::{Action, Axis, Direction, PaneId, PaneRect, Rect};
 
-use super::app::{KukkaApplication, with_ws};
+use super::app::{PyTTYApplication, with_ws};
 use super::composer::ComposerBar;
 use super::menus;
 use super::split::allocation;
@@ -32,7 +32,7 @@ mod strip_imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for VerticalStrip {
-        const NAME: &'static str = "KukkaPaneStrip";
+        const NAME: &'static str = "PyTTYPaneStrip";
         type Type = super::VerticalStrip;
         type ParentType = gtk::Widget;
     }
@@ -84,7 +84,7 @@ glib::wrapper! {
 impl VerticalStrip {
     fn new() -> Self {
         let strip: Self = glib::Object::new();
-        strip.set_css_classes(&["kukka-pane-strip", "caption"]);
+        strip.set_css_classes(&["pytty-pane-strip", "caption"]);
         strip.set_vexpand(true);
         strip.set_hexpand(true);
         strip.set_visible(false);
@@ -102,10 +102,10 @@ impl VerticalStrip {
     }
 }
 
-/// What a dragged title bar carries: the pane's id. A boxed type of our own, so only kukka's
+/// What a dragged title bar carries: the pane's id. A boxed type of our own, so only pytty's
 /// panes (of any window of this process) take the drop.
 #[derive(Clone, Copy, glib::Boxed)]
-#[boxed_type(name = "KukkaPaneDrag")]
+#[boxed_type(name = "PyTTYPaneDrag")]
 pub struct PaneDrag(u64);
 
 thread_local! {
@@ -133,7 +133,7 @@ pub fn drop_pane(source: PaneId, target: PaneId, x: f32, y: f32) -> bool {
 /// Whether the pane being dragged may land on `target`: not on itself, not on the pinned pane.
 fn accepts_drop(target: PaneId) -> bool {
     DRAGGED.get().is_some_and(|source| source != target)
-        && with_ws(|ws| !ws.action_info(kukka_core::Action::PinPane, target).checked)
+        && with_ws(|ws| !ws.action_info(pytty_core::Action::PinPane, target).checked)
 }
 
 /// The title bar's pin button of the pane view `terminal` is in.
@@ -146,7 +146,7 @@ pub fn pin_button(terminal: &TerminalWidget) -> Option<gtk::ToggleButton> {
 }
 
 fn graphics_offload_enabled() -> bool {
-    std::env::var_os("KUKKA_GRAPHICS_OFFLOAD").is_some_and(|v| v == "1")
+    std::env::var_os("PYTTY_GRAPHICS_OFFLOAD").is_some_and(|v| v == "1")
 }
 
 /// The pane view's outer widget (`gtk::Overlay`) around `terminal`, for debug bounds when
@@ -181,7 +181,7 @@ fn refresh_pin(pin: &gtk::ToggleButton, pane: PaneId) {
 
 fn focus(pane: PaneId) {
     with_ws(|ws| ws.focus_pane(pane));
-    if let Some(app) = KukkaApplication::get() {
+    if let Some(app) = PyTTYApplication::get() {
         app.pump();
     }
 }
@@ -248,7 +248,7 @@ impl PaneView {
             .focusable(false)
             .build();
         let bar = gtk::CenterBox::builder()
-            .css_classes(["kukka-pane-title"])
+            .css_classes(["pytty-pane-title"])
             .visible(false)
             .build();
         bar.set_center_widget(Some(&title));
@@ -262,7 +262,7 @@ impl PaneView {
         column.append(&strip);
         // Over the half of the pane a dragged pane would take.
         let highlight = gtk::Box::builder()
-            .css_classes(["kukka-pane-drop"])
+            .css_classes(["pytty-pane-drop"])
             .can_target(false)
             .visible(false)
             .build();
@@ -295,7 +295,7 @@ impl PaneView {
         let id = self.id;
         // `clicked`, not `toggled`: the core decides; the button shows what it says.
         self.pin.connect_clicked(move |pin| {
-            if let Some(app) = KukkaApplication::get() {
+            if let Some(app) = PyTTYApplication::get() {
                 app.perform(&Action::PinPane.id(), Some(id));
             }
             refresh_pin(pin, id);
@@ -343,7 +343,7 @@ impl PaneView {
                     if ignore_double.replace(false) {
                         return;
                     }
-                    if let Some(app) = KukkaApplication::get() {
+                    if let Some(app) = PyTTYApplication::get() {
                         app.perform(&Action::ToggleZoom.id(), Some(id));
                     }
                 } else {
@@ -526,7 +526,7 @@ impl PaneView {
                 );
                 // The new layout arrives after the drop has finished.
                 glib::idle_add_local_once(|| {
-                    if let Some(app) = KukkaApplication::get() {
+                    if let Some(app) = PyTTYApplication::get() {
                         app.pump();
                     }
                 });
@@ -572,7 +572,7 @@ impl PaneView {
                         move |submit| {
                             if let Some(win) = root_widget
                                 .root()
-                                .and_downcast::<super::window::KukkaWindow>()
+                                .and_downcast::<super::window::PyTTYWindow>()
                             {
                                 win.send_composer_for(pane, submit);
                             }
@@ -580,7 +580,7 @@ impl PaneView {
                         move || {
                             if let Some(win) = root_for_close
                                 .root()
-                                .and_downcast::<super::window::KukkaWindow>()
+                                .and_downcast::<super::window::PyTTYWindow>()
                             {
                                 win.close_composer_for(pane);
                             }
@@ -595,7 +595,7 @@ impl PaneView {
                                 return;
                             }
                             with_ws(|ws| ws.focus_pane(pane));
-                            if let Some(app) = KukkaApplication::get() {
+                            if let Some(app) = PyTTYApplication::get() {
                                 app.pump();
                             }
                         },

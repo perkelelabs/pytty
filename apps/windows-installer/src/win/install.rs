@@ -64,7 +64,7 @@ impl Plan {
         let dir = match (dir, &installed) {
             (Some(dir), _) => dir.to_path_buf(),
             (None, Some(installed)) => installed.dir.clone(),
-            (None, None) => shell::local_app_data()?.join("Programs").join("kukka"),
+            (None, None) => shell::local_app_data()?.join("Programs").join("pytty"),
         };
         // Drops a trailing separator, so the name and parent below are what they look like.
         let dir: PathBuf = dir.components().collect();
@@ -101,7 +101,7 @@ impl Plan {
         })
     }
 
-    /// Folders a running kukka must not run from.
+    /// Folders a running pytty must not run from.
     pub fn dirs(&self) -> Vec<&Path> {
         let mut dirs = vec![self.dir.as_path()];
         dirs.extend(self.moved_from().map(|old| old.dir.as_path()));
@@ -125,16 +125,16 @@ impl Plan {
             Change::Same => "reinstall".to_string(),
             Change::Downgrade => format!("downgrade from {}", old()),
         };
-        format!("kukka {VERSION} into {} ({what})", self.dir.display())
+        format!("pytty {VERSION} into {} ({what})", self.dir.display())
     }
 }
 
-/// kukka is running from `dirs`: an error with its exit code, saying what runs.
+/// pytty is running from `dirs`: an error with its exit code, saying what runs.
 pub fn in_use(running: &[process::Running]) -> anyhow::Error {
     coded(
         Exit::InUse,
         format!(
-            "kukka is running ({}): quit it and run setup again (or pass --close-running)",
+            "pytty is running ({}): quit it and run setup again (or pass --close-running)",
             process::describe(running)
         ),
     )
@@ -148,8 +148,8 @@ pub fn install(payload: &Payload, plan: &Plan, report: &dyn Report) -> Result<()
         .file_name()
         .context("the install folder has no name")?
         .to_string_lossy();
-    let staging = parent.join(format!("{name}.kukka-setup-new"));
-    let backup = parent.join(format!("{name}.kukka-setup-old"));
+    let staging = parent.join(format!("{name}.pytty-setup-new"));
+    let backup = parent.join(format!("{name}.pytty-setup-old"));
     recover(dir, &staging, &backup)?;
     check_target(plan)?;
     fs::create_dir_all(parent).with_context(|| format!("cannot create {}", parent.display()))?;
@@ -165,7 +165,7 @@ pub fn install(payload: &Payload, plan: &Plan, report: &dyn Report) -> Result<()
     let total = payload.size().max(1) as f64;
     payload.extract(&staging, |done| report.fraction(0.85 * done as f64 / total))?;
 
-    // Checked again right before the swap: kukka may have been started meanwhile.
+    // Checked again right before the swap: pytty may have been started meanwhile.
     let running = process::running_in(&plan.dirs());
     if !running.is_empty() {
         return Err(in_use(&running));
@@ -227,7 +227,7 @@ fn recover(dir: &Path, staging: &Path, backup: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The target must be new, empty, the registered install, or look like a kukka install:
+/// The target must be new, empty, the registered install, or look like a pytty install:
 /// the swap moves the whole folder.
 fn check_target(plan: &Plan) -> Result<()> {
     let dir = &plan.dir;
@@ -292,7 +292,7 @@ fn carry_over(payload: &Payload, plan: &Plan, backup: &Path, txn: &mut Txn) -> R
 
 /// The Start-menu shortcut, the registry entries and the PATH entry.
 fn integrate(payload: &Payload, plan: &Plan, dir: &str, txn: &mut Txn) -> Result<()> {
-    let app = format!(r"{dir}\kukka.exe");
+    let app = format!(r"{dir}\pytty.exe");
     let lnk = shell::shortcut_path()?;
     txn.push(Undo::File {
         contents: fs::read(&lnk).ok(),
@@ -300,7 +300,7 @@ fn integrate(payload: &Payload, plan: &Plan, dir: &str, txn: &mut Txn) -> Result
     });
     shell::create_shortcut(&lnk, Path::new(&app))?;
 
-    let icon = shell::local_app_data()?.join(r"kukka\kukka.png");
+    let icon = shell::local_app_data()?.join(r"pytty\pytty.png");
     // SAFETY: no preconditions.
     let today = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
     let date = format!("{:04}{:02}{:02}", today.wYear, today.wMonth, today.wDay);

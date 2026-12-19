@@ -1,4 +1,4 @@
-//! `KUKKA_LOG=error|warn|info|debug|trace`: kukka's own `log` records go to stderr, one line
+//! `PYTTY_LOG=error|warn|info|debug|trace`: pytty's own `log` records go to stderr, one line
 //! each. Unset, empty or `off`: no logger, and the `log` macros cost nothing.
 
 use std::fmt;
@@ -7,13 +7,13 @@ use std::time::{Duration, Instant};
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
 
-/// Installs the logger `KUKKA_LOG` asks for. An unknown level is reported and logs nothing.
+/// Installs the logger `PYTTY_LOG` asks for. An unknown level is reported and logs nothing.
 pub fn init() {
-    let value = std::env::var("KUKKA_LOG").unwrap_or_default();
+    let value = std::env::var("PYTTY_LOG").unwrap_or_default();
     let level = match parse_level(&value) {
         Ok(level) => level,
         Err(_) => {
-            eprintln!("kukka: KUKKA_LOG={value:?} is not error, warn, info, debug or trace");
+            eprintln!("pytty: PYTTY_LOG={value:?} is not error, warn, info, debug or trace");
             return;
         }
     };
@@ -29,7 +29,7 @@ pub fn init() {
     }
 }
 
-/// The level `KUKKA_LOG` names, in any case; empty is `Off`.
+/// The level `PYTTY_LOG` names, in any case; empty is `Off`.
 fn parse_level(value: &str) -> Result<LevelFilter, log::ParseLevelError> {
     if value.is_empty() {
         return Ok(LevelFilter::Off);
@@ -37,16 +37,16 @@ fn parse_level(value: &str) -> Result<LevelFilter, log::ParseLevelError> {
     value.parse()
 }
 
-/// Records of kukka's crates (`kukka_render::...`, `kukka_linux::...`): wgpu and naga write
+/// Records of pytty's crates (`pytty_render::...`, `pytty_linux::...`): wgpu and naga write
 /// too many at debug.
 fn shows(target: &str) -> bool {
-    target.starts_with("kukka")
+    target.starts_with("pytty")
 }
 
-/// `kukka <seconds since start> <LEVEL> <target>: <message>`
+/// `pytty <seconds since start> <LEVEL> <target>: <message>`
 fn line(elapsed: Duration, level: Level, target: &str, message: &fmt::Arguments) -> String {
     format!(
-        "kukka {:.3} {level:<5} {target}: {message}\n",
+        "pytty {:.3} {level:<5} {target}: {message}\n",
         elapsed.as_secs_f64()
     )
 }
@@ -103,10 +103,10 @@ mod tests {
     }
 
     #[test]
-    fn shows_only_the_records_of_kukka_crates() {
-        assert!(shows("kukka_render::backend::wgpu::dmabuf::pool"));
-        assert!(shows("kukka_linux::ui::terminal"));
-        assert!(shows("kukka"));
+    fn shows_only_the_records_of_pytty_crates() {
+        assert!(shows("pytty_render::backend::wgpu::dmabuf::pool"));
+        assert!(shows("pytty_linux::ui::terminal"));
+        assert!(shows("pytty"));
         assert!(!shows("wgpu_core::device"));
         assert!(!shows("naga::front"));
         assert!(!shows(""));
@@ -117,19 +117,19 @@ mod tests {
         let text = line(
             Duration::from_millis(12_345),
             Level::Debug,
-            "kukka_linux::ui::terminal",
+            "pytty_linux::ui::terminal",
             &format_args!("trim timer fires"),
         );
         assert_eq!(
             text,
-            "kukka 12.345 DEBUG kukka_linux::ui::terminal: trim timer fires\n"
+            "pytty 12.345 DEBUG pytty_linux::ui::terminal: trim timer fires\n"
         );
     }
 
     #[test]
     fn pads_the_level_so_the_targets_line_up() {
-        let at = |level| line(Duration::ZERO, level, "kukka", &format_args!("x"));
-        assert_eq!(at(Level::Info), "kukka 0.000 INFO  kukka: x\n");
-        assert_eq!(at(Level::Error), "kukka 0.000 ERROR kukka: x\n");
+        let at = |level| line(Duration::ZERO, level, "pytty", &format_args!("x"));
+        assert_eq!(at(Level::Info), "pytty 0.000 INFO  pytty: x\n");
+        assert_eq!(at(Level::Error), "pytty 0.000 ERROR pytty: x\n");
     }
 }

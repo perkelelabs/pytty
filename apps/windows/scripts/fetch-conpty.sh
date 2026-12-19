@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Puts conpty.dll and OpenConsole.exe from Microsoft's Microsoft.Windows.Console.ConPTY NuGet
-# package next to kukka.exe. kukka-pty prefers this sideloaded ConPTY (current Windows Terminal
+# package next to pytty.exe. pytty-pty prefers this sideloaded ConPTY (current Windows Terminal
 # behaviour, grapheme-correct widths) over the older one built into kernel32.
 #
 # Usage: apps/windows/scripts/fetch-conpty.sh [target-triple] [profile]
@@ -13,7 +13,7 @@ set -euo pipefail
 
 VERSION="1.25.260930003"
 SHA256="02b07b349af66d801159bdf9e440d4a1ce78bb951f37fc8609731665afdae7ee"
-UA='kukka-dev (https://github.com/matti/kukka)'
+UA='pytty-dev (https://github.com/perkelelabs/pytty)'
 
 triple="${1:-x86_64-pc-windows-msvc}"
 profile="${2:-debug}"

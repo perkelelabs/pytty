@@ -1,9 +1,9 @@
-# Quick terminal on X11: COMPOSITOR=x11 (Xvfb 1600x1000, openbox, no panels). kukka sizes the
+# Quick terminal on X11: COMPOSITOR=x11 (Xvfb 1600x1000, openbox, no panels). pytty sizes the
 # window for the work area of the chosen screen, moves it there after each map, and sets the
 # hints for no taskbar entry and every desktop. A change in the preferences applies at once to
 # the open window; with an animation it slides in from its edge. Checks print
 # "quick-x11-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/pytty/config.toml
 do reload_config
 exec xdotool key ctrl+grave
 expect-windows 2
@@ -31,7 +31,7 @@ exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 fullscreen '0,0 1600x1000*'
 prefs-choose Position=Top
 exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 top-again '160,0 1280x800*'
 # The file changes too: a height of 50 %, and only the workspace in use.
-exec sed -i 's/^animation_ms.*/&\nheight = "50%"\nall_workspaces = false/' ~/.config/kukka/config.toml
+exec sed -i 's/^animation_ms.*/&\nheight = "50%"\nall_workspaces = false/' ~/.config/pytty/config.toml
 do reload_config
 exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 size '160,0 1280x500*'
 prefs-close
@@ -44,7 +44,7 @@ gaction app.toggle-quick-terminal
 expect-quick show-again shown
 exec sleep 0.3; /src/docker/quick-frame.sh quick-x11 again '160,0 1280x500 skip-taskbar'
 # A slide of one second from the top edge: at first above the screen, at the end in place.
-exec sed -i 's/^animation_ms.*/animation_ms = 1000/' ~/.config/kukka/config.toml
+exec sed -i 's/^animation_ms.*/animation_ms = 1000/' ~/.config/pytty/config.toml
 do reload_config
 gaction app.toggle-quick-terminal
 expect-quick hide-slide hidden

@@ -1,11 +1,11 @@
-# A space owns its tabs, and the session file and `kukka list --json` keep one flat list of tabs
+# A space owns its tabs, and the session file and `pytty list --json` keep one flat list of tabs
 
 Status: accepted.
 
 A window gets a level above its tabs: the space. In the core each space owns its tabs
 (`WindowLayout { spaces, active_space, pinned }`, `Space { id, name, tabs, active }`), so
 that a space can move to another window as one value. The two forms that programs outside
-this build read, `session.toml` and the JSON of `kukka list`, keep one flat list of tabs
+this build read, `session.toml` and the JSON of `pytty list`, keep one flat list of tabs
 for each window and get the spaces as added keys.
 
 ## Decision
@@ -22,7 +22,7 @@ for each window and get the spaces as added keys.
 - `session.toml`: `tabs` stays one flat list and `active_tab` stays the index of the tab on
   screen. The added keys have defaults: `spaces` (name, active tab) and `active_space` and
   `sidebar` in the window, `space` (an index of `spaces`) in each tab. `version` stays 1.
-- `kukka list --json`: `tabs` of a window stays one flat list. `active` of a tab stays
+- `pytty list --json`: `tabs` of a window stays one flat list. `active` of a tab stays
   "the tab on screen", one for each window. The added fields are `spaces` in the window and
   `space` and `active_in_space` in each tab.
 
@@ -32,20 +32,20 @@ for each window and get the spaces as added keys.
   operation must then filter the list, and a move of a space to another window moves many
   values.
 - Spaces that hold their tabs in the session file (`[[windows.spaces.tabs]]`). Rejected: an
-  older kukka cannot parse a window with no `tabs` key. It then starts with no session and
+  older pytty cannot parse a window with no `tabs` key. It then starts with no session and
   writes its own file over the file with the spaces.
-- A new `version` of the session file. Rejected: an older kukka does not restore a file of
+- A new `version` of the session file. Rejected: an older pytty does not restore a file of
   another version, and its quit still writes its own file over it.
 
 ## Consequences
 
-- An older kukka that reads a file with spaces opens all tabs of a window in one list and
+- An older pytty that reads a file with spaces opens all tabs of a window in one list and
   keeps the programs. It loses the spaces at its next save.
 - A file from before this change has no `spaces` key: each window loads as one space.
 - A frontend that does not show spaces restores all tabs of a window into one space
-  (`Workspace::set_shows_spaces`), as an older kukka does. The tabs of a space that is not
+  (`Workspace::set_shows_spaces`), as an older pytty does. The tabs of a space that is not
   on screen would have no tab button there.
-- A reader of `kukka list --json` that does not know spaces sees all tabs of a window and
+- A reader of `pytty list --json` that does not know spaces sees all tabs of a window and
   one active tab, as before.
 - In a window with two or more spaces, `tabs[active_tab]` of the session file is the tab on
   screen, and `spaces[n].active_tab` is an index among the tabs of that space.

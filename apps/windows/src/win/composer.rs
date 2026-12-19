@@ -28,7 +28,7 @@ use super::util::{hiword, loword, pcwstr, wide};
 use super::window::Window;
 use crate::geometry::Rect;
 
-pub const CLASS_NAME: PCWSTR = w!("KukkaComposerBar");
+pub const CLASS_NAME: PCWSTR = w!("PyTTYComposerBar");
 pub const DEFAULT_HEIGHT_DIP: f32 = 112.0;
 
 const ID_EDIT: u16 = 1;

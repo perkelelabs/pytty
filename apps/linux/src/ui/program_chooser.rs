@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
-use kukka_core::editors::{self, ProgramState};
+use pytty_core::editors::{self, ProgramState};
 
 use super::host;
 
@@ -204,7 +204,7 @@ pub async fn find(programs: Vec<String>) -> Option<HashMap<String, ProgramState>
     match host::program_states(&programs).await {
         Ok(states) => Some(programs.into_iter().zip(states).collect()),
         Err(err) => {
-            glib::g_warning!("kukka", "cannot look for programs: {err}");
+            glib::g_warning!("pytty", "cannot look for programs: {err}");
             None
         }
     }

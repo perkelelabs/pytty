@@ -1,8 +1,8 @@
-//! `KukkaApplication`: single-instance `AdwApplication` owning the `kukka_core::Workspace`.
+//! `PyTTYApplication`: single-instance `AdwApplication` owning the `pytty_core::Workspace`.
 //!
 //! The workspace is the only model: windows, tabs, splits, focus, actions and shortcuts live
 //! there. The app turns its notifications into UI-thread work, drains `poll_events` and mirrors
-//! the result into native windows (`KukkaWindow`) and panes (`TerminalWidget`).
+//! the result into native windows (`PyTTYWindow`) and panes (`TerminalWidget`).
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -13,12 +13,12 @@ use std::sync::Arc;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
-use kukka_core::config::{AppearanceMode, BellStyle, ProblemBanner};
-use kukka_core::session::Event;
-use kukka_core::shell_quote::QuotedPaste;
-use kukka_core::window_placement::PlaceReport;
-use kukka_core::workspace::AppUi;
-use kukka_core::{
+use pytty_core::config::{AppearanceMode, BellStyle, ProblemBanner};
+use pytty_core::session::Event;
+use pytty_core::shell_quote::QuotedPaste;
+use pytty_core::window_placement::PlaceReport;
+use pytty_core::workspace::AppUi;
+use pytty_core::{
     Appearance, ClipboardTarget, NotificationId, Notify, PaneId, PasteOutcome, Progress, WindowId,
     Workspace, WorkspaceEvent,
 };
@@ -26,7 +26,7 @@ use kukka_core::{
 use super::sidebar::SpaceDrop;
 use super::sidebar_look::SidebarStyle;
 use super::terminal::TerminalWidget;
-use super::window::KukkaWindow;
+use super::window::PyTTYWindow;
 use super::{debug, file_manager, gnome_extension, hotkey, preferences, quick, relaunch};
 use crate::APP_ID;
 
@@ -39,8 +39,8 @@ mod imp {
     use super::*;
 
     #[derive(glib::Properties)]
-    #[properties(wrapper_type = super::KukkaApplication)]
-    pub struct KukkaApplication {
+    #[properties(wrapper_type = super::PyTTYApplication)]
+    pub struct PyTTYApplication {
         /// Human-readable hotkey state for the preferences page.
         #[property(get, set)]
         pub hotkey_status: RefCell<String>,
@@ -52,9 +52,9 @@ mod imp {
         /// OSC 9;4 progress per pane, for tab indicators and the launcher entry.
         pub progress: RefCell<HashMap<PaneId, Progress>>,
         pub workspace: OnceCell<RefCell<Workspace>>,
-        /// Scripting socket (`kukka` CLI, docs/scripting.md); `None` if another instance has it.
-        pub ipc: OnceCell<kukka_ipc::Server>,
-        pub windows: RefCell<HashMap<WindowId, glib::WeakRef<KukkaWindow>>>,
+        /// Scripting socket (`pytty` CLI, docs/scripting.md); `None` if another instance has it.
+        pub ipc: OnceCell<pytty_ipc::Server>,
+        pub windows: RefCell<HashMap<WindowId, glib::WeakRef<PyTTYWindow>>>,
         pub panes: RefCell<HashMap<PaneId, glib::WeakRef<TerminalWidget>>>,
         pub pump_scheduled: Cell<bool>,
         pub quick: Cell<Option<WindowId>>,
@@ -72,13 +72,13 @@ mod imp {
         /// The reminder to log out after an update of the GNOME Shell extension shows.
         pub reminder: Cell<bool>,
         /// A tab that the user dropped on a space row, until its page lands
-        /// (`KukkaApplication::space_drop`).
+        /// (`PyTTYApplication::space_drop`).
         pub space_drop: RefCell<Option<SpaceDrop>>,
         /// The colours and the font of the sidebars.
         pub sidebar_style: OnceCell<SidebarStyle>,
     }
 
-    impl Default for KukkaApplication {
+    impl Default for PyTTYApplication {
         fn default() -> Self {
             Self {
                 hotkey_status: RefCell::new("Off".into()),
@@ -105,14 +105,14 @@ mod imp {
     }
 
     #[glib::object_subclass]
-    impl ObjectSubclass for KukkaApplication {
-        const NAME: &'static str = "KukkaApplication";
-        type Type = super::KukkaApplication;
+    impl ObjectSubclass for PyTTYApplication {
+        const NAME: &'static str = "PyTTYApplication";
+        type Type = super::PyTTYApplication;
         type ParentType = adw::Application;
     }
 
     #[glib::derived_properties]
-    impl ObjectImpl for KukkaApplication {
+    impl ObjectImpl for PyTTYApplication {
         fn constructed(&self) {
             self.parent_constructed();
             self.obj().add_main_option(
@@ -126,7 +126,7 @@ mod imp {
         }
     }
 
-    impl ApplicationImpl for KukkaApplication {
+    impl ApplicationImpl for PyTTYApplication {
         fn startup(&self) {
             self.parent_startup();
             let obj = self.obj();
@@ -191,7 +191,7 @@ mod imp {
             }
             // Hide windows and flush the display before saving/detaching sessions so
             // closing the app feels instantaneous even with many panes.
-            for win in self.obj().kukka_windows() {
+            for win in self.obj().pytty_windows() {
                 win.set_visible(false);
             }
             if let Some(display) = gdk::Display::default() {
@@ -234,12 +234,12 @@ mod imp {
         }
     }
 
-    impl GtkApplicationImpl for KukkaApplication {}
-    impl AdwApplicationImpl for KukkaApplication {}
+    impl GtkApplicationImpl for PyTTYApplication {}
+    impl AdwApplicationImpl for PyTTYApplication {}
 }
 
 glib::wrapper! {
-    pub struct KukkaApplication(ObjectSubclass<imp::KukkaApplication>)
+    pub struct PyTTYApplication(ObjectSubclass<imp::PyTTYApplication>)
         @extends adw::Application, gtk::Application, gio::Application,
         @implements gio::ActionGroup, gio::ActionMap;
 }
@@ -254,7 +254,7 @@ unsafe extern "C" {
 }
 
 /// The end of the desktop session (logout, shutdown) and `kill` send SIGTERM; SIGHUP and
-/// SIGINT come from the terminal that started kukka. Each one quits without a question, so
+/// SIGINT come from the terminal that started pytty. Each one quits without a question, so
 /// the session is saved. A second signal ends the process at once.
 fn quit_on_signals() {
     for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
@@ -267,14 +267,14 @@ fn quit_on_signals() {
 /// Runs in the main loop after a signal. Returns false: the source goes, and with it
 /// GLib's handler for the signal.
 unsafe extern "C" fn quit_on_signal(_: glib::ffi::gpointer) -> glib::ffi::gboolean {
-    if let Some(app) = KukkaApplication::get() {
+    if let Some(app) = PyTTYApplication::get() {
         app.quit();
     }
     glib::ffi::GFALSE
 }
 
 fn notification(title: &str, body: &str) -> gio::Notification {
-    let notification = gio::Notification::new(if title.is_empty() { "kukka" } else { title });
+    let notification = gio::Notification::new(if title.is_empty() { "pytty" } else { title });
     notification.set_body(Some(body));
     notification
 }
@@ -302,7 +302,7 @@ fn problem_banner() -> Option<ProblemBanner> {
 }
 
 pub fn with_ws<R>(f: impl FnOnce(&mut Workspace) -> R) -> R {
-    let app = KukkaApplication::get().expect("application is running");
+    let app = PyTTYApplication::get().expect("application is running");
     let ws = app
         .imp()
         .workspace
@@ -311,7 +311,7 @@ pub fn with_ws<R>(f: impl FnOnce(&mut Workspace) -> R) -> R {
     f(&mut ws.borrow_mut())
 }
 
-impl KukkaApplication {
+impl PyTTYApplication {
     pub fn new() -> Self {
         glib::Object::builder()
             .property("application-id", APP_ID)
@@ -332,9 +332,9 @@ impl KukkaApplication {
 
     fn start_workspace(&self) {
         // Called from any thread: only hop to the UI thread (never re-enter synchronously).
-        let notifier: kukka_core::Notifier = Arc::new(|what: Notify| {
+        let notifier: pytty_core::Notifier = Arc::new(|what: Notify| {
             glib::MainContext::default().spawn_with_priority(glib::Priority::DEFAULT, async move {
-                if let Some(app) = KukkaApplication::get() {
+                if let Some(app) = PyTTYApplication::get() {
                     app.notified(what);
                 }
             });
@@ -349,15 +349,15 @@ impl KukkaApplication {
         }
         // A newer installed build gives `UpdateInstalled` (not in a Flatpak test of a build
         // tree: there is nothing installed to watch).
-        ws.watch_installed_build(kukka_version::VERSION);
-        match kukka_ipc::Server::start(&mut ws) {
+        ws.watch_installed_build(pytty_version::VERSION);
+        match pytty_ipc::Server::start(&mut ws) {
             Ok(server) => {
                 let _ = self.imp().ipc.set(server);
             }
             Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => {
-                glib::g_info!("kukka", "scripting socket in use by another instance");
+                glib::g_info!("pytty", "scripting socket in use by another instance");
             }
-            Err(err) => glib::g_warning!("kukka", "scripting socket: {err}"),
+            Err(err) => glib::g_warning!("pytty", "scripting socket: {err}"),
         }
         self.imp()
             .workspace
@@ -371,7 +371,7 @@ impl KukkaApplication {
         // the config forces one, the core ignores the system value anyway.
         style.connect_dark_notify(|style| {
             if style.color_scheme() == adw::ColorScheme::Default
-                && let Some(app) = KukkaApplication::get()
+                && let Some(app) = PyTTYApplication::get()
             {
                 with_ws(|ws| ws.set_appearance(system_appearance(style)));
                 app.load_sidebar_look();
@@ -396,111 +396,111 @@ impl KukkaApplication {
         let provider = gtk::CssProvider::new();
         provider.load_from_string(concat!(
             // Translucent windows (`window.opacity`): the panes draw their own background.
-            "window.kukka-translucent { background: transparent; }\n",
+            "window.pytty-translucent { background: transparent; }\n",
             // Palette keycaps in the core's key order, styled like AdwShortcutLabel's.
-            ".kukka-keys > .keycap { background: color-mix(in srgb, currentColor 10%, transparent); ",
+            ".pytty-keys > .keycap { background: color-mix(in srgb, currentColor 10%, transparent); ",
             "box-shadow: inset 0 -2px var(--card-shade-color); border-radius: 6px; padding: 2px 6px; ",
             "min-width: 12px; font-size: smaller; }\n",
             // Multi-column shortcuts overlay (`prefix+?`, ui/shortcuts_overlay.rs).
-            ".kukka-shortcuts-overlay { font-size: 0.88em; }\n",
-            ".kukka-shortcuts-search { min-height: 26px; padding-top: 0; padding-bottom: 0; font-size: 0.9em; }\n",
-            ".kukka-shortcuts-search > text { min-height: 24px; }\n",
-            ".kukka-shortcuts-check { font-size: 0.9em; }\n",
-            ".kukka-shortcuts-close { min-height: 26px; min-width: 26px; padding: 0; }\n",
-            ".kukka-shortcuts-heading { font-weight: 700; font-size: 0.88em; ",
+            ".pytty-shortcuts-overlay { font-size: 0.88em; }\n",
+            ".pytty-shortcuts-search { min-height: 26px; padding-top: 0; padding-bottom: 0; font-size: 0.9em; }\n",
+            ".pytty-shortcuts-search > text { min-height: 24px; }\n",
+            ".pytty-shortcuts-check { font-size: 0.9em; }\n",
+            ".pytty-shortcuts-close { min-height: 26px; min-width: 26px; padding: 0; }\n",
+            ".pytty-shortcuts-heading { font-weight: 700; font-size: 0.88em; ",
             "text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent-color); ",
             "padding-bottom: 4px; margin-bottom: 2px; ",
             "border-bottom: 1px solid color-mix(in srgb, var(--accent-color) 35%, transparent); }\n",
-            ".kukka-shortcuts-row { padding: 1px 0; }\n",
-            ".kukka-shortcut-key { background: color-mix(in srgb, currentColor 10%, transparent); ",
+            ".pytty-shortcuts-row { padding: 1px 0; }\n",
+            ".pytty-shortcut-key { background: color-mix(in srgb, currentColor 10%, transparent); ",
             "box-shadow: inset 0 -1px var(--card-shade-color); border-radius: 4px; ",
             "padding: 1px 5px; font-size: 0.84em; font-family: monospace; }\n",
-            ".kukka-shortcut-seq { background: color-mix(in srgb, var(--accent-bg-color) 18%, transparent); ",
+            ".pytty-shortcut-seq { background: color-mix(in srgb, var(--accent-bg-color) 18%, transparent); ",
             "color: var(--accent-color); }\n",
             // The top row (ui/top_row.rs): 24 pixels of content, 3 above and below it. The
             // heights are minimums, in place of the larger ones of libadwaita. 14pt is a line
             // of text at the text scale of the desktop.
-            ".kukka-bars > .top-bar .collapse-spacing { padding-top: 0; padding-bottom: 0; }\n",
-            ".kukka-top-row { min-height: max(24px, 14pt); padding: 3px 6px; border-spacing: 2px; }\n",
-            ".kukka-top-row > button, .kukka-top-row > menubutton > button, ",
-            ".kukka-top-row > tabbutton > button { min-height: 24px; min-width: 22px; padding: 0 3px; }\n",
-            ".kukka-top-row tabbox { min-height: 0; padding-top: 0; padding-bottom: 0; }\n",
-            ".kukka-top-row tab { min-height: 24px; padding-top: 0; padding-bottom: 0; }\n",
-            ".kukka-top-row tab button { min-height: 20px; min-width: 20px; }\n",
-            ".kukka-top-row tab indicator { transform: none; }\n",
-            ".kukka-top-row > windowcontrols > button { min-height: 24px; min-width: 24px; padding: 0; }\n",
-            ".kukka-top-row > windowcontrols > button > image { padding: 2px; }\n",
-            ".kukka-top-row > windowcontrols > .icon { margin: 4px; }\n",
+            ".pytty-bars > .top-bar .collapse-spacing { padding-top: 0; padding-bottom: 0; }\n",
+            ".pytty-top-row { min-height: max(24px, 14pt); padding: 3px 6px; border-spacing: 2px; }\n",
+            ".pytty-top-row > button, .pytty-top-row > menubutton > button, ",
+            ".pytty-top-row > tabbutton > button { min-height: 24px; min-width: 22px; padding: 0 3px; }\n",
+            ".pytty-top-row tabbox { min-height: 0; padding-top: 0; padding-bottom: 0; }\n",
+            ".pytty-top-row tab { min-height: 24px; padding-top: 0; padding-bottom: 0; }\n",
+            ".pytty-top-row tab button { min-height: 20px; min-width: 20px; }\n",
+            ".pytty-top-row tab indicator { transform: none; }\n",
+            ".pytty-top-row > windowcontrols > button { min-height: 24px; min-width: 24px; padding: 0; }\n",
+            ".pytty-top-row > windowcontrols > button > image { padding: 2px; }\n",
+            ".pytty-top-row > windowcontrols > .icon { margin: 4px; }\n",
             // The menu bar (ui/menu_bar.rs): over the top row it hides the row under it.
-            ".kukka-menu-row { background: var(--headerbar-bg-color); color: var(--headerbar-fg-color); }\n",
+            ".pytty-menu-row { background: var(--headerbar-bg-color); color: var(--headerbar-fg-color); }\n",
             // Its titles, as Adwaita draws the items of a GtkPopoverMenuBar.
-            ".kukka-menu-title { min-height: 16px; padding: 4px 8px; border-radius: 6px; }\n",
-            ".kukka-menu-title:hover, .kukka-menu-title:selected { background: color-mix(in srgb, currentColor 10%, transparent); }\n",
+            ".pytty-menu-title { min-height: 16px; padding: 4px 8px; border-radius: 6px; }\n",
+            ".pytty-menu-title:hover, .pytty-menu-title:selected { background: color-mix(in srgb, currentColor 10%, transparent); }\n",
             // Pane title bars: quiet, in the header bar's colours; the bar is the drag handle.
-            ".kukka-pane-title { background: var(--headerbar-bg-color); color: var(--headerbar-fg-color); ",
+            ".pytty-pane-title { background: var(--headerbar-bg-color); color: var(--headerbar-fg-color); ",
             "min-height: 24px; padding: 0 3px; border-bottom: 1px solid color-mix(in srgb, currentColor 12%, transparent); }\n",
-            ".kukka-pane-title.collapsed, .kukka-pane-strip { ",
+            ".pytty-pane-title.collapsed, .pytty-pane-strip { ",
             "background: color-mix(in srgb, var(--headerbar-bg-color) 65%, var(--window-bg-color) 35%); ",
             "color: var(--headerbar-fg-color); }\n",
-            ".kukka-pane-title.collapsed { border-bottom: none; }\n",
-            ".kukka-pane-title.collapsed > button:not(:checked) { opacity: 0.5; }\n",
-            ".kukka-pane-title.collapsed:hover, .kukka-pane-strip:hover { ",
+            ".pytty-pane-title.collapsed { border-bottom: none; }\n",
+            ".pytty-pane-title.collapsed > button:not(:checked) { opacity: 0.5; }\n",
+            ".pytty-pane-title.collapsed:hover, .pytty-pane-strip:hover { ",
             "background: color-mix(in srgb, var(--headerbar-bg-color) 88%, currentColor 12%); }\n",
-            ".kukka-pane-title > button { min-width: 20px; min-height: 20px; padding: 0; margin: 2px 0; }\n",
-            ".kukka-pane-title > button image { -gtk-icon-size: 12px; }\n",
+            ".pytty-pane-title > button { min-width: 20px; min-height: 20px; padding: 0; margin: 2px 0; }\n",
+            ".pytty-pane-title > button image { -gtk-icon-size: 12px; }\n",
             // The sidebar (ui/sidebar.rs) in the look of a terminal: rows with no room between
             // them, no round corners. The colours and the font are in ui/sidebar_look.rs.
-            ".kukka-sidebar list { background: none; color: inherit; }\n",
-            ".kukka-sidebar row { min-height: 0; padding: 0 6px; margin: 0; border-radius: 0; }\n",
-            ".kukka-sidebar list:not(.kukka-agents-priority) row.kukka-agent-multiline { padding: 2px 6px; }\n",
-            ".kukka-sidebar list.kukka-agents-priority row { padding: 4px 6px; margin-bottom: 2px; }\n",
-            ".kukka-sidebar .kukka-agent-meta { font-size: 0.92em; margin-top: 2px; }\n",
-            ".kukka-sidebar .kukka-agent-program { font-size: 0.92em; }\n",
-            ".kukka-sidebar separator { background-color: color-mix(in srgb, currentColor 20%, transparent); }\n",
-            ".kukka-sidebar separator.kukka-tier-separator { min-height: 1px; margin: 3px 6px 5px 6px; ",
+            ".pytty-sidebar list { background: none; color: inherit; }\n",
+            ".pytty-sidebar row { min-height: 0; padding: 0 6px; margin: 0; border-radius: 0; }\n",
+            ".pytty-sidebar list:not(.pytty-agents-priority) row.pytty-agent-multiline { padding: 2px 6px; }\n",
+            ".pytty-sidebar list.pytty-agents-priority row { padding: 4px 6px; margin-bottom: 2px; }\n",
+            ".pytty-sidebar .pytty-agent-meta { font-size: 0.92em; margin-top: 2px; }\n",
+            ".pytty-sidebar .pytty-agent-program { font-size: 0.92em; }\n",
+            ".pytty-sidebar separator { background-color: color-mix(in srgb, currentColor 20%, transparent); }\n",
+            ".pytty-sidebar separator.pytty-tier-separator { min-height: 1px; margin: 3px 6px 5px 6px; ",
             "background-color: color-mix(in srgb, currentColor 14%, transparent); }\n",
-            ".kukka-sidebar .kukka-bold { font-weight: bold; }\n",
+            ".pytty-sidebar .pytty-bold { font-weight: bold; }\n",
             // The sort label of the agents list: text of one line, as the heading.
-            ".kukka-sidebar button.kukka-sort { min-height: 0; min-width: 0; padding: 0 6px; ",
+            ".pytty-sidebar button.pytty-sort { min-height: 0; min-width: 0; padding: 0 6px; ",
             "border: none; font-weight: normal; }\n",
             // The row that navigation mode selects in the sidebar.
-            ".kukka-sidebar row.kukka-navigation { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }\n",
+            ".pytty-sidebar row.pytty-navigation { box-shadow: inset 0 0 0 2px var(--accent-bg-color); }\n",
             // Where a dragged pane would land.
-            ".kukka-pane-drop { background: color-mix(in srgb, var(--accent-bg-color) 25%, transparent); ",
+            ".pytty-pane-drop { background: color-mix(in srgb, var(--accent-bg-color) 25%, transparent); ",
             "border: 2px solid var(--accent-bg-color); }\n",
             // Colour scheme samples and cards in the preferences (ui/scheme_preview.rs); the
             // colours come from per-widget rules.
-            ".kukka-scheme-preview { border-radius: 12px; padding: 12px 14px; ",
+            ".pytty-scheme-preview { border-radius: 12px; padding: 12px 14px; ",
             "box-shadow: 0 0 0 1px alpha(currentColor, 0.15); }\n",
-            ".kukka-scheme-list > row { padding: 0; }\n",
-            ".kukka-scheme-card { border-radius: 12px; padding: 12px 14px; }\n",
-            ".kukka-scheme-tag { border-radius: 99px; padding: 1px 8px; font-weight: bold; ",
+            ".pytty-scheme-list > row { padding: 0; }\n",
+            ".pytty-scheme-card { border-radius: 12px; padding: 12px 14px; }\n",
+            ".pytty-scheme-tag { border-radius: 99px; padding: 1px 8px; font-weight: bold; ",
             "font-size: smaller; background: alpha(currentColor, 0.15); }\n",
             // The find panel over a pane (ui/find_panel.rs) and the Insert Path list
             // (ui/insert_path.rs): an edge against any terminal colours; the find panel is
             // translucent while the selected match is under it.
-            ".kukka-find-panel, .kukka-insert-path { background-color: var(--popover-bg-color); ",
+            ".pytty-find-panel, .pytty-insert-path { background-color: var(--popover-bg-color); ",
             "color: var(--popover-fg-color); border-radius: 12px; padding: 6px; ",
             "box-shadow: 0 0 0 1px var(--border-color), 0 2px 8px 1px rgb(0 0 0 / 0.3); }\n",
-            ".kukka-find-panel.see-through { opacity: 0.35; }\n",
+            ".pytty-find-panel.see-through { opacity: 0.35; }\n",
             // The buttons of the config problem banner (ui/config_banner.rs) dim in the
             // backdrop as those of AdwBanner do.
-            "banner > revealer > widget:backdrop > box.kukka-banner-buttons > button { ",
+            "banner > revealer > widget:backdrop > box.pytty-banner-buttons > button { ",
             "filter: opacity(0.5); transition: filter 200ms ease-out; }\n",
             // Docked bottom composer bar (ui/composer.rs): cleanly separated above with a
             // top border, Adwaita surfaces, subtle drag grip, and comfortable padding.
-            ".kukka-composer { background-color: var(--headerbar-bg-color); ",
+            ".pytty-composer { background-color: var(--headerbar-bg-color); ",
             "color: var(--window-fg-color); border-top: 1px solid var(--border-color); }\n",
-            ".kukka-composer-grip { background: transparent; }\n",
-            ".kukka-composer-grip:hover { background: color-mix(in srgb, var(--accent-bg-color) 45%, transparent); }\n",
-            ".kukka-composer-scroll { background-color: var(--view-bg-color); ",
+            ".pytty-composer-grip { background: transparent; }\n",
+            ".pytty-composer-grip:hover { background: color-mix(in srgb, var(--accent-bg-color) 45%, transparent); }\n",
+            ".pytty-composer-scroll { background-color: var(--view-bg-color); ",
             "border-radius: 8px; margin: 2px 10px 4px 10px; ",
             "box-shadow: inset 0 0 0 1px var(--border-color); }\n",
-            ".kukka-composer-view, .kukka-composer-view text { background: transparent; ",
+            ".pytty-composer-view, .pytty-composer-view text { background: transparent; ",
             "color: var(--view-fg-color); caret-color: var(--accent-color); }\n",
-            ".kukka-composer-placeholder { margin: 10px 22px; opacity: 0.55; }\n",
-            ".kukka-composer-footer { padding: 2px 10px 8px 10px; }\n",
-            ".kukka-composer-hint { font-size: 0.85em; }\n",
+            ".pytty-composer-placeholder { margin: 10px 22px; opacity: 0.55; }\n",
+            ".pytty-composer-footer { padding: 2px 10px 8px 10px; }\n",
+            ".pytty-composer-hint { font-size: 0.85em; }\n",
         ));
         gtk::style_context_add_provider_for_display(
             &display,
@@ -529,6 +529,7 @@ impl KukkaApplication {
         if let Some(win) = self.quick_window() {
             quick::config_changed(&win);
         }
+        gnome_extension::placement_changed();
         let imp = self.imp();
         if *imp.hotkey_shortcut.borrow() == registered && imp.hotkey_task.borrow().is_some() {
             return;
@@ -542,7 +543,7 @@ impl KukkaApplication {
     }
 
     /// The quick terminal's window, if it exists (for scripted checks, `ui/debug.rs`).
-    pub fn quick_window(&self) -> Option<KukkaWindow> {
+    pub fn quick_window(&self) -> Option<PyTTYWindow> {
         self.imp().quick.get().and_then(|id| self.window(id))
     }
 
@@ -552,11 +553,11 @@ impl KukkaApplication {
 
     fn set_diagnostics(&self, diagnostics: Vec<String>) {
         for message in &diagnostics {
-            glib::g_warning!("kukka", "config: {message}");
+            glib::g_warning!("pytty", "config: {message}");
         }
         self.imp().diagnostics.replace(diagnostics);
         let banner = problem_banner();
-        for win in self.kukka_windows() {
+        for win in self.pytty_windows() {
             win.show_problems(banner.clone());
         }
     }
@@ -580,15 +581,15 @@ impl KukkaApplication {
 
     /// Drains workspace events and applies them to the native UI.
     pub fn pump(&self) {
-        let _phase = kukka_core::diagnostics::enter_ui_phase(kukka_core::Op::UiPump, None);
+        let _phase = pytty_core::diagnostics::enter_ui_phase(pytty_core::Op::UiPump, None);
         let start = std::time::Instant::now();
         self.imp().pump_scheduled.set(false);
         // Scripting requests first: they run against the workspace and queue its events.
         if let Some(ipc) = self.imp().ipc.get() {
             for request in with_ws(|ws| ipc.process(ws)) {
                 match request {
-                    kukka_ipc::AppRequest::ToggleHotkeyWindow => self.toggle_quick_terminal(None),
-                    kukka_ipc::AppRequest::Notify { title, body } => {
+                    pytty_ipc::AppRequest::ToggleHotkeyWindow => self.toggle_quick_terminal(None),
+                    pytty_ipc::AppRequest::Notify { title, body } => {
                         self.desktop_notification(&title, &body)
                     }
                 }
@@ -608,12 +609,12 @@ impl KukkaApplication {
         super::palette::refresh_activity();
         // A new directory or repository name changes the name of a space with no layout
         // event, and the worker of the agents list finds a program with no event.
-        for win in self.kukka_windows() {
+        for win in self.pytty_windows() {
             win.refresh_sidebar();
         }
         // The windows of this turn and their targets go to the extension in one list.
         gnome_extension::flush();
-        kukka_core::diagnostics::record_op(kukka_core::Op::UiPump, start.elapsed(), None, || {
+        pytty_core::diagnostics::record_op(pytty_core::Op::UiPump, start.elapsed(), None, || {
             format!("events={handled_events}")
         });
     }
@@ -624,14 +625,14 @@ impl KukkaApplication {
         if let Some(pane) = pane
             && let Err(err) = with_ws(|ws| ws.perform_id(id, pane))
         {
-            glib::g_warning!("kukka", "action {id}: {err}");
+            glib::g_warning!("pytty", "action {id}: {err}");
         }
         self.pump();
     }
 
     fn finish_startup(&self) {
         if let Err(err) = with_ws(Workspace::finish_startup) {
-            glib::g_warning!("kukka", "startup command: {err}");
+            glib::g_warning!("pytty", "startup command: {err}");
         }
     }
 
@@ -641,7 +642,7 @@ impl KukkaApplication {
                 self.pump();
                 self.finish_startup();
             }
-            Err(err) => glib::g_critical!("kukka", "cannot open a terminal window: {err}"),
+            Err(err) => glib::g_critical!("pytty", "cannot open a terminal window: {err}"),
         }
     }
 
@@ -662,7 +663,7 @@ impl KukkaApplication {
     }
 
     /// A pending window (tab drag-out) became core window `id`.
-    pub fn adopt_window(&self, id: WindowId, win: &KukkaWindow) {
+    pub fn adopt_window(&self, id: WindowId, win: &PyTTYWindow) {
         self.imp().windows.borrow_mut().insert(id, win.downgrade());
     }
 
@@ -677,7 +678,7 @@ impl KukkaApplication {
             return Some(term);
         }
         let found = self
-            .kukka_windows()
+            .pytty_windows()
             .into_iter()
             .find_map(|win| win.terminal(pane));
         if let Some(ref term) = found {
@@ -686,7 +687,7 @@ impl KukkaApplication {
         found
     }
 
-    pub fn window(&self, id: WindowId) -> Option<KukkaWindow> {
+    pub fn window(&self, id: WindowId) -> Option<PyTTYWindow> {
         self.imp().windows.borrow().get(&id)?.upgrade()
     }
 
@@ -694,7 +695,7 @@ impl KukkaApplication {
     /// on a window: libadwaita then asks the tab view where the drag started for a view
     /// (`create-window`), and that view can be in another window than the row. The page
     /// lands in that view (`page-attached`), which takes the drop
-    /// ([`KukkaApplication::take_space_drop`]). A new drag forgets a drop that did not land.
+    /// ([`PyTTYApplication::take_space_drop`]). A new drag forgets a drop that did not land.
     pub fn space_drop(&self) -> Option<SpaceDrop> {
         self.imp().space_drop.borrow().clone()
     }
@@ -729,7 +730,7 @@ impl KukkaApplication {
                 move || {
                     let windows = app.imp().closing.take();
                     if let Err(err) = with_ws(|ws| ws.close_windows(&windows)) {
-                        glib::g_warning!("kukka", "close windows: {err}");
+                        glib::g_warning!("pytty", "close windows: {err}");
                     }
                     app.pump();
                 }
@@ -754,7 +755,7 @@ impl KukkaApplication {
         }
     }
 
-    fn window_of(&self, pane: PaneId) -> Option<KukkaWindow> {
+    fn window_of(&self, pane: PaneId) -> Option<PyTTYWindow> {
         self.window(with_ws(|ws| ws.window_of(pane))?)
     }
 
@@ -782,10 +783,10 @@ impl KukkaApplication {
     }
 
     /// The active window, or any window (headless sessions never activate one).
-    pub fn main_window(&self) -> Option<KukkaWindow> {
+    pub fn main_window(&self) -> Option<PyTTYWindow> {
         self.active_window()
             .and_downcast()
-            .or_else(|| self.kukka_windows().into_iter().next())
+            .or_else(|| self.pytty_windows().into_iter().next())
     }
 
     pub fn clipboard(target: ClipboardTarget) -> Option<gdk::Clipboard> {
@@ -888,7 +889,7 @@ impl KukkaApplication {
             WorkspaceEvent::ConfigReloaded { warnings } => {
                 self.apply_config();
                 self.load_sidebar_look();
-                for win in self.kukka_windows() {
+                for win in self.pytty_windows() {
                     win.config_changed();
                 }
                 preferences::config_changed();
@@ -930,7 +931,7 @@ impl KukkaApplication {
         }
     }
 
-    pub fn kukka_windows(&self) -> Vec<KukkaWindow> {
+    pub fn pytty_windows(&self) -> Vec<PyTTYWindow> {
         self.imp()
             .windows
             .borrow()
@@ -943,7 +944,7 @@ impl KukkaApplication {
         if self.window(id).is_some() {
             return;
         }
-        let win = KukkaWindow::new(self, id);
+        let win = PyTTYWindow::new(self, id);
         // The hotkey window places itself (`quick::setup`).
         let quick = self.imp().quick_pending.take();
         let opening = (!quick)
@@ -988,8 +989,8 @@ impl KukkaApplication {
             // A held window gets its minimized state from the extension.
             if opening.as_ref().is_some_and(|opening| opening.minimized) {
                 win.minimize();
-                // Only X11 tells kukka when the user unminimizes the window
-                // (`KukkaWindow::new`). Elsewhere the place forgets the state, so that the
+                // Only X11 tells pytty when the user unminimizes the window
+                // (`PyTTYWindow::new`). Elsewhere the place forgets the state, so that the
                 // window is not minimized at each launch.
                 if quick::Desktop::current() != quick::Desktop::X11 {
                     with_ws(|ws| ws.report_window_place(id, PlaceReport::Minimized(false)));
@@ -1088,7 +1089,7 @@ impl KukkaApplication {
             }
             AppUi::InsertPath(pane) => {
                 if let Some(terminal) = self.terminal(pane)
-                    && let Some(win) = terminal.root().and_downcast::<KukkaWindow>()
+                    && let Some(win) = terminal.root().and_downcast::<PyTTYWindow>()
                 {
                     super::insert_path::open(&win, &terminal, pane);
                 }
@@ -1151,14 +1152,14 @@ impl KukkaApplication {
 
     fn open_failed(&self, pane: PaneId, path: &Path, reason: &str) {
         let path = path.display();
-        glib::g_warning!("kukka", "{path}: {reason}");
+        glib::g_warning!("pytty", "{path}: {reason}");
         if let Some(win) = self.window_of(pane) {
             win.toast(&format!("Cannot open {path}: {reason}"));
         }
     }
 
     fn start_failed(&self, pane: PaneId, program: &str, err: &dyn std::fmt::Display) {
-        glib::g_warning!("kukka", "{program}: {err}");
+        glib::g_warning!("pytty", "{program}: {err}");
         if let Some(win) = self.window_of(pane) {
             win.toast(&format!("Cannot start {program}: {err}"));
         }
@@ -1212,16 +1213,16 @@ impl KukkaApplication {
 
     /// `AppUi::ConfirmClose`: programs would end. Name them, ask, and answer the core once;
     /// it closes (or emits `Quit`) only when the user agrees.
-    fn ask_close(&self, window: Option<KukkaWindow>, id: kukka_core::CloseRequestId) {
+    fn ask_close(&self, window: Option<PyTTYWindow>, id: pytty_core::CloseRequestId) {
         let Some(prompt) = with_ws(|ws| ws.close_prompt(id)) else {
             return;
         };
         let confirm_label = match prompt.action {
-            kukka_core::Action::CloseWindow => "Close _Window",
-            kukka_core::Action::CloseTab => "Close _Tab",
-            kukka_core::Action::ClosePane => "Close _Pane",
-            kukka_core::Action::QuitAndEndPrograms => "_Quit and End",
-            kukka_core::Action::Quit => "_Quit",
+            pytty_core::Action::CloseWindow => "Close _Window",
+            pytty_core::Action::CloseTab => "Close _Tab",
+            pytty_core::Action::ClosePane => "Close _Pane",
+            pytty_core::Action::QuitAndEndPrograms => "_Quit and End",
+            pytty_core::Action::Quit => "_Quit",
             _ => prompt.confirm,
         };
         let dialog = adw::AlertDialog::builder()
@@ -1289,7 +1290,7 @@ impl KukkaApplication {
             }
             Ok(_) => self.open_window(),
             Err(err) => {
-                glib::g_warning!("kukka", "session restore: {err}");
+                glib::g_warning!("pytty", "session restore: {err}");
                 self.open_window();
             }
         }
@@ -1305,7 +1306,7 @@ impl KukkaApplication {
     /// Relaunch to Update. On GNOME the notice waits for the check of the extension, so that
     /// each row shows one time with its height (its second line).
     fn update_installed(&self) {
-        for win in self.kukka_windows() {
+        for win in self.pytty_windows() {
             win.update_menus();
         }
         gnome_extension::recommendation(glib::clone!(
@@ -1322,7 +1323,7 @@ impl KukkaApplication {
     fn show_notice_rows(&self) {
         let notice = with_ws(|ws| ws.update_notice());
         let imp = self.imp();
-        for win in self.kukka_windows() {
+        for win in self.pytty_windows() {
             win.show_notice_rows(
                 notice.as_ref(),
                 imp.recommend_extension.get(),
@@ -1350,14 +1351,14 @@ impl KukkaApplication {
             return;
         };
         if let Err(err) = ws.borrow().save_on_quit() {
-            glib::g_warning!("kukka", "session save: {err}");
+            glib::g_warning!("pytty", "session save: {err}");
         }
     }
 
     /// A program sent a file (OSC 1337 File `inline=0`): never save silently; a save dialog
     /// in Downloads, named as the program suggested, is the user's yes or no.
     fn offer_download(&self, pane: PaneId, name: String, data: Vec<u8>) {
-        glib::g_info!("kukka", "download offered: {name} ({} bytes)", data.len());
+        glib::g_info!("pytty", "download offered: {name} ({} bytes)", data.len());
         // The place: the pane can be in a tab or a space that does not show.
         let title = match with_ws(|ws| ws.pane_place(pane)) {
             Some(place) => format!("Save Download from {place}"),
@@ -1381,7 +1382,7 @@ impl KukkaApplication {
             if let Some(path) = file.path()
                 && let Err(err) = std::fs::write(&path, &data)
             {
-                glib::g_warning!("kukka", "saving {}: {err}", path.display());
+                glib::g_warning!("pytty", "saving {}: {err}", path.display());
             }
         });
     }
@@ -1436,12 +1437,12 @@ impl KukkaApplication {
         }
     }
 
-    /// `kukka notify` from a script: about no pane, so it stays until the user clears it.
+    /// `pytty notify` from a script: about no pane, so it stays until the user clears it.
     fn desktop_notification(&self, title: &str, body: &str) {
         self.send_notification(None, &notification(title, body));
     }
 
-    /// kukka quits: no notification stays for a pane that is gone.
+    /// pytty quits: no notification stays for a pane that is gone.
     fn withdraw_all_notifications(&self) {
         let Some(ws) = self.imp().workspace.get() else {
             return;
@@ -1498,12 +1499,12 @@ impl KukkaApplication {
         ]);
         if let Err(err) = connection.emit_signal(
             None,
-            "/dev/kukka/Kukka/LauncherEntry",
+            "/com/perkelelabs/PyTTY/LauncherEntry",
             "com.canonical.Unity.LauncherEntry",
             "Update",
             Some(&params),
         ) {
-            glib::g_debug!("kukka", "launcher entry: {err}");
+            glib::g_debug!("pytty", "launcher entry: {err}");
         }
     }
 
@@ -1530,11 +1531,11 @@ impl KukkaApplication {
 
     /// What `paste_escaped` and `insert_path_commit` did: when nothing was typed, the dialog
     /// of dropped files asks first.
-    pub fn paste_quoted(&self, pane: PaneId, typed: kukka_core::session::Result<QuotedPaste>) {
+    pub fn paste_quoted(&self, pane: PaneId, typed: pytty_core::session::Result<QuotedPaste>) {
         match typed {
             Ok(QuotedPaste::Pasted) => {}
             Ok(QuotedPaste::NeedsConfirmation(quoted)) => self.confirm_paste(pane, quoted, true),
-            Err(err) => glib::g_warning!("kukka", "paste: {err}"),
+            Err(err) => glib::g_warning!("pytty", "paste: {err}"),
         }
     }
 
@@ -1555,17 +1556,17 @@ impl KukkaApplication {
             Ok(PasteOutcome::NeedsConfirmation) => {
                 self.confirm_paste(pane, text.to_owned(), dropped)
             }
-            Err(err) => glib::g_warning!("kukka", "paste: {err}"),
+            Err(err) => glib::g_warning!("pytty", "paste: {err}"),
         }
     }
 
     fn confirm_paste(&self, pane: PaneId, text: String, dropped: bool) {
         let why = if dropped {
-            kukka_core::shell_quote::WARNING
+            pytty_core::shell_quote::WARNING
         } else {
             "The pasted text contains line breaks or control characters:"
         };
-        let preview = kukka_core::shell_quote::preview(&text);
+        let preview = pytty_core::shell_quote::preview(&text);
         let dialog = adw::AlertDialog::builder()
             .heading("Paste Text That Can Run Commands?")
             .body(format!("{why}\n\n{preview}"))
@@ -1578,7 +1579,7 @@ impl KukkaApplication {
             if response == "paste"
                 && let Err(err) = with_ws(|ws| ws.paste_unchecked(pane, &text))
             {
-                glib::g_warning!("kukka", "paste: {err}");
+                glib::g_warning!("pytty", "paste: {err}");
             }
         });
         dialog.present(self.window_of(pane).as_ref());
@@ -1591,7 +1592,7 @@ impl KukkaApplication {
         imp.quick_hidden.set(!shown);
         match with_ws(|ws| ws.open_hotkey_window()) {
             Ok(_) => self.pump(),
-            Err(err) => glib::g_critical!("kukka", "cannot open the quick terminal: {err}"),
+            Err(err) => glib::g_critical!("pytty", "cannot open the quick terminal: {err}"),
         }
     }
 
@@ -1613,7 +1614,7 @@ impl KukkaApplication {
     }
 
     fn setup_actions(&self) {
-        type Entry = gio::ActionEntry<KukkaApplication>;
+        type Entry = gio::ActionEntry<PyTTYApplication>;
         self.add_action_entries([
             Entry::builder("about")
                 .activate(|app: &Self, _, _| app.show_about())
@@ -1644,11 +1645,14 @@ impl KukkaApplication {
 
     fn show_about(&self) {
         let about = adw::AboutDialog::builder()
-            .application_name("kukka")
+            .application_name("PyTTY")
             .application_icon(APP_ID)
-            .developer_name("The kukka contributors")
-            .version(kukka_version::VERSION)
-            .license_type(gtk::License::MitX11)
+            .developer_name("Perkele Labs")
+            .website("https://perkelelabs.com")
+            .issue_url("https://github.com/perkelelabs/pytty/issues")
+            .copyright("© 2026 Perkele Labs")
+            .version(pytty_version::VERSION)
+            .license_type(gtk::License::Gpl20)
             .comments("A fast terminal with tabs, splits and a hotkey window.")
             .build();
         about.present(self.main_window().as_ref());

@@ -1,8 +1,8 @@
-# terminal.timestamps = true in the config file when kukka starts: the second launch
+# terminal.timestamps = true in the config file when pytty starts: the second launch
 # (timestamps-launch.steps2, timestamps-launch-relaunch.png) restores this pane with its
 # contents. The restored rows have no time, the new ones have. No shell integration.
 # Checks print "timestamps-launch-relaunch-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[terminal]\ntimestamps = true\n[restore]\ncontents = true\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[terminal]\ntimestamps = true\n[restore]\ncontents = true\n[shell_integration]\nenabled = false\n' > ~/.config/pytty/config.toml
 do reload_config
 type PS1='$ '; clear\n
 type echo before-restart-$((6*7))\n

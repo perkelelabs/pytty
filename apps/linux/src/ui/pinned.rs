@@ -6,7 +6,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use gtk::glib;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use kukka_core::{Axis, PinnedRects, Rect, SplitId, WindowId};
+use pytty_core::{Axis, PinnedRects, Rect, SplitId, WindowId};
 
 use super::app::with_ws;
 use super::split::{Divider, GAP, allocation};
@@ -27,7 +27,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for PinnedSplit {
-        const NAME: &'static str = "KukkaPinnedSplit";
+        const NAME: &'static str = "PyTTYPinnedSplit";
         type Type = super::PinnedSplit;
         type ParentType = gtk::Widget;
     }

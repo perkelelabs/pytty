@@ -1,7 +1,7 @@
 # Shortcuts overlay (`prefix+?`, ui/shortcuts_overlay.rs). Run with COMPOSITOR=x11:
 # xdotool sends real X11 key events so Ctrl+F then ? goes through the terminal's key
 # sequence path. Checks print "shortcuts-overlay-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && : > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && : > ~/.config/pytty/config.toml
 do reload_config
 type PS1='$ '; clear; echo re''ady\n
 expect ready

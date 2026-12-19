@@ -1,11 +1,11 @@
 //! Build script: the payload, and the exe's resources.
 //!
-//! Payload: with `KUKKA_SETUP_STAGE=<dir>` (packaging sets it) every file below that folder
+//! Payload: with `PYTTY_SETUP_STAGE=<dir>` (packaging sets it) every file below that folder
 //! goes into `$OUT_DIR/payload.bin` (layout: `src/payload/format.rs`), which the binary
 //! embeds. Without it the payload is empty: that build only uninstalls, and it is the
-//! `kukka-setup.exe` the stage itself carries (see `apps/windows/packaging/package.ps1`).
+//! `pytty-setup.exe` the stage itself carries (see `apps/windows/packaging/package.ps1`).
 //!
-//! Resources, for MSVC targets: kukka's icon (rendered by the app's own `build/icon.rs`),
+//! Resources, for MSVC targets: pytty's icon (rendered by the app's own `build/icon.rs`),
 //! version info, and the manifest. The manifest's `asInvoker` matters: without it Windows'
 //! installer detection would ask for elevation because the name contains "setup".
 
@@ -37,10 +37,10 @@ fn main() {
     }
     println!("cargo:rerun-if-changed=../windows/build/icon.rs");
     println!("cargo:rerun-if-changed=../windows/build/res.rs");
-    println!("cargo:rerun-if-env-changed=KUKKA_SETUP_STAGE");
+    println!("cargo:rerun-if-env-changed=PYTTY_SETUP_STAGE");
 
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR"));
-    let files = match env::var_os("KUKKA_SETUP_STAGE").filter(|dir| !dir.is_empty()) {
+    let files = match env::var_os("PYTTY_SETUP_STAGE").filter(|dir| !dir.is_empty()) {
         Some(stage) => stage_files(Path::new(&stage)),
         None => Vec::new(),
     };
@@ -63,7 +63,7 @@ fn stage_files(stage: &Path) -> Vec<(String, Vec<u8>)> {
     for required in format::REQUIRED {
         assert!(
             files.iter().any(|(path, _)| path == required),
-            "KUKKA_SETUP_STAGE={} has no {required}",
+            "PYTTY_SETUP_STAGE={} has no {required}",
             stage.display()
         );
     }
@@ -102,8 +102,8 @@ fn resources(out_dir: &Path) {
         0,
     ];
     let version = env::var("CARGO_PKG_VERSION").expect("CARGO_PKG_VERSION");
-    let manifest = fs::read_to_string("resources/kukka-setup.manifest")
-        .expect("read resources/kukka-setup.manifest")
+    let manifest = fs::read_to_string("resources/pytty-setup.manifest")
+        .expect("read resources/pytty-setup.manifest")
         .replace(
             "{version}",
             &format!("{}.{}.{}.0", numeric[0], numeric[1], numeric[2]),
@@ -119,17 +119,17 @@ fn resources(out_dir: &Path) {
     res.add_version(&res::VersionInfo {
         version: numeric,
         version_string: &version,
-        company: "kukka",
-        description: "kukka Setup",
-        product: "kukka",
-        internal_name: "kukka-setup",
-        original_filename: "kukka-setup.exe",
-        copyright: "MIT License",
+        company: "Perkele Labs",
+        description: "PyTTY Setup",
+        product: "PyTTY",
+        internal_name: "pytty-setup",
+        original_filename: "pytty-setup.exe",
+        copyright: "Copyright (c) 2026 Perkele Labs (GPL-2.0-or-later)",
     });
-    fs::write(out_dir.join("kukka-setup.res"), res.finish()).expect("write kukka-setup.res");
+    fs::write(out_dir.join("pytty-setup.res"), res.finish()).expect("write pytty-setup.res");
     // By bare name through the search path: lld-link would read an absolute macOS path
     // (`/Users/...`) as an option.
     println!("cargo:rustc-link-search=native={}", out_dir.display());
-    println!("cargo:rustc-link-arg-bins=kukka-setup.res");
+    println!("cargo:rustc-link-arg-bins=pytty-setup.res");
     println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
 }

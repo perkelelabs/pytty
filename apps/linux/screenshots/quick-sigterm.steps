@@ -1,4 +1,4 @@
-# SIGTERM (the end of the desktop session) while the quick terminal shows: kukka quits as
+# SIGTERM (the end of the desktop session) while the quick terminal shows: pytty quits as
 # Quit does and saves the normal windows, not the quick terminal. quick-sigterm.steps2 is the
 # next launch. Checks print "quick-sigterm-check <name>: ok|FAIL".
 gaction app.toggle-quick-terminal

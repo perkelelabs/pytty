@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::glib;
-use kukka_core::config::{BannerMore, ProblemBanner, ProblemFix};
+use pytty_core::config::{BannerMore, ProblemBanner, ProblemFix};
 
 /// Between the title and the buttons, and between the buttons.
 const SPACING: i32 = 6;
@@ -28,7 +28,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for BannerContent {
-        const NAME: &'static str = "KukkaBannerContent";
+        const NAME: &'static str = "PyTTYBannerContent";
         type Type = super::BannerContent;
         type ParentType = gtk::Widget;
 
@@ -171,7 +171,7 @@ impl ConfigBanner {
         let fix = gtk::Button::new();
         let more = gtk::Button::new();
         let buttons = gtk::Box::new(gtk::Orientation::Horizontal, SPACING);
-        buttons.add_css_class("kukka-banner-buttons");
+        buttons.add_css_class("pytty-banner-buttons");
         buttons.set_valign(gtk::Align::Center);
         buttons.append(&fix);
         buttons.append(&more);

@@ -6,8 +6,8 @@ use sha2::{Digest, Sha256};
 use super::format::{FORMAT, MAGIC, valid_path};
 
 /// What the build script uses: zstd's strongest regular level. With long-distance matching
-/// over a window that spans the whole stream, `bin\kukka.exe` compresses against the code
-/// it shares with `kukka.exe` (41.9 MB of x64 files become 9.7 MB, see docs/windows.md).
+/// over a window that spans the whole stream, `bin\pytty.exe` compresses against the code
+/// it shares with `pytty.exe` (41.9 MB of x64 files become 9.7 MB, see docs/windows.md).
 pub const LEVEL: i32 = 19;
 
 /// Packs `files` (path, contents) in the given order.

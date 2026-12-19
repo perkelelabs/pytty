@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
-use kukka_core::PaneId;
+use pytty_core::PaneId;
 
 use super::tab_swipe::Direction;
 
@@ -52,7 +52,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for SwipeOverlay {
-        const NAME: &'static str = "KukkaSwipeOverlay";
+        const NAME: &'static str = "PyTTYSwipeOverlay";
         type Type = super::SwipeOverlay;
         type ParentType = gtk::Widget;
     }

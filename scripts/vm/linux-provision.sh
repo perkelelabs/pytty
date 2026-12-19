@@ -1,5 +1,5 @@
 #!/bin/bash
-# Provisions kukka-linux-vm: GNOME on Wayland as on Fedora Workstation (gdm auto-login of admin),
+# Provisions pytty-linux-vm: GNOME on Wayland as on Fedora Workstation (gdm auto-login of admin),
 # the build dependencies of docker/linux.Dockerfile, Zig 0.16.0 and rustup.
 set -euxo pipefail
 # GNOME as on Fedora Workstation (gnome-shell, gdm, portals), without the Workstation's
@@ -24,7 +24,7 @@ WaylandEnable=true
 GDM
 # No first-run wizard, no screen lock or blanking, no update nags in the test session.
 sudo mkdir -p /etc/dconf/db/local.d
-sudo tee /etc/dconf/db/local.d/00-kukka-vm >/dev/null <<'DCONF'
+sudo tee /etc/dconf/db/local.d/00-pytty-vm >/dev/null <<'DCONF'
 [org/gnome/desktop/session]
 idle-delay=uint32 0
 [org/gnome/desktop/screensaver]
@@ -39,7 +39,7 @@ DCONF
 sudo dconf update
 mkdir -p ~/.config && echo yes > ~/.config/gnome-initial-setup-done
 sudo dnf -y remove gnome-tour gnome-initial-setup || true
-UA="kukka-dev (https://github.com/matti/kukka)"
+UA="pytty-dev (https://github.com/perkelelabs/pytty)"
 arch=$(uname -m)
 curl -fsSL -A "$UA" "https://ziglang.org/download/0.16.0/zig-${arch}-linux-0.16.0.tar.xz" | sudo tar -xJ -C /opt
 sudo ln -sf "/opt/zig-${arch}-linux-0.16.0/zig" /usr/local/bin/zig

@@ -66,7 +66,7 @@ finish_drive() {
   [[ ! -e $tmp/ui-failed ]] || fail "the UI driver failed: $(cat "$tmp/ui-failed")"
 }
 # One line of a command in the config, "(none)" when the key is not in the file.
-cfg() { grep -E "^$1 *=" "$KUKKA_CONFIG" || echo "(none)"; }
+cfg() { grep -E "^$1 *=" "$PYTTY_CONFIG" || echo "(none)"; }
 
 texts() { dumped | grep '^text'; }
 axs() { dumped | grep -v '^text'; }
@@ -163,7 +163,7 @@ check_close_under_output() {
   ! grep -q 'closing pane .* took' "$tmp/close.log" || fail "closing a pane made the main thread wait"
   # The same with a window server slow to free drawables (a loaded Mac; the VM's never is):
   # the first drawable of each new size comes after more than the second a draw waits
-  # (KUKKA_DEBUG_DRAWABLE_DELAY_MS, debug builds), so the draw after each split and close
+  # (PYTTY_DEBUG_DRAWABLE_DELAY_MS, debug builds), so the draw after each split and close
   # skips its frame. The panes that do not print must still get frames of their new size,
   # and the main thread must not wait for the draws meanwhile. pane1 prints; pane2 runs a
   # program that does not redraw when its pane resizes (a shell's prompt would), is split
@@ -173,7 +173,7 @@ check_close_under_output() {
     core:split:right until:panes:2 "type:clear; sleep 100" enter wait:2 "frames:$tmp/slow-frames-1.txt" \
     core:split:down until:panes:3 wait:2 "frames:$tmp/slow-frames-2.txt" \
     core:close_pane wait:2 "frames:$tmp/slow-frames-3.txt" quit \
-    | KUKKA_DEBUG_DRAWABLE_DELAY_MS=1300 "$here/smoke.sh" - 2> "$tmp/slow.log" \
+    | PYTTY_DEBUG_DRAWABLE_DELAY_MS=1300 "$here/smoke.sh" - 2> "$tmp/slow.log" \
     || { cat "$tmp/slow.log" >&2; fail "closing panes with slow drawables: the run failed"; }
   cat "$tmp/slow.log" >&2
   local slow_frames
@@ -196,11 +196,11 @@ check_close_under_output() {
 # parses each on its own) with a random gap before the next hold, in three panes at once: a
 # render thread wakes for the repaint before (and the title) and waits for the terminal while
 # the first read of the next one is parsed. `screens:` records the text of every presented
-# frame. KUKKA_SYNC_REPAINTS and KUKKA_SYNC_LINES change how many repaints of how many lines.
+# frame. PYTTY_SYNC_REPAINTS and PYTTY_SYNC_LINES change how many repaints of how many lines.
 check main sync-repaint
 check_sync_repaint() {
-  rm -rf "$KUKKA_STATE_DIR"
-  # repaint.pl <repaints> <lines>: repaint i writes the lines "kukka-sync <i> line <k> xxx..."
+  rm -rf "$PYTTY_STATE_DIR"
+  # repaint.pl <repaints> <lines>: repaint i writes the lines "pytty-sync <i> line <k> xxx..."
   # (k = 1 .. lines, so the screen shows the last ones), then it waits for the check to quit.
   cat > "$tmp/repaint.pl" <<'PERL'
 use strict;
@@ -208,9 +208,9 @@ use Time::HiRes qw(usleep);
 my ($count, $lines) = @ARGV;
 sub put { my $s = shift; while (length $s) { my $n = syswrite STDOUT, $s; die "write: $!" unless defined $n; substr($s, 0, $n) = "" } }
 for my $i (1 .. $count) {
-  my $out = "\e[?2026h\e]0;kukka-sync $i\a\e[2J\e[3J\e[H";
+  my $out = "\e[?2026h\e]0;pytty-sync $i\a\e[2J\e[3J\e[H";
   for my $k (1 .. $lines) {
-    my $line = "kukka-sync $i line $k ";
+    my $line = "pytty-sync $i line $k ";
     $out .= $line . ("x" x (40 - length $line)) . ($k < $lines ? "\r\n" : "");
   }
   for (my $at = 0; $at < length $out; $at += 1024) {
@@ -222,16 +222,16 @@ for my $i (1 .. $count) {
 }
 sleep 600;
 PERL
-  local repaints=${KUKKA_SYNC_REPAINTS:-300} lines=${KUKKA_SYNC_LINES:-2000} pane
+  local repaints=${PYTTY_SYNC_REPAINTS:-300} lines=${PYTTY_SYNC_LINES:-2000} pane
   {
     printf '%s\n' until:prompt core:split:right until:panes:2 core:split:down until:panes:3 screens:start
     for pane in 1 2 3; do printf '%s\n' "click:$pane:0.5,0.5" "type:clear; perl $tmp/repaint.pl $repaints $lines" enter; done
-    for pane in 1 2 3; do printf '%s\n' "click:$pane:0.5,0.5" "until:text:kukka-sync $repaints line $lines x"; done
+    for pane in 1 2 3; do printf '%s\n' "click:$pane:0.5,0.5" "until:text:pytty-sync $repaints line $lines x"; done
     printf '%s\n' wait:0.3 "screens:$tmp/screens.txt" quit
   } | "$here/smoke.sh" -
   # The next check starts from one pane, not these three.
-  rm -rf "$KUKKA_STATE_DIR"
-  # Per pane: a frame is complete when its rows are the last lines of one repaint ("kukka-sync
+  rm -rf "$PYTTY_STATE_DIR"
+  # Per pane: a frame is complete when its rows are the last lines of one repaint ("pytty-sync
   # <i> line <k> x...", k up to $lines); frames before the first one (the prompt, the command)
   # do not count. A frame of a repaint whose hold timed out (1 s) would count as partial too.
   awk -v want="$repaints" -v lines="$lines" '
@@ -240,9 +240,9 @@ PERL
       frames[pane]++
       bad = rows == 0; repaint = ""; any = 0
       for (j = 1; j <= rows; j++) {
-        if (row[j] ~ /^kukka-sync /) any = 1
+        if (row[j] ~ /^pytty-sync /) any = 1
         split(row[j], f, " ")
-        if (f[1] != "kukka-sync" || f[3] != "line" || f[4] != lines - rows + j || f[5] !~ /^x+$/) bad = 1
+        if (f[1] != "pytty-sync" || f[3] != "line" || f[4] != lines - rows + j || f[5] !~ /^x+$/) bad = 1
         else if (repaint == "") repaint = f[2]
         else if (f[2] != repaint) bad = 1
       }
@@ -333,7 +333,7 @@ STEPS
 # the selected native tab, with both pin buttons lit, before and after a tab switch.
 check main pinned-split
 check_pinned_split() {
-  rm -rf "$KUKKA_STATE_DIR"
+  rm -rf "$PYTTY_STATE_DIR"
   "$here/smoke.sh" - <<STEPS
 until:prompt
 core:split:down
@@ -375,7 +375,7 @@ STEPS
 # responder), whether the pane that moves has it or not; clicks still move it both ways.
 check main pinned-focus
 check_pinned_focus() {
-  rm -rf "$KUKKA_STATE_DIR"
+  rm -rf "$PYTTY_STATE_DIR"
   "$here/smoke.sh" - <<STEPS
 until:prompt
 core:split:right
@@ -383,7 +383,7 @@ wait:0.5
 core:pin_pane
 wait:0.5
 layout:$tmp/pin-focus.txt
-type:echo \$KUKKA_PANE > $tmp/typed-pinned.txt
+type:echo \$PYTTY_PANE > $tmp/typed-pinned.txt
 enter
 wait:0.5
 click:1:0.5,0.5
@@ -400,7 +400,7 @@ layout:$tmp/pin-focus.txt
 core:pin_pane
 wait:0.5
 layout:$tmp/pin-focus.txt
-type:echo \$KUKKA_PANE > $tmp/typed-swapped.txt
+type:echo \$PYTTY_PANE > $tmp/typed-swapped.txt
 enter
 wait:0.5
 click:1:0.5,0.5
@@ -431,8 +431,8 @@ check main pinned-restore
 check_pinned_restore() {
   local state=$tmp/state-pinned-restore
   rm -rf "$state"
-  : > "$KUKKA_CONFIG"
-  KUKKA_STATE_DIR="$state" "$here/smoke.sh" - <<STEPS
+  : > "$PYTTY_CONFIG"
+  PYTTY_STATE_DIR="$state" "$here/smoke.sh" - <<STEPS
 until:prompt
 core:split:right
 until:panes:2
@@ -445,11 +445,11 @@ wait:0.5
 layout:$tmp/pin-restore-before.txt
 quit
 STEPS
-  KUKKA_STATE_DIR="$state" "$here/smoke.sh" - <<STEPS
+  PYTTY_STATE_DIR="$state" "$here/smoke.sh" - <<STEPS
 until:prompt
 until:panes:3
 layout:$tmp/pin-restore-pinned.txt
-type:echo \$KUKKA_PANE > $tmp/pin-restore-typed1.txt
+type:echo \$PYTTY_PANE > $tmp/pin-restore-typed1.txt
 enter
 wait:0.5
 core:focus_pane:left
@@ -457,11 +457,11 @@ wait:0.5
 layout:$tmp/pin-restore-tab-before.txt
 quit
 STEPS
-  KUKKA_STATE_DIR="$state" "$here/smoke.sh" - <<STEPS
+  PYTTY_STATE_DIR="$state" "$here/smoke.sh" - <<STEPS
 until:prompt
 until:panes:3
 layout:$tmp/pin-restore-tab.txt
-type:echo \$KUKKA_PANE > $tmp/pin-restore-typed2.txt
+type:echo \$PYTTY_PANE > $tmp/pin-restore-typed2.txt
 enter
 wait:0.5
 quit
@@ -498,7 +498,7 @@ STEPS
 # waits after enter: until the shells wrote them).
 check main multi-input
 check_multi_input() {
-  rm -rf "$KUKKA_STATE_DIR"
+  rm -rf "$PYTTY_STATE_DIR"
   "$here/smoke.sh" - <<STEPS
 until:prompt
 core:split:right
@@ -516,7 +516,7 @@ wait:0.3
 layout:$tmp/multi-layout.txt
 key:cmd+shift+i
 wait:0.3
-type:: > $tmp/multi-short-\$KUKKA_PANE
+type:: > $tmp/multi-short-\$PYTTY_PANE
 enter
 wait:0.5
 hold:cmd+shift+i
@@ -524,7 +524,7 @@ wait:0.3
 chooser:$tmp/chooser-tab.txt
 chooserrow:Pinned Panes
 wait:0.3
-type:: > $tmp/multi-pinned-\$KUKKA_PANE
+type:: > $tmp/multi-pinned-\$PYTTY_PANE
 enter
 wait:0.5
 hold:cmd+shift+i
@@ -532,13 +532,13 @@ wait:0.3
 chooser:$tmp/chooser-pinned.txt
 chooserrow:Other Tabs
 wait:0.3
-type:: > $tmp/multi-tabs-\$KUKKA_PANE
+type:: > $tmp/multi-tabs-\$PYTTY_PANE
 enter
 wait:0.5
 key:cmd+shift+i
 wait:0.3
 chooser:$tmp/chooser-none.txt
-type:: > $tmp/multi-off-\$KUKKA_PANE
+type:: > $tmp/multi-off-\$PYTTY_PANE
 enter
 wait:0.5
 notifications:$tmp/multi-log.txt
@@ -583,7 +583,7 @@ STEPS
 # menu.
 check main held-shortcuts
 check_held_shortcuts() {
-  rm -rf "$KUKKA_STATE_DIR"
+  rm -rf "$PYTTY_STATE_DIR"
   "$here/smoke.sh" - <<STEPS
 until:prompt
 core:new_tab
@@ -648,7 +648,7 @@ rows() { pane "$1" "$2" 13 | cut -dx -f2; }
 # the pane to the nearest side (other windows included), never onto itself or the pinned pane.
 check main title-bars
 check_title_bars() {
-  rm -rf "$KUKKA_STATE_DIR" # not the windows the check before left (session restore)
+  rm -rf "$PYTTY_STATE_DIR" # not the windows the check before left (session restore)
   "$here/smoke.sh" - <<STEPS
 until:prompt
 layout:$tmp/bars.txt
@@ -734,14 +734,14 @@ STEPS
 check main title-bars-always title-bars
 check_title_bars_always() {
   want=$(pane 1 pane1 13)
-  printf '[window]\npane_title_bars = "always"\n' > "$KUKKA_CONFIG"
-  rm -rf "$KUKKA_STATE_DIR"
+  printf '[window]\npane_title_bars = "always"\n' > "$PYTTY_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR"
   "$here/smoke.sh" - <<STEPS
 until:prompt
 layout:$tmp/always.txt
 quit
 STEPS
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   block "$tmp/always.txt" 1 | grep -q "pane1 .* bar 22 pin off .* grid $want " \
     || fail "always: no title bar, or the window does not fit the grid $want: $(cat "$tmp/always.txt")"
   echo "checks: pane title bars always ok"
@@ -755,9 +755,9 @@ STEPS
 # daemon nor a shell is left.
 check main programs-outlive-app
 check_programs_outlive_app() {
-  rm -rf "$KUKKA_STATE_DIR"
-  printf '[window]\nundo_close_seconds = 0\n' > "$KUKKA_CONFIG"
-  daemons() { pgrep -f "kukka-ptyd --ptyd --socket $KUKKA_STATE_DIR/" || true; }
+  rm -rf "$PYTTY_STATE_DIR"
+  printf '[window]\nundo_close_seconds = 0\n' > "$PYTTY_CONFIG"
+  daemons() { pgrep -f "pytty-ptyd --ptyd --socket $PYTTY_STATE_DIR/" || true; }
   # The waits after typed lines: their output holds no text that the typed line does not
   # (the pids aside), or there is none (sleep), so nothing on the screen marks the moment.
   # wait:1.5 after close_pane: until the daemon ended the pane's program, which the app
@@ -775,10 +775,10 @@ STEPS
   [[ -n $shell && -n $inner ]] || fail "processes: the shell did not report its pids: $(screen | tr '\n' ' ')"
   kill -0 "$shell" 2>/dev/null || fail "processes: the shell ($shell) ended with the app"
   kill -0 "$inner" 2>/dev/null || fail "processes: the program ($inner) ended with the app"
-  [[ -n $(daemons) ]] || fail "processes: no pty daemon serves $KUKKA_STATE_DIR"
-  grep -q '^process = ' "$KUKKA_STATE_DIR/kukka/session.toml" \
-    || fail "processes: the saved session names no daemon session: $(cat "$KUKKA_STATE_DIR/kukka/session.toml")"
-  if ls "$KUKKA_STATE_DIR"/kukka/*.snapshot >/dev/null 2>&1; then fail "processes: the screen was written to disk"; fi
+  [[ -n $(daemons) ]] || fail "processes: no pty daemon serves $PYTTY_STATE_DIR"
+  grep -q '^process = ' "$PYTTY_STATE_DIR/pytty/session.toml" \
+    || fail "processes: the saved session names no daemon session: $(cat "$PYTTY_STATE_DIR/pytty/session.toml")"
+  if ls "$PYTTY_STATE_DIR"/pytty/*.snapshot >/dev/null 2>&1; then fail "processes: the screen was written to disk"; fi
   "$here/smoke.sh" - <<STEPS
 until:text:inner=
 ax:$tmp/ax-restored.txt
@@ -818,7 +818,7 @@ STEPS
   done
   if kill -0 "$shell" 2>/dev/null; then fail "processes: the shell ($shell) outlived quit"; fi
   [[ -z $(daemons) ]] || fail "processes: a pty daemon was left behind: $(daemons | tr '\n' ' ')"
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   echo "checks: programs outlive the app ok (shell $shell)"
 }
 
@@ -827,7 +827,7 @@ STEPS
 # window key, so corefocus gives the window the keyboard focus in the core.
 check main notifications-go
 check_notifications_go() {
-  rm -rf "$KUKKA_STATE_DIR" # not the windows the pane checks left (session restore)
+  rm -rf "$PYTTY_STATE_DIR" # not the windows the pane checks left (session restore)
   "$here/smoke.sh" - <<STEPS
 until:prompt
 type:sleep 1; printf '\033]9;one\007'; printf '\033]9;two\007'
@@ -849,7 +849,7 @@ STEPS
 # The pane closes: its notifications go too, with no focus on the pane at all.
 check main notifications-go-with-pane
 check_notifications_go_with_pane() {
-  export KUKKA_STATE_DIR=$tmp/state-notify-close
+  export PYTTY_STATE_DIR=$tmp/state-notify-close
   "$here/smoke.sh" - <<STEPS
 until:prompt
 type:sleep 1; printf '\033]9;one\007'; printf '\033]9;two\007'; sleep 1; exit
@@ -867,7 +867,7 @@ STEPS
 # The app ends: the ids that the core still has go, none before.
 check main notifications-go-at-quit
 check_notifications_go_at_quit() {
-  export KUKKA_STATE_DIR=$tmp/state-notify-quit
+  export PYTTY_STATE_DIR=$tmp/state-notify-quit
   "$here/smoke.sh" - 2> "$tmp/notify-quit.err" <<STEPS
 until:prompt
 type:sleep 1; printf '\033]9;one\007'; printf '\033]9;two\007'
@@ -879,7 +879,7 @@ quit
 STEPS
   grep -q '^pane1: .*: two$' "$tmp/notify-quit.txt" || fail "no notification before quit: $(cat "$tmp/notify-quit.txt")"
   ! grep -q '^withdraw' "$tmp/notify-quit.txt" || fail "a notification went before quit: $(cat "$tmp/notify-quit.txt")"
-  [[ $(grep -c 'kukka smoke: withdraw pane-notification-' "$tmp/notify-quit.err") == 2 ]] \
+  [[ $(grep -c 'pytty smoke: withdraw pane-notification-' "$tmp/notify-quit.err") == 2 ]] \
     || fail "the notifications did not go at quit: $(cat "$tmp/notify-quit.err")"
   echo "checks: notifications go at quit ok"
 }
@@ -888,7 +888,7 @@ STEPS
 # focused pane of the core).
 check main notifications-in-view
 check_notifications_in_view() {
-  export KUKKA_STATE_DIR=$tmp/state-notify-find
+  export PYTTY_STATE_DIR=$tmp/state-notify-find
   # wait:2.5: nothing may be posted, so there is nothing to wait for but time.
   "$here/smoke.sh" - <<STEPS
 until:prompt
@@ -907,9 +907,9 @@ STEPS
 # A click on the notification of a pane in the hidden hotkey window shows that window.
 check main notification-hotkey-click
 check_notification_hotkey_click() {
-  export KUKKA_STATE_DIR=$tmp/state-notify-hotkeyclick
-  cp "$KUKKA_CONFIG" "$tmp/config-before-hotkey.toml"
-  printf '[hotkey]\nshortcut = "ctrl+grave"\n' > "$KUKKA_CONFIG"
+  export PYTTY_STATE_DIR=$tmp/state-notify-hotkeyclick
+  cp "$PYTTY_CONFIG" "$tmp/config-before-hotkey.toml"
+  printf '[hotkey]\nshortcut = "ctrl+grave"\n' > "$PYTTY_CONFIG"
   # The waits after hotkey and reveal let the panel slide.
   "$here/smoke.sh" - <<STEPS
 until:prompt
@@ -928,7 +928,7 @@ wait:1.5
 windows:$tmp/hotkey-shown.txt
 quit
 STEPS
-  cp "$tmp/config-before-hotkey.toml" "$KUKKA_CONFIG"
+  cp "$tmp/config-before-hotkey.toml" "$PYTTY_CONFIG"
   grep -q '^pane[0-9]*: .*: from panel$' "$tmp/notify-hotkey.txt" \
     || fail "the hotkey window pane did not post: $(cat "$tmp/notify-hotkey.txt")"
   grep 'HotkeyPanel' "$tmp/hotkey-hidden.txt" | grep -q 'visible false' \
@@ -936,7 +936,7 @@ STEPS
   grep 'HotkeyPanel' "$tmp/hotkey-shown.txt" | grep -q 'visible true' \
     || fail "the click did not show the hotkey window: $(cat "$tmp/hotkey-shown.txt")"
   echo "checks: click on a hotkey window notification ok"
-  export KUKKA_STATE_DIR=$tmp/state
+  export PYTTY_STATE_DIR=$tmp/state
 }
 
 # Escape in the empty search field closes Find in All Panes. A regression check only: it
@@ -1019,7 +1019,7 @@ STEPS
 # equal to those that show change nothing); only a click with a real pointer on a row shows it.
 check main activity
 check_activity() {
-  export KUKKA_STATE_DIR=$tmp/state-activity
+  export PYTTY_STATE_DIR=$tmp/state-activity
   # report.sh STATE TITLE [FILE NEXT]...: an OSC 7501 report (the title in base64) and the
   # marker reported-STATE; then for each FILE, the report NEXT (then-NEXT) once the file
   # exists. The program keeps running, so that the state stays.
@@ -1168,7 +1168,7 @@ STEPS
   panel CommandPaletteController "$tmp/activity-emptied-return.txt" | grep -q 'visible true' \
     || fail "activity: Return on the emptied list closed it"
   echo "checks: activity list ok"
-  export KUKKA_STATE_DIR=$tmp/state
+  export PYTTY_STATE_DIR=$tmp/state
 }
 
 # Insert Path and Paste Escaped (Edit menu, cmd+ctrl+i and cmd+ctrl+v). The shell's folder
@@ -1182,23 +1182,23 @@ STEPS
 # size of it (after a list). A click in the pane, a split (another first responder) and a
 # key in the other pane close it, and that key reaches its pane; Escape, Space and Return in
 # its own pane only close it, another key closes it and reaches the program. A remote
-# folder in OSC 7 disables the menu item. A pane in a background tab (`kukka perform` from
+# folder in OSC 7 disables the menu item. A pane in a background tab (`pytty perform` from
 # it) opens no list; a list closes when its pane goes to another window (a drag of its
 # title bar onto a pane there) and when its pane closes. Not checked: the position at the
 # cursor; insert-path-keyboard checks the keyboard (no window is key in a smoke run). The
-# wait: after `kukka perform` lets its event come; a list or note that does not open shows
+# wait: after `pytty perform` lets its event come; a list or note that does not open shows
 # nothing to wait for.
 check main insert-path
 # The folder of the Insert Path checks; `ssh` is a copy of sed. pane1 is the first pane (not
 # the windows of the check before).
 ip_files() {
-  rm -rf "$KUKKA_STATE_DIR" "$tmp/ip" "$tmp"/ip-* "$tmp"/kb-*
+  rm -rf "$PYTTY_STATE_DIR" "$tmp/ip" "$tmp"/ip-* "$tmp"/kb-*
   mkdir -p "$tmp/ip/my dir"
   touch "$tmp/ip/my dir/inner 'q' \$v.txt" "$tmp/ip/it's \$5.txt" "$tmp/ip/ctl"$'\001'"x"
   cp /usr/bin/sed "$tmp/ssh"
 }
 check_insert_path() {
-  local cli=${KUKKA_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/Kukka.app}/Contents/Resources/bin/kukka
+  local cli=${PYTTY_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/PyTTY.app}/Contents/Resources/bin/pytty
   ip_files
   "$here/smoke.sh" - <<STEPS
 until:prompt
@@ -1402,17 +1402,17 @@ STEPS
   echo "checks: insert path and paste escaped ok"
 }
 
-# Insert Path with the keyboard for real: a keyboard run (KUKKA_SMOKE_KEYBOARD, only in the
+# Insert Path with the keyboard for real: a keyboard run (PYTTY_SMOKE_KEYBOARD, only in the
 # VM; smoke.sh activates the app). Its keys go through NSApp.sendEvent to the key window
 # (apptype:, appkey:), and ui-ax reads what VoiceOver reads and clicks through the window
 # server. The list takes the keyboard and its field filters; Escape and Return give the
 # keyboard back to the pane; Shift+Tab keeps it in the field; VoiceOver names the list, the
 # field and the rows, and its press (AXPress) selects a row; a click selects a row and the
 # field keeps the keyboard; a double click types the row. Elsewhere than in the VM it is
-# skipped (a host run with KUKKA_ALLOW_HOST_GUI). The note of the reason takes no keyboard and Escape there only closes it. In
+# skipped (a host run with PYTTY_ALLOW_HOST_GUI). The note of the reason takes no keyboard and Escape there only closes it. In
 # the hotkey panel the list keeps the panel shown, Escape gives the keyboard to the panel's
 # pane, and the hotkey hides the panel with its list. Another app that becomes active closes
-# the list, and Kukka stays in the background.
+# the list, and PyTTY stays in the background.
 check main insert-path-keyboard
 check_insert_path_keyboard() {
   if [[ $(sysctl -n kern.hv_vmm_present 2>/dev/null) != 1 ]]; then
@@ -1420,8 +1420,8 @@ check_insert_path_keyboard() {
     return
   fi
   ip_files
-  cp "$KUKKA_CONFIG" "$tmp/config-before-kb.toml"
-  printf '[hotkey]\nanimation_ms = 0\n' > "$KUKKA_CONFIG"
+  cp "$PYTTY_CONFIG" "$tmp/config-before-kb.toml"
+  printf '[hotkey]\nanimation_ms = 0\n' > "$PYTTY_CONFIG"
   # The driver: AX and the window server, at the marks of the steps.
   (
     await() { until [[ -e $tmp/kb-ready$1 ]]; do sleep 0.1; done; }
@@ -1440,7 +1440,7 @@ check_insert_path_keyboard() {
     touch "$tmp/kb-done4"
   ) &
   local driver=$! status
-  KUKKA_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || { status=$?; kill "$driver" 2>/dev/null; exit "$status"; }
+  PYTTY_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS || { status=$?; kill "$driver" 2>/dev/null; exit "$status"; }
 until:prompt
 until:key:TerminalWindow
 apptype:cd '$tmp/ip' && echo kb-\$((6*7))
@@ -1523,7 +1523,7 @@ focus:$tmp/kb-away-focus.txt
 quit
 STEPS
   wait "$driver" || true
-  cp "$tmp/config-before-kb.toml" "$KUKKA_CONFIG"
+  cp "$tmp/config-before-kb.toml" "$PYTTY_CONFIG"
   # kb FILE WHY LINE...: each line is a line of kb-FILE.txt.
   kb() {
     local line
@@ -1604,7 +1604,7 @@ STEPS
 # The hotkey panel is not saved with the session: only the window with two tabs comes back.
 check main hotkey-not-restored
 check_hotkey_not_restored() {
-  export KUKKA_STATE_DIR=$tmp/state-hotkey
+  export PYTTY_STATE_DIR=$tmp/state-hotkey
   "$here/smoke.sh" - <<STEPS
 until:prompt
 core:new_tab
@@ -1631,7 +1631,7 @@ STEPS
 # A window closed before quitting does not come back: the next launch opens a new window.
 check main closed-window-not-restored
 check_closed_window_not_restored() {
-  export KUKKA_STATE_DIR=$tmp/state-closed
+  export PYTTY_STATE_DIR=$tmp/state-closed
   "$here/smoke.sh" - <<STEPS
 until:prompt
 core:new_tab
@@ -1650,7 +1650,7 @@ STEPS
   grep -q 'core tabs \[[0-9]*\]' "$tmp/closed-after.txt" \
     || fail "a closed window came back: $(cat "$tmp/closed-after.txt")"
   echo "checks: closed window not restored ok"
-  export KUKKA_STATE_DIR=$tmp/state
+  export PYTTY_STATE_DIR=$tmp/state
 }
 
 # Settings without profiles: General is the first tab, "Default profile" offers only None
@@ -1658,14 +1658,14 @@ STEPS
 # every Mac.
 check main settings-no-profiles
 check_settings_no_profiles() {
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   # wait:1.5: until the app reloaded the changed file.
   "$here/smoke.sh" - <<STEPS
 until:prompt
 settings:
 wait:0.5
 options:$tmp/general.txt
-type:printf '\n[profiles.late]\n' >> '$KUKKA_CONFIG'
+type:printf '\n[profiles.late]\n' >> '$PYTTY_CONFIG'
 enter
 wait:1.5
 options:$tmp/general-late.txt
@@ -1689,7 +1689,7 @@ STEPS
 check main settings-title
 check_settings_title() {
   # Two problems: the banner's second button is "Show Problems" (with one, "Open Configuration").
-  printf '[window]\ncolumns = "wide"\nopacity = "high"\n' > "$KUKKA_CONFIG"
+  printf '[window]\ncolumns = "wide"\nopacity = "high"\n' > "$PYTTY_CONFIG"
   # wait:0.5: AppKit changed the title after the selection, and nothing else marks it.
   "$here/smoke.sh" - <<STEPS
 until:prompt
@@ -1716,7 +1716,7 @@ STEPS
     grep -q "controller SettingsWindowController title \"$want\"\$" "$file" \
       || fail "the Settings window is not titled \"$want\": $(grep SettingsWindowController "$file")"
   done
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   echo "checks: Settings window titles ok"
 }
 
@@ -1728,7 +1728,7 @@ STEPS
 check main settings-pages
 check_settings_pages() {
   # Two problems: the Problems page is shown too.
-  printf '[window]\ncolumns = "wide"\nopacity = "high"\n' > "$KUKKA_CONFIG"
+  printf '[window]\ncolumns = "wide"\nopacity = "high"\n' > "$PYTTY_CONFIG"
   drive sh -c "'$ui_tool' pages > '$tmp/pages.txt'"
   settings_run ''
   local tabs missing='' page
@@ -1738,13 +1738,13 @@ check_settings_pages() {
     grep -qxF "page | $page | reachable" "$tmp/pages.txt" || missing+="$page; "
   done < <(tr ',' '\n' <<<"$tabs" | sed 's/^ *//')
   [[ -z $missing ]] || fail "settings-pages: not reachable at the default size: $missing(the driver saw: $(paste -sd ";" "$tmp/pages.txt"))"
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   echo "checks: Settings pages reachable ok"
 }
 
 # The search field of the Settings sidebar lists the options in the order of the core, the order
 # that Linux and Windows show (the golden test `a_query_gives_the_same_options_in_the_same_order`
-# in crates/kukka-core/src/config/search.rs): "scroll" through titles and help texts, "quake"
+# in crates/pytty-core/src/config/search.rs): "scroll" through titles and help texts, "quake"
 # through a search keyword, "link". Then the pages whose title has each word ("keyboard"), but
 # not Link Rules and Open Links: their options are results already. A click on a result shows
 # the page of its option, a second click leads there again. Escape in the list, a query of only
@@ -1754,7 +1754,7 @@ check_settings_pages() {
 # `increase_font_size`...).
 check main settings-search
 check_settings_search() {
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   local blank='  '
   drive sh -c "'$ui_tool' type 0 'font size' > /dev/null && '$ui_tool' dump > '$tmp/search-shortcuts.txt'"
   "$here/smoke.sh" - <<STEPS
@@ -1823,18 +1823,18 @@ STEPS
   echo "checks: Settings search ok"
 }
 
-# The About panel shows the version that `kukka --version`, `kukka status` and the app line of
-# `kukka doctor` show, without the build number of Info.plist (issue 32).
+# The About panel shows the version that `pytty --version`, `pytty status` and the app line of
+# `pytty doctor` show, without the build number of Info.plist (issue 32).
 check main about-version
 check_about_version() {
-  local cli=${KUKKA_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/Kukka.app}/Contents/Resources/bin/kukka
+  local cli=${PYTTY_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/PyTTY.app}/Contents/Resources/bin/pytty
   local version
   version=$("$cli" --version)
-  version=${version#kukka }
-  [[ $version =~ ^(git-[0-9a-f]{10}(-dirty)?|[0-9]+\.[0-9]+\.[0-9]+)$ ]] || fail "kukka --version: $version"
+  version=${version#pytty }
+  [[ $version =~ ^(git-[0-9a-f]{10}(-dirty)?|[0-9]+\.[0-9]+\.[0-9]+)$ ]] || fail "pytty --version: $version"
   "$here/smoke.sh" - <<STEPS
 until:prompt
-menuitem:Kukka>About Kukka
+menuitem:PyTTY>About PyTTY
 texts:$tmp/about.txt
 type:clear; '$cli' status > '$tmp/status.txt'; '$cli' doctor > '$tmp/doctor.txt'; echo "cli-""done"
 enter
@@ -1843,10 +1843,10 @@ quit
 STEPS
   grep -A3 '^window NSPanel ' "$tmp/about.txt" | grep -qx "text \"$version\"" \
     || fail "the About panel does not show $version: $(cat "$tmp/about.txt")"
-  grep -qw -- "$version" "$tmp/status.txt" || fail "kukka status does not show $version: $(cat "$tmp/status.txt")"
-  grep 'app' "$tmp/doctor.txt" | grep -q "kukka $version answers" \
-    || fail "the app line of kukka doctor does not show $version: $(cat "$tmp/doctor.txt")"
-  echo "checks: About panel, kukka --version, status and doctor show $version"
+  grep -qw -- "$version" "$tmp/status.txt" || fail "pytty status does not show $version: $(cat "$tmp/status.txt")"
+  grep 'app' "$tmp/doctor.txt" | grep -q "pytty $version answers" \
+    || fail "the app line of pytty doctor does not show $version: $(cat "$tmp/doctor.txt")"
+  echo "checks: About panel, pytty --version, status and doctor show $version"
 }
 
 # `snapshot:` writes a PNG of the terminal window and of the Settings window (760 points
@@ -1875,7 +1875,7 @@ STEPS
 # None removes the key. The same chooser is on the Hotkey Window tab.
 check main profile-choosers
 check_profile_choosers() {
-  cat > "$KUKKA_CONFIG" <<TOML
+  cat > "$PYTTY_CONFIG" <<TOML
 default_profile = "work"
 
 [hotkey]
@@ -1895,7 +1895,7 @@ wait:0.5
 options:$tmp/profiles-hotkey.txt
 setconfig:default_profile="home"
 wait:0.5
-type:cp '$KUKKA_CONFIG' '$tmp/profiles-home.toml'
+type:cp '$PYTTY_CONFIG' '$tmp/profiles-home.toml'
 enter
 wait:0.5
 setconfig:default_profile=
@@ -1912,7 +1912,7 @@ STEPS
     || fail "hotkey.profile chooser: $(option "$tmp/profiles-hotkey.txt" hotkey.profile)"
   grep -qx 'default_profile = "home"' "$tmp/profiles-home.toml" \
     || fail "selecting home did not write it: $(cat "$tmp/profiles-home.toml")"
-  if grep -q '^default_profile' "$KUKKA_CONFIG"; then fail "None did not remove default_profile: $(cat "$KUKKA_CONFIG")"; fi
+  if grep -q '^default_profile' "$PYTTY_CONFIG"; then fail "None did not remove default_profile: $(cat "$PYTTY_CONFIG")"; fi
   echo "checks: profile choosers ok"
 }
 
@@ -1920,7 +1920,7 @@ STEPS
 # written into the profile's table, and empty removes it again.
 check main profiles-page
 check_profiles_page() {
-  cat > "$KUKKA_CONFIG" <<TOML
+  cat > "$PYTTY_CONFIG" <<TOML
 [profiles.home]
 
 [profiles.work]
@@ -1932,7 +1932,7 @@ wait:0.5
 options:$tmp/profiles-page.txt
 setconfig:profiles.home.font_size=16
 wait:0.5
-type:cp '$KUKKA_CONFIG' '$tmp/profiles-page.toml'
+type:cp '$PYTTY_CONFIG' '$tmp/profiles-page.toml'
 enter
 wait:0.5
 setconfig:profiles.home.font_size=
@@ -1943,7 +1943,7 @@ STEPS
   grep -qx 'profiles: home, work' "$tmp/profiles-page.txt" || fail "Profiles page: $(grep '^profiles' "$tmp/profiles-page.txt")"
   grep -q '^option profiles.home.font_size ' "$tmp/profiles-page.txt" || fail "no fields of home: $(cat "$tmp/profiles-page.txt")"
   grep -qx 'font_size = 16.0' "$tmp/profiles-page.toml" || fail "the field was not written: $(cat "$tmp/profiles-page.toml")"
-  if grep -q 'font_size' "$KUKKA_CONFIG"; then fail "an empty field was not removed: $(cat "$KUKKA_CONFIG")"; fi
+  if grep -q 'font_size' "$PYTTY_CONFIG"; then fail "an empty field was not removed: $(cat "$PYTTY_CONFIG")"; fi
   echo "checks: profiles page ok"
 }
 
@@ -1952,7 +1952,7 @@ STEPS
 check main profile-menus
 check_profile_menus() {
   long=abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz
-  cat > "$KUKKA_CONFIG" <<TOML
+  cat > "$PYTTY_CONFIG" <<TOML
 [profiles.home]
 
 [profiles.'R&D']
@@ -1990,7 +1990,7 @@ STEPS
 # says why it does not work.
 check main missing-profile
 check_missing_profile() {
-  cat > "$KUKKA_CONFIG" <<TOML
+  cat > "$PYTTY_CONFIG" <<TOML
 default_profile = "Petrus"
 
 [hotkey]
@@ -2013,7 +2013,7 @@ STEPS
     || fail "missing profile chooser: $(option "$tmp/missing.txt" default_profile)"
   grep -q '^problem: .*Petrus' "$tmp/missing-problem.txt" || fail "no banner for the missing profile: $(cat "$tmp/missing-problem.txt")"
   grep -q '^problem: nil' "$tmp/missing-fixed.txt" || fail "the banner stayed after None: $(cat "$tmp/missing-fixed.txt")"
-  if grep -q '^default_profile' "$KUKKA_CONFIG"; then fail "None did not remove default_profile: $(cat "$KUKKA_CONFIG")"; fi
+  if grep -q '^default_profile' "$PYTTY_CONFIG"; then fail "None did not remove default_profile: $(cat "$PYTTY_CONFIG")"; fi
   grep -q '^hotkey problem: ctrl+§ is not a key that macOS can register' "$tmp/missing.txt" \
     || fail "no hotkey problem for ctrl+§: $(grep '^hotkey problem' "$tmp/missing.txt")"
   echo "checks: missing profile and hotkey problem ok"
@@ -2023,7 +2023,7 @@ STEPS
 # says why.
 check main bad-command
 check_bad_command() {
-  cat > "$KUKKA_CONFIG" <<TOML
+  cat > "$PYTTY_CONFIG" <<TOML
 [terminal]
 command = ["/no/such/program"]
 TOML
@@ -2049,7 +2049,7 @@ STEPS
 # names the command.
 check main command-ends-at-once
 check_command_ends_at_once() {
-  cat > "$KUKKA_CONFIG" <<TOML
+  cat > "$PYTTY_CONFIG" <<TOML
 [terminal]
 command = ["/bin/sh", "echo toinen"]
 TOML
@@ -2072,16 +2072,16 @@ STEPS
 check main command-env-path
 check_command_env_path() {
   mkdir -p "$tmp/bin"
-  printf '#!/bin/sh\nKUKKA_CHECK=via-env exec /bin/sh\n' > "$tmp/bin/kukka-check-shell"
-  chmod +x "$tmp/bin/kukka-check-shell"
-  cat > "$KUKKA_CONFIG" <<TOML
+  printf '#!/bin/sh\nPYTTY_CHECK=via-env exec /bin/sh\n' > "$tmp/bin/pytty-check-shell"
+  chmod +x "$tmp/bin/pytty-check-shell"
+  cat > "$PYTTY_CONFIG" <<TOML
 [terminal]
-command = ["kukka-check-shell"]
+command = ["pytty-check-shell"]
 env = { PATH = "$tmp/bin:/usr/bin:/bin" }
 TOML
   "$here/smoke.sh" - <<STEPS
 until:prompt
-type:clear; echo "\$KUKKA_CHECK:\$((40+2))"
+type:clear; echo "\$PYTTY_CHECK:\$((40+2))"
 enter
 until:text:via-env:42
 ax:$tmp/ax.txt
@@ -2096,7 +2096,7 @@ STEPS
 # "Open Config File" runs `links.editor` when it is set (here a copy stands in for an editor).
 check main open-config-editor
 check_open_config_editor() {
-  cat > "$KUKKA_CONFIG" <<TOML
+  cat > "$PYTTY_CONFIG" <<TOML
 [links]
 editor = "/bin/cp {path} $tmp/opened.toml"
 TOML
@@ -2107,7 +2107,7 @@ core:open_config
 waitfile:$tmp/opened.toml
 quit
 STEPS
-  cmp -s "$KUKKA_CONFIG" "$tmp/opened.toml" || fail "open_config did not run links.editor"
+  cmp -s "$PYTTY_CONFIG" "$tmp/opened.toml" || fail "open_config did not run links.editor"
   echo "checks: open config with links.editor ok"
 }
 
@@ -2117,26 +2117,26 @@ STEPS
 check main editor-chooser
 check_editor_chooser() {
   vim_args="'+call cursor({line},{column})' {path}"
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   "$here/smoke.sh" - <<STEPS
 until:prompt
 settings:links
 wait:0.5
 pick:Vim
 wait:0.5
-type:cp '$KUKKA_CONFIG' '$tmp/editor-vim.toml'
+type:cp '$PYTTY_CONFIG' '$tmp/editor-vim.toml'
 enter
 wait:0.5
 pick:System Default
 wait:0.5
-type:cp '$KUKKA_CONFIG' '$tmp/editor-default.toml'
+type:cp '$PYTTY_CONFIG' '$tmp/editor-default.toml'
 enter
 wait:0.5
 pick:Custom Command
 wait:0.5
 field:nosuch {path}
 wait:0.5
-type:cp '$KUKKA_CONFIG' '$tmp/editor-nosuch.toml'
+type:cp '$PYTTY_CONFIG' '$tmp/editor-nosuch.toml'
 enter
 wait:0.5
 choose:/usr/bin/vim
@@ -2147,14 +2147,14 @@ STEPS
     || fail "selecting Vim: $(cat "$tmp/editor-vim.toml")"
   if grep -q '^editor' "$tmp/editor-default.toml"; then fail "System Default kept: $(cat "$tmp/editor-default.toml")"; fi
   if grep -q '^editor' "$tmp/editor-nosuch.toml"; then fail "a missing program was written: $(cat "$tmp/editor-nosuch.toml")"; fi
-  grep -qxF "editor = \"/usr/bin/vim $vim_args\"" "$KUKKA_CONFIG" || fail "choosing /usr/bin/vim: $(cat "$KUKKA_CONFIG")"
+  grep -qxF "editor = \"/usr/bin/vim $vim_args\"" "$PYTTY_CONFIG" || fail "choosing /usr/bin/vim: $(cat "$PYTTY_CONFIG")"
   echo "checks: editor chooser ok"
 }
 
 # The shortcut recorder: keys are written, Escape cancels, Delete turns the hotkey off.
 check main shortcut-recorder
 check_shortcut_recorder() {
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   "$here/smoke.sh" - <<STEPS
 until:prompt
 settings:hotkey
@@ -2163,7 +2163,7 @@ record:ctrl+alt+k
 wait:0.5
 record:escape
 wait:0.5
-type:cp '$KUKKA_CONFIG' '$tmp/recorder-k.toml'
+type:cp '$PYTTY_CONFIG' '$tmp/recorder-k.toml'
 enter
 wait:0.5
 record:backspace
@@ -2171,7 +2171,7 @@ wait:0.5
 quit
 STEPS
   grep -qx 'shortcut = "ctrl+alt+k"' "$tmp/recorder-k.toml" || fail "recording ctrl+alt+k: $(cat "$tmp/recorder-k.toml")"
-  grep -qx 'shortcut = ""' "$KUKKA_CONFIG" || fail "delete did not turn the hotkey off: $(cat "$KUKKA_CONFIG")"
+  grep -qx 'shortcut = ""' "$PYTTY_CONFIG" || fail "delete did not turn the hotkey off: $(cat "$PYTTY_CONFIG")"
   echo "checks: shortcut recorder ok"
 }
 
@@ -2285,7 +2285,7 @@ STEPS
 # window) and the selection of navigation mode on its rows; Rename Space is a sheet.
 check main spaces
 check_spaces() {
-  KUKKA_STATE_DIR=$tmp/spaces-state "$here/smoke.sh" - <<STEPS
+  PYTTY_STATE_DIR=$tmp/spaces-state "$here/smoke.sh" - <<STEPS
 until:prompt
 layout:$tmp/sp.txt
 core:new_space
@@ -2373,11 +2373,11 @@ STEPS
   # It grew to the left where the screen ends, and the core keeps the frame.
   sed -n 's/^TerminalWindow frame (\([0-9.]*\), [0-9.]*, \([0-9.]*\), .* visible (\([0-9.]*\), [0-9.]*, \([0-9.]*\), .*/\1 \2 \3 \4/p' \
     "$tmp/sp-narrow.txt" | awk '{ exit !($1 + $2 <= $3 + $4) }' || fail "the window grew off its screen: $(cat "$tmp/sp-narrow.txt")"
-  local session=$tmp/spaces-state/kukka/session.toml
+  local session=$tmp/spaces-state/pytty/session.toml
   grep -Eq '(^|[ {,])width = 381(\.0)?([ },]|$)' "$session" || fail "the core did not get the grown frame: $(grep -n 'width' "$session")"
   # A saved frame narrower than that (a session of an older version) grows at the restore.
   sed -E -i '' 's/(^|[ {,])width = 381(\.0)?/\1width = 300.0/' "$session"
-  KUKKA_STATE_DIR=$tmp/spaces-state "$here/smoke.sh" - <<STEPS
+  PYTTY_STATE_DIR=$tmp/spaces-state "$here/smoke.sh" - <<STEPS
 wait:2
 windowinfo:$tmp/sp-restored.txt
 layout:$tmp/sp-restored-layout.txt
@@ -2387,22 +2387,22 @@ STEPS
     && grep -q '^  pane[0-9]* frame 141,0 240x' "$tmp/sp-restored-layout.txt" \
     || fail "a restored window too narrow for the sidebar did not grow: $(cat "$tmp/sp-restored.txt" "$tmp/sp-restored-layout.txt")"
   # So does a window of 20 columns, restored as a new window.
-  printf '[window]\ncolumns = 20\n[restore]\nwindow_frame = "default"\n' > "$KUKKA_CONFIG"
-  KUKKA_STATE_DIR=$tmp/spaces-state "$here/smoke.sh" - <<STEPS
+  printf '[window]\ncolumns = 20\n[restore]\nwindow_frame = "default"\n' > "$PYTTY_CONFIG"
+  PYTTY_STATE_DIR=$tmp/spaces-state "$here/smoke.sh" - <<STEPS
 wait:2
 windowinfo:$tmp/sp-default.txt
 layout:$tmp/sp-default-layout.txt
 quit
 STEPS
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   grep -q '^TerminalWindow frame ([0-9.]*, [0-9.]*, 381.0, ' "$tmp/sp-default.txt" \
     && grep -q '^  pane[0-9]* frame 141,0 240x' "$tmp/sp-default-layout.txt" \
     || fail "a new window of few columns did not grow for the sidebar: $(cat "$tmp/sp-default.txt" "$tmp/sp-default-layout.txt")"
   # And a window of 20 columns whose sidebar opened in full screen, after it (AppKit does
   # that), and a window whose sidebar opened while the app was hidden, when it shows (full
   # screen and Hide need a keyboard run).
-  printf '[window]\ncolumns = 20\n' > "$KUKKA_CONFIG"
-  KUKKA_SMOKE_KEYBOARD=1 KUKKA_STATE_DIR=$tmp/spaces-fullscreen-state "$here/smoke.sh" - <<STEPS
+  printf '[window]\ncolumns = 20\n' > "$PYTTY_CONFIG"
+  PYTTY_SMOKE_KEYBOARD=1 PYTTY_STATE_DIR=$tmp/spaces-fullscreen-state "$here/smoke.sh" - <<STEPS
 until:prompt
 windowinfo:$tmp/sp-fs0.txt
 fullscreen
@@ -2427,7 +2427,7 @@ windowinfo:$tmp/sp-hide.txt
 layout:$tmp/sp-fs-layout.txt
 quit
 STEPS
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   grep -q '^TerminalWindow frame ([0-9.]*, [0-9.]*, [12][0-9][0-9]\.0, ' "$tmp/sp-fs0.txt" \
     || fail "a window of 20 columns: $(cat "$tmp/sp-fs0.txt")"
   grep -q '^TerminalWindow frame ([0-9.]*, [0-9.]*, 381.0, .* fullscreen false ' "$tmp/sp-fs.txt" \
@@ -2448,11 +2448,11 @@ check main tmux-spaces
 check_tmux_spaces() {
   keyboard_vm tmux-spaces || return 0
   local tmux status=0 sock=$tmp/tmux.sock
-  local cli=${KUKKA_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/Kukka.app}/Contents/Resources/bin/kukka
+  local cli=${PYTTY_APP:-$(cd "$here/../../.." && pwd)/target/macos/app/debug/PyTTY.app}/Contents/Resources/bin/pytty
   tmux=$(PATH=$PATH:/opt/homebrew/bin command -v tmux) || fail "tmux-spaces needs tmux: brew install tmux in the VM"
   # The gateway is hung up 3 s after detach-client if it is still there: the last layout
   # comes later.
-  KUKKA_SMOKE_KEYBOARD=1 KUKKA_STATE_DIR=$tmp/tmux-state "$here/smoke.sh" - <<STEPS || status=$?
+  PYTTY_SMOKE_KEYBOARD=1 PYTTY_STATE_DIR=$tmp/tmux-state "$here/smoke.sh" - <<STEPS || status=$?
 until:prompt
 until:key:TerminalWindow
 type:'$tmux' -S '$sock' -f /dev/null -CC new -s kk
@@ -2506,7 +2506,7 @@ STEPS
 # (OSC 9) and Close Space from the menu of its row name its place.
 check main spaces-hidden
 check_spaces_hidden() {
-  KUKKA_STATE_DIR=$tmp/spaces-hidden-state "$here/smoke.sh" - <<STEPS
+  PYTTY_STATE_DIR=$tmp/spaces-hidden-state "$here/smoke.sh" - <<STEPS
 until:prompt
 core:split:down
 wait:0.6
@@ -2642,7 +2642,7 @@ STEPS
 # group is not taken back for it (ADR 0035).
 check main spaces-gestures
 check_spaces_gestures() {
-  KUKKA_STATE_DIR=$tmp/spaces-gestures-state "$here/smoke.sh" - <<STEPS
+  PYTTY_STATE_DIR=$tmp/spaces-gestures-state "$here/smoke.sh" - <<STEPS
 until:prompt
 core:new_space
 wait:0.5
@@ -2666,7 +2666,7 @@ STEPS
   state 3 | grep -q 'core tabs \[\([23]\), \([23]\)\] .* native \[\1, \2\]' || fail "Merge All Windows with two spaces: $(state 3)"
   ! grep -q '^tab window of [23] to tab 1$' "$tmp/sg-log.txt" || fail "a merged window was taken back: $(cat "$tmp/sg-log.txt")"
   rm -rf "$tmp/sg.txt" "$tmp/spaces-gestures-state"
-  KUKKA_STATE_DIR=$tmp/spaces-gestures-state "$here/smoke.sh" - <<STEPS
+  PYTTY_STATE_DIR=$tmp/spaces-gestures-state "$here/smoke.sh" - <<STEPS
 until:prompt
 core:new_tab
 wait:0.6
@@ -2704,11 +2704,11 @@ STEPS
 check main spaces-tab-drag
 check_spaces_tab_drag() {
   keyboard_vm spaces-tab-drag || return 0
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   rm -rf "$tmp/tab-drag-state" "$tmp"/td*
   tab_bar_defaults() {
-    defaults read dev.kukka.Kukka 2> /dev/null | sed -n 's/^ *"\{0,1\}\(NSWindowTabbingShoudShowTabBarKey[^"=]*\)"\{0,1\} = .*/\1/p' \
-      | while IFS= read -r key; do defaults delete dev.kukka.Kukka "$key"; done
+    defaults read com.perkelelabs.PyTTY 2> /dev/null | sed -n 's/^ *"\{0,1\}\(NSWindowTabbingShoudShowTabBarKey[^"=]*\)"\{0,1\} = .*/\1/p' \
+      | while IFS= read -r key; do defaults delete com.perkelelabs.PyTTY "$key"; done
   }
   tab_bar_defaults
   (
@@ -2723,7 +2723,7 @@ check_spaces_tab_drag() {
   local driver=$! status=0
   # The waits after the drop and the typed line: AppKit's animation of the drop, and cat's
   # copy of the line, which is the same text as the terminal's echo.
-  KUKKA_SMOKE_KEYBOARD=1 KUKKA_STATE_DIR=$tmp/tab-drag-state "$here/smoke.sh" - <<STEPS || status=$?
+  PYTTY_SMOKE_KEYBOARD=1 PYTTY_STATE_DIR=$tmp/tab-drag-state "$here/smoke.sh" - <<STEPS || status=$?
 until:prompt
 until:key:TerminalWindow
 setframe:40,300,640,420
@@ -2823,11 +2823,11 @@ grid_size() { block "$1" "$2" | awk -v p="$3" '$1 == p { for (i = 1; i < NF; i++
 check main spaces-fullscreen
 check_spaces_fullscreen() {
   keyboard_vm spaces-fullscreen || return 0
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   rm -rf "$tmp/fullscreen-state" "$tmp"/fs*
   winch_script
   # wait: the full screen animation, with nothing that marks its end.
-  KUKKA_SMOKE_KEYBOARD=1 KUKKA_STATE_DIR=$tmp/fullscreen-state "$here/smoke.sh" - <<STEPS
+  PYTTY_SMOKE_KEYBOARD=1 PYTTY_STATE_DIR=$tmp/fullscreen-state "$here/smoke.sh" - <<STEPS
 until:prompt
 until:key:TerminalWindow
 core:new_space
@@ -2897,9 +2897,9 @@ STEPS
 check main spaces-fullscreen-merge
 check_spaces_fullscreen_merge() {
   keyboard_vm spaces-fullscreen-merge || return 0
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   rm -rf "$tmp/fs-merge-state" "$tmp"/fsm*
-  KUKKA_SMOKE_KEYBOARD=1 KUKKA_STATE_DIR=$tmp/fs-merge-state "$here/smoke.sh" - <<STEPS
+  PYTTY_SMOKE_KEYBOARD=1 PYTTY_STATE_DIR=$tmp/fs-merge-state "$here/smoke.sh" - <<STEPS
 until:prompt
 until:key:TerminalWindow
 core:new_space
@@ -2951,7 +2951,7 @@ STEPS
 check main spaces-tab-to-space
 check_spaces_tab_to_space() {
   keyboard_vm spaces-tab-to-space || return 0
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   rm -rf "$tmp/tab-space-state" "$tmp"/ts*
   (
     trap 'touch "$tmp/ts-done"' EXIT
@@ -2963,7 +2963,7 @@ check_spaces_tab_to_space() {
     "$ui_tool" drag "$win" "$win" "$win" "$space_row" > "$tmp/ts-driver.txt" 2>&1 || true
   ) &
   local driver=$! status=0
-  KUKKA_SMOKE_KEYBOARD=1 KUKKA_STATE_DIR=$tmp/tab-space-state "$here/smoke.sh" - <<STEPS || status=$?
+  PYTTY_SMOKE_KEYBOARD=1 PYTTY_STATE_DIR=$tmp/tab-space-state "$here/smoke.sh" - <<STEPS || status=$?
 until:prompt
 until:key:TerminalWindow
 setframe:80,200,760,460
@@ -3027,8 +3027,8 @@ STEPS
 # draggable divider between pane1 and pane3; View and pane context menus list Zoom Pane Group.
 check main zoom-group
 check_zoom_group() {
-  : > "$KUKKA_CONFIG"
-  rm -rf "$KUKKA_STATE_DIR" "$tmp"/zg*
+  : > "$PYTTY_CONFIG"
+  rm -rf "$PYTTY_STATE_DIR" "$tmp"/zg*
   "$here/smoke.sh" - <<STEPS
 until:prompt
 core:split:down
@@ -3100,20 +3100,20 @@ STEPS
 }
 
 # A build from before the space UI (main at 6707380, before the app set
-# kukka_app_set_shows_spaces) with a state directory of two spaces: all tabs open in one list,
+# pytty_app_set_shows_spaces) with a state directory of two spaces: all tabs open in one list,
 # and the programs that this build left running (`quit:keep`) are the same processes and still
-# read. Only with KUKKA_OLDER_APP, the path of that build's Kukka.app, which vm.sh brings to
+# read. Only with PYTTY_OLDER_APP, the path of that build's PyTTY.app, which vm.sh brings to
 # the same path in the guest (docs/macos.md).
 check main older-build
 check_older_build() {
-  [[ -n ${KUKKA_OLDER_APP:-} ]] || { echo "checks: older-build skipped: no KUKKA_OLDER_APP"; return 0; }
+  [[ -n ${PYTTY_OLDER_APP:-} ]] || { echo "checks: older-build skipped: no PYTTY_OLDER_APP"; return 0; }
   local state=$tmp/older-state
   rm -rf "$state" "$tmp"/ob*
-  : > "$KUKKA_CONFIG"
+  : > "$PYTTY_CONFIG"
   sleeps() { pgrep -f 'sleep 105[12]' | sort -n | tr '\n' ' '; }
   # The daemon and the programs of this check, also of a run that failed before the end.
   older_end() {
-    pkill -f 'kukka-ptyd --ptyd --socket .*/older-state/' || true
+    pkill -f 'pytty-ptyd --ptyd --socket .*/older-state/' || true
     pkill -f 'sleep 105[12]' || true
   }
   local driver=
@@ -3123,7 +3123,7 @@ check_older_build() {
     fail "older build: $1"
   }
   older_end
-  KUKKA_STATE_DIR=$state "$here/smoke.sh" - <<STEPS || older_fail "the run of this build failed"
+  PYTTY_STATE_DIR=$state "$here/smoke.sh" - <<STEPS || older_fail "the run of this build failed"
 until:prompt
 type:clear; echo "one-\$((6*7))-\$\$"; sleep 1051
 enter
@@ -3145,15 +3145,15 @@ STEPS
   one=$(sed -n 's/^one-42-\([0-9][0-9]*\).*/\1/p' "$tmp/ob-ax1.txt" | head -1)
   two=$(sed -n 's/^two-42-\([0-9][0-9]*\).*/\1/p' "$tmp/ob-ax2.txt" | head -1)
   [[ $before =~ ^[0-9]+\ [0-9]+\ $ && -n $one && -n $two ]] || older_fail "no two programs: '$before' '$one' '$two'"
-  [[ $(grep -c '^\[\[windows.spaces\]\]' "$state/kukka/session.toml") == 2 ]] \
-    || older_fail "the state has no two spaces: $(cat "$state/kukka/session.toml")"
+  [[ $(grep -c '^\[\[windows.spaces\]\]' "$state/pytty/session.toml") == 2 ]] \
+    || older_fail "the state has no two spaces: $(cat "$state/pytty/session.toml")"
   (
     until [[ -e $tmp/ob-ready ]]; do sleep 0.1; done
     sleeps > "$tmp/ob-sleeps.txt"
     touch "$tmp/ob-done"
   ) &
   driver=$!
-  KUKKA_APP=$KUKKA_OLDER_APP KUKKA_STATE_DIR=$state "$here/smoke.sh" - <<STEPS || older_fail "the run of the older build failed"
+  PYTTY_APP=$PYTTY_OLDER_APP PYTTY_STATE_DIR=$state "$here/smoke.sh" - <<STEPS || older_fail "the run of the older build failed"
 until:text:one-42-
 layout:$tmp/ob.txt
 mark:$tmp/ob-ready
@@ -3227,7 +3227,7 @@ if [[ -n $__list_only ]]; then
   exit 0
 fi
 source "$here/host-gui-guard.sh" # GUI runs happen in the VM (scripts/vm.sh)
-# vm.sh brings ui-ax to the guest; a host run (KUKKA_ALLOW_HOST_GUI) builds it here.
+# vm.sh brings ui-ax to the guest; a host run (PYTTY_ALLOW_HOST_GUI) builds it here.
 if [[ ! -x $ui_tool || $here/ui-ax.swift -nt $ui_tool ]]; then
   mkdir -p "$(dirname "$ui_tool")"
   swiftc -O -target arm64-apple-macos14 "$here/ui-ax.swift" -o "$ui_tool"
@@ -3248,8 +3248,8 @@ __on_exit() {
   [[ $status == 0 || -z $__current ]] || echo "checks: FAILED in $__current (status $status)" >&2
 }
 trap __on_exit EXIT
-export KUKKA_CONFIG=$tmp/config.toml KUKKA_STATE_DIR=$tmp/state
-: > "$KUKKA_CONFIG"
+export PYTTY_CONFIG=$tmp/config.toml PYTTY_STATE_DIR=$tmp/state
+: > "$PYTTY_CONFIG"
 
 __count=0
 for __entry in "${CHECKS[@]}"; do

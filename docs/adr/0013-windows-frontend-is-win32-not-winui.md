@@ -8,5 +8,5 @@ Win32 with DWM Mica and DirectComposition, and it draws its own tab strip.
 
 ## Consequences
 
-- The tab strip and parts of the settings window are drawn by kukka. This is an
+- The tab strip and parts of the settings window are drawn by pytty. This is an
   exception to "no custom-drawn fake widgets" in `docs/architecture.md`.

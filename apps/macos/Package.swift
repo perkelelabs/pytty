@@ -2,19 +2,19 @@
 import PackageDescription
 
 let package = Package(
-    name: "Kukka",
+    name: "PyTTY",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "Kukka", targets: ["Kukka"]),
+        .executable(name: "PyTTY", targets: ["PyTTY"]),
     ],
     targets: [
         // Pure Swift, no AppKit: view-side models that are unit tested.
-        .target(name: "KukkaModel"),
-        // crates/kukka-ffi as a static library + C header; built by scripts/build-core.sh.
-        .binaryTarget(name: "KukkaCore", path: "Frameworks/KukkaCore.xcframework"),
+        .target(name: "PyTTYModel"),
+        // crates/pytty-ffi as a static library + C header; built by scripts/build-core.sh.
+        .binaryTarget(name: "PyTTYCore", path: "Frameworks/PyTTYCore.xcframework"),
         .executableTarget(
-            name: "Kukka",
-            dependencies: ["KukkaModel", "KukkaCore"],
+            name: "PyTTY",
+            dependencies: ["PyTTYModel", "PyTTYCore"],
             swiftSettings: [.defaultIsolation(MainActor.self)],
             linkerSettings: [
                 .linkedFramework("AppKit"),
@@ -23,6 +23,6 @@ let package = Package(
                 .linkedFramework("QuartzCore"),
             ]
         ),
-        .testTarget(name: "KukkaModelTests", dependencies: ["KukkaModel"]),
+        .testTarget(name: "PyTTYModelTests", dependencies: ["PyTTYModel"]),
     ]
 )

@@ -5,7 +5,7 @@
 //! and a second button). Pure layout and hit testing; drawing is in `win::paint`, the Win32
 //! hit-test mapping in `win::frame`.
 
-use kukka_core::config::ProblemBanner;
+use pytty_core::config::ProblemBanner;
 
 use crate::geometry::{Rect, Scale};
 
@@ -532,7 +532,7 @@ mod tests {
         assert_eq!(label_width("Open Configuration"), 150.0);
         assert!(label_width("Reset to the General Setting") > label_width("Show Problems"));
         assert_eq!(label_width("Remove"), BANNER_BUTTON_MIN_WIDTH);
-        let config = kukka_core::Config::parse(
+        let config = pytty_core::Config::parse(
             "[hotkey]\nsize = 40\n\n[font]\nsize = \"big\"\n",
             Some(std::path::Path::new("c.toml")),
         )

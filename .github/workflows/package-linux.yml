@@ -42,7 +42,7 @@ jobs:
         if: matrix.kind != 'flatpak'
         with:
           workspaces: ${{ matrix.kind == 'deb' && '. -> target/linux-deb' || '. -> target/linux' }}
-          key: ${{ matrix.kind }}-${{ env.KUKKA_LINUX_IMAGE_TAG }}-${{ hashFiles('third_party/libghostty-vt-sys/build.rs') }}
+          key: ${{ matrix.kind }}-${{ env.PYTTY_LINUX_IMAGE_TAG }}-${{ hashFiles('third_party/libghostty-vt-sys/build.rs') }}
           cache-directories: ~/.cache/zig
           cache-workspace-crates: "true"
           cache-on-failure: "true"
@@ -57,7 +57,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: kukka-linux-${{ matrix.kind }}-${{ matrix.arch }}
+          name: pytty-linux-${{ matrix.kind }}-${{ matrix.arch }}
           path: dist/
           retention-days: 14
           if-no-files-found: error

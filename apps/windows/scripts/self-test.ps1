@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Drives a kukka.exe through the self-test (KUKKA_DEBUG_SCRIPT) and saves its log and screenshots.
+Drives a pytty.exe through the self-test (PYTTY_DEBUG_SCRIPT) and saves its log and screenshots.
 
 .DESCRIPTION
 Used by CI against the debug build and against the installed release app (docs/windows.md, CI).
@@ -12,17 +12,17 @@ The script types into the default shell (pwsh with automatic shell integration):
   tab's other pane (`move_pane`; that pane is then to its right);
 - the app icon printed inline with OSC 1337 File, to see whether images survive ConPTY;
 - `exit 3`, which must arrive as OSC 133 marks and CommandFinished(3);
-- a badge set through the CLI over IPC (the pane comes from KUKKA_PANE);
+- a badge set through the CLI over IPC (the pane comes from PYTTY_PANE);
 - bells for 1.5 s (the visual bell fades in 200 ms), so one shot catches the badge and the flash.
 
 .PARAMETER Exe
-The kukka.exe to run: a debug build (console app) or the installed GUI app.
+The pytty.exe to run: a debug build (console app) or the installed GUI app.
 
 .PARAMETER Cli
-What the shell inside kukka runs for the CLI: a console kukka.exe, or `kukka` from PATH.
+What the shell inside pytty runs for the CLI: a console pytty.exe, or `pytty` from PATH.
 
 .PARAMETER Out
-Folder for kukka.log and the PNGs.
+Folder for pytty.log and the PNGs.
 #>
 param(
     [Parameter(Mandatory)] [string] $Exe,
@@ -38,11 +38,11 @@ $script = @'
 type echo ('hel' + 'lo')\n
 expect hello
 settle
-shot SHOTS/kukka.png
-type $p = Join-Path $env:LOCALAPPDATA 'kukka/kukka.png'; $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($p)); Write-Host -NoNewline ("`e]1337;File=inline=1;width=16;height=8:" + $b + "`a"); Write-Host ''; echo ('ima' + 'ge-done')\n
+shot SHOTS/pytty.png
+type $p = Join-Path $env:LOCALAPPDATA 'pytty/pytty.png'; $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($p)); Write-Host -NoNewline ("`e]1337;File=inline=1;width=16;height=8:" + $b + "`a"); Write-Host ''; echo ('ima' + 'ge-done')\n
 expect image-done
 settle
-shot SHOTS/kukka-image.png
+shot SHOTS/pytty-image.png
 expectlog mark PromptStart
 type cd C:\\; pwsh -NoProfile -Command 'exit 3'\n
 expectlog command finished: exit Some(3)
@@ -50,7 +50,7 @@ do split:right
 type echo ('wor' + 'ld')\n
 expect world
 settle
-shot SHOTS/kukka-split.png
+shot SHOTS/pytty-split.png
 bar pin
 do new_tab
 type echo ('tab' + 'two')\n
@@ -58,35 +58,35 @@ expect tabtwo
 do focus_pane:right
 expect world
 settle
-shot SHOTS/kukka-pinned.png
+shot SHOTS/pytty-pinned.png
 bar pin
 bar move left
 expectlog pane drop moved
 do focus_pane:right
 expect tabtwo
 settle
-shot SHOTS/kukka-moved.png
+shot SHOTS/pytty-moved.png
 do focus_pane:left
-type & $env:KUKKA_CLI set-badge CI; echo ('bad' + 'ge-set')\n
+type & $env:PYTTY_CLI set-badge CI; echo ('bad' + 'ge-set')\n
 expect badge-set
 type 1..30 | % { Write-Host -NoNewline ([char]7); Start-Sleep -Milliseconds 50 }; echo ('bel' + 'l-done')\n
 expectlog rang the bell
-shot SHOTS/kukka-badge-bell.png
+shot SHOTS/pytty-badge-bell.png
 expect bell-done
 find world
 settle
-shot SHOTS/kukka-find.png
+shot SHOTS/pytty-find.png
 findclose
 settings
 settle
-shotsettings SHOTS/kukka-settings.png
+shotsettings SHOTS/pytty-settings.png
 quit
 '@
-$env:KUKKA_DEBUG_SCRIPT = $script.Replace('SHOTS', $shots)
+$env:PYTTY_DEBUG_SCRIPT = $script.Replace('SHOTS', $shots)
 # Read by the typed badge command; an environment variable, so paths need no escaping.
-$env:KUKKA_CLI = $Cli
+$env:PYTTY_CLI = $Cli
 # Visual bell (the default is sound); nothing else differs from the defaults.
-$env:KUKKA_CONFIG = Join-Path ([IO.Path]::GetTempPath()) 'kukka-self-test.toml'
-Set-Content $env:KUKKA_CONFIG "[notifications]`nbell = `"visual`""
+$env:PYTTY_CONFIG = Join-Path ([IO.Path]::GetTempPath()) 'pytty-self-test.toml'
+Set-Content $env:PYTTY_CONFIG "[notifications]`nbell = `"visual`""
 
-& (Join-Path $PSScriptRoot 'run-logged.ps1') -Exe $Exe -Log (Join-Path $shots 'kukka.log')
+& (Join-Path $PSScriptRoot 'run-logged.ps1') -Exe $Exe -Log (Join-Path $shots 'pytty.log')

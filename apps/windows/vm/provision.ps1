@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Installs the build tools into kukka-win-vm, matching CI's windows-11-arm job
+Installs the build tools into pytty-win-vm, matching CI's windows-11-arm job
 (.github/actions/windows-setup): Rust stable (aarch64-pc-windows-msvc), MSVC Build Tools with
 the ARM64 compilers and the Windows SDK, Zig 0.16.0 (the x86_64 build under emulation, pinned by
 SHA-256 as on CI), Git for Windows (git for the Ghostty fetch, bash for fetch-conpty.sh) and
@@ -9,8 +9,8 @@ Run by apps/windows/scripts/vm.sh provision over SSH, elevated (admin).
 #>
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$ua = 'kukka-dev (https://github.com/matti/kukka)'
-$dl = 'C:\kukka-vm\downloads'
+$ua = 'pytty-dev (https://github.com/perkelelabs/pytty)'
+$dl = 'C:\pytty-vm\downloads'
 New-Item -ItemType Directory -Force $dl, C:\tools | Out-Null
 
 function Get-Release([string] $repo, [string] $pattern) {

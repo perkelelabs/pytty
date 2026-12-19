@@ -6,7 +6,7 @@ exclude = ["third_party"]
 [workspace.package]
 edition = "2024"
 version = "0.1.0"
-license = "MIT"
+license = "GPL-2.0-or-later"
 rust-version = "1.98"
 
 [workspace.lints.rust]
@@ -40,7 +40,7 @@ codegen-units = 16
 incremental = true
 
 # Build scripts and their dependencies get build-override (opt-level 0), which makes
-# kukka-setup's payload compression (zstd level 19, apps/windows-installer/build) crawl.
+# pytty-setup's payload compression (zstd level 19, apps/windows-installer/build) crawl.
 [profile.release.package.zstd-sys]
 opt-level = 3
 

@@ -7,7 +7,7 @@
 //! `HKCU\Software\Classes\AppUserModelId\<AUMID>` with `DisplayName` and `IconUri`; the process
 //! adopts the id with `SetCurrentProcessExplicitAppUserModelID` and shows toasts through WinRT
 //! `ToastNotificationManager::CreateToastNotifierWithId`. Clicks are handled in-process with
-//! `ToastNotification::Activated` (enough while kukka runs, which is when terminals notify); a
+//! `ToastNotification::Activated` (enough while pytty runs, which is when terminals notify); a
 //! COM activator for clicks after exit would need `CustomActivator` too.
 
 use std::path::PathBuf;
@@ -26,9 +26,9 @@ use windows::core::{HSTRING, IInspectable, PCWSTR, Result};
 
 use super::util::{log, pcwstr, wide};
 
-pub const AUMID: &str = "Kukka.Terminal";
-/// The group of kukka's toasts in the notification center (a removal names tag and group).
-const GROUP: &str = "kukka";
+pub const AUMID: &str = "PerkeleLabs.PyTTY";
+/// The group of pytty's toasts in the notification center (a removal names tag and group).
+const GROUP: &str = "pytty";
 /// Posted to a window when the user clicks a toast (wParam: pane id).
 pub const WM_APP_TOAST: u32 = WM_APP + 4;
 /// `RT_ICON` id of the 256 px PNG: the last of `ICON_SIZES` in build/main.rs.
@@ -42,7 +42,7 @@ pub fn register(hinstance: HINSTANCE) {
         log!("SetCurrentProcessExplicitAppUserModelID failed: {err}");
     }
     let key = wide(&format!("Software\\Classes\\AppUserModelId\\{AUMID}"));
-    set_value(&key, "DisplayName", "kukka");
+    set_value(&key, "DisplayName", "pytty");
     if let Some(icon) = write_icon(hinstance) {
         set_value(&key, "IconUri", &icon.display().to_string());
     }
@@ -67,7 +67,7 @@ fn set_value(key: &[u16], name: &str, value: &str) {
     }
 }
 
-/// The toast icon must be a file: copy the embedded 256 px PNG to `%LOCALAPPDATA%\kukka`.
+/// The toast icon must be a file: copy the embedded 256 px PNG to `%LOCALAPPDATA%\pytty`.
 fn write_icon(hinstance: HINSTANCE) -> Option<PathBuf> {
     // SAFETY: resource lookups in our own module; the locked data lives as long as the module.
     let png = unsafe {
@@ -87,8 +87,8 @@ fn write_icon(hinstance: HINSTANCE) -> Option<PathBuf> {
         }
         std::slice::from_raw_parts(ptr, size)
     };
-    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("kukka");
-    let path = dir.join("kukka.png");
+    let dir = PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("pytty");
+    let path = dir.join("pytty.png");
     if std::fs::read(&path).ok().as_deref() != Some(png) {
         std::fs::create_dir_all(&dir).ok()?;
         std::fs::write(&path, png).ok()?;
@@ -112,7 +112,7 @@ impl Toaster {
     pub fn show(&self, title: &str, body: &str, window: HWND, pane: u64, tag: &str) -> Result<()> {
         let xml = format!(
             "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
-            escape(if title.is_empty() { "kukka" } else { title }),
+            escape(if title.is_empty() { "pytty" } else { title }),
             escape(body),
         );
         let doc = XmlDocument::new()?;

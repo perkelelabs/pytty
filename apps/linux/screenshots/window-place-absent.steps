@@ -1,7 +1,7 @@
-# Window places where kukka's GNOME Shell extension cannot be (G3, 2.9): COMPOSITOR=sway
-# KUKKA_DESKTOP=KDE KUKKA_LOG=info, and COMPOSITOR=x11 KUKKA_DESKTOP=GNOME KUKKA_LOG=info.
-# kukka serves no object of contract 3, writes no state file, and does not wait for an
-# extension (no line "extension:" in its log, /tmp/kukka.log of docker/screenshot.sh); the
+# Window places where pytty's GNOME Shell extension cannot be (G3, 2.9): COMPOSITOR=sway
+# PYTTY_DESKTOP=KDE PYTTY_LOG=info, and COMPOSITOR=x11 PYTTY_DESKTOP=GNOME PYTTY_LOG=info.
+# pytty serves no object of contract 3, writes no state file, and does not wait for an
+# extension (no line "extension:" in its log, /tmp/pytty.log of docker/screenshot.sh); the
 # restored window has its saved size, as before. Checks print
 # "window-place-absent-check <name>: ok|FAIL" (the relaunch:
 # "window-place-absent-relaunch-check").

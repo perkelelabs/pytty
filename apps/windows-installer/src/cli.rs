@@ -14,22 +14,22 @@ pub enum Exit {
     Failed = 1,
     Usage = 2,
     Cancelled = 3,
-    /// kukka is running from the install folder.
+    /// pytty is running from the install folder.
     InUse = 4,
-    /// A newer kukka is installed (see `--allow-downgrade`).
+    /// A newer pytty is installed (see `--allow-downgrade`).
     Newer = 5,
-    /// Another kukka-setup is running.
+    /// Another pytty-setup is running.
     Busy = 6,
 }
 
 const EXIT_CODES: &str = "Exit codes: 0 done, 1 failed (an install rolls back), 2 bad command line, \
-3 cancelled, 4 kukka is running, 5 a newer kukka is installed, 6 another kukka-setup is running.";
+3 cancelled, 4 pytty is running, 5 a newer pytty is installed, 6 another pytty-setup is running.";
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "kukka-setup",
+    name = "pytty-setup",
     version,
-    about = "Installs kukka for the current user; no administrator rights needed.",
+    about = "Installs pytty for the current user; no administrator rights needed.",
     after_help = EXIT_CODES
 )]
 pub struct Cli {
@@ -37,23 +37,23 @@ pub struct Cli {
     #[arg(short, long)]
     pub quiet: bool,
 
-    /// Install into DIR [default: where kukka is installed, else %LOCALAPPDATA%\Programs\kukka] (also /D=DIR)
+    /// Install into DIR [default: where pytty is installed, else %LOCALAPPDATA%\Programs\pytty] (also /D=DIR)
     #[arg(long, value_name = "DIR")]
     pub dir: Option<PathBuf>,
 
-    /// Add "Open kukka here" to folder context menus [default for new installs; upgrades keep the current choice]
+    /// Add "Open PyTTY here" to folder context menus [default for new installs; upgrades keep the current choice]
     #[arg(long, conflicts_with = "no_context_menu")]
     pub context_menu: bool,
 
-    /// Leave "Open kukka here" out, removing it if present
+    /// Leave "Open PyTTY here" out, removing it if present
     #[arg(long)]
     pub no_context_menu: bool,
 
-    /// Close a running kukka first (it still asks about tabs with running programs)
+    /// Close a running pytty first (it still asks about tabs with running programs)
     #[arg(long)]
     pub close_running: bool,
 
-    /// With --quiet: how long a running kukka may take to exit before setup gives up with 4
+    /// With --quiet: how long a running pytty may take to exit before setup gives up with 4
     /// [default: 5, or 60 with --close-running]
     #[arg(long, value_name = "SECONDS")]
     pub wait: Option<u64>,
@@ -62,11 +62,11 @@ pub struct Cli {
     #[arg(long)]
     pub allow_downgrade: bool,
 
-    /// Start kukka when done
+    /// Start pytty when done
     #[arg(long)]
     pub launch: bool,
 
-    /// Remove kukka (what Apps & features runs); settings and history stay
+    /// Remove pytty (what Apps & features runs); settings and history stay
     #[arg(long, conflicts_with_all = ["dir", "context_menu", "no_context_menu", "allow_downgrade", "launch"])]
     pub uninstall: bool,
 
@@ -87,7 +87,7 @@ impl Cli {
         )
     }
 
-    /// How long a running kukka may take to exit (`--quiet`): long enough for one that was
+    /// How long a running pytty may take to exit (`--quiet`): long enough for one that was
     /// just asked to quit, or for answering its question about running programs.
     pub fn wait(&self) -> std::time::Duration {
         let default = if self.close_running { 60 } else { 5 };
@@ -129,7 +129,7 @@ mod tests {
     use super::*;
 
     fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
-        Cli::parse_args(["kukka-setup"].iter().chain(args).map(OsString::from))
+        Cli::parse_args(["pytty-setup"].iter().chain(args).map(OsString::from))
     }
 
     #[test]
@@ -146,8 +146,8 @@ mod tests {
     fn nsis_style_switches() {
         assert!(parse(&["/S"]).unwrap().quiet);
         assert!(parse(&["/s"]).unwrap().quiet);
-        let cli = parse(&["/S", r"/D=C:\Tools\kukka x"]).unwrap();
-        assert_eq!(cli.dir, Some(PathBuf::from(r"C:\Tools\kukka x")));
+        let cli = parse(&["/S", r"/D=C:\Tools\pytty x"]).unwrap();
+        assert_eq!(cli.dir, Some(PathBuf::from(r"C:\Tools\pytty x")));
         assert_eq!(parse(&["/?"]).unwrap_err().kind(), ErrorKind::DisplayHelp);
     }
 

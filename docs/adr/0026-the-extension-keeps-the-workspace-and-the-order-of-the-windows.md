@@ -3,7 +3,7 @@
 Status: accepted. Extends ADR 0022: new keys in contract 3, no new contract. ADR 0028 changes
 it: the saved workspace applies only after a relaunch.
 
-A restart of kukka (an update) closes each window and opens it again. Before this, a
+A restart of pytty (an update) closes each window and opens it again. Before this, a
 restored window came back on the workspace in use, not minimized, and in the order in
 which GTK mapped it. Only code in the compositor can read and set a workspace, so the
 GNOME Shell extension (`VERSION` 5) now reports the workspace and the minimized state of
@@ -23,14 +23,14 @@ order before it shows.
   extension applies the workspace (`change_workspace_by_index` with the append flag) and
   the minimized state before the first buffer, raises the restored windows of a workspace
   in their order at each map, and activates the `focus` window when it shows on the
-  workspace in use. A target of a window that shows has none of these keys: kukka does
+  workspace in use. A target of a window that shows has none of these keys: pytty does
   not move a window between workspaces.
-- kukka shows such a window with `gtk_widget_set_visible`, not `gtk_window_present`, when
+- pytty shows such a window with `gtk_widget_set_visible`, not `gtk_window_present`, when
   the extension has `VERSION` 5 or later: the XDG activation of `present` takes GNOME to
   the workspace of the window, unminimizes it and raises it (spike S6 of issue #43).
 - A window that is minimized or on another workspace does not map. The extension places
   it at its first size and confirms it with no map.
-- A new signal `Restarting` (kukka to the extension) comes before the windows close. The
+- A new signal `Restarting` (pytty to the extension) comes before the windows close. The
   extension calls `Main.wm.keepWorkspaceAlive` for 10 s for each workspace with a
   terminal window, so that dynamic workspaces do not go away and the saved numbers stay
   correct.

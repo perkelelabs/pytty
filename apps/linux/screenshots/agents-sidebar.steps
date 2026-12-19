@@ -8,7 +8,7 @@
 # one space; a window that closes; a pane of the hotkey window and a click on its row. Run
 # with COMPOSITOR=x11: xdotool activates the first window again, finds the active window
 # and presses the hotkey. Checks print "agents-sidebar-check <name>: ok|FAIL".
-exec mkdir -p ~/alpha ~/beta ~/bin ~/.config/kukka && cp "$(command -v sleep)" ~/bin/claude && printf '# my config\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/alpha ~/beta ~/bin ~/.config/pytty && cp "$(command -v sleep)" ~/bin/claude && printf '# my config\n' > ~/.config/pytty/config.toml
 do reload_config
 # Space 1 (alpha): the program claude, which is in the list of agent programs.
 type PS1='$ '; cd ~/alpha; clear\n
@@ -30,11 +30,11 @@ do select_space:1
 sidebar idle-space [1 alpha]|2 beta (idle)
 # Window 2: a program reports that it waits for the user, with the name codex.
 exec printf '%s\n' 'printf "\033]7501;state=blocked:app=codex\033\\\\"' 'echo pane-codex' 'exec sleep 601' > /tmp/codex.sh
-exec /target/debug/kukka-linux new-window -- sh /tmp/codex.sh
+exec /target/debug/pytty-linux new-window -- sh /tmp/codex.sh
 expect-windows 2
-exec sleep 2; timeout 5 xdotool windowactivate --sync "$(xdotool search --onlyvisible --class kukka | sort -n | head -1)"; sleep 0.5
+exec sleep 2; timeout 5 xdotool windowactivate --sync "$(xdotool search --onlyvisible --class pytty | sort -n | head -1)"; sleep 0.5
 windows
-exec /target/debug/kukka-linux list
+exec /target/debug/pytty-linux list
 # Agents of: all windows (the default). Order of agents: Grouped (the default), the order
 # of the windows, spaces and tabs, with a heading row for each space. The heading row names
 # the space and the window, so the agent row does not. The accessible label has the whole
@@ -56,8 +56,8 @@ agents click-space-current # Window 1 · alpha|1 alpha · claude (unknown)|# Win
 check-text click-pane pane-pi
 # A click on the row of codex brings window 2 to the front; window 1 keeps pi highlighted.
 agent-click 6
-exec w=$(xdotool search --onlyvisible --class kukka | sort -n | tail -1); for i in $(seq 100); do a=$(xdotool getactivewindow); [ "$a" = "$w" ] && break; sleep 0.1; done; [ "$a" = "$w" ] && r=ok || r=FAIL; echo "agents-sidebar-check click-window: $r (active $a, window 2 $w)"
-exec timeout 5 xdotool windowactivate --sync "$(xdotool search --onlyvisible --class kukka | sort -n | head -1)"; sleep 0.5
+exec w=$(xdotool search --onlyvisible --class pytty | sort -n | tail -1); for i in $(seq 100); do a=$(xdotool getactivewindow); [ "$a" = "$w" ] && break; sleep 0.1; done; [ "$a" = "$w" ] && r=ok || r=FAIL; echo "agents-sidebar-check click-window: $r (active $a, window 2 $w)"
+exec timeout 5 xdotool windowactivate --sync "$(xdotool search --onlyvisible --class pytty | sort -n | head -1)"; sleep 0.5
 agents other-window-keeps-current # Window 1 · alpha|1 alpha · claude (unknown)|# Window 1 · beta|[1 beta · pi / Cluster-beacon PR review and deployment fix (idle)]|# Window 2 · Space 1|1 sh · codex (blocked, bold)
 # The settings window: Priority (no heading rows; task title on top with dim location and
 # program below, or compact single-line location + right-aligned program), then This window.
@@ -70,7 +70,7 @@ agent-label priority-a11y 2 pi, Idle, Window 1 · beta · 1 beta: Cluster-beacon
 # This window: all rows are of this window, so no heading names a window.
 prefs-choose Agents of=This window
 agents this-window [Cluster-beacon PR review and deployment fix / beta 1 · pi (idle)]|alpha 1 · claude (unknown)
-exec grep -A3 '^\[sidebar\]' ~/.config/kukka/config.toml
+exec grep -A3 '^\[sidebar\]' ~/.config/pytty/config.toml
 prefs-focus Agents of
 shot this-window
 prefs-close
@@ -88,7 +88,7 @@ agents status-label Cluster-beacon PR review and deployment fix / beta 1 · pi (
 agent-label status-label-a11y 2 bash, Waiting, alpha · 1 alpha
 shot status-label
 # Agents of = all windows and Order of agents = Grouped again (the config file).
-exec sed -i '/^agents_scope/d; /^agents_sort/d' ~/.config/kukka/config.toml
+exec sed -i '/^agents_scope/d; /^agents_sort/d' ~/.config/pytty/config.toml
 do reload_config
 agents all-again # Window 1 · alpha|[1 alpha · bash · Waiting (unknown)]|# Window 1 · beta|1 beta · pi / Cluster-beacon PR review and deployment fix (idle)|# Window 2 · Space 1|1 sh · codex (blocked, bold)
 # Sort Agents by Priority changes the order of this window only, and back.
@@ -105,7 +105,7 @@ agents window-closed # alpha|[1 alpha · bash · Waiting (unknown)]|# beta|1 bet
 # A pane of the hotkey window is in the list. The hotkey window does not count as a second
 # window, so no heading names a window. A click on its row while the hotkey window is hidden
 # shows it.
-exec printf '\n[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n' >> ~/.config/kukka/config.toml
+exec printf '\n[hotkey]\nhide_on_focus_loss = false\nanimation_ms = 0\n' >> ~/.config/pytty/config.toml
 do reload_config
 exec xdotool key ctrl+grave
 expect-windows 2

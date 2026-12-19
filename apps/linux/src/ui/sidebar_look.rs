@@ -1,7 +1,7 @@
 //! The look of the sidebar from the core (`Workspace::sidebar_look`): the colours of the
 //! terminal, the colour of each state symbol and the terminal font, in one CSS provider for
-//! the class `kukka-sidebar`. The layout of the rows does not change with the config, so it
-//! is in `KukkaApplication::load_css`.
+//! the class `pytty-sidebar`. The layout of the rows does not change with the config, so it
+//! is in `PyTTYApplication::load_css`.
 //!
 //! The font is a CSS font, not a Pango attribute list on each label: GTK makes the same
 //! Pango font description from it, and a reload of the provider changes all labels of all
@@ -14,10 +14,10 @@ use std::path::PathBuf;
 
 use adw::prelude::*;
 use gtk::gdk;
-use kukka_core::frame_types::Rgb;
-use kukka_core::{AgentPaneState, SidebarLook};
-use kukka_text::PX_PER_PT;
 use pango::prelude::FontMapExt;
+use pytty_core::frame_types::Rgb;
+use pytty_core::{AgentPaneState, SidebarLook};
+use pytty_text::PX_PER_PT;
 
 use super::app::with_ws;
 
@@ -33,7 +33,7 @@ const STATES: [AgentPaneState; 6] = [
 
 /// The CSS class of the symbol of `state`: it gives the colour of the state.
 pub fn state_class(state: AgentPaneState) -> String {
-    format!("kukka-state-{}", state.id())
+    format!("pytty-state-{}", state.id())
 }
 
 /// The CSS provider of the look, on the display while this value lives.
@@ -71,17 +71,17 @@ impl SidebarStyle {
         self.provider.load_from_string(&css(&look, opacity));
     }
 
-    /// Gives Pango the font files that only kukka loads (`[font] files`), so that the
+    /// Gives Pango the font files that only pytty loads (`[font] files`), so that the
     /// sidebar finds a family that is in such a file. Pango keeps the fonts that it found
     /// for a family before: a family that the sidebar used before its file came keeps the
-    /// fallback font until kukka starts again.
+    /// fallback font until pytty starts again.
     fn add_font_files(&self, paths: &[PathBuf]) {
         let Some(font_map) = gtk::Label::default().pango_context().font_map() else {
             return;
         };
         let mut known = self.font_files.borrow_mut();
-        for file in kukka_text::font_files(paths) {
-            // Pango refuses a file that is not a font: kukka does not use it either.
+        for file in pytty_text::font_files(paths) {
+            // Pango refuses a file that is not a font: pytty does not use it either.
             if known.insert(file.clone())
                 && let Err(err) = font_map.add_font_file(&file)
             {
@@ -101,11 +101,11 @@ fn css(look: &SidebarLook, opacity: f32) -> String {
         .as_deref()
         .map_or_else(String::new, |family| format!("{}, ", css_string(family)));
     let mut css = format!(
-        ".kukka-sidebar {{ background-color: rgba({r}, {g}, {b}, {opacity}); color: {}; \
+        ".pytty-sidebar {{ background-color: rgba({r}, {g}, {b}, {opacity}); color: {}; \
          font-family: {family}monospace; font-size: {:.2}px; }}\n\
-         .kukka-sidebar .kukka-dim {{ color: {}; }}\n\
-         .kukka-sidebar row:selected {{ background-color: {}; color: {}; }}\n\
-         .kukka-sidebar row:selected .kukka-dim {{ color: inherit; }}\n",
+         .pytty-sidebar .pytty-dim {{ color: {}; }}\n\
+         .pytty-sidebar row:selected {{ background-color: {}; color: {}; }}\n\
+         .pytty-sidebar row:selected .pytty-dim {{ color: inherit; }}\n",
         look.foreground.to_hex(),
         look.font_size * PX_PER_PT,
         look.dim.to_hex(),
@@ -115,7 +115,7 @@ fn css(look: &SidebarLook, opacity: f32) -> String {
     for state in STATES {
         let _ = writeln!(
             css,
-            ".kukka-sidebar .{} {{ color: {}; }}",
+            ".pytty-sidebar .{} {{ color: {}; }}",
             state_class(state),
             look.state_color(state).to_hex()
         );
@@ -174,14 +174,14 @@ mod tests {
     fn the_css_has_the_colours_the_font_and_the_opacity_of_the_window() {
         let css = css(&look(Some("MesloLGS NF")), 0.9);
         assert!(css.contains(
-            ".kukka-sidebar { background-color: rgba(1, 2, 3, 0.9); color: #c8c8c8; \
+            ".pytty-sidebar { background-color: rgba(1, 2, 3, 0.9); color: #c8c8c8; \
              font-family: \"MesloLGS NF\", monospace; font-size: 15.33px; }"
         ));
-        assert!(css.contains(".kukka-sidebar .kukka-dim { color: #646464; }"));
+        assert!(css.contains(".pytty-sidebar .pytty-dim { color: #646464; }"));
         assert!(css.contains("row:selected { background-color: #323232; color: #fafafa; }"));
-        assert!(css.contains(".kukka-sidebar .kukka-state-idle { color: #0000ff; }"));
-        assert!(css.contains(".kukka-sidebar .kukka-state-done { color: #ffff00; }"));
-        assert_eq!(css.matches(".kukka-state-").count(), STATES.len());
+        assert!(css.contains(".pytty-sidebar .pytty-state-idle { color: #0000ff; }"));
+        assert!(css.contains(".pytty-sidebar .pytty-state-done { color: #ffff00; }"));
+        assert_eq!(css.matches(".pytty-state-").count(), STATES.len());
     }
 
     #[test]

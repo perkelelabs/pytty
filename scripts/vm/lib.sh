@@ -5,7 +5,7 @@
 # The callers use `set -euo pipefail` and bash 3.2 (macOS /bin/bash).
 
 # shellcheck disable=SC2034 # used by the callers
-VM_UA='kukka-dev (https://github.com/matti/kukka)'
+VM_UA='pytty-dev (https://github.com/perkelelabs/pytty)'
 TART=${TART:-$(command -v tart || echo "$HOME/.local/bin/tart")}
 
 # Commands run on exit, in order (the lock, the SSH master connection ...).
@@ -20,7 +20,7 @@ trap 'exit 143' TERM INT # Ctrl-C still runs the cleanup
 
 # One run per VM: others queue here (a crashed run's lock is taken over).
 vm_lock() {
-  VM_LOCK=/tmp/kukka-vm-$1.lock
+  VM_LOCK=/tmp/pytty-vm-$1.lock
   local holder
   until mkdir "$VM_LOCK" 2>/dev/null; do
     holder=$(cat "$VM_LOCK/pid" 2>/dev/null || true)
@@ -60,7 +60,7 @@ vm_ssh_connect() {
   SSH_OPTS=(-o PubkeyAuthentication=no -o 'PreferredAuthentications=password,keyboard-interactive'
     -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=3
     -o ServerAliveInterval=15 -o ServerAliveCountMax=4 # a dead VM connection fails in a minute
-    -o ControlMaster=auto -o "ControlPath=/tmp/kukka-vm-%C")
+    -o ControlMaster=auto -o "ControlPath=/tmp/pytty-vm-%C")
   local i
   for i in $(seq 150); do
     limited sshpass -p "$VM_PASS" ssh "${SSH_OPTS[@]}" -p "$VM_PORT" -o ControlMaster=yes -fN "$VM_USER@$VM_HOST" </dev/null >/dev/null 2>&1 && break
@@ -92,7 +92,7 @@ tart_ip() { "$TART" ip --wait 120 "$1" 2>/dev/null || "$TART" ip --resolver arp 
 
 # Host state next to VM numbers: they only mean something on a quiet host.
 vm_host_note() {
-  echo "host load average $(sysctl -n vm.loadavg), running VMs: $("$TART" list --format json | python3 -I -c "import sys,json; print(', '.join(v['Name'] for v in json.load(sys.stdin) if v['State']=='running') or 'none')")$(pgrep -qf 'qemu-system.*kukka-win-vm' && echo ', kukka-win-vm (QEMU)')"
+  echo "host load average $(sysctl -n vm.loadavg), running VMs: $("$TART" list --format json | python3 -I -c "import sys,json; print(', '.join(v['Name'] for v in json.load(sys.stdin) if v['State']=='running') or 'none')")$(pgrep -qf 'qemu-system.*pytty-win-vm' && echo ', pytty-win-vm (QEMU)')"
 }
 
 # The arguments quoted for a remote shell; nothing at all for none (printf would give '').

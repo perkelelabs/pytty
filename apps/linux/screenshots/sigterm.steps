@@ -1,4 +1,4 @@
-# The end of the desktop session (or `kill`) sends SIGTERM: kukka quits as Quit does and
+# The end of the desktop session (or `kill`) sends SIGTERM: pytty quits as Quit does and
 # saves both windows. sigterm.steps2 is the next launch.
 do new_tab
 do new_window

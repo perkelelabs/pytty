@@ -1,8 +1,8 @@
 # Quick terminal at a monitor scale: COMPOSITOR=gnome with one monitor of 1600x1000 logical
-# pixels, e.g. KUKKA_MONITORS=2400x1500 KUKKA_SCALE=1.5 or KUKKA_MONITORS=3200x2000
-# KUKKA_SCALE=2. The shell and the app see the same logical size at each scale: top, 80 %,
+# pixels, e.g. PYTTY_MONITORS=2400x1500 PYTTY_SCALE=1.5 or PYTTY_MONITORS=3200x2000
+# PYTTY_SCALE=2. The shell and the app see the same logical size at each scale: top, 80 %,
 # 1280x800 in the work area under the top bar. Checks print "quick-scale-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nhide_on_focus_loss = false\n' > ~/.config/pytty/config.toml
 do reload_config
 gaction app.toggle-quick-terminal
 expect-windows 2

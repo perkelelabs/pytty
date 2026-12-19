@@ -1,4 +1,4 @@
-//! A running kukka: which processes run from the install folder, asking them to close, and
+//! A running pytty: which processes run from the install folder, asking them to close, and
 //! waiting for them to exit.
 
 use std::collections::HashSet;
@@ -21,7 +21,7 @@ use windows::core::{BOOL, PWSTR};
 use crate::files::is_inside;
 
 /// The app's top-level window class (`apps/windows/src/win/window.rs`).
-const WINDOW_CLASS: &str = "KukkaWindow";
+const WINDOW_CLASS: &str = "PyTTYWindow";
 
 #[derive(Clone, Debug)]
 pub struct Running {
@@ -29,7 +29,7 @@ pub struct Running {
     pub exe: PathBuf,
 }
 
-/// Processes whose executable lies in one of `dirs` (kukka, its CLI, the ConPTY hosts),
+/// Processes whose executable lies in one of `dirs` (pytty, its CLI, the ConPTY hosts),
 /// except this one. Processes we may not query (other users') are not ours anyway.
 pub fn running_in(dirs: &[&Path]) -> Vec<Running> {
     let dirs: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
@@ -84,7 +84,7 @@ fn image_path(pid: u32) -> Option<PathBuf> {
     ok.then(|| PathBuf::from(String::from_utf16_lossy(&buf[..len as usize])))
 }
 
-/// Asks the kukka windows of `running` to close (the app saves its session and asks about
+/// Asks the pytty windows of `running` to close (the app saves its session and asks about
 /// tabs with programs still running), like clicking their close buttons. Returns how many.
 pub fn close(running: &[Running]) -> usize {
     struct Search {
@@ -137,7 +137,7 @@ pub fn wait(running: &[Running], timeout: Duration) -> bool {
     })
 }
 
-/// "kukka.exe (2), OpenConsole.exe" for messages.
+/// "pytty.exe (2), OpenConsole.exe" for messages.
 pub fn describe(running: &[Running]) -> String {
     let mut names: Vec<(String, usize)> = Vec::new();
     for process in running {

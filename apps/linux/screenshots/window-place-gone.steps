@@ -1,18 +1,18 @@
 # The extension is gone after a session with places (A5, G1): COMPOSITOR=gnome
-# KUKKA_GNOME_EXTENSION=on KUKKA_MONITORS="3200x2000 1500x900 800x1280", also with GNOME
-# Shell 46 (KUKKA_LAYOUT=physical too). The screens as in window-place-new. The window gets
+# PYTTY_GNOME_EXTENSION=on PYTTY_MONITORS="3200x2000 1500x900 800x1280", also with GNOME
+# Shell 46 (PYTTY_LAYOUT=physical too). The screens as in window-place-new. The window gets
 # a home place on the large screen; window-place-gone.before turns the extension off for
 # the next starts. The first start without it keeps the places in the session file and
 # removes the state file; the second forgets the screens and saves the size of GTK (each
 # start resizes the window). Checks print "window-place-gone-check <name>: ok|FAIL" (the
 # relaunches: "window-place-gone-relaunch-check").
 exec /src/docker/quick-frame.sh --main 'Main.overview.hide()'; sleep 1
-exec /src/docker/quick-frame.sh --main 'kukkaLayout([{scale: 2, x: 1000, y: 0, primary: true}, {scale: 1.5, x: 0, y: 0}, {scale: 1, x: 2600, y: 0}])'
-exec /src/docker/quick-frame.sh --check window-place-gone layout 'kukkaLayoutResult()' ok
+exec /src/docker/quick-frame.sh --main 'pyttyLayout([{scale: 2, x: 1000, y: 0, primary: true}, {scale: 1.5, x: 0, y: 0}, {scale: 1, x: 2600, y: 0}])'
+exec /src/docker/quick-frame.sh --check window-place-gone layout 'pyttyLayoutResult()' ok
 exec sleep 2; /src/docker/quick-frame.sh --check window-place-gone no-overview 'Main.overview.hide(); Main.overview.visible' false
 resize 600 400
-exec /src/docker/quick-frame.sh --main 'kukkaMove(0, "Meta-0", 200, 150)'; sleep 1
-exec /src/docker/quick-frame.sh --check window-place-gone home 'kukkaWindows()' 'Meta-0 200,150 600x400 normal'
-exec [ "$(cat ~/.local/state/kukka/gnome-extension 2>/dev/null)" = 3 ] && echo "window-place-gone-check state-file: ok" || echo "window-place-gone-check state-file: FAIL"
+exec /src/docker/quick-frame.sh --main 'pyttyMove(0, "Meta-0", 200, 150)'; sleep 1
+exec /src/docker/quick-frame.sh --check window-place-gone home 'pyttyWindows()' 'Meta-0 200,150 600x400 normal'
+exec [ "$(cat ~/.local/state/pytty/gnome-extension 2>/dev/null)" = 3 ] && echo "window-place-gone-check state-file: ok" || echo "window-place-gone-check state-file: FAIL"
 exec cp /src/apps/linux/screenshots/window-place-gone.before /tmp/before-launch
 exec /src/docker/quick-frame.sh --shell-log window-place-gone

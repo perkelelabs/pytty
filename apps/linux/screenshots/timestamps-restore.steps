@@ -3,7 +3,7 @@
 # columns less. After a resize, "Quit" in the GNOME dock (close-all) saves the session;
 # timestamps-restore.steps2 opens it three times: the same window size and grid each time.
 # Checks print "timestamps-restore-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[terminal]\ntimestamps = true\n[restore]\ncontents = true\n[shell_integration]\nenabled = false\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[terminal]\ntimestamps = true\n[restore]\ncontents = true\n[shell_integration]\nenabled = false\n' > ~/.config/pytty/config.toml
 do reload_config
 check-grid open-grid 90x30
 timestamps open-column on

@@ -1,5 +1,5 @@
 #cloud-config
-# kukka-linux-vm (docs/building.md, Local VMs): a test VM, admin/admin like the Tart images.
+# pytty-linux-vm (docs/building.md, Local VMs): a test VM, admin/admin like the Tart images.
 users:
   - name: admin
     gecos: Admin

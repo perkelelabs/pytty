@@ -1,10 +1,10 @@
 # Not GNOME on Wayland: nothing of the GNOME Shell extension. Run with COMPOSITOR=sway
-# KUKKA_DESKTOP=KDE (layer-shell) and with COMPOSITOR=x11 KUKKA_DESKTOP=GNOME (GNOME on X11:
-# kukka places the window with Xlib). Stand-in programs log each run of gnome-extensions and
+# PYTTY_DESKTOP=KDE (layer-shell) and with COMPOSITOR=x11 PYTTY_DESKTOP=GNOME (GNOME on X11:
+# pytty places the window with Xlib). Stand-in programs log each run of gnome-extensions and
 # gnome-shell. The row "Restored windows" says that the desktop places the windows. Checks
 # print "extension-absent-check <name>: ok|FAIL".
 exec for p in gnome-extensions gnome-shell; do printf '#!/bin/sh\necho "$0 $*" >> /tmp/extension-commands.log\n' > /usr/bin/$p; chmod +x /usr/bin/$p; done
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\n' > ~/.config/pytty/config.toml
 do reload_config
 gaction app.toggle-quick-terminal
 expect-windows 2
@@ -23,7 +23,7 @@ prefs search:
 # The desktop places a restored window.
 prefs general
 prefs-subtitle restore-note Restored windows: The desktop chooses the place.
-# kukka serves the object before GTK runs; on GNOME on X11 it removes it.
-exec gdbus introspect --session --dest dev.kukka.Kukka --object-path /dev/kukka/Kukka/ShellExtension | grep -q "interface dev.kukka.Kukka.ShellExtension" && echo "extension-absent-check no-object: FAIL" || echo "extension-absent-check no-object: ok"
+# pytty serves the object before GTK runs; on GNOME on X11 it removes it.
+exec gdbus introspect --session --dest com.perkelelabs.PyTTY --object-path /com/perkelelabs/PyTTY/ShellExtension | grep -q "interface com.perkelelabs.PyTTY.ShellExtension" && echo "extension-absent-check no-object: FAIL" || echo "extension-absent-check no-object: ok"
 exec [ ! -e /tmp/extension-commands.log ] && echo "extension-absent-check no-command: ok" || { echo "extension-absent-check no-command: FAIL"; cat /tmp/extension-commands.log; }
 exec [ ! -e ~/.local/share/gnome-shell ] && echo "extension-absent-check no-files: ok" || echo "extension-absent-check no-files: FAIL"

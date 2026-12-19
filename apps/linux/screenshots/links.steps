@@ -1,5 +1,5 @@
 # Links: Ctrl-hover underlines a URL (hand pointer); Ctrl-click on path:line runs links.editor.
-exec mkdir -p ~/.config/kukka && printf '[links]\neditor = "cp {path} /src/build/linux/links-opened.txt"\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[links]\neditor = "cp {path} /src/build/linux/links-opened.txt"\n' > ~/.config/pytty/config.toml
 do reload_config
 exec printf 'line one\nline two\nopened via link\n' > /tmp/note.txt && rm -f /src/build/linux/links-opened.txt
 type cd /tmp && clear && echo see https://example.com/docs and /tmp/note.txt:3\n
@@ -9,7 +9,7 @@ shot hover
 ctrl-click 38 0
 exec for i in $(seq 100); do [ -s /src/build/linux/links-opened.txt ] && break; sleep 0.05; done; echo "opened: $(tail -1 /src/build/linux/links-opened.txt)"
 # A file address of this machine opens as a file, with its line (PATH:LINE as Node.js prints it).
-exec printf '[links]\neditor = "sh -c \\"echo $1 > /src/build/linux/links-opened.txt\\" sh {path}:{line}"\n[links.handlers]\ntest = ["no-such-handler"]\n' > ~/.config/kukka/config.toml && rm -f /src/build/linux/links-opened.txt
+exec printf '[links]\neditor = "sh -c \\"echo $1 > /src/build/linux/links-opened.txt\\" sh {path}:{line}"\n[links.handlers]\ntest = ["no-such-handler"]\n' > ~/.config/pytty/config.toml && rm -f /src/build/linux/links-opened.txt
 do reload_config
 type clear && echo file:///tmp/note.txt:$((1+1))\n
 expect file:///tmp/note.txt:2
@@ -26,7 +26,7 @@ shot no-handler
 # its folder and closes with its program, and a log in a tab. The program of the tab fails at once:
 # the tab stays with a notice (links-error.png).
 exec printf '#!/bin/sh\necho "$*" > /src/build/linux/links-browser.txt\n' > /usr/local/bin/fake-browser && chmod +x /usr/local/bin/fake-browser && mkdir -p /tmp/notes && echo a > /tmp/notes/a.txt && echo b > /tmp/notes/b.log && rm -f /src/build/linux/links-browser.txt /src/build/linux/links-viewer.txt
-exec printf '[[links.open]]\npattern = "https://example.com/acme-*"\nprogram = "fake-browser --new-window {url}"\n[[links.open]]\nkind = "file"\npattern = "*.txt"\nopen = "window"\nprogram = "sh -c \\"echo $1 in $(pwd) | tee /src/build/linux/links-viewer.txt; read x\\" sh {path}"\n[[links.open]]\nkind = "file"\npattern = "*.log"\nopen = "tab"\nprogram = "sh -c \\"echo bad; exit 3\\""\n' > ~/.config/kukka/config.toml
+exec printf '[[links.open]]\npattern = "https://example.com/acme-*"\nprogram = "fake-browser --new-window {url}"\n[[links.open]]\nkind = "file"\npattern = "*.txt"\nopen = "window"\nprogram = "sh -c \\"echo $1 in $(pwd) | tee /src/build/linux/links-viewer.txt; read x\\" sh {path}"\n[[links.open]]\nkind = "file"\npattern = "*.log"\nopen = "tab"\nprogram = "sh -c \\"echo bad; exit 3\\""\n' > ~/.config/pytty/config.toml
 do reload_config
 type clear && echo https://example.com/acme-$((1+1))/x /tmp/notes/a.txt /tmp/notes/b.log\n
 expect acme-2/x /tmp/notes/a.txt

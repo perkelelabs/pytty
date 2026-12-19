@@ -1,16 +1,16 @@
 # X11 session: COMPOSITOR=x11 (Xvfb + openbox, GDK_BACKEND=x11). Real X key events (xdotool),
 # both X selections (xclip), a real input method (ibus, Hangul engine), the hotkey fallback
-# (an openbox key binding running `kukka --toggle-quick-terminal`) and the quick terminal as a
+# (an openbox key binding running `pytty --toggle-quick-terminal`) and the quick terminal as a
 # plain window. `expect` prints "timed out" when the text never shows up; the xclip checks
 # print "x11-check <name>: ok|FAIL".
 type PS1='$ '; clear\n
 exec xdotool type --delay 5 'echo x$((6*7))' && xdotool key Return
 expect x42
-type printf 'clip-from-kukka\\n'\n
-expect clip-from-kukka
+type printf 'clip-from-pytty\\n'\n
+expect clip-from-pytty
 select 0 3 15 3
 do copy
-exec c=$(xclip -o -selection clipboard); p=$(xclip -o -selection primary); [ "$c" = clip-from-kukka ] && echo "x11-check clipboard: ok" || echo "x11-check clipboard: FAIL ($c)"; [ "$p" = clip-from-kukka ] && echo "x11-check primary: ok" || echo "x11-check primary: FAIL ($p)"
+exec c=$(xclip -o -selection clipboard); p=$(xclip -o -selection primary); [ "$c" = clip-from-pytty ] && echo "x11-check clipboard: ok" || echo "x11-check clipboard: FAIL ($c)"; [ "$p" = clip-from-pytty ] && echo "x11-check primary: ok" || echo "x11-check primary: FAIL ($p)"
 exec printf 'echo ext$((40+2))' | xclip -i -selection clipboard >/dev/null 2>&1
 do paste
 type \n
@@ -22,12 +22,12 @@ shot ime-preedit
 exec xdotool type --delay 20 'f' && xdotool key Return
 expect 2한글
 shot ime
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\nheight = "45%%"\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nhide_on_focus_loss = false\nheight = "45%%"\n' > ~/.config/pytty/config.toml
 do reload_config
 exec xdotool key ctrl+grave
 expect-windows 2
 windows
 exec xwd -root -silent | magick xwd:- png:/src/build/linux/x11-quick-output.png
 # The binding again hides the focused quick terminal.
-exec echo "visible before: $(xdotool search --onlyvisible --class kukka | wc -l)"; xdotool key ctrl+grave; for i in $(seq 100); do [ "$(xdotool search --onlyvisible --class kukka | wc -l)" = 1 ] && break; sleep 0.05; done; echo "visible after: $(xdotool search --onlyvisible --class kukka | wc -l)"
+exec echo "visible before: $(xdotool search --onlyvisible --class pytty | wc -l)"; xdotool key ctrl+grave; for i in $(seq 100); do [ "$(xdotool search --onlyvisible --class pytty | wc -l)" = 1 ] && break; sleep 0.05; done; echo "visible after: $(xdotool search --onlyvisible --class pytty | wc -l)"
 windows

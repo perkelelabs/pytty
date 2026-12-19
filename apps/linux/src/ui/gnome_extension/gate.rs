@@ -1,5 +1,5 @@
-//! The show gate of the terminal windows (issue #35, step 9): with kukka's GNOME Shell
-//! extension active, kukka gives each terminal window a target and shows the window only
+//! The show gate of the terminal windows (issue #35, step 9): with pytty's GNOME Shell
+//! extension active, pytty gives each terminal window a target and shows the window only
 //! after the extension has it (`Applied`), or at a limit (D5 of the plan: 250 ms from the
 //! activation at a cold start, 100 ms for a later window). At a cold start it waits up to
 //! 250 ms for the screens of the extension when the extension was there in the run before
@@ -10,9 +10,9 @@
 
 use std::collections::BTreeMap;
 
-use kukka_core::window_placement::{Stack, WindowTarget};
-use kukka_core::workspace::WindowState;
 use log::Level;
+use pytty_core::window_placement::{Stack, WindowTarget};
+use pytty_core::workspace::WindowState;
 
 use crate::ui::window::state_name;
 
@@ -33,7 +33,7 @@ pub const CONTRACT: u32 = 3;
 /// The first `VERSION` of the extension that puts a restored window on its workspace,
 /// minimized and in its order before it shows (spike S6 of issue #43).
 pub const QUIET_VERSION: u32 = 5;
-// This kukka ships an extension that places a restored window before it shows.
+// This pytty ships an extension that places a restored window before it shows.
 const _: () = assert!(QUIET_VERSION <= super::VERSION);
 
 /// Where the extension puts a terminal window: the `target` of `GetWindows`. With no screen
@@ -71,7 +71,7 @@ impl Target {
 
 /// The target for the target of the core. A place with a screen names its connector, and
 /// its frame gives the position and the size; with no screen only the size. A window that
-/// opens full screen (`opening`) gets no screen and no frame: kukka asks GTK for full screen
+/// opens full screen (`opening`) gets no screen and no frame: pytty asks GTK for full screen
 /// on the monitor itself (`fullscreen_on_monitor`), and the extension does not move it. The
 /// workspace, the minimized state and the stack go as they are.
 pub fn target_of(target: &WindowTarget, opening: bool) -> Target {
@@ -133,7 +133,7 @@ pub enum Confirmation {
     Accept,
     /// The extension sent it before it had the window's present target: not a confirmation.
     Stale,
-    /// The window has no target (a second confirmation of one target, or a window that kukka
+    /// The window has no target (a second confirmation of one target, or a window that pytty
     /// showed without one).
     NoTarget,
 }
@@ -153,7 +153,7 @@ enum Start {
     Done,
 }
 
-/// A window that kukka has not shown yet: it shows at `limit` at the latest, `wait` ms after
+/// A window that pytty has not shown yet: it shows at `limit` at the latest, `wait` ms after
 /// it began to wait.
 #[derive(Clone, Copy, Debug)]
 struct Held {
@@ -211,7 +211,7 @@ impl Gate {
         }
     }
 
-    /// kukka gives targets only while an extension of contract 3 greeted and sent its
+    /// pytty gives targets only while an extension of contract 3 greeted and sent its
     /// screens.
     pub fn wants_target(&self) -> bool {
         self.peer && self.screens
@@ -547,8 +547,8 @@ fn target_line(key: Key, target: &Target, serial: u32) -> String {
 mod tests {
     use super::*;
     use Effect::*;
-    use kukka_core::window_placement::{WindowPlace, WindowScreen};
-    use kukka_core::workspace::WindowFrame;
+    use pytty_core::window_placement::{WindowPlace, WindowScreen};
+    use pytty_core::workspace::WindowFrame;
 
     /// The effects but the log lines.
     fn acts(effects: Vec<Effect>) -> Vec<Effect> {
@@ -732,7 +732,7 @@ mod tests {
         }
         assert_eq!(acts(gate.applied(2, 60)), [Show(1), Show(2)]);
         assert!(gate.is_held(3));
-        // An `Applied` of a list that kukka never sent counts as the newest.
+        // An `Applied` of a list that pytty never sent counts as the newest.
         assert_eq!(acts(gate.applied(99, 61)), [Show(3)]);
         assert_eq!(gate.acked, 3);
     }

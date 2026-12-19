@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Drags a tab with the mouse from one kukka window to another (COMPOSITOR=x11, see
+# Drags a tab with the mouse from one pytty window to another (COMPOSITOR=x11, see
 # session.sh). It puts window <to> at 0,0 and window <from> at 560,380 over it, clicks at
 # <cx> <cy> of the content of <from> (the selected tab: after an earlier tab drag, the next
 # press on a tab moves the window), presses at <x1> <y1> of <from>, moves in steps to

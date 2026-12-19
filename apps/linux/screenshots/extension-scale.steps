@@ -1,10 +1,10 @@
-# kukka's GNOME Shell extension at a monitor scale: COMPOSITOR=gnome KUKKA_GNOME_EXTENSION=on
-# with one monitor of 1600x1000 logical pixels, e.g. KUKKA_MONITORS=2400x1500 KUKKA_SCALE=1.5
-# or KUKKA_MONITORS=3200x2000 KUKKA_SCALE=2. The extension works in logical pixels: top, 80 %
-# of the work area under the top bar is 160,32 1280x774 at each scale, and kukka gets that
+# pytty's GNOME Shell extension at a monitor scale: COMPOSITOR=gnome PYTTY_GNOME_EXTENSION=on
+# with one monitor of 1600x1000 logical pixels, e.g. PYTTY_MONITORS=2400x1500 PYTTY_SCALE=1.5
+# or PYTTY_MONITORS=3200x2000 PYTTY_SCALE=2. The extension works in logical pixels: top, 80 %
+# of the work area under the top bar is 160,32 1280x774 at each scale, and pytty gets that
 # size.
 # Checks print "extension-scale-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\n' > ~/.config/pytty/config.toml
 do reload_config
 gaction app.toggle-quick-terminal
 expect-windows 2

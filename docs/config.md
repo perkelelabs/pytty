@@ -1,42 +1,42 @@
 # Configuration reference
 
-<!-- Generated from the schema in crates/kukka-core/src/config.rs by the
+<!-- Generated from the schema in crates/pytty-core/src/config.rs by the
      `config_reference_is_current` test; edit the schema, then run
-     `KUKKA_BLESS=1 cargo test -p kukka-core config_reference`. -->
+     `PYTTY_BLESS=1 cargo test -p pytty-core config_reference`. -->
 
-kukka reads one TOML file. Every option is optional: an empty file is the defaults. The file
+pytty reads one TOML file. Every option is optional: an empty file is the defaults. The file
 is reloaded when saved. Settings windows edit the same file through the core, keeping your
 comments and formatting.
 
 | Platform | Config file | Colour schemes | State (never in the config) |
 |---|---|---|---|
-| macOS, Linux | `$XDG_CONFIG_HOME/kukka/config.toml` (default `~/.config/kukka/config.toml`) | `themes/` next to the config file | `$XDG_STATE_HOME/kukka` (default `~/.local/state/kukka`) |
-| Windows | `%APPDATA%\kukka\config.toml` | `themes\` next to the config file | `%LOCALAPPDATA%\kukka` |
+| macOS, Linux | `$XDG_CONFIG_HOME/pytty/config.toml` (default `~/.config/pytty/config.toml`) | `themes/` next to the config file | `$XDG_STATE_HOME/pytty` (default `~/.local/state/pytty`) |
+| Windows | `%APPDATA%\pytty\config.toml` | `themes\` next to the config file | `%LOCALAPPDATA%\pytty` |
 
-`KUKKA_CONFIG` names another config file. Inside Flatpak the host's config directory
+`PYTTY_CONFIG` names another config file. Inside Flatpak the host's config directory
 (`$HOST_XDG_CONFIG_HOME`, else `~/.config`) is used, so the file and its path are the same
-as a native install's. `~/.var/app/dev.kukka.Kukka` holds only the private state and cache
+as a native install's. `~/.var/app/com.perkelelabs.PyTTY` holds only the private state and cache
 of the Flatpak app, not the config.
 
-Secrets do not belong here: the file is meant to be versioned and shared. kukka warns about
+Secrets do not belong here: the file is meant to be versioned and shared. pytty warns about
 environment variables that look like credentials (`*_TOKEN`, `*_SECRET`, `*PASSWORD*`...).
 
-kukka skips an entry that it cannot use and applies the rest of the file: an unknown key or
+pytty skips an entry that it cannot use and applies the rest of the file: an unknown key or
 section, a value of the wrong type, a number out of its range, an invalid colour, shortcut,
 scheme or profile name. A skipped option has its default value (in a profile: the general
 setting), also after a reload when the file had a good value for it before. An item of
 `[[triggers]]`, `[[links.rules]]`, `[[links.open]]` or the `when` rules of a profile with a
 fault is skipped as a whole. A banner at the top of each terminal window shows the problems
 with their lines and columns until the file has none, so typos never pass silently;
-`kukka doctor` lists each one. Only a TOML syntax error (an unclosed quote or bracket, a key two
-times) stops the whole file: at start kukka uses the defaults, and after a change the previous settings stay
+`pytty doctor` lists each one. Only a TOML syntax error (an unclosed quote or bracket, a key two
+times) stops the whole file: at start pytty uses the defaults, and after a change the previous settings stay
 in effect. The settings window can change options while the file has problems. A change
 keeps the skipped entries of the other options as they are; the new value or the reset of
 an option replaces the skipped entries in it.
 
 The problems can be corrected without an edit of the file (Linux and Windows; macOS has the
 C ABI only). The banner has the button of the fix of its first problem: **Remove** for an
-entry that kukka does not use (an unknown key or section, a shortcut, a variable of `env` or
+entry that pytty does not use (an unknown key or section, a shortcut, a variable of `env` or
 a colour of `palette_overrides` with a wrong value), and for a wrong value of an option the
 words of the reset button of its row, **Reset to the Default** (in a profile: **Reset to the
 General Setting**). Its second button is **Open Configuration** when the file has one
@@ -46,10 +46,10 @@ banner, with its line, what its fix removes and the same button. A problem of an
 leads to the row of the option. A fix removes only the faulty entry, with the comment at the
 end of its line; the comments and blank lines above it and the rest of the file stay. An
 unknown section with settings and an item of `[[triggers]]`, `[[links.rules]]`,
-`[[links.open]]` or `when` go as a whole, so kukka asks first and names the settings that go
+`[[links.open]]` or `when` go as a whole, so pytty asks first and names the settings that go
 (one typo in a trigger does not make the trigger worthless: to keep it, correct the line in the
 file). A fix acts on the file as it is now, and only when the entry at that place is still the reported faulty one;
-else it writes nothing and kukka reads the file again. A syntax error has no fix: the banner
+else it writes nothing and pytty reads the file again. A syntax error has no fix: the banner
 offers Open Configuration.
 
 ## Top level
@@ -123,8 +123,8 @@ offers Open Configuration.
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `appearance` | `dark`, `light`, `system` | `"dark"` | Always use the dark or light scheme, or follow the system's light/dark appearance. |
-| `dark` | scheme name | `"kukka-dark"` | Colour scheme in dark mode: a built-in name or a file in `themes/`. |
-| `light` | scheme name | `"kukka-light"` | Colour scheme in light mode. |
+| `dark` | scheme name | `"pytty-dark"` | Colour scheme in dark mode: a built-in name or a file in `themes/`. |
+| `light` | scheme name | `"pytty-light"` | Colour scheme in light mode. |
 
 ## `[colors]` Colors
 
@@ -177,6 +177,17 @@ offers Open Configuration.
 | `badge` | colour | unset | Badge text; unset uses the foreground. |
 | `cursor_guide` | colour | unset | The cursor guide (`terminal.cursor_guide`); default `#a6e8ff`. |
 
+## `[visor]` Quake Visor
+
+| Option | Type | Default | Description |
+|---|---|---|---|
+| `enabled` | bool | `true` | Enable the Quake visor toggle on the main PyTTY window. |
+| `shortcut` | shortcut | `"section"` | Global shortcut that drops PyTTY down from the top and hides it on the second press; empty disables. |
+| `show_ms` | integer, 0 to 1000 | `150` | Slide-down animation duration in milliseconds; 0 disables animation. |
+| `hide_ms` | integer, 0 to 1000 | `100` | Slide-up animation duration in milliseconds; 0 disables animation. |
+
+On GNOME on Wayland with PyTTY's GNOME Shell extension (`pytty@perkelelabs.com`), pressing `shortcut` (default `section`, the `§` key) slides the main PyTTY window down from the top edge of the monitor and slides it back up and hides it on the second press, with no separate visor window.
+
 ## `[hotkey]` Hotkey Window
 
 | Option | Type | Default | Description |
@@ -191,9 +202,9 @@ offers Open Configuration.
 | `all_workspaces` | bool | `true` | Show it on every workspace / Space and over full-screen apps. Not on Windows yet. |
 | `profile` | profile name | unset | Profile that the hotkey window uses. None: the default profile. |
 
-`height` and `width` are a share of the screen as text with a `%` (`height = "40%"`) or a number of rows or columns (`width = 160`). Both apply at every position but `fullscreen`, and neither is ever more than the screen (its part without panels and docks): on a narrow screen a width of 160 columns becomes the width of the screen. A window that is smaller than the screen along its edge is at the centre of that edge. The number is the size of the whole window with its padding: with timestamps on, the times take 10 of the columns, and on Linux the tab bar, which shows with two tabs or more, takes rows from the terminal; the window keeps its size. The tab strip of Windows, which always shows, comes on top of the rows. kukka counts the rows and columns in the font of the hotkey window (its profile and zoom) at the scale of the screen where it opens.
+`height` and `width` are a share of the screen as text with a `%` (`height = "40%"`) or a number of rows or columns (`width = 160`). Both apply at every position but `fullscreen`, and neither is ever more than the screen (its part without panels and docks): on a narrow screen a width of 160 columns becomes the width of the screen. A window that is smaller than the screen along its edge is at the centre of that edge. The number is the size of the whole window with its padding: with timestamps on, the times take 10 of the columns, and on Linux the tab bar, which shows with two tabs or more, takes rows from the terminal; the window keeps its size. The tab strip of Windows, which always shows, comes on top of the rows. pytty counts the rows and columns in the font of the hotkey window (its profile and zoom) at the scale of the screen where it opens.
 
-On Linux the desktop limits some options; the settings window says so on each row. On GNOME on Wayland, GNOME chooses where the window opens and on which screen: `position` sets only its shape (wide, tall, centred or full screen), and `screen`, `animation_ms` and `all_workspaces` have no effect, unless kukka's GNOME Shell extension is installed (Preferences > Window > GNOME Shell): then all of them work, but there is no slide: GNOME animates the window, and `animation_ms = 0` turns that off. On KDE Plasma, Sway and Hyprland, `pointer` and `focused` both let the desktop choose the screen, and the window is on every workspace. On X11 every option works. Details: [linux.md](linux.md#quick-terminal-and-global-hotkey).
+On Linux the desktop limits some options; the settings window says so on each row. On GNOME on Wayland, GNOME chooses where the window opens and on which screen: `position` sets only its shape (wide, tall, centred or full screen), and `screen`, `animation_ms` and `all_workspaces` have no effect, unless pytty's GNOME Shell extension is installed (Preferences > Window > GNOME Shell): then all of them work, but there is no slide: GNOME animates the window, and `animation_ms = 0` turns that off. On KDE Plasma, Sway and Hyprland, `pointer` and `focused` both let the desktop choose the screen, and the window is on every workspace. On X11 every option works. Details: [linux.md](linux.md#quick-terminal-and-global-hotkey).
 
 ## `[notifications]` Notifications
 
@@ -210,7 +221,7 @@ On Linux the desktop limits some options; the settings window says so on each ro
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `copy_on_select` | bool | `false` | Copy selected text as soon as it is selected (Linux always fills the primary selection too). |
-| `confirm_paste` | bool | `true` | Ask before a multi-line paste that the program would run at once. zsh, fish and most editors take a paste as text, so kukka does not ask there. |
+| `confirm_paste` | bool | `true` | Ask before a multi-line paste that the program would run at once. zsh, fish and most editors take a paste as text, so pytty does not ask there. |
 | `osc52_read` | `ask`, `deny`, `allow` | `"ask"` | Programs reading the clipboard through OSC 52. |
 | `osc52_write` | bool | `true` | Let programs write the clipboard through OSC 52 (e.g. copying in remote vim or tmux). |
 
@@ -236,7 +247,7 @@ Configuration** uses `editor` and no rule.
 | `name` | A name for the rule (optional) |
 | `kind` | `web` (default), `folder`, `image`, `file_line` or `file`. Each link has one kind |
 | `pattern` | The links of the kind that the rule is for; unset: all |
-| `open` | `program` (default), `window` (the program in a new kukka window), `tab` (the program in a new kukka tab), `split_right` (a split pane to the right), `split_down` (a split pane below), `editor`, `file_manager` or `system` (the default application) |
+| `open` | `program` (default), `window` (the program in a new pytty window), `tab` (the program in a new pytty tab), `split_right` (a split pane to the right), `split_down` (a split pane below), `editor`, `file_manager` or `system` (the default application) |
 | `program` | For `program`, `window`, `tab`, `split_right` and `split_down`: the command |
 | `on_exit` | For `window`, `tab`, `split_right` and `split_down`: `close` (default), `stay` (keep open until Ctrl+D, Enter runs again) or `shell` (start login shell below output) |
 
@@ -260,7 +271,7 @@ Patterns are globs: `*`, `?`, `[ab]`, `{a,b}`.
   the full path and starts with `/`, `~/` (your home directory), a drive or a wildcard. In a
   path, `*` stays in one directory and `**` crosses directories. The case of the letters counts.
 
-The command starts with the name or the path of a program. kukka gives it the arguments as
+The command starts with the name or the path of a program. pytty gives it the arguments as
 they are, and no shell reads them: quotes only keep the spaces of an argument. `{url}` is the
 address; for files `{path}` is the full path, and `{line}` and `{column}` are the place in it
 (1 when the link has none). Without `{url}` or `{path}` the link goes at the end. `editor` uses
@@ -269,14 +280,14 @@ default application when that is empty.
 
 A new window has the size of the settings, also when you click in the hotkey window. A new tab or
 split pane opens in the window that you click in; in a window of tmux (`tmux -CC`) both open a
-tab of kukka, not a window of tmux. Each starts in the folder that you click, or in the folder of
+tab of pytty, not a window of tmux. Each starts in the folder that you click, or in the folder of
 the file; for a web address a window starts where new windows do and a tab or split pane in the
 directory of its pane. With `on_exit = "close"` (the default) they close when the program ends
 (`close_on_exit`), but stay open when it ends with an error less than 3 seconds after it starts,
 before you type: then a line tells the exit status, Enter starts the program again and Ctrl+D closes
 the pane. With `on_exit = "stay"` the pane always stays until Ctrl+D (or Enter to run again), and
 with `on_exit = "shell"` your login shell starts below the output when the program ends. When a
-program cannot start, kukka tells the reason.
+program cannot start, pytty tells the reason.
 
 A rule with a problem is not used: a bad pattern, a command that does not parse or is missing, a
 placeholder or an `open` that does not fit the kind.
@@ -336,10 +347,10 @@ on_exit = "shell"
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `enabled` | bool | `true` | Reopen the windows of the last session at launch, with their tabs, splits, directories and maximized or full screen state, and with the size and place that `window_frame` gives them: the windows open at quit, or the last window you closed when kukka ended with it (saved in the private state directory, never in the config). |
+| `enabled` | bool | `true` | Reopen the windows of the last session at launch, with their tabs, splits, directories and maximized or full screen state, and with the size and place that `window_frame` gives them: the windows open at quit, or the last window you closed when pytty ended with it (saved in the private state directory, never in the config). |
 | `window_frame` | `last`, `default` | `"last"` | Where a restored window opens. `last`: with the size that it had, and on its screen at its place where the desktop permits. `default`: as a new window, with the Columns and Rows of the Window settings. A maximized or full screen window keeps that state. |
 | `contents` | bool | `false` | Also restore each terminal's screen and scrollback. Off by default: scrollback can hold secrets, and it is stored unencrypted in the state directory (private to you: 0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows). |
-| `processes` | bool | `true` | Keep the programs in the panes running when the app quits, crashes or is updated, and show them again at the next launch (macOS and Linux; needs `enabled`). A small daemon (`kukka-ptyd`) owns the terminals and outlives the app; while no app runs it keeps the end of each program's output (4 MiB) and, after a quit, each screen and scrollback, in memory only. Closing a pane, tab or window ends its programs as always, except the close button (or Alt+F4) of the last window on Linux, which quits as Quit does; `quit_and_end_programs` quits and ends them all. Off: programs end with the app. |
+| `processes` | bool | `true` | Keep the programs in the panes running when the app quits, crashes or is updated, and show them again at the next launch (macOS and Linux; needs `enabled`). A small daemon (`pytty-ptyd`) owns the terminals and outlives the app; while no app runs it keeps the end of each program's output (4 MiB) and, after a quit, each screen and scrollback, in memory only. Closing a pane, tab or window ends its programs as always, except the close button (or Alt+F4) of the last window on Linux, which quits as Quit does; `quit_and_end_programs` quits and ends them all. Off: programs end with the app. |
 | `skip` | list of strings | `[]` | Omit panes running these foreground program names at save time, including their scrollback. Names match exactly (on Windows, case and a final `.exe` are optional). On macOS a program has two names, and either one matches: the name of the file that runs (`2.1.345` for the `claude` of the installer, `node` for `pi`) and the name that started it (`argv[0]`: `claude`, or the title that `pi` sets). An unknown foreground program is kept. |
 | `commands` | bool | `true` | Restart each pane's command and environment when its process is no longer running (for example after a restart of the computer). Both panes started with a custom command or environment and foreground programs running inside a shell are saved unencrypted in the private state directory (0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows) with their non-ephemeral environment changes. Turn this off if you do not want command lines or per-pane environment variables saved to disk. Commands listed in `skip_commands` are not restarted, and neither are the programs that `quit_and_end_programs` ended. |
 | `skip_commands` | list of strings | `["rm", "rmdir", "mv", "cp", "dd", "mkfs", "shred", "wipefs", "fdisk", "parted", "kill", "killall", "pkill", "reboot", "poweroff", "shutdown", "halt", "sudo", "su", "doas", "passwd", "chmod", "chown", "git", "cargo", "rustc", "just", "make", "cmake", "ninja", "npm", "pnpm", "yarn", "pip", "pip3", "uv", "dnf", "apt", "apt-get", "pacman", "rpm", "flatpak", "podman", "docker", "systemctl", "time", "nice", "nohup", "timeout", "xargs", "watch", "strace", "ltrace", "clear", "exit", "logout"]` | Foreground command names that are not restarted by `commands` (destructive, one-shot, or privilege-escalation tools). Names match the command basename (on Windows, case and `.exe` are optional). Panes explicitly launched with a custom command still come back. |
@@ -348,7 +359,7 @@ on_exit = "shell"
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `enabled` | bool | `true` | Load kukka's integration into zsh, bash 4.4+, fish, nushell and PowerShell automatically (nothing to install). |
+| `enabled` | bool | `true` | Load pytty's integration into zsh, bash 4.4+, fish, nushell and PowerShell automatically (nothing to install). |
 | `features` | list of strings | `["marks", "cwd", "host", "title"]` | What shells report: `marks` (prompts and commands), `cwd` (directory), `host` (user@host), `title`. |
 
 ## `[images]` Images
@@ -362,7 +373,7 @@ on_exit = "shell"
 
 | Option | Type | Default | Description |
 |---|---|---|---|
-| `prefix` | shortcut | `"ctrl+f"` | A key that starts key sequences, as in tmux and herdr: `prefix+a` in `[keybindings]` means this key, then `a`. kukka waits for the second key with no time limit; Esc cancels. The prefix key does not go to the program: `prefix+f` types it there. Empty: no prefix, the `prefix+` sequences are off, and the key goes to the program. |
+| `prefix` | shortcut | `"ctrl+f"` | A key that starts key sequences, as in tmux and herdr: `prefix+a` in `[keybindings]` means this key, then `a`. pytty waits for the second key with no time limit; Esc cancels. The prefix key does not go to the program: `prefix+f` types it there. Empty: no prefix, the `prefix+` sequences are off, and the key goes to the program. |
 
 ## `[sidebar]` Sidebar
 
@@ -387,19 +398,19 @@ program is one of these:
 
 - An absolute path, such as `/bin/zsh`.
 - A path that starts with `~/`, your home directory.
-- A name without a directory, such as `zsh`. kukka looks for it in the `PATH` that the pane
-  gets (`terminal.env` and the `env` of the profile can set `PATH`). On Windows kukka looks
+- A name without a directory, such as `zsh`. pytty looks for it in the `PATH` that the pane
+  gets (`terminal.env` and the `env` of the profile can set `PATH`). On Windows pytty looks
   as Windows does: it adds `.exe` to a name without an extension, then looks in the
-  directory of kukka, its current directory, the system directories and its `PATH`.
+  directory of pytty, its current directory, the system directories and its `PATH`.
 
 A relative path with a directory, such as `bin/zsh`, gets a warning: new tabs and splits
-start in the directory of the current pane, thus kukka does not always find the program.
-Inside Flatpak the panes run on the host, so kukka looks for the program on the host, with
+start in the directory of the current pane, thus pytty does not always find the program.
+Inside Flatpak the panes run on the host, so pytty looks for the program on the host, with
 the `PATH` of the host.
 
 When the program cannot start (the file does not exist, it is a directory, it is not
 executable, or the name is not in `PATH`), the pane starts your login shell, and the config
-problem banner (macOS, Linux) shows the program and the reason. kukka checks the programs
+problem banner (macOS, Linux) shows the program and the reason. pytty checks the programs
 when it loads the file, and again when a pane cannot start one, so it also finds a program
 that you remove later. The settings windows of Linux and Windows check the program (the
 first item) before they write the command; they do not check the arguments. A program typed
@@ -408,7 +419,7 @@ show how to write it as items (Linux: a "Split into Arguments" button, Windows: 
 status line).
 
 When a command of this file or your login shell ends less than 3 seconds after it starts,
-before you type in its pane, kukka does not close the pane, also with `close_on_exit`:
+before you type in its pane, pytty does not close the pane, also with `close_on_exit`:
 that is a wrong command or argument, not an exit that you wanted. The pane keeps the output
 of the program and adds a line that names the command and its exit status (or signal).
 Then:
@@ -500,7 +511,7 @@ writes the file with the comments kept ([core-api.md](core-api.md#triggers-and-l
 
 ## Importing from iTerm2
 
-`kukka import iterm2` reads iTerm2's preferences
+`pytty import iterm2` reads iTerm2's preferences
 (`~/Library/Preferences/com.googlecode.iterm2.plist`) and dynamic profiles
 (`~/Library/Application Support/iTerm2/DynamicProfiles`) and writes them into this file,
 keeping your comments; `--dry-run` prints the diff instead, `--plist`, `--dynamic-profiles`
@@ -509,13 +520,13 @@ and `--config` pick other files. iTerm2's files are only read.
 - Every profile becomes `[profiles.<name>]`: font family and size, command, working directory,
   badge and automatic profile switching rules (`when`); the default profile becomes
   `default_profile`.
-- `[theme]` is set to `kukka-dark` and `kukka-light`.
+- `[theme]` is set to `pytty-dark` and `pytty-light`.
 - From the default profile: cursor, Option-as-Alt, transparency and blur, window size,
   ligatures and spacing, bell, closing on exit; its smart selection rules that open a URL or
   file become `[[links.rules]]`.
 - Triggers (highlight, notification, send text, mark) become `[[triggers]]`, scoped to their
   profile.
-- `GlobalKeyMap` entries that send escape sequences, text, or hex bytes (or ignore a kukka
+- `GlobalKeyMap` entries that send escape sequences, text, or hex bytes (or ignore a pytty
   default) become `[keybindings]`, and each profile's `Keyboard Map` becomes
   `[profiles.<name>.keybindings]` (dropping profile entries shadowed by `GlobalKeyMap`).
 - The hotkey window profile becomes `[hotkey]`; copy on select and confirm quit carry over.
@@ -525,11 +536,11 @@ in iTerm2; check the guessed family names the report mentions.
 
 ## Importing from Windows Terminal
 
-`kukka import windows-terminal` reads Windows Terminal's `settings.json` (comments and
+`pytty import windows-terminal` reads Windows Terminal's `settings.json` (comments and
 trailing commas allowed) from the install used last: the Store package
 (`%LOCALAPPDATA%\Packages\Microsoft.WindowsTerminal_8wekyb3d8bbwe\LocalState`, also Preview
 and Canary) or an unpackaged install (`%LOCALAPPDATA%\Microsoft\Windows Terminal`).
-`--settings` picks another file, `--dry-run` prints the diff, `--config` picks the kukka
+`--settings` picks another file, `--dry-run` prints the diff, `--config` picks the pytty
 file. `settings.json` is only read.
 
 - `profiles.defaults` becomes the top level (`[font]`, `[theme]`, `[colors]`, `[terminal]`
@@ -542,13 +553,13 @@ file. `settings.json` is only read.
 - From the default profile: cursor shape, opacity and acrylic (`window.blur`), padding,
   closing on exit, bell, bright bold text, font weight, features and axes, background image.
 - Key bindings (`actions` and `keybindings`, also the 1.21 form with ids) whose command
-  kukka has — including `sendInput` — become `[keybindings]`, unbound keys `"unbind"`.
+  pytty has — including `sendInput` — become `[keybindings]`, unbound keys `"unbind"`.
 - The quake window (`quakeMode` or `globalSummon` of `_quake`) becomes `[hotkey]`: its key,
   at the top, half the screen, its dropdown duration, monitor and desktop.
 - Window size, copy on select, confirm close and the light/dark theme carry over.
 
 Everything else is listed at the end, with the reason. Only what `settings.json` says is
-imported: a scheme or quake key you never set stays kukka's default.
+imported: a scheme or quake key you never set stays pytty's default.
 
 ## Keybindings
 
@@ -566,12 +577,12 @@ A shortcut can also be a key sequence of two keys, one after the other (ADR 0029
 `"ctrl+g t"` is Ctrl+G, then T. `prefix` in a sequence is the key of `[keys] prefix`:
 `"prefix+c"` is the same as `"<prefix> c"`, and `"prefix+prefix"` is the prefix two
 times. A change of the prefix moves all these sequences, and with no prefix they are off.
-After the first key kukka waits for the second key with no time limit; Esc or a key with no
+After the first key pytty waits for the second key with no time limit; Esc or a key with no
 sequence ends the wait and does nothing, so Escape cannot be a second key. A key that starts a sequence is not a shortcut
 alone: a default shortcut on it gives way to the sequence, and an entry of the file wins over
-a sequence that starts with its key (the sequence is off, and kukka reports it). An entry on
+a sequence that starts with its key (the sequence is off, and pytty reports it). An entry on
 the prefix key itself turns the prefix off, and the problem has the fix "Turn the Prefix
-Off". `"unbind"` on the prefix key does not turn the prefix off: kukka reports it, with the
+Off". `"unbind"` on the prefix key does not turn the prefix off: pytty reports it, with the
 same fix. `send_prefix` sends the prefix key to the program.
 
 The Keyboard Shortcuts page of the Linux preferences edits this table. A new shortcut
@@ -638,14 +649,14 @@ and `cmd+alt+i` before, have no default and can be bound:
 A user changes colours through colour schemes, so no settings window has a page for
 `[colors]`, `[dark_colors]` and `[light_colors]` (nor for the `colors` of a profile). The
 rule is in the core: `config::is_color_override_section(section)` (C ABI
-`kukka_config_is_color_override_section`); the three sections stay in the file. A colour
+`pytty_config_is_color_override_section`); the three sections stay in the file. A colour
 that the file sets wins over the scheme, so each settings window lists the colours that the
 file sets (an option of these sections whose value is not its default) with a Remove button,
 which calls `set_config(key, Unset)`.
 
 Colours are layered: the scheme for the current appearance (`theme.dark` or
 `theme.light`), then `[colors]`, then `[dark_colors]` or `[light_colors]`, then the
-profile's `colors`. By default kukka uses the dark appearance (`theme.appearance = "dark"`);
+profile's `colors`. By default pytty uses the dark appearance (`theme.appearance = "dark"`);
 with `theme.appearance = "system"` the terminal follows the OS light/dark setting and
 switches live.
 
@@ -656,8 +667,8 @@ replaces it. Settings windows can import `.itermcolors` files, converting them t
 
 Built-in schemes:
 
-- `kukka-dark`: Kukka Dark (dark)
-- `kukka-light`: Kukka Light (light)
+- `pytty-dark`: PyTTY Dark (dark)
+- `pytty-light`: PyTTY Light (light)
 - `catppuccin-mocha`: Catppuccin Mocha (dark)
 - `catppuccin-latte`: Catppuccin Latte (light)
 - `dracula`: Dracula (dark)

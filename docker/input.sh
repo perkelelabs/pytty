@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Real keys and clicks for the newest kukka window (COMPOSITOR=x11 or gnome, see session.sh):
+# Real keys and clicks for the newest pytty window (COMPOSITOR=x11 or gnome, see session.sh):
 # xdotool on X11, the virtual devices of docker/gnome-shell-test.js on GNOME Shell.
 #   input.sh key <keys>...   presses and releases each <keys> in turn: X keysyms (Alt_L,
 #                            F10, Escape, b), and keysyms joined by "+" are held together
 #                            (Alt_L+b)
-#   input.sh slow <keys>...  as key, but holds each key 0.1 s (KUKKA_KEY_HOLD: other
+#   input.sh slow <keys>...  as key, but holds each key 0.1 s (PYTTY_KEY_HOLD: other
 #                            seconds), as a hand does (GNOME Shell 46 shows the next menu of
 #                            the menu bar only at the release)
 #   input.sh down|up <key>   only presses or only releases the key
@@ -15,7 +15,7 @@
 set -uo pipefail
 
 shell_eval() {
-    DBUS_SESSION_BUS_ADDRESS="$KUKKA_SHELL_BUS" gdbus call --session --dest org.gnome.Shell \
+    DBUS_SESSION_BUS_ADDRESS="$PYTTY_SHELL_BUS" gdbus call --session --dest org.gnome.Shell \
         --object-path /org/gnome/Shell --method org.gnome.Shell.Eval "$1" > /dev/null
 }
 
@@ -24,9 +24,9 @@ gnome_keys() {
     local keys=() key
     IFS=+ read -ra keys <<< "$2"
     if [[ "$1" == true ]]; then
-        for key in "${keys[@]}"; do echo "kukkaKey('$key', true);"; done
+        for key in "${keys[@]}"; do echo "pyttyKey('$key', true);"; done
     else
-        for ((i = ${#keys[@]} - 1; i >= 0; i--)); do echo "kukkaKey('${keys[i]}', false);"; done
+        for ((i = ${#keys[@]} - 1; i >= 0; i--)); do echo "pyttyKey('${keys[i]}', false);"; done
     fi
 }
 
@@ -35,8 +35,8 @@ shift
 if [[ "$command" == slow ]]; then
     for keys in "$@"; do
         case "$COMPOSITOR" in
-            x11) xdotool keydown "$keys" && sleep "${KUKKA_KEY_HOLD:-0.1}" && xdotool keyup "$keys" ;;
-            gnome) shell_eval "$(gnome_keys true "$keys")" && sleep "${KUKKA_KEY_HOLD:-0.1}" &&
+            x11) xdotool keydown "$keys" && sleep "${PYTTY_KEY_HOLD:-0.1}" && xdotool keyup "$keys" ;;
+            gnome) shell_eval "$(gnome_keys true "$keys")" && sleep "${PYTTY_KEY_HOLD:-0.1}" &&
                 shell_eval "$(gnome_keys false "$keys")" ;;
         esac
     done
@@ -61,12 +61,12 @@ case "$COMPOSITOR:$command" in
         ;;
     gnome:down) shell_eval "$(gnome_keys true "$1")" ;;
     gnome:up) shell_eval "$(gnome_keys false "$1")" ;;
-    gnome:click) shell_eval "kukkaClick($1, $2)" ;;
-    gnome:hold) shell_eval "kukkaPoint($1, $2); kukkaButton(true)" && sleep 0.1 &&
-        shell_eval "kukkaButton(false)" ;;
+    gnome:click) shell_eval "pyttyClick($1, $2)" ;;
+    gnome:hold) shell_eval "pyttyPoint($1, $2); pyttyButton(true)" && sleep 0.1 &&
+        shell_eval "pyttyButton(false)" ;;
     x11:hold) "$(dirname "$0")/mouse-click.sh" "$1" "$2" 0 && xdotool mousedown 1 && sleep 0.1 &&
         xdotool mouseup 1 ;;
-    gnome:point) shell_eval "kukkaPoint($1, $2)" ;;
+    gnome:point) shell_eval "pyttyPoint($1, $2)" ;;
     *) echo "input.sh: no $command on COMPOSITOR=$COMPOSITOR" >&2; exit 1 ;;
 esac
 sleep 0.3

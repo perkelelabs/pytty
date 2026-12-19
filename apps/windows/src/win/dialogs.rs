@@ -20,10 +20,10 @@ const ID_ALLOW: i32 = 104;
 const ID_DENY: i32 = 105;
 const ID_DELETE: i32 = 106;
 
-/// Shows `config` with the window title "kukka"; the pressed button, or None if the dialog
+/// Shows `config` with the window title "pytty"; the pressed button, or None if the dialog
 /// failed.
 fn show(mut config: TASKDIALOGCONFIG) -> Option<i32> {
-    let title = wide("kukka");
+    let title = wide("pytty");
     config.cbSize = size_of::<TASKDIALOGCONFIG>() as u32;
     config.pszWindowTitle = pcwstr(&title);
     // By value: TASKDIALOGCONFIG is packed, `|=` would borrow the field unaligned.
@@ -88,7 +88,7 @@ pub fn confirm_reset_send_bindings(owner: Option<HWND>, profile: Option<&str>) -
 /// checkbox "Also reset keybindings in all profiles (N)" (unchecked by default). Returns
 /// `Some(include_profiles)` when confirmed, `None` when cancelled.
 pub fn confirm_reset_keybindings(owner: Option<HWND>, profile_count: usize) -> Option<bool> {
-    let title = wide("kukka");
+    let title = wide("pytty");
     let instruction = wide("Reset Keybindings to Defaults?");
     let content = wide(
         "All entries in [keybindings] will be cleared and the prefix key will be reset to its default.",
@@ -175,7 +175,7 @@ fn confirm_destructive(owner: Option<HWND>, heading: &str, text: &str, accept: &
 
 /// The question of the core before a fix of a config problem that removes settings without a
 /// fault (`FixConfirmation`). True when the user chose to remove.
-pub fn confirm_fix(owner: Option<HWND>, confirm: &kukka_core::config::FixConfirmation) -> bool {
+pub fn confirm_fix(owner: Option<HWND>, confirm: &pytty_core::config::FixConfirmation) -> bool {
     let instruction = wide(&confirm.heading);
     let content = wide(&confirm.body);
     let accept = wide(confirm.accept);
@@ -202,7 +202,7 @@ pub fn confirm_fix(owner: Option<HWND>, confirm: &kukka_core::config::FixConfirm
 
 /// The question of the core before a close ends running programs (`ClosePrompt`). True
 /// when the user chose to proceed.
-pub fn confirm_close(owner: Option<HWND>, prompt: &kukka_core::ClosePrompt) -> bool {
+pub fn confirm_close(owner: Option<HWND>, prompt: &pytty_core::ClosePrompt) -> bool {
     let instruction = wide(&prompt.heading);
     let content = wide(&prompt.body);
     let close_label = wide(prompt.confirm);
@@ -282,7 +282,7 @@ pub struct ImportOffer<'a> {
     pub first_launch: bool,
 }
 
-/// Asks whether to import; the app icon, since the question is about kukka itself.
+/// Asks whether to import; the app icon, since the question is about pytty itself.
 pub fn import_offer(owner: HWND, hinstance: HINSTANCE, offer: &ImportOffer<'_>) -> ImportChoice {
     let instruction = wide(offer.instruction);
     let content = if offer.first_launch {

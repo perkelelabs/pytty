@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds crates/kukka-ffi into apps/macos/Frameworks/KukkaCore.xcframework, regenerates
-# crates/kukka-ffi/include/kukka.h with cbindgen, and builds the `kukka` CLI (crates/kukka-cli)
-# and the pty daemon (crates/kukka-ptyd) into target/macos/xcframework/<config>/ for bundle.sh.
+# Builds crates/pytty-ffi into apps/macos/Frameworks/PyTTYCore.xcframework, regenerates
+# crates/pytty-ffi/include/pytty.h with cbindgen, and builds the `pytty` CLI (crates/pytty-cli)
+# and the pty daemon (crates/pytty-ptyd) into target/macos/xcframework/<config>/ for bundle.sh.
 #   build-core.sh            debug, native arch only (fast iteration)
 #   build-core.sh release    release, universal arm64 + x86_64
 #   build-core.sh bench      release, native arch only (benchmarks)
@@ -11,13 +11,13 @@ set -euo pipefail
 config=${1:-debug}
 pkg=$(cd "$(dirname "$0")/.." && pwd)
 repo=$(cd "$pkg/../.." && pwd)
-ffi=$repo/crates/kukka-ffi
+ffi=$repo/crates/pytty-ffi
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$repo/target/macos}
 export MACOSX_DEPLOYMENT_TARGET=14.0
 # shellcheck source=scripts/ci/lib.sh
 source "$repo/scripts/ci/lib.sh"
-# Without it, kukka-version asks git and builds again after each edit of a tracked file.
-export KUKKA_GIT_DESCRIBE="${KUKKA_GIT_DESCRIBE-$(git_describe)}"
+# Without it, pytty-version asks git and builds again after each edit of a tracked file.
+export PYTTY_GIT_DESCRIBE="${PYTTY_GIT_DESCRIBE-$(git_describe)}"
 
 case $config in
   debug) profile=debug; flags=(); targets=("$(rustc -vV | sed -n 's/^host: //p')") ;;
@@ -29,20 +29,20 @@ esac
 
 libs=() clis=() ptyds=()
 for target in "${targets[@]}"; do
-  cargo build --manifest-path "$repo/Cargo.toml" -p kukka-ffi -p kukka-cli -p kukka-ptyd --target "$target" ${flags[@]+"${flags[@]}"}
-  libs+=("$CARGO_TARGET_DIR/$target/$profile/libkukka_ffi.a")
-  clis+=("$CARGO_TARGET_DIR/$target/$profile/kukka-cli")
-  ptyds+=("$CARGO_TARGET_DIR/$target/$profile/kukka-ptyd")
+  cargo build --manifest-path "$repo/Cargo.toml" -p pytty-ffi -p pytty-cli -p pytty-ptyd --target "$target" ${flags[@]+"${flags[@]}"}
+  libs+=("$CARGO_TARGET_DIR/$target/$profile/libpytty_ffi.a")
+  clis+=("$CARGO_TARGET_DIR/$target/$profile/pytty-cli")
+  ptyds+=("$CARGO_TARGET_DIR/$target/$profile/pytty-ptyd")
 done
 
-cbindgen --quiet --config "$ffi/cbindgen.toml" --crate kukka-ffi --output "$ffi/include/kukka.h" "$ffi"
+cbindgen --quiet --config "$ffi/cbindgen.toml" --crate pytty-ffi --output "$ffi/include/pytty.h" "$ffi"
 
 stage=$CARGO_TARGET_DIR/xcframework/$config
-xcf=$pkg/Frameworks/KukkaCore.xcframework
+xcf=$pkg/Frameworks/PyTTYCore.xcframework
 mkdir -p "$stage" "$pkg/Frameworks"
-lipo -create "${libs[@]}" -output "$stage/libkukka.a"
-lipo -create "${clis[@]}" -output "$stage/kukka"
-lipo -create "${ptyds[@]}" -output "$stage/kukka-ptyd"
+lipo -create "${libs[@]}" -output "$stage/libpytty.a"
+lipo -create "${clis[@]}" -output "$stage/pytty"
+lipo -create "${ptyds[@]}" -output "$stage/pytty-ptyd"
 rm -rf "$xcf"
-xcodebuild -create-xcframework -library "$stage/libkukka.a" -headers "$ffi/include" -output "$xcf" >/dev/null
+xcodebuild -create-xcframework -library "$stage/libpytty.a" -headers "$ffi/include" -output "$xcf" >/dev/null
 echo "$xcf"

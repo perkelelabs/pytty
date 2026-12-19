@@ -13,11 +13,11 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::glib;
-use kukka_core::config::{
+use pytty_core::config::{
     EntryField, EntryFieldKind, EntryKind, EntryValues, FieldProblem, LinkKind, LinkOpener,
     OpenPlace,
 };
-use kukka_core::link_programs::ProgramChoice;
+use pytty_core::link_programs::ProgramChoice;
 
 use super::app::with_ws;
 use super::preferences::Prefs;
@@ -287,7 +287,7 @@ impl EntryEditor {
     /// An edit of the config through the preferences window (a problem shows as a toast).
     fn edit(
         &self,
-        edit: impl FnOnce(&mut kukka_core::Workspace) -> Result<(), kukka_core::ConfigError>,
+        edit: impl FnOnce(&mut pytty_core::Workspace) -> Result<(), pytty_core::ConfigError>,
     ) -> bool {
         self.prefs
             .upgrade()

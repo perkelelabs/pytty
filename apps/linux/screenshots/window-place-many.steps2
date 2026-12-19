@@ -1,7 +1,7 @@
 # The cold start of window-place-many: each of the three windows at its place, shown by one
 # acknowledgement.
 expect-windows 3
-exec v=$(sed -n 's/.*: ok (\(.*\))$/\1/p' /tmp/window-place-many.places); /src/docker/quick-frame.sh --check window-place-many-relaunch places 'kukkaWindows()' "${v:-none}"
-exec /src/docker/quick-frame.sh --check window-place-many-relaunch frames 'kukkaFramesFinal()' 'ok shown=*'
-exec line=$(grep -m1 'extension: applied' /tmp/kukka.log); [[ "$line" == *', 3 windows shown, '*' ms after the activation' ]] && echo "window-place-many-relaunch-check applied: ok ($line)" || echo "window-place-many-relaunch-check applied: FAIL (${line:-no line})"
+exec v=$(sed -n 's/.*: ok (\(.*\))$/\1/p' /tmp/window-place-many.places); /src/docker/quick-frame.sh --check window-place-many-relaunch places 'pyttyWindows()' "${v:-none}"
+exec /src/docker/quick-frame.sh --check window-place-many-relaunch frames 'pyttyFramesFinal()' 'ok shown=*'
+exec line=$(grep -m1 'extension: applied' /tmp/pytty.log); [[ "$line" == *', 3 windows shown, '*' ms after the activation' ]] && echo "window-place-many-relaunch-check applied: ok ($line)" || echo "window-place-many-relaunch-check applied: FAIL (${line:-no line})"
 exec /src/docker/quick-frame.sh --shell-log window-place-many-relaunch

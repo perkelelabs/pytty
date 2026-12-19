@@ -2,7 +2,7 @@
 //!
 //! Every [`PING_INTERVAL`] it posts a no-op callback to the default GLib main context.
 //! If the UI thread fails to execute it within [`STALL_THRESHOLD`], the watchdog records
-//! a [`kukka_core::Op::UiWatchdog`] stall with whatever lock-free phase the UI thread is
+//! a [`pytty_core::Op::UiWatchdog`] stall with whatever lock-free phase the UI thread is
 //! currently inside, so even total hangs are captured in `diagnostics.log`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,7 +42,7 @@ pub fn start() {
     }
     let state = Arc::clone(state);
     let _ = std::thread::Builder::new()
-        .name("kukka-watchdog".into())
+        .name("pytty-watchdog".into())
         .spawn(move || run(state));
 }
 
@@ -86,7 +86,7 @@ fn run(state: Arc<State>) {
             let mut guard = state.lock.lock().unwrap_or_else(|e| e.into_inner());
             if *guard == target {
                 if reported_ongoing {
-                    kukka_core::diagnostics::record_watchdog_stall(sent.elapsed());
+                    pytty_core::diagnostics::record_watchdog_stall(sent.elapsed());
                 }
                 break;
             }
@@ -109,7 +109,7 @@ fn run(state: Arc<State>) {
             let elapsed = sent.elapsed();
             if done {
                 if elapsed >= STALL_THRESHOLD {
-                    kukka_core::diagnostics::record_watchdog_stall(elapsed);
+                    pytty_core::diagnostics::record_watchdog_stall(elapsed);
                 }
                 break;
             }
@@ -121,7 +121,7 @@ fn run(state: Arc<State>) {
             {
                 reported_ongoing = true;
                 last_report = Instant::now();
-                kukka_core::diagnostics::record_watchdog_stall(elapsed);
+                pytty_core::diagnostics::record_watchdog_stall(elapsed);
             }
         }
     }

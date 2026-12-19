@@ -13,8 +13,8 @@ use std::rc::{Rc, Weak};
 
 use adw::prelude::*;
 use gtk::glib;
-use kukka_core::Config;
-use kukka_core::config::{
+use pytty_core::Config;
+use pytty_core::config::{
     ConfigOption, ConfigValue, OptionKind, PROFILES_DESCRIPTION, Profile, is_color_override_section,
 };
 
@@ -397,7 +397,7 @@ impl Detail {
             let Some(option) = options.iter().find(|o| o.key == key) else {
                 continue;
             };
-            // Also for a value that kukka skips: the button removes it from the file.
+            // Also for a value that pytty skips: the button removes it from the file.
             let set =
                 option.value != ConfigValue::Unset || with_ws(|ws| ws.config().is_set(&option.key));
             field.reset.set_visible(set);

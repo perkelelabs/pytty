@@ -17,7 +17,7 @@ build() {
   [[ -x $dir/vtebench && $(cat "$dir/commit" 2>/dev/null) == "$VTEBENCH_COMMIT" ]] && return
   rm -rf "$dir"
   mkdir -p "$dir"
-  git -c http.userAgent='kukka-dev (https://github.com/matti/kukka)' \
+  git -c http.userAgent='pytty-dev (https://github.com/perkelelabs/pytty)' \
     clone --quiet https://github.com/alacritty/vtebench "$dir/src"
   git -C "$dir/src" -c advice.detachedHead=false checkout --quiet "$VTEBENCH_COMMIT"
   # DIR can be in the target/ of this repo: keep cargo from taking the clone into its workspace.

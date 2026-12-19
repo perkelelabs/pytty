@@ -7,7 +7,7 @@ the atfork handlers of libSystem with the library state of the other threads as 
 at that moment. On macOS the child was killed (SIGKILL) before `exec` when another
 thread was in the initialization of a system library. Which library it was is not
 recorded: the notes name libnotify and the CoreFoundation state of FSEvents as examples.
-`kukka-pty` starts each terminal child with `posix_spawn` in a new session, which runs
+`pytty-pty` starts each terminal child with `posix_spawn` in a new session, which runs
 no code of the app in the child. On macOS a small exec helper claims the controlling
 terminal and then runs the program, because macOS runs the file actions of
 `posix_spawn` before it starts the session.
@@ -27,4 +27,4 @@ terminal and then runs the program, because macOS runs the file actions of
 - A `std::process::Command` with `pre_exec` uses fork. Do not use `pre_exec` in code
   that runs on macOS.
 - The rule does not apply to code that runs only on Linux. The Flatpak code starts
-  `flatpak-spawn` with a fork (`pre_exec` in `crates/kukka-pty/src/flatpak.rs`).
+  `flatpak-spawn` with a fork (`pre_exec` in `crates/pytty-pty/src/flatpak.rs`).

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Removes kukka's GNOME Shell extension for this user (`just ext-uninstall [uuid]`):
+# Removes pytty's GNOME Shell extension for this user (`just ext-uninstall [uuid]`):
 #   scripts/gnome-extension-uninstall.sh [uuid]   default: the UUID below
 # Takes the UUID out of enabled-extensions and disabled-extensions of org.gnome.shell (the
 # other entries keep their order), then removes the directory of the extension. GNOME Shell
@@ -10,7 +10,7 @@
 # PATH, and its gsettings has no dconf.
 set -euo pipefail
 
-uuid="${1-terminal-extensions@kukka.dev}"
+uuid="${1-pytty@perkelelabs.com}"
 if (($# > 1)) || [[ -z "$uuid" || "$uuid" != *@* || "$uuid" == */* ]]; then
     echo "usage: $0 [uuid]: a UUID has an @ and no /" >&2
     exit 2

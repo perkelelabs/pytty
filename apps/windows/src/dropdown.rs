@@ -2,9 +2,9 @@
 //! where its content slides in from, which edge resizes it, what a resize writes, and when it
 //! hides after its own popup lost the activation. Pure logic, unit-tested.
 
-use kukka_core::config::schema::{COUNTS, PERCENTS};
-use kukka_core::config::{HotkeyConfig, HotkeyPosition, PercentOrCount};
-use kukka_core::hotkey_frame::{Cells, Frame, Length, hotkey_frame};
+use pytty_core::config::schema::{COUNTS, PERCENTS};
+use pytty_core::config::{HotkeyConfig, HotkeyPosition, PercentOrCount};
+use pytty_core::hotkey_frame::{Cells, Frame, Length, hotkey_frame};
 
 use crate::geometry::Rect;
 
@@ -110,7 +110,7 @@ pub enum Foreground {
     Nobody,
     /// The hotkey window or one of its popups (find bar, palette).
     Ours,
-    /// Another window, of kukka too.
+    /// Another window, of pytty too.
     Other,
 }
 

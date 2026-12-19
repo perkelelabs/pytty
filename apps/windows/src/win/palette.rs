@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::{Rc, Weak};
 
-use kukka_core::{PaneId, PathItem};
+use pytty_core::{PaneId, PathItem};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -44,7 +44,7 @@ use super::util::{hiword, loword, wide};
 use super::window::Window;
 use crate::insert_path_model::{self, Key, Nav};
 
-pub const CLASS_NAME: PCWSTR = w!("KukkaPalette");
+pub const CLASS_NAME: PCWSTR = w!("PyTTYPalette");
 /// DIPs.
 const WIDTH: f32 = 600.0;
 const MAX_ROWS: usize = 12;
@@ -200,7 +200,7 @@ impl Palette {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 CLASS_NAME,
-                w!("kukka"),
+                w!("pytty"),
                 WS_POPUP | WS_CLIPCHILDREN | WS_BORDER,
                 0,
                 0,
@@ -490,7 +490,7 @@ impl Palette {
                 .map(|e| format!("{} {}", e.title, e.detail))
                 .collect();
             let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
-            kukka_core::palette::filter_titles(&texts, &query)
+            pytty_core::palette::filter_titles(&texts, &query)
         };
         // SAFETY: refilling our own list box. It is owner-drawn; its strings are the text
         // that a screen reader reads for each row.

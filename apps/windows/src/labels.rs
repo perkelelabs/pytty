@@ -1,6 +1,6 @@
 //! User-facing strings computed from core state (platform independent, unit-tested).
 
-use kukka_core::SearchStatus;
+use pytty_core::SearchStatus;
 
 /// Find bar count: "3/17" (selected counts from the newest match), "17 matches" when nothing
 /// is selected, "No results", "Invalid" for a pattern that did not compile, empty for no pattern.

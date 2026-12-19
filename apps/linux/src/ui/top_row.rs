@@ -3,7 +3,7 @@
 //! the `AdwTabBar`. Normal windows always show the tab bar, even with a single tab, so the
 //! last tab of a window or space can be dragged and right-clicked. The hotkey window
 //! (`show_only_tabs`) keeps `autohide(true)` and hides its row with one tab. The CSS of the
-//! height is in `KukkaApplication::load_css`. `AdwToolbarView`, which holds the row, is the
+//! height is in `PyTTYApplication::load_css`. `AdwToolbarView`, which holds the row, is the
 //! window handle.
 
 use std::cell::Cell;
@@ -89,7 +89,7 @@ impl TopRow {
         // A pane dragged by its title bar over a tab selects that tab, to be dropped on a pane there.
         tab_bar.setup_extra_drop_target(gtk::gdk::DragAction::MOVE, &[PaneDrag::static_type()]);
 
-        let root = gtk::Box::builder().css_classes(["kukka-top-row"]).build();
+        let root = gtk::Box::builder().css_classes(["pytty-top-row"]).build();
         root.append(&gtk::WindowControls::new(gtk::PackType::Start));
         root.append(&sidebar_button);
         root.append(&new_space);

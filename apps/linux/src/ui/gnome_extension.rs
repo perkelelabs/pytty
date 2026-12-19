@@ -1,7 +1,7 @@
-//! kukka's GNOME Shell extension "Kukka Terminal Extensions"
+//! pytty's GNOME Shell extension "PyTTY Terminal Extensions"
 //! (`apps/linux/gnome-shell-extension/`, docs/linux.md "GNOME Shell extension"). GNOME
 //! places every new window itself; the extension runs in GNOME Shell, puts the hotkey window
-//! where `[hotkey]` says and each terminal window at the place that kukka gives it.
+//! where `[hotkey]` says and each terminal window at the place that pytty gives it.
 //!
 //! This module serves the D-Bus object that the extension reads, knows when the extension
 //! is active, and installs, updates, turns on and removes it, each only after a click in
@@ -16,32 +16,33 @@ use std::sync::Mutex;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use kukka_core::WindowId;
-use kukka_core::config::HotkeyConfig;
-use kukka_core::hotkey_frame::Length;
-use kukka_core::window_placement::{PlaceReport, WindowScreen, WindowTarget};
-use kukka_core::workspace::{WindowFrame, WindowState};
+use pytty_core::KeyChord;
+use pytty_core::WindowId;
+use pytty_core::config::{HotkeyConfig, VisorConfig};
+use pytty_core::hotkey_frame::Length;
+use pytty_core::window_placement::{PlaceReport, WindowScreen, WindowTarget};
+use pytty_core::workspace::{WindowFrame, WindowState};
 
-use super::app::{KukkaApplication, with_ws};
+use super::app::{PyTTYApplication, with_ws};
 use super::gnome_keys;
 use super::quick::{self, Desktop, Lengths};
-use super::window::{KukkaWindow, state_name};
+use super::window::{PyTTYWindow, state_name};
 
 mod gate;
 use gate::{Confirmation, Effect, Gate, Key};
 pub use gate::{Target, target_of};
 
-pub const UUID: &str = "terminal-extensions@kukka.dev";
+pub const UUID: &str = "pytty@perkelelabs.com";
 /// The object of contract 3 (issue #35, ADR 0022): the hotkey window and the terminal
 /// windows.
-const OBJECT_PATH: &str = "/dev/kukka/Kukka/ShellExtension";
-const INTERFACE: &str = "dev.kukka.Kukka.ShellExtension";
-/// The `Version` property: the D-Bus contract (`CONTRACT` in extension.js). kukka ignores
+const OBJECT_PATH: &str = "/com/perkelelabs/PyTTY/ShellExtension";
+const INTERFACE: &str = "com.perkelelabs.PyTTY.ShellExtension";
+/// The `Version` property: the D-Bus contract (`CONTRACT` in extension.js). pytty ignores
 /// a `Hello` without this `contract`.
 const CONTRACT: u32 = 3;
 /// The version of the bundled extension (`VERSION` in extension.js). 3: contract 3 and the
-/// terminal windows. 4: it undoes a maximize of the hotkey window.
-const VERSION: u32 = 5;
+/// terminal windows. 4: it undoes a maximize of the hotkey window. 6: Quake visor.
+const VERSION: u32 = 6;
 /// The major versions of GNOME Shell in metadata.json.
 const SHELL_VERSIONS: &[u32] = &[46, 47, 48, 49, 50];
 /// The files of the extension, in the binary until the user selects Install.
@@ -65,7 +66,7 @@ const FILES: &[(&str, &str)] = &[
 ];
 
 const INTROSPECTION: &str = r#"<node>
-  <interface name="dev.kukka.Kukka.ShellExtension">
+  <interface name="com.perkelelabs.PyTTY.ShellExtension">
     <property name="Version" type="u" access="read"/>
     <method name="Hello"><arg name="extension" type="a{sv}" direction="in"/></method>
     <method name="Goodbye"/>
@@ -131,7 +132,7 @@ thread_local! {
 }
 
 /// The state file (in `Config::state_dir()`) with the contract of the extension that greeted
-/// the last time: at a start, kukka waits for the extension when it has 3.
+/// the last time: at a start, pytty waits for the extension when it has 3.
 const STATE_FILE: &str = "gnome-extension";
 
 /// The time of the gate: ms of the monotonic clock.
@@ -146,7 +147,7 @@ fn gate(event: impl FnOnce(&mut Gate) -> Vec<Effect>) {
 }
 
 fn run_effects(effects: Vec<Effect>) {
-    let Some(app) = KukkaApplication::get() else {
+    let Some(app) = PyTTYApplication::get() else {
         return;
     };
     for effect in effects {
@@ -171,7 +172,7 @@ fn run_effects(effects: Vec<Effect>) {
                 }
             }
             Effect::Cancelled(key) => {
-                let window = app.window_by_id(key).and_downcast::<KukkaWindow>();
+                let window = app.window_by_id(key).and_downcast::<PyTTYWindow>();
                 if let Some(id) = window.and_then(|win| win.id()) {
                     with_ws(|ws| ws.cancel_window_target(id));
                 }
@@ -186,7 +187,7 @@ fn run_effects(effects: Vec<Effect>) {
             }
             Effect::File(contract) => {
                 let text = contract.map(|contract| format!("{contract}\n"));
-                if let Err(err) = kukka_core::config::write_state(STATE_FILE, text.as_deref()) {
+                if let Err(err) = pytty_core::config::write_state(STATE_FILE, text.as_deref()) {
                     log::warn!("extension: the state file: {err}");
                 }
             }
@@ -201,7 +202,7 @@ fn run_effects(effects: Vec<Effect>) {
 pub fn activate() {
     gate(|gate| gate.activate(now()));
     if waiting() {
-        WAIT_HOLD.set(KukkaApplication::get().map(|app| app.hold()));
+        WAIT_HOLD.set(PyTTYApplication::get().map(|app| app.hold()));
     }
 }
 
@@ -211,16 +212,16 @@ pub fn waiting() -> bool {
     GATE.with_borrow(Gate::waiting)
 }
 
-/// A terminal window opens with `target`: whether kukka holds it until the extension has
+/// A terminal window opens with `target`: whether pytty holds it until the extension has
 /// the target (`Applied`), at most until its limit. Else the caller shows it now.
-pub fn hold(win: &KukkaWindow, target: Target) -> bool {
+pub fn hold(win: &PyTTYWindow, target: Target) -> bool {
     let (held, effects) = GATE.with_borrow_mut(|gate| gate.open(key(win), target, now()));
     run_effects(effects);
     held
 }
 
-/// Whether kukka holds `win`: nothing else shows it then.
-pub fn is_held(win: &KukkaWindow) -> bool {
+/// Whether pytty holds `win`: nothing else shows it then.
+pub fn is_held(win: &PyTTYWindow) -> bool {
     GATE.with_borrow(|gate| gate.is_held(key(win)))
 }
 
@@ -236,17 +237,17 @@ pub fn flush() {
 }
 
 /// The GTK id of `win`, the last part of its object path.
-fn key(win: &KukkaWindow) -> Key {
+fn key(win: &PyTTYWindow) -> Key {
     gtk::prelude::ApplicationWindowExt::id(win)
 }
 
 /// Each open terminal window: not the hotkey window, also a window from a tab that the core
 /// does not know yet.
-fn terminal_windows(app: &KukkaApplication) -> Vec<KukkaWindow> {
+fn terminal_windows(app: &PyTTYApplication) -> Vec<PyTTYWindow> {
     let hotkey = app.quick_window();
     app.windows()
         .into_iter()
-        .filter_map(|win| win.downcast::<KukkaWindow>().ok())
+        .filter_map(|win| win.downcast::<PyTTYWindow>().ok())
         .filter(|win| Some(win) != hotkey.as_ref())
         .collect()
 }
@@ -255,7 +256,7 @@ fn windows_changed(serial: u32) {
     emit("WindowsChanged", Some(&(serial,).to_variant()));
 }
 
-/// kukka restarts: its windows close and the new kukka opens them again. The extension
+/// pytty restarts: its windows close and the new pytty opens them again. The extension
 /// keeps each workspace with a terminal window for some seconds, so that GNOME does not
 /// remove a workspace that is empty for a moment and the saved numbers stay right.
 pub fn restarting() {
@@ -265,7 +266,7 @@ pub fn restarting() {
         if let Some(service) = service
             && let Err(err) = service.connection.flush_sync(gio::Cancellable::NONE)
         {
-            glib::g_warning!("kukka", "GNOME Shell extension signal: {err}");
+            glib::g_warning!("pytty", "GNOME Shell extension signal: {err}");
         }
     });
 }
@@ -279,12 +280,12 @@ fn emit(signal: &str, args: Option<&glib::Variant>) {
             .connection
             .emit_signal(None, OBJECT_PATH, INTERFACE, signal, args)
         {
-            glib::g_warning!("kukka", "GNOME Shell extension signal: {err}");
+            glib::g_warning!("pytty", "GNOME Shell extension signal: {err}");
         }
     });
 }
 
-/// Serves the object, from `dbus_register`: before kukka asks for its bus name, so an
+/// Serves the object, from `dbus_register`: before pytty asks for its bus name, so an
 /// extension that sees the name finds the object. GTK does not run yet, so only the
 /// environment says GNOME here; [`start`] removes the object on GNOME on X11.
 pub fn register(connection: &gio::DBusConnection) {
@@ -304,7 +305,7 @@ pub fn register(connection: &gio::DBusConnection) {
         .build();
     match registered {
         Ok(id) => SERVICE.set(Some(Service::new(connection.clone(), id))),
-        Err(err) => glib::g_warning!("kukka", "GNOME Shell extension object: {err}"),
+        Err(err) => glib::g_warning!("pytty", "GNOME Shell extension object: {err}"),
     }
 }
 
@@ -328,9 +329,9 @@ pub fn start() {
         unregister();
         return;
     }
-    let file = kukka_core::config::read_state(STATE_FILE).map(|text| text.parse().unwrap_or(0));
+    let file = pytty_core::config::read_state(STATE_FILE).map(|text| text.parse().unwrap_or(0));
     GATE.set(Gate::new(true, file));
-    // An extension that asked before kukka had its workspace greets at this signal.
+    // An extension that asked before pytty had its workspace greets at this signal.
     placement_changed();
 }
 
@@ -434,30 +435,32 @@ pub fn placement_changed() {
             "HotkeyChanged",
             Some(&args),
         ) {
-            glib::g_warning!("kukka", "GNOME Shell extension signal: {err}");
+            glib::g_warning!("pytty", "GNOME Shell extension signal: {err}");
         }
         service.sent = Some(placement);
     });
 }
 
-/// The placement of the hotkey window now.
+/// The placement of the hotkey window and visor settings now.
 fn placement() -> glib::Variant {
-    let config = with_ws(|ws| ws.config().hotkey.clone());
-    let window = KukkaApplication::get()
+    let (config, visor) = with_ws(|ws| (ws.config().hotkey.clone(), ws.config().visor.clone()));
+    let window = PyTTYApplication::get()
         .and_then(|app| {
             let path = app.dbus_object_path()?;
             let id = gtk::prelude::ApplicationWindowExt::id(&app.quick_window()?);
             Some(window_path(&path, id))
         })
         .unwrap_or_default();
-    placement_variant(&config, &window, quick::lengths_now())
+    placement_variant(&config, &visor, &window, quick::lengths_now())
 }
 
 /// The `a{sv}` of `GetHotkey` and `HotkeyChanged`: `window` is the GTK object path of
 /// the hotkey window (empty when there is none); `height` and `width` are `a{sv}` with
-/// `share` (`d`, of the work area) or `pixels` (`d`, logical pixels of the rows or columns).
+/// `share` (`d`, of the work area) or `pixels` (`d`, logical pixels of the rows or columns);
+/// `visor_*` configure the slide-down Quake visor on the main PyTTY window.
 fn placement_variant(
     config: &HotkeyConfig,
+    visor: &VisorConfig,
     window: &str,
     (height, width): Lengths,
 ) -> glib::Variant {
@@ -469,6 +472,16 @@ fn placement_variant(
         }
         dict.end()
     };
+    let visor_shortcut = if visor.enabled && !visor.shortcut.trim().is_empty() {
+        visor
+            .shortcut
+            .parse::<KeyChord>()
+            .ok()
+            .and_then(|c| super::keys::accel(&c))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let dict = glib::VariantDict::new(None);
     dict.insert("window", window);
     dict.insert("position", config.position.as_str());
@@ -477,12 +490,16 @@ fn placement_variant(
     dict.insert_value("width", &length(width));
     dict.insert("animation_ms", config.animation_ms);
     dict.insert("all_workspaces", config.all_workspaces);
+    dict.insert("visor_enabled", visor.enabled);
+    dict.insert("visor_shortcut", visor_shortcut.as_str());
+    dict.insert("visor_show_ms", visor.show_ms);
+    dict.insert("visor_hide_ms", visor.hide_ms);
     dict.end()
 }
 
 // ---- Contract 3 -------------------------------------------------------------------------
 
-/// A call on the object. Each call succeeds, also one that kukka ignores: an
+/// A call on the object. Each call succeeds, also one that pytty ignores: an
 /// error would write a line in the log of GNOME Shell. The reason goes to the debug log.
 fn method_call(
     sender: Option<&str>,
@@ -491,7 +508,7 @@ fn method_call(
     invocation: gio::DBusMethodInvocation,
 ) {
     // No workspace: a second instance (its object goes before a call can come).
-    let ready = KukkaApplication::get().is_some_and(|app| app.has_workspace());
+    let ready = PyTTYApplication::get().is_some_and(|app| app.has_workspace());
     let reply = match method {
         "GetHotkey" => Some(glib::Variant::tuple_from_iter([if ready {
             placement()
@@ -554,7 +571,7 @@ fn method_call(
 /// The reply of `GetWindows` now: the serial of the gate, and each open terminal window
 /// with its target.
 fn windows_now() -> glib::Variant {
-    let windows: Vec<(String, Option<Target>)> = KukkaApplication::get()
+    let windows: Vec<(String, Option<Target>)> = PyTTYApplication::get()
         .and_then(|app| {
             let app_path = app.dbus_object_path()?;
             Some(GATE.with_borrow(|gate| {
@@ -575,12 +592,12 @@ fn windows_now() -> glib::Variant {
 /// then gets the target of its home place or none. The first windows of a cold start that
 /// waited for the extension open on the list.
 fn screens_changed(screens: Vec<WindowScreen>) {
-    let Some(app) = KukkaApplication::get() else {
+    let Some(app) = PyTTYApplication::get() else {
         return;
     };
     let connectors: Vec<String> = screens.iter().map(|s| s.connector.clone()).collect();
     let mut targets = with_ws(|ws| ws.set_screens(screens));
-    let windows: Vec<(KukkaWindow, Option<WindowTarget>)> = terminal_windows(&app)
+    let windows: Vec<(PyTTYWindow, Option<WindowTarget>)> = terminal_windows(&app)
         .into_iter()
         .map(|win| {
             let target = win
@@ -591,7 +608,7 @@ fn screens_changed(screens: Vec<WindowScreen>) {
         })
         .collect();
     gate(|gate| gate.screens(now(), &connectors));
-    // A window that kukka holds still opens: GTK gets the size and the state of its new
+    // A window that pytty holds still opens: GTK gets the size and the state of its new
     // target before the first buffer, and the extension gets only the state of a full screen.
     let list: Vec<(Key, Option<Target>)> = windows
         .iter()
@@ -620,7 +637,7 @@ fn frame_reported(key: Key, id: WindowId, report: PlaceReport) {
     with_ws(|ws| ws.report_window_place(id, report));
 }
 
-/// The version of the extension when its `Hello` is for contract 3; else why kukka ignores
+/// The version of the extension when its `Hello` is for contract 3; else why pytty ignores
 /// the `Hello`.
 fn contract3_version(extension: &glib::Variant) -> Result<u32, String> {
     let dict = glib::VariantDict::new(Some(extension));
@@ -790,11 +807,11 @@ fn window_at(
     windows.iter().find(|(id, _)| *id == gtk_id).copied()
 }
 
-/// The terminal window of this kukka at the object path `path`.
+/// The terminal window of this pytty at the object path `path`.
 fn terminal_window(path: &str) -> Option<(Key, WindowId)> {
-    let app = KukkaApplication::get()?;
+    let app = PyTTYApplication::get()?;
     let windows: Vec<(Key, WindowId)> = app
-        .kukka_windows()
+        .pytty_windows()
         .iter()
         .filter_map(|win| Some((key(win), win.id()?)))
         .collect();
@@ -856,7 +873,7 @@ fn windows_reply(serial: u32, windows: &[(String, Option<Target>)]) -> glib::Var
 
 // ---- The extension on the host -------------------------------------------------------
 
-/// Whether the installed files are the ones of this kukka.
+/// Whether the installed files are the ones of this pytty.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Files {
     Missing,
@@ -942,14 +959,14 @@ pub fn row_state(report: Result<&Report, &str>, active: Option<u32>) -> RowState
                 Some(Action::Update),
             )
         } else if version < VERSION {
-            // The files of this kukka are on disk: GNOME Shell loads them at its start.
+            // The files of this pytty are on disk: GNOME Shell loads them at its start.
             state(
                 "The new version of the extension starts at the next login. Log out and log in again.",
                 Some(Action::Remove),
             )
         } else {
             state(
-                "The extension places the windows of kukka.",
+                "The extension places the windows of pytty.",
                 Some(Action::Remove),
             )
         };
@@ -960,7 +977,7 @@ pub fn row_state(report: Result<&Report, &str>, active: Option<u32>) -> RowState
     }
     match (report.files, report.loaded) {
         (Files::Missing, _) => state(
-            "GNOME chooses the screen and the place of each window. With the kukka extension for GNOME Shell, a window comes back where it was, and the hotkey window opens at the screen edge.",
+            "GNOME chooses the screen and the place of each window. With the pytty extension for GNOME Shell, a window comes back where it was, and the hotkey window opens at the screen edge.",
             Some(Action::Install),
         ),
         (Files::Different, _) => state(
@@ -993,7 +1010,7 @@ pub fn recommends(report: &Report) -> bool {
         && !report.all_off
 }
 
-/// After Relaunch to Update kukka writes its files over those of an installed extension
+/// After Relaunch to Update pytty writes its files over those of an installed extension
 /// that differ (ADR 0027). It installs nothing.
 pub fn writes_after_relaunch(files: Files) -> bool {
     files == Files::Different
@@ -1003,7 +1020,7 @@ pub fn writes_after_relaunch(files: Files) -> bool {
 const REMINDER_STATE: &str = "extension-reminder-declined";
 
 /// The reminder to log out: the extension that runs (`active`) is older than the files of
-/// this kukka, which are on disk, and the user did not dismiss the reminder of this
+/// this pytty, which are on disk, and the user did not dismiss the reminder of this
 /// `VERSION`.
 fn reminder_due(active: Option<u32>, files: Files, declined: Option<u32>) -> bool {
     active.is_some_and(|version| version < VERSION)
@@ -1034,7 +1051,7 @@ pub fn recommendation(then: impl FnOnce(bool) + 'static) {
     });
 }
 
-/// The launch after Relaunch to Update: write the files of this kukka over those of an
+/// The launch after Relaunch to Update: write the files of this pytty over those of an
 /// installed extension that differ, on a worker thread (ADR 0027). Then check the reminder.
 pub fn update_after_relaunch() {
     if SERVICE.with_borrow(Option::is_none) {
@@ -1053,7 +1070,7 @@ pub fn update_after_relaunch() {
         .unwrap_or_else(|_| Err("the worker thread failed".to_owned()));
         match written {
             Ok(true) => {
-                log::info!("GNOME Shell extension: the files of this kukka are written");
+                log::info!("GNOME Shell extension: the files of this pytty are written");
                 check_reminder();
             }
             Ok(false) => {}
@@ -1075,7 +1092,7 @@ fn check_reminder() {
         let files = gio::spawn_blocking(|| host_files().map(|files| files_state(&files)))
             .await
             .unwrap_or_else(|_| Err("the worker thread failed".to_owned()));
-        let declined = kukka_core::config::read_state(REMINDER_STATE)
+        let declined = pytty_core::config::read_state(REMINDER_STATE)
             .as_deref()
             .and_then(parse_declined);
         let due = files.is_ok_and(|files| reminder_due(active, files, declined));
@@ -1084,14 +1101,14 @@ fn check_reminder() {
 }
 
 fn show_reminder(shown: bool) {
-    if let Some(app) = KukkaApplication::get() {
+    if let Some(app) = PyTTYApplication::get() {
         app.set_reminder(shown);
     }
 }
 
 /// "Dismiss" of the reminder: it goes, and it does not come again for this `VERSION`.
 pub fn dismiss_reminder() {
-    if let Err(err) = kukka_core::config::write_state(REMINDER_STATE, Some(&VERSION.to_string())) {
+    if let Err(err) = pytty_core::config::write_state(REMINDER_STATE, Some(&VERSION.to_string())) {
         log::warn!("{REMINDER_STATE}: {err}");
     }
     show_reminder(false);
@@ -1240,7 +1257,7 @@ rename() { while [ $# -ge 2 ]; do mv "$dir/$1.new" "$dir/$1"; shift 2; done; }
 write "$@"
 rename "$@""#;
 
-/// Writes the files of this kukka on the host ([`WRITE`]). Blocks.
+/// Writes the files of this pytty on the host ([`WRITE`]). Blocks.
 fn write_files() -> Result<(), String> {
     let mut args = Vec::new();
     for (name, content) in FILES {
@@ -1353,7 +1370,7 @@ fn refresh(shown: &Rc<ExtensionRow>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kukka_core::window_placement::Stack;
+    use pytty_core::window_placement::Stack;
 
     fn report(files: Files, enabled: bool, loaded: Loaded) -> Report {
         Report {
@@ -1372,7 +1389,7 @@ mod tests {
         assert_eq!(
             not_installed,
             state(
-                "GNOME chooses the screen and the place of each window. With the kukka extension for GNOME Shell, a window comes back where it was, and the hotkey window opens at the screen edge.",
+                "GNOME chooses the screen and the place of each window. With the pytty extension for GNOME Shell, a window comes back where it was, and the hotkey window opens at the screen edge.",
                 Some(Action::Install)
             )
         );
@@ -1391,7 +1408,7 @@ mod tests {
         assert_eq!(
             active,
             state(
-                "The extension places the windows of kukka.",
+                "The extension places the windows of pytty.",
                 Some(Action::Remove)
             )
         );
@@ -1437,7 +1454,7 @@ mod tests {
         assert!(failed.text.contains("no gsettings"));
     }
 
-    /// After Relaunch to Update the new kukka writes its files over an installed extension
+    /// After Relaunch to Update the new pytty writes its files over an installed extension
     /// that has other files. (A launch that does not follow a relaunch does not call it: the
     /// first check of the preset restart-extension finds the old files after a launch. The
     /// write does not change the lists of GNOME, so a turned-off extension stays off: the
@@ -1453,7 +1470,7 @@ mod tests {
     /// and new files.
     #[test]
     fn a_failed_write_changes_no_file() {
-        let data = std::env::temp_dir().join(format!("kukka-ext-write-{}", std::process::id()));
+        let data = std::env::temp_dir().join(format!("pytty-ext-write-{}", std::process::id()));
         let dir = data.join("gnome-shell/extensions").join(UUID);
         // The write of `b.new` fails: it is a directory.
         std::fs::create_dir_all(dir.join("b.new")).unwrap();
@@ -1509,7 +1526,7 @@ mod tests {
         assert!(!recommends(&out_of_date));
     }
 
-    /// The reminder to log out: an older extension runs, and the files of this kukka are on
+    /// The reminder to log out: an older extension runs, and the files of this pytty are on
     /// disk. Its "Dismiss" declines this `VERSION` only.
     #[test]
     fn the_reminder_comes_until_the_login_or_its_dismiss() {
@@ -1537,8 +1554,7 @@ mod tests {
         assert_eq!(shell_major("GNOME Shell 50.6"), Some(50));
         assert_eq!(shell_major(""), None);
         assert_eq!(loaded_state(None), Loaded::No);
-        let info =
-            "terminal-extensions@kukka.dev\n  Name: Kukka Terminal Extensions\n  State: ACTIVE\n";
+        let info = "pytty@perkelelabs.com\n  Name: PyTTY Terminal Extensions\n  State: ACTIVE\n";
         assert_eq!(loaded_state(Some(info)), Loaded::Active);
         assert_eq!(
             loaded_state(Some("  State: OUT OF DATE\n")),
@@ -1561,13 +1577,15 @@ mod tests {
     #[test]
     fn placement_content() {
         let config = HotkeyConfig::default();
+        let visor = VisorConfig::default();
         let lengths = (Length::Share(0.4), Length::Pixels(1286.0));
-        let placement = placement_variant(&config, "/dev/kukka/Kukka/window/2", lengths);
+        let placement =
+            placement_variant(&config, &visor, "/com/perkelelabs/PyTTY/window/2", lengths);
         let dict = glib::VariantDict::new(Some(&placement));
         let get = |key: &str| dict.lookup_value(key, None).expect(key);
         assert_eq!(
             get("window").get::<String>().unwrap(),
-            "/dev/kukka/Kukka/window/2"
+            "/com/perkelelabs/PyTTY/window/2"
         );
         assert_eq!(get("position").get::<String>().unwrap(), "top");
         assert_eq!(get("screen").get::<String>().unwrap(), "pointer");
@@ -1582,6 +1600,10 @@ mod tests {
         assert_eq!(get("height").type_().as_str(), "a{sv}");
         assert_eq!(get("animation_ms").get::<u32>().unwrap(), 150);
         assert!(get("all_workspaces").get::<bool>().unwrap());
+        assert!(get("visor_enabled").get::<bool>().unwrap());
+        assert_eq!(get("visor_shortcut").get::<String>().unwrap(), "section");
+        assert_eq!(get("visor_show_ms").get::<u32>().unwrap(), 150);
+        assert_eq!(get("visor_hide_ms").get::<u32>().unwrap(), 100);
         assert_eq!(placement.type_().as_str(), "a{sv}");
     }
 
@@ -1738,17 +1760,17 @@ mod tests {
         assert!(screens(good_and_bad).is_err());
     }
 
-    const APP: &str = "/dev/kukka/Kukka";
+    const APP: &str = "/com/perkelelabs/PyTTY";
 
     #[test]
     fn window_paths() {
-        assert_eq!(window_path(APP, 3), "/dev/kukka/Kukka/window/3");
+        assert_eq!(window_path(APP, 3), "/com/perkelelabs/PyTTY/window/3");
         assert_eq!(gtk_id_of(APP, &window_path(APP, 3)), Some(3));
         assert_eq!(gtk_id_of("/org/other/App", &window_path(APP, 3)), None);
         assert_eq!(gtk_id_of(APP, "/org/other/App/window/3"), None);
-        assert_eq!(gtk_id_of(APP, "/dev/kukka/Kukka/window/+3"), None);
-        assert_eq!(gtk_id_of(APP, "/dev/kukka/Kukka/window/"), None);
-        assert_eq!(gtk_id_of(APP, "/dev/kukka/Kukka/windows/3"), None);
+        assert_eq!(gtk_id_of(APP, "/com/perkelelabs/PyTTY/window/+3"), None);
+        assert_eq!(gtk_id_of(APP, "/com/perkelelabs/PyTTY/window/"), None);
+        assert_eq!(gtk_id_of(APP, "/com/perkelelabs/PyTTY/windows/3"), None);
     }
 
     /// A valid normal `WindowFrame` with `changes` over its keys (`None` removes the key).
@@ -1756,7 +1778,7 @@ mod tests {
         changes: &[(&str, Option<glib::Variant>)],
     ) -> Result<((Key, WindowId), PlaceReport), String> {
         let dict = glib::VariantDict::new(None);
-        dict.insert("window", "/dev/kukka/Kukka/window/1");
+        dict.insert("window", "/com/perkelelabs/PyTTY/window/1");
         dict.insert("screen", "Meta-1");
         dict.insert("state", "normal");
         for (key, value) in [
@@ -1872,9 +1894,9 @@ mod tests {
     #[test]
     fn invalid_frames() {
         let path = |p: &str| Some(p.to_variant());
-        assert!(frame(&[("window", path("/dev/kukka/Kukka/window/7"))]).is_err());
+        assert!(frame(&[("window", path("/com/perkelelabs/PyTTY/window/7"))]).is_err());
         // The hotkey window.
-        assert!(frame(&[("window", path("/dev/kukka/Kukka/window/2"))]).is_err());
+        assert!(frame(&[("window", path("/com/perkelelabs/PyTTY/window/2"))]).is_err());
         assert!(frame(&[("window", path("/org/other/App/window/1"))]).is_err());
         assert!(frame(&[("window", None)]).is_err());
         assert!(frame(&[("screen", path("Meta-2"))]).is_err());
@@ -2006,8 +2028,8 @@ mod tests {
         let reply = windows_reply(
             7,
             &[
-                ("/dev/kukka/Kukka/window/1".into(), None),
-                ("/dev/kukka/Kukka/window/3".into(), Some(target)),
+                ("/com/perkelelabs/PyTTY/window/1".into(), None),
+                ("/com/perkelelabs/PyTTY/window/3".into(), Some(target)),
             ],
         );
         assert_eq!(reply.type_().as_str(), "(uaa{sv})");
@@ -2016,7 +2038,7 @@ mod tests {
         let first = glib::VariantDict::new(Some(&windows.child_value(0)));
         assert_eq!(
             first.lookup::<String>("window").unwrap().unwrap(),
-            "/dev/kukka/Kukka/window/1"
+            "/com/perkelelabs/PyTTY/window/1"
         );
         assert!(!first.contains("target"));
         let second = glib::VariantDict::new(Some(&windows.child_value(1)));

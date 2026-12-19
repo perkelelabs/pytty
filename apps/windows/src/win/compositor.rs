@@ -7,7 +7,7 @@
 //! root
 //! ├── content      terminal-area background and split dividers
 //! │   └── panes    container
-//! │       └── pane*  one visual per pane (child: dimming overlay), handed to kukka-render
+//! │       └── pane*  one visual per pane (child: dimming overlay), handed to pytty-render
 //! │                  (WindowsTarget::composition_visual); wgpu calls SetContent on it
 //! └── chrome       tab strip and caption buttons
 //! ```

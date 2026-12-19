@@ -1,7 +1,7 @@
 //! Texts of the "Import from Windows Terminal" dialog (`win/import.rs`), worded like the macOS
 //! iTerm2 import.
 
-use kukka_core::import::{ImportPlan, Skipped};
+use pytty_core::import::{ImportPlan, Skipped};
 
 /// Settings listed under "Show details"; the full list is in the changes file.
 const DETAILS_LIMIT: usize = 12;
@@ -24,7 +24,7 @@ pub fn summary(plan: &ImportPlan) -> String {
         parts.push(count(plan.link_rules, "link rule"));
     }
     format!(
-        "Adds {} to kukka's config file, with {} colours as colour schemes. Existing kukka \
+        "Adds {} to pytty's config file, with {} colours as colour schemes. Existing pytty \
          profiles stay as they are; Windows Terminal's settings are only read.",
         join(&parts),
         if n == 1 { "its" } else { "their" }
@@ -101,12 +101,12 @@ mod tests {
     fn summary_counts_and_lists() {
         assert_eq!(
             summary(&plan(&["PowerShell", "Command Prompt", "Ubuntu"], 8, 0)),
-            "Adds 3 profiles (PowerShell, Command Prompt and Ubuntu) and 8 key bindings to kukka's \
-             config file, with their colours as colour schemes. Existing kukka profiles stay as \
+            "Adds 3 profiles (PowerShell, Command Prompt and Ubuntu) and 8 key bindings to pytty's \
+             config file, with their colours as colour schemes. Existing pytty profiles stay as \
              they are; Windows Terminal's settings are only read."
         );
         assert!(summary(&plan(&["PowerShell"], 1, 0)).starts_with(
-            "Adds 1 profile (PowerShell) and 1 key binding to kukka's config file, with its colours"
+            "Adds 1 profile (PowerShell) and 1 key binding to pytty's config file, with its colours"
         ));
         assert!(
             summary(&plan(&["PowerShell"], 0, 0)).starts_with("Adds 1 profile (PowerShell) to")

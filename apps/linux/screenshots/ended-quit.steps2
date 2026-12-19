@@ -1,7 +1,7 @@
 # Next launch after the dock Quit: both windows come back; their panes start the command
 # again, it ends at once, and each pane runs the login shell under a new notice.
 expect-windows 2
-exec cat ~/.local/state/kukka/session.toml
+exec cat ~/.local/state/pytty/session.toml
 windows
 check-text-all relaunch-notices This pane runs your login shell instead.
 type-all echo $((6*7)) > /dev/null; echo shell-$((40+2))\n

@@ -1,12 +1,12 @@
-//! Keyboard glue: GDK key events -> `kukka_core::KeyEvent`, core shortcuts -> GTK
+//! Keyboard glue: GDK key events -> `pytty_core::KeyEvent`, core shortcuts -> GTK
 //! accelerator strings for display (menus), and key presses -> core shortcuts for the
 //! shortcut editor. Matching shortcuts is the core's job
 //! (`Workspace::key` / `lookup_key`); GTK never gets accelerators of its own.
 
 use gtk::gdk;
 use gtk::prelude::*;
-use kukka_core::action::Key;
-use kukka_core::{KeyAction, KeyChord, KeyCode, KeyEvent, Mods};
+use pytty_core::action::Key;
+use pytty_core::{KeyAction, KeyChord, KeyCode, KeyEvent, Mods};
 
 pub fn mods(state: gdk::ModifierType) -> Mods {
     use gdk::ModifierType as M;
@@ -121,4 +121,15 @@ fn keyval_name(w3c: &str) -> Option<&str> {
         f if f.starts_with('F') && f[1..].parse::<u8>().is_ok() => f,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn section_key_maps_to_section_accel() {
+        let chord: KeyChord = "section".parse().unwrap();
+        assert_eq!(accel(&chord).as_deref(), Some("section"));
+    }
 }

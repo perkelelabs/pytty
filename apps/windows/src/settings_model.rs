@@ -2,18 +2,18 @@
 //! unit-tested): sections for the navigation list, text <-> value conversion for the edit
 //! fields, the texts of the shortcut recorder, the Profiles page and the Problems page.
 
-use kukka_core::Config;
-use kukka_core::ShortcutInfo;
-use kukka_core::config::schema::ListLabels;
-use kukka_core::config::{
+use pytty_core::Config;
+use pytty_core::ShortcutInfo;
+use pytty_core::config::schema::ListLabels;
+use pytty_core::config::{
     COMMAND_OPTIONS, Choice, ConfigOption, ConfigProblem, ConfigValue, EntryField, EntryFieldKind,
     EntryKind, EntryValues, FieldProblem, LinkKind, OpenPlace, OptionKind, PREFIX_OPTION_KEY,
     PROFILES_DESCRIPTION, PercentOrCount, ProblemFix, ProfileChoices, ProgramError, SETTINGS_PAGES,
     SchemeInfo, is_color_override_section, settings_page_for_entry, split_profile_key,
 };
-use kukka_core::editors::{self, EditorChoice, ProgramState};
-use kukka_core::link_programs::{self, ProgramChoice};
-use kukka_core::{ChordUse, KeyChord, KeySequence, Platform, SendBindingInfo, Shortcut};
+use pytty_core::editors::{self, EditorChoice, ProgramState};
+use pytty_core::link_programs::{self, ProgramChoice};
+use pytty_core::{ChordUse, KeyChord, KeySequence, Platform, SendBindingInfo, Shortcut};
 
 /// The option of the editor, and the option that a choice of an editor also sets.
 pub const EDITOR: &str = "links.editor";
@@ -538,7 +538,7 @@ pub fn parse_text(
     if kind == OptionKind::TextList {
         // The core decides what an empty list writes (`[]` when the default has items).
         let items: Vec<String> = text.split(',').map(str::to_owned).collect();
-        return Ok(kukka_core::config::schema::list_value(&items, default));
+        return Ok(pytty_core::config::schema::list_value(&items, default));
     }
     if text.is_empty() {
         return Ok(ConfigValue::Unset);
@@ -1260,7 +1260,7 @@ pub fn shortcut_choices(info: &ShortcutInfo) -> Vec<(ShortcutChoice, String)> {
     choices
 }
 
-/// The shortcut of a recorded key press, or why a shortcut of kukka cannot be it: a key that
+/// The shortcut of a recorded key press, or why a shortcut of pytty cannot be it: a key that
 /// types text needs Ctrl, Alt or Win.
 pub fn recorded_chord(chord: KeyChord) -> Result<KeyChord, String> {
     recorded_shortcut(chord).map(|_| chord)
@@ -1301,7 +1301,7 @@ pub fn chord_use_text(chord: &KeyChord, used: ChordUse) -> Option<String> {
     }
 }
 
-/// The text of the status line when the hotkey takes `chord` from a use in kukka first.
+/// The text of the status line when the hotkey takes `chord` from a use in pytty first.
 pub fn hidden_use_text(chord: &KeyChord, used: ChordUse) -> String {
     let label = chord.label(Platform::Windows);
     let what = match used {
@@ -1310,7 +1310,7 @@ pub fn hidden_use_text(chord: &KeyChord, used: ChordUse) -> String {
         ChordUse::Prefix => "the prefix key".to_owned(),
         ChordUse::SequenceStart => "the first key of a key sequence".to_owned(),
     };
-    format!("{label} is also {what} in kukka. The hotkey takes it first.")
+    format!("{label} is also {what} in pytty. The hotkey takes it first.")
 }
 
 /// The status line after a shortcut moved from another action to `own`.
@@ -1419,7 +1419,7 @@ mod tests {
     const NONE: ConfigValue = ConfigValue::Unset;
 
     fn option(key: &str) -> ConfigOption {
-        kukka_core::Config::schema()
+        pytty_core::Config::schema()
             .into_iter()
             .find(|o| o.key == key)
             .expect("schema option")
@@ -1427,10 +1427,10 @@ mod tests {
 
     #[test]
     fn the_problems_page_is_first_while_there_are_problems() {
-        let without = with_problems(sections(kukka_core::Config::schema()), false);
+        let without = with_problems(sections(pytty_core::Config::schema()), false);
         assert_eq!(without[0].title, "General");
         assert!(without.iter().all(|s| s.key != PROBLEMS));
-        let with = with_problems(sections(kukka_core::Config::schema()), true);
+        let with = with_problems(sections(pytty_core::Config::schema()), true);
         assert_eq!((with[0].key, with[0].title), (PROBLEMS, "Problems"));
         assert!(with[0].options.is_empty());
         assert_eq!(with.len(), without.len() + 1);
@@ -1440,7 +1440,7 @@ mod tests {
     /// else the setting, else the config file.
     #[test]
     fn a_problem_card_has_the_fix_or_the_way_to_the_setting() {
-        let config = kukka_core::Config::parse(
+        let config = pytty_core::Config::parse(
             "default_profile = \"Petrus\"\n[hotkey]\nsize = 40\n[font]\nsize = \"big\"\n",
             Some(std::path::Path::new("c.toml")),
         )
@@ -1451,7 +1451,7 @@ mod tests {
             .map(|p| config.problem(p))
             .collect();
         problems.push(ConfigProblem {
-            diagnostic: kukka_core::ConfigDiagnostic::new("unclosed table"),
+            diagnostic: pytty_core::ConfigDiagnostic::new("unclosed table"),
             fix: None,
             option: None,
         });
@@ -1493,7 +1493,7 @@ mod tests {
 
     #[test]
     fn sections_follow_core_settings_pages() {
-        let s = sections(kukka_core::Config::schema());
+        let s = sections(pytty_core::Config::schema());
         let keys: Vec<&str> = s.iter().map(|s| s.key).collect();
         let expected: Vec<&str> = SETTINGS_PAGES.iter().map(|p| p.id).collect();
         assert_eq!(keys, expected);
@@ -1514,10 +1514,10 @@ mod tests {
     fn color_overrides_are_no_page_but_rows_when_set() {
         let keys = |s: &[Section]| s.iter().map(|s| s.key).collect::<Vec<_>>();
         let hidden = ["colors", "dark_colors", "light_colors"];
-        let all = sections(kukka_core::Config::schema());
+        let all = sections(pytty_core::Config::schema());
         assert!(keys(&all).iter().all(|k| !hidden.contains(k)));
-        assert!(color_rows(&kukka_core::Config::schema()).is_empty());
-        let config = kukka_core::Config::parse(
+        assert!(color_rows(&pytty_core::Config::schema()).is_empty());
+        let config = pytty_core::Config::parse(
             "[colors]\nbackground = \"#101820\"\n[profiles.work.colors]\nforeground = \"#fff\"\n",
             None,
         )
@@ -1602,7 +1602,7 @@ mod tests {
 
     #[test]
     fn profile_help_tells_what_to_do() {
-        let config = kukka_core::Config::from_toml("default_profile = \"Petrus\"\n").unwrap();
+        let config = pytty_core::Config::from_toml("default_profile = \"Petrus\"\n").unwrap();
         let option = config.option("default_profile").unwrap();
         let profiles = config.profile_choices(&option.value);
         let help = help_text(&option, Some(&profiles));
@@ -1717,8 +1717,8 @@ mod tests {
     fn a_command_whose_program_is_not_there_has_a_problem() {
         assert_eq!(command_problem(""), None);
         assert!(
-            command_problem("kukka-no-such-editor {path}")
-                .is_some_and(|problem| problem.contains("kukka-no-such-editor"))
+            command_problem("pytty-no-such-editor {path}")
+                .is_some_and(|problem| problem.contains("pytty-no-such-editor"))
         );
         assert_eq!(command_problem(&own_program()), None);
     }
@@ -1881,17 +1881,17 @@ mod tests {
         };
         assert_eq!(problems(&[("program", &own_program())]), []);
         assert_eq!(problems(&[("open", "system")]), []);
-        let missing = problems(&[("program", "kukka-no-such-viewer {url}")]);
+        let missing = problems(&[("program", "pytty-no-such-viewer {url}")]);
         assert_eq!(missing.len(), 1);
         assert_eq!(missing[0].0, "program");
-        assert!(missing[0].1.contains("kukka-no-such-viewer"), "{missing:?}");
+        assert!(missing[0].1.contains("pytty-no-such-viewer"), "{missing:?}");
         assert_eq!(
-            problems(&[("program", "kukka-no-such-viewer {path}")]).len(),
+            problems(&[("program", "pytty-no-such-viewer {path}")]).len(),
             1,
             "one problem for each field: that of the core"
         );
         assert_eq!(
-            problems(&[("open", "system"), ("program", "kukka-no-such-viewer")]),
+            problems(&[("open", "system"), ("program", "pytty-no-such-viewer")]),
             [],
             "a hidden program does not count"
         );
@@ -1984,7 +1984,7 @@ mod tests {
             format!("Not set: {}", value_text(&size.default))
         );
         assert_eq!(default_hint(field("profiles.work.badge")), "Not set");
-        let schemes = kukka_core::config::color_schemes(None);
+        let schemes = pytty_core::config::color_schemes(None);
         let dark = field("profiles.work.dark_theme");
         let entries = scheme_entries(dark, &schemes);
         assert_eq!(entries[0], (String::new(), "Not set (Nord)".to_owned()));
@@ -1994,7 +1994,7 @@ mod tests {
             scheme_entries(&option("theme.dark"), &schemes).len(),
             schemes.len()
         );
-        assert_eq!(scheme_selection(&option("theme.dark")), "kukka-dark");
+        assert_eq!(scheme_selection(&option("theme.dark")), "pytty-dark");
     }
 
     #[test]
@@ -2054,7 +2054,7 @@ mod tests {
 
     #[test]
     fn the_lists_and_the_shortcuts_have_pages_and_no_file_button() {
-        let s = sections(kukka_core::Config::schema());
+        let s = sections(pytty_core::Config::schema());
         let keys: Vec<&str> = s.iter().map(|s| s.key).collect();
         assert!(keys.contains(&PROFILES));
         assert!(keys.contains(&SHORTCUTS));
@@ -2222,7 +2222,7 @@ mod tests {
         assert!(recording_hint(PREFIX_KEY).contains("turns the prefix"));
         assert!(recording_hint("hotkey.shortcut").contains("turns the hotkey off"));
         assert_eq!(
-            chord_use_text(&chord, ChordUse::Action(kukka_core::Action::Copy)),
+            chord_use_text(&chord, ChordUse::Action(pytty_core::Action::Copy)),
             None
         );
         assert!(
@@ -2236,7 +2236,7 @@ mod tests {
         );
         assert_eq!(
             hidden_use_text(&chord, ChordUse::Prefix),
-            "Ctrl+B is also the prefix key in kukka. The hotkey takes it first."
+            "Ctrl+B is also the prefix key in pytty. The hotkey takes it first."
         );
     }
 

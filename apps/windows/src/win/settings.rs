@@ -30,14 +30,14 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use kukka_core::config::schema::ListLabels;
-use kukka_core::config::{
+use pytty_core::config::schema::ListLabels;
+use pytty_core::config::{
     ConfigOption, ConfigProblem, ConfigValue, FieldProblem, OpenPlace, OptionKind, ProfileChoices,
     ProgramError, split_command_line,
 };
-use kukka_core::config::{EntryKind, EntryValues};
-use kukka_core::link_programs::{ProgramChoice, chosen_command};
-use kukka_core::{
+use pytty_core::config::{EntryKind, EntryValues};
+use pytty_core::link_programs::{ProgramChoice, chosen_command};
+use pytty_core::{
     Action, ChordUse, KeyChord, Platform, SendBinding, SendBindingInfo, SendScope, Shortcut,
     ShortcutInfo,
 };
@@ -74,8 +74,8 @@ use crate::settings_model::{
     self, CommandRow, ProblemAction, Section, SendBindingChoice, ShortcutChoice,
 };
 
-pub const CLASS_NAME: PCWSTR = w!("KukkaSettings");
-const PAGE_CLASS: PCWSTR = w!("KukkaSettingsPage");
+pub const CLASS_NAME: PCWSTR = w!("PyTTYSettings");
+const PAGE_CLASS: PCWSTR = w!("PyTTYSettingsPage");
 
 /// DIPs.
 const SIZE: (f32, f32) = (920.0, 660.0);
@@ -361,7 +361,7 @@ impl Settings {
             shortcut_op: RefCell::new(None),
         });
         let raw = Rc::into_raw(settings.clone());
-        let title = wide("kukka Settings");
+        let title = wide("pytty Settings");
         // SAFETY: creating our own top-level window; the reference goes to GWLP_USERDATA in
         // WM_NCCREATE and is released in WM_NCDESTROY.
         let hwnd = unsafe {
@@ -2094,7 +2094,7 @@ impl Settings {
     /// Profiles page of its profile, a list on its page.
     fn show_option(&self, key: &str) {
         let index = settings_model::page_of(&self.sections.borrow(), key);
-        if let Some((profile, _)) = kukka_core::config::split_profile_key(key) {
+        if let Some((profile, _)) = pytty_core::config::split_profile_key(key) {
             *self.profile.borrow_mut() = Some(profile);
         }
         if key == EntryKind::LinkOpen.key() {
@@ -2792,7 +2792,7 @@ impl Settings {
         }
     }
 
-    /// The status line names the kukka shortcut that the hotkey takes first, if there is one.
+    /// The status line names the pytty shortcut that the hotkey takes first, if there is one.
     fn name_hidden_shortcut(&self) {
         let Some(app) = self.app.upgrade() else {
             return;
@@ -3551,7 +3551,7 @@ fn make_row(
                     WINDOW_EX_STYLE(0),
                     id + 2,
                 )?;
-                let schemes = kukka_core::config::color_schemes(themes_dir().as_deref());
+                let schemes = pytty_core::config::color_schemes(themes_dir().as_deref());
                 let entries = settings_model::scheme_entries(&option, &schemes);
                 for (_, label) in &entries {
                     add_combo_item(combo, label);
@@ -3995,7 +3995,7 @@ fn parse_hex(text: &str) -> Option<COLORREF> {
 }
 
 fn themes_dir() -> Option<std::path::PathBuf> {
-    kukka_core::Config::default_path().map(|p| kukka_core::Config::themes_dir(&p))
+    pytty_core::Config::default_path().map(|p| pytty_core::Config::themes_dir(&p))
 }
 
 /// Asks for a program with the system's Open dialog. `None` when the user cancels.

@@ -2,15 +2,15 @@
 //! (`OptionKind::PercentOrCount`: `hotkey.height`, `hotkey.width`): a spin row for the
 //! number, a drop-down for the unit ("%" or "rows") and a reset button. An option that the
 //! config does not set shows its default (for the hotkey window: the default of the selected
-//! position) and has no reset button. A value in the file that kukka skips shows the default
+//! position) and has no reset button. A value in the file that pytty skips shows the default
 //! with the reset button, which removes the value.
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use adw::prelude::*;
-use kukka_core::config::schema::{COUNTS, PERCENTS};
-use kukka_core::config::{ConfigOption, ConfigValue, OptionKind, PercentOrCount};
+use pytty_core::config::schema::{COUNTS, PERCENTS};
+use pytty_core::config::{ConfigOption, ConfigValue, OptionKind, PercentOrCount};
 
 use super::app::with_ws;
 use super::preferences::current_value;
@@ -99,7 +99,7 @@ impl ExtentRow {
         self.unit.set_selected(unit);
         self.set_range();
         self.row.set_value(number);
-        // Also for a value that kukka skips: the button removes it from the file.
+        // Also for a value that pytty skips: the button removes it from the file.
         let set = with_ws(|ws| ws.config().is_set(&self.key));
         self.reset
             .set_visible(option.value != ConfigValue::Unset || set);

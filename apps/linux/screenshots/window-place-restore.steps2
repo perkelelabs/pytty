@@ -2,7 +2,7 @@
 # Each launch of window-place-restore: the window at its home place from its first frame,
 # and the places that the quit before saved are those of the first run.
 expect-windows 1
-exec v=$(sed -n 's/.*: ok (\(.*\))$/\1/p' /tmp/window-place-restore.home); /src/docker/quick-frame.sh --check window-place-restore-relaunch place 'kukkaWindows()' "${v:-none}"
-exec /src/docker/quick-frame.sh --check window-place-restore-relaunch frames 'kukkaFramesFinal()' 'ok shown=*'
-exec diff /tmp/window-place-restore.places <(sed -n '/^\[windows\.\(frame\|screen\)\]/,/^$/p' ~/.local/state/kukka/session.toml) && echo "window-place-restore-relaunch-check file: ok" || echo "window-place-restore-relaunch-check file: FAIL"
+exec v=$(sed -n 's/.*: ok (\(.*\))$/\1/p' /tmp/window-place-restore.home); /src/docker/quick-frame.sh --check window-place-restore-relaunch place 'pyttyWindows()' "${v:-none}"
+exec /src/docker/quick-frame.sh --check window-place-restore-relaunch frames 'pyttyFramesFinal()' 'ok shown=*'
+exec diff /tmp/window-place-restore.places <(sed -n '/^\[windows\.\(frame\|screen\)\]/,/^$/p' ~/.local/state/pytty/session.toml) && echo "window-place-restore-relaunch-check file: ok" || echo "window-place-restore-relaunch-check file: FAIL"
 exec /src/docker/quick-frame.sh --shell-log window-place-restore-relaunch

@@ -3,7 +3,7 @@
 Status: accepted. Extends ADR 0018.
 
 A path in a terminal is a link only when it exists, and the sandbox of the Flatpak does
-not have the files of the host. Thus `kukka-pty` asks the host agent if a path is missing,
+not have the files of the host. Thus `pytty-pty` asks the host agent if a path is missing,
 a file or a folder (`PathKind`). The core asks on the UI thread while the pointer moves, so
 it waits for 100 ms at most. Without an answer the text is not a link, and the core keeps
 each answer for one second.
@@ -27,4 +27,4 @@ each answer for one second.
 - There is no fallback to the file system of the sandbox while an agent runs. When the
   agent cannot start, the terminals run in the sandbox (ADR 0018), and then the files of
   the sandbox are the correct ones.
-- Code that asks for a path of the terminal uses `kukka_pty::path_kind`, not `std::fs`.
+- Code that asks for a path of the terminal uses `pytty_pty::path_kind`, not `std::fs`.

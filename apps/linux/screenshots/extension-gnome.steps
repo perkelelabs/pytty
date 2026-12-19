@@ -1,11 +1,11 @@
-# kukka's GNOME Shell extension places the hotkey window: COMPOSITOR=gnome
-# KUKKA_GNOME_EXTENSION=on (installed in the container and turned on before the shell
+# pytty's GNOME Shell extension places the hotkey window: COMPOSITOR=gnome
+# PYTTY_GNOME_EXTENSION=on (installed in the container and turned on before the shell
 # starts, as after a login). Screens: 1600x1000 with the top bar (work area 1600x968 at y 32)
 # and 1280x800 at its right. The frames come from the shell and are the core's rule. A change
 # in the preferences moves the open window. GNOME's own open animation stays (no slide). The
-# extension goes off and on while kukka runs.
+# extension goes off and on while pytty runs.
 # Checks print "extension-gnome-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\nanimation_ms = 0\n' > ~/.config/pytty/config.toml
 exec /src/docker/quick-frame.sh --pointer 800 500
 do reload_config
 gaction app.toggle-quick-terminal
@@ -13,13 +13,13 @@ expect-windows 2
 # The extension gives the window the focus.
 expect-quick shown shown
 # The object of contract 3.
-exec gdbus call --session --dest dev.kukka.Kukka --object-path /dev/kukka/Kukka/ShellExtension --method org.freedesktop.DBus.Properties.Get dev.kukka.Kukka.ShellExtension Version | grep -q '<uint32 3>' && echo "extension-gnome-check contract3: ok" || echo "extension-gnome-check contract3: FAIL"
+exec gdbus call --session --dest com.perkelelabs.PyTTY --object-path /com/perkelelabs/PyTTY/ShellExtension --method org.freedesktop.DBus.Properties.Get com.perkelelabs.PyTTY.ShellExtension Version | grep -q '<uint32 3>' && echo "extension-gnome-check contract3: ok" || echo "extension-gnome-check contract3: FAIL"
 exec /src/docker/quick-frame.sh extension-gnome top '160,32 1280x774'
 exec /src/docker/quick-frame.sh --flags extension-gnome above-sticky 'above=true sticky=true'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/extension-gnome-top.png
 do preferences
 prefs window
-prefs-subtitle row GNOME Shell Extension: The extension places the windows of kukka.
+prefs-subtitle row GNOME Shell Extension: The extension places the windows of pytty.
 prefs hotkey
 prefs-shows no-link GNOME Shell Extension != GNOME
 prefs-shows no-position-note Position != GNOME chooses
@@ -51,7 +51,7 @@ expect-quick pointer-shown shown
 exec /src/docker/quick-frame.sh extension-gnome pointer-screen '1728,0 1024x640'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/extension-gnome-second.png
 # The primary screen, with the pointer still on the second one.
-exec sed -i 's/^animation_ms.*/&\nscreen = "primary"/' ~/.config/kukka/config.toml
+exec sed -i 's/^animation_ms.*/&\nscreen = "primary"/' ~/.config/pytty/config.toml
 do reload_config
 gaction app.toggle-quick-terminal
 expect-quick hide-primary hidden
@@ -59,7 +59,7 @@ gaction app.toggle-quick-terminal
 expect-quick primary-shown shown
 exec /src/docker/quick-frame.sh extension-gnome primary-screen '160,32 1280x774'
 # The screen with the focused window: the main window on the second screen has the focus.
-exec sed -i 's/^screen = .*/screen = "focused"/' ~/.config/kukka/config.toml
+exec sed -i 's/^screen = .*/screen = "focused"/' ~/.config/pytty/config.toml
 do reload_config
 gaction app.toggle-quick-terminal
 expect-quick hide-focused hidden
@@ -68,14 +68,14 @@ gaction app.toggle-quick-terminal
 expect-quick focused-shown shown
 exec /src/docker/quick-frame.sh extension-gnome focused-screen '1728,0 1024x640'
 # Only the workspace in use, at once for the open window.
-exec sed -i 's/^screen = .*/screen = "primary"\nall_workspaces = false/' ~/.config/kukka/config.toml
+exec sed -i 's/^screen = .*/screen = "primary"\nall_workspaces = false/' ~/.config/pytty/config.toml
 do reload_config
 exec /src/docker/quick-frame.sh extension-gnome primary-again '160,32 1280x774'
 exec /src/docker/quick-frame.sh --flags extension-gnome not-sticky 'above=true sticky=false'
-# The extension goes off while kukka runs: GNOME places the window again, the notes are
+# The extension goes off while pytty runs: GNOME places the window again, the notes are
 # back, and a row leads to the row of the extension, which offers Turn On. Turn On brings
 # it back at once.
-exec gnome-extensions disable terminal-extensions@kukka.dev && sleep 1
+exec gnome-extensions disable pytty@perkelelabs.com && sleep 1
 do preferences
 prefs hotkey
 prefs-subtitle off-link GNOME Shell Extension: Find it on the Window page.
@@ -84,7 +84,7 @@ shot off
 prefs-click GNOME Shell Extension > Show
 prefs-subtitle off-row GNOME Shell Extension: The extension is turned off.
 prefs-row Turn On
-prefs-subtitle on-again GNOME Shell Extension: The extension places the windows of kukka.
+prefs-subtitle on-again GNOME Shell Extension: The extension places the windows of pytty.
 prefs hotkey
 prefs-shows on-again-note Position != GNOME chooses
 prefs-shows on-again-no-link GNOME Shell Extension != GNOME

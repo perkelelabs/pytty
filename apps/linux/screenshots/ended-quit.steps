@@ -2,7 +2,7 @@
 # dock (close-all) and the next launch (ended-quit.steps2): both windows come back,
 # and each pane runs the login shell under the notice. Run with the default weston. Checks
 # print "ended-quit-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[restore]\ncontents = true\n[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[restore]\ncontents = true\n[terminal]\ncommand = ["/bin/sh", "echo toinen"]\n' > ~/.config/pytty/config.toml
 do reload_config
 exec sleep 0.5
 do new_tab

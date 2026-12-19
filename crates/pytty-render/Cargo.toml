@@ -1,0 +1,45 @@
+[package]
+name = "pytty-render"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bytemuck = { version = "1.25.2", features = ["derive"] }
+etagere = "0.3"
+pytty-frame = { version = "0.1.0", path = "../pytty-frame" }
+pytty-text = { version = "0.1.0", path = "../pytty-text" }
+log = "0.4"
+pollster = "1"
+rustc-hash = "2"
+thiserror = "2"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+wgpu = { version = "30", default-features = false, features = ["std", "parking_lot", "wgsl", "metal", "dx12", "vulkan", "gles"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+cpu-time = "1.0.0"
+png = "0.18"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+objc2 = "0.6"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-metal = "0.3"
+objc2-quartz-core = "0.3"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2-app-kit = "0.3"
+objc2-core-text = "0.3"
+objc2-foundation = "0.3"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ash = "0.38"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+memmap2 = "0.9"

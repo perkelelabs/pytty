@@ -3,10 +3,10 @@
 # session file that the first run saved.
 q=/src/docker/quick-frame.sh
 case $((($1 - 1) % 3)) in
-    0) $q --main 'kukkaPointerOn("Meta-0")' ;;
-    1) $q --main 'kukkaPointerOn("Meta-1")' ;;
-    2) $q --main 'kukkaPointerOn("Meta-1"); kukkaPointerAtCreateOn("Meta-2")' ;;
+    0) $q --main 'pyttyPointerOn("Meta-0")' ;;
+    1) $q --main 'pyttyPointerOn("Meta-1")' ;;
+    2) $q --main 'pyttyPointerOn("Meta-1"); pyttyPointerAtCreateOn("Meta-2")' ;;
 esac
-$q --main 'kukkaWatchFrames()'
-places() { sed -n '/^\[windows\.\(frame\|screen\)\]/,/^$/p' ~/.local/state/kukka/session.toml; }
+$q --main 'pyttyWatchFrames()'
+places() { sed -n '/^\[windows\.\(frame\|screen\)\]/,/^$/p' ~/.local/state/pytty/session.toml; }
 [[ "$1" != 1 ]] || places > /tmp/window-place-restore.places

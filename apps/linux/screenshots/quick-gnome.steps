@@ -6,14 +6,14 @@
 # options without effect here say so. GNOME Shell 50 gives a new window without an
 # activation token the focus only now and then, so the preset gives it the focus through the
 # shell before a toggle must hide it. Checks print "quick-gnome-check <name>: ok|FAIL".
-exec mkdir -p ~/.config/kukka && printf '[hotkey]\nhide_on_focus_loss = false\n' > ~/.config/kukka/config.toml
+exec mkdir -p ~/.config/pytty && printf '[hotkey]\nhide_on_focus_loss = false\n' > ~/.config/pytty/config.toml
 exec /src/docker/quick-frame.sh --pointer 800 500
 do reload_config
 gaction app.toggle-quick-terminal
 expect-windows 2
 exec sleep 0.5; /src/docker/quick-frame.sh --activate
 expect-quick shown shown
-# kukka has no slide of its own on GNOME, also with the default 150 ms.
+# pytty has no slide of its own on GNOME, also with the default 150 ms.
 quick-slide no-slide none
 exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome top '*,* 1280x800'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-gnome-top.png
@@ -39,7 +39,7 @@ exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-gnome-fullscreen.p
 prefs-choose Position=Bottom
 exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome bottom '*,* 1280x800'
 # The file changes too: a height of 50 %.
-exec sed -i 's/^hide_on_focus_loss.*/&\nheight = "50%"/' ~/.config/kukka/config.toml
+exec sed -i 's/^hide_on_focus_loss.*/&\nheight = "50%"/' ~/.config/pytty/config.toml
 do reload_config
 exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome size '*,* 1280x500'
 # Hidden and shown again: a new window for GNOME, the same size.
@@ -52,7 +52,7 @@ gaction app.toggle-quick-terminal
 expect-quick show-again visible
 exec sleep 0.5; /src/docker/quick-frame.sh quick-gnome again-size '*,* 1280x500'
 exec /src/docker/quick-frame.sh --shot /src/build/linux/quick-gnome-again.png
-# GNOME opens a new window on the screen with the pointer: kukka sizes it for that screen.
+# GNOME opens a new window on the screen with the pointer: pytty sizes it for that screen.
 exec /src/docker/quick-frame.sh --pointer 2200 400; sleep 0.5; /src/docker/quick-frame.sh --activate
 expect-quick active-again shown
 gaction app.toggle-quick-terminal

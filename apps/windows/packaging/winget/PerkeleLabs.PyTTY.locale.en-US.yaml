@@ -1,0 +1,20 @@
+# Draft, not submitted (docs/windows.md#winget). yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
+PackageIdentifier: PerkeleLabs.PyTTY
+PackageVersion: 0.1.0
+PackageLocale: en-US
+Publisher: Perkele Labs
+PublisherUrl: https://perkelelabs.com
+PackageName: pytty
+PackageUrl: https://github.com/perkelelabs/pytty
+License: GPL-2.0-or-later
+LicenseUrl: https://github.com/perkelelabs/pytty/blob/main/LICENSE
+Copyright: Copyright (c) 2026 Perkele Labs
+ShortDescription: Terminal with iTerm2's essentials, a shared Rust core and native frontends.
+Moniker: pytty
+Tags:
+- terminal
+- console
+- conpty
+- shell
+ManifestType: defaultLocale
+ManifestVersion: 1.12.0

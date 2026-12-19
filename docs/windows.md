@@ -1,11 +1,11 @@
 # Windows frontend
 
-`apps/windows` (crate `kukka-windows`, binary `kukka.exe`): Rust + `windows` 0.62 on plain
+`apps/windows` (crate `pytty-windows`, binary `pytty.exe`): Rust + `windows` 0.62 on plain
 Win32, DWM and DirectComposition. No XAML, no WinUI (not buildable from Rust on macOS), no
 child HWNDs. Build commands: [building.md](building.md#windows).
 
-Status: the native shell mirrors `kukka-core` (windows, tabs, splits, actions, sessions) and
-every pane is drawn by `kukka-render` into its own composition visual. Compile-, lint- and
+Status: the native shell mirrors `pytty-core` (windows, tabs, splits, actions, sessions) and
+every pane is drawn by `pytty-render` into its own composition visual. Compile-, lint- and
 link-verified from macOS plus a Wine smoke run; not yet run on real Windows.
 
 ## Look and feel
@@ -61,7 +61,7 @@ Mica too; no `DwmExtendFrameIntoClientArea` needed).
 root visual (IDCompositionTarget for the HWND)
 ├── content      terminal background (config opacity) + split dividers (D2D surface)
 │   └── panes    container
-│       └── pane visual per pane: kukka-render's composition swap chain
+│       └── pane visual per pane: pytty-render's composition swap chain
 │           └── overlay  inactive-pane dimming (D2D surface)
 └── chrome       tab strip + caption buttons (D2D surface; selected tab uses the pane background)
 ```
@@ -79,10 +79,10 @@ Panes: each pane's visual (`IDCompositionVisual2`, which is an `IDCompositionVis
 backend creates a composition swap chain and calls `SetContent` on the visual but does **not**
 commit, so the window calls `Gpu::commit()` right after. Visuals of panes in other tabs are only
 detached, so their renderers and swap chains survive tab switches. All renderers share one wgpu
-device and font collection inside `kukka-render`.
+device and font collection inside `pytty-render`.
 
 Render thread (`render.rs`): each pane's `Renderer`, `Frame` and `Workspace::session_handle`
-live in a `SharedPane` (`Arc<Mutex<PaneRender>>`). The `kukka-render` thread draws every visible
+live in a `SharedPane` (`Arc<Mutex<PaneRender>>`). The `pytty-render` thread draws every visible
 pane whose `Session::needs_render()` is set (`fill_frame`, then `render` if it changed), so
 output never waits for the UI thread and input never waits for a frame. The core's notifier
 wakes it directly from the PTY reader threads; the UI wakes it after input, focus, blink or
@@ -106,7 +106,7 @@ tab.
 | `LayoutChanged`, `TitleChanged` | `snapshot(window)` drives the tab strip and title; `layout_rects(tab, content, 2 DIP, 24 DIP)` places pane visuals (collapsed zoomed siblings detach their visual so their PTY size stays intact); changed pane sizes call `renderer.resize` then `session.resize(GridSize)` from `grid_size_for` and `cell_size` |
 | Pinned panes (`pin_pane`, Show Pane in All Tabs) | The core includes the pinned subtree and all its dividers in each tab's snapshot and `layout_rects`, including during zoom. Each member has one live view. Divider drags call `set_split_ratio`. The selected tab supplies the focus for dimming, the find bar and UIA. `WindowSnapshot.pinned` identifies members for pin buttons, drop targets and the selected tab's status dot. |
 | Tab click / `+` / tab close / middle click | `select_tab`, `perform_id("new_tab")`, `perform_id("close_tab", tab.focused)` |
-| Tab drag | past `SM_CXDRAG`/`SM_CYDRAG`: live reorder with `move_tab_to(tab, Some(this), slot)` while the pointer stays near the strip; released over another kukka window (`WindowFromPoint`) it joins that window at the drop position; released outside every kukka window it gets a new window under the pointer (`move_tab_to(tab, None, 0)`; not for a window's only tab) |
+| Tab drag | past `SM_CXDRAG`/`SM_CYDRAG`: live reorder with `move_tab_to(tab, Some(this), slot)` while the pointer stays near the strip; released over another pytty window (`WindowFromPoint`) it joins that window at the drop position; released outside every pytty window it gets a new window under the pointer (`move_tab_to(tab, None, 0)`; not for a window's only tab) |
 | Wheel / touchpad | `Workspace::scroll(pane, lines)` with `-delta / 120 * SPI_GETWHEELSCROLLLINES` (a page for `WHEEL_PAGESCROLL`); the core accumulates touchpad fractions and routes them |
 | Divider drag | `DividerRect::ratio_at` -> `set_split_ratio` (size cursors over draggable 2 DIP gaps +-4 DIP; dividers outside the zoom root of a zoomed tab draw as lines and are not draggable; the dividers inside a split zoom root, from `zoom_pane_group`, stay draggable) |
 | Keys | `Workspace::key(focused pane, KeyEvent)`: shortcuts (the core's `WINDOWS_DEFAULTS` and `PC_DEFAULTS` plus `[keybindings]`) run actions, everything else is encoded for the terminal |
@@ -132,7 +132,7 @@ tab.
 | `Ui { window, ui }` | `Preferences`: Settings window; `CommandPalette`, `Shortcuts`, `FindGlobally`, `Activity`: the palette (below); `ToggleHotkeyWindow`: the dropdown; `ConfirmClose(id)`: the close question (below); `BroadcastChooser(pane)`: the core's `broadcast_choices(pane)` as a popup menu (`TrackPopupMenu`) under the text cursor, check marks and grayed rows as the core says, the pick performed on the pane (the broadcast shortcut, Ctrl+Shift+I, held down); `InsertPath(pane)`: the Insert Path list at the text cursor ([below](#command-palette-shortcuts-find-in-all-panes-activity-list-insert-path)); anything newer is logged |
 | `ActivateWindow` | Restore and `SetForegroundWindow` (shows the dropdown if hidden) |
 | `PaneAppearanceChanged` | Re-read `pane_font_config(pane)` (renderers are re-fonted only when the font differs; every pane's renderer always gets its own profile's font) |
-| Scripting (`kukka-ipc`) | `kukka_ipc::Server::start` after `Workspace::load` (named pipe `\\.\pipe\kukka-<user>`, owner + SYSTEM DACL); every pump first runs `server.process(ws)`, then `poll_events`; app requests: toggle the hotkey window, show a toast. `kukka.exe <subcommand>` is the CLI (`kukka_cli::run`, docs/scripting.md) |
+| Scripting (`pytty-ipc`) | `pytty_ipc::Server::start` after `Workspace::load` (named pipe `\\.\pipe\pytty-<user>`, owner + SYSTEM DACL); every pump first runs `server.process(ws)`, then `poll_events`; app requests: toggle the hotkey window, show a toast. `pytty.exe <subcommand>` is the CLI (`pytty_cli::run`, docs/scripting.md) |
 | `Progress` (OSC 9;4) | `ITaskbarList3` progress state and value on the taskbar button |
 | Focus | `set_window_focused`; caret blink timer at `GetCaretBlinkTime()` only while `cursor_blinking()` |
 | Native close (`WM_CLOSE`) | The app collects the close requests of 100 ms and gives them to the core's `close_windows`: one window closes as with `close_window` (answered with `WindowClosed`); a request for every open window (the taskbar's "Close all windows" asks each one) is a `quit`, so all windows come back at the next launch. The batch is not verified on Windows |
@@ -206,7 +206,7 @@ covered with its terminal background at `window.dim_inactive_panes` (0.75 by def
 While a pane is dragged by its title bar, the overlay also draws the part of the drop
 highlight that lies over its terminal (below).
 Otherwise the overlay's surface is released. Badges and the visual bell are not drawn here:
-the core puts them in the frame (`Frame::badge`, `Frame::flash`) and kukka-render draws them.
+the core puts them in the frame (`Frame::badge`, `Frame::flash`) and pytty-render draws them.
 
 ## Pane title bars
 
@@ -428,7 +428,7 @@ or Enter starts the recording: a subclass of the button asks for all keys (`WM_G
 so `IsDialogMessageW` passes Tab, Enter and Escape) and builds the key press as the terminal
 does (`input::key_down`, then `KeyChord::from_key_event`). Escape cancels, Backspace or
 Delete writes `""` (off), a modifier alone waits for the key, and a key that types text
-without Ctrl, Alt or Win is refused in the status line. The status line then names the kukka
+without Ctrl, Alt or Win is refused in the status line. The status line then names the pytty
 shortcut that the hotkey takes first, or why the hotkey does not work: `App::register_hotkey`
 keeps the `RegisterHotKey` failure (another app owns the chord) or the missing key on this
 layout, and the status line shows it while Settings is open.
@@ -439,8 +439,8 @@ current choice ("System Default" for the editor, "Choose" for a rule without a p
 of a known program, or "Custom" for a command that the user typed). The button opens a menu: the
 known programs that are installed (found in `PATH` as `std::process::Command` finds them: VS Code
 as `code.cmd`; or in their usual install directory), after System Default for the editor, and
-"Choose Program..." (the shell's Open dialog). The editor has `kukka_core::editors`; a rule has
-`kukka_core::link_programs` for its kind of link, so another kind gives another list. A known editor
+"Choose Program..." (the shell's Open dialog). The editor has `pytty_core::editors`; a rule has
+`pytty_core::link_programs` for its kind of link, so another kind gives another list. A known editor
 also writes `links.editor_in_terminal` (on for a terminal editor, else removed); System Default
 removes both. A known program of a rule also sets what opens the link ("Program", or "Program in
 a new window" for a program of the terminal). A chosen file of a known program gets that program's
@@ -469,7 +469,7 @@ field over an owner-drawn list, centred under the tab strip (Insert Path: at the
 cursor), closed by Esc or by clicking elsewhere; Up/Down move the selection, PgUp/PgDn by
 the visible rows less one, Enter or a double-click runs it. Esc and Enter give the focus
 back to the window; a click elsewhere does not take it back (that would undo a click on
-another window, of kukka too). For screen readers the field is named by its grey text (Insert
+another window, of pytty too). For screen readers the field is named by its grey text (Insert
 Path: "Filter files and folders in <folder name>") and the list by what it lists ("Commands", "Keyboard shortcuts", "Panes with matches", "Panes",
 "Files and folders"); the list box keeps each row's text (`LBS_HASSTRINGS`: the title, then
 ", " and the detail).
@@ -552,37 +552,37 @@ tested). On first launch (no config file yet, `windows_terminal::Sources::detect
 "Import your Windows Terminal profiles, colours and key bindings?": a summary from the
 `ImportPlan` (profiles by name, key bindings, triggers, link rules), "Show details" with the
 settings left out (the first 12, one per line), and a "Show the exact changes" link that writes
-the diff plus the full skipped table to `%TEMP%\kukka-windows-terminal-import.txt` and opens
+the diff plus the full skipped table to `%TEMP%\pytty-windows-terminal-import.txt` and opens
 it. Buttons: Import (the default), Not now (asked again next launch), Don't ask again.
-Import or Don't ask again sets `HKCU\Software\kukka\WindowsTerminalImportDeclined`; Import
+Import or Don't ask again sets `HKCU\Software\PyTTY\WindowsTerminalImportDeclined`; Import
 runs `plan.apply()` (the config watcher reloads) and confirms or shows the error. The Settings
 link and the `import_settings` action ("Import Settings from Another Terminal...", in the
 command palette; core sends `AppUi::ImportSettings`) run the same dialog over their window,
 without the "Don't ask again" button, and show a failed plan ("nothing to import: ...")
 instead of staying quiet. The CLI has the same import:
-`kukka import windows-terminal [--dry-run]`.
+`pytty import windows-terminal [--dry-run]`.
 
 ## Toast notifications
 
 Unpackaged and without the Windows App SDK (`src/win/notify.rs`). At startup the process takes
-the AppUserModelID `Kukka.Terminal` (`SetCurrentProcessExplicitAppUserModelID`, which also
+the AppUserModelID `PerkeleLabs.PyTTY` (`SetCurrentProcessExplicitAppUserModelID`, which also
 groups its taskbar buttons) and registers it per user the way the Windows App SDK does for
-unpackaged apps: `HKCU\Software\Classes\AppUserModelId\Kukka.Terminal` with `DisplayName` and
-`IconUri` (the embedded 256 px icon, copied to `%LOCALAPPDATA%\kukka\kukka.png`). No Start-menu
-shortcut is needed (kukka-setup writes the same key and a shortcut carrying the same id, see
+unpackaged apps: `HKCU\Software\Classes\AppUserModelId\PerkeleLabs.PyTTY` with `DisplayName` and
+`IconUri` (the embedded 256 px icon, copied to `%LOCALAPPDATA%\pytty\pytty.png`). No Start-menu
+shortcut is needed (pytty-setup writes the same key and a shortcut carrying the same id, see
 [Packaging](#packaging), so the zip works as well as an installed copy). Toasts go through WinRT `ToastNotificationManager::CreateToastNotifierWithId`
-with a `ToastGeneric` title/body, in the group `kukka` with the tag
+with a `ToastGeneric` title/body, in the group `pytty` with the tag
 `pane-notification-<id>` of `Workspace::register_notification`, so each toast of a pane
 stays until `WithdrawNotifications` removes it with
 `ToastNotificationHistory::RemoveGroupedTagWithId` (tag, group and the AppUserModelID; not
-tried on Windows yet). A `kukka notify` toast has the tag `pane-<focused pane>` and stays.
+tried on Windows yet). A `pytty notify` toast has the tag `pane-<focused pane>` and stays.
 `ToastNotification::Activated` posts `WM_APP+4` to the window.
 
 ## ConPTY
 
 `apps/windows/scripts/fetch-conpty.sh [triple] [profile]` puts `conpty.dll` and
 `OpenConsole.exe` from the `Microsoft.Windows.Console.ConPTY` NuGet package (pinned version and
-SHA-256, cached under `target/windows/conpty/`) next to `kukka.exe`. `kukka-pty` prefers that
+SHA-256, cached under `target/windows/conpty/`) next to `pytty.exe`. `pytty-pty` prefers that
 sideloaded ConPTY (Windows Terminal's current one, grapheme-cluster widths) and falls back to
 the kernel32 pseudo console. `conpty.dll` looks for `OpenConsole.exe` in its own directory
 first (then `<arch>\OpenConsole.exe`), so both files sit flat next to the exe. Binaries are never
@@ -590,7 +590,7 @@ committed.
 
 The program of a pane can be a batch file (`.cmd`, `.bat`) whose arguments come from the
 terminal: a link in a rule of Open Links, a file for an editor in a tab. cmd.exe runs a batch file
-and reads its command line as commands, so `kukka-pty` (`conpty.rs`) starts
+and reads its command line as commands, so `pytty-pty` (`conpty.rs`) starts
 `%SystemRoot%\System32\cmd.exe /e:ON /v:OFF /d /c` itself, with the quotes of
 `std::process::Command` (CVE-2024-24576). The file that `CreateProcessW` gets decides, as a full
 path without dots and spaces at its end (CVE-2024-43402). An argument with a line break for a
@@ -603,41 +603,41 @@ AutoRun commands of cmd.exe do not run. cmd.exe as the program that the user wri
 ## Packaging
 
 `apps/windows/packaging/package.ps1 -Target <triple>` turns a release build (plus
-`fetch-conpty.sh <triple> release`) into `dist/kukka-setup-<version>-<x64|arm64>.exe`, the
-installer, and `dist/kukka-<version>-<x64|arm64>.zip`, the same app portable:
+`fetch-conpty.sh <triple> release`) into `dist/pytty-setup-<version>-<x64|arm64>.exe`, the
+installer, and `dist/pytty-<version>-<x64|arm64>.zip`, the same app portable:
 
 | File | What |
 |---|---|
-| `kukka.exe` | The app (release builds are GUI-subsystem) |
-| `bin\kukka.exe` | The console CLI, built from `src/console.rs` (`kukka-console`): CLI subcommands run there, anything else starts `..\kukka.exe` with the same arguments and returns, like `code .`. Only `bin\` goes on PATH, so shells wait for `kukka list` and see its output, which a GUI binary gets neither of |
+| `pytty.exe` | The app (release builds are GUI-subsystem) |
+| `bin\pytty.exe` | The console CLI, built from `src/console.rs` (`pytty-console`): CLI subcommands run there, anything else starts `..\pytty.exe` with the same arguments and returns, like `code .`. Only `bin\` goes on PATH, so shells wait for `pytty list` and see its output, which a GUI binary gets neither of |
 | `conpty.dll`, `OpenConsole.exe` | Sideloaded ConPTY |
-| `LICENSE.txt`, `licenses.md` | kukka's license and third-party notices |
-| `kukka-setup.exe` | Installed copies only: the uninstaller Apps & features runs |
+| `LICENSE.txt`, `licenses.md` | pytty's license and third-party notices |
+| `pytty-setup.exe` | Installed copies only: the uninstaller Apps & features runs |
 
 The app takes `--cwd <dir>` (first window's shell starts there; no session restore) and
-`--toggle-quick-terminal` (opens the hotkey window; the CLI forwards it when no kukka runs).
-Parsing: `src/launch.rs` (clap, tested); `kukka_cli::run` sees the arguments first.
+`--toggle-quick-terminal` (opens the hotkey window; the CLI forwards it when no pytty runs).
+Parsing: `src/launch.rs` (clap, tested); `pytty_cli::run` sees the arguments first.
 
-**kukka-setup** (`apps/windows-installer`, crate `kukka-setup`) is kukka's own installer,
+**pytty-setup** (`apps/windows-installer`, crate `pytty-setup`) is pytty's own installer,
 written in Rust like the rest: one self-contained exe, per user and never elevated (`asInvoker`
 in its manifest, which also keeps Windows' installer detection from elevating an exe whose name
-contains "setup"). It installs into `%LOCALAPPDATA%\Programs\kukka` (or `--dir`; an upgrade
+contains "setup"). It installs into `%LOCALAPPDATA%\Programs\pytty` (or `--dir`; an upgrade
 stays where the installed copy is) and adds, all under HKCU:
 
-- the Start-menu shortcut `kukka.lnk` with `System.AppUserModel.ID = Kukka.Terminal` (what the
+- the Start-menu shortcut `pytty.lnk` with `System.AppUserModel.ID = PerkeleLabs.PyTTY` (what the
   process adopts, so taskbar pins group with it);
-- the toast registration `HKCU\Software\Classes\AppUserModelId\Kukka.Terminal`, with the
+- the toast registration `HKCU\Software\Classes\AppUserModelId\PerkeleLabs.PyTTY`, with the
   `DisplayName` and `IconUri` that `src/win/notify.rs` writes too;
 - `bin\` at the end of the user PATH (`HKCU\Environment\Path`): the value keeps its type
   (REG_EXPAND_SZ) and the text of every other entry, and a `WM_SETTINGCHANGE` "Environment"
   broadcast lets Explorer hand new shells the new PATH;
 - optionally (the dialog's checkbox, `--context-menu`, `--no-context-menu`; on for new
-  installs, upgrades keep the current choice) "Open kukka here" on folder backgrounds, folders
-  and drives: `HKCU\Software\Classes\{Directory\Background,Directory,Drive}\shell\kukka`, command
-  `"<dir>\kukka.exe" --cwd "%V\."` (the `\.` stops a drive root's backslash from escaping the
+  installs, upgrades keep the current choice) "Open PyTTY here" on folder backgrounds, folders
+  and drives: `HKCU\Software\Classes\{Directory\Background,Directory,Drive}\shell\pytty`, command
+  `"<dir>\pytty.exe" --cwd "%V\."` (the `\.` stops a drive root's backslash from escaping the
   quote; `launch.rs` makes the path absolute, dropping it);
-- the Apps & features entry `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\kukka`:
-  `DisplayName`, `DisplayVersion`, `Publisher` (Matti Paksula), `DisplayIcon`,
+- the Apps & features entry `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\pytty`:
+  `DisplayName`, `DisplayVersion`, `Publisher` (Perkele Labs), `DisplayIcon`,
   `InstallLocation`, `InstallDate`, `UninstallString`, `QuietUninstallString`, `URLInfoAbout`,
   `EstimatedSize`, `NoModify`, `NoRepair`, and `InstalledFiles`: the payload's paths, all an
   upgrade or the uninstaller may delete.
@@ -645,76 +645,76 @@ stays where the installed copy is) and adds, all under HKCU:
 | Option | |
 |---|---|
 | `--quiet`, `-q`, `/S` | No windows: the exit code and `--log` report |
-| `--dir <DIR>`, `/D=<DIR>` | Install folder. Must be new, empty, the registered install, or hold a `kukka.exe` (the swap moves whole folders); moving an install removes the old folder's files |
-| `--context-menu`, `--no-context-menu` | "Open kukka here" on or off |
-| `--close-running` | Close a running kukka first (quiet mode) |
-| `--wait <SECONDS>` | Quiet mode: how long a running kukka may take to exit (5, or 60 with `--close-running`) |
+| `--dir <DIR>`, `/D=<DIR>` | Install folder. Must be new, empty, the registered install, or hold a `pytty.exe` (the swap moves whole folders); moving an install removes the old folder's files |
+| `--context-menu`, `--no-context-menu` | "Open PyTTY here" on or off |
+| `--close-running` | Close a running pytty first (quiet mode) |
+| `--wait <SECONDS>` | Quiet mode: how long a running pytty may take to exit (5, or 60 with `--close-running`) |
 | `--allow-downgrade` | Quiet mode: replace a newer installed version (the dialog asks instead) |
-| `--launch` | Start kukka when done |
-| `--uninstall` | Remove kukka; a build without a payload does this by default |
+| `--launch` | Start pytty when done |
+| `--uninstall` | Remove pytty; a build without a payload does this by default |
 | `--log <FILE>` | Append a timestamped log; setup also writes it to a redirected stderr |
 
 Exit codes (a contract: the winget manifest maps them): 0 done, 1 failed (an install rolled
-back), 2 bad command line, 3 cancelled, 4 kukka is running, 5 a newer kukka is installed,
-6 another kukka-setup is running (a `Local\kukka-setup` mutex). It is a GUI-subsystem program,
+back), 2 bad command line, 3 cancelled, 4 pytty is running, 5 a newer pytty is installed,
+6 another pytty-setup is running (a `Local\pytty-setup` mutex). It is a GUI-subsystem program,
 so shells do not wait for it: use `Start-Process -Wait` or `start /wait`. `--help` prints to
 the console it was started from.
 
-Because setup does not replace a running kukka, a running kukka never has a newer build on
+Because setup does not replace a running pytty, a running pytty never has a newer build on
 disk. So the Windows app does not watch for an installed build: it shows no "Relaunch to
 Update" notice, and the action `relaunch_to_update` is never available
 ([core API](core-api.md#relaunch-to-update)).
 
 The window is one task dialog (the system's own dialog, Common Controls 6 and per-monitor DPI
 aware, so it looks like the rest of Windows 11) that moves through its pages: what will happen,
-with the context-menu checkbox; "Close kukka to continue" when it runs; progress; done, with
-Launch kukka (started from the user's profile with a fresh environment block, so its shells
+with the context-menu checkbox; "Close pytty to continue" when it runs; progress; done, with
+Launch pytty (started from the user's profile with a fresh environment block, so its shells
 have the new PATH). The work runs on a thread that the dialog's timer polls. Setup logs every
 page it shows (`page: Done`), which is what CI waits for when it drives the dialog.
 
-**Payload.** The build script packs the staged files (`KUKKA_SETUP_STAGE=<dir>`, set by
+**Payload.** The build script packs the staged files (`PYTTY_SETUP_STAGE=<dir>`, set by
 `package.ps1`) into the exe: a file table, one zstd frame with the files in table order, and a
 SHA-256 of all of it, which setup checks before it reads anything else (layout:
 `src/payload/format.rs`). Compression is zstd at level 19 with long-distance matching over a
-window that spans the whole stream: `bin\kukka.exe` shares most of its code with `kukka.exe`,
+window that spans the whole stream: `bin\pytty.exe` shares most of its code with `pytty.exe`,
 and the window lets one compress against the other. Measured on the x64 release (41.9 MB):
 zstd -19 alone 13.8 MB, with the long window 9.7 MB; xz -9e with the x86 BCJ filter 8.8 MB, 9 %
 smaller but four times slower to decompress. Packing uses zstd's reference encoder (the `zstd`
 crate, in the build script only, about 20 s); setup decodes with `ruzstd`, in pure Rust, so the
 shipped exe has no C in it: 0.1 s for the x64 payload on an M-series core (C zstd takes a third
 of that), and it checks the frame's checksum as well. The x64 installer is 11 MB: the 10 MB
-payload and 1.2 MB of setup. Without `KUKKA_SETUP_STAGE` the payload is empty and the binary
-only uninstalls: `package.ps1` builds that first and stages it as `kukka-setup.exe`, so the
+payload and 1.2 MB of setup. Without `PYTTY_SETUP_STAGE` the payload is empty and the binary
+only uninstalls: `package.ps1` builds that first and stages it as `pytty-setup.exe`, so the
 installed uninstaller is not a second copy of the payload.
 
-**Upgrades and rollback.** Setup extracts into `<dir>.kukka-setup-new` next to the install
+**Upgrades and rollback.** Setup extracts into `<dir>.pytty-setup-new` next to the install
 folder (the same volume, each file flushed to disk), renames the installed folder to
-`<dir>.kukka-setup-old` and the new one into its place, then writes the shortcut, the registry
+`<dir>.pytty-setup-old` and the new one into its place, then writes the shortcut, the registry
 and the PATH. Every step records its undo (the renames reversed, registry keys restored from
 snapshots, the old shortcut and PATH value written back); any failure, a panic included,
 replays them, so a failed install leaves the previous version as it was. A run killed halfway
 is repaired by the next one: an `-old` folder without the install folder is renamed back.
 Files in the old folder that setup did not install (not in `InstalledFiles`) are carried over.
 
-kukka must not run from the install folder during the swap: a running exe or loaded DLL cannot
+pytty must not run from the install folder during the swap: a running exe or loaded DLL cannot
 be replaced, and a folder with open files cannot be renamed. Setup looks for processes whose
-image lies in the folder (kukka, the CLI, the ConPTY hosts). The dialog offers "Close kukka",
-which posts `WM_CLOSE` to its windows (kukka saves its session and asks about tabs where
+image lies in the folder (pytty, the CLI, the ConPTY hosts). The dialog offers "Close pytty",
+which posts `WM_CLOSE` to its windows (pytty saves its session and asks about tabs where
 programs still run) and goes on once they have exited. Quiet, setup waits `--wait` and then
 fails with 4: it does not close a terminal unasked, since winget may be running inside it;
 winget shows 4 as "close the application and try again". Setup also leaves the caller's working
 directory at once, so a shell sitting in the install folder does not keep it from renaming.
 
-**Uninstall.** `kukka-setup.exe --uninstall` (what Apps & features runs; `--quiet` for the
+**Uninstall.** `pytty-setup.exe --uninstall` (what Apps & features runs; `--quiet` for the
 `QuietUninstallString` and winget) deletes the recorded files all or nothing: each is opened
 exclusively, then marked for deletion, and any failure (an open file, a running exe) unmarks the
-rest. Then the shortcut, the verbs, the toast key, `HKCU\Software\kukka` (the app's own key,
+rest. Then the shortcut, the verbs, the toast key, `HKCU\Software\PyTTY` (the app's own key,
 `WindowsTerminalImportDeclined`) and the PATH entry; if one of those
 fails, the uninstall entry and the uninstaller stay, so running it again finishes the job. The
 running uninstaller then moves itself out of the folder with `self-replace` (a copy deletes it
 once this process has exited, rustup's technique), the emptied folders go
-(`%LOCALAPPDATA%\Programs` too when kukka was the last thing in it), and the uninstall entry
-last. Settings and state (`%APPDATA%\kukka`, `%LOCALAPPDATA%\kukka`) stay, and so do files in
+(`%LOCALAPPDATA%\Programs` too when pytty was the last thing in it), and the uninstall entry
+last. Settings and state (`%APPDATA%\pytty`, `%LOCALAPPDATA%\pytty`) stay, and so do files in
 the folder that setup did not install.
 
 **Why our own installer.** The WiX v7 toolset the MSI was built with comes under the Open
@@ -728,14 +728,14 @@ line-of-business deployment, transforms (MST), per-machine installs, administrat
 Windows Installer's own repair and patching (MSP), and Windows tracking every file and registry
 value. Intune and SCCM also deploy exe installers (as Win32 apps with the
 `QuietUninstallString` and a detection rule on the uninstall key), so an MSI is only needed for
-MSI-specific tooling; it would wrap the same files and keys (`kukka.wxs` is in git history,
+MSI-specific tooling; it would wrap the same files and keys (`pytty.wxs` is in git history,
 commit 824efa5). MSIX would need a trusted signature to install at all, a different app
 identity (a package family name instead of the AppUserModelID above) and a COM shell extension
 for the folder verb.
 
 **Signing hook.** Nothing is signed today. Set the repository secret `WINDOWS_SIGNTOOL_ARGS`
-and `package.ps1` runs `signtool sign <those arguments>` on both `kukka.exe` files and the
-uninstaller `kukka-setup.exe` (before they are zipped and packed) and on the installer
+and `package.ps1` runs `signtool sign <those arguments>` on both `pytty.exe` files and the
+uninstaller `pytty-setup.exe` (before they are zipped and packed) and on the installer
 (`conpty.dll` and `OpenConsole.exe` keep Microsoft's signatures). Arguments are split on spaces,
 so paths in them must not contain any. Publicly trusted code-signing keys must now live in
 hardware or a cloud HSM (no exportable PFX), so the arguments name a provider. With Azure
@@ -746,24 +746,24 @@ http://timestamp.acs.microsoft.com /td SHA256 /dlib <Azure.CodeSigning.Dlib.dll>
 route.
 
 **winget.** `apps/windows/packaging/winget/` is a draft manifest set (schema 1.12.0, what
-winget-pkgs uses; validated against the schemas) for `Kukka.Kukka`: `InstallerType: exe`, per
+winget-pkgs uses; validated against the schemas) for `PerkeleLabs.PyTTY`: `InstallerType: exe`, per
 user, for x64 and arm64, with `--quiet`, `--dir "<INSTALLPATH>"` and `--log "<LOGPATH>"` as
 its switches, the exit codes above mapped (`packageInUse`, `downgrade`, `cancelledByUser`,
-`installInProgress`, `invalidParameter`), `ProductCode: kukka` (the uninstall entry's key) and
-`AppsAndFeaturesEntries` (kukka, Matti Paksula) so winget recognises the installed app,
-`Commands: kukka`, minimum Windows 10 2004 (the sideloaded ConPTY's). The URLs assume GitHub
+`installInProgress`, `invalidParameter`), `ProductCode: pytty` (the uninstall entry's key) and
+`AppsAndFeaturesEntries` (pytty, Perkele Labs) so winget recognises the installed app,
+`Commands: pytty`, minimum Windows 10 2004 (the sideloaded ConPTY's). The URLs assume GitHub
 release assets, which need a public repository, and the hashes are zeros until a release
 (`package.ps1` prints the SHA-256 lines). Not submitted: publishing is the owner's call.
 
 **CI** (`package` job in `windows.yml`, x64 and arm64, parallel to the tests): release build,
 ConPTY, `package.ps1` (the uninstaller build, the zip, the installer build), the installer and
-the zip as the `kukka-windows-<target>` artifact, then `test-install.ps1`: sentinel entries
+the zip as the `pytty-windows-<target>` artifact, then `test-install.ps1`: sentinel entries
 (one with a `%variable%`) go into the user PATH; the dialog is driven with task dialog messages
 (the welcome and done pages are captured as `setup-welcome.png` and `setup-done.png`); the
 files, shortcut target and AppUserModelID, toast key, verb commands, uninstall entry and PATH
-(type and text) are checked; `kukka help` through PATH must reach `bin\`; the full self-test
+(type and text) are checked; `pytty help` through PATH must reach `bin\`; the full self-test
 runs against the app the shortcut points to; the verb's `--cwd "<dir>\."` must start the shell
-in that folder; with kukka running, `--quiet` must exit 4 and change nothing, and
+in that folder; with pytty running, `--quiet` must exit 4 and change nothing, and
 `--quiet --close-running` must close it and replace the files while keeping a foreign file;
 the registered `QuietUninstallString` must remove everything, leave the PATH exactly as it was
 and delete the uninstaller; last, an install into a folder with a space and without the context
@@ -776,7 +776,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 
 - Programs do not outlive the app: `[restore] processes` has no effect on Windows, and
   quitting ends the programs in the panes as before (`quit_and_end_programs` is the same
-  as `quit` here). The pty daemon (`kukka-ptyd`, [architecture](architecture.md#the-pty-daemon))
+  as `quit` here). The pty daemon (`pytty-ptyd`, [architecture](architecture.md#the-pty-daemon))
   passes PTY master descriptors over a Unix socket; a ConPTY belongs to the process that
   created it, so a Windows daemon would have to stay in the data path or hand over the
   pseudo console's pipes, which is not built.
@@ -786,7 +786,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 - The Keyboard Shortcuts page cannot record a key sequence (add them in
   `[keybindings]`), and in fullscreen (no tab strip) no indicator shows a waiting key
   sequence.
-- Tooltips on the find bar's buttons; colour list editing in Settings; a drag image while a tab is dragged out; toast clicks after kukka exited (needs a
+- Tooltips on the find bar's buttons; colour list editing in Settings; a drag image while a tab is dragged out; toast clicks after pytty exited (needs a
   COM `CustomActivator`); UIA elements for the tab strip and non-focused panes;
   `all_workspaces`.
 
@@ -795,15 +795,15 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 | File | Contents |
 |---|---|
 | `scripts/fetch-conpty.sh` | Sideloaded ConPTY next to the exe |
-| `scripts/self-test.ps1`, `scripts/run-logged.ps1` | CI self-test script; start kukka with its log in a file and wait |
-| `packaging/` | `package.ps1` (installer, zip, signing hook), `test-install.ps1`, `winget/` draft; the installer itself is `apps/windows-installer` (crate `kukka-setup`, see [Packaging](#packaging)) |
-| `src/launch.rs`, `src/console.rs` | App arguments (`--cwd`, `--toggle-quick-terminal`); `bin\kukka.exe` console CLI |
-| `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`kukka.res`, `/MANIFEST:NO`) |
-| `resources/kukka.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |
-| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/find_layout.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/a11y_model.rs`, `src/import_model.rs`, `src/insert_path_model.rs`, `src/tab_model.rs`, `src/pane_bar.rs` | Platform-independent, tested with `cargo test -p kukka-windows` on any host |
+| `scripts/self-test.ps1`, `scripts/run-logged.ps1` | CI self-test script; start pytty with its log in a file and wait |
+| `packaging/` | `package.ps1` (installer, zip, signing hook), `test-install.ps1`, `winget/` draft; the installer itself is `apps/windows-installer` (crate `pytty-setup`, see [Packaging](#packaging)) |
+| `src/launch.rs`, `src/console.rs` | App arguments (`--cwd`, `--toggle-quick-terminal`); `bin\pytty.exe` console CLI |
+| `build/main.rs`, `build/res.rs`, `build/icon.rs` | `.res` writer (icon group, `RT_MANIFEST`, `VS_VERSIONINFO`), procedural icon, linker args (`pytty.res`, `/MANIFEST:NO`) |
+| `resources/pytty.manifest` | PerMonitorV2, long paths, UTF-8 code page, segment heap, Common Controls 6, asInvoker |
+| `src/chrome.rs`, `src/geometry.rs`, `src/keymap.rs`, `src/dropdown.rs`, `src/find_layout.rs`, `src/labels.rs`, `src/settings_model.rs`, `src/a11y_model.rs`, `src/import_model.rs`, `src/insert_path_model.rs`, `src/tab_model.rs`, `src/pane_bar.rs` | Platform-independent, tested with `cargo test -p pytty-windows` on any host |
 | `src/win/app.rs` | Workspace, notifier, event routing, classes, shared GPU, hotkey, message loop |
 | `src/win/render.rs` | Render thread: shared pane state, compositor-clock pacing |
-| `src/win/window/debug.rs`, `src/win/capture.rs` | `KUKKA_DEBUG_SCRIPT` self-test, window capture to PNG |
+| `src/win/window/debug.rs`, `src/win/capture.rs` | `PYTTY_DEBUG_SCRIPT` self-test, window capture to PNG |
 | `src/win/window.rs` | `Window`: mirrors one core window (tabs, pane views, renderers), input, window procedure |
 | `src/win/frame.rs` | DWM attributes, `WM_NCCALCSIZE`/`WM_NCHITTEST`, system menu |
 | `src/win/compositor.rs` | D3D11/D2D/DComp devices, `Layer`, per-window visual tree |
@@ -816,7 +816,7 @@ against a running exe, the shortcut's AppUserModelID) have unit tests that the `
 
 ## Scripted self-test and CI
 
-Every build accepts `KUKKA_DEBUG_SCRIPT` (one step per line, `src/win/window/debug.rs`), the
+Every build accepts `PYTTY_DEBUG_SCRIPT` (one step per line, `src/win/window/debug.rs`), the
 Windows counterpart of the macOS and Linux hooks: `do <action id>`, `type <text>` (`\n` Enter,
 `\t` Tab, `\e` Escape, `\\` a backslash), `expect <text>` (waits up to 20 s for the focused
 pane to show it, else the run fails), `expectlog <text>` (the same for a log line, not counting the script's own lines; scripts
@@ -824,10 +824,10 @@ log shell-integration marks, finished commands and bells), `select c1 r1 c2 r2`,
 (DIPs), `bar pin` (click the pin on the focused pane's title bar) and `bar move <side>` (drag
 the focused pane by its title bar onto that side of the first other pane; the drop logs
 `pane drop moved: ...`; both go through the real press, move and release handlers), `settle` (until no visible pane has anything left to draw), `shot <png>` and `quit`.
-`KUKKA_SCREENSHOT=<png>` adds a final settle, shot and quit. The process exits 1 when a step
+`PYTTY_SCREENSHOT=<png>` adds a final settle, shot and quit. The process exits 1 when a step
 failed. While a script runs, release builds print their log to stderr too
 (`scripts/run-logged.ps1` starts either build with stderr in a file and waits for it). Shots use `PrintWindow(PW_RENDERFULLCONTENT)`, which includes DirectComposition content,
-cropped to the visible frame. With a script (or `KUKKA_SMOKE_EXIT_MS`) a missing GPU is logged
+cropped to the visible frame. With a script (or `PYTTY_SMOKE_EXIT_MS`) a missing GPU is logged
 instead of fatal.
 
 `.github/workflows/windows.yml` runs on `windows-latest` (x64) and `windows-11-arm`: Zig
@@ -837,30 +837,30 @@ workspace crates too (the libghostty-vt build lives in a path crate's `OUT_DIR`)
 global cache are saved even when a later step fails, so a red run still spares the next one
 the engine build and the dependency downloads. `cargo test --workspace` runs natively (so
 PTY tests use real ConPTY), the render goldens (compared with the committed ones in
-`crates/kukka-render/tests/golden/windows/`; failing and missing scenes are uploaded as
-`.actual.png` and `.diff.png` in the `golden-diffs-<target>` artifact), `kukka.exe`,
+`crates/pytty-render/tests/golden/windows/`; failing and missing scenes are uploaded as
+`.actual.png` and `.diff.png` in the `golden-diffs-<target>` artifact), `pytty.exe`,
 `fetch-conpty.sh`, then a self-test (`apps/windows/scripts/self-test.ps1`, also run against the
 installed release app by the package job, see [Packaging](#packaging)) that types
 `echo ('hel' + 'lo')` into the default shell, waits for `hello`, splits, repeats, pins the
 split's right pane with the pin button on its title bar, opens a second tab, moves the focus
-right into the pinned pane and expects its text there (`kukka-pinned.png`), unpins it with
+right into the pinned pane and expects its text there (`pytty-pinned.png`), unpins it with
 the same button, drags it by its title bar to the left of the tab's other pane and expects
-the drop in the log and that pane to its right (`kukka-moved.png`), opens the
+the drop in the log and that pane to its right (`pytty-moved.png`), opens the
 find bar, opens Settings, and uploads the captures and the log. One step prints the app icon
-inline with OSC 1337 File from pwsh (`kukka-image.png`), to see whether images survive ConPTY.
+inline with OSC 1337 File from pwsh (`pytty-image.png`), to see whether images survive ConPTY.
 Another runs `cd C:\; pwsh -NoProfile -Command 'exit 3'` in the default pwsh (automatic shell
 integration) and waits with `expectlog` for an OSC 133 prompt mark and `CommandFinished` with
-exit status 3. In the split, `kukka set-badge CI` (the CLI, over IPC) sets a badge and
-pwsh rings the bell for 1.5 s with `bell = "visual"` (a `KUKKA_CONFIG` file); one shot
-(`kukka-badge-bell.png`) shows both. A "Check pwsh"
+exit status 3. In the split, `pytty set-badge CI` (the CLI, over IPC) sets a badge and
+pwsh rings the bell for 1.5 s with `bell = "visual"` (a `PYTTY_CONFIG` file); one shot
+(`pytty-badge-bell.png`) shows both. A "Check pwsh"
 step prints which `pwsh` is on PATH, so the core's skip-if-missing pwsh integration test runs.
 The app-level steps run even when the test step failed.
 
 ## Verification without a Windows machine
 
-- `cargo test -p kukka-windows` (any host): chrome layout/hit testing, modifier mapping, which panes a tab's status dot speaks for (pinned pane), pane title bar geometry, hit testing and drag state.
-- `cargo clippy -p kukka-windows --target x86_64-pc-windows-msvc`: full type check of the Win32 code.
-- `cargo xwin build --target x86_64-pc-windows-msvc -p kukka-windows` (and `aarch64-pc-windows-msvc`):
+- `cargo test -p pytty-windows` (any host): chrome layout/hit testing, modifier mapping, which panes a tab's status dot speaks for (pinned pane), pane title bar geometry, hit testing and drag state.
+- `cargo clippy -p pytty-windows --target x86_64-pc-windows-msvc`: full type check of the Win32 code.
+- `cargo xwin build --target x86_64-pc-windows-msvc -p pytty-windows` (and `aarch64-pc-windows-msvc`):
   links the real executable with `lld-link` against the Windows SDK.
 - Resources: the `.exe` contains the icon group (8 PNG sizes, 16-256), version info and the
   manifest; check with any PE resource viewer.
@@ -868,7 +868,7 @@ The app-level steps run even when the test step failed.
   empty because Wine's ConPTY delivers no output, and Wine's `PrintWindow` leaves the find
   bar's child controls out. Wine shows real windows on the Mac desktop and can take focus,
   so do not run GUI scripts under Wine while someone is typing on that machine.
-- Wine smoke run (see [building.md](building.md#windows)): `KUKKA_SMOKE_EXIT_MS=<ms>` makes the
+- Wine smoke run (see [building.md](building.md#windows)): `PYTTY_SMOKE_EXIT_MS=<ms>` makes the
   app start without a GPU (Wine's DirectComposition returns `E_NOTIMPL`), logs the first pane's
   screen and quits after that many milliseconds, exit code 0. Result with Wine 7.7: config
   loads, the workspace opens a window, the native window is created, the shell is spawned
@@ -890,5 +890,5 @@ The app-level steps run even when the test step failed.
 common 0.100.0 (2026-09-03, metadata generated straight from SDK headers), but the `windows`
 and `windows-sys` umbrella crates have not been published at 0.100 yet; migrate when they are
 (expect renamed modules: APIs grouped by header name, raw `HRESULT`s, fewer enum types).
-`windows-numerics` stays at 0.3 and kukka-setup's `windows-registry` at 0.6 (windows-result 0.4,
+`windows-numerics` stays at 0.3 and pytty-setup's `windows-registry` at 0.6 (windows-result 0.4,
 windows-strings 0.5) to match `windows` 0.62.

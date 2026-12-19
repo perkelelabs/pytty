@@ -1,5 +1,5 @@
 //! The program of a rule in its form on the Open Links page (`entry_editor.rs`): the known
-//! programs for the kind of link that are installed on the host (`kukka_core::link_programs`), a
+//! programs for the kind of link that are installed on the host (`pytty_core::link_programs`), a
 //! program from the file chooser, or a custom command. The value of the field is the command.
 
 use std::cell::{Cell, OnceCell, RefCell};
@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use adw::prelude::*;
 use gtk::glib;
-use kukka_core::Platform;
-use kukka_core::config::{EntryField, LinkKind};
-use kukka_core::editors::ProgramState;
-use kukka_core::link_programs::{self, ProgramChoice};
+use pytty_core::Platform;
+use pytty_core::config::{EntryField, LinkKind};
+use pytty_core::editors::ProgramState;
+use pytty_core::link_programs::{self, ProgramChoice};
 
 use super::entry_editor::help_button;
 use super::preferences::Prefs;
