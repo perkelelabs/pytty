@@ -371,7 +371,7 @@ pub fn primary() -> gio::Menu {
             &[
                 Core("preferences"),
                 Core("show_shortcuts"),
-                Ui("_About pytty", "app.about"),
+                Ui("_About PyTTY", "app.about"),
             ],
             "win.do",
         ),

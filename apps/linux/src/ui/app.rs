@@ -274,7 +274,7 @@ unsafe extern "C" fn quit_on_signal(_: glib::ffi::gpointer) -> glib::ffi::gboole
 }
 
 fn notification(title: &str, body: &str) -> gio::Notification {
-    let notification = gio::Notification::new(if title.is_empty() { "pytty" } else { title });
+    let notification = gio::Notification::new(if title.is_empty() { "PyTTY" } else { title });
     notification.set_body(Some(body));
     notification
 }
@@ -1653,7 +1653,7 @@ impl PyTTYApplication {
             .copyright("© 2026 Perkele Labs")
             .version(pytty_version::VERSION)
             .license_type(gtk::License::Gpl20)
-            .comments("A fast terminal with tabs, splits and a hotkey window.")
+            .comments("Pyjama TTY - a fast terminal with tabs, splits and a Quake visor.")
             .build();
         about.present(self.main_window().as_ref());
     }

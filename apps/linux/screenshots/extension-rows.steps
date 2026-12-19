@@ -63,7 +63,7 @@ exec printf '[hotkey]\nshortcut = "ctrl+alt+k"\nhide_on_focus_loss = false\n' > 
 do reload_config
 prefs-subtitle link-again GNOME Shell Extension: Find it on the Window page.
 prefs general
-prefs-subtitle off-restore Restored windows: GNOME chooses the screen and the place without the pytty extension.
+prefs-subtitle off-restore Restored windows: GNOME chooses the screen and the place without the PyTTY extension.
 prefs-focus Restored windows
 exec sleep 0.5
 shot restore

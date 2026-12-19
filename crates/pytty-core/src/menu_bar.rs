@@ -51,7 +51,7 @@ impl Slot {
         match self {
             Slot::ManageProfiles => Some("Manage Profiles…"),
             Slot::MenuBar => Some("Menu Bar"),
-            Slot::About => Some("About pytty"),
+            Slot::About => Some("About PyTTY"),
             Slot::NewTabProfiles | Slot::NewWindowProfiles | Slot::ColorSchemes => None,
         }
     }

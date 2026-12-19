@@ -33,7 +33,7 @@ const CUSTOM_LIST: &str = "custom-keybindings";
 const HOTKEY_PATH: &str =
     "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/pytty-hotkey-window/";
 /// Its name in Settings > Keyboard > Custom Shortcuts.
-const HOTKEY_NAME: &str = "pytty Hotkey Window";
+const HOTKEY_NAME: &str = "PyTTY Hotkey Window";
 /// One change of the hotkey shortcut at a time: each one reads and writes the list.
 static HOTKEY_LOCK: Mutex<()> = Mutex::new(());
 
@@ -523,7 +523,7 @@ mod tests {
                 "gapplication action com.perkelelabs.PyTTY toggle-quick-terminal"
             )),
             [
-                format!("set {schema} name 'pytty Hotkey Window'"),
+                format!("set {schema} name 'PyTTY Hotkey Window'"),
                 format!(
                     "set {schema} command 'gapplication action com.perkelelabs.PyTTY toggle-quick-terminal'"
                 ),

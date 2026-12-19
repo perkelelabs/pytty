@@ -109,7 +109,7 @@ private struct SchemeSampleCard: View {
         append("diff --git a/hello b/hello\n", fg: fg, isBold: true)
         append("@@ -1 +1 @@\n", fg: ansi[6])
         append("-Hello, world\n", fg: ansi[1])
-        append("+Hello, pytty!\n", fg: ansi[2])
+        append("+Hello, PyTTY!\n", fg: ansi[2])
         append("~/pytty", fg: boldAnsi[4], isBold: true)
         append(" $ ls\n", fg: fg)
         append("docs", fg: boldAnsi[4], isBold: true)

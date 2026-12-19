@@ -31,7 +31,7 @@ const SAMPLE: &[&[(Ink, &str)]] = &[
     &[(BoldFg, "diff --git a/hello b/hello")],
     &[(Ansi(6), "@@ -1 +1 @@")],
     &[(Ansi(1), "-Hello, world")],
-    &[(Ansi(2), "+Hello, pytty!")],
+    &[(Ansi(2), "+Hello, PyTTY!")],
     &[(Bold(4), "~/pytty"), (Fg, " $ ls")],
     &[
         (Bold(4), "docs"),

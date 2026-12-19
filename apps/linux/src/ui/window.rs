@@ -192,7 +192,7 @@ impl PyTTYWindow {
     pub fn new_pending(app: &PyTTYApplication) -> Self {
         let win: Self = glib::Object::builder()
             .property("application", app)
-            .property("title", "pytty")
+            .property("title", "PyTTY")
             .build();
         win.build_ui();
         win.setup_actions();

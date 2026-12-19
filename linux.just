@@ -167,7 +167,7 @@ uninstall mode="":
     echo "  the config: ~/.config/pytty"
     echo "  the state and the cache (the session, the log): ~/.var/app/com.perkelelabs.PyTTY"
     echo "  the GNOME Shell extension"
-    echo "  the GNOME custom shortcut \"pytty Hotkey Window\""
+    echo "  the GNOME custom shortcut \"PyTTY Hotkey Window\""
     if flatpak info --user com.perkelelabs.PyTTY > /dev/null 2>&1; then
         flatpak uninstall --user -y com.perkelelabs.PyTTY
     fi

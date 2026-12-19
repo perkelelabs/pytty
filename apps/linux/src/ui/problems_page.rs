@@ -35,7 +35,7 @@ impl ProblemsPage {
         let group = adw::PreferencesGroup::builder()
             .title("Problems in the Configuration File")
             .description(
-                "pytty cannot use these lines of the configuration file and ignores them. Remove a line or reset its setting with the button of the line, or open the file and correct the line.",
+                "PyTTY cannot use these lines of the configuration file and ignores them. Remove a line or reset its setting with the button of the line, or open the file and correct the line.",
             )
             .build();
         let open = adw::ButtonRow::builder()
@@ -55,7 +55,7 @@ impl ProblemsPage {
         let none = adw::StatusPage::builder()
             .icon_name("object-select-symbolic")
             .title("No Problems")
-            .description("pytty can use all of the configuration file.")
+            .description("PyTTY can use all of the configuration file.")
             .build();
         let page = gtk::Stack::new();
         page.add_named(&list, Some("list"));

@@ -6,7 +6,7 @@
 keep-programs
 exec /src/docker/install-build.sh git-restart-absent
 check-update
-notice second-line keep running. | With the pytty extension for GNOME Shell, the windows come back to their screens and places.
+notice second-line keep running. | With the PyTTY extension for GNOME Shell, the windows come back to their screens and places.
 notice-buttons buttons Relaunch to Update|Dismiss|Show
 exec sleep 0.5
 shot notice

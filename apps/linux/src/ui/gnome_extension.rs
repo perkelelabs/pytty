@@ -977,7 +977,7 @@ pub fn row_state(report: Result<&Report, &str>, active: Option<u32>) -> RowState
     }
     match (report.files, report.loaded) {
         (Files::Missing, _) => state(
-            "GNOME chooses the screen and the place of each window. With the pytty extension for GNOME Shell, a window comes back where it was, and the hotkey window opens at the screen edge.",
+            "GNOME chooses the screen and the place of each window. With the PyTTY extension for GNOME Shell, a window comes back where it was, and the hotkey window opens at the screen edge.",
             Some(Action::Install),
         ),
         (Files::Different, _) => state(
@@ -1389,7 +1389,7 @@ mod tests {
         assert_eq!(
             not_installed,
             state(
-                "GNOME chooses the screen and the place of each window. With the pytty extension for GNOME Shell, a window comes back where it was, and the hotkey window opens at the screen edge.",
+                "GNOME chooses the screen and the place of each window. With the PyTTY extension for GNOME Shell, a window comes back where it was, and the hotkey window opens at the screen edge.",
                 Some(Action::Install)
             )
         );

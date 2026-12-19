@@ -24,7 +24,7 @@ exec sleep 0.3
 shot capture
 exec xdotool key ctrl+grave
 prefs-subtitle status-active Status: Active: Ctrl+` through a GNOME custom shortcut
-exec S=org.gnome.settings-daemon.plugins.media-keys; D=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings; K=$S.custom-keybinding:$D/pytty-hotkey-window/; l=$(gsettings get $S custom-keybindings); b=$(gsettings get $K binding); c=$(gsettings get $K command); n=$(gsettings get $K name); grep -q '^shortcut = "ctrl+grave"' ~/.config/pytty/config.toml && grep -q '^# my config' ~/.config/pytty/config.toml && [ "$l" = "['$D/custom0/', '$D/pytty-hotkey-window/']" ] && [ "$b" = "'<Control>grave'" ] && [ "$c" = "'/target/debug/pytty-linux --toggle-quick-terminal'" ] && [ "$n" = "'pytty Hotkey Window'" ] && echo "hotkey-check install: ok" || { echo "hotkey-check install: FAIL ($l $b $c $n)"; cat ~/.config/pytty/config.toml; }
+exec S=org.gnome.settings-daemon.plugins.media-keys; D=/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings; K=$S.custom-keybinding:$D/pytty-hotkey-window/; l=$(gsettings get $S custom-keybindings); b=$(gsettings get $K binding); c=$(gsettings get $K command); n=$(gsettings get $K name); grep -q '^shortcut = "ctrl+grave"' ~/.config/pytty/config.toml && grep -q '^# my config' ~/.config/pytty/config.toml && [ "$l" = "['$D/custom0/', '$D/pytty-hotkey-window/']" ] && [ "$b" = "'<Control>grave'" ] && [ "$c" = "'/target/debug/pytty-linux --toggle-quick-terminal'" ] && [ "$n" = "'PyTTY Hotkey Window'" ] && echo "hotkey-check install: ok" || { echo "hotkey-check install: FAIL ($l $b $c $n)"; cat ~/.config/pytty/config.toml; }
 shot active
 # The row does not show pytty's own GNOME custom shortcut as a conflict (read again when the
 # page is shown).

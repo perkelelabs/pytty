@@ -1661,7 +1661,7 @@ pub fn toast(message: &str) -> bool {
 fn quick_terminal_status(app: &PyTTYApplication, prefs: Weak<Prefs>) -> adw::PreferencesGroup {
     let group = adw::PreferencesGroup::builder()
         .title("Global Shortcut")
-        .description("pytty registers the shortcut with the desktop's GlobalShortcuts portal (GNOME 48+, KDE Plasma, Hyprland), which can ask you to confirm it. On GNOME without the portal, pytty adds a shortcut that you record as a custom shortcut in Settings > Keyboard.")
+        .description("PyTTY registers the shortcut with the desktop's GlobalShortcuts portal (GNOME 48+, KDE Plasma, Hyprland), which can ask you to confirm it. On GNOME without the portal, PyTTY adds a shortcut that you record as a custom shortcut in Settings > Keyboard.")
         .build();
     // The status can quote the portal's error or key description, which are not markup.
     let status = adw::ActionRow::builder()

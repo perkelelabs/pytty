@@ -18,14 +18,14 @@ notice-buttons no-second-line Relaunch to Update|Dismiss
 notice-click Relaunch to Update
 restarted
 expect-windows 1
-reminder reminder The pytty extension for GNOME Shell is updated. Log out and log in again to start it.
+reminder reminder The PyTTY extension for GNOME Shell is updated. Log out and log in again to start it.
 exec e=/src/apps/linux/gnome-shell-extension; d=~/.local/share/gnome-shell/extensions/pytty@perkelelabs.com; for f in metadata.json extension.js frame.js windows.js; do cmp -s "$d/$f" "$e/$f" || bad="$bad $f"; done; [ -z "$bad" ] && echo "restart-extension-restarted-check new-files: ok" >&2 || echo "restart-extension-restarted-check new-files: FAIL ($bad)" >&2
 exec [ "$(gsettings get org.gnome.shell enabled-extensions)" = "$(cat /tmp/enabled)" ] && [ "$(gsettings get org.gnome.shell disabled-extensions)" = "$(cat /tmp/disabled)" ] && echo "restart-extension-restarted-check lists: ok ($(cat /tmp/enabled))" >&2 || echo "restart-extension-restarted-check lists: FAIL ($(gsettings get org.gnome.shell enabled-extensions))" >&2
 notice no-notice hidden
 exec gnome-extensions disable pytty@perkelelabs.com; sleep 1
-reminder while-off The pytty extension for GNOME Shell is updated.
+reminder while-off The PyTTY extension for GNOME Shell is updated.
 exec gnome-extensions enable pytty@perkelelabs.com; sleep 2
-reminder after-on The pytty extension for GNOME Shell is updated.
+reminder after-on The PyTTY extension for GNOME Shell is updated.
 exec sleep 0.5
 shot reminder
 notice-click Dismiss Reminder

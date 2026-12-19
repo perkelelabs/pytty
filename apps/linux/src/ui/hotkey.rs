@@ -81,7 +81,7 @@ async fn listen(
         Some(win) => WindowIdentifier::from_native(&win).await,
         None => None,
     };
-    let shortcut = NewShortcut::new(QUICK_TERMINAL, "Show or hide the pytty quick terminal")
+    let shortcut = NewShortcut::new(QUICK_TERMINAL, "Show or hide the PyTTY quick terminal")
         .preferred_trigger(trigger);
     let bound = portal
         .bind_shortcuts(&session, &[shortcut], parent.as_ref(), Default::default())

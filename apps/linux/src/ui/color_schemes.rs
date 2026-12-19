@@ -771,12 +771,12 @@ fn delete_body(list: &SchemeList, name: &str, file: &str) -> String {
         return body;
     }
     if !used_in(&list.in_use, name).is_empty() {
-        body.push_str(" Where it is the Dark Mode or Light Mode scheme, pytty goes back to its default scheme.");
+        body.push_str(" Where it is the Dark Mode or Light Mode scheme, PyTTY goes back to its default scheme.");
     }
     let profiles = with_ws(|ws| ws.config().profiles_using_scheme(name).join(", "));
     if !profiles.is_empty() {
         body.push_str(&format!(
-            " The profiles that name it ({profiles}) keep the name in the configuration file: pytty uses its default scheme for them and shows a configuration problem."
+            " The profiles that name it ({profiles}) keep the name in the configuration file: PyTTY uses its default scheme for them and shows a configuration problem."
         ));
     }
     body

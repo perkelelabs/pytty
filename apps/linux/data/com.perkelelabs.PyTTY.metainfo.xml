@@ -4,13 +4,13 @@
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-2.0-or-later</project_license>
   <name>PyTTY</name>
-  <summary>Fast terminal with tabs, splits and a quick terminal</summary>
+  <summary>Pyjama TTY: fast terminal with tabs, splits and visor</summary>
   <developer id="com.perkelelabs">
     <name>Perkele Labs</name>
   </developer>
   <description>
     <p>
-      pytty is a terminal emulator with the features people rely on in iTerm2, built on one
+      PyTTY is a terminal emulator with the features people rely on in iTerm2, built on one
       shared core with a native GTK and libadwaita interface.
     </p>
     <ul>

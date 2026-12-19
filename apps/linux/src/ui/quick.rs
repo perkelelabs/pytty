@@ -107,7 +107,7 @@ impl Desktop {
             }
             (LayerShell, "hotkey.all_workspaces") => "No effect: it shows on every workspace here.",
             (Gnome, "restore.window_frame") => {
-                "GNOME chooses the screen and the place without the pytty extension."
+                "GNOME chooses the screen and the place without the PyTTY extension."
             }
             (_, "restore.window_frame") => "The desktop chooses the place.",
             _ => return None,
@@ -1285,7 +1285,7 @@ mod tests {
         let key = "restore.window_frame";
         assert_eq!(
             Desktop::Gnome.note(key, false),
-            Some("GNOME chooses the screen and the place without the pytty extension.")
+            Some("GNOME chooses the screen and the place without the PyTTY extension.")
         );
         assert_eq!(Desktop::Gnome.note(key, true), None);
         for desktop in [Desktop::OtherWayland, Desktop::LayerShell, Desktop::X11] {

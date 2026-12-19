@@ -14,10 +14,10 @@ use pytty_core::update::UpdateNotice;
 
 /// The text of the second line of the notice on GNOME without the extension.
 pub const RECOMMEND: &str =
-    "With the pytty extension for GNOME Shell, the windows come back to their screens and places.";
+    "With the PyTTY extension for GNOME Shell, the windows come back to their screens and places.";
 /// The text of the reminder.
 pub const REMINDER: &str =
-    "The pytty extension for GNOME Shell is updated. Log out and log in again to start it.";
+    "The PyTTY extension for GNOME Shell is updated. Log out and log in again to start it.";
 /// The button of the second line: it shows the row of the extension in the preferences.
 pub const SHOW: &str = "Show";
 

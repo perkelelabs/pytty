@@ -1,6 +1,6 @@
 # pytty
 
-pytty is a terminal emulator with iTerm2's essential features on macOS, Windows and
+PyTTY ("Pyjama TTY", and Finnish for bucket/tub) is a terminal emulator with iTerm2's essential features on macOS, Windows and
 Linux: tabs and splits, a hotkey window, profiles that switch automatically, shell
 integration, search across panes, smart selection, inline images, tmux `-CC` integration
 and scripting from the command line.

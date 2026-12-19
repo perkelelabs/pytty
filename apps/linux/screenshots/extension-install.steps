@@ -18,7 +18,7 @@ exec sleep 0.5
 shot link
 prefs-cut link-cut
 prefs general
-prefs-subtitle restore-note Restored windows: GNOME chooses the screen and the place without the pytty extension.
+prefs-subtitle restore-note Restored windows: GNOME chooses the screen and the place without the PyTTY extension.
 prefs hotkey
 prefs-click GNOME Shell Extension > Show
 prefs-subtitle offer GNOME Shell Extension: GNOME chooses the screen and the place of each window.
