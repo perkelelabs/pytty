@@ -84,10 +84,11 @@ const UPGRADE_TIMEOUT: Duration = Duration::from_secs(20);
 
 // ---- the parts of a remote terminal -----------------------------------------------------
 
-/// A PTY master: native, or one whose descriptor an agent passed over.
+/// A PTY master: native, one whose descriptor an agent passed over, or a `pyttyd` session.
 pub(crate) enum AnyMaster {
     Native(unix::Master),
     Remote(RemoteMaster),
+    Pyttyd(crate::pyttyd::PyttydMaster),
 }
 
 impl From<unix::Master> for AnyMaster {
@@ -104,6 +105,7 @@ impl AnyMaster {
                 &master.fd,
                 unix::winsize(size),
             )?),
+            Self::Pyttyd(master) => master.resize(size),
         }
     }
 
@@ -113,6 +115,7 @@ impl AnyMaster {
             // Process ids mean the same here and there: no need to ask.
             Self::Remote(master) if master.client.local => unix::foreground_process(&master.fd),
             Self::Remote(master) => master.client.foreground(master.id),
+            Self::Pyttyd(master) => master.foreground_process(),
         }
     }
 
@@ -121,6 +124,7 @@ impl AnyMaster {
             Self::Remote(master) if !master.client.local => {
                 master.client.process_cwd(pid, Some(deadline))
             }
+            Self::Pyttyd(_) => None,
             _ => crate::process_cwd(pid),
         }
     }
@@ -130,6 +134,7 @@ impl AnyMaster {
             Self::Native(master) => master.process_command(pid),
             Self::Remote(master) if master.client.local => unix::process_command(pid),
             Self::Remote(master) => master.client.process_command(pid, deadline),
+            Self::Pyttyd(_) => None,
         }
     }
 
@@ -140,14 +145,50 @@ impl AnyMaster {
                 unix::process_is_descendant(pid, ancestor)
             }
             Self::Remote(master) => master.client.process_is_descendant(pid, ancestor, deadline),
+            Self::Pyttyd(_) => false,
+        }
+    }
+
+    pub(crate) fn pyttyd_echo_state(&self) -> Option<crate::pyttyd::EchoState> {
+        match self {
+            Self::Pyttyd(m) => Some(m.echo_state()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn pyttyd_identity(&self) -> Option<(String, String)> {
+        match self {
+            Self::Pyttyd(m) => Some((m.host(), m.session_id())),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn pyttyd_takeover_writer(&self) -> io::Result<()> {
+        match self {
+            Self::Pyttyd(m) => m.takeover_writer(),
+            _ => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "not a pyttyd session",
+            )),
+        }
+    }
+
+    pub(crate) fn pyttyd_reconnect(&self) -> io::Result<()> {
+        match self {
+            Self::Pyttyd(m) => m.reconnect(),
+            _ => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "not a pyttyd session",
+            )),
         }
     }
 }
 
-/// A child process: native, or one an agent runs.
+/// A child process: native, one an agent runs, or a `pyttyd` session.
 pub(crate) enum AnyChild {
     Native(unix::Child),
     Remote(RemoteChild),
+    Pyttyd(crate::pyttyd::PyttydChild),
 }
 
 impl From<unix::Child> for AnyChild {
@@ -161,6 +202,7 @@ impl AnyChild {
         match self {
             Self::Native(child) => child.pid(),
             Self::Remote(child) => child.pid,
+            Self::Pyttyd(child) => child.pid(),
         }
     }
 
@@ -174,6 +216,7 @@ impl AnyChild {
                 let status = child.client.wait_exit(child.id, child.pid)?;
                 Ok(*child.status.get_or_init(|| status))
             }
+            Self::Pyttyd(child) => child.wait(),
         }
     }
 
@@ -185,6 +228,7 @@ impl AnyChild {
                 .get()
                 .copied()
                 .or_else(|| child.client.exited(child.id)),
+            Self::Pyttyd(child) => child.exit_status(),
         }
     }
 
@@ -192,6 +236,7 @@ impl AnyChild {
         match self {
             Self::Native(child) => child.hangup(),
             Self::Remote(child) => child.hangup(),
+            Self::Pyttyd(child) => child.hangup(),
         }
     }
 
@@ -204,8 +249,10 @@ impl AnyChild {
     }
 
     pub(crate) fn stop_reading(&self) {
-        if let Self::Remote(child) = self {
-            child.stop.stop();
+        match self {
+            Self::Remote(child) => child.stop.stop(),
+            Self::Pyttyd(child) => child.stop_reading(),
+            Self::Native(_) => {}
         }
     }
 
@@ -224,6 +271,7 @@ impl AnyChild {
     pub(crate) fn detach(&self, snapshot: Option<Vec<u8>>) -> io::Result<()> {
         match self {
             Self::Remote(child) if child.client.persistent => child.detach(snapshot),
+            Self::Pyttyd(child) => child.detach(),
             _ => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "not a persistent session",
@@ -1492,7 +1540,7 @@ impl Client {
         let stop = Stop::new()?;
         Ok(Pty {
             reader: PtyReader::remote(file.try_clone()?, stop.clone(), replay),
-            writer: PtyWriter(file.try_clone()?),
+            writer: PtyWriter::file(file.try_clone()?),
             master: crate::PtyMaster(AnyMaster::Remote(RemoteMaster {
                 fd: file.into(),
                 id,

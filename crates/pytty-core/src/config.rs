@@ -112,8 +112,52 @@ pub struct Config {
     pub keybindings: BTreeMap<String, String>,
     /// `[[triggers]]`: regexes matched against output, with actions.
     pub triggers: Vec<TriggerConfig>,
+    /// `[[hosts]]`: remote machines reached through `pyttyd serve`.
+    pub hosts: Vec<HostConfig>,
     #[serde(skip)]
     source: Source,
+}
+
+/// One `[[hosts]]` entry: a machine whose terminal sessions are owned by `pyttyd`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HostConfig {
+    /// Short name used by `pytty new-tab --host <name>`.
+    pub name: String,
+    /// Transport command; defaults to `["ssh", "<name>", "pyttyd", "serve"]`.
+    pub transport: Option<Vec<String>>,
+    /// Attempt UDP transport upgrade after SSH handshake.
+    pub udp: bool,
+    /// Predictive echo latency threshold in milliseconds.
+    pub predictive_echo_ms: u32,
+}
+
+impl Default for HostConfig {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            transport: None,
+            udp: false,
+            predictive_echo_ms: 50,
+        }
+    }
+}
+
+impl HostConfig {
+    /// Transport argv to launch `pyttyd serve` on this host.
+    pub fn transport_command(&self) -> Vec<String> {
+        if let Some(cmd) = &self.transport
+            && !cmd.is_empty()
+        {
+            return cmd.clone();
+        }
+        vec![
+            "ssh".to_owned(),
+            self.name.clone(),
+            "pyttyd".to_owned(),
+            "serve".to_owned(),
+        ]
+    }
 }
 
 section! {
@@ -1104,6 +1148,7 @@ impl Config {
             profiles: _,
             keybindings: _,
             triggers: _,
+            hosts: _,
             source: _,
         } = self;
         out.push(ConfigOption::new(
@@ -1871,6 +1916,11 @@ impl Config {
             // The workspace decides where the program runs.
             daemon: None,
             daemon_tag: 0,
+            #[cfg(unix)]
+            pyttyd: None,
+            pyttyd_session: None,
+            pyttyd_viewer: false,
+            predictive_echo_ms: 50,
             downloads: self.images.downloads,
             visual_bell: matches!(self.notifications.bell, BellStyle::Visual | BellStyle::Both),
             timestamps: self.timestamps(profile),

@@ -19,6 +19,7 @@ pub mod links;
 pub mod menu_bar;
 pub mod palette;
 mod path_kinds;
+pub mod predictive_echo;
 mod scroll_glide;
 pub mod session;
 pub mod shell_integration;
@@ -39,9 +40,10 @@ pub use action::{
 };
 pub use config::{
     AgentsScope, AgentsSort, Appearance, Config, ConfigDiagnostic, ConfigError, ConfigFile,
-    ConfigOption, ConfigValue, ConfigWatcher, MenuBarMode, NewTabSplit, OptionKind, PaneContext,
-    PaneTitleBars, TabOrder,
+    ConfigOption, ConfigValue, ConfigWatcher, HostConfig, MenuBarMode, NewTabSplit, OptionKind,
+    PaneContext, PaneTitleBars, TabOrder,
 };
+pub use predictive_echo::PredictiveEcho;
 pub use diagnostics::{
     ActivePhase, DiagnosticsSnapshot, Op, OpSnapshot, PaneDiagnostics, ProcessMetrics, StallEvent,
 };

@@ -7,7 +7,9 @@
 //! with its last window (Linux), the desktop closing that window is a quit
 //! ([`Workspace::close_windows`]), so its programs run on too.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use pytty_pty::{Daemon, SessionId, Upgrade};
@@ -38,6 +40,9 @@ pub(super) struct Processes {
     /// While restoring: the daemon's sessions that nobody shows yet, each with the pane
     /// id its program was started for.
     pub(super) detached: Vec<(SessionId, PaneId)>,
+    /// Active `pyttyd serve` connections keyed by host name (`"local"` or `[[hosts]]` name).
+    #[cfg(unix)]
+    pyttyd_hosts: BTreeMap<String, Arc<pytty_pty::pyttyd::PyttydConnection>>,
 }
 
 impl Processes {
@@ -68,6 +73,84 @@ impl Workspace {
             .into_iter()
             .map(|place| dir.join(place).join(PROGRAM))
             .find(|path| path.is_file())
+    }
+
+    /// Locate the standalone `pyttyd` binary: `PYTTY_PYTTYD`, next to the executable,
+    /// `../Helpers`, `../libexec`, `~/.local/bin/pyttyd`, or on `PATH`.
+    pub fn find_pyttyd() -> Option<PathBuf> {
+        if let Some(path) = std::env::var_os("PYTTY_PYTTYD") {
+            let p = PathBuf::from(path);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+            && let Some(found) = ["", "../Helpers", "../libexec"]
+                .into_iter()
+                .map(|place| dir.join(place).join("pyttyd"))
+                .find(|path| path.is_file())
+        {
+            return Some(found);
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            let local_bin = PathBuf::from(home).join(".local/bin/pyttyd");
+            if local_bin.is_file() {
+                return Some(local_bin);
+            }
+        }
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for entry in std::env::split_paths(&path_var) {
+                let candidate = entry.join("pyttyd");
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+
+    /// Get or open a `pyttyd serve` connection for `host` (`"local"`, a configured
+    /// `[[hosts]]` entry, or an ad-hoc SSH host).
+    #[cfg(unix)]
+    pub fn pyttyd_connection(
+        &mut self,
+        host: &str,
+    ) -> crate::Result<Arc<pytty_pty::pyttyd::PyttydConnection>> {
+        if let Some(conn) = self.processes.pyttyd_hosts.get(host)
+            && conn.is_connected()
+        {
+            return Ok(conn.clone());
+        }
+        let transport = if host == "local" {
+            let bin = Self::find_pyttyd()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "pyttyd".to_owned());
+            vec![bin, "serve".to_owned()]
+        } else if let Some(cfg) = self.config.hosts.iter().find(|h| h.name == host) {
+            cfg.transport_command()
+        } else {
+            vec![
+                "ssh".to_owned(),
+                host.to_owned(),
+                "pyttyd".to_owned(),
+                "serve".to_owned(),
+            ]
+        };
+        let conn = pytty_pty::pyttyd::PyttydConnection::connect(host, transport)
+            .map_err(crate::Error::Spawn)?;
+        self.processes
+            .pyttyd_hosts
+            .insert(host.to_owned(), conn.clone());
+        Ok(conn)
+    }
+
+    #[cfg(not(unix))]
+    pub fn pyttyd_connection(&mut self, _host: &str) -> crate::Result<Arc<()>> {
+        Err(crate::Error::Spawn(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "pyttyd is not supported on this platform yet",
+        )))
     }
 
     /// Let `[restore] processes` work: `program` is the `pytty-ptyd` executable

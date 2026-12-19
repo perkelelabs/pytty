@@ -45,6 +45,10 @@ pub mod scope;
 pub mod daemon;
 pub use daemon::{Attached, Daemon, Upgrade};
 
+/// Client for the standalone `pyttyd` backend daemon (local and remote transports).
+#[cfg(unix)]
+pub mod pyttyd;
+
 /// A session of the persistent daemon ([`Daemon`]). Written as 16 hex digits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SessionId(u64);
@@ -448,33 +452,47 @@ impl From<ProgramError> for io::Error {
 /// On Unix the PTY is non-blocking underneath (so [`PtyWriter::try_write`] never waits);
 /// reads and writes wait for it to be ready instead.
 pub struct PtyReader {
-    file: std::fs::File,
+    file: Option<std::fs::File>,
     /// A session of an agent: output that came before this reader (read first), and what
     /// ends the reading while the terminal stays open ([`Child::stop_reading`]).
     #[cfg(unix)]
     remote: Option<(io::Cursor<Vec<u8>>, std::sync::Arc<remote::Stop>)>,
+    #[cfg(unix)]
+    pyttyd: Option<pyttyd::PyttydReader>,
 }
 
 impl PtyReader {
     fn new(file: std::fs::File) -> Self {
         Self {
-            file,
+            file: Some(file),
             #[cfg(unix)]
             remote: None,
+            #[cfg(unix)]
+            pyttyd: None,
         }
     }
 
     #[cfg(unix)]
     fn remote(file: std::fs::File, stop: std::sync::Arc<remote::Stop>, replay: Vec<u8>) -> Self {
         Self {
-            file,
+            file: Some(file),
             remote: Some((io::Cursor::new(replay), stop)),
+            pyttyd: None,
+        }
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn pyttyd(reader: pyttyd::PyttydReader) -> Self {
+        Self {
+            file: None,
+            remote: None,
+            pyttyd: Some(reader),
         }
     }
 
     #[cfg(unix)]
     fn into_file(self) -> std::fs::File {
-        self.file
+        self.file.expect("not a file-backed PtyReader")
     }
 }
 
@@ -483,6 +501,10 @@ impl Read for PtyReader {
     // one read.
     #[cfg_attr(windows, allow(clippy::never_loop))]
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        #[cfg(unix)]
+        if let Some(reader) = &mut self.pyttyd {
+            return reader.read(buf);
+        }
         #[cfg(unix)]
         let stop = match &mut self.remote {
             Some((replay, stop)) => {
@@ -494,16 +516,19 @@ impl Read for PtyReader {
             }
             None => None,
         };
+        let Some(file) = self.file.as_mut() else {
+            return Ok(0);
+        };
         loop {
             #[cfg(unix)]
             if stop.is_some_and(remote::Stop::stopped) {
                 return Ok(0);
             }
-            match self.file.read(buf) {
+            match file.read(buf) {
                 #[cfg(unix)]
                 Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
                     let wake = stop.map(remote::Stop::wake_fd);
-                    unix::wait_ready(&self.file, libc::POLLIN, wake)?;
+                    unix::wait_ready(file, libc::POLLIN, wake)?;
                 }
                 // Linux reports a closed PTY as EIO; normalize to end of file.
                 Err(err) if is_closed_error(&err) => return Ok(0),
@@ -525,27 +550,54 @@ fn is_closed_error(err: &io::Error) -> bool {
 }
 
 /// Blocking writer for the child's input.
-pub struct PtyWriter(std::fs::File);
+pub struct PtyWriter(WriterImpl);
+
+enum WriterImpl {
+    File(std::fs::File),
+    #[cfg(unix)]
+    Pyttyd(pyttyd::PyttydWriter),
+}
 
 impl PtyWriter {
+    #[cfg(unix)]
+    pub(crate) fn pyttyd(writer: pyttyd::PyttydWriter) -> Self {
+        Self(WriterImpl::Pyttyd(writer))
+    }
+
+    #[cfg(any(unix, windows))]
+    #[allow(dead_code)]
+    fn file(file: std::fs::File) -> Self {
+        Self(WriterImpl::File(file))
+    }
+
     /// Write what the terminal takes right now, without waiting: `WouldBlock` when it takes
     /// nothing (the program stopped reading its input). Always `WouldBlock` on Windows,
     /// where only [`Write::write`] writes.
     pub fn try_write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        #[cfg(unix)]
-        {
-            self.0.write(buf)
-        }
-        #[cfg(windows)]
-        {
-            let _ = buf;
-            Err(io::ErrorKind::WouldBlock.into())
+        match &mut self.0 {
+            WriterImpl::File(f) => {
+                #[cfg(unix)]
+                {
+                    f.write(buf)
+                }
+                #[cfg(windows)]
+                {
+                    let _ = (f, buf);
+                    Err(io::ErrorKind::WouldBlock.into())
+                }
+            }
+            #[cfg(unix)]
+            WriterImpl::Pyttyd(w) => w.write(buf),
         }
     }
 
     /// Another writer for the same terminal.
     pub fn try_clone(&self) -> io::Result<Self> {
-        Ok(Self(self.0.try_clone()?))
+        match &self.0 {
+            WriterImpl::File(f) => Ok(Self(WriterImpl::File(f.try_clone()?))),
+            #[cfg(unix)]
+            WriterImpl::Pyttyd(w) => Ok(Self(WriterImpl::Pyttyd(w.try_clone()?))),
+        }
     }
 }
 
@@ -553,19 +605,27 @@ impl Write for PtyWriter {
     // As in `PtyReader::read`: the loop waits again only on Unix.
     #[cfg_attr(windows, allow(clippy::never_loop))]
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        loop {
-            match self.0.write(buf) {
-                #[cfg(unix)]
-                Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
-                    unix::wait_ready(&self.0, libc::POLLOUT, None)?;
+        match &mut self.0 {
+            WriterImpl::File(f) => loop {
+                match f.write(buf) {
+                    #[cfg(unix)]
+                    Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
+                        unix::wait_ready(f, libc::POLLOUT, None)?;
+                    }
+                    other => return other,
                 }
-                other => return other,
-            }
+            },
+            #[cfg(unix)]
+            WriterImpl::Pyttyd(w) => w.write(buf),
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        self.0.flush()
+        match &mut self.0 {
+            WriterImpl::File(f) => f.flush(),
+            #[cfg(unix)]
+            WriterImpl::Pyttyd(w) => w.flush(),
+        }
     }
 }
 
@@ -630,6 +690,30 @@ impl PtyMaster {
         return self.0.descendants(shell.pid());
         #[cfg(not(windows))]
         self.foreground_process(shell).into_iter().collect()
+    }
+
+    /// If backed by `pyttyd`, return current echo/role/input_ack telemetry.
+    #[cfg(unix)]
+    pub fn pyttyd_echo_state(&self) -> Option<pyttyd::EchoState> {
+        self.0.pyttyd_echo_state()
+    }
+
+    /// If backed by `pyttyd`, return `(host, session_id)`.
+    #[cfg(unix)]
+    pub fn pyttyd_identity(&self) -> Option<(String, String)> {
+        self.0.pyttyd_identity()
+    }
+
+    /// If backed by `pyttyd`, take over the writer role for this session.
+    #[cfg(unix)]
+    pub fn pyttyd_takeover_writer(&self) -> io::Result<()> {
+        self.0.pyttyd_takeover_writer()
+    }
+
+    /// If backed by `pyttyd`, reconnect the transport and resume active sessions.
+    #[cfg(unix)]
+    pub fn pyttyd_reconnect(&self) -> io::Result<()> {
+        self.0.pyttyd_reconnect()
     }
 }
 

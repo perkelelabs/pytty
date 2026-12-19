@@ -58,6 +58,15 @@ struct SpawnArgs {
     /// Environment variable to unset for the new session; repeatable
     #[arg(long, value_name = "KEY")]
     unset: Vec<String>,
+    /// Target `pyttyd` host (`local`, a `[[hosts]]` name, or an SSH host)
+    #[arg(long)]
+    host: Option<String>,
+    /// Attach to an existing `pyttyd` session id or name on `--host`
+    #[arg(long)]
+    session: Option<String>,
+    /// Attach as a read-only viewer
+    #[arg(long)]
+    viewer: bool,
     /// Program and arguments instead of your shell (after `--`)
     #[arg(last = true)]
     command: Vec<String>,
@@ -710,6 +719,9 @@ fn spawn_of(args: SpawnArgs) -> Result<Spawn, ClientError> {
         profile: args.profile,
         env,
         env_remove: args.unset,
+        host: args.host,
+        session: args.session,
+        viewer: args.viewer,
     })
 }
 

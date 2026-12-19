@@ -91,7 +91,7 @@ pub(crate) fn spawn_via(
     };
     Ok(Pty {
         reader: PtyReader::new(File::from(reader)),
-        writer: PtyWriter(File::from(writer)),
+        writer: PtyWriter::file(File::from(writer)),
         master: PtyMaster(Master(master).into()),
         child: crate::Child(child.into()),
     })

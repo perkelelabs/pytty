@@ -33,6 +33,7 @@ use pytty_vt::{
 use crate::config::Osc52Read;
 use crate::frame::{self, FrameInputs, HoverSpan};
 use crate::links::{self, Hit, LinkRules, LinkTarget};
+use crate::predictive_echo::PredictiveEcho;
 use crate::scroll_glide::ScrollGlide;
 use crate::status::{PaneStatus, StatusTracker};
 use crate::theme::Theme;
@@ -139,6 +140,16 @@ pub struct SessionConfig {
     /// What the daemon keeps with the session for the app that shows it next
     /// ([`pytty_pty::Daemon::sessions`]): the pane id the program was told (`PYTTY_PANE`).
     pub daemon_tag: u64,
+    /// Optional `pyttyd serve` connection (local or remote). When set, the session runs
+    /// through `pyttyd` instead of `pytty-ptyd` or a direct PTY.
+    #[cfg(unix)]
+    pub pyttyd: Option<Arc<pytty_pty::pyttyd::PyttydConnection>>,
+    /// Existing `pyttyd` session id or name to attach to when `pyttyd` is set.
+    pub pyttyd_session: Option<String>,
+    /// Attach as a read-only viewer when `pyttyd` is set.
+    pub pyttyd_viewer: bool,
+    /// Predictive echo latency threshold in milliseconds (Phase 3).
+    pub predictive_echo_ms: u32,
 }
 
 impl Default for SessionConfig {
@@ -169,6 +180,11 @@ impl Default for SessionConfig {
             triggers: Arc::from(Vec::new()),
             daemon: None,
             daemon_tag: 0,
+            #[cfg(unix)]
+            pyttyd: None,
+            pyttyd_session: None,
+            pyttyd_viewer: false,
+            predictive_echo_ms: 50,
         }
     }
 }
@@ -976,6 +992,10 @@ pub struct Session {
     double_click: Duration,
     /// Input went to the program (typing, a paste, [`Session::write`]).
     input_sent: AtomicBool,
+    /// Predictive echo overlay tracker for `pyttyd` sessions (Phase 3).
+    predictive_echo: Mutex<PredictiveEcho>,
+    /// Next input sequence number for predictive echo tracking.
+    echo_seq: AtomicU64,
 }
 
 /// Where a session's program runs.
@@ -1027,6 +1047,37 @@ impl Session {
         let restored = snapshot.and_then(|snapshot| Vt::restore(snapshot).ok());
         let vt = configured_vt(&config, size, restored)?;
         let command = pty_command(&config);
+        #[cfg(unix)]
+        if let Some(conn) = &config.pyttyd {
+            let pty = if let Some(sid) = &config.pyttyd_session {
+                let role = if config.pyttyd_viewer {
+                    pytty_pty::pyttyd::Role::Viewer
+                } else {
+                    pytty_pty::pyttyd::Role::Writer
+                };
+                conn.attach(sid, role, 0, false, true)?
+            } else {
+                let argv: Vec<String> = match command.program() {
+                    Some(prog) => {
+                        let mut v = vec![prog.to_string_lossy().into_owned()];
+                        v.extend(config.command.iter().skip(1).cloned());
+                        v
+                    }
+                    None => Vec::new(),
+                };
+                let cwd = config.cwd.as_ref().map(|p| p.to_string_lossy().into_owned());
+                let (_sid, pty) = conn.spawn_and_attach(
+                    None,
+                    &argv,
+                    cwd.as_deref(),
+                    &config.env,
+                    pty_size(size),
+                    &[],
+                )?;
+                pty
+            };
+            return Self::on_pty(config, wakeup, vt, pty);
+        }
         let through_daemon = config.daemon.as_ref().and_then(|daemon| {
             let spawned = daemon.spawn(&command, pty_size(size), config.daemon_tag);
             spawned
@@ -1215,6 +1266,8 @@ impl Session {
             epoch: Instant::now(),
             double_click: config.double_click,
             input_sent: AtomicBool::new(false),
+            predictive_echo: Mutex::new(PredictiveEcho::new(config.predictive_echo_ms)),
+            echo_seq: AtomicU64::new(1),
         })
     }
 
@@ -1317,8 +1370,62 @@ impl Session {
     /// [`Session::write`] without a copy.
     fn send(&self, bytes: Vec<u8>) {
         if self.shared.tmux.lock().is_none() {
+            #[cfg(unix)]
+            if let Program::Pty { master, .. } = &self.program
+                && let Some(echo) = master.pyttyd_echo_state()
+            {
+                let seq = self.echo_seq.fetch_add(1, Ordering::Relaxed);
+                let mut pe = self.predictive_echo.lock();
+                pe.set_echo_enabled(echo.echo_enabled);
+                pe.on_input(seq, &bytes, Instant::now());
+                self.shared.render_dirty.store(true, Ordering::Release);
+            }
             self.input.send(bytes);
         }
+    }
+
+    /// If backed by `pyttyd`, return `(host, session_id)`.
+    #[cfg(unix)]
+    pub fn pyttyd_identity(&self) -> Option<(String, String)> {
+        let Program::Pty { master, .. } = &self.program else {
+            return None;
+        };
+        master.pyttyd_identity()
+    }
+
+    /// Override measured RTT (in ms) for predictive echo tests.
+    pub fn set_simulated_rtt_ms(&self, rtt_ms: u32) {
+        self.predictive_echo.lock().set_rtt_ms(rtt_ms);
+        self.shared.render_dirty.store(true, Ordering::Release);
+    }
+
+    /// Return current predictive echo overlay text, if active.
+    pub fn predictive_echo_text(&self) -> Option<String> {
+        self.predictive_echo.lock().overlay_text()
+    }
+
+    /// Take over writer role on a `pyttyd` session.
+    #[cfg(unix)]
+    pub fn pyttyd_takeover_writer(&self) -> std::io::Result<()> {
+        let Program::Pty { master, .. } = &self.program else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "not a pyttyd session",
+            ));
+        };
+        master.pyttyd_takeover_writer()
+    }
+
+    /// Reconnect the underlying `pyttyd` transport and resume active sessions.
+    #[cfg(unix)]
+    pub fn pyttyd_reconnect(&self) -> std::io::Result<()> {
+        let Program::Pty { master, .. } = &self.program else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "not a pyttyd session",
+            ));
+        };
+        master.pyttyd_reconnect()
     }
 
     /// Whether the terminal is on the primary screen with kitty keyboard flags off.
@@ -2843,11 +2950,34 @@ impl Session {
         // queued events (`poll_events`), not frame rendering.
         self.shared.render_dirty.store(false, Ordering::SeqCst);
         self.shared.dirty_notified.store(false, Ordering::SeqCst);
-        let (focused, hover, preedit) = {
+        let (focused, hover, ime_preedit) = {
             let input = self.pointer.lock();
             let hover = input.hover.as_ref().map(|hit| (hit.start, hit.end));
             (input.focused, hover, input.preedit.clone())
         };
+        #[cfg(unix)]
+        let echo_overlay = if let Program::Pty { master, .. } = &self.program
+            && let Some(echo) = master.pyttyd_echo_state()
+        {
+            let mut pe = self.predictive_echo.lock();
+            pe.set_alt_screen(self.shared.vt.lock().alt_screen());
+            if echo.last_input_ack > 0 {
+                pe.on_ack(echo.last_input_ack, echo.echo_enabled, Instant::now());
+            } else {
+                pe.set_echo_enabled(echo.echo_enabled);
+            }
+            pe.overlay_text()
+        } else {
+            None
+        };
+        #[cfg(not(unix))]
+        let echo_overlay: Option<String> = None;
+        let preedit = ime_preedit.or_else(|| {
+            echo_overlay.map(|text| {
+                let len = text.len();
+                (text, len)
+            })
+        });
         let mut cursor_blink_on = self.blink_on.load(Ordering::Acquire);
         let mut side = self.render.lock();
         let side = &mut *side;

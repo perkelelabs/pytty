@@ -221,6 +221,15 @@ pub struct Spawn {
     /// Environment variables to unset for the new session.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env_remove: Vec<String>,
+    /// Target `pyttyd` host (`"local"` or a configured `[[hosts]]` / SSH host name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    /// Existing `pyttyd` session id or name to attach to on `host`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    /// Attach as read-only viewer instead of writer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub viewer: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]

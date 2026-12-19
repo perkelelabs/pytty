@@ -1665,6 +1665,7 @@ impl Workspace {
             profile: saved.profile.clone(),
             env: usual_env,
             env_remove: usual_env_remove,
+            ..SpawnOptions::default()
         };
 
         let session = saved.process.and_then(|id| id.parse().ok());
@@ -1763,6 +1764,7 @@ impl Workspace {
                         profile: saved.profile,
                         env: cmd_env.clone(),
                         env_remove: saved.env_remove.clone(),
+                        ..SpawnOptions::default()
                     };
                     let spawned = match self.spawn_pane_with(window, size, None, &cmd_spawn, start)
                     {

@@ -206,6 +206,12 @@ pub struct SpawnOptions {
     pub env: Vec<(String, String)>,
     /// Environment variables to unset for this pane (applied before `env`).
     pub env_remove: Vec<String>,
+    /// Target `pyttyd` host (`"local"` or a configured `[[hosts]]` / SSH host name).
+    pub host: Option<String>,
+    /// Existing `pyttyd` session id or name to attach to on `host`.
+    pub session: Option<String>,
+    /// Attach as a read-only viewer instead of writer.
+    pub viewer: bool,
 }
 
 pub use activity::{ActivityEntry, ActivityGroup};
@@ -4363,6 +4369,18 @@ impl Workspace {
         let wakeup: crate::session::Wakeup = Arc::new(move || notifier(Notify::Pane(pane)));
         config.daemon = self.process_daemon();
         config.daemon_tag = pane.get();
+        if let Some(host) = &spawn.host {
+            let conn = self.pyttyd_connection(host)?;
+            config.pyttyd = Some(conn);
+            config.pyttyd_session = spawn.session.clone();
+            config.pyttyd_viewer = spawn.viewer;
+            config.predictive_echo_ms = self
+                .config
+                .hosts
+                .iter()
+                .find(|h| h.name == *host)
+                .map_or(50, |h| h.predictive_echo_ms);
+        }
         let attach = matches!(start, PaneStart::Attach(..));
         let session = match self.start_session(config.clone(), wakeup.clone(), start) {
             // A command of the config that cannot start: the login shell instead, and the

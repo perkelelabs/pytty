@@ -577,6 +577,9 @@ fn spawn_options(spawn: Spawn) -> SpawnOptions {
         profile: spawn.profile,
         env: spawn.env.into_iter().collect(),
         env_remove: spawn.env_remove,
+        host: spawn.host,
+        session: spawn.session,
+        viewer: spawn.viewer,
     }
 }
 

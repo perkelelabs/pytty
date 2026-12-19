@@ -1,0 +1,1203 @@
+//! Client for the standalone `pyttyd` daemon (local and remote over a transport command).
+//!
+//! Speaks `pyttyd` Client Protocol v1 over stdio (`pyttyd serve`, `ssh <host> pyttyd serve`,
+//! or any configured transport command). Spawns the transport with `posix_spawn` on Unix
+//! (ADR 0015), keeps zero async runtime (ADR 0019), supports reconnect with persistent
+//! `client_key` + `seq` deduplication + output `offset`, and supports multi-attach
+//! (`writer` / `viewer` roles).
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::ffi::{CString, OsStr};
+use std::fs::File;
+use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::mem::MaybeUninit;
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::ptr;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, OnceLock};
+use std::thread;
+use std::time::Duration;
+
+use parking_lot::{Condvar, Mutex};
+use rustix::io::FdFlags;
+use rustix::process::{Pid, Signal, WaitOptions};
+
+use crate::{ExitStatus, ProcessInfo, Pty, PtyMaster, PtyReader, PtySize, PtyWriter};
+
+pub const PROTOCOL_MAJOR: u16 = 1;
+pub const PROTOCOL_MINOR: u16 = 0;
+const MAX_FRAME: usize = 64 << 20;
+
+pub const EVENT_CREATED: u32 = 1 << 0;
+pub const EVENT_EXITED: u32 = 1 << 1;
+pub const EVENT_STATUS_CHANGED: u32 = 1 << 2;
+pub const EVENT_ATTACHED_CHANGED: u32 = 1 << 3;
+pub const EVENT_ALL: u32 =
+    EVENT_CREATED | EVENT_EXITED | EVENT_STATUS_CHANGED | EVENT_ATTACHED_CHANGED;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Writer,
+    Viewer,
+}
+
+impl Role {
+    fn to_u8(self) -> u8 {
+        match self {
+            Self::Writer => 0,
+            Self::Viewer => 1,
+        }
+    }
+
+    fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            0 => Some(Self::Writer),
+            1 => Some(Self::Viewer),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionLifecycle {
+    Running,
+    Exited(ExitStatus),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionSummary {
+    pub id: String,
+    pub name: Option<String>,
+    pub command: Vec<String>,
+    pub cwd: Option<String>,
+    pub size: PtySize,
+    pub tags: Vec<(String, String)>,
+    pub created_unix_ms: u64,
+    pub state: SessionLifecycle,
+    pub has_writer: bool,
+    pub viewer_count: u32,
+    pub offset: u64,
+    pub title: String,
+    pub foreground_process: Option<String>,
+    pub echo_enabled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EchoState {
+    pub echo_enabled: bool,
+    pub last_input_ack: u64,
+    pub role: Role,
+}
+
+// ---- Wire framing -----------------------------------------------------------------------
+
+struct Enc(Vec<u8>);
+
+impl Enc {
+    fn new() -> Self {
+        Self(Vec::new())
+    }
+    fn u8(&mut self, v: u8) {
+        self.0.push(v);
+    }
+    fn bool(&mut self, v: bool) {
+        self.u8(u8::from(v));
+    }
+    fn u16(&mut self, v: u16) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u32(&mut self, v: u32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn i32(&mut self, v: i32) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u64(&mut self, v: u64) {
+        self.0.extend_from_slice(&v.to_le_bytes());
+    }
+    fn bytes(&mut self, b: &[u8]) {
+        self.u32(b.len() as u32);
+        self.0.extend_from_slice(b);
+    }
+    fn str(&mut self, s: &str) {
+        self.bytes(s.as_bytes());
+    }
+    fn opt_str(&mut self, s: Option<&str>) {
+        match s {
+            None => self.u8(0),
+            Some(s) => {
+                self.u8(1);
+                self.str(s);
+            }
+        }
+    }
+    fn size(&mut self, s: PtySize) {
+        self.u16(s.rows);
+        self.u16(s.cols);
+        self.u16(s.cols.saturating_mul(s.cell_width));
+        self.u16(s.rows.saturating_mul(s.cell_height));
+    }
+    fn str_vec(&mut self, items: &[String]) {
+        self.u32(items.len() as u32);
+        for item in items {
+            self.str(item);
+        }
+    }
+    fn kv_vec(&mut self, items: &[(String, String)]) {
+        self.u32(items.len() as u32);
+        for (k, v) in items {
+            self.str(k);
+            self.str(v);
+        }
+    }
+}
+
+struct Dec<'a>(&'a [u8]);
+
+impl<'a> Dec<'a> {
+    fn new(buf: &'a [u8]) -> Self {
+        Self(buf)
+    }
+    fn take(&mut self, n: usize) -> io::Result<&'a [u8]> {
+        if self.0.len() < n {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated pyttyd frame",
+            ));
+        }
+        let (head, tail) = self.0.split_at(n);
+        self.0 = tail;
+        Ok(head)
+    }
+    fn u8(&mut self) -> io::Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+    fn bool(&mut self) -> io::Result<bool> {
+        match self.u8()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            v => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("invalid bool {v}"),
+            )),
+        }
+    }
+    fn u16(&mut self) -> io::Result<u16> {
+        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+    }
+    fn u32(&mut self) -> io::Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn i32(&mut self) -> io::Result<i32> {
+        Ok(i32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+    fn u64(&mut self) -> io::Result<u64> {
+        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+    }
+    fn bytes(&mut self) -> io::Result<Vec<u8>> {
+        let len = self.u32()? as usize;
+        if len > MAX_FRAME {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "pyttyd field exceeds MAX_FRAME",
+            ));
+        }
+        Ok(self.take(len)?.to_vec())
+    }
+    fn str(&mut self) -> io::Result<String> {
+        String::from_utf8(self.bytes()?)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "invalid utf-8"))
+    }
+    fn opt_str(&mut self) -> io::Result<Option<String>> {
+        match self.u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(self.str()?)),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "invalid option")),
+        }
+    }
+    fn opt_bytes(&mut self) -> io::Result<Option<Vec<u8>>> {
+        match self.u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(self.bytes()?)),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "invalid option")),
+        }
+    }
+    fn opt_i32(&mut self) -> io::Result<Option<i32>> {
+        match self.u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(self.i32()?)),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "invalid option")),
+        }
+    }
+    fn opt_u8(&mut self) -> io::Result<Option<u8>> {
+        match self.u8()? {
+            0 => Ok(None),
+            1 => Ok(Some(self.u8()?)),
+            _ => Err(io::Error::new(io::ErrorKind::InvalidData, "invalid option")),
+        }
+    }
+    fn size(&mut self) -> io::Result<PtySize> {
+        let rows = self.u16()?;
+        let cols = self.u16()?;
+        let pw = self.u16()?;
+        let ph = self.u16()?;
+        Ok(PtySize {
+            cols,
+            rows,
+            cell_width: pw.checked_div(cols).unwrap_or(0),
+            cell_height: ph.checked_div(rows).unwrap_or(0),
+        })
+    }
+    fn exit_status(&mut self) -> io::Result<ExitStatus> {
+        let code = self.opt_i32()?;
+        let signal = self.opt_i32()?;
+        Ok(ExitStatus { code, signal })
+    }
+    fn skip_status_report(&mut self) -> io::Result<()> {
+        if self.u8()? == 0 {
+            return Ok(());
+        }
+        let _ = self.opt_str()?; // id
+        let _ = self.u8()?; // state
+        let _ = self.opt_u8()?; // kind
+        let _ = self.opt_u8()?; // progress
+        let _ = self.opt_str()?; // app
+        let _ = self.opt_str()?; // title
+        let _ = self.opt_str()?; // msg
+        Ok(())
+    }
+    fn summary(&mut self) -> io::Result<SessionSummary> {
+        let id = self.str()?;
+        let name = self.opt_str()?;
+        let cmd_len = self.u32()? as usize;
+        let mut command = Vec::with_capacity(cmd_len.min(256));
+        for _ in 0..cmd_len {
+            command.push(self.str()?);
+        }
+        let cwd = self.opt_str()?;
+        let size = self.size()?;
+        let tag_len = self.u32()? as usize;
+        let mut tags = Vec::with_capacity(tag_len.min(256));
+        for _ in 0..tag_len {
+            tags.push((self.str()?, self.str()?));
+        }
+        let created_unix_ms = self.u64()?;
+        let state = match self.u8()? {
+            0 => SessionLifecycle::Running,
+            1 => SessionLifecycle::Exited(self.exit_status()?),
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "invalid lifecycle",
+                ));
+            }
+        };
+        let has_writer = self.bool()?;
+        let viewer_count = self.u32()?;
+        self.skip_status_report()?;
+        let offset = self.u64()?;
+        let title = self.str()?;
+        let foreground_process = self.opt_str()?;
+        let echo_enabled = self.bool()?;
+        Ok(SessionSummary {
+            id,
+            name,
+            command,
+            cwd,
+            size,
+            tags,
+            created_unix_ms,
+            state,
+            has_writer,
+            viewer_count,
+            offset,
+            title,
+            foreground_process,
+            echo_enabled,
+        })
+    }
+}
+
+fn write_frame(w: &mut impl Write, tag: u8, req_id: u64, body: &[u8]) -> io::Result<()> {
+    let payload_len = 9usize
+        .checked_add(body.len())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "frame too large"))?;
+    if payload_len > MAX_FRAME {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "frame exceeds MAX_FRAME",
+        ));
+    }
+    w.write_all(&(payload_len as u32).to_le_bytes())?;
+    w.write_all(&[tag])?;
+    w.write_all(&req_id.to_le_bytes())?;
+    w.write_all(body)?;
+    w.flush()
+}
+
+fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u64, Vec<u8>)>> {
+    let mut len_buf = [0u8; 4];
+    match r.read_exact(&mut len_buf) {
+        Ok(()) => {}
+        Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(err) => return Err(err),
+    }
+    let payload_len = u32::from_le_bytes(len_buf) as usize;
+    if !(9..=MAX_FRAME).contains(&payload_len) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid frame length {payload_len}"),
+        ));
+    }
+    let mut payload = vec![0u8; payload_len];
+    r.read_exact(&mut payload)?;
+    let tag = payload[0];
+    let req_id = u64::from_le_bytes(payload[1..9].try_into().unwrap());
+    Ok(Some((tag, req_id, payload[9..].to_vec())))
+}
+
+enum Reply {
+    Hello {
+        major: u16,
+    },
+    Ok,
+    Failed(String),
+    Spawned(SessionSummary),
+    Sessions(Vec<SessionSummary>),
+    Attached {
+        session: String,
+        role: Role,
+        offset: u64,
+        snapshot: Option<Vec<u8>>,
+        replay: Vec<u8>,
+        echo_enabled: bool,
+        size: PtySize,
+        last_input_ack: u64,
+    },
+    Output {
+        session: String,
+        offset: u64,
+        input_ack: u64,
+        echo_enabled: bool,
+        data: Vec<u8>,
+    },
+    EchoAck {
+        session: String,
+        input_ack: u64,
+        echo_enabled: bool,
+    },
+    Resync {
+        session: String,
+        offset: u64,
+        snapshot: Vec<u8>,
+        echo_enabled: bool,
+        size: PtySize,
+    },
+    Exited {
+        session: String,
+        status: ExitStatus,
+    },
+    AttachedChanged,
+}
+
+fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
+    let mut d = Dec::new(body);
+    let r = match tag {
+        1 => Reply::Hello { major: d.u16()? },
+        2 => Reply::Ok,
+        3 => Reply::Failed(d.str()?),
+        4 => Reply::Spawned(d.summary()?),
+        5 => {
+            let count = d.u32()? as usize;
+            let mut items = Vec::with_capacity(count.min(1024));
+            for _ in 0..count {
+                items.push(d.summary()?);
+            }
+            Reply::Sessions(items)
+        }
+        6 => Reply::Attached {
+            session: d.str()?,
+            role: Role::from_u8(d.u8()?)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid role"))?,
+            offset: d.u64()?,
+            snapshot: d.opt_bytes()?,
+            replay: d.bytes()?,
+            echo_enabled: d.bool()?,
+            size: d.size()?,
+            last_input_ack: d.u64()?,
+        },
+        100 => Reply::Output {
+            session: d.str()?,
+            offset: d.u64()?,
+            input_ack: d.u64()?,
+            echo_enabled: d.bool()?,
+            data: d.bytes()?,
+        },
+        101 => Reply::EchoAck {
+            session: d.str()?,
+            input_ack: d.u64()?,
+            echo_enabled: d.bool()?,
+        },
+        102 => Reply::Resync {
+            session: d.str()?,
+            offset: d.u64()?,
+            snapshot: d.bytes()?,
+            echo_enabled: d.bool()?,
+            size: d.size()?,
+        },
+        103 => match d.u8()? {
+            2 => Reply::Exited {
+                session: d.str()?,
+                status: d.exit_status()?,
+            },
+            4 => {
+                let _ = d.str()?;
+                let _ = d.bool()?;
+                let _ = d.u32()?;
+                Reply::AttachedChanged
+            }
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
+    };
+    Ok(Some(r))
+}
+
+// ---- Connection and session bridges -----------------------------------------------------
+
+struct TransportProc {
+    pid: Pid,
+    writer: Mutex<BufWriter<File>>,
+}
+
+impl Drop for TransportProc {
+    fn drop(&mut self) {
+        let _ = rustix::process::kill_process(self.pid, Signal::TERM);
+        let _ = rustix::process::waitpid(Some(self.pid), WaitOptions::NOHANG);
+    }
+}
+
+struct SessionStreamState {
+    chunks: VecDeque<Vec<u8>>,
+    eof: bool,
+    offset: u64,
+    echo_enabled: bool,
+    last_input_ack: u64,
+    role: Role,
+    unacked_inputs: VecDeque<(u64, Vec<u8>)>,
+    exit_status: Option<ExitStatus>,
+    foreground: Option<String>,
+    size: PtySize,
+}
+
+struct SessionBridge {
+    id: String,
+    host: String,
+    conn: Arc<PyttydConnection>,
+    next_seq: AtomicU64,
+    state: Mutex<SessionStreamState>,
+    cv: Condvar,
+    exit_once: OnceLock<ExitStatus>,
+    detached: AtomicBool,
+}
+
+/// Shared connection to one `pyttyd serve` instance (local or remote).
+pub struct PyttydConnection {
+    host: String,
+    transport: Vec<String>,
+    client_key: String,
+    next_req: AtomicU64,
+    dead: AtomicBool,
+    proc: Mutex<Option<Arc<TransportProc>>>,
+    pending: Mutex<HashMap<u64, Sender<Reply>>>,
+    sessions: Mutex<BTreeMap<String, Arc<SessionBridge>>>,
+}
+
+impl std::fmt::Debug for PyttydConnection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PyttydConnection")
+            .field("host", &self.host)
+            .field("client_key", &self.client_key)
+            .field("connected", &self.is_connected())
+            .finish()
+    }
+}
+
+static CLIENT_KEY_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn make_client_key(host: &str) -> String {
+    let pid = std::process::id();
+    let n = CLIENT_KEY_SEQ.fetch_add(1, Ordering::Relaxed);
+    format!("pytty-{host}-{pid}-{n}")
+}
+
+impl PyttydConnection {
+    /// Launch `transport` (for example `["pyttyd", "serve"]` or `["ssh", host, "pyttyd", "serve"]`)
+    /// and complete the `Hello` + `Subscribe` handshake.
+    pub fn connect(host: impl Into<String>, transport: Vec<String>) -> io::Result<Arc<Self>> {
+        let host = host.into();
+        if transport.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty pyttyd transport command",
+            ));
+        }
+        let client_key = make_client_key(&host);
+        let conn = Arc::new(Self {
+            host,
+            transport,
+            client_key,
+            next_req: AtomicU64::new(1),
+            dead: AtomicBool::new(false),
+            proc: Mutex::new(None),
+            pending: Mutex::new(HashMap::new()),
+            sessions: Mutex::new(BTreeMap::new()),
+        });
+        conn.start_transport()?;
+        Ok(conn)
+    }
+
+    pub fn host(&self) -> &str {
+        &self.host
+    }
+
+    pub fn is_connected(&self) -> bool {
+        !self.dead.load(Ordering::Relaxed)
+    }
+
+    fn start_transport(self: &Arc<Self>) -> io::Result<()> {
+        let (pid, stdin_fd, stdout_fd) = spawn_transport(&self.transport)?;
+        let proc = Arc::new(TransportProc {
+            pid,
+            writer: Mutex::new(BufWriter::new(File::from(stdin_fd))),
+        });
+        *self.proc.lock() = Some(proc);
+        self.dead.store(false, Ordering::Relaxed);
+
+        let shared = self.clone();
+        thread::spawn(move || {
+            let mut r = BufReader::new(File::from(stdout_fd));
+            while let Ok(Some((tag, req_id, body))) = read_frame(&mut r) {
+                let decoded = match decode_reply(tag, &body) {
+                    Ok(Some(msg)) => msg,
+                    Ok(None) => continue,
+                    Err(_) => break,
+                };
+                if req_id != 0 {
+                    if let Some(tx) = shared.pending.lock().remove(&req_id) {
+                        let _ = tx.send(decoded);
+                    }
+                    continue;
+                }
+                shared.handle_unsolicited(decoded);
+            }
+            shared.dead.store(true, Ordering::Relaxed);
+            shared.pending.lock().clear();
+        });
+
+        let mut e = Enc::new();
+        e.u16(PROTOCOL_MAJOR);
+        e.u16(PROTOCOL_MINOR);
+        match self.call(1, &e.0)? {
+            Reply::Hello { major } if major == PROTOCOL_MAJOR => {}
+            Reply::Failed(msg) => return Err(io::Error::other(msg)),
+            _ => return Err(io::Error::other("unexpected hello reply from pyttyd")),
+        }
+
+        let mut sub = Enc::new();
+        sub.u32(EVENT_ALL);
+        let _ = self.call(9, &sub.0);
+        Ok(())
+    }
+
+    /// Re-run the transport command and re-attach all live sessions using their last
+    /// `offset` and persistent `client_key`, replaying unacked inputs (`seq > last_input_ack`).
+    pub fn reconnect(self: &Arc<Self>) -> io::Result<()> {
+        self.start_transport()?;
+        let bridges: Vec<Arc<SessionBridge>> = self.sessions.lock().values().cloned().collect();
+        for bridge in bridges {
+            if bridge.detached.load(Ordering::Relaxed) {
+                continue;
+            }
+            let (from_offset, role, size) = {
+                let st = bridge.state.lock();
+                (st.offset, st.role, st.size)
+            };
+            let mut e = Enc::new();
+            e.str(&bridge.id);
+            e.u8(role.to_u8());
+            e.u64(from_offset);
+            e.bool(role == Role::Writer);
+            e.bool(true);
+            e.str(&self.client_key);
+            if let Ok(Reply::Attached {
+                offset,
+                snapshot,
+                replay,
+                echo_enabled,
+                last_input_ack,
+                role: eff_role,
+                ..
+            }) = self.call(4, &e.0)
+            {
+                let to_replay: Vec<(u64, Vec<u8>)> = {
+                    let mut st = bridge.state.lock();
+                    st.role = eff_role;
+                    st.echo_enabled = echo_enabled;
+                    let ack = st.last_input_ack.max(last_input_ack);
+                    st.last_input_ack = ack;
+                    st.offset = offset;
+                    if let Some(snap) = snapshot {
+                        st.chunks.push_back(snap);
+                    }
+                    if !replay.is_empty() {
+                        st.chunks.push_back(replay);
+                    }
+                    st.unacked_inputs.retain(|(seq, _)| *seq > ack);
+                    let replay_inputs = st.unacked_inputs.iter().cloned().collect();
+                    st.size = size;
+                    bridge.cv.notify_all();
+                    replay_inputs
+                };
+                for (seq, data) in to_replay {
+                    let _ = self.send_input(&bridge.id, seq, &data);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn handle_unsolicited(&self, msg: Reply) {
+        match msg {
+            Reply::Output {
+                session,
+                offset,
+                input_ack,
+                echo_enabled,
+                data,
+            } => {
+                if let Some(b) = self.sessions.lock().get(&session).cloned() {
+                    let mut st = b.state.lock();
+                    st.offset = st.offset.max(offset);
+                    st.echo_enabled = echo_enabled;
+                    if input_ack > st.last_input_ack {
+                        st.last_input_ack = input_ack;
+                        st.unacked_inputs.retain(|(s, _)| *s > input_ack);
+                    }
+                    if !data.is_empty() {
+                        st.chunks.push_back(data);
+                    }
+                    b.cv.notify_all();
+                    let _ = self.send_ack(&session, offset);
+                }
+            }
+            Reply::EchoAck {
+                session,
+                input_ack,
+                echo_enabled,
+            } => {
+                if let Some(b) = self.sessions.lock().get(&session).cloned() {
+                    let mut st = b.state.lock();
+                    st.echo_enabled = echo_enabled;
+                    if input_ack > st.last_input_ack {
+                        st.last_input_ack = input_ack;
+                        st.unacked_inputs.retain(|(s, _)| *s > input_ack);
+                    }
+                }
+            }
+            Reply::Resync {
+                session,
+                offset,
+                snapshot,
+                echo_enabled,
+                size,
+            } => {
+                if let Some(b) = self.sessions.lock().get(&session).cloned() {
+                    let mut st = b.state.lock();
+                    st.offset = offset;
+                    st.echo_enabled = echo_enabled;
+                    st.size = size;
+                    st.chunks.push_back(snapshot);
+                    b.cv.notify_all();
+                    let _ = self.send_ack(&session, offset);
+                }
+            }
+            Reply::Exited { session, status } => {
+                if let Some(b) = self.sessions.lock().get(&session).cloned() {
+                    let mut st = b.state.lock();
+                    st.exit_status = Some(status);
+                    st.eof = true;
+                    let _ = b.exit_once.set(status);
+                    b.cv.notify_all();
+                }
+            }
+            Reply::AttachedChanged => {}
+            _ => {}
+        }
+    }
+
+    fn send_raw(&self, tag: u8, req_id: u64, body: &[u8]) -> io::Result<()> {
+        let proc = self
+            .proc
+            .lock()
+            .clone()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "pyttyd not connected"))?;
+        let mut w = proc.writer.lock();
+        if let Err(err) = write_frame(&mut *w, tag, req_id, body) {
+            self.dead.store(true, Ordering::Relaxed);
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn call(&self, tag: u8, body: &[u8]) -> io::Result<Reply> {
+        let req_id = self.next_req.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx): (Sender<Reply>, Receiver<Reply>) = mpsc::channel();
+        self.pending.lock().insert(req_id, tx);
+        if let Err(err) = self.send_raw(tag, req_id, body) {
+            self.pending.lock().remove(&req_id);
+            return Err(err);
+        }
+        rx.recv_timeout(Duration::from_secs(10)).map_err(|_| {
+            self.pending.lock().remove(&req_id);
+            io::Error::new(io::ErrorKind::TimedOut, "pyttyd request timed out")
+        })
+    }
+
+    fn send_ack(&self, session: &str, offset: u64) -> io::Result<()> {
+        let mut e = Enc::new();
+        e.str(session);
+        e.u64(offset);
+        self.send_raw(8, 0, &e.0)
+    }
+
+    fn send_input(&self, session: &str, seq: u64, data: &[u8]) -> io::Result<()> {
+        let mut e = Enc::new();
+        e.str(session);
+        e.u64(seq);
+        e.bytes(data);
+        self.send_raw(6, 0, &e.0)
+    }
+
+    pub fn sessions(&self) -> io::Result<Vec<SessionSummary>> {
+        match self.call(3, &[])? {
+            Reply::Sessions(list) => Ok(list),
+            Reply::Failed(msg) => Err(io::Error::other(msg)),
+            _ => Err(io::Error::other("unexpected sessions reply")),
+        }
+    }
+
+    /// Spawn a new session on this host and attach to it as writer.
+    pub fn spawn_and_attach(
+        self: &Arc<Self>,
+        name: Option<&str>,
+        command: &[String],
+        cwd: Option<&str>,
+        env: &[(String, String)],
+        size: PtySize,
+        tags: &[(String, String)],
+    ) -> io::Result<(String, Pty)> {
+        let mut e = Enc::new();
+        e.opt_str(name);
+        e.str_vec(command);
+        e.opt_str(cwd);
+        e.kv_vec(env);
+        e.size(size);
+        e.kv_vec(tags);
+        let summary = match self.call(2, &e.0)? {
+            Reply::Spawned(s) => s,
+            Reply::Failed(msg) => return Err(io::Error::other(msg)),
+            _ => return Err(io::Error::other("unexpected spawned reply")),
+        };
+        let pty = self.attach(&summary.id, Role::Writer, 0, false, false)?;
+        Ok((summary.id, pty))
+    }
+
+    /// Attach to an existing session on this host.
+    pub fn attach(
+        self: &Arc<Self>,
+        session_id: &str,
+        role: Role,
+        from_offset: u64,
+        force_writer: bool,
+        want_snapshot: bool,
+    ) -> io::Result<Pty> {
+        let mut e = Enc::new();
+        e.str(session_id);
+        e.u8(role.to_u8());
+        e.u64(from_offset);
+        e.bool(force_writer);
+        e.bool(want_snapshot);
+        e.str(&self.client_key);
+
+        let (id, eff_role, offset, snapshot, replay, echo_enabled, size, last_input_ack) =
+            match self.call(4, &e.0)? {
+                Reply::Attached {
+                    session,
+                    role,
+                    offset,
+                    snapshot,
+                    replay,
+                    echo_enabled,
+                    size,
+                    last_input_ack,
+                } => (
+                    session,
+                    role,
+                    offset,
+                    snapshot,
+                    replay,
+                    echo_enabled,
+                    size,
+                    last_input_ack,
+                ),
+                Reply::Failed(msg) => return Err(io::Error::other(msg)),
+                _ => return Err(io::Error::other("unexpected attach reply")),
+            };
+
+        let mut chunks = VecDeque::new();
+        if let Some(snap) = snapshot
+            && !snap.is_empty()
+        {
+            chunks.push_back(snap);
+        }
+        if !replay.is_empty() {
+            chunks.push_back(replay);
+        }
+
+        let bridge = Arc::new(SessionBridge {
+            id: id.clone(),
+            host: self.host.clone(),
+            conn: self.clone(),
+            next_seq: AtomicU64::new(last_input_ack.saturating_add(1)),
+            state: Mutex::new(SessionStreamState {
+                chunks,
+                eof: false,
+                offset,
+                echo_enabled,
+                last_input_ack,
+                role: eff_role,
+                unacked_inputs: VecDeque::new(),
+                exit_status: None,
+                foreground: None,
+                size,
+            }),
+            cv: Condvar::new(),
+            exit_once: OnceLock::new(),
+            detached: AtomicBool::new(false),
+        });
+        self.sessions.lock().insert(id, bridge.clone());
+
+        Ok(Pty {
+            reader: PtyReader::pyttyd(PyttydReader {
+                bridge: bridge.clone(),
+                current: Vec::new(),
+                pos: 0,
+            }),
+            writer: PtyWriter::pyttyd(PyttydWriter {
+                bridge: bridge.clone(),
+            }),
+            master: PtyMaster(crate::MasterImpl::Pyttyd(PyttydMaster {
+                bridge: bridge.clone(),
+            })),
+            child: crate::Child(crate::ChildImpl::Pyttyd(PyttydChild { bridge })),
+        })
+    }
+
+    pub fn kill(&self, session_id: &str, signal: i32) -> io::Result<()> {
+        let mut e = Enc::new();
+        e.str(session_id);
+        e.i32(signal);
+        match self.call(12, &e.0)? {
+            Reply::Ok => Ok(()),
+            Reply::Failed(msg) => Err(io::Error::other(msg)),
+            _ => Ok(()),
+        }
+    }
+
+    pub fn forget(&self, session_id: &str) -> io::Result<()> {
+        let mut e = Enc::new();
+        e.str(session_id);
+        match self.call(13, &e.0)? {
+            Reply::Ok => Ok(()),
+            Reply::Failed(msg) => Err(io::Error::other(msg)),
+            _ => Ok(()),
+        }
+    }
+}
+
+pub(crate) struct PyttydReader {
+    bridge: Arc<SessionBridge>,
+    current: Vec<u8>,
+    pos: usize,
+}
+
+impl Read for PyttydReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos < self.current.len() {
+            let n = (self.current.len() - self.pos).min(buf.len());
+            buf[..n].copy_from_slice(&self.current[self.pos..self.pos + n]);
+            self.pos += n;
+            return Ok(n);
+        }
+        let mut st = self.bridge.state.lock();
+        loop {
+            if let Some(chunk) = st.chunks.pop_front() {
+                self.current = chunk;
+                self.pos = 0;
+                drop(st);
+                let n = self.current.len().min(buf.len());
+                buf[..n].copy_from_slice(&self.current[..n]);
+                self.pos = n;
+                return Ok(n);
+            }
+            if st.eof {
+                return Ok(0);
+            }
+            self.bridge.cv.wait(&mut st);
+        }
+    }
+}
+
+pub(crate) struct PyttydWriter {
+    bridge: Arc<SessionBridge>,
+}
+
+impl PyttydWriter {
+    pub(crate) fn try_clone(&self) -> io::Result<Self> {
+        Ok(Self {
+            bridge: self.bridge.clone(),
+        })
+    }
+}
+
+impl Write for PyttydWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        let seq = self.bridge.next_seq.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut st = self.bridge.state.lock();
+            if st.role != Role::Writer {
+                return Ok(buf.len());
+            }
+            st.unacked_inputs.push_back((seq, buf.to_vec()));
+            if st.unacked_inputs.len() > 512 {
+                st.unacked_inputs.pop_front();
+            }
+        }
+        self.bridge.conn.send_input(&self.bridge.id, seq, buf)?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+pub(crate) struct PyttydMaster {
+    bridge: Arc<SessionBridge>,
+}
+
+impl PyttydMaster {
+    pub(crate) fn resize(&self, size: PtySize) -> io::Result<()> {
+        let seq = self.bridge.next_seq.fetch_add(1, Ordering::Relaxed);
+        self.bridge.state.lock().size = size;
+        let mut e = Enc::new();
+        e.str(&self.bridge.id);
+        e.u64(seq);
+        e.size(size);
+        self.bridge.conn.send_raw(7, 0, &e.0)
+    }
+
+    pub(crate) fn foreground_process(&self) -> Option<ProcessInfo> {
+        let st = self.bridge.state.lock();
+        st.foreground.as_ref().map(|name| ProcessInfo {
+            pid: 0,
+            name: name.clone(),
+        })
+    }
+
+    pub(crate) fn echo_state(&self) -> EchoState {
+        let st = self.bridge.state.lock();
+        EchoState {
+            echo_enabled: st.echo_enabled,
+            last_input_ack: st.last_input_ack,
+            role: st.role,
+        }
+    }
+
+    pub(crate) fn session_id(&self) -> String {
+        self.bridge.id.clone()
+    }
+
+    pub(crate) fn host(&self) -> String {
+        self.bridge.host.clone()
+    }
+
+    pub(crate) fn takeover_writer(&self) -> io::Result<()> {
+        let from_offset = self.bridge.state.lock().offset;
+        let mut e = Enc::new();
+        e.str(&self.bridge.id);
+        e.u8(Role::Writer.to_u8());
+        e.u64(from_offset);
+        e.bool(true); // force_writer
+        e.bool(false); // want_snapshot
+        e.str(&self.bridge.conn.client_key);
+        match self.bridge.conn.call(4, &e.0)? {
+            Reply::Attached {
+                role,
+                offset,
+                last_input_ack,
+                echo_enabled,
+                ..
+            } => {
+                let mut st = self.bridge.state.lock();
+                st.role = role;
+                st.offset = st.offset.max(offset);
+                st.last_input_ack = st.last_input_ack.max(last_input_ack);
+                st.echo_enabled = echo_enabled;
+                Ok(())
+            }
+            Reply::Failed(msg) => Err(io::Error::other(msg)),
+            _ => Err(io::Error::other("unexpected takeover reply")),
+        }
+    }
+
+    pub(crate) fn reconnect(&self) -> io::Result<()> {
+        self.bridge.conn.reconnect()
+    }
+}
+
+pub(crate) struct PyttydChild {
+    bridge: Arc<SessionBridge>,
+}
+
+impl PyttydChild {
+    pub(crate) fn pid(&self) -> u32 {
+        0
+    }
+
+    pub(crate) fn wait(&self) -> io::Result<ExitStatus> {
+        let mut st = self.bridge.state.lock();
+        loop {
+            if let Some(status) = st.exit_status {
+                return Ok(status);
+            }
+            if st.eof {
+                return Ok(ExitStatus {
+                    code: Some(0),
+                    signal: None,
+                });
+            }
+            self.bridge.cv.wait(&mut st);
+        }
+    }
+
+    pub(crate) fn exit_status(&self) -> Option<ExitStatus> {
+        self.bridge.exit_once.get().copied()
+    }
+
+    pub(crate) fn hangup(&self) -> io::Result<()> {
+        if self.bridge.detached.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let _ = self.bridge.conn.kill(&self.bridge.id, libc::SIGHUP);
+        Ok(())
+    }
+
+    pub(crate) fn stop_reading(&self) {
+        let mut st = self.bridge.state.lock();
+        st.eof = true;
+        self.bridge.cv.notify_all();
+    }
+
+    pub(crate) fn detach(&self) -> io::Result<()> {
+        self.bridge.detached.store(true, Ordering::Relaxed);
+        let mut e = Enc::new();
+        e.str(&self.bridge.id);
+        let _ = self.bridge.conn.call(5, &e.0);
+        self.bridge.conn.sessions.lock().remove(&self.bridge.id);
+        Ok(())
+    }
+}
+
+fn spawn_transport(args: &[String]) -> io::Result<(Pid, OwnedFd, OwnedFd)> {
+    let (in_r, in_w) = rustix::pipe::pipe()?;
+    let (out_r, out_w) = rustix::pipe::pipe()?;
+    rustix::io::fcntl_setfd(&in_w, FdFlags::CLOEXEC)?;
+    rustix::io::fcntl_setfd(&out_r, FdFlags::CLOEXEC)?;
+
+    let prog_c = CString::new(OsStr::new(&args[0]).as_bytes())
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in program"))?;
+    let mut argv_c = Vec::with_capacity(args.len());
+    for a in args {
+        argv_c.push(
+            CString::new(OsStr::new(a).as_bytes())
+                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in arg"))?,
+        );
+    }
+    let mut argv_ptrs: Vec<*mut libc::c_char> =
+        argv_c.iter().map(|s| s.as_ptr().cast_mut()).collect();
+    argv_ptrs.push(ptr::null_mut());
+
+    let env_c: Vec<CString> = std::env::vars_os()
+        .filter_map(|(k, v)| {
+            let mut buf = Vec::with_capacity(k.len() + 1 + v.len());
+            buf.extend_from_slice(k.as_bytes());
+            buf.push(b'=');
+            buf.extend_from_slice(v.as_bytes());
+            CString::new(buf).ok()
+        })
+        .collect();
+    let mut env_ptrs: Vec<*mut libc::c_char> =
+        env_c.iter().map(|s| s.as_ptr().cast_mut()).collect();
+    env_ptrs.push(ptr::null_mut());
+
+    let mut attrs: MaybeUninit<libc::posix_spawnattr_t> = MaybeUninit::uninit();
+    let mut actions: MaybeUninit<libc::posix_spawn_file_actions_t> = MaybeUninit::uninit();
+    unsafe {
+        let rc = libc::posix_spawnattr_init(attrs.as_mut_ptr());
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc));
+        }
+        let mut attrs = attrs.assume_init();
+        let rc = libc::posix_spawn_file_actions_init(actions.as_mut_ptr());
+        if rc != 0 {
+            libc::posix_spawnattr_destroy(&mut attrs);
+            return Err(io::Error::from_raw_os_error(rc));
+        }
+        let mut actions = actions.assume_init();
+
+        libc::posix_spawn_file_actions_adddup2(&mut actions, in_r.as_raw_fd(), 0);
+        libc::posix_spawn_file_actions_adddup2(&mut actions, out_w.as_raw_fd(), 1);
+        libc::posix_spawn_file_actions_addclose(&mut actions, in_w.as_raw_fd());
+        libc::posix_spawn_file_actions_addclose(&mut actions, out_r.as_raw_fd());
+
+        let mut pid: libc::pid_t = 0;
+        let rc = libc::posix_spawnp(
+            &mut pid,
+            prog_c.as_ptr(),
+            &actions,
+            &attrs,
+            argv_ptrs.as_ptr(),
+            env_ptrs.as_ptr(),
+        );
+        libc::posix_spawn_file_actions_destroy(&mut actions);
+        libc::posix_spawnattr_destroy(&mut attrs);
+        if rc != 0 {
+            return Err(io::Error::from_raw_os_error(rc));
+        }
+        let pid = Pid::from_raw(pid).ok_or_else(|| io::Error::other("invalid transport pid"))?;
+        Ok((pid, in_w, out_r))
+    }
+}
+
+/// Convert `std::os::fd::OwnedFd` into `File` (re-export helper for internal tests).
+#[allow(dead_code)]
+fn _unused(_f: OwnedFd) -> File {
+    unsafe { File::from_raw_fd(_f.as_raw_fd()) }
+}
