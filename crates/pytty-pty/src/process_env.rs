@@ -450,7 +450,7 @@ mod tests {
     #[test]
     fn diff_env_keeps_user_changes_and_drops_ephemeral_vars() {
         let base = pairs(&[
-            ("HOME", "/home/mpa"),
+            ("HOME", "/home/me"),
             ("PATH", "/usr/bin:/bin"),
             ("LANG", "en_US.UTF-8"),
             ("WAYLAND_DISPLAY", "wayland-0"),
@@ -459,16 +459,16 @@ mod tests {
             ("REMOVE_ME", "old"),
         ]);
         let proc_env = pairs(&[
-            ("HOME", "/home/mpa"),
-            ("PATH", "/home/mpa/.local/bin:/usr/bin:/bin"),
+            ("HOME", "/home/me"),
+            ("PATH", "/home/me/.local/bin:/usr/bin:/bin"),
             ("LANG", "en_US.UTF-8"),
-            ("CLAUDE_CONFIG_DIR", "/home/mpa/.claude-work"),
+            ("CLAUDE_CONFIG_DIR", "/home/me/.claude-work"),
             ("WAYLAND_DISPLAY", "wayland-1"),
             ("PYTTY_PANE", "42"),
             ("PYTTY_SOCKET", "/tmp/pytty.sock"),
             ("PYTTY_SHELL_INTEGRATION", "zsh"),
             ("SHLVL", "2"),
-            ("PWD", "/home/mpa/proj"),
+            ("PWD", "/home/me/proj"),
             ("_", "/usr/bin/claude"),
         ]);
 
@@ -476,8 +476,8 @@ mod tests {
         assert_eq!(
             set,
             pairs(&[
-                ("CLAUDE_CONFIG_DIR", "/home/mpa/.claude-work"),
-                ("PATH", "/home/mpa/.local/bin:/usr/bin:/bin"),
+                ("CLAUDE_CONFIG_DIR", "/home/me/.claude-work"),
+                ("PATH", "/home/me/.local/bin:/usr/bin:/bin"),
             ])
         );
         assert_eq!(remove, vec!["REMOVE_ME".to_owned()]);
