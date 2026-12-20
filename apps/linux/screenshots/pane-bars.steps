@@ -1,5 +1,5 @@
 # Pane title bars (window.pane_title_bars = "split"): shown while more than one pane is in
-# view, with a pin button; `move-pane` drops a pane like a title bar drag does.
+# view, with close and pin buttons; `move-pane` drops a pane like a title bar drag does.
 panes
 do split:right
 panes
@@ -30,3 +30,7 @@ do pin_pane
 do toggle_zoom
 panes
 shot zoomed
+# Unzoom and verify the close button closes the focused pane.
+do toggle_zoom
+close-button
+panes

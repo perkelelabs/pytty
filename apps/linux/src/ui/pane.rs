@@ -1,6 +1,7 @@
 //! `PaneView`: the view of one pane. Its terminal (in a `GtkGraphicsOffload`) and, when the
-//! core says so (`TabSnapshot::title_bars`), a title bar above it: the pane's title, a pin
-//! button (`pin_pane`), double-click to zoom/unzoom, and the handle to drag the pane by.
+//! core says so (`TabSnapshot::title_bars`), a title bar above it: the pane's title, a close
+//! button (`close_pane`) and a pin button (`pin_pane`), double-click to zoom/unzoom, and the
+//! handle to drag the pane by.
 //! While the zoom of its tab shows other panes, this pane collapses to a thin strip (its
 //! title bar for stacked panes, or a rotated vertical strip for side-by-side panes) and
 //! hides its terminal so its program is not resized down to a sliver.
@@ -136,13 +137,23 @@ fn accepts_drop(target: PaneId) -> bool {
         && with_ws(|ws| !ws.action_info(pytty_core::Action::PinPane, target).checked)
 }
 
-/// The title bar's pin button of the pane view `terminal` is in.
-pub fn pin_button(terminal: &TerminalWidget) -> Option<gtk::ToggleButton> {
+/// The title bar's trailing action box (close, then pin) of the pane view `terminal` is in.
+fn bar_actions(terminal: &TerminalWidget) -> Option<gtk::Box> {
     let bar = terminal
         .parent()?
         .prev_sibling()
         .and_downcast::<gtk::CenterBox>()?;
     bar.end_widget().and_downcast()
+}
+
+/// The title bar's close button of the pane view `terminal` is in.
+pub fn close_button(terminal: &TerminalWidget) -> Option<gtk::Button> {
+    bar_actions(terminal)?.first_child().and_downcast()
+}
+
+/// The title bar's pin button of the pane view `terminal` is in.
+pub fn pin_button(terminal: &TerminalWidget) -> Option<gtk::ToggleButton> {
+    bar_actions(terminal)?.last_child().and_downcast()
 }
 
 fn graphics_offload_enabled() -> bool {
@@ -166,8 +177,18 @@ pub fn pane_bounds(
 /// The pane view's title bar as shown: `None` without one, else whether its pin button is
 /// shown and lit (debug scripts).
 pub fn bar_state(terminal: &TerminalWidget) -> Option<(bool, bool)> {
-    let pin = pin_button(terminal)?;
-    pin.parent().filter(gtk::Widget::is_visible)?;
+    let bar = terminal
+        .parent()?
+        .prev_sibling()
+        .and_downcast::<gtk::CenterBox>()?;
+    if !bar.is_visible() {
+        return None;
+    }
+    let pin = bar
+        .end_widget()
+        .and_downcast::<gtk::Box>()?
+        .last_child()
+        .and_downcast::<gtk::ToggleButton>()?;
     Some((pin.is_visible(), pin.is_active()))
 }
 
@@ -213,6 +234,8 @@ pub struct PaneView {
     column: gtk::Box,
     bar: gtk::CenterBox,
     title: gtk::Label,
+    actions: gtk::Box,
+    close: gtk::Button,
     pin: gtk::ToggleButton,
     offload: gtk::GraphicsOffload,
     strip: VerticalStrip,
@@ -240,19 +263,36 @@ impl PaneView {
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["caption"])
             .build();
-        let pin = gtk::ToggleButton::builder()
-            .icon_name("view-pin-symbolic")
-            .tooltip_text(Action::PinPane.title())
-            .css_classes(["flat", "circular"])
+        let close = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text(Action::ClosePane.title())
+            .css_classes(["flat", "circular", "pytty-pane-close"])
             .focus_on_click(false)
             .focusable(false)
             .build();
+        close.update_property(&[gtk::accessible::Property::Label(&Action::ClosePane.title())]);
+        let pin = gtk::ToggleButton::builder()
+            .icon_name("view-pin-symbolic")
+            .tooltip_text(Action::PinPane.title())
+            .css_classes(["flat", "circular", "pytty-pane-pin"])
+            .focus_on_click(false)
+            .focusable(false)
+            .build();
+        pin.update_property(&[gtk::accessible::Property::Label(&Action::PinPane.title())]);
+        let actions = gtk::Box::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .spacing(2)
+            .valign(gtk::Align::Center)
+            .css_classes(["pytty-pane-actions"])
+            .build();
+        actions.append(&close);
+        actions.append(&pin);
         let bar = gtk::CenterBox::builder()
             .css_classes(["pytty-pane-title"])
             .visible(false)
             .build();
         bar.set_center_widget(Some(&title));
-        bar.set_end_widget(Some(&pin));
+        bar.set_end_widget(Some(&actions));
 
         let strip = VerticalStrip::new();
 
@@ -275,6 +315,8 @@ impl PaneView {
             column,
             bar,
             title,
+            actions,
+            close,
             pin,
             offload,
             strip,
@@ -289,10 +331,15 @@ impl PaneView {
         view
     }
 
-    /// The bar's own gestures: the pin, click to focus (or expand when collapsed), double
+    /// The bar's own gestures: close, pin, click to focus (or expand when collapsed), double
     /// click to toggle zoom, right click for the menu, drag to move.
     fn setup_bar(&self) {
         let id = self.id;
+        self.close.connect_clicked(move |_| {
+            if let Some(app) = PyTTYApplication::get() {
+                app.perform(&Action::ClosePane.id(), Some(id));
+            }
+        });
         // `clicked`, not `toggled`: the core decides; the button shows what it says.
         self.pin.connect_clicked(move |pin| {
             if let Some(app) = PyTTYApplication::get() {
@@ -306,8 +353,8 @@ impl PaneView {
         click.connect_pressed(glib::clone!(
             #[weak(rename_to = bar)]
             self.bar,
-            #[weak(rename_to = pin)]
-            self.pin,
+            #[weak(rename_to = actions)]
+            self.actions,
             #[strong(rename_to = collapsed)]
             self.collapsed,
             #[strong(rename_to = ignore_double)]
@@ -317,7 +364,7 @@ impl PaneView {
             move |gesture, n_press, x, y| {
                 if bar
                     .pick(x, y, gtk::PickFlags::DEFAULT)
-                    .is_some_and(|w| w == pin || w.is_ancestor(&pin))
+                    .is_some_and(|w| w == actions || w.is_ancestor(&actions))
                 {
                     return;
                 }

@@ -41,7 +41,7 @@ config; GTK mirrors it:
 | `src/ui/tab_swipe.rs` | `TabSwipe`: pure state machine and settle physics for finger-following horizontal touchpad and touchscreen tab swipes |
 | `src/ui/touch_scroll.rs` | `TouchScroll` and `TouchpadPinch`: pure state machines for direct touchscreen scrolling, kinetic flick glide, tap, one- or two-finger horizontal tab swipes, and touchscreen/touchpad two-finger pinch font zoom |
 | `src/ui/pinned.rs` | `PinnedSplit`: the window's content area; places the shared group at `Workspace::pinned_rects`, the tab view in the rest |
-| `src/ui/pane.rs` | `PaneView`: one pane's view (title bar with pin button and drag handle, terminal in a `GtkGraphicsOffload`), drop target for dragged panes |
+| `src/ui/pane.rs` | `PaneView`: one pane's view (title bar with close and pin buttons and drag handle, terminal in a `GtkGraphicsOffload`), drop target for dragged panes |
 | `src/ui/split.rs` | `Divider` (line + grip, drags set split ratios) and the allocation maths, shared by the two |
 | `src/ui/terminal.rs` | `TerminalWidget`: one pane; keys through the IME, mouse, scroll, drop, frame-clock rendering, pre-edit |
 | `src/ui/render.rs` | `PaneRenderer`: `pytty-render` dmabuf target into `GdkDmabufTexture`, offscreen + `GdkMemoryTexture` fallback |
@@ -290,8 +290,11 @@ every sync applies it. The bar is inside the pane's rectangle, so the terminal g
 and the session resizes with it.
 
 - **Title**: `pane_title`, refreshed on `TitleChanged`; dimmed with the pane.
+- **Close button** (`window-close-symbolic`, flat button before the pin button): performs
+  `close_pane` on its pane.
 - **Pin button** (`view-pin-symbolic`, flat toggle): performs `pin_pane` on its pane. It is
-  lit and shown as `action_info(PinPane, pane)` says (`checked`, `enabled`).
+  dimmed while unpinned, and highlighted with the accent color and shown as
+  `action_info(PinPane, pane)` says (`checked`, `enabled`).
 - **Click** focuses the pane (`focus_pane`); **double click** toggles zoom (`toggle_zoom`).
   While zoomed, the panes outside the zoom root hide their terminal widget (so their PTY
   size is preserved) and collapse to a thin horizontal title bar (stacked splits) or a
@@ -2552,7 +2555,7 @@ just linux test-as-user                      # restore tests as a non-root user
 scripts/linux.sh screenshot tour             # acceptance tour -> build/linux/tour-*.png
 scripts/linux.sh screenshot splits           # second tab split three ways, left pane focused
 scripts/linux.sh screenshot pinned           # pin_pane through tabs, focus, zoom, swap, unpin; `panes` prints each step
-scripts/linux.sh screenshot pane-bars        # title bars only with >1 pane in view, pin button, pane move (`move-pane` = the drop's code path)
+scripts/linux.sh screenshot pane-bars        # title bars only with >1 pane in view, close and pin buttons, pane move (`move-pane` = the drop's code path)
 scripts/linux.sh screenshot top-row          # the top row: one height with 1 to 20 tabs, the same
                                              # grid, title, window controls at the left, text
                                              # scale 1.25 and 2, narrow, full screen with and

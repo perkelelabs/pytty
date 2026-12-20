@@ -13,6 +13,7 @@
 //! | `timestamp-marks <what> on\|off` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the focused pane's last frame has times with repeat marks on and at least one row that repeats the time above (`on`), or with repeat marks off (`off`) |
 //! | `windows` | Print every window's id, visibility, mapping and size, the size of its content, its tabs and its focused terminal, and each monitor with its scale |
 //! | `panes` | Print every pane view of the window: place in the window, pinned, shown, focus, title bar |
+//! | `close-button` | Click the close button in the focused pane's title bar |
 //! | `pin-button` | Click the pin button in the focused pane's title bar |
 //! | `move-pane <n> <fx> <fy>` | Drop the focused pane on the `n`th pane (as `panes` lists them) at that fraction of its view: what a title bar drag does on drop |
 //! | `expect-windows <n>` | Wait until `n` windows exist and every pane in them has drawn |
@@ -1233,6 +1234,15 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                     );
                 }
             }
+            "close-button" => match win
+                .focused_terminal()
+                .as_ref()
+                .and_then(pane::close_button)
+                .filter(|b| b.is_mapped())
+            {
+                Some(button) => button.emit_clicked(),
+                None => eprintln!("PYTTY_DEBUG_SCRIPT: the focused pane shows no close button"),
+            },
             "pin-button" => match win
                 .focused_terminal()
                 .as_ref()
