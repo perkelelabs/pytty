@@ -86,6 +86,7 @@ pub(crate) fn spawn_via(
     let (reader, writer) = (master.try_clone()?, master.try_clone()?);
     let child = Child {
         pid,
+        wait_kind: WaitKind::Direct,
         reaped: Mutex::new(false),
         status: OnceLock::new(),
     };
@@ -1046,10 +1047,19 @@ pub(crate) fn hostname() -> Option<String> {
 
 pub(crate) struct Child {
     pid: Pid,
+    wait_kind: WaitKind,
     /// Set (under the lock) when the child has been reaped, after which its pid may be
     /// recycled and must not be signalled.
     reaped: Mutex<bool>,
     status: OnceLock<ExitStatus>,
+}
+
+enum WaitKind {
+    /// Direct child process (reaped via `waitid`/`waitpid`).
+    Direct,
+    /// Process adopted across a non-parent boundary via `SCM_RIGHTS`. We cannot call
+    /// `waitpid` (`ECHILD`), so exit is detected via PTY master hangup or process lookup.
+    External(OwnedFd),
 }
 
 impl Child {
@@ -1070,9 +1080,28 @@ impl Child {
         })?;
         Ok(Self {
             pid,
+            wait_kind: WaitKind::Direct,
             reaped: Mutex::new(false),
             status: OnceLock::new(),
         })
+    }
+
+    /// Adopt a process that is not our direct child (for live handoff from another daemon).
+    pub(crate) fn adopt_external(pid: u32, master: OwnedFd) -> io::Result<Self> {
+        let pid = i32::try_from(pid)
+            .ok()
+            .and_then(Pid::from_raw)
+            .ok_or_else(|| io::Error::other(format!("{pid} is not a process id")))?;
+        Ok(Self {
+            pid,
+            wait_kind: WaitKind::External(master),
+            reaped: Mutex::new(false),
+            status: OnceLock::new(),
+        })
+    }
+
+    pub(crate) fn is_external(&self) -> bool {
+        matches!(self.wait_kind, WaitKind::External(_))
     }
 
     pub(crate) fn pid(&self) -> u32 {
@@ -1083,17 +1112,46 @@ impl Child {
         if let Some(status) = self.status.get() {
             return Ok(*status);
         }
-        // Block without reaping: a zombie keeps its pid, so `hangup` stays safe until
-        // `reaped` is set below.
-        retry_eintr(|| {
-            rustix::process::waitid(
-                WaitId::Pid(self.pid),
-                WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
-            )
-        })?;
-        let mut reaped = self.reaped.lock();
-        let status = reap(self.pid)?;
-        *reaped = true;
+        let status = match &self.wait_kind {
+            WaitKind::Direct => {
+                // Block without reaping: a zombie keeps its pid, so `hangup` stays safe until
+                // `reaped` is set below.
+                retry_eintr(|| {
+                    rustix::process::waitid(
+                        WaitId::Pid(self.pid),
+                        WaitIdOptions::EXITED | WaitIdOptions::NOWAIT,
+                    )
+                })?;
+                let mut reaped = self.reaped.lock();
+                let status = reap(self.pid)?;
+                *reaped = true;
+                status
+            }
+            WaitKind::External(master) => {
+                loop {
+                    let mut pfd = libc::pollfd {
+                        fd: master.as_raw_fd(),
+                        events: 0,
+                        revents: 0,
+                    };
+                    // SAFETY: valid single pollfd on stack for open `master`.
+                    let rc = unsafe { libc::poll(&mut pfd, 1, 250) };
+                    if rc > 0
+                        && (pfd.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0
+                    {
+                        break;
+                    }
+                    if !process_exists(self.pid()) {
+                        break;
+                    }
+                }
+                *self.reaped.lock() = true;
+                ExitStatus {
+                    code: None,
+                    signal: None,
+                }
+            }
+        };
         Ok(*self.status.get_or_init(|| status))
     }
 

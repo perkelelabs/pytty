@@ -17,8 +17,8 @@ use pytty_core::{
 use serde_json::{Value, json};
 
 use crate::protocol::{
-    ActivityInfo, Command, PROTOCOL_VERSION, PaneInfo, ReportKind, ReportState, Request, Response,
-    SPACES_CAPABILITY, SpaceInfo, Spawn, SplitDirection, TabInfo, WindowInfo,
+    ActivityInfo, Command, MigrateTarget, PROTOCOL_VERSION, PaneInfo, ReportKind, ReportState,
+    Request, Response, SPACES_CAPABILITY, SpaceInfo, Spawn, SplitDirection, TabInfo, WindowInfo,
 };
 
 /// How long a connection waits for the UI thread before giving up on a request.
@@ -431,6 +431,19 @@ fn execute(
             let report = ProgramStatusReport::new(state, kind, app.as_deref(), msg.as_deref())?;
             session.report_status(report);
             Ok(Value::Null)
+        }
+        Command::Migrate { target } => {
+            let target = match target {
+                MigrateTarget::Tyttyy => pytty_core::SessionBackend::Tyttyy,
+                MigrateTarget::Ptyd => pytty_core::SessionBackend::Ptyd,
+            };
+            let report = ws.migrate_sessions(target);
+            Ok(json!({
+                "migrated": report.migrated,
+                "skipped_already": report.skipped_already,
+                "skipped_remote": report.skipped_remote,
+                "failed": report.failed,
+            }))
         }
     }
 }

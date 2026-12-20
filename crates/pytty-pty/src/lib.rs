@@ -56,7 +56,7 @@ pub fn in_flatpak_sandbox() -> bool {
 /// Sessions that outlive the app, in the `pytty-ptyd` daemon (macOS and Linux).
 #[cfg_attr(not(unix), path = "daemon_unsupported.rs")]
 pub mod daemon;
-pub use daemon::{Attached, Daemon, Upgrade};
+pub use daemon::{AdoptSession, Attached, Daemon, HandedOff, Upgrade};
 
 /// Client for the standalone `tyttyy` backend daemon (local and remote transports).
 #[cfg(unix)]

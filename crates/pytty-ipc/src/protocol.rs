@@ -180,6 +180,18 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         msg: Option<String>,
     },
+    /// Live-migrate local persistent sessions between `pytty-ptyd` and `tyttyy`.
+    Migrate {
+        target: MigrateTarget,
+    },
+}
+
+/// Target backend for `pytty migrate`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MigrateTarget {
+    Tyttyy,
+    Ptyd,
 }
 
 /// The `state` of `report`: the states of OSC 7501. `clear` removes the record.

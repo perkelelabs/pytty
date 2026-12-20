@@ -221,6 +221,7 @@ pub use insert_path::{
     InsertPath, MAX_PATH_ITEMS, PathCompletion, PathItem, PathItemKind, PathList,
 };
 pub use navigation::{SidebarItem, SidebarNavigation};
+pub use processes::{MigrationReport, SessionBackend};
 pub use restore::{
     SavedNode, SavedPane, SavedPinned, SavedSession, SavedSpace, SavedTab, SavedWindow,
     default_state_dir,

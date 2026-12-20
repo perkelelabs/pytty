@@ -14,8 +14,8 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use pytty_ipc::protocol::{
-    Command, PaneInfo, ReportKind, ReportState, SPACES_CAPABILITY, Spawn, SplitDirection, TabInfo,
-    WindowInfo,
+    Command, MigrateTarget, PaneInfo, ReportKind, ReportState, SPACES_CAPABILITY, Spawn,
+    SplitDirection, TabInfo, WindowInfo,
 };
 use pytty_ipc::{Client, ClientError, PANE_ENV};
 use serde_json::Value;
@@ -253,6 +253,18 @@ enum Cmd {
         #[command(subcommand)]
         from: ImportFrom,
     },
+    /// Live-migrate local persistent sessions between `pytty-ptyd` and `tyttyy`
+    Migrate {
+        /// Target session backend (`tyttyy` or `ptyd`)
+        #[arg(long, value_enum)]
+        to: MigrateTo,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+enum MigrateTo {
+    Tyttyy,
+    Ptyd,
 }
 
 #[derive(Debug, Subcommand)]
@@ -585,6 +597,12 @@ fn execute(cmd: Cmd) -> Result<(), ClientError> {
             msg,
         },
         Cmd::Status => Command::Hello,
+        Cmd::Migrate { to } => Command::Migrate {
+            target: match to {
+                MigrateTo::Tyttyy => MigrateTarget::Tyttyy,
+                MigrateTo::Ptyd => MigrateTarget::Ptyd,
+            },
+        },
         Cmd::Diagnostics { json, reset, log } => {
             return run_diagnostics(json, reset, log);
         }

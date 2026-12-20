@@ -366,3 +366,99 @@ fn fallback_pytty_ptyd_keeps_programs_when_tyttyy_absent() {
     ws.enable_process_daemon_in(PathBuf::from("/bin/true"), state);
     assert!(ws.keeps_programs());
 }
+
+#[test]
+fn bidirectional_live_migration_ptyd_to_tyttyy_and_back() {
+    let Ok(_bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let Some(ptyd_bin) = Workspace::find_process_daemon() else {
+        eprintln!("skipping: pytty-ptyd binary not present");
+        return;
+    };
+
+    let state = TempState::new("bidi-mig");
+    let ptyd_dir = state.dir.join("ptyd");
+    std::fs::create_dir_all(&ptyd_dir).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.restore.enabled = true;
+    cfg.restore.processes = true;
+    cfg.restore.contents = false;
+
+    let (mut ws, _) = Workspace::new(cfg, Arc::new(|_: Notify| {}));
+    ws.enable_process_daemon_in(ptyd_bin, ptyd_dir);
+
+    // 1. Spawn a live shell inside pytty-ptyd (tyttyy is NOT enabled for local yet).
+    let spawn = SpawnOptions {
+        command: Some(vec!["/bin/sh".into()]),
+        ..SpawnOptions::default()
+    };
+    let win = ws.open_window_with(None, &spawn).unwrap();
+    let pane = ws.focused_pane(win).unwrap();
+    let sess = ws.session(pane).unwrap();
+    let ptyd_sid = sess
+        .daemon_session()
+        .expect("expected initial pane in pytty-ptyd");
+    assert!(sess.tyttyy_identity().is_none());
+
+    let pid_file = state.dir.join("shell.pid");
+    let cmd = format!("echo $$ > {}; echo START_PID_$$\n", pid_file.display());
+    assert!(sess.send_typed_bytes(cmd.as_bytes()));
+    wait_for_text(sess, "START_PID_", Duration::from_secs(5));
+    let orig_pid = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .to_owned();
+    assert!(!orig_pid.is_empty());
+
+    // 2. Migrate pytty-ptyd -> tyttyy.
+    let rep1 = ws.migrate_sessions(pytty_core::SessionBackend::Tyttyy);
+    assert_eq!(rep1.migrated, 1, "rep1={rep1:?}");
+    assert!(rep1.failed.is_empty(), "rep1={rep1:?}");
+
+    let sess_t = ws.session(pane).unwrap();
+    assert!(sess_t.daemon_session().is_none());
+    let (host, tid) = sess_t
+        .tyttyy_running_identity()
+        .expect("expected pane in tyttyy after migration");
+    assert_eq!(host, "local");
+    assert!(!tid.is_empty());
+    let inside_cmd = b"echo IN_TYTTYY_$$\n";
+    assert!(sess_t.send_typed_bytes(inside_cmd));
+    wait_for_text(
+        sess_t,
+        &format!("IN_TYTTYY_{orig_pid}"),
+        Duration::from_secs(5),
+    );
+    // Screen from before migration must also remain visible.
+    assert!(
+        sess_t
+            .text(true)
+            .unwrap()
+            .contains(&format!("START_PID_{orig_pid}")),
+        "screen lost after pytty-ptyd -> tyttyy migration"
+    );
+
+    // 3. Migrate tyttyy -> pytty-ptyd.
+    let rep2 = ws.migrate_sessions(pytty_core::SessionBackend::Ptyd);
+    assert_eq!(rep2.migrated, 1, "rep2={rep2:?}");
+    assert!(rep2.failed.is_empty(), "rep2={rep2:?}");
+
+    let sess_back = ws.session(pane).unwrap();
+    assert!(sess_back.tyttyy_identity().is_none());
+    let new_ptyd_sid = sess_back
+        .daemon_session()
+        .expect("expected pane back in pytty-ptyd");
+    assert_ne!(new_ptyd_sid, ptyd_sid);
+    assert!(sess_back.send_typed_bytes(b"echo BACK_PTYD_$$\n"));
+    wait_for_text(
+        sess_back,
+        &format!("BACK_PTYD_{orig_pid}"),
+        Duration::from_secs(5),
+    );
+
+    // Cleanly terminate the shell.
+    assert!(sess_back.send_typed_bytes(b"exit\n"));
+}

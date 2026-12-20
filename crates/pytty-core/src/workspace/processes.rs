@@ -14,8 +14,25 @@ use std::time::{Duration, Instant};
 use pytty_pty::{Daemon, SessionId, Upgrade};
 use pytty_vt::GridSize;
 
-use super::{PaneStart, SpawnOptions, Window, Workspace, WorkspaceEvent};
+use super::{Notify, PaneStart, SpawnOptions, Window, Workspace, WorkspaceEvent};
 use crate::layout::{PaneId, WindowId, WindowLayout};
+use crate::session::Session;
+
+/// Target backend for [`Workspace::migrate_sessions`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionBackend {
+    Tyttyy,
+    Ptyd,
+}
+
+/// Summary returned by [`Workspace::migrate_sessions`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MigrationReport {
+    pub migrated: usize,
+    pub skipped_already: usize,
+    pub skipped_remote: usize,
+    pub failed: Vec<String>,
+}
 
 /// The fallback daemon's file name, next to the app's own executable or in the app bundle.
 const PROGRAM: &str = if cfg!(windows) {
@@ -315,7 +332,7 @@ impl Workspace {
             match Daemon::connect_running(&dir) {
                 Ok(Some(d)) => {
                     self.processes.connection = Some(d.clone());
-                    Some(d)
+                    self.upgrade_daemon(d)
                 }
                 _ => return,
             }
@@ -458,6 +475,420 @@ impl Workspace {
             }
         }
     }
+
+    /// Try to live-migrate a detached legacy `pytty-ptyd` session into local `tyttyy`.
+    /// Returns `Some((session_id, snapshot))` on success, `None` when not applicable.
+    #[cfg(unix)]
+    pub(super) fn migrate_ptyd_session_to_tyttyy(
+        &mut self,
+        id: SessionId,
+        pane_hint: PaneId,
+    ) -> Option<(String, Option<Vec<u8>>)> {
+        if !self.processes.local_tyttyy {
+            return None;
+        }
+        let daemon = self.processes.connection.clone()?;
+        if !daemon.can_migrate() {
+            return None;
+        }
+        let local_bin = Self::find_tyttyy();
+        let adopt_cmd = tyttyy_adopt_command(local_bin.as_deref(), pytty_pty::in_flatpak_sandbox());
+        let handed = match daemon.handoff(id) {
+            Ok(h) => h,
+            Err(err) => {
+                log::warn!("session {id} handoff from pytty-ptyd failed: {err}");
+                return None;
+            }
+        };
+        let mut tags = Vec::new();
+        if pane_hint.get() != 0 {
+            tags.push(("pytty_pane".to_owned(), pane_hint.get().to_string()));
+        }
+        let req = pytty_pty::tyttyy::TyttyyAdoptRequest {
+            child_pid: handed.pid,
+            size: handed.size,
+            name: None,
+            cwd: None,
+            command: Vec::new(),
+            tags,
+            seed: handed.output,
+        };
+        match pytty_pty::tyttyy::adopt_into_tyttyy(&adopt_cmd, &req, handed.master) {
+            Ok(sid) => {
+                log::info!("migrated pytty-ptyd session {id} to tyttyy {sid}");
+                Some((sid, handed.snapshot))
+            }
+            Err(err) => {
+                log::warn!("tyttyy adopt failed for session {id}: {err}");
+                None
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn migrate_ptyd_session_to_tyttyy(
+        &mut self,
+        _id: SessionId,
+        _pane_hint: PaneId,
+    ) -> Option<(String, Option<Vec<u8>>)> {
+        None
+    }
+
+    /// Live-migrate all open (and detached) local persistent sessions to `target`.
+    pub fn migrate_sessions(&mut self, target: SessionBackend) -> MigrationReport {
+        #[cfg(unix)]
+        {
+            match target {
+                SessionBackend::Tyttyy => self.migrate_all_to_tyttyy(),
+                SessionBackend::Ptyd => self.migrate_all_to_ptyd(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = target;
+            MigrationReport {
+                failed: vec!["live migration is only supported on Unix".to_owned()],
+                ..MigrationReport::default()
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn running_ptyd_for_migration(&mut self, start_if_missing: bool) -> Option<Daemon> {
+        if let Some(d) = self
+            .processes
+            .connection
+            .as_ref()
+            .filter(|d| d.is_connected())
+        {
+            return self.upgrade_daemon(d.clone());
+        }
+        let (program, dir) = self.processes.daemon.clone()?;
+        let found = if start_if_missing {
+            crate::config::create_private_dir(&dir)
+                .and_then(|()| Daemon::connect(&dir, &program))
+                .ok()
+        } else {
+            Daemon::connect_running(&dir).ok().flatten()
+        }?;
+        self.processes.connection = Some(found.clone());
+        self.upgrade_daemon(found)
+    }
+
+    #[cfg(unix)]
+    fn migrate_all_to_tyttyy(&mut self) -> MigrationReport {
+        let mut report = MigrationReport::default();
+        let conn = match self.tyttyy_connection("local") {
+            Ok(c) => c,
+            Err(err) => {
+                report
+                    .failed
+                    .push(format!("local tyttyy unavailable: {err}"));
+                return report;
+            }
+        };
+        let Some(daemon) = self.running_ptyd_for_migration(false) else {
+            return report;
+        };
+        if !daemon.can_migrate() {
+            report
+                .failed
+                .push("running pytty-ptyd is too old for live migration".to_owned());
+            return report;
+        }
+        let local_bin = Self::find_tyttyy();
+        let adopt_cmd = tyttyy_adopt_command(local_bin.as_deref(), pytty_pty::in_flatpak_sandbox());
+
+        let panes: Vec<PaneId> = self.panes.keys().copied().collect();
+        for pane in panes {
+            let Some((old_session, window, profile)) = self
+                .panes
+                .get(&pane)
+                .map(|p| (p.session.clone(), p.window, p.profile.clone()))
+            else {
+                continue;
+            };
+            if let Some((host, _)) = old_session.tyttyy_running_identity() {
+                if host == "local" {
+                    report.skipped_already += 1;
+                } else {
+                    report.skipped_remote += 1;
+                }
+                continue;
+            }
+            let Some(ptyd_id) = old_session.daemon_session() else {
+                continue;
+            };
+            let size = old_session.size();
+            let reported_title = old_session.reported_title();
+            let (detached_id, snap) = old_session.detach_with_snapshot(true);
+            let Some(id) = detached_id else {
+                report
+                    .failed
+                    .push(format!("pane {} ({ptyd_id}) could not detach", pane.get()));
+                continue;
+            };
+            let handed = match daemon.handoff(id) {
+                Ok(h) => h,
+                Err(err) => {
+                    report
+                        .failed
+                        .push(format!("pane {} ({id}) handoff failed: {err}", pane.get()));
+                    continue;
+                }
+            };
+            let req = pytty_pty::tyttyy::TyttyyAdoptRequest {
+                child_pid: handed.pid,
+                size: handed.size,
+                name: None,
+                cwd: None,
+                command: Vec::new(),
+                tags: vec![("pytty_pane".to_owned(), pane.get().to_string())],
+                seed: handed.output,
+            };
+            let new_sid =
+                match pytty_pty::tyttyy::adopt_into_tyttyy(&adopt_cmd, &req, handed.master) {
+                    Ok(sid) => sid,
+                    Err(err) => {
+                        report.failed.push(format!(
+                            "pane {} ({id}) tyttyy adopt failed: {err}",
+                            pane.get()
+                        ));
+                        continue;
+                    }
+                };
+
+            let mut cfg = self
+                .config
+                .session_config(profile.as_deref(), self.appearance, size);
+            self.config.prepare_shell_integration(&mut cfg);
+            cfg.tyttyy = Some(conn.clone());
+            cfg.tyttyy_session = Some(new_sid.clone());
+            cfg.predictive_echo_ms = self
+                .config
+                .hosts
+                .iter()
+                .find(|h| h.name == "local")
+                .map_or(50, |h| h.predictive_echo_ms);
+
+            let notifier = self.notifier.clone();
+            let wakeup: crate::session::Wakeup = Arc::new(move || notifier(Notify::Pane(pane)));
+            let new_session = match snap.as_deref() {
+                Some(bytes) => Session::spawn_restored(cfg, wakeup, bytes),
+                None => Session::spawn(cfg, wakeup),
+            };
+            match new_session {
+                Ok(sess) => {
+                    if let Some(title) = reported_title {
+                        sess.set_reported_title(Some(title));
+                    }
+                    let focused = self.focused_pane(window) == Some(pane);
+                    sess.focus(focused);
+                    sess.set_diagnostics_pane(pane);
+                    if let Some(state) = self.panes.get_mut(&pane) {
+                        state.session = Arc::new(sess);
+                    }
+                    self.refresh_badge(pane);
+                    self.refresh_background(pane);
+                    (self.notifier)(Notify::Pane(pane));
+                    self.push(WorkspaceEvent::LayoutChanged(window));
+                    report.migrated += 1;
+                }
+                Err(err) => {
+                    report.failed.push(format!(
+                        "pane {} re-attach to tyttyy {new_sid} failed: {err}",
+                        pane.get()
+                    ));
+                }
+            }
+        }
+
+        // Also migrate any detached legacy sessions not yet attached to a pane.
+        let detached = std::mem::take(&mut self.processes.detached);
+        let mut remaining = Vec::new();
+        for (id, known_as) in detached {
+            if let Some((_sid, _snap)) = self.migrate_ptyd_session_to_tyttyy(id, known_as) {
+                report.migrated += 1;
+            } else {
+                remaining.push((id, known_as));
+            }
+        }
+        self.processes.detached = remaining;
+        report
+    }
+
+    #[cfg(unix)]
+    fn migrate_all_to_ptyd(&mut self) -> MigrationReport {
+        let mut report = MigrationReport::default();
+        let Some(daemon) = self.running_ptyd_for_migration(true) else {
+            report
+                .failed
+                .push("pytty-ptyd is not configured or could not start".to_owned());
+            return report;
+        };
+        if !daemon.can_migrate() {
+            report
+                .failed
+                .push("running pytty-ptyd is too old for live migration".to_owned());
+            return report;
+        }
+        let local_bin = Self::find_tyttyy();
+        let in_sandbox = pytty_pty::in_flatpak_sandbox();
+
+        let panes: Vec<PaneId> = self.panes.keys().copied().collect();
+        for pane in panes {
+            let Some((old_session, window, profile)) = self
+                .panes
+                .get(&pane)
+                .map(|p| (p.session.clone(), p.window, p.profile.clone()))
+            else {
+                continue;
+            };
+            if old_session.daemon_session().is_some() {
+                report.skipped_already += 1;
+                continue;
+            }
+            let Some((host, _)) = old_session.tyttyy_running_identity() else {
+                continue;
+            };
+            if host != "local" {
+                report.skipped_remote += 1;
+                continue;
+            }
+            let size = old_session.size();
+            let reported_title = old_session.reported_title();
+            let Some((_host, sid, snap)) = old_session.detach_tyttyy_with_snapshot() else {
+                report
+                    .failed
+                    .push(format!("pane {} could not detach from tyttyy", pane.get()));
+                continue;
+            };
+            let handoff_cmd = tyttyy_handoff_command(&sid, local_bin.as_deref(), in_sandbox);
+            let handed = match pytty_pty::tyttyy::handoff_from_tyttyy(&handoff_cmd) {
+                Ok(h) => h,
+                Err(err) => {
+                    report.failed.push(format!(
+                        "pane {} ({sid}) tyttyy handoff failed: {err}",
+                        pane.get()
+                    ));
+                    continue;
+                }
+            };
+            let new_id = match daemon.adopt(pytty_pty::AdoptSession {
+                master: handed.master,
+                pid: handed.child_pid,
+                tag: pane.get(),
+                snapshot: snap,
+                output: Vec::new(),
+                truncated: false,
+                modes: None,
+            }) {
+                Ok(id) => id,
+                Err(err) => {
+                    report.failed.push(format!(
+                        "pane {} ({sid}) pytty-ptyd adopt failed: {err}",
+                        pane.get()
+                    ));
+                    continue;
+                }
+            };
+
+            let mut cfg = self
+                .config
+                .session_config(profile.as_deref(), self.appearance, size);
+            self.config.prepare_shell_integration(&mut cfg);
+            cfg.daemon = Some(daemon.clone());
+            cfg.daemon_tag = pane.get();
+            let notifier = self.notifier.clone();
+            let wakeup: crate::session::Wakeup = Arc::new(move || notifier(Notify::Pane(pane)));
+            match Session::attach(cfg, wakeup, new_id) {
+                Ok(sess) => {
+                    if let Some(title) = reported_title {
+                        sess.set_reported_title(Some(title));
+                    }
+                    let focused = self.focused_pane(window) == Some(pane);
+                    sess.focus(focused);
+                    sess.set_diagnostics_pane(pane);
+                    if let Some(state) = self.panes.get_mut(&pane) {
+                        state.session = Arc::new(sess);
+                    }
+                    self.refresh_badge(pane);
+                    self.refresh_background(pane);
+                    (self.notifier)(Notify::Pane(pane));
+                    self.push(WorkspaceEvent::LayoutChanged(window));
+                    report.migrated += 1;
+                }
+                Err(err) => {
+                    report.failed.push(format!(
+                        "pane {} re-attach to pytty-ptyd {new_id} failed: {err}",
+                        pane.get()
+                    ));
+                }
+            }
+        }
+        report
+    }
+}
+
+fn wrap_host_path_with_fd3(cmd: Vec<String>) -> Vec<String> {
+    let mut argv = vec![
+        "flatpak-spawn".to_owned(),
+        "--host".to_owned(),
+        "--watch-bus".to_owned(),
+        "--forward-fd=3".to_owned(),
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        "export PATH=\"$HOME/.local/bin:/usr/local/bin:$PATH\"; exec \"$@\"".to_owned(),
+        "--".to_owned(),
+    ];
+    argv.extend(cmd);
+    argv
+}
+
+pub(crate) fn tyttyy_adopt_command(local_bin: Option<&Path>, in_sandbox: bool) -> Vec<String> {
+    if in_sandbox {
+        return wrap_host_path_with_fd3(vec![
+            "tyttyy".to_owned(),
+            "adopt".to_owned(),
+            "--socket-fd".to_owned(),
+            "3".to_owned(),
+        ]);
+    }
+    let bin = local_bin
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "tyttyy".to_owned());
+    vec![
+        bin,
+        "adopt".to_owned(),
+        "--socket-fd".to_owned(),
+        "3".to_owned(),
+    ]
+}
+
+pub(crate) fn tyttyy_handoff_command(
+    session_id: &str,
+    local_bin: Option<&Path>,
+    in_sandbox: bool,
+) -> Vec<String> {
+    if in_sandbox {
+        return wrap_host_path_with_fd3(vec![
+            "tyttyy".to_owned(),
+            "handoff".to_owned(),
+            "--socket-fd".to_owned(),
+            "3".to_owned(),
+            session_id.to_owned(),
+        ]);
+    }
+    let bin = local_bin
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "tyttyy".to_owned());
+    vec![
+        bin,
+        "handoff".to_owned(),
+        "--socket-fd".to_owned(),
+        "3".to_owned(),
+        session_id.to_owned(),
+    ]
 }
 
 #[cfg(unix)]

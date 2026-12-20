@@ -169,6 +169,7 @@ impl Frozen<'_> {
             truncated: self.ring.truncated,
             snapshot: entry.state.lock().snapshot.clone(),
             modes: entry.modes.lock().clone(),
+            external: entry.child.0.is_external(),
         }
     }
 }

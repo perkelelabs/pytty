@@ -17,6 +17,27 @@ pub enum Upgrade {
     Replaced,
 }
 
+/// A session handed off from `pytty-ptyd` (unused on this platform).
+pub struct HandedOff {
+    pub pid: u32,
+    pub tag: u64,
+    pub size: PtySize,
+    pub snapshot: Option<Vec<u8>>,
+    pub output: Vec<u8>,
+    pub truncated: bool,
+    pub modes: Option<Vec<u8>>,
+}
+
+/// A live session transferred into `pytty-ptyd` (unused on this platform).
+pub struct AdoptSession {
+    pub pid: u32,
+    pub tag: u64,
+    pub snapshot: Option<Vec<u8>>,
+    pub output: Vec<u8>,
+    pub truncated: bool,
+    pub modes: Option<Vec<u8>>,
+}
+
 /// A session attached to again.
 pub struct Attached {
     pub pty: Pty,
@@ -76,6 +97,18 @@ impl Daemon {
 
     pub fn can_upgrade(&self) -> bool {
         false
+    }
+
+    pub fn can_migrate(&self) -> bool {
+        false
+    }
+
+    pub fn handoff(&self, _id: SessionId) -> io::Result<HandedOff> {
+        unsupported()
+    }
+
+    pub fn adopt(&self, _session: AdoptSession) -> io::Result<SessionId> {
+        unsupported()
     }
 
     pub fn upgrade(&self, _dir: &Path, _program: &Path) -> io::Result<Upgrade> {

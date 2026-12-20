@@ -63,6 +63,29 @@ pub enum Upgrade {
     Replaced,
 }
 
+/// A session handed off from `pytty-ptyd` for live migration into another backend.
+pub struct HandedOff {
+    pub master: std::os::fd::OwnedFd,
+    pub pid: u32,
+    pub tag: u64,
+    pub size: PtySize,
+    pub snapshot: Option<Vec<u8>>,
+    pub output: Vec<u8>,
+    pub truncated: bool,
+    pub modes: Option<Vec<u8>>,
+}
+
+/// A live session transferred into `pytty-ptyd` via `SCM_RIGHTS`.
+pub struct AdoptSession {
+    pub master: std::os::fd::OwnedFd,
+    pub pid: u32,
+    pub tag: u64,
+    pub snapshot: Option<Vec<u8>>,
+    pub output: Vec<u8>,
+    pub truncated: bool,
+    pub modes: Option<Vec<u8>>,
+}
+
 /// A session attached to again.
 pub struct Attached {
     /// The terminal. Its reader returns what the program wrote while nobody was attached
@@ -192,6 +215,21 @@ impl Daemon {
     /// The daemon knows [`Daemon::upgrade`]: it is not older than that request.
     pub fn can_upgrade(&self) -> bool {
         self.0.can_upgrade()
+    }
+
+    /// The daemon knows [`Daemon::handoff`] and [`Daemon::adopt`].
+    pub fn can_migrate(&self) -> bool {
+        self.0.can_migrate()
+    }
+
+    /// Hand off a session (detached or owned by this client) without sending `SIGHUP`.
+    pub fn handoff(&self, id: SessionId) -> io::Result<HandedOff> {
+        self.0.handoff(id.0)
+    }
+
+    /// Adopt an existing PTY master and child PID into the daemon as a new detached session.
+    pub fn adopt(&self, session: AdoptSession) -> io::Result<SessionId> {
+        self.0.adopt_session(session).map(SessionId)
     }
 
     /// Ask the daemon of the state directory `dir` to replace itself with `program`, the

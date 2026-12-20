@@ -140,14 +140,14 @@ pub struct SessionConfig {
     /// What the daemon keeps with the session for the app that shows it next
     /// ([`pytty_pty::Daemon::sessions`]): the pane id the program was told (`PYTTY_PANE`).
     pub daemon_tag: u64,
-    /// Optional `pyttyd serve` connection (local or remote). When set, the session runs
-    /// through `pyttyd` instead of `pytty-ptyd` or a direct PTY.
+    /// Optional `tyttyy serve` connection (local or remote). When set, the session runs
+    /// through `tyttyy` instead of `pytty-ptyd` or a direct PTY.
     #[cfg(unix)]
-    pub pyttyd: Option<Arc<pytty_pty::pyttyd::PyttydConnection>>,
-    /// Existing `pyttyd` session id or name to attach to when `pyttyd` is set.
-    pub pyttyd_session: Option<String>,
-    /// Attach as a read-only viewer when `pyttyd` is set.
-    pub pyttyd_viewer: bool,
+    pub tyttyy: Option<Arc<pytty_pty::tyttyy::TyttyyConnection>>,
+    /// Existing `tyttyy` session id or name to attach to when `tyttyy` is set.
+    pub tyttyy_session: Option<String>,
+    /// Attach as a read-only viewer when `tyttyy` is set.
+    pub tyttyy_viewer: bool,
     /// Predictive echo latency threshold in milliseconds (Phase 3).
     pub predictive_echo_ms: u32,
 }
@@ -181,9 +181,9 @@ impl Default for SessionConfig {
             daemon: None,
             daemon_tag: 0,
             #[cfg(unix)]
-            pyttyd: None,
-            pyttyd_session: None,
-            pyttyd_viewer: false,
+            tyttyy: None,
+            tyttyy_session: None,
+            tyttyy_viewer: false,
             predictive_echo_ms: 50,
         }
     }
@@ -992,7 +992,7 @@ pub struct Session {
     double_click: Duration,
     /// Input went to the program (typing, a paste, [`Session::write`]).
     input_sent: AtomicBool,
-    /// Predictive echo overlay tracker for `pyttyd` sessions (Phase 3).
+    /// Predictive echo overlay tracker for `tyttyy` sessions (Phase 3).
     predictive_echo: Mutex<PredictiveEcho>,
     /// Next input sequence number for predictive echo tracking.
     echo_seq: AtomicU64,
@@ -1048,20 +1048,21 @@ impl Session {
         let vt = configured_vt(&config, size, restored)?;
         let command = pty_command(&config);
         #[cfg(unix)]
-        if let Some(conn) = &config.pyttyd {
-            let pty = if let Some(sid) = &config.pyttyd_session {
-                let role = if config.pyttyd_viewer {
-                    pytty_pty::pyttyd::Role::Viewer
+        if let Some(conn) = &config.tyttyy {
+            let pty = if let Some(sid) = &config.tyttyy_session {
+                let role = if config.tyttyy_viewer {
+                    pytty_pty::tyttyy::Role::Viewer
                 } else {
-                    pytty_pty::pyttyd::Role::Writer
+                    pytty_pty::tyttyy::Role::Writer
                 };
-                conn.attach(sid, role, 0, false, true)?
+                let want_snapshot = snapshot.is_none();
+                conn.attach(sid, role, 0, false, want_snapshot)?
             } else {
                 let cwd = config
                     .cwd
                     .as_ref()
                     .map(|p| p.to_string_lossy().into_owned());
-                // Pass `config.command` directly so an empty command asks `pyttyd` to launch
+                // Pass `config.command` directly so an empty command asks `tyttyy` to launch
                 // the target host's own login shell rather than the client's local shell.
                 let (_sid, pty) = conn.spawn_and_attach(
                     None,
@@ -1369,7 +1370,7 @@ impl Session {
         if self.shared.tmux.lock().is_none() {
             #[cfg(unix)]
             if let Program::Pty { master, .. } = &self.program
-                && let Some(echo) = master.pyttyd_echo_state()
+                && let Some(echo) = master.tyttyy_echo_state()
             {
                 let seq = self.echo_seq.fetch_add(1, Ordering::Relaxed);
                 let mut pe = self.predictive_echo.lock();
@@ -1381,17 +1382,17 @@ impl Session {
         }
     }
 
-    /// If backed by `pyttyd`, return `(host, session_id)`.
+    /// If backed by `tyttyy`, return `(host, session_id)`.
     #[cfg(unix)]
-    pub fn pyttyd_identity(&self) -> Option<(String, String)> {
+    pub fn tyttyy_identity(&self) -> Option<(String, String)> {
         let Program::Pty { master, .. } = &self.program else {
             return None;
         };
-        master.pyttyd_identity()
+        master.tyttyy_identity()
     }
 
-    /// If backed by a live (not yet exited) `pyttyd` session, return `(host, session_id)`.
-    pub fn pyttyd_running_identity(&self) -> Option<(String, String)> {
+    /// If backed by a live (not yet exited) `tyttyy` session, return `(host, session_id)`.
+    pub fn tyttyy_running_identity(&self) -> Option<(String, String)> {
         #[cfg(unix)]
         {
             let Program::Pty { master, child, .. } = &self.program else {
@@ -1400,7 +1401,7 @@ impl Session {
             if child.exit_status().is_some() {
                 return None;
             }
-            master.pyttyd_identity()
+            master.tyttyy_identity()
         }
         #[cfg(not(unix))]
         {
@@ -1408,11 +1409,11 @@ impl Session {
         }
     }
 
-    /// Leave a running `pyttyd` session alive and detach this client pane from it.
-    pub(crate) fn detach_pyttyd(&self) -> Option<(String, String)> {
+    /// Leave a running `tyttyy` session alive and detach this client pane from it.
+    pub(crate) fn detach_tyttyy(&self) -> Option<(String, String)> {
         #[cfg(unix)]
         {
-            let identity = self.pyttyd_running_identity()?;
+            let identity = self.tyttyy_running_identity()?;
             let Program::Pty { child, .. } = &self.program else {
                 return None;
             };
@@ -1424,7 +1425,7 @@ impl Session {
                 Ok(()) => Some(identity),
                 Err(err) => {
                     log::warn!(
-                        "pyttyd session {}/{} could not be detached ({err}); closing it",
+                        "tyttyy session {}/{} could not be detached ({err}); closing it",
                         identity.0,
                         identity.1
                     );
@@ -1449,28 +1450,28 @@ impl Session {
         self.predictive_echo.lock().overlay_text()
     }
 
-    /// Take over writer role on a `pyttyd` session.
+    /// Take over writer role on a `tyttyy` session.
     #[cfg(unix)]
-    pub fn pyttyd_takeover_writer(&self) -> std::io::Result<()> {
+    pub fn tyttyy_takeover_writer(&self) -> std::io::Result<()> {
         let Program::Pty { master, .. } = &self.program else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
-                "not a pyttyd session",
+                "not a tyttyy session",
             ));
         };
-        master.pyttyd_takeover_writer()
+        master.tyttyy_takeover_writer()
     }
 
-    /// Reconnect the underlying `pyttyd` transport and resume active sessions.
+    /// Reconnect the underlying `tyttyy` transport and resume active sessions.
     #[cfg(unix)]
-    pub fn pyttyd_reconnect(&self) -> std::io::Result<()> {
+    pub fn tyttyy_reconnect(&self) -> std::io::Result<()> {
         let Program::Pty { master, .. } = &self.program else {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
-                "not a pyttyd session",
+                "not a tyttyy session",
             ));
         };
-        master.pyttyd_reconnect()
+        master.tyttyy_reconnect()
     }
 
     /// Whether the terminal is on the primary screen with kitty keyboard flags off.
@@ -2967,6 +2968,28 @@ impl Session {
         }
     }
 
+    /// Detach a `tyttyy`-backed session without sending `SIGHUP`, returning
+    /// `(host, session_id, snapshot)` so the caller can hand it off or re-attach it.
+    #[cfg(unix)]
+    pub(crate) fn detach_tyttyy_with_snapshot(&self) -> Option<(String, String, Option<Vec<u8>>)> {
+        let (host, sid) = self.tyttyy_running_identity()?;
+        let Program::Pty { child, .. } = &self.program else {
+            return None;
+        };
+        child.stop_reading();
+        self.shared.wait_reader_done(DETACH_READ_TIMEOUT);
+        *self.shared.wakeup.write() = None;
+        self.shared.triggers.stop();
+        let snapshot = self.snapshot();
+        match child.detach(None) {
+            Ok(()) => Some((host, sid, snapshot)),
+            Err(err) => {
+                log::warn!("tyttyy session {host}/{sid} could not detach ({err})");
+                None
+            }
+        }
+    }
+
     /// Hang up and stop notifying, even while other `Arc`s (a render thread) still hold the
     /// session; they can keep drawing its last frame.
     pub fn close(&self) {
@@ -3011,7 +3034,7 @@ impl Session {
         };
         #[cfg(unix)]
         let echo_overlay = if let Program::Pty { master, .. } = &self.program
-            && let Some(echo) = master.pyttyd_echo_state()
+            && let Some(echo) = master.tyttyy_echo_state()
         {
             let mut pe = self.predictive_echo.lock();
             pe.set_alt_screen(self.shared.vt.lock().alt_screen());

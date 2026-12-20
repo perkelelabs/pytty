@@ -1756,6 +1756,29 @@ impl Workspace {
         let legacy_session = saved.process.and_then(|id| id.parse().ok());
         let waiting = legacy_session.and_then(|id| Some((id, self.claim_detached(id)?)));
         let attached = if let Some((id, known_as)) = waiting {
+            if let Some((new_sid, snap)) = self.migrate_ptyd_session_to_tyttyy(id, known_as) {
+                let mig_opts = SpawnOptions {
+                    host: Some("local".into()),
+                    session: Some(new_sid),
+                    profile: saved.profile.clone(),
+                    ..SpawnOptions::default()
+                };
+                let start = match snap.as_deref() {
+                    Some(bytes) => PaneStart::Below(bytes),
+                    None => PaneStart::Fresh,
+                };
+                if let Ok(pane) = self.spawn_pane_with(window, size, None, &mig_opts, start) {
+                    if let Some(title) = saved.reported_title.clone()
+                        && let Some(session) = self.session(pane)
+                    {
+                        session.set_reported_title(Some(title));
+                    }
+                    if let Some(state) = self.panes.get_mut(&pane) {
+                        state.font_size = font_size;
+                    }
+                    return Ok(pane);
+                }
+            }
             let start = PaneStart::Attach(id, known_as);
             match self.spawn_pane_with(window, size, None, &usual, start) {
                 Ok(pane) => {

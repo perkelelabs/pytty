@@ -859,7 +859,7 @@ fn a_daemon_replaces_itself_and_keeps_its_sessions() {
     let (go, done) = (dir.fifo("go"), dir.fifo("done"));
     let daemon = dir.connect();
     let daemon_pid = daemon.pid();
-    assert_eq!(daemon.protocol(), (1, 9));
+    assert_eq!(daemon.protocol(), (1, 10));
     #[cfg(target_os = "linux")]
     let cgroup = std::fs::read_to_string(format!("/proc/{daemon_pid}/cgroup")).unwrap();
     let mut shell = Shell::spawn(&daemon);

@@ -59,9 +59,12 @@ pub(crate) const PROTOCOL_MAJOR: u16 = 1;
 /// 7: [`Request::Upgrade`].
 /// 8: [`Request::ProcessDescendant`].
 /// 9: [`Request::ForegroundNames`].
-pub(crate) const PROTOCOL_MINOR: u16 = 9;
+/// 10: [`Request::HandOff`] and [`Request::Adopt`].
+pub(crate) const PROTOCOL_MINOR: u16 = 10;
 /// The first minor version that knows [`Request::Upgrade`].
 const UPGRADE_MINOR: u16 = 7;
+/// The first minor version that knows [`Request::HandOff`] and [`Request::Adopt`].
+const MIGRATE_MINOR: u16 = 10;
 
 /// What an agent answers to a request of a newer minor version ([`Reply::Failed`]).
 const UNKNOWN_REQUEST: &str = "unknown request";
@@ -209,6 +212,10 @@ impl From<unix::Child> for AnyChild {
 }
 
 impl AnyChild {
+    pub(crate) fn is_external(&self) -> bool {
+        matches!(self, Self::Native(child) if child.is_external())
+    }
+
     pub(crate) fn pid(&self) -> u32 {
         match self {
             Self::Native(child) => child.pid(),
@@ -506,6 +513,21 @@ pub(crate) enum Request {
         req: u64,
         id: u64,
     },
+    /// Hand off a session (detached or owned by caller) without sending `SIGHUP`. Wire tag 20.
+    HandOff {
+        req: u64,
+        id: u64,
+    },
+    /// Adopt an existing PTY master fd (`SCM_RIGHTS`) and child PID. Wire tag 21.
+    Adopt {
+        req: u64,
+        pid: u32,
+        tag: u64,
+        snapshot: Option<Vec<u8>>,
+        output: Vec<u8>,
+        truncated: bool,
+        modes: Option<Vec<u8>>,
+    },
     /// A request of a newer minor version.
     Unknown {
         req: u64,
@@ -602,6 +624,21 @@ pub(crate) enum Reply {
     ForegroundNames {
         req: u64,
         names: Vec<String>,
+    },
+    /// Answer to [`Request::HandOff`], carrying the PTY master fd via `SCM_RIGHTS`. Wire tag 19.
+    HandedOff {
+        req: u64,
+        pid: u32,
+        tag: u64,
+        snapshot: Option<Vec<u8>>,
+        output: Vec<u8>,
+        truncated: bool,
+        modes: Option<Vec<u8>>,
+    },
+    /// Answer to [`Request::Adopt`]. Wire tag 20.
+    Adopted {
+        req: u64,
+        id: u64,
     },
     /// A message of a newer minor version.
     Unknown,
@@ -886,6 +923,29 @@ impl Request {
                 e.u64(*id);
                 e
             }
+            Request::HandOff { req, id } => {
+                let mut e = Encoder::message(20, *req);
+                e.u64(*id);
+                e
+            }
+            Request::Adopt {
+                req,
+                pid,
+                tag,
+                snapshot,
+                output,
+                truncated,
+                modes,
+            } => {
+                let mut e = Encoder::message(21, *req);
+                e.u32(*pid)
+                    .u64(*tag)
+                    .opt_bytes(snapshot.as_deref())
+                    .bytes(output)
+                    .u8((*truncated).into())
+                    .opt_bytes(modes.as_deref());
+                e
+            }
             Request::Unknown { req } => Encoder::message(0, *req),
         };
         e.frame()
@@ -948,8 +1008,22 @@ impl Request {
                 ancestor: d.u32()?,
             },
             19 => Request::ForegroundNames { req, id: d.u64()? },
+            20 => Request::HandOff { req, id: d.u64()? },
+            21 => Request::Adopt {
+                req,
+                pid: d.u32()?,
+                tag: d.u64()?,
+                snapshot: d.opt_bytes()?,
+                output: d.bytes()?,
+                truncated: d.u8()? != 0,
+                modes: if d.is_empty() { None } else { d.opt_bytes()? },
+            },
             _ => Request::Unknown { req },
         })
+    }
+
+    fn carries_fd(&self) -> bool {
+        matches!(self, Request::Adopt { .. })
     }
 }
 
@@ -1089,6 +1163,29 @@ impl Reply {
                 }
                 e
             }
+            Reply::HandedOff {
+                req,
+                pid,
+                tag,
+                snapshot,
+                output,
+                truncated,
+                modes,
+            } => {
+                let mut e = Encoder::message(19, *req);
+                e.u32(*pid)
+                    .u64(*tag)
+                    .opt_bytes(snapshot.as_deref())
+                    .bytes(output)
+                    .u8((*truncated).into())
+                    .opt_bytes(modes.as_deref());
+                e
+            }
+            Reply::Adopted { req, id } => {
+                let mut e = Encoder::message(20, *req);
+                e.u64(*id);
+                e
+            }
             Reply::Unknown => Encoder::message(0, 0),
         };
         e.frame()
@@ -1206,6 +1303,16 @@ impl Reply {
                     .map(|_| d.string())
                     .collect::<io::Result<Vec<_>>>()?,
             },
+            19 => Reply::HandedOff {
+                req,
+                pid: d.u32()?,
+                tag: d.u64()?,
+                snapshot: d.opt_bytes()?,
+                output: d.bytes()?,
+                truncated: d.u8()? != 0,
+                modes: if d.is_empty() { None } else { d.opt_bytes()? },
+            },
+            20 => Reply::Adopted { req, id: d.u64()? },
             _ => Reply::Unknown,
         })
     }
@@ -1229,13 +1336,18 @@ impl Reply {
             | Reply::ProcessCommand { req, .. }
             | Reply::Upgrade { req, .. }
             | Reply::ProcessDescendant { req, .. }
-            | Reply::ForegroundNames { req, .. } => Some(*req),
+            | Reply::ForegroundNames { req, .. }
+            | Reply::HandedOff { req, .. }
+            | Reply::Adopted { req, .. } => Some(*req),
         }
     }
 
     /// A PTY master descriptor comes with this message.
     fn carries_fd(&self) -> bool {
-        matches!(self, Reply::Spawned { .. } | Reply::Attached { .. })
+        matches!(
+            self,
+            Reply::Spawned { .. } | Reply::Attached { .. } | Reply::HandedOff { .. }
+        )
     }
 }
 
@@ -1488,6 +1600,11 @@ impl Client {
         self.agent_version().1 >= UPGRADE_MINOR
     }
 
+    /// The agent knows [`Request::HandOff`] and [`Request::Adopt`].
+    pub(crate) fn can_migrate(&self) -> bool {
+        self.agent_version().1 >= MIGRATE_MINOR
+    }
+
     /// Asks the daemon to replace itself with `program args` (ADR 0023). `Ok(true)` when it
     /// did: the connection closed at its `exec`, and a new one reaches the new image.
     /// `Ok(false)` when it already runs that file. An `Unsupported` error from a daemon of
@@ -1536,9 +1653,18 @@ impl Client {
         request: impl FnOnce(u64) -> Request,
         deadline: Option<Instant>,
     ) -> io::Result<(Reply, Option<OwnedFd>)> {
+        self.call_with_fd_until(request, None, deadline)
+    }
+
+    fn call_with_fd_until(
+        &self,
+        request: impl FnOnce(u64) -> Request,
+        fd: Option<BorrowedFd<'_>>,
+        deadline: Option<Instant>,
+    ) -> io::Result<(Reply, Option<OwnedFd>)> {
         let req = self.next.fetch_add(1, Ordering::Relaxed);
         self.state.lock().replies.insert(req, None);
-        let sent = self.send(&request(req), None);
+        let sent = self.send(&request(req), fd);
         let mut state = self.state.lock();
         let reply = sent.and_then(|()| self.wait_reply(&mut state, req, deadline));
         state.replies.remove(&req);
@@ -1731,6 +1857,85 @@ impl Client {
 
     pub(crate) fn hangup(&self, id: u64) -> io::Result<()> {
         self.send(&Request::Hangup { req: 0, id }, None)
+    }
+
+    pub(crate) fn handoff(&self, id: u64) -> io::Result<crate::daemon::HandedOff> {
+        let (major, minor) = self.agent_version();
+        if !self.can_migrate() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "the daemon speaks protocol {major}.{minor}, before {major}.{MIGRATE_MINOR}"
+                ),
+            ));
+        }
+        match self.call(|req| Request::HandOff { req, id })? {
+            (
+                Reply::HandedOff {
+                    pid,
+                    tag,
+                    snapshot,
+                    output,
+                    truncated,
+                    modes,
+                    ..
+                },
+                Some(master),
+            ) => {
+                self.forget(id);
+                let size = unix::terminal_size(&master).unwrap_or_default();
+                Ok(crate::daemon::HandedOff {
+                    master,
+                    pid,
+                    tag,
+                    size,
+                    snapshot,
+                    output,
+                    truncated,
+                    modes,
+                })
+            }
+            (Reply::Failed { message, .. }, _) => Err(io::Error::other(message)),
+            _ => Err(invalid("unexpected reply to handoff")),
+        }
+    }
+
+    pub(crate) fn adopt_session(&self, session: crate::daemon::AdoptSession) -> io::Result<u64> {
+        let (major, minor) = self.agent_version();
+        if !self.can_migrate() {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                format!(
+                    "the daemon speaks protocol {major}.{minor}, before {major}.{MIGRATE_MINOR}"
+                ),
+            ));
+        }
+        let crate::daemon::AdoptSession {
+            master,
+            pid,
+            tag,
+            snapshot,
+            output,
+            truncated,
+            modes,
+        } = session;
+        match self.call_with_fd_until(
+            |req| Request::Adopt {
+                req,
+                pid,
+                tag,
+                snapshot,
+                output,
+                truncated,
+                modes,
+            },
+            Some(master.as_fd()),
+            None,
+        )? {
+            (Reply::Adopted { id, .. }, _) => Ok(id),
+            (Reply::Failed { message, .. }, _) => Err(io::Error::other(message)),
+            _ => Err(invalid("unexpected reply to adopt")),
+        }
     }
 
     pub(crate) fn report_modes(&self, id: u64, modes: Vec<u8>) -> io::Result<()> {
@@ -2139,12 +2344,21 @@ impl Server {
             let Ok(request) = Request::decode(&payload) else {
                 continue;
             };
-            self.handle(connection, request)?;
+            let fd = request
+                .carries_fd()
+                .then(|| receiver.fds.pop_front())
+                .flatten();
+            self.handle(connection, request, fd)?;
         }
         Ok(())
     }
 
-    fn handle(self: &Arc<Self>, connection: &Arc<Connection>, request: Request) -> io::Result<()> {
+    fn handle(
+        self: &Arc<Self>,
+        connection: &Arc<Connection>,
+        request: Request,
+        incoming_fd: Option<OwnedFd>,
+    ) -> io::Result<()> {
         let session = |id: u64| self.sessions.lock().get(&id).cloned();
         let owns = |state: &EntryState| {
             state
@@ -2318,6 +2532,107 @@ impl Server {
                     }
                 }
             }
+            Request::HandOff { req, id } => {
+                let entry = {
+                    let mut sessions = self.sessions.lock();
+                    let Some(entry) = sessions.get(&id).cloned() else {
+                        return connection.fail(req, "no such session");
+                    };
+                    let state = entry.state.lock();
+                    if state.hung {
+                        return connection.fail(req, "session is ending");
+                    }
+                    if state.owner.is_some() && !owns(&state) {
+                        return connection.fail(req, "the session is attached elsewhere");
+                    }
+                    drop(state);
+                    sessions.remove(&id);
+                    entry
+                };
+                let (drain, snapshot) = {
+                    let mut state = entry.state.lock();
+                    state.owner = None;
+                    state.hung = true;
+                    (state.drain.take(), state.snapshot.take())
+                };
+                let (output, truncated) = drain.map(Drain::finish).unwrap_or_default();
+                let modes = entry.modes.lock().clone();
+                let reply = Reply::HandedOff {
+                    req,
+                    pid: entry.child.pid(),
+                    tag: entry.tag,
+                    snapshot,
+                    output,
+                    truncated,
+                    modes,
+                };
+                let res = connection.reply(&reply, Some(entry.file.as_fd()));
+                drop(entry);
+                self.check_idle();
+                res
+            }
+            Request::Adopt {
+                req,
+                pid,
+                tag,
+                snapshot,
+                output,
+                truncated,
+                modes,
+            } => {
+                let Some(master) = incoming_fd else {
+                    return connection.fail(req, "adopt request missing PTY master fd");
+                };
+                if !rustix::termios::isatty(&master) {
+                    return connection.fail(req, "adopted descriptor is not a terminal");
+                }
+                if let Err(err) = rustix::io::fcntl_setfd(&master, rustix::io::FdFlags::CLOEXEC)
+                    .map_err(io::Error::from)
+                    .and_then(|()| unix::set_nonblocking(&master))
+                {
+                    return connection.fail(req, err.to_string());
+                }
+                let ext_fd = match master.try_clone() {
+                    Ok(fd) => fd,
+                    Err(err) => return connection.fail(req, err.to_string()),
+                };
+                let child = match unix::Child::adopt_external(pid, ext_fd) {
+                    Ok(c) => Arc::new(crate::Child(AnyChild::Native(c))),
+                    Err(err) => return connection.fail(req, err.to_string()),
+                };
+                let file = match master.try_clone().map(File::from) {
+                    Ok(f) => f,
+                    Err(err) => return connection.fail(req, err.to_string()),
+                };
+                let ring = Ring {
+                    data: output.into(),
+                    truncated,
+                };
+                let drain = match Drain::start_with(&file, ring) {
+                    Ok(d) => d,
+                    Err(err) => return connection.fail(req, err.to_string()),
+                };
+                let id = self.new_id();
+                let entry = Arc::new(Entry {
+                    id,
+                    tag,
+                    master: crate::PtyMaster(AnyMaster::Native(unix::Master::from_fd(master))),
+                    state: Mutex::new(EntryState {
+                        drain: Some(drain),
+                        snapshot,
+                        ..Default::default()
+                    }),
+                    file,
+                    child: child.clone(),
+                    modes: Mutex::new(modes),
+                });
+                self.sessions.lock().insert(id, entry);
+                if let Err(err) = self.watch(id, child) {
+                    self.sessions.lock().remove(&id);
+                    return connection.fail(req, err.to_string());
+                }
+                connection.reply(&Reply::Adopted { req, id }, None)
+            }
             Request::Unknown { req } => connection.fail(req, UNKNOWN_REQUEST),
         }
     }
@@ -2454,9 +2769,12 @@ impl Server {
             return Err(io::Error::other("its descriptor is not a terminal"));
         }
         unix::set_nonblocking(&master)?;
-        let child = Arc::new(crate::Child(AnyChild::Native(unix::Child::adopt(
-            session.pid,
-        )?)));
+        let child = if session.external {
+            unix::Child::adopt_external(session.pid, master.try_clone()?)?
+        } else {
+            unix::Child::adopt(session.pid)?
+        };
+        let child = Arc::new(crate::Child(AnyChild::Native(child)));
         let file = File::from(master.try_clone()?);
         let ring = Ring {
             data: session.output.into(),
@@ -2924,6 +3242,7 @@ mod tests {
                     truncated: false,
                     snapshot: Some(b"the screen".to_vec()),
                     modes: Some(b"\x1b[?2004h".to_vec()),
+                    external: false,
                 },
                 SessionState {
                     id: 6,

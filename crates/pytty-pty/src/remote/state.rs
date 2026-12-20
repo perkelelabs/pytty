@@ -45,6 +45,8 @@ pub(crate) struct SessionState {
     pub(crate) truncated: bool,
     pub(crate) snapshot: Option<Vec<u8>>,
     pub(crate) modes: Option<Vec<u8>>,
+    /// True when `pid` was adopted via `SCM_RIGHTS` from another daemon (not a direct child).
+    pub(crate) external: bool,
 }
 
 impl DaemonState {
@@ -65,7 +67,8 @@ impl DaemonState {
                 .bytes(&session.output)
                 .u8(session.truncated.into())
                 .opt_bytes(session.snapshot.as_deref())
-                .opt_bytes(session.modes.as_deref());
+                .opt_bytes(session.modes.as_deref())
+                .u8(session.external.into());
             e.bytes(&record.0);
         }
         e.u32(self.reap.len() as u32);
@@ -105,6 +108,7 @@ impl DaemonState {
                     truncated: r.u8()? != 0,
                     snapshot: r.opt_bytes()?,
                     modes: r.opt_bytes()?,
+                    external: !r.is_empty() && r.u8()? != 0,
                 })
             })
             .collect::<io::Result<_>>()?;
@@ -146,6 +150,7 @@ mod tests {
                     truncated: true,
                     snapshot: Some(b"the screen".to_vec()),
                     modes: Some(b"\x1b[?1049h".to_vec()),
+                    external: false,
                 },
                 SessionState {
                     id: 1,
@@ -190,6 +195,7 @@ mod tests {
                 .u8(session.truncated.into())
                 .opt_bytes(session.snapshot.as_deref())
                 .opt_bytes(session.modes.as_deref())
+                .u8(session.external.into())
                 .bytes(b"a field of the future");
             e.bytes(&record.0);
         }
