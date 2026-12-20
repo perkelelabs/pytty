@@ -122,8 +122,10 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 - Spaces: a level of groups of tabs in a window, for example one space for each project
   (ADR 0030). A space has a name that the user gives, or the name of its git repository or
   directory. On Linux and macOS a sidebar at the left edge of the window shows the spaces, with the
-  status of each space, when the window has two or more spaces (or after Show Sidebar).
-  A drag of its edge changes its width; each window keeps its width after a restart.
+  status of each space, when the window has two or more spaces (or always with
+  `[sidebar] show = "always"`, or after Show Sidebar).
+  A drag of its edge changes its width (140 to 960 px; default from `[sidebar] width`,
+  200 px); each window keeps its width after a restart.
   A drag of a row or Move Up and Move Down change the order of the spaces. A tab moves to
   another space with Move Tab to Space, by dragging a tab onto a space row (Linux and macOS),
   with "Move to Space" in a tab's context menu (Linux), or with "Move Tab Here" in a space

@@ -136,7 +136,9 @@ fn workspace_hosts_config_and_predictive_echo() {
     let win = ws.open_window_with(None, &spawn).unwrap();
     let pane = ws.focused_pane(win).unwrap();
     let session = ws.session(pane).unwrap();
-    let (_host, sid) = session.pyttyd_identity().expect("expected remote-sim identity");
+    let (_host, sid) = session
+        .pyttyd_identity()
+        .expect("expected remote-sim identity");
 
     // Predictive echo at 150 ms simulated latency shows typed text immediately.
     session.set_simulated_rtt_ms(150);
@@ -149,9 +151,7 @@ fn workspace_hosts_config_and_predictive_echo() {
 
     // Attach a viewer on a second connection and take over writer role.
     let conn_v = PyttydConnection::connect("remote-sim", vec![bin, "serve".into()]).unwrap();
-    let pty_v = conn_v
-        .attach(&sid, Role::Viewer, 0, false, true)
-        .unwrap();
+    let pty_v = conn_v.attach(&sid, Role::Viewer, 0, false, true).unwrap();
     assert_eq!(pty_v.master.pyttyd_echo_state().unwrap().role, Role::Viewer);
     pty_v.master.pyttyd_takeover_writer().unwrap();
     assert_eq!(pty_v.master.pyttyd_echo_state().unwrap().role, Role::Writer);

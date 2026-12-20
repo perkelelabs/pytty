@@ -85,7 +85,9 @@ impl PredictiveEcho {
     pub fn is_active(&self) -> bool {
         self.echo_enabled
             && !self.alt_screen
-            && self.rtt_ms.is_some_and(|r| r >= f64::from(self.threshold_ms))
+            && self
+                .rtt_ms
+                .is_some_and(|r| r >= f64::from(self.threshold_ms))
     }
 
     /// Record outgoing user input bytes tagged with `seq`.

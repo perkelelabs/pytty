@@ -1065,7 +1065,10 @@ impl Session {
                     }
                     None => Vec::new(),
                 };
-                let cwd = config.cwd.as_ref().map(|p| p.to_string_lossy().into_owned());
+                let cwd = config
+                    .cwd
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned());
                 let (_sid, pty) = conn.spawn_and_attach(
                     None,
                     &argv,

@@ -739,11 +739,10 @@ impl PyttydConnection {
     }
 
     fn send_raw(&self, tag: u8, req_id: u64, body: &[u8]) -> io::Result<()> {
-        let proc = self
-            .proc
-            .lock()
-            .clone()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "pyttyd not connected"))?;
+        let proc =
+            self.proc.lock().clone().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotConnected, "pyttyd not connected")
+            })?;
         let mut w = proc.writer.lock();
         if let Err(err) = write_frame(&mut *w, tag, req_id, body) {
             self.dead.store(true, Ordering::Relaxed);

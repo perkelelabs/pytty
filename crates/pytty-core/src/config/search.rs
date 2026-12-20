@@ -259,6 +259,8 @@ mod tests {
     fn sidebar_keywords_find_sidebar_options() {
         let config = Config::default();
         let sidebar = [
+            "sidebar.show",
+            "sidebar.width",
             "sidebar.agents_scope",
             "sidebar.agents_sort",
             "sidebar.agent_programs",
@@ -270,7 +272,17 @@ mod tests {
         assert_eq!(spaces[0], "hotkey.all_workspaces");
         assert_eq!(&spaces[1..1 + sidebar.len()], sidebar);
         let agents = keys(&config, "agents");
-        assert_eq!(&agents[..sidebar.len()], sidebar);
+        assert_eq!(
+            &agents[..sidebar.len()],
+            [
+                "sidebar.agents_scope",
+                "sidebar.agents_sort",
+                "sidebar.show",
+                "sidebar.width",
+                "sidebar.agent_programs",
+                "sidebar.navigation_follows",
+            ]
+        );
     }
 
     #[test]

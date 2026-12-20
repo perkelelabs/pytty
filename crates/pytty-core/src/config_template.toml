@@ -157,6 +157,8 @@
 
 [sidebar]
 # The agents list: the panes of agent programs, and the panes whose program reports a state.
+# show = "auto"               # when a window shows the sidebar: auto (2+ spaces), always
+# width = 200                 # default sidebar width in logical pixels (140 to 960)
 # agents_scope = "all"        # agent panes of all windows, or of this window only
 # agents_sort = "spaces"      # spaces (windows and tabs), priority (needs you first)
 # agent_programs = ["claude", "codex", "agy", "antigravity", "pi", "opencode"]  # foreground program names

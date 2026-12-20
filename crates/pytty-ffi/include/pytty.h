@@ -2662,8 +2662,8 @@ void pytty_app_set_shows_spaces(PyTTYApp *app, bool shows);
 
 /**
  * The width of the sidebar of a window in points: the width that the user set
- * (`pytty_app_set_sidebar_width`, also from a restore), else 200. Read it when the sidebar
- * shows.
+ * (`pytty_app_set_sidebar_width`, also from a restore), else `[sidebar] width` (default 200).
+ * Read it when the sidebar shows.
  *
  * # Safety
  * `app` is a live `PyTTYApp` (main thread).
@@ -2672,7 +2672,7 @@ uint32_t pytty_app_sidebar_width(PyTTYApp *app, uint64_t window);
 
 /**
  * Remembers the width of the sidebar of a window, in points, after the user dragged its
- * edge; the session saves it with the window. The core puts it in its limits (140 to 480):
+ * edge; the session saves it with the window. The core puts it in its limits (140 to 960):
  * read `pytty_app_sidebar_width` for the width to show. Returns false when nothing changed.
  *
  * # Safety

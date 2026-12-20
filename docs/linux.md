@@ -786,7 +786,7 @@ and no sidebar.
 
 - **Sidebar** (`sidebar.rs`): at the left edge of the window, below the top row, for all
   tabs of the window. It shows while `Workspace::sidebar_shown` is true: with two or more
-  spaces, or as the override of Show Sidebar (`toggle_sidebar`) says. A row has the state
+  spaces (or always with `[sidebar] show = "always"`), or as the override of Show Sidebar (`toggle_sidebar`) says. A row has the state
   symbol of the space, its number in the dim colour (1 to 9; a space after the ninth has
   no number, because no shortcut selects it) and its name. The tooltip and the accessible label of a row give
   the name and the status. The agents list is below the spaces (see "Agents list"). The
@@ -822,18 +822,18 @@ and no sidebar.
   symbol and one cell of space), also in a row with no state, so the names align. A row
   sets its symbol only when the state changes, because the rows are filled again at each
   title change.
-- **Width**: the sidebar of a new window is 200 px wide, and a separator follows it. When
+- **Width**: the sidebar of a new window uses `[sidebar] width` (default 200 px), and a separator follows it. When
   it shows, the panes of the window get narrower by this width and the separator, and
   their programs get a resize (at 912x582 the tab area goes from 912 to 711 px).
 - **Resize**: a drag of the separator changes the width. The grip is a `GtkBox`, 7 px
   wide (3 px on each side of the line, as the grip of a split divider), with the
   `col-resize` pointer. `SidebarSplit` (`sidebar_split.rs`) puts it over the separator,
   on top of the sidebar and the panes. At each motion the sidebar gives the width to the
-  core (`Workspace::set_sidebar_width`), which puts it in its limits (140 to 480 px) and
+  core (`Workspace::set_sidebar_width`), which puts it in its limits (140 to 960 px) and
   keeps it for the window. The session saves the width with the window
-  (`sidebar_width`), so a restore gives each window its width again; the sidebar reads
-  `Workspace::sidebar_width` each time it shows. The width is not a setting: it has no
-  row in the settings window. The grip does not take the keyboard focus, and its
+  (`sidebar_width`) when it differs from `[sidebar] width`, so a restore gives each window its width again; the sidebar reads
+  `Workspace::sidebar_width` each time it shows. Changing `[sidebar] width` in the settings
+  clears the per-window overrides. The grip does not take the keyboard focus, and its
   accessible role is generic, so Orca does not read it. The keyboard cannot change the
   width.
 - **Room for the panes**: the sidebar never makes the panes narrower than 240 px (the
@@ -2632,7 +2632,7 @@ COMPOSITOR=x11 scripts/linux.sh screenshot spaces-restore  # two spaces, a name,
                                              # (spaces-restore.steps2); prints
                                              # "spaces-restore<-relaunch>-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot sidebar-width  # a drag of the edge of the
-                                             # sidebar (xdotool), the limits 140 and 480, a
+                                             # sidebar (xdotool), the limits 140 and 960, a
                                              # narrow window (the panes keep 240 px, also with
                                              # Show Sidebar and navigation mode), a new window,
                                              # a drag in a second window, large text (text

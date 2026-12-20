@@ -751,9 +751,21 @@ impl AgentsSort {
     }
 }
 
+choice! {
+    /// When a window shows its sidebar by default.
+    pub enum SidebarShow {
+        Auto => "auto", "With multiple spaces";
+        Always => "always", "Always";
+    }
+}
+
 section! {
     /// `[sidebar]`: the sidebar of a window, with the spaces list and the agents list, which shows the agent panes.
     pub struct SidebarConfig {
+        /// When a window shows its sidebar by default. `auto`: with two or more spaces; `always`: also with one space. Show Sidebar (`toggle_sidebar`) overrides one window, until this setting changes.
+        show: SidebarShow = SidebarShow::Auto, "Show";
+        /// Default width of the sidebar in logical pixels (points on macOS), 140 to 960. Dragging the edge changes one window, until this setting changes.
+        width: u32 = crate::workspace::SIDEBAR_WIDTH, "Width", int(crate::workspace::SIDEBAR_WIDTH_MIN as i64, crate::workspace::SIDEBAR_WIDTH_MAX as i64);
         /// The agent panes of `all` windows, or of the `window` only. Next Agent and Previous Agent follow it.
         agents_scope: AgentsScope = AgentsScope::All, "Agents of";
         /// `spaces` (Grouped): the order of the windows, spaces and tabs, with a heading row for each space. `priority` (Priority): needs you, failed, finished, working, idle, unknown. Sort Agents by Priority (`toggle_agents_sort`) changes the order of one window, until this setting changes.

@@ -1968,7 +1968,8 @@ impl Workspace {
             sidebar: window.sidebar,
             sidebar_width: window
                 .sidebar_width
-                .map(|width| width.clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX)),
+                .map(|width| width.clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX))
+                .filter(|&width| width != self.config.sidebar.width),
             sidebar_split: window
                 .sidebar_split
                 .map(|share| share.clamp(SIDEBAR_SPLIT_MIN, SIDEBAR_SPLIT_MAX)),

@@ -1014,10 +1014,12 @@ The sidebar makes the panes of the window narrower, so the programs in them get 
 resize when the second space opens and when the last but one space closes.
 
 To change the width of the sidebar, drag the line at its right edge. The width is
-between 140 and 480 pixels (points on macOS). Each window keeps its own width, also after
-a restart. A new window starts with a sidebar of 200 pixels. In a narrow window, the
+between 140 and 960 pixels (points on macOS). Each window keeps its own width, also after
+a restart. A new window starts with the default width from `[sidebar] width` (200 pixels
+by default). In a narrow window, the
 sidebar shows narrower, so that the panes keep at least 240 pixels. It gets its width again when you
-make the window wider.
+make the window wider. To show the sidebar even with a single space, set `[sidebar] show = "always"`
+in the config file or **Show** on the Sidebar settings page.
 
 On Linux and macOS a line divides the spaces from the agents list. When you have not moved
 it, it is below the last space, with five empty rows between them (fewer in a short window

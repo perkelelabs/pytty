@@ -41,9 +41,8 @@ pub use action::{
 pub use config::{
     AgentsScope, AgentsSort, Appearance, Config, ConfigDiagnostic, ConfigError, ConfigFile,
     ConfigOption, ConfigValue, ConfigWatcher, HostConfig, MenuBarMode, NewTabSplit, OptionKind,
-    PaneContext, PaneTitleBars, TabOrder,
+    PaneContext, PaneTitleBars, SidebarShow, TabOrder,
 };
-pub use predictive_echo::PredictiveEcho;
 pub use diagnostics::{
     ActivePhase, DiagnosticsSnapshot, Op, OpSnapshot, PaneDiagnostics, ProcessMetrics, StallEvent,
 };
@@ -54,6 +53,7 @@ pub use layout::{
 };
 pub use links::{Hit, LinkAction, LinkRule, LinkRules, LinkTarget};
 pub use palette::{PaletteError, PaletteItem, PaletteKind};
+pub use predictive_echo::PredictiveEcho;
 pub use pytty_frame as frame_types;
 pub use pytty_frame::Frame;
 pub use pytty_pty::{ExitStatus, ProcessInfo, spawn_detached};

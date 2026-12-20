@@ -7,7 +7,7 @@
 //! hotkey window.
 
 use super::{SpawnOptions, Unavailable, Workspace};
-use crate::config::AgentsSort;
+use crate::config::{AgentsSort, SidebarShow};
 use crate::layout::{PaneId, SpaceId, TabId, TabPlace, TabSnapshot, WindowId};
 use crate::session::Result;
 
@@ -50,9 +50,9 @@ pub const SIDEBAR_WIDTH: u32 = 200;
 /// The smallest width of the sidebar: a row still shows its icon, its number and some
 /// letters of its name.
 pub const SIDEBAR_WIDTH_MIN: u32 = 140;
-/// The largest width of the sidebar, so that a window of normal size keeps room for its
-/// panes. A frontend can give a smaller limit for a narrow window.
-pub const SIDEBAR_WIDTH_MAX: u32 = 480;
+/// The largest width of the sidebar, so that a wide window can show long titles while
+/// leaving room for its panes. A frontend can give a smaller limit for a narrow window.
+pub const SIDEBAR_WIDTH_MAX: u32 = 960;
 
 /// The smallest share of the spaces list in the height of the sidebar, in parts of 1000
 /// ([`Workspace::set_sidebar_split`]): the list keeps some rows.
@@ -94,8 +94,9 @@ impl Workspace {
 
     /// Whether `window` shows its sidebar: while navigation mode is on in the window
     /// (`navigate_sidebar`), else the override of `toggle_sidebar` when the user set one,
-    /// else when the window has two or more spaces. Never where the window cannot have a
-    /// second space (the hotkey window, a frontend that does not show spaces).
+    /// else what `[sidebar] show` says (`auto`: two or more spaces; `always`: also one
+    /// space). Never where the window cannot have a second space (the hotkey window, a
+    /// frontend that does not show spaces).
     pub fn sidebar_shown(&self, window: WindowId) -> bool {
         self.sidebar_on(window)
             || (self.navigating(window) && self.spaces_unavailable(window).is_none())
@@ -107,30 +108,35 @@ impl Workspace {
         let Some(w) = self.window(window) else {
             return false;
         };
-        self.spaces_unavailable(window).is_none()
-            && w.sidebar.unwrap_or(w.layout.spaces().len() > 1)
+        let default_shown = match self.config.sidebar.show {
+            SidebarShow::Auto => w.layout.spaces().len() > 1,
+            SidebarShow::Always => true,
+        };
+        self.spaces_unavailable(window).is_none() && w.sidebar.unwrap_or(default_shown)
     }
 
     /// The width of the sidebar of `window` in logical pixels: the width that the user set,
-    /// else [`SIDEBAR_WIDTH`]. It is state of the window, not a setting: the session file
-    /// keeps it (`sidebar_width` of a window).
+    /// else `[sidebar] width` (default [`SIDEBAR_WIDTH`]). It is state of the window: the
+    /// session file keeps it (`sidebar_width` of a window) when it differs from the setting.
     pub fn sidebar_width(&self, window: WindowId) -> u32 {
         self.window(window)
             .and_then(|w| w.sidebar_width)
-            .unwrap_or(SIDEBAR_WIDTH)
+            .unwrap_or(self.config.sidebar.width)
     }
 
     /// Set the width of the sidebar of `window` (a drag of its edge), in the limits
-    /// [`SIDEBAR_WIDTH_MIN`] and [`SIDEBAR_WIDTH_MAX`]. `false` when it did not change.
+    /// [`SIDEBAR_WIDTH_MIN`] and [`SIDEBAR_WIDTH_MAX`]. Clears the per-window override when
+    /// it equals `[sidebar] width`. `false` when it did not change.
     pub fn set_sidebar_width(&mut self, window: WindowId, width: u32) -> bool {
         let width = width.clamp(SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX);
+        let default = self.config.sidebar.width;
         let Some(w) = self.window_mut(window) else {
             return false;
         };
-        if w.sidebar_width.unwrap_or(SIDEBAR_WIDTH) == width {
+        if w.sidebar_width.unwrap_or(default) == width {
             return false;
         }
-        w.sidebar_width = Some(width);
+        w.sidebar_width = (width != default).then_some(width);
         self.mark_checkpoint_dirty();
         true
     }
@@ -733,6 +739,100 @@ mod tests {
         assert_eq!(ws.sidebar_width(other), SIDEBAR_WIDTH);
         assert!(ws.set_sidebar_width(other, 250));
         assert_eq!(ws.sidebar_width(window), SIDEBAR_WIDTH_MAX);
+    }
+
+    #[test]
+    fn sidebar_show_always_shows_single_space_sidebar_and_toggle_overrides() {
+        let mut cfg = config(10);
+        cfg.sidebar.show = SidebarShow::Always;
+        let mut ws = workspace_from(cfg);
+        let window = ws.open_window(None).unwrap();
+        let a = ws.focused_pane(window).unwrap();
+        assert!(ws.sidebar_shown(window));
+        assert!(ws.action_info(Action::ToggleSidebar, a).checked);
+
+        let hotkey = ws.open_hotkey_window().unwrap();
+        assert!(!ws.sidebar_shown(hotkey));
+
+        let other = ws.open_window(None).unwrap();
+        assert!(ws.perform(Action::ToggleSidebar, a).unwrap());
+        assert!(!ws.sidebar_shown(window));
+        assert_eq!(ws.window(window).unwrap().sidebar, Some(false));
+        assert!(ws.sidebar_shown(other));
+        assert_eq!(ws.window(other).unwrap().sidebar, None);
+    }
+
+    #[test]
+    fn a_change_of_sidebar_show_clears_window_overrides_and_emits_layout_changed() {
+        let mut ws = workspace();
+        let window = ws.open_window(None).unwrap();
+        let a = ws.focused_pane(window).unwrap();
+        let other = ws.open_window(None).unwrap();
+        assert!(ws.perform(Action::ToggleSidebar, a).unwrap());
+        assert_eq!(ws.window(window).unwrap().sidebar, Some(true));
+        ws.poll_events();
+
+        // Reload that does not change sidebar.show keeps per-window overrides.
+        let mut same = config(10);
+        same.sidebar.agents_scope = crate::config::AgentsScope::Window;
+        ws.apply_config(Ok(same));
+        assert_eq!(ws.window(window).unwrap().sidebar, Some(true));
+        assert!(ws.sidebar_shown(window));
+        assert!(!ws.sidebar_shown(other));
+
+        // Reload changing sidebar.show clears overrides and emits LayoutChanged.
+        let mut always = config(10);
+        always.sidebar.show = SidebarShow::Always;
+        ws.apply_config(Ok(always));
+        assert_eq!(ws.window(window).unwrap().sidebar, None);
+        assert_eq!(ws.window(other).unwrap().sidebar, None);
+        assert!(ws.sidebar_shown(window));
+        assert!(ws.sidebar_shown(other));
+        let events = ws.poll_events();
+        assert!(events.contains(&WorkspaceEvent::LayoutChanged(window)));
+        assert!(events.contains(&WorkspaceEvent::LayoutChanged(other)));
+    }
+
+    #[test]
+    fn sidebar_width_follows_config_and_reload_clears_window_overrides() {
+        let mut cfg = config(10);
+        cfg.sidebar.width = 600;
+        let mut ws = workspace_from(cfg);
+        let window = ws.open_window(None).unwrap();
+        let other = ws.open_window(None).unwrap();
+        assert_eq!(ws.sidebar_width(window), 600);
+        assert_eq!(ws.sidebar_width(other), 600);
+        assert_eq!(ws.window(window).unwrap().sidebar_width, None);
+
+        // Dragging clamps to 140..=960 and clears the override at the configured width.
+        assert!(ws.set_sidebar_width(window, 5000));
+        assert_eq!(ws.sidebar_width(window), SIDEBAR_WIDTH_MAX);
+        assert_eq!(SIDEBAR_WIDTH_MAX, 960);
+        assert!(ws.set_sidebar_width(window, 10));
+        assert_eq!(ws.sidebar_width(window), SIDEBAR_WIDTH_MIN);
+        assert!(ws.set_sidebar_width(window, 600));
+        assert_eq!(ws.window(window).unwrap().sidebar_width, None);
+        assert!(ws.set_sidebar_width(window, 720));
+        ws.poll_events();
+
+        // Reload that does not change sidebar.width keeps per-window overrides.
+        let mut same = config(10);
+        same.sidebar.width = 600;
+        same.sidebar.agents_scope = crate::config::AgentsScope::Window;
+        ws.apply_config(Ok(same));
+        assert_eq!(ws.sidebar_width(window), 720);
+        assert_eq!(ws.window(window).unwrap().sidebar_width, Some(720));
+
+        // Reload changing sidebar.width clears overrides and emits LayoutChanged.
+        let mut wider = config(10);
+        wider.sidebar.width = 640;
+        ws.apply_config(Ok(wider));
+        assert_eq!(ws.window(window).unwrap().sidebar_width, None);
+        assert_eq!(ws.sidebar_width(window), 640);
+        assert_eq!(ws.sidebar_width(other), 640);
+        let events = ws.poll_events();
+        assert!(events.contains(&WorkspaceEvent::LayoutChanged(window)));
+        assert!(events.contains(&WorkspaceEvent::LayoutChanged(other)));
     }
 
     #[test]

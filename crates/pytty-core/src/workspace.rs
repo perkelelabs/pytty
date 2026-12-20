@@ -4635,6 +4635,20 @@ impl Workspace {
                 if old.sidebar != self.config.sidebar {
                     self.agent_panes.config_changed();
                 }
+                let sidebar_show_changed = old.sidebar.show != self.config.sidebar.show;
+                let sidebar_width_changed = old.sidebar.width != self.config.sidebar.width;
+                if sidebar_show_changed {
+                    for window in &mut self.windows {
+                        window.sidebar = None;
+                    }
+                    self.mark_checkpoint_dirty();
+                }
+                if sidebar_width_changed {
+                    for window in &mut self.windows {
+                        window.sidebar_width = None;
+                    }
+                    self.mark_checkpoint_dirty();
+                }
                 if old.sidebar.agents_sort != self.config.sidebar.agents_sort {
                     // The last change wins over the choice of each window.
                     for window in &mut self.windows {
@@ -4643,7 +4657,11 @@ impl Workspace {
                     self.mark_checkpoint_dirty();
                 }
                 for window in self.windows() {
-                    if (order_changed && self.order_tabs(window)) || bars_changed {
+                    if (order_changed && self.order_tabs(window))
+                        || bars_changed
+                        || sidebar_show_changed
+                        || sidebar_width_changed
+                    {
                         self.push(WorkspaceEvent::LayoutChanged(window));
                     }
                 }

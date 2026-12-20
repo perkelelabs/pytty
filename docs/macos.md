@@ -141,7 +141,7 @@ config. The Swift side mirrors it and does platform work only:
   `CTFontManagerRegisterFontsForURL(..., .process, nil)`; unlike Pango on Linux, CoreText
   resolves a newly registered family immediately at `CONFIG_RELOADED` without a restart. The
   look is reloaded at `CONFIG_RELOADED` and after `pytty_app_set_appearance`. It shows while
-  `pytty_app_sidebar_shown` is true (navigation mode, the override of Show Sidebar, or two
+  `pytty_app_sidebar_shown` is true (navigation mode, the override of Show Sidebar, `[sidebar] show = "always"`, or two
   spaces or more), read at each layout, at `SIDEBAR_NAVIGATION` and when
   `pytty_app_agent_panes_revision` changes; not in the hotkey panel, which has one space.
   Rows (`SidebarListRow`) are compact (0 pt vertical padding, 6 pt left/right, square
@@ -219,8 +219,8 @@ config. The Swift side mirrors it and does platform work only:
   accessible label of the row, at the start "Navigate the sidebar: Space 1, alpha. Enter goes
   there, Escape goes back", as on Linux. Smoke runs log it (`sidebar announces <text>`).
 - **Width and divider of the sidebar.** The core keeps the width for each window
-  (`pytty_app_sidebar_width`, 200 pt for a new window, 140 to 480 pt, saved with the
-  session). The sidebar shows at most the width that leaves the panes 240 pt next to the 1 pt
+  (`pytty_app_sidebar_width`, `[sidebar] width` with default 200 pt for a new window, 140 to 960 pt, saved with the
+  session when it differs from `[sidebar] width`). The sidebar shows at most the width that leaves the panes 240 pt next to the 1 pt
   line, and at least 140 pt (wider at large fonts so `no agents` never truncates;
   `SidebarWidth.shown` in `PyTTYModel`), so in a narrow window it shows narrower and the
   saved width comes back when the window is wide again; while it shows, the minimum width of
