@@ -149,10 +149,24 @@ fn workspace_hosts_config_and_predictive_echo() {
     assert!(session.send_typed_bytes(b"\r"));
     wait_for_text(session, "echo", Duration::from_secs(5));
 
-    // Attach a viewer on a second connection and take over writer role.
+    // A second connection attaching as writer gets multi-write immediately without
+    // demoting the first pane; both can write to the same session.
+    let conn_w2 =
+        PyttydConnection::connect("remote-sim", vec![bin.clone(), "serve".into()]).unwrap();
+    let mut pty_w2 = conn_w2.attach(&sid, Role::Writer, 0, false, true).unwrap();
+    assert_eq!(
+        pty_w2.master.pyttyd_echo_state().unwrap().role,
+        Role::Writer
+    );
+    std::io::Write::write_all(&mut pty_w2.writer, b"from_w2\r").unwrap();
+    wait_for_text(session, "from_w2", Duration::from_secs(5));
+
+    // Original pane can still write too.
+    assert!(session.send_typed_bytes(b"from_w1\r"));
+    wait_for_text(session, "from_w1", Duration::from_secs(5));
+
+    // Explicit viewer remains read-only.
     let conn_v = PyttydConnection::connect("remote-sim", vec![bin, "serve".into()]).unwrap();
     let pty_v = conn_v.attach(&sid, Role::Viewer, 0, false, true).unwrap();
     assert_eq!(pty_v.master.pyttyd_echo_state().unwrap().role, Role::Viewer);
-    pty_v.master.pyttyd_takeover_writer().unwrap();
-    assert_eq!(pty_v.master.pyttyd_echo_state().unwrap().role, Role::Writer);
 }
