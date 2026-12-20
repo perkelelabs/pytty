@@ -1798,17 +1798,47 @@ impl Workspace {
                             "saved command {:?} cannot start ({err}); starting usual shell",
                             saved.command.first().map(String::as_str).unwrap_or("")
                         );
-                        self.spawn_pane_with(window, size, None, &usual, start)?
+                        self.spawn_usual_pane(window, size, &usual, start)?
                     }
                 }
             } else {
-                self.spawn_pane_with(window, size, None, &usual, start)?
+                self.spawn_usual_pane(window, size, &usual, start)?
             }
         };
         if let Some(state) = self.panes.get_mut(&pane) {
             state.font_size = font_size;
         }
         Ok(pane)
+    }
+
+    fn spawn_usual_pane(
+        &mut self,
+        window: WindowId,
+        size: GridSize,
+        usual: &SpawnOptions,
+        start: PaneStart<'_>,
+    ) -> Result<PaneId> {
+        match self.spawn_pane_with(window, size, None, usual, start) {
+            Ok(pane) => Ok(pane),
+            Err(err) if usual.command.is_some() => {
+                log::warn!(
+                    "usual command {:?} cannot start ({err}); starting bare shell",
+                    usual
+                        .command
+                        .as_ref()
+                        .and_then(|c| c.first())
+                        .map(String::as_str)
+                        .unwrap_or("")
+                );
+                let bare = SpawnOptions {
+                    cwd: usual.cwd.clone(),
+                    profile: usual.profile.clone(),
+                    ..SpawnOptions::default()
+                };
+                self.spawn_pane_with(window, size, None, &bare, start)
+            }
+            Err(err) => Err(err),
+        }
     }
 
     /// Open the windows saved in `dir` and return them; none when nothing was saved or the
@@ -1832,8 +1862,10 @@ impl Workspace {
         // `default`: a new window that keeps its state.
         let last = self.config.restore.window_frame == RestoredFrame::Last || saved.restart;
         let mut opened = Vec::new();
+        let mut first_err = None;
         for window in saved.windows {
-            if let Some(id) = self.restore_window(dir, window, last, saved.restart)? {
+            if let Some(id) = self.restore_window(dir, window, last, saved.restart, &mut first_err)
+            {
                 self.push(WorkspaceEvent::WindowOpened(id));
                 self.push(WorkspaceEvent::LayoutChanged(id));
                 opened.push(id);
@@ -1844,11 +1876,18 @@ impl Workspace {
             .is_some_and(|id| self.window(id).is_some());
         if let Some(hotkey) = saved.hotkey.filter(|_| saved.restart)
             && !has_hotkey_window
-            && let Some(id) = self.restore_window(dir, hotkey.window, last, saved.restart)?
+            && let Some(id) =
+                self.restore_window(dir, hotkey.window, last, saved.restart, &mut first_err)
         {
             self.hotkey_window = Some(id);
             self.restart.hotkey_waiting = Some(id);
             self.restart.hotkey_was_shown = hotkey.shown;
+        }
+        if opened.is_empty()
+            && self.restart.hotkey_waiting.is_none()
+            && let Some(err) = first_err
+        {
+            return Err(err);
         }
         // The file has the windows in the order of their focus.
         for (order, id) in (0u32..).zip(&opened) {
@@ -1870,7 +1909,8 @@ impl Workspace {
         window: SavedWindow,
         last: bool,
         relaunch: bool,
-    ) -> Result<Option<WindowId>> {
+        first_err: &mut Option<crate::session::Error>,
+    ) -> Option<WindowId> {
         let size = GridSize::new(self.config.window.columns, self.config.window.rows);
         let id = WindowId::new();
         // A frontend that does not show spaces has no control that reaches a space that is
@@ -1887,7 +1927,8 @@ impl Workspace {
         for saved_tab in window.tabs {
             let mut nodes = saved_tab.nodes.into_iter();
             let mut focused = None;
-            let Some(root) = self.restore_tree(&mut nodes, id, size, dir, &mut focused)? else {
+            let Some(root) = self.restore_tree(&mut nodes, id, size, dir, &mut focused, first_err)
+            else {
                 continue;
             };
             let zoom_levels = saved_tab.zoomed.then_some(saved_tab.zoom_levels);
@@ -1909,9 +1950,8 @@ impl Workspace {
             }
             spaces.push(space);
         }
-        let Some(mut layout) = WindowLayout::from_spaces(spaces, on_screen) else {
-            return Ok(None);
-        };
+        let layout = WindowLayout::from_spaces(spaces, on_screen)?;
+        let mut layout = layout;
         if let Some(saved) = window.pinned
             && let Some(edge) = Direction::from_name(&saved.edge)
         {
@@ -1924,7 +1964,7 @@ impl Workspace {
             }
             let mut focused = None;
             if let Some(root) =
-                self.restore_tree(&mut nodes.into_iter(), id, size, dir, &mut focused)?
+                self.restore_tree(&mut nodes.into_iter(), id, size, dir, &mut focused, first_err)
             {
                 let selected = focused.unwrap_or_else(|| root.first_pane());
                 layout.set_pinned(Pinned {
@@ -1965,10 +2005,11 @@ impl Workspace {
             ..Window::new(id, layout, window.font_size)
         });
         self.sync_broadcast(id);
-        Ok(Some(id))
+        Some(id)
     }
 
-    /// The next subtree from `nodes`; `None` when the list ends early (a damaged file).
+    /// The next subtree from `nodes`; `None` when the list ends early (a damaged file) or
+    /// every pane in the subtree failed to start.
     fn restore_tree(
         &mut self,
         nodes: &mut impl Iterator<Item = SavedNode>,
@@ -1976,39 +2017,47 @@ impl Workspace {
         size: GridSize,
         dir: &Path,
         focused: &mut Option<PaneId>,
-    ) -> Result<Option<Node>> {
-        Ok(match nodes.next() {
+        first_err: &mut Option<crate::session::Error>,
+    ) -> Option<Node> {
+        match nodes.next() {
             None => None,
             Some(SavedNode::Pane {
                 focused: is_focused,
                 pane,
-            }) => {
-                let pane = self.restore_pane(window, size, dir, *pane)?;
-                if is_focused {
-                    *focused = Some(pane);
+            }) => match self.restore_pane(window, size, dir, *pane) {
+                Ok(pane) => {
+                    if is_focused {
+                        *focused = Some(pane);
+                    }
+                    Some(Node::Pane(pane))
                 }
-                Some(Node::Pane(pane))
-            }
+                Err(err) => {
+                    log::warn!("session restore: pane did not start ({err}); skipping");
+                    first_err.get_or_insert(err);
+                    None
+                }
+            },
             Some(SavedNode::Split { horizontal, ratio }) => {
-                let Some(first) = self.restore_tree(nodes, window, size, dir, focused)? else {
-                    return Ok(None);
-                };
-                let Some(second) = self.restore_tree(nodes, window, size, dir, focused)? else {
-                    return Ok(Some(first));
-                };
-                Some(Node::Split {
-                    id: SplitId::new(),
-                    axis: if horizontal {
-                        Axis::Horizontal
-                    } else {
-                        Axis::Vertical
-                    },
-                    ratio: ratio.clamp(0.05, 0.95),
-                    first: Box::new(first),
-                    second: Box::new(second),
-                })
+                // Always traverse both subtrees so the pre-order iterator stays aligned.
+                let first = self.restore_tree(nodes, window, size, dir, focused, first_err);
+                let second = self.restore_tree(nodes, window, size, dir, focused, first_err);
+                match (first, second) {
+                    (Some(first), Some(second)) => Some(Node::Split {
+                        id: SplitId::new(),
+                        axis: if horizontal {
+                            Axis::Horizontal
+                        } else {
+                            Axis::Vertical
+                        },
+                        ratio: ratio.clamp(0.05, 0.95),
+                        first: Box::new(first),
+                        second: Box::new(second),
+                    }),
+                    (Some(only), None) | (None, Some(only)) => Some(only),
+                    (None, None) => None,
+                }
             }
-        })
+        }
     }
 }
 

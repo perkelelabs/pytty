@@ -1914,3 +1914,70 @@ fn set_restore_command_tracks_a_descendant_pid_and_expires_when_it_leaves() {
     drop(ws);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn restore_skips_failing_pane_and_keeps_siblings() {
+    let mut h = Harness::new("partial-fail", "read x", |_| {});
+    let (_, panes) = h.window(3);
+    assert_eq!(panes.len(), 4);
+    h.ws.save_session(&h.dir, false).unwrap();
+
+    // Mark the first pane in the split with a profile whose SHELL does not exist.
+    let path = h.dir.join("session.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let patched = text.replacen(
+        "kind = \"pane\"\n",
+        "kind = \"pane\"\nprofile = \"broken\"\n",
+        1,
+    );
+    assert_ne!(patched, text, "expected a pane node in session.toml");
+    std::fs::write(&path, patched).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.restore.commands = false;
+    cfg.shell_integration.enabled = false;
+    cfg.terminal.command = Vec::new();
+    let mut broken = pytty_core::config::Profile::default();
+    broken
+        .env
+        .insert("SHELL".into(), "/nonexistent/pytty-test-shell".into());
+    cfg.profiles.insert("broken".into(), broken);
+
+    let (mut next, _) = Workspace::new(cfg, Arc::new(|_| {}));
+    let restored = next.restore_session(&h.dir).unwrap();
+    assert_eq!(restored.len(), 1);
+    let snap = next.snapshot(restored[0]).unwrap();
+    assert_eq!(snap.tabs.len(), 3);
+    assert_eq!(pane_count(&next, restored[0]), 3);
+    let tab0_panes = snap.tabs[0]
+        .nodes
+        .iter()
+        .filter(|node| matches!(node.kind, LayoutNodeKind::Pane(_)))
+        .count();
+    assert_eq!(tab0_panes, 1);
+
+    drop(next);
+    let _ = std::fs::remove_dir_all(&h.dir);
+}
+
+#[test]
+fn restore_returns_err_when_every_pane_fails() {
+    let mut h = Harness::new("total-fail", "read x", |_| {});
+    h.window(2);
+    h.ws.save_session(&h.dir, false).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.restore.commands = false;
+    cfg.shell_integration.enabled = false;
+    cfg.terminal.command = Vec::new();
+    cfg.terminal
+        .env
+        .insert("SHELL".into(), "/nonexistent/pytty-test-shell".into());
+
+    let (mut next, _) = Workspace::new(cfg, Arc::new(|_| {}));
+    assert!(next.restore_session(&h.dir).is_err());
+    assert!(next.windows().is_empty());
+
+    drop(next);
+    let _ = std::fs::remove_dir_all(&h.dir);
+}
