@@ -1972,6 +1972,14 @@ impl WindowLayout {
     /// window shows the same space as before. A space left without tabs closes, and when
     /// that was the space on screen, the window shows the space of the tab.
     pub fn move_tab_to_space(&mut self, from: impl TabRef, space: usize) -> bool {
+        self.move_tab_to_space_at(from, space, usize::MAX)
+    }
+
+    /// Move tab `from` to position `index` (clamped to the end) of space `space` and make
+    /// it the active tab there. The window shows the same space as before. A space left
+    /// without tabs closes, and when that was the space on screen, the window shows the
+    /// space of the tab.
+    pub fn move_tab_to_space_at(&mut self, from: impl TabRef, space: usize, index: usize) -> bool {
         let from = from.place(self);
         if from.space == space || space >= self.spaces.len() || self.tab(from).is_none() {
             return false;
@@ -1985,7 +1993,7 @@ impl WindowLayout {
         }
         let target = self.space_index(target).expect("the target space stayed");
         let end = self.spaces[target].tabs.len();
-        self.spaces[target].insert(end, tab);
+        self.spaces[target].insert(index.min(end), tab);
         self.active_space = self.space_index(on_screen).unwrap_or(target);
         self.focus_new_tab(shown);
         true

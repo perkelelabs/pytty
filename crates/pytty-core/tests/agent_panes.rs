@@ -915,24 +915,100 @@ fn a_change_of_the_program_names_changes_the_list() {
 /// event.
 #[test]
 fn the_poll_reads_a_pane_with_prompt_marks_only_while_a_command_runs() {
-    let mut h = Harness::new(|_| {});
+    let dir = std::env::temp_dir().join(format!("pytty-agents-poll-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let agent_bin = dir.join("myagent");
+    std::os::unix::fs::symlink("/bin/sleep", &agent_bin).unwrap();
+
+    let mut h = Harness::new(|config| {
+        config.sidebar.agent_programs = vec!["myagent".into()];
+    });
     let window = h.ws.open_window(None).unwrap();
     let shell = h.ws.focused_pane(window).unwrap();
     let mark = |code: &str| format!("printf '\\033]133;{code}\\033\\\\'");
-    // The marks ask for a read at once, while sh is the program; `sleep` comes later.
+    // The marks ask for a read at once, while sh and `sleep` (not an agent) run;
+    // `myagent` comes later after the poll would fire.
     let script = |marks: &[&str]| {
         let marks: Vec<String> = marks.iter().map(|code| mark(code)).collect();
-        format!("{}; sleep 0.5; exec sleep 30", marks.join("; "))
+        format!(
+            "{}; sleep 0.5; exec '{}' 30",
+            marks.join("; "),
+            agent_bin.display()
+        )
     };
     let running = h.tab_with(shell, &["/bin/sh", "-c", &script(&["A", "C"])]);
     let finished = h.tab_with(running, &["/bin/sh", "-c", &script(&["A", "C", "D;0"])]);
     h.wait_until("the program of the running command", |ws| {
         ws.agent_pane(running).is_some()
     });
-    // Two polls after `exec sleep`: the pane with no running command was not read again.
+    // Two polls after `exec myagent`: the pane with no running command was not read again.
     std::thread::sleep(Duration::from_millis(4500));
     h.ws.poll_events();
     assert_eq!(h.ws.agent_pane(finished), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// On Linux, a wrapped agent (where the wrapper is the foreground process group leader and
+/// the agent is a child in the same group) stays in the list as `Idle` after its `done`
+/// report is viewed, and leaves the list once the wrapped agent exits.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_wrapped_agent_stays_idle_after_done_is_viewed() {
+    let dir = std::env::temp_dir().join(format!("pytty-agents-wrapped-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let agent_bin = dir.join("myagent");
+    std::os::unix::fs::symlink("/bin/sleep", &agent_bin).unwrap();
+
+    let mut h = Harness::new(|config| {
+        config.sidebar.agent_programs = vec!["myagent".into()];
+    });
+    let window = h.ws.open_window(None).unwrap();
+    let shell = h.ws.focused_pane(window).unwrap();
+    h.ws.set_window_focused(window, true);
+    // Run `myagent` without `exec` so `/bin/sh` stays the process group leader.
+    let script = format!(
+        "'{}' 30 & pid=$!; echo $pid > '{}/pid'; read go; printf '\\033]7501;state=done:app=antigravity\\033\\\\'; wait $pid; read x",
+        agent_bin.display(),
+        dir.display()
+    );
+    let wrapped = h.tab_with(shell, &["/bin/sh", "-c", &script]);
+    assert!(h.ws.focus_pane(shell));
+    h.wait_until("wrapped agent detected", |ws| {
+        ws.agent_pane(wrapped)
+            .is_some_and(|agent| agent.name == "myagent")
+    });
+
+    // Emit `done` while `wrapped` is in the background.
+    h.ws.session(wrapped).unwrap().write(b"\n");
+    h.wait_until("wrapped agent in Done state", |ws| {
+        ws.agent_pane(wrapped)
+            .is_some_and(|agent| agent.name == "myagent" && agent.state == AgentPaneState::Done)
+    });
+
+    // Viewing the pane clears `done`, and the wrapped agent stays listed as `Idle`.
+    assert!(h.ws.focus_pane(wrapped));
+    h.ws.poll_events();
+    let agent =
+        h.ws.agent_pane(wrapped)
+            .expect("wrapped agent stays listed");
+    assert_eq!(agent.name, "myagent");
+    assert_eq!(agent.state, AgentPaneState::Idle);
+
+    // Once the child agent process ends, the pane leaves the agents list.
+    let pid: u32 = std::fs::read_to_string(dir.join("pid"))
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let _ = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status();
+    h.wait_until("wrapped agent leaves list after exit", |ws| {
+        ws.agent_pane(wrapped).is_none()
+    });
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The sh of a tab that reports a result (OSC 7501 `done`) after `wait`, and then becomes

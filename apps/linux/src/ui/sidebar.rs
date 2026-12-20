@@ -52,7 +52,9 @@ use super::sidebar_lists::{Section, SidebarLists};
 use super::sidebar_look::state_class;
 use super::sidebar_split::SidebarSplit;
 use super::tab::TabContent;
-use super::window::{PyTTYWindow, SingleTabDrag, transfer_single_tab_to_space};
+use super::window::{
+    PyTTYWindow, SingleTabDrag, transfer_single_tab_to_space, transfer_single_tab_to_target,
+};
 
 /// The CSS class of the row that navigation mode selects (the frame of `app.rs`).
 const NAVIGATION_CLASS: &str = "pytty-navigation";
@@ -81,12 +83,18 @@ const TIER_SEPARATOR_CLASS: &str = "pytty-tier-separator";
 /// the space of the drop, or the view where the drag started for a drop that does not move
 /// the tab (`window.rs`, `drop_view`). A drop that the row refuses would open a new window,
 /// so the row accepts each tab.
+#[derive(Clone, Copy, Debug)]
+pub enum SpaceDropTarget {
+    Space(SpaceId),
+    Tab(TabId),
+}
+
 #[derive(Clone, Debug)]
 pub struct SpaceDrop {
     pub page: adw::TabPage,
-    /// The space of the row, when the tab can move there
-    /// (`Workspace::move_tab_to_space_unavailable`).
-    pub to: Option<SpaceId>,
+    /// The target space or tab slot, when the tab can move there
+    /// (`Workspace::move_tab_to_space_unavailable` / `Workspace::can_reorder_tab_to_tab`).
+    pub to: Option<SpaceDropTarget>,
 }
 
 /// The content of the drag of a space row: the id of its space. It is a type of its own, so
@@ -94,6 +102,11 @@ pub struct SpaceDrop {
 #[derive(Clone, Copy, Debug, glib::Boxed)]
 #[boxed_type(name = "PyTTYSpaceDrag")]
 struct SpaceDrag(u64);
+
+/// The content of the drag of a non-pinned agent row: the id of its tab.
+#[derive(Clone, Copy, Debug, glib::Boxed)]
+#[boxed_type(name = "PyTTYAgentTabDrag")]
+struct AgentTabDrag(u64);
 
 /// The widgets of one row.
 struct Row {
@@ -188,7 +201,10 @@ fn debug_marks(state: Option<AgentPaneState>, bold: bool) -> String {
 /// Where a click on a row of the agents list goes.
 #[derive(Clone, Copy)]
 enum Target {
-    Pane(PaneId),
+    Pane {
+        pane: PaneId,
+        tab: Option<TabId>,
+    },
     /// A heading row: its space, none for the heading of the pinned panes.
     Space(Option<SpaceId>),
 }
@@ -327,7 +343,16 @@ impl Sidebar {
         ));
         list.add_controller(menu_click);
         list.add_controller(drag_source(&spaces));
-        lists.add_controller(drop_target(&spaces, &list));
+        agents
+            .list
+            .add_controller(agent_drag_source(&agents.targets));
+        lists.add_controller(drop_target(
+            &spaces,
+            &list,
+            &agents.list,
+            &agents.targets,
+            &agents.priority,
+        ));
         let grip = gtk::Box::builder().visible(false).build();
         grip.set_cursor_from_name(Some("col-resize"));
         grip.add_controller(width_drag(&lists));
@@ -946,7 +971,7 @@ impl Agents {
                     .ok()
                     .and_then(|i| targets.borrow().get(i).copied());
                 match target {
-                    Some(Target::Pane(pane)) => go_to(pane),
+                    Some(Target::Pane { pane, .. }) => go_to(pane),
                     Some(Target::Space(Some(space))) => {
                         // The window of the space comes to the front, as for an agent row.
                         if let Some(pane) = with_ws(|ws| ws.space_pane(space)) {
@@ -993,7 +1018,10 @@ impl Agents {
         *self.targets.borrow_mut() = data
             .iter()
             .map(|row| match row {
-                AgentsListRow::Agent(row) => Target::Pane(row.pane),
+                AgentsListRow::Agent(row) => Target::Pane {
+                    pane: row.pane,
+                    tab: row.tab,
+                },
                 AgentsListRow::Heading(heading) => Target::Space(heading.space),
             })
             .collect();
@@ -1041,7 +1069,7 @@ fn focused_row_index(targets: &[Target], focused: Option<PaneId>) -> Option<usiz
     let pane = focused?;
     targets
         .iter()
-        .position(|target| matches!(target, Target::Pane(p) if *p == pane))
+        .position(|target| matches!(target, Target::Pane { pane: p, .. } if *p == pane))
 }
 
 /// The title above a list of the sidebar, in lower case as in herdr. The accessible name
@@ -1389,45 +1417,117 @@ fn drag_source(spaces: &Rc<RefCell<Vec<SpaceId>>>) -> gtk::DragSource {
     source
 }
 
+/// The drag of an agent row: its content is the tab of the pane ([`AgentTabDrag`]), and
+/// its icon is the row. Headings and pinned panes are not draggable.
+fn agent_drag_source(targets: &Rc<RefCell<Vec<Target>>>) -> gtk::DragSource {
+    let source = gtk::DragSource::builder()
+        .actions(gdk::DragAction::MOVE)
+        .build();
+    source.connect_prepare(glib::clone!(
+        #[strong]
+        targets,
+        move |source, x, y| {
+            let list = source.widget().and_downcast::<gtk::ListBox>()?;
+            let row = list.row_at_y(y as i32)?;
+            let index = usize::try_from(row.index()).ok()?;
+            let Target::Pane { tab: Some(tab), .. } = targets.borrow().get(index).copied()? else {
+                return None;
+            };
+            let at = row.compute_bounds(&list)?;
+            let paintable = gtk::WidgetPaintable::new(Some(&row));
+            source.set_icon(
+                Some(&paintable),
+                x as i32 - at.x() as i32,
+                y as i32 - at.y() as i32,
+            );
+            let value = AgentTabDrag(tab.get()).to_value();
+            Some(gdk::ContentProvider::for_value(&value))
+        }
+    ));
+    source
+}
+
 /// The drop target of the sidebar: a space row of this window goes to the place of the
-/// row under the pointer, and a tab moves to the space of that row. A tab that the user
-/// drops elsewhere on the sidebar (also over a space row that is scrolled out) goes back to
-/// its place, and opens no new window.
-fn drop_target(spaces: &Rc<RefCell<Vec<SpaceId>>>, list: &gtk::ListBox) -> gtk::DropTarget {
+/// row under the pointer, a tab moves to the space of that row, and an agent row moves
+/// its tab to another space row, heading row, or (in grouped order) agent row slot. A tab
+/// that the user drops elsewhere on the sidebar (also over a space row that is scrolled
+/// out) goes back to its place, and opens no new window.
+fn drop_target(
+    spaces: &Rc<RefCell<Vec<SpaceId>>>,
+    list: &gtk::ListBox,
+    agents_list: &gtk::ListBox,
+    agents_targets: &Rc<RefCell<Vec<Target>>>,
+    agents_priority: &Rc<Cell<bool>>,
+) -> gtk::DropTarget {
     let target = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::MOVE);
     target.set_types(&[
         adw::TabPage::static_type(),
         SingleTabDrag::static_type(),
         SpaceDrag::static_type(),
+        AgentTabDrag::static_type(),
     ]);
     // The row of the spaces list under the point `x`, `y` of the lists.
-    let row_under = |target: &gtk::DropTarget, x: f64, y: f64| {
+    let space_row_under = |target: &gtk::DropTarget, x: f64, y: f64| {
         let lists = target.widget().and_downcast::<SidebarLists>()?;
         lists.spaces_row_at(x, y)
+    };
+    let agent_row_under = |target: &gtk::DropTarget, x: f64, y: f64| {
+        let lists = target.widget().and_downcast::<SidebarLists>()?;
+        lists.agents_row_at(x, y)
     };
     // The value of a local drag is there during the motion, so the row can ask the core.
     target.set_preload(true);
     target.connect_motion(glib::clone!(
         #[strong]
         spaces,
+        #[strong]
+        agents_targets,
+        #[strong]
+        agents_priority,
         #[weak]
         list,
+        #[weak]
+        agents_list,
         #[upgrade_or]
         gdk::DragAction::empty(),
         move |target, x, y| {
-            let row = row_under(target, x, y);
-            let space = row.as_ref().and_then(|row| {
-                let index = usize::try_from(row.index()).ok()?;
-                spaces.borrow().get(index).copied()
-            });
             let value = target.value();
-            let accepts = space.is_some_and(|space| match &value {
-                Some(value) => accepts_drop(value, space),
-                None => false,
+            if let Some(row) = space_row_under(target, x, y) {
+                agents_list.drag_unhighlight_row();
+                let space = usize::try_from(row.index())
+                    .ok()
+                    .and_then(|index| spaces.borrow().get(index).copied());
+                let accepts = space.is_some_and(|space| match &value {
+                    Some(value) => accepts_drop(value, space),
+                    None => false,
+                });
+                if accepts {
+                    list.drag_highlight_row(&row);
+                } else {
+                    list.drag_unhighlight_row();
+                }
+                return gdk::DragAction::MOVE;
+            }
+            list.drag_unhighlight_row();
+            let agent_row = agent_row_under(target, x, y);
+            let accepts_agent = agent_row.as_ref().is_some_and(|row| {
+                let Some(value) = &value else {
+                    return false;
+                };
+                let Ok(AgentTabDrag(raw)) = value.get::<AgentTabDrag>() else {
+                    return false;
+                };
+                let Some(item) = usize::try_from(row.index())
+                    .ok()
+                    .and_then(|i| agents_targets.borrow().get(i).copied())
+                else {
+                    return false;
+                };
+                accepts_agent_drop(TabId::from_raw(raw), item, agents_priority.get())
             });
-            match row.filter(|_| accepts) {
-                Some(row) => list.drag_highlight_row(&row),
-                None => list.drag_unhighlight_row(),
+            match agent_row.filter(|_| accepts_agent) {
+                Some(row) => agents_list.drag_highlight_row(&row),
+                None => agents_list.drag_unhighlight_row(),
             }
             // Also a drop that does nothing: a refused drop makes libadwaita open a window.
             gdk::DragAction::MOVE
@@ -1436,37 +1536,58 @@ fn drop_target(spaces: &Rc<RefCell<Vec<SpaceId>>>, list: &gtk::ListBox) -> gtk::
     target.connect_leave(glib::clone!(
         #[weak]
         list,
-        move |_| list.drag_unhighlight_row()
+        #[weak]
+        agents_list,
+        move |_| {
+            list.drag_unhighlight_row();
+            agents_list.drag_unhighlight_row();
+        }
     ));
     target.connect_drop(glib::clone!(
         #[strong]
         spaces,
+        #[strong]
+        agents_targets,
+        #[strong]
+        agents_priority,
         #[weak]
         list,
+        #[weak]
+        agents_list,
         #[upgrade_or]
         false,
         move |target, value, x, y| {
             list.drag_unhighlight_row();
-            let row = row_under(target, x, y)
+            agents_list.drag_unhighlight_row();
+            let space_row = space_row_under(target, x, y)
                 .and_then(|row| usize::try_from(row.index()).ok())
                 .and_then(|i| Some((i, *spaces.borrow().get(i)?)));
             if let Ok(page) = value.get::<adw::TabPage>() {
-                drop_tab(page, row.map(|(_, space)| space));
+                drop_tab(page, space_row.map(|(_, space)| space));
                 return true;
             }
             if let Ok(SingleTabDrag(raw)) = value.get::<SingleTabDrag>() {
                 let tab = TabId::from_raw(raw);
-                if let Some((_, space)) = row
-                    && with_ws(|ws| ws.move_tab_to_space_unavailable(tab, space)).is_none()
-                    && let Some(dest_window) = with_ws(|ws| ws.window_of_space(space))
-                {
-                    glib::idle_add_local_once(move || {
-                        transfer_single_tab_to_space(tab, dest_window, space);
-                    });
+                if let Some((_, space)) = space_row {
+                    move_tab_to_space_async(tab, space);
                 }
                 return true;
             }
-            match (value.get::<SpaceDrag>(), row) {
+            if let Ok(AgentTabDrag(raw)) = value.get::<AgentTabDrag>() {
+                let tab = TabId::from_raw(raw);
+                if let Some((_, space)) = space_row {
+                    move_tab_to_space_async(tab, space);
+                    return true;
+                }
+                let item = agent_row_under(target, x, y)
+                    .and_then(|row| usize::try_from(row.index()).ok())
+                    .and_then(|i| agents_targets.borrow().get(i).copied());
+                let Some(item) = item else {
+                    return false;
+                };
+                return drop_agent_tab(tab, item, agents_priority.get());
+            }
+            match (value.get::<SpaceDrag>(), space_row) {
                 (Ok(SpaceDrag(space)), Some((index, _))) => {
                     drop_space(SpaceId::from_raw(space), index, &list)
                 }
@@ -1494,10 +1615,90 @@ fn accepts_drop(value: &glib::Value, space: SpaceId) -> bool {
         return with_ws(|ws| ws.move_tab_to_space_unavailable(TabId::from_raw(raw), space))
             .is_none();
     }
+    if let Ok(AgentTabDrag(raw)) = value.get::<AgentTabDrag>() {
+        return with_ws(|ws| ws.move_tab_to_space_unavailable(TabId::from_raw(raw), space))
+            .is_none();
+    }
     value.get::<SpaceDrag>().is_ok_and(|SpaceDrag(dragged)| {
         let dragged = SpaceId::from_raw(dragged);
         dragged != space && with_ws(|ws| ws.window_of_space(dragged) == ws.window_of_space(space))
     })
+}
+
+fn accepts_agent_drop(tab: TabId, target: Target, priority: bool) -> bool {
+    match target {
+        Target::Space(Some(space)) => {
+            with_ws(|ws| ws.move_tab_to_space_unavailable(tab, space)).is_none()
+        }
+        Target::Pane {
+            tab: Some(target_tab),
+            ..
+        } if !priority => with_ws(|ws| ws.can_reorder_tab_to_tab(tab, target_tab)),
+        _ => false,
+    }
+}
+
+fn move_tab_to_space_async(tab: TabId, space: SpaceId) {
+    if with_ws(|ws| ws.move_tab_to_space_unavailable(tab, space)).is_some() {
+        return;
+    }
+    let Some((source_window, _)) = with_ws(|ws| ws.space_of_tab(tab)) else {
+        return;
+    };
+    let Some(dest_window) = with_ws(|ws| ws.window_of_space(space)) else {
+        return;
+    };
+    if source_window == dest_window {
+        if with_ws(|ws| ws.move_tab_to_space(tab, space))
+            && let Some(app) = PyTTYApplication::get()
+        {
+            app.pump();
+        }
+    } else {
+        glib::idle_add_local_once(move || {
+            transfer_single_tab_to_space(tab, dest_window, space);
+        });
+    }
+}
+
+fn drop_agent_tab(tab: TabId, target: Target, priority: bool) -> bool {
+    if !accepts_agent_drop(tab, target, priority) {
+        return false;
+    }
+    match target {
+        Target::Space(Some(space)) => {
+            move_tab_to_space_async(tab, space);
+            true
+        }
+        Target::Pane {
+            tab: Some(target_tab),
+            ..
+        } => {
+            let (Some((source_win, _)), Some((dest_win, dest_space))) =
+                with_ws(|ws| (ws.space_of_tab(tab), ws.space_of_tab(target_tab)))
+            else {
+                return false;
+            };
+            if source_win == dest_win {
+                if with_ws(|ws| ws.reorder_tab_to_tab(tab, target_tab))
+                    && let Some(app) = PyTTYApplication::get()
+                {
+                    app.pump();
+                }
+            } else {
+                glib::idle_add_local_once(move || {
+                    transfer_single_tab_to_target(
+                        tab,
+                        dest_win,
+                        dest_space,
+                        SpaceDropTarget::Tab(target_tab),
+                    );
+                });
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 /// A tab dropped on the row of `space` (`None`: not on a row). The page lands where
@@ -1511,9 +1712,13 @@ fn drop_tab(page: adw::TabPage, space: Option<SpaceId>) {
         .downcast::<TabContent>()
         .ok()
         .and_then(|c| c.tab());
-    let to = space.filter(|&space| {
-        tab.is_some_and(|tab| with_ws(|ws| ws.move_tab_to_space_unavailable(tab, space)).is_none())
-    });
+    let to = space
+        .filter(|&space| {
+            tab.is_some_and(|tab| {
+                with_ws(|ws| ws.move_tab_to_space_unavailable(tab, space)).is_none()
+            })
+        })
+        .map(SpaceDropTarget::Space);
     app.set_space_drop(Some(SpaceDrop { page, to }));
 }
 
@@ -1558,9 +1763,15 @@ mod tests {
     fn focused_row_index_finds_only_matching_agent_pane() {
         let targets = [
             Target::Space(Some(SpaceId::from_raw(1))),
-            Target::Pane(PaneId::from_raw(10)),
+            Target::Pane {
+                pane: PaneId::from_raw(10),
+                tab: Some(TabId::from_raw(1)),
+            },
             Target::Space(None),
-            Target::Pane(PaneId::from_raw(20)),
+            Target::Pane {
+                pane: PaneId::from_raw(20),
+                tab: None,
+            },
         ];
         assert_eq!(
             focused_row_index(&targets, Some(PaneId::from_raw(10))),

@@ -424,6 +424,78 @@ impl Workspace {
         self.move_space_to(space, index.saturating_add_signed(delta))
     }
 
+    /// The window and space containing `tab`, or `None` if `tab` is not open.
+    pub fn space_of_tab(&self, tab: TabId) -> Option<(WindowId, SpaceId)> {
+        let window = self.window_of_tab(tab)?;
+        let layout = &self.window(window)?.layout;
+        let place = layout.tab_index(tab)?;
+        Some((window, layout.spaces()[place.space].id()))
+    }
+
+    /// Whether `tab` can be reordered or moved to the slot of `target`.
+    pub fn can_reorder_tab_to_tab(&self, tab: TabId, target: TabId) -> bool {
+        if tab == target {
+            return false;
+        }
+        let (Some(source_win), Some(target_win)) =
+            (self.window_of_tab(tab), self.window_of_tab(target))
+        else {
+            return false;
+        };
+        let (Some(source_layout), Some(target_layout)) = (
+            self.window(source_win).map(|w| &w.layout),
+            self.window(target_win).map(|w| &w.layout),
+        ) else {
+            return false;
+        };
+        let (Some(from), Some(to)) = (
+            source_layout.tab_index(tab),
+            target_layout.tab_index(target),
+        ) else {
+            return false;
+        };
+        if source_win == target_win && from.space == to.space {
+            return true;
+        }
+        let target_space = target_layout.spaces()[to.space].id();
+        self.move_tab_to_space_unavailable(tab, target_space)
+            .is_none()
+    }
+
+    /// Reorder or move `tab` to the slot of `target`. In the same space this keeps the
+    /// active tab unchanged; moving across spaces or windows follows the space-move rules
+    /// and inserts at `target`'s index.
+    pub fn reorder_tab_to_tab(&mut self, tab: TabId, target: TabId) -> bool {
+        if !self.can_reorder_tab_to_tab(tab, target) {
+            return false;
+        }
+        let (Some(source_win), Some(target_win)) =
+            (self.window_of_tab(tab), self.window_of_tab(target))
+        else {
+            return false;
+        };
+        let (Some(from), Some(to)) = (
+            self.window(source_win)
+                .and_then(|w| w.layout.tab_index(tab)),
+            self.window(target_win)
+                .and_then(|w| w.layout.tab_index(target)),
+        ) else {
+            return false;
+        };
+        if source_win == target_win && from.space == to.space {
+            return self.change_layout(source_win, |layout| {
+                layout.reorder_tab(from, to.tab).is_some()
+            });
+        }
+        if source_win == target_win {
+            return self.change_layout(source_win, |layout| {
+                layout.move_tab_to_space_at(from, to.space, to.tab)
+            });
+        }
+        self.transfer_tab(tab, source_win, Some((target_win, to)))
+            .is_some()
+    }
+
     /// Move `tab` to the end of `space` and make it the active tab there. The window of
     /// `space` shows the same space as before. The tab can come from another window (a
     /// drop on a row of the sidebar of this window). A space left without tabs closes, and
@@ -1289,6 +1361,74 @@ mod tests {
                 .contains(&WorkspaceEvent::WindowClosed(other))
         );
         assert!(!ws.windows().contains(&other));
+    }
+
+    #[test]
+    fn reorder_tab_to_tab_reorders_same_space_and_moves_across_spaces_and_windows() {
+        let mut ws = workspace();
+        let (window, [a, b, c]) = two_spaces(&mut ws);
+        // Add a third tab `m` in the first space (already active after `two_spaces`).
+        assert_eq!(ws.spaces(window).unwrap().active_space, 0);
+        let focus = ws.focused_pane(window).unwrap();
+        assert!(ws.perform(Action::NewTab, focus).unwrap());
+        let m = ws.focused_pane(window).unwrap();
+        ws.poll_events();
+
+        let (ta, tb, tm, tc) = (
+            ws.tab_showing(a).unwrap(),
+            ws.tab_showing(b).unwrap(),
+            ws.tab_showing(m).unwrap(),
+            ws.tab_showing(c).unwrap(),
+        );
+        assert!(!ws.can_reorder_tab_to_tab(ta, ta));
+        assert!(!ws.reorder_tab_to_tab(ta, ta));
+        assert!(ws.can_reorder_tab_to_tab(ta, tm));
+
+        let spaces_before = ws.spaces_revision();
+        let agents_before = ws.agent_panes_revision();
+        // Move `a` down to `m`'s slot: [b, m, a], active tab stays `m`.
+        assert!(ws.reorder_tab_to_tab(ta, tm));
+        assert_eq!(
+            space_panes(&ws, window),
+            [vec![vec![b], vec![m], vec![a]], vec![vec![c]]]
+        );
+        assert_eq!(ws.focused_pane(window), Some(m));
+        ws.poll_events();
+        assert_ne!(ws.spaces_revision(), spaces_before);
+        assert_ne!(ws.agent_panes_revision(), agents_before);
+
+        // Move `a` back up to `b`'s slot: [a, b, m], active tab stays `m`.
+        assert!(ws.reorder_tab_to_tab(ta, tb));
+        assert_eq!(
+            space_panes(&ws, window),
+            [vec![vec![a], vec![b], vec![m]], vec![vec![c]]]
+        );
+        assert_eq!(ws.focused_pane(window), Some(m));
+
+        // Move `b` across spaces into space 2 at `c`'s slot (index 0): [[a, m], [b, c]].
+        assert!(ws.reorder_tab_to_tab(tb, tc));
+        assert_eq!(
+            space_panes(&ws, window),
+            [vec![vec![a], vec![m]], vec![vec![b], vec![c]]]
+        );
+
+        // Cross-window: move tab from another window to `c`'s slot (index 1 in space 2).
+        let other = ws.open_window(None).unwrap();
+        let d = ws.focused_pane(other).unwrap();
+        assert!(ws.perform(Action::NewTab, d).unwrap());
+        let e = ws.focused_pane(other).unwrap();
+        ws.poll_events();
+        let te = ws.tab_showing(e).unwrap();
+        assert_eq!(
+            ws.space_of_tab(te),
+            Some((other, ws.spaces(other).unwrap().spaces[0].id))
+        );
+        assert!(ws.reorder_tab_to_tab(te, tc));
+        assert_eq!(
+            space_panes(&ws, window),
+            [vec![vec![a], vec![m]], vec![vec![b], vec![e], vec![c]]]
+        );
+        assert_eq!(space_panes(&ws, other), [[[d]]]);
     }
 
     /// The reasons that a drop of a tab on a space row and the tab context menu read.

@@ -2770,6 +2770,15 @@ impl Session {
         }
     }
 
+    /// Names of the foreground command in this session (includes descendants in the
+    /// foreground process group on Linux).
+    pub(crate) fn foreground_command_names(&self) -> Option<Vec<String>> {
+        match &self.program {
+            Program::Pty { master, child } => master.foreground_command_names(child),
+            Program::Tmux => None,
+        }
+    }
+
     /// How process `pid` of this session was started (its `argv`, `exe`, and host-baseline
     /// environment diff), bounded by `deadline` on remote/Flatpak host agents.
     pub(crate) fn process_command(

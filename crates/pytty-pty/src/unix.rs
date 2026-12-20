@@ -751,6 +751,11 @@ impl Master {
         foreground_process(&self.0)
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn foreground_group_names(&self) -> Option<Vec<String>> {
+        foreground_group_names(&self.0)
+    }
+
     pub(crate) fn process_command(&self, pid: u32) -> Option<ProcessCommand> {
         process_command(pid)
     }
@@ -899,6 +904,70 @@ pub(crate) fn foreground_process(master: &OwnedFd) -> Option<ProcessInfo> {
         pid,
         name: process_name(pid)?,
     })
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn parse_stat_pgrp(stat: &str) -> Option<u32> {
+    let close = stat.rfind(')')?;
+    let rest = stat.get(close + 1..)?;
+    rest.split_ascii_whitespace().nth(2)?.parse::<u32>().ok()
+}
+
+#[cfg(target_os = "linux")]
+fn process_pgrp(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    parse_stat_pgrp(&stat)
+}
+
+#[cfg(target_os = "linux")]
+fn process_group_names(leader: u32) -> Option<Vec<String>> {
+    use std::collections::{HashSet, VecDeque};
+
+    let mut names = vec![process_name(leader)?];
+    let mut visited = HashSet::new();
+    let mut queue = VecDeque::new();
+    visited.insert(leader);
+    queue.push_back(leader);
+
+    while let Some(pid) = queue.pop_front() {
+        let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) else {
+            continue;
+        };
+        for entry in tasks.flatten() {
+            let Ok(children) = std::fs::read_to_string(entry.path().join("children")) else {
+                continue;
+            };
+            for child in children
+                .split_ascii_whitespace()
+                .filter_map(|s| s.parse::<u32>().ok())
+            {
+                if visited.len() >= 64 {
+                    return Some(names);
+                }
+                if !visited.insert(child) {
+                    continue;
+                }
+                if process_pgrp(child) != Some(leader) {
+                    continue;
+                }
+                if let Some(name) = process_name(child)
+                    && !names.contains(&name)
+                {
+                    names.push(name);
+                }
+                queue.push_back(child);
+            }
+        }
+    }
+    Some(names)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn foreground_group_names(master: &OwnedFd) -> Option<Vec<String>> {
+    // SAFETY: the descriptor is open for the lifetime of `master`.
+    let group = unsafe { libc::tcgetpgrp(master.as_raw_fd()) };
+    let pid = u32::try_from(group).ok().filter(|&pid| pid > 0)?;
+    process_group_names(pid)
 }
 
 /// The size the terminal behind `master` has now.
@@ -1368,6 +1437,55 @@ mod tests {
         assert_eq!(parse_proc_stat_ppid("42 (sleep) Z 10 42 42 0"), None);
         assert_eq!(parse_proc_stat_ppid("42 (sleep) X 10 42 42 0"), None);
         assert_eq!(parse_proc_stat_ppid("bad"), None);
+    }
+
+    #[cfg(not(target_vendor = "apple"))]
+    #[test]
+    fn proc_stat_pgrp_parser_handles_spaces_and_parens() {
+        assert_eq!(parse_stat_pgrp("42 (foo (bar)) S 10 99 42 0"), Some(99));
+        assert_eq!(parse_stat_pgrp("42 (sleep) S 10 42 42 0"), Some(42));
+        assert_eq!(parse_stat_pgrp("42 (sleep) S 10"), None);
+        assert_eq!(parse_stat_pgrp("bad"), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn process_group_names_includes_wrapper_and_child() {
+        use std::os::unix::process::CommandExt as _;
+
+        let mut group_leader = unsafe {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", "sleep 30; :"])
+                .pre_exec(|| {
+                    if libc::setpgid(0, 0) != 0 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                })
+                .spawn()
+                .unwrap()
+        };
+        let pgid = group_leader.id();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut found = Vec::new();
+        while std::time::Instant::now() < deadline {
+            if let Some(names) = process_group_names(pgid) {
+                found = names;
+                if found.iter().any(|n| n == "sh") && found.iter().any(|n| n == "sleep") {
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = rustix::process::kill_process_group(
+            Pid::from_raw(i32::try_from(pgid).unwrap()).unwrap(),
+            Signal::KILL,
+        );
+        let _ = group_leader.wait();
+        assert!(
+            found.iter().any(|n| n == "sh") && found.iter().any(|n| n == "sleep"),
+            "expected sh and sleep in {found:?}"
+        );
     }
 
     #[test]

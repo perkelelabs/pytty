@@ -618,12 +618,13 @@ fn post(shared: &Shared, read: Vec<(PaneId, Option<Vec<String>>)>) -> bool {
     inbox.read.len() != before
 }
 
-/// The names of the foreground program of `session`. On Windows the direct child of the
-/// shell: the end of the chain can be a tool or a server that the agent program
-/// started.
+/// The names of the foreground program of `session`. On Linux this includes descendants in
+/// the foreground process group so wrapped agents expose both wrapper and agent names. On
+/// Windows it is the direct child of the shell: the end of the chain can be a tool or a
+/// server that the agent program started.
 fn foreground_program(pane: PaneId, session: &Session) -> Option<Vec<String>> {
     let start = Instant::now();
-    let names = (session.foreground_command_process()).map(|process| process.names());
+    let names = session.foreground_command_names();
     diagnostics::record_op(Op::PtyForeground, start.elapsed(), Some(pane), || {
         "agent pane: foreground_process query on the worker thread".to_owned()
     });

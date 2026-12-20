@@ -26,7 +26,7 @@ use super::notice_rows::{NoticeRows, RowActions};
 use super::pane::PaneView;
 use super::pane_status::{self, StatusMark};
 use super::pinned::PinnedSplit;
-use super::sidebar::{Sidebar, SpaceDrop};
+use super::sidebar::{Sidebar, SpaceDrop, SpaceDropTarget};
 use super::split::{GAP, allocation};
 use super::swipe_overlay::{PaneVisual, SwipeOverlay, TabVisual};
 use super::tab::TabContent;
@@ -2854,11 +2854,15 @@ impl PyTTYWindow {
         match self.id() {
             // A drop on a space row: the page is at position 0 of this view, and the sync
             // at the end of the drag puts it at its place.
-            Some(_) if drop.is_some() => {
-                if let Some(space) = drop.and_then(|d| d.to) {
+            Some(_) if drop.is_some() => match drop.and_then(|d| d.to) {
+                Some(SpaceDropTarget::Space(space)) => {
                     with_ws(|ws| ws.move_tab_to_space(tab, space));
                 }
-            }
+                Some(SpaceDropTarget::Tab(target_tab)) => {
+                    with_ws(|ws| ws.reorder_tab_to_tab(tab, target_tab));
+                }
+                None => {}
+            },
             Some(id) => {
                 with_ws(|ws| ws.move_tab_to(tab, Some(id), position.max(0) as usize));
             }
@@ -3363,8 +3367,11 @@ fn take_pane_views(page: &adw::TabPage, spare: &mut Vec<PaneView>) {
 /// at position 0 (`detach_into_new_window` in `adw-tab-box.c`, the same from 1.5 to 1.9).
 /// Check this hook when the libadwaita of the Flatpak runtime changes.
 fn drop_view(app: &PyTTYApplication, source: &adw::TabView, drop: SpaceDrop) -> adw::TabView {
-    let target = drop.to.and_then(|space| {
-        let window = with_ws(|ws| ws.window_of_space(space))?;
+    let target = drop.to.and_then(|to| {
+        let (window, space) = match to {
+            SpaceDropTarget::Space(space) => (with_ws(|ws| ws.window_of_space(space))?, space),
+            SpaceDropTarget::Tab(target_tab) => with_ws(|ws| ws.space_of_tab(target_tab))?,
+        };
         app.window(window)?.view_of_space(space)
     });
     match target {
@@ -3484,7 +3491,24 @@ pub(super) fn transfer_single_tab_to_window(tab: TabId, dest_window: WindowId, i
 
 /// Moves a sole tab dragged via [`SingleTabDrag`] into `space` of `dest_window`.
 pub(super) fn transfer_single_tab_to_space(tab: TabId, dest_window: WindowId, space: SpaceId) {
-    if with_ws(|ws| ws.move_tab_to_space_unavailable(tab, space)).is_some() {
+    transfer_single_tab_to_target(tab, dest_window, space, SpaceDropTarget::Space(space));
+}
+
+pub(super) fn transfer_single_tab_to_target(
+    tab: TabId,
+    dest_window: WindowId,
+    space: SpaceId,
+    target: SpaceDropTarget,
+) {
+    let allowed = match target {
+        SpaceDropTarget::Space(space) => {
+            with_ws(|ws| ws.move_tab_to_space_unavailable(tab, space)).is_none()
+        }
+        SpaceDropTarget::Tab(target_tab) => {
+            with_ws(|ws| ws.can_reorder_tab_to_tab(tab, target_tab))
+        }
+    };
+    if !allowed {
         return;
     }
     let Some(app) = PyTTYApplication::get() else {
@@ -3501,7 +3525,7 @@ pub(super) fn transfer_single_tab_to_space(tab: TabId, dest_window: WindowId, sp
     };
     app.set_space_drop(Some(SpaceDrop {
         page: page.clone(),
-        to: Some(space),
+        to: Some(target),
     }));
     source_view.transfer_page(&page, &dest_view, dest_view.n_pages());
 }

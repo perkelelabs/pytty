@@ -58,7 +58,8 @@ pub(crate) const PROTOCOL_MAJOR: u16 = 1;
 /// 5: retired (tag 15 request / tag 14 reply reserved). 6: [`Request::ProcessCommand`].
 /// 7: [`Request::Upgrade`].
 /// 8: [`Request::ProcessDescendant`].
-pub(crate) const PROTOCOL_MINOR: u16 = 8;
+/// 9: [`Request::ForegroundNames`].
+pub(crate) const PROTOCOL_MINOR: u16 = 9;
 /// The first minor version that knows [`Request::Upgrade`].
 const UPGRADE_MINOR: u16 = 7;
 
@@ -116,6 +117,16 @@ impl AnyMaster {
             Self::Remote(master) if master.client.local => unix::foreground_process(&master.fd),
             Self::Remote(master) => master.client.foreground(master.id),
             Self::Pyttyd(master) => master.foreground_process(),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn foreground_command_names(&self, _shell: u32) -> Option<Vec<String>> {
+        match self {
+            Self::Native(master) => master.foreground_group_names(),
+            Self::Remote(master) if master.client.local => unix::foreground_group_names(&master.fd),
+            Self::Remote(master) => master.client.foreground_names(master.id),
+            Self::Pyttyd(master) => master.foreground_process().map(|p| p.names()),
         }
     }
 
@@ -490,6 +501,11 @@ pub(crate) enum Request {
         pid: u32,
         ancestor: u32,
     },
+    /// Names of processes in the session's foreground process group. Wire tag 19.
+    ForegroundNames {
+        req: u64,
+        id: u64,
+    },
     /// A request of a newer minor version.
     Unknown {
         req: u64,
@@ -581,6 +597,11 @@ pub(crate) enum Reply {
     ProcessDescendant {
         req: u64,
         descendant: bool,
+    },
+    /// Answer to [`Request::ForegroundNames`]. Wire tag 18.
+    ForegroundNames {
+        req: u64,
+        names: Vec<String>,
     },
     /// A message of a newer minor version.
     Unknown,
@@ -860,6 +881,11 @@ impl Request {
                 e.u32(*pid).u32(*ancestor);
                 e
             }
+            Request::ForegroundNames { req, id } => {
+                let mut e = Encoder::message(19, *req);
+                e.u64(*id);
+                e
+            }
             Request::Unknown { req } => Encoder::message(0, *req),
         };
         e.frame()
@@ -921,6 +947,7 @@ impl Request {
                 pid: d.u32()?,
                 ancestor: d.u32()?,
             },
+            19 => Request::ForegroundNames { req, id: d.u64()? },
             _ => Request::Unknown { req },
         })
     }
@@ -1054,6 +1081,14 @@ impl Reply {
                 e.u8((*descendant).into());
                 e
             }
+            Reply::ForegroundNames { req, names } => {
+                let mut e = Encoder::message(18, *req);
+                e.u32(names.len() as u32);
+                for name in names {
+                    e.bytes(name.as_bytes());
+                }
+                e
+            }
             Reply::Unknown => Encoder::message(0, 0),
         };
         e.frame()
@@ -1165,6 +1200,12 @@ impl Reply {
                 req,
                 descendant: d.u8()? != 0,
             },
+            18 => Reply::ForegroundNames {
+                req,
+                names: (0..d.u32()?)
+                    .map(|_| d.string())
+                    .collect::<io::Result<Vec<_>>>()?,
+            },
             _ => Reply::Unknown,
         })
     }
@@ -1187,7 +1228,8 @@ impl Reply {
             | Reply::ListDir { req, .. }
             | Reply::ProcessCommand { req, .. }
             | Reply::Upgrade { req, .. }
-            | Reply::ProcessDescendant { req, .. } => Some(*req),
+            | Reply::ProcessDescendant { req, .. }
+            | Reply::ForegroundNames { req, .. } => Some(*req),
         }
     }
 
@@ -1716,6 +1758,20 @@ impl Client {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn foreground_names(&self, id: u64) -> Option<Vec<String>> {
+        if self.agent_minor.load(Ordering::Relaxed) < 9 {
+            return self.foreground(id).map(|p| p.names());
+        }
+        match self.call(|req| Request::ForegroundNames { req, id }).ok()? {
+            (Reply::ForegroundNames { names, .. }, _) => (!names.is_empty()).then_some(names),
+            (Reply::Failed { message, .. }, _) if message == UNKNOWN_REQUEST => {
+                self.foreground(id).map(|p| p.names())
+            }
+            _ => None,
+        }
+    }
+
     /// For an agent elsewhere (the Flatpak host): here the process can be asked itself.
     /// `None` also when the agent has not answered at `deadline`.
     pub(crate) fn process_cwd(&self, pid: u32, deadline: Option<Instant>) -> Option<PathBuf> {
@@ -2131,6 +2187,21 @@ impl Server {
                     .and_then(|e| e.master.foreground_process(&e.child))
                     .map(|p| (p.pid, p.name));
                 connection.reply(&Reply::Foreground { req, process }, None)
+            }
+            Request::ForegroundNames { req, id } => {
+                let names = session(id)
+                    .and_then(|e| {
+                        #[cfg(target_os = "linux")]
+                        {
+                            e.master.foreground_command_names(&e.child)
+                        }
+                        #[cfg(not(target_os = "linux"))]
+                        {
+                            e.master.foreground_process(&e.child).map(|p| p.names())
+                        }
+                    })
+                    .unwrap_or_default();
+                connection.reply(&Reply::ForegroundNames { req, names }, None)
             }
             Request::ProcessCwd { req, pid } => {
                 let path = unix::process_cwd(pid).map(|p| p.into_os_string().into_vec());
@@ -2595,6 +2666,7 @@ mod tests {
                 pid: 4243,
                 ancestor: 4242,
             },
+            Request::ForegroundNames { req: 15, id: 7 },
         ] {
             let frame = request.encode();
             assert_eq!(Request::decode(&frame[4..]).unwrap(), request);
@@ -2726,6 +2798,14 @@ mod tests {
             Reply::ProcessDescendant {
                 req: 18,
                 descendant: false,
+            },
+            Reply::ForegroundNames {
+                req: 19,
+                names: vec!["tokenhub".into(), "agy".into()],
+            },
+            Reply::ForegroundNames {
+                req: 20,
+                names: vec![],
             },
         ]) {
             let frame = reply.encode();
