@@ -89,262 +89,262 @@
  * A side of a pane.
  */
 typedef enum {
-  PY_TTY_DIRECTION_LEFT,
-  PY_TTY_DIRECTION_RIGHT,
-  PY_TTY_DIRECTION_UP,
-  PY_TTY_DIRECTION_DOWN,
+  PYTTY_DIRECTION_LEFT,
+  PYTTY_DIRECTION_RIGHT,
+  PYTTY_DIRECTION_UP,
+  PYTTY_DIRECTION_DOWN,
 } PyTTYDirection;
 
 typedef enum {
-  PY_TTY_PASTE_OUTCOME_PASTED,
+  PYTTY_PASTE_OUTCOME_PASTED,
   /**
    * The text could run commands: ask, then `pytty_app_paste_unchecked`.
    */
-  PY_TTY_PASTE_OUTCOME_NEEDS_CONFIRMATION,
+  PYTTY_PASTE_OUTCOME_NEEDS_CONFIRMATION,
 } PyTTYPasteOutcome;
 
 /**
  * What kind of content a settings page shows (`pytty_settings_pages`).
  */
 typedef enum {
-  PY_TTY_SETTINGS_PAGE_KIND_SECTIONS,
-  PY_TTY_SETTINGS_PAGE_KIND_PROFILES,
-  PY_TTY_SETTINGS_PAGE_KIND_SHORTCUTS,
-  PY_TTY_SETTINGS_PAGE_KIND_ENTRIES,
+  PYTTY_SETTINGS_PAGE_KIND_SECTIONS,
+  PYTTY_SETTINGS_PAGE_KIND_PROFILES,
+  PYTTY_SETTINGS_PAGE_KIND_SHORTCUTS,
+  PYTTY_SETTINGS_PAGE_KIND_ENTRIES,
 } PyTTYSettingsPageKind;
 
 typedef enum {
-  PY_TTY_OPTION_KIND_BOOL,
+  PYTTY_OPTION_KIND_BOOL,
   /**
    * Whole number in `min..=max`.
    */
-  PY_TTY_OPTION_KIND_INTEGER,
+  PYTTY_OPTION_KIND_INTEGER,
   /**
    * Number in `min..=max`.
    */
-  PY_TTY_OPTION_KIND_FLOAT,
-  PY_TTY_OPTION_KIND_TEXT,
+  PYTTY_OPTION_KIND_FLOAT,
+  PYTTY_OPTION_KIND_TEXT,
   /**
    * One of `choices`.
    */
-  PY_TTY_OPTION_KIND_CHOICE,
-  PY_TTY_OPTION_KIND_COLOR,
-  PY_TTY_OPTION_KIND_FONT_FAMILY,
-  PY_TTY_OPTION_KIND_SHORTCUT,
+  PYTTY_OPTION_KIND_CHOICE,
+  PYTTY_OPTION_KIND_COLOR,
+  PYTTY_OPTION_KIND_FONT_FAMILY,
+  PYTTY_OPTION_KIND_SHORTCUT,
   /**
    * A colour scheme name; offer `pytty_app_color_schemes`.
    */
-  PY_TTY_OPTION_KIND_COLOR_SCHEME,
-  PY_TTY_OPTION_KIND_TEXT_LIST,
-  PY_TTY_OPTION_KIND_COLOR_LIST,
+  PYTTY_OPTION_KIND_COLOR_SCHEME,
+  PYTTY_OPTION_KIND_TEXT_LIST,
+  PYTTY_OPTION_KIND_COLOR_LIST,
   /**
    * Edited in the file only.
    */
-  PY_TTY_OPTION_KIND_TABLE,
+  PYTTY_OPTION_KIND_TABLE,
   /**
    * The name of a `[profiles.<name>]` table. `choices`: "None" (value ""), the profiles
    * of the config, then the name the value gives when no profile has it (`missing`).
    * Added after `Table`, so the other values keep their numbers.
    */
-  PY_TTY_OPTION_KIND_PROFILE,
+  PYTTY_OPTION_KIND_PROFILE,
   /**
    * Environment variables: the value is an inline table of strings, such as
    * `{ EDITOR = "vim" }`. Added last, so the other values keep their numbers.
    */
-  PY_TTY_OPTION_KIND_ENVIRONMENT,
+  PYTTY_OPTION_KIND_ENVIRONMENT,
   /**
    * A percentage text such as `"40%"` (10 to 100) or a whole number of `unit` in
    * `min..=max`, such as `30`: the height and width of the hotkey window. Added last, so
    * the other values keep their numbers.
    */
-  PY_TTY_OPTION_KIND_PERCENT_OR_COUNT,
+  PYTTY_OPTION_KIND_PERCENT_OR_COUNT,
 } PyTTYOptionKind;
 
 /**
  * What the user types into a field.
  */
 typedef enum {
-  PY_TTY_ENTRY_FIELD_KIND_TEXT,
+  PYTTY_ENTRY_FIELD_KIND_TEXT,
   /**
    * A regular expression: check it while typing with `pytty_check_regex`.
    */
-  PY_TTY_ENTRY_FIELD_KIND_REGEX,
+  PYTTY_ENTRY_FIELD_KIND_REGEX,
   /**
    * A colour such as `#5c1f1f` or `red`.
    */
-  PY_TTY_ENTRY_FIELD_KIND_COLOR,
+  PYTTY_ENTRY_FIELD_KIND_COLOR,
   /**
    * One of `choices`; `default_value` applies when the field is NULL. A form that has the
    * default selected passes NULL.
    */
-  PY_TTY_ENTRY_FIELD_KIND_CHOICE,
+  PYTTY_ENTRY_FIELD_KIND_CHOICE,
   /**
    * A switch: "true", or NULL for off.
    */
-  PY_TTY_ENTRY_FIELD_KIND_BOOL,
+  PYTTY_ENTRY_FIELD_KIND_BOOL,
   /**
    * The name of a profile (`pytty_app_profiles`), or NULL for all.
    */
-  PY_TTY_ENTRY_FIELD_KIND_PROFILE,
+  PYTTY_ENTRY_FIELD_KIND_PROFILE,
   /**
    * A command that starts a program. Added last, so the other values keep their numbers.
    */
-  PY_TTY_ENTRY_FIELD_KIND_PROGRAM,
+  PYTTY_ENTRY_FIELD_KIND_PROGRAM,
 } PyTTYEntryFieldKind;
 
 typedef enum {
   /**
    * Create the native window for `window`.
    */
-  PY_TTY_EVENT_KIND_WINDOW_OPENED,
+  PYTTY_EVENT_KIND_WINDOW_OPENED,
   /**
    * Close the native window for `window`.
    */
-  PY_TTY_EVENT_KIND_WINDOW_CLOSED,
+  PYTTY_EVENT_KIND_WINDOW_CLOSED,
   /**
    * Tabs, splits, ratios, zoom or focus of `window` changed: re-read its snapshot.
    */
-  PY_TTY_EVENT_KIND_LAYOUT_CHANGED,
+  PYTTY_EVENT_KIND_LAYOUT_CHANGED,
   /**
    * `pane`'s title changed (`text`); the tab title may have too.
    */
-  PY_TTY_EVENT_KIND_TITLE_CHANGED,
+  PYTTY_EVENT_KIND_TITLE_CHANGED,
   /**
    * `pane`'s working directory (`text`, a path).
    */
-  PY_TTY_EVENT_KIND_CWD_CHANGED,
-  PY_TTY_EVENT_KIND_BELL,
+  PYTTY_EVENT_KIND_CWD_CHANGED,
+  PYTTY_EVENT_KIND_BELL,
   /**
    * Desktop notification: `title`, `text` = body.
    */
-  PY_TTY_EVENT_KIND_NOTIFICATION,
+  PYTTY_EVENT_KIND_NOTIFICATION,
   /**
    * `pane`'s program exited with `code` (-1: killed by a signal).
    */
-  PY_TTY_EVENT_KIND_CHILD_EXITED,
+  PYTTY_EVENT_KIND_CHILD_EXITED,
   /**
    * OSC 9;4 progress of `pane`: `code` is a `PyTTYProgressState`, `index` the percent
    * (0..=100, -1 when not given).
    */
-  PY_TTY_EVENT_KIND_PROGRESS,
+  PYTTY_EVENT_KIND_PROGRESS,
   /**
    * Put `text` on the clipboard (`primary`: the selection clipboard, ignored on macOS).
    * Also sent for OSC 52 writes from programs.
    */
-  PY_TTY_EVENT_KIND_COPY_TO_CLIPBOARD,
+  PYTTY_EVENT_KIND_COPY_TO_CLIPBOARD,
   /**
    * Read the clipboard and call `pytty_app_paste` for `pane`.
    */
-  PY_TTY_EVENT_KIND_PASTE_REQUESTED,
+  PYTTY_EVENT_KIND_PASTE_REQUESTED,
   /**
    * Show the find bar for `pane`.
    */
-  PY_TTY_EVENT_KIND_SHOW_FIND,
+  PYTTY_EVENT_KIND_SHOW_FIND,
   /**
    * Search moved: `count` matches, `index` selected (-1: none).
    */
-  PY_TTY_EVENT_KIND_SEARCH_UPDATED,
+  PYTTY_EVENT_KIND_SEARCH_UPDATED,
   /**
    * `window`'s font size is now `number` points: update its surfaces.
    */
-  PY_TTY_EVENT_KIND_FONT_SIZE_CHANGED,
-  PY_TTY_EVENT_KIND_TOGGLE_FULLSCREEN,
+  PYTTY_EVENT_KIND_FONT_SIZE_CHANGED,
+  PYTTY_EVENT_KIND_TOGGLE_FULLSCREEN,
   /**
    * Open the config file at `text` in the user's editor.
    */
-  PY_TTY_EVENT_KIND_OPEN_CONFIG,
+  PYTTY_EVENT_KIND_OPEN_CONFIG,
   /**
    * The config was reloaded; `text` is one warning (sent once per warning, or once
    * with NULL when there are none).
    */
-  PY_TTY_EVENT_KIND_CONFIG_RELOADED,
+  PYTTY_EVENT_KIND_CONFIG_RELOADED,
   /**
    * Startup config problem (`text`).
    */
-  PY_TTY_EVENT_KIND_CONFIG_WARNING,
+  PYTTY_EVENT_KIND_CONFIG_WARNING,
   /**
    * The config failed to load (`text`); the old one stays in effect.
    */
-  PY_TTY_EVENT_KIND_CONFIG_FAILED,
-  PY_TTY_EVENT_KIND_QUIT,
+  PYTTY_EVENT_KIND_CONFIG_FAILED,
+  PYTTY_EVENT_KIND_QUIT,
   /**
    * `pane`'s profile (automatic switching) or badge changed: reload its font
    * (`pytty_surface_reload_font`) and badge (`pytty_app_pane_badge`).
    */
-  PY_TTY_EVENT_KIND_PANE_APPEARANCE_CHANGED,
+  PYTTY_EVENT_KIND_PANE_APPEARANCE_CHANGED,
   /**
    * Bring `window` to the front and give it keyboard focus (a search match there).
    */
-  PY_TTY_EVENT_KIND_ACTIVATE_WINDOW,
+  PYTTY_EVENT_KIND_ACTIVATE_WINDOW,
   /**
    * `pytty toggle-hotkey-window` from the CLI.
    */
-  PY_TTY_EVENT_KIND_TOGGLE_HOTKEY_WINDOW,
+  PYTTY_EVENT_KIND_TOGGLE_HOTKEY_WINDOW,
   /**
    * `pytty notify`: show a desktop notification (`title`, `text` = body).
    */
-  PY_TTY_EVENT_KIND_APP_NOTIFICATION,
+  PYTTY_EVENT_KIND_APP_NOTIFICATION,
   /**
    * Show a piece of app UI for `window`: `code` is a `PyTTYUi`.
    */
-  PY_TTY_EVENT_KIND_SHOW_UI,
+  PYTTY_EVENT_KIND_SHOW_UI,
   /**
    * Open `text` (a URL) with the system's handler.
    */
-  PY_TTY_EVENT_KIND_OPEN_URL,
+  PYTTY_EVENT_KIND_OPEN_URL,
   /**
    * Open the file or folder `text` (`code` is 1 for a folder) with the system's default
    * application. `count` is its line and `index` its column (0 / -1 when not given).
    */
-  PY_TTY_EVENT_KIND_OPEN_FILE,
+  PYTTY_EVENT_KIND_OPEN_FILE,
   /**
    * What `pane`'s programs report changed (OSC 7501 / 21337 / 9;4): `code` is the
    * `PyTTYProgramState` of the record that needs the user most, `title` its program,
    * `text` its title or message, `index` its progress (-1: none).
    */
-  PY_TTY_EVENT_KIND_STATUS_CHANGED,
+  PYTTY_EVENT_KIND_STATUS_CHANGED,
   /**
    * A program asks to read the clipboard (OSC 52): ask the user when `code` is 1, then
    * `pytty_app_answer_clipboard_read`.
    */
-  PY_TTY_EVENT_KIND_CLIPBOARD_READ,
+  PYTTY_EVENT_KIND_CLIPBOARD_READ,
   /**
    * A program sent a file to save (OSC 1337 File, `inline=0`): `text` is its suggested
    * name, `data` / `data_len` its bytes. Ask the user where to save it; never save
    * silently.
    */
-  PY_TTY_EVENT_KIND_DOWNLOAD,
+  PYTTY_EVENT_KIND_DOWNLOAD,
   /**
    * Remove the desktop notification `count` (`pytty_app_register_notification`) from the
    * desktop: its pane came into view or closed. One event for each notification.
    */
-  PY_TTY_EVENT_KIND_WITHDRAW_NOTIFICATION,
+  PYTTY_EVENT_KIND_WITHDRAW_NOTIFICATION,
   /**
    * Show `text` in the file manager: a folder (`code` is 1), or the folder of a file with
    * the file selected. A link of `pane` was opened.
    */
-  PY_TTY_EVENT_KIND_SHOW_IN_FILE_MANAGER,
+  PYTTY_EVENT_KIND_SHOW_IN_FILE_MANAGER,
   /**
    * A program for `pane` (for a link, the editor) did not start: tell the user. `title` is
    * the program, `text` the reason.
    */
-  PY_TTY_EVENT_KIND_PROGRAM_FAILED,
+  PYTTY_EVENT_KIND_PROGRAM_FAILED,
   /**
    * Paste Escaped: read the clipboard and call `pytty_app_paste_escaped` for `pane`.
    */
-  PY_TTY_EVENT_KIND_PASTE_ESCAPED_REQUESTED,
+  PYTTY_EVENT_KIND_PASTE_ESCAPED_REQUESTED,
   /**
    * The folder that the Insert Path list of `pane` asked for is read: call
    * `pytty_app_insert_path_items` again.
    */
-  PY_TTY_EVENT_KIND_INSERT_PATH_READY,
+  PYTTY_EVENT_KIND_INSERT_PATH_READY,
   /**
    * A newer build of pytty is installed, or the notice changed: call
    * `pytty_app_update_notice` and show its row in each terminal window, the hotkey window
    * too, or hide the row when there is none. Comes again for each newer build, and when
    * the installed build is not newer any more (`pytty_app_update_waits` changed).
    */
-  PY_TTY_EVENT_KIND_UPDATE_INSTALLED,
+  PYTTY_EVENT_KIND_UPDATE_INSTALLED,
   /**
    * A key sequence waits for its second key in `pane` (`code` is 1), or the wait ended
    * (`code` is 0): show or hide the indicator of `window` (the pane can be gone when the
@@ -352,18 +352,18 @@ typedef enum {
    * `pytty_app_pending_sequence_label`. While it waits (`pytty_app_prefix_pending`), send
    * each key press to `pytty_app_key` before the input method and the menu bar.
    */
-  PY_TTY_EVENT_KIND_PREFIX_PENDING,
+  PYTTY_EVENT_KIND_PREFIX_PENDING,
   /**
    * Navigation mode of `window` started, ended or moved its selection
    * (`navigate_sidebar`): read `pytty_app_sidebar_navigation` and
    * `pytty_app_sidebar_shown` again. The mode needs a frontend that shows spaces
    * (`pytty_app_set_shows_spaces`).
    */
-  PY_TTY_EVENT_KIND_SIDEBAR_NAVIGATION,
+  PYTTY_EVENT_KIND_SIDEBAR_NAVIGATION,
   /**
    * Toggle or focus the docked multi-line composer for `pane`.
    */
-  PY_TTY_EVENT_KIND_TOGGLE_COMPOSER,
+  PYTTY_EVENT_KIND_TOGGLE_COMPOSER,
 } PyTTYEventKind;
 
 /**
@@ -371,28 +371,28 @@ typedef enum {
  * (OSC 22), the arrow while the program has mouse reporting on, else the I-beam.
  */
 typedef enum {
-  PY_TTY_MOUSE_SHAPE_TEXT,
-  PY_TTY_MOUSE_SHAPE_DEFAULT,
-  PY_TTY_MOUSE_SHAPE_POINTER,
-  PY_TTY_MOUSE_SHAPE_CROSSHAIR,
-  PY_TTY_MOUSE_SHAPE_WAIT,
-  PY_TTY_MOUSE_SHAPE_PROGRESS,
-  PY_TTY_MOUSE_SHAPE_HELP,
-  PY_TTY_MOUSE_SHAPE_NOT_ALLOWED,
-  PY_TTY_MOUSE_SHAPE_GRAB,
-  PY_TTY_MOUSE_SHAPE_GRABBING,
-  PY_TTY_MOUSE_SHAPE_MOVE,
-  PY_TTY_MOUSE_SHAPE_COL_RESIZE,
-  PY_TTY_MOUSE_SHAPE_ROW_RESIZE,
+  PYTTY_MOUSE_SHAPE_TEXT,
+  PYTTY_MOUSE_SHAPE_DEFAULT,
+  PYTTY_MOUSE_SHAPE_POINTER,
+  PYTTY_MOUSE_SHAPE_CROSSHAIR,
+  PYTTY_MOUSE_SHAPE_WAIT,
+  PYTTY_MOUSE_SHAPE_PROGRESS,
+  PYTTY_MOUSE_SHAPE_HELP,
+  PYTTY_MOUSE_SHAPE_NOT_ALLOWED,
+  PYTTY_MOUSE_SHAPE_GRAB,
+  PYTTY_MOUSE_SHAPE_GRABBING,
+  PYTTY_MOUSE_SHAPE_MOVE,
+  PYTTY_MOUSE_SHAPE_COL_RESIZE,
+  PYTTY_MOUSE_SHAPE_ROW_RESIZE,
 } PyTTYMouseShape;
 
 typedef enum {
   /**
    * Ignore case unless the pattern has an uppercase letter.
    */
-  PY_TTY_SEARCH_CASE_SMART,
-  PY_TTY_SEARCH_CASE_SENSITIVE,
-  PY_TTY_SEARCH_CASE_INSENSITIVE,
+  PYTTY_SEARCH_CASE_SMART,
+  PYTTY_SEARCH_CASE_SENSITIVE,
+  PYTTY_SEARCH_CASE_INSENSITIVE,
 } PyTTYSearchCase;
 
 /**
@@ -402,15 +402,15 @@ typedef enum {
   /**
    * The folder is being read: call again after `PYTTY_EVENT_KIND_INSERT_PATH_READY`.
    */
-  PY_TTY_PATH_LIST_LOADING,
+  PYTTY_PATH_LIST_LOADING,
   /**
    * The items went to the callback; none when nothing matches or the folder is empty.
    */
-  PY_TTY_PATH_LIST_READY,
+  PYTTY_PATH_LIST_READY,
   /**
    * The folder cannot be listed: `*failure` has the text to show.
    */
-  PY_TTY_PATH_LIST_FAILED,
+  PYTTY_PATH_LIST_FAILED,
 } PyTTYPathList;
 
 /**
@@ -420,98 +420,98 @@ typedef enum {
   /**
    * Nothing changes (`*text` is NULL).
    */
-  PY_TTY_PATH_COMPLETION_NONE,
+  PYTTY_PATH_COMPLETION_NONE,
   /**
    * Set the filter text to `*text` (owned) and keep the list open.
    */
-  PY_TTY_PATH_COMPLETION_QUERY,
+  PYTTY_PATH_COMPLETION_QUERY,
   /**
    * Go into the folder `*text` (owned) with an empty filter.
    */
-  PY_TTY_PATH_COMPLETION_FOLDER,
+  PYTTY_PATH_COMPLETION_FOLDER,
 } PyTTYPathCompletion;
 
 typedef enum {
-  PY_TTY_PALETTE_KIND_ACTION,
+  PYTTY_PALETTE_KIND_ACTION,
   /**
    * Opens a new tab with the profile.
    */
-  PY_TTY_PALETTE_KIND_PROFILE,
+  PYTTY_PALETTE_KIND_PROFILE,
   /**
    * Switches to an open tab.
    */
-  PY_TTY_PALETTE_KIND_TAB,
+  PYTTY_PALETTE_KIND_TAB,
   /**
    * Makes it the scheme for its appearance.
    */
-  PY_TTY_PALETTE_KIND_COLOR_SCHEME,
+  PYTTY_PALETTE_KIND_COLOR_SCHEME,
   /**
    * Goes to a pane of the activity list (`pytty_app_activity_items`).
    */
-  PY_TTY_PALETTE_KIND_PANE,
+  PYTTY_PALETTE_KIND_PANE,
 } PyTTYPaletteKind;
 
 /**
  * What a confirmed close does.
  */
 typedef enum {
-  PY_TTY_CLOSE_ACTION_PANE,
-  PY_TTY_CLOSE_ACTION_TAB,
-  PY_TTY_CLOSE_ACTION_WINDOW,
-  PY_TTY_CLOSE_ACTION_QUIT,
-  PY_TTY_CLOSE_ACTION_QUIT_AND_END_PROGRAMS,
+  PYTTY_CLOSE_ACTION_PANE,
+  PYTTY_CLOSE_ACTION_TAB,
+  PYTTY_CLOSE_ACTION_WINDOW,
+  PYTTY_CLOSE_ACTION_QUIT,
+  PYTTY_CLOSE_ACTION_QUIT_AND_END_PROGRAMS,
   /**
    * Relaunch to Update.
    */
-  PY_TTY_CLOSE_ACTION_RELAUNCH_TO_UPDATE,
+  PYTTY_CLOSE_ACTION_RELAUNCH_TO_UPDATE,
   /**
    * Close Space: the space of the pane.
    */
-  PY_TTY_CLOSE_ACTION_SPACE,
+  PYTTY_CLOSE_ACTION_SPACE,
 } PyTTYCloseAction;
 
 typedef enum {
-  PY_TTY_KEY_ACTION_PRESS,
-  PY_TTY_KEY_ACTION_REPEAT,
-  PY_TTY_KEY_ACTION_RELEASE,
+  PYTTY_KEY_ACTION_PRESS,
+  PYTTY_KEY_ACTION_REPEAT,
+  PYTTY_KEY_ACTION_RELEASE,
 } PyTTYKeyAction;
 
 typedef enum {
   /**
    * Sent to the program (mouse reporting).
    */
-  PY_TTY_MOUSE_OUTCOME_REPORTED,
-  PY_TTY_MOUSE_OUTCOME_SELECTION,
-  PY_TTY_MOUSE_OUTCOME_SCROLLED,
+  PYTTY_MOUSE_OUTCOME_REPORTED,
+  PYTTY_MOUSE_OUTCOME_SELECTION,
+  PYTTY_MOUSE_OUTCOME_SCROLLED,
   /**
    * Not handled (right / middle click): the frontend may show a menu or paste.
    */
-  PY_TTY_MOUSE_OUTCOME_IGNORED,
+  PYTTY_MOUSE_OUTCOME_IGNORED,
 } PyTTYMouseOutcome;
 
 typedef enum {
-  PY_TTY_MOUSE_ACTION_PRESS,
-  PY_TTY_MOUSE_ACTION_RELEASE,
-  PY_TTY_MOUSE_ACTION_MOTION,
+  PYTTY_MOUSE_ACTION_PRESS,
+  PYTTY_MOUSE_ACTION_RELEASE,
+  PYTTY_MOUSE_ACTION_MOTION,
 } PyTTYMouseAction;
 
 typedef enum {
   /**
    * Motion without a button held.
    */
-  PY_TTY_MOUSE_BUTTON_NONE,
-  PY_TTY_MOUSE_BUTTON_LEFT,
-  PY_TTY_MOUSE_BUTTON_MIDDLE,
-  PY_TTY_MOUSE_BUTTON_RIGHT,
+  PYTTY_MOUSE_BUTTON_NONE,
+  PYTTY_MOUSE_BUTTON_LEFT,
+  PYTTY_MOUSE_BUTTON_MIDDLE,
+  PYTTY_MOUSE_BUTTON_RIGHT,
   /**
    * One wheel notch (three lines). Prefer `pytty_app_scroll` for scrolling.
    */
-  PY_TTY_MOUSE_BUTTON_WHEEL_UP,
-  PY_TTY_MOUSE_BUTTON_WHEEL_DOWN,
-  PY_TTY_MOUSE_BUTTON_WHEEL_LEFT,
-  PY_TTY_MOUSE_BUTTON_WHEEL_RIGHT,
-  PY_TTY_MOUSE_BUTTON_BACK,
-  PY_TTY_MOUSE_BUTTON_FORWARD,
+  PYTTY_MOUSE_BUTTON_WHEEL_UP,
+  PYTTY_MOUSE_BUTTON_WHEEL_DOWN,
+  PYTTY_MOUSE_BUTTON_WHEEL_LEFT,
+  PYTTY_MOUSE_BUTTON_WHEEL_RIGHT,
+  PYTTY_MOUSE_BUTTON_BACK,
+  PYTTY_MOUSE_BUTTON_FORWARD,
 } PyTTYMouseButton;
 
 /**
@@ -521,11 +521,11 @@ typedef enum {
   /**
    * Open the config file (`open_config`): the banner has the only problem.
    */
-  PY_TTY_BANNER_MORE_OPEN_CONFIGURATION,
+  PYTTY_BANNER_MORE_OPEN_CONFIGURATION,
   /**
    * Show the problem list of the Settings window: there are more problems.
    */
-  PY_TTY_BANNER_MORE_SHOW_PROBLEMS,
+  PYTTY_BANNER_MORE_SHOW_PROBLEMS,
 } PyTTYBannerMore;
 
 /**
@@ -535,43 +535,43 @@ typedef enum {
   /**
    * Nothing, or the text is no chord.
    */
-  PY_TTY_CHORD_USE_NONE,
+  PYTTY_CHORD_USE_NONE,
   /**
    * It is the shortcut of an action (`pytty_app_shortcut_owner` names it).
    */
-  PY_TTY_CHORD_USE_ACTION,
+  PYTTY_CHORD_USE_ACTION,
   /**
    * It is the prefix key: a shortcut on it turns the prefix off.
    */
-  PY_TTY_CHORD_USE_PREFIX,
+  PYTTY_CHORD_USE_PREFIX,
   /**
    * It starts a key sequence: a shortcut on it turns the sequence off.
    */
-  PY_TTY_CHORD_USE_SEQUENCE_START,
+  PYTTY_CHORD_USE_SEQUENCE_START,
   /**
    * It is a send-to-terminal binding.
    */
-  PY_TTY_CHORD_USE_SEND,
+  PYTTY_CHORD_USE_SEND,
 } PyTTYChordUse;
 
 /**
  * What a send-to-terminal keybinding sends (`PyTTYSendBindingInfo::kind`).
  */
 typedef enum {
-  PY_TTY_SEND_KIND_ESCAPE,
-  PY_TTY_SEND_KIND_TEXT,
-  PY_TTY_SEND_KIND_HEX,
+  PYTTY_SEND_KIND_ESCAPE,
+  PYTTY_SEND_KIND_TEXT,
+  PYTTY_SEND_KIND_HEX,
 } PyTTYSendKind;
 
 typedef enum {
   /**
    * Children side by side; the divider is vertical.
    */
-  PY_TTY_AXIS_HORIZONTAL,
+  PYTTY_AXIS_HORIZONTAL,
   /**
    * Children stacked; the divider is horizontal.
    */
-  PY_TTY_AXIS_VERTICAL,
+  PYTTY_AXIS_VERTICAL,
 } PyTTYAxis;
 
 /**
@@ -581,18 +581,18 @@ typedef enum {
   /**
    * Nothing reported.
    */
-  PY_TTY_PROGRAM_STATE_NONE,
-  PY_TTY_PROGRAM_STATE_IDLE,
-  PY_TTY_PROGRAM_STATE_WORKING,
-  PY_TTY_PROGRAM_STATE_DONE,
-  PY_TTY_PROGRAM_STATE_BLOCKED,
-  PY_TTY_PROGRAM_STATE_ERROR,
+  PYTTY_PROGRAM_STATE_NONE,
+  PYTTY_PROGRAM_STATE_IDLE,
+  PYTTY_PROGRAM_STATE_WORKING,
+  PYTTY_PROGRAM_STATE_DONE,
+  PYTTY_PROGRAM_STATE_BLOCKED,
+  PYTTY_PROGRAM_STATE_ERROR,
   /**
    * An agent pane where no program reports a state (`pytty_app_agents_list`): the pane is
    * an agent pane through the name of its program or an OSC 21337 status. Events never
    * carry it.
    */
-  PY_TTY_PROGRAM_STATE_UNKNOWN,
+  PYTTY_PROGRAM_STATE_UNKNOWN,
 } PyTTYProgramState;
 
 /**
@@ -602,7 +602,7 @@ typedef enum {
   /**
    * An agent pane.
    */
-  PY_TTY_AGENT_ROW_KIND_AGENT,
+  PYTTY_AGENT_ROW_KIND_AGENT,
   /**
    * In the grouped order of `pytty_app_agents_list` only: the name of a space above its
    * agent panes. It is no agent pane: navigation mode skips it. A click on it shows its
@@ -610,7 +610,7 @@ typedef enum {
    * are 0, `name` and `subtitle` are empty, `state` is `PYTTY_PROGRAM_STATE_NONE` (no
    * icon), and `heading` and `accessible_label` are its title.
    */
-  PY_TTY_AGENT_ROW_KIND_HEADING,
+  PYTTY_AGENT_ROW_KIND_HEADING,
 } PyTTYAgentRowKind;
 
 /**
@@ -620,11 +620,11 @@ typedef enum {
   /**
    * Grouped: the order of the windows, spaces and tabs.
    */
-  PY_TTY_AGENTS_SORT_SPACES,
+  PYTTY_AGENTS_SORT_SPACES,
   /**
    * Priority: the panes that need the user first.
    */
-  PY_TTY_AGENTS_SORT_PRIORITY,
+  PYTTY_AGENTS_SORT_PRIORITY,
 } PyTTYAgentsSort;
 
 /**
@@ -634,22 +634,22 @@ typedef enum {
   /**
    * A row of the spaces list: `id` is a space.
    */
-  PY_TTY_SIDEBAR_ITEM_KIND_SPACE,
+  PYTTY_SIDEBAR_ITEM_KIND_SPACE,
   /**
    * A row of the agents list: `id` is a pane.
    */
-  PY_TTY_SIDEBAR_ITEM_KIND_AGENT_PANE,
+  PYTTY_SIDEBAR_ITEM_KIND_AGENT_PANE,
 } PyTTYSidebarItemKind;
 
 typedef enum {
   /**
    * No progress any more.
    */
-  PY_TTY_PROGRESS_STATE_REMOVE,
-  PY_TTY_PROGRESS_STATE_SET,
-  PY_TTY_PROGRESS_STATE_ERROR,
-  PY_TTY_PROGRESS_STATE_INDETERMINATE,
-  PY_TTY_PROGRESS_STATE_PAUSED,
+  PYTTY_PROGRESS_STATE_REMOVE,
+  PYTTY_PROGRESS_STATE_SET,
+  PYTTY_PROGRESS_STATE_ERROR,
+  PYTTY_PROGRESS_STATE_INDETERMINATE,
+  PYTTY_PROGRESS_STATE_PAUSED,
 } PyTTYProgressState;
 
 /**
@@ -659,54 +659,54 @@ typedef enum {
   /**
    * The Settings window.
    */
-  PY_TTY_UI_PREFERENCES,
+  PYTTY_UI_PREFERENCES,
   /**
    * The list of keyboard shortcuts.
    */
-  PY_TTY_UI_SHORTCUTS,
-  PY_TTY_UI_COMMAND_PALETTE,
+  PYTTY_UI_SHORTCUTS,
+  PYTTY_UI_COMMAND_PALETTE,
   /**
    * A find field over every pane.
    */
-  PY_TTY_UI_FIND_GLOBALLY,
-  PY_TTY_UI_TOGGLE_HOTKEY_WINDOW,
+  PYTTY_UI_FIND_GLOBALLY,
+  PYTTY_UI_TOGGLE_HOTKEY_WINDOW,
   /**
    * Import settings from another terminal (iTerm2 on macOS).
    */
-  PY_TTY_UI_IMPORT_SETTINGS,
+  PYTTY_UI_IMPORT_SETTINGS,
   /**
    * Ask before closing: `count` is the request for `pytty_app_close_request` and
    * `pytty_app_confirm_close`.
    */
-  PY_TTY_UI_CONFIRM_CLOSE,
+  PYTTY_UI_CONFIRM_CLOSE,
   /**
    * A menu at `pane` of what `pytty_app_broadcast_choices` lists (the broadcast shortcut
    * is held down); perform the pick on the pane.
    */
-  PY_TTY_UI_BROADCAST_CHOOSER,
+  PYTTY_UI_BROADCAST_CHOOSER,
   /**
    * The activity list: the palette popup over `pytty_app_activity_items`. While it shows,
    * read it again when `pytty_app_activity_revision` changes.
    */
-  PY_TTY_UI_ACTIVITY,
+  PYTTY_UI_ACTIVITY,
   /**
    * The Insert Path list at the cursor of `pane`: start it with
    * `pytty_app_insert_path_start`, which can give the reason why there is no list.
    */
-  PY_TTY_UI_INSERT_PATH,
+  PYTTY_UI_INSERT_PATH,
   /**
    * Something newer than this library knows.
    */
-  PY_TTY_UI_OTHER,
+  PYTTY_UI_OTHER,
   /**
    * A text field for the name of the space `count` (`rename_space`), with the name of
    * now (`pytty_app_spaces`); answer with `pytty_app_rename_space`.
    */
-  PY_TTY_UI_RENAME_SPACE,
+  PYTTY_UI_RENAME_SPACE,
   /**
    * The multi-column keybindings reference overlay (`show_shortcuts_overlay`, `prefix+?`).
    */
-  PY_TTY_UI_SHORTCUTS_OVERLAY,
+  PYTTY_UI_SHORTCUTS_OVERLAY,
 } PyTTYUi;
 
 /**

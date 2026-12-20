@@ -35,7 +35,7 @@ for target in "${targets[@]}"; do
   ptyds+=("$CARGO_TARGET_DIR/$target/$profile/pytty-ptyd")
 done
 
-cbindgen --quiet --config "$ffi/cbindgen.toml" --crate pytty-ffi --output "$ffi/include/pytty.h" "$ffi"
+generate_ffi_header cbindgen "$ffi/include/pytty.h"
 
 stage=$CARGO_TARGET_DIR/xcframework/$config
 xcf=$pkg/Frameworks/PyTTYCore.xcframework
