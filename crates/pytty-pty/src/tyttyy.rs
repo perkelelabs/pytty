@@ -1,6 +1,6 @@
-//! Client for the standalone `pyttyd` daemon (local and remote over a transport command).
+//! Client for the standalone `tyttyy` daemon (local and remote over a transport command).
 //!
-//! Speaks `pyttyd` Client Protocol v1 over stdio (`pyttyd serve`, `ssh <host> pyttyd serve`,
+//! Speaks `tyttyy` Client Protocol v1 over stdio (`tyttyy serve`, `ssh <host> tyttyy serve`,
 //! or any configured transport command). Spawns the transport with `posix_spawn` on Unix
 //! (ADR 0015), keeps zero async runtime (ADR 0019), supports reconnect with persistent
 //! `client_key` + `seq` deduplication + output `offset`, and supports multi-attach
@@ -165,7 +165,7 @@ impl<'a> Dec<'a> {
         if self.0.len() < n {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
-                "truncated pyttyd frame",
+                "truncated tyttyy frame",
             ));
         }
         let (head, tail) = self.0.split_at(n);
@@ -202,7 +202,7 @@ impl<'a> Dec<'a> {
         if len > MAX_FRAME {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "pyttyd field exceeds MAX_FRAME",
+                "tyttyy field exceeds MAX_FRAME",
             ));
         }
         Ok(self.take(len)?.to_vec())
@@ -475,7 +475,7 @@ struct TransportProc {
 
 impl Drop for TransportProc {
     fn drop(&mut self) {
-        // Close stdin first so `pyttyd serve` / bridge shuts down cleanly and sends UDP Close.
+        // Close stdin first so `tyttyy serve` / bridge shuts down cleanly and sends UDP Close.
         drop(self.writer.lock().take());
         let deadline = std::time::Instant::now() + Duration::from_millis(150);
         while std::time::Instant::now() < deadline {
@@ -511,7 +511,7 @@ struct SessionStreamState {
 struct SessionBridge {
     id: String,
     host: String,
-    conn: Arc<PyttydConnection>,
+    conn: Arc<TyttyyConnection>,
     next_seq: AtomicU64,
     state: Mutex<SessionStreamState>,
     cv: Condvar,
@@ -519,8 +519,8 @@ struct SessionBridge {
     detached: AtomicBool,
 }
 
-/// Shared connection to one `pyttyd serve` instance (local or remote).
-pub struct PyttydConnection {
+/// Shared connection to one `tyttyy serve` instance (local or remote).
+pub struct TyttyyConnection {
     host: String,
     transport: Vec<String>,
     client_key: String,
@@ -532,9 +532,9 @@ pub struct PyttydConnection {
     last_summary_refresh: Mutex<Option<Instant>>,
 }
 
-impl std::fmt::Debug for PyttydConnection {
+impl std::fmt::Debug for TyttyyConnection {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PyttydConnection")
+        f.debug_struct("TyttyyConnection")
             .field("host", &self.host)
             .field("client_key", &self.client_key)
             .field("connected", &self.is_connected())
@@ -550,15 +550,15 @@ fn make_client_key(host: &str) -> String {
     format!("pytty-{host}-{pid}-{n}")
 }
 
-impl PyttydConnection {
-    /// Launch `transport` (for example `["pyttyd", "serve"]` or `["ssh", host, "pyttyd", "serve"]`)
+impl TyttyyConnection {
+    /// Launch `transport` (for example `["tyttyy", "serve"]` or `["ssh", host, "tyttyy", "serve"]`)
     /// and complete the `Hello` + `Subscribe` handshake.
     pub fn connect(host: impl Into<String>, transport: Vec<String>) -> io::Result<Arc<Self>> {
         let host = host.into();
         if transport.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "empty pyttyd transport command",
+                "empty tyttyy transport command",
             ));
         }
         let client_key = make_client_key(&host);
@@ -621,7 +621,7 @@ impl PyttydConnection {
         match self.call(1, &e.0)? {
             Reply::Hello { major } if major == PROTOCOL_MAJOR => {}
             Reply::Failed(msg) => return Err(io::Error::other(msg)),
-            _ => return Err(io::Error::other("unexpected hello reply from pyttyd")),
+            _ => return Err(io::Error::other("unexpected hello reply from tyttyy")),
         }
 
         let mut sub = Enc::new();
@@ -759,14 +759,14 @@ impl PyttydConnection {
     fn send_raw(&self, tag: u8, req_id: u64, body: &[u8]) -> io::Result<()> {
         let proc =
             self.proc.lock().clone().ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotConnected, "pyttyd not connected")
+                io::Error::new(io::ErrorKind::NotConnected, "tyttyy not connected")
             })?;
         let mut guard = proc.writer.lock();
         let Some(w) = guard.as_mut() else {
             self.dead.store(true, Ordering::Relaxed);
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
-                "pyttyd transport closed",
+                "tyttyy transport closed",
             ));
         };
         if let Err(err) = write_frame(w, tag, req_id, body) {
@@ -784,7 +784,7 @@ impl PyttydConnection {
             if self.dead.load(Ordering::Acquire) {
                 return Err(io::Error::new(
                     io::ErrorKind::BrokenPipe,
-                    "pyttyd transport closed",
+                    "tyttyy transport closed",
                 ));
             }
             pending.insert(req_id, tx);
@@ -797,10 +797,10 @@ impl PyttydConnection {
             self.pending.lock().remove(&req_id);
             match err {
                 mpsc::RecvTimeoutError::Disconnected => {
-                    io::Error::new(io::ErrorKind::BrokenPipe, "pyttyd transport closed")
+                    io::Error::new(io::ErrorKind::BrokenPipe, "tyttyy transport closed")
                 }
                 mpsc::RecvTimeoutError::Timeout => {
-                    io::Error::new(io::ErrorKind::TimedOut, "pyttyd request timed out")
+                    io::Error::new(io::ErrorKind::TimedOut, "tyttyy request timed out")
                 }
             }
         })
@@ -961,18 +961,18 @@ impl PyttydConnection {
         self.sessions.lock().insert(id, bridge.clone());
 
         Ok(Pty {
-            reader: PtyReader::pyttyd(PyttydReader {
+            reader: PtyReader::tyttyy(TyttyyReader {
                 bridge: bridge.clone(),
                 current: Vec::new(),
                 pos: 0,
             }),
-            writer: PtyWriter::pyttyd(PyttydWriter {
+            writer: PtyWriter::tyttyy(TyttyyWriter {
                 bridge: bridge.clone(),
             }),
-            master: PtyMaster(crate::MasterImpl::Pyttyd(PyttydMaster {
+            master: PtyMaster(crate::MasterImpl::Tyttyy(TyttyyMaster {
                 bridge: bridge.clone(),
             })),
-            child: crate::Child(crate::ChildImpl::Pyttyd(PyttydChild { bridge })),
+            child: crate::Child(crate::ChildImpl::Tyttyy(TyttyyChild { bridge })),
         })
     }
 
@@ -998,13 +998,13 @@ impl PyttydConnection {
     }
 }
 
-pub(crate) struct PyttydReader {
+pub(crate) struct TyttyyReader {
     bridge: Arc<SessionBridge>,
     current: Vec<u8>,
     pos: usize,
 }
 
-impl Read for PyttydReader {
+impl Read for TyttyyReader {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         if self.pos < self.current.len() {
             let n = (self.current.len() - self.pos).min(buf.len());
@@ -1031,11 +1031,11 @@ impl Read for PyttydReader {
     }
 }
 
-pub(crate) struct PyttydWriter {
+pub(crate) struct TyttyyWriter {
     bridge: Arc<SessionBridge>,
 }
 
-impl PyttydWriter {
+impl TyttyyWriter {
     pub(crate) fn try_clone(&self) -> io::Result<Self> {
         Ok(Self {
             bridge: self.bridge.clone(),
@@ -1043,7 +1043,7 @@ impl PyttydWriter {
     }
 }
 
-impl Write for PyttydWriter {
+impl Write for TyttyyWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
@@ -1068,11 +1068,11 @@ impl Write for PyttydWriter {
     }
 }
 
-pub(crate) struct PyttydMaster {
+pub(crate) struct TyttyyMaster {
     bridge: Arc<SessionBridge>,
 }
 
-impl PyttydMaster {
+impl TyttyyMaster {
     pub(crate) fn resize(&self, size: PtySize) -> io::Result<()> {
         let seq = self.bridge.next_seq.fetch_add(1, Ordering::Relaxed);
         self.bridge.state.lock().size = size;
@@ -1149,11 +1149,11 @@ impl PyttydMaster {
     }
 }
 
-pub(crate) struct PyttydChild {
+pub(crate) struct TyttyyChild {
     bridge: Arc<SessionBridge>,
 }
 
-impl PyttydChild {
+impl TyttyyChild {
     pub(crate) fn pid(&self) -> u32 {
         0
     }

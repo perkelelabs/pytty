@@ -2547,6 +2547,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pytty-ptyd"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "pytty-core",
+ "pytty-pty",
+]
+
+[[package]]
 name = "pytty-render"
 version = "0.1.0"
 dependencies = [

@@ -182,8 +182,9 @@ struct CheckpointPane {
     cached_cwd: Option<PathBuf>,
     profile: Option<String>,
     font_size: Option<f32>,
-    pyttyd_host: Option<String>,
-    pyttyd_session: Option<String>,
+    process: Option<String>,
+    tyttyy_host: Option<String>,
+    tyttyy_session: Option<String>,
     meta: PaneCommandMeta,
 }
 
@@ -506,8 +507,9 @@ fn resolve_checkpoint_job(
             PreparedPane {
                 skipped: false,
                 cwd,
-                pyttyd_host: entry.pyttyd_host,
-                pyttyd_session: entry.pyttyd_session,
+                process: entry.process,
+                tyttyy_host: entry.tyttyy_host,
+                tyttyy_session: entry.tyttyy_session,
                 snapshot: None,
                 cmd,
                 reported_title: entry.session.reported_title(),
@@ -647,8 +649,9 @@ fn resolve_checkpoint_job(
 struct PreparedPane {
     skipped: bool,
     cwd: Option<PathBuf>,
-    pyttyd_host: Option<String>,
-    pyttyd_session: Option<String>,
+    process: Option<String>,
+    tyttyy_host: Option<String>,
+    tyttyy_session: Option<String>,
     snapshot: Option<Vec<u8>>,
     cmd: SavedCommand,
     reported_title: Option<String>,
@@ -804,15 +807,23 @@ pub struct SavedPane {
     /// The snapshot file with the terminal's contents, next to `session.toml`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub contents: Option<String>,
-    /// Legacy ignored field kept so older `session.toml` files from `pytty-ptyd` still parse.
+    /// The fallback `pytty-ptyd` daemon session the pane's program was left running in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<String>,
-    /// The `pyttyd` host (`"local"`, a `[[hosts]]` name, or an SSH host) when backed by `pyttyd`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pyttyd_host: Option<String>,
-    /// The `pyttyd` session id on `pyttyd_host`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pyttyd_session: Option<String>,
+    /// The `tyttyy` host (`"local"`, a `[[hosts]]` name, or an SSH host) when backed by `tyttyy`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "pyttyd_host"
+    )]
+    pub tyttyy_host: Option<String>,
+    /// The `tyttyy` session id on `tyttyy_host`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        alias = "pyttyd_session"
+    )]
+    pub tyttyy_session: Option<String>,
     /// Per-pane font zoom in points (`None` when at the default size).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f32>,
@@ -864,7 +875,7 @@ pub struct SavedPane {
 struct Saving {
     /// Each terminal's screen and scrollback, in snapshot files.
     contents: bool,
-    /// Leave running `pyttyd` sessions detached for the next launch to attach to.
+    /// Leave running `tyttyy` or `pytty-ptyd` sessions detached for the next launch.
     processes: bool,
 }
 
@@ -998,25 +1009,27 @@ impl Workspace {
     /// `[restore] contents`. With `[restore] enabled` off, a saved session is removed
     /// instead, so an old one cannot come back when it is turned on again.
     ///
-    /// With `[restore] processes` and `pyttyd` enabled ([`Workspace::enable_local_pyttyd`])
-    /// the saved panes' programs are left running in `pyttyd` for the next launch to attach
-    /// to. After [`crate::Action::QuitAndEndPrograms`] they are ended instead. Call it once,
-    /// on the way out.
+    /// With `[restore] processes` and `tyttyy` or `pytty-ptyd` enabled, the saved panes'
+    /// programs are left running for the next launch to attach to. After
+    /// [`crate::Action::QuitAndEndPrograms`] they are ended instead. Call it once, on the
+    /// way out.
     pub fn save_on_quit(&self) -> io::Result<()> {
         self.save_to(default_state_dir().as_deref())
     }
 
     pub(crate) fn restore_from(&mut self, dir: Option<&Path>) -> Result<Vec<WindowId>> {
+        self.find_detached_sessions();
         let incompatible = dir.is_some_and(has_incompatible_session_version);
         let saved = dir.and_then(read_session);
         self.restart.followed = saved.as_ref().is_some_and(|saved| saved.restart);
         let enabled = self.config().restore.enabled;
-        let opened = match (dir, saved) {
+        let mut opened = match (dir, saved) {
             (Some(dir), Some(saved)) if enabled || saved.restart => {
                 self.restore_saved(dir, saved)?
             }
             _ => Vec::new(),
         };
+        self.adopt_detached_sessions(&mut opened);
         // Without session restore, the file of a restart comes back one time only.
         if let Some(dir) = dir
             && self.restart.followed
@@ -1136,15 +1149,16 @@ impl Workspace {
         if windows.is_empty() {
             return None;
         }
-        let keep_pyttyd = self.keep_pyttyd_processes();
+        let keep_processes = self.quit_keeps_programs();
+        let keep_tyttyy = self.keep_tyttyy_processes();
         let panes = pane_ids
             .into_iter()
             .filter_map(|pane| {
                 let state = self.panes.get(&pane)?;
-                let pyttyd = keep_pyttyd
-                    .then(|| state.session.pyttyd_running_identity())
+                let tyttyy = keep_tyttyy
+                    .then(|| state.session.tyttyy_running_identity())
                     .flatten();
-                let (pyttyd_host, pyttyd_session) = match pyttyd {
+                let (tyttyy_host, tyttyy_session) = match tyttyy {
                     Some((host, sid)) => (Some(host), Some(sid)),
                     None => (None, None),
                 };
@@ -1154,8 +1168,11 @@ impl Workspace {
                     cached_cwd: state.cwd.clone(),
                     profile: state.profile.clone(),
                     font_size: state.font_size,
-                    pyttyd_host,
-                    pyttyd_session,
+                    process: keep_processes
+                        .then(|| state.session.daemon_session().map(|id| id.to_string()))
+                        .flatten(),
+                    tyttyy_host,
+                    tyttyy_session,
                     meta: self.pane_command_meta(state),
                 })
             })
@@ -1181,7 +1198,7 @@ impl Workspace {
         if restore.enabled || self.restart.requested {
             let saving = Saving {
                 contents: restore.contents,
-                processes: self.keep_pyttyd_processes(),
+                processes: self.keep_tyttyy_processes() || self.quit_keeps_programs(),
             };
             return self.save(dir, saving);
         }
@@ -1195,7 +1212,7 @@ impl Workspace {
     pub fn save_session(&self, dir: &Path, contents: bool) -> io::Result<()> {
         let saving = Saving {
             contents,
-            processes: self.keep_pyttyd_processes(),
+            processes: self.keep_tyttyy_processes() || self.quit_keeps_programs(),
         };
         self.save(dir, saving)
     }
@@ -1453,25 +1470,29 @@ impl Workspace {
         if restore_commands && programs_ended {
             cmd = ended_pane_command(&meta);
         }
-        let (pyttyd_host, pyttyd_session, snapshot) = if session.pyttyd_running_identity().is_some()
-        {
-            if saving.processes {
-                match session.detach_pyttyd() {
-                    Some((host, sid)) => (Some(host), Some(sid), None),
-                    None => (None, None, None),
+        let (process, tyttyy_host, tyttyy_session, snapshot) =
+            if session.tyttyy_running_identity().is_some() {
+                if saving.processes {
+                    match session.detach_tyttyy() {
+                        Some((host, sid)) => (None, Some(host), Some(sid), None),
+                        None => (None, None, None, None),
+                    }
+                } else {
+                    (None, None, None, None)
                 }
+            } else if saving.processes && self.quit_keeps_programs() {
+                let (id, snap) = session.detach_with_snapshot(saving.contents);
+                (id.map(|id| id.to_string()), None, None, snap)
             } else {
-                (None, None, None)
-            }
-        } else {
-            let snap = saving.contents.then(|| session.snapshot()).flatten();
-            (None, None, snap)
-        };
+                let snap = saving.contents.then(|| session.snapshot()).flatten();
+                (None, None, None, snap)
+            };
         PreparedPane {
             skipped: false,
             cwd,
-            pyttyd_host,
-            pyttyd_session,
+            process,
+            tyttyy_host,
+            tyttyy_session,
             snapshot,
             cmd,
             reported_title: session.reported_title(),
@@ -1688,7 +1709,7 @@ impl Workspace {
             ..SpawnOptions::default()
         };
 
-        if let (Some(host), Some(sid)) = (saved.pyttyd_host.clone(), saved.pyttyd_session.clone()) {
+        if let (Some(host), Some(sid)) = (saved.tyttyy_host.clone(), saved.tyttyy_session.clone()) {
             let attach_opts = SpawnOptions {
                 host: Some(host.clone()),
                 session: Some(sid.clone()),
@@ -1708,7 +1729,7 @@ impl Workspace {
                     return Ok(pane);
                 }
                 Err(err) => {
-                    log::warn!("pyttyd session {host}/{sid} could not be re-attached ({err})");
+                    log::warn!("tyttyy session {host}/{sid} could not be re-attached ({err})");
                     if host != "local" {
                         let fresh_remote = SpawnOptions {
                             host: Some(host),
@@ -1732,77 +1753,153 @@ impl Workspace {
             }
         }
 
-        let pane = {
-            let snapshot = saved
-                .contents
-                .filter(|name| is_snapshot_name(name))
-                .and_then(|name| std::fs::read(dir.join(name)).ok());
-            let start = PaneStart::below(snapshot.as_deref());
-            if restore_commands && !saved.command.is_empty() {
-                let argv = restore_argv(&saved.command, saved.exe.as_deref());
-                let cmd_env: Vec<(String, String)> = saved
-                    .env
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                let cmd_spawn = SpawnOptions {
-                    cwd,
-                    command: Some(argv.clone()),
-                    profile: saved.profile,
-                    env: cmd_env.clone(),
-                    env_remove: saved.env_remove.clone(),
-                    ..SpawnOptions::default()
-                };
-                let spawned = match self.spawn_pane_with(window, size, None, &cmd_spawn, start) {
-                    Ok(pane) => Ok(pane),
-                    Err(err) => {
-                        if let Some(exe) = saved.exe.as_deref()
-                            && let Some(exe_str) = exe.to_str()
-                            && argv.first().map(String::as_str) != Some(exe_str)
-                            && is_host_path_kind(exe, pytty_pty::PathKind::File)
-                        {
-                            let mut retry = cmd_spawn.clone();
-                            let mut fallback_argv = argv.clone();
-                            fallback_argv[0] = exe_str.to_owned();
-                            retry.command = Some(fallback_argv);
-                            self.spawn_pane_with(window, size, None, &retry, start)
-                        } else {
-                            Err(err)
-                        }
-                    }
-                };
-                match spawned {
-                    Ok(pane) => {
+        let legacy_session = saved.process.and_then(|id| id.parse().ok());
+        let waiting = legacy_session.and_then(|id| Some((id, self.claim_detached(id)?)));
+        let attached = if let Some((id, known_as)) = waiting {
+            let start = PaneStart::Attach(id, known_as);
+            match self.spawn_pane_with(window, size, None, &usual, start) {
+                Ok(pane) => {
+                    if let Some(state) = self.panes.get_mut(&pane) {
                         if saved.foreground {
-                            self.mark_resumed(pane, usual.clone(), &saved.command);
-                            if let Some(state) = self.panes.get_mut(&pane) {
-                                state.launch_command = usual.command;
-                                state.launch_env = usual.env;
-                                state.launch_env_remove = usual.env_remove;
+                            state.launch_command = (!saved.launch_command.is_empty())
+                                .then_some(saved.launch_command.clone());
+                            state.launch_env = saved
+                                .launch_env
+                                .iter()
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect();
+                            state.launch_env_remove.clone_from(&saved.launch_env_remove);
+                            if saved.foreground_root && !saved.command.is_empty() {
                                 state.restored_foreground = Some(RestoredCommand {
-                                    command: saved.command,
-                                    exe: saved.exe,
-                                    env: saved.env,
-                                    env_remove: saved.env_remove,
+                                    command: saved.command.clone(),
+                                    exe: saved.exe.clone(),
+                                    env: saved.env.clone(),
+                                    env_remove: saved.env_remove.clone(),
                                 });
                             }
-                        } else if let Some(state) = self.panes.get_mut(&pane) {
-                            state.launch_command = Some(saved.command);
-                            state.launch_env = cmd_env;
-                            state.launch_env_remove = saved.env_remove;
+                        } else if saved.command_override {
+                            state.launch_command = (!saved.launch_command.is_empty())
+                                .then_some(saved.launch_command.clone());
+                            state.launch_env = saved
+                                .launch_env
+                                .iter()
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect();
+                            state.launch_env_remove.clone_from(&saved.launch_env_remove);
+                        } else {
+                            state.launch_command =
+                                (!saved.command.is_empty()).then_some(saved.command.clone());
+                            state.launch_env = saved
+                                .env
+                                .iter()
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect();
+                            state.launch_env_remove.clone_from(&saved.env_remove);
                         }
-                        pane
+                        if saved.command_override && !saved.command.is_empty() {
+                            state.restore_override = Some(RestoreCommandOverride {
+                                command: saved.command.clone(),
+                                owner_pid: saved.command_override_pid,
+                            });
+                        }
                     }
-                    Err(err) => {
-                        log::warn!(
-                            "saved command {:?} cannot start ({err}); starting usual shell",
-                            saved.command.first().map(String::as_str).unwrap_or("")
-                        );
-                        self.spawn_usual_pane(window, size, &usual, start)?
+                    if saved.foreground && saved.foreground_root && !saved.command.is_empty() {
+                        self.mark_resumed(pane, usual.clone(), &saved.command);
                     }
+                    if let Some(title) = saved.reported_title.clone()
+                        && let Some(session) = self.session(pane)
+                    {
+                        session.set_reported_title(Some(title));
+                    }
+                    Some(pane)
                 }
-            } else {
-                self.spawn_usual_pane(window, size, &usual, start)?
+                Err(err) => {
+                    log::warn!("session {id} could not be shown again: {err}");
+                    None
+                }
+            }
+        } else {
+            if let Some(id) = legacy_session {
+                log::info!("session {id} is gone: its pane restarts from saved state");
+            }
+            None
+        };
+
+        let pane = match attached {
+            Some(pane) => pane,
+            None => {
+                let snapshot = saved
+                    .contents
+                    .filter(|name| is_snapshot_name(name))
+                    .and_then(|name| std::fs::read(dir.join(name)).ok());
+                let start = PaneStart::below(snapshot.as_deref());
+                if restore_commands && !saved.command.is_empty() {
+                    let argv = restore_argv(&saved.command, saved.exe.as_deref());
+                    let cmd_env: Vec<(String, String)> = saved
+                        .env
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
+                    let cmd_spawn = SpawnOptions {
+                        cwd,
+                        command: Some(argv.clone()),
+                        profile: saved.profile,
+                        env: cmd_env.clone(),
+                        env_remove: saved.env_remove.clone(),
+                        ..SpawnOptions::default()
+                    };
+                    let spawned = match self.spawn_pane_with(window, size, None, &cmd_spawn, start)
+                    {
+                        Ok(pane) => Ok(pane),
+                        Err(err) => {
+                            if let Some(exe) = saved.exe.as_deref()
+                                && let Some(exe_str) = exe.to_str()
+                                && argv.first().map(String::as_str) != Some(exe_str)
+                                && is_host_path_kind(exe, pytty_pty::PathKind::File)
+                            {
+                                let mut retry = cmd_spawn.clone();
+                                let mut fallback_argv = argv.clone();
+                                fallback_argv[0] = exe_str.to_owned();
+                                retry.command = Some(fallback_argv);
+                                self.spawn_pane_with(window, size, None, &retry, start)
+                            } else {
+                                Err(err)
+                            }
+                        }
+                    };
+                    match spawned {
+                        Ok(pane) => {
+                            if saved.foreground {
+                                self.mark_resumed(pane, usual.clone(), &saved.command);
+                                if let Some(state) = self.panes.get_mut(&pane) {
+                                    state.launch_command = usual.command;
+                                    state.launch_env = usual.env;
+                                    state.launch_env_remove = usual.env_remove;
+                                    state.restored_foreground = Some(RestoredCommand {
+                                        command: saved.command,
+                                        exe: saved.exe,
+                                        env: saved.env,
+                                        env_remove: saved.env_remove,
+                                    });
+                                }
+                            } else if let Some(state) = self.panes.get_mut(&pane) {
+                                state.launch_command = Some(saved.command);
+                                state.launch_env = cmd_env;
+                                state.launch_env_remove = saved.env_remove;
+                            }
+                            pane
+                        }
+                        Err(err) => {
+                            log::warn!(
+                                "saved command {:?} cannot start ({err}); starting usual shell",
+                                saved.command.first().map(String::as_str).unwrap_or("")
+                            );
+                            self.spawn_usual_pane(window, size, &usual, start)?
+                        }
+                    }
+                } else {
+                    self.spawn_usual_pane(window, size, &usual, start)?
+                }
             }
         };
         if let Some(state) = self.panes.get_mut(&pane) {
@@ -1963,9 +2060,14 @@ impl Workspace {
                 });
             }
             let mut focused = None;
-            if let Some(root) =
-                self.restore_tree(&mut nodes.into_iter(), id, size, dir, &mut focused, first_err)
-            {
+            if let Some(root) = self.restore_tree(
+                &mut nodes.into_iter(),
+                id,
+                size,
+                dir,
+                &mut focused,
+                first_err,
+            ) {
                 let selected = focused.unwrap_or_else(|| root.first_pane());
                 layout.set_pinned(Pinned {
                     root,
@@ -2179,9 +2281,9 @@ fn saved_pane_from_prepared(
         cwd: ready.cwd,
         profile,
         contents,
-        process: None,
-        pyttyd_host: ready.pyttyd_host,
-        pyttyd_session: ready.pyttyd_session,
+        process: ready.process,
+        tyttyy_host: ready.tyttyy_host,
+        tyttyy_session: ready.tyttyy_session,
         font_size,
         command: ready.cmd.command,
         exe: ready.cmd.exe,

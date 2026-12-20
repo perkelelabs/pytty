@@ -343,8 +343,11 @@ impl PyTTYApplication {
         // The windows show their spaces in the sidebar (`sidebar.rs`). Before the restore,
         // so that it keeps the spaces of the session file.
         ws.set_shows_spaces(true);
-        // Programs outlive the app in the standalone `pyttyd` daemon (`[restore] processes`).
-        ws.enable_local_pyttyd();
+        // Programs outlive the app in `tyttyy` when installed, falling back to `pytty-ptyd`.
+        if let Some(daemon) = Workspace::find_process_daemon() {
+            ws.enable_process_daemon(daemon);
+        }
+        ws.enable_local_tyttyy();
         // A newer installed build gives `UpdateInstalled` (not in a Flatpak test of a build
         // tree: there is nothing installed to watch).
         ws.watch_installed_build(pytty_version::VERSION);

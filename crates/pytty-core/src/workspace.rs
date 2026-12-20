@@ -206,9 +206,9 @@ pub struct SpawnOptions {
     pub env: Vec<(String, String)>,
     /// Environment variables to unset for this pane (applied before `env`).
     pub env_remove: Vec<String>,
-    /// Target `pyttyd` host (`"local"` or a configured `[[hosts]]` / SSH host name).
+    /// Target `tyttyy` host (`"local"` or a configured `[[hosts]]` / SSH host name).
     pub host: Option<String>,
-    /// Existing `pyttyd` session id or name to attach to on `host`.
+    /// Existing `tyttyy` session id or name to attach to on `host`.
     pub session: Option<String>,
     /// Attach as a read-only viewer instead of writer.
     pub viewer: bool,
@@ -744,6 +744,9 @@ enum PaneStart<'a> {
     Fresh,
     /// A new program below the contents of a snapshot (restoring).
     Below(&'a [u8]),
+    /// The program of a legacy `pytty-ptyd` daemon session, carrying on (restoring), in a
+    /// pane with the id the program knows it by when that is free.
+    Attach(pytty_pty::SessionId, PaneId),
 }
 
 impl<'a> PaneStart<'a> {
@@ -4322,7 +4325,13 @@ impl Workspace {
         spawn: &SpawnOptions,
         start: PaneStart<'_>,
     ) -> Result<PaneId> {
-        let pane = PaneId::new();
+        let pane = match start {
+            // `PYTTY_PANE` in the program's environment stays true.
+            PaneStart::Attach(_, pane) if pane.get() != 0 && !self.panes.contains_key(&pane) => {
+                pane
+            }
+            _ => PaneId::new(),
+        };
         // The tabs and splits of the hotkey window use its profile.
         let hotkey_profile = (spawn.profile.is_none() && self.hotkey_window == Some(window))
             .then(|| self.config.hotkey.profile.clone())
@@ -4333,13 +4342,13 @@ impl Workspace {
         };
         let profile = spawn.profile.as_deref();
         let mut config = self.config.session_config(profile, self.appearance, size);
-        let is_remote_pyttyd = spawn.host.as_deref().is_some_and(|h| h != "local");
+        let is_remote_tyttyy = spawn.host.as_deref().is_some_and(|h| h != "local");
         // New tabs and splits start where the current pane is, except when spawning on a
-        // different remote `pyttyd` host (where the local path would not exist).
+        // different remote `tyttyy` host (where the local path would not exist).
         let same_host_cwd = cwd_from.and_then(|p| {
             let sess = self.session(p)?;
-            if is_remote_pyttyd {
-                let (h, _) = sess.pyttyd_running_identity()?;
+            if is_remote_tyttyy {
+                let (h, _) = sess.tyttyy_running_identity()?;
                 if spawn.host.as_deref() != Some(h.as_str()) {
                     return None;
                 }
@@ -4358,7 +4367,7 @@ impl Workspace {
         if !spawn.env.is_empty() {
             config.env.extend(spawn.env.iter().cloned());
         }
-        if !is_remote_pyttyd {
+        if !is_remote_tyttyy {
             // Lets `pytty` (the CLI) run in a pane act on that pane. Always applied last so
             // restored/custom environments can never clobber the live pane id or socket.
             config
@@ -4368,11 +4377,15 @@ impl Workspace {
         }
         let notifier = self.notifier.clone();
         let wakeup: crate::session::Wakeup = Arc::new(move || notifier(Notify::Pane(pane)));
-        if let Some(host) = &spawn.host {
-            let conn = self.pyttyd_connection(host)?;
-            config.pyttyd = Some(conn);
-            config.pyttyd_session = spawn.session.clone();
-            config.pyttyd_viewer = spawn.viewer;
+        let attach = matches!(start, PaneStart::Attach(..));
+        if attach {
+            config.daemon = self.process_daemon();
+            config.daemon_tag = pane.get();
+        } else if let Some(host) = &spawn.host {
+            let conn = self.tyttyy_connection(host)?;
+            config.tyttyy = Some(conn);
+            config.tyttyy_session = spawn.session.clone();
+            config.tyttyy_viewer = spawn.viewer;
             config.predictive_echo_ms = self
                 .config
                 .hosts
@@ -4381,14 +4394,24 @@ impl Workspace {
                 .map_or(50, |h| h.predictive_echo_ms);
         } else {
             #[cfg(unix)]
-            if let Some(conn) = self.local_pyttyd_connection() {
-                config.pyttyd = Some(conn);
+            if let Some(conn) = self.local_tyttyy_connection() {
+                config.tyttyy = Some(conn);
+            } else {
+                config.daemon = self.process_daemon();
+                config.daemon_tag = pane.get();
+            }
+            #[cfg(not(unix))]
+            {
+                config.daemon = self.process_daemon();
+                config.daemon_tag = pane.get();
             }
         }
         let session = match self.start_session(config.clone(), wakeup.clone(), start) {
             // A command of the config that cannot start: the login shell instead, and the
             // reason in the config problem banner.
-            Err(Error::Spawn(err)) if spawn.command.is_none() && !config.command.is_empty() => {
+            Err(Error::Spawn(err))
+                if !attach && spawn.command.is_none() && !config.command.is_empty() =>
+            {
                 self.command_failed(profile, &config.command[0], &err);
                 config.command.clear();
                 self.start_session(config.clone(), wakeup, start)?
@@ -4400,11 +4423,9 @@ impl Workspace {
         session.focus(false);
         session.set_diagnostics_pane(pane);
         let session = Arc::new(session);
-        // How the program started, unless attaching to an existing `pyttyd` session.
-        let origin = spawn
-            .session
-            .is_none()
-            .then(|| ended::Start::new(spawn, &config));
+        // How the program started, unless attaching to an existing session.
+        let origin =
+            (!attach && spawn.session.is_none()).then(|| ended::Start::new(spawn, &config));
         let cwd = config
             .cwd
             .clone()
@@ -4451,6 +4472,7 @@ impl Workspace {
         match start {
             PaneStart::Fresh => Session::spawn(config, wakeup),
             PaneStart::Below(contents) => Session::spawn_restored(config, wakeup, contents),
+            PaneStart::Attach(id, _) => Session::attach(config, wakeup, id),
         }
     }
 
@@ -7150,16 +7172,16 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("pytty-keep-programs-test-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let bin = dir.join("pyttyd");
+        let bin = dir.join("tyttyy");
         std::fs::write(&bin, b"").unwrap();
-        let prev = std::env::var_os("PYTTY_PYTTYD");
+        let prev = std::env::var_os("PYTTY_TYTTYY");
         unsafe {
-            std::env::set_var("PYTTY_PYTTYD", &bin);
+            std::env::set_var("PYTTY_TYTTYY", &bin);
         }
-        ws.enable_local_pyttyd();
+        ws.enable_local_tyttyy();
         match prev {
-            Some(v) => unsafe { std::env::set_var("PYTTY_PYTTYD", v) },
-            None => unsafe { std::env::remove_var("PYTTY_PYTTYD") },
+            Some(v) => unsafe { std::env::set_var("PYTTY_TYTTYY", v) },
+            None => unsafe { std::env::remove_var("PYTTY_TYTTYY") },
         }
         let _ = std::fs::remove_dir_all(&dir);
         assert!(ws.keeps_programs());

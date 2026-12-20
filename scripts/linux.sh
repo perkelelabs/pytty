@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Linux build/test/screenshot inside Docker (fedora:44, GTK 4.22, libadwaita 1.9).
 #
-#   scripts/linux.sh build [cargo args]       cargo build -p pytty-linux
+#   scripts/linux.sh build [cargo args]       cargo build -p pytty-linux -p pytty-ptyd
 #   scripts/linux.sh test [cargo args]        cargo test --workspace (Linux) + desktop file check
 #   scripts/linux.sh screenshot [name] [script] [light|dark]
 #                                             headless run -> build/linux/<name>*.png
@@ -95,7 +95,7 @@ shift || true
 image
 case "$cmd" in
     # With the pty daemon, which the app finds next to itself (`[restore] processes`).
-    build) run cargo build -p pytty-linux "$@" ;;
+    build) run cargo build -p pytty-linux -p pytty-ptyd "$@" ;;
     test) run bash -c 'cargo test --workspace "$@" && desktop-file-validate apps/linux/data/*.desktop' _ "$@" ;;
     cargo) run cargo "$@" ;;
     test-as-user)
@@ -177,13 +177,13 @@ case "$cmd" in
         esac
         mkdir -p "$ROOT/build/linux"
         rm -f "$ROOT/build/linux/$name.png" "$ROOT/build/linux/$name"-*.png
-        run bash -c "cargo build -p pytty-linux && docker/screenshot.sh /src/build/linux/$name.png"
+        run bash -c "cargo build -p pytty-linux -p pytty-ptyd && docker/screenshot.sh /src/build/linux/$name.png"
         (shopt -s nullglob; cd "$ROOT" && ls build/linux/"$name".png build/linux/"$name"-*.png)
         ;;
     bench)
         # BENCH_PHASES=AD runs a subset; the 100 MB input is generated once into the target volume.
         out="build/linux/bench/$(date +%Y%m%d-%H%M%S)"
-        run bash -c "cargo build --release -p pytty-linux && docker/bench.sh /src/$out"
+        run bash -c "cargo build --release -p pytty-linux -p pytty-ptyd && docker/bench.sh /src/$out"
         ;;
     *)
         sed -n '2,18p' "$0"

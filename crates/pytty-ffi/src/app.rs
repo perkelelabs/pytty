@@ -88,8 +88,11 @@ pub unsafe extern "C" fn pytty_app_new(
     });
     let mut helper_warning = install_ctty_helper();
     let (mut ws, startup_warnings) = Workspace::load(path, notifier);
-    // Programs outlive the app in the standalone `pyttyd` daemon (`[restore] processes`).
-    ws.enable_local_pyttyd();
+    // Programs outlive the app in `tyttyy` when installed, falling back to `pytty-ptyd`.
+    if let Some(daemon) = Workspace::find_process_daemon() {
+        ws.enable_process_daemon(daemon);
+    }
+    ws.enable_local_tyttyy();
     let startup_warnings = helper_warning
         .take()
         .into_iter()

@@ -58,10 +58,10 @@ struct SpawnArgs {
     /// Environment variable to unset for the new session; repeatable
     #[arg(long, value_name = "KEY")]
     unset: Vec<String>,
-    /// Target `pyttyd` host (`local`, a `[[hosts]]` name, or an SSH host)
+    /// Target `tyttyy` host (`local`, a `[[hosts]]` name, or an SSH host)
     #[arg(long)]
     host: Option<String>,
-    /// Attach to an existing `pyttyd` session id or name on `--host`
+    /// Attach to an existing `tyttyy` session id or name on `--host`
     #[arg(long)]
     session: Option<String>,
     /// Attach as a read-only viewer

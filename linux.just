@@ -120,11 +120,25 @@ flatpak-check:
         echo "app:       not running"
     fi
 
-    if pyttyd_bin=$(PATH="$HOME/.local/bin:/usr/local/bin:$PATH" command -v pyttyd 2> /dev/null); then
-        holders=$(pgrep -fc -- "pyttyd __holder" || true)
-        echo "pyttyd:    $pyttyd_bin ($holders holders)"
+    if tyttyy_bin=$(PATH="$HOME/.local/bin:/usr/local/bin:$PATH" command -v tyttyy 2> /dev/null); then
+        holders=$(pgrep -fc -- "tyttyy __holder" || true)
+        echo "tyttyy:    $tyttyy_bin ($holders holders)"
     else
-        echo "pyttyd:    not found"
+        echo "tyttyy:    not found (using pytty-ptyd fallback)"
+    fi
+    daemons=$(pgrep -f -- "^[^ ]*/pytty-host-agent --ptyd --socket $HOME/\.var/app/$app/\.local/state/pytty/ptyd-v[0-9]+\.sock( --resume-fd [0-9]+)?$" || true)
+    if [[ -n $daemons ]]; then
+        installed_agent=$(flatpak info --user --show-location "$app")/files/libexec/pytty-host-agent
+        for pid in $daemons; do
+            exe=$(tr '\0' '\n' < "/proc/$pid/cmdline" | head -1)
+            daemon_commit=$(sed -n 's|.*/\([0-9a-f]\{64\}\)/files/libexec/pytty-host-agent$|\1|p' <<< "$exe")
+            if cmp -s "/proc/$pid/exe" "$installed_agent"; then
+                state="same file as installed"
+            else
+                state="not the installed file"
+            fi
+            echo "daemon:    ${daemon_commit:0:12}  $state"
+        done
     fi
 
 # Remove pytty from this machine (the Flatpak and the .deb); `force`: also while pytty runs

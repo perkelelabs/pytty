@@ -1,6 +1,6 @@
 //! Predictive local echo state machine (Phase 3).
 //!
-//! When round-trip latency to a `pyttyd` session exceeds `threshold_ms`, printable
+//! When round-trip latency to a `tyttyy` session exceeds `threshold_ms`, printable
 //! keystrokes and backspaces are buffered locally so the frontend can display them
 //! immediately at the cursor as a preedit overlay. Predictions are strictly disabled
 //! when PTY `ECHO` is off (password prompts), on the alternate screen (full-screen

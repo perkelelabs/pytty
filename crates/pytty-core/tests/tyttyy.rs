@@ -1,4 +1,4 @@
-//! End-to-end integration tests for `pytty-core` backed by the standalone `pyttyd` binary.
+//! End-to-end integration tests for `pytty-core` backed by the standalone `tyttyy` binary.
 
 #![cfg(unix)]
 
@@ -9,7 +9,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pytty_core::{Config, HostConfig, Notify, Session, SessionConfig, SpawnOptions, Workspace};
-use pytty_pty::pyttyd::{PyttydConnection, Role};
+use pytty_pty::tyttyy::{Role, TyttyyConnection};
 
 static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -27,9 +27,9 @@ impl TempState {
         let dir = PathBuf::from(format!("/tmp/ptcore-{label}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let prev = std::env::var("PYTTYD_STATE_DIR").ok();
+        let prev = std::env::var("TYTTYY_STATE_DIR").ok();
         unsafe {
-            std::env::set_var("PYTTYD_STATE_DIR", &dir);
+            std::env::set_var("TYTTYY_STATE_DIR", &dir);
         }
         Self {
             dir,
@@ -41,8 +41,8 @@ impl TempState {
 
 impl Drop for TempState {
     fn drop(&mut self) {
-        if let Ok(bin) = find_pyttyd_bin() {
-            let conn = PyttydConnection::connect("local", vec![bin, "serve".into()]);
+        if let Ok(bin) = find_tyttyy_bin() {
+            let conn = TyttyyConnection::connect("local", vec![bin, "serve".into()]);
             if let Ok(conn) = conn
                 && let Ok(list) = conn.sessions()
             {
@@ -54,17 +54,17 @@ impl Drop for TempState {
             }
         }
         match &self.prev {
-            Some(v) => unsafe { std::env::set_var("PYTTYD_STATE_DIR", v) },
-            None => unsafe { std::env::remove_var("PYTTYD_STATE_DIR") },
+            Some(v) => unsafe { std::env::set_var("TYTTYY_STATE_DIR", v) },
+            None => unsafe { std::env::remove_var("TYTTYY_STATE_DIR") },
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 
-fn find_pyttyd_bin() -> Result<String, &'static str> {
-    Workspace::find_pyttyd()
+fn find_tyttyy_bin() -> Result<String, &'static str> {
+    Workspace::find_tyttyy()
         .map(|p| p.to_string_lossy().into_owned())
-        .ok_or("pyttyd binary not found (set PYTTY_PYTTYD)")
+        .ok_or("tyttyy binary not found (set PYTTY_TYTTYY)")
 }
 
 fn wait_for_text(session: &Session, needle: &str, timeout: Duration) -> String {
@@ -81,46 +81,46 @@ fn wait_for_text(session: &Session, needle: &str, timeout: Duration) -> String {
 }
 
 #[test]
-fn local_pyttyd_session_persists_across_reattach() {
-    let Ok(bin) = find_pyttyd_bin() else {
-        eprintln!("skipping: pyttyd binary not present");
+fn local_tyttyy_session_persists_across_reattach() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
         return;
     };
     let _state = TempState::new("loc");
-    let conn1 = PyttydConnection::connect("local", vec![bin.clone(), "serve".into()]).unwrap();
+    let conn1 = TyttyyConnection::connect("local", vec![bin.clone(), "serve".into()]).unwrap();
 
     let cfg1 = SessionConfig {
         command: vec![
             "/bin/sh".into(),
             "-c".into(),
-            "printf 'CORE_PYTTYD_OK\\n'; sleep 30".into(),
+            "printf 'CORE_TYTTYY_OK\\n'; sleep 30".into(),
         ],
-        pyttyd: Some(conn1),
+        tyttyy: Some(conn1),
         ..SessionConfig::default()
     };
     let s1 = Session::spawn(cfg1, Arc::new(|| {})).unwrap();
-    wait_for_text(&s1, "CORE_PYTTYD_OK", Duration::from_secs(5));
-    let (host, sid) = s1.pyttyd_identity().expect("expected pyttyd identity");
+    wait_for_text(&s1, "CORE_TYTTYY_OK", Duration::from_secs(5));
+    let (host, sid) = s1.tyttyy_identity().expect("expected tyttyy identity");
     assert_eq!(host, "local");
 
     // Detach session 1 and drop connection 1 completely.
     drop(s1);
 
-    // Re-attach using a brand-new `pyttyd serve` connection.
-    let conn2 = PyttydConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    // Re-attach using a brand-new `tyttyy serve` connection.
+    let conn2 = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
     let cfg2 = SessionConfig {
-        pyttyd: Some(conn2),
-        pyttyd_session: Some(sid),
+        tyttyy: Some(conn2),
+        tyttyy_session: Some(sid),
         ..SessionConfig::default()
     };
     let s2 = Session::spawn(cfg2, Arc::new(|| {})).unwrap();
-    wait_for_text(&s2, "CORE_PYTTYD_OK", Duration::from_secs(5));
+    wait_for_text(&s2, "CORE_TYTTYY_OK", Duration::from_secs(5));
 }
 
 #[test]
 fn workspace_hosts_config_and_predictive_echo() {
-    let Ok(bin) = find_pyttyd_bin() else {
-        eprintln!("skipping: pyttyd binary not present");
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
         return;
     };
     let _state = TempState::new("ws");
@@ -144,7 +144,7 @@ fn workspace_hosts_config_and_predictive_echo() {
     let pane = ws.focused_pane(win).unwrap();
     let session = ws.session(pane).unwrap();
     let (_host, sid) = session
-        .pyttyd_identity()
+        .tyttyy_identity()
         .expect("expected remote-sim identity");
 
     // Predictive echo at 150 ms simulated latency shows typed text immediately.
@@ -152,17 +152,17 @@ fn workspace_hosts_config_and_predictive_echo() {
     assert!(session.send_typed_bytes(b"echo"));
     assert_eq!(session.predictive_echo_text().as_deref(), Some("echo"));
 
-    // Confirm input actually arrived via pyttyd and echoed on the screen.
+    // Confirm input actually arrived via tyttyy and echoed on the screen.
     assert!(session.send_typed_bytes(b"\r"));
     wait_for_text(session, "echo", Duration::from_secs(5));
 
     // A second connection attaching as writer gets multi-write immediately without
     // demoting the first pane; both can write to the same session.
     let conn_w2 =
-        PyttydConnection::connect("remote-sim", vec![bin.clone(), "serve".into()]).unwrap();
+        TyttyyConnection::connect("remote-sim", vec![bin.clone(), "serve".into()]).unwrap();
     let mut pty_w2 = conn_w2.attach(&sid, Role::Writer, 0, false, true).unwrap();
     assert_eq!(
-        pty_w2.master.pyttyd_echo_state().unwrap().role,
+        pty_w2.master.tyttyy_echo_state().unwrap().role,
         Role::Writer
     );
     std::io::Write::write_all(&mut pty_w2.writer, b"from_w2\r").unwrap();
@@ -173,15 +173,15 @@ fn workspace_hosts_config_and_predictive_echo() {
     wait_for_text(session, "from_w1", Duration::from_secs(5));
 
     // Explicit viewer remains read-only.
-    let conn_v = PyttydConnection::connect("remote-sim", vec![bin, "serve".into()]).unwrap();
+    let conn_v = TyttyyConnection::connect("remote-sim", vec![bin, "serve".into()]).unwrap();
     let pty_v = conn_v.attach(&sid, Role::Viewer, 0, false, true).unwrap();
-    assert_eq!(pty_v.master.pyttyd_echo_state().unwrap().role, Role::Viewer);
+    assert_eq!(pty_v.master.tyttyy_echo_state().unwrap().role, Role::Viewer);
 }
 
 #[test]
-fn pyttyd_pane_detaches_on_quit_and_restores_screen() {
-    let Ok(_bin) = find_pyttyd_bin() else {
-        eprintln!("skipping: pyttyd binary not present");
+fn tyttyy_pane_detaches_on_quit_and_restores_screen() {
+    let Ok(_bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
         return;
     };
     let state = TempState::new("restore");
@@ -207,7 +207,7 @@ fn pyttyd_pane_detaches_on_quit_and_restores_screen() {
     let pane1 = ws1.focused_pane(win1).unwrap();
     let sess1 = ws1.session(pane1).unwrap();
     wait_for_text(sess1, "RESTORE_MARKER_42", Duration::from_secs(5));
-    let (host1, sid1) = sess1.pyttyd_running_identity().expect("expected identity");
+    let (host1, sid1) = sess1.tyttyy_running_identity().expect("expected identity");
     assert_eq!(host1, "local");
 
     ws1.save_session(&restore_dir, false).unwrap();
@@ -215,12 +215,12 @@ fn pyttyd_pane_detaches_on_quit_and_restores_screen() {
 
     let toml_text = std::fs::read_to_string(restore_dir.join("session.toml")).unwrap();
     assert!(
-        toml_text.contains("pyttyd_host = \"local\""),
-        "missing pyttyd_host in session.toml:\n{toml_text}"
+        toml_text.contains("tyttyy_host = \"local\""),
+        "missing tyttyy_host in session.toml:\n{toml_text}"
     );
     assert!(
-        toml_text.contains(&format!("pyttyd_session = \"{sid1}\"")),
-        "missing pyttyd_session in session.toml:\n{toml_text}"
+        toml_text.contains(&format!("tyttyy_session = \"{sid1}\"")),
+        "missing tyttyy_session in session.toml:\n{toml_text}"
     );
 
     let (mut ws2, _) = Workspace::new(cfg, Arc::new(|_: Notify| {}));
@@ -229,24 +229,24 @@ fn pyttyd_pane_detaches_on_quit_and_restores_screen() {
     let pane2 = ws2.focused_pane(opened[0]).unwrap();
     let sess2 = ws2.session(pane2).unwrap();
     assert_eq!(
-        sess2.pyttyd_identity(),
+        sess2.tyttyy_identity(),
         Some(("local".to_owned(), sid1.clone()))
     );
     wait_for_text(sess2, "RESTORE_MARKER_42", Duration::from_secs(5));
 }
 
 #[test]
-fn pyttyd_remote_udp_bridge_through_workspace() {
-    let Ok(bin) = find_pyttyd_bin() else {
-        eprintln!("skipping: pyttyd binary not present");
+fn tyttyy_remote_udp_bridge_through_workspace() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
         return;
     };
     let _state = TempState::new("bridge");
-    let prev_tr = std::env::var("PYTTYD_TRANSPORT").ok();
-    let prev_ip = std::env::var("PYTTYD_UDP_HOST").ok();
+    let prev_tr = std::env::var("TYTTYY_TRANSPORT").ok();
+    let prev_ip = std::env::var("TYTTYY_UDP_HOST").ok();
     unsafe {
-        std::env::set_var("PYTTYD_TRANSPORT", format!("{bin} serve"));
-        std::env::set_var("PYTTYD_UDP_HOST", "127.0.0.1");
+        std::env::set_var("TYTTYY_TRANSPORT", format!("{bin} serve"));
+        std::env::set_var("TYTTYY_UDP_HOST", "127.0.0.1");
     }
 
     let mut cfg = Config::default();
@@ -272,19 +272,19 @@ fn pyttyd_remote_udp_bridge_through_workspace() {
 
     drop(ws);
     match prev_tr {
-        Some(v) => unsafe { std::env::set_var("PYTTYD_TRANSPORT", v) },
-        None => unsafe { std::env::remove_var("PYTTYD_TRANSPORT") },
+        Some(v) => unsafe { std::env::set_var("TYTTYY_TRANSPORT", v) },
+        None => unsafe { std::env::remove_var("TYTTYY_TRANSPORT") },
     }
     match prev_ip {
-        Some(v) => unsafe { std::env::set_var("PYTTYD_UDP_HOST", v) },
-        None => unsafe { std::env::remove_var("PYTTYD_UDP_HOST") },
+        Some(v) => unsafe { std::env::set_var("TYTTYY_UDP_HOST", v) },
+        None => unsafe { std::env::remove_var("TYTTYY_UDP_HOST") },
     }
 }
 
 #[test]
-fn default_local_tabs_use_pyttyd_when_enabled_and_end_on_quit_and_end_programs() {
-    let Ok(bin) = find_pyttyd_bin() else {
-        eprintln!("skipping: pyttyd binary not present");
+fn default_local_tabs_use_tyttyy_when_enabled_and_end_on_quit_and_end_programs() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
         return;
     };
     let state = TempState::new("default-local");
@@ -297,7 +297,7 @@ fn default_local_tabs_use_pyttyd_when_enabled_and_end_on_quit_and_end_programs()
     cfg.restore.contents = false;
 
     let (mut ws, _) = Workspace::new(cfg.clone(), Arc::new(|_: Notify| {}));
-    ws.enable_local_pyttyd();
+    ws.enable_local_tyttyy();
     assert!(ws.keeps_programs());
 
     // Open a normal window with NO explicit `host` field.
@@ -314,8 +314,8 @@ fn default_local_tabs_use_pyttyd_when_enabled_and_end_on_quit_and_end_programs()
     let sess = ws.session(pane).unwrap();
     wait_for_text(sess, "LOCAL_DEFAULT_OK", Duration::from_secs(5));
     let (host, sid) = sess
-        .pyttyd_running_identity()
-        .expect("expected default local pane to run in pyttyd");
+        .tyttyy_running_identity()
+        .expect("expected default local pane to run in tyttyy");
     assert_eq!(host, "local");
     assert!(sess.foreground_process().is_some());
 
@@ -324,27 +324,27 @@ fn default_local_tabs_use_pyttyd_when_enabled_and_end_on_quit_and_end_programs()
     drop(ws);
 
     let (mut ws2, _) = Workspace::new(cfg, Arc::new(|_: Notify| {}));
-    ws2.enable_local_pyttyd();
+    ws2.enable_local_tyttyy();
     let opened = ws2.restore_session(&restore_dir).unwrap();
     assert_eq!(opened.len(), 1);
     let pane2 = ws2.focused_pane(opened[0]).unwrap();
     let sess2 = ws2.session(pane2).unwrap();
     assert_eq!(
-        sess2.pyttyd_identity(),
+        sess2.tyttyy_identity(),
         Some(("local".to_owned(), sid.clone()))
     );
     wait_for_text(sess2, "LOCAL_DEFAULT_OK", Duration::from_secs(5));
 
-    // Quit and End Programs must terminate the `pyttyd` session instead of detaching it.
+    // Quit and End Programs must terminate the `tyttyy` session instead of detaching it.
     ws2.end_programs_on_quit();
     ws2.save_session(&restore_dir, false).unwrap();
     drop(ws2);
 
-    let conn = PyttydConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let conn = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         let still_running = conn.sessions().unwrap_or_default().into_iter().any(|s| {
-            s.id == sid && matches!(s.state, pytty_pty::pyttyd::SessionLifecycle::Running)
+            s.id == sid && matches!(s.state, pytty_pty::tyttyy::SessionLifecycle::Running)
         });
         if !still_running {
             return;
@@ -352,4 +352,17 @@ fn default_local_tabs_use_pyttyd_when_enabled_and_end_on_quit_and_end_programs()
         thread::sleep(Duration::from_millis(50));
     }
     panic!("session {sid} was still running after end_programs_on_quit");
+}
+
+#[test]
+fn fallback_pytty_ptyd_keeps_programs_when_tyttyy_absent() {
+    let mut cfg = Config::default();
+    cfg.restore.enabled = true;
+    cfg.restore.processes = true;
+    let (mut ws, _) = Workspace::new(cfg, Arc::new(|_: Notify| {}));
+    assert!(!ws.keeps_programs());
+    let state =
+        std::env::temp_dir().join(format!("pytty-fallback-ptyd-test-{}", std::process::id()));
+    ws.enable_process_daemon_in(PathBuf::from("/bin/true"), state);
+    assert!(ws.keeps_programs());
 }
