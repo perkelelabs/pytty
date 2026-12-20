@@ -3,8 +3,8 @@
 #![cfg(unix)]
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,14 +12,17 @@ use pytty_core::{Config, HostConfig, Notify, Session, SessionConfig, SpawnOption
 use pytty_pty::pyttyd::{PyttydConnection, Role};
 
 static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
+static ENV_LOCK: Mutex<()> = Mutex::new(());
 
 struct TempState {
     dir: PathBuf,
     prev: Option<String>,
+    _guard: MutexGuard<'static, ()>,
 }
 
 impl TempState {
     fn new(label: &str) -> Self {
+        let guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let n = DIR_COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = PathBuf::from(format!("/tmp/ptcore-{label}-{}-{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -28,7 +31,11 @@ impl TempState {
         unsafe {
             std::env::set_var("PYTTYD_STATE_DIR", &dir);
         }
-        Self { dir, prev }
+        Self {
+            dir,
+            prev,
+            _guard: guard,
+        }
     }
 }
 
@@ -169,4 +176,107 @@ fn workspace_hosts_config_and_predictive_echo() {
     let conn_v = PyttydConnection::connect("remote-sim", vec![bin, "serve".into()]).unwrap();
     let pty_v = conn_v.attach(&sid, Role::Viewer, 0, false, true).unwrap();
     assert_eq!(pty_v.master.pyttyd_echo_state().unwrap().role, Role::Viewer);
+}
+
+#[test]
+fn pyttyd_pane_detaches_on_quit_and_restores_screen() {
+    let Ok(_bin) = find_pyttyd_bin() else {
+        eprintln!("skipping: pyttyd binary not present");
+        return;
+    };
+    let state = TempState::new("restore");
+    let restore_dir = state.dir.join("workspace");
+    std::fs::create_dir_all(&restore_dir).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.restore.enabled = true;
+    cfg.restore.processes = true;
+    cfg.restore.contents = false;
+
+    let (mut ws1, _) = Workspace::new(cfg.clone(), Arc::new(|_: Notify| {}));
+    let spawn = SpawnOptions {
+        host: Some("local".into()),
+        command: Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "printf 'RESTORE_MARKER_42\\n'; sleep 30".into(),
+        ]),
+        ..SpawnOptions::default()
+    };
+    let win1 = ws1.open_window_with(None, &spawn).unwrap();
+    let pane1 = ws1.focused_pane(win1).unwrap();
+    let sess1 = ws1.session(pane1).unwrap();
+    wait_for_text(sess1, "RESTORE_MARKER_42", Duration::from_secs(5));
+    let (host1, sid1) = sess1.pyttyd_running_identity().expect("expected identity");
+    assert_eq!(host1, "local");
+
+    ws1.save_session(&restore_dir, false).unwrap();
+    drop(ws1);
+
+    let toml_text = std::fs::read_to_string(restore_dir.join("session.toml")).unwrap();
+    assert!(
+        toml_text.contains("pyttyd_host = \"local\""),
+        "missing pyttyd_host in session.toml:\n{toml_text}"
+    );
+    assert!(
+        toml_text.contains(&format!("pyttyd_session = \"{sid1}\"")),
+        "missing pyttyd_session in session.toml:\n{toml_text}"
+    );
+
+    let (mut ws2, _) = Workspace::new(cfg, Arc::new(|_: Notify| {}));
+    let opened = ws2.restore_session(&restore_dir).unwrap();
+    assert_eq!(opened.len(), 1);
+    let pane2 = ws2.focused_pane(opened[0]).unwrap();
+    let sess2 = ws2.session(pane2).unwrap();
+    assert_eq!(
+        sess2.pyttyd_identity(),
+        Some(("local".to_owned(), sid1.clone()))
+    );
+    wait_for_text(sess2, "RESTORE_MARKER_42", Duration::from_secs(5));
+}
+
+#[test]
+fn pyttyd_remote_udp_bridge_through_workspace() {
+    let Ok(bin) = find_pyttyd_bin() else {
+        eprintln!("skipping: pyttyd binary not present");
+        return;
+    };
+    let _state = TempState::new("bridge");
+    let prev_tr = std::env::var("PYTTYD_TRANSPORT").ok();
+    let prev_ip = std::env::var("PYTTYD_UDP_HOST").ok();
+    unsafe {
+        std::env::set_var("PYTTYD_TRANSPORT", format!("{bin} serve"));
+        std::env::set_var("PYTTYD_UDP_HOST", "127.0.0.1");
+    }
+
+    let mut cfg = Config::default();
+    cfg.restore.processes = false;
+    cfg.hosts.push(HostConfig {
+        name: "loopback".into(),
+        transport: Some(vec![bin, "127.0.0.1".into(), "serve".into()]),
+        udp: true,
+        predictive_echo_ms: 50,
+    });
+
+    let (mut ws, _) = Workspace::new(cfg, Arc::new(|_: Notify| {}));
+    let spawn = SpawnOptions {
+        host: Some("loopback".into()),
+        command: Some(vec!["/bin/sh".into(), "-c".into(), "cat".into()]),
+        ..SpawnOptions::default()
+    };
+    let win = ws.open_window_with(None, &spawn).unwrap();
+    let pane = ws.focused_pane(win).unwrap();
+    let session = ws.session(pane).unwrap();
+    assert!(session.send_typed_bytes(b"WS_UDP_BRIDGE_OK\r"));
+    wait_for_text(session, "WS_UDP_BRIDGE_OK", Duration::from_secs(5));
+
+    drop(ws);
+    match prev_tr {
+        Some(v) => unsafe { std::env::set_var("PYTTYD_TRANSPORT", v) },
+        None => unsafe { std::env::remove_var("PYTTYD_TRANSPORT") },
+    }
+    match prev_ip {
+        Some(v) => unsafe { std::env::set_var("PYTTYD_UDP_HOST", v) },
+        None => unsafe { std::env::remove_var("PYTTYD_UDP_HOST") },
+    }
 }

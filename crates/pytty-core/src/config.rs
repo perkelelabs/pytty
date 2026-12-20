@@ -137,7 +137,7 @@ impl Default for HostConfig {
         Self {
             name: String::new(),
             transport: None,
-            udp: false,
+            udp: true,
             predictive_echo_ms: 50,
         }
     }

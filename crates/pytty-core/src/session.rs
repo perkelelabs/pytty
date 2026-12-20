@@ -1057,21 +1057,15 @@ impl Session {
                 };
                 conn.attach(sid, role, 0, false, true)?
             } else {
-                let argv: Vec<String> = match command.program() {
-                    Some(prog) => {
-                        let mut v = vec![prog.to_string_lossy().into_owned()];
-                        v.extend(config.command.iter().skip(1).cloned());
-                        v
-                    }
-                    None => Vec::new(),
-                };
                 let cwd = config
                     .cwd
                     .as_ref()
                     .map(|p| p.to_string_lossy().into_owned());
+                // Pass `config.command` directly so an empty command asks `pyttyd` to launch
+                // the target host's own login shell rather than the client's local shell.
                 let (_sid, pty) = conn.spawn_and_attach(
                     None,
-                    &argv,
+                    &config.command,
                     cwd.as_deref(),
                     &config.env,
                     pty_size(size),
@@ -1394,6 +1388,54 @@ impl Session {
             return None;
         };
         master.pyttyd_identity()
+    }
+
+    /// If backed by a live (not yet exited) `pyttyd` session, return `(host, session_id)`.
+    pub fn pyttyd_running_identity(&self) -> Option<(String, String)> {
+        #[cfg(unix)]
+        {
+            let Program::Pty { master, child, .. } = &self.program else {
+                return None;
+            };
+            if child.exit_status().is_some() {
+                return None;
+            }
+            master.pyttyd_identity()
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
+    /// Leave a running `pyttyd` session alive and detach this client pane from it.
+    pub(crate) fn detach_pyttyd(&self) -> Option<(String, String)> {
+        #[cfg(unix)]
+        {
+            let identity = self.pyttyd_running_identity()?;
+            let Program::Pty { child, .. } = &self.program else {
+                return None;
+            };
+            child.stop_reading();
+            self.shared.wait_reader_done(DETACH_READ_TIMEOUT);
+            *self.shared.wakeup.write() = None;
+            self.shared.triggers.stop();
+            match child.detach(None) {
+                Ok(()) => Some(identity),
+                Err(err) => {
+                    log::warn!(
+                        "pyttyd session {}/{} could not be detached ({err}); closing it",
+                        identity.0,
+                        identity.1
+                    );
+                    None
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
     }
 
     /// Override measured RTT (in ms) for predictive echo tests.

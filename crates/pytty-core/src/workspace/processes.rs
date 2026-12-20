@@ -122,21 +122,14 @@ impl Workspace {
         {
             return Ok(conn.clone());
         }
-        let transport = if host == "local" {
-            let bin = Self::find_pyttyd()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "pyttyd".to_owned());
-            vec![bin, "serve".to_owned()]
-        } else if let Some(cfg) = self.config.hosts.iter().find(|h| h.name == host) {
-            cfg.transport_command()
-        } else {
-            vec![
-                "ssh".to_owned(),
-                host.to_owned(),
-                "pyttyd".to_owned(),
-                "serve".to_owned(),
-            ]
-        };
+        let cfg = self.config.hosts.iter().find(|h| h.name == host);
+        let local_bin = Self::find_pyttyd();
+        let transport = pyttyd_transport_command(
+            host,
+            cfg,
+            local_bin.as_deref(),
+            pytty_pty::in_flatpak_sandbox(),
+        );
         let conn = pytty_pty::pyttyd::PyttydConnection::connect(host, transport)
             .map_err(crate::Error::Spawn)?;
         self.processes
@@ -228,6 +221,14 @@ impl Workspace {
         self.keeps_programs() && !self.processes.end_on_quit
     }
 
+    /// Whether `pyttyd`-backed panes stay alive across quit or restart.
+    pub(super) fn keep_pyttyd_processes(&self) -> bool {
+        let restore = &self.config.restore;
+        (restore.enabled || self.restart.requested)
+            && restore.processes
+            && !self.processes.end_on_quit
+    }
+
     /// Whether quitting now leaves the pane's program running: it runs in a daemon
     /// session, and the pane is saved for the next launch to show it again (not one of
     /// the hotkey window, not skipped by `[restore] skip`).
@@ -238,16 +239,20 @@ impl Workspace {
     /// [`Workspace::outlives_quit`] for a quit, or for a restart (Relaunch to Update),
     /// which keeps the hotkey window too.
     pub(super) fn outlives(&self, pane: PaneId, restart: bool) -> bool {
-        self.quit_keeps_programs()
-            && !self.skipped_on_save(pane)
+        let saved_window = !self.skipped_on_save(pane)
             && (self.window_of(pane))
                 .and_then(|window| self.window(window))
                 .is_some_and(|window| {
                     self.is_saved(window) || restart && Some(window.id) == self.hotkey_window
-                })
-            && self
-                .session(pane)
-                .is_some_and(|session| session.daemon_session().is_some())
+                });
+        if !saved_window {
+            return false;
+        }
+        let Some(session) = self.session(pane) else {
+            return false;
+        };
+        (self.quit_keeps_programs() && session.daemon_session().is_some())
+            || (self.keep_pyttyd_processes() && session.pyttyd_running_identity().is_some())
     }
 
     /// Before restoring: ask the daemon which sessions wait to be shown again. With
@@ -391,5 +396,172 @@ impl Workspace {
         {
             log::warn!("the pty daemon did not end the remaining programs: {err}");
         }
+    }
+}
+
+fn wrap_host_path(cmd: Vec<String>) -> Vec<String> {
+    // Ensure ~/.local/bin and /usr/local/bin are searchable on the host even when
+    // flatpak-spawn --host inherits a minimal PATH.
+    let mut argv = vec![
+        "flatpak-spawn".to_owned(),
+        "--host".to_owned(),
+        "--watch-bus".to_owned(),
+        "/bin/sh".to_owned(),
+        "-c".to_owned(),
+        "export PATH=\"$HOME/.local/bin:/usr/local/bin:$PATH\"; exec \"$@\"".to_owned(),
+        "--".to_owned(),
+    ];
+    argv.extend(cmd);
+    argv
+}
+
+pub(crate) fn pyttyd_transport_command(
+    host: &str,
+    cfg: Option<&crate::config::HostConfig>,
+    local_bin: Option<&Path>,
+    in_sandbox: bool,
+) -> Vec<String> {
+    if host == "local" {
+        if in_sandbox {
+            return wrap_host_path(vec!["pyttyd".to_owned(), "serve".to_owned()]);
+        }
+        let bin = local_bin
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "pyttyd".to_owned());
+        return vec![bin, "serve".to_owned()];
+    }
+
+    if let Some(custom) = cfg.and_then(|c| c.transport.as_ref())
+        && !custom.is_empty()
+    {
+        return if in_sandbox {
+            wrap_host_path(custom.clone())
+        } else {
+            custom.clone()
+        };
+    }
+
+    let allow_udp = cfg.is_none_or(|c| c.udp);
+    let mut bridge = Vec::with_capacity(4);
+    if in_sandbox {
+        bridge.push("pyttyd".to_owned());
+    } else if let Some(bin) = local_bin {
+        bridge.push(bin.to_string_lossy().into_owned());
+    } else {
+        return vec![
+            "ssh".to_owned(),
+            "-T".to_owned(),
+            host.to_owned(),
+            "pyttyd".to_owned(),
+            "serve".to_owned(),
+        ];
+    }
+    if !allow_udp {
+        bridge.push("--no-udp".to_owned());
+    }
+    bridge.push(host.to_owned());
+    bridge.push("serve".to_owned());
+    if in_sandbox {
+        wrap_host_path(bridge)
+    } else {
+        bridge
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pyttyd_transport_command;
+    use crate::config::HostConfig;
+    use std::path::Path;
+
+    #[test]
+    fn transport_command_local_native_and_flatpak() {
+        let local = Path::new("/home/u/.local/bin/pyttyd");
+        assert_eq!(
+            pyttyd_transport_command("local", None, Some(local), false),
+            vec!["/home/u/.local/bin/pyttyd", "serve"]
+        );
+        assert_eq!(
+            pyttyd_transport_command("local", None, None, false),
+            vec!["pyttyd", "serve"]
+        );
+        assert_eq!(
+            pyttyd_transport_command("local", None, Some(local), true),
+            vec![
+                "flatpak-spawn",
+                "--host",
+                "--watch-bus",
+                "/bin/sh",
+                "-c",
+                "export PATH=\"$HOME/.local/bin:/usr/local/bin:$PATH\"; exec \"$@\"",
+                "--",
+                "pyttyd",
+                "serve",
+            ]
+        );
+    }
+
+    #[test]
+    fn transport_command_remote_udp_and_no_udp_and_fallback() {
+        let local = Path::new("/home/u/.local/bin/pyttyd");
+        assert_eq!(
+            pyttyd_transport_command("pond-1", None, Some(local), false),
+            vec!["/home/u/.local/bin/pyttyd", "pond-1", "serve"]
+        );
+        assert_eq!(
+            pyttyd_transport_command("pond-1", None, None, false),
+            vec!["ssh", "-T", "pond-1", "pyttyd", "serve"]
+        );
+        let no_udp = HostConfig {
+            name: "pond-1".into(),
+            udp: false,
+            ..HostConfig::default()
+        };
+        assert_eq!(
+            pyttyd_transport_command("pond-1", Some(&no_udp), Some(local), false),
+            vec!["/home/u/.local/bin/pyttyd", "--no-udp", "pond-1", "serve"]
+        );
+        assert_eq!(
+            pyttyd_transport_command("pond-1", None, None, true),
+            vec![
+                "flatpak-spawn",
+                "--host",
+                "--watch-bus",
+                "/bin/sh",
+                "-c",
+                "export PATH=\"$HOME/.local/bin:/usr/local/bin:$PATH\"; exec \"$@\"",
+                "--",
+                "pyttyd",
+                "pond-1",
+                "serve",
+            ]
+        );
+    }
+
+    #[test]
+    fn transport_command_custom_native_and_flatpak() {
+        let cfg = HostConfig {
+            name: "box".into(),
+            transport: Some(vec!["my-proxy".into(), "box".into()]),
+            ..HostConfig::default()
+        };
+        assert_eq!(
+            pyttyd_transport_command("box", Some(&cfg), None, false),
+            vec!["my-proxy", "box"]
+        );
+        assert_eq!(
+            pyttyd_transport_command("box", Some(&cfg), None, true),
+            vec![
+                "flatpak-spawn",
+                "--host",
+                "--watch-bus",
+                "/bin/sh",
+                "-c",
+                "export PATH=\"$HOME/.local/bin:/usr/local/bin:$PATH\"; exec \"$@\"",
+                "--",
+                "my-proxy",
+                "box",
+            ]
+        );
     }
 }

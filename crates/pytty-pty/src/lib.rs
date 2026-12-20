@@ -40,6 +40,19 @@ pub mod flatpak;
 #[cfg(target_os = "linux")]
 pub mod scope;
 
+/// Whether this process runs inside a Flatpak sandbox and launches host commands via
+/// `flatpak-spawn --host`.
+pub fn in_flatpak_sandbox() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        flatpak::in_sandbox()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
 /// Sessions that outlive the app, in the `pytty-ptyd` daemon (macOS and Linux).
 #[cfg_attr(not(unix), path = "daemon_unsupported.rs")]
 pub mod daemon;

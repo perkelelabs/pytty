@@ -183,6 +183,8 @@ struct CheckpointPane {
     profile: Option<String>,
     font_size: Option<f32>,
     process: Option<String>,
+    pyttyd_host: Option<String>,
+    pyttyd_session: Option<String>,
     meta: PaneCommandMeta,
 }
 
@@ -506,6 +508,8 @@ fn resolve_checkpoint_job(
                 skipped: false,
                 cwd,
                 process: entry.process,
+                pyttyd_host: entry.pyttyd_host,
+                pyttyd_session: entry.pyttyd_session,
                 snapshot: None,
                 cmd,
                 reported_title: entry.session.reported_title(),
@@ -646,6 +650,8 @@ struct PreparedPane {
     skipped: bool,
     cwd: Option<PathBuf>,
     process: Option<String>,
+    pyttyd_host: Option<String>,
+    pyttyd_session: Option<String>,
     snapshot: Option<Vec<u8>>,
     cmd: SavedCommand,
     reported_title: Option<String>,
@@ -804,6 +810,12 @@ pub struct SavedPane {
     /// The daemon session the pane's program was left running in (`[restore] processes`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<String>,
+    /// The `pyttyd` host (`"local"`, a `[[hosts]]` name, or an SSH host) when backed by `pyttyd`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pyttyd_host: Option<String>,
+    /// The `pyttyd` session id on `pyttyd_host`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pyttyd_session: Option<String>,
     /// Per-pane font zoom in points (`None` when at the default size).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f32>,
@@ -1131,10 +1143,18 @@ impl Workspace {
         if windows.is_empty() {
             return None;
         }
+        let keep_pyttyd = self.keep_pyttyd_processes();
         let panes = pane_ids
             .into_iter()
             .filter_map(|pane| {
                 let state = self.panes.get(&pane)?;
+                let pyttyd = keep_pyttyd
+                    .then(|| state.session.pyttyd_running_identity())
+                    .flatten();
+                let (pyttyd_host, pyttyd_session) = match pyttyd {
+                    Some((host, sid)) => (Some(host), Some(sid)),
+                    None => (None, None),
+                };
                 Some(CheckpointPane {
                     pane,
                     session: state.session.clone(),
@@ -1144,6 +1164,8 @@ impl Workspace {
                     process: keep_processes
                         .then(|| state.session.daemon_session().map(|id| id.to_string()))
                         .flatten(),
+                    pyttyd_host,
+                    pyttyd_session,
                     meta: self.pane_command_meta(state),
                 })
             })
@@ -1441,17 +1463,29 @@ impl Workspace {
         if restore_commands && programs_ended {
             cmd = ended_pane_command(&meta);
         }
-        let (process, snapshot) = if saving.processes {
-            let (id, snap) = session.detach_with_snapshot(saving.contents);
-            (id.map(|id| id.to_string()), snap)
-        } else {
-            let snap = saving.contents.then(|| session.snapshot()).flatten();
-            (None, snap)
-        };
+        let (process, pyttyd_host, pyttyd_session, snapshot) =
+            if session.pyttyd_running_identity().is_some() {
+                if self.keep_pyttyd_processes() {
+                    match session.detach_pyttyd() {
+                        Some((host, sid)) => (None, Some(host), Some(sid), None),
+                        None => (None, None, None, None),
+                    }
+                } else {
+                    (None, None, None, None)
+                }
+            } else if saving.processes {
+                let (id, snap) = session.detach_with_snapshot(saving.contents);
+                (id.map(|id| id.to_string()), None, None, snap)
+            } else {
+                let snap = saving.contents.then(|| session.snapshot()).flatten();
+                (None, None, None, snap)
+            };
         PreparedPane {
             skipped: false,
             cwd,
             process,
+            pyttyd_host,
+            pyttyd_session,
             snapshot,
             cmd,
             reported_title: session.reported_title(),
@@ -1667,6 +1701,50 @@ impl Workspace {
             env_remove: usual_env_remove,
             ..SpawnOptions::default()
         };
+
+        if let (Some(host), Some(sid)) = (saved.pyttyd_host.clone(), saved.pyttyd_session.clone()) {
+            let attach_opts = SpawnOptions {
+                host: Some(host.clone()),
+                session: Some(sid.clone()),
+                profile: saved.profile.clone(),
+                ..SpawnOptions::default()
+            };
+            match self.spawn_pane_with(window, size, None, &attach_opts, PaneStart::Fresh) {
+                Ok(pane) => {
+                    if let Some(title) = saved.reported_title.clone()
+                        && let Some(session) = self.session(pane)
+                    {
+                        session.set_reported_title(Some(title));
+                    }
+                    if let Some(state) = self.panes.get_mut(&pane) {
+                        state.font_size = font_size;
+                    }
+                    return Ok(pane);
+                }
+                Err(err) => {
+                    log::warn!("pyttyd session {host}/{sid} could not be re-attached ({err})");
+                    if host != "local" {
+                        let fresh_remote = SpawnOptions {
+                            host: Some(host),
+                            profile: saved.profile.clone(),
+                            ..SpawnOptions::default()
+                        };
+                        if let Ok(pane) = self.spawn_pane_with(
+                            window,
+                            size,
+                            None,
+                            &fresh_remote,
+                            PaneStart::Fresh,
+                        ) {
+                            if let Some(state) = self.panes.get_mut(&pane) {
+                                state.font_size = font_size;
+                            }
+                            return Ok(pane);
+                        }
+                    }
+                }
+            }
+        }
 
         let session = saved.process.and_then(|id| id.parse().ok());
         let waiting = session.and_then(|id| Some((id, self.claim_detached(id)?)));
@@ -2146,6 +2224,8 @@ fn saved_pane_from_prepared(
         profile,
         contents,
         process: ready.process,
+        pyttyd_host: ready.pyttyd_host,
+        pyttyd_session: ready.pyttyd_session,
         font_size,
         command: ready.cmd.command,
         exe: ready.cmd.exe,

@@ -4342,12 +4342,20 @@ impl Workspace {
         };
         let profile = spawn.profile.as_deref();
         let mut config = self.config.session_config(profile, self.appearance, size);
-        // New tabs and splits start where the current pane is.
-        if let Some(cwd) = spawn.cwd.clone().or_else(|| {
-            cwd_from
-                .and_then(|p| self.session(p))
-                .and_then(Session::working_directory)
-        }) {
+        let is_remote_pyttyd = spawn.host.as_deref().is_some_and(|h| h != "local");
+        // New tabs and splits start where the current pane is, except when spawning on a
+        // different remote `pyttyd` host (where the local path would not exist).
+        let same_host_cwd = cwd_from.and_then(|p| {
+            let sess = self.session(p)?;
+            if is_remote_pyttyd {
+                let (h, _) = sess.pyttyd_running_identity()?;
+                if spawn.host.as_deref() != Some(h.as_str()) {
+                    return None;
+                }
+            }
+            sess.working_directory()
+        });
+        if let Some(cwd) = spawn.cwd.clone().or(same_host_cwd) {
             config.cwd = Some(cwd);
         }
         if let Some(command) = &spawn.command {
@@ -4359,12 +4367,14 @@ impl Workspace {
         if !spawn.env.is_empty() {
             config.env.extend(spawn.env.iter().cloned());
         }
-        // Lets `pytty` (the CLI) run in a pane act on that pane. Always applied last so
-        // restored/custom environments can never clobber the live pane id or socket.
-        config
-            .env
-            .push(("PYTTY_PANE".to_owned(), pane.get().to_string()));
-        config.env.extend(self.session_env.iter().cloned());
+        if !is_remote_pyttyd {
+            // Lets `pytty` (the CLI) run in a pane act on that pane. Always applied last so
+            // restored/custom environments can never clobber the live pane id or socket.
+            config
+                .env
+                .push(("PYTTY_PANE".to_owned(), pane.get().to_string()));
+            config.env.extend(self.session_env.iter().cloned());
+        }
         let notifier = self.notifier.clone();
         let wakeup: crate::session::Wakeup = Arc::new(move || notifier(Notify::Pane(pane)));
         config.daemon = self.process_daemon();

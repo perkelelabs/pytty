@@ -469,11 +469,23 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
 
 struct TransportProc {
     pid: Pid,
-    writer: Mutex<BufWriter<File>>,
+    writer: Mutex<Option<BufWriter<File>>>,
 }
 
 impl Drop for TransportProc {
     fn drop(&mut self) {
+        // Close stdin first so `pyttyd serve` / bridge shuts down cleanly and sends UDP Close.
+        drop(self.writer.lock().take());
+        let deadline = std::time::Instant::now() + Duration::from_millis(150);
+        while std::time::Instant::now() < deadline {
+            if matches!(
+                rustix::process::waitpid(Some(self.pid), WaitOptions::NOHANG),
+                Ok(Some(_))
+            ) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
         let _ = rustix::process::kill_process(self.pid, Signal::TERM);
         let _ = rustix::process::waitpid(Some(self.pid), WaitOptions::NOHANG);
     }
@@ -571,7 +583,7 @@ impl PyttydConnection {
         let (pid, stdin_fd, stdout_fd) = spawn_transport(&self.transport)?;
         let proc = Arc::new(TransportProc {
             pid,
-            writer: Mutex::new(BufWriter::new(File::from(stdin_fd))),
+            writer: Mutex::new(Some(BufWriter::new(File::from(stdin_fd)))),
         });
         *self.proc.lock() = Some(proc);
         self.dead.store(false, Ordering::Relaxed);
@@ -743,8 +755,15 @@ impl PyttydConnection {
             self.proc.lock().clone().ok_or_else(|| {
                 io::Error::new(io::ErrorKind::NotConnected, "pyttyd not connected")
             })?;
-        let mut w = proc.writer.lock();
-        if let Err(err) = write_frame(&mut *w, tag, req_id, body) {
+        let mut guard = proc.writer.lock();
+        let Some(w) = guard.as_mut() else {
+            self.dead.store(true, Ordering::Relaxed);
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "pyttyd transport closed",
+            ));
+        };
+        if let Err(err) = write_frame(w, tag, req_id, body) {
             self.dead.store(true, Ordering::Relaxed);
             return Err(err);
         }
