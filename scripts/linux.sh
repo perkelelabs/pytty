@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Linux build/test/screenshot inside Docker (fedora:44, GTK 4.22, libadwaita 1.9).
 #
-#   scripts/linux.sh build [cargo args]       cargo build -p pytty-linux -p pytty-ptyd
+#   scripts/linux.sh build [cargo args]       cargo build -p pytty-linux
 #   scripts/linux.sh test [cargo args]        cargo test --workspace (Linux) + desktop file check
 #   scripts/linux.sh screenshot [name] [script] [light|dark]
 #                                             headless run -> build/linux/<name>*.png
@@ -177,13 +177,13 @@ case "$cmd" in
         esac
         mkdir -p "$ROOT/build/linux"
         rm -f "$ROOT/build/linux/$name.png" "$ROOT/build/linux/$name"-*.png
-        run bash -c "cargo build -p pytty-linux -p pytty-ptyd && docker/screenshot.sh /src/build/linux/$name.png"
+        run bash -c "cargo build -p pytty-linux && docker/screenshot.sh /src/build/linux/$name.png"
         (shopt -s nullglob; cd "$ROOT" && ls build/linux/"$name".png build/linux/"$name"-*.png)
         ;;
     bench)
         # BENCH_PHASES=AD runs a subset; the 100 MB input is generated once into the target volume.
         out="build/linux/bench/$(date +%Y%m%d-%H%M%S)"
-        run bash -c "cargo build --release -p pytty-linux -p pytty-ptyd && docker/bench.sh /src/$out"
+        run bash -c "cargo build --release -p pytty-linux && docker/bench.sh /src/$out"
         ;;
     *)
         sed -n '2,18p' "$0"
