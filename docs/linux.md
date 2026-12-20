@@ -290,8 +290,8 @@ every sync applies it. The bar is inside the pane's rectangle, so the terminal g
 and the session resizes with it.
 
 - **Title**: `pane_title`, refreshed on `TitleChanged`; dimmed with the pane.
-- **Close button** (`window-close-symbolic`, flat button before the pin button): performs
-  `close_pane` on its pane.
+- **Close button** (`window-close-symbolic`, flat button after the pin button, rightmost):
+  performs `close_pane` on its pane.
 - **Pin button** (`view-pin-symbolic`, flat toggle): performs `pin_pane` on its pane. It is
   dimmed while unpinned, and highlighted with the accent color and shown as
   `action_info(PinPane, pane)` says (`checked`, `enabled`).

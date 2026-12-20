@@ -137,7 +137,7 @@ fn accepts_drop(target: PaneId) -> bool {
         && with_ws(|ws| !ws.action_info(pytty_core::Action::PinPane, target).checked)
 }
 
-/// The title bar's trailing action box (close, then pin) of the pane view `terminal` is in.
+/// The title bar's trailing action box (pin, then close) of the pane view `terminal` is in.
 fn bar_actions(terminal: &TerminalWidget) -> Option<gtk::Box> {
     let bar = terminal
         .parent()?
@@ -146,13 +146,13 @@ fn bar_actions(terminal: &TerminalWidget) -> Option<gtk::Box> {
     bar.end_widget().and_downcast()
 }
 
-/// The title bar's close button of the pane view `terminal` is in.
-pub fn close_button(terminal: &TerminalWidget) -> Option<gtk::Button> {
+/// The title bar's pin button of the pane view `terminal` is in.
+pub fn pin_button(terminal: &TerminalWidget) -> Option<gtk::ToggleButton> {
     bar_actions(terminal)?.first_child().and_downcast()
 }
 
-/// The title bar's pin button of the pane view `terminal` is in.
-pub fn pin_button(terminal: &TerminalWidget) -> Option<gtk::ToggleButton> {
+/// The title bar's close button of the pane view `terminal` is in.
+pub fn close_button(terminal: &TerminalWidget) -> Option<gtk::Button> {
     bar_actions(terminal)?.last_child().and_downcast()
 }
 
@@ -187,7 +187,7 @@ pub fn bar_state(terminal: &TerminalWidget) -> Option<(bool, bool)> {
     let pin = bar
         .end_widget()
         .and_downcast::<gtk::Box>()?
-        .last_child()
+        .first_child()
         .and_downcast::<gtk::ToggleButton>()?;
     Some((pin.is_visible(), pin.is_active()))
 }
@@ -285,8 +285,8 @@ impl PaneView {
             .valign(gtk::Align::Center)
             .css_classes(["pytty-pane-actions"])
             .build();
-        actions.append(&close);
         actions.append(&pin);
+        actions.append(&close);
         let bar = gtk::CenterBox::builder()
             .css_classes(["pytty-pane-title"])
             .visible(false)
