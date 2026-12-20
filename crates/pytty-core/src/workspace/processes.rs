@@ -1,80 +1,45 @@
 //! Programs that outlive the app (`[restore] processes`, macOS and Linux): new panes run as
-//! sessions of the `pytty-ptyd` daemon ([`pytty_pty::Daemon`]) instead of as children of
-//! the app. Quitting leaves them running and saves their session ids with the workspace;
-//! the next launch attaches to them again (see `restore.rs`), also after a crash, when
-//! nothing was saved: sessions nobody shows come back as tabs. Closing a pane hangs its
-//! program up as always, and `quit_and_end_programs` ends them all. Where the app ends
-//! with its last window (Linux), the desktop closing that window is a quit
-//! ([`Workspace::close_windows`]), so its programs run on too.
+//! sessions of the standalone `pyttyd` daemon ([`pytty_pty::pyttyd::PyttydConnection`])
+//! instead of as direct children of the app. Quitting leaves them running and saves their
+//! `(host, session_id)` in `session.toml`; the next launch attaches to them again (see
+//! `restore.rs`). Closing a pane hangs its program up as always, and `quit_and_end_programs`
+//! ends them all. Where the app ends with its last window (Linux), the desktop closing
+//! that window is a quit ([`Workspace::close_windows`]), so its programs run on too.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use pytty_pty::{Daemon, SessionId, Upgrade};
-use pytty_vt::GridSize;
+use super::Workspace;
+use crate::layout::PaneId;
 
-use super::{PaneStart, SpawnOptions, Window, Workspace, WorkspaceEvent};
-use crate::layout::{PaneId, WindowId, WindowLayout};
-
-/// The daemon's file name, next to the app's own executable or in the app bundle.
-const PROGRAM: &str = if cfg!(windows) {
-    "pytty-ptyd.exe"
-} else {
-    "pytty-ptyd"
-};
 /// A daemon that could not be reached is not tried again for every new pane.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 
-/// The workspace's link to the daemon.
+/// The workspace's link to `pyttyd`.
 #[derive(Default)]
 pub(super) struct Processes {
-    /// The daemon's executable and the private state directory it serves; `None` until
-    /// the frontend says where the daemon is ([`Workspace::enable_process_daemon`]).
-    daemon: Option<(PathBuf, PathBuf)>,
-    connection: Option<Daemon>,
+    /// Local panes run through `pyttyd` when `[restore] processes` is enabled.
+    local_pyttyd: bool,
+    /// Path to the local `pyttyd` binary, when known (for update watching).
+    local_pyttyd_program: Option<PathBuf>,
     retry_after: Option<Instant>,
     /// The quit to come ends the programs ([`Workspace::end_programs_on_quit`]).
     pub(super) end_on_quit: bool,
-    /// While restoring: the daemon's sessions that nobody shows yet, each with the pane
-    /// id its program was started for.
-    pub(super) detached: Vec<(SessionId, PaneId)>,
     /// Active `pyttyd serve` connections keyed by host name (`"local"` or `[[hosts]]` name).
     #[cfg(unix)]
     pyttyd_hosts: BTreeMap<String, Arc<pytty_pty::pyttyd::PyttydConnection>>,
 }
 
 impl Processes {
-    /// The daemon's executable ([`Workspace::enable_process_daemon`]).
+    /// The local `pyttyd` executable, when resolved on this host.
     pub(super) fn program(&self) -> Option<&Path> {
-        self.daemon.as_ref().map(|(program, _)| program.as_path())
+        self.local_pyttyd_program.as_deref()
     }
 }
 
 impl Workspace {
-    /// Where the daemon is installed for the running app: `PYTTY_PTYD` if set, else
-    /// `pytty-ptyd` next to the app's executable, in `../Helpers` (a macOS app bundle) or
-    /// in `../libexec` (Linux packages). `None` when it is in none of them (a development
-    /// build run without it): programs then end with the app.
-    pub fn find_process_daemon() -> Option<PathBuf> {
-        if let Some(path) = std::env::var_os("PYTTY_PTYD") {
-            return Some(PathBuf::from(path)).filter(|path| path.is_file());
-        }
-        // The Flatpak has one binary that runs on the host: the host agent, which is the
-        // daemon too. `pytty-pty` starts it there.
-        let agent = Path::new("/app/libexec/pytty-host-agent");
-        if Path::new("/.flatpak-info").exists() {
-            return agent.is_file().then(|| agent.to_owned());
-        }
-        let exe = std::env::current_exe().ok()?;
-        let dir = exe.parent()?;
-        ["", "../Helpers", "../libexec"]
-            .into_iter()
-            .map(|place| dir.join(place).join(PROGRAM))
-            .find(|path| path.is_file())
-    }
-
     /// Locate the standalone `pyttyd` binary: `PYTTY_PYTTYD`, next to the executable,
     /// `../Helpers`, `../libexec`, `~/.local/bin/pyttyd`, or on `PATH`.
     pub fn find_pyttyd() -> Option<PathBuf> {
@@ -146,20 +111,17 @@ impl Workspace {
         )))
     }
 
-    /// Let `[restore] processes` work: `program` is the `pytty-ptyd` executable
-    /// ([`Workspace::find_process_daemon`]). Call it before the first window opens;
-    /// without it every program is a child of the app and ends with it. Inside a Flatpak
-    /// sandbox the daemon runs on the host (the host agent in its daemon mode).
-    pub fn enable_process_daemon(&mut self, program: impl Into<PathBuf>) {
-        match super::default_state_dir() {
-            Some(dir) => self.enable_process_daemon_in(program, dir),
-            None => log::warn!("no state directory: programs end with the app"),
+    /// Let `[restore] processes` run local panes through `pyttyd` on Unix.
+    /// Inside a Flatpak sandbox, `pyttyd` runs on the host via `flatpak-spawn --host`.
+    pub fn enable_local_pyttyd(&mut self) {
+        #[cfg(unix)]
+        {
+            let found = Self::find_pyttyd();
+            if pytty_pty::in_flatpak_sandbox() || found.is_some() {
+                self.processes.local_pyttyd = true;
+                self.processes.local_pyttyd_program = found;
+            }
         }
-    }
-
-    /// [`Workspace::enable_process_daemon`] for the daemon of the state directory `dir`.
-    pub fn enable_process_daemon_in(&mut self, program: impl Into<PathBuf>, dir: PathBuf) {
-        self.processes.daemon = Some((program.into(), dir));
     }
 
     /// Make the quit to come end the programs in every pane, whatever `[restore]
@@ -173,43 +135,36 @@ impl Workspace {
         self.processes.end_on_quit = true;
     }
 
-    /// Programs are to outlive the app: the config says so and there is a daemon to run
-    /// them in.
+    /// Programs are to outlive the app: the config says so and local `pyttyd` is enabled.
     pub fn keeps_programs(&self) -> bool {
         let restore = &self.config.restore;
-        restore.enabled && restore.processes && self.processes.daemon.is_some()
+        restore.enabled && restore.processes && self.processes.local_pyttyd
     }
 
-    /// The daemon new sessions run in: connected to (and started) when first needed,
-    /// again when it went away. `None` when programs are not kept or it cannot be reached.
-    pub(super) fn process_daemon(&mut self) -> Option<Daemon> {
+    /// Connection to local `pyttyd serve` for new panes without an explicit host.
+    /// `None` when programs are not kept or `pyttyd` cannot be reached.
+    #[cfg(unix)]
+    pub(super) fn local_pyttyd_connection(
+        &mut self,
+    ) -> Option<Arc<pytty_pty::pyttyd::PyttydConnection>> {
         if !self.keeps_programs() {
             return None;
         }
-        let processes = &mut self.processes;
-        if let Some(daemon) = processes.connection.as_ref().filter(|d| d.is_connected()) {
-            return Some(daemon.clone());
-        }
-        if processes.retry_after.is_some_and(|at| Instant::now() < at) {
+        if self
+            .processes
+            .retry_after
+            .is_some_and(|at| Instant::now() < at)
+        {
             return None;
         }
-        let (program, dir) = processes.daemon.as_ref()?;
-        // Private before the daemon's socket goes into it.
-        let connected =
-            crate::config::create_private_dir(dir).and_then(|()| Daemon::connect(dir, program));
-        match connected {
-            Ok(daemon) => {
-                log::info!("pty daemon {} (pid {})", program.display(), daemon.pid());
-                processes.retry_after = None;
-                processes.connection = Some(daemon.clone());
-                Some(daemon)
+        match self.pyttyd_connection("local") {
+            Ok(conn) => {
+                self.processes.retry_after = None;
+                Some(conn)
             }
             Err(err) => {
-                log::warn!(
-                    "the pty daemon {} cannot be reached ({err}); programs end with the app",
-                    program.display()
-                );
-                processes.retry_after = Some(Instant::now() + RETRY_AFTER);
+                log::warn!("local pyttyd cannot be reached ({err}); programs end with the app");
+                self.processes.retry_after = Some(Instant::now() + RETRY_AFTER);
                 None
             }
         }
@@ -229,7 +184,7 @@ impl Workspace {
             && !self.processes.end_on_quit
     }
 
-    /// Whether quitting now leaves the pane's program running: it runs in a daemon
+    /// Whether quitting now leaves the pane's program running: it runs in a `pyttyd`
     /// session, and the pane is saved for the next launch to show it again (not one of
     /// the hotkey window, not skipped by `[restore] skip`).
     pub(super) fn outlives_quit(&self, pane: PaneId) -> bool {
@@ -251,150 +206,19 @@ impl Workspace {
         let Some(session) = self.session(pane) else {
             return false;
         };
-        (self.quit_keeps_programs() && session.daemon_session().is_some())
-            || (self.keep_pyttyd_processes() && session.pyttyd_running_identity().is_some())
+        self.keep_pyttyd_processes() && session.pyttyd_running_identity().is_some()
     }
 
-    /// Before restoring: ask the daemon which sessions wait to be shown again. With
-    /// programs not kept (any more), sessions left from before are ended instead:
-    /// nothing would ever show them.
-    pub(super) fn find_detached_sessions(&mut self) {
-        let Some(daemon) = self.process_daemon() else {
-            self.end_detached_sessions();
-            return;
-        };
-        let Some(daemon) = self.upgrade_daemon(daemon) else {
-            return;
-        };
-        let sessions = daemon.sessions().unwrap_or_default().into_iter();
-        let detached: Vec<_> = sessions
-            .map(|(id, tag)| (id, PaneId::from_raw(tag)))
-            .collect();
-        // Their panes get their ids back; no new pane may take one first.
-        PaneId::reserve(
-            detached
-                .iter()
-                .map(|(_, pane)| pane.get())
-                .max()
-                .unwrap_or(0),
-        );
-        self.processes.detached = detached;
-    }
-
-    /// At each launch, before the first attach: the daemon replaces itself with the daemon
-    /// of this build when it runs another file, and keeps its sessions (ADR 0023). A
-    /// daemon that cannot (one older than this, one with another client) serves on as it
-    /// is. The connection to use from here on; `None` when the daemon is not reached again.
-    fn upgrade_daemon(&mut self, daemon: Daemon) -> Option<Daemon> {
-        let (program, dir) = self.processes.daemon.clone()?;
-        let (pid, (major, minor)) = (daemon.pid(), daemon.protocol());
-        match daemon.upgrade(&dir, &program) {
-            Ok(Upgrade::Current) => {
-                log::info!(
-                    "the pty daemon (pid {pid}, protocol {major}.{minor}) runs {}",
-                    program.display()
-                );
-                Some(daemon)
-            }
-            Ok(Upgrade::Replaced) => {
-                self.processes.connection = None;
-                let daemon = self.process_daemon()?;
-                let (major, minor) = daemon.protocol();
-                match daemon.pid() == pid {
-                    true => log::info!(
-                        "the pty daemon (pid {pid}) replaced itself with {} (protocol {major}.{minor})",
-                        program.display()
-                    ),
-                    false => log::warn!(
-                        "the pty daemon (pid {pid}) ended while it replaced itself with {}; \
-                         its programs ended too",
-                        program.display()
-                    ),
-                }
-                Some(daemon)
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::Unsupported => {
-                log::warn!(
-                    "the pty daemon (pid {pid}, protocol {major}.{minor}) cannot replace itself \
-                     ({err}): it runs on until its last program ends"
-                );
-                Some(daemon)
-            }
-            Err(err) => {
-                log::warn!(
-                    "the pty daemon (pid {pid}) did not replace itself with {}: {err}",
-                    program.display()
-                );
-                Some(daemon)
-            }
-        }
-    }
-
-    fn end_detached_sessions(&self) {
-        let Some((_, dir)) = &self.processes.daemon else {
-            return;
-        };
-        let Ok(Some(daemon)) = Daemon::connect_running(dir) else {
-            return;
-        };
-        for (id, _) in daemon.sessions().unwrap_or_default() {
-            log::info!("ending session {id}: programs are not kept running any more");
-            let _ = daemon.hangup(id);
-        }
-    }
-
-    /// Take `id` off the list of sessions waiting to be shown, if it is on it: the pane
-    /// id its program knows.
-    pub(super) fn claim_detached(&mut self, id: SessionId) -> Option<PaneId> {
-        let detached = &mut self.processes.detached;
-        let found = detached.iter().position(|&(waiting, _)| waiting == id);
-        found.map(|index| detached.remove(index).1)
-    }
-
-    /// After restoring: the daemon's sessions that no restored pane shows (the app
-    /// crashed after they were started, or the saved workspace was lost) become tabs of
-    /// the first window, or of a new one. A program never runs on where nothing shows it.
-    pub(super) fn adopt_detached_sessions(&mut self, opened: &mut Vec<WindowId>) {
-        let size = GridSize::new(self.config.window.columns, self.config.window.rows);
-        for (id, known_as) in std::mem::take(&mut self.processes.detached) {
-            let window = opened.first().copied().unwrap_or_else(WindowId::new);
-            let spawn = SpawnOptions::default();
-            let start = PaneStart::Attach(id, known_as);
-            let pane = match self.spawn_pane_with(window, size, None, &spawn, start) {
-                Ok(pane) => pane,
-                Err(err) => {
-                    log::warn!("session {id} could not be shown again: {err}");
-                    continue;
-                }
-            };
-            if let Some(state) = self.panes.get_mut(&pane) {
-                state.adopted = true;
-            }
-            log::info!("session {id} was not in the saved workspace: shown in a new tab");
-            if opened.contains(&window) {
-                self.change_layout(window, |layout| {
-                    layout.add_tab(pane);
-                    true
-                });
-                continue;
-            }
-            let layout = WindowLayout::new(pane);
-            (self.windows).push(Window::new(window, layout, self.config.font.size));
-            self.sync_broadcast(window);
-            self.push(WorkspaceEvent::WindowOpened(window));
-            self.push(WorkspaceEvent::LayoutChanged(window));
-            opened.push(window);
-        }
-    }
-
-    /// On quit, after the sessions to keep were detached: hang up the others, which the
-    /// daemon would otherwise keep running with nothing to show them (panes left out of
-    /// the saved workspace, or all of them when quitting ends the programs).
+    /// On quit, after the sessions to keep were detached: hang up any remaining live
+    /// non-detached `pyttyd` sessions (detached sessions ignore `hangup`).
     pub(super) fn end_attached_sessions(&self) {
-        if let Some(daemon) = &self.processes.connection
-            && let Err(err) = daemon.end_sessions()
-        {
-            log::warn!("the pty daemon did not end the remaining programs: {err}");
+        if !self.processes.end_on_quit {
+            return;
+        }
+        for state in self.panes.values() {
+            if state.session.pyttyd_running_identity().is_some() {
+                state.session.hangup();
+            }
         }
     }
 }

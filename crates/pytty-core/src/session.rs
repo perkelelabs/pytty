@@ -25,7 +25,7 @@ use pytty_frame::{BackgroundImage, ImageData, TIMESTAMP_COLUMNS};
 use pytty_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, PtyWriter};
 use pytty_vt::{
     AccessibilityText, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize, KeyAction,
-    KeyCode, KeyEvent, MatchPreview, Modes, Mods, MouseAction, MouseButton, MouseEvent, MouseShape,
+    KeyCode, KeyEvent, MatchPreview, Mods, MouseAction, MouseButton, MouseEvent, MouseShape,
     OptionAsAlt, ProgramStatusReport, Progress, RenderView, ScreenPoint, Scroll, SearchCover,
     SearchQuery, SearchStatus, SemanticMark, Stop, TermColors, Vt, VtEvent,
 };
@@ -133,15 +133,8 @@ pub struct SessionConfig {
     pub timestamp_repeat_mark: bool,
     /// Regexes matched against output, with actions ([`crate::triggers`]).
     pub triggers: Arc<[crate::config::Trigger]>,
-    /// Run the program as a session of this daemon, so it can outlive the app
-    /// ([`Session::detach`], [`Session::attach`]); `None` runs it as a child of the app.
-    /// When the daemon cannot start it, it runs as a child of the app after all.
-    pub daemon: Option<pytty_pty::Daemon>,
-    /// What the daemon keeps with the session for the app that shows it next
-    /// ([`pytty_pty::Daemon::sessions`]): the pane id the program was told (`PYTTY_PANE`).
-    pub daemon_tag: u64,
     /// Optional `pyttyd serve` connection (local or remote). When set, the session runs
-    /// through `pyttyd` instead of `pytty-ptyd` or a direct PTY.
+    /// through `pyttyd` instead of a direct PTY.
     #[cfg(unix)]
     pub pyttyd: Option<Arc<pytty_pty::pyttyd::PyttydConnection>>,
     /// Existing `pyttyd` session id or name to attach to when `pyttyd` is set.
@@ -178,8 +171,6 @@ impl Default for SessionConfig {
             timestamps: false,
             timestamp_repeat_mark: true,
             triggers: Arc::from(Vec::new()),
-            daemon: None,
-            daemon_tag: 0,
             #[cfg(unix)]
             pyttyd: None,
             pyttyd_session: None,
@@ -1023,7 +1014,7 @@ impl OutputSink {
         };
         shared.output_arrived(bytes.len());
         while !bytes.is_empty() {
-            let (used, _) = process_output(&shared, bytes, None, None);
+            let (used, _) = process_output(&shared, bytes, None);
             bytes = &bytes[used..];
         }
     }
@@ -1075,82 +1066,8 @@ impl Session {
             };
             return Self::on_pty(config, wakeup, vt, pty);
         }
-        let through_daemon = config.daemon.as_ref().and_then(|daemon| {
-            let spawned = daemon.spawn(&command, pty_size(size), config.daemon_tag);
-            spawned
-                .inspect_err(|err| {
-                    log::warn!("the pty daemon could not start the program ({err}); it runs in the app and ends with it");
-                })
-                .ok()
-        });
-        let pty = match through_daemon {
-            Some(pty) => pty,
-            None => pytty_pty::spawn(&command, pty_size(size))?,
-        };
+        let pty = pytty_pty::spawn(&command, pty_size(size))?;
         Self::on_pty(config, wakeup, vt, pty)
-    }
-
-    /// Show a session of `config.daemon` that runs without an app again (restoring after a
-    /// restart): its program carries on where it was. The terminal has the contents the
-    /// app that left gave the daemon ([`Session::detach`]) with the screen and the modes
-    /// the program set ([`Vt::resume`]), then what the program wrote meanwhile. The grid
-    /// keeps the size the program has (`config.size` only gives the cell size), and the
-    /// pane adds the timestamp column only when the program is not on the alternate screen.
-    /// After a crash, or when the contents do not decode, there are no contents: the
-    /// terminal gets the screen and the modes that the last app reported
-    /// ([`Child::report_modes`]), and the program is asked to redraw. Fails when the daemon
-    /// does not have the session (any more) or it is attached elsewhere.
-    pub fn attach(
-        mut config: SessionConfig,
-        wakeup: Wakeup,
-        id: pytty_pty::SessionId,
-    ) -> Result<Self> {
-        let Some(daemon) = &config.daemon else {
-            return Err(std::io::Error::other("no pty daemon to attach to").into());
-        };
-        let attached = daemon.attach(id)?;
-        let size = attached.size;
-        let grid = GridSize {
-            cols: size.cols.max(1),
-            rows: size.rows.max(1),
-            ..config.size
-        };
-        let resumed = attached.snapshot.as_deref().and_then(|snapshot| {
-            Vt::resume(snapshot)
-                .inspect_err(|err| log::warn!("the screen of session {id} does not decode ({err}); the program is asked to repaint"))
-                .ok()
-        });
-        let repaint = resumed.is_none();
-        let mut vt = configured_vt(&config, grid, resumed)?;
-        // Not for a resumed terminal: its snapshot is as new as the report or newer, and
-        // the `ESC[?1049h` of the report would clear its alternate screen.
-        if repaint && let Some(modes) = &attached.modes {
-            vt.apply_modes(modes);
-        }
-        // The pane around the grid: with the timestamp column when `fit` shows it.
-        let times = config.timestamps
-            && !vt.alt_screen()
-            && grid.cols.saturating_add(TIMESTAMP_COLUMNS) >= MIN_COLUMNS_WITH_TIMESTAMPS;
-        config.size = GridSize {
-            cols: grid.cols + if times { TIMESTAMP_COLUMNS } else { 0 },
-            ..grid
-        };
-        if attached.truncated {
-            log::info!(
-                "session {id} wrote more while detached than the daemon keeps; the oldest of it is missing"
-            );
-        }
-        let session = Self::on_pty(config, wakeup, vt, attached.pty)?;
-        if repaint && let Program::Pty { master, .. } = &session.program {
-            // Nothing to show of what was on screen: a size change and back makes
-            // full-screen programs repaint (SIGWINCH).
-            let nudged = PtySize {
-                rows: if size.rows > 1 { size.rows - 1 } else { 2 },
-                ..size
-            };
-            let _ = master.resize(nudged).and_then(|()| master.resize(size));
-        }
-        Ok(session)
     }
 
     /// A session around a terminal with its program running.
@@ -1158,11 +1075,7 @@ impl Session {
         let shared = configured_shared(vt, wakeup, &config);
         let input = Input::pty(pty.writer)?;
         let child = Arc::new(pty.child);
-        let modes = child.session().is_some().then(|| ModeReporter {
-            child: child.clone(),
-            sent: None,
-        });
-        let pipeline = Arc::new(Pipeline::new(shared.clone(), input.clone(), modes));
+        let pipeline = Arc::new(Pipeline::new(shared.clone(), input.clone()));
         spawn_thread("pytty-pty-reader", move || pipeline.read_loop(pty.reader))?;
         spawn_thread("pytty-child-wait", {
             let shared = shared.clone();
@@ -1420,7 +1333,7 @@ impl Session {
             self.shared.wait_reader_done(DETACH_READ_TIMEOUT);
             *self.shared.wakeup.write() = None;
             self.shared.triggers.stop();
-            match child.detach(None) {
+            match child.detach() {
                 Ok(()) => Some(identity),
                 Err(err) => {
                     log::warn!(
@@ -2916,57 +2829,6 @@ impl Session {
         });
     }
 
-    /// The daemon session the program runs in ([`SessionConfig::daemon`]) while it can be
-    /// left running there ([`Session::detach`]): not once the program ended, and not a
-    /// tmux client in control mode, whose windows are tmux's to keep.
-    pub fn daemon_session(&self) -> Option<pytty_pty::SessionId> {
-        let Program::Pty { child, .. } = &self.program else {
-            return None;
-        };
-        let leavable = child.exit_status().is_none() && self.tmux_gateway().is_none();
-        child.session().filter(|_| leavable)
-    }
-
-    /// Leave the program running in its daemon session and give the session up (quitting
-    /// with `[restore] processes`): the daemon gets the terminal's contents, to hand to
-    /// the [`Session::attach`] that shows the session next, and reads the terminal from
-    /// now on. This session is over afterwards: it reads and notifies no more, and hanging
-    /// it up or dropping it leaves the program alone. Returns the session to attach to,
-    /// `None` when the program does not run in one or the daemon did not take it (it is
-    /// then hung up as usual).
-    pub fn detach(&self) -> Option<pytty_pty::SessionId> {
-        self.detach_with_snapshot(false).0
-    }
-
-    /// Like [`Session::detach`], and when `keep_snapshot` is true also returns the terminal
-    /// snapshot that was sent to the daemon so session saving does not encode it a second time.
-    pub(crate) fn detach_with_snapshot(
-        &self,
-        keep_snapshot: bool,
-    ) -> (Option<pytty_pty::SessionId>, Option<Vec<u8>>) {
-        let Some(id) = self.daemon_session() else {
-            return (None, keep_snapshot.then(|| self.snapshot()).flatten());
-        };
-        let Program::Pty { child, .. } = &self.program else {
-            return (None, keep_snapshot.then(|| self.snapshot()).flatten());
-        };
-        // The reader parses what it has read and stops; what the program writes from here
-        // on stays in the terminal for the daemon.
-        child.stop_reading();
-        self.shared.wait_reader_done(DETACH_READ_TIMEOUT);
-        *self.shared.wakeup.write() = None;
-        self.shared.triggers.stop();
-        let snapshot = self.snapshot();
-        let kept = keep_snapshot.then(|| snapshot.clone()).flatten();
-        match child.detach(snapshot) {
-            Ok(()) => (Some(id), kept),
-            Err(err) => {
-                log::warn!("session {id} could not be left running ({err}); it ends with the app");
-                (None, kept)
-            }
-        }
-    }
-
     /// Hang up and stop notifying, even while other `Arc`s (a render thread) still hold the
     /// session; they can keep drawing its last frame.
     pub fn close(&self) {
@@ -3355,25 +3217,6 @@ struct Backlog {
 struct Parser {
     /// While tmux control mode runs on the PTY: its protocol, and the link to its client.
     control: Option<(tmux::protocol::Reader, Arc<Gateway>)>,
-    /// A session of the pty daemon tells the daemon its modes.
-    modes: Option<ModeReporter>,
-}
-
-/// Tells the pty daemon the modes of a session when they change, for an attach after a
-/// crash of the app.
-struct ModeReporter {
-    child: Arc<Child>,
-    /// The modes of the last report.
-    sent: Option<Modes>,
-}
-
-impl ModeReporter {
-    fn report(&mut self, modes: Modes) {
-        if self.sent != Some(modes) {
-            self.child.report_modes(modes.to_sequences());
-            self.sent = Some(modes);
-        }
-    }
 }
 
 impl Parser {
@@ -3393,7 +3236,7 @@ impl Parser {
                 }
                 continue;
             }
-            let (used, tmux) = process_output(shared, output, Some(replies), self.modes.as_mut());
+            let (used, tmux) = process_output(shared, output, Some(replies));
             output = &output[used..];
             if tmux {
                 let gateway = Arc::new(Gateway::new(replies.clone()));
@@ -3409,14 +3252,11 @@ impl Parser {
 }
 
 impl Pipeline {
-    fn new(shared: Arc<Shared>, replies: Input, modes: Option<ModeReporter>) -> Self {
+    fn new(shared: Arc<Shared>, replies: Input) -> Self {
         Self {
             shared,
             replies,
-            parser: Mutex::new(Parser {
-                control: None,
-                modes,
-            }),
+            parser: Mutex::new(Parser { control: None }),
             backlog: Mutex::default(),
             more: Condvar::new(),
             room: Condvar::new(),
@@ -3548,19 +3388,13 @@ const TMUX_BANNER: &[u8] =
     b"\x1b\\\r\n\x1b[2m[tmux control mode: its windows are open in a window of their own; Esc detaches]\x1b[0m\r\n";
 
 /// Parse output into the terminal: images are decoded without the lock, then placed.
-/// Replies (query answers) go to `replies`, or nowhere without it, and changed modes to
-/// `reporter`. Returns how many bytes were used, all of them unless tmux control mode
-/// started (`true`).
-fn process_output(
-    shared: &Shared,
-    mut output: &[u8],
-    replies: Option<&Input>,
-    mut reporter: Option<&mut ModeReporter>,
-) -> (usize, bool) {
+/// Replies (query answers) go to `replies`, or nowhere without it. Returns how many bytes
+/// were used, all of them unless tmux control mode started (`true`).
+fn process_output(shared: &Shared, mut output: &[u8], replies: Option<&Input>) -> (usize, bool) {
     let total = output.len();
     let mut prepared = None;
     loop {
-        let (used, reply, events, render, stop, modes) = {
+        let (used, reply, events, render, stop) = {
             let mut vt = shared.vt.lock();
             if let Some(prepared) = prepared.take() {
                 vt.place_image(prepared);
@@ -3570,24 +3404,13 @@ fn process_output(
             shared.triggers.output(&output[..used]);
             // Also under it: a frame never sees a hold whose start is not recorded.
             let render = shared.update_hold(vt.render_held());
-            let modes = reporter.is_some().then(|| vt.modes());
-            (
-                used,
-                vt.take_replies(),
-                vt.take_events(),
-                render,
-                stop,
-                modes,
-            )
+            (used, vt.take_replies(), vt.take_events(), render, stop)
         };
         output = &output[used..];
         if let Some(replies) = replies
             && !reply.is_empty()
         {
             replies.send(reply);
-        }
-        if let (Some(reporter), Some(modes)) = (reporter.as_deref_mut(), modes) {
-            reporter.report(modes);
         }
         shared.vt_events(events);
         if render {
@@ -4082,18 +3905,18 @@ mod tests {
             shared.frame_held(true),
             "held before the start of the hold is recorded"
         );
-        process_output(&shared, b"\x1b[?2026h\x1b[2J\x1b[Hhalf", None, None);
+        process_output(&shared, b"\x1b[?2026h\x1b[2J\x1b[Hhalf", None);
         assert!(shared.frame_held(shared.vt.lock().render_held()));
         // As a frame that found the hold leaves it.
         shared.render_dirty.store(false, Ordering::SeqCst);
         shared.dirty_notified.store(false, Ordering::SeqCst);
-        process_output(&shared, b" done\x1b[?2026l", None, None);
+        process_output(&shared, b" done\x1b[?2026l", None);
         assert!(!shared.frame_held(shared.vt.lock().render_held()));
         assert!(
             shared.render_dirty.load(Ordering::SeqCst),
             "the finished repaint is drawn"
         );
-        process_output(&shared, b"\x1b[?2026h", None, None);
+        process_output(&shared, b"\x1b[?2026h", None);
         *shared.hold_since.lock() = Some(Instant::now() - RENDER_HOLD_TIMEOUT);
         assert!(
             !shared.frame_held(true),
@@ -4179,7 +4002,7 @@ mod tests {
         // OSC title supersedes reported_title.
         assert!(shared.set_reported_title(Some("Agent session".into())));
         let _ = take_events();
-        process_output(&shared, b"\x1b]2;nvim\x07", None, None);
+        process_output(&shared, b"\x1b]2;nvim\x07", None);
         assert_eq!(shared.reported_title(), None);
         assert_eq!(shared.title(), "nvim");
         assert_eq!(take_events(), vec![Event::TitleChanged("nvim".into())]);

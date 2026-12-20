@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds crates/pytty-ffi into apps/macos/Frameworks/PyTTYCore.xcframework, regenerates
 # crates/pytty-ffi/include/pytty.h with cbindgen, and builds the `pytty` CLI (crates/pytty-cli)
-# and the pty daemon (crates/pytty-ptyd) into target/macos/xcframework/<config>/ for bundle.sh.
+# into target/macos/xcframework/<config>/ for bundle.sh.
 #   build-core.sh            debug, native arch only (fast iteration)
 #   build-core.sh release    release, universal arm64 + x86_64
 #   build-core.sh bench      release, native arch only (benchmarks)
@@ -27,12 +27,11 @@ case $config in
   *) echo "usage: $0 [debug|release|bench|local]" >&2; exit 2 ;;
 esac
 
-libs=() clis=() ptyds=()
+libs=() clis=()
 for target in "${targets[@]}"; do
-  cargo build --manifest-path "$repo/Cargo.toml" -p pytty-ffi -p pytty-cli -p pytty-ptyd --target "$target" ${flags[@]+"${flags[@]}"}
+  cargo build --manifest-path "$repo/Cargo.toml" -p pytty-ffi -p pytty-cli --target "$target" ${flags[@]+"${flags[@]}"}
   libs+=("$CARGO_TARGET_DIR/$target/$profile/libpytty_ffi.a")
   clis+=("$CARGO_TARGET_DIR/$target/$profile/pytty-cli")
-  ptyds+=("$CARGO_TARGET_DIR/$target/$profile/pytty-ptyd")
 done
 
 cbindgen --quiet --config "$ffi/cbindgen.toml" --crate pytty-ffi --output "$ffi/include/pytty.h" "$ffi"
@@ -42,7 +41,6 @@ xcf=$pkg/Frameworks/PyTTYCore.xcframework
 mkdir -p "$stage" "$pkg/Frameworks"
 lipo -create "${libs[@]}" -output "$stage/libpytty.a"
 lipo -create "${clis[@]}" -output "$stage/pytty"
-lipo -create "${ptyds[@]}" -output "$stage/pytty-ptyd"
 rm -rf "$xcf"
 xcodebuild -create-xcframework -library "$stage/libpytty.a" -headers "$ffi/include" -output "$xcf" >/dev/null
 echo "$xcf"

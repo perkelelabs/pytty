@@ -25,7 +25,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, IoSlice, IoSliceMut, Read};
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
@@ -44,29 +44,18 @@ use crate::{
     PtySize, PtyWriter, unix,
 };
 
-/// What a daemon hands to the new image of itself (ADR 0023).
-pub(crate) mod state;
-use state::SessionState;
-pub(crate) mod upgrade;
-
-/// Bumped when an older agent could no longer serve a newer client (or the reverse). The
-/// persistent daemon's socket carries it in its name, so another major version is simply
-/// not found.
+/// Bumped when an older agent could no longer serve a newer client (or the reverse).
 pub(crate) const PROTOCOL_MAJOR: u16 = 1;
 /// Bumped when messages are added. 1: [`Request::FindProgram`]. 2: [`Request::PathKind`].
 /// 3: [`Request::Modes`] and the modes of [`Reply::Attached`]. 4: [`Request::ListDir`].
 /// 5: retired (tag 15 request / tag 14 reply reserved). 6: [`Request::ProcessCommand`].
-/// 7: [`Request::Upgrade`].
+/// 7: retired (was Upgrade).
 /// 8: [`Request::ProcessDescendant`].
 /// 9: [`Request::ForegroundNames`].
 pub(crate) const PROTOCOL_MINOR: u16 = 9;
-/// The first minor version that knows [`Request::Upgrade`].
-const UPGRADE_MINOR: u16 = 7;
 
 /// What an agent answers to a request of a newer minor version ([`Reply::Failed`]).
 const UNKNOWN_REQUEST: &str = "unknown request";
-/// What `--resume-check` prints when it can resume from the state on its standard input.
-pub(crate) const RESUME_OK: &str = "resume-ok";
 
 /// How long to wait for the agent's answer to the hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(3);
@@ -79,9 +68,6 @@ pub(crate) const DETACHED_OUTPUT: usize = 4 << 20;
 const MAX_PATH_LOOKUPS: usize = 8;
 /// How often a client whose agent died looks whether a child is still there.
 const ORPHAN_POLL: Duration = Duration::from_millis(500);
-/// How long a client waits for the daemon to replace itself: the check of the new binary
-/// takes 2 s at most.
-const UPGRADE_TIMEOUT: Duration = Duration::from_secs(20);
 
 // ---- the parts of a remote terminal -----------------------------------------------------
 
@@ -135,7 +121,7 @@ impl AnyMaster {
             Self::Remote(master) if !master.client.local => {
                 master.client.process_cwd(pid, Some(deadline))
             }
-            Self::Pyttyd(_) => None,
+            Self::Pyttyd(master) => master.process_cwd(),
             _ => crate::process_cwd(pid),
         }
     }
@@ -251,14 +237,6 @@ impl AnyChild {
         }
     }
 
-    /// The persistent session this child runs in, if any.
-    pub(crate) fn session(&self) -> Option<u64> {
-        match self {
-            Self::Remote(child) if child.client.persistent => Some(child.id),
-            _ => None,
-        }
-    }
-
     pub(crate) fn stop_reading(&self) {
         match self {
             Self::Remote(child) => child.stop.stop(),
@@ -267,21 +245,8 @@ impl AnyChild {
         }
     }
 
-    pub(crate) fn report_modes(&self, modes: Vec<u8>) {
-        if let Self::Remote(child) = self
-            && child.client.persistent
-            && let Err(err) = child.client.report_modes(child.id, modes)
-        {
-            log::debug!(
-                "the modes of session {} did not reach the daemon: {err}",
-                child.id
-            );
-        }
-    }
-
-    pub(crate) fn detach(&self, snapshot: Option<Vec<u8>>) -> io::Result<()> {
+    pub(crate) fn detach(&self) -> io::Result<()> {
         match self {
-            Self::Remote(child) if child.client.persistent => child.detach(snapshot),
             Self::Pyttyd(child) => child.detach(),
             _ => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -321,22 +286,6 @@ impl RemoteChild {
             // The agent is gone and nobody else ends the program.
             Err(_) if self.client.local => unix::hangup_group(self.pid),
             result => result,
-        }
-    }
-
-    fn detach(&self, snapshot: Option<Vec<u8>>) -> io::Result<()> {
-        self.stop.stop();
-        let id = self.id;
-        match self
-            .client
-            .call(|req| Request::Detach { req, id, snapshot })?
-        {
-            (Reply::Done { .. }, _) => {
-                self.client.forget(id);
-                Ok(())
-            }
-            (Reply::Failed { message, .. }, _) => Err(io::Error::other(message)),
-            _ => Err(invalid("unexpected reply to detach")),
         }
     }
 }
@@ -381,15 +330,6 @@ impl Stop {
     pub(crate) fn wake_fd(&self) -> &OwnedFd {
         &self.wake.0
     }
-}
-
-/// A session a client attached to again ([`Client::attach`]).
-pub(crate) struct AttachedParts {
-    pub(crate) pty: Pty,
-    pub(crate) snapshot: Option<Vec<u8>>,
-    pub(crate) size: PtySize,
-    pub(crate) truncated: bool,
-    pub(crate) modes: Option<Vec<u8>>,
 }
 
 // ---- protocol ----------------------------------------------------------------------------
@@ -486,15 +426,6 @@ pub(crate) enum Request {
         req: u64,
         pid: u32,
     },
-    /// Replace the daemon with `program args --resume-fd N`, the daemon of the client's
-    /// build, keeping its sessions (ADR 0023). Its layout never changes, so that a client of
-    /// a later major version can still send it. Success has no answer: the connection
-    /// closes at the `exec`.
-    Upgrade {
-        req: u64,
-        program: Vec<u8>,
-        args: Vec<Vec<u8>>,
-    },
     /// Whether `pid` is `ancestor` or a live non-zombie descendant of `ancestor`. Wire tag 18.
     ProcessDescendant {
         req: u64,
@@ -588,11 +519,6 @@ pub(crate) enum Reply {
         req: u64,
         command: Option<ProcessCommand>,
     },
-    /// Answer to a [`Request::Upgrade`] that did not need the `exec`.
-    Upgrade {
-        req: u64,
-        outcome: UpgradeOutcome,
-    },
     /// Answer to [`Request::ProcessDescendant`]. Wire tag 17.
     ProcessDescendant {
         req: u64,
@@ -607,15 +533,7 @@ pub(crate) enum Reply {
     Unknown,
 }
 
-/// Why the daemon did not replace itself, though nothing failed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UpgradeOutcome {
-    /// It already runs that file.
-    Current,
-    /// An outcome of a newer minor version.
-    Unknown(u8),
-}
-
+/// A message encoder.
 #[derive(Default)]
 struct Encoder(Vec<u8>);
 
@@ -868,14 +786,6 @@ impl Request {
                 e.u32(*pid);
                 e
             }
-            Request::Upgrade { req, program, args } => {
-                let mut e = Encoder::message(17, *req);
-                e.bytes(program).u32(args.len() as u32);
-                for arg in args {
-                    e.bytes(arg);
-                }
-                e
-            }
             Request::ProcessDescendant { req, pid, ancestor } => {
                 let mut e = Encoder::message(18, *req);
                 e.u32(*pid).u32(*ancestor);
@@ -935,13 +845,7 @@ impl Request {
             },
             // Tag 15 retired (was minor 5 ProcessFacts).
             16 => Request::ProcessCommand { req, pid: d.u32()? },
-            17 => Request::Upgrade {
-                req,
-                program: d.bytes()?,
-                args: (0..d.u32()?)
-                    .map(|_| d.bytes())
-                    .collect::<io::Result<_>>()?,
-            },
+            // Tag 17 retired (was minor 7 Upgrade).
             18 => Request::ProcessDescendant {
                 req,
                 pid: d.u32()?,
@@ -1068,14 +972,6 @@ impl Reply {
                 }
                 e
             }
-            Reply::Upgrade { req, outcome } => {
-                let mut e = Encoder::message(16, *req);
-                e.u8(match outcome {
-                    UpgradeOutcome::Current => 0,
-                    UpgradeOutcome::Unknown(code) => *code,
-                });
-                e
-            }
             Reply::ProcessDescendant { req, descendant } => {
                 let mut e = Encoder::message(17, *req);
                 e.u8((*descendant).into());
@@ -1189,13 +1085,7 @@ impl Reply {
                 };
                 Reply::ProcessCommand { req, command }
             }
-            16 => Reply::Upgrade {
-                req,
-                outcome: match d.u8()? {
-                    0 => UpgradeOutcome::Current,
-                    code => UpgradeOutcome::Unknown(code),
-                },
-            },
+            // Tag 16 retired (was minor 7 Upgrade).
             17 => Reply::ProcessDescendant {
                 req,
                 descendant: d.u8()? != 0,
@@ -1227,7 +1117,6 @@ impl Reply {
             | Reply::PathKind { req, .. }
             | Reply::ListDir { req, .. }
             | Reply::ProcessCommand { req, .. }
-            | Reply::Upgrade { req, .. }
             | Reply::ProcessDescendant { req, .. }
             | Reply::ForegroundNames { req, .. } => Some(*req),
         }
@@ -1353,8 +1242,6 @@ pub(crate) struct Client {
     /// The agent runs next to this process (same machine, same process ids): what can be
     /// read here is not asked for.
     local: bool,
-    /// The agent keeps sessions when this client leaves.
-    persistent: bool,
     /// The agent's process id, from its hello.
     agent_pid: AtomicU32,
     /// The agent's minor protocol version, from its hello.
@@ -1377,7 +1264,6 @@ struct State {
 pub(crate) struct Link {
     pub(crate) socket: UnixStream,
     pub(crate) local: bool,
-    pub(crate) persistent: bool,
     pub(crate) process: Option<std::process::Child>,
 }
 
@@ -1388,7 +1274,6 @@ impl Client {
         let Link {
             socket,
             local,
-            persistent,
             process,
         } = link;
         quiet(&socket)?;
@@ -1398,7 +1283,6 @@ impl Client {
             changed: Condvar::new(),
             next: AtomicU64::new(1),
             local,
-            persistent,
             agent_pid: AtomicU32::new(0),
             agent_minor: AtomicU16::new(0),
             _agent: process.map(Mutex::new),
@@ -1474,52 +1358,9 @@ impl Client {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn agent_pid(&self) -> u32 {
         self.agent_pid.load(Ordering::Relaxed)
-    }
-
-    /// The agent's protocol version: major and minor.
-    pub(crate) fn agent_version(&self) -> (u16, u16) {
-        (PROTOCOL_MAJOR, self.agent_minor.load(Ordering::Relaxed))
-    }
-
-    /// The agent knows [`Request::Upgrade`].
-    pub(crate) fn can_upgrade(&self) -> bool {
-        self.agent_version().1 >= UPGRADE_MINOR
-    }
-
-    /// Asks the daemon to replace itself with `program args` (ADR 0023). `Ok(true)` when it
-    /// did: the connection closed at its `exec`, and a new one reaches the new image.
-    /// `Ok(false)` when it already runs that file. An `Unsupported` error from a daemon of
-    /// a minor version before [`UPGRADE_MINOR`], which is not asked.
-    pub(crate) fn upgrade(&self, program: &Path, args: &[OsString]) -> io::Result<bool> {
-        let (major, minor) = self.agent_version();
-        if !self.can_upgrade() {
-            return Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                format!(
-                    "the daemon speaks protocol {major}.{minor}, before {major}.{UPGRADE_MINOR}"
-                ),
-            ));
-        }
-        let program = program.as_os_str().as_bytes().to_vec();
-        let args = args.iter().map(|arg| arg.as_bytes().to_vec()).collect();
-        let request = |req| Request::Upgrade { req, program, args };
-        match self.call_until(request, Some(Instant::now() + UPGRADE_TIMEOUT)) {
-            Ok((Reply::Upgrade { outcome, .. }, _)) => match outcome {
-                UpgradeOutcome::Current => Ok(false),
-                UpgradeOutcome::Unknown(code) => Err(invalid(&format!("upgrade outcome {code}"))),
-            },
-            Ok((Reply::Failed { message, .. }, _)) => Err(io::Error::other(message)),
-            Ok(_) => Err(invalid("unexpected reply to upgrade")),
-            Err(err) if err.kind() == io::ErrorKind::BrokenPipe => Ok(true),
-            Err(err) => Err(err),
-        }
-    }
-
-    /// The connection is still up.
-    pub(crate) fn connected(&self) -> bool {
-        !self.state.lock().closed
     }
 
     fn send(&self, request: &Request, fd: Option<BorrowedFd<'_>>) -> io::Result<()> {
@@ -1692,57 +1533,9 @@ impl Client {
         }
     }
 
-    pub(crate) fn attach(self: &Arc<Self>, id: u64) -> io::Result<AttachedParts> {
-        match self.call(|req| Request::Attach { req, id })? {
-            (
-                Reply::Attached {
-                    pid,
-                    snapshot,
-                    output,
-                    truncated,
-                    modes,
-                    ..
-                },
-                Some(fd),
-            ) => {
-                let size = unix::terminal_size(&fd)?;
-                let pty = self.pty(fd, id, pid, output)?;
-                Ok(AttachedParts {
-                    pty,
-                    snapshot,
-                    size,
-                    truncated,
-                    modes,
-                })
-            }
-            (Reply::Failed { message, .. }, _) => Err(io::Error::other(message)),
-            _ => Err(invalid("unexpected reply to attach")),
-        }
-    }
-
-    /// The sessions nobody is attached to, each with its tag.
-    pub(crate) fn sessions(&self) -> io::Result<Vec<(u64, u64)>> {
-        match self.call(|req| Request::Sessions { req })? {
-            (Reply::Sessions { sessions, .. }, _) => Ok(sessions),
-            (Reply::Failed { message, .. }, _) => Err(io::Error::other(message)),
-            _ => Err(invalid("unexpected reply to sessions")),
-        }
-    }
-
-    pub(crate) fn hangup(&self, id: u64) -> io::Result<()> {
-        self.send(&Request::Hangup { req: 0, id }, None)
-    }
-
+    #[cfg(test)]
     pub(crate) fn report_modes(&self, id: u64, modes: Vec<u8>) -> io::Result<()> {
         self.send(&Request::Modes { req: 0, id, modes }, None)
-    }
-
-    pub(crate) fn end_all(&self) -> io::Result<()> {
-        match self.call(|req| Request::EndAll { req })? {
-            (Reply::Done { .. }, _) => Ok(()),
-            (Reply::Failed { message, .. }, _) => Err(io::Error::other(message)),
-            _ => Err(invalid("unexpected reply to end all")),
-        }
     }
 
     fn foreground(&self, id: u64) -> Option<ProcessInfo> {
@@ -1821,11 +1614,6 @@ impl Client {
         self.state.lock().exits.get(&id).copied()
     }
 
-    fn forget(&self, id: u64) {
-        self.state.lock().detached.insert(id);
-        self.changed.notify_all();
-    }
-
     fn forgotten(&self, id: u64) -> bool {
         self.state.lock().detached.contains(&id)
     }
@@ -1890,12 +1678,6 @@ pub(crate) struct Server {
     path_kind: fn(&Path) -> PathKind,
     /// How many threads look at a path now.
     path_lookups: AtomicUsize,
-    /// The listening socket and the lock of a daemon: what lives through an `exec` of
-    /// itself besides the sessions. Unset for an agent that cannot replace itself.
-    own_fds: OnceLock<[RawFd; 2]>,
-    /// Held while a connection is accepted, and by a replacement from the freeze on: a
-    /// connection that comes then waits in the queue of the socket for the new image.
-    pub(crate) accepting: Mutex<()>,
 }
 
 struct Entry {
@@ -2045,18 +1827,11 @@ impl Server {
             on_idle: Box::new(on_idle),
             path_kind: PathKind::local,
             path_lookups: AtomicUsize::new(0),
-            own_fds: OnceLock::new(),
-            accepting: Mutex::new(()),
         })
     }
 
-    /// Lets the daemon replace itself ([`Request::Upgrade`]): `socket` and `lock` are kept
-    /// open through the `exec`.
-    pub(crate) fn upgradable(&self, socket: RawFd, lock: RawFd) {
-        let _ = self.own_fds.set([socket, lock]);
-    }
-
     /// Serves a client on its own thread.
+    #[cfg(test)]
     pub(crate) fn accept(self: &Arc<Self>, socket: UnixStream) -> io::Result<()> {
         *self.clients.lock() += 1;
         let server = self.clone();
@@ -2072,6 +1847,7 @@ impl Server {
         spawned.map(drop)
     }
 
+    #[cfg(test)]
     fn client_left(&self) {
         *self.clients.lock() -= 1;
         self.check_idle();
@@ -2301,23 +2077,6 @@ impl Server {
                 }
                 connection.reply(&Reply::Done { req }, None)
             }
-            Request::Upgrade { req, program, args } => {
-                let program = PathBuf::from(OsString::from_vec(program));
-                let args: Vec<OsString> = args.into_iter().map(OsString::from_vec).collect();
-                match self.replace(&program, &args) {
-                    Ok(()) => {
-                        let outcome = UpgradeOutcome::Current;
-                        connection.reply(&Reply::Upgrade { req, outcome }, None)
-                    }
-                    Err(err) => {
-                        eprintln!(
-                            "pytty-ptyd: did not replace itself with {}: {err}",
-                            program.display()
-                        );
-                        connection.fail(req, err.to_string())
-                    }
-                }
-            }
             Request::Unknown { req } => connection.fail(req, UNKNOWN_REQUEST),
         }
     }
@@ -2415,75 +2174,6 @@ impl Server {
         spawned.map(drop)
     }
 
-    /// Waits on a thread for program `pid`, which no session has any more.
-    fn reap(self: &Arc<Self>, pid: u32) {
-        self.waiting.lock().insert(pid);
-        let server = self.clone();
-        let spawned = std::thread::Builder::new()
-            .name("pytty-pty-reap".into())
-            .spawn(move || {
-                // Not a child (any more): an earlier image reaped it just before its exec.
-                let _ = unix::reap_pid(pid);
-                server.waiting.lock().remove(&pid);
-            });
-        if let Err(err) = spawned {
-            self.waiting.lock().remove(&pid);
-            eprintln!("pytty-ptyd: process {pid} stays a zombie: {err}");
-        }
-    }
-
-    /// Makes the sessions of an earlier image of this daemon again (ADR 0023): each child
-    /// from its pid, each terminal from its descriptor, read from now on by a drain that
-    /// starts with the output that was kept. Waits for the programs of `reap`. A session
-    /// that cannot be made again is dropped and logged; the others go on.
-    pub(crate) fn restore(self: &Arc<Self>, sessions: Vec<SessionState>, reap: Vec<u32>) {
-        for session in sessions {
-            let (id, pid) = (session.id, session.pid);
-            if let Err(err) = self.restore_session(session) {
-                eprintln!("pytty-ptyd: session {id:016x} (process {pid}) is lost: {err}");
-            }
-        }
-        for pid in reap {
-            self.reap(pid);
-        }
-    }
-
-    fn restore_session(self: &Arc<Self>, session: SessionState) -> io::Result<()> {
-        let master = adopt_fd(session.master_fd)?;
-        if !rustix::termios::isatty(&master) {
-            return Err(io::Error::other("its descriptor is not a terminal"));
-        }
-        unix::set_nonblocking(&master)?;
-        let child = Arc::new(crate::Child(AnyChild::Native(unix::Child::adopt(
-            session.pid,
-        )?)));
-        let file = File::from(master.try_clone()?);
-        let ring = Ring {
-            data: session.output.into(),
-            truncated: session.truncated,
-        };
-        let entry = Arc::new(Entry {
-            id: session.id,
-            tag: session.tag,
-            master: crate::PtyMaster(AnyMaster::Native(unix::Master::from_fd(master))),
-            state: Mutex::new(EntryState {
-                drain: Some(Drain::start_with(&file, ring)?),
-                snapshot: session.snapshot,
-                ..Default::default()
-            }),
-            file,
-            child: child.clone(),
-            modes: Mutex::new(session.modes),
-        });
-        let mut sessions = self.sessions.lock();
-        if sessions.contains_key(&session.id) {
-            return Err(io::Error::other("its id is taken"));
-        }
-        sessions.insert(session.id, entry);
-        drop(sessions);
-        self.watch(session.id, child)
-    }
-
     /// A session number no other session of this user has had: a client that finds an old
     /// number in its saved state must not get somebody else's session for it.
     fn new_id(&self) -> u64 {
@@ -2536,20 +2226,6 @@ impl Server {
             }
         }
     }
-}
-
-/// Takes a descriptor that an earlier image of this process kept open through its `exec`,
-/// and makes it close-on-exec again.
-pub(crate) fn adopt_fd(fd: RawFd) -> io::Result<OwnedFd> {
-    // SAFETY: only asks about the descriptor; one that is not open gives EBADF, and is
-    // then never owned (closing it would be a fault).
-    if fd <= 2 || unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
-        return Err(io::Error::other(format!("descriptor {fd} is not open")));
-    }
-    // SAFETY: open, and the state names each descriptor one time for one owner.
-    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
-    rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::CLOEXEC)?;
-    Ok(fd)
 }
 
 fn spawn_spec(spec: &SpawnSpec, launcher: Option<&Path>) -> io::Result<Pty> {
@@ -2652,15 +2328,6 @@ mod tests {
                 path: b"/home/u/a b".to_vec(),
             },
             Request::ProcessCommand { req: 12, pid: 4242 },
-            Request::Upgrade {
-                req: 13,
-                program: b"/usr/libexec/pytty-ptyd".to_vec(),
-                args: vec![
-                    b"--ptyd".to_vec(),
-                    b"--socket".to_vec(),
-                    b"/run/a b/ptyd-v1.sock".to_vec(),
-                ],
-            },
             Request::ProcessDescendant {
                 req: 14,
                 pid: 4243,
@@ -2783,14 +2450,6 @@ mod tests {
                 req: 14,
                 command: None,
             },
-            Reply::Upgrade {
-                req: 15,
-                outcome: UpgradeOutcome::Current,
-            },
-            Reply::Upgrade {
-                req: 16,
-                outcome: UpgradeOutcome::Unknown(9),
-            },
             Reply::ProcessDescendant {
                 req: 17,
                 descendant: true,
@@ -2898,73 +2557,6 @@ mod tests {
         assert_eq!(drain.finish(), (b"before-after".to_vec(), false));
     }
 
-    /// The new image of a daemon makes its sessions again from the state: a client lists
-    /// them, attaches to one with its snapshot, modes and kept output, and gets the exit
-    /// status of its program. A session whose program is not a child is dropped.
-    #[test]
-    fn a_server_made_from_a_state_has_the_same_sessions() {
-        use std::io::Write as _;
-        use std::os::fd::IntoRawFd;
-        let spawn = |script: &str| {
-            let command = Command::new("/bin/sh").args(["-c", script]);
-            let pty = unix::spawn(&command, PtySize::new(72, 20)).unwrap();
-            (pty.child.pid(), pty.reader.into_file().into_raw_fd())
-        };
-        let (pid, master_fd) = spawn("read line; echo got-$line; exit 3");
-        let (_, other_fd) = spawn("exec sleep 100");
-        let server = Server::new(true, None, || {});
-        server.restore(
-            vec![
-                SessionState {
-                    id: 5,
-                    tag: 41,
-                    pid,
-                    master_fd,
-                    output: b"kept-output ".to_vec(),
-                    truncated: false,
-                    snapshot: Some(b"the screen".to_vec()),
-                    modes: Some(b"\x1b[?2004h".to_vec()),
-                },
-                SessionState {
-                    id: 6,
-                    tag: 42,
-                    pid: std::process::id(),
-                    master_fd: other_fd,
-                    ..SessionState::default()
-                },
-            ],
-            Vec::new(),
-        );
-        let client = another_client(&server);
-        assert_eq!(client.sessions().unwrap(), [(5, 41)]);
-        let mut attached = client.attach(5).unwrap();
-        assert_eq!(attached.pty.child.pid(), pid);
-        assert_eq!(attached.snapshot.as_deref(), Some(&b"the screen"[..]));
-        assert_eq!(attached.modes.as_deref(), Some(&b"\x1b[?2004h"[..]));
-        assert_eq!((attached.size.cols, attached.size.rows), (72, 20));
-        attached.pty.writer.write_all(b"now\n").unwrap();
-        let text = read_until(&mut attached.pty, "got-now");
-        assert!(text.starts_with("kept-output "), "{text:?}");
-        assert_eq!(attached.pty.child.wait().unwrap().code, Some(3));
-    }
-
-    /// A program that an earlier image hung up and did not reap yet does not stay a zombie.
-    #[test]
-    fn the_programs_of_the_reap_list_are_reaped() {
-        let child = std::process::Command::new("/bin/sh")
-            .args(["-c", "exit 0"])
-            .spawn()
-            .unwrap();
-        let pid = child.id();
-        drop(child);
-        Server::new(true, None, || {}).restore(Vec::new(), vec![pid]);
-        let deadline = Instant::now() + SOON;
-        while unix::process_exists(pid) {
-            assert!(Instant::now() < deadline, "{pid} was not reaped");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
     fn pair(persistent: bool) -> (Arc<Server>, Arc<Client>) {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let server = Server::new(persistent, None, || {});
@@ -2972,7 +2564,6 @@ mod tests {
         let link = Link {
             socket: ours,
             local: true,
-            persistent,
             process: None,
         };
         (server, Client::connect(link).unwrap())
@@ -3164,7 +2755,6 @@ mod tests {
         let link = Link {
             socket: ours,
             local: false,
-            persistent: false,
             process: None,
         };
         let client = Client::connect(link).unwrap();
@@ -3203,7 +2793,6 @@ mod tests {
         let link = Link {
             socket: ours,
             local: true,
-            persistent: false,
             process: None,
         };
         Client::connect(link).unwrap()
@@ -3283,7 +2872,6 @@ mod tests {
         let link = Link {
             socket: ours,
             local: false,
-            persistent: false,
             process: None,
         };
         Client::connect(link).unwrap()
@@ -3349,45 +2937,16 @@ mod tests {
     }
 
     /// Another client of the agent behind `server`.
+    #[allow(dead_code)]
     fn another_client(server: &Arc<Server>) -> Arc<Client> {
         let (theirs, ours) = UnixStream::pair().unwrap();
         server.accept(theirs).unwrap();
         let link = Link {
             socket: ours,
             local: true,
-            persistent: true,
             process: None,
         };
         Client::connect(link).unwrap()
-    }
-
-    /// Only the client attached to a session tells its modes. The agent gives the last
-    /// report to the client that attaches after a crash.
-    #[test]
-    fn only_the_owner_reports_the_modes_of_a_session() {
-        let (server, owner) = pair(true);
-        let command = Command::new("/bin/sh").args(["-c", "echo ready; exec sleep 100"]);
-        let mut pty = owner.spawn(&command, PtySize::new(80, 24), 0).unwrap();
-        assert!(read_until(&mut pty, "ready").contains("ready"));
-        let id = pty.child.session().unwrap().0;
-        pty.child.report_modes(b"of the owner".to_vec());
-        let other = another_client(&server);
-        other
-            .report_modes(id, b"of another client".to_vec())
-            .unwrap();
-        // The owner goes away without a detach.
-        pty.child.stop_reading();
-        drop(pty);
-        drop(owner);
-        let deadline = Instant::now() + SOON;
-        while other.sessions().unwrap() != [(id, 0)] {
-            assert!(Instant::now() < deadline, "the session was not released");
-            std::thread::yield_now();
-        }
-        let attached = other.attach(id).unwrap();
-        assert_eq!(attached.modes.as_deref(), Some(&b"of the owner"[..]));
-        attached.pty.child.hangup().unwrap();
-        assert!(attached.pty.child.wait().is_ok());
     }
 
     /// A program started through a local agent gets the client's environment and the
@@ -3421,52 +2980,5 @@ mod tests {
         stopping.join().unwrap();
         child.hangup().unwrap();
         assert_eq!(child.wait().unwrap().signal, Some(libc::SIGHUP));
-    }
-
-    /// Detached, a session's output is kept and comes back in order with the snapshot;
-    /// its process is the same one.
-    #[test]
-    fn a_session_outlives_its_client() {
-        let (server, client) = pair(true);
-        let command = Command::new("/bin/sh")
-            .args(["-c", "echo started; read line; echo got-$line; read end"]);
-        let mut pty = client.spawn(&command, PtySize::new(72, 20), 41).unwrap();
-        assert!(read_until(&mut pty, "started").contains("started"));
-        let (id, pid) = (pty.child.session().unwrap().0, pty.child.pid());
-        use std::io::Write as _;
-        pty.child.stop_reading();
-        pty.writer.write_all(b"while-away\n").unwrap();
-        pty.child.detach(Some(b"the screen".to_vec())).unwrap();
-        assert!(
-            pty.child.wait().is_err(),
-            "a detached child is not waited for"
-        );
-        drop(pty);
-        drop(client);
-
-        let (theirs, ours) = UnixStream::pair().unwrap();
-        server.accept(theirs).unwrap();
-        let link = Link {
-            socket: ours,
-            local: true,
-            persistent: true,
-            process: None,
-        };
-        let client = Client::connect(link).unwrap();
-        // The program answers while nobody is attached.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while client.sessions().unwrap() != [(id, 41)] {
-            assert!(Instant::now() < deadline, "the session was not released");
-            std::thread::yield_now();
-        }
-        let mut attached = client.attach(id).unwrap();
-        assert_eq!(attached.pty.child.pid(), pid);
-        assert_eq!(attached.snapshot.as_deref(), Some(&b"the screen"[..]));
-        assert_eq!((attached.size.cols, attached.size.rows), (72, 20));
-        assert!(!attached.truncated);
-        assert!(client.attach(id).is_err(), "attached twice");
-        assert!(read_until(&mut attached.pty, "got-while-away").contains("got-while-away"));
-        attached.pty.child.hangup().unwrap();
-        assert!(attached.pty.child.wait().is_ok());
     }
 }

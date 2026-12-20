@@ -88,11 +88,8 @@ pub unsafe extern "C" fn pytty_app_new(
     });
     let mut helper_warning = install_ctty_helper();
     let (mut ws, startup_warnings) = Workspace::load(path, notifier);
-    // Programs outlive the app in the bundled daemon (`[restore] processes`); outside a
-    // bundle (`swift run`, tests) there is none unless `PYTTY_PTYD` names one.
-    if let Some(daemon) = Workspace::find_process_daemon() {
-        ws.enable_process_daemon(daemon);
-    }
+    // Programs outlive the app in the standalone `pyttyd` daemon (`[restore] processes`).
+    ws.enable_local_pyttyd();
     let startup_warnings = helper_warning
         .take()
         .into_iter()

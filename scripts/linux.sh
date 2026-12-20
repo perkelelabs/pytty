@@ -95,7 +95,7 @@ shift || true
 image
 case "$cmd" in
     # With the pty daemon, which the app finds next to itself (`[restore] processes`).
-    build) run cargo build -p pytty-linux -p pytty-ptyd "$@" ;;
+    build) run cargo build -p pytty-linux "$@" ;;
     test) run bash -c 'cargo test --workspace "$@" && desktop-file-validate apps/linux/data/*.desktop' _ "$@" ;;
     cargo) run cargo "$@" ;;
     test-as-user)

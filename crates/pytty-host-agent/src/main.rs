@@ -5,10 +5,6 @@
 //!
 //! `pytty-host-agent --scope-exec PROGRAM ARGV0 [ARG...]` is the launcher that the agent
 //! starts for each pane (see `pytty_pty::scope`).
-//!
-//! `pytty-host-agent --ptyd --socket PATH` is the persistent daemon (`pytty_pty::daemon`,
-//! `pytty-ptyd` in the native packages): the Flatpak has this one static binary to run on
-//! the host, so it is the daemon there too.
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
@@ -18,16 +14,12 @@ fn main() -> std::process::ExitCode {
     if args.next_if(|arg| arg == pytty_pty::scope::FLAG).is_some() {
         return pytty_pty::scope::run(args);
     }
-    let served = if args.next_if(|arg| arg == "--ptyd").is_some() {
-        pytty_pty::daemon::run(args)
-    } else {
-        // Hosts without systemd have no user manager to ask for scopes.
-        let launcher = Path::new("/run/systemd/system")
-            .exists()
-            .then_some(Path::new("/proc/self/exe"));
-        pytty_pty::flatpak::socket_from_args(args)
-            .and_then(|socket| pytty_pty::flatpak::serve(socket, launcher))
-    };
+    // Hosts without systemd have no user manager to ask for scopes.
+    let launcher = Path::new("/run/systemd/system")
+        .exists()
+        .then_some(Path::new("/proc/self/exe"));
+    let served = pytty_pty::flatpak::socket_from_args(args)
+        .and_then(|socket| pytty_pty::flatpak::serve(socket, launcher));
     match served {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(err) => {

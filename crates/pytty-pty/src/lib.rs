@@ -53,32 +53,9 @@ pub fn in_flatpak_sandbox() -> bool {
     }
 }
 
-/// Sessions that outlive the app, in the `pytty-ptyd` daemon (macOS and Linux).
-#[cfg_attr(not(unix), path = "daemon_unsupported.rs")]
-pub mod daemon;
-pub use daemon::{Attached, Daemon, Upgrade};
-
 /// Client for the standalone `pyttyd` backend daemon (local and remote transports).
 #[cfg(unix)]
 pub mod pyttyd;
-
-/// A session of the persistent daemon ([`Daemon`]). Written as 16 hex digits.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct SessionId(u64);
-
-impl std::fmt::Display for SessionId {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:016x}", self.0)
-    }
-}
-
-impl std::str::FromStr for SessionId {
-    type Err = std::num::ParseIntError;
-
-    fn from_str(text: &str) -> Result<Self, Self::Err> {
-        u64::from_str_radix(text, 16).map(Self)
-    }
-}
 
 /// Terminal size in cells plus the cell size in pixels (for `TIOCSWINSZ` pixel fields and
 /// image protocols). Pixel sizes may be zero when unknown.
@@ -820,52 +797,23 @@ impl Child {
         self.0.hangup()
     }
 
-    /// The daemon session the child runs in ([`Daemon::spawn`], [`Daemon::attach`]): it can
-    /// be left running with [`Child::detach`]. `None` for a child of this process.
-    pub fn session(&self) -> Option<SessionId> {
-        #[cfg(unix)]
-        {
-            self.0.session().map(SessionId)
-        }
-        #[cfg(not(unix))]
-        {
-            None
-        }
-    }
-
-    /// Make the [`PtyReader`] of a daemon session report the end of the terminal instead of
-    /// reading on (it returns `Ok(0)` from then on): the first step of leaving the session.
-    /// Output the reader has not read stays in the terminal for the daemon. Does nothing
-    /// for a child of this process.
+    /// Make the [`PtyReader`] of a `pyttyd` session report the end of the terminal instead of
+    /// reading on (it returns `Ok(0)` from then on): the first step of detaching.
+    /// Does nothing for a direct child of this process.
     pub fn stop_reading(&self) {
         #[cfg(unix)]
         self.0.stop_reading();
     }
 
-    /// Tell the daemon the modes of a daemon session's terminal, as escape sequences that
-    /// give a new terminal the same modes. The daemon keeps the last report and gives it
-    /// back with the next [`Daemon::attach`] ([`Attached::modes`]). Not answered: a failure
-    /// is only logged. Does nothing for a child of this process.
-    pub fn report_modes(&self, modes: Vec<u8>) {
-        #[cfg(unix)]
-        self.0.report_modes(modes);
-        #[cfg(not(unix))]
-        let _ = modes;
-    }
-
-    /// Leave a daemon session running and give it up: the daemon reads its terminal from
-    /// now on and keeps `snapshot` (the terminal's contents as this side saw them, in
-    /// memory only) for [`Daemon::attach`]. Call [`Child::stop_reading`] first and take the
-    /// snapshot once the reader is done. Afterwards [`Child::hangup`] does nothing and
-    /// [`Child::wait`] fails.
-    pub fn detach(&self, snapshot: Option<Vec<u8>>) -> io::Result<()> {
+    /// Leave a `pyttyd` session running and detach from it. Call [`Child::stop_reading`]
+    /// first. Afterwards [`Child::hangup`] does nothing.
+    pub fn detach(&self) -> io::Result<()> {
         #[cfg(unix)]
         {
-            self.0.detach(snapshot)
+            self.0.detach()
         }
         #[cfg(not(unix))]
         {
-            let _ = snapshot;
             Err(io::ErrorKind::Unsupported.into())
         }
     }

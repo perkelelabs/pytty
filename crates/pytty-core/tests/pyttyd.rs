@@ -280,3 +280,76 @@ fn pyttyd_remote_udp_bridge_through_workspace() {
         None => unsafe { std::env::remove_var("PYTTYD_UDP_HOST") },
     }
 }
+
+#[test]
+fn default_local_tabs_use_pyttyd_when_enabled_and_end_on_quit_and_end_programs() {
+    let Ok(bin) = find_pyttyd_bin() else {
+        eprintln!("skipping: pyttyd binary not present");
+        return;
+    };
+    let state = TempState::new("default-local");
+    let restore_dir = state.dir.join("workspace");
+    std::fs::create_dir_all(&restore_dir).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.restore.enabled = true;
+    cfg.restore.processes = true;
+    cfg.restore.contents = false;
+
+    let (mut ws, _) = Workspace::new(cfg.clone(), Arc::new(|_: Notify| {}));
+    ws.enable_local_pyttyd();
+    assert!(ws.keeps_programs());
+
+    // Open a normal window with NO explicit `host` field.
+    let spawn = SpawnOptions {
+        command: Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "printf 'LOCAL_DEFAULT_OK\\n'; sleep 30".into(),
+        ]),
+        ..SpawnOptions::default()
+    };
+    let win = ws.open_window_with(None, &spawn).unwrap();
+    let pane = ws.focused_pane(win).unwrap();
+    let sess = ws.session(pane).unwrap();
+    wait_for_text(sess, "LOCAL_DEFAULT_OK", Duration::from_secs(5));
+    let (host, sid) = sess
+        .pyttyd_running_identity()
+        .expect("expected default local pane to run in pyttyd");
+    assert_eq!(host, "local");
+    assert!(sess.foreground_process().is_some());
+
+    // Saving and quitting detaches the session and preserves it across restore.
+    ws.save_session(&restore_dir, false).unwrap();
+    drop(ws);
+
+    let (mut ws2, _) = Workspace::new(cfg, Arc::new(|_: Notify| {}));
+    ws2.enable_local_pyttyd();
+    let opened = ws2.restore_session(&restore_dir).unwrap();
+    assert_eq!(opened.len(), 1);
+    let pane2 = ws2.focused_pane(opened[0]).unwrap();
+    let sess2 = ws2.session(pane2).unwrap();
+    assert_eq!(
+        sess2.pyttyd_identity(),
+        Some(("local".to_owned(), sid.clone()))
+    );
+    wait_for_text(sess2, "LOCAL_DEFAULT_OK", Duration::from_secs(5));
+
+    // Quit and End Programs must terminate the `pyttyd` session instead of detaching it.
+    ws2.end_programs_on_quit();
+    ws2.save_session(&restore_dir, false).unwrap();
+    drop(ws2);
+
+    let conn = PyttydConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        let still_running = conn.sessions().unwrap_or_default().into_iter().any(|s| {
+            s.id == sid && matches!(s.state, pytty_pty::pyttyd::SessionLifecycle::Running)
+        });
+        if !still_running {
+            return;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    panic!("session {sid} was still running after end_programs_on_quit");
+}

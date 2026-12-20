@@ -13,12 +13,13 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 use rustix::io::FdFlags;
@@ -491,6 +492,8 @@ impl Drop for TransportProc {
     }
 }
 
+const SUMMARY_REFRESH_TTL: Duration = Duration::from_millis(500);
+
 struct SessionStreamState {
     chunks: VecDeque<Vec<u8>>,
     eof: bool,
@@ -501,6 +504,7 @@ struct SessionStreamState {
     unacked_inputs: VecDeque<(u64, Vec<u8>)>,
     exit_status: Option<ExitStatus>,
     foreground: Option<String>,
+    cwd: Option<String>,
     size: PtySize,
 }
 
@@ -525,6 +529,7 @@ pub struct PyttydConnection {
     proc: Mutex<Option<Arc<TransportProc>>>,
     pending: Mutex<HashMap<u64, Sender<Reply>>>,
     sessions: Mutex<BTreeMap<String, Arc<SessionBridge>>>,
+    last_summary_refresh: Mutex<Option<Instant>>,
 }
 
 impl std::fmt::Debug for PyttydConnection {
@@ -566,6 +571,7 @@ impl PyttydConnection {
             proc: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
             sessions: Mutex::new(BTreeMap::new()),
+            last_summary_refresh: Mutex::new(None),
         });
         conn.start_transport()?;
         Ok(conn)
@@ -576,7 +582,7 @@ impl PyttydConnection {
     }
 
     pub fn is_connected(&self) -> bool {
-        !self.dead.load(Ordering::Relaxed)
+        !self.dead.load(Ordering::Acquire)
     }
 
     fn start_transport(self: &Arc<Self>) -> io::Result<()> {
@@ -605,7 +611,7 @@ impl PyttydConnection {
                 }
                 shared.handle_unsolicited(decoded);
             }
-            shared.dead.store(true, Ordering::Relaxed);
+            shared.dead.store(true, Ordering::Release);
             shared.pending.lock().clear();
         });
 
@@ -773,15 +779,55 @@ impl PyttydConnection {
     fn call(&self, tag: u8, body: &[u8]) -> io::Result<Reply> {
         let req_id = self.next_req.fetch_add(1, Ordering::Relaxed);
         let (tx, rx): (Sender<Reply>, Receiver<Reply>) = mpsc::channel();
-        self.pending.lock().insert(req_id, tx);
+        {
+            let mut pending = self.pending.lock();
+            if self.dead.load(Ordering::Acquire) {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "pyttyd transport closed",
+                ));
+            }
+            pending.insert(req_id, tx);
+        }
         if let Err(err) = self.send_raw(tag, req_id, body) {
             self.pending.lock().remove(&req_id);
             return Err(err);
         }
-        rx.recv_timeout(Duration::from_secs(10)).map_err(|_| {
+        rx.recv_timeout(Duration::from_secs(10)).map_err(|err| {
             self.pending.lock().remove(&req_id);
-            io::Error::new(io::ErrorKind::TimedOut, "pyttyd request timed out")
+            match err {
+                mpsc::RecvTimeoutError::Disconnected => {
+                    io::Error::new(io::ErrorKind::BrokenPipe, "pyttyd transport closed")
+                }
+                mpsc::RecvTimeoutError::Timeout => {
+                    io::Error::new(io::ErrorKind::TimedOut, "pyttyd request timed out")
+                }
+            }
         })
+    }
+
+    fn refresh_summaries_if_stale(&self) {
+        if !self.is_connected() {
+            return;
+        }
+        {
+            let mut last = self.last_summary_refresh.lock();
+            if last.is_some_and(|at| at.elapsed() < SUMMARY_REFRESH_TTL) {
+                return;
+            }
+            *last = Some(Instant::now());
+        }
+        let Ok(list) = self.sessions() else {
+            return;
+        };
+        let bridges = self.sessions.lock();
+        for summary in list {
+            if let Some(bridge) = bridges.get(&summary.id) {
+                let mut st = bridge.state.lock();
+                st.foreground = summary.foreground_process;
+                st.cwd = summary.cwd;
+            }
+        }
     }
 
     fn send_ack(&self, session: &str, offset: u64) -> io::Result<()> {
@@ -830,6 +876,11 @@ impl PyttydConnection {
             _ => return Err(io::Error::other("unexpected spawned reply")),
         };
         let pty = self.attach(&summary.id, Role::Writer, 0, false, false)?;
+        if let Some(bridge) = self.sessions.lock().get(&summary.id) {
+            let mut st = bridge.state.lock();
+            st.foreground = summary.foreground_process;
+            st.cwd = summary.cwd;
+        }
         Ok((summary.id, pty))
     }
 
@@ -900,6 +951,7 @@ impl PyttydConnection {
                 unacked_inputs: VecDeque::new(),
                 exit_status: None,
                 foreground: None,
+                cwd: None,
                 size,
             }),
             cv: Condvar::new(),
@@ -1032,11 +1084,18 @@ impl PyttydMaster {
     }
 
     pub(crate) fn foreground_process(&self) -> Option<ProcessInfo> {
+        self.bridge.conn.refresh_summaries_if_stale();
         let st = self.bridge.state.lock();
         st.foreground.as_ref().map(|name| ProcessInfo {
             pid: 0,
             name: name.clone(),
         })
+    }
+
+    pub(crate) fn process_cwd(&self) -> Option<PathBuf> {
+        self.bridge.conn.refresh_summaries_if_stale();
+        let st = self.bridge.state.lock();
+        st.cwd.as_deref().map(PathBuf::from)
     }
 
     pub(crate) fn echo_state(&self) -> EchoState {

@@ -286,67 +286,32 @@ fn check_ipc_and_shell(out: &mut Vec<Finding>) {
     }
 }
 
-/// The pty daemon that keeps the programs of the panes (macOS and Linux), and whether it
-/// can change to the daemon of a newer build.
+/// The standalone `pyttyd` daemon that keeps the programs of the panes (macOS and Linux).
 fn check_daemon(out: &mut Vec<Finding>) {
     if cfg!(windows) {
         return;
     }
-    let Some(dir) = pytty_core::default_state_dir() else {
-        return;
-    };
-    match pytty_pty::Daemon::connect_running(&dir) {
-        Ok(Some(daemon)) => {
-            let pid = daemon.pid();
-            out.push(daemon_finding(
-                pid,
-                daemon.protocol(),
-                daemon.can_upgrade(),
-                daemon_exe(pid),
-            ));
-        }
-        Ok(None) => out.push(finding(
-            Level::Note,
-            "daemon",
-            "no pty daemon runs: it starts with the first pane when restore.processes is on",
-        )),
-        Err(err) => out.push(finding(
-            Level::Warn,
-            "daemon",
-            format!("the pty daemon of {} does not answer: {err}", dir.display()),
-        )),
-    }
+    let in_flatpak = cfg!(target_os = "linux") && Path::new("/.flatpak-info").exists();
+    out.push(pyttyd_finding(
+        pytty_core::Workspace::find_pyttyd(),
+        in_flatpak,
+    ));
 }
 
-fn daemon_finding(
-    pid: u32,
-    (major, minor): (u16, u16),
-    can_upgrade: bool,
-    exe: Option<PathBuf>,
-) -> Finding {
-    let runs = exe
-        .map(|exe| format!(", runs {}", exe.display()))
-        .unwrap_or_default();
-    let daemon = format!("pty daemon pid {pid}, protocol {major}.{minor}{runs}");
-    match can_upgrade {
-        true => finding(Level::Ok, "daemon", daemon),
-        false => finding(
+fn pyttyd_finding(bin: Option<PathBuf>, in_flatpak: bool) -> Finding {
+    match bin {
+        Some(path) => finding(Level::Ok, "pyttyd", path.display().to_string()),
+        None if in_flatpak => finding(
             Level::Note,
-            "daemon",
-            format!(
-                "{daemon}: older than this pytty, so a new launch cannot change it to the installed build; it runs on until its last program ends, or until Quit and End Programs"
-            ),
+            "pyttyd",
+            "runs on the host via flatpak-spawn --host when installed in ~/.local/bin or PATH",
+        ),
+        None => finding(
+            Level::Note,
+            "pyttyd",
+            "not found: programs end with the app unless pyttyd is installed",
         ),
     }
-}
-
-/// The file that the daemon runs, where its process id is of this system (not from a
-/// Flatpak sandbox, where the daemon runs on the host).
-fn daemon_exe(pid: u32) -> Option<PathBuf> {
-    if !cfg!(target_os = "linux") || Path::new("/.flatpak-info").exists() {
-        return None;
-    }
-    std::fs::read_link(format!("/proc/{pid}/exe")).ok()
 }
 
 fn check_terminfo(out: &mut Vec<Finding>) {
@@ -466,23 +431,16 @@ mod tests {
     }
 
     #[test]
-    fn tells_the_daemon_and_its_protocol() {
-        let exe = Some(PathBuf::from("/usr/libexec/pytty-ptyd"));
-        let current = daemon_finding(41, (1, 7), true, exe);
-        assert_eq!(current.level, Level::Ok);
-        assert_eq!(
-            current.text,
-            "pty daemon pid 41, protocol 1.7, runs /usr/libexec/pytty-ptyd"
-        );
-        let older = daemon_finding(42, (1, 6), false, None);
-        assert_eq!(older.level, Level::Note);
-        assert!(
-            older
-                .text
-                .starts_with("pty daemon pid 42, protocol 1.6: older than this pytty"),
-            "{}",
-            older.text
-        );
+    fn reports_pyttyd_finding() {
+        let found = pyttyd_finding(Some(PathBuf::from("/usr/local/bin/pyttyd")), false);
+        assert_eq!(found.level, Level::Ok);
+        assert_eq!(found.text, "/usr/local/bin/pyttyd");
+        let flatpak = pyttyd_finding(None, true);
+        assert_eq!(flatpak.level, Level::Note);
+        assert!(flatpak.text.contains("flatpak-spawn --host"));
+        let missing = pyttyd_finding(None, false);
+        assert_eq!(missing.level, Level::Note);
+        assert!(missing.text.contains("not found"));
     }
 
     #[test]

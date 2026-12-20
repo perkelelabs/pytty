@@ -156,7 +156,6 @@ fn start() -> io::Result<Arc<Client>> {
     let link = Link {
         socket: ours,
         local: false,
-        persistent: false,
         process: Some(process),
     };
     Client::connect(link).map_err(|err| io::Error::other(format!("{}: {err}", agent.display())))
@@ -254,37 +253,6 @@ fn output_within(argv: &[&std::ffi::OsStr], limit: Duration) -> io::Result<Vec<u
 /// agent binary), each program starts through `--scope-exec` (see [`crate::scope`]).
 pub fn serve(socket: UnixStream, launcher: Option<&Path>) -> io::Result<()> {
     Server::new(false, launcher.map(Path::to_owned), || {}).serve(socket)
-}
-
-/// Starts the persistent daemon on the host for a sandboxed pytty: the agent binary in its
-/// `--ptyd` mode, through `flatpak-spawn --host` without `--watch-bus`, so it outlives the
-/// app. With `--detach` the agent starts the daemon as a process of its own and exits, so
-/// `flatpak-spawn` returns and the sandbox can end when the app quits. `socket` is a path that is the same in the sandbox and on the host (the app's
-/// state directory under `~/.var/app`). Returns the daemon's standard output, where it
-/// says when it listens; its errors are appended to `log`.
-pub(crate) fn start_daemon_on_host(socket: &Path, log: &Path) -> io::Result<io::PipeReader> {
-    let agent = host_agent()?;
-    let (ready, report) = io::pipe()?;
-    let errors = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log)?;
-    let mut process = std::process::Command::new("flatpak-spawn")
-        .arg("--host")
-        .arg(&agent)
-        .args(["--ptyd", "--detach", "--socket"])
-        .arg(socket)
-        .stdin(std::process::Stdio::null())
-        .stdout(report)
-        .stderr(errors)
-        .spawn()?;
-    // `flatpak-spawn` ends when the agent has started the daemon.
-    std::thread::Builder::new()
-        .name("pytty-detached".into())
-        .spawn(move || {
-            let _ = process.wait();
-        })?;
-    Ok(ready)
 }
 
 /// Reads the socket descriptor number from `--socket-fd=N` (or `--socket-fd N`).

@@ -120,28 +120,12 @@ flatpak-check:
         echo "app:       not running"
     fi
 
-    # Only the daemon of the Flatpak's state directory, not the daemons of build trees or tests.
-    # The host runs it from the deployment directory, which has the commit in its name. A
-    # daemon that replaced itself with a new build (ADR 0023) has `--resume-fd N` at the end.
-    # The pattern skips the start (`flatpak-spawn --host AGENT --ptyd --detach ...`), which
-    # ends at once.
-    daemons=$(pgrep -f -- "^[^ ]*/pytty-host-agent --ptyd --socket $HOME/\.var/app/$app/\.local/state/pytty/ptyd-v[0-9]+\.sock( --resume-fd [0-9]+)?$" || true)
-    if [[ -z $daemons ]]; then
-        echo "daemon:    not running"
+    if pyttyd_bin=$(PATH="$HOME/.local/bin:/usr/local/bin:$PATH" command -v pyttyd 2> /dev/null); then
+        holders=$(pgrep -fc -- "pyttyd __holder" || true)
+        echo "pyttyd:    $pyttyd_bin ($holders holders)"
+    else
+        echo "pyttyd:    not found"
     fi
-    # A daemon does not replace itself with an equal file, thus it can have the commit of an
-    # older build and be up to date.
-    installed_agent=$(flatpak info --user --show-location "$app")/files/libexec/pytty-host-agent
-    for pid in $daemons; do
-        exe=$(tr '\0' '\n' < "/proc/$pid/cmdline" | head -1)
-        daemon_commit=$(sed -n 's|.*/\([0-9a-f]\{64\}\)/files/libexec/pytty-host-agent$|\1|p' <<< "$exe")
-        if cmp -s "/proc/$pid/exe" "$installed_agent"; then
-            state="same file as installed"
-        else
-            state="not the installed file"
-        fi
-        echo "daemon:    ${daemon_commit:0:12}  $state"
-    done
 
 # Remove pytty from this machine (the Flatpak and the .deb); `force`: also while pytty runs
 [linux]

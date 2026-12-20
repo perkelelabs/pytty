@@ -744,9 +744,6 @@ enum PaneStart<'a> {
     Fresh,
     /// A new program below the contents of a snapshot (restoring).
     Below(&'a [u8]),
-    /// The program of a daemon session, carrying on (restoring), in a pane with the id
-    /// the program knows it by when that is free.
-    Attach(pytty_pty::SessionId, PaneId),
 }
 
 impl<'a> PaneStart<'a> {
@@ -4325,13 +4322,7 @@ impl Workspace {
         spawn: &SpawnOptions,
         start: PaneStart<'_>,
     ) -> Result<PaneId> {
-        let pane = match start {
-            // `PYTTY_PANE` in the program's environment stays true.
-            PaneStart::Attach(_, pane) if pane.get() != 0 && !self.panes.contains_key(&pane) => {
-                pane
-            }
-            _ => PaneId::new(),
-        };
+        let pane = PaneId::new();
         // The tabs and splits of the hotkey window use its profile.
         let hotkey_profile = (spawn.profile.is_none() && self.hotkey_window == Some(window))
             .then(|| self.config.hotkey.profile.clone())
@@ -4377,8 +4368,6 @@ impl Workspace {
         }
         let notifier = self.notifier.clone();
         let wakeup: crate::session::Wakeup = Arc::new(move || notifier(Notify::Pane(pane)));
-        config.daemon = self.process_daemon();
-        config.daemon_tag = pane.get();
         if let Some(host) = &spawn.host {
             let conn = self.pyttyd_connection(host)?;
             config.pyttyd = Some(conn);
@@ -4390,14 +4379,16 @@ impl Workspace {
                 .iter()
                 .find(|h| h.name == *host)
                 .map_or(50, |h| h.predictive_echo_ms);
+        } else {
+            #[cfg(unix)]
+            if let Some(conn) = self.local_pyttyd_connection() {
+                config.pyttyd = Some(conn);
+            }
         }
-        let attach = matches!(start, PaneStart::Attach(..));
         let session = match self.start_session(config.clone(), wakeup.clone(), start) {
             // A command of the config that cannot start: the login shell instead, and the
             // reason in the config problem banner.
-            Err(Error::Spawn(err))
-                if !attach && spawn.command.is_none() && !config.command.is_empty() =>
-            {
+            Err(Error::Spawn(err)) if spawn.command.is_none() && !config.command.is_empty() => {
                 self.command_failed(profile, &config.command[0], &err);
                 config.command.clear();
                 self.start_session(config.clone(), wakeup, start)?
@@ -4409,8 +4400,11 @@ impl Workspace {
         session.focus(false);
         session.set_diagnostics_pane(pane);
         let session = Arc::new(session);
-        // How the program started, unless it is one that started before this app did.
-        let origin = (!attach).then(|| ended::Start::new(spawn, &config));
+        // How the program started, unless attaching to an existing `pyttyd` session.
+        let origin = spawn
+            .session
+            .is_none()
+            .then(|| ended::Start::new(spawn, &config));
         let cwd = config
             .cwd
             .clone()
@@ -4457,7 +4451,6 @@ impl Workspace {
         match start {
             PaneStart::Fresh => Session::spawn(config, wakeup),
             PaneStart::Below(contents) => Session::spawn_restored(config, wakeup, contents),
-            PaneStart::Attach(id, _) => Session::attach(config, wakeup, id),
         }
     }
 
@@ -7154,9 +7147,21 @@ mod tests {
             "redundant when Quit already ends programs: {palette_off:?}"
         );
 
-        let state =
+        let dir =
             std::env::temp_dir().join(format!("pytty-keep-programs-test-{}", std::process::id()));
-        ws.enable_process_daemon_in(PathBuf::from("/bin/true"), state);
+        let _ = std::fs::create_dir_all(&dir);
+        let bin = dir.join("pyttyd");
+        std::fs::write(&bin, b"").unwrap();
+        let prev = std::env::var_os("PYTTY_PYTTYD");
+        unsafe {
+            std::env::set_var("PYTTY_PYTTYD", &bin);
+        }
+        ws.enable_local_pyttyd();
+        match prev {
+            Some(v) => unsafe { std::env::set_var("PYTTY_PYTTYD", v) },
+            None => unsafe { std::env::remove_var("PYTTY_PYTTYD") },
+        }
+        let _ = std::fs::remove_dir_all(&dir);
         assert!(ws.keeps_programs());
         assert_eq!(ws.action_title(Action::Quit), "Quit (Keep Programs)");
         assert_eq!(

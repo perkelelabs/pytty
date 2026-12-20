@@ -72,10 +72,6 @@ arches=(-arch "$(uname -m)")
 [[ $config == release ]] && arches=(-arch arm64 -arch x86_64)
 clang -O2 "${arches[@]}" -mmacosx-version-min=14.0 -o "$app/Contents/Helpers/pytty-ctty-exec" \
   "$repo/crates/pytty-pty/helper/ctty_exec.c"
-# The daemon that owns the terminals and outlives the app (`[restore] processes`), built by
-# build-core.sh; the core finds it here (Workspace::find_process_daemon).
-ptyd=${CARGO_TARGET_DIR:-$repo/target/macos}/xcframework/$config/pytty-ptyd
-if [[ -f $ptyd ]]; then cp "$ptyd" "$app/Contents/Helpers/pytty-ptyd"; fi
 sed -e "s/@VERSION@/$version/" -e "s/@BUILD@/$build_number/" "$pkg/Resources/Info.plist" > "$app/Contents/Info.plist"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 
@@ -86,9 +82,6 @@ sign=(codesign --force --sign "${PYTTY_SIGN_IDENTITY:--}")
 if [[ -n ${PYTTY_SIGN_IDENTITY:-} ]]; then sign+=(--timestamp); else sign+=(--timestamp=none); fi
 # Nested code is signed first, then the app around it.
 "${sign[@]}" --identifier com.perkelelabs.pytty.ctty-exec "$app/Contents/Helpers/pytty-ctty-exec"
-if [[ -f $app/Contents/Helpers/pytty-ptyd ]]; then
-  "${sign[@]}" --identifier com.perkelelabs.pytty.ptyd "$app/Contents/Helpers/pytty-ptyd"
-fi
 if [[ -f $app/Contents/Resources/bin/pytty ]]; then
   "${sign[@]}" "$app/Contents/Resources/bin/pytty"
   "$repo/scripts/build-info.sh" "$app/Contents/Resources/bin/pytty" \

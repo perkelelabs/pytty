@@ -39,7 +39,7 @@ libc = "0.2.191"
 gdk4-x11 = { version = "0.11.5", features = ["xlib"] }
 
 # Native packages: `scripts/linux.sh package` (docs/building.md#linux-packages). Both install the
-# binary as `pytty`, the pty daemon as `/usr/libexec/pytty-ptyd`, the desktop file (D-Bus activatable), its D-Bus service, AppStream
+# binary as `pytty`, the desktop file (D-Bus activatable), its D-Bus service, AppStream
 # metainfo, hicolor icons (PNGs rendered from the SVG by the package step) and the licenses.
 # Shell-integration scripts are compiled into the binary. Runtime dependencies are found
 # automatically from the binary's shared libraries (find-requires / dpkg-shlibdeps).
@@ -49,7 +49,6 @@ summary = "Fast terminal with tabs, splits and a quick terminal"
 url = "https://github.com/perkelelabs/pytty"
 assets = [
     { source = "target/release/pytty-linux", dest = "/usr/bin/pytty", mode = "755" },
-    { source = "target/release/pytty-ptyd", dest = "/usr/libexec/pytty-ptyd", mode = "755" },
     { source = "target/release/build-info", dest = "/usr/share/pytty/build-info", mode = "644" },
     { source = "apps/linux/data/com.perkelelabs.PyTTY.desktop", dest = "/usr/share/applications/com.perkelelabs.PyTTY.desktop", mode = "644" },
     { source = "apps/linux/data/com.perkelelabs.PyTTY.service", dest = "/usr/share/dbus-1/services/com.perkelelabs.PyTTY.service", mode = "644" },
@@ -83,7 +82,6 @@ section = "x11"
 priority = "optional"
 assets = [
     ["target/release/pytty-linux", "usr/bin/pytty", "755"],
-    ["target/release/pytty-ptyd", "usr/libexec/pytty-ptyd", "755"],
     ["target/release/build-info", "usr/share/pytty/build-info", "644"],
     ["data/com.perkelelabs.PyTTY.desktop", "usr/share/applications/", "644"],
     ["data/com.perkelelabs.PyTTY.service", "usr/share/dbus-1/services/", "644"],
