@@ -286,15 +286,81 @@ fn check_ipc_and_shell(out: &mut Vec<Finding>) {
     }
 }
 
+#[cfg(unix)]
+const EXPECTED_TYTTYY_PROTOCOL: (u16, u16) = (
+    pytty_pty::tyttyy::PROTOCOL_MAJOR,
+    pytty_pty::tyttyy::PROTOCOL_MINOR,
+);
+#[cfg(not(unix))]
+const EXPECTED_TYTTYY_PROTOCOL: (u16, u16) = (1, 0);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TyttyyVersion {
+    version: String,
+    protocol: Option<(u16, u16)>,
+}
+
+fn parse_tyttyy_version(output: &str) -> Option<TyttyyVersion> {
+    let line = output.lines().find(|l| !l.trim().is_empty())?.trim();
+    let rest = line.strip_prefix("tyttyy ")?.trim();
+    if let Some((ver, proto_part)) = rest.split_once(" (protocol ") {
+        let proto_str = proto_part.strip_suffix(')')?;
+        let (maj, min) = proto_str.split_once('.')?;
+        let protocol = Some((maj.parse().ok()?, min.parse().ok()?));
+        return Some(TyttyyVersion {
+            version: ver.trim().to_owned(),
+            protocol,
+        });
+    }
+    let version = rest.split_whitespace().next()?;
+    Some(TyttyyVersion {
+        version: version.to_owned(),
+        protocol: None,
+    })
+}
+
+fn probe_tyttyy_version(bin: Option<&Path>, in_flatpak: bool) -> Option<TyttyyVersion> {
+    let out = if let Some(path) = bin {
+        std::process::Command::new(path)
+            .arg("--version")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?
+    } else if in_flatpak {
+        std::process::Command::new("flatpak-spawn")
+            .args([
+                "--host",
+                "/bin/sh",
+                "-c",
+                "export PATH=\"$HOME/.local/bin:/usr/local/bin:$PATH\"; exec tyttyy --version",
+            ])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?
+    } else {
+        return None;
+    };
+    if !out.status.success() {
+        return None;
+    }
+    parse_tyttyy_version(&String::from_utf8_lossy(&out.stdout))
+}
+
 /// The `tyttyy` backend (primary) and fallback `pytty-ptyd` daemon (macOS and Linux).
 fn check_daemon(out: &mut Vec<Finding>) {
     if cfg!(windows) {
         return;
     }
     let in_flatpak = cfg!(target_os = "linux") && Path::new("/.flatpak-info").exists();
+    let bin = pytty_core::Workspace::find_tyttyy();
+    let version = probe_tyttyy_version(bin.as_deref(), in_flatpak);
     out.push(tyttyy_finding(
-        pytty_core::Workspace::find_tyttyy(),
+        bin,
         in_flatpak,
+        version.as_ref(),
+        EXPECTED_TYTTYY_PROTOCOL,
     ));
     let Some(dir) = pytty_core::default_state_dir() else {
         return;
@@ -318,18 +384,70 @@ fn check_daemon(out: &mut Vec<Finding>) {
     }
 }
 
-fn tyttyy_finding(bin: Option<PathBuf>, in_flatpak: bool) -> Finding {
-    match bin {
-        Some(path) => finding(Level::Ok, "tyttyy", path.display().to_string()),
-        None if in_flatpak => finding(
+fn tyttyy_finding(
+    bin: Option<PathBuf>,
+    in_flatpak: bool,
+    version: Option<&TyttyyVersion>,
+    (exp_major, exp_minor): (u16, u16),
+) -> Finding {
+    let where_found = match &bin {
+        Some(path) => path.display().to_string(),
+        None if in_flatpak => "host tyttyy (via flatpak-spawn --host)".to_owned(),
+        None => {
+            return finding(
+                Level::Note,
+                "tyttyy",
+                "not found: falling back to bundled pytty-ptyd when available",
+            );
+        }
+    };
+    let Some(info) = version else {
+        return if bin.is_some() {
+            finding(
+                Level::Ok,
+                "tyttyy",
+                format!("{where_found} (version unknown)"),
+            )
+        } else {
+            finding(
+                Level::Note,
+                "tyttyy",
+                "uses host tyttyy via flatpak-spawn --host when installed, else bundled pytty-ptyd",
+            )
+        };
+    };
+    match info.protocol {
+        Some((major, minor)) if major != exp_major => finding(
+            Level::Warn,
+            "tyttyy",
+            format!(
+                "{where_found}, version {} (protocol {major}.{minor}): incompatible with this pytty (expects {exp_major}.x); falling back to pytty-ptyd",
+                info.version
+            ),
+        ),
+        Some((major, minor)) if minor < exp_minor => finding(
             Level::Note,
             "tyttyy",
-            "uses host tyttyy via flatpak-spawn --host when installed, else bundled pytty-ptyd",
+            format!(
+                "{where_found}, version {} (protocol {major}.{minor}): compatible, but older than this pytty's {exp_major}.{exp_minor}; upgrade tyttyy for newer features",
+                info.version
+            ),
+        ),
+        Some((major, minor)) => finding(
+            Level::Ok,
+            "tyttyy",
+            format!(
+                "{where_found}, version {} (protocol {major}.{minor})",
+                info.version
+            ),
         ),
         None => finding(
             Level::Note,
             "tyttyy",
-            "not found: falling back to bundled pytty-ptyd when available",
+            format!(
+                "{where_found}, version {} (protocol not reported; older than {exp_major}.{exp_minor})",
+                info.version
+            ),
         ),
     }
 }
@@ -481,13 +599,62 @@ mod tests {
 
     #[test]
     fn reports_tyttyy_and_daemon_findings() {
-        let found = tyttyy_finding(Some(PathBuf::from("/usr/local/bin/tyttyy")), false);
+        let parsed = parse_tyttyy_version("tyttyy 0.1.0 (protocol 1.2)\n").unwrap();
+        assert_eq!(parsed.version, "0.1.0");
+        assert_eq!(parsed.protocol, Some((1, 2)));
+        let legacy = parse_tyttyy_version("tyttyy 0.1.0\n").unwrap();
+        assert_eq!(legacy.version, "0.1.0");
+        assert_eq!(legacy.protocol, None);
+
+        let found = tyttyy_finding(
+            Some(PathBuf::from("/usr/local/bin/tyttyy")),
+            false,
+            Some(&parsed),
+            (1, 2),
+        );
         assert_eq!(found.level, Level::Ok);
-        assert_eq!(found.text, "/usr/local/bin/tyttyy");
-        let flatpak = tyttyy_finding(None, true);
+        assert_eq!(
+            found.text,
+            "/usr/local/bin/tyttyy, version 0.1.0 (protocol 1.2)"
+        );
+
+        let older_minor = tyttyy_finding(
+            Some(PathBuf::from("/usr/local/bin/tyttyy")),
+            false,
+            Some(&TyttyyVersion {
+                version: "0.1.0".into(),
+                protocol: Some((1, 1)),
+            }),
+            (1, 2),
+        );
+        assert_eq!(older_minor.level, Level::Note);
+        assert!(older_minor.text.contains("older than"));
+
+        let bad_major = tyttyy_finding(
+            Some(PathBuf::from("/usr/local/bin/tyttyy")),
+            false,
+            Some(&TyttyyVersion {
+                version: "2.0.0".into(),
+                protocol: Some((2, 0)),
+            }),
+            (1, 2),
+        );
+        assert_eq!(bad_major.level, Level::Warn);
+        assert!(bad_major.text.contains("incompatible"));
+
+        let no_proto = tyttyy_finding(
+            Some(PathBuf::from("/usr/local/bin/tyttyy")),
+            false,
+            Some(&legacy),
+            (1, 2),
+        );
+        assert_eq!(no_proto.level, Level::Note);
+        assert!(no_proto.text.contains("protocol not reported"));
+
+        let flatpak = tyttyy_finding(None, true, None, (1, 2));
         assert_eq!(flatpak.level, Level::Note);
         assert!(flatpak.text.contains("flatpak-spawn --host"));
-        let missing = tyttyy_finding(None, false);
+        let missing = tyttyy_finding(None, false, None, (1, 2));
         assert_eq!(missing.level, Level::Note);
         assert!(missing.text.contains("pytty-ptyd"));
 

@@ -15,7 +15,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -29,6 +29,10 @@ use crate::{ExitStatus, ProcessInfo, Pty, PtyMaster, PtyReader, PtySize, PtyWrit
 
 pub const PROTOCOL_MAJOR: u16 = 1;
 pub const PROTOCOL_MINOR: u16 = 2;
+/// First minor version supporting live session migration (`adopt` / `handoff`).
+pub const MIGRATE_MINOR: u16 = 1;
+/// First minor version supporting `ProcessInfo` and `child_pid` on `Attached`.
+pub const PROCESS_INFO_MINOR: u16 = 2;
 const MAX_FRAME: usize = 64 << 20;
 
 pub const EVENT_CREATED: u32 = 1 << 0;
@@ -362,6 +366,7 @@ fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, u64, Vec<u8>)>> {
 enum Reply {
     Hello {
         major: u16,
+        minor: u16,
     },
     Ok,
     Failed(String),
@@ -415,7 +420,10 @@ enum Reply {
 fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
     let mut d = Dec::new(body);
     let r = match tag {
-        1 => Reply::Hello { major: d.u16()? },
+        1 => Reply::Hello {
+            major: d.u16()?,
+            minor: d.u16()?,
+        },
         2 => Reply::Ok,
         3 => Reply::Failed(d.str()?),
         4 => Reply::Spawned(d.summary()?),
@@ -563,6 +571,7 @@ pub struct TyttyyConnection {
     client_key: String,
     next_req: AtomicU64,
     dead: AtomicBool,
+    server_minor: AtomicU16,
     proc: Mutex<Option<Arc<TransportProc>>>,
     pending: Mutex<HashMap<u64, Sender<Reply>>>,
     sessions: Mutex<BTreeMap<String, Arc<SessionBridge>>>,
@@ -605,6 +614,7 @@ impl TyttyyConnection {
             client_key,
             next_req: AtomicU64::new(1),
             dead: AtomicBool::new(false),
+            server_minor: AtomicU16::new(0),
             proc: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
             sessions: Mutex::new(BTreeMap::new()),
@@ -620,6 +630,21 @@ impl TyttyyConnection {
 
     pub fn is_connected(&self) -> bool {
         !self.dead.load(Ordering::Acquire)
+    }
+
+    /// The `tyttyy` server's wire protocol version `(major, minor)` negotiated at `Hello`.
+    pub fn protocol(&self) -> (u16, u16) {
+        (PROTOCOL_MAJOR, self.server_minor.load(Ordering::Relaxed))
+    }
+
+    /// Whether the connected `tyttyy` server supports live `adopt` / `handoff`.
+    pub fn can_migrate(&self) -> bool {
+        self.server_minor.load(Ordering::Relaxed) >= MIGRATE_MINOR
+    }
+
+    /// Whether the connected `tyttyy` server supports `ProcessInfo` queries.
+    pub fn supports_process_info(&self) -> bool {
+        self.server_minor.load(Ordering::Relaxed) >= PROCESS_INFO_MINOR
     }
 
     fn start_transport(self: &Arc<Self>) -> io::Result<()> {
@@ -656,7 +681,14 @@ impl TyttyyConnection {
         e.u16(PROTOCOL_MAJOR);
         e.u16(PROTOCOL_MINOR);
         match self.call(1, &e.0)? {
-            Reply::Hello { major } if major == PROTOCOL_MAJOR => {}
+            Reply::Hello { major, minor } if major == PROTOCOL_MAJOR => {
+                self.server_minor.store(minor, Ordering::Relaxed);
+            }
+            Reply::Hello { major, minor } => {
+                return Err(io::Error::other(format!(
+                    "tyttyy protocol mismatch: server {major}.{minor}, client {PROTOCOL_MAJOR}.{PROTOCOL_MINOR}"
+                )));
+            }
             Reply::Failed(msg) => return Err(io::Error::other(msg)),
             _ => return Err(io::Error::other("unexpected hello reply from tyttyy")),
         }
@@ -942,41 +974,32 @@ impl TyttyyConnection {
         e.bool(want_snapshot);
         e.str(&self.client_key);
 
-        let (
-            id,
-            eff_role,
-            offset,
-            snapshot,
-            replay,
-            echo_enabled,
-            size,
-            last_input_ack,
-            child_pid,
-        ) = match self.call(4, &e.0)? {
-            Reply::Attached {
-                session,
-                role,
-                offset,
-                snapshot,
-                replay,
-                echo_enabled,
-                size,
-                last_input_ack,
-                child_pid,
-            } => (
-                session,
-                role,
-                offset,
-                snapshot,
-                replay,
-                echo_enabled,
-                size,
-                last_input_ack,
-                child_pid,
-            ),
-            Reply::Failed(msg) => return Err(io::Error::other(msg)),
-            _ => return Err(io::Error::other("unexpected attach reply")),
-        };
+        let (id, eff_role, offset, snapshot, replay, echo_enabled, size, last_input_ack, child_pid) =
+            match self.call(4, &e.0)? {
+                Reply::Attached {
+                    session,
+                    role,
+                    offset,
+                    snapshot,
+                    replay,
+                    echo_enabled,
+                    size,
+                    last_input_ack,
+                    child_pid,
+                } => (
+                    session,
+                    role,
+                    offset,
+                    snapshot,
+                    replay,
+                    echo_enabled,
+                    size,
+                    last_input_ack,
+                    child_pid,
+                ),
+                Reply::Failed(msg) => return Err(io::Error::other(msg)),
+                _ => return Err(io::Error::other("unexpected attach reply")),
+            };
 
         let initial_replay_bytes =
             snapshot.as_ref().map_or(0, Vec::len) as u64 + replay.len() as u64;
@@ -1155,7 +1178,9 @@ impl TyttyyMaster {
         if !self.bridge.conn.is_connected() {
             return;
         }
-        if self.bridge.proc_info_unsupported.load(Ordering::Relaxed) {
+        if !self.bridge.conn.supports_process_info()
+            || self.bridge.proc_info_unsupported.load(Ordering::Relaxed)
+        {
             self.bridge.conn.refresh_summaries_if_stale();
             return;
         }
