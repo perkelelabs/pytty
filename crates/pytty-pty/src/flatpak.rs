@@ -74,7 +74,11 @@ pub(crate) fn process_command(pid: u32, deadline: Instant) -> Option<Option<Proc
     agent().map(|client| client.process_command(pid, deadline))
 }
 
-pub(crate) fn process_is_descendant(pid: u32, ancestor: u32, deadline: Instant) -> Option<bool> {
+pub(crate) fn process_is_descendant(
+    pid: u32,
+    ancestor: u32,
+    deadline: Instant,
+) -> Option<Option<bool>> {
     agent().map(|client| client.process_is_descendant(pid, ancestor, deadline))
 }
 

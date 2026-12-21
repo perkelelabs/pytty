@@ -140,8 +140,10 @@ impl AnyMaster {
             }
             Self::Tyttyy(master) if master.is_local() && pid != 0 => {
                 #[cfg(target_os = "linux")]
-                if let Some(res) = crate::flatpak::process_cwd_with_deadline(pid, deadline) {
-                    return res.or_else(|| master.process_cwd());
+                if crate::flatpak::in_sandbox() {
+                    return crate::flatpak::process_cwd_with_deadline(pid, deadline)
+                        .flatten()
+                        .or_else(|| master.process_cwd());
                 }
                 crate::process_cwd(pid).or_else(|| master.process_cwd())
             }
@@ -157,8 +159,8 @@ impl AnyMaster {
             Self::Remote(master) => master.client.process_command(pid, deadline),
             Self::Tyttyy(master) if master.is_local() && pid != 0 => {
                 #[cfg(target_os = "linux")]
-                if let Some(res) = crate::flatpak::process_command(pid, deadline) {
-                    return res;
+                if crate::flatpak::in_sandbox() {
+                    return crate::flatpak::process_command(pid, deadline).flatten();
                 }
                 unix::process_command(pid)
             }
@@ -166,21 +168,27 @@ impl AnyMaster {
         }
     }
 
-    pub(crate) fn process_is_descendant(&self, pid: u32, ancestor: u32, deadline: Instant) -> bool {
+    pub(crate) fn process_is_descendant(
+        &self,
+        pid: u32,
+        ancestor: u32,
+        deadline: Instant,
+    ) -> Option<bool> {
         match self {
-            Self::Native(master) => master.process_is_descendant(pid, ancestor),
+            Self::Native(master) => Some(master.process_is_descendant(pid, ancestor)),
             Self::Remote(master) if master.client.local => {
-                unix::process_is_descendant(pid, ancestor)
+                Some(unix::process_is_descendant(pid, ancestor))
             }
             Self::Remote(master) => master.client.process_is_descendant(pid, ancestor, deadline),
             Self::Tyttyy(master) if master.is_local() && pid != 0 && ancestor != 0 => {
                 #[cfg(target_os = "linux")]
-                if let Some(res) = crate::flatpak::process_is_descendant(pid, ancestor, deadline) {
-                    return res;
+                if crate::flatpak::in_sandbox() {
+                    return crate::flatpak::process_is_descendant(pid, ancestor, deadline)
+                        .flatten();
                 }
-                unix::process_is_descendant(pid, ancestor)
+                Some(unix::process_is_descendant(pid, ancestor))
             }
-            Self::Tyttyy(_) => false,
+            Self::Tyttyy(_) => None,
         }
     }
 
@@ -2021,18 +2029,17 @@ impl Client {
         }
     }
 
-    pub(crate) fn process_is_descendant(&self, pid: u32, ancestor: u32, deadline: Instant) -> bool {
+    pub(crate) fn process_is_descendant(
+        &self,
+        pid: u32,
+        ancestor: u32,
+        deadline: Instant,
+    ) -> Option<bool> {
         let request = |req| Request::ProcessDescendant { req, pid, ancestor };
-        matches!(
-            self.call_until(request, Some(deadline)),
-            Ok((
-                Reply::ProcessDescendant {
-                    descendant: true,
-                    ..
-                },
-                _
-            ))
-        )
+        match self.call_until(request, Some(deadline)).ok()? {
+            (Reply::ProcessDescendant { descendant, .. }, _) => Some(descendant),
+            _ => None,
+        }
     }
 
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]

@@ -748,6 +748,9 @@ enum PaneStart<'a> {
     /// The program of a legacy `pytty-ptyd` daemon session, carrying on (restoring), in a
     /// pane with the id the program knows it by when that is free.
     Attach(pytty_pty::SessionId, PaneId),
+    /// Re-attach to a local `tyttyy` session, reusing the pane id when non-zero and free,
+    /// optionally restoring terminal contents from `session.toml`'s snapshot when present.
+    AttachTyttyy(PaneId, Option<&'a [u8]>),
 }
 
 impl<'a> PaneStart<'a> {
@@ -4328,7 +4331,9 @@ impl Workspace {
     ) -> Result<PaneId> {
         let pane = match start {
             // `PYTTY_PANE` in the program's environment stays true.
-            PaneStart::Attach(_, pane) if pane.get() != 0 && !self.panes.contains_key(&pane) => {
+            PaneStart::Attach(_, pane) | PaneStart::AttachTyttyy(pane, _)
+                if pane.get() != 0 && !self.panes.contains_key(&pane) =>
+            {
                 pane
             }
             _ => PaneId::new(),
@@ -4387,6 +4392,9 @@ impl Workspace {
             config.tyttyy = Some(conn);
             config.tyttyy_session = spawn.session.clone();
             config.tyttyy_viewer = spawn.viewer;
+            if host == "local" {
+                config.daemon_tag = pane.get();
+            }
             config.predictive_echo_ms = self
                 .config
                 .hosts
@@ -4397,6 +4405,7 @@ impl Workspace {
             #[cfg(unix)]
             if let Some(conn) = self.local_tyttyy_connection() {
                 config.tyttyy = Some(conn);
+                config.daemon_tag = pane.get();
             } else {
                 config.daemon = self.process_daemon();
                 config.daemon_tag = pane.get();
@@ -4471,8 +4480,10 @@ impl Workspace {
     ) -> Result<Session> {
         self.config.prepare_shell_integration(&mut config);
         match start {
-            PaneStart::Fresh => Session::spawn(config, wakeup),
-            PaneStart::Below(contents) => Session::spawn_restored(config, wakeup, contents),
+            PaneStart::Fresh | PaneStart::AttachTyttyy(_, None) => Session::spawn(config, wakeup),
+            PaneStart::Below(contents) | PaneStart::AttachTyttyy(_, Some(contents)) => {
+                Session::spawn_restored(config, wakeup, contents)
+            }
             PaneStart::Attach(id, _) => Session::attach(config, wakeup, id),
         }
     }

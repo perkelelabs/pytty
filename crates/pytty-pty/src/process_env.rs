@@ -46,6 +46,7 @@ pub fn is_ephemeral_env_key(key: &str) -> bool {
     }
     const EPHEMERAL_PREFIXES: &[&[u8]] = &[
         b"PYTTY_",
+        b"TYTTYY_",
         b"DIRENV_",
         b"KITTY_",
         b"ALACRITTY_",
@@ -552,6 +553,8 @@ mod tests {
         assert!(!is_ephemeral_env_key("CLAUDE_CONFIG_DIR"));
         assert!(is_ephemeral_env_key("PYTTY_PANE"));
         assert!(is_ephemeral_env_key("pytty_custom"));
+        assert!(is_ephemeral_env_key("TYTTYY_SESSION"));
+        assert!(is_ephemeral_env_key("TYTTYY_STATE_DIR"));
         assert!(is_ephemeral_env_key("GPG_TTY"));
         assert!(is_ephemeral_env_key("SSH_TTY"));
         assert!(is_ephemeral_env_key("SSH_CONNECTION"));

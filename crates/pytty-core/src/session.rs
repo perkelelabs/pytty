@@ -1062,6 +1062,10 @@ impl Session {
                     .cwd
                     .as_ref()
                     .map(|p| p.to_string_lossy().into_owned());
+                let mut tags = Vec::new();
+                if config.daemon_tag != 0 {
+                    tags.push(("pytty_pane".to_owned(), config.daemon_tag.to_string()));
+                }
                 // Pass `config.command` directly so an empty command asks `tyttyy` to launch
                 // the target host's own login shell rather than the client's local shell.
                 let (_sid, pty) = conn.spawn_and_attach(
@@ -1070,7 +1074,7 @@ impl Session {
                     cwd.as_deref(),
                     &config.env,
                     pty_size(size),
-                    &[],
+                    &tags,
                 )?;
                 pty
             };
@@ -2845,11 +2849,17 @@ impl Session {
     }
 
     /// Whether `pid` is `ancestor` or a live non-zombie descendant of `ancestor` in this
-    /// session, bounded by `deadline` on remote/Flatpak host agents.
-    pub(crate) fn process_is_descendant(&self, pid: u32, ancestor: u32, deadline: Instant) -> bool {
+    /// session, bounded by `deadline` on remote/Flatpak host agents. Returns `None` when
+    /// the check could not be performed.
+    pub(crate) fn process_is_descendant(
+        &self,
+        pid: u32,
+        ancestor: u32,
+        deadline: Instant,
+    ) -> Option<bool> {
         match &self.program {
             Program::Pty { master, .. } => master.process_is_descendant(pid, ancestor, deadline),
-            Program::Tmux => false,
+            Program::Tmux => Some(false),
         }
     }
 

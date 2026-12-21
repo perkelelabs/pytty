@@ -60,6 +60,9 @@ pub(super) struct Processes {
     pub(super) end_on_quit: bool,
     /// While restoring: legacy `pytty-ptyd` sessions waiting to be shown again.
     pub(super) detached: Vec<(SessionId, PaneId)>,
+    /// While restoring: local `tyttyy` sessions tagged with `pytty_pane` waiting to be shown again.
+    #[cfg(unix)]
+    pub(super) detached_tyttyy: Vec<(String, PaneId)>,
     /// Active `tyttyy serve` connections keyed by host name (`"local"` or `[[hosts]]` name).
     #[cfg(unix)]
     tyttyy_hosts: BTreeMap<String, Arc<pytty_pty::tyttyy::TyttyyConnection>>,
@@ -321,10 +324,42 @@ impl Workspace {
             || (self.keep_tyttyy_processes() && session.tyttyy_running_identity().is_some())
     }
 
-    /// Before restoring: discover legacy `pytty-ptyd` sessions waiting to be shown again.
-    /// When `tyttyy` is primary, only connects to an already-running `pytty-ptyd` so we never
-    /// spawn a new legacy daemon unnecessarily while still preserving existing sessions.
+    /// Before restoring: discover legacy `pytty-ptyd` sessions and `pytty_pane`-tagged local
+    /// `tyttyy` sessions waiting to be shown again. When `tyttyy` is primary, only connects to
+    /// an already-running `pytty-ptyd` so we never spawn a new legacy daemon unnecessarily while
+    /// still preserving existing sessions.
     pub(super) fn find_detached_sessions(&mut self) {
+        #[cfg(unix)]
+        if self.processes.local_tyttyy
+            && let Some(conn) = self.local_tyttyy_connection()
+        {
+            let detached_tyttyy: Vec<(String, PaneId)> = conn
+                .sessions()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|s| {
+                    s.state == pytty_pty::tyttyy::SessionLifecycle::Running && !s.has_writer
+                })
+                .filter_map(|s| {
+                    let raw: u64 = s
+                        .tags
+                        .iter()
+                        .find(|(k, _)| k == "pytty_pane")
+                        .and_then(|(_, v)| v.parse().ok())
+                        .filter(|&id| id != 0)?;
+                    Some((s.id, PaneId::from_raw(raw)))
+                })
+                .collect();
+            let max_id = detached_tyttyy
+                .iter()
+                .map(|(_, pane)| pane.get())
+                .max()
+                .unwrap_or(0);
+            if max_id != 0 {
+                PaneId::reserve(max_id);
+            }
+            self.processes.detached_tyttyy = detached_tyttyy;
+        }
         let daemon = if self.processes.local_tyttyy {
             let Some((_, dir)) = self.processes.daemon.clone() else {
                 return;
@@ -425,7 +460,23 @@ impl Workspace {
         found.map(|index| detached.remove(index).1)
     }
 
-    /// After restoring: legacy `pytty-ptyd` sessions that no restored pane shows become tabs.
+    /// Take `id` off the list of local `tyttyy` sessions waiting to be shown.
+    pub(super) fn claim_detached_tyttyy(&mut self, id: &str) -> Option<PaneId> {
+        #[cfg(unix)]
+        {
+            let detached = &mut self.processes.detached_tyttyy;
+            let found = detached.iter().position(|(waiting, _)| waiting == id);
+            found.map(|index| detached.remove(index).1)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = id;
+            None
+        }
+    }
+
+    /// After restoring: legacy `pytty-ptyd` and `pytty_pane`-tagged local `tyttyy` sessions
+    /// that no restored pane shows become tabs.
     pub(super) fn adopt_detached_sessions(&mut self, opened: &mut Vec<WindowId>) {
         let size = GridSize::new(self.config.window.columns, self.config.window.rows);
         for (id, known_as) in std::mem::take(&mut self.processes.detached) {
@@ -443,6 +494,40 @@ impl Workspace {
                 state.adopted = true;
             }
             log::info!("session {id} was not in the saved workspace: shown in a new tab");
+            if opened.contains(&window) {
+                self.change_layout(window, |layout| {
+                    layout.add_tab(pane);
+                    true
+                });
+                continue;
+            }
+            let layout = WindowLayout::new(pane);
+            (self.windows).push(Window::new(window, layout, self.config.font.size));
+            self.sync_broadcast(window);
+            self.push(WorkspaceEvent::WindowOpened(window));
+            self.push(WorkspaceEvent::LayoutChanged(window));
+            opened.push(window);
+        }
+        #[cfg(unix)]
+        for (sid, known_as) in std::mem::take(&mut self.processes.detached_tyttyy) {
+            let window = opened.first().copied().unwrap_or_else(WindowId::new);
+            let spawn = SpawnOptions {
+                host: Some("local".into()),
+                session: Some(sid.clone()),
+                ..SpawnOptions::default()
+            };
+            let start = PaneStart::AttachTyttyy(known_as, None);
+            let pane = match self.spawn_pane_with(window, size, None, &spawn, start) {
+                Ok(pane) => pane,
+                Err(err) => {
+                    log::warn!("tyttyy session {sid} could not be shown again: {err}");
+                    continue;
+                }
+            };
+            if let Some(state) = self.panes.get_mut(&pane) {
+                state.adopted = true;
+            }
+            log::info!("tyttyy session {sid} was not in the saved workspace: shown in a new tab");
             if opened.contains(&window) {
                 self.change_layout(window, |layout| {
                     layout.add_tab(pane);

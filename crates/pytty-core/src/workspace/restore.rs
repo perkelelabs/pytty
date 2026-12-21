@@ -42,8 +42,11 @@ const CHECKPOINT_DEBOUNCE: Duration = Duration::from_secs(2);
 const CHECKPOINT_MAX_WAIT: Duration = Duration::from_secs(10);
 /// Upper bound for querying a single live process on the background checkpoint thread or at quit.
 const PROCESS_QUERY_TIMEOUT: Duration = Duration::from_millis(500);
-/// Upper bound across all panes in a single background checkpoint pass.
+/// Base upper bound across all panes in a single background checkpoint pass (scaled up
+/// per pane up to [`CHECKPOINT_QUERY_MAX_BUDGET`] so large workspaces do not starve).
 const CHECKPOINT_QUERY_BUDGET: Duration = Duration::from_secs(2);
+const CHECKPOINT_QUERY_PER_PANE: Duration = Duration::from_millis(250);
+const CHECKPOINT_QUERY_MAX_BUDGET: Duration = Duration::from_secs(15);
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -217,6 +220,7 @@ pub(super) struct Checkpointer {
     debounce: Duration,
     max_wait: Duration,
     shared: Arc<(Mutex<CheckpointShared>, Condvar)>,
+    last_pane_cmds: Arc<Mutex<HashMap<PaneId, SavedCommand>>>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -240,6 +244,7 @@ impl Default for Checkpointer {
                 }),
                 Condvar::new(),
             )),
+            last_pane_cmds: Arc::new(Mutex::new(HashMap::new())),
             worker: Mutex::new(None),
         }
     }
@@ -252,6 +257,26 @@ impl Checkpointer {
 
     pub(super) fn has_dir(&self) -> bool {
         self.dir.is_some()
+    }
+
+    fn seed_pane_command(&self, pane: PaneId, cmd: SavedCommand) {
+        self.last_pane_cmds.lock().insert(pane, cmd);
+    }
+
+    fn last_pane_command(&self, pane: PaneId) -> Option<SavedCommand> {
+        self.last_pane_cmds.lock().get(&pane).cloned()
+    }
+
+    fn update_pane_command(&self, pane: PaneId, cmd: Option<SavedCommand>) {
+        let mut map = self.last_pane_cmds.lock();
+        match cmd {
+            Some(cmd) => {
+                map.insert(pane, cmd);
+            }
+            None => {
+                map.remove(&pane);
+            }
+        }
     }
 
     #[cfg(test)]
@@ -293,9 +318,10 @@ impl Checkpointer {
         }
         if worker.is_none() {
             let shared = self.shared.clone();
+            let last_pane_cmds = self.last_pane_cmds.clone();
             match std::thread::Builder::new()
                 .name("session-checkpoint".into())
-                .spawn(move || checkpoint_worker(shared))
+                .spawn(move || checkpoint_worker(shared, last_pane_cmds))
             {
                 Ok(handle) => *worker = Some(handle),
                 Err(err) => log::warn!("session checkpoint thread did not start: {err}"),
@@ -374,9 +400,67 @@ impl Drop for WritingGuard<'_> {
     }
 }
 
-fn checkpoint_worker(shared: Arc<(Mutex<CheckpointShared>, Condvar)>) {
+fn merge_fallback_command(cmd: &mut SavedCommand, prev: &SavedCommand) {
+    if cmd.command_override {
+        if cmd.env.is_empty()
+            && cmd.env_remove.is_empty()
+            && prev.command_override_pid == cmd.command_override_pid
+        {
+            cmd.env.clone_from(&prev.env);
+            cmd.env_remove.clone_from(&prev.env_remove);
+            if cmd.exe.is_none()
+                && !cmd.command.first().is_some_and(|p| p.contains(['/', '\\']))
+                && prev.command.first().map(|s| command_basename(s))
+                    == cmd.command.first().map(|s| command_basename(s))
+            {
+                cmd.exe.clone_from(&prev.exe);
+            }
+        }
+    } else {
+        *cmd = prev.clone();
+    }
+}
+
+fn saved_command_from_pane(saved: &SavedPane, include_override_pid: bool) -> Option<SavedCommand> {
+    if saved.command.is_empty()
+        && saved.env.is_empty()
+        && saved.env_remove.is_empty()
+        && saved.launch_command.is_empty()
+        && saved.launch_env.is_empty()
+        && saved.launch_env_remove.is_empty()
+    {
+        return None;
+    }
+    Some(SavedCommand {
+        command: saved.command.clone(),
+        exe: saved.exe.clone(),
+        env: saved.env.clone(),
+        env_remove: saved.env_remove.clone(),
+        foreground: saved.foreground,
+        foreground_root: saved.foreground_root,
+        command_override: include_override_pid && saved.command_override,
+        command_override_pid: if include_override_pid {
+            saved.command_override_pid
+        } else {
+            None
+        },
+        launch_command: saved.launch_command.clone(),
+        launch_env: saved.launch_env.clone(),
+        launch_env_remove: saved.launch_env_remove.clone(),
+    })
+}
+
+fn checkpoint_query_budget(pane_count: usize) -> Duration {
+    CHECKPOINT_QUERY_BUDGET
+        .max(CHECKPOINT_QUERY_PER_PANE.saturating_mul(pane_count as u32))
+        .min(CHECKPOINT_QUERY_MAX_BUDGET)
+}
+
+fn checkpoint_worker(
+    shared: Arc<(Mutex<CheckpointShared>, Condvar)>,
+    last_pane_cmds: Arc<Mutex<HashMap<PaneId, SavedCommand>>>,
+) {
     let (lock, cvar) = &*shared;
-    let mut last_pane_cmds: HashMap<PaneId, SavedCommand> = HashMap::new();
     loop {
         let (dir, job, last_written, generation) = {
             let mut state = lock.lock();
@@ -409,7 +493,7 @@ fn checkpoint_worker(shared: Arc<(Mutex<CheckpointShared>, Condvar)>) {
         };
         // Query live processes off the UI thread, then drop all cloned `Arc<Session>`
         // handles before writing to disk.
-        let Some(saved) = resolve_checkpoint_job(job, &mut last_pane_cmds, &cancelled) else {
+        let Some(saved) = resolve_checkpoint_job(job, &last_pane_cmds, &cancelled) else {
             continue;
         };
         let Ok(text) = toml::to_string(&saved) else {
@@ -441,10 +525,9 @@ fn checkpoint_worker(shared: Arc<(Mutex<CheckpointShared>, Condvar)>) {
 
 fn resolve_checkpoint_job(
     job: CheckpointJob,
-    last_pane_cmds: &mut HashMap<PaneId, SavedCommand>,
+    last_pane_cmds: &Mutex<HashMap<PaneId, SavedCommand>>,
     cancelled: &impl Fn() -> bool,
 ) -> Option<SavedSession> {
-    let total_deadline = Instant::now() + CHECKPOINT_QUERY_BUDGET;
     let CheckpointJob {
         windows,
         panes,
@@ -452,6 +535,7 @@ fn resolve_checkpoint_job(
         skip,
         skip_commands,
     } = job;
+    let total_deadline = Instant::now() + checkpoint_query_budget(panes.len());
     let mut prepared: HashMap<PaneId, (Option<String>, Option<f32>, PreparedPane)> =
         HashMap::with_capacity(panes.len());
     for entry in panes {
@@ -479,30 +563,18 @@ fn resolve_checkpoint_job(
             // If an agent RPC timed out or failed transiently, preserve the last known
             // command (or its captured env when an explicit override is active) rather
             // than erasing it from session.toml.
-            if query_failed && let Some(prev) = last_pane_cmds.get(&entry.pane) {
-                if cmd.command_override {
-                    if cmd.env.is_empty()
-                        && cmd.env_remove.is_empty()
-                        && prev.command_override_pid == cmd.command_override_pid
-                    {
-                        cmd.env.clone_from(&prev.env);
-                        cmd.env_remove.clone_from(&prev.env_remove);
-                        if cmd.exe.is_none()
-                            && !cmd.command.first().is_some_and(|p| p.contains(['/', '\\']))
-                            && prev.command.first().map(|s| command_basename(s))
-                                == cmd.command.first().map(|s| command_basename(s))
-                        {
-                            cmd.exe.clone_from(&prev.exe);
-                        }
+            if query_failed {
+                let prev = last_pane_cmds.lock().get(&entry.pane).cloned();
+                if let Some(prev) = prev {
+                    merge_fallback_command(&mut cmd, &prev);
+                    if cmd.command_override {
+                        last_pane_cmds.lock().insert(entry.pane, cmd.clone());
                     }
-                    last_pane_cmds.insert(entry.pane, cmd.clone());
-                } else {
-                    cmd = prev.clone();
                 }
             } else if restore_commands {
-                last_pane_cmds.insert(entry.pane, cmd.clone());
+                last_pane_cmds.lock().insert(entry.pane, cmd.clone());
             } else {
-                last_pane_cmds.remove(&entry.pane);
+                last_pane_cmds.lock().remove(&entry.pane);
             }
             PreparedPane {
                 skipped: false,
@@ -517,7 +589,9 @@ fn resolve_checkpoint_job(
         };
         prepared.insert(entry.pane, (entry.profile, entry.font_size, ready));
     }
-    last_pane_cmds.retain(|pane, _| prepared.contains_key(pane));
+    last_pane_cmds
+        .lock()
+        .retain(|pane, _| prepared.contains_key(pane));
 
     let mut saved_windows = Vec::new();
     for window in windows {
@@ -1457,9 +1531,11 @@ impl Workspace {
         // Quit and End Programs: the user ended the programs, so the next launch does
         // not start them again.
         let programs_ended = self.processes.end_on_quit;
-        // Before the program is let go: capture its working directory, command, and
-        // environment diff.
-        let (cwd, mut cmd, _) = capture_live_pane(
+        // Before the program is let go: capture its reported title, working directory,
+        // command, and environment diff. Detaching a `tyttyy` session wakes its waiter
+        // thread via EOF, which clears `reported_title`.
+        let reported_title = session.reported_title();
+        let (cwd, mut cmd, query_failed) = capture_live_pane(
             session,
             state.cwd.clone(),
             &meta,
@@ -1469,16 +1545,36 @@ impl Workspace {
         );
         if restore_commands && programs_ended {
             cmd = ended_pane_command(&meta);
+            self.checkpoint.update_pane_command(pane, None);
+        } else if restore_commands && query_failed {
+            if let Some(prev) = self.checkpoint.last_pane_command(pane) {
+                merge_fallback_command(&mut cmd, &prev);
+                if cmd.command_override {
+                    self.checkpoint.seed_pane_command(pane, cmd.clone());
+                }
+            }
+        } else if restore_commands {
+            self.checkpoint.seed_pane_command(pane, cmd.clone());
+        } else {
+            self.checkpoint.update_pane_command(pane, None);
         }
         let (process, tyttyy_host, tyttyy_session, snapshot) =
             if session.tyttyy_running_identity().is_some() {
                 if saving.processes {
-                    match session.detach_tyttyy() {
-                        Some((host, sid)) => (None, Some(host), Some(sid), None),
-                        None => (None, None, None, None),
+                    if saving.contents {
+                        match session.detach_tyttyy_with_snapshot() {
+                            Some((host, sid, snap)) => (None, Some(host), Some(sid), snap),
+                            None => (None, None, None, None),
+                        }
+                    } else {
+                        match session.detach_tyttyy() {
+                            Some((host, sid)) => (None, Some(host), Some(sid), None),
+                            None => (None, None, None, None),
+                        }
                     }
                 } else {
-                    (None, None, None, None)
+                    let snap = saving.contents.then(|| session.snapshot()).flatten();
+                    (None, None, None, snap)
                 }
             } else if saving.processes && self.quit_keeps_programs() {
                 let (id, snap) = session.detach_with_snapshot(saving.contents);
@@ -1495,7 +1591,7 @@ impl Workspace {
             tyttyy_session,
             snapshot,
             cmd,
-            reported_title: session.reported_title(),
+            reported_title,
         }
     }
 
@@ -1717,7 +1813,15 @@ impl Workspace {
                 profile: saved.profile.clone(),
                 ..SpawnOptions::default()
             };
-            match self.spawn_pane_with(window, size, None, &attach_opts, PaneStart::Fresh) {
+            let start = if host == "local" {
+                let pane_hint = self
+                    .claim_detached_tyttyy(&sid)
+                    .unwrap_or_else(|| PaneId::from_raw(0));
+                PaneStart::AttachTyttyy(pane_hint, None)
+            } else {
+                PaneStart::Fresh
+            };
+            match self.spawn_pane_with(window, size, None, &attach_opts, start) {
                 Ok(pane) => {
                     self.apply_attached_pane_metadata(pane, &saved, &usual, font_size);
                     return Ok(pane);
@@ -1757,10 +1861,7 @@ impl Workspace {
                     profile: saved.profile.clone(),
                     ..SpawnOptions::default()
                 };
-                let start = match snap.as_deref() {
-                    Some(bytes) => PaneStart::Below(bytes),
-                    None => PaneStart::Fresh,
-                };
+                let start = PaneStart::AttachTyttyy(known_as, snap.as_deref());
                 if let Ok(pane) = self.spawn_pane_with(window, size, None, &mig_opts, start) {
                     self.apply_attached_pane_metadata(pane, &saved, &usual, font_size);
                     return Ok(pane);
@@ -1789,6 +1890,7 @@ impl Workspace {
             None => {
                 let snapshot = saved
                     .contents
+                    .as_deref()
                     .filter(|name| is_snapshot_name(name))
                     .and_then(|name| std::fs::read(dir.join(name)).ok());
                 let start = PaneStart::below(snapshot.as_deref());
@@ -1800,9 +1902,9 @@ impl Workspace {
                         .map(|(k, v)| (k.clone(), v.clone()))
                         .collect();
                     let cmd_spawn = SpawnOptions {
-                        cwd,
+                        cwd: cwd.clone(),
                         command: Some(argv.clone()),
-                        profile: saved.profile,
+                        profile: saved.profile.clone(),
                         env: cmd_env.clone(),
                         env_remove: saved.env_remove.clone(),
                         ..SpawnOptions::default()
@@ -1811,7 +1913,7 @@ impl Workspace {
                     {
                         Ok(pane) => Ok(pane),
                         Err(err) => {
-                            if let Some(exe) = saved.exe.as_deref()
+                            let exe_attempt = if let Some(exe) = saved.exe.as_deref()
                                 && let Some(exe_str) = exe.to_str()
                                 && argv.first().map(String::as_str) != Some(exe_str)
                                 && is_host_path_kind(exe, pytty_pty::PathKind::File)
@@ -1823,11 +1925,22 @@ impl Workspace {
                                 self.spawn_pane_with(window, size, None, &retry, start)
                             } else {
                                 Err(err)
+                            };
+                            match exe_attempt {
+                                Ok(pane) => Ok(pane),
+                                Err(_) if cmd_spawn.cwd.is_some() => {
+                                    let mut no_cwd = cmd_spawn.clone();
+                                    no_cwd.cwd = None;
+                                    self.spawn_pane_with(window, size, None, &no_cwd, start)
+                                }
+                                Err(err) => Err(err),
                             }
                         }
                     };
                     match spawned {
                         Ok(pane) => {
+                            let seed_cmd = saved_command_from_pane(&saved, false);
+                            let reported_title = saved.reported_title.clone();
                             if saved.foreground {
                                 self.mark_resumed(pane, usual.clone(), &saved.command);
                                 if let Some(state) = self.panes.get_mut(&pane) {
@@ -1845,6 +1958,14 @@ impl Workspace {
                                 state.launch_command = Some(saved.command);
                                 state.launch_env = cmd_env;
                                 state.launch_env_remove = saved.env_remove;
+                            }
+                            if let Some(title) = reported_title
+                                && let Some(session) = self.session(pane)
+                            {
+                                session.set_reported_title(Some(title));
+                            }
+                            if let Some(cmd) = seed_cmd {
+                                self.checkpoint.seed_pane_command(pane, cmd);
                             }
                             pane
                         }
@@ -1926,6 +2047,11 @@ impl Workspace {
         {
             session.set_reported_title(Some(title));
         }
+        if self.config.restore.commands
+            && let Some(cmd) = saved_command_from_pane(saved, true)
+        {
+            self.checkpoint.seed_pane_command(pane, cmd);
+        }
     }
 
     fn spawn_usual_pane(
@@ -1937,24 +2063,42 @@ impl Workspace {
     ) -> Result<PaneId> {
         match self.spawn_pane_with(window, size, None, usual, start) {
             Ok(pane) => Ok(pane),
-            Err(err) if usual.command.is_some() => {
-                log::warn!(
-                    "usual command {:?} cannot start ({err}); starting bare shell",
-                    usual
-                        .command
-                        .as_ref()
-                        .and_then(|c| c.first())
-                        .map(String::as_str)
-                        .unwrap_or("")
-                );
-                let bare = SpawnOptions {
-                    cwd: usual.cwd.clone(),
-                    profile: usual.profile.clone(),
-                    ..SpawnOptions::default()
-                };
-                self.spawn_pane_with(window, size, None, &bare, start)
+            Err(err) => {
+                let mut last_err = err;
+                if usual.command.is_some() {
+                    log::warn!(
+                        "usual command {:?} cannot start ({last_err}); starting bare shell",
+                        usual
+                            .command
+                            .as_ref()
+                            .and_then(|c| c.first())
+                            .map(String::as_str)
+                            .unwrap_or("")
+                    );
+                    let bare = SpawnOptions {
+                        cwd: usual.cwd.clone(),
+                        profile: usual.profile.clone(),
+                        ..SpawnOptions::default()
+                    };
+                    match self.spawn_pane_with(window, size, None, &bare, start) {
+                        Ok(pane) => return Ok(pane),
+                        Err(err) => last_err = err,
+                    }
+                }
+                if usual.cwd.is_some() {
+                    log::warn!(
+                        "usual cwd {:?} cannot start ({last_err}); falling back to home directory",
+                        usual.cwd
+                    );
+                    let bare_no_cwd = SpawnOptions {
+                        cwd: None,
+                        profile: usual.profile.clone(),
+                        ..SpawnOptions::default()
+                    };
+                    return self.spawn_pane_with(window, size, None, &bare_no_cwd, start);
+                }
+                Err(last_err)
             }
-            Err(err) => Err(err),
         }
     }
 
@@ -2797,18 +2941,35 @@ fn capture_live_pane(
     } else {
         None
     };
+    let mut query_unknown = false;
     let override_active = meta
         .restore_override
         .as_ref()
         .is_some_and(|ov| match ov.owner_pid {
             None => true,
             Some(pid) => {
-                session.exit_status().is_none()
-                    && (child_pid == pid
-                        || fg.as_ref().is_some_and(|p| p.pid == pid)
-                        || override_anchor.is_some_and(|anchor| {
-                            session.process_is_descendant(pid, anchor, deadline)
-                        }))
+                if session.exit_status().is_some() {
+                    false
+                } else if child_pid == 0 {
+                    query_unknown = true;
+                    true
+                } else if child_pid == pid || fg.as_ref().is_some_and(|p| p.pid == pid) {
+                    true
+                } else if let Some(anchor) = override_anchor {
+                    match session.process_is_descendant(pid, anchor, deadline) {
+                        Some(true) => true,
+                        Some(false) => false,
+                        None => {
+                            query_unknown = true;
+                            true
+                        }
+                    }
+                } else if fg.is_none() {
+                    query_unknown = true;
+                    true
+                } else {
+                    false
+                }
             }
         });
 
@@ -2821,7 +2982,10 @@ fn capture_live_pane(
         override_active,
         live_process,
     );
-    let query_failed = restore_commands && target_pid.is_some() && live_missing;
+    let query_failed = restore_commands
+        && (query_unknown
+            || (session.exit_status().is_none() && child_pid == 0)
+            || (target_pid.is_some() && live_missing));
 
     // Prefer the foreground child's directory when saving a foreground command; otherwise
     // prefer OSC 7 local CWD, then the process's OS cwd, then the cached CWD.
@@ -3655,7 +3819,8 @@ mod tests {
         ws.window_mut(window).unwrap().agents_sort = Some(AgentsSort::Priority);
 
         let job = ws.build_checkpoint_job().unwrap();
-        let checkpoint = resolve_checkpoint_job(job, &mut HashMap::new(), &|| false).unwrap();
+        let checkpoint =
+            resolve_checkpoint_job(job, &Mutex::new(HashMap::new()), &|| false).unwrap();
         let dir = std::env::temp_dir().join(format!("pytty-space-save-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         ws.save_session(&dir, false).unwrap();
@@ -3700,7 +3865,8 @@ mod tests {
         for (target, want) in [(first, true), (tab_pane, false)] {
             assert!(ws.focus_pane(target));
             let job = ws.build_checkpoint_job().unwrap();
-            let checkpoint = resolve_checkpoint_job(job, &mut HashMap::new(), &|| false).unwrap();
+            let checkpoint =
+                resolve_checkpoint_job(job, &Mutex::new(HashMap::new()), &|| false).unwrap();
             ws.save_session(&dir, false).unwrap();
             let saved = read_session(&dir).unwrap();
             for session in [&checkpoint, &saved] {
@@ -3709,5 +3875,184 @@ mod tests {
             }
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_fallback_command_preserves_previous_command_and_override_env() {
+        let prev = SavedCommand {
+            command: vec!["agy".into(), "--resume".into(), "conv-1".into()],
+            exe: Some(PathBuf::from("/usr/local/bin/agy")),
+            env: BTreeMap::from([("AWS_PROFILE".into(), "dev".into())]),
+            env_remove: vec!["OLD".into()],
+            foreground: true,
+            foreground_root: false,
+            command_override: true,
+            command_override_pid: Some(4242),
+            ..SavedCommand::default()
+        };
+
+        // Transient query failure produced an empty command: previous command is kept verbatim.
+        let mut empty = SavedCommand::default();
+        merge_fallback_command(&mut empty, &prev);
+        assert_eq!(empty, prev);
+
+        // Active override with same pid but empty env inherits previous env and exe.
+        let mut ov = SavedCommand {
+            command: vec!["agy".into(), "--resume".into(), "conv-2".into()],
+            command_override: true,
+            command_override_pid: Some(4242),
+            foreground: true,
+            ..SavedCommand::default()
+        };
+        merge_fallback_command(&mut ov, &prev);
+        assert_eq!(ov.command, vec!["agy", "--resume", "conv-2"]);
+        assert_eq!(ov.env.get("AWS_PROFILE").map(String::as_str), Some("dev"));
+        assert_eq!(ov.env_remove, vec!["OLD"]);
+        assert_eq!(ov.exe.as_deref(), Some(Path::new("/usr/local/bin/agy")));
+
+        // Override with a different pid does not borrow stale env from an earlier process.
+        let mut other_pid = SavedCommand {
+            command: vec!["agy".into(), "--resume".into(), "conv-3".into()],
+            command_override: true,
+            command_override_pid: Some(9999),
+            foreground: true,
+            ..SavedCommand::default()
+        };
+        merge_fallback_command(&mut other_pid, &prev);
+        assert!(other_pid.env.is_empty());
+        assert!(other_pid.env_remove.is_empty());
+        assert!(other_pid.exe.is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restore_from_preserves_tyttyy_pane_id_and_adopts_orphan() {
+        let Some(bin) = Workspace::find_tyttyy() else {
+            eprintln!("skipping: tyttyy binary not present");
+            return;
+        };
+        let state_dir =
+            std::env::temp_dir().join(format!("pytty-restore-tyttyy-adopt-{}", std::process::id()));
+        let session_dir = state_dir.join("session");
+        let _ = std::fs::remove_dir_all(&state_dir);
+        std::fs::create_dir_all(&session_dir).unwrap();
+        let prev_env = std::env::var("TYTTYY_STATE_DIR").ok();
+        unsafe {
+            std::env::set_var("TYTTYY_STATE_DIR", &state_dir);
+        }
+
+        let mut cfg = crate::Config::default();
+        cfg.restore.enabled = true;
+        cfg.restore.processes = true;
+        cfg.restore.commands = true;
+        cfg.restore.contents = false;
+
+        let (mut ws, _) = Workspace::new(cfg.clone(), Arc::new(|_| {}));
+        ws.enable_local_tyttyy();
+        let w1 = ws.open_window(None).unwrap();
+        let p_saved = ws.focused_pane(w1).unwrap();
+        let p_orphan = ws
+            .split_pane(p_saved, Direction::Right, &SpawnOptions::default())
+            .unwrap()
+            .unwrap();
+        let (host_s, sid_saved) = ws
+            .session(p_saved)
+            .unwrap()
+            .tyttyy_running_identity()
+            .unwrap();
+        let (_, sid_orphan) = ws
+            .session(p_orphan)
+            .unwrap()
+            .tyttyy_running_identity()
+            .unwrap();
+        assert_eq!(host_s, "local");
+
+        // Detach the orphan directly via tyttyy and save only p_saved in session.toml.
+        ws.session(p_orphan).unwrap().detach_tyttyy();
+        ws.session(p_saved).unwrap().detach_tyttyy();
+        let saved = SavedSession {
+            version: VERSION,
+            restart: false,
+            hotkey: None,
+            windows: vec![SavedWindow {
+                active_tab: 0,
+                font_size: cfg.font.size,
+                state: WindowState::Normal,
+                frame: None,
+                screen: None,
+                workspace: None,
+                all_workspaces: false,
+                minimized: false,
+                active_space: 0,
+                sidebar: None,
+                sidebar_width: None,
+                sidebar_split: None,
+                agents_sort: None,
+                away: None,
+                pinned: None,
+                spaces: Vec::new(),
+                tabs: vec![SavedTab {
+                    title: None,
+                    zoomed: false,
+                    zoom_levels: 0,
+                    space: 0,
+                    nodes: vec![SavedNode::Pane {
+                        focused: true,
+                        pane: Box::new(SavedPane {
+                            tyttyy_host: Some("local".into()),
+                            tyttyy_session: Some(sid_saved.clone()),
+                            ..SavedPane::default()
+                        }),
+                    }],
+                }],
+            }],
+        };
+        write_state(&session_dir, &saved).unwrap();
+        drop(ws);
+
+        let (mut ws2, _) = Workspace::new(cfg, Arc::new(|_| {}));
+        ws2.enable_local_tyttyy();
+        let opened = ws2.restore_from(Some(&session_dir)).unwrap();
+        assert_eq!(opened.len(), 1);
+        let snap = ws2.snapshot(opened[0]).unwrap();
+        assert_eq!(
+            snap.tabs.len(),
+            2,
+            "expected saved pane + adopted orphan tab"
+        );
+        let mut restored_ids: Vec<(String, PaneId)> = Vec::new();
+        for tab in &snap.tabs {
+            for node in &tab.nodes {
+                if let crate::layout::LayoutNodeKind::Pane(pid) = node.kind {
+                    let (_, sid) = ws2.session(pid).unwrap().tyttyy_running_identity().unwrap();
+                    restored_ids.push((sid, pid));
+                }
+            }
+        }
+        assert!(
+            restored_ids.contains(&(sid_saved.clone(), p_saved)),
+            "saved tyttyy session did not preserve PaneId {p_saved:?}: {restored_ids:?}"
+        );
+        assert!(
+            restored_ids.contains(&(sid_orphan.clone(), p_orphan)),
+            "orphan tyttyy session was not adopted with PaneId {p_orphan:?}: {restored_ids:?}"
+        );
+
+        drop(ws2);
+        if let Ok(conn) = pytty_pty::tyttyy::TyttyyConnection::connect(
+            "local",
+            vec![bin.to_string_lossy().into_owned(), "serve".into()],
+        ) {
+            for sid in [sid_saved, sid_orphan] {
+                let _ = conn.kill(&sid, libc::SIGKILL);
+                std::thread::sleep(Duration::from_millis(50));
+                let _ = conn.forget(&sid);
+            }
+        }
+        match prev_env {
+            Some(v) => unsafe { std::env::set_var("TYTTYY_STATE_DIR", v) },
+            None => unsafe { std::env::remove_var("TYTTYY_STATE_DIR") },
+        }
+        let _ = std::fs::remove_dir_all(&state_dir);
     }
 }

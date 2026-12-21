@@ -722,8 +722,8 @@ impl Master {
         pid: u32,
         ancestor: u32,
         _deadline: Instant,
-    ) -> bool {
-        process_is_descendant(pid, ancestor)
+    ) -> Option<bool> {
+        Some(process_is_descendant(pid, ancestor))
     }
 }
 

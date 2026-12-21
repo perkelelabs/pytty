@@ -703,10 +703,16 @@ impl PtyMaster {
         self.0.process_command(pid, deadline)
     }
 
-    /// Whether `pid` is `ancestor` or a live non-zombie descendant of `ancestor`. Inside a
-    /// Flatpak `false` also when the agent is older than protocol 1.8 or has not answered by
-    /// `deadline`.
-    pub fn process_is_descendant(&self, pid: u32, ancestor: u32, deadline: Instant) -> bool {
+    /// Whether `pid` is `ancestor` or a live non-zombie descendant of `ancestor`. Returns
+    /// `None` when the check could not be performed (for example, inside a Flatpak when the
+    /// host agent is older than protocol 1.8, unavailable, or timed out before `deadline`,
+    /// or for remote/uninspectable `tyttyy` sessions).
+    pub fn process_is_descendant(
+        &self,
+        pid: u32,
+        ancestor: u32,
+        deadline: Instant,
+    ) -> Option<bool> {
         self.0.process_is_descendant(pid, ancestor, deadline)
     }
 

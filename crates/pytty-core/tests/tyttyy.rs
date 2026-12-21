@@ -505,7 +505,11 @@ fn tyttyy_exposes_pids_and_preserves_restore_override() {
             .unwrap()
             .send_typed_bytes(start_cmd.as_bytes())
     );
-    wait_for_text(ws.session(pane).unwrap(), "WRAPPED_READY", Duration::from_secs(5));
+    wait_for_text(
+        ws.session(pane).unwrap(),
+        "WRAPPED_READY",
+        Duration::from_secs(5),
+    );
 
     // Wait for foreground info to observe the running subshell.
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -586,4 +590,79 @@ fn tyttyy_exposes_pids_and_preserves_restore_override() {
     let _ = conn.kill(&tid, libc::SIGKILL);
     thread::sleep(Duration::from_millis(50));
     let _ = conn.forget(&tid);
+}
+
+#[test]
+fn tyttyy_save_writes_snapshot_and_cold_reboot_restores_contents_command_and_title() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+
+    let state = TempState::new("cold-reboot");
+    let session_dir = state.dir.join("session");
+    std::fs::create_dir_all(&session_dir).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.restore.enabled = true;
+    cfg.restore.processes = true;
+    cfg.restore.commands = true;
+    cfg.restore.contents = true;
+
+    let (mut ws, _) = Workspace::new(cfg.clone(), Arc::new(|_: Notify| {}));
+    let spawn = SpawnOptions {
+        host: Some("local".into()),
+        command: Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "printf 'BEFORE_REBOOT_MARKER\\n'; sleep 30".into(),
+        ]),
+        ..SpawnOptions::default()
+    };
+    let win = ws.open_window_with(None, &spawn).unwrap();
+    let pane = ws.focused_pane(win).unwrap();
+    wait_for_text(
+        ws.session(pane).unwrap(),
+        "BEFORE_REBOOT_MARKER",
+        Duration::from_secs(5),
+    );
+    assert_eq!(
+        ws.set_pane_reported_title(pane, Some("Important Reboot Session".into())),
+        Ok(true)
+    );
+    let (_, tid) = ws.session(pane).unwrap().tyttyy_running_identity().unwrap();
+
+    ws.save_session(&session_dir, true).unwrap();
+    let saved_toml = std::fs::read_to_string(session_dir.join("session.toml")).unwrap();
+    assert!(
+        saved_toml.contains("contents = \"pane-0.snapshot\""),
+        "expected snapshot reference in session.toml:\n{saved_toml}"
+    );
+    assert!(
+        session_dir.join("pane-0.snapshot").is_file(),
+        "expected pane-0.snapshot to be written"
+    );
+    assert!(
+        saved_toml.contains("reported_title = \"Important Reboot Session\""),
+        "expected reported_title in session.toml:\n{saved_toml}"
+    );
+
+    // Simulate reboot: kill and forget the tyttyy holder session before restoring.
+    drop(ws);
+    let conn = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let _ = conn.kill(&tid, libc::SIGKILL);
+    thread::sleep(Duration::from_millis(50));
+    let _ = conn.forget(&tid);
+
+    let (mut ws2, _) = Workspace::new(cfg, Arc::new(|_: Notify| {}));
+    let wins = ws2.restore_session(&session_dir).unwrap();
+    assert_eq!(wins.len(), 1);
+    let restored_pane = ws2.focused_pane(wins[0]).unwrap();
+    let sess = ws2.session(restored_pane).unwrap();
+    wait_for_text(sess, "BEFORE_REBOOT_MARKER", Duration::from_secs(5));
+    assert_eq!(
+        sess.reported_title().as_deref(),
+        Some("Important Reboot Session")
+    );
+    assert_eq!(ws2.pane_title(restored_pane), "Important Reboot Session");
 }

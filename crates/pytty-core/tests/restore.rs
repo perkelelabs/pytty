@@ -1981,3 +1981,95 @@ fn restore_returns_err_when_every_pane_fails() {
     drop(next);
     let _ = std::fs::remove_dir_all(&h.dir);
 }
+
+#[test]
+fn restore_falls_back_to_home_when_saved_cwd_is_missing() {
+    let mut h = Harness::new("missing-cwd", "read x", |_| {});
+    h.window(1);
+    h.ws.save_session(&h.dir, false).unwrap();
+
+    let path = h.dir.join("session.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut replaced_cwd = false;
+    let mut lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if !replaced_cwd && line.starts_with("cwd = ") {
+            lines.push("cwd = \"/nonexistent/pytty-deleted-dir-12345\"".into());
+            replaced_cwd = true;
+            continue;
+        }
+        lines.push(line.to_owned());
+    }
+    let mut patched = lines.join("\n") + "\n";
+    if !replaced_cwd {
+        patched = patched.replacen(
+            "kind = \"pane\"\n",
+            "kind = \"pane\"\ncwd = \"/nonexistent/pytty-deleted-dir-12345\"\n",
+            1,
+        );
+    }
+    patched = patched.replacen(
+        "kind = \"pane\"\n",
+        "kind = \"pane\"\ncommand = [\"/bin/sh\", \"-c\", \"printf CWD_FALLBACK_OK; read x\"]\n",
+        1,
+    );
+    assert_ne!(patched, text);
+    std::fs::write(&path, patched).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.restore.commands = true;
+    cfg.shell_integration.enabled = false;
+    cfg.terminal.command = Vec::new();
+    let (mut next, _) = Workspace::new(cfg, Arc::new(|_| {}));
+    let restored = next.restore_session(&h.dir).unwrap();
+    assert_eq!(restored.len(), 1);
+    let pane = next.focused_pane(restored[0]).unwrap();
+    let session = next.session(pane).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !session
+        .text(true)
+        .unwrap_or_default()
+        .contains("CWD_FALLBACK_OK")
+    {
+        assert!(Instant::now() < deadline, "fallback command did not start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    drop(next);
+    let _ = std::fs::remove_dir_all(&h.dir);
+}
+
+#[test]
+fn restore_cold_respawn_preserves_reported_title() {
+    let mut h = Harness::new("cold-title", "read x", |_| {});
+    h.window(1);
+    h.ws.save_session(&h.dir, false).unwrap();
+
+    let path = h.dir.join("session.toml");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let patched = text.replacen(
+        "kind = \"pane\"\n",
+        "kind = \"pane\"\ncommand = [\"/bin/sh\", \"-c\", \"printf RESPAWN_OK; read x\"]\nreported_title = \"Agent Conversation Title\"\n",
+        1,
+    );
+    assert_ne!(patched, text);
+    std::fs::write(&path, patched).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.restore.commands = true;
+    cfg.shell_integration.enabled = false;
+    cfg.terminal.command = Vec::new();
+    let (mut next, _) = Workspace::new(cfg, Arc::new(|_| {}));
+    let restored = next.restore_session(&h.dir).unwrap();
+    assert_eq!(restored.len(), 1);
+    let pane = next.focused_pane(restored[0]).unwrap();
+    let session = next.session(pane).unwrap();
+    assert_eq!(
+        session.reported_title().as_deref(),
+        Some("Agent Conversation Title")
+    );
+    assert_eq!(next.pane_title(pane), "Agent Conversation Title");
+
+    drop(next);
+    let _ = std::fs::remove_dir_all(&h.dir);
+}
