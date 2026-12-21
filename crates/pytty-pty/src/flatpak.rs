@@ -16,10 +16,10 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::remote::{Client, Link, Server};
-use crate::{Command, ExitStatus, PathKind, ProgramError, Pty, PtySize, unix};
+use crate::{Command, ExitStatus, PathKind, ProcessCommand, ProgramError, Pty, PtySize, unix};
 
 /// The agent's path inside the Flatpak (`/app/libexec`), seen from the host under the
 /// deployment's `app-path`.
@@ -64,6 +64,18 @@ pub(crate) fn spawn(command: &Command, size: PtySize) -> Option<io::Result<Pty>>
 
 pub(crate) fn process_cwd(pid: u32) -> Option<Option<PathBuf>> {
     agent().map(|client| client.process_cwd(pid, None))
+}
+
+pub(crate) fn process_cwd_with_deadline(pid: u32, deadline: Instant) -> Option<Option<PathBuf>> {
+    agent().map(|client| client.process_cwd(pid, Some(deadline)))
+}
+
+pub(crate) fn process_command(pid: u32, deadline: Instant) -> Option<Option<ProcessCommand>> {
+    agent().map(|client| client.process_command(pid, deadline))
+}
+
+pub(crate) fn process_is_descendant(pid: u32, ancestor: u32, deadline: Instant) -> Option<bool> {
+    agent().map(|client| client.process_is_descendant(pid, ancestor, deadline))
 }
 
 pub(crate) fn default_shell_program() -> Option<OsString> {

@@ -462,3 +462,128 @@ fn bidirectional_live_migration_ptyd_to_tyttyy_and_back() {
     // Cleanly terminate the shell.
     assert!(sess_back.send_typed_bytes(b"exit\n"));
 }
+
+#[test]
+fn tyttyy_exposes_pids_and_preserves_restore_override() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+
+    let state = TempState::new("restore-override");
+    let session_dir = state.dir.join("session");
+    std::fs::create_dir_all(&session_dir).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.restore.enabled = true;
+    cfg.restore.processes = true;
+    cfg.restore.commands = true;
+    cfg.restore.contents = false;
+
+    let (mut ws, _) = Workspace::new(cfg.clone(), Arc::new(|_: Notify| {}));
+
+    let spawn = SpawnOptions {
+        host: Some("local".into()),
+        command: Some(vec!["/bin/sh".into()]),
+        ..SpawnOptions::default()
+    };
+    let win = ws.open_window_with(None, &spawn).unwrap();
+    let pane = ws.focused_pane(win).unwrap();
+    let shell_pid = ws.session(pane).unwrap().child_pid();
+    assert!(shell_pid > 0, "tyttyy pane must report nonzero child_pid");
+
+    // Start a foreground wrapper subshell that spawns `sleep` and records its PIDs.
+    let fg_pid_file = state.dir.join("fg.pid");
+    let child_pid_file = state.dir.join("child.pid");
+    let start_cmd = format!(
+        "sh -c 'echo $$ > {}; sleep 30 & c=$!; echo $c > {}; echo WRAPPED_READY; wait $c'\n",
+        fg_pid_file.display(),
+        child_pid_file.display()
+    );
+    assert!(
+        ws.session(pane)
+            .unwrap()
+            .send_typed_bytes(start_cmd.as_bytes())
+    );
+    wait_for_text(ws.session(pane).unwrap(), "WRAPPED_READY", Duration::from_secs(5));
+
+    // Wait for foreground info to observe the running subshell.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut fg_pid = 0u32;
+    while Instant::now() < deadline {
+        let sess = ws.session(pane).unwrap();
+        if let Some(fg) = sess.foreground_process()
+            && fg.pid != 0
+            && fg.pid != shell_pid
+        {
+            fg_pid = fg.pid;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        fg_pid > 0 && fg_pid != shell_pid,
+        "expected fg_pid != shell_pid ({shell_pid}), got {fg_pid}"
+    );
+
+    let grandchild_pid: u32 = std::fs::read_to_string(&child_pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+
+    // Register a restore override owned by the grandchild PID (exercises process_is_descendant).
+    let resume_cmd = vec!["my-agent".into(), "--resume".into(), "sess-42".into()];
+    assert_eq!(
+        ws.set_pane_restore_command(pane, Some(resume_cmd.clone()), Some(grandchild_pid)),
+        Ok(true)
+    );
+
+    ws.save_session(&session_dir, false).unwrap();
+    let toml_text = std::fs::read_to_string(session_dir.join("session.toml")).unwrap();
+    assert!(
+        toml_text.contains("command = [\"my-agent\", \"--resume\", \"sess-42\"]"),
+        "restore override missing from session.toml:\n{toml_text}"
+    );
+    assert!(
+        toml_text.contains("command_override = true"),
+        "command_override flag missing from session.toml:\n{toml_text}"
+    );
+    let (_, tid) = ws.session(pane).unwrap().tyttyy_running_identity().unwrap();
+
+    // Simulate a PyTTY restart / live re-attach to the same tyttyy session.
+    drop(ws);
+    let (mut ws2, _) = Workspace::new(cfg, Arc::new(|_: Notify| {}));
+    let wins = ws2.restore_session(&session_dir).unwrap();
+    assert_eq!(wins.len(), 1);
+    let restored_pane = ws2.focused_pane(wins[0]).unwrap();
+    assert_eq!(
+        ws2.pane_restore_command(restored_pane),
+        Some((resume_cmd.as_slice(), Some(grandchild_pid))),
+        "re-attach must preserve restore_override"
+    );
+
+    // Stop the foreground child so the override expires.
+    let _ = unsafe { libc::kill(grandchild_pid as i32, libc::SIGKILL) };
+    let _ = unsafe { libc::kill(fg_pid as i32, libc::SIGKILL) };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        ws2.save_session(&session_dir, false).unwrap();
+        let saved = std::fs::read_to_string(session_dir.join("session.toml")).unwrap();
+        if !saved.contains("my-agent") {
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let after_toml = std::fs::read_to_string(session_dir.join("session.toml")).unwrap();
+    assert!(
+        !after_toml.contains("my-agent"),
+        "override should expire once its owning process exits:\n{after_toml}"
+    );
+
+    // Clean up holder session.
+    let conn = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let _ = conn.kill(&tid, libc::SIGKILL);
+    thread::sleep(Duration::from_millis(50));
+    let _ = conn.forget(&tid);
+}

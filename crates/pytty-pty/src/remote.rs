@@ -129,7 +129,7 @@ impl AnyMaster {
             Self::Native(master) => master.foreground_group_names(),
             Self::Remote(master) if master.client.local => unix::foreground_group_names(&master.fd),
             Self::Remote(master) => master.client.foreground_names(master.id),
-            Self::Tyttyy(master) => master.foreground_process().map(|p| p.names()),
+            Self::Tyttyy(master) => master.foreground_command_names(),
         }
     }
 
@@ -137,6 +137,13 @@ impl AnyMaster {
         match self {
             Self::Remote(master) if !master.client.local => {
                 master.client.process_cwd(pid, Some(deadline))
+            }
+            Self::Tyttyy(master) if master.is_local() && pid != 0 => {
+                #[cfg(target_os = "linux")]
+                if let Some(res) = crate::flatpak::process_cwd_with_deadline(pid, deadline) {
+                    return res.or_else(|| master.process_cwd());
+                }
+                crate::process_cwd(pid).or_else(|| master.process_cwd())
             }
             Self::Tyttyy(master) => master.process_cwd(),
             _ => crate::process_cwd(pid),
@@ -148,6 +155,13 @@ impl AnyMaster {
             Self::Native(master) => master.process_command(pid),
             Self::Remote(master) if master.client.local => unix::process_command(pid),
             Self::Remote(master) => master.client.process_command(pid, deadline),
+            Self::Tyttyy(master) if master.is_local() && pid != 0 => {
+                #[cfg(target_os = "linux")]
+                if let Some(res) = crate::flatpak::process_command(pid, deadline) {
+                    return res;
+                }
+                unix::process_command(pid)
+            }
             Self::Tyttyy(_) => None,
         }
     }
@@ -159,6 +173,13 @@ impl AnyMaster {
                 unix::process_is_descendant(pid, ancestor)
             }
             Self::Remote(master) => master.client.process_is_descendant(pid, ancestor, deadline),
+            Self::Tyttyy(master) if master.is_local() && pid != 0 && ancestor != 0 => {
+                #[cfg(target_os = "linux")]
+                if let Some(res) = crate::flatpak::process_is_descendant(pid, ancestor, deadline) {
+                    return res;
+                }
+                unix::process_is_descendant(pid, ancestor)
+            }
             Self::Tyttyy(_) => false,
         }
     }

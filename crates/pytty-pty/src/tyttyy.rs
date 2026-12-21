@@ -15,7 +15,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
 use std::thread;
@@ -28,7 +28,7 @@ use rustix::process::{Pid, Signal, WaitOptions};
 use crate::{ExitStatus, ProcessInfo, Pty, PtyMaster, PtyReader, PtySize, PtyWriter};
 
 pub const PROTOCOL_MAJOR: u16 = 1;
-pub const PROTOCOL_MINOR: u16 = 0;
+pub const PROTOCOL_MINOR: u16 = 2;
 const MAX_FRAME: usize = 64 << 20;
 
 pub const EVENT_CREATED: u32 = 1 << 0;
@@ -376,6 +376,15 @@ enum Reply {
         echo_enabled: bool,
         size: PtySize,
         last_input_ack: u64,
+        child_pid: u32,
+    },
+    ProcessInfo {
+        _session: String,
+        child_pid: u32,
+        foreground_pid: u32,
+        foreground_name: Option<String>,
+        foreground_names: Vec<String>,
+        cwd: Option<String>,
     },
     Output {
         session: String,
@@ -428,7 +437,28 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
             echo_enabled: d.bool()?,
             size: d.size()?,
             last_input_ack: d.u64()?,
+            child_pid: if d.0.len() >= 4 { d.u32()? } else { 0 },
         },
+        9 => {
+            let session = d.str()?;
+            let child_pid = d.u32()?;
+            let foreground_pid = d.u32()?;
+            let foreground_name = d.opt_str()?;
+            let names_len = d.u32()? as usize;
+            let mut foreground_names = Vec::with_capacity(names_len.min(256));
+            for _ in 0..names_len {
+                foreground_names.push(d.str()?);
+            }
+            let cwd = d.opt_str()?;
+            Reply::ProcessInfo {
+                _session: session,
+                child_pid,
+                foreground_pid,
+                foreground_name,
+                foreground_names,
+                cwd,
+            }
+        }
         100 => Reply::Output {
             session: d.str()?,
             offset: d.u64()?,
@@ -493,6 +523,7 @@ impl Drop for TransportProc {
 }
 
 const SUMMARY_REFRESH_TTL: Duration = Duration::from_millis(500);
+const PROC_INFO_TTL: Duration = Duration::from_millis(250);
 
 struct SessionStreamState {
     chunks: VecDeque<Vec<u8>>,
@@ -504,14 +535,19 @@ struct SessionStreamState {
     unacked_inputs: VecDeque<(u64, Vec<u8>)>,
     exit_status: Option<ExitStatus>,
     foreground: Option<String>,
+    foreground_pid: u32,
+    foreground_names: Vec<String>,
     cwd: Option<String>,
     size: PtySize,
+    last_proc_refresh: Option<Instant>,
 }
 
 struct SessionBridge {
     id: String,
     host: String,
     conn: Arc<TyttyyConnection>,
+    child_pid: AtomicU32,
+    proc_info_unsupported: AtomicBool,
     next_seq: AtomicU64,
     state: Mutex<SessionStreamState>,
     cv: Condvar,
@@ -657,9 +693,13 @@ impl TyttyyConnection {
                 echo_enabled,
                 last_input_ack,
                 role: eff_role,
+                child_pid,
                 ..
             }) = self.call(4, &e.0)
             {
+                if child_pid != 0 {
+                    bridge.child_pid.store(child_pid, Ordering::Relaxed);
+                }
                 let to_replay: Vec<(u64, Vec<u8>)> = {
                     let mut st = bridge.state.lock();
                     st.role = eff_role;
@@ -901,30 +941,41 @@ impl TyttyyConnection {
         e.bool(want_snapshot);
         e.str(&self.client_key);
 
-        let (id, eff_role, offset, snapshot, replay, echo_enabled, size, last_input_ack) =
-            match self.call(4, &e.0)? {
-                Reply::Attached {
-                    session,
-                    role,
-                    offset,
-                    snapshot,
-                    replay,
-                    echo_enabled,
-                    size,
-                    last_input_ack,
-                } => (
-                    session,
-                    role,
-                    offset,
-                    snapshot,
-                    replay,
-                    echo_enabled,
-                    size,
-                    last_input_ack,
-                ),
-                Reply::Failed(msg) => return Err(io::Error::other(msg)),
-                _ => return Err(io::Error::other("unexpected attach reply")),
-            };
+        let (
+            id,
+            eff_role,
+            offset,
+            snapshot,
+            replay,
+            echo_enabled,
+            size,
+            last_input_ack,
+            child_pid,
+        ) = match self.call(4, &e.0)? {
+            Reply::Attached {
+                session,
+                role,
+                offset,
+                snapshot,
+                replay,
+                echo_enabled,
+                size,
+                last_input_ack,
+                child_pid,
+            } => (
+                session,
+                role,
+                offset,
+                snapshot,
+                replay,
+                echo_enabled,
+                size,
+                last_input_ack,
+                child_pid,
+            ),
+            Reply::Failed(msg) => return Err(io::Error::other(msg)),
+            _ => return Err(io::Error::other("unexpected attach reply")),
+        };
 
         let mut chunks = VecDeque::new();
         if let Some(snap) = snapshot
@@ -940,6 +991,8 @@ impl TyttyyConnection {
             id: id.clone(),
             host: self.host.clone(),
             conn: self.clone(),
+            child_pid: AtomicU32::new(child_pid),
+            proc_info_unsupported: AtomicBool::new(false),
             next_seq: AtomicU64::new(last_input_ack.saturating_add(1)),
             state: Mutex::new(SessionStreamState {
                 chunks,
@@ -951,8 +1004,11 @@ impl TyttyyConnection {
                 unacked_inputs: VecDeque::new(),
                 exit_status: None,
                 foreground: None,
+                foreground_pid: 0,
+                foreground_names: Vec::new(),
                 cwd: None,
                 size,
+                last_proc_refresh: None,
             }),
             cv: Condvar::new(),
             exit_once: OnceLock::new(),
@@ -1083,17 +1139,80 @@ impl TyttyyMaster {
         self.bridge.conn.send_raw(7, 0, &e.0)
     }
 
+    pub(crate) fn is_local(&self) -> bool {
+        self.bridge.host == "local"
+    }
+
+    fn refresh_process_info_if_stale(&self) {
+        if !self.bridge.conn.is_connected() {
+            return;
+        }
+        if self.bridge.proc_info_unsupported.load(Ordering::Relaxed) {
+            self.bridge.conn.refresh_summaries_if_stale();
+            return;
+        }
+        {
+            let mut st = self.bridge.state.lock();
+            if st
+                .last_proc_refresh
+                .is_some_and(|at| at.elapsed() < PROC_INFO_TTL)
+            {
+                return;
+            }
+            st.last_proc_refresh = Some(Instant::now());
+        }
+        let mut e = Enc::new();
+        e.str(&self.bridge.id);
+        match self.bridge.conn.call(15, &e.0) {
+            Ok(Reply::ProcessInfo {
+                child_pid,
+                foreground_pid,
+                foreground_name,
+                foreground_names,
+                cwd,
+                ..
+            }) => {
+                if child_pid != 0 {
+                    self.bridge.child_pid.store(child_pid, Ordering::Relaxed);
+                }
+                let mut st = self.bridge.state.lock();
+                st.foreground_pid = foreground_pid;
+                st.foreground = foreground_name;
+                st.foreground_names = foreground_names;
+                st.cwd = cwd;
+            }
+            Ok(Reply::Failed(msg)) if msg == "unknown request" => {
+                self.bridge
+                    .proc_info_unsupported
+                    .store(true, Ordering::Relaxed);
+                self.bridge.conn.refresh_summaries_if_stale();
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn foreground_process(&self) -> Option<ProcessInfo> {
-        self.bridge.conn.refresh_summaries_if_stale();
+        self.refresh_process_info_if_stale();
         let st = self.bridge.state.lock();
         st.foreground.as_ref().map(|name| ProcessInfo {
-            pid: 0,
+            pid: st.foreground_pid,
             name: name.clone(),
         })
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn foreground_command_names(&self) -> Option<Vec<String>> {
+        self.refresh_process_info_if_stale();
+        let st = self.bridge.state.lock();
+        if !st.foreground_names.is_empty() {
+            Some(st.foreground_names.clone())
+        } else {
+            st.foreground.as_ref().map(|name| vec![name.clone()])
+        }
+    }
+
     pub(crate) fn process_cwd(&self) -> Option<PathBuf> {
-        self.bridge.conn.refresh_summaries_if_stale();
+        self.refresh_process_info_if_stale();
         let st = self.bridge.state.lock();
         st.cwd.as_deref().map(PathBuf::from)
     }
@@ -1155,7 +1274,7 @@ pub(crate) struct TyttyyChild {
 
 impl TyttyyChild {
     pub(crate) fn pid(&self) -> u32 {
-        0
+        self.bridge.child_pid.load(Ordering::Relaxed)
     }
 
     pub(crate) fn wait(&self) -> io::Result<ExitStatus> {

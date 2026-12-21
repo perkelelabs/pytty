@@ -1667,6 +1667,7 @@ impl Workspace {
     ) -> Result<PaneId> {
         let cwd = saved
             .cwd
+            .clone()
             .filter(|cwd| is_host_path_kind(cwd, pytty_pty::PathKind::Folder));
         let font_size = saved
             .font_size
@@ -1718,14 +1719,7 @@ impl Workspace {
             };
             match self.spawn_pane_with(window, size, None, &attach_opts, PaneStart::Fresh) {
                 Ok(pane) => {
-                    if let Some(title) = saved.reported_title.clone()
-                        && let Some(session) = self.session(pane)
-                    {
-                        session.set_reported_title(Some(title));
-                    }
-                    if let Some(state) = self.panes.get_mut(&pane) {
-                        state.font_size = font_size;
-                    }
+                    self.apply_attached_pane_metadata(pane, &saved, &usual, font_size);
                     return Ok(pane);
                 }
                 Err(err) => {
@@ -1753,7 +1747,7 @@ impl Workspace {
             }
         }
 
-        let legacy_session = saved.process.and_then(|id| id.parse().ok());
+        let legacy_session = saved.process.as_ref().and_then(|id| id.parse().ok());
         let waiting = legacy_session.and_then(|id| Some((id, self.claim_detached(id)?)));
         let attached = if let Some((id, known_as)) = waiting {
             if let Some((new_sid, snap)) = self.migrate_ptyd_session_to_tyttyy(id, known_as) {
@@ -1768,72 +1762,14 @@ impl Workspace {
                     None => PaneStart::Fresh,
                 };
                 if let Ok(pane) = self.spawn_pane_with(window, size, None, &mig_opts, start) {
-                    if let Some(title) = saved.reported_title.clone()
-                        && let Some(session) = self.session(pane)
-                    {
-                        session.set_reported_title(Some(title));
-                    }
-                    if let Some(state) = self.panes.get_mut(&pane) {
-                        state.font_size = font_size;
-                    }
+                    self.apply_attached_pane_metadata(pane, &saved, &usual, font_size);
                     return Ok(pane);
                 }
             }
             let start = PaneStart::Attach(id, known_as);
             match self.spawn_pane_with(window, size, None, &usual, start) {
                 Ok(pane) => {
-                    if let Some(state) = self.panes.get_mut(&pane) {
-                        if saved.foreground {
-                            state.launch_command = (!saved.launch_command.is_empty())
-                                .then_some(saved.launch_command.clone());
-                            state.launch_env = saved
-                                .launch_env
-                                .iter()
-                                .map(|(k, v)| (k.clone(), v.clone()))
-                                .collect();
-                            state.launch_env_remove.clone_from(&saved.launch_env_remove);
-                            if saved.foreground_root && !saved.command.is_empty() {
-                                state.restored_foreground = Some(RestoredCommand {
-                                    command: saved.command.clone(),
-                                    exe: saved.exe.clone(),
-                                    env: saved.env.clone(),
-                                    env_remove: saved.env_remove.clone(),
-                                });
-                            }
-                        } else if saved.command_override {
-                            state.launch_command = (!saved.launch_command.is_empty())
-                                .then_some(saved.launch_command.clone());
-                            state.launch_env = saved
-                                .launch_env
-                                .iter()
-                                .map(|(k, v)| (k.clone(), v.clone()))
-                                .collect();
-                            state.launch_env_remove.clone_from(&saved.launch_env_remove);
-                        } else {
-                            state.launch_command =
-                                (!saved.command.is_empty()).then_some(saved.command.clone());
-                            state.launch_env = saved
-                                .env
-                                .iter()
-                                .map(|(k, v)| (k.clone(), v.clone()))
-                                .collect();
-                            state.launch_env_remove.clone_from(&saved.env_remove);
-                        }
-                        if saved.command_override && !saved.command.is_empty() {
-                            state.restore_override = Some(RestoreCommandOverride {
-                                command: saved.command.clone(),
-                                owner_pid: saved.command_override_pid,
-                            });
-                        }
-                    }
-                    if saved.foreground && saved.foreground_root && !saved.command.is_empty() {
-                        self.mark_resumed(pane, usual.clone(), &saved.command);
-                    }
-                    if let Some(title) = saved.reported_title.clone()
-                        && let Some(session) = self.session(pane)
-                    {
-                        session.set_reported_title(Some(title));
-                    }
+                    self.apply_attached_pane_metadata(pane, &saved, &usual, font_size);
                     Some(pane)
                 }
                 Err(err) => {
@@ -1929,6 +1865,67 @@ impl Workspace {
             state.font_size = font_size;
         }
         Ok(pane)
+    }
+
+    fn apply_attached_pane_metadata(
+        &mut self,
+        pane: PaneId,
+        saved: &SavedPane,
+        usual: &SpawnOptions,
+        font_size: Option<f32>,
+    ) {
+        if let Some(state) = self.panes.get_mut(&pane) {
+            state.font_size = font_size;
+            if saved.foreground {
+                state.launch_command =
+                    (!saved.launch_command.is_empty()).then_some(saved.launch_command.clone());
+                state.launch_env = saved
+                    .launch_env
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                state.launch_env_remove.clone_from(&saved.launch_env_remove);
+                if saved.foreground_root && !saved.command.is_empty() {
+                    state.restored_foreground = Some(RestoredCommand {
+                        command: saved.command.clone(),
+                        exe: saved.exe.clone(),
+                        env: saved.env.clone(),
+                        env_remove: saved.env_remove.clone(),
+                    });
+                }
+            } else if saved.command_override {
+                state.launch_command =
+                    (!saved.launch_command.is_empty()).then_some(saved.launch_command.clone());
+                state.launch_env = saved
+                    .launch_env
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                state.launch_env_remove.clone_from(&saved.launch_env_remove);
+            } else {
+                state.launch_command = (!saved.command.is_empty()).then_some(saved.command.clone());
+                state.launch_env = saved
+                    .env
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                state.launch_env_remove.clone_from(&saved.env_remove);
+            }
+            if saved.command_override && !saved.command.is_empty() {
+                state.restore_override = Some(RestoreCommandOverride {
+                    command: saved.command.clone(),
+                    owner_pid: saved.command_override_pid,
+                });
+            }
+        }
+        if saved.foreground && saved.foreground_root && !saved.command.is_empty() {
+            self.mark_resumed(pane, usual.clone(), &saved.command);
+        }
+        if let Some(title) = saved.reported_title.clone()
+            && let Some(session) = self.session(pane)
+        {
+            session.set_reported_title(Some(title));
+        }
     }
 
     fn spawn_usual_pane(
