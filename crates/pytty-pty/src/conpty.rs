@@ -631,6 +631,10 @@ impl Master {
         0
     }
 
+    pub(crate) fn take_initial_replay(&self) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+
     /// Every process started under the shell, children before grandchildren; not the shell.
     pub(crate) fn descendants(&self, shell: u32) -> Vec<ProcessInfo> {
         let Some(processes) = processes() else {

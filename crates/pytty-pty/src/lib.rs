@@ -743,6 +743,18 @@ impl PtyMaster {
         self.0.initial_replay_bytes()
     }
 
+    /// If backed by `tyttyy`, return the session's size as reported on attach or last resize.
+    #[cfg(unix)]
+    pub fn tyttyy_size(&self) -> Option<PtySize> {
+        self.0.tyttyy_size()
+    }
+
+    /// Drain any initial attach snapshot/replay chunks so the caller can parse them before
+    /// starting background reading (for example after sizing the terminal grid to match).
+    pub fn take_initial_replay(&self) -> Vec<Vec<u8>> {
+        self.0.take_initial_replay()
+    }
+
     /// If backed by `tyttyy`, take over the writer role for this session.
     #[cfg(unix)]
     pub fn tyttyy_takeover_writer(&self) -> io::Result<()> {

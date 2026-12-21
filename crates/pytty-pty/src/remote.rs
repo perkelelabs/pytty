@@ -213,6 +213,20 @@ impl AnyMaster {
         }
     }
 
+    pub(crate) fn tyttyy_size(&self) -> Option<PtySize> {
+        match self {
+            Self::Tyttyy(m) => Some(m.size()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn take_initial_replay(&self) -> Vec<Vec<u8>> {
+        match self {
+            Self::Tyttyy(m) => m.take_initial_replay(),
+            _ => Vec::new(),
+        }
+    }
+
     pub(crate) fn tyttyy_takeover_writer(&self) -> io::Result<()> {
         match self {
             Self::Tyttyy(m) => m.takeover_writer(),

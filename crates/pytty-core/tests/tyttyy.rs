@@ -8,7 +8,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use pytty_core::{Config, HostConfig, Notify, Session, SessionConfig, SpawnOptions, Workspace};
+use pytty_core::{
+    Config, GridSize, HostConfig, Notify, Session, SessionConfig, SpawnOptions, Workspace,
+};
+use pytty_pty::PtySize;
 use pytty_pty::tyttyy::{Role, TyttyyConnection};
 
 static DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -718,4 +721,183 @@ fn tyttyy_save_writes_snapshot_and_cold_reboot_restores_contents_command_and_tit
         Some("Important Reboot Session")
     );
     assert_eq!(ws2.pane_title(restored_pane), "Important Reboot Session");
+}
+
+#[test]
+fn tyttyy_reattach_preserves_alt_screen_size_and_resizes() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("alt-size");
+    let restore_dir = state.dir.join("workspace");
+    std::fs::create_dir_all(&restore_dir).unwrap();
+
+    let line2 = format!("LINE2:{}", "A".repeat(109));
+    let border = format!("BORDER:{}", "B".repeat(113));
+    assert_eq!(line2.len(), 115);
+    assert_eq!(border.len(), 120);
+
+    let script = format!(
+        "trap 'printf \"\\033[1;1HWINCH:%s\\033[K\" \"$(stty size)\"' WINCH; \
+         read _go; \
+         printf '\\033[?1049h\\033[2J\\033[2;1H{line2}\\033[42;1H{border}\\033[43;3HREADY_ALT'; \
+         while :; do sleep 0.1; done"
+    );
+
+    let mut cfg = Config::default();
+    cfg.restore.enabled = true;
+    cfg.restore.processes = true;
+    cfg.restore.contents = false;
+    cfg.window.columns = 80;
+    cfg.window.rows = 24;
+
+    let (mut ws1, _) = Workspace::new(cfg.clone(), Arc::new(|_: Notify| {}));
+    let spawn = SpawnOptions {
+        host: Some("local".into()),
+        command: Some(vec!["/bin/sh".into(), "-c".into(), script]),
+        ..SpawnOptions::default()
+    };
+    let win1 = ws1.open_window_with(None, &spawn).unwrap();
+    let pane1 = ws1.focused_pane(win1).unwrap();
+    let sess1 = ws1.session(pane1).unwrap();
+    let (_host, sid) = sess1.tyttyy_identity().expect("expected tyttyy identity");
+
+    sess1.resize(GridSize::new(120, 45)).unwrap();
+    let probe = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let cur = probe
+            .sessions()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == sid)
+            .map(|s| (s.size.cols, s.size.rows));
+        if cur == Some((120, 45)) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "server did not resize to 120x45; last={cur:?}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    // Trigger drawing after the PTY is confirmed at 120x45.
+    sess1.write(b"\n");
+    wait_for_text(sess1, "READY_ALT", Duration::from_secs(5));
+
+    // Cleanly detach via save_session so the shell stays alive without SIGHUP.
+    ws1.save_session(&restore_dir, false).unwrap();
+    drop(ws1);
+
+    // Restore using the deliberately smaller default window size (80x24).
+    let (mut ws2, _) = Workspace::new(cfg, Arc::new(|_: Notify| {}));
+    let opened = ws2.restore_session(&restore_dir).unwrap();
+    assert_eq!(opened.len(), 1);
+    let pane2 = ws2.focused_pane(opened[0]).unwrap();
+    let s2 = ws2.session(pane2).unwrap();
+
+    assert_eq!((s2.size().cols, s2.size().rows), (120, 45));
+    assert_eq!((s2.pane_size().cols, s2.pane_size().rows), (120, 45));
+
+    let text = s2.text(false).unwrap();
+    assert!(
+        text.contains(&line2),
+        "expected unwrapped 115-char line2 immediately on attach; got:\n{text}"
+    );
+    assert!(
+        text.contains(&border),
+        "expected unwrapped 120-char border immediately on attach; got:\n{text}"
+    );
+    assert!(
+        text.contains("READY_ALT"),
+        "expected READY_ALT at row 43 immediately on attach; got:\n{text}"
+    );
+
+    // Resizing to the same logical size must keep the alt-screen intact.
+    s2.resize(GridSize::new(120, 45)).unwrap();
+    let text_same = s2.text(false).unwrap();
+    assert!(text_same.contains(&line2));
+    assert!(text_same.contains(&border));
+    assert!(text_same.contains("READY_ALT"));
+
+    // Subsequent resize must update the PTY and deliver SIGWINCH.
+    s2.resize(GridSize::new(132, 50)).unwrap();
+    wait_for_text(s2, "WINCH:50 132", Duration::from_secs(5));
+}
+
+#[test]
+fn tyttyy_reconnect_restores_client_size_when_server_resized() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let _state = TempState::new("reconn-size");
+    let conn1 = TyttyyConnection::connect("local", vec![bin.clone(), "serve".into()]).unwrap();
+    let cfg = SessionConfig {
+        size: GridSize::new(110, 40),
+        command: vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "printf 'RECONN_READY\\n'; sleep 30".into(),
+        ],
+        tyttyy: Some(conn1),
+        ..SessionConfig::default()
+    };
+    let s1 = Session::spawn(cfg, Arc::new(|| {})).unwrap();
+    wait_for_text(&s1, "RECONN_READY", Duration::from_secs(5));
+    let (_host, sid) = s1.tyttyy_identity().expect("expected tyttyy identity");
+
+    // Simulate another client shrinking the session on the server.
+    let conn2 = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let other_pty = conn2.attach(&sid, Role::Writer, 0, false, false).unwrap();
+    other_pty
+        .master
+        .resize(PtySize {
+            cols: 80,
+            rows: 24,
+            cell_width: 0,
+            cell_height: 0,
+        })
+        .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let cur = conn2
+            .sessions()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == sid)
+            .map(|s| (s.size.cols, s.size.rows));
+        if cur == Some((80, 24)) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "server did not shrink to 80x24; last={cur:?}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    // Reconnect the first session; it should re-apply its own 110x40 size.
+    s1.tyttyy_reconnect().unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let cur = conn2
+            .sessions()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.id == sid)
+            .map(|s| (s.size.cols, s.size.rows));
+        if cur == Some((110, 40)) {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "reconnect did not restore 110x40; last={cur:?}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    }
 }

@@ -1063,41 +1063,57 @@ impl Session {
     }
 
     fn spawn_inner(config: SessionConfig, wakeup: Wakeup, snapshot: Option<&[u8]>) -> Result<Self> {
+        #[cfg(unix)]
+        if let (Some(conn), Some(sid)) = (config.tyttyy.clone(), config.tyttyy_session.clone()) {
+            let role = if config.tyttyy_viewer {
+                pytty_pty::tyttyy::Role::Viewer
+            } else {
+                pytty_pty::tyttyy::Role::Writer
+            };
+            let want_snapshot = snapshot.is_none();
+            let pty = conn.attach(&sid, role, 0, false, want_snapshot)?;
+            let grid = match pty
+                .master
+                .tyttyy_size()
+                .filter(|s| s.cols > 0 && s.rows > 0)
+            {
+                Some(attached) => GridSize {
+                    cols: attached.cols.max(1),
+                    rows: attached.rows.max(1),
+                    ..config.size
+                },
+                None => grid_in_pane(grid_size(&config), config.timestamps).0,
+            };
+            let resumed = snapshot.and_then(|snapshot| Vt::resume(snapshot).ok());
+            let vt = configured_vt(&config, grid, resumed)?;
+            let initial_replay = pty.master.take_initial_replay();
+            return Self::on_pty_with_replay(config, wakeup, vt, pty, initial_replay, Some(grid));
+        }
+
         let (size, _) = grid_in_pane(grid_size(&config), config.timestamps);
         let restored = snapshot.and_then(|snapshot| Vt::restore(snapshot).ok());
         let vt = configured_vt(&config, size, restored)?;
         let command = pty_command(&config);
         #[cfg(unix)]
         if let Some(conn) = &config.tyttyy {
-            let pty = if let Some(sid) = &config.tyttyy_session {
-                let role = if config.tyttyy_viewer {
-                    pytty_pty::tyttyy::Role::Viewer
-                } else {
-                    pytty_pty::tyttyy::Role::Writer
-                };
-                let want_snapshot = snapshot.is_none();
-                conn.attach(sid, role, 0, false, want_snapshot)?
-            } else {
-                let cwd = config
-                    .cwd
-                    .as_ref()
-                    .map(|p| p.to_string_lossy().into_owned());
-                let mut tags = Vec::new();
-                if config.daemon_tag != 0 {
-                    tags.push(("pytty_pane".to_owned(), config.daemon_tag.to_string()));
-                }
-                // Pass `config.command` directly so an empty command asks `tyttyy` to launch
-                // the target host's own login shell rather than the client's local shell.
-                let (_sid, pty) = conn.spawn_and_attach(
-                    None,
-                    &config.command,
-                    cwd.as_deref(),
-                    &config.env,
-                    pty_size(size),
-                    &tags,
-                )?;
-                pty
-            };
+            let cwd = config
+                .cwd
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned());
+            let mut tags = Vec::new();
+            if config.daemon_tag != 0 {
+                tags.push(("pytty_pane".to_owned(), config.daemon_tag.to_string()));
+            }
+            // Pass `config.command` directly so an empty command asks `tyttyy` to launch
+            // the target host's own login shell rather than the client's local shell.
+            let (_sid, pty) = conn.spawn_and_attach(
+                None,
+                &config.command,
+                cwd.as_deref(),
+                &config.env,
+                pty_size(size),
+                &tags,
+            )?;
             return Self::on_pty(config, wakeup, vt, pty);
         }
         let through_daemon = config.daemon.as_ref().and_then(|daemon| {
@@ -1180,10 +1196,48 @@ impl Session {
 
     /// A session around a terminal with its program running.
     fn on_pty(config: SessionConfig, wakeup: Wakeup, vt: Vt, pty: pytty_pty::Pty) -> Result<Self> {
-        let shared = configured_shared(vt, wakeup, &config);
-        shared
-            .initial_replay_remaining
-            .store(pty.master.initial_replay_bytes(), Ordering::Release);
+        Self::on_pty_with_replay(config, wakeup, vt, pty, Vec::new(), None)
+    }
+
+    fn on_pty_with_replay(
+        mut config: SessionConfig,
+        wakeup: Wakeup,
+        vt: Vt,
+        pty: pytty_pty::Pty,
+        initial_replay: Vec<Vec<u8>>,
+        attached_grid: Option<GridSize>,
+    ) -> Result<Self> {
+        let shared = if !initial_replay.is_empty() {
+            let total_bytes: u64 = initial_replay.iter().map(|c| c.len() as u64).sum();
+            let shared = configured_shared(vt, None, &config);
+            shared
+                .initial_replay_remaining
+                .store(total_bytes, Ordering::Release);
+            for chunk in &initial_replay {
+                if !chunk.is_empty() {
+                    let _ = process_output(&shared, chunk, None, None);
+                }
+            }
+            shared.initial_replay_remaining.store(0, Ordering::Release);
+            *shared.wakeup.write() = Some(wakeup);
+            shared
+        } else {
+            let shared = configured_shared(vt, Some(wakeup), &config);
+            shared
+                .initial_replay_remaining
+                .store(pty.master.initial_replay_bytes(), Ordering::Release);
+            shared
+        };
+        if let Some(grid) = attached_grid {
+            let alt = shared.vt.lock().alt_screen();
+            let times = config.timestamps
+                && !alt
+                && grid.cols.saturating_add(TIMESTAMP_COLUMNS) >= MIN_COLUMNS_WITH_TIMESTAMPS;
+            config.size = GridSize {
+                cols: grid.cols + if times { TIMESTAMP_COLUMNS } else { 0 },
+                ..grid
+            };
+        }
         let input = Input::pty(pty.writer)?;
         let child = Arc::new(pty.child);
         let modes = child.session().is_some().then(|| ModeReporter {
@@ -1228,7 +1282,7 @@ impl Session {
         pane: u32,
     ) -> Result<Self> {
         let vt = configured_vt(&config, grid_size(&config), None)?;
-        let shared = configured_shared(vt, wakeup, &config);
+        let shared = configured_shared(vt, Some(wakeup), &config);
         // Nothing to wait for: output comes from the gateway.
         shared.finish_reading();
         let (input, keys) = Input::queued();
@@ -3719,8 +3773,8 @@ fn configured_vt(config: &SessionConfig, size: GridSize, restored: Option<Vt>) -
 }
 
 /// The shared state around `vt`, with `config`'s notification and clipboard settings.
-fn configured_shared(vt: Vt, wakeup: Wakeup, config: &SessionConfig) -> Arc<Shared> {
-    let shared = Arc::new(Shared::new(vt, Some(wakeup)));
+fn configured_shared(vt: Vt, wakeup: Option<Wakeup>, config: &SessionConfig) -> Arc<Shared> {
+    let shared = Arc::new(Shared::new(vt, wakeup));
     Compressor::watch(&shared);
     {
         let mut commands = shared.commands.lock();

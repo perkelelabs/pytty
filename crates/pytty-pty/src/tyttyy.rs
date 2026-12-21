@@ -534,6 +534,7 @@ const SUMMARY_REFRESH_TTL: Duration = Duration::from_millis(500);
 const PROC_INFO_TTL: Duration = Duration::from_millis(250);
 
 struct SessionStreamState {
+    initial_replay: VecDeque<Vec<u8>>,
     chunks: VecDeque<Vec<u8>>,
     eof: bool,
     offset: u64,
@@ -575,7 +576,20 @@ pub struct TyttyyConnection {
     proc: Mutex<Option<Arc<TransportProc>>>,
     pending: Mutex<HashMap<u64, Sender<Reply>>>,
     sessions: Mutex<BTreeMap<String, Arc<SessionBridge>>>,
+    attaching: AtomicU32,
+    early_unsolicited: Mutex<Vec<Reply>>,
     last_summary_refresh: Mutex<Option<Instant>>,
+}
+
+struct AttachGuard<'a>(&'a TyttyyConnection);
+
+impl Drop for AttachGuard<'_> {
+    fn drop(&mut self) {
+        if self.0.attaching.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let _sessions = self.0.sessions.lock();
+            self.0.early_unsolicited.lock().clear();
+        }
+    }
 }
 
 impl std::fmt::Debug for TyttyyConnection {
@@ -618,6 +632,8 @@ impl TyttyyConnection {
             proc: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
             sessions: Mutex::new(BTreeMap::new()),
+            attaching: AtomicU32::new(0),
+            early_unsolicited: Mutex::new(Vec::new()),
             last_summary_refresh: Mutex::new(None),
         });
         conn.start_transport()?;
@@ -727,6 +743,7 @@ impl TyttyyConnection {
                 last_input_ack,
                 role: eff_role,
                 child_pid,
+                size: server_size,
                 ..
             }) = self.call(4, &e.0)
             {
@@ -739,6 +756,9 @@ impl TyttyyConnection {
                     st.echo_enabled = echo_enabled;
                     let ack = st.last_input_ack.max(last_input_ack);
                     st.last_input_ack = ack;
+                    bridge
+                        .next_seq
+                        .fetch_max(ack.saturating_add(1), Ordering::Relaxed);
                     st.offset = offset;
                     if let Some(snap) = snapshot {
                         st.chunks.push_back(snap);
@@ -755,12 +775,31 @@ impl TyttyyConnection {
                 for (seq, data) in to_replay {
                     let _ = self.send_input(&bridge.id, seq, &data);
                 }
+                if eff_role == Role::Writer && size.cols > 0 && size.rows > 0 && server_size != size
+                {
+                    let seq = bridge.next_seq.fetch_add(1, Ordering::Relaxed);
+                    let mut r = Enc::new();
+                    r.str(&bridge.id);
+                    r.u64(seq);
+                    r.size(size);
+                    let _ = self.send_raw(7, 0, &r.0);
+                }
             }
         }
         Ok(())
     }
 
-    fn handle_unsolicited(&self, msg: Reply) {
+    fn reply_session(msg: &Reply) -> Option<&str> {
+        match msg {
+            Reply::Output { session, .. }
+            | Reply::EchoAck { session, .. }
+            | Reply::Resync { session, .. }
+            | Reply::Exited { session, .. } => Some(session.as_str()),
+            _ => None,
+        }
+    }
+
+    fn apply_unsolicited(&self, b: &Arc<SessionBridge>, msg: Reply) {
         match msg {
             Reply::Output {
                 session,
@@ -769,33 +808,29 @@ impl TyttyyConnection {
                 echo_enabled,
                 data,
             } => {
-                if let Some(b) = self.sessions.lock().get(&session).cloned() {
-                    let mut st = b.state.lock();
-                    st.offset = st.offset.max(offset);
-                    st.echo_enabled = echo_enabled;
-                    if input_ack > st.last_input_ack {
-                        st.last_input_ack = input_ack;
-                        st.unacked_inputs.retain(|(s, _)| *s > input_ack);
-                    }
-                    if !data.is_empty() {
-                        st.chunks.push_back(data);
-                    }
-                    b.cv.notify_all();
-                    let _ = self.send_ack(&session, offset);
+                let mut st = b.state.lock();
+                st.offset = st.offset.max(offset);
+                st.echo_enabled = echo_enabled;
+                if input_ack > st.last_input_ack {
+                    st.last_input_ack = input_ack;
+                    st.unacked_inputs.retain(|(s, _)| *s > input_ack);
                 }
+                if !data.is_empty() {
+                    st.chunks.push_back(data);
+                }
+                b.cv.notify_all();
+                let _ = self.send_ack(&session, offset);
             }
             Reply::EchoAck {
-                session,
                 input_ack,
                 echo_enabled,
+                ..
             } => {
-                if let Some(b) = self.sessions.lock().get(&session).cloned() {
-                    let mut st = b.state.lock();
-                    st.echo_enabled = echo_enabled;
-                    if input_ack > st.last_input_ack {
-                        st.last_input_ack = input_ack;
-                        st.unacked_inputs.retain(|(s, _)| *s > input_ack);
-                    }
+                let mut st = b.state.lock();
+                st.echo_enabled = echo_enabled;
+                if input_ack > st.last_input_ack {
+                    st.last_input_ack = input_ack;
+                    st.unacked_inputs.retain(|(s, _)| *s > input_ack);
                 }
             }
             Reply::Resync {
@@ -805,27 +840,45 @@ impl TyttyyConnection {
                 echo_enabled,
                 size,
             } => {
-                if let Some(b) = self.sessions.lock().get(&session).cloned() {
-                    let mut st = b.state.lock();
-                    st.offset = offset;
-                    st.echo_enabled = echo_enabled;
-                    st.size = size;
-                    st.chunks.push_back(snapshot);
-                    b.cv.notify_all();
-                    let _ = self.send_ack(&session, offset);
-                }
+                let mut st = b.state.lock();
+                st.offset = offset;
+                st.echo_enabled = echo_enabled;
+                st.size = size;
+                st.chunks.push_back(snapshot);
+                b.cv.notify_all();
+                let _ = self.send_ack(&session, offset);
             }
-            Reply::Exited { session, status } => {
-                if let Some(b) = self.sessions.lock().get(&session).cloned() {
-                    let mut st = b.state.lock();
-                    st.exit_status = Some(status);
-                    st.eof = true;
-                    let _ = b.exit_once.set(status);
-                    b.cv.notify_all();
-                }
+            Reply::Exited { status, .. } => {
+                let mut st = b.state.lock();
+                st.exit_status = Some(status);
+                st.eof = true;
+                let _ = b.exit_once.set(status);
+                b.cv.notify_all();
             }
-            Reply::AttachedChanged => {}
             _ => {}
+        }
+    }
+
+    fn handle_unsolicited(&self, msg: Reply) {
+        let Some(session) = Self::reply_session(&msg) else {
+            return;
+        };
+        let bridge = {
+            let sessions = self.sessions.lock();
+            if let Some(b) = sessions.get(session).cloned() {
+                Some(b)
+            } else {
+                if self.attaching.load(Ordering::Acquire) > 0 {
+                    let mut early = self.early_unsolicited.lock();
+                    if early.len() < 256 {
+                        early.push(msg);
+                    }
+                }
+                return;
+            }
+        };
+        if let Some(b) = bridge {
+            self.apply_unsolicited(&b, msg);
         }
     }
 
@@ -974,6 +1027,9 @@ impl TyttyyConnection {
         e.bool(want_snapshot);
         e.str(&self.client_key);
 
+        self.attaching.fetch_add(1, Ordering::AcqRel);
+        let _attach_guard = AttachGuard(self);
+
         let (id, eff_role, offset, snapshot, replay, echo_enabled, size, last_input_ack, child_pid) =
             match self.call(4, &e.0)? {
                 Reply::Attached {
@@ -1003,14 +1059,14 @@ impl TyttyyConnection {
 
         let initial_replay_bytes =
             snapshot.as_ref().map_or(0, Vec::len) as u64 + replay.len() as u64;
-        let mut chunks = VecDeque::new();
+        let mut initial_replay = VecDeque::new();
         if let Some(snap) = snapshot
             && !snap.is_empty()
         {
-            chunks.push_back(snap);
+            initial_replay.push_back(snap);
         }
         if !replay.is_empty() {
-            chunks.push_back(replay);
+            initial_replay.push_back(replay);
         }
 
         let bridge = Arc::new(SessionBridge {
@@ -1021,7 +1077,8 @@ impl TyttyyConnection {
             proc_info_unsupported: AtomicBool::new(false),
             next_seq: AtomicU64::new(last_input_ack.saturating_add(1)),
             state: Mutex::new(SessionStreamState {
-                chunks,
+                initial_replay,
+                chunks: VecDeque::new(),
                 eof: false,
                 offset,
                 echo_enabled,
@@ -1041,7 +1098,30 @@ impl TyttyyConnection {
             detached: AtomicBool::new(false),
             initial_replay_bytes,
         });
-        self.sessions.lock().insert(id, bridge.clone());
+        let mut buffered = Vec::new();
+        {
+            let mut sessions = self.sessions.lock();
+            sessions.insert(id.clone(), bridge.clone());
+            let mut early = self.early_unsolicited.lock();
+            let mut i = 0;
+            while i < early.len() {
+                if Self::reply_session(&early[i]) == Some(id.as_str()) {
+                    buffered.push(early.remove(i));
+                } else {
+                    i += 1;
+                }
+            }
+        }
+        for msg in buffered {
+            if let Reply::Output {
+                offset: msg_off, ..
+            } = &msg
+                && *msg_off <= offset
+            {
+                continue;
+            }
+            self.apply_unsolicited(&bridge, msg);
+        }
 
         Ok(Pty {
             reader: PtyReader::tyttyy(TyttyyReader {
@@ -1097,7 +1177,11 @@ impl Read for TyttyyReader {
         }
         let mut st = self.bridge.state.lock();
         loop {
-            if let Some(chunk) = st.chunks.pop_front() {
+            if let Some(chunk) = st
+                .initial_replay
+                .pop_front()
+                .or_else(|| st.chunks.pop_front())
+            {
                 self.current = chunk;
                 self.pos = 0;
                 drop(st);
@@ -1168,6 +1252,14 @@ impl TyttyyMaster {
 
     pub(crate) fn initial_replay_bytes(&self) -> u64 {
         self.bridge.initial_replay_bytes
+    }
+
+    pub(crate) fn size(&self) -> PtySize {
+        self.bridge.state.lock().size
+    }
+
+    pub(crate) fn take_initial_replay(&self) -> Vec<Vec<u8>> {
+        self.bridge.state.lock().initial_replay.drain(..).collect()
     }
 
     pub(crate) fn is_local(&self) -> bool {
