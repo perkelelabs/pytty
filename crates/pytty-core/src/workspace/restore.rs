@@ -1821,7 +1821,14 @@ impl Workspace {
             } else {
                 PaneStart::Fresh
             };
-            match self.spawn_pane_with(window, size, None, &attach_opts, start) {
+            match self.spawn_pane_inner(
+                window,
+                size,
+                None,
+                &attach_opts,
+                start,
+                saved.reported_title.as_deref(),
+            ) {
                 Ok(pane) => {
                     self.apply_attached_pane_metadata(pane, &saved, &usual, font_size);
                     return Ok(pane);
@@ -1862,13 +1869,27 @@ impl Workspace {
                     ..SpawnOptions::default()
                 };
                 let start = PaneStart::AttachTyttyy(known_as, snap.as_deref());
-                if let Ok(pane) = self.spawn_pane_with(window, size, None, &mig_opts, start) {
+                if let Ok(pane) = self.spawn_pane_inner(
+                    window,
+                    size,
+                    None,
+                    &mig_opts,
+                    start,
+                    saved.reported_title.as_deref(),
+                ) {
                     self.apply_attached_pane_metadata(pane, &saved, &usual, font_size);
                     return Ok(pane);
                 }
             }
             let start = PaneStart::Attach(id, known_as);
-            match self.spawn_pane_with(window, size, None, &usual, start) {
+            match self.spawn_pane_inner(
+                window,
+                size,
+                None,
+                &usual,
+                start,
+                saved.reported_title.as_deref(),
+            ) {
                 Ok(pane) => {
                     self.apply_attached_pane_metadata(pane, &saved, &usual, font_size);
                     Some(pane)
@@ -1909,8 +1930,14 @@ impl Workspace {
                         env_remove: saved.env_remove.clone(),
                         ..SpawnOptions::default()
                     };
-                    let spawned = match self.spawn_pane_with(window, size, None, &cmd_spawn, start)
-                    {
+                    let spawned = match self.spawn_pane_inner(
+                        window,
+                        size,
+                        None,
+                        &cmd_spawn,
+                        start,
+                        saved.reported_title.as_deref(),
+                    ) {
                         Ok(pane) => Ok(pane),
                         Err(err) => {
                             let exe_attempt = if let Some(exe) = saved.exe.as_deref()
@@ -1922,7 +1949,14 @@ impl Workspace {
                                 let mut fallback_argv = argv.clone();
                                 fallback_argv[0] = exe_str.to_owned();
                                 retry.command = Some(fallback_argv);
-                                self.spawn_pane_with(window, size, None, &retry, start)
+                                self.spawn_pane_inner(
+                                    window,
+                                    size,
+                                    None,
+                                    &retry,
+                                    start,
+                                    saved.reported_title.as_deref(),
+                                )
                             } else {
                                 Err(err)
                             };
@@ -1931,7 +1965,14 @@ impl Workspace {
                                 Err(_) if cmd_spawn.cwd.is_some() => {
                                     let mut no_cwd = cmd_spawn.clone();
                                     no_cwd.cwd = None;
-                                    self.spawn_pane_with(window, size, None, &no_cwd, start)
+                                    self.spawn_pane_inner(
+                                        window,
+                                        size,
+                                        None,
+                                        &no_cwd,
+                                        start,
+                                        saved.reported_title.as_deref(),
+                                    )
                                 }
                                 Err(err) => Err(err),
                             }

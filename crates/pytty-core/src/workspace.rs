@@ -4329,6 +4329,18 @@ impl Workspace {
         spawn: &SpawnOptions,
         start: PaneStart<'_>,
     ) -> Result<PaneId> {
+        self.spawn_pane_inner(window, size, cwd_from, spawn, start, None)
+    }
+
+    fn spawn_pane_inner(
+        &mut self,
+        window: WindowId,
+        size: GridSize,
+        cwd_from: Option<PaneId>,
+        spawn: &SpawnOptions,
+        start: PaneStart<'_>,
+        reported_title: Option<&str>,
+    ) -> Result<PaneId> {
         let pane = match start {
             // `PYTTY_PANE` in the program's environment stays true.
             PaneStart::Attach(_, pane) | PaneStart::AttachTyttyy(pane, _)
@@ -4415,6 +4427,9 @@ impl Workspace {
                 config.daemon = self.process_daemon();
                 config.daemon_tag = pane.get();
             }
+        }
+        if let Some(title) = reported_title {
+            config.reported_title = Some(title.to_owned());
         }
         let session = match self.start_session(config.clone(), wakeup.clone(), start) {
             // A command of the config that cannot start: the login shell instead, and the

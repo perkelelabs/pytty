@@ -206,6 +206,13 @@ impl AnyMaster {
         }
     }
 
+    pub(crate) fn initial_replay_bytes(&self) -> u64 {
+        match self {
+            Self::Tyttyy(m) => m.initial_replay_bytes(),
+            _ => 0,
+        }
+    }
+
     pub(crate) fn tyttyy_takeover_writer(&self) -> io::Result<()> {
         match self {
             Self::Tyttyy(m) => m.takeover_writer(),

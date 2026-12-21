@@ -737,6 +737,12 @@ impl PtyMaster {
         self.0.tyttyy_identity()
     }
 
+    /// Number of leading bytes from the reader that belong to an attach snapshot/replay
+    /// rather than newly emitted live program output.
+    pub fn initial_replay_bytes(&self) -> u64 {
+        self.0.initial_replay_bytes()
+    }
+
     /// If backed by `tyttyy`, take over the writer role for this session.
     #[cfg(unix)]
     pub fn tyttyy_takeover_writer(&self) -> io::Result<()> {

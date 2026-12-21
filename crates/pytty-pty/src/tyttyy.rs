@@ -553,6 +553,7 @@ struct SessionBridge {
     cv: Condvar,
     exit_once: OnceLock<ExitStatus>,
     detached: AtomicBool,
+    initial_replay_bytes: u64,
 }
 
 /// Shared connection to one `tyttyy serve` instance (local or remote).
@@ -977,6 +978,8 @@ impl TyttyyConnection {
             _ => return Err(io::Error::other("unexpected attach reply")),
         };
 
+        let initial_replay_bytes =
+            snapshot.as_ref().map_or(0, Vec::len) as u64 + replay.len() as u64;
         let mut chunks = VecDeque::new();
         if let Some(snap) = snapshot
             && !snap.is_empty()
@@ -1013,6 +1016,7 @@ impl TyttyyConnection {
             cv: Condvar::new(),
             exit_once: OnceLock::new(),
             detached: AtomicBool::new(false),
+            initial_replay_bytes,
         });
         self.sessions.lock().insert(id, bridge.clone());
 
@@ -1137,6 +1141,10 @@ impl TyttyyMaster {
         e.u64(seq);
         e.size(size);
         self.bridge.conn.send_raw(7, 0, &e.0)
+    }
+
+    pub(crate) fn initial_replay_bytes(&self) -> u64 {
+        self.bridge.initial_replay_bytes
     }
 
     pub(crate) fn is_local(&self) -> bool {

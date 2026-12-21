@@ -1933,6 +1933,7 @@ impl Config {
             tyttyy_session: None,
             tyttyy_viewer: false,
             predictive_echo_ms: 50,
+            reported_title: None,
             downloads: self.images.downloads,
             visual_bell: matches!(self.notifications.bell, BellStyle::Visual | BellStyle::Both),
             timestamps: self.timestamps(profile),

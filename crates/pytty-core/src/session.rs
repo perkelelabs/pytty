@@ -150,6 +150,8 @@ pub struct SessionConfig {
     pub tyttyy_viewer: bool,
     /// Predictive echo latency threshold in milliseconds (Phase 3).
     pub predictive_echo_ms: u32,
+    /// Initial IPC/script-reported pane title, set before the PTY reader starts.
+    pub reported_title: Option<String>,
 }
 
 impl Default for SessionConfig {
@@ -185,6 +187,7 @@ impl Default for SessionConfig {
             tyttyy_session: None,
             tyttyy_viewer: false,
             predictive_echo_ms: 50,
+            reported_title: None,
         }
     }
 }
@@ -531,6 +534,9 @@ struct Shared {
     /// Per-pane title reported via IPC/scripting, overriding the VT OSC title until cleared
     /// or superseded by a new OSC title, prompt mark, reset, or program exit.
     reported_title: Mutex<Option<String>>,
+    /// Remaining leading bytes from an attach snapshot/replay whose historical VT title
+    /// and prompt marks must not clear a restored `reported_title`.
+    initial_replay_remaining: AtomicU64,
 }
 
 /// What programs may do with the clipboard (OSC 52), and reads waiting for the frontend.
@@ -602,6 +608,7 @@ impl Shared {
             triggers: Arc::default(),
             background: Mutex::new(None),
             reported_title: Mutex::new(None),
+            initial_replay_remaining: AtomicU64::new(0),
         }
     }
 
@@ -698,7 +705,12 @@ impl Shared {
 
     /// Turn the engine's events into session events: command timing, long-command
     /// notifications.
+    #[cfg(test)]
     fn vt_events(&self, events: Vec<VtEvent>) {
+        self.vt_events_inner(events, false);
+    }
+
+    fn vt_events_inner(&self, events: Vec<VtEvent>, preserve_reported_title: bool) {
         if events.is_empty() {
             return;
         }
@@ -710,11 +722,19 @@ impl Shared {
             status_changed |= self.status.lock().apply(&event);
             match &event {
                 VtEvent::TitleChanged(_) => {
-                    *self.reported_title.lock() = None;
-                    clear_reported_title = false;
+                    if preserve_reported_title {
+                        if self.reported_title.lock().is_some() {
+                            continue;
+                        }
+                    } else {
+                        *self.reported_title.lock() = None;
+                        clear_reported_title = false;
+                    }
                 }
                 VtEvent::Semantic(SemanticMark::PromptStart { .. }) | VtEvent::FullReset => {
-                    clear_reported_title = true;
+                    if !preserve_reported_title {
+                        clear_reported_title = true;
+                    }
                 }
                 VtEvent::Semantic(SemanticMark::CommandExecuted) => {
                     commands.running = Some((Instant::now(), None));
@@ -1161,6 +1181,9 @@ impl Session {
     /// A session around a terminal with its program running.
     fn on_pty(config: SessionConfig, wakeup: Wakeup, vt: Vt, pty: pytty_pty::Pty) -> Result<Self> {
         let shared = configured_shared(vt, wakeup, &config);
+        shared
+            .initial_replay_remaining
+            .store(pty.master.initial_replay_bytes(), Ordering::Release);
         let input = Input::pty(pty.writer)?;
         let child = Arc::new(pty.child);
         let modes = child.session().is_some().then(|| ModeReporter {
@@ -3592,15 +3615,25 @@ fn process_output(
 ) -> (usize, bool) {
     let total = output.len();
     let mut prepared = None;
+    let mut replay_rem = shared.initial_replay_remaining.load(Ordering::Acquire);
     loop {
+        let is_replay = replay_rem > 0;
+        let chunk = if is_replay {
+            let limit = usize::try_from(replay_rem)
+                .unwrap_or(usize::MAX)
+                .min(output.len());
+            &output[..limit]
+        } else {
+            output
+        };
         let (used, reply, events, render, stop, modes) = {
             let mut vt = shared.vt.lock();
             if let Some(prepared) = prepared.take() {
                 vt.place_image(prepared);
             }
-            let (used, stop) = vt.feed_until(output);
+            let (used, stop) = vt.feed_until(chunk);
             // Under the terminal lock, so the trigger worker knows how far ahead it is.
-            shared.triggers.output(&output[..used]);
+            shared.triggers.output(&chunk[..used]);
             // Also under it: a frame never sees a hold whose start is not recorded.
             let render = shared.update_hold(vt.render_held());
             let modes = reporter.is_some().then(|| vt.modes());
@@ -3613,6 +3646,12 @@ fn process_output(
                 modes,
             )
         };
+        if is_replay {
+            replay_rem = replay_rem.saturating_sub(used as u64);
+            shared
+                .initial_replay_remaining
+                .store(replay_rem, Ordering::Release);
+        }
         output = &output[used..];
         if let Some(replies) = replies
             && !reply.is_empty()
@@ -3622,7 +3661,7 @@ fn process_output(
         if let (Some(reporter), Some(modes)) = (reporter.as_deref_mut(), modes) {
             reporter.report(modes);
         }
-        shared.vt_events(events);
+        shared.vt_events_inner(events, is_replay);
         if render {
             shared.mark_dirty();
         }
@@ -3631,6 +3670,7 @@ fn process_output(
             // then place it and feed the rest.
             Some(Stop::Image(image)) => prepared = Some(image.prepare()),
             Some(Stop::TmuxControl) => return (total - output.len(), true),
+            None if !output.is_empty() && used > 0 => continue,
             None => return (total, false),
         }
     }
@@ -3704,6 +3744,14 @@ fn configured_shared(vt: Vt, wakeup: Wakeup, config: &SessionConfig) -> Arc<Shar
     shared
         .timestamp_repeat_mark
         .store(config.timestamp_repeat_mark, Ordering::Release);
+    if let Some(title) = config
+        .reported_title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+    {
+        *shared.reported_title.lock() = Some(title.to_owned());
+    }
     shared
 }
 
@@ -4235,5 +4283,52 @@ mod tests {
         assert_eq!(shared.reported_title(), None);
         let events = take_events();
         assert!(events.contains(&Event::TitleChanged("nvim".into())));
+    }
+
+    #[test]
+    fn initial_replay_preserves_reported_title_until_live_output() {
+        let shared = Shared::new(Vt::new(20, 4).unwrap(), None);
+        assert!(shared.set_reported_title(Some("Agent Task Alpha".into())));
+        let _ = std::mem::take(&mut *shared.events.lock());
+
+        let replay = b"\x1b]2;old shell\x1b\\\x1b]133;A\x07history";
+        let combined = [replay.as_slice(), b" live"].concat();
+        shared
+            .initial_replay_remaining
+            .store(replay.len() as u64, Ordering::Release);
+
+        let (used, stopped) = process_output(&shared, &combined, None, None);
+        assert_eq!(used, combined.len());
+        assert!(!stopped);
+        assert_eq!(shared.initial_replay_remaining.load(Ordering::Acquire), 0);
+        assert_eq!(shared.reported_title().as_deref(), Some("Agent Task Alpha"));
+        assert_eq!(shared.title(), "Agent Task Alpha");
+        let replay_events = std::mem::take(&mut *shared.events.lock());
+        assert!(
+            !replay_events
+                .iter()
+                .any(|e| matches!(e, Event::TitleChanged(_))),
+            "unexpected TitleChanged during replay: {replay_events:?}"
+        );
+
+        // Live OSC title after replay clears reported_title normally.
+        process_output(&shared, b"\x1b]2;new live\x1b\\", None, None);
+        assert_eq!(shared.reported_title(), None);
+        assert_eq!(shared.title(), "new live");
+        assert_eq!(
+            std::mem::take(&mut *shared.events.lock()),
+            vec![Event::TitleChanged("new live".into())]
+        );
+
+        // Live PromptStart also clears reported_title once replay has ended.
+        assert!(shared.set_reported_title(Some("Agent Task Beta".into())));
+        let _ = std::mem::take(&mut *shared.events.lock());
+        process_output(&shared, b"\x1b]133;A\x07", None, None);
+        assert_eq!(shared.reported_title(), None);
+        assert_eq!(shared.title(), "new live");
+        assert!(
+            std::mem::take(&mut *shared.events.lock())
+                .contains(&Event::TitleChanged("new live".into()))
+        );
     }
 }

@@ -236,6 +236,59 @@ fn tyttyy_pane_detaches_on_quit_and_restores_screen() {
 }
 
 #[test]
+fn tyttyy_warm_reattach_preserves_reported_title_across_osc_snapshot() {
+    let Ok(_bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("reattach-title");
+    let restore_dir = state.dir.join("workspace");
+    std::fs::create_dir_all(&restore_dir).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.restore.enabled = true;
+    cfg.restore.processes = true;
+    cfg.restore.contents = true;
+
+    let (mut ws1, _) = Workspace::new(cfg.clone(), Arc::new(|_: Notify| {}));
+    let spawn = SpawnOptions {
+        host: Some("local".into()),
+        command: Some(vec![
+            "/bin/sh".into(),
+            "-c".into(),
+            "printf '\\033]2;old-shell-title\\033\\\\TITLE_MARKER_99\\n'; sleep 30".into(),
+        ]),
+        ..SpawnOptions::default()
+    };
+    let win1 = ws1.open_window_with(None, &spawn).unwrap();
+    let pane1 = ws1.focused_pane(win1).unwrap();
+    let sess1 = ws1.session(pane1).unwrap();
+    wait_for_text(sess1, "TITLE_MARKER_99", Duration::from_secs(5));
+    // Wait briefly so the OSC 2 title is processed before overriding it with reported_title.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while sess1.title() != "old-shell-title" && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(sess1.title(), "old-shell-title");
+    assert!(sess1.set_reported_title(Some("Agent Task Alpha".into())));
+    assert_eq!(sess1.title(), "Agent Task Alpha");
+
+    ws1.save_session(&restore_dir, true).unwrap();
+    drop(ws1);
+
+    let (mut ws2, _) = Workspace::new(cfg, Arc::new(|_: Notify| {}));
+    let opened = ws2.restore_session(&restore_dir).unwrap();
+    assert_eq!(opened.len(), 1);
+    let pane2 = ws2.focused_pane(opened[0]).unwrap();
+    let sess2 = ws2.session(pane2).unwrap();
+    wait_for_text(sess2, "TITLE_MARKER_99", Duration::from_secs(5));
+    // Give the reader thread a moment to finish draining any replay frames.
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(sess2.reported_title().as_deref(), Some("Agent Task Alpha"));
+    assert_eq!(sess2.title(), "Agent Task Alpha");
+}
+
+#[test]
 fn tyttyy_remote_udp_bridge_through_workspace() {
     let Ok(bin) = find_tyttyy_bin() else {
         eprintln!("skipping: tyttyy binary not present");
