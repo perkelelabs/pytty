@@ -1836,6 +1836,15 @@ pub const PREFIX_DEFAULTS: &[(&str, Action)] = &[
     ("prefix+7", Action::SelectSpace(7)),
     ("prefix+8", Action::SelectSpace(8)),
     ("prefix+9", Action::SelectSpace(9)),
+    ("prefix+shift+1", Action::MoveTabToSpace(1)),
+    ("prefix+shift+2", Action::MoveTabToSpace(2)),
+    ("prefix+shift+3", Action::MoveTabToSpace(3)),
+    ("prefix+shift+4", Action::MoveTabToSpace(4)),
+    ("prefix+shift+5", Action::MoveTabToSpace(5)),
+    ("prefix+shift+6", Action::MoveTabToSpace(6)),
+    ("prefix+shift+7", Action::MoveTabToSpace(7)),
+    ("prefix+shift+8", Action::MoveTabToSpace(8)),
+    ("prefix+shift+9", Action::MoveTabToSpace(9)),
     ("prefix+shift+w", Action::RenameSpace),
     ("prefix+shift+d", Action::CloseSpace),
     ("prefix+b", Action::ToggleSidebar),
@@ -2816,6 +2825,7 @@ mod tests {
         .map(|(text, action)| (text.to_owned(), action))
         .collect();
         expected.extend((1..=9).map(|n| (format!("prefix+{n}"), Action::SelectSpace(n))));
+        expected.extend((1..=9).map(|n| (format!("prefix+shift+{n}"), Action::MoveTabToSpace(n))));
         for platform in [Platform::MacOs, Platform::Windows, Platform::Linux] {
             let bindings = KeyBindings::defaults(platform);
             for (text, action) in &expected {
@@ -2892,6 +2902,34 @@ mod tests {
             space_bindings.lookup_sequence_end(ctrl_f, &shift_space),
             None
         );
+    }
+
+    #[test]
+    fn prefix_shift_digits_match_move_tab_to_space_on_us_and_nordic_layouts() {
+        let mut bindings = KeyBindings::defaults(Platform::Linux);
+        let ctrl_f: KeyChord = "ctrl+f".parse().unwrap();
+        bindings.set_prefix(Some(ctrl_f));
+
+        let cases = [
+            (KeyCode::Digit1, '1', "!", Action::MoveTabToSpace(1)),
+            (KeyCode::Digit2, '2', "@", Action::MoveTabToSpace(2)),
+            (KeyCode::Digit2, '2', "\"", Action::MoveTabToSpace(2)),
+            (KeyCode::Digit7, '7', "&", Action::MoveTabToSpace(7)),
+            (KeyCode::Digit7, '7', "/", Action::MoveTabToSpace(7)),
+            (KeyCode::Digit9, '9', ")", Action::MoveTabToSpace(9)),
+        ];
+        for (code, unshifted, text, expected) in cases {
+            let event = KeyEvent {
+                unshifted: Some(unshifted),
+                text: Some(text.to_owned()),
+                ..KeyEvent::press(code, Mods::SHIFT)
+            };
+            assert_eq!(
+                bindings.lookup_sequence_end(ctrl_f, &event),
+                Some(expected),
+                "Shift+{unshifted} ({text:?})"
+            );
+        }
     }
 
     #[test]

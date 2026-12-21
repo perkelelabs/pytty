@@ -1272,9 +1272,19 @@ mod tests {
                 "Window",
                 "Window \u{203a} Select Tab",
                 "Window \u{203a} Select Space",
+                "Window \u{203a} Move Tab to Space",
                 "Help",
             ]
         );
+        // Window › Move Tab to Space lists Move Tab to Space 1..9 with prefix+shift+1..9.
+        let move_to_space = groups
+            .iter()
+            .find(|g| g.title == "Window \u{203a} Move Tab to Space")
+            .unwrap();
+        assert_eq!(move_to_space.items.len(), 9);
+        assert_eq!(move_to_space.items[0].action, Action::MoveTabToSpace(1));
+        assert!(move_to_space.items[0].chords.is_empty());
+        assert_eq!(move_to_space.items[0].sequences, ["Ctrl+F, Shift+1"]);
         // Unbound actions are excluded; New Tab has both a chord and a prefix sequence.
         let file = &groups[0];
         let new_tab = file

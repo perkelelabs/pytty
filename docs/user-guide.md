@@ -238,6 +238,15 @@ in the config file.
 | Select Space 7 | `⌃7` | - | `Ctrl+7` | `prefix+7` |
 | Select Space 8 | `⌃8` | - | `Ctrl+8` | `prefix+8` |
 | Select Space 9 | `⌃9` | - | `Ctrl+9` | `prefix+9` |
+| Move Tab to Space 1 | - | - | - | `prefix+shift+1` |
+| Move Tab to Space 2 | - | - | - | `prefix+shift+2` |
+| Move Tab to Space 3 | - | - | - | `prefix+shift+3` |
+| Move Tab to Space 4 | - | - | - | `prefix+shift+4` |
+| Move Tab to Space 5 | - | - | - | `prefix+shift+5` |
+| Move Tab to Space 6 | - | - | - | `prefix+shift+6` |
+| Move Tab to Space 7 | - | - | - | `prefix+shift+7` |
+| Move Tab to Space 8 | - | - | - | `prefix+shift+8` |
+| Move Tab to Space 9 | - | - | - | `prefix+shift+9` |
 | Show Sidebar | `⌃⇧B` | - | `Ctrl+Shift+B` | `prefix+b` |
 | Navigate Sidebar | - | - | - | `prefix+w` |
 | Focus Pane Left | `⌥⌘←` | `Ctrl+Alt+Left` | `Ctrl+Alt+Left` | `prefix+h` |
