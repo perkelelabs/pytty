@@ -1836,15 +1836,15 @@ pub const PREFIX_DEFAULTS: &[(&str, Action)] = &[
     ("prefix+7", Action::SelectSpace(7)),
     ("prefix+8", Action::SelectSpace(8)),
     ("prefix+9", Action::SelectSpace(9)),
-    ("prefix+shift+1", Action::MoveTabToSpace(1)),
-    ("prefix+shift+2", Action::MoveTabToSpace(2)),
-    ("prefix+shift+3", Action::MoveTabToSpace(3)),
-    ("prefix+shift+4", Action::MoveTabToSpace(4)),
-    ("prefix+shift+5", Action::MoveTabToSpace(5)),
-    ("prefix+shift+6", Action::MoveTabToSpace(6)),
-    ("prefix+shift+7", Action::MoveTabToSpace(7)),
-    ("prefix+shift+8", Action::MoveTabToSpace(8)),
-    ("prefix+shift+9", Action::MoveTabToSpace(9)),
+    ("prefix+ctrl+1", Action::MoveTabToSpace(1)),
+    ("prefix+ctrl+2", Action::MoveTabToSpace(2)),
+    ("prefix+ctrl+3", Action::MoveTabToSpace(3)),
+    ("prefix+ctrl+4", Action::MoveTabToSpace(4)),
+    ("prefix+ctrl+5", Action::MoveTabToSpace(5)),
+    ("prefix+ctrl+6", Action::MoveTabToSpace(6)),
+    ("prefix+ctrl+7", Action::MoveTabToSpace(7)),
+    ("prefix+ctrl+8", Action::MoveTabToSpace(8)),
+    ("prefix+ctrl+9", Action::MoveTabToSpace(9)),
     ("prefix+shift+w", Action::RenameSpace),
     ("prefix+shift+d", Action::CloseSpace),
     ("prefix+b", Action::ToggleSidebar),
@@ -2825,7 +2825,7 @@ mod tests {
         .map(|(text, action)| (text.to_owned(), action))
         .collect();
         expected.extend((1..=9).map(|n| (format!("prefix+{n}"), Action::SelectSpace(n))));
-        expected.extend((1..=9).map(|n| (format!("prefix+shift+{n}"), Action::MoveTabToSpace(n))));
+        expected.extend((1..=9).map(|n| (format!("prefix+ctrl+{n}"), Action::MoveTabToSpace(n))));
         for platform in [Platform::MacOs, Platform::Windows, Platform::Linux] {
             let bindings = KeyBindings::defaults(platform);
             for (text, action) in &expected {
@@ -2905,31 +2905,52 @@ mod tests {
     }
 
     #[test]
-    fn prefix_shift_digits_match_move_tab_to_space_on_us_and_nordic_layouts() {
+    fn prefix_ctrl_digits_match_move_tab_to_space() {
         let mut bindings = KeyBindings::defaults(Platform::Linux);
         let ctrl_f: KeyChord = "ctrl+f".parse().unwrap();
         bindings.set_prefix(Some(ctrl_f));
 
-        let cases = [
-            (KeyCode::Digit1, '1', "!", Action::MoveTabToSpace(1)),
-            (KeyCode::Digit2, '2', "@", Action::MoveTabToSpace(2)),
-            (KeyCode::Digit2, '2', "\"", Action::MoveTabToSpace(2)),
-            (KeyCode::Digit7, '7', "&", Action::MoveTabToSpace(7)),
-            (KeyCode::Digit7, '7', "/", Action::MoveTabToSpace(7)),
-            (KeyCode::Digit9, '9', ")", Action::MoveTabToSpace(9)),
+        let digits = [
+            (KeyCode::Digit1, '1', 1),
+            (KeyCode::Digit2, '2', 2),
+            (KeyCode::Digit3, '3', 3),
+            (KeyCode::Digit4, '4', 4),
+            (KeyCode::Digit5, '5', 5),
+            (KeyCode::Digit6, '6', 6),
+            (KeyCode::Digit7, '7', 7),
+            (KeyCode::Digit8, '8', 8),
+            (KeyCode::Digit9, '9', 9),
         ];
-        for (code, unshifted, text, expected) in cases {
-            let event = KeyEvent {
-                unshifted: Some(unshifted),
-                text: Some(text.to_owned()),
-                ..KeyEvent::press(code, Mods::SHIFT)
+        for (code, ch, n) in digits {
+            let with_unshifted = KeyEvent {
+                unshifted: Some(ch),
+                text: None,
+                ..KeyEvent::press(code, Mods::CTRL)
             };
             assert_eq!(
-                bindings.lookup_sequence_end(ctrl_f, &event),
-                Some(expected),
-                "Shift+{unshifted} ({text:?})"
+                bindings.lookup_sequence_end(ctrl_f, &with_unshifted),
+                Some(Action::MoveTabToSpace(n)),
+                "Ctrl+{ch} with unshifted"
+            );
+
+            let without_unshifted = KeyEvent {
+                unshifted: None,
+                text: None,
+                ..KeyEvent::press(code, Mods::CTRL)
+            };
+            assert_eq!(
+                bindings.lookup_sequence_end(ctrl_f, &without_unshifted),
+                Some(Action::MoveTabToSpace(n)),
+                "Ctrl+{ch} without unshifted"
             );
         }
+
+        let shift_1 = KeyEvent {
+            unshifted: Some('1'),
+            text: Some("!".to_owned()),
+            ..KeyEvent::press(KeyCode::Digit1, Mods::SHIFT)
+        };
+        assert_eq!(bindings.lookup_sequence_end(ctrl_f, &shift_1), None);
     }
 
     #[test]

@@ -981,27 +981,27 @@ fn prefix_question_requests_the_shortcuts_overlay_on_us_and_nordic_layouts() {
 
 #[cfg(unix)]
 #[test]
-fn prefix_shift_digit_moves_tab_to_space() {
+fn prefix_ctrl_digit_moves_tab_to_space() {
     let mut h = Harness::defaults("read x", "");
     let (window, pane) = h.window();
-    let shift_2 = KeyEvent {
+    let ctrl_2 = KeyEvent {
         unshifted: Some('2'),
-        text: Some("\"".to_owned()),
-        ..KeyEvent::press(KeyCode::Digit2, Mods::SHIFT)
+        text: None,
+        ..KeyEvent::press(KeyCode::Digit2, Mods::CTRL)
     };
 
     // Without spaces, the sequence is swallowed and does not reach the program.
     h.prefix(pane);
-    assert!(h.ws.key_is_bound(&shift_2));
-    assert!(h.event(pane, shift_2.clone()));
+    assert!(h.ws.key_is_bound(&ctrl_2));
+    assert!(h.event(pane, ctrl_2.clone()));
     assert!(!h.ws.prefix_pending());
     assert!(h.press(pane, KeyCode::KeyQ, Mods::empty(), "q"));
     h.wait_for(pane, "q");
     let screen = h.screen(pane);
-    assert!(!screen.contains('"') && !screen.contains('2'), "{screen:?}");
+    assert!(!screen.contains('2'), "{screen:?}");
 
     // With spaces enabled, open a second space, switch back to space 1, add a second tab,
-    // and move the active tab to space 2 with prefix+shift+2.
+    // and move the active tab to space 2 with prefix+ctrl+2.
     h.ws.set_shows_spaces(true);
     assert!(h.ws.perform(Action::NewSpace, pane).unwrap());
     let pane_s2 = h.ws.focused_pane(window).unwrap();
@@ -1014,10 +1014,11 @@ fn prefix_shift_digit_moves_tab_to_space() {
     assert_eq!(spaces[1].tabs.len(), 1);
 
     h.prefix(active_s1);
-    assert!(h.ws.key_is_bound(&shift_2));
-    assert!(h.event(active_s1, shift_2));
+    assert!(h.ws.key_is_bound(&ctrl_2));
+    assert!(h.event(active_s1, ctrl_2));
     assert!(!h.ws.prefix_pending());
-    let spaces = h.ws.spaces(window).unwrap().spaces;
-    assert_eq!(spaces[0].tabs.len(), 1);
-    assert_eq!(spaces[1].tabs.len(), 2);
+    let snapshot = h.ws.spaces(window).unwrap();
+    assert_eq!(snapshot.active_space, 0);
+    assert_eq!(snapshot.spaces[0].tabs.len(), 1);
+    assert_eq!(snapshot.spaces[1].tabs.len(), 2);
 }
