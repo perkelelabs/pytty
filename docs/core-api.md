@@ -827,8 +827,9 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   `[sidebar] agents_scope = "window"`. With the order `spaces` (default) it is
   window by window, the spaces of a window in their order, the tabs of a space in the
   order of the tab bar, the panes of a tab in layout order, and the pinned panes of a
-  window after its tabs. `priority` orders by state first and keeps that order in each
-  state. `place` is where the pane is: `<tab number> <tab title>` or `Pinned` (the tab
+  window after its tabs. `priority` orders by state first. In `Blocked`, `Error` and
+  `Done` the pane that came to the state last is first; the other states keep the order
+  of `spaces`. The ages are not saved: after a restart the panes start in tab order. `place` is where the pane is: `<tab number> <tab title>` or `Pinned` (the tab
   number is the number in its space); before it `<space> · ` when the window has two or
   more spaces, and before that `Window <number> · ` when two or more normal windows are
   open (so never with `agents_scope = "window"`). The hotkey window keeps its number then.

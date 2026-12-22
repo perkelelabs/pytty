@@ -11,6 +11,7 @@
 //! of the list never asks the PTY, and the UI thread never waits for the worker: in the
 //! Flatpak each question is a call to the host agent with no time limit (ADR 0019, ADR 0021).
 
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -360,12 +361,25 @@ struct PaneRecord {
     finished: Option<Finished>,
 }
 
+/// Since when a pane needs attention in its state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Attention {
+    state: AgentPaneState,
+    /// A higher number is newer. Panes that changed in one batch of events have the same
+    /// number, so they keep the order of the tabs.
+    since: u64,
+}
+
 /// The program names of the panes, the worker that reads them, and the work in the panes.
 #[derive(Default)]
 pub(super) struct AgentPanes {
     /// The names of the foreground program of each pane, as the worker read them last.
     programs: HashMap<PaneId, Vec<String>>,
     records: HashMap<PaneId, PaneRecord>,
+    /// The panes that need attention, for the `priority` order.
+    attention: HashMap<PaneId, Attention>,
+    /// Counts the batches of events in which a pane began to need attention.
+    attention_count: u64,
     /// Counts the changes of the list ([`Workspace::agent_panes_revision`]).
     revision: u64,
     watcher: Option<Watcher>,
@@ -419,6 +433,29 @@ impl AgentPanes {
             finished
         };
         self.records.entry(pane).or_default().finished = finished;
+    }
+
+    /// Follow the `states` of all panes. A pane that begins to need attention, or needs it
+    /// for another reason, is the newest one. A pane that stays in its state keeps its number.
+    fn update_attention(&mut self, states: impl Iterator<Item = (PaneId, AgentPaneState)>) {
+        let since = self.attention_count + 1;
+        let attention: HashMap<PaneId, Attention> = states
+            .filter(|(_, state)| state.needs_attention())
+            .map(|(pane, state)| {
+                let kept = self.attention.get(&pane).filter(|a| a.state == state);
+                (pane, kept.copied().unwrap_or(Attention { state, since }))
+            })
+            .collect();
+        if attention.values().any(|a| a.since == since) {
+            self.attention_count = since;
+        }
+        self.attention = attention;
+    }
+
+    /// The place of `pane` in its state in the `priority` order: the newest one that needs
+    /// attention first; the same for all panes that do not need it.
+    fn recency(&self, pane: PaneId) -> Reverse<u64> {
+        Reverse(self.attention.get(&pane).map_or(0, |a| a.since))
     }
 
     /// The worker read the `names` of the foreground program of `pane` (`None`: not known).
@@ -652,8 +689,8 @@ impl Workspace {
         if self.agents_sort(window) == AgentsSort::Priority {
             let mut rows: Vec<AgentPaneRow> =
                 groups.into_iter().flat_map(|group| group.rows).collect();
-            // A stable sort: in a state, the rows keep the order of the windows and tabs.
-            rows.sort_by_key(|row| row.agent.state);
+            // A stable sort: rows with the same key keep the order of the windows and tabs.
+            rows.sort_by_key(|row| (row.agent.state, self.agent_panes.recency(row.pane)));
             return rows.into_iter().map(AgentsListRow::Agent).collect();
         }
         let mut list = Vec::new();
@@ -669,7 +706,8 @@ impl Workspace {
     /// ([`Workspace::agents_sort`]): `spaces` is window by window, the spaces of a window in
     /// their order, the tabs of a space in the order of the tab bar, the panes of a tab in
     /// layout order, and the pinned panes of a window after its tabs; `priority` orders by
-    /// [`AgentPaneState`] first. It never asks the PTY.
+    /// [`AgentPaneState`] first, and in `Blocked`, `Error` and `Done` the pane that came to
+    /// the state last is first. It never asks the PTY.
     pub fn agent_panes(&self, window: WindowId) -> Vec<AgentPaneRow> {
         let rows = self.agents_list(window).into_iter();
         rows.filter_map(|row| match row {
@@ -969,6 +1007,11 @@ impl Workspace {
         let records = &mut self.agent_panes.records;
         records.retain(|pane, _| self.panes.contains_key(pane));
         if changed {
+            let panes = self.panes.keys();
+            let states: Vec<(PaneId, AgentPaneState)> = panes
+                .filter_map(|&pane| Some((pane, self.pane_state(pane)?)))
+                .collect();
+            self.agent_panes.update_attention(states.into_iter());
             self.agent_panes.revision += 1;
             for &pane in self.panes.keys() {
                 self.refresh_timestamps(pane);

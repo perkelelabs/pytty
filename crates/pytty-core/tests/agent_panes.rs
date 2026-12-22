@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use pytty_core::frame_types::OverlayKind;
 use pytty_core::{
     Action, AgentPaneState, AgentsListRow, AgentsScope, AgentsSort, Config, Direction, Event,
-    Frame, KeyBindings, KeyCode, KeyEvent, Mods, Notify, PaneId, Platform, SpawnOptions,
-    Unavailable, WindowId, Workspace, WorkspaceEvent,
+    Frame, KeyBindings, KeyCode, KeyEvent, Mods, Notify, PaneId, Platform, ProgramState,
+    SpawnOptions, Unavailable, WindowId, Workspace, WorkspaceEvent,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -107,6 +107,21 @@ impl Harness {
             "printf '\\033]{sequence}\\033\\\\'; read x; printf '\\033]133;A\\033\\\\'; read x"
         );
         self.tab_with(after, &["/bin/sh", "-c", &script])
+    }
+
+    /// Type a line in `pane`, and poll until the workspace handled its report of `state`. The
+    /// state of the pane alone is not enough: it can be there before the event.
+    fn next_report(&mut self, pane: PaneId, state: ProgramState) {
+        self.ws.session(pane).unwrap().write(b"\n");
+        let deadline = Instant::now() + TIMEOUT;
+        let reports = |event: &WorkspaceEvent| {
+            matches!(event, WorkspaceEvent::Pane { pane: of, event: Event::StatusChanged(status) }
+                if *of == pane && status.records.iter().any(|r| r.state == state))
+        };
+        while !self.ws.poll_events().iter().any(reports) {
+            assert!(Instant::now() < deadline, "timed out waiting for {state:?}");
+            let _ = self.woken.recv_timeout(Duration::from_millis(20));
+        }
     }
 
     /// The panes of the agents list of `window`, in its order.
@@ -220,6 +235,40 @@ fn the_priority_order_puts_the_pane_that_needs_you_first() {
         let panes = [working, done, blocked];
         assert_eq!(h.rows(window), expected.map(|i| panes[i]), "{sort:?}");
     }
+}
+
+/// In a state that needs attention, the pane that came to it last is first, also when its
+/// tab is not the last one. A report of the same state again does not move a pane.
+#[test]
+fn the_priority_order_puts_the_newest_result_first() {
+    let mut h = Harness::new(|config| config.sidebar.agents_sort = AgentsSort::Priority);
+    let window = h.ws.open_window(None).unwrap();
+    h.ws.set_window_focused(window, false);
+    let quiet = h.ws.focused_pane(window).unwrap();
+    // Each line typed in the pane sends the next report.
+    let osc = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'; read x; ");
+    let script = [osc("working"), osc("done"), osc("done"), osc("working")].concat() + &osc("done");
+    let mut panes = Vec::new();
+    let mut after = quiet;
+    for _ in 0..3 {
+        after = h.tab_with(after, &["/bin/sh", "-c", &script]);
+        panes.push(after);
+    }
+    let [a, b, c] = panes[..] else { unreachable!() };
+    h.wait_until("three reports", |ws| ws.agent_panes(window).len() == 3);
+    assert_eq!(h.rows(window), [a, b, c], "working: the order of the tabs");
+
+    for pane in [b, c, a] {
+        h.next_report(pane, ProgramState::Done);
+    }
+    assert_eq!(h.rows(window), [a, c, b]);
+
+    h.next_report(b, ProgramState::Done);
+    assert_eq!(h.rows(window), [a, c, b], "the same state again");
+
+    h.next_report(b, ProgramState::Working);
+    h.next_report(b, ProgramState::Done);
+    assert_eq!(h.rows(window), [b, a, c], "a new result");
 }
 
 /// The order that the user chose in a window (`toggle_agents_sort`) wins over the setting
