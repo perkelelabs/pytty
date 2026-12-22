@@ -1,0 +1,39 @@
+diff --git a/pkg/highway/build.zig b/pkg/highway/build.zig
+index af3300e..e5087db 100644
+--- a/pkg/highway/build.zig
++++ b/pkg/highway/build.zig
+@@ -103,6 +103,8 @@ pub fn build(b: *std.Build) !void {
+         try flags.appendSlice(b.allocator, &.{
+             // -fno-autolink also drops UCRT's /alternatename fallback.
+             "-D_Avx2WmemEnabledWeakValue=_Avx2WmemEnabled",
++            // pytty: the STL of a new MSVC wants a newer Clang than the one in Zig.
++            "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+             "-fno-autolink",
+             "-fno-stack-protector",
+         });
+diff --git a/pkg/simdutf/build.zig b/pkg/simdutf/build.zig
+index 3efc082..37943e8 100644
+--- a/pkg/simdutf/build.zig
++++ b/pkg/simdutf/build.zig
+@@ -57,6 +57,8 @@ pub fn build(b: *std.Build) !void {
+                 "-D_USE_STD_VECTOR_ALGORITHMS=0",
+                 // -fno-autolink also drops UCRT's /alternatename fallback.
+                 "-D_Avx2WmemEnabledWeakValue=_Avx2WmemEnabled",
++                // pytty: the STL of a new MSVC wants a newer Clang than the one in Zig.
++                "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+                 "-fno-autolink",
+                 "-fno-stack-protector",
+             });
+diff --git a/src/build/SharedDeps.zig b/src/build/SharedDeps.zig
+index 7f777fa..cf1cc24 100644
+--- a/src/build/SharedDeps.zig
++++ b/src/build/SharedDeps.zig
+@@ -984,6 +984,8 @@ pub fn addSimd(
+         if (target.result.abi == .msvc) try flags.appendSlice(b.allocator, &.{
+             // -fno-autolink also drops UCRT's /alternatename fallback.
+             "-D_Avx2WmemEnabledWeakValue=_Avx2WmemEnabled",
++            // pytty: the STL of a new MSVC wants a newer Clang than the one in Zig.
++            "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
+             "-fno-autolink",
+         });
+ 
