@@ -1433,7 +1433,7 @@ impl Workspace {
             0 => false,
             1 => {
                 self.platform != Platform::MacOs
-                    && self.quit_keeps_programs()
+                    && (self.quit_keeps_programs() || self.keeps_server_sessions(windows))
                     && self.windows.iter().all(|w| windows.contains(&w.id))
             }
             _ => saved.iter().all(|w| windows.contains(w)),

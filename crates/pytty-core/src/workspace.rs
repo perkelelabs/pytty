@@ -21,6 +21,7 @@ mod navigation;
 mod processes;
 mod relaunch;
 mod restore;
+mod servers;
 mod sidebar_look;
 mod space_name;
 mod spaces;
@@ -226,6 +227,7 @@ pub use restore::{
     SavedNode, SavedPane, SavedPinned, SavedSession, SavedSpace, SavedTab, SavedWindow,
     default_state_dir,
 };
+pub use servers::{ServerPick, ServerRow};
 pub use sidebar_look::{STATE_CONTRAST, SidebarLook};
 pub use spaces::{
     OpenedTab, SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX,
@@ -708,6 +710,7 @@ pub struct Workspace {
     quick_exit: std::time::Duration,
     /// The daemon that programs outlive the app in (`[restore] processes`).
     processes: processes::Processes,
+    servers: servers::Servers,
     /// The connected screens ([`Workspace::set_screens`]).
     screens: Vec<WindowScreen>,
     /// The last value of `Window::focused_at`.
@@ -804,6 +807,7 @@ impl Workspace {
             broadcast_source: None,
             broadcast_press: None,
             processes: processes::Processes::default(),
+            servers: servers::Servers::default(),
             command_problems: Default::default(),
             insert_path: Default::default(),
             config_failure: None,
@@ -1625,7 +1629,7 @@ impl Workspace {
             return Ok(None);
         };
         let size = session.pane_size();
-        let split_axis = if spawn.command.is_some() {
+        let split_axis = if spawn.command.is_some() || spawn.session.is_some() {
             None
         } else {
             match self.config.window.new_tab_split {
@@ -4373,7 +4377,12 @@ impl Workspace {
             }
             sess.working_directory()
         });
-        if let Some(cwd) = spawn.cwd.clone().or(same_host_cwd) {
+        if is_remote_tyttyy && self.platform == Platform::Windows {
+            // The shell and the directory of the config are for this machine: the server has
+            // neither PowerShell nor `C:\`. An empty command is the login shell there.
+            config.command.clear();
+            config.cwd = spawn.cwd.clone().or(same_host_cwd);
+        } else if let Some(cwd) = spawn.cwd.clone().or(same_host_cwd) {
             config.cwd = Some(cwd);
         }
         if let Some(command) = &spawn.command {
@@ -4400,27 +4409,19 @@ impl Workspace {
             config.daemon = self.process_daemon();
             config.daemon_tag = pane.get();
         } else if let Some(host) = &spawn.host {
-            #[cfg(unix)]
-            {
-                let conn = self.tyttyy_connection(host)?;
-                config.tyttyy = Some(conn);
-                config.tyttyy_session = spawn.session.clone();
-                config.tyttyy_viewer = spawn.viewer;
-                if host == "local" {
-                    config.daemon_tag = pane.get();
-                }
-                config.predictive_echo_ms = self
-                    .config
-                    .hosts
-                    .iter()
-                    .find(|h| h.name == *host)
-                    .map_or(50, |h| h.predictive_echo_ms);
+            let conn = self.tyttyy_connection(host)?;
+            config.tyttyy = Some(conn);
+            config.tyttyy_session = spawn.session.clone();
+            config.tyttyy_viewer = spawn.viewer;
+            if host == "local" {
+                config.daemon_tag = pane.get();
             }
-            // Always an error here: tyttyy exists on Unix only.
-            #[cfg(not(unix))]
-            {
-                self.tyttyy_connection(host)?;
-            }
+            config.predictive_echo_ms = self
+                .config
+                .hosts
+                .iter()
+                .find(|h| h.name == *host)
+                .map_or(50, |h| h.predictive_echo_ms);
         } else {
             #[cfg(unix)]
             if let Some(conn) = self.local_tyttyy_connection() {
@@ -4501,7 +4502,11 @@ impl Workspace {
         wakeup: crate::session::Wakeup,
         start: PaneStart<'_>,
     ) -> Result<Session> {
-        self.config.prepare_shell_integration(&mut config);
+        // On Windows a `tyttyy` session is on another machine: the integration would start
+        // PowerShell there with the scripts of this one.
+        if self.platform != Platform::Windows || config.tyttyy.is_none() {
+            self.config.prepare_shell_integration(&mut config);
+        }
         match start {
             PaneStart::Fresh | PaneStart::AttachTyttyy(_, None) => Session::spawn(config, wakeup),
             PaneStart::Below(contents) | PaneStart::AttachTyttyy(_, Some(contents)) => {

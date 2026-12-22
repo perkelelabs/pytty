@@ -14,6 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::{Rc, Weak};
 
+use pytty_core::workspace::ServerPick;
 use pytty_core::{PaneId, PathItem};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -72,6 +73,8 @@ pub enum Mode {
     FindGlobally,
     /// The activity list: the panes that need the user.
     Activity,
+    /// The servers with `tyttyy` and the sessions that run there.
+    Servers,
     /// The files and folders of the folder of a pane, at its text cursor.
     InsertPath,
 }
@@ -83,6 +86,7 @@ impl Mode {
             Mode::Shortcuts => "Search keyboard shortcuts",
             Mode::FindGlobally => "Find in all panes",
             Mode::Activity => "Go to a pane",
+            Mode::Servers => "Go to a server or a session",
             Mode::InsertPath => "Filter files and folders",
         }
     }
@@ -94,6 +98,7 @@ impl Mode {
             Mode::Shortcuts => "Keyboard shortcuts",
             Mode::FindGlobally => "Panes with matches",
             Mode::Activity => "Panes",
+            Mode::Servers => "Servers and sessions",
             Mode::InsertPath => "Files and folders",
         }
     }
@@ -109,7 +114,7 @@ impl Mode {
     /// Rows of two lines: the detail is under the title (a match preview, the group and the
     /// place of a pane), not at the right.
     fn two_lines(self) -> bool {
-        matches!(self, Mode::FindGlobally | Mode::Activity)
+        matches!(self, Mode::FindGlobally | Mode::Activity | Mode::Servers)
     }
 }
 
@@ -136,6 +141,8 @@ pub enum EntryAction {
     Reveal(PaneId),
     /// Type the path of this item of the Insert Path list.
     Path(PathItem),
+    /// Do what this row of the server list says (`ws.pick_server_row`).
+    Server(ServerPick),
     /// A row that only tells something (Insert Path: loading, a failure, no match).
     Nothing,
 }
@@ -858,7 +865,17 @@ impl Palette {
         if entry.as_ref().is_some_and(|e| !e.enabled) {
             return;
         }
-        self.close();
+        // The list shows the sessions of the server when they come.
+        let connects = matches!(
+            entry,
+            Some(Entry {
+                action: EntryAction::Server(ServerPick::Connect(_)),
+                ..
+            })
+        );
+        if !connects {
+            self.close();
+        }
         if let (Some(entry), Some(owner)) = (entry, self.owner.upgrade()) {
             owner.palette_chose(self.mode.get(), entry.action);
         }

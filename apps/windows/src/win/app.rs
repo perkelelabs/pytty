@@ -100,6 +100,8 @@ pub struct App {
     /// The core's `activity_revision` after the last `pump`: an open activity list reads its
     /// rows again when it changes.
     activity_revision: Cell<u64>,
+    /// The same for the core's `servers_revision` and an open server list.
+    servers_revision: Cell<u64>,
 }
 
 impl App {
@@ -129,6 +131,7 @@ impl App {
             closing: RefCell::new(Vec::new()),
             config_banner: RefCell::new(None),
             activity_revision: Cell::new(0),
+            servers_revision: Cell::new(0),
         });
         notify::register(hinstance);
         app.register_classes()?;
@@ -533,6 +536,12 @@ impl App {
         if self.activity_revision.replace(revision) != revision {
             for window in self.live_windows() {
                 window.activity_changed();
+            }
+        }
+        let revision = self.ws().servers_revision();
+        if self.servers_revision.replace(revision) != revision {
+            for window in self.live_windows() {
+                window.servers_changed();
             }
         }
     }

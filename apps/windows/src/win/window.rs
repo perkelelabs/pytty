@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use pytty_core::config::{BannerMore, ProblemBanner};
 use pytty_core::frame_types::Rgb;
 use pytty_core::hotkey_frame::{Cells, hotkey_lengths};
-use pytty_core::workspace::WindowState;
+use pytty_core::workspace::{ServerPick, WindowState};
 use pytty_core::{
     CellPoint, DividerRect, Frame, GridSize, KeyCode, KeyEvent, Mods, MouseAction, MouseButton,
     MouseEvent, MouseOutcome, PaneId, PaneRect, PathCompletion, PathItemKind, SearchCase,
@@ -93,6 +93,7 @@ const WM_APP_ACTIVE: u32 = WM_APP + 5;
 /// `profile_menu` has the others).
 const IDM_SETTINGS: usize = 0x0010;
 const IDM_ACTIVITY: usize = 0x0030;
+const IDM_SERVERS: usize = 0x0040;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowKind {
@@ -514,6 +515,8 @@ impl Window {
                         window.profile_menus.set(Some((tab, new_window)));
                         window.fill_profile_menus();
                     }
+                    let _ =
+                        AppendMenuW(menu, MF_STRING, IDM_SERVERS, windows::core::w!("Servers…"));
                     let _ =
                         AppendMenuW(menu, MF_STRING, IDM_ACTIVITY, windows::core::w!("Activity"));
                     let _ =
@@ -2084,6 +2087,7 @@ impl Window {
             PaletteMode::FindGlobally => Vec::new(),
             PaletteMode::Commands => self.palette_entries(""),
             PaletteMode::Activity => self.activity_entries(""),
+            PaletteMode::Servers => self.server_entries(""),
             PaletteMode::Shortcuts => self.action_entries(true),
             PaletteMode::InsertPath => return,
         };
@@ -2219,6 +2223,53 @@ impl Window {
         }
     }
 
+    /// "Servers…": the servers with `tyttyy` and their sessions, in the palette popup.
+    pub fn show_servers(self: &Rc<Self>) {
+        self.app.ws().servers_start();
+        self.show_palette(PaletteMode::Servers);
+    }
+
+    fn server_entries(&self, query: &str) -> Vec<PaletteEntry> {
+        self.app
+            .ws()
+            .server_rows(query)
+            .into_iter()
+            .map(|row| PaletteEntry {
+                title: row.title,
+                matched: row.matched,
+                detail: row.subtitle,
+                enabled: row.pick != ServerPick::Nothing,
+                action: EntryAction::Server(row.pick),
+            })
+            .collect()
+    }
+
+    /// A server answered or failed: read the rows of an open list again.
+    pub fn servers_changed(&self) {
+        let palette = self.palette.borrow().clone();
+        if let Some(palette) = palette.filter(|p| p.is_open() && p.mode() == PaletteMode::Servers) {
+            palette.reload(self.server_entries(&palette.query()));
+        }
+    }
+
+    fn server_chosen(&self, pick: &ServerPick) {
+        let Some(pane) = self.focused_pane() else {
+            return;
+        };
+        let result = self.app.ws().pick_server_row(pick, pane);
+        self.app.wake_renderer();
+        self.app.pump();
+        if let Err(err) = result {
+            log!("server list: {err}");
+            super::dialogs::notice(
+                self.hwnd(),
+                "The terminal on the server could not be opened",
+                &err.to_string(),
+                true,
+            );
+        }
+    }
+
     /// The palette's field changed: re-rank the command palette, or search all panes.
     pub fn palette_query(&self, mode: PaletteMode, text: &str) {
         match mode {
@@ -2230,6 +2281,12 @@ impl Window {
             }
             PaletteMode::Activity => {
                 let entries = self.activity_entries(text);
+                if let Some(palette) = self.palette.borrow().clone() {
+                    palette.set_entries(entries);
+                }
+            }
+            PaletteMode::Servers => {
+                let entries = self.server_entries(text);
                 if let Some(palette) = self.palette.borrow().clone() {
                     palette.set_entries(entries);
                 }
@@ -2311,6 +2368,7 @@ impl Window {
                 self.app.wake_renderer();
                 self.app.pump();
             }
+            EntryAction::Server(pick) => self.server_chosen(&pick),
             EntryAction::Path(item) => self.insert_path_commit(&item.name),
             EntryAction::Nothing => {}
         }
@@ -3024,7 +3082,7 @@ impl Window {
         cancelled
     }
 
-    fn on_button_up(&self, button: MouseButton, lp: LPARAM) {
+    fn on_button_up(self: &Rc<Self>, button: MouseButton, lp: LPARAM) {
         if button == MouseButton::Left {
             self.stop_selection_autoscroll();
         }
@@ -3461,6 +3519,11 @@ impl Window {
                     profile_menu::MANAGE,
                     windows::core::w!("Manage profiles…"),
                 );
+                if opens == Opens::Tab {
+                    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                    let _ =
+                        AppendMenuW(menu, MF_STRING, IDM_SERVERS, windows::core::w!("Servers…"));
+                }
             }
         }
         *self.profile_names.borrow_mut() = names;
@@ -3493,7 +3556,7 @@ impl Window {
     }
 
     /// Right-click on the new-tab button: the items of "New Tab with Profile".
-    fn show_tab_profile_menu(&self, x: f32, y: f32) {
+    fn show_tab_profile_menu(self: &Rc<Self>, x: f32, y: f32) {
         let Some((tab, _)) = self.profile_menus.get() else {
             return;
         };
@@ -3514,7 +3577,11 @@ impl Window {
                 None,
             )
         };
-        self.profile_command(command.0 as usize);
+        if command.0 as usize == IDM_SERVERS {
+            self.show_servers();
+        } else {
+            self.profile_command(command.0 as usize);
+        }
     }
 
     fn refresh_theme(&self) {
@@ -3720,6 +3787,10 @@ impl Window {
             }
             WM_SYSCOMMAND if wp.0 & 0xFFF0 == IDM_ACTIVITY => {
                 self.perform("show_activity", None);
+                Some(LRESULT(0))
+            }
+            WM_SYSCOMMAND if wp.0 & 0xFFF0 == IDM_SERVERS => {
+                self.show_servers();
                 Some(LRESULT(0))
             }
             WM_SYSCOMMAND if self.profile_command(wp.0 & 0xFFF0) => Some(LRESULT(0)),

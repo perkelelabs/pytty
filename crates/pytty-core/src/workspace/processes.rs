@@ -6,7 +6,6 @@
 //! backends can coexist during transitions: existing `pytty-ptyd` sessions remain attached
 //! and alive even when new local tabs launch in `tyttyy`.
 
-#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -59,6 +58,7 @@ pub(super) struct Processes {
     local_tyttyy: bool,
     /// Path to the local `tyttyy` binary, when known (for update watching).
     local_tyttyy_program: Option<PathBuf>,
+    #[cfg(unix)]
     tyttyy_retry_after: Option<Instant>,
     /// The quit to come ends the programs ([`Workspace::end_programs_on_quit`]).
     pub(super) end_on_quit: bool,
@@ -68,8 +68,7 @@ pub(super) struct Processes {
     #[cfg(unix)]
     pub(super) detached_tyttyy: Vec<(String, PaneId)>,
     /// Active `tyttyy serve` connections keyed by host name (`"local"` or `[[hosts]]` name).
-    #[cfg(unix)]
-    tyttyy_hosts: BTreeMap<String, Arc<pytty_pty::tyttyy::TyttyyConnection>>,
+    pub(super) tyttyy_hosts: BTreeMap<String, Arc<pytty_pty::tyttyy::TyttyyConnection>>,
 }
 
 impl Processes {
@@ -138,7 +137,6 @@ impl Workspace {
 
     /// Get or open a `tyttyy serve` connection for `host` (`"local"`, a configured
     /// `[[hosts]]` entry, or an ad-hoc SSH host).
-    #[cfg(unix)]
     pub fn tyttyy_connection(
         &mut self,
         host: &str,
@@ -162,14 +160,6 @@ impl Workspace {
             .tyttyy_hosts
             .insert(host.to_owned(), conn.clone());
         Ok(conn)
-    }
-
-    #[cfg(not(unix))]
-    pub fn tyttyy_connection(&mut self, _host: &str) -> crate::Result<Arc<()>> {
-        Err(crate::Error::Spawn(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "tyttyy is not supported on this platform yet",
-        )))
     }
 
     /// Enable the fallback `pytty-ptyd` daemon for `[restore] processes`.
@@ -303,6 +293,15 @@ impl Workspace {
         (restore.enabled || self.restart.requested)
             && restore.processes
             && !self.processes.end_on_quit
+    }
+
+    /// Whether quitting now leaves a `tyttyy` session of `windows` running: also without a
+    /// local daemon (Windows), because the session is on a server.
+    pub(super) fn keeps_server_sessions(&self, windows: &[WindowId]) -> bool {
+        self.keep_tyttyy_processes()
+            && (self.panes.values()).any(|pane| {
+                windows.contains(&pane.window) && pane.session.tyttyy_running_identity().is_some()
+            })
     }
 
     /// Whether quitting now leaves the pane's program running.
@@ -919,6 +918,7 @@ impl Workspace {
     }
 }
 
+#[cfg(unix)]
 fn wrap_host_path_with_fd3(cmd: Vec<String>) -> Vec<String> {
     let mut argv = vec![
         "flatpak-spawn".to_owned(),
@@ -934,6 +934,7 @@ fn wrap_host_path_with_fd3(cmd: Vec<String>) -> Vec<String> {
     argv
 }
 
+#[cfg(unix)]
 pub(crate) fn tyttyy_adopt_command(local_bin: Option<&Path>, in_sandbox: bool) -> Vec<String> {
     if in_sandbox {
         return wrap_host_path_with_fd3(vec![
@@ -954,6 +955,7 @@ pub(crate) fn tyttyy_adopt_command(local_bin: Option<&Path>, in_sandbox: bool) -
     ]
 }
 
+#[cfg(unix)]
 pub(crate) fn tyttyy_handoff_command(
     session_id: &str,
     local_bin: Option<&Path>,
@@ -1012,6 +1014,29 @@ fn wrap_host_path(cmd: Vec<String>) -> Vec<String> {
     argv
 }
 
+/// Options of the default `ssh` transport. The Windows app has no terminal where `ssh` could
+/// ask for a password or about a new host key: it fails at once, and its message says why.
+/// Without a terminal nobody would see a dead connection either, so `ssh` looks for one.
+const SSH_OPTIONS: &[&str] = if cfg!(windows) {
+    &[
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=8",
+        "-o",
+        "ServerAliveInterval=15",
+    ]
+} else {
+    &[]
+};
+
+fn ssh_command(host: &str) -> Vec<String> {
+    let mut argv = vec!["ssh".to_owned(), "-T".to_owned()];
+    argv.extend(SSH_OPTIONS.iter().map(|&option| option.to_owned()));
+    argv.extend([host, "tyttyy", "serve"].map(str::to_owned));
+    argv
+}
+
 pub(crate) fn tyttyy_transport_command(
     host: &str,
     cfg: Option<&crate::config::HostConfig>,
@@ -1064,13 +1089,7 @@ pub(crate) fn tyttyy_transport_command(
     if let Some(bin) = local_bin {
         bridge.push(bin.to_string_lossy().into_owned());
     } else {
-        return vec![
-            "ssh".to_owned(),
-            "-T".to_owned(),
-            host.to_owned(),
-            "tyttyy".to_owned(),
-            "serve".to_owned(),
-        ];
+        return ssh_command(host);
     }
     if !allow_udp {
         bridge.push("--no-udp".to_owned());
@@ -1122,8 +1141,11 @@ mod tests {
         );
         assert_eq!(
             tyttyy_transport_command("server", None, None, false),
-            vec!["ssh", "-T", "server", "tyttyy", "serve"]
+            super::ssh_command("server")
         );
+        let ssh = super::ssh_command("server");
+        assert_eq!(ssh[..2], ["ssh", "-T"]);
+        assert_eq!(ssh[ssh.len() - 3..], ["server", "tyttyy", "serve"]);
         let no_udp = HostConfig {
             name: "server".into(),
             udp: false,

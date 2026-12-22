@@ -142,7 +142,6 @@ pub struct SessionConfig {
     pub daemon_tag: u64,
     /// Optional `tyttyy serve` connection (local or remote). When set, the session runs
     /// through `tyttyy` instead of `pytty-ptyd` or a direct PTY.
-    #[cfg(unix)]
     pub tyttyy: Option<Arc<pytty_pty::tyttyy::TyttyyConnection>>,
     /// Existing `tyttyy` session id or name to attach to when `tyttyy` is set.
     pub tyttyy_session: Option<String>,
@@ -182,7 +181,6 @@ impl Default for SessionConfig {
             triggers: Arc::from(Vec::new()),
             daemon: None,
             daemon_tag: 0,
-            #[cfg(unix)]
             tyttyy: None,
             tyttyy_session: None,
             tyttyy_viewer: false,
@@ -1067,7 +1065,6 @@ impl Session {
         let restored = snapshot.and_then(|snapshot| Vt::restore(snapshot).ok());
         let vt = configured_vt(&config, size, restored)?;
         let command = pty_command(&config);
-        #[cfg(unix)]
         if let Some(conn) = &config.tyttyy {
             let pty = if let Some(sid) = &config.tyttyy_session {
                 let role = if config.tyttyy_viewer {
@@ -1395,7 +1392,6 @@ impl Session {
     /// [`Session::write`] without a copy.
     fn send(&self, bytes: Vec<u8>) {
         if self.shared.tmux.lock().is_none() {
-            #[cfg(unix)]
             if let Program::Pty { master, .. } = &self.program
                 && let Some(echo) = master.tyttyy_echo_state()
             {
@@ -1410,7 +1406,6 @@ impl Session {
     }
 
     /// If backed by `tyttyy`, return `(host, session_id)`.
-    #[cfg(unix)]
     pub fn tyttyy_identity(&self) -> Option<(String, String)> {
         let Program::Pty { master, .. } = &self.program else {
             return None;
@@ -1420,49 +1415,35 @@ impl Session {
 
     /// If backed by a live (not yet exited) `tyttyy` session, return `(host, session_id)`.
     pub fn tyttyy_running_identity(&self) -> Option<(String, String)> {
-        #[cfg(unix)]
-        {
-            let Program::Pty { master, child, .. } = &self.program else {
-                return None;
-            };
-            if child.exit_status().is_some() {
-                return None;
-            }
-            master.tyttyy_identity()
+        let Program::Pty { master, child, .. } = &self.program else {
+            return None;
+        };
+        if child.exit_status().is_some() {
+            return None;
         }
-        #[cfg(not(unix))]
-        {
-            None
-        }
+        master.tyttyy_identity()
     }
 
     /// Leave a running `tyttyy` session alive and detach this client pane from it.
     pub(crate) fn detach_tyttyy(&self) -> Option<(String, String)> {
-        #[cfg(unix)]
-        {
-            let identity = self.tyttyy_running_identity()?;
-            let Program::Pty { child, .. } = &self.program else {
-                return None;
-            };
-            child.stop_reading();
-            self.shared.wait_reader_done(DETACH_READ_TIMEOUT);
-            *self.shared.wakeup.write() = None;
-            self.shared.triggers.stop();
-            match child.detach(None) {
-                Ok(()) => Some(identity),
-                Err(err) => {
-                    log::warn!(
-                        "tyttyy session {}/{} could not be detached ({err}); closing it",
-                        identity.0,
-                        identity.1
-                    );
-                    None
-                }
+        let identity = self.tyttyy_running_identity()?;
+        let Program::Pty { child, .. } = &self.program else {
+            return None;
+        };
+        child.stop_reading();
+        self.shared.wait_reader_done(DETACH_READ_TIMEOUT);
+        *self.shared.wakeup.write() = None;
+        self.shared.triggers.stop();
+        match child.detach(None) {
+            Ok(()) => Some(identity),
+            Err(err) => {
+                log::warn!(
+                    "tyttyy session {}/{} could not be detached ({err}); closing it",
+                    identity.0,
+                    identity.1
+                );
+                None
             }
-        }
-        #[cfg(not(unix))]
-        {
-            None
         }
     }
 
@@ -1477,8 +1458,15 @@ impl Session {
         self.predictive_echo.lock().overlay_text()
     }
 
+    /// If backed by `tyttyy`, whether this client types (`Writer`) or only watches.
+    pub fn tyttyy_role(&self) -> Option<pytty_pty::tyttyy::Role> {
+        let Program::Pty { master, .. } = &self.program else {
+            return None;
+        };
+        master.tyttyy_echo_state().map(|state| state.role)
+    }
+
     /// Take over writer role on a `tyttyy` session.
-    #[cfg(unix)]
     pub fn tyttyy_takeover_writer(&self) -> std::io::Result<()> {
         let Program::Pty { master, .. } = &self.program else {
             return Err(std::io::Error::new(
@@ -1490,7 +1478,6 @@ impl Session {
     }
 
     /// Reconnect the underlying `tyttyy` transport and resume active sessions.
-    #[cfg(unix)]
     pub fn tyttyy_reconnect(&self) -> std::io::Result<()> {
         let Program::Pty { master, .. } = &self.program else {
             return Err(std::io::Error::new(
@@ -3003,7 +2990,6 @@ impl Session {
 
     /// Detach a `tyttyy`-backed session without sending `SIGHUP`, returning
     /// `(host, session_id, snapshot)` so the caller can hand it off or re-attach it.
-    #[cfg(unix)]
     pub(crate) fn detach_tyttyy_with_snapshot(&self) -> Option<(String, String, Option<Vec<u8>>)> {
         let (host, sid) = self.tyttyy_running_identity()?;
         let Program::Pty { child, .. } = &self.program else {
@@ -3021,11 +3007,6 @@ impl Session {
                 None
             }
         }
-    }
-
-    #[cfg(not(unix))]
-    pub(crate) fn detach_tyttyy_with_snapshot(&self) -> Option<(String, String, Option<Vec<u8>>)> {
-        None
     }
 
     /// Hang up and stop notifying, even while other `Arc`s (a render thread) still hold the
@@ -3070,7 +3051,6 @@ impl Session {
             let hover = input.hover.as_ref().map(|hit| (hit.start, hit.end));
             (input.focused, hover, input.preedit.clone())
         };
-        #[cfg(unix)]
         let echo_overlay = if let Program::Pty { master, .. } = &self.program
             && let Some(echo) = master.tyttyy_echo_state()
         {
@@ -3085,8 +3065,6 @@ impl Session {
         } else {
             None
         };
-        #[cfg(not(unix))]
-        let echo_overlay: Option<String> = None;
         let preedit = ime_preedit.or_else(|| {
             echo_overlay.map(|text| {
                 let len = text.len();

@@ -672,7 +672,7 @@ section! {
         window_frame: RestoredFrame = RestoredFrame::Last, "Restored windows";
         /// Also restore each terminal's screen and scrollback. Off by default: scrollback can hold secrets, and it is stored unencrypted in the state directory (private to you: 0700 directory and 0600 files on macOS and Linux, your per-user folder on Windows).
         contents: bool = false, "Restore terminal contents";
-        /// Keep the programs in the panes running when the app quits, crashes or is updated, and show them again at the next launch (macOS and Linux; needs `enabled`). Uses the standalone `tyttyy` backend when installed and falls back to the bundled `pytty-ptyd` daemon; while no app runs it keeps the end of each program's output (4 MiB) and the terminal's screen and scrollback. Closing a pane, tab or window ends its programs as always, except the close button (or Alt+F4) of the last window on Linux, which quits as Quit does; `quit_and_end_programs` quits and ends them all. Off: programs end with the app.
+        /// Keep the programs in the panes running when the app quits, crashes or is updated, and show them again at the next launch (macOS and Linux, on Windows only the terminals on a server; needs `enabled`). Uses the standalone `tyttyy` backend when installed and falls back to the bundled `pytty-ptyd` daemon; while no app runs it keeps the end of each program's output (4 MiB) and the terminal's screen and scrollback. Closing a pane, tab or window ends its programs as always, except the close button (or Alt+F4) of the last window on Linux and Windows, which quits as Quit does when programs run on; `quit_and_end_programs` quits and ends them all. Off: programs end with the app.
         processes: bool = true, "Keep programs running";
         /// Omit panes running these foreground program names at save time, including their scrollback. Names match exactly (on Windows, case and a final `.exe` are optional). On macOS a program has two names, and either one matches: the name of the file that runs (`2.1.345` for the `claude` of the installer, `node` for `pi`) and the name that started it (`argv[0]`: `claude`, or the title that `pi` sets). An unknown foreground program is kept.
         skip: Vec<String> = Vec::new(), "Skip foreground programs";
@@ -1928,7 +1928,6 @@ impl Config {
             // The workspace decides where the program runs.
             daemon: None,
             daemon_tag: 0,
-            #[cfg(unix)]
             tyttyy: None,
             tyttyy_session: None,
             tyttyy_viewer: false,
