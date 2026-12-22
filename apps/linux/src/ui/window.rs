@@ -149,6 +149,15 @@ fn subtrees<'a>(tab: &'a TabSnapshot, pinned: &[PaneId]) -> (&'a [LayoutNode], &
     (&tab.nodes, &[])
 }
 
+/// The tab that moved when a view with its tabs at `positions` (by the new order) gets the new
+/// order: the one that is farthest from its new place, and `active` when it is as far.
+fn moved_tab(positions: &[usize], active: usize) -> Option<usize> {
+    let distance = |&i: &usize| positions[i].abs_diff(i);
+    (0..positions.len())
+        .filter(|i| distance(i) > 0)
+        .max_by_key(|i| (distance(i), *i == active))
+}
+
 impl PyTTYWindow {
     pub fn new(app: &PyTTYApplication, id: WindowId) -> Self {
         let win = Self::new_pending(app);
@@ -754,6 +763,22 @@ impl PyTTYWindow {
             }
         }
         for (view, space) in views.iter().zip(&all.spaces) {
+            // The tab that moved goes first: the loop below would move each tab that it
+            // passed instead, and the tab bar scrolls only to a selected tab that moves.
+            let pages = pages_of(view);
+            let positions: Option<Vec<usize>> = space
+                .tabs
+                .iter()
+                .map(|t| pages.iter().position(|p| tab_of(p) == Some(t.id)))
+                .collect();
+            if let Some(positions) = positions.filter(|p| p.len() == pages.len())
+                && let Some(index) = moved_tab(&positions, space.active_tab)
+            {
+                view.reorder_page(&pages[positions[index]], index as i32);
+                if index == space.active_tab {
+                    self.sidebar().follow_selected_agent();
+                }
+            }
             for (index, tab) in space.tabs.iter().enumerate() {
                 let page = pages_of(view)
                     .into_iter()
@@ -945,6 +970,31 @@ impl PyTTYWindow {
             .iter()
             .map(|p| icon(p).unwrap_or_else(|| "-".into()))
             .collect()
+    }
+
+    /// Whether the selected tab shows complete in the part of the tab bar that scrolls, and
+    /// the left edge and the width of the tab and the width of that part (debug scripts).
+    pub fn debug_selected_tab_in_view(&self) -> (bool, String) {
+        let tabs = tab_widgets(&self.top_row().tab_bar, self);
+        let Some(tab) = tabs
+            .iter()
+            .find(|t| t.state_flags().contains(gtk::StateFlags::SELECTED))
+        else {
+            return (false, "the selected tab is out of view".into());
+        };
+        let mut parent = tab.parent();
+        while let Some(widget) = parent {
+            if widget.type_().name() == "AdwTabBox" {
+                let Some(bounds) = tab.compute_bounds(&widget) else {
+                    break;
+                };
+                let (x, width, all) = (bounds.x(), bounds.width(), widget.width() as f32);
+                let shows = x >= 0.0 && x + width <= all;
+                return (shows, format!("x={x} width={width} of {all}"));
+            }
+            parent = widget.parent();
+        }
+        (false, "no tab box".into())
     }
 
     /// The point of `widget` at the fractions `fx`, `fy` of its size, in the coordinates of
@@ -3574,6 +3624,20 @@ mod tests {
     use super::*;
     use pytty_core::window_placement::{WindowPlaces, WindowScreen};
     use pytty_core::workspace::WindowFrame;
+
+    #[test]
+    fn the_tab_that_moved_is_not_a_tab_that_it_passed() {
+        assert_eq!(moved_tab(&[0, 1, 2], 1), None);
+        assert_eq!(moved_tab(&[], 0), None);
+        // To the end and to the start.
+        assert_eq!(moved_tab(&[0, 2, 3, 1], 3), Some(3));
+        assert_eq!(moved_tab(&[3, 0, 1, 2], 0), Some(0));
+        // One place: the active tab, on each side.
+        assert_eq!(moved_tab(&[1, 0], 0), Some(0));
+        assert_eq!(moved_tab(&[1, 0], 1), Some(1));
+        // A tab that is not active moves.
+        assert_eq!(moved_tab(&[1, 2, 0], 0), Some(2));
+    }
 
     /// A monitor of the GNOME harness as GDK gives it: no serial.
     fn gdk_screen(connector: &str, x: i32) -> WindowScreen {

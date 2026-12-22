@@ -1,0 +1,56 @@
+# Move Tab to First and Move Tab to Last with more tabs than the tab bar can show: the bar
+# scrolls to the moved tab, and the agents list of the sidebar to its row.
+# Checks print "move-tab-ends-check <name>: ok|FAIL".
+resize 922 400
+type PS1='$ '; clear; printf '\\e]7501;state=working:app=claude\\e\\\\'; echo tab-''1; sleep 600\n
+expect tab-1
+do new_tab
+type PS1='$ '; clear; printf '\\e]7501;state=working:app=claude\\e\\\\'; echo tab-''2; sleep 600\n
+expect tab-2
+do new_tab
+type PS1='$ '; clear; printf '\\e]7501;state=working:app=claude\\e\\\\'; echo tab-''3; sleep 600\n
+expect tab-3
+do new_tab
+type PS1='$ '; clear; printf '\\e]7501;state=working:app=claude\\e\\\\'; echo tab-''4; sleep 600\n
+expect tab-4
+do new_tab
+type PS1='$ '; clear; printf '\\e]7501;state=working:app=claude\\e\\\\'; echo tab-''5; sleep 600\n
+expect tab-5
+do new_tab
+type PS1='$ '; clear; printf '\\e]7501;state=working:app=claude\\e\\\\'; echo tab-''6; sleep 600\n
+expect tab-6
+do new_tab
+type PS1='$ '; clear; printf '\\e]7501;state=working:app=claude\\e\\\\'; echo tab-''7; sleep 600\n
+expect tab-7
+do new_tab
+type PS1='$ '; clear; printf '\\e]7501;state=working:app=claude\\e\\\\'; echo tab-''8; sleep 600\n
+expect tab-8
+do new_tab
+type PS1='$ '; clear; printf '\\e]7501;state=working:app=claude\\e\\\\'; echo tab-''9; sleep 600\n
+expect tab-9
+do new_tab
+type PS1='$ '; clear; printf '\\e]7501;state=working:app=claude\\e\\\\'; echo tab-''10; sleep 600\n
+expect tab-10
+do new_tab
+type PS1='$ '; clear; printf '\\e]7501;state=working:app=claude\\e\\\\'; echo tab-''11; sleep 600\n
+expect tab-11
+do new_tab
+type PS1='$ '; clear; printf '\\e]7501;state=working:app=claude\\e\\\\'; echo tab-''12; sleep 600\n
+expect tab-12
+do new_space
+do select_space:1
+do select_tab:3
+selected-tab-in-view selected
+do move_tab_to_last
+selected-tab-in-view last
+sidebar-in-view last-agent agent 13
+check-text last-text tab-3
+shot last
+do move_tab_to_first
+selected-tab-in-view first
+sidebar-in-view first-agent agent 2
+shot first
+do move_tab_to_last
+selected-tab-in-view last-again
+do move_tab:-1
+selected-tab-in-view left

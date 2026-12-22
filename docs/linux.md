@@ -144,7 +144,10 @@ One row (`TopRow`) is the title bar and the tab bar. It is 30 px high: 24 px of 
   window of a tmux client, the end of full screen) would thus show the last tab that
   opened. So `show_selected_tab` scrolls each time the bar maps, after the first layout: it
   emits `notify::selected-page` of the tab view, on which the bar scrolls to the selected
-  tab. A window that becomes narrower does not scroll its bar; the selected tab can then
+  tab. A move of the selected tab (`move_tab_to_last`) scrolls the bar only
+  when that page itself gets `reorder_page`, so `sync` moves the tab that moved first
+  (`moved_tab`), not each tab that it passed. The agents list of the sidebar scrolls to the
+  row of the tab too. A window that becomes narrower does not scroll its bar; the selected tab can then
   be out of view until the next selection.
 - **New Space**: the button before New Tab runs `new_space`. A window with one space has no
   sidebar, so this button is the control that makes the second space. The hotkey window
@@ -2565,6 +2568,9 @@ scripts/linux.sh screenshot tabs-restore     # 21 tabs: the selected one (first,
                                              # view after three relaunches and after full screen;
                                              # prints "tabs-restore<-relaunch n>-check <name>:
                                              # ok|FAIL"
+scripts/linux.sh screenshot move-tab-ends    # Move Tab to First and to Last with 12 tabs: the
+                                             # bar and the agents list scroll to the tab;
+                                             # prints "move-tab-ends-check <name>: ok|FAIL"
 COMPOSITOR=x11 scripts/linux.sh screenshot top-row-mouse  # drags with the mouse: a single tab,
                                              # the drag gap and the buttons, dragging the last
                                              # tab of a second window onto the first, a tab
@@ -3040,6 +3046,7 @@ divider is `y` px below the top of the lists, the core has this share), `sidebar
 (a double click on the divider, xdotool), `sidebar-divider-grip <what>`
 (the grip of the divider has the `row-resize` pointer and takes no focus),
 `sidebar-in-view <what> space|agent <n>` (row `n` shows complete in its list),
+`selected-tab-in-view <what>` (the selected tab shows complete in the tab bar),
 `sidebar-sort <what> hidden|<text>` (the text of the sort label), `sidebar-sort-click` (a
 click on the sort label with the X pointer, xdotool), `sidebar-button <what>
 none|pressed|released <tooltip>` (the Show Spaces button of the top row),

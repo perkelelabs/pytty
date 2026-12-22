@@ -116,6 +116,7 @@
 //! | `agent-label <what> <n> <label>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when row `n` (from 1) of the agents list of this window has the accessible label `label` |
 //! | `view-mark` / `view-same <what>` | Remember the pane view of the focused pane of this window; then print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when that pane still has the same `TerminalWidget` (a pane that got a new view fails) |
 //! | `agent-click <n>` | Click row `n` (from 1) of the agents list of the sidebar of this window |
+//! | `selected-tab-in-view <what>` | Print `<stem>-check <what>: ok\|FAIL`: ok when the selected tab shows complete in the tab bar one second later |
 //! | `tab-indicators <what> <icons>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the tabs of the space on screen have the indicator icons `icons`, in tab order, separated by `\|`, with `-` for a tab without one |
 //! | `bells <what> <n>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the bell rang the sound `n` times since the start |
 //! | `toplevel <what> <title>` | Print `<stem>-check <what>: ok\|FAIL` (with the titles of all windows): ok within 15 s when a window of the app has the title `title`; then close that window (the Save Download dialog) |
@@ -794,6 +795,12 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                 if !win.sidebar().debug_agent_activate(number) {
                     eprintln!("PYTTY_DEBUG_SCRIPT: {step} {arg:?}: no such row");
                 }
+            }
+            // `selected-tab-in-view <name>`: also after the scroll of the bar had time to end.
+            "selected-tab-in-view" => {
+                glib::timeout_future(Duration::from_secs(1)).await;
+                let (shows, detail) = win.debug_selected_tab_in_view();
+                check(screenshot, arg, shows, &detail);
             }
             "tab-indicators" => {
                 let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));

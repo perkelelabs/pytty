@@ -420,6 +420,23 @@ impl Sidebar {
         self.draw_navigation(with_ws(|ws| ws.sidebar_navigation(window)));
     }
 
+    /// Scrolls the agents list to its highlighted row after the next refresh and its layout:
+    /// the selected tab moved, and its row with it.
+    pub fn follow_selected_agent(&self) {
+        let shown = Cell::new(false);
+        let list = self.agents.list.clone();
+        self.lists.add_tick_callback(move |lists, _| {
+            // Ticks come before the layout of their frame.
+            if !shown.replace(true) {
+                return glib::ControlFlow::Continue;
+            }
+            if let Some(row) = list.selected_row() {
+                lists.scroll_to(&row);
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
     /// The width of the lists as the sidebar shows them (debug scripts): `None` while it is
     /// hidden.
     pub fn debug_width(&self) -> Option<i32> {
