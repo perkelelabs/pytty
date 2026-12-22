@@ -3023,6 +3023,11 @@ impl Session {
         }
     }
 
+    #[cfg(not(unix))]
+    pub(crate) fn detach_tyttyy_with_snapshot(&self) -> Option<(String, String, Option<Vec<u8>>)> {
+        None
+    }
+
     /// Hang up and stop notifying, even while other `Arc`s (a render thread) still hold the
     /// session; they can keep drawing its last frame.
     pub fn close(&self) {

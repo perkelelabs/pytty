@@ -4400,19 +4400,27 @@ impl Workspace {
             config.daemon = self.process_daemon();
             config.daemon_tag = pane.get();
         } else if let Some(host) = &spawn.host {
-            let conn = self.tyttyy_connection(host)?;
-            config.tyttyy = Some(conn);
-            config.tyttyy_session = spawn.session.clone();
-            config.tyttyy_viewer = spawn.viewer;
-            if host == "local" {
-                config.daemon_tag = pane.get();
+            #[cfg(unix)]
+            {
+                let conn = self.tyttyy_connection(host)?;
+                config.tyttyy = Some(conn);
+                config.tyttyy_session = spawn.session.clone();
+                config.tyttyy_viewer = spawn.viewer;
+                if host == "local" {
+                    config.daemon_tag = pane.get();
+                }
+                config.predictive_echo_ms = self
+                    .config
+                    .hosts
+                    .iter()
+                    .find(|h| h.name == *host)
+                    .map_or(50, |h| h.predictive_echo_ms);
             }
-            config.predictive_echo_ms = self
-                .config
-                .hosts
-                .iter()
-                .find(|h| h.name == *host)
-                .map_or(50, |h| h.predictive_echo_ms);
+            // Always an error here: tyttyy exists on Unix only.
+            #[cfg(not(unix))]
+            {
+                self.tyttyy_connection(host)?;
+            }
         } else {
             #[cfg(unix)]
             if let Some(conn) = self.local_tyttyy_connection() {

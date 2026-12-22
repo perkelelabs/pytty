@@ -6,6 +6,7 @@
 //! backends can coexist during transitions: existing `pytty-ptyd` sessions remain attached
 //! and alive even when new local tabs launch in `tyttyy`.
 
+#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,8 +15,11 @@ use std::time::{Duration, Instant};
 use pytty_pty::{Daemon, SessionId, Upgrade};
 use pytty_vt::GridSize;
 
-use super::{Notify, PaneStart, SpawnOptions, Window, Workspace, WorkspaceEvent};
+#[cfg(unix)]
+use super::Notify;
+use super::{PaneStart, SpawnOptions, Window, Workspace, WorkspaceEvent};
 use crate::layout::{PaneId, WindowId, WindowLayout};
+#[cfg(unix)]
 use crate::session::Session;
 
 /// Target backend for [`Workspace::migrate_sessions`].

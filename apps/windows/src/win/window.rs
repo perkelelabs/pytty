@@ -355,6 +355,9 @@ pub struct Window {
 
 impl Window {
     pub fn create(app: &Rc<App>, kind: WindowKind, core: WindowId) -> Result<Rc<Self>> {
+        // Each `ws()` borrow ends with its own statement: two in one expression panic.
+        let theme = Theme::from_config(app.ws().config(), kind == WindowKind::Quake);
+        let show_tab_bar_buttons = app.ws().config().window.tab_bar_buttons;
         let window = Rc::new(Self {
             app: app.clone(),
             kind,
@@ -369,10 +372,10 @@ impl Window {
                 focused: false,
                 // A new core window is focused.
                 core_focused: true,
-                theme: Theme::from_config(app.ws().config(), kind == WindowKind::Quake),
+                theme,
                 snapshot: None,
                 chrome: ChromeLayout::default(),
-                show_tab_bar_buttons: app.ws().config().window.tab_bar_buttons,
+                show_tab_bar_buttons,
                 hover: ChromeHit::None,
                 pressed: ChromeHit::None,
                 tracking_client: false,
@@ -643,7 +646,7 @@ impl Window {
     // ---- mirroring the core ----------------------------------------------------------------
 
     /// Tabs, splits, focus or titles changed: re-read the snapshot and re-place panes.
-    pub fn layout_changed(&self) {
+    pub fn layout_changed(self: &Rc<Self>) {
         let snapshot = self.app.ws().snapshot(self.core);
         let Some(snapshot) = snapshot else { return };
         let focus_moved = {
@@ -1807,7 +1810,7 @@ impl Window {
         let composer_focused = self.composer.borrow().as_ref().is_some_and(|bar| {
             // SAFETY: thread-local focus query.
             let focus = unsafe { GetFocus() };
-            focus == bar.hwnd() || unsafe { IsChild(Some(bar.hwnd()), focus) }.as_bool()
+            focus == bar.hwnd() || unsafe { IsChild(bar.hwnd(), focus) }.as_bool()
         });
         if !open {
             self.app.ws().set_composer_open(pane, true);
