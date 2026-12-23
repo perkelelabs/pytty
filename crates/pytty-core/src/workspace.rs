@@ -751,6 +751,9 @@ enum PaneStart<'a> {
     /// Re-attach to a local `tyttyy` session, reusing the pane id when non-zero and free,
     /// optionally restoring terminal contents from `session.toml`'s snapshot when present.
     AttachTyttyy(PaneId, Option<&'a [u8]>),
+    /// Re-attach to a `tyttyy` session of a remote host (restoring). The pane opens at once
+    /// and fills when the host answers.
+    AttachLater,
 }
 
 impl<'a> PaneStart<'a> {
@@ -4317,6 +4320,34 @@ impl Workspace {
         cwd_from: Option<PaneId>,
         spawn: &SpawnOptions,
     ) -> Result<PaneId> {
+        let machine = self.machine_for(None, spawn);
+        self.spawn_pane_on(machine, window, size, cwd_from, spawn)
+    }
+
+    /// A new pane on the remote `machine`. On this computer when there is none, or when it
+    /// does not answer: a new tab must open without a network too.
+    fn spawn_pane_on(
+        &mut self,
+        machine: Option<String>,
+        window: WindowId,
+        size: GridSize,
+        cwd_from: Option<PaneId>,
+        spawn: &SpawnOptions,
+    ) -> Result<PaneId> {
+        if let Some(host) = machine {
+            if self.machine_is_ready(&host) {
+                let remote = SpawnOptions {
+                    host: Some(host.clone()),
+                    ..spawn.clone()
+                };
+                match self.spawn_pane_with(window, size, cwd_from, &remote, PaneStart::Fresh) {
+                    Ok(pane) => return Ok(pane),
+                    Err(err) => log::warn!("a new pane could not start on {host}: {err}"),
+                }
+            } else {
+                log::warn!("{host} does not answer: a new pane starts on this computer");
+            }
+        }
         self.spawn_pane_with(window, size, cwd_from, spawn, PaneStart::Fresh)
     }
 
@@ -4396,10 +4427,19 @@ impl Workspace {
         let notifier = self.notifier.clone();
         let wakeup: crate::session::Wakeup = Arc::new(move || notifier(Notify::Pane(pane)));
         let attach = matches!(start, PaneStart::Attach(..));
+        let later = matches!(start, PaneStart::AttachLater);
         if attach {
             config.daemon = self.process_daemon();
             config.daemon_tag = pane.get();
         } else if let Some(host) = &spawn.host {
+            // A pane that shows a known session of a remote host fills when the host answers.
+            #[cfg(unix)]
+            let conn = if is_remote_tyttyy && spawn.session.is_some() && later {
+                self.remote_connection(host)?
+            } else {
+                self.tyttyy_connection(host)?
+            };
+            #[cfg(not(unix))]
             let conn = self.tyttyy_connection(host)?;
             config.tyttyy = Some(conn);
             config.tyttyy_session = spawn.session.clone();
@@ -4495,7 +4535,9 @@ impl Workspace {
     ) -> Result<Session> {
         self.config.prepare_shell_integration(&mut config);
         match start {
-            PaneStart::Fresh | PaneStart::AttachTyttyy(_, None) => Session::spawn(config, wakeup),
+            PaneStart::Fresh | PaneStart::AttachLater | PaneStart::AttachTyttyy(_, None) => {
+                Session::spawn(config, wakeup)
+            }
             PaneStart::Below(contents) | PaneStart::AttachTyttyy(_, Some(contents)) => {
                 Session::spawn_restored(config, wakeup, contents)
             }
@@ -4684,6 +4726,7 @@ impl Workspace {
                 let old_size = old.font.size;
                 let bars_changed = old.window.pane_title_bars != self.config.window.pane_title_bars;
                 let order_changed = old.window.tab_order != self.config.window.tab_order;
+                self.hosts_changed(&old);
                 if old.sidebar != self.config.sidebar {
                     self.agent_panes.config_changed();
                 }
@@ -4917,7 +4960,8 @@ impl Workspace {
         let Some(size) = self.session(target).map(|session| session.pane_size()) else {
             return Ok(None);
         };
-        let pane = self.spawn_pane(window, half(size, dir), Some(target), spawn)?;
+        let machine = self.machine_for(Some(target), spawn);
+        let pane = self.spawn_pane_on(machine, window, half(size, dir), Some(target), spawn)?;
         self.change_layout(window, |layout| layout.split(target, dir, pane));
         Ok(Some(pane))
     }

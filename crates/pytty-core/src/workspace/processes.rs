@@ -43,6 +43,11 @@ const PROGRAM: &str = if cfg!(windows) {
 /// A daemon that could not be reached is not tried again for every new pane.
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 
+/// How long a new tab waits for its machine. The connection starts with the app, so only a
+/// tab right after the start, or without a network, waits at all.
+#[cfg(unix)]
+const MACHINE_WAIT: Duration = Duration::from_secs(3);
+
 /// The workspace's links to `tyttyy` (primary) and `pytty-ptyd` (fallback).
 #[derive(Default)]
 pub(super) struct Processes {
@@ -66,6 +71,9 @@ pub(super) struct Processes {
     /// Active `tyttyy serve` connections keyed by host name (`"local"` or `[[hosts]]` name).
     #[cfg(unix)]
     tyttyy_hosts: BTreeMap<String, Arc<pytty_pty::tyttyy::TyttyyConnection>>,
+    /// After a new tab could not start on `window.new_tab_machine`: until then new tabs
+    /// start here without a wait.
+    machine_retry_after: Option<Instant>,
 }
 
 impl Processes {
@@ -130,6 +138,111 @@ impl Workspace {
             }
         }
         None
+    }
+
+    /// The connection to the remote `host`, which can still be on its way: this function
+    /// does not wait.
+    #[cfg(unix)]
+    pub(super) fn remote_connection(
+        &mut self,
+        host: &str,
+    ) -> crate::Result<Arc<pytty_pty::tyttyy::TyttyyConnection>> {
+        // Also when it is down now: it reconnects.
+        if let Some(conn) = self.processes.tyttyy_hosts.get(host) {
+            conn.reconnect_soon();
+            return Ok(conn.clone());
+        }
+        let cfg = self.config.hosts.iter().find(|h| h.name == host);
+        let local_bin = Self::find_tyttyy();
+        let sandbox = pytty_pty::in_flatpak_sandbox();
+        let transport = tyttyy_transport_command(host, cfg, local_bin.as_deref(), sandbox);
+        let conn = pytty_pty::tyttyy::TyttyyConnection::connect_later(host, transport)
+            .map_err(crate::Error::Spawn)?;
+        self.processes
+            .tyttyy_hosts
+            .insert(host.to_owned(), conn.clone());
+        Ok(conn)
+    }
+
+    /// Start the connection to `window.new_tab_machine` before the first tab needs it.
+    pub(super) fn warm_new_tab_machine(&mut self) {
+        self.processes.machine_retry_after = None;
+        #[cfg(unix)]
+        if let Some(host) = self.new_tab_machine() {
+            let _ = self.remote_connection(&host);
+        }
+    }
+
+    /// The config changed: a host with another transport needs a new connection for its next
+    /// panes. The panes that it has keep the old one.
+    pub(super) fn hosts_changed(&mut self, old: &crate::Config) {
+        let machine_changed = old.window.new_tab_machine != self.config.window.new_tab_machine;
+        if old.hosts == self.config.hosts && !machine_changed {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            let of = |config: &crate::Config, name: &str| {
+                config.hosts.iter().find(|h| h.name == name).cloned()
+            };
+            let new = &self.config;
+            self.processes
+                .tyttyy_hosts
+                .retain(|name, _| of(old, name) == of(new, name));
+        }
+        self.warm_new_tab_machine();
+    }
+
+    /// `window.new_tab_machine`, or `None` for this computer.
+    fn new_tab_machine(&self) -> Option<String> {
+        let machine = self.config.window.new_tab_machine.trim();
+        (!machine.is_empty() && machine != "local").then(|| machine.to_owned())
+    }
+
+    /// The remote machine for a new pane that does not say where it starts: that of the pane
+    /// it splits, or else `window.new_tab_machine`. `None`: this computer. A command or a
+    /// directory belongs to this computer.
+    pub(super) fn machine_for(
+        &self,
+        split_of: Option<PaneId>,
+        spawn: &SpawnOptions,
+    ) -> Option<String> {
+        let explicit = spawn.host.is_some() || spawn.command.is_some() || spawn.cwd.is_some();
+        if explicit || spawn.session.is_some() {
+            return None;
+        }
+        match split_of {
+            Some(pane) => {
+                let (host, _) = self.session(pane)?.tyttyy_running_identity()?;
+                (host != "local").then_some(host)
+            }
+            None => self.new_tab_machine(),
+        }
+    }
+
+    /// Whether `host` is ready for a new pane, after a short wait at most.
+    #[cfg(unix)]
+    pub(super) fn machine_is_ready(&mut self, host: &str) -> bool {
+        let Ok(conn) = self.remote_connection(host) else {
+            return false;
+        };
+        let now = Instant::now();
+        let ready = if conn.is_connected() {
+            conn.answers_within(MACHINE_WAIT)
+        } else {
+            let wait = self
+                .processes
+                .machine_retry_after
+                .is_none_or(|at| at <= now);
+            wait && conn.wait_connected(MACHINE_WAIT)
+        };
+        self.processes.machine_retry_after = (!ready).then(|| Instant::now() + RETRY_AFTER);
+        ready
+    }
+
+    #[cfg(not(unix))]
+    pub(super) fn machine_is_ready(&mut self, _host: &str) -> bool {
+        false
     }
 
     /// Get or open a `tyttyy serve` connection for `host` (`"local"`, a configured
@@ -198,6 +311,7 @@ impl Workspace {
                 self.processes.local_tyttyy_program = found;
             }
         }
+        self.warm_new_tab_machine();
     }
 
     /// Make the quit to come end the programs in every pane, whatever `[restore]

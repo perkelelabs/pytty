@@ -93,6 +93,7 @@ offers Open Configuration.
 | `undo_close_seconds` | integer, 0 to 3600 | `10` | Seconds to keep a closed pane, tab or window running so Undo Close can bring it back; 0 turns undo off. |
 | `tab_order` | `manual`, `attention` | `"manual"` | Keep tabs in manual order, or group them by their most urgent pane. Blocked tabs come first, followed by error, done, and the rest. Each group keeps its manual order. |
 | `new_tab_split` | `off`, `right`, `down` | `"off"` | Start each new tab split into two panes, focusing the first pane. `off`: a single pane; `right`: two panes side by side; `down`: two panes stacked. |
+| `new_tab_machine` | string | `""` | Machine that new windows and tabs start on: the name of a `[[hosts]]` entry, or an SSH host that has `tyttyy`. Empty: this computer. A split starts on the machine of its pane. |
 | `new_tab_split_ratio` | number, 0.1 to 0.9 | `0.6` | Share of the tab given to the first pane when `new_tab_split` is enabled (0.6 is 60/40). |
 | `pane_title_bars` | `split`, `always`, `never` | `"split"` | A title bar on each pane: drag it to move the pane, click its pin to show the pane in every tab. `split`: while a tab shows more than one pane. |
 | `menu_bar` | `alt`, `always`, `never` | `"alt"` | Linux: when the menu bar (File, Edit, View, Profiles, Window, Help) shows. `alt`: a tap of the Alt key shows it over the top row, and the terminal keeps its size; `always`: it has its own row above the tabs; `never`: stays hidden and ignores Alt taps. |
@@ -510,6 +511,35 @@ Invalid regexes, colours and missing fields are warnings with the line and colum
 trigger is skipped. Fields the action does not use are reported too. A settings window adds,
 changes, removes and reorders the triggers (the Triggers page of the Linux preferences) and
 writes the file with the comments kept ([core-api.md](core-api.md#triggers-and-link-rules-as-entries)).
+
+## Other machines
+
+A pane can show a session that runs on another machine with `tyttyy`. The session continues when
+pytty quits or the network goes away. `[window] new_tab_machine` (in the settings window: New
+tabs on machine) makes a machine the default for new windows and tabs. The value is an SSH host,
+or the name of a `[[hosts]]` entry:
+
+```toml
+[window]
+new_tab_machine = "main"
+
+[[hosts]]
+name = "main"
+transport = ["peti", "connect", "main"]
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | | The name for `new_tab_machine` and `pytty new-tab --host` |
+| `transport` | `["ssh", "<name>", "tyttyy", "serve"]` | The command that connects its stdin and stdout to `tyttyy serve` on the machine |
+| `udp` | `true` | Change to UDP after the SSH handshake. Not used with `transport` |
+| `predictive_echo_ms` | `50` | Show typed text before the machine echoes it, from this latency |
+
+- A split starts on the machine of its pane. A tab with a command or a directory of its own
+  starts on this computer.
+- When the machine does not answer in 3 seconds, the new tab starts on this computer.
+- When the connection ends, pytty connects again until the machine answers, and then sends what
+  you typed in the meantime. Restored panes wait for the machine in the same way.
 
 ## Importing from iTerm2
 

@@ -9,7 +9,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pytty_core::{
-    Config, GridSize, HostConfig, Notify, Session, SessionConfig, SpawnOptions, Workspace,
+    Action, Config, Direction, GridSize, HostConfig, Notify, Session, SessionConfig, SpawnOptions,
+    Workspace,
 };
 use pytty_pty::PtySize;
 use pytty_pty::tyttyy::{Role, TyttyyConnection};
@@ -900,4 +901,221 @@ fn tyttyy_reconnect_restores_client_size_when_server_resized() {
         );
         thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// A stand-in for ssh: `tyttyy serve` while the file `up` exists, and a broken connection
+/// otherwise. Removing `up` and killing the server is a lost network.
+struct Network {
+    up: PathBuf,
+    pids: PathBuf,
+}
+
+impl Network {
+    fn new(state: &TempState) -> Self {
+        Self {
+            up: state.dir.join("network-up"),
+            pids: state.dir.join("network-pids"),
+        }
+    }
+
+    fn config(&self, bin: &str) -> Config {
+        let (up, pids) = (self.up.display(), self.pids.display());
+        // As with ssh, the sessions do not hold the pipes of the transport.
+        let script = format!(
+            "test -e {up} || exit 255; echo $$ >> {pids}
+             sh -c 'echo $$ >> {pids}; exec {bin} serve' | sh -c 'echo $$ >> {pids}; exec cat'"
+        );
+        let mut config = Config::default();
+        config.restore.processes = false;
+        config.hosts.push(HostConfig {
+            name: "far".into(),
+            transport: Some(vec!["/bin/sh".into(), "-c".into(), script]),
+            udp: false,
+            predictive_echo_ms: 50,
+        });
+        config
+    }
+
+    fn connect(&self) {
+        std::fs::write(&self.up, "").unwrap();
+    }
+
+    fn lose(&self) {
+        std::fs::remove_file(&self.up).unwrap();
+        for pid in std::fs::read_to_string(&self.pids).unwrap().lines() {
+            unsafe { libc::kill(pid.parse().unwrap(), libc::SIGKILL) };
+        }
+        std::fs::remove_file(&self.pids).unwrap();
+    }
+}
+
+fn cat_on(host: &str) -> SpawnOptions {
+    SpawnOptions {
+        host: Some(host.into()),
+        command: Some(vec!["/bin/sh".into(), "-c".into(), "cat".into()]),
+        ..SpawnOptions::default()
+    }
+}
+
+#[test]
+fn a_remote_pane_continues_after_a_lost_network_with_what_was_typed() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("lost");
+    let network = Network::new(&state);
+    network.connect();
+    let (mut ws, _) = Workspace::new(network.config(&bin), Arc::new(|_: Notify| {}));
+    let win = ws.open_window_with(None, &cat_on("far")).unwrap();
+    let session = ws.session(ws.focused_pane(win).unwrap()).unwrap();
+    assert!(session.send_typed_bytes(b"before\r"));
+    wait_for_text(session, "before", Duration::from_secs(5));
+
+    network.lose();
+    thread::sleep(Duration::from_millis(300));
+    let start = Instant::now();
+    assert!(session.send_typed_bytes(b"while-away\r"));
+    session.foreground_process();
+    assert!(start.elapsed() < Duration::from_millis(500), "the UI waits");
+
+    network.connect();
+    wait_for_text(session, "while-away", Duration::from_secs(10));
+    assert!(session.send_typed_bytes(b"after\r"));
+    let text = wait_for_text(session, "after", Duration::from_secs(5));
+    assert!(text.contains("before"), "{text}");
+}
+
+#[test]
+fn restored_remote_panes_wait_for_the_network() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("later");
+    let network = Network::new(&state);
+    network.connect();
+    let mut config = network.config(&bin);
+    config.restore.processes = true;
+    let saved = state.dir.join("workspace");
+    std::fs::create_dir_all(&saved).unwrap();
+    {
+        let (mut ws, _) = Workspace::new(config.clone(), Arc::new(|_: Notify| {}));
+        let win = ws.open_window_with(None, &cat_on("far")).unwrap();
+        let session = ws.session(ws.focused_pane(win).unwrap()).unwrap();
+        assert!(session.send_typed_bytes(b"kept\r"));
+        wait_for_text(session, "kept", Duration::from_secs(5));
+        ws.save_session(&saved, false).unwrap();
+    }
+    network.lose();
+
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    let start = Instant::now();
+    let windows = ws.restore_session(&saved).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(1), "the start waits");
+    let session = ws.session(ws.focused_pane(windows[0]).unwrap()).unwrap();
+    wait_for_text(session, "Connecting to far", Duration::from_secs(2));
+    network.connect();
+    wait_for_text(session, "kept", Duration::from_secs(10));
+}
+
+#[test]
+fn new_tabs_start_on_the_configured_machine_and_here_without_a_network() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("machine");
+    let network = Network::new(&state);
+    network.connect();
+    let mut config = network.config(&bin);
+    config.window.new_tab_machine = "far".into();
+    config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "cat".into()];
+    let host = |ws: &Workspace, pane| {
+        let identity = ws.session(pane).unwrap().tyttyy_running_identity();
+        identity.map(|(host, _)| host)
+    };
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    let win = ws.open_window(None).unwrap();
+    let remote = ws.focused_pane(win).unwrap();
+    assert_eq!(host(&ws, remote).as_deref(), Some("far"));
+
+    // A command is for this computer, and a split of its pane stays here.
+    let local = SpawnOptions {
+        command: Some(vec!["/bin/sh".into(), "-c".into(), "cat".into()]),
+        ..SpawnOptions::default()
+    };
+    let here = ws.open_window_with(None, &local).unwrap();
+    let here = ws.focused_pane(here).unwrap();
+    assert_eq!(host(&ws, here), None);
+    let split = |ws: &mut Workspace, pane| {
+        ws.perform(Action::Split(Direction::Right), pane).unwrap();
+        let window = ws.window_of(pane).unwrap();
+        ws.focused_pane(window).unwrap()
+    };
+    let beside = split(&mut ws, here);
+    assert_ne!(beside, here);
+    assert_eq!(host(&ws, beside), None);
+    let beside = split(&mut ws, remote);
+    assert_ne!(beside, remote);
+    assert_eq!(host(&ws, beside).as_deref(), Some("far"));
+
+    network.lose();
+    thread::sleep(Duration::from_millis(300));
+    let start = Instant::now();
+    let win = ws.open_window(None).unwrap();
+    assert_eq!(host(&ws, ws.focused_pane(win).unwrap()), None);
+    assert!(start.elapsed() < Duration::from_secs(5));
+    let start = Instant::now();
+    ws.open_window(None).unwrap();
+    assert!(
+        start.elapsed() < Duration::from_secs(1),
+        "only the first tab waits"
+    );
+}
+
+/// By hand, against a real machine: `PYTTY_TEST_TRANSPORT="peti connect main"`. It ends the
+/// transport in the middle, as a lost network does.
+#[test]
+fn a_real_machine_continues_after_its_transport_ends() {
+    let Ok(transport) = std::env::var("PYTTY_TEST_TRANSPORT") else {
+        eprintln!("skipping: PYTTY_TEST_TRANSPORT is not set");
+        return;
+    };
+    let pid = std::env::temp_dir().join(format!("pytty-transport-{}", std::process::id()));
+    let script = format!("echo $$ > {}; exec {transport}", pid.display());
+    let mut config = Config::default();
+    config.restore.processes = false;
+    config.window.new_tab_machine = "real".into();
+    config.hosts.push(HostConfig {
+        name: "real".into(),
+        transport: Some(vec!["/bin/sh".into(), "-c".into(), script]),
+        ..HostConfig::default()
+    });
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    let start = Instant::now();
+    let win = ws.open_window(None).unwrap();
+    eprintln!("first tab: {:?}", start.elapsed());
+    let session = ws.session(ws.focused_pane(win).unwrap()).unwrap();
+    assert_eq!(session.tyttyy_identity().unwrap().0, "real");
+    assert!(session.send_typed_bytes(b"echo on-$(hostname)-$((40+2))\r"));
+    let text = wait_for_text(session, "-42", Duration::from_secs(15));
+    eprintln!("{}", text.trim());
+
+    let old = std::fs::read_to_string(&pid).unwrap();
+    unsafe { libc::kill(old.trim().parse().unwrap(), libc::SIGKILL) };
+    thread::sleep(Duration::from_millis(100));
+    let start = Instant::now();
+    assert!(session.send_typed_bytes(b"echo again-$((50+5))\r"));
+    wait_for_text(session, "again-55", Duration::from_secs(20));
+    eprintln!("back after {:?}", start.elapsed());
+
+    let start = Instant::now();
+    let second = ws.open_window(None).unwrap();
+    eprintln!("second tab: {:?}", start.elapsed());
+    for win in [win, second] {
+        let session = ws.session(ws.focused_pane(win).unwrap()).unwrap();
+        assert!(session.send_typed_bytes(b"exit\r"));
+    }
+    thread::sleep(Duration::from_secs(1));
 }

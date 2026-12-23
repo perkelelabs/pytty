@@ -314,6 +314,35 @@ trigger is skipped. Fields the action does not use are reported too. A settings 
 changes, removes and reorders the triggers (the Triggers page of the Linux preferences) and
 writes the file with the comments kept ([core-api.md](core-api.md#triggers-and-link-rules-as-entries)).
 
+## Other machines
+
+A pane can show a session that runs on another machine with `tyttyy`. The session continues when
+pytty quits or the network goes away. `[window] new_tab_machine` (in the settings window: New
+tabs on machine) makes a machine the default for new windows and tabs. The value is an SSH host,
+or the name of a `[[hosts]]` entry:
+
+```toml
+[window]
+new_tab_machine = \"main\"
+
+[[hosts]]
+name = \"main\"
+transport = [\"peti\", \"connect\", \"main\"]
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `name` | | The name for `new_tab_machine` and `pytty new-tab --host` |
+| `transport` | `[\"ssh\", \"<name>\", \"tyttyy\", \"serve\"]` | The command that connects its stdin and stdout to `tyttyy serve` on the machine |
+| `udp` | `true` | Change to UDP after the SSH handshake. Not used with `transport` |
+| `predictive_echo_ms` | `50` | Show typed text before the machine echoes it, from this latency |
+
+- A split starts on the machine of its pane. A tab with a command or a directory of its own
+  starts on this computer.
+- When the machine does not answer in 3 seconds, the new tab starts on this computer.
+- When the connection ends, pytty connects again until the machine answers, and then sends what
+  you typed in the meantime. Restored panes wait for the machine in the same way.
+
 ## Importing from iTerm2
 
 `pytty import iterm2` reads iTerm2's preferences

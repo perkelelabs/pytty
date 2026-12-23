@@ -256,6 +256,8 @@ section! {
         tab_order: TabOrder = TabOrder::Manual, "Tab order";
         /// Start each new tab split into two panes, focusing the first pane. `off`: a single pane; `right`: two panes side by side; `down`: two panes stacked.
         new_tab_split: NewTabSplit = NewTabSplit::Off, "Split new tabs";
+        /// Machine that new windows and tabs start on: the name of a `[[hosts]]` entry, or an SSH host that has `tyttyy`. Empty: this computer. A split starts on the machine of its pane.
+        new_tab_machine: String = String::new(), "New tabs on machine";
         /// Share of the tab given to the first pane when `new_tab_split` is enabled (0.6 is 60/40).
         new_tab_split_ratio: f32 = 0.6, "New tab split ratio", float(0.1, 0.9);
         /// A title bar on each pane: drag it to move the pane, click its pin to show the pane in every tab. `split`: while a tab shows more than one pane.

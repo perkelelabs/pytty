@@ -1819,7 +1819,7 @@ impl Workspace {
                     .unwrap_or_else(|| PaneId::from_raw(0));
                 PaneStart::AttachTyttyy(pane_hint, None)
             } else {
-                PaneStart::Fresh
+                PaneStart::AttachLater
             };
             match self.spawn_pane_inner(
                 window,

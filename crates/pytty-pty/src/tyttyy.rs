@@ -15,9 +15,9 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -563,7 +563,74 @@ struct SessionBridge {
     exit_once: OnceLock<ExitStatus>,
     detached: AtomicBool,
     initial_replay_bytes: u64,
+    /// A process info request is on its way to a remote host.
+    proc_info_asked: AtomicBool,
 }
+
+impl SessionBridge {
+    /// The program runs as far as we know, and a pane shows it.
+    fn is_live(&self) -> bool {
+        let st = self.state.lock();
+        !self.detached.load(Ordering::Relaxed) && !st.eof && st.exit_status.is_none()
+    }
+
+    /// Shows `text` in the terminal, after what the program wrote.
+    fn note(&self, text: &str) {
+        let mut st = self.state.lock();
+        st.chunks
+            .push_back(format!("\r\n\x1b[2m[{text}]\x1b[0m\r\n").into_bytes());
+        self.cv.notify_all();
+    }
+
+    fn take_process_info(&self, reply: Reply) {
+        match reply {
+            Reply::ProcessInfo {
+                child_pid,
+                foreground_pid,
+                foreground_name,
+                foreground_names,
+                cwd,
+                ..
+            } => {
+                if child_pid != 0 {
+                    self.child_pid.store(child_pid, Ordering::Relaxed);
+                }
+                let mut st = self.state.lock();
+                st.foreground_pid = foreground_pid;
+                st.foreground = foreground_name;
+                st.foreground_names = foreground_names;
+                st.cwd = cwd;
+            }
+            Reply::Failed(msg) if msg == "unknown request" => {
+                self.proc_info_unsupported.store(true, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Who gets the reply to a request.
+enum Waiter {
+    Call(Sender<Reply>),
+    /// Nobody waits: the reader thread puts the reply in the session.
+    ProcessInfo(Weak<SessionBridge>),
+}
+
+/// The state of the transport ([`TyttyyConnection::link`]).
+const DOWN: u8 = 0;
+/// The transport runs, and only the handshake can use it.
+const HANDSHAKE: u8 = 1;
+const UP: u8 = 2;
+
+/// The waits between the attempts to reach a remote host again; the last one repeats.
+const RECONNECT_WAITS: [Duration; 6] = [
+    Duration::from_millis(300),
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+    Duration::from_secs(8),
+    Duration::from_secs(15),
+];
 
 /// Shared connection to one `tyttyy serve` instance (local or remote).
 pub struct TyttyyConnection {
@@ -571,10 +638,14 @@ pub struct TyttyyConnection {
     transport: Vec<String>,
     client_key: String,
     next_req: AtomicU64,
-    dead: AtomicBool,
+    link: AtomicU8,
+    /// Counts the transports: a reader thread of an old one changes nothing.
+    generation: AtomicU64,
+    /// The thread of [`Self::keep_connected`] runs.
+    reconnecting: AtomicBool,
     server_minor: AtomicU16,
     proc: Mutex<Option<Arc<TransportProc>>>,
-    pending: Mutex<HashMap<u64, Sender<Reply>>>,
+    pending: Mutex<HashMap<u64, Waiter>>,
     sessions: Mutex<BTreeMap<String, Arc<SessionBridge>>>,
     attaching: AtomicU32,
     early_unsolicited: Mutex<Vec<Reply>>,
@@ -614,7 +685,21 @@ impl TyttyyConnection {
     /// Launch `transport` (for example `["tyttyy", "serve"]` or `["ssh", host, "tyttyy", "serve"]`)
     /// and complete the `Hello` + `Subscribe` handshake.
     pub fn connect(host: impl Into<String>, transport: Vec<String>) -> io::Result<Arc<Self>> {
-        let host = host.into();
+        let conn = Self::new(host.into(), transport)?;
+        conn.start_transport()?;
+        conn.link_up();
+        Ok(conn)
+    }
+
+    /// A connection to a remote host that a thread makes: this function does not wait. Until
+    /// the host answers, [`Self::attach`] gives a terminal that fills later.
+    pub fn connect_later(host: impl Into<String>, transport: Vec<String>) -> io::Result<Arc<Self>> {
+        let conn = Self::new(host.into(), transport)?;
+        conn.keep_connected();
+        Ok(conn)
+    }
+
+    fn new(host: String, transport: Vec<String>) -> io::Result<Arc<Self>> {
         if transport.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -622,12 +707,14 @@ impl TyttyyConnection {
             ));
         }
         let client_key = make_client_key(&host);
-        let conn = Arc::new(Self {
+        Ok(Arc::new(Self {
             host,
             transport,
             client_key,
             next_req: AtomicU64::new(1),
-            dead: AtomicBool::new(false),
+            link: AtomicU8::new(DOWN),
+            generation: AtomicU64::new(0),
+            reconnecting: AtomicBool::new(false),
             server_minor: AtomicU16::new(0),
             proc: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
@@ -635,9 +722,7 @@ impl TyttyyConnection {
             attaching: AtomicU32::new(0),
             early_unsolicited: Mutex::new(Vec::new()),
             last_summary_refresh: Mutex::new(None),
-        });
-        conn.start_transport()?;
-        Ok(conn)
+        }))
     }
 
     pub fn host(&self) -> &str {
@@ -645,7 +730,7 @@ impl TyttyyConnection {
     }
 
     pub fn is_connected(&self) -> bool {
-        !self.dead.load(Ordering::Acquire)
+        self.link.load(Ordering::Acquire) == UP
     }
 
     /// The `tyttyy` server's wire protocol version `(major, minor)` negotiated at `Hello`.
@@ -663,14 +748,86 @@ impl TyttyyConnection {
         self.server_minor.load(Ordering::Relaxed) >= PROCESS_INFO_MINOR
     }
 
+    /// Only for remote hosts: the local server is there or not, without a network between.
+    fn reconnects(&self) -> bool {
+        self.host != "local"
+    }
+
+    /// The handshake is complete: from now on each request can use the transport. The reader
+    /// thread can have seen the end of the transport already, and then it stays down.
+    fn link_up(&self) -> bool {
+        self.link
+            .compare_exchange(HANDSHAKE, UP, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Try to reach the host, when there is no connection.
+    pub fn reconnect_soon(self: &Arc<Self>) {
+        if !self.is_connected() {
+            self.keep_connected();
+        }
+    }
+
+    /// Waits until there is a connection, for `limit` at most.
+    pub fn wait_connected(&self, limit: Duration) -> bool {
+        let deadline = Instant::now() + limit;
+        while !self.is_connected() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        self.is_connected()
+    }
+
+    /// Starts the thread that tries to reach the host until it answers. It ends when it has
+    /// a connection, or when no pane needs one.
+    fn keep_connected(self: &Arc<Self>) {
+        if self.reconnecting.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let conn = Arc::downgrade(self);
+        let run = move || {
+            for attempt in 0.. {
+                let Some(conn) = conn.upgrade() else { return };
+                // A new connection has no sessions at its first attempts: they come soon.
+                let needed = attempt < 3 || conn.sessions.lock().values().any(|b| b.is_live());
+                if !needed {
+                    conn.reconnecting.store(false, Ordering::Release);
+                    return;
+                }
+                match conn.reconnect() {
+                    Ok(()) => {
+                        conn.reconnecting.store(false, Ordering::Release);
+                        // Down again before the flag was off: nobody else starts a thread.
+                        if conn.is_connected() || conn.reconnecting.swap(true, Ordering::AcqRel) {
+                            return;
+                        }
+                    }
+                    Err(err) => log::debug!("tyttyy host {}: {err}", conn.host),
+                }
+                drop(conn);
+                thread::sleep(RECONNECT_WAITS[attempt.min(RECONNECT_WAITS.len() - 1)]);
+            }
+        };
+        let spawned = thread::Builder::new()
+            .name("tyttyy-reconnect".into())
+            .spawn(run);
+        if spawned.is_err() {
+            self.reconnecting.store(false, Ordering::Release);
+        }
+    }
+
     fn start_transport(self: &Arc<Self>) -> io::Result<()> {
+        // Before the new process: the reader of the old transport changes nothing now.
+        let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
+        self.link.store(DOWN, Ordering::Release);
+        self.pending.lock().clear();
         let (pid, stdin_fd, stdout_fd) = spawn_transport(&self.transport)?;
         let proc = Arc::new(TransportProc {
             pid,
             writer: Mutex::new(Some(BufWriter::new(File::from(stdin_fd)))),
         });
-        *self.proc.lock() = Some(proc);
-        self.dead.store(false, Ordering::Relaxed);
+        let old = self.proc.lock().replace(proc);
+        drop(old);
+        self.link.store(HANDSHAKE, Ordering::Release);
 
         let shared = self.clone();
         thread::spawn(move || {
@@ -682,15 +839,29 @@ impl TyttyyConnection {
                     Err(_) => break,
                 };
                 if req_id != 0 {
-                    if let Some(tx) = shared.pending.lock().remove(&req_id) {
-                        let _ = tx.send(decoded);
+                    let waiter = shared.pending.lock().remove(&req_id);
+                    match waiter {
+                        Some(Waiter::Call(tx)) => {
+                            let _ = tx.send(decoded);
+                        }
+                        Some(Waiter::ProcessInfo(bridge)) => {
+                            if let Some(bridge) = bridge.upgrade() {
+                                bridge.take_process_info(decoded);
+                                bridge.proc_info_asked.store(false, Ordering::Release);
+                            }
+                        }
+                        None => {}
                     }
                     continue;
                 }
                 shared.handle_unsolicited(decoded);
             }
-            shared.dead.store(true, Ordering::Release);
+            if shared.generation.load(Ordering::Acquire) != generation {
+                return;
+            }
+            shared.link.store(DOWN, Ordering::Release);
             shared.pending.lock().clear();
+            shared.lost();
         });
 
         let mut e = Enc::new();
@@ -715,15 +886,34 @@ impl TyttyyConnection {
         Ok(())
     }
 
+    /// The host has no such session: its program ended while there was no connection. The
+    /// pane stays, because its place in the window can matter more than its contents.
+    fn session_is_gone(bridge: &SessionBridge, reason: &str) {
+        log::info!("tyttyy session {}/{}: {reason}", bridge.host, bridge.id);
+        bridge.detached.store(true, Ordering::Relaxed);
+        bridge.note(&format!("This session on {} has ended", bridge.host));
+    }
+
     /// Re-run the transport command and re-attach all live sessions using their last
     /// `offset` and persistent `client_key`, replaying unacked inputs (`seq > last_input_ack`).
     pub fn reconnect(self: &Arc<Self>) -> io::Result<()> {
         self.start_transport()?;
-        let bridges: Vec<Arc<SessionBridge>> = self.sessions.lock().values().cloned().collect();
+        let bridges: Vec<Arc<SessionBridge>> = {
+            // `attach_later` adds a session under this lock, or sees that the link is up.
+            let sessions = self.sessions.lock();
+            if !self.link_up() {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "tyttyy transport closed",
+                ));
+            }
+            sessions.values().cloned().collect()
+        };
         for bridge in bridges {
-            if bridge.detached.load(Ordering::Relaxed) {
+            if !bridge.is_live() {
                 continue;
             }
+            bridge.proc_info_asked.store(false, Ordering::Release);
             let (from_offset, role, size) = {
                 let st = bridge.state.lock();
                 (st.offset, st.role, st.size)
@@ -735,6 +925,10 @@ impl TyttyyConnection {
             e.bool(role == Role::Writer);
             e.bool(true);
             e.str(&self.client_key);
+            let reply = self.call(4, &e.0);
+            if let Ok(Reply::Failed(reason)) = &reply {
+                Self::session_is_gone(&bridge, reason);
+            }
             if let Ok(Reply::Attached {
                 offset,
                 snapshot,
@@ -745,7 +939,7 @@ impl TyttyyConnection {
                 child_pid,
                 size: server_size,
                 ..
-            }) = self.call(4, &e.0)
+            }) = reply
             {
                 if child_pid != 0 {
                     bridge.child_pid.store(child_pid, Ordering::Relaxed);
@@ -799,7 +993,7 @@ impl TyttyyConnection {
         }
     }
 
-    fn apply_unsolicited(&self, b: &Arc<SessionBridge>, msg: Reply) {
+    fn apply_unsolicited(self: &Arc<Self>, b: &Arc<SessionBridge>, msg: Reply) {
         match msg {
             Reply::Output {
                 session,
@@ -819,6 +1013,8 @@ impl TyttyyConnection {
                     st.chunks.push_back(data);
                 }
                 b.cv.notify_all();
+                // A failed send looks at the state of each session.
+                drop(st);
                 let _ = self.send_ack(&session, offset);
             }
             Reply::EchoAck {
@@ -846,6 +1042,8 @@ impl TyttyyConnection {
                 st.size = size;
                 st.chunks.push_back(snapshot);
                 b.cv.notify_all();
+                // A failed send looks at the state of each session.
+                drop(st);
                 let _ = self.send_ack(&session, offset);
             }
             Reply::Exited { status, .. } => {
@@ -859,7 +1057,7 @@ impl TyttyyConnection {
         }
     }
 
-    fn handle_unsolicited(&self, msg: Reply) {
+    fn handle_unsolicited(self: &Arc<Self>, msg: Reply) {
         let Some(session) = Self::reply_session(&msg) else {
             return;
         };
@@ -882,44 +1080,61 @@ impl TyttyyConnection {
         }
     }
 
-    fn send_raw(&self, tag: u8, req_id: u64, body: &[u8]) -> io::Result<()> {
+    fn send_raw(self: &Arc<Self>, tag: u8, req_id: u64, body: &[u8]) -> io::Result<()> {
         let proc =
             self.proc.lock().clone().ok_or_else(|| {
                 io::Error::new(io::ErrorKind::NotConnected, "tyttyy not connected")
             })?;
         let mut guard = proc.writer.lock();
         let Some(w) = guard.as_mut() else {
-            self.dead.store(true, Ordering::Relaxed);
+            drop(guard);
+            self.lost();
             return Err(io::Error::new(
                 io::ErrorKind::NotConnected,
                 "tyttyy transport closed",
             ));
         };
-        if let Err(err) = write_frame(w, tag, req_id, body) {
-            self.dead.store(true, Ordering::Relaxed);
-            return Err(err);
+        let sent = write_frame(w, tag, req_id, body);
+        drop(guard);
+        if sent.is_err() {
+            self.lost();
         }
-        Ok(())
+        sent
     }
 
-    fn call(&self, tag: u8, body: &[u8]) -> io::Result<Reply> {
-        let req_id = self.next_req.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx): (Sender<Reply>, Receiver<Reply>) = mpsc::channel();
-        {
-            let mut pending = self.pending.lock();
-            if self.dead.load(Ordering::Acquire) {
-                return Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "tyttyy transport closed",
-                ));
+    /// The transport ended or does not answer. Panes that need the host get it back.
+    fn lost(self: &Arc<Self>) {
+        self.link.store(DOWN, Ordering::Release);
+        let live = || self.sessions.lock().values().any(|b| b.is_live());
+        if self.reconnects() && live() {
+            self.keep_connected();
+        }
+    }
+
+    /// Whether the host answers now. A network can be gone long before ssh knows it, so a
+    /// silent host counts as lost and gets a new connection.
+    pub fn answers_within(self: &Arc<Self>, limit: Duration) -> bool {
+        match self.call_within(3, &[], limit) {
+            Ok(_) => true,
+            Err(err) => {
+                log::info!("tyttyy host {}: {err}", self.host);
+                self.lost();
+                false
             }
-            pending.insert(req_id, tx);
         }
-        if let Err(err) = self.send_raw(tag, req_id, body) {
-            self.pending.lock().remove(&req_id);
-            return Err(err);
-        }
-        rx.recv_timeout(Duration::from_secs(10)).map_err(|err| {
+    }
+
+    fn call(self: &Arc<Self>, tag: u8, body: &[u8]) -> io::Result<Reply> {
+        self.call_within(tag, body, Duration::from_secs(10))
+    }
+
+    fn call_within(self: &Arc<Self>, tag: u8, body: &[u8], limit: Duration) -> io::Result<Reply> {
+        let (tx, rx): (Sender<Reply>, Receiver<Reply>) = mpsc::channel();
+        // Hello and the subscription are the handshake. All other requests fail at once
+        // until it is complete: the UI thread must not wait for a host that does not answer.
+        let needs = if matches!(tag, 1 | 9) { HANDSHAKE } else { UP };
+        let req_id = self.request(tag, body, needs, Waiter::Call(tx))?;
+        rx.recv_timeout(limit).map_err(|err| {
             self.pending.lock().remove(&req_id);
             match err {
                 mpsc::RecvTimeoutError::Disconnected => {
@@ -932,7 +1147,39 @@ impl TyttyyConnection {
         })
     }
 
-    fn refresh_summaries_if_stale(&self) {
+    /// Sends a request to a remote host without a wait for its reply: the network can be gone
+    /// while the UI thread closes a pane.
+    fn post(self: &Arc<Self>, tag: u8, body: &[u8]) {
+        let _ = self.request(tag, body, UP, Waiter::ProcessInfo(Weak::new()));
+    }
+
+    /// Sends a request whose reply goes to `waiter`, when the link is at least `needs`.
+    fn request(
+        self: &Arc<Self>,
+        tag: u8,
+        body: &[u8],
+        needs: u8,
+        waiter: Waiter,
+    ) -> io::Result<u64> {
+        let req_id = self.next_req.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut pending = self.pending.lock();
+            if self.link.load(Ordering::Acquire) < needs {
+                return Err(io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "tyttyy transport closed",
+                ));
+            }
+            pending.insert(req_id, waiter);
+        }
+        if let Err(err) = self.send_raw(tag, req_id, body) {
+            self.pending.lock().remove(&req_id);
+            return Err(err);
+        }
+        Ok(req_id)
+    }
+
+    fn refresh_summaries_if_stale(self: &Arc<Self>) {
         if !self.is_connected() {
             return;
         }
@@ -956,14 +1203,14 @@ impl TyttyyConnection {
         }
     }
 
-    fn send_ack(&self, session: &str, offset: u64) -> io::Result<()> {
+    fn send_ack(self: &Arc<Self>, session: &str, offset: u64) -> io::Result<()> {
         let mut e = Enc::new();
         e.str(session);
         e.u64(offset);
         self.send_raw(8, 0, &e.0)
     }
 
-    fn send_input(&self, session: &str, seq: u64, data: &[u8]) -> io::Result<()> {
+    fn send_input(self: &Arc<Self>, session: &str, seq: u64, data: &[u8]) -> io::Result<()> {
         let mut e = Enc::new();
         e.str(session);
         e.u64(seq);
@@ -971,7 +1218,7 @@ impl TyttyyConnection {
         self.send_raw(6, 0, &e.0)
     }
 
-    pub fn sessions(&self) -> io::Result<Vec<SessionSummary>> {
+    pub fn sessions(self: &Arc<Self>) -> io::Result<Vec<SessionSummary>> {
         match self.call(3, &[])? {
             Reply::Sessions(list) => Ok(list),
             Reply::Failed(msg) => Err(io::Error::other(msg)),
@@ -1019,6 +1266,12 @@ impl TyttyyConnection {
         force_writer: bool,
         want_snapshot: bool,
     ) -> io::Result<Pty> {
+        if self.reconnects()
+            && !self.is_connected()
+            && let Some(pty) = self.attach_later(session_id, role)
+        {
+            return Ok(pty);
+        }
         let mut e = Enc::new();
         e.str(session_id);
         e.u8(role.to_u8());
@@ -1097,6 +1350,7 @@ impl TyttyyConnection {
             exit_once: OnceLock::new(),
             detached: AtomicBool::new(false),
             initial_replay_bytes,
+            proc_info_asked: AtomicBool::new(false),
         });
         let mut buffered = Vec::new();
         {
@@ -1123,7 +1377,56 @@ impl TyttyyConnection {
             self.apply_unsolicited(&bridge, msg);
         }
 
-        Ok(Pty {
+        Ok(Self::pty(bridge))
+    }
+
+    /// The terminal of a session while there is no connection: [`Self::reconnect`] attaches
+    /// it. `None` when the connection came up in between.
+    fn attach_later(self: &Arc<Self>, session_id: &str, role: Role) -> Option<Pty> {
+        let bridge = Arc::new(SessionBridge {
+            id: session_id.to_owned(),
+            host: self.host.clone(),
+            conn: self.clone(),
+            child_pid: AtomicU32::new(0),
+            proc_info_unsupported: AtomicBool::new(false),
+            next_seq: AtomicU64::new(1),
+            state: Mutex::new(SessionStreamState {
+                initial_replay: VecDeque::new(),
+                chunks: VecDeque::new(),
+                eof: false,
+                offset: 0,
+                echo_enabled: false,
+                last_input_ack: 0,
+                role,
+                unacked_inputs: VecDeque::new(),
+                exit_status: None,
+                foreground: None,
+                foreground_pid: 0,
+                foreground_names: Vec::new(),
+                cwd: None,
+                size: PtySize::default(),
+                last_proc_refresh: None,
+            }),
+            cv: Condvar::new(),
+            exit_once: OnceLock::new(),
+            detached: AtomicBool::new(false),
+            initial_replay_bytes: 0,
+            proc_info_asked: AtomicBool::new(false),
+        });
+        {
+            let mut sessions = self.sessions.lock();
+            if self.is_connected() {
+                return None;
+            }
+            sessions.insert(session_id.to_owned(), bridge.clone());
+        }
+        bridge.note(&format!("Connecting to {}", self.host));
+        self.keep_connected();
+        Some(Self::pty(bridge))
+    }
+
+    fn pty(bridge: Arc<SessionBridge>) -> Pty {
+        Pty {
             reader: PtyReader::tyttyy(TyttyyReader {
                 bridge: bridge.clone(),
                 current: Vec::new(),
@@ -1136,10 +1439,10 @@ impl TyttyyConnection {
                 bridge: bridge.clone(),
             })),
             child: crate::Child(crate::ChildImpl::Tyttyy(TyttyyChild { bridge })),
-        })
+        }
     }
 
-    pub fn kill(&self, session_id: &str, signal: i32) -> io::Result<()> {
+    pub fn kill(self: &Arc<Self>, session_id: &str, signal: i32) -> io::Result<()> {
         let mut e = Enc::new();
         e.str(session_id);
         e.i32(signal);
@@ -1150,7 +1453,7 @@ impl TyttyyConnection {
         }
     }
 
-    pub fn forget(&self, session_id: &str) -> io::Result<()> {
+    pub fn forget(self: &Arc<Self>, session_id: &str) -> io::Result<()> {
         let mut e = Enc::new();
         e.str(session_id);
         match self.call(13, &e.0)? {
@@ -1226,8 +1529,11 @@ impl Write for TyttyyWriter {
                 st.unacked_inputs.pop_front();
             }
         }
-        self.bridge.conn.send_input(&self.bridge.id, seq, buf)?;
-        Ok(buf.len())
+        match self.bridge.conn.send_input(&self.bridge.id, seq, buf) {
+            // `reconnect` sends it again: an error here would end the writer of the pane.
+            Err(err) if !self.bridge.conn.reconnects() => Err(err),
+            _ => Ok(buf.len()),
+        }
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -1288,31 +1594,21 @@ impl TyttyyMaster {
         }
         let mut e = Enc::new();
         e.str(&self.bridge.id);
-        match self.bridge.conn.call(15, &e.0) {
-            Ok(Reply::ProcessInfo {
-                child_pid,
-                foreground_pid,
-                foreground_name,
-                foreground_names,
-                cwd,
-                ..
-            }) => {
-                if child_pid != 0 {
-                    self.bridge.child_pid.store(child_pid, Ordering::Relaxed);
+        if self.bridge.conn.reconnects() {
+            // Without a wait: this is the UI thread, and the network can be gone.
+            if !self.bridge.proc_info_asked.swap(true, Ordering::AcqRel) {
+                let waiter = Waiter::ProcessInfo(Arc::downgrade(&self.bridge));
+                if self.bridge.conn.request(15, &e.0, UP, waiter).is_err() {
+                    self.bridge.proc_info_asked.store(false, Ordering::Release);
                 }
-                let mut st = self.bridge.state.lock();
-                st.foreground_pid = foreground_pid;
-                st.foreground = foreground_name;
-                st.foreground_names = foreground_names;
-                st.cwd = cwd;
             }
-            Ok(Reply::Failed(msg)) if msg == "unknown request" => {
-                self.bridge
-                    .proc_info_unsupported
-                    .store(true, Ordering::Relaxed);
+            return;
+        }
+        if let Ok(reply) = self.bridge.conn.call(15, &e.0) {
+            self.bridge.take_process_info(reply);
+            if self.bridge.proc_info_unsupported.load(Ordering::Relaxed) {
                 self.bridge.conn.refresh_summaries_if_stale();
             }
-            _ => {}
         }
     }
 
@@ -1426,7 +1722,14 @@ impl TyttyyChild {
         if self.bridge.detached.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let _ = self.bridge.conn.kill(&self.bridge.id, libc::SIGHUP);
+        if self.bridge.conn.reconnects() {
+            let mut e = Enc::new();
+            e.str(&self.bridge.id);
+            e.i32(libc::SIGHUP);
+            self.bridge.conn.post(12, &e.0);
+        } else {
+            let _ = self.bridge.conn.kill(&self.bridge.id, libc::SIGHUP);
+        }
         Ok(())
     }
 
@@ -1440,7 +1743,11 @@ impl TyttyyChild {
         self.bridge.detached.store(true, Ordering::Relaxed);
         let mut e = Enc::new();
         e.str(&self.bridge.id);
-        let _ = self.bridge.conn.call(5, &e.0);
+        if self.bridge.conn.reconnects() {
+            self.bridge.conn.post(5, &e.0);
+        } else {
+            let _ = self.bridge.conn.call(5, &e.0);
+        }
         self.bridge.conn.sessions.lock().remove(&self.bridge.id);
         Ok(())
     }
@@ -1449,8 +1756,11 @@ impl TyttyyChild {
 fn spawn_transport(args: &[String]) -> io::Result<(Pid, OwnedFd, OwnedFd)> {
     let (in_r, in_w) = rustix::pipe::pipe()?;
     let (out_r, out_w) = rustix::pipe::pipe()?;
-    rustix::io::fcntl_setfd(&in_w, FdFlags::CLOEXEC)?;
-    rustix::io::fcntl_setfd(&out_r, FdFlags::CLOEXEC)?;
+    // Also the ends of the child, which gets them as its stdin and stdout: with a second copy,
+    // a process that it leaves behind (a session, an ssh master) keeps a dead transport open.
+    for end in [&in_r, &in_w, &out_r, &out_w] {
+        rustix::io::fcntl_setfd(end, FdFlags::CLOEXEC)?;
+    }
 
     let prog_c = CString::new(OsStr::new(&args[0]).as_bytes())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in program"))?;
