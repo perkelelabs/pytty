@@ -1019,6 +1019,7 @@ pub struct Session {
     /// Predictive echo overlay tracker for `tyttyy` sessions (Phase 3).
     predictive_echo: Mutex<PredictiveEcho>,
     /// Next input sequence number for predictive echo tracking.
+    #[cfg_attr(not(unix), allow(dead_code))]
     echo_seq: AtomicU64,
 }
 
@@ -3089,24 +3090,28 @@ impl Session {
 
     /// Detach a `tyttyy`-backed session without sending `SIGHUP`, returning
     /// `(host, session_id, snapshot)` so the caller can hand it off or re-attach it.
-    #[cfg(unix)]
     pub(crate) fn detach_tyttyy_with_snapshot(&self) -> Option<(String, String, Option<Vec<u8>>)> {
-        let (host, sid) = self.tyttyy_running_identity()?;
-        let Program::Pty { child, .. } = &self.program else {
-            return None;
-        };
-        child.stop_reading();
-        self.shared.wait_reader_done(DETACH_READ_TIMEOUT);
-        *self.shared.wakeup.write() = None;
-        self.shared.triggers.stop();
-        let snapshot = self.snapshot();
-        match child.detach(None) {
-            Ok(()) => Some((host, sid, snapshot)),
-            Err(err) => {
-                log::warn!("tyttyy session {host}/{sid} could not detach ({err})");
-                None
+        #[cfg(unix)]
+        {
+            let (host, sid) = self.tyttyy_running_identity()?;
+            let Program::Pty { child, .. } = &self.program else {
+                return None;
+            };
+            child.stop_reading();
+            self.shared.wait_reader_done(DETACH_READ_TIMEOUT);
+            *self.shared.wakeup.write() = None;
+            self.shared.triggers.stop();
+            let snapshot = self.snapshot();
+            match child.detach(None) {
+                Ok(()) => Some((host, sid, snapshot)),
+                Err(err) => {
+                    log::warn!("tyttyy session {host}/{sid} could not detach ({err})");
+                    None
+                }
             }
         }
+        #[cfg(not(unix))]
+        None
     }
 
     /// Hang up and stop notifying, even while other `Arc`s (a render thread) still hold the

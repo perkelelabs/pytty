@@ -4427,21 +4427,23 @@ impl Workspace {
         let notifier = self.notifier.clone();
         let wakeup: crate::session::Wakeup = Arc::new(move || notifier(Notify::Pane(pane)));
         let attach = matches!(start, PaneStart::Attach(..));
-        let later = matches!(start, PaneStart::AttachLater);
         if attach {
             config.daemon = self.process_daemon();
             config.daemon_tag = pane.get();
         } else if let Some(host) = &spawn.host {
             // A pane that shows a known session of a remote host fills when the host answers.
             #[cfg(unix)]
-            let conn = if is_remote_tyttyy && spawn.session.is_some() && later {
-                self.remote_connection(host)?
-            } else {
-                self.tyttyy_connection(host)?
-            };
+            {
+                let later = matches!(start, PaneStart::AttachLater);
+                config.tyttyy = Some(if is_remote_tyttyy && spawn.session.is_some() && later {
+                    self.remote_connection(host)?
+                } else {
+                    self.tyttyy_connection(host)?
+                });
+            }
+            // Always the error that this platform has no tyttyy yet.
             #[cfg(not(unix))]
-            let conn = self.tyttyy_connection(host)?;
-            config.tyttyy = Some(conn);
+            self.tyttyy_connection(host)?;
             config.tyttyy_session = spawn.session.clone();
             config.tyttyy_viewer = spawn.viewer;
             if host == "local" {

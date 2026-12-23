@@ -643,7 +643,7 @@ impl Window {
     // ---- mirroring the core ----------------------------------------------------------------
 
     /// Tabs, splits, focus or titles changed: re-read the snapshot and re-place panes.
-    pub fn layout_changed(&self) {
+    pub fn layout_changed(self: &Rc<Self>) {
         let snapshot = self.app.ws().snapshot(self.core);
         let Some(snapshot) = snapshot else { return };
         let focus_moved = {
@@ -1807,7 +1807,7 @@ impl Window {
         let composer_focused = self.composer.borrow().as_ref().is_some_and(|bar| {
             // SAFETY: thread-local focus query.
             let focus = unsafe { GetFocus() };
-            focus == bar.hwnd() || unsafe { IsChild(Some(bar.hwnd()), focus) }.as_bool()
+            focus == bar.hwnd() || unsafe { IsChild(bar.hwnd(), focus) }.as_bool()
         });
         if !open {
             self.app.ws().set_composer_open(pane, true);

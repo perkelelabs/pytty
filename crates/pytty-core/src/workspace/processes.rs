@@ -6,6 +6,7 @@
 //! backends can coexist during transitions: existing `pytty-ptyd` sessions remain attached
 //! and alive even when new local tabs launch in `tyttyy`.
 
+#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -14,8 +15,11 @@ use std::time::{Duration, Instant};
 use pytty_pty::{Daemon, SessionId, Upgrade};
 use pytty_vt::GridSize;
 
-use super::{Notify, PaneStart, SpawnOptions, Window, Workspace, WorkspaceEvent};
+#[cfg(unix)]
+use super::Notify;
+use super::{PaneStart, SpawnOptions, Window, Workspace, WorkspaceEvent};
 use crate::layout::{PaneId, WindowId, WindowLayout};
+#[cfg(unix)]
 use crate::session::Session;
 
 /// Target backend for [`Workspace::migrate_sessions`].
@@ -60,6 +64,7 @@ pub(super) struct Processes {
     local_tyttyy: bool,
     /// Path to the local `tyttyy` binary, when known (for update watching).
     local_tyttyy_program: Option<PathBuf>,
+    #[cfg_attr(not(unix), allow(dead_code))]
     tyttyy_retry_after: Option<Instant>,
     /// The quit to come ends the programs ([`Workspace::end_programs_on_quit`]).
     pub(super) end_on_quit: bool,
@@ -1029,6 +1034,7 @@ impl Workspace {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn wrap_host_path_with_fd3(cmd: Vec<String>) -> Vec<String> {
     let mut argv = vec![
         "flatpak-spawn".to_owned(),
@@ -1044,6 +1050,7 @@ fn wrap_host_path_with_fd3(cmd: Vec<String>) -> Vec<String> {
     argv
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn tyttyy_adopt_command(local_bin: Option<&Path>, in_sandbox: bool) -> Vec<String> {
     if in_sandbox {
         return wrap_host_path_with_fd3(vec![
@@ -1064,6 +1071,7 @@ pub(crate) fn tyttyy_adopt_command(local_bin: Option<&Path>, in_sandbox: bool) -
     ]
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn tyttyy_handoff_command(
     session_id: &str,
     local_bin: Option<&Path>,
@@ -1106,6 +1114,7 @@ fn host_has_command(name: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn wrap_host_path(cmd: Vec<String>) -> Vec<String> {
     // Ensure ~/.local/bin and /usr/local/bin are searchable on the host even when
     // flatpak-spawn --host inherits a minimal PATH.
@@ -1122,6 +1131,7 @@ fn wrap_host_path(cmd: Vec<String>) -> Vec<String> {
     argv
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn tyttyy_transport_command(
     host: &str,
     cfg: Option<&crate::config::HostConfig>,

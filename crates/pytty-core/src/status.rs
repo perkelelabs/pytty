@@ -202,6 +202,7 @@ impl StatusTracker {
 
     /// The records come from old output, which has also the results that the user saw. The
     /// session keeps the report that is true now: `kept`.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn resume(&mut self, kept: Option<&ProgramStatusReport>) -> bool {
         if self.records.is_empty() {
             return false;

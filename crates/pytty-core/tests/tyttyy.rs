@@ -655,11 +655,19 @@ fn tyttyy_exposes_pids_and_preserves_restore_override() {
         "expected fg_pid != shell_pid ({shell_pid}), got {fg_pid}"
     );
 
-    let grandchild_pid: u32 = std::fs::read_to_string(&child_pid_file)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap();
+    // The echo of the command line has the text WRAPPED_READY too, so the file can come later.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let grandchild_pid: u32 = loop {
+        let written = std::fs::read_to_string(&child_pid_file).unwrap_or_default();
+        if let Ok(pid) = written.trim().parse() {
+            break pid;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no pid of the child: {written:?}"
+        );
+        thread::sleep(Duration::from_millis(25));
+    };
 
     // Register a restore override owned by the grandchild PID (exercises process_is_descendant).
     let resume_cmd = vec!["my-agent".into(), "--resume".into(), "sess-42".into()];
