@@ -43,7 +43,7 @@ do select_tab:3
 selected-tab-in-view selected
 do move_tab_to_last
 selected-tab-in-view last
-sidebar-in-view last-agent agent 13
+sidebar-in-view last-agent agent 12
 check-text last-text tab-3
 shot last
 do move_tab_to_first

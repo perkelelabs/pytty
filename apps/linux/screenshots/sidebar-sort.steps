@@ -6,7 +6,7 @@
 # Sidebar from another source; New Space shows a hidden sidebar; a new window has the
 # button, the hotkey window has none. Run with COMPOSITOR=x11: xdotool clicks the label and
 # the button and presses the hotkey. Checks print "sidebar-sort-check <name>: ok|FAIL".
-exec mkdir -p ~/alpha ~/beta ~/.config/pytty && printf '# my config\n' > ~/.config/pytty/config.toml
+exec mkdir -p ~/alpha ~/beta ~/.config/pytty && printf '# my config\n\n[sidebar]\nagents_scope = "all"\n' > ~/.config/pytty/config.toml
 do reload_config
 # Space 1 (alpha): tab 1 works, tab 2 waits for the user.
 type PS1='$ '; cd ~/alpha; clear\n

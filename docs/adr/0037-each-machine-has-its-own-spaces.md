@@ -21,7 +21,10 @@ machine.
   its own files. It goes to a space of this computer.
 - When a machine does not answer, no terminal opens. A terminal of this computer in its place
   would look like one of the machine.
-- The agents list has the agent panes of all machines.
+- Each level selects what the next one shows: the machine the spaces, and the space the
+  agents (`[sidebar] agents_scope = "space"`). The symbols of the machines and of the spaces
+  show where an agent that is not in the list needs the user, and First Agent by Priority
+  goes to it.
 - Only a frontend that calls `Workspace::set_shows_machines` has spaces of other machines
   (Linux). On the others, `pytty new-tab --host` makes a tab in any space, as before.
 
@@ -31,8 +34,8 @@ machine.
   new tab starts, and one space gets tabs of two machines.
 - A default machine for each space. Rejected: the user drags tabs between spaces, and then
   the machine of a tab and that of its space are different.
-- A window for each machine. Rejected: the agents list and the sidebar of one window must
-  show what needs the user on all machines.
+- A window for each machine. Rejected: the sidebar of one window must show what needs
+  the user on all machines.
 
 ## Consequences
 

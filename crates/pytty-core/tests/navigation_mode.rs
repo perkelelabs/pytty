@@ -29,6 +29,7 @@ impl Harness {
         config.window.confirm_close = false;
         config.terminal.command = vec!["/bin/sh".into(), "-c".into(), script.into()];
         config.sidebar.navigation_follows = follows;
+        config.sidebar.agents_scope = pytty_core::AgentsScope::All;
         for (shortcut, action) in bindings {
             config
                 .keybindings

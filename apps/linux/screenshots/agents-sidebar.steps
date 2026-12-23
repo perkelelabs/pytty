@@ -8,7 +8,7 @@
 # one space; a window that closes; a pane of the hotkey window and a click on its row. Run
 # with COMPOSITOR=x11: xdotool activates the first window again, finds the active window
 # and presses the hotkey. Checks print "agents-sidebar-check <name>: ok|FAIL".
-exec mkdir -p ~/alpha ~/beta ~/bin ~/.config/pytty && cp "$(command -v sleep)" ~/bin/claude && printf '# my config\n' > ~/.config/pytty/config.toml
+exec mkdir -p ~/alpha ~/beta ~/bin ~/.config/pytty && cp "$(command -v sleep)" ~/bin/claude && printf '# my config\n\n[sidebar]\nagents_scope = "all"\n' > ~/.config/pytty/config.toml
 do reload_config
 # Space 1 (alpha): the program claude, which is in the list of agent programs.
 type PS1='$ '; cd ~/alpha; clear\n
@@ -73,6 +73,10 @@ agents this-window [Cluster-beacon PR review and deployment fix / beta 1 · pi (
 exec grep -A3 '^\[sidebar\]' ~/.config/pytty/config.toml
 prefs-focus Agents of
 shot this-window
+# This space (the default): only the agents of the space on screen, and no row names it.
+prefs-choose Agents of=This space
+agents this-space [Cluster-beacon PR review and deployment fix / 1 beta · pi (idle)]
+prefs-choose Agents of=This window
 prefs-close
 # The agent program ends: its pane leaves the list.
 exec pkill -x claude
@@ -88,7 +92,7 @@ agents status-label Cluster-beacon PR review and deployment fix / beta 1 · pi (
 agent-label status-label-a11y 2 bash, Waiting, alpha · 1 alpha
 shot status-label
 # Agents of = all windows and Order of agents = Grouped again (the config file).
-exec sed -i '/^agents_scope/d; /^agents_sort/d' ~/.config/pytty/config.toml
+exec sed -i 's/^agents_scope.*/agents_scope = "all"/; /^agents_sort/d' ~/.config/pytty/config.toml
 do reload_config
 agents all-again # Window 1 · alpha|[1 alpha · bash · Waiting (unknown)]|# Window 1 · beta|1 beta · pi / Cluster-beacon PR review and deployment fix (idle)|# Window 2 · Space 1|1 sh · codex (blocked, bold)
 # Sort Agents by Priority changes the order of this window only, and back.

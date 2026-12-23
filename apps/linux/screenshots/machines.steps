@@ -32,6 +32,8 @@ exec /target/debug/pytty-linux list
 machine-click 1
 machines back [pytty-test]|main (blocked)|attic offline
 sidebar back-space [1 alpha]
+# The agents list has the agents of the space on screen: none here.
+agents back-agents none
 shot back
 # A machine that does not answer: the selection stays, and a toast says why.
 machine-click 3
@@ -42,9 +44,14 @@ shot offline
 do next_machine
 machines next pytty-test|[main (blocked)]|attic offline
 check-text next-pane far-second
-# Navigation mode: Tab goes from the spaces to the agents, then to the machines.
+agents second-space none
+space-click 1
+agents first-space [1 work · codex / root@pytty-test:~ (blocked, bold)]
+shot space
+do select_space:2
+# Navigation mode: Tab goes from the spaces to the machines, because this space has no agent.
 do navigate_sidebar
-exec xdotool key Tab Tab
+exec xdotool key Tab
 navigation nav-machine machine 2: Machine main, Connected, Needs you
 exec xdotool key k
 navigation nav-up machine 1: Machine pytty-test, This computer

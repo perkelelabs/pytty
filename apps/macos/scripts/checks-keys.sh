@@ -1017,7 +1017,7 @@ STEPS
 check navigation navigation-agents
 check_navigation_agents() {
   keyboard_vm navigation-agents || return 0
-  : > "$PYTTY_CONFIG"
+  printf '[sidebar]\nagents_scope = "all"\n' > "$PYTTY_CONFIG"
   agents_files
   PYTTY_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
 until:prompt

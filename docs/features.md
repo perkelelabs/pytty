@@ -115,8 +115,9 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
   Agent panes: the panes of agent programs (`claude`, `codex`, `agy`, `antigravity`, `pi`,
   `opencode` and the names in `[sidebar] agent_programs`) and the panes whose program
   reports a state (OSC 7501, OSC 21337). Next Agent and Previous Agent (Alt+Shift+Down and
-  Alt+Shift+Up, ⌥⇧↓ and ⌥⇧↑ on macOS) go through them in all windows, and First Agent by
-  Priority (Ctrl+F, Space) goes to the one that needs you most; `pytty list --json`
+  Alt+Shift+Up, ⌥⇧↓ and ⌥⇧↑ on macOS) go through those of the agents list (by default of the
+  space on screen), and First Agent by Priority (Ctrl+F, Space) goes to the one that needs
+  you most in all windows; `pytty list --json`
   gives the agent program of each agent pane. pytty does not read the screen (ADR 0031).
   The state of an agent pane: Needs you, Failed, Finished, Working, Idle or Unknown. A
   finished agent pane shows Idle after you saw it. A hook of an agent program, which has

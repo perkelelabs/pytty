@@ -4,7 +4,7 @@
 # navigation mode. The default dark scheme, a light built-in scheme (solarized-light), a
 # family that is not installed, and a family from `[font] files`. Run with
 # COMPOSITOR=x11. Checks print "sidebar-look-check <name>: ok|FAIL".
-exec mkdir -p ~/alpha ~/beta ~/gamma ~/bin ~/.config/pytty && cp "$(command -v sleep)" ~/bin/claude && printf '[theme]\nappearance = "dark"\n' > ~/.config/pytty/config.toml
+exec mkdir -p ~/alpha ~/beta ~/gamma ~/bin ~/.config/pytty && cp "$(command -v sleep)" ~/bin/claude && printf '[theme]\nappearance = "dark"\n\n[sidebar]\nagents_scope = "all"\n' > ~/.config/pytty/config.toml
 do reload_config
 # Space 1 (alpha): working (claude), blocked (codex) and error (aider).
 type PS1='$ '; cd ~/alpha; clear\n
@@ -53,7 +53,7 @@ exec xdotool key Escape
 navigation escape none
 # A light built-in scheme: the background, the text and the state colours change at a
 # config reload.
-exec printf '[theme]\nappearance = "light"\nlight = "solarized-light"\n' > ~/.config/pytty/config.toml
+exec printf '[theme]\nappearance = "light"\nlight = "solarized-light"\n\n[sidebar]\nagents_scope = "all"\n' > ~/.config/pytty/config.toml
 do reload_config
 sidebar-look light Adwaita Mono 14.7px #fdf6e3
 shot light
@@ -61,12 +61,12 @@ do toggle_agents_sort
 shot light-priority
 do toggle_agents_sort
 # A family that is not installed: the sidebar uses the monospace font of the platform.
-exec printf '[theme]\nappearance = "dark"\n\n[font]\nfamily = "No Such Mono"\nsize = 13\n' > ~/.config/pytty/config.toml
+exec printf '[theme]\nappearance = "dark"\n\n[font]\nfamily = "No Such Mono"\nsize = 13\n\n[sidebar]\nagents_scope = "all"\n' > ~/.config/pytty/config.toml
 do reload_config
 sidebar-look not-installed Adwaita Mono 17.3px #15191f
 # A family from `[font] files` (not installed in the container): pytty gives the file to
 # Pango too. Pango keeps the fonts that it found for a family, so this family is new here.
-exec printf '[theme]\nappearance = "dark"\n\n[font]\nfamily = "JetBrains Mono"\nsize = 13\nfiles = ["/src/crates/pytty-text/testdata/fonts/JetBrainsMono-wght.ttf"]\n' > ~/.config/pytty/config.toml
+exec printf '[theme]\nappearance = "dark"\n\n[font]\nfamily = "JetBrains Mono"\nsize = 13\nfiles = ["/src/crates/pytty-text/testdata/fonts/JetBrainsMono-wght.ttf"]\n\n[sidebar]\nagents_scope = "all"\n' > ~/.config/pytty/config.toml
 do reload_config
 sidebar-look font-file JetBrains Mono 17.3px #15191f
 shot font-file

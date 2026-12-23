@@ -29,6 +29,7 @@ impl Harness {
         let mut config = Config::default();
         config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "read x".into()];
         config.sidebar.agent_programs.push("sleep".into());
+        config.sidebar.agents_scope = AgentsScope::All;
         change(&mut config);
         let (wake, woken) = mpsc::channel();
         let (ws, problems) = Workspace::new(
@@ -500,6 +501,59 @@ fn a_place_names_the_window_only_when_it_tells_the_windows_apart() {
     assert_eq!(windows(&h, first), [None]);
     assert_eq!(windows(&h, second), [None]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// By default the list has the agent panes of the space on screen: the machine selects the
+/// spaces, and the space selects the agents (ADR 0037). First Agent by Priority still finds
+/// the agent that needs the user in a space that does not show.
+#[test]
+fn the_list_has_the_agents_of_the_space_on_screen() {
+    assert_eq!(Config::default().sidebar.agents_scope, AgentsScope::Space);
+    let mut h = Harness::new(|config| config.sidebar.agents_scope = AgentsScope::Space);
+    h.ws.set_shows_spaces(true);
+    let window = h.ws.open_window(None).unwrap();
+    let shell = h.ws.focused_pane(window).unwrap();
+    let first = h.tab_printing(shell, "7501;state=working");
+    let second = h.tab_printing(first, "7501;state=idle");
+    assert!(h.ws.perform(Action::NewSpace, second).unwrap());
+    let other_shell = h.ws.focused_pane(window).unwrap();
+    let blocked = h.tab_printing(other_shell, "7501;state=blocked");
+    h.wait_until("three reports", |ws| {
+        [first, second, blocked]
+            .iter()
+            .all(|&pane| ws.agent_pane(pane).is_some())
+    });
+    let revision = h.ws.agent_panes_revision();
+    assert_eq!(h.rows(window), [blocked]);
+    assert_eq!(headings(&h, window), Vec::<String>::new());
+
+    assert!(h.ws.focus_pane(first));
+    h.ws.poll_events();
+    assert_ne!(h.ws.agent_panes_revision(), revision, "the list changed");
+    assert_eq!(h.rows(window), [first, second]);
+    // The rows do not name the space, in no order.
+    let places = |h: &Harness| -> Vec<bool> {
+        let rows = h.ws.agent_panes(window).into_iter();
+        rows.map(|row| row.place.contains('\u{b7}')).collect()
+    };
+    assert_eq!(places(&h), [false, false]);
+
+    // Next Agent stays in the space, and First Agent by Priority goes where the user must go.
+    assert!(h.ws.perform(Action::NextAgent, first).unwrap());
+    assert!(h.ws.perform(Action::NextAgent, second).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(first));
+    assert!(h.ws.perform(Action::FirstAgent, first).unwrap());
+    assert_eq!(h.ws.focused_pane(window), Some(blocked));
+    assert_eq!(h.rows(window), [blocked]);
+
+    // A frontend that shows no spaces has the agents of all windows.
+    let mut h = Harness::new(|config| config.sidebar.agents_scope = AgentsScope::Space);
+    let window = h.ws.open_window(None).unwrap();
+    let here = h.tab_printing(h.ws.focused_pane(window).unwrap(), "7501;state=working");
+    let other = h.ws.open_window(None).unwrap();
+    let there = h.tab_printing(h.ws.focused_pane(other).unwrap(), "7501;state=idle");
+    h.wait_until("two reports", |ws| ws.agent_panes(window).len() == 2);
+    assert_eq!(h.rows(window), [here, there]);
 }
 
 /// The titles of the heading rows of the agents list of `window`.

@@ -56,7 +56,7 @@ STEPS
 # click shows the hidden panel. Order of agents and Agents of change the rows.
 check agents agents-list
 check_agents_list() {
-  printf '[hotkey]\nanimation_ms = 0\n' > "$PYTTY_CONFIG"
+  printf '[hotkey]\nanimation_ms = 0\n[sidebar]\nagents_scope = "all"\n' > "$PYTTY_CONFIG"
   agents_files
   "$here/smoke.sh" - <<STEPS
 until:prompt
@@ -169,7 +169,7 @@ STEPS
 check agents agents-keyboard
 check_agents_keyboard() {
   keyboard_vm agents-keyboard || return 0
-  : > "$PYTTY_CONFIG"
+  printf '[sidebar]\nagents_scope = "all"\n' > "$PYTTY_CONFIG"
   agents_files
   (
     until [[ -e $tmp/ag-ready1 ]]; do sleep 0.1; done
@@ -276,7 +276,7 @@ STEPS
 check agents sidebar-look
 check_sidebar_look() {
   rm -rf "$PYTTY_STATE_DIR" "$tmp"/sl-*
-  printf '[theme]\nappearance = "dark"\ndark = "pytty-dark"\nlight = "solarized-light"\n[font]\nsize = 14\n' > "$PYTTY_CONFIG"
+  printf '[theme]\nappearance = "dark"\ndark = "pytty-dark"\nlight = "solarized-light"\n[font]\nsize = 14\n[sidebar]\nagents_scope = "all"\n' > "$PYTTY_CONFIG"
   "$here/smoke.sh" - <<STEPS
 until:prompt
 core:toggle_sidebar
@@ -304,7 +304,7 @@ STEPS
 check agents sidebar-divider
 check_sidebar_divider() {
   rm -rf "$PYTTY_STATE_DIR" "$tmp"/sd-*
-  : > "$PYTTY_CONFIG"
+  printf '[sidebar]\nagents_scope = "all"\n' > "$PYTTY_CONFIG"
   "$here/smoke.sh" - <<STEPS
 until:prompt
 core:new_space
@@ -385,7 +385,7 @@ STEPS
 check agents sidebar-sort-and-button
 check_sidebar_sort_and_button() {
   rm -rf "$PYTTY_STATE_DIR" "$tmp"/ss-*
-  printf '[hotkey]\nanimation_ms = 0\n' > "$PYTTY_CONFIG"
+  printf '[hotkey]\nanimation_ms = 0\n[sidebar]\nagents_scope = "all"\n' > "$PYTTY_CONFIG"
   agents_files
   "$here/smoke.sh" - <<STEPS
 until:prompt
@@ -467,7 +467,7 @@ check agents sidebar-seen-and-report
 check_sidebar_seen_and_report() {
   keyboard_vm sidebar-seen-and-report || return 0
   rm -rf "$PYTTY_STATE_DIR" "$tmp"/sr-*
-  printf '[sidebar]\nagent_programs = ["sleep"]\n' > "$PYTTY_CONFIG"
+  printf '[sidebar]\nagents_scope = "all"\nagent_programs = ["sleep"]\n' > "$PYTTY_CONFIG"
   local cli="$PYTTY_APP/Contents/Resources/bin/pytty"
   PYTTY_SMOKE_KEYBOARD=1 "$here/smoke.sh" - <<STEPS
 until:prompt
@@ -552,7 +552,7 @@ check_agents_priority_layout() {
   rm -rf "$PYTTY_STATE_DIR" "$tmp"/ap-*
   agents_files
   ln -s /bin/sleep "$tmp/ag/agy"
-  printf '[theme]\nappearance = "dark"\ndark = "pytty-dark"\nlight = "solarized-light"\n[font]\nsize = 14\n[sidebar]\nagents_sort = "priority"\n' > "$PYTTY_CONFIG"
+  printf '[theme]\nappearance = "dark"\ndark = "pytty-dark"\nlight = "solarized-light"\n[font]\nsize = 14\n[sidebar]\nagents_scope = "all"\nagents_sort = "priority"\n' > "$PYTTY_CONFIG"
   "$here/smoke.sh" - <<STEPS
 until:prompt
 type:cd $tmp/ag/alpha; clear; echo ag-\$((6*7))

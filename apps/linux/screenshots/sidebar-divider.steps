@@ -6,7 +6,8 @@
 # keeps it; navigation mode scrolls the selected row into view in the agents list; a new
 # window has its own divider; a relaunch keeps it (sidebar-divider.steps2). Run with
 # COMPOSITOR=x11. Checks print "sidebar-divider<-relaunch>-check <name>: ok|FAIL".
-exec mkdir -p ~/alpha ~/beta ~/gamma
+exec mkdir -p ~/alpha ~/beta ~/gamma ~/.config/pytty && printf '[sidebar]\nagents_scope = "all"\n' > ~/.config/pytty/config.toml
+do reload_config
 resize 922 592
 # Space 1 (alpha): five agent panes. Spaces 2 (beta) and 3 (gamma): none.
 type PS1='$ '; cd ~/alpha; clear\n

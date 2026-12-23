@@ -778,7 +778,7 @@ events, and read the rows again when it is different.
 
 ## Agents list
 
-The agents list shows the agent panes of all windows, or of one window: the panes of agent
+The agents list shows the agent panes of the space on screen, of all windows, or of one window: the panes of agent
 programs and of the programs that report their state (ADR 0031). Next Agent and Previous
 Agent go through it, and `pytty list --json` gives the agent program of each agent pane.
 
@@ -828,8 +828,11 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   `AgentsSort::label()` is the text of the sort label of the agents list: `grouped` or
   `priority`, the title of the value in the settings window in lower case. The C ABI
   has `pytty_agents_sort_label(sort)` (a static string, never free it).
-- `agent_panes(window)` lists the agent panes of all windows, or of `window` only with
-  `[sidebar] agents_scope = "window"`. With the order `spaces` (default) it is
+- `agent_panes(window)` lists the agent panes of the active space and the pinned panes of
+  `window` (`[sidebar] agents_scope = "space"`, the default), of all windows (`"all"`), or of
+  `window` (`"window"`). With `"space"` no row names the space and `agents_list` has no heading
+  row for it, `first_agent` looks in all windows, and a frontend that shows no spaces gets
+  `"all"`. With the order `spaces` (default) it is
   window by window, the spaces of a window in their order, the tabs of a space in the
   order of the tab bar, the panes of a tab in layout order, and the pinned panes of a
   window after its tabs. `priority` orders by state first. In `Blocked`, `Error` and
@@ -841,7 +844,7 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   ignores this, so on that pane it goes on to the next agent. `place` is where the pane is: `<tab number> <tab title>` or `Pinned` (the tab
   number is the number in its space); before it `<space> · ` when the window has two or
   more spaces, and before that `Window <number> · ` when two or more normal windows are
-  open (so never with `agents_scope = "window"`). The hotkey window keeps its number then.
+  open (so only with `agents_scope = "all"`). The hotkey window keeps its number then.
   The parts follow the place texts of the palette and the activity list. `heading` is the
   location or tab label of the row and `title` is the optional task title (`None` when the
   pane has no distinct task title). Redundant program titles are suppressed in both orders:

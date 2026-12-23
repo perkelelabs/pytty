@@ -727,6 +727,7 @@ section! {
 choice! {
     /// Which panes the agents list of a window shows.
     pub enum AgentsScope {
+        Space => "space", "This space";
         All => "all", "All windows";
         Window => "window", "This window";
     }
@@ -766,8 +767,8 @@ section! {
         show: SidebarShow = SidebarShow::Auto, "Show";
         /// Default width of the sidebar in logical pixels (points on macOS), 140 to 960. Dragging the edge changes one window, until this setting changes.
         width: u32 = crate::workspace::SIDEBAR_WIDTH, "Width", int(crate::workspace::SIDEBAR_WIDTH_MIN as i64, crate::workspace::SIDEBAR_WIDTH_MAX as i64);
-        /// The agent panes of `all` windows, or of the `window` only. Next Agent and Previous Agent follow it.
-        agents_scope: AgentsScope = AgentsScope::All, "Agents of";
+        /// The agent panes of the `space` on screen, of `all` windows, or of the `window`. Next Agent and Previous Agent follow it. First Agent by Priority looks in all windows with `space` too. Where pytty shows no spaces (Windows), `space` is the same as `all`.
+        agents_scope: AgentsScope = AgentsScope::Space, "Agents of";
         /// `spaces` (Grouped): the order of the windows, spaces and tabs, with a heading row for each space. `priority` (Priority): needs you, failed, finished (in each of these the newest first), working, idle, unknown. Sort Agents by Priority (`toggle_agents_sort`) changes the order of one window, until this setting changes.
         agents_sort: AgentsSort = AgentsSort::Spaces, "Order of agents";
         /// Foreground program names that make a pane an agent pane. A pane whose program reports its state (OSC 7501) or a status (OSC 21337) is an agent pane also without its name here. Names match exactly (on Windows, case and a final `.exe` are optional), and on macOS the name of the file that runs or the name that started the program (the `claude` of the installer runs a file `2.1.345`; the Homebrew cask of `agy` runs `antigravity`). Linux keeps only the first 15 characters of a program name, so a longer name never matches there. Empty: only the reports make agent panes.

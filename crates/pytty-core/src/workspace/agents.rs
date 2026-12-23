@@ -1,5 +1,5 @@
-//! The agents list: the agent panes of all windows, or of one window (`[sidebar]
-//! agents_scope`). A pane is an agent pane while its foreground program has a name of
+//! The agents list: the agent panes of the space on screen, of one window or of all windows
+//! (`[sidebar] agents_scope`). A pane is an agent pane while its foreground program has a name of
 //! `[sidebar] agent_programs`, or while a program in it reports its state (OSC 7501) or a
 //! status (OSC 21337). OSC 9;4 progress alone does not make an agent pane: each program can
 //! send it, a build tool too. pytty does not read the screen (ADR 0031).
@@ -689,9 +689,11 @@ impl Workspace {
     /// The rows of the agents list of `window` as the frontends show it: the rows of
     /// [`Workspace::agent_panes`], and in the `spaces` order a heading row before the rows of
     /// each space, and before the pinned panes of each window. A space with no agent pane
-    /// has no heading row. It never asks the PTY.
+    /// has no heading row, and neither has the space on screen when the list is of that space
+    /// only: the spaces list shows which one it is. It never asks the PTY.
     pub fn agents_list(&self, window: WindowId) -> Vec<AgentsListRow> {
-        let groups = self.agent_groups(window);
+        let scope = self.agents_scope();
+        let groups = self.agent_groups(window, scope);
         if self.agents_sort(window) == AgentsSort::Priority {
             let mut rows: Vec<AgentPaneRow> =
                 groups.into_iter().flat_map(|group| group.rows).collect();
@@ -703,14 +705,26 @@ impl Workspace {
         }
         let mut list = Vec::new();
         for group in groups.into_iter().filter(|group| !group.rows.is_empty()) {
-            list.push(AgentsListRow::Heading(group.heading));
+            if scope != AgentsScope::Space || group.heading.space.is_none() {
+                list.push(AgentsListRow::Heading(group.heading));
+            }
             list.extend(group.rows.into_iter().map(AgentsListRow::Agent));
         }
         list
     }
 
+    /// `[sidebar] agents_scope`. A frontend that shows no spaces has no space on screen to
+    /// select with: `space` is `all` there.
+    fn agents_scope(&self) -> AgentsScope {
+        match self.config.sidebar.agents_scope {
+            AgentsScope::Space if !self.shows_spaces => AgentsScope::All,
+            scope => scope,
+        }
+    }
+
     /// The agent panes of the agents list of `window`, in its order, with no heading row:
-    /// the agent panes of all windows, or of `window` only (`[sidebar] agents_scope`). Order
+    /// those of the space on screen and the pinned panes, of all windows, or of `window` only
+    /// (`[sidebar] agents_scope`). Order
     /// ([`Workspace::agents_sort`]): `spaces` is window by window, the spaces of a window in
     /// their order, the tabs of a space in the order of the tab bar, the panes of a tab in
     /// layout order, and the pinned panes of a window after its tabs; `priority` orders by
@@ -727,10 +741,9 @@ impl Workspace {
         .collect()
     }
 
-    /// The agent panes of [`Workspace::agents_list`] in the `spaces` order, space by space,
-    /// with the lines of the order of `window`.
-    fn agent_groups(&self, window: WindowId) -> Vec<Group> {
-        let sidebar = &self.config.sidebar;
+    /// The agent panes of `scope` for `window` in the `spaces` order, space by space, with the
+    /// lines of the order of `window`.
+    fn agent_groups(&self, window: WindowId, scope: AgentsScope) -> Vec<Group> {
         let priority = self.agents_sort(window) == AgentsSort::Priority;
         // The rows name their windows when two or more normal windows (not the hotkey
         // window) are open. The hotkey window keeps its number, as in the place texts of the
@@ -739,10 +752,10 @@ impl Workspace {
             .windows
             .iter()
             .filter(|w| Some(w.id) != self.hotkey_window);
-        let named = sidebar.agents_scope == AgentsScope::All && normal.count() > 1;
+        let named = scope == AgentsScope::All && normal.count() > 1;
         let mut groups = Vec::new();
         for (number, w) in self.windows.iter().enumerate() {
-            if sidebar.agents_scope == AgentsScope::Window && w.id != window {
+            if scope != AgentsScope::All && w.id != window {
                 continue;
             }
             let number = named.then_some(number);
@@ -750,10 +763,14 @@ impl Workspace {
             let window_prefix = priority_window_prefix(window, w.id, number, hotkey);
             let spaces = w.layout.spaces();
             for (at, space) in spaces.iter().enumerate() {
+                if scope == AgentsScope::Space && at != w.layout.active_space_index() {
+                    continue;
+                }
                 let space_name = self.full_name_of_space(&w.layout, at);
                 // The place names the space only when the window has two or more, or when it
-                // is on another machine.
-                let names_space = spaces.len() > 1 || space.machine().is_some();
+                // is on another machine. Rows that are all of the space on screen do not.
+                let names_space =
+                    scope != AgentsScope::Space && (spaces.len() > 1 || space.machine().is_some());
                 let name = names_space.then_some(space_name.as_str());
                 let shown_space = name.filter(|_| !hotkey);
                 let mut group = Group {
@@ -984,11 +1001,17 @@ impl Workspace {
 
     /// The pane where `first_agent` goes from `current`: the first row of the agents list of
     /// its window in the `priority` order, also when the list shows the `spaces` order.
+    /// When the list is of the space on screen only, it looks in all windows: it is the way to
+    /// an agent that needs the user in a space or on a machine that does not show.
     /// The held row has no effect here, so the action on it goes on to the next agent.
     /// `None` when that is `current`.
     fn first_agent_pane(&self, current: PaneId) -> Option<PaneId> {
         let window = self.window_of(current)?;
-        self.agent_groups(window)
+        let scope = match self.agents_scope() {
+            AgentsScope::Space => AgentsScope::All,
+            scope => scope,
+        };
+        self.agent_groups(window, scope)
             .into_iter()
             .flat_map(|group| group.rows)
             .min_by_key(|row| self.priority_key(row))

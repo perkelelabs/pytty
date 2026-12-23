@@ -693,8 +693,8 @@ Priority puts the task title on top (wrapped to at most two lines) with a
 compact dim location and program line below (`tennesee 1 · claude`); when a pane has no
 distinct task title, the row collapses to one line with the location on the left and the dim
 program name on the right, and a subtle horizontal divider separates rows that need your
-attention (Needs you, Failed, Finished) from other rows. In the Grouped order, a heading row
-with the name of the space (and of the window) comes before the rows of each space. The
+attention (Needs you, Failed, Finished) from other rows. In the Grouped order, except with
+Agents of = This space, a heading row with the name of the space (and of the window) comes before the rows of each space. The
 heading of the hotkey window is Hotkey Window. Under the heading Pinned, a row shows the
 title of its pinned pane. The row of the focused agent pane of the window has the same
 highlight as the current space (none when the focused pane is not an agent pane). Click a row
@@ -718,8 +718,10 @@ shows the order of the window (`grouped` or `priority`): click it to change the 
 Agents by Priority is also in the main menu on Linux, in the View menu of the menu bar and
 in the command palette. The window keeps this choice, also after a restart, until you change
 Order of agents. When you change Order of agents while pytty is closed, all windows use the
-new order after the restart. **Agents of** (`agents_scope`) selects the agent panes of all
-windows (the default) or of the window only.
+new order after the restart. **Agents of** (`agents_scope`) selects the agent
+panes of the space on screen (This space, the default), of all windows or of the window. With
+This space, the symbol of a space or a machine shows that an agent there needs you, and First
+Agent by Priority goes to the first one, in any space, machine or window.
 
 When a result ends: a result (Finished) ends when you see it. You see it when the pane
 comes into view (its window is the active window, its tab shows and the pane has the
@@ -1117,7 +1119,8 @@ Each machine has its own spaces, and the spaces list shows those of the selected
   Next Space and Move Space count its spaces only.
 - A tab cannot move to a space of another machine, because its program cannot move.
 - The symbol of a machine is the most urgent state of its spaces. The agents list shows the
-  agents of all machines, with the name of the machine: `main: website`.
+  agents of the selected space. With **Agents of** set to all windows it shows those of all
+  machines, with the name of the machine: `main: website`.
 - A machine that does not answer shows `offline`. No terminal opens there, and pytty tries
   again until it answers. Its open terminals wait, and then continue where they were.
 - **Next Machine** (Ctrl+F, then M) and **Previous Machine** (Ctrl+F, then Shift+M) go

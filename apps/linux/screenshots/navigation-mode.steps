@@ -5,7 +5,7 @@
 # follow the selection. Run with COMPOSITOR=x11: xdotool sends real X key events, so the
 # keys go through the key path of the terminal. Checks print
 # "navigation-mode-check <name>: ok|FAIL".
-exec mkdir -p ~/alpha ~/beta ~/gamma ~/.config/pytty && printf '[keybindings]\n"ctrl+shift+g" = "navigate_sidebar"\n' > ~/.config/pytty/config.toml
+exec mkdir -p ~/alpha ~/beta ~/gamma ~/.config/pytty && printf '[keybindings]\n"ctrl+shift+g" = "navigate_sidebar"\n\n[sidebar]\nagents_scope = "all"\n' > ~/.config/pytty/config.toml
 do reload_config
 type PS1='$ '; cd ~/alpha; clear\n
 # One space: no sidebar until the mode starts, and none after it.
