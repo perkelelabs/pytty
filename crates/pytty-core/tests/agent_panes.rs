@@ -400,6 +400,55 @@ fn first_agent_keeps_its_row_at_the_top_until_new_work_or_another_pane() {
     );
 }
 
+/// An agent that finishes in the pane that the user is in goes to the first row, also when
+/// another application was in front then. It stays there until new work or another pane.
+#[test]
+fn a_result_in_the_focused_pane_goes_to_the_top_until_the_user_leaves() {
+    let mut h = Harness::new(|config| {
+        config.sidebar.agents_sort = AgentsSort::Priority;
+        config.sidebar.agent_programs.push("sh".into());
+    });
+    let window = h.ws.open_window(None).unwrap();
+    let quiet = h.ws.focused_pane(window).unwrap();
+    h.ws.set_window_focused(window, true);
+    let working = h.tab_printing(quiet, "7501;state=working");
+    let osc = |state: &str| format!("printf '\\033]7501;state={state}\\033\\\\'; read x; ");
+    let script = [osc("working"), osc("done"), osc("working"), osc("done")].concat();
+    let pane = h.tab_with(working, &["/bin/sh", "-c", &script]);
+    h.wait_until("the programs and their reports", |ws| {
+        [working, pane].iter().all(|&pane| {
+            ws.agent_pane(pane)
+                .is_some_and(|agent| agent.name == "sh" && agent.state == AgentPaneState::Working)
+        })
+    });
+    assert_eq!(h.ws.focused_pane(window), Some(pane));
+    assert_eq!(h.rows(window)[..2], [working, pane]);
+
+    // It finishes in view: the result is seen at once, and the row is the first one.
+    h.ws.session(pane).unwrap().write(b"\n");
+    h.wait_until("the seen result", |ws| {
+        ws.pane_state(pane) == Some(AgentPaneState::Idle)
+    });
+    assert_eq!(h.rows(window)[..2], [pane, working], "finished in view");
+
+    // New work: its own place again.
+    h.next_report(pane, ProgramState::Working);
+    assert_eq!(h.rows(window)[..2], [working, pane], "new work");
+
+    // It finishes behind another application, and the user comes back to it.
+    h.ws.set_window_focused(window, false);
+    h.next_report(pane, ProgramState::Done);
+    h.ws.set_window_focused(window, true);
+    h.wait_until("the seen result", |ws| {
+        ws.pane_state(pane) == Some(AgentPaneState::Idle)
+    });
+    assert_eq!(h.rows(window)[..2], [pane, working], "back in the window");
+
+    assert!(h.ws.focus_pane(working));
+    h.ws.poll_events();
+    assert_eq!(h.rows(window)[..2], [working, pane], "another pane");
+}
+
 /// A place names the window only when two or more windows that are not the hotkey window
 /// are open, and never with `agents_scope = "window"`: then all rows are of one window.
 #[test]

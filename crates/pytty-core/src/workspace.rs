@@ -1992,7 +1992,7 @@ impl Workspace {
             if focused {
                 self.withdraw_notifications(pane);
                 self.record_window_focus(pane);
-                self.see_result(pane);
+                self.see_result_in_focus(pane);
             }
         }
     }
@@ -4056,7 +4056,7 @@ impl Workspace {
             }
         }
         for pane in seen {
-            self.see_result(pane);
+            self.see_result_in_focus(pane);
         }
         if cwd_changed || (command_activity && self.config.restore.commands) {
             self.checkpoint_dirty = true;

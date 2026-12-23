@@ -831,7 +831,8 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   window after its tabs. `priority` orders by state first. In `Blocked`, `Error` and
   `Done` the pane that came to the state last is first; the other states keep the order
   of `spaces`. The ages are not saved: after a restart the panes start in tab order. The
-  pane where `first_agent` went is the first row, whatever its state, until its program
+  pane where `first_agent` went, or whose program finished while the pane had the focus, is
+  the first row, whatever its state, until its program
   works again, another pane or window gets the focus, or it closes. `first_agent` itself
   ignores this, so on that pane it goes on to the next agent. `place` is where the pane is: `<tab number> <tab title>` or `Pinned` (the tab
   number is the number in its space); before it `<space> · ` when the window has two or

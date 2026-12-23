@@ -381,8 +381,10 @@ pub(super) struct AgentPanes {
     attention: HashMap<PaneId, Attention>,
     /// Counts the batches of events in which a pane began to need attention.
     attention_count: u64,
-    /// The pane where `first_agent` went last: the first row of the `priority` order until
-    /// its program works again or the focus leaves it ([`Workspace::release_first_agent`]).
+    /// The pane where `first_agent` went last, or whose program finished while the pane had
+    /// the focus ([`Workspace::see_result_in_focus`]): the first row of the `priority` order
+    /// until its program works again or the focus leaves it
+    /// ([`Workspace::release_first_agent`]).
     held: Option<PaneId>,
     /// Counts the changes of the list ([`Workspace::agent_panes_revision`]).
     revision: u64,
@@ -713,8 +715,9 @@ impl Workspace {
     /// their order, the tabs of a space in the order of the tab bar, the panes of a tab in
     /// layout order, and the pinned panes of a window after its tabs; `priority` orders by
     /// [`AgentPaneState`] first, and in `Blocked`, `Error` and `Done` the pane that came to
-    /// the state last is first. The pane where `first_agent` went stays the first row until
-    /// its program works again or the focus leaves it. It never asks the PTY.
+    /// the state last is first. The pane where `first_agent` went, or that finished while it
+    /// had the focus, stays the first row until its program works again or the focus leaves
+    /// it. It never asks the PTY.
     pub fn agent_panes(&self, window: WindowId) -> Vec<AgentPaneRow> {
         let rows = self.agents_list(window).into_iter();
         rows.filter_map(|row| match row {
@@ -893,15 +896,27 @@ impl Workspace {
     /// `pane` came into view (ADR 0002): the user sees its result, so its `done` records end
     /// and its row shows `Idle`. `error` records stay until a key press. Nothing is seen
     /// while navigation mode moves the focus through the panes: the focus history pauses
-    /// then too.
-    pub(super) fn see_result(&mut self, pane: PaneId) {
-        if self.focus_history_paused() {
-            return;
+    /// then too. Whether there was a new result.
+    pub(super) fn see_result(&mut self, pane: PaneId) -> bool {
+        if self.focus_history_paused() || !self.session(pane).is_some_and(Session::viewed) {
+            return false;
         }
-        if self.session(pane).is_some_and(Session::viewed) {
-            self.agent_panes.saw(pane);
-            self.refresh_timestamps(pane);
-            self.refresh_prompt_marks(pane);
+        self.agent_panes.saw(pane);
+        self.refresh_timestamps(pane);
+        self.refresh_prompt_marks(pane);
+        true
+    }
+
+    /// As [`Workspace::see_result`], for a result that comes in the pane that the user is in,
+    /// or that came there while another application was in front. The user did not go to the
+    /// pane for the result, so its row does not fall to the idle ones: it is the first row of
+    /// the `priority` order until the pane is released ([`Workspace::release_first_agent`]).
+    pub(super) fn see_result_in_focus(&mut self, pane: PaneId) {
+        let window = self.window_of(pane);
+        let focused = window.and_then(|window| self.focused_pane(window)) == Some(pane);
+        if self.see_result(pane) && focused {
+            self.agent_panes.held = Some(pane);
+            self.agent_panes.revision += 1;
         }
     }
 
@@ -1011,7 +1026,7 @@ impl Workspace {
         went
     }
 
-    /// Let the pane where `first_agent` went take its own place in the `priority` order when
+    /// Let the held pane (where `first_agent` went, or that finished in focus) take its own place in the `priority` order when
     /// its program works again (the user sent something), when another pane has the focus in
     /// its window, or when it closed. Navigation mode only passes panes: it ends nothing.
     /// Whether the list changed.
