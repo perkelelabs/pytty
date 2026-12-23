@@ -761,6 +761,21 @@ impl PtyMaster {
         self.0.tyttyy_takeover_writer()
     }
 
+    /// If backed by `tyttyy`, the status report that the session keeps (`Some(None)`: it
+    /// keeps none). It can be newer than the last one in the output: see
+    /// [`Self::tyttyy_report_status`].
+    #[cfg(unix)]
+    pub fn tyttyy_kept_status(&self) -> Option<Option<tyttyy::StatusReport>> {
+        self.0.tyttyy_kept_status()
+    }
+
+    /// If backed by `tyttyy`, replace the status report that the session keeps for the next
+    /// attach.
+    #[cfg(unix)]
+    pub fn tyttyy_report_status(&self, report: &tyttyy::StatusReport) {
+        self.0.tyttyy_report_status(report);
+    }
+
     /// If backed by `tyttyy`, reconnect the transport and resume active sessions.
     #[cfg(unix)]
     pub fn tyttyy_reconnect(&self) -> io::Result<()> {

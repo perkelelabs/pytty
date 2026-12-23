@@ -9,8 +9,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pytty_core::{
-    Action, Config, Direction, GridSize, HostConfig, Notify, Session, SessionConfig, SpawnOptions,
-    Workspace,
+    Action, Config, Direction, GridSize, HostConfig, Notify, ProgramState, Session, SessionConfig,
+    SpawnOptions, Workspace,
 };
 use pytty_pty::PtySize;
 use pytty_pty::tyttyy::{Role, TyttyyConnection};
@@ -290,6 +290,74 @@ fn tyttyy_warm_reattach_preserves_reported_title_across_osc_snapshot() {
     thread::sleep(Duration::from_millis(100));
     assert_eq!(sess2.reported_title().as_deref(), Some("Agent Task Alpha"));
     assert_eq!(sess2.title(), "Agent Task Alpha");
+}
+
+/// A session keeps the last report of its program. A result that the user saw must not come
+/// back as a new one after a restart; one that the user did not see must.
+#[test]
+fn a_seen_result_stays_seen_after_a_reattach() {
+    if find_tyttyy_bin().is_err() {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    }
+    let state = TempState::new("seen");
+    let restore_dir = state.dir.join("workspace");
+    std::fs::create_dir_all(&restore_dir).unwrap();
+    let mut cfg = Config::default();
+    cfg.restore.enabled = true;
+    cfg.restore.processes = true;
+
+    let wait_for_state = |ws: &Workspace, pane, state: ProgramState| {
+        let session = ws.session(pane).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let states: Vec<_> = session.status().records.iter().map(|r| r.state).collect();
+            if states == [state] {
+                return;
+            }
+            assert!(Instant::now() < deadline, "want {state:?}, got {states:?}");
+            thread::sleep(Duration::from_millis(25));
+        }
+    };
+    // The panes of the two tabs come back with new ids.
+    let restart = |ws: Workspace| {
+        ws.save_session(&restore_dir, false).unwrap();
+        drop(ws);
+        let (mut ws, _) = Workspace::new(cfg.clone(), Arc::new(|_: Notify| {}));
+        let opened = ws.restore_session(&restore_dir).unwrap();
+        ws.set_window_focused(opened[0], true);
+        let tabs = ws.snapshot(opened[0]).unwrap().tabs;
+        let panes: Vec<_> = tabs.iter().map(|tab| tab.focused).collect();
+        (ws, panes[0], panes[1])
+    };
+
+    let (mut ws, _) = Workspace::new(cfg.clone(), Arc::new(|_: Notify| {}));
+    // It finishes when its tab is in the background: a result in view is seen at once.
+    let script = "sleep 1; printf '\\033]7501;state=done:app=claude\\007'; sleep 30";
+    let spawn = |script: &str| SpawnOptions {
+        host: Some("local".into()),
+        command: Some(vec!["/bin/sh".into(), "-c".into(), script.into()]),
+        ..SpawnOptions::default()
+    };
+    let win = ws.open_window_with(None, &spawn(script)).unwrap();
+    let agent = ws.focused_pane(win).unwrap();
+    assert!(
+        ws.perform_with(Action::NewTab, agent, &spawn("sleep 30"))
+            .unwrap()
+    );
+    let other = ws.focused_pane(win).unwrap();
+    assert_ne!(agent, other);
+    wait_for_state(&ws, agent, ProgramState::Done);
+
+    let (mut ws, agent, other) = restart(ws);
+    wait_for_state(&ws, agent, ProgramState::Done);
+    // The user looks at the result and goes back.
+    assert!(ws.activate_pane(agent));
+    assert!(ws.session(agent).unwrap().status().records.is_empty());
+    assert!(ws.activate_pane(other));
+
+    let (ws, agent, _) = restart(ws);
+    wait_for_state(&ws, agent, ProgramState::Idle);
 }
 
 #[test]

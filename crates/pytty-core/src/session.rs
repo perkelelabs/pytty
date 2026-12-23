@@ -22,6 +22,8 @@ use crate::tmux::{self, Gateway};
 use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 use pytty_frame::Frame;
 use pytty_frame::{BackgroundImage, ImageData, TIMESTAMP_COLUMNS};
+#[cfg(unix)]
+use pytty_pty::tyttyy::StatusReport;
 use pytty_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, PtyWriter};
 use pytty_vt::{
     AccessibilityText, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize, KeyAction,
@@ -29,6 +31,8 @@ use pytty_vt::{
     OptionAsAlt, ProgramStatusReport, Progress, RenderView, ScreenPoint, Scroll, SearchCover,
     SearchQuery, SearchStatus, SemanticMark, Stop, TermColors, Vt, VtEvent,
 };
+#[cfg(unix)]
+use pytty_vt::{BlockedKind, ProgramState};
 
 use crate::config::Osc52Read;
 use crate::frame::{self, FrameInputs, HoverSpan};
@@ -1219,6 +1223,13 @@ impl Session {
                 }
             }
             shared.initial_replay_remaining.store(0, Ordering::Release);
+            #[cfg(unix)]
+            if !shared.status.lock().snapshot().records.is_empty()
+                && let Some(kept) = pty.master.tyttyy_kept_status()
+            {
+                let kept = kept.and_then(from_tyttyy_report);
+                shared.update_status(|status| status.resume(kept.as_ref()));
+            }
             *shared.wakeup.write() = Some(wakeup);
             shared
         } else {
@@ -1433,7 +1444,7 @@ impl Session {
             }
         }
         if submit || !normalized.is_empty() {
-            self.shared.update_status(StatusTracker::seen);
+            self.end_seen(StatusTracker::seen);
         }
         Ok(())
     }
@@ -1578,7 +1589,7 @@ impl Session {
         self.scroll_glide_stop();
         self.input_sent.store(true, Ordering::Release);
         self.send(bytes.to_vec());
-        self.shared.update_status(StatusTracker::seen);
+        self.end_seen(StatusTracker::seen);
         if changed {
             self.shared.mark_dirty();
         }
@@ -1619,7 +1630,7 @@ impl Session {
         }
         self.input_sent.store(true, Ordering::Release);
         self.send(bytes);
-        self.shared.update_status(StatusTracker::seen);
+        self.end_seen(StatusTracker::seen);
         // The echo renders when it arrives; only a moved view or an ended selection needs a
         // frame now.
         if changed {
@@ -2407,7 +2418,28 @@ impl Session {
     /// The pane came into view: its `done` records end, `error` records stay until a key
     /// press. Returns whether a `done` record ended.
     pub(crate) fn viewed(&self) -> bool {
-        self.shared.update_status(StatusTracker::viewed)
+        self.end_seen(StatusTracker::viewed)
+    }
+
+    /// End the records that the user saw. A `tyttyy` session gets to know it: it keeps the
+    /// last report of the program, and would give a seen result as a new one at the next
+    /// launch. Returns whether a record ended.
+    fn end_seen(
+        &self,
+        end: impl FnOnce(&mut StatusTracker) -> Option<ProgramStatusReport>,
+    ) -> bool {
+        let mut left = None;
+        self.shared.update_status(|status| {
+            left = end(status);
+            left.is_some()
+        });
+        #[cfg(unix)]
+        if let (Some(report), Program::Pty { master, .. }) = (left.clone(), &self.program)
+            && let Some(report) = to_tyttyy_report(report)
+        {
+            master.tyttyy_report_status(&report);
+        }
+        left.is_some()
     }
 
     /// A report from outside the terminal (`pytty report`): it changes the records as the
@@ -3728,6 +3760,52 @@ fn process_output(
             None => return (total, false),
         }
     }
+}
+
+/// The states and the kinds of a report, each at its number in the `tyttyy` protocol.
+#[cfg(unix)]
+const TYTTYY_STATES: [ProgramState; 6] = [
+    ProgramState::Idle,
+    ProgramState::Working,
+    ProgramState::Done,
+    ProgramState::Blocked,
+    ProgramState::Error,
+    ProgramState::Clear,
+];
+#[cfg(unix)]
+const TYTTYY_KINDS: [BlockedKind; 3] = [
+    BlockedKind::Permission,
+    BlockedKind::Question,
+    BlockedKind::Auth,
+];
+
+#[cfg(unix)]
+fn to_tyttyy_report(report: ProgramStatusReport) -> Option<StatusReport> {
+    let kind = |kind| TYTTYY_KINDS.iter().position(|&k| k == kind);
+    Some(StatusReport {
+        id: report.id,
+        state: TYTTYY_STATES.iter().position(|&s| s == report.state)? as u8,
+        kind: report.kind.and_then(kind).map(|kind| kind as u8),
+        progress: report.progress,
+        app: report.app,
+        title: report.title,
+        msg: report.msg,
+    })
+}
+
+/// `None` for a state that this version does not know.
+#[cfg(unix)]
+fn from_tyttyy_report(report: StatusReport) -> Option<ProgramStatusReport> {
+    let kind = |kind| TYTTYY_KINDS.get(usize::from(kind)).copied();
+    Some(ProgramStatusReport {
+        id: report.id,
+        state: *TYTTYY_STATES.get(usize::from(report.state))?,
+        kind: report.kind.and_then(kind),
+        progress: report.progress,
+        app: report.app,
+        title: report.title,
+        msg: report.msg,
+    })
 }
 
 /// The grid a session starts with.

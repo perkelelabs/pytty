@@ -84,6 +84,8 @@ pub(crate) struct StatusTracker {
     /// Records with the order they were last updated in.
     records: Vec<(u64, ProgramStatusReport)>,
     updates: u64,
+    /// The program ended (a new prompt, or its exit) after the last report.
+    ended: bool,
     iterm: SessionStatusReport,
     progress: Option<Progress>,
 }
@@ -116,6 +118,7 @@ impl StatusTracker {
             return self.records.len() != before;
         }
         self.updates += 1;
+        self.ended = false;
         let updated = (self.updates, report.clone());
         match self.records.iter_mut().find(|(_, r)| r.id == report.id) {
             Some(record) => *record = updated,
@@ -147,6 +150,7 @@ impl StatusTracker {
 
     /// A new prompt or the program's exit ends what was working, blocked or idle.
     pub(crate) fn program_ended(&mut self) -> bool {
+        self.ended = true;
         let before = self.records.len();
         self.records.retain(|(_, r)| {
             !matches!(
@@ -157,20 +161,60 @@ impl StatusTracker {
         self.records.len() != before
     }
 
-    /// The user is back in the pane: finished and failed work has been seen.
-    pub(crate) fn seen(&mut self) -> bool {
-        let before = self.records.len();
-        self.records
-            .retain(|(_, r)| !matches!(r.state, ProgramState::Done | ProgramState::Error));
-        self.records.len() != before
+    /// The user is back in the pane: finished and failed work has been seen. See
+    /// [`Self::end_seen`] for the result.
+    pub(crate) fn seen(&mut self) -> Option<ProgramStatusReport> {
+        self.end_seen(|state| matches!(state, ProgramState::Done | ProgramState::Error))
     }
 
     /// The pane came into view: finished work has been seen. Failed work stays until the
-    /// user types in the pane.
-    pub(crate) fn viewed(&mut self) -> bool {
+    /// user types in the pane. See [`Self::end_seen`] for the result.
+    pub(crate) fn viewed(&mut self) -> Option<ProgramStatusReport> {
+        self.end_seen(|state| state == ProgramState::Done)
+    }
+
+    /// End the records in a state that `ends`. `None` when there are none; else the report
+    /// that says what is left, for a `tyttyy` session, which keeps only the last report: the
+    /// newest record, or `idle` for a program that still runs, or `clear`.
+    fn end_seen(&mut self, ends: impl Fn(ProgramState) -> bool) -> Option<ProgramStatusReport> {
+        let newest = |records: &[(u64, ProgramStatusReport)]| {
+            let newest = records.iter().max_by_key(|(updated, _)| *updated);
+            newest.map(|(_, report)| report.clone())
+        };
+        let last = newest(&self.records)?;
         let before = self.records.len();
-        self.records.retain(|(_, r)| r.state != ProgramState::Done);
-        self.records.len() != before
+        self.records.retain(|(_, r)| !ends(r.state));
+        if self.records.len() == before {
+            return None;
+        }
+        Some(newest(&self.records).unwrap_or(ProgramStatusReport {
+            state: if self.ended {
+                ProgramState::Clear
+            } else {
+                ProgramState::Idle
+            },
+            kind: None,
+            progress: None,
+            msg: None,
+            ..last
+        }))
+    }
+
+    /// The records come from old output, which has also the results that the user saw. The
+    /// session keeps the report that is true now: `kept`.
+    pub(crate) fn resume(&mut self, kept: Option<&ProgramStatusReport>) -> bool {
+        if self.records.is_empty() {
+            return false;
+        }
+        let ended = self.ended;
+        self.records.clear();
+        if let Some(kept) = kept {
+            self.report(kept);
+        }
+        if ended {
+            self.program_ended();
+        }
+        true
     }
 
     pub(crate) fn reset(&mut self) -> bool {
@@ -271,7 +315,8 @@ mod tests {
             .map(|r| r.state)
             .collect();
         assert_eq!(left, [ProgramState::Done]);
-        assert!(status.seen());
+        let kept = status.seen().unwrap();
+        assert_eq!(kept.state, ProgramState::Clear, "the program ended");
         assert!(status.snapshot().records.is_empty());
     }
 
@@ -290,14 +335,45 @@ mod tests {
                 .map(|r| r.state)
                 .collect()
         };
-        assert!(status.viewed());
+        let kept = status.viewed().unwrap();
+        assert_eq!(kept.id.as_deref(), Some("test"), "the newest record");
+        assert_eq!(kept.state, ProgramState::Working);
         assert_eq!(
             states(&status),
             [ProgramState::Error, ProgramState::Working]
         );
-        assert!(!status.viewed(), "no `done` record is left");
-        assert!(status.seen());
+        assert_eq!(status.viewed(), None, "no `done` record is left");
+        assert!(status.seen().is_some());
         assert_eq!(states(&status), [ProgramState::Working]);
+    }
+
+    /// A program that still runs is at rest after the user saw its result.
+    #[test]
+    fn a_seen_result_leaves_an_idle_report() {
+        let mut status = StatusTracker::default();
+        status.apply(&report(None, ProgramState::Done, Some("claude")));
+        let kept = status.viewed().unwrap();
+        assert_eq!(kept.state, ProgramState::Idle);
+        assert_eq!(kept.app.as_deref(), Some("claude"));
+    }
+
+    /// Old output has a result that the user saw. A program that ended leaves no `idle`.
+    #[test]
+    fn the_kept_report_replaces_those_of_old_output() {
+        let mut status = StatusTracker::default();
+        let done = report(None, ProgramState::Done, Some("claude"));
+        status.apply(&done);
+        let idle = status.viewed();
+        assert!(!status.resume(idle.as_ref()), "no record to replace");
+
+        status.apply(&done);
+        assert!(status.resume(idle.as_ref()));
+        assert_eq!(status.snapshot().records[0].state, ProgramState::Idle);
+
+        status.apply(&done);
+        status.apply(&VtEvent::Semantic(SemanticMark::PromptStart { aid: None }));
+        assert!(status.resume(idle.as_ref()));
+        assert!(status.snapshot().records.is_empty());
     }
 
     /// A program that waited for work and ended leaves no `idle` record: else its pane

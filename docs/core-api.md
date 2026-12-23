@@ -882,6 +882,9 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   `StatusChanged` with the `done` record. `error` records stay until the user types.
   While navigation mode moves the focus through panes (`navigation_follows`), no pane is
   seen, as the focus history pauses: the pane where the mode ends is seen.
+  A `tyttyy` session keeps the last report, so pytty tells it that the result was seen
+  (`idle` while the program runs, `clear` after it ended). An attach takes the state from
+  the session, not from the old output: a seen result does not come back at the next launch.
 - `space_state(window, space)` is the status of a space: the most urgent `AgentPaneState`
   of the panes of `panes_of_space(space)`, also of the panes that are not agent panes, with
   no `Unknown`. A pinned pane is in no space, so it gives no state. `None` when no pane of

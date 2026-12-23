@@ -237,6 +237,19 @@ impl AnyMaster {
         }
     }
 
+    pub(crate) fn tyttyy_kept_status(&self) -> Option<Option<crate::tyttyy::StatusReport>> {
+        match self {
+            Self::Tyttyy(m) => m.kept_status(),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn tyttyy_report_status(&self, report: &crate::tyttyy::StatusReport) {
+        if let Self::Tyttyy(m) = self {
+            m.report_status(report);
+        }
+    }
+
     pub(crate) fn tyttyy_reconnect(&self) -> io::Result<()> {
         match self {
             Self::Tyttyy(m) => m.reconnect(),

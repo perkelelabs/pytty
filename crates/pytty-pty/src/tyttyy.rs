@@ -83,6 +83,8 @@ pub struct SessionSummary {
     pub state: SessionLifecycle,
     pub has_writer: bool,
     pub viewer_count: u32,
+    /// The last report of the program, or of a client ([`crate::PtyMaster::tyttyy_report_status`]).
+    pub status: Option<StatusReport>,
     pub offset: u64,
     pub title: String,
     pub foreground_process: Option<String>,
@@ -135,6 +137,15 @@ impl Enc {
             Some(s) => {
                 self.u8(1);
                 self.str(s);
+            }
+        }
+    }
+    fn opt_u8(&mut self, v: Option<u8>) {
+        match v {
+            None => self.u8(0),
+            Some(v) => {
+                self.u8(1);
+                self.u8(v);
             }
         }
     }
@@ -260,18 +271,19 @@ impl<'a> Dec<'a> {
         let signal = self.opt_i32()?;
         Ok(ExitStatus { code, signal })
     }
-    fn skip_status_report(&mut self) -> io::Result<()> {
+    fn opt_status_report(&mut self) -> io::Result<Option<StatusReport>> {
         if self.u8()? == 0 {
-            return Ok(());
+            return Ok(None);
         }
-        let _ = self.opt_str()?; // id
-        let _ = self.u8()?; // state
-        let _ = self.opt_u8()?; // kind
-        let _ = self.opt_u8()?; // progress
-        let _ = self.opt_str()?; // app
-        let _ = self.opt_str()?; // title
-        let _ = self.opt_str()?; // msg
-        Ok(())
+        Ok(Some(StatusReport {
+            id: self.opt_str()?,
+            state: self.u8()?,
+            kind: self.opt_u8()?,
+            progress: self.opt_u8()?,
+            app: self.opt_str()?,
+            title: self.opt_str()?,
+            msg: self.opt_str()?,
+        }))
     }
     fn summary(&mut self) -> io::Result<SessionSummary> {
         let id = self.str()?;
@@ -301,7 +313,7 @@ impl<'a> Dec<'a> {
         };
         let has_writer = self.bool()?;
         let viewer_count = self.u32()?;
-        self.skip_status_report()?;
+        let status = self.opt_status_report()?;
         let offset = self.u64()?;
         let title = self.str()?;
         let foreground_process = self.opt_str()?;
@@ -317,6 +329,7 @@ impl<'a> Dec<'a> {
             state,
             has_writer,
             viewer_count,
+            status,
             offset,
             title,
             foreground_process,
@@ -370,7 +383,7 @@ enum Reply {
     },
     Ok,
     Failed(String),
-    Spawned(SessionSummary),
+    Spawned(Box<SessionSummary>),
     Sessions(Vec<SessionSummary>),
     Attached {
         session: String,
@@ -426,7 +439,7 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
         },
         2 => Reply::Ok,
         3 => Reply::Failed(d.str()?),
-        4 => Reply::Spawned(d.summary()?),
+        4 => Reply::Spawned(Box::new(d.summary()?)),
         5 => {
             let count = d.u32()? as usize;
             let mut items = Vec::with_capacity(count.min(1024));
@@ -609,6 +622,20 @@ impl SessionBridge {
     }
 }
 
+/// An OSC 7501 report. A session keeps the last one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusReport {
+    pub id: Option<String>,
+    /// The number of the protocol: 0 idle, 1 working, 2 done, 3 blocked, 4 error, 5 clear.
+    pub state: u8,
+    /// The number of the protocol: 0 permission, 1 question, 2 auth.
+    pub kind: Option<u8>,
+    pub progress: Option<u8>,
+    pub app: Option<String>,
+    pub title: Option<String>,
+    pub msg: Option<String>,
+}
+
 /// Who gets the reply to a request.
 enum Waiter {
     Call(Sender<Reply>),
@@ -650,6 +677,8 @@ pub struct TyttyyConnection {
     attaching: AtomicU32,
     early_unsolicited: Mutex<Vec<Reply>>,
     last_summary_refresh: Mutex<Option<Instant>>,
+    /// The offset and the status of each session, for [`Self::kept_status`].
+    kept_statuses: Mutex<HashMap<String, (u64, Option<StatusReport>)>>,
 }
 
 struct AttachGuard<'a>(&'a TyttyyConnection);
@@ -722,6 +751,7 @@ impl TyttyyConnection {
             attaching: AtomicU32::new(0),
             early_unsolicited: Mutex::new(Vec::new()),
             last_summary_refresh: Mutex::new(None),
+            kept_statuses: Mutex::default(),
         }))
     }
 
@@ -1147,8 +1177,8 @@ impl TyttyyConnection {
         })
     }
 
-    /// Sends a request to a remote host without a wait for its reply: the network can be gone
-    /// while the UI thread closes a pane.
+    /// Sends a request without a wait for its reply: the network can be gone while the UI
+    /// thread closes a pane.
     fn post(self: &Arc<Self>, tag: u8, body: &[u8]) {
         let _ = self.request(tag, body, UP, Waiter::ProcessInfo(Weak::new()));
     }
@@ -1201,6 +1231,21 @@ impl TyttyyConnection {
                 st.cwd = summary.cwd;
             }
         }
+    }
+
+    /// The report that `session` keeps, when its output is at `offset` or later; the outer
+    /// `None` when the host does not tell. One list of the sessions serves all panes of a
+    /// launch, except those whose program wrote something after it.
+    fn kept_status(self: &Arc<Self>, session: &str, offset: u64) -> Option<Option<StatusReport>> {
+        let mut kept = self.kept_statuses.lock();
+        if kept.get(session).is_none_or(|(at, _)| *at < offset) {
+            let list = self.sessions().ok()?;
+            *kept = (list.into_iter())
+                .map(|s| (s.id, (s.offset, s.status)))
+                .collect();
+        }
+        // Not twice: a report of a client does not change the offset.
+        kept.remove(session).map(|(_, status)| status)
     }
 
     fn send_ack(self: &Arc<Self>, session: &str, offset: u64) -> io::Result<()> {
@@ -1636,6 +1681,27 @@ impl TyttyyMaster {
         self.refresh_process_info_if_stale();
         let st = self.bridge.state.lock();
         st.cwd.as_deref().map(PathBuf::from)
+    }
+
+    /// See [`TyttyyConnection::kept_status`].
+    pub(crate) fn kept_status(&self) -> Option<Option<StatusReport>> {
+        let offset = self.bridge.state.lock().offset;
+        self.bridge.conn.kept_status(&self.bridge.id, offset)
+    }
+
+    /// Replace the report that the session keeps. No wait for the reply: this is the UI
+    /// thread.
+    pub(crate) fn report_status(&self, report: &StatusReport) {
+        let mut e = Enc::new();
+        e.str(&self.bridge.id);
+        e.opt_str(report.id.as_deref());
+        e.u8(report.state);
+        e.opt_u8(report.kind);
+        e.opt_u8(report.progress);
+        e.opt_str(report.app.as_deref());
+        e.opt_str(report.title.as_deref());
+        e.opt_str(report.msg.as_deref());
+        self.bridge.conn.post(10, &e.0);
     }
 
     pub(crate) fn echo_state(&self) -> EchoState {
