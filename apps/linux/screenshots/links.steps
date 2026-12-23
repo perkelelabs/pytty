@@ -8,6 +8,11 @@ hover 8 0
 shot hover
 ctrl-click 38 0
 exec for i in $(seq 100); do [ -s /src/build/linux/links-opened.txt ] && break; sleep 0.05; done; echo "opened: $(tail -1 /src/build/linux/links-opened.txt)"
+# A web address without a scheme is a link too (links-domain.png).
+type clear && echo see kakka.yle.fi and install.sh $((1+1))\n
+expect install.sh 2
+hover 8 0
+shot domain
 # A file address of this machine opens as a file, with its line (PATH:LINE as Node.js prints it).
 exec printf '[links]\neditor = "sh -c \\"echo $1 > /src/build/linux/links-opened.txt\\" sh {path}:{line}"\n[links.handlers]\ntest = ["no-such-handler"]\n' > ~/.config/pytty/config.toml && rm -f /src/build/linux/links-opened.txt
 do reload_config

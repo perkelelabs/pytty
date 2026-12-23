@@ -24,7 +24,8 @@ on macOS, Windows and Linux. Tiers drive milestone order (see [roadmap.md](roadm
 - Touchpad scrolling with a glide after the fingers lift, also in programs with mouse
   reporting: on Linux pytty makes it, at the speed of GTK applications; on macOS and
   Windows the system makes it
-- Smart selection (regex rules), Cmd/Ctrl-click URLs, OSC 8 hyperlinks,
+- Smart selection (regex rules), Cmd/Ctrl-click URLs (also `example.com` without
+  `https://`), OSC 8 hyperlinks,
   semantic history (`path:line` opens in the configured editor, chosen in Settings from the
   installed editors or as a checked custom command; it also opens the config file)
 - Rules that select the program for each kind of link, such as a browser for some web addresses or

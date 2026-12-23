@@ -1231,7 +1231,10 @@ rule with a match covering the cell, tried in order: configured rules, then the 
 `url` (`http(s)`, `ftp`, `sftp`, `ssh`, `git`, `file`, `mailto:`, `www.`; trailing
 sentence punctuation and unbalanced closing brackets dropped), `email`, `file` (a path with
 optional `:line` or `:line:column`, absolute, `~/`, or relative to the directory the shell
-reported with OSC 7, on a local host and only when the file exists), `git_hash`, `ipv4`, `ipv6`. Rules match
+reported with OSC 7, on a local host and only when the file exists), `domain` (a web
+address without its scheme, such as `kakka.yle.fi` or `example.com:8080/docs`, opened with
+`https://`: only with a known top-level domain, and with one that is also a file extension or
+a usual name in code only before a path, so `docs.rs/regex` and not `main.rs`), `git_hash`, `ipv4`, `ipv6`. Rules match
 the logical line, so a link wrapped over several rows is one link.
 
 For file rules, an absent host, `localhost`, a loopback address, and the machine's full

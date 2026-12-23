@@ -1,7 +1,7 @@
 //! Links and smart selection: what the text under the pointer means. An OSC 8 hyperlink
 //! first, then regex rules matched against the logical line through the cell: URLs, emails,
-//! file paths with `:line:column` (semantic history, only when the file exists), git hashes
-//! and IP addresses, after any configured rules.
+//! file paths with `:line:column` (semantic history, only when the file exists), web
+//! addresses without a scheme, git hashes and IP addresses, after any configured rules.
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -22,6 +22,9 @@ pub enum LinkAction {
     /// Open it as a URL; `www.` gets `https://`. A `file://` address of this machine opens
     /// as a file when the file exists.
     Url,
+    /// A web address without its scheme (`example.com/docs`), opened with `https://`: the
+    /// group `url` of the match, when its top-level domain (the group `tld`) is known.
+    Domain,
     /// An email address, opened as `mailto:`.
     Email,
     /// A file path, optionally followed by `:line` or `:line:column`, relative to the pane's
@@ -106,6 +109,30 @@ impl Default for LinkRules {
     }
 }
 
+/// Top-level domains that make a name without `https://` a web address: those of the
+/// countries, and generic ones that are common and not usual in code.
+const TOP_LEVEL_DOMAINS: &str = "
+    ad ae aero af ag agency ai al amsterdam ao app apple aq ar asia at au aw ax az ba bb
+    bd be berlin bf bg bh bi biz bj blog bm bn bo br bs bt bv bw by bz ca cat cd cf cg
+    ch chat ci ck cl cloud cm cn co com coop cr cu cv cw cx cy cz de design dev digital
+    dj dk dm do dz ec edu ee eg er es et eu eus fi fj fk fm fo fr fun ga games gb gd ge
+    gf gg gh gi gl gm gn google gov gp gq gr gs gt gu gw gy hk hm hn hr ht hu icu id ie
+    il im info int io iq ir is it je jm jo jobs jp ke kg kh ki km kn kp kr kw ky kz lb
+    lc li live lk london lr ls lt lu lv ly ma mc me mg mh microsoft mil mn mobi mp mq mr
+    ms mt mu museum mv mw mx my mz na nc ne net news nf ng ni nl no np nr nu nyc nz om
+    online org pa paris pe pf pg ph pk pn pr pro pt pw qa re ro ru rw sa sb sc sd se sg
+    shop si site sj sk sl sm sn social software space sr ss st studio su sv sx sy sz tc
+    td tech tg th tj tk tl tm tn to today tr tt tv tw tz ua ug uk us uy uz va vc ve vg
+    vi vip vn vu wf wiki world ws xyz ye yt zm zw
+";
+
+/// Top-level domains that are also file extensions (`main.rs`, `install.sh`) or names in
+/// code (`self.page`): a web address only with a path (`docs.rs/regex`).
+const AMBIGUOUS_TOP_LEVEL_DOMAINS: &str = "
+    ac am as cc click email group help in la link md media mk ml mm mo network page pl
+    pm ps py rs sh so store support systems tf tools top
+";
+
 static BUILT_IN: LazyLock<Vec<LinkRule>> = LazyLock::new(|| {
     [
         (
@@ -122,6 +149,13 @@ static BUILT_IN: LazyLock<Vec<LinkRule>> = LazyLock::new(|| {
             "file",
             r"(?:[A-Za-z]:[\\/]|~[\\/]|\.{1,2}[\\/]|[\\/])?(?:[\w.+@-]+[\\/])*[\w.+@-]+(?::\d+(?::\d+)?)?",
             LinkAction::File,
+        ),
+        // After `file`: a file that exists wins. The first character is not a part of the match:
+        // the name does not start inside a path, an email address or a variable.
+        (
+            "domain",
+            r#"(?:^|[^\w.@/\\~$-])(?<url>(?:[\p{L}\p{N}](?:[\p{L}\p{N}-]*[\p{L}\p{N}])?\.)+(?<tld>[A-Za-z]{2,})\b{end-half}(?::\d{1,5}\b)?(?<path>[/?#][^\s<>"'`\x00-\x1f]*)?)(?<call>\()?"#,
+            LinkAction::Domain,
         ),
         ("git_hash", r"\b[0-9a-f]{7,40}\b", LinkAction::Select),
         (
@@ -289,6 +323,19 @@ fn resolve(
             };
             (at(url.len()), Some(url_target(full, cwd, paths)))
         }
+        LinkAction::Domain => {
+            let url = caps.name("url")?;
+            let path = caps.name("path").map_or("", |path| trim_url(path.as_str()));
+            // `object.is(` is code.
+            if caps.name("call").is_some() || !is_web_domain(caps.name("tld")?.as_str(), path) {
+                return None;
+            }
+            let text = trim_url(url.as_str());
+            (
+                url.start()..url.start() + text.len(),
+                Some(LinkTarget::Url(format!("https://{text}"))),
+            )
+        }
         LinkAction::Email => {
             let email = text.trim_end_matches('.');
             (
@@ -310,6 +357,15 @@ fn resolve(
         }
         LinkAction::Select => (at(text.len()), None),
     })
+}
+
+/// `tld` ends the name of a web server, and not that of a file or of something in code.
+fn is_web_domain(tld: &str, path: &str) -> bool {
+    let is_in = |list: &str| {
+        list.split_ascii_whitespace()
+            .any(|known| known.eq_ignore_ascii_case(tld))
+    };
+    is_in(TOP_LEVEL_DOMAINS) || (path.len() > 1 && is_in(AMBIGUOUS_TOP_LEVEL_DOMAINS))
 }
 
 /// A URL without the punctuation that usually ends the sentence around it: trailing
@@ -681,13 +737,77 @@ mod tests {
     }
 
     #[test]
+    fn web_addresses_need_no_scheme() {
+        let link = |line: &str, inside: &str| {
+            let mut vt = Vt::new(80, 2).unwrap();
+            vt.feed(line.as_bytes());
+            let col = line[..line.find(inside).unwrap()].chars().count() as u16;
+            let at = CellPoint { col, row: 0 };
+            hit_test(&vt, at, &LinkRules::default(), None, true)
+                .map(|hit| (hit.text, hit.target.unwrap()))
+        };
+        for (line, text) in [
+            ("kakka.yle.fi", "kakka.yle.fi"),
+            ("see yle.fi, hs.fi.", "yle.fi"),
+            ("(example.com)", "example.com"),
+            ("url=example.com:8080/a?b=1.", "example.com:8080/a?b=1"),
+            ("EXAMPLE.COM", "EXAMPLE.COM"),
+            ("hyv\u{e4}.fi", "hyv\u{e4}.fi"),
+            ("docs.rs/regex", "docs.rs/regex"),
+            ("foo.vercel.app", "foo.vercel.app"),
+        ] {
+            let url = LinkTarget::Url(format!("https://{text}"));
+            assert_eq!(link(line, text), Some((text.to_owned(), url)), "{line}");
+        }
+        let second = link("yle.fi hs.fi", "hs.fi").unwrap();
+        assert_eq!(second.0, "hs.fi", "names next to each other");
+        for (line, inside) in [
+            ("main.rs:12:5", "main"),
+            ("install.sh", "install"),
+            ("foo.test.py", "test"),
+            ("README.md.", "README"),
+            ("server.log", "server"),
+            ("src/example.com", "example"),
+            ("./example.com", "example"),
+            ("Object.is(a, b)", "Object"),
+            ("version 1.2.3", "1.2"),
+            ("com.perkelelabs.PyTTY", "perkelelabs"),
+        ] {
+            assert_eq!(link(line, inside), None, "{line}");
+        }
+        let mail = link("me@yle.fi", "yle").unwrap();
+        assert_eq!(mail.1, LinkTarget::Url("mailto:me@yle.fi".into()));
+    }
+
+    #[test]
+    fn a_file_wins_over_a_web_address() {
+        let paths = PathKinds::with_lookup(|_| Ok(PathKind::File));
+        let rules = LinkRules {
+            paths: Arc::new(paths),
+            ..LinkRules::default()
+        };
+        let cwd = Cwd::parse("file:///tmp").unwrap();
+        assert!(matches!(
+            text_target("example.com", &rules, Some(&cwd)),
+            Some(LinkTarget::File { .. })
+        ));
+        assert_eq!(
+            text_target("example.com", &LinkRules::default(), None),
+            Some(LinkTarget::Url("https://example.com".into()))
+        );
+    }
+
+    #[test]
     fn built_in_rules_compile() {
         let names: Vec<_> = LinkRules::default()
             .rules()
             .iter()
             .map(|r| r.name.clone())
             .collect();
-        assert_eq!(names, ["url", "email", "file", "git_hash", "ipv4", "ipv6"]);
+        assert_eq!(
+            names,
+            ["url", "email", "file", "domain", "git_hash", "ipv4", "ipv6"]
+        );
     }
 
     #[test]
