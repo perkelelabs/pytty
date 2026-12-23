@@ -535,7 +535,7 @@ paste, a mouse report, `Session::write`). Such a pane stays, with the output and
 pane in the same place of the tab (`Tab::replace_pane`, a `LayoutChanged`), below the
 contents of the old one, and a config warning names the command (see [Problems](#problems)).
 The login shell, and with `close_on_exit = false` any program, stays ended: `key` takes
-Enter (start it again, a new pane in the same place) and Ctrl+D (close the pane) for it.
+Ctrl+D (close the pane) for it. No key starts the program again.
 The program of a link (below, [Links](#links-and-smart-selection)) in a window or a tab stays ended
 too, but only when it ended at once with an error. A command given through
 `SpawnOptions::command` closes as before. Thus the pane id of a

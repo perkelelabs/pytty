@@ -9,8 +9,8 @@
 //! - a command of the config (`terminal.command`, a profile's `command`) gives its place to
 //!   the login shell, and the config problem banner names the command, as for a command
 //!   that cannot start (`command_check`);
-//! - the login shell has no fallback: its pane stays, Enter starts it again and Ctrl+D
-//!   closes the pane. A pane that stays because `close_on_exit` is off does the same.
+//! - the login shell has no fallback: its pane stays, and Ctrl+D closes the pane. A pane that
+//!   stays because `close_on_exit` is off does the same.
 //!
 //! A program that opens a link in a window or a tab (a rule, the editor) has no fallback too:
 //! its pane stays, but only after an error. A viewer that ends at once with status 0 showed all
@@ -30,7 +30,7 @@
 use std::time::Duration;
 
 use pytty_pty::ExitStatus;
-use pytty_vt::{KeyAction, KeyCode, KeyEvent, Mods};
+use pytty_vt::{KeyAction, KeyEvent, Mods};
 
 use super::{Broadcast, PaneId, PaneStart, Result, SpawnOptions, WindowId, Workspace};
 use crate::action::{Key, KeyChord};
@@ -44,7 +44,7 @@ pub(super) const QUICK_EXIT: Duration = Duration::from_secs(3);
 /// The longest line of output that a banner line quotes.
 const MAX_OUTPUT: usize = 120;
 
-/// How the program of a pane started: to start it again, or the login shell in its place.
+/// How the program of a pane started: to name it, and to start the login shell in its place.
 #[derive(Clone, Debug)]
 pub(super) struct Start {
     /// The options it started with, with the working directory that it got.
@@ -53,7 +53,7 @@ pub(super) struct Start {
     command: Vec<String>,
     /// It opens a link, and how it ends.
     link: Option<LinkExit>,
-    /// It ended and its pane stays: Enter starts it again, Ctrl+D closes the pane.
+    /// It ended and its pane stays: Ctrl+D closes the pane.
     ended: bool,
     /// It is a program that started again at launch.
     resumed: Option<Resumed>,
@@ -87,7 +87,7 @@ enum Program {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Outcome {
     Close,
-    /// The pane stays with a notice; Enter starts the program again, Ctrl+D closes it.
+    /// The pane stays with a notice; Ctrl+D closes it.
     Stay,
     /// The login shell starts in the place of the config command, below its output.
     LoginShell,
@@ -140,15 +140,6 @@ impl Start {
         }
     }
 
-    /// The options that start the program again: the command that the config has now, or
-    /// the login shell or the given command that ran.
-    fn again(&self) -> SpawnOptions {
-        SpawnOptions {
-            command: (self.program() != Program::Config).then(|| self.command.clone()),
-            ..self.spawn.clone()
-        }
-    }
-
     /// The login shell in the same directory, with the same profile.
     fn login_shell(&self) -> SpawnOptions {
         SpawnOptions {
@@ -189,21 +180,14 @@ fn outcome(program: Program, at_once: bool, status: ExitStatus, close_on_exit: b
     }
 }
 
-/// What a held pane does with a key press: start the program again (Enter) or close
-/// (Ctrl+D).
-fn held_key(event: &KeyEvent) -> Option<bool> {
-    if event.action == KeyAction::Release {
-        return None;
-    }
-    let mods = event.mods.binding_mods();
-    if matches!(event.code, KeyCode::Enter | KeyCode::NumpadEnter) && mods.is_empty() {
-        return Some(true);
-    }
+/// Whether a key press closes a held pane: Ctrl+D. No key starts the program again: an Enter
+/// meant for something else must not run a script a second time.
+fn closes_held(event: &KeyEvent) -> bool {
     let ctrl_d = KeyChord {
         mods: Mods::CTRL,
         key: Key::Char('d'),
     };
-    (KeyChord::from_key_event(event) == Some(ctrl_d)).then_some(false)
+    event.action != KeyAction::Release && KeyChord::from_key_event(event) == Some(ctrl_d)
 }
 
 /// The program and its arguments, as the user can read them: an argument with a space or
@@ -345,30 +329,18 @@ impl Workspace {
         }
     }
 
-    /// A key for `pane`; true when the pane is held and the key was Enter (start the program
-    /// again) or Ctrl+D (close the pane).
+    /// A key for `pane`; true when the pane is held and the key was Ctrl+D, which closes it.
     pub(super) fn ended_pane_key(&mut self, pane: PaneId, event: &KeyEvent) -> bool {
-        let Some(start) = self
+        let held = self
             .panes
             .get(&pane)
-            .and_then(|p| p.start.clone())
-            .filter(|start| start.ended)
-        else {
+            .and_then(|p| p.start.as_ref())
+            .is_some_and(|start| start.ended);
+        if !held || !closes_held(event) {
             return false;
-        };
-        match held_key(event) {
-            None => false,
-            Some(true) => {
-                if let Err(err) = self.replace_pane(pane, &start.again()) {
-                    self.hold(pane, &format!("{} cannot start: {err}.", start.name()));
-                }
-                true
-            }
-            Some(false) => {
-                self.close_pane(pane);
-                true
-            }
         }
+        self.close_pane(pane);
+        true
     }
 
     /// The command of the config in `pane` ended at once: the banner says so, and the login
@@ -443,12 +415,9 @@ impl Workspace {
             .and_then(|s| s.last_command_text().ok().flatten())
     }
 
-    /// Keep `pane` after its program ended, with `what` happened, until Enter or Ctrl+D.
+    /// Keep `pane` after its program ended, with `what` happened, until Ctrl+D.
     fn hold(&mut self, pane: PaneId, what: &str) {
-        self.notice(
-            pane,
-            &format!("{what}\nPress Enter to start it again, or Ctrl+D to close this pane."),
-        );
+        self.notice(pane, &format!("{what}\nPress Ctrl+D to close this pane."));
         if let Some(start) = self.panes.get_mut(&pane).and_then(|p| p.start.as_mut()) {
             start.ended = true;
         }
@@ -469,11 +438,6 @@ impl Workspace {
         };
         let (window, size, contents) = (p.window, p.session.pane_size(), p.session.snapshot());
         let (badge, timestamps) = (p.badge.clone(), p.timestamps);
-        let link = p
-            .start
-            .as_ref()
-            .and_then(|start| start.link)
-            .filter(|_| !spawn.command.as_ref().is_some_and(Vec::is_empty));
         let start = PaneStart::below(contents.as_deref());
         let new = self.spawn_pane_with(window, size, None, spawn, start)?;
         if let Some(p) = self.panes.get_mut(&new) {
@@ -482,9 +446,6 @@ impl Workspace {
             if let Some(on) = timestamps {
                 p.session.set_timestamps(on);
             }
-        }
-        if let Some(on_exit) = link {
-            self.set_link_exit(new, on_exit);
         }
         self.refresh_badge(new);
         // Before the layout changes: the change forgets broadcast panes that left it.
@@ -522,6 +483,8 @@ impl Workspace {
 
 #[cfg(test)]
 mod tests {
+    use pytty_vt::KeyCode;
+
     use super::*;
 
     const EXITED: ExitStatus = ExitStatus {
@@ -668,39 +631,27 @@ mod tests {
             ..start(&["vim"], Some(&["vim"]))
         };
         assert_eq!(link.program(), Program::Link(LinkExit::Close));
-        assert_eq!(link.again().command, Some(vec!["vim".to_owned()]));
-        assert_eq!(start(&["zsh"], None).again().command, None);
-        assert_eq!(
-            start(&[], Some(&[])).again().command,
-            Some(Vec::new()),
-            "a login shell in the place of a command starts as the login shell again"
-        );
     }
 
     #[test]
-    fn enter_starts_again_and_ctrl_d_closes() {
-        let enter = KeyEvent::press(KeyCode::Enter, Mods::empty());
+    fn only_ctrl_d_closes_a_held_pane() {
         let ctrl_d = KeyEvent::text(KeyCode::KeyD, Mods::CTRL, "d");
         let release = KeyEvent {
             action: KeyAction::Release,
-            ..enter.clone()
+            ..ctrl_d.clone()
         };
 
-        assert_eq!(held_key(&enter), Some(true));
-        assert_eq!(
-            held_key(&KeyEvent::press(KeyCode::NumpadEnter, Mods::empty())),
-            Some(true)
-        );
-        assert_eq!(held_key(&ctrl_d), Some(false));
-        assert_eq!(held_key(&release), None);
-        assert_eq!(
-            held_key(&KeyEvent::text(KeyCode::KeyD, Mods::empty(), "d")),
-            None
-        );
-        assert_eq!(
-            held_key(&KeyEvent::press(KeyCode::Enter, Mods::SHIFT)),
-            None
-        );
+        assert!(closes_held(&ctrl_d));
+        assert!(!closes_held(&release));
+        assert!(!closes_held(&KeyEvent::press(
+            KeyCode::Enter,
+            Mods::empty()
+        )));
+        assert!(!closes_held(&KeyEvent::text(
+            KeyCode::KeyD,
+            Mods::empty(),
+            "d"
+        )));
     }
 
     #[test]

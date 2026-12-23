@@ -89,8 +89,7 @@ host. The [configuration reference](config.md#commands) tells how pytty finds a 
 what happens when a program ends at once.
 
 With `close_on_exit = false` (Terminal > Close on exit), a pane stays when its program
-ends, with a line that tells how it ended: Enter starts the program again, Ctrl+D closes
-the pane.
+ends, with a line that tells how it ended. Ctrl+D closes the pane.
 
 ## Default shortcuts
 
@@ -553,7 +552,7 @@ with a line number** (such as `main.rs:12`) and **Other file**. **Open with** ca
 to the right or below, the editor (for a file or a folder), the file manager or the default of the
 system. A new window, tab or split pane starts in the folder of the file and closes when the program
 ends by default (**When the program ends**: `close`), or stays open when it ends with an error right
-after it starts (Enter starts the program again, Ctrl+D closes it). Set **When the program ends**
+after it starts (Ctrl+D closes it). Set **When the program ends**
 to `stay` to always keep the output open, or `shell` to start your login shell below the output.
 
 In the file the rules are `[[links.open]]`:

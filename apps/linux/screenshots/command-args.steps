@@ -71,19 +71,17 @@ prefs-subtitle problem-shown Command: ended right after it started (exit status 
 prefs-focus Command
 shot problem
 prefs-close
-# With close_on_exit off, an ended pane stays: Enter starts the program again, Ctrl+D
-# closes the pane.
+# With close_on_exit off, an ended pane stays: Enter does not start the program again,
+# Ctrl+D closes the pane.
 exec printf '[terminal]\nclose_on_exit = false\ncommand = ["/bin/sh", "-c", "echo run >> /tmp/runs; read x"]\n' > ~/.config/pytty/config.toml
 do reload_config
 exec sleep 0.5
 do new_tab
 exec sleep 0.5
 type \n
-check-text held-notice Press Enter to start it again, or Ctrl+D to close this pane.
+check-text held-notice Press Ctrl+D to close this pane.
 shot held
-exec xdotool key Return && sleep 1; [ "$(wc -l < /tmp/runs)" = 2 ] && echo "command-args-check enter-starts-again: ok" || echo "command-args-check enter-starts-again: FAIL ($(wc -l < /tmp/runs) runs)"
-type \n
-check-text held-again Press Enter to start it again
+exec xdotool key Return && sleep 1; [ "$(wc -l < /tmp/runs)" = 1 ] && echo "command-args-check enter-does-not-restart: ok" || echo "command-args-check enter-does-not-restart: FAIL ($(wc -l < /tmp/runs) runs)"
 exec xdotool key ctrl+d && sleep 0.5
 check-text ctrl-d-closes marker-42
 # The second launch starts with the command that ends at once.

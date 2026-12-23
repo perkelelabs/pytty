@@ -274,7 +274,7 @@ const LINK_OPEN_FIELDS: &[EntryField] = &[
         ..field(
             "on_exit",
             "When the program ends",
-            "Close: closes the pane as close_on_exit says (stays on a quick error). Keep open: keeps the output until Ctrl+D, and Enter runs the program again. Start login shell: opens your shell below the output.",
+            "Close: closes the pane as close_on_exit says (stays on a quick error). Keep open: keeps the output until Ctrl+D. Start login shell: opens your shell below the output.",
             EntryFieldKind::Choice,
         )
     },

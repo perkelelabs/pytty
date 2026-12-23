@@ -576,7 +576,7 @@ fn a_program_that_ends_at_once_with_an_error_leaves_its_window_open() {
     let notice = "ended right after it started (exit status 3).";
     h.wait_until("the notice", |h| {
         h.screen(opened)
-            .contains("Press Enter to start it again, or Ctrl+D to close this pane.")
+            .contains("Press Ctrl+D to close this pane.")
     });
     let text = h.screen(opened);
     assert!(text.contains("no such theme"), "the output stays: {text}");
@@ -585,16 +585,12 @@ fn a_program_that_ends_at_once_with_an_error_leaves_its_window_open() {
     assert!(line.contains("[pytty] /bin/sh -c"), "{text}");
     assert!(line.contains(notice), "{text}");
 
-    // Enter starts it again: it fails again and the window stays again.
+    // Enter does not start it again; Ctrl+D closes the pane.
     let enter = KeyEvent::press(KeyCode::Enter, Mods::empty());
-    assert!(h.ws.key(opened, &enter).unwrap());
-    h.wait_until("the second notice", |h| {
-        let pane = h.ws.focused_pane(window);
-        pane.is_some_and(|pane| h.screen(pane).matches("Press Enter").count() == 2)
-    });
-    let again = h.ws.focused_pane(window).unwrap();
+    h.ws.key(opened, &enter).unwrap();
+    assert_eq!(h.ws.focused_pane(window), Some(opened));
     let ctrl_d = KeyEvent::text(KeyCode::KeyD, Mods::CTRL, "d");
-    assert!(h.ws.key(again, &ctrl_d).unwrap());
+    assert!(h.ws.key(opened, &ctrl_d).unwrap());
     h.wait_until("the window closes", |h| h.ws.windows() == [first]);
 }
 
@@ -609,7 +605,7 @@ fn a_tab_that_ends_at_once_with_an_error_stays_open() {
     h.click(pane, 0);
     let tab = h.ws.focused_pane(window).unwrap();
     h.wait_until("the notice", |h| {
-        h.screen(tab).contains("exit status 3") && h.screen(tab).contains("Press Enter")
+        h.screen(tab).contains("exit status 3") && h.screen(tab).contains("Press Ctrl+D")
     });
     assert_eq!(h.tabs(window), 2);
 }
@@ -814,7 +810,7 @@ fn a_rule_with_on_exit_stay_keeps_the_pane_after_a_clean_exit() {
     h.wait_until("the stay notice", |h| {
         h.screen(opened).contains("exit status 0")
             && h.screen(opened)
-                .contains("Press Enter to start it again, or Ctrl+D to close this pane.")
+                .contains("Press Ctrl+D to close this pane.")
     });
     assert!(h.screen(opened).contains("done"));
 
@@ -833,7 +829,7 @@ fn a_rule_with_on_exit_stay_keeps_the_pane_after_a_clean_exit() {
     assert!(copied.contains("/bin/sh -c"), "{copied:?}");
     assert!(copied.ends_with("\ndone"), "{copied:?}");
     assert!(!copied.contains("[pytty]"), "{copied:?}");
-    assert!(!copied.contains("Press Enter"), "{copied:?}");
+    assert!(!copied.contains("Press Ctrl+D"), "{copied:?}");
 
     assert!(h.ws.perform(Action::SelectLastOutput, opened).unwrap());
     assert_eq!(
@@ -842,29 +838,11 @@ fn a_rule_with_on_exit_stay_keeps_the_pane_after_a_clean_exit() {
     );
 
     let enter = KeyEvent::press(KeyCode::Enter, Mods::empty());
-    assert!(h.ws.key(opened, &enter).unwrap());
-    h.wait_until("the second notice", |h| {
-        let current = h.ws.focused_pane(window);
-        current.is_some_and(|p| h.screen(p).matches("Press Enter").count() == 2)
-    });
-    let again = h.ws.focused_pane(window).unwrap();
-    h.events.clear();
-    assert!(h.ws.perform(Action::CopyLastCommand, again).unwrap());
-    h.poll();
-    let copied_again = h.events.iter().find_map(|event| match event {
-        WorkspaceEvent::CopyToClipboard {
-            text,
-            target: ClipboardTarget::Standard,
-        } => Some(text.clone()),
-        _ => None,
-    });
-    let copied_again = copied_again.expect("CopyLastCommand after re-run");
-    assert!(copied_again.ends_with("\ndone"), "{copied_again:?}");
-    assert!(!copied_again.contains("[pytty]"), "{copied_again:?}");
-    assert!(!copied_again.contains("Press Enter"), "{copied_again:?}");
+    h.ws.key(opened, &enter).unwrap();
+    assert_eq!(h.ws.focused_pane(window), Some(opened));
 
     let ctrl_d = KeyEvent::text(KeyCode::KeyD, Mods::CTRL, "d");
-    assert!(h.ws.key(again, &ctrl_d).unwrap());
+    assert!(h.ws.key(opened, &ctrl_d).unwrap());
     h.wait_until("the pane closes", |h| tab_panes(&h.ws, window) == [pane]);
 }
 

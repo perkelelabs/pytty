@@ -345,25 +345,18 @@ STEPS
   grep -q 'core tabs \[[0-9]*\]' "$tmp/later-closed.txt" || fail "A3: the pane of a program that ended after 4 s did not close: $(cat "$tmp/later-closed.txt")"
   printf '[terminal]\nclose_on_exit = false\n' > "$PYTTY_CONFIG"
   export PYTTY_STATE_DIR=$tmp/state-later2
-  # wait:2: until the shell runs again; its prompt looks like the one before.
   "$here/smoke.sh" - <<STEPS
 until:prompt
 core:new_tab
 until:panes:2
 type:sleep 4; exit
 enter
-until:text:Press Enter to start it again
+until:text:Press Ctrl+D to close this pane
 layout:$tmp/later-stays.txt
 ax:$tmp/later-ax.txt
 enter
-wait:2
-type:clear; echo "again:\$((1+1))"
-enter
-until:text:again:2
-ax:$tmp/later-restarted.txt
-type:sleep 4; exit
-enter
-until:text:Press Enter to start it again
+wait:1
+ax:$tmp/later-enter.txt
 ctrl:d
 until:tabs:1
 layout:$tmp/later-ctrld.txt
@@ -371,9 +364,10 @@ quit
 STEPS
   grep -q 'core tabs \[[0-9]*, [0-9]*\]' "$tmp/later-stays.txt" || fail "A3: the pane closed with close_on_exit = false: $(cat "$tmp/later-stays.txt")"
   echo "A3 notice: $(sed -n '/^value:/,$p' "$tmp/later-ax.txt" | grep -v '^$' | tail -3 | tr '\n' '|')"
-  sed -n '/^value:/,$p' "$tmp/later-restarted.txt" | grep -q 'again:2' || fail "A3: Enter did not start the program again: $(sed -n '/^value:/,$p' "$tmp/later-restarted.txt" | tr '\n' '|')"
+  # A program that starts again would add its prompt below the notice.
+  [ "$(sed -n '/^value:/,$p' "$tmp/later-enter.txt")" = "$(sed -n '/^value:/,$p' "$tmp/later-ax.txt")" ] || fail "A3: Enter changed the ended pane: $(sed -n '/^value:/,$p' "$tmp/later-enter.txt" | tr '\n' '|')"
   grep -q 'core tabs \[[0-9]*\]' "$tmp/later-ctrld.txt" || fail "A3: Ctrl+D did not close the pane: $(cat "$tmp/later-ctrld.txt")"
-  echo "checks: close_on_exit: a later end closes, false keeps; Enter restarts, Ctrl+D closes ok (A3)"
+  echo "checks: close_on_exit: a later end closes, false keeps; Enter does nothing, Ctrl+D closes ok (A3)"
 }
 
 # --- A4: quit asks once and names sleep; the windows come back with their tabs -----------

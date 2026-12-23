@@ -46,5 +46,5 @@ exec sleep 0.5
 check-window rule-window-closed windows=1 tabs=1 panes=1 size=912x582
 ctrl-click 53 0
 check-text rule-error ended right after it started (exit status 3).
-check-text rule-keys Press Enter to start it again, or Ctrl+D to close this pane.
+check-text rule-keys Press Ctrl+D to close this pane.
 shot error

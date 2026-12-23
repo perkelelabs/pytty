@@ -61,7 +61,7 @@ Configuration** uses `editor` and no rule.
 | `pattern` | The links of the kind that the rule is for; unset: all |
 | `open` | `program` (default), `window` (the program in a new pytty window), `tab` (the program in a new pytty tab), `split_right` (a split pane to the right), `split_down` (a split pane below), `editor`, `file_manager` or `system` (the default application) |
 | `program` | For `program`, `window`, `tab`, `split_right` and `split_down`: the command |
-| `on_exit` | For `window`, `tab`, `split_right` and `split_down`: `close` (default), `stay` (keep open until Ctrl+D, Enter runs again) or `shell` (start login shell below output) |
+| `on_exit` | For `window`, `tab`, `split_right` and `split_down`: `close` (default), `stay` (keep open until Ctrl+D) or `shell` (start login shell below output) |
 
 | `kind` | Links | Without a rule |
 |---|---|---|
@@ -96,8 +96,8 @@ tab of pytty, not a window of tmux. Each starts in the folder that you click, or
 the file; for a web address a window starts where new windows do and a tab or split pane in the
 directory of its pane. With `on_exit = "close"` (the default) they close when the program ends
 (`close_on_exit`), but stay open when it ends with an error less than 3 seconds after it starts,
-before you type: then a line tells the exit status, Enter starts the program again and Ctrl+D closes
-the pane. With `on_exit = "stay"` the pane always stays until Ctrl+D (or Enter to run again), and
+before you type: then a line tells the exit status, and Ctrl+D closes the pane.
+With `on_exit = "stay"` the pane always stays until Ctrl+D, and
 with `on_exit = "shell"` your login shell starts below the output when the program ends. When a
 program cannot start, pytty tells the reason.
 
@@ -233,9 +233,8 @@ Then:
   config problem banner names the command, its exit status and its last line of output.
   This applies at start, in new tabs and splits, in restored windows and after a reload.
   The banner line goes when the file has another command.
-- Your login shell (no command, or in the place of one) stays ended. Enter starts it again,
-  Ctrl+D closes the pane. A pane that stays because `close_on_exit` is `false` does the
-  same.
+- Your login shell (no command, or in the place of one) stays ended, and Ctrl+D closes
+  the pane. A pane that stays because `close_on_exit` is `false` does the same.
 
 The program of a link (a rule of `links.open`, the editor) in a window or a tab also stays
 ended, but only when it ends with an error: a viewer that ends with status 0 closes its pane.

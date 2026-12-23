@@ -1,6 +1,6 @@
 # A command of the config that cannot run gives its place to the login shell
 
-Status: accepted.
+Status: accepted. Enter no longer starts a held program again; only Ctrl+D acts on it.
 
 A bad `terminal.command` or profile `command` closed the last window and ended the app
 with no message. A pane whose config command cannot start, or ends less than 3 seconds

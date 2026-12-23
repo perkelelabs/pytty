@@ -337,33 +337,25 @@ fn a_program_that_the_user_ends_at_once_closes_its_pane() {
 }
 
 #[test]
-fn an_ended_pane_that_stays_starts_again_on_enter_and_closes_on_ctrl_d() {
+fn an_ended_pane_that_stays_ignores_enter_and_closes_on_ctrl_d() {
     let mut config = Config::default();
     // The output "ran-2" is not in the command line, which the notice shows.
     config.terminal.command = command(&["/bin/sh", "-c", "echo ran-$((1+1)); read x"]);
     config.terminal.close_on_exit = false;
     let mut h = Harness::new(config);
     let window = h.ws.open_window(None).unwrap();
-    let first = h.wait_for_text(window, "ran-2");
-    h.ws.session(first).unwrap().write(b"\n");
-    h.wait_for_text(window, "Press Enter to start it again");
+    let pane = h.wait_for_text(window, "ran-2");
+    h.ws.session(pane).unwrap().write(b"\n");
+    h.wait_for_text(window, "Press Ctrl+D to close this pane.");
 
+    // A program that starts again gets a new pane at once, in the call.
     let enter = KeyEvent::press(KeyCode::Enter, Mods::empty());
-    assert!(h.ws.key(first, &enter).unwrap());
-    let mut again = first;
-    h.wait_until("a second run", |h, _| {
-        again = h.ws.focused_pane(window).unwrap();
-        screen(&h.ws, again).matches("ran-2").count() == 2
-    });
-    assert_ne!(again, first, "a new pane in the place of the old one");
-    assert!(h.ws.session(first).is_none());
+    h.ws.key(pane, &enter).unwrap();
+    assert_eq!(h.ws.focused_pane(window), Some(pane));
+    assert_eq!(screen(&h.ws, pane).matches("ran-2").count(), 1);
 
-    h.ws.session(again).unwrap().write(b"\n");
-    h.wait_until("the second run ends", |h, _| {
-        screen(&h.ws, again).matches("Press Enter").count() == 2
-    });
     let ctrl_d = KeyEvent::text(KeyCode::KeyD, Mods::CTRL, "d");
-    assert!(h.ws.key(again, &ctrl_d).unwrap());
+    assert!(h.ws.key(pane, &ctrl_d).unwrap());
     h.wait_until("the window closes", |h, _| h.ws.windows().is_empty());
 }
 
@@ -391,13 +383,13 @@ fn a_command_that_works_later_takes_its_line_from_the_banner() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The pane that starts again takes the place of the ended one in its broadcast group and
-/// as the source of the group.
+/// The login shell that starts in the place of a command takes its place in the broadcast
+/// group and as the source of the group.
 #[test]
-fn a_pane_that_starts_again_keeps_its_place_in_the_broadcast_group() {
+fn the_login_shell_in_place_of_a_command_keeps_its_place_in_the_broadcast_group() {
     let mut config = Config::default();
-    config.terminal.command = command(&["/bin/sh", "-c", "read x"]);
-    config.terminal.close_on_exit = false;
+    // Time to make the group before the commands end, and still an end at once.
+    config.terminal.command = command(&["/bin/sh", "-c", "sleep 1; exit 3"]);
     let mut h = Harness::new(config);
     let window = h.ws.open_window(None).unwrap();
     let first = h.ws.focused_pane(window).unwrap();
@@ -409,20 +401,15 @@ fn a_pane_that_starts_again_keeps_its_place_in_the_broadcast_group() {
     assert!(h.ws.set_broadcast(window, Some(Broadcast::Panes(vec![first, second]))));
     assert!(h.ws.set_broadcast_source(Some(first)));
 
-    h.ws.session(first).unwrap().write(b"\n");
-    h.wait_until("the first pane is held", |h, _| {
-        screen(&h.ws, first).contains("Press Enter")
+    h.wait_until("both panes run the login shell", |h, _| {
+        let panes = h.all_panes();
+        !panes.contains(&first) && !panes.contains(&second)
     });
-    let enter = KeyEvent::press(KeyCode::Enter, Mods::empty());
-    assert!(h.ws.key(first, &enter).unwrap());
-    let again = h.all_panes()[0];
+    let panes = h.all_panes();
 
-    assert_ne!(again, first);
-    assert_eq!(
-        h.ws.broadcast(window),
-        Some(&Broadcast::Panes(vec![again, second]))
-    );
-    assert_eq!(h.ws.broadcast_source(), Some(again));
+    assert_eq!(panes.len(), 2);
+    assert_eq!(h.ws.broadcast_source(), Some(panes[0]));
+    assert_eq!(h.ws.broadcast(window), Some(&Broadcast::Panes(panes)));
 }
 
 /// A reload that fails keeps its problem in the banner: a new warning (a command that ends at
