@@ -2215,6 +2215,10 @@ those of the host. Thus these parts of a link use the host:
 - **The system application.** A web address goes to `GtkUriLauncher`, because the portal
   runs on the host. A file or folder of `OpenFile` opens with `xdg-open` on the host:
   `GtkFileLauncher` gives the portal an open file, and the sandbox cannot open the file.
+  `xdg-open` fails with status 4 for a type without a default application. For
+  `text/x-shellscript` that is usual: shared-mime-info does not make it a subtype of
+  `text/plain`. Thus a `text/*` file without its own application opens in the default
+  application for `text/plain`, with `gtk-launch` (`host::open_command`).
 - **The file manager.** `org.freedesktop.FileManager1` is a service of the host. Without
   `--talk-name=org.freedesktop.FileManager1` the sandbox does not see it ("ServiceUnknown",
   tested with the installed Flatpak, 2026-11-30). The permission is small: the service only shows

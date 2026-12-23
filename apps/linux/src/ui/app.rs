@@ -1107,12 +1107,15 @@ impl PyTTYApplication {
 
     /// `Event::OpenFile`: the system's default application for the file or the folder. Inside
     /// Flatpak `xdg-open` on the host: the portal behind `GtkFileLauncher` opens only files
-    /// that the sandbox can open. `Event::ProgramFailed` says when it did not start.
+    /// that the sandbox can open. (`host::open_command` has the exception for text.)
+    /// `Event::ProgramFailed` says when it did not start.
     fn open_file(&self, pane: PaneId, path: &Path) {
         if super::host::in_flatpak() {
             if let Some(session) = with_ws(|ws| ws.session_handle(pane)) {
                 let path = path.to_string_lossy().into_owned();
-                session.start_program(&["xdg-open".to_owned(), path]);
+                glib::spawn_future_local(async move {
+                    session.start_program(&super::host::open_command(&path).await);
+                });
             }
             return;
         }

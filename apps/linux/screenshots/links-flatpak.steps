@@ -10,7 +10,13 @@ expect /tmp/folder 3
 ctrl-click 3 0
 exec sleep 0.3
 ctrl-click 22 0
-exec sleep 0.5; f=/src/build/linux/links-flatpak-spawn.txt; printf '%s\n' '--host xdg-open /tmp/note.txt' '--host xdg-open /tmp/folder' | diff - $f && echo "links-flatpak-check system: ok" || echo "links-flatpak-check system: FAIL"
+exec sleep 0.5; f=/src/build/linux/links-flatpak-spawn.txt; printf '%s\n' '--host xdg-open /tmp/note.txt' '--host xdg-open /tmp/folder' | diff - <(grep -- '^--host xdg-open' $f) && echo "links-flatpak-check system: ok" || echo "links-flatpak-check system: FAIL"
+# A script, whose type has no default application: the application for plain text.
+exec cp /usr/local/bin/record /usr/local/bin/gtk-launch && printf '#!/bin/sh\ncase "$2 $3" in\n"filetype "*) echo text/x-shellscript ;;\n"default text/plain") echo editor.desktop ;;\nesac\n' > /usr/local/bin/xdg-mime && chmod +x /usr/local/bin/xdg-mime && echo 'echo hi' > /tmp/run.sh
+type clear && echo /tmp/run.sh $((1+3))\n
+expect /tmp/run.sh 4
+ctrl-click 3 0
+exec sleep 0.5; tail -1 /src/build/linux/links-flatpak-spawn.txt | grep -qx -- '--host gtk-launch editor.desktop /tmp/run.sh' && echo "links-flatpak-check text: ok" || { echo "links-flatpak-check text: FAIL"; cat /src/build/linux/links-flatpak-*.txt; }
 # A handler, then the editor.
 exec printf '\033]8;;test:x\033\\linked\033]8;;\033\\ text\n' > /tmp/osc8.txt
 type clear && cat /tmp/osc8.txt\n

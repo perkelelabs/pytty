@@ -66,6 +66,35 @@ pub async fn program_states(programs: &[String]) -> Result<Vec<ProgramState>, St
     ))
 }
 
+/// Prints the desktop file of the default application for plain text when the file `$1` is
+/// text and its own type has no default application. shared-mime-info gives
+/// `text/x-shellscript` only the parent `application/x-executable`, so without an
+/// application for scripts `xdg-open` fails for them (exit status 4).
+const TEXT_APPLICATION: &str = r#"command -v gtk-launch >/dev/null || exit 0
+type=$(xdg-mime query filetype "$1")
+case $type in text/*) ;; *) exit 0 ;; esac
+[ -n "$(xdg-mime query default "$type")" ] || xdg-mime query default text/plain"#;
+
+/// The program and its arguments that open `path` on the host with its default application.
+pub async fn open_command(path: &str) -> Vec<String> {
+    let query = ["/bin/sh", "-c", TEXT_APPLICATION, "sh", path];
+    let flags = gio::SubprocessFlags::STDOUT_PIPE | gio::SubprocessFlags::STDERR_SILENCE;
+    let output = match subprocess(&query, flags) {
+        Ok(process) => process.communicate_utf8_future(None).await.ok(),
+        Err(_) => None,
+    };
+    let application = output.and_then(|(stdout, _)| stdout);
+    open_argv(application.as_deref().unwrap_or_default(), path)
+}
+
+/// `application` is the output of [`TEXT_APPLICATION`].
+fn open_argv(application: &str, path: &str) -> Vec<String> {
+    match application.trim() {
+        "" => vec!["xdg-open".to_owned(), path.to_owned()],
+        id => vec!["gtk-launch".to_owned(), id.to_owned(), path.to_owned()],
+    }
+}
+
 fn parse_states(output: &str, count: usize) -> Vec<ProgramState> {
     let mut lines = output.lines();
     (0..count)
@@ -137,6 +166,15 @@ mod tests {
                 ProgramState::NotExecutable,
                 ProgramState::Missing,
             ]
+        );
+    }
+
+    #[test]
+    fn opens_text_without_an_application_as_plain_text() {
+        assert_eq!(open_argv("", "/a b.png"), ["xdg-open", "/a b.png"]);
+        assert_eq!(
+            open_argv("org.gnome.TextEditor.desktop\n", "/a b.sh"),
+            ["gtk-launch", "org.gnome.TextEditor.desktop", "/a b.sh"]
         );
     }
 
