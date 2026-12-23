@@ -434,7 +434,7 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `navigate_sidebar` | Navigate Sidebar | Starts [navigation mode](#navigation-mode) in the window of the pane (`SidebarNavigation`), or ends it as Esc does when it is on there (`ActionInfo::checked`). It shows the sidebar while the mode is on. A space action: not in the hotkey window, and only where the frontend shows spaces. `prefix+w` |
 | `focus_pane:left/right/up/down` `focus_next_pane` `focus_previous_pane` | Focus Pane Left... | `LayoutChanged` |
 | `focus_last_pane` | Last Focused Pane | The pane that had the focus before (`last_pane`), in any tab or window: a second use comes back. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoLastPane` when no other open pane had the focus. `prefix+prefix` |
-| `first_agent` | First Agent by Priority | The first pane of the agents list of the window of the pane in the `priority` order, also when the list shows the `spaces` order. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no pane is in the list or the pane is the first one. `prefix+space` |
+| `first_agent` | First Agent by Priority | The first pane of the agents list of the window of the pane in the `priority` order, also when the list shows the `spaces` order. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no pane is in the list or the pane is the first one. The pane stays the first row of the `priority` order until its program works again or the focus leaves it (see `agent_panes`). `prefix+space` |
 | `next_agent` `previous_agent` | Next Agent, Previous Agent | The next (previous) pane of the agents list of the window of the pane (`agent_panes`), round the end of the list; from a pane that is not in the list, the first (last) row. A pane of another window gets the focus as with `activate_pane` (`LayoutChanged`, `ActivateWindow`). Disabled with `NoAgentPane` when no other pane is in the list. `prefix+a` / `prefix+shift+a`; also `alt+shift+down` / `alt+shift+up` |
 | `resize_pane:left/right/up/down` `equalize_panes` | Resize Pane Left... | `LayoutChanged`. A resize of a split outside the zoom root, and `equalize_panes`, end the zoom |
 | `toggle_zoom` | Zoom Pane | `LayoutChanged`: the pane is the zoom root, or, when it is the zoom root already, the zoom ends. With a split zoom root, the first use zooms the pane alone. Checked only while the pane is the zoom root |
@@ -830,7 +830,10 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
   order of the tab bar, the panes of a tab in layout order, and the pinned panes of a
   window after its tabs. `priority` orders by state first. In `Blocked`, `Error` and
   `Done` the pane that came to the state last is first; the other states keep the order
-  of `spaces`. The ages are not saved: after a restart the panes start in tab order. `place` is where the pane is: `<tab number> <tab title>` or `Pinned` (the tab
+  of `spaces`. The ages are not saved: after a restart the panes start in tab order. The
+  pane where `first_agent` went is the first row, whatever its state, until its program
+  works again, another pane or window gets the focus, or it closes. `first_agent` itself
+  ignores this, so on that pane it goes on to the next agent. `place` is where the pane is: `<tab number> <tab title>` or `Pinned` (the tab
   number is the number in its space); before it `<space> · ` when the window has two or
   more spaces, and before that `Window <number> · ` when two or more normal windows are
   open (so never with `agents_scope = "window"`). The hotkey window keeps its number then.

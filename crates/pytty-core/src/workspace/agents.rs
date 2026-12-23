@@ -381,6 +381,9 @@ pub(super) struct AgentPanes {
     attention: HashMap<PaneId, Attention>,
     /// Counts the batches of events in which a pane began to need attention.
     attention_count: u64,
+    /// The pane where `first_agent` went last: the first row of the `priority` order until
+    /// its program works again or the focus leaves it ([`Workspace::release_first_agent`]).
+    held: Option<PaneId>,
     /// Counts the changes of the list ([`Workspace::agent_panes_revision`]).
     revision: u64,
     watcher: Option<Watcher>,
@@ -691,7 +694,9 @@ impl Workspace {
             let mut rows: Vec<AgentPaneRow> =
                 groups.into_iter().flat_map(|group| group.rows).collect();
             // A stable sort: rows with the same key keep the order of the windows and tabs.
-            rows.sort_by_key(|row| self.priority_key(row));
+            // The pane where `first_agent` went stays first, also after the user saw its result.
+            let held = self.agent_panes.held;
+            rows.sort_by_key(|row| (held != Some(row.pane), self.priority_key(row)));
             return rows.into_iter().map(AgentsListRow::Agent).collect();
         }
         let mut list = Vec::new();
@@ -708,7 +713,8 @@ impl Workspace {
     /// their order, the tabs of a space in the order of the tab bar, the panes of a tab in
     /// layout order, and the pinned panes of a window after its tabs; `priority` orders by
     /// [`AgentPaneState`] first, and in `Blocked`, `Error` and `Done` the pane that came to
-    /// the state last is first. It never asks the PTY.
+    /// the state last is first. The pane where `first_agent` went stays the first row until
+    /// its program works again or the focus leaves it. It never asks the PTY.
     pub fn agent_panes(&self, window: WindowId) -> Vec<AgentPaneRow> {
         let rows = self.agents_list(window).into_iter();
         rows.filter_map(|row| match row {
@@ -961,6 +967,7 @@ impl Workspace {
 
     /// The pane where `first_agent` goes from `current`: the first row of the agents list of
     /// its window in the `priority` order, also when the list shows the `spaces` order.
+    /// The held row has no effect here, so the action on it goes on to the next agent.
     /// `None` when that is `current`.
     fn first_agent_pane(&self, current: PaneId) -> Option<PaneId> {
         let window = self.window_of(current)?;
@@ -992,10 +999,43 @@ impl Workspace {
         let Some(pane) = self.agent_pane_for(action, current) else {
             return false;
         };
-        if self.window_of(pane) == self.window_of(current) {
+        let went = if self.window_of(pane) == self.window_of(current) {
             self.focus_pane(pane)
         } else {
             self.activate_pane(pane)
+        };
+        if went && action == Action::FirstAgent {
+            self.agent_panes.held = Some(pane);
+            self.agent_panes.revision += 1;
+        }
+        went
+    }
+
+    /// Let the pane where `first_agent` went take its own place in the `priority` order when
+    /// its program works again (the user sent something), when another pane has the focus in
+    /// its window, or when it closed. Navigation mode only passes panes: it ends nothing.
+    /// Whether the list changed.
+    fn release_first_agent(&mut self) -> bool {
+        let Some(pane) = self.agent_panes.held else {
+            return false;
+        };
+        let window = self.window_of(pane);
+        let focused = window.and_then(|window| self.focused_pane(window)) == Some(pane);
+        let left = !focused && !(window.is_some() && self.focus_history_paused());
+        if !left && self.pane_state(pane) != Some(AgentPaneState::Working) {
+            return false;
+        }
+        self.agent_panes.held = None;
+        true
+    }
+
+    /// `window` got the keyboard focus: the user left a held pane of another window.
+    pub(super) fn release_first_agent_outside(&mut self, window: WindowId) {
+        if let Some(pane) = self.agent_panes.held
+            && self.window_of(pane) != Some(window)
+        {
+            self.agent_panes.held = None;
+            self.agent_panes.revision += 1;
         }
     }
 
@@ -1033,6 +1073,7 @@ impl Workspace {
         }
         let records = &mut self.agent_panes.records;
         records.retain(|pane, _| self.panes.contains_key(pane));
+        changed |= self.release_first_agent();
         if changed {
             let panes = self.panes.keys();
             let states: Vec<(PaneId, AgentPaneState)> = panes

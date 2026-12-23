@@ -1979,6 +1979,9 @@ impl Workspace {
             self.focus_count = last + 1;
             self.mark_checkpoint_dirty();
         }
+        if focused {
+            self.release_first_agent_outside(window);
+        }
         // After the window lost the focus: the end of the mode does not see the pane that the
         // mode only showed.
         if !focused && self.navigating(window) {

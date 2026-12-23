@@ -707,7 +707,9 @@ blue-grey) and `·` (Unknown, dim), and the first line of a row that needs you (
 Failed, Finished) is bold. **Order of agents** (`agents_sort`) puts the list in the order of
 the windows, spaces and tabs (Grouped, `spaces`, the default) or puts the panes that need
 you first (Priority, `priority`): Needs you, then Failed, then Finished, and in each of these
-the newest first. A finished pane leaves the top when you look at it. **Sort Agents by Priority** (`toggle_agents_sort`) changes
+the newest first. A finished pane leaves the top when you look at it. But when you go there with First Agent
+by Priority, it stays the first row until you send something and the agent starts to work,
+or until you go to another pane. **Sort Agents by Priority** (`toggle_agents_sort`) changes
 the order of the list of one window only. The label at the right of the `agents` heading
 shows the order of the window (`grouped` or `priority`): click it to change the order. Sort
 Agents by Priority is also in the main menu on Linux, in the View menu of the menu bar and
