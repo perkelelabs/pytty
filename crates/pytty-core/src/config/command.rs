@@ -8,10 +8,62 @@ use pytty_vt::GridSize;
 
 use super::{Appearance, Config, ConfigDiagnostic, expand_home};
 use crate::session::pty_command;
+use crate::shell_quote::quote_posix;
 
 /// List options whose first item is a program. Settings windows check it with
 /// [`Config::find_program`] before they write the list; the arguments are not checked.
 pub const COMMAND_OPTIONS: &[&str] = &["terminal.command"];
+
+/// `words` as one line that [`words_of_line`] splits into the same words: a word with a
+/// character that is not plain is in single quotes.
+pub(super) fn line_of_words<'a>(words: impl Iterator<Item = &'a str>) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "-_./:@%+=,~".contains(c);
+    let quoted = words.map(|word| {
+        if !word.is_empty() && word.chars().all(plain) {
+            word.to_owned()
+        } else {
+            quote_posix(word)
+        }
+    });
+    quoted.collect::<Vec<_>>().join(" ")
+}
+
+/// The words of a command line, with the quotes and backslashes of a POSIX shell and no other
+/// syntax. `None` when a quote does not end.
+pub(super) fn words_of_line(line: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        if c.is_whitespace() {
+            words.extend(word.take());
+            continue;
+        }
+        let word = word.get_or_insert_default();
+        match c {
+            '\'' => loop {
+                match chars.next()? {
+                    '\'' => break,
+                    c => word.push(c),
+                }
+            },
+            '"' => loop {
+                match chars.next()? {
+                    '"' => break,
+                    '\\' => match chars.next()? {
+                        c @ ('"' | '\\' | '$' | '`') => word.push(c),
+                        c => word.extend(['\\', c]),
+                    },
+                    c => word.push(c),
+                }
+            },
+            '\\' => word.push(chars.next()?),
+            c => word.push(c),
+        }
+    }
+    words.extend(word);
+    Some(words)
+}
 
 /// A program typed together with its arguments (`zsh -l`), as separate items: the words
 /// between the spaces. `None` for one word, and for text with quotes or backslashes, where
@@ -220,6 +272,26 @@ mod tests {
             ],
             "the login shell of `login` is left out"
         );
+    }
+
+    #[test]
+    fn a_line_has_the_same_words_after_a_round_trip() {
+        for words in [
+            vec!["peti"],
+            vec!["ssh", "-o", "ProxyCommand=nc %h 22", "u@h"],
+            vec!["a", "", "it's", "$HOME", "x;y", "back\\slash", "\"q\""],
+        ] {
+            let line = line_of_words(words.iter().copied());
+            assert_eq!(words_of_line(&line).unwrap(), words, "{line}");
+        }
+        let words = |line| words_of_line(line);
+        assert_eq!(
+            words(r#" a "b \" c"  d\ e'f' "#).unwrap(),
+            ["a", "b \" c", "d ef"]
+        );
+        assert_eq!(words("  "), Some(vec![]));
+        assert_eq!(words("ssh 'a"), None);
+        assert_eq!(words("ssh \"a"), None);
     }
 
     #[test]

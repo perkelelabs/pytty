@@ -488,21 +488,21 @@ pub struct ShortcutOverlayGroup {
 }
 
 /// Build the grouped active keybindings for the shortcuts overlay from
-/// [`crate::menu_bar::MENU_BAR`]. Unbound actions, space actions when `shows_spaces` is false,
-/// and actions unavailable on `platform` are omitted. Submenus with two or more bound actions
+/// [`crate::menu_bar::MENU_BAR`]. Unbound actions, actions that `shows` leaves out (spaces
+/// and machines), and actions unavailable on `platform` are omitted. Submenus with two or more bound actions
 /// become their own groups (`"Edit › Find"`); a submenu with one bound action folds into its
 /// parent menu so there are no single-row groups.
 pub fn build_shortcuts_overlay(
     bindings: &KeyBindings,
     platform: Platform,
-    shows_spaces: bool,
+    shows: impl Fn(Action) -> bool,
 ) -> Vec<ShortcutOverlayGroup> {
     use crate::menu_bar::{Item, MENU_BAR};
 
     let prefix = bindings.prefix();
     let make_item = |id: &str| -> Option<ShortcutOverlayItem> {
         let action: Action = id.parse().ok()?;
-        if action.needs_spaces() && !shows_spaces {
+        if !shows(action) {
             return None;
         }
         if platform == Platform::Linux && action == Action::ImportSettings {
@@ -1258,7 +1258,7 @@ mod tests {
     fn shortcuts_overlay_groups_by_menu_and_filters_inactive_bindings() {
         let cfg = Config::default();
         let bindings = cfg.keybindings(LINUX).0;
-        let groups = build_shortcuts_overlay(&bindings, LINUX, true);
+        let groups = build_shortcuts_overlay(&bindings, LINUX, |_| true);
         let titles: Vec<&str> = groups.iter().map(|g| g.title.as_str()).collect();
         assert_eq!(
             titles,
@@ -1309,7 +1309,7 @@ mod tests {
         assert_eq!(overlay.sequences, ["Ctrl+F, ?"]);
         // Without spaces (Windows), space groups and actions are omitted.
         let win_bindings = cfg.keybindings(Platform::Windows).0;
-        let win_groups = build_shortcuts_overlay(&win_bindings, Platform::Windows, false);
+        let win_groups = build_shortcuts_overlay(&win_bindings, Platform::Windows, |_| false);
         assert!(
             !win_groups
                 .iter()
@@ -1322,7 +1322,7 @@ mod tests {
     fn shortcuts_overlay_omits_prefix_sequences_when_prefix_is_off() {
         let cfg = Config::parse("[keys]\nprefix = \"\"\n", None).unwrap();
         let bindings = cfg.keybindings(LINUX).0;
-        let groups = build_shortcuts_overlay(&bindings, LINUX, true);
+        let groups = build_shortcuts_overlay(&bindings, LINUX, |_| true);
         // ClosePaneNow only has prefix+x, so with prefix off it is omitted.
         assert!(
             !groups
@@ -1336,7 +1336,7 @@ mod tests {
     fn overlay_columns_preserve_order_and_balance_heights() {
         let cfg = Config::default();
         let bindings = cfg.keybindings(LINUX).0;
-        let groups = build_shortcuts_overlay(&bindings, LINUX, true);
+        let groups = build_shortcuts_overlay(&bindings, LINUX, |_| true);
         for requested in [1, 2, 3, 4] {
             let cols = layout_overlay_columns(&groups, requested);
             assert_eq!(cols.len(), requested);
@@ -1366,7 +1366,7 @@ mod tests {
     fn shortcuts_overlay_filter_matches_titles_groups_and_bindings() {
         let cfg = Config::default();
         let bindings = cfg.keybindings(LINUX).0;
-        let groups = build_shortcuts_overlay(&bindings, LINUX, true);
+        let groups = build_shortcuts_overlay(&bindings, LINUX, |_| true);
 
         // Empty or whitespace query keeps all groups.
         assert_eq!(filter_shortcuts_overlay(&groups, "   ", None), groups);

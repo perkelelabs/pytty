@@ -804,7 +804,12 @@ fn tree(windows: &[WindowInfo]) -> String {
         }
         for space in &window.spaces {
             let active = mark(space.active, " (active)");
-            out.push_str(&format!("  space {}{active}: {}\n", space.id, space.name));
+            let machine = space.machine.as_ref();
+            let machine = machine.map_or(String::new(), |machine| format!("{machine}: "));
+            out.push_str(&format!(
+                "  space {}{active}: {machine}{}\n",
+                space.id, space.name
+            ));
             let tabs = window.tabs.iter();
             for tab in tabs.filter(|tab| tab.space == Some(space.id)) {
                 tab_lines(&mut out, tab, tab.active_in_space, "    ");

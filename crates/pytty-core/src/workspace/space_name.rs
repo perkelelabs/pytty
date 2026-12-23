@@ -28,7 +28,7 @@ use parking_lot::Mutex;
 use pytty_pty::PathKind;
 
 use super::{Notifier, Notify, Workspace, WorkspaceEvent};
-use crate::layout::{Space, SpaceId, WindowId};
+use crate::layout::{Space, SpaceId, WindowId, WindowLayout};
 use crate::session::{Cwd, Event, Session};
 
 /// The directories that a search reads: the directory of the space and its parents.
@@ -169,8 +169,17 @@ impl RepositoryNames {
     }
 }
 
+/// `path` when it looks like the home folder of a user on another machine, whose environment
+/// pytty does not know: `/home/<user>`, `/Users/<user>` or `/root`.
+fn remote_home(path: &Path) -> Option<&Path> {
+    let of_user = path
+        .parent()
+        .is_some_and(|dir| dir == Path::new("/home") || dir == Path::new("/Users"));
+    (of_user || path == Path::new("/root")).then_some(path)
+}
+
 /// Tell the frontend that it must poll, as each worker thread of the workspace does.
-fn wake(notifier: &Notifier, pending: &AtomicBool) {
+pub(super) fn wake(notifier: &Notifier, pending: &AtomicBool) {
     if !pending.swap(true, Ordering::AcqRel) {
         notifier(Notify::Workspace);
     }
@@ -185,10 +194,23 @@ impl Workspace {
     pub fn space_name(&self, window: WindowId, space: SpaceId) -> Option<String> {
         let layout = &self.window(window)?.layout;
         let index = layout.space_index(space)?;
-        Some(self.name_of_space(&layout.spaces()[index], index))
+        Some(self.name_of_space(&layout.spaces()[index], layout.place_on_machine(index)))
     }
 
-    /// See [`Workspace::space_name`]; `index` is the position of `space` in its window.
+    /// The name of space `index` of `layout` in a text that can name spaces of all machines
+    /// (the agents list, the activity list, the palette): `main: pytty` for a space of another
+    /// machine.
+    pub(super) fn full_name_of_space(&self, layout: &WindowLayout, index: usize) -> String {
+        let space = &layout.spaces()[index];
+        let name = self.name_of_space(space, layout.place_on_machine(index));
+        match space.machine() {
+            Some(machine) => format!("{machine}: {name}"),
+            None => name,
+        }
+    }
+
+    /// See [`Workspace::space_name`]; `index` is the position of `space` among the spaces of
+    /// its machine in the window.
     pub(super) fn name_of_space(&self, space: &Space, index: usize) -> String {
         let automatic = || {
             let cwd = self.space_directory(space)?;
@@ -199,11 +221,10 @@ impl Workspace {
                 let wake = move || wake(&notifier, &pending);
                 self.repository_names.name(&cwd.path, home.as_deref(), wake)
             });
-            Some(
-                repository
-                    .flatten()
-                    .unwrap_or_else(|| directory_name(&cwd.path, home.as_deref())),
-            )
+            Some(repository.flatten().unwrap_or_else(|| {
+                let there = remote_home(&cwd.path).filter(|_| space.machine().is_some());
+                directory_name(&cwd.path, home.as_deref().or(there))
+            }))
         };
         let given = space.name.clone();
         given

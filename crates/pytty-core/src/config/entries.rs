@@ -1,5 +1,5 @@
 //! The lists of tables that a settings window edits as entries: `[[triggers]]`,
-//! `[[links.rules]]` and `[[links.open]]`. An entry is a row of text values, one for each field of
+//! `[[links.rules]]`, `[[links.open]]` and `[[hosts]]`. An entry is a row of text values, one for each field of
 //! [`EntryKind::fields`] (`None`: not set), so a frontend needs no code for each kind: it
 //! builds its form from the fields, and the core checks and writes.
 //!
@@ -16,6 +16,7 @@
 
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
+use super::command::{line_of_words, words_of_line};
 use super::link_open::{
     LinkExit, LinkKind, LinkOpenConfig, LinkOpener, check_rule as check_open_rule,
 };
@@ -23,7 +24,7 @@ use super::link_rules::{LinkRuleConfig, check_rule};
 use super::profiles::{comment_lines, keep_comments, last_position};
 use super::schema::{Choice, OptionKind, Setting};
 use super::triggers::{TriggerActionName, TriggerConfig, compile_one, regex_problem};
-use super::{Config, ConfigError, ConfigFile};
+use super::{Config, ConfigError, ConfigFile, HostConfig};
 use crate::action::Platform;
 use crate::link_programs::describe_command;
 
@@ -36,6 +37,10 @@ pub enum EntryKind {
     LinkRule,
     /// `[[links.open]]`.
     LinkOpen,
+    /// `[[hosts]]`. Only for a frontend that shows the machines
+    /// ([`crate::Workspace::set_shows_machines`]): not in [`EntryKind::ALL`], and its page is
+    /// [`super::MACHINES_PAGE`].
+    Machine,
 }
 
 /// How a settings window edits a field.
@@ -56,6 +61,8 @@ pub enum EntryFieldKind {
     /// A command: a program that the window offers ([`crate::link_programs`]), a program that the
     /// user chooses, or a command that the user types.
     Program,
+    /// A command line: words with quotes as in a shell. The file has a list of words.
+    Command,
 }
 
 /// One field of an entry.
@@ -273,7 +280,23 @@ const LINK_OPEN_FIELDS: &[EntryField] = &[
     },
 ];
 
+const MACHINE_FIELDS: &[EntryField] = &[
+    field(
+        "name",
+        "Name",
+        "An SSH host, such as main or user@server.example.com. With a command below, any name.",
+        EntryFieldKind::Text,
+    ),
+    field(
+        "transport",
+        "Command",
+        "The command that connects to tyttyy on the machine, such as peti connect main. Empty: ssh with the name.",
+        EntryFieldKind::Command,
+    ),
+];
+
 impl EntryKind {
+    /// The lists that each frontend edits.
     pub const ALL: [EntryKind; 3] = [EntryKind::Trigger, EntryKind::LinkRule, EntryKind::LinkOpen];
 
     /// The key of the list in the file, as the keys of [`ConfigError::Invalid`] begin
@@ -283,6 +306,7 @@ impl EntryKind {
             Self::Trigger => "triggers",
             Self::LinkRule => "links.rules",
             Self::LinkOpen => "links.open",
+            Self::Machine => "hosts",
         }
     }
 
@@ -291,6 +315,7 @@ impl EntryKind {
             Self::Trigger => &["triggers"],
             Self::LinkRule => &["links", "rules"],
             Self::LinkOpen => &["links", "open"],
+            Self::Machine => &["hosts"],
         }
     }
 
@@ -300,6 +325,7 @@ impl EntryKind {
             Self::Trigger => "Triggers",
             Self::LinkRule => "Link Rules",
             Self::LinkOpen => "Open Links",
+            Self::Machine => "Machines",
         }
     }
 
@@ -315,6 +341,9 @@ impl EntryKind {
             Self::LinkOpen => {
                 "A rule selects the program that opens a link. The first rule that matches the link wins. A link without a rule opens as usual: a web address in your browser, a folder in the file manager, an image in its default application, and another file in the editor or its default application."
             }
+            Self::Machine => {
+                "Other computers that run tyttyy. Each machine has its own spaces in the sidebar, and its terminals continue when pytty quits or the network goes away."
+            }
         }
     }
 
@@ -324,6 +353,7 @@ impl EntryKind {
             Self::Trigger => "Add Trigger",
             Self::LinkRule => "Add Link Rule",
             Self::LinkOpen => "Add Rule",
+            Self::Machine => "Add Machine",
         }
     }
 
@@ -333,6 +363,7 @@ impl EntryKind {
             Self::Trigger => "trigger",
             Self::LinkRule => "link rule",
             Self::LinkOpen => "rule",
+            Self::Machine => "machine",
         }
     }
 
@@ -342,6 +373,7 @@ impl EntryKind {
             Self::Trigger => "No triggers yet.",
             Self::LinkRule => "No link rules yet. The built-in rules still work.",
             Self::LinkOpen => "No rules yet. Each link opens as usual.",
+            Self::Machine => "No other machines yet.",
         }
     }
 
@@ -351,6 +383,7 @@ impl EntryKind {
             Self::Trigger => TRIGGER_FIELDS,
             Self::LinkRule => LINK_RULE_FIELDS,
             Self::LinkOpen => LINK_OPEN_FIELDS,
+            Self::Machine => MACHINE_FIELDS,
         }
     }
 
@@ -395,6 +428,10 @@ impl EntryKind {
             let Some(value) = value else { continue };
             let value = match field.kind {
                 EntryFieldKind::Bool => toml::Value::Boolean(value == "true"),
+                EntryFieldKind::Command => {
+                    let words = words_of_line(&value).unwrap_or_default();
+                    toml::Value::Array(words.into_iter().map(toml::Value::String).collect())
+                }
                 _ => toml::Value::String(self.decode(field, value)),
             };
             table.insert(field.key.to_owned(), value);
@@ -496,6 +533,10 @@ impl EntryKind {
                 }
                 toml::Value::String(text) => Some(self.encode(field, text)),
                 toml::Value::Boolean(true) => Some("true".to_owned()),
+                toml::Value::Array(words) if field.kind == EntryFieldKind::Command => {
+                    let words = words.iter().filter_map(toml::Value::as_str);
+                    Some(line_of_words(words)).filter(|line| !line.is_empty())
+                }
                 _ => None,
             })
             .collect()
@@ -518,6 +559,9 @@ impl EntryKind {
                     (EntryFieldKind::Bool, Some(value)) => {
                         (value == "true").then(|| Value::from(true))
                     }
+                    (EntryFieldKind::Command, Some(value)) => words_of_line(&value)
+                        .filter(|words| !words.is_empty())
+                        .map(|words| Value::Array(words.into_iter().collect())),
                     (_, Some(value)) => Some(self.value(field, self.decode(field, value))),
                 };
                 (field.key, value)
@@ -549,6 +593,7 @@ impl Config {
             EntryKind::Trigger => rows(kind, &self.triggers),
             EntryKind::LinkRule => rows(kind, &self.links.rules),
             EntryKind::LinkOpen => rows(kind, &self.links.open),
+            EntryKind::Machine => rows(kind, &self.hosts),
         }
     }
 
@@ -610,6 +655,15 @@ impl Config {
                 });
                 (title.to_owned(), subtitle)
             }
+            EntryKind::Machine => {
+                let name = text("name");
+                let subtitle = match (text("transport"), name) {
+                    (Some(command), _) => command.to_owned(),
+                    (None, Some(name)) => format!("ssh {name}"),
+                    (None, None) => String::new(),
+                };
+                (name.unwrap_or("New machine").to_owned(), subtitle)
+            }
         }
     }
 
@@ -633,6 +687,11 @@ impl Config {
             EntryKind::LinkOpen => table
                 .try_into::<LinkOpenConfig>()
                 .map(|rule| check_open_rule(&rule)),
+            EntryKind::Machine => table.try_into::<HostConfig>().map(|host| {
+                let command = kind.fields().iter().position(|f| f.key == "transport");
+                let command = command.and_then(|i| values.get(i)?.as_deref());
+                check_machine(&host, command.unwrap_or_default())
+            }),
         };
         match problems {
             Ok(problems) => problems
@@ -718,6 +777,25 @@ impl ConfigFile {
             Ok(())
         })
     }
+}
+
+/// What is wrong with a machine whose form has the command line `command`.
+fn check_machine(host: &HostConfig, command: &str) -> Vec<(&'static str, String)> {
+    let mut problems = Vec::new();
+    match host.name.trim() {
+        "" => problems.push(("name", "The machine needs a name".to_owned())),
+        "local" => problems.push(("name", "This name is for this computer".to_owned())),
+        // `ssh` reads a name such as `-oProxyCommand=...` as an option.
+        name if name.starts_with('-') => {
+            problems.push(("name", "A name does not start with -".to_owned()));
+        }
+        _ => {}
+    }
+    if !command.trim().is_empty() && words_of_line(command).is_none() {
+        let message = "A quote in this command does not end";
+        problems.push(("transport", message.to_owned()));
+    }
+    problems
 }
 
 fn invalid(key: String, message: impl Into<String>) -> ConfigError {
@@ -999,6 +1077,55 @@ text = "$0"
 [keybindings]
 # a comment that ends the file
 "##;
+
+    #[test]
+    fn a_machine_has_its_command_as_a_line_of_words() {
+        let kind = EntryKind::Machine;
+        let text = "# mine\n[[hosts]]\nname = \"main\"\ntransport = [\"peti\", \"connect\", \"my box\"] # vpn\nudp = false\n";
+        let (dir, file) = temp_file("machine", text);
+        let config = file.load().unwrap();
+        let main = entry(
+            kind,
+            &[("name", "main"), ("transport", "peti connect 'my box'")],
+        );
+        assert_eq!(config.entries(kind), std::slice::from_ref(&main));
+        assert_eq!(
+            config.entry_summary(kind, &main),
+            ("main".to_owned(), "peti connect 'my box'".to_owned())
+        );
+        // The same values change nothing, and a new command keeps the other keys.
+        file.set_entry(kind, 0, &main).unwrap();
+        assert_eq!(text_of(&file), text);
+        let other = entry(kind, &[("name", "main"), ("transport", "ssh -p 22 main")]);
+        let config = file.set_entry(kind, 0, &other).unwrap();
+        assert_eq!(
+            config.hosts[0].transport_command(),
+            ["ssh", "-p", "22", "main"]
+        );
+        assert!(!config.hosts[0].udp);
+        assert!(text_of(&file).starts_with("# mine\n"));
+
+        let config = file
+            .add_entry(kind, &entry(kind, &[("name", "u@far")]))
+            .unwrap();
+        assert_eq!(config.hosts[1].transport, None);
+        assert_eq!(config.hosts[1].transport_command()[..2], ["ssh", "u@far"]);
+        assert_eq!(
+            config.entry_summary(kind, &config.entries(kind)[1]).1,
+            "ssh u@far"
+        );
+
+        let problem = |pairs: &[(&str, &str)]| {
+            let problems = config.check_entry(kind, &entry(kind, pairs));
+            problems.first().map(|p| p.field)
+        };
+        assert_eq!(problem(&[]), Some("name"));
+        assert_eq!(problem(&[("name", "local")]), Some("name"));
+        assert_eq!(problem(&[("name", "-oProxyCommand=x")]), Some("name"));
+        let open_quote = [("name", "a"), ("transport", "ssh 'a")];
+        assert_eq!(problem(&open_quote), Some("transport"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn lists_the_fields_and_entries() {

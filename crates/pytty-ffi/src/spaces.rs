@@ -632,15 +632,18 @@ pub unsafe extern "C" fn pytty_app_sidebar_navigation(
     window: u64,
 ) -> PyTTYSidebarNavigation {
     let ws = &unsafe { self::app(app) }.ws;
+    let off = PyTTYSidebarNavigation {
+        on: false,
+        kind: PyTTYSidebarItemKind::Space,
+        id: 0,
+        row: 0,
+    };
     let Some(navigation) = ws.sidebar_navigation(WindowId::from_raw(window)) else {
-        return PyTTYSidebarNavigation {
-            on: false,
-            kind: PyTTYSidebarItemKind::Space,
-            id: 0,
-            row: 0,
-        };
+        return off;
     };
     let (kind, id) = match navigation.item {
+        // Only a frontend that shows machines gets it (`Workspace::set_shows_machines`).
+        SidebarItem::Machine(_) => return off,
         SidebarItem::Space(space) => (PyTTYSidebarItemKind::Space, space.get()),
         SidebarItem::AgentPane(pane) => (PyTTYSidebarItemKind::AgentPane, pane.get()),
     };

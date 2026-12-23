@@ -659,6 +659,11 @@ const RECONNECT_WAITS: [Duration; 6] = [
     Duration::from_secs(15),
 ];
 
+type LinkCallback = Arc<dyn Fn() + Send + Sync>;
+
+/// The wait between attempts when no session waits for the connection.
+const IDLE_WAIT: Duration = Duration::from_secs(60);
+
 /// Shared connection to one `tyttyy serve` instance (local or remote).
 pub struct TyttyyConnection {
     host: String,
@@ -670,6 +675,14 @@ pub struct TyttyyConnection {
     generation: AtomicU64,
     /// The thread of [`Self::keep_connected`] runs.
     reconnecting: AtomicBool,
+    /// That thread, while it runs: [`Self::reconnect_soon`] ends its wait.
+    reconnect_thread: Mutex<Option<thread::Thread>>,
+    /// Keep the connection also with no session ([`Self::keep_always`]).
+    always: AtomicBool,
+    /// The last attempt to connect failed.
+    failed: AtomicBool,
+    /// Runs when the connection comes or goes, on a thread of the connection.
+    on_link: Mutex<Option<LinkCallback>>,
     server_minor: AtomicU16,
     proc: Mutex<Option<Arc<TransportProc>>>,
     pending: Mutex<HashMap<u64, Waiter>>,
@@ -744,6 +757,10 @@ impl TyttyyConnection {
             link: AtomicU8::new(DOWN),
             generation: AtomicU64::new(0),
             reconnecting: AtomicBool::new(false),
+            reconnect_thread: Mutex::new(None),
+            always: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
+            on_link: Mutex::new(None),
             server_minor: AtomicU16::new(0),
             proc: Mutex::new(None),
             pending: Mutex::new(HashMap::new()),
@@ -786,15 +803,54 @@ impl TyttyyConnection {
     /// The handshake is complete: from now on each request can use the transport. The reader
     /// thread can have seen the end of the transport already, and then it stays down.
     fn link_up(&self) -> bool {
-        self.link
+        let up = self
+            .link
             .compare_exchange(HANDSHAKE, UP, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+            .is_ok();
+        if up {
+            self.failed.store(false, Ordering::Release);
+            self.tell_link();
+        }
+        up
     }
 
-    /// Try to reach the host, when there is no connection.
+    /// Try to reach the host now, when there is no connection.
     pub fn reconnect_soon(self: &Arc<Self>) {
         if !self.is_connected() {
             self.keep_connected();
+            if let Some(thread) = &*self.reconnect_thread.lock() {
+                thread.unpark();
+            }
+        }
+    }
+
+    /// From now on, try to reach the host also when no session needs it.
+    pub fn keep_always(self: &Arc<Self>) {
+        self.always.store(true, Ordering::Release);
+        self.reconnect_soon();
+    }
+
+    /// Undo [`Self::keep_always`]: the connection goes with its last session.
+    pub fn keep_for_sessions(&self) {
+        self.always.store(false, Ordering::Release);
+    }
+
+    /// Whether the last attempt to connect failed.
+    pub fn failed(&self) -> bool {
+        !self.is_connected() && self.failed.load(Ordering::Acquire)
+    }
+
+    /// `callback` runs each time the connection comes, goes or fails. It must not wait.
+    pub fn on_link_change(&self, callback: impl Fn() + Send + Sync + 'static) {
+        *self.on_link.lock() = Some(Arc::new(callback));
+        // What happened before now.
+        self.tell_link();
+    }
+
+    fn tell_link(&self) {
+        let callback = self.on_link.lock().clone();
+        if let Some(callback) = callback {
+            callback();
         }
     }
 
@@ -817,8 +873,10 @@ impl TyttyyConnection {
         let run = move || {
             for attempt in 0.. {
                 let Some(conn) = conn.upgrade() else { return };
+                *conn.reconnect_thread.lock() = Some(thread::current());
                 // A new connection has no sessions at its first attempts: they come soon.
-                let needed = attempt < 3 || conn.sessions.lock().values().any(|b| b.is_live());
+                let live = conn.sessions.lock().values().any(|b| b.is_live());
+                let needed = attempt < 3 || live || conn.always.load(Ordering::Acquire);
                 if !needed {
                     conn.reconnecting.store(false, Ordering::Release);
                     return;
@@ -831,10 +889,21 @@ impl TyttyyConnection {
                             return;
                         }
                     }
-                    Err(err) => log::debug!("tyttyy host {}: {err}", conn.host),
+                    Err(err) => {
+                        log::debug!("tyttyy host {}: {err}", conn.host);
+                        if !conn.failed.swap(true, Ordering::AcqRel) {
+                            conn.tell_link();
+                        }
+                    }
                 }
                 drop(conn);
-                thread::sleep(RECONNECT_WAITS[attempt.min(RECONNECT_WAITS.len() - 1)]);
+                let wait = match RECONNECT_WAITS.get(attempt) {
+                    Some(wait) => *wait,
+                    None if live => RECONNECT_WAITS[RECONNECT_WAITS.len() - 1],
+                    None => IDLE_WAIT,
+                };
+                // `reconnect_soon` ends the wait.
+                thread::park_timeout(wait);
             }
         };
         let spawned = thread::Builder::new()
@@ -1136,7 +1205,8 @@ impl TyttyyConnection {
     fn lost(self: &Arc<Self>) {
         self.link.store(DOWN, Ordering::Release);
         let live = || self.sessions.lock().values().any(|b| b.is_live());
-        if self.reconnects() && live() {
+        self.tell_link();
+        if self.reconnects() && (self.always.load(Ordering::Acquire) || live()) {
             self.keep_connected();
         }
     }

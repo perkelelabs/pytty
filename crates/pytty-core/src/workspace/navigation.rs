@@ -6,14 +6,14 @@
 //! tells it to the screen reader.
 //!
 //! Keys: Up and Down or `k` and `j` move the selection in its list and wrap at its ends,
-//! Tab goes to the other list, Enter goes to the selected space or agent pane, 1 to 9 go to
-//! that space, and Esc goes back to the pane where the mode started. The three keys that go
+//! Tab goes to the next list (the machines list too, where it shows), Enter goes to the
+//! selected space, agent pane or machine, 1 to 9 go to that space, and Esc goes back to the pane where the mode started. The three keys that go
 //! somewhere end the mode. Shortcuts and key sequences run while the mode is on, and their
 //! action ends it. Other keys do nothing. A change of the focus that does not come from the
 //! mode (a click on a tab, `pytty focus`) ends the mode with no return.
 //!
 //! With `[sidebar] navigation_follows` the window shows each space or agent pane while the
-//! selection moves. The focus history does not record the panes that the mode only passes:
+//! selection moves. A machine shows only at Enter, because it can get a new tab then. The focus history does not record the panes that the mode only passes:
 //! it is paused until the mode ends ([`Workspace::set_focus_history_paused`]). An agent
 //! pane of another window does not show until Enter, because the mode does not bring a
 //! window to the front for a row that the user only passes.
@@ -28,6 +28,8 @@ use crate::layout::{PaneId, SpaceId, WindowId};
 /// A row of the sidebar that navigation mode can select.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SidebarItem {
+    /// A row of the machines list: its index in [`Workspace::machines`].
+    Machine(usize),
     /// A row of the spaces list.
     Space(SpaceId),
     /// An agent row of the agents list ([`Workspace::agent_panes`]). The mode does not
@@ -39,8 +41,8 @@ pub enum SidebarItem {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SidebarNavigation {
     pub item: SidebarItem,
-    /// The index of the selected row in its list: in the spaces of [`Workspace::spaces`], or
-    /// in the rows of [`Workspace::agents_list`], the heading rows included.
+    /// The index of the selected row in its list: in [`Workspace::machines`], in the spaces of
+    /// [`Workspace::spaces`] that are on the machine on screen, or in the rows of [`Workspace::agents_list`], the heading rows included.
     pub row: usize,
 }
 
@@ -72,7 +74,7 @@ pub(super) struct Navigation {
 enum ModeKey {
     Up,
     Down,
-    /// Go to the other list.
+    /// Go to the next list.
     OtherList,
     Enter,
     Escape,
@@ -312,12 +314,13 @@ impl Workspace {
         Some(layout.spaces()[layout.active_space_index()].id())
     }
 
-    /// The spaces of `window`, and the agent rows of its agents list: each with its index
+    /// The spaces of `window` in its spaces list, and the agent rows of its agents list: each with its index
     /// in [`Workspace::agents_list`] and its pane. The heading rows are not in the list, so
     /// the mode skips them.
     fn sidebar_rows(&self, window: WindowId) -> (Vec<SpaceId>, Vec<(usize, PaneId)>) {
         let spaces = self.window(window).map_or_else(Vec::new, |w| {
-            w.layout.spaces().iter().map(|space| space.id()).collect()
+            let listed = w.layout.listed_spaces().into_iter();
+            listed.map(|at| w.layout.spaces()[at].id()).collect()
         });
         let agents = self.agents_list(window).into_iter().enumerate();
         let agents = agents
@@ -346,6 +349,14 @@ impl Workspace {
             )
         }
         match navigation.item {
+            SidebarItem::Machine(row) if row < self.machines(window).len() => {
+                Some((SidebarItem::Machine(row), row))
+            }
+            SidebarItem::Machine(_) => {
+                let space = self.space_on_screen(window)?;
+                let row = spaces.iter().position(|&s| s == space)?;
+                Some((SidebarItem::Space(space), row))
+            }
             SidebarItem::Space(space) => {
                 let row = row_in(&spaces, &space, navigation.row)?;
                 Some((SidebarItem::Space(spaces[row]), row))
@@ -411,7 +422,7 @@ impl Workspace {
             SidebarItem::AgentPane(pane) if ws.window_of(pane) == Some(window) => {
                 ws.focus_pane(pane);
             }
-            SidebarItem::AgentPane(_) => {}
+            SidebarItem::AgentPane(_) | SidebarItem::Machine(_) => {}
         });
     }
 
@@ -425,6 +436,7 @@ impl Workspace {
         // `row` is the index in the list on screen; the agents list moves among its agent
         // rows only.
         let (row, rows) = match item {
+            SidebarItem::Machine(_) => (row, self.machines(window).len()),
             SidebarItem::Space(_) => (row, spaces.len()),
             SidebarItem::AgentPane(pane) => {
                 let Some(at) = agents.iter().position(|&(_, p)| p == pane) else {
@@ -444,35 +456,45 @@ impl Workspace {
             return;
         }
         let next = match item {
+            SidebarItem::Machine(_) => SidebarItem::Machine(next),
             SidebarItem::Space(_) => SidebarItem::Space(spaces[next]),
             SidebarItem::AgentPane(_) => SidebarItem::AgentPane(agents[next].1),
         };
         self.select_item(window, next);
     }
 
-    /// Tab: from the spaces list to the first row of the agents list, and from the agents
-    /// list to the space on screen. Nothing when the agents list is empty.
+    /// Tab: from the spaces list to the first row of the agents list, from the agents list to
+    /// the machine on screen, and from the machines list to the space on screen. It skips an
+    /// empty list.
     fn other_list(&mut self, window: WindowId) {
         let Some((item, _)) = self.resolve_selection() else {
             return;
         };
+        let machine = || {
+            let machines = self.machines(window);
+            let active = machines.iter().position(|row| row.active);
+            active.map(SidebarItem::Machine)
+        };
+        let space = || {
+            // With `navigation_follows` the space on screen is that of the agent pane.
+            let navigation = self.navigation.as_ref().expect("the mode is on");
+            let space = if navigation.follows {
+                self.space_on_screen(window)
+            } else {
+                Some(navigation.start_space)
+            };
+            space.map(SidebarItem::Space)
+        };
         let next = match item {
+            SidebarItem::Machine(_) => space(),
             SidebarItem::Space(_) => {
                 let (_, agents) = self.sidebar_rows(window);
-                agents
-                    .first()
+                let agent = agents.first();
+                agent
                     .map(|&(_, pane)| SidebarItem::AgentPane(pane))
+                    .or_else(machine)
             }
-            SidebarItem::AgentPane(_) => {
-                // With `navigation_follows` the space on screen is that of the agent pane.
-                let navigation = self.navigation.as_ref().expect("the mode is on");
-                let space = if navigation.follows {
-                    self.space_on_screen(window)
-                } else {
-                    Some(navigation.start_space)
-                };
-                space.map(SidebarItem::Space)
-            }
+            SidebarItem::AgentPane(_) => machine().or_else(space),
         };
         if let Some(next) = next {
             self.select_item(window, next);
@@ -491,6 +513,16 @@ impl Workspace {
             return;
         };
         match item {
+            SidebarItem::Machine(row) => {
+                let machine = self.machines(window).into_iter().nth(row);
+                self.restore_start();
+                self.end_sidebar_navigation();
+                if let Some(row) = machine
+                    && let Err(err) = self.select_machine(window, row.machine.as_deref())
+                {
+                    log::warn!("{}: {err}", row.name);
+                }
+            }
             SidebarItem::AgentPane(pane) if self.window_of(pane) != Some(window) => {
                 // The window of the mode keeps the focus until the other window comes to the
                 // front. So it shows its first pane again before the history records it.

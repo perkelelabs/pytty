@@ -76,10 +76,10 @@ pub use theme::{Theme, ThemePreview};
 pub use workspace::{
     ActionInfo, ActivityEntry, ActivityGroup, AgentPane, AgentPaneRow, AgentPaneState,
     AgentsHeading, AgentsListRow, AppUi, Broadcast, ChordUse, ClosePrompt, CloseRequest,
-    CloseRequestId, InsertPath, MigrationReport, NotificationId, Notifier, Notify, OpenedTab,
-    PaneMatches, PaneScope, PathCompletion, PathItem, PathItemKind, PathList, SIDEBAR_SPLIT_MAX,
-    SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN, STATE_CONTRAST,
-    SavedSession, SessionBackend, SidebarItem, SidebarLook, SidebarNavigation, SpaceSnapshot,
-    SpawnOptions, TmuxCells, Unavailable, WindowFrame, WindowSnapshot, WindowSpaces, Workspace,
-    WorkspaceEvent, default_state_dir,
+    CloseRequestId, InsertPath, MachineLink, MachineRow, MigrationReport, NotificationId, Notifier,
+    Notify, OpenedTab, PaneMatches, PaneScope, PathCompletion, PathItem, PathItemKind, PathList,
+    SIDEBAR_SPLIT_MAX, SIDEBAR_SPLIT_MIN, SIDEBAR_WIDTH, SIDEBAR_WIDTH_MAX, SIDEBAR_WIDTH_MIN,
+    STATE_CONTRAST, SavedSession, SessionBackend, SidebarItem, SidebarLook, SidebarNavigation,
+    SpaceSnapshot, SpawnOptions, TmuxCells, Unavailable, WindowFrame, WindowSnapshot, WindowSpaces,
+    Workspace, WorkspaceEvent, default_state_dir,
 };

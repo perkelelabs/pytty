@@ -73,7 +73,8 @@ run() {
     # No core dumps: a crash would write a multi-hundred-MB `core` into the bind-mounted repo.
     # XDG_CURRENT_DESKTOP comes from PYTTY_DESKTOP (GNOME: the app sees a GNOME session),
     # never from the host's desktop.
-    docker run --rm --ulimit core=0 ${SECURITY_OPT[@]+"${SECURITY_OPT[@]}"} ${tty[@]+"${tty[@]}"} ${DEVICES[@]+"${DEVICES[@]}"} \
+    # A fixed host name: the machines list of the sidebar shows it.
+    docker run --rm --hostname pytty-test --ulimit core=0 ${SECURITY_OPT[@]+"${SECURITY_OPT[@]}"} ${tty[@]+"${tty[@]}"} ${DEVICES[@]+"${DEVICES[@]}"} \
         -v "$ROOT":/src \
         -v pytty-cargo-registry:/usr/local/cargo/registry \
         -v pytty-cargo-git:/usr/local/cargo/git \

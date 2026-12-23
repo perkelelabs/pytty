@@ -120,6 +120,16 @@ pub const SETTINGS_PAGES: &[SettingsPageDef] = &[
     },
 ];
 
+/// The page of the machines. Only a frontend that shows them
+/// ([`crate::Workspace::set_shows_machines`]) has it, after [`SETTINGS_PAGES`].
+pub const MACHINES_PAGE: SettingsPageDef = SettingsPageDef {
+    id: "machines",
+    title: "Machines",
+    kind: SettingsPageKind::Entries(EntryKind::Machine),
+    sections: &[],
+    entries: &[EntryKind::Machine],
+};
+
 /// The page definition with identifier `id`.
 pub fn settings_page(id: &str) -> Option<&'static SettingsPageDef> {
     SETTINGS_PAGES.iter().find(|page| page.id == id)
@@ -129,6 +139,7 @@ pub fn settings_page(id: &str) -> Option<&'static SettingsPageDef> {
 pub fn settings_page_for_entry(kind: EntryKind) -> &'static SettingsPageDef {
     SETTINGS_PAGES
         .iter()
+        .chain([&MACHINES_PAGE])
         .find(|page| page.entries.contains(&kind))
         .expect("every EntryKind belongs to a page in SETTINGS_PAGES")
 }

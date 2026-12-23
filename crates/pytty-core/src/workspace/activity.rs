@@ -128,7 +128,8 @@ impl Workspace {
             let layout = &window.layout;
             let spaces = layout.spaces();
             for (at, space) in spaces.iter().enumerate() {
-                let name = (spaces.len() > 1).then(|| self.name_of_space(space, at));
+                let name = (spaces.len() > 1 || space.machine().is_some())
+                    .then(|| self.full_name_of_space(layout, at));
                 for (index, tab) in space.tabs().iter().enumerate() {
                     let place = palette::place(Some(index), name.as_deref(), number, windows);
                     let home = Some((space.id(), tab.id()));
@@ -163,7 +164,8 @@ impl Workspace {
                 else {
                     continue;
                 };
-                let name = (spaces.len() > 1).then(|| self.name_of_space(space, at));
+                let name = (spaces.len() > 1 || space.machine().is_some())
+                    .then(|| self.full_name_of_space(layout, at));
                 return Some(palette::place(
                     Some(index),
                     name.as_deref(),

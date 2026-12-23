@@ -653,6 +653,8 @@ impl App {
             }
             // Windows shows no sidebar yet, so navigation mode cannot start here.
             WorkspaceEvent::SidebarNavigation(_) => {}
+            // Not a frontend that shows machines.
+            WorkspaceEvent::MachineUnreachable { .. } => {}
             WorkspaceEvent::ShowFind { pane } => {
                 if let Some(window) = self.window_of_pane(pane) {
                     window.show_find(pane);

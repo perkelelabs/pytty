@@ -555,7 +555,8 @@ fn list(ws: &Workspace) -> Vec<WindowInfo> {
                     .map(|(at, space)| SpaceInfo {
                         id: space.id.get(),
                         name: space.name.clone(),
-                        number: at + 1,
+                        machine: space.machine.clone(),
+                        number: space.number,
                         active: at == all.active_space,
                         status: ws
                             .space_state(snapshot.id, space.id)

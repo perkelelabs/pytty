@@ -112,6 +112,7 @@ struct CheckpointPinned {
 
 struct CheckpointSpace {
     name: Option<String>,
+    machine: Option<String>,
     on_screen: bool,
     /// The index of its active tab in `tabs`, or where that tab would be.
     active_tab: usize,
@@ -132,6 +133,7 @@ struct CheckpointWindow {
 /// The tabs of one space as a save found them, for [`flatten_spaces`].
 struct SpaceTabs {
     name: Option<String>,
+    machine: Option<String>,
     on_screen: bool,
     /// The index of its active tab in `tabs`, or where that tab would be.
     active_tab: usize,
@@ -149,8 +151,8 @@ struct FlatTabs {
 
 /// One flat list of the tabs of all spaces, each tab with the index of its space
 /// (ADR 0030). A space with no saved tab is not in the file: it had only tabs of tmux, or
-/// only panes that `restore.skip` names. A window with one space that has no name gets no
-/// `spaces` key, which is the form of a file from before the spaces.
+/// only panes that `restore.skip` names. A window with one space of this computer that has no
+/// name gets no `spaces` key, which is the form of a file from before the spaces.
 fn flatten_spaces(spaces: Vec<SpaceTabs>) -> FlatTabs {
     let mut flat = FlatTabs::default();
     let mut on_screen = None;
@@ -167,13 +169,19 @@ fn flatten_spaces(spaces: Vec<SpaceTabs>) -> FlatTabs {
         }));
         flat.spaces.push(SavedSpace {
             name: space.name,
+            machine: space.machine,
             active_tab,
         });
     }
     // Without the space on screen, the first space shows.
     let first = flat.spaces.first().map_or(0, |space| space.active_tab);
     (flat.active_space, flat.active_tab) = on_screen.unwrap_or((0, first));
-    if matches!(flat.spaces.as_slice(), [SavedSpace { name: None, .. }]) {
+    let plain = SavedSpace {
+        name: None,
+        machine: None,
+        active_tab: first,
+    };
+    if flat.spaces == [plain] {
         flat.spaces.clear();
     }
     flat
@@ -629,6 +637,7 @@ fn resolve_checkpoint_job(
             }
             spaces.push(SpaceTabs {
                 name: space.name,
+                machine: space.machine,
                 on_screen: space.on_screen,
                 active_tab: active_tab.unwrap_or(tabs.len()),
                 tabs,
@@ -832,6 +841,9 @@ pub struct SavedSpace {
     /// The name set by the user.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Its machine: the name of a `[[hosts]]` entry or an SSH host; none: this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
     /// The index of its active tab among its own tabs.
     #[serde(default)]
     pub active_tab: usize,
@@ -1191,6 +1203,7 @@ impl Workspace {
                 }
                 spaces.push(CheckpointSpace {
                     name: space.name.clone(),
+                    machine: space.machine().map(str::to_owned),
                     on_screen: index == layout.active_space_index(),
                     active_tab,
                     tabs,
@@ -1641,6 +1654,7 @@ impl Workspace {
             }
             spaces.push(SpaceTabs {
                 name: space.name.clone(),
+                machine: space.machine().map(str::to_owned),
                 on_screen: index == layout.active_space_index(),
                 active_tab,
                 tabs,
@@ -2247,6 +2261,9 @@ impl Workspace {
                 continue;
             };
             space.name = saved.and_then(|space| space.name.clone());
+            if self.shows_machines {
+                space = space.on_machine(saved.and_then(|space| space.machine.clone()));
+            }
             if index == window.active_space {
                 on_screen = spaces.len();
             }
@@ -3724,6 +3741,7 @@ mod tests {
         };
         SpaceTabs {
             name: name.map(str::to_owned),
+            machine: None,
             on_screen,
             active_tab,
             tabs: titles.iter().map(tab).collect(),
@@ -3777,6 +3795,7 @@ mod tests {
         );
         let spaces = |name: Option<&str>, active_tab| SavedSpace {
             name: name.map(str::to_owned),
+            machine: None,
             active_tab,
         };
         assert_eq!(flat.spaces, [spaces(Some("pytty"), 1), spaces(None, 0)]);

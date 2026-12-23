@@ -905,6 +905,8 @@ fn entry_section(kind: EntryKind) -> &'static str {
         EntryKind::Trigger => TRIGGERS,
         EntryKind::LinkRule => LINK_RULES,
         EntryKind::LinkOpen => OPEN_LINKS,
+        // This frontend shows no machines.
+        EntryKind::Machine => pytty_core::config::MACHINES_PAGE.id,
     }
 }
 
@@ -1030,9 +1032,10 @@ pub fn entry_value(field: &EntryField, value: &ConfigValue) -> Option<String> {
 fn field_option(section: &'static str, field: &EntryField, value: Option<&str>) -> ConfigOption {
     let text = |value: Option<&str>| value.map_or(ConfigValue::Unset, ConfigValue::from);
     let (kind, default, value) = match field.kind {
-        EntryFieldKind::Text | EntryFieldKind::Regex | EntryFieldKind::Program => {
-            (OptionKind::Text, ConfigValue::Unset, text(value))
-        }
+        EntryFieldKind::Text
+        | EntryFieldKind::Regex
+        | EntryFieldKind::Program
+        | EntryFieldKind::Command => (OptionKind::Text, ConfigValue::Unset, text(value)),
         EntryFieldKind::Color => (OptionKind::Color, ConfigValue::Unset, text(value)),
         // The default is what "no profile" is called here ("All profiles").
         EntryFieldKind::Profile => (

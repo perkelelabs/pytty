@@ -343,6 +343,7 @@ impl PyTTYApplication {
         // The windows show their spaces in the sidebar (`sidebar.rs`). Before the restore,
         // so that it keeps the spaces of the session file.
         ws.set_shows_spaces(true);
+        ws.set_shows_machines(true);
         // Programs outlive the app in `tyttyy` when installed, falling back to `pytty-ptyd`.
         if let Some(daemon) = Workspace::find_process_daemon() {
             ws.enable_process_daemon(daemon);
@@ -850,6 +851,12 @@ impl PyTTYApplication {
                     && with_ws(|ws| ws.sidebar_navigation(window).is_some())
                 {
                     win.focus_terminal();
+                }
+            }
+            WorkspaceEvent::MachineUnreachable { window, machine } => {
+                let win = self.window(window).or_else(|| self.main_window());
+                if let Some(win) = win {
+                    win.toast(&format!("{machine} does not answer"));
                 }
             }
             WorkspaceEvent::ShowFind { pane } => {

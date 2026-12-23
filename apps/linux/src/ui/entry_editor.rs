@@ -663,7 +663,10 @@ fn field_widget(
             let (found, prefs) = (editor.found.clone(), editor.prefs.clone());
             FieldWidget::Program(ProgramField::new(field, value, found, prefs))
         }
-        EntryFieldKind::Text | EntryFieldKind::Regex | EntryFieldKind::Color => {
+        EntryFieldKind::Text
+        | EntryFieldKind::Regex
+        | EntryFieldKind::Color
+        | EntryFieldKind::Command => {
             let row = adw::EntryRow::builder()
                 .title(field.title)
                 .tooltip_text(field.help)

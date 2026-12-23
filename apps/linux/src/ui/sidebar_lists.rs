@@ -1,6 +1,7 @@
-//! `SidebarLists`: the two lists of the sidebar, the spaces above and the agents below, each
-//! with its heading and its own scrolled window, and between them a divider: a line, and
-//! over it a grip that moves it.
+//! `SidebarLists`: the lists of the sidebar. The spaces above and the agents below, each with
+//! its heading and its own scrolled window, and between them a divider: a line, and over it a
+//! grip that moves it. Above the spaces is the machines list, when it shows: it has the height
+//! of its rows, and the divider divides the room below it.
 //!
 //! The core keeps the place of the divider for each window (`Workspace::sidebar_split`): the
 //! share of the spaces list in parts of 1000. With no share, the divider is below the last
@@ -169,6 +170,8 @@ mod imp {
 
     #[derive(Default)]
     pub struct SidebarLists {
+        /// The machines list with its heading and a line below it: hidden with one machine.
+        pub machines: OnceCell<gtk::Widget>,
         pub top: OnceCell<Section>,
         pub bottom: OnceCell<Section>,
         pub separator: OnceCell<gtk::Separator>,
@@ -201,19 +204,27 @@ mod imp {
             if orientation == gtk::Orientation::Horizontal {
                 let (top_min, top_nat) = top.width();
                 let (bottom_min, bottom_nat) = bottom.width();
+                let machines = self.machines();
+                let (machines_min, machines_nat) = if machines.is_visible() {
+                    let (min, nat, ..) = machines.measure(orientation, -1);
+                    (min, nat)
+                } else {
+                    (0, 0)
+                };
                 return (
-                    top_min.max(bottom_min).max(separator.0),
-                    top_nat.max(bottom_nat),
+                    top_min.max(bottom_min).max(separator.0).max(machines_min),
+                    top_nat.max(bottom_nat).max(machines_nat),
                     -1,
                     -1,
                 );
             }
+            let machines = self.machines_height(for_size);
             // The rows of the lists do not make the window taller: they limit only where
             // the divider can go.
             let (top, bottom) = (top.extent(for_size), bottom.extent(for_size));
             (
-                top.heading + SEPARATOR + bottom.heading,
-                default_top(top) + SEPARATOR + bottom.natural,
+                machines + top.heading + SEPARATOR + bottom.heading,
+                machines + default_top(top) + SEPARATOR + bottom.natural,
                 -1,
                 -1,
             )
@@ -221,14 +232,19 @@ mod imp {
 
         fn size_allocate(&self, width: i32, height: i32, _baseline: i32) {
             let (top, bottom) = (self.top(), self.bottom());
-            let y = divide(
-                height,
-                self.share.get(),
-                top.extent(width),
-                bottom.extent(width),
-            );
+            let machines = self.machines_height(width).min(height);
+            if self.machines().is_visible() {
+                self.machines().allocate(width, machines, -1, None);
+            }
+            let y = machines
+                + divide(
+                    height - machines,
+                    self.share.get(),
+                    top.extent(width),
+                    bottom.extent(width),
+                );
             self.divider.set(y);
-            top.allocate(width, 0, y);
+            top.allocate(width, machines, y - machines);
             self.separator().allocate(width, SEPARATOR, -1, Some(at(y)));
             let below = y + SEPARATOR;
             bottom.allocate(width, below, height - below);
@@ -244,6 +260,20 @@ mod imp {
 
         pub fn bottom(&self) -> &Section {
             self.bottom.get().expect("built")
+        }
+
+        pub fn machines(&self) -> &gtk::Widget {
+            self.machines.get().expect("built")
+        }
+
+        /// The height of the machines list; 0 while it is hidden.
+        pub fn machines_height(&self, width: i32) -> i32 {
+            let machines = self.machines();
+            if !machines.is_visible() {
+                return 0;
+            }
+            let for_width = if width > 0 { width } else { -1 };
+            machines.measure(gtk::Orientation::Vertical, for_width).1
         }
 
         fn separator(&self) -> &gtk::Separator {
@@ -263,16 +293,18 @@ glib::wrapper! {
 }
 
 impl SidebarLists {
-    /// `top` above, `bottom` below, and `grip` over the line between them (on top, so that
-    /// it gets the pointer first).
-    pub fn new(top: Section, bottom: Section, grip: &gtk::Widget) -> Self {
+    /// `machines` first, `top` below it, then `bottom`, and `grip` over the line between the
+    /// last two (on top, so that it gets the pointer first).
+    pub fn new(machines: &gtk::Widget, top: Section, bottom: Section, grip: &gtk::Widget) -> Self {
         let lists: Self = glib::Object::new();
         let imp = lists.imp();
         let separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+        machines.set_parent(&lists);
         top.set_parent(&lists);
         separator.set_parent(&lists);
         bottom.set_parent(&lists);
         grip.set_parent(&lists);
+        let _ = imp.machines.set(machines.clone());
         let _ = imp.top.set(top);
         let _ = imp.bottom.set(bottom);
         let _ = imp.separator.set(separator);
@@ -288,8 +320,7 @@ impl SidebarLists {
         }
     }
 
-    /// The height of the spaces list with its heading, as it shows: the place of the
-    /// divider.
+    /// The place of the divider, from the top of the sidebar.
     pub fn divider(&self) -> i32 {
         self.imp().divider.get()
     }
@@ -298,10 +329,12 @@ impl SidebarLists {
     /// heading and two rows.
     pub fn share_at(&self, y: i32) -> u32 {
         let imp = self.imp();
-        let (width, height) = (self.width(), self.height());
+        let width = self.width();
+        let machines = imp.machines_height(width);
+        let height = self.height() - machines;
         let y = keep_least(
             height,
-            y,
+            y - machines,
             imp.top().extent(width),
             imp.bottom().extent(width),
         );

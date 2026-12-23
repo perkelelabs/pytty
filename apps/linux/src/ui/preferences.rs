@@ -15,8 +15,9 @@ use std::rc::{Rc, Weak};
 use adw::prelude::*;
 use gtk::{glib, pango};
 use pytty_core::config::{
-    ColorScheme, ConfigOption, ConfigValue, EntryKind, OptionKind, PREFIX_OPTION_KEY,
-    SETTINGS_PAGES, SchemeInfo, SettingsPageKind, is_color_override_section, load_color_schemes,
+    ColorScheme, ConfigOption, ConfigValue, EntryKind, MACHINES_PAGE, OptionKind,
+    PREFIX_OPTION_KEY, SETTINGS_PAGES, SchemeInfo, SettingsPageKind, is_color_override_section,
+    load_color_schemes,
 };
 use pytty_core::frame_types::Rgb;
 use pytty_core::{Action, Appearance, Config, ConfigError, Theme, Workspace};
@@ -48,6 +49,7 @@ fn page_icon(id: &str) -> &'static str {
         "notifications" => "preferences-system-notifications-symbolic",
         "links" => "insert-link-symbolic",
         "triggers" => "system-run-symbolic",
+        "machines" => "computer-symbolic",
         _ => "view-more-symbolic",
     }
 }
@@ -268,6 +270,7 @@ pub struct Prefs {
     triggers: Rc<EntryEditor>,
     link_rules: Rc<EntryEditor>,
     open_links: Rc<EntryEditor>,
+    machines: Rc<EntryEditor>,
     schemes_page: SchemesPage,
     profiles_page: ProfilesPage,
     shortcuts: Rc<ShortcutsPage>,
@@ -305,6 +308,7 @@ impl Prefs {
             let triggers = EntryEditor::new(EntryKind::Trigger, weak.clone());
             let link_rules = EntryEditor::new(EntryKind::LinkRule, weak.clone());
             let open_links = EntryEditor::new(EntryKind::LinkOpen, weak.clone());
+            let machines = EntryEditor::new(EntryKind::Machine, weak.clone());
             let (preview, pickers, lists, envs, profile_pickers, extents, editor, search) =
                 add_pages(
                     app,
@@ -313,7 +317,7 @@ impl Prefs {
                     (&schemes_page, &profiles_page),
                     &shortcuts,
                     &overrides,
-                    [&triggers, &link_rules, &open_links],
+                    [&triggers, &link_rules, &open_links, &machines],
                 );
             // Also while the Problems page, first in the sidebar, shows.
             let first = SETTINGS_PAGES[0];
@@ -533,6 +537,7 @@ impl Prefs {
                 triggers,
                 link_rules,
                 open_links,
+                machines,
                 schemes_page,
                 profiles_page,
                 shortcuts,
@@ -657,6 +662,7 @@ impl Prefs {
         self.triggers.update();
         self.link_rules.update();
         self.open_links.update();
+        self.machines.update();
         self.profiles_page.update(&list, rebuild);
         self.update_problems();
     }
@@ -794,7 +800,7 @@ type PageRows = (
     Vec<SearchItem>,
 );
 
-/// Adds the pages of [`SETTINGS_PAGES`] in order, with the Color Schemes page after Appearance,
+/// Adds the pages of [`SETTINGS_PAGES`] in order, then [`MACHINES_PAGE`], with the Color Schemes page after Appearance,
 /// to `stack`.
 fn add_pages(
     app: &PyTTYApplication,
@@ -803,7 +809,7 @@ fn add_pages(
     (schemes_page, profiles_page): (&SchemesPage, &ProfilesPage),
     shortcuts: &Rc<ShortcutsPage>,
     overrides: &ColorOverrides,
-    [triggers, link_rules, open_links]: [&Rc<EntryEditor>; 3],
+    [triggers, link_rules, open_links, machines]: [&Rc<EntryEditor>; 4],
 ) -> PageRows {
     let (preview, preview_group) = SchemePreview::new();
     let mut pickers = Vec::new();
@@ -820,7 +826,7 @@ fn add_pages(
         .collect();
     // The group of the GNOME Shell extension on the Window page, which comes before Hotkey Window.
     let mut extension: Option<adw::PreferencesGroup> = None;
-    for def in SETTINGS_PAGES {
+    for def in SETTINGS_PAGES.iter().chain([&MACHINES_PAGE]) {
         let name = def.id;
         let title = def.title;
         let icon = page_icon(name);
@@ -861,6 +867,9 @@ fn add_pages(
             }
             SettingsPageKind::Entries(EntryKind::Trigger) => {
                 add_page(stack, &mut search, &triggers.page(), (name, title, icon));
+            }
+            SettingsPageKind::Entries(EntryKind::Machine) => {
+                add_page(stack, &mut search, &machines.page(), (name, title, icon));
             }
             SettingsPageKind::Entries(_) => {}
             SettingsPageKind::Sections => {
@@ -971,6 +980,7 @@ fn add_pages(
                         EntryKind::LinkOpen => open_links,
                         EntryKind::LinkRule => link_rules,
                         EntryKind::Trigger => triggers,
+                        EntryKind::Machine => machines,
                     };
                     page.add(&entry_editor.group);
                     search.push(SearchItem {

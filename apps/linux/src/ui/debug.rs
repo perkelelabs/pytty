@@ -98,6 +98,8 @@
 //! | `notice-decline` | Turn on the check box "Do not show again for this version" of the notice of this window |
 //! | `notice-click <label>` | Click the button labelled `label` of the notice (`Dismiss Reminder`: "Dismiss" of the reminder). For "Relaunch to Update" it saves `<stem>.before-relaunch.png` first |
 //! | `sidebar <what> hidden` / `sidebar <what> <rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the sidebar of this window is hidden, or shows the rows `rows` (`<number> <name>`, then ` (<state id>)` when a space has a state symbol: `(blocked)`, `(idle)`), separated by `\|`, with the row of the space on screen in brackets (`[1 pytty]\|2 logs`) |
+//! | `machines <what> hidden\|<rows>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the machines list of the sidebar of this window is hidden, or shows the rows `rows` (`<name>`, then ` offline` or ` ...` for the connection and ` (<state id>)`), separated by `\|`, with the machine on screen in brackets (`[x]\|main offline`) |
+//! | `machine-click <n>` | Click row `n` (from 1) of the machines list of the sidebar of this window |
 //! | `sidebar-width <what> <px> [<core>]` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when the lists of the sidebar of this window show `px` logical pixels wide and the core has the width `core` (default: `px`) for the window (`Workspace::sidebar_width`) |
 //! | `sidebar-drag <dx>` | Drag the grip at the edge of the sidebar of this window by `dx` pixels with the X pointer (xdotool, X11 only), in four moves |
 //! | `sidebar-look <what> <family> <size>px <#rrggbb>` | Print `<stem>-check <what>: ok\|FAIL`: ok within 15 s when Pango draws the text of the sidebar of this window in the font family `family` (the font that it finds, not the font that the CSS asks for) at `size` logical pixels (one decimal), and the sidebar has the background colour `#rrggbb` below its lists |
@@ -583,6 +585,25 @@ async fn run(win: &PyTTYWindow, script: &str, screenshot: Option<&std::path::Pat
                     glib::timeout_future(POLL).await;
                 }
                 check(screenshot, what, shown() == want, &shown());
+            }
+            // `machines <name> <rows>`: the machines list of the sidebar shows these rows.
+            "machines" => {
+                let (what, want) = arg.split_once(' ').unwrap_or((arg, ""));
+                let shown = || {
+                    let rows = win.sidebar().debug_machines();
+                    rows.unwrap_or_else(|| "hidden".to_owned())
+                };
+                let start = Instant::now();
+                while shown() != want && start.elapsed() < EXPECT_TIMEOUT {
+                    glib::timeout_future(POLL).await;
+                }
+                check(screenshot, what, shown() == want, &shown());
+            }
+            "machine-click" => {
+                let number = arg.trim().parse().unwrap_or(0);
+                if !win.sidebar().debug_machine_activate(number) {
+                    eprintln!("PYTTY_DEBUG_SCRIPT: {step} {arg:?}: no such row");
+                }
             }
             // `sidebar-width <name> <px>`: the lists of the sidebar show this wide, and the
             // core has this width for the window.

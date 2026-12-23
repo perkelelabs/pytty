@@ -1667,6 +1667,7 @@ impl TabRef for TabPlace {
 pub(crate) struct TabHome {
     pub space: SpaceId,
     pub space_name: Option<String>,
+    pub space_machine: Option<String>,
     /// The position of the space among the spaces of its window.
     pub space_index: usize,
     pub tab: usize,
@@ -1678,6 +1679,7 @@ pub(crate) struct TabHome {
 pub(crate) struct ClosedSpace {
     pub id: SpaceId,
     pub name: Option<String>,
+    pub machine: Option<String>,
     pub index: usize,
     /// In the order of the user.
     pub tabs: Vec<Tab>,
@@ -1692,6 +1694,9 @@ pub struct Space {
     id: SpaceId,
     /// The name set by the user; `None` follows the directory of its first tab.
     pub name: Option<String>,
+    /// The machine of the space (ADR 0037): the name of a `[[hosts]]` entry or an SSH host,
+    /// where its new tabs start. `None` is this computer. It never changes.
+    machine: Option<String>,
     tabs: Vec<Tab>,
     active: usize,
 }
@@ -1714,6 +1719,7 @@ impl Space {
         (!tabs.is_empty()).then(|| Self {
             id,
             name: None,
+            machine: None,
             active: active.min(tabs.len() - 1),
             tabs,
         })
@@ -1723,7 +1729,19 @@ impl Space {
         let mut space =
             Self::with_id(closed.id, closed.tabs, closed.active).expect("a closed space has tabs");
         space.name = closed.name;
+        space.machine = closed.machine;
         space
+    }
+
+    /// The same space on `machine` (`None`: this computer).
+    pub fn on_machine(mut self, machine: Option<String>) -> Self {
+        self.machine = machine;
+        self
+    }
+
+    /// The machine of the space; `None` is this computer.
+    pub fn machine(&self) -> Option<&str> {
+        self.machine.as_deref()
     }
 
     pub fn id(&self) -> SpaceId {
@@ -1924,42 +1942,89 @@ impl WindowLayout {
         true
     }
 
+    /// Remove space `index`. When it was on screen, the window shows the next space of the
+    /// same machine, else the one before it, and a space of another machine only when the
+    /// machine has no other space.
     fn remove_space(&mut self, index: usize) {
-        self.spaces.remove(index);
-        if self.active_space > index || self.active_space == self.spaces.len() {
-            self.active_space = self.active_space.saturating_sub(1);
+        let gone = self.spaces.remove(index);
+        if self.active_space == index {
+            let same = |space: &Space| space.machine == gone.machine;
+            let (before, after) = self.spaces.split_at(index);
+            let next = after.iter().position(same).map(|at| index + at);
+            self.active_space = next
+                .or_else(|| before.iter().rposition(same))
+                .unwrap_or(index.min(self.spaces.len().saturating_sub(1)));
+        } else if self.active_space > index {
+            self.active_space -= 1;
         }
     }
 
-    /// Add a space with one tab after the other spaces, and show it.
+    /// Add a space with one tab after the other spaces, on the machine of the space on
+    /// screen, and show it.
     pub fn add_space(&mut self, tab: Tab) -> usize {
-        let index = self.insert_space(usize::MAX, Space::new(tab));
+        let machine = self.active_space().machine.clone();
+        self.add_space_on(machine, tab)
+    }
+
+    /// Add a space of `machine` with one tab after the other spaces, and show it.
+    pub fn add_space_on(&mut self, machine: Option<String>, tab: Tab) -> usize {
+        let index = self.insert_space(usize::MAX, Space::new(tab).on_machine(machine));
         self.select_space(index);
         index
     }
 
-    /// `n` is 1-based (as the `select_space` action).
+    /// The indexes of the spaces of `machine` (`None`: this computer), in their order.
+    pub fn spaces_of_machine(&self, machine: Option<&str>) -> Vec<usize> {
+        let spaces = self.spaces.iter().enumerate();
+        spaces
+            .filter(|(_, space)| space.machine() == machine)
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// The indexes of the spaces of the machine on screen: the spaces list of the sidebar.
+    /// The number of a space is its place in this list.
+    pub fn listed_spaces(&self) -> Vec<usize> {
+        self.spaces_of_machine(self.active_space().machine())
+    }
+
+    /// The position of space `index` among the spaces of its machine.
+    pub fn place_on_machine(&self, index: usize) -> usize {
+        let machine = self.spaces[index].machine();
+        let before = self.spaces[..index].iter();
+        before.filter(|space| space.machine() == machine).count()
+    }
+
+    /// `n` is 1-based (as the `select_space` action), among the spaces of the machine on
+    /// screen.
     pub fn select_space_number(&mut self, n: u8) -> bool {
-        n > 0 && self.select_space(usize::from(n) - 1)
+        let index = usize::from(n)
+            .checked_sub(1)
+            .and_then(|at| self.listed_spaces().get(at).copied());
+        index.is_some_and(|index| self.select_space(index))
     }
 
-    /// Show the next (or previous) space, wrapping around.
+    /// Show the next (or previous) space of the machine on screen, wrapping around.
     pub fn cycle_space(&mut self, forward: bool) {
-        let len = self.spaces.len();
+        let listed = self.listed_spaces();
+        let len = listed.len();
+        let at = self.place_on_machine(self.active_space);
         let next = if forward {
-            (self.active_space + 1) % len
+            (at + 1) % len
         } else {
-            (self.active_space + len - 1) % len
+            (at + len - 1) % len
         };
-        self.select_space(next);
+        self.select_space(listed[next]);
     }
 
-    /// Move space `from` to position `index` (clamped to the end). The window shows the
-    /// same space as before.
+    /// Move space `from` to position `index` (clamped to the end) among the spaces of its
+    /// machine. The window shows the same space as before.
     pub fn place_space(&mut self, from: usize, index: usize) -> bool {
         if from >= self.spaces.len() {
             return false;
         }
+        let places = self.spaces_of_machine(self.spaces[from].machine());
+        let index = places[index.min(places.len() - 1)];
         let on_screen = self.active_space().id;
         let space = self.spaces.remove(from);
         let index = index.min(self.spaces.len());
@@ -1987,6 +2052,9 @@ impl WindowLayout {
         let target = self.spaces[space].id;
         let on_screen = self.active_space().id;
         let shown = self.active_tab().id;
+        if self.spaces[from.space].machine != self.spaces[space].machine {
+            return false;
+        }
         let tab = self.spaces[from.space].take(from.tab);
         if self.spaces[from.space].tabs.is_empty() {
             self.spaces.remove(from.space);
@@ -2026,6 +2094,7 @@ impl WindowLayout {
         let closed = ClosedSpace {
             id: space.id,
             name: space.name.clone(),
+            machine: space.machine.clone(),
             index,
             active: tabs.iter().position(|tab| tab.id == active).unwrap_or(0),
             tabs,
@@ -2063,7 +2132,9 @@ impl WindowLayout {
     /// The space keeps its name and gets a new id: the id can be that of a space of a
     /// closed window, which Undo Close can open again.
     pub(crate) fn from_closed_space(closed: ClosedSpace) -> Self {
-        let mut space = Space::from_tabs(closed.tabs, closed.active).expect("a closed space");
+        let mut space = Space::from_tabs(closed.tabs, closed.active)
+            .expect("a closed space")
+            .on_machine(closed.machine);
         space.name = closed.name;
         Self::from_spaces(vec![space], 0).expect("one space")
     }
@@ -2074,6 +2145,7 @@ impl WindowLayout {
         Self::from_closed_space(ClosedSpace {
             id: home.space,
             name: home.space_name,
+            machine: home.space_machine,
             index: 0,
             tabs: vec![tab],
             active: 0,
@@ -2667,6 +2739,7 @@ impl WindowLayout {
         Some(TabHome {
             space: space.id,
             space_name: space.name.clone(),
+            space_machine: space.machine.clone(),
             space_index: at.space,
             tab: at.tab,
         })
@@ -2693,7 +2766,9 @@ impl WindowLayout {
                 }
             }
             None => {
-                let mut space = Space::with_id(home.space, vec![tab], 0).expect("one tab");
+                let mut space = Space::with_id(home.space, vec![tab], 0)
+                    .expect("one tab")
+                    .on_machine(home.space_machine);
                 space.name = home.space_name;
                 TabPlace {
                     space: self.insert_space(home.space_index, space),
@@ -2784,6 +2859,27 @@ impl WindowLayout {
             self.focus_tabs();
         }
         index
+    }
+
+    /// [`WindowLayout::insert_tab`] of a tab whose panes run on `machine`. When the space at
+    /// `at` is of another machine, the tab goes to the end of the first space of its machine,
+    /// or into a new one, and shows.
+    pub(crate) fn insert_tab_of_machine(
+        &mut self,
+        at: TabPlace,
+        machine: Option<String>,
+        tab: Tab,
+    ) {
+        let space = at.space.min(self.spaces.len() - 1);
+        if self.spaces[space].machine == machine {
+            self.insert_tab(at, tab);
+        } else if let Some(&space) = self.spaces_of_machine(machine.as_deref()).first() {
+            let end = self.spaces[space].tabs.len();
+            self.insert_tab(TabPlace { space, tab: end }, tab);
+            self.select_space(space);
+        } else {
+            self.add_space_on(machine, tab);
+        }
     }
 
     /// No tab is left: the window should close.

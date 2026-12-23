@@ -15,7 +15,7 @@ use pytty_core::window_placement::{PlaceReport, WindowPlace};
 use pytty_core::workspace::WindowState;
 use pytty_core::{
     Action, Appearance, KeyAction, LayoutNode, LayoutNodeKind, MenuBarMode, PaneId, SearchCase,
-    SearchQuery, SearchStatus, SpaceId, TabId, TabSnapshot, WindowId, WindowSpaces,
+    SearchQuery, SearchStatus, SpaceId, SpaceSnapshot, TabId, TabSnapshot, WindowId, WindowSpaces,
 };
 
 use super::app::{PyTTYApplication, with_ws};
@@ -3071,12 +3071,14 @@ impl PyTTYWindow {
         };
         let (spaces, reason) = with_ws(|ws| {
             let all = ws.spaces(id)?;
+            // A tab stays on its machine.
+            let has_tab = |space: &&SpaceSnapshot| space.tabs.iter().any(|t| t.id == tab);
+            let here = all.spaces.iter().find(has_tab)?;
             let others: Vec<(String, u64)> = all
                 .spaces
                 .iter()
-                .enumerate()
-                .filter(|(_, space)| space.tabs.iter().all(|t| t.id != tab))
-                .map(|(index, space)| (format!("{} {}", index + 1, space.name), space.id.get()))
+                .filter(|space| space.id != here.id && space.machine == here.machine)
+                .map(|space| (format!("{} {}", space.number, space.name), space.id.get()))
                 .collect();
             // With one space, the reason of Move Tab to Space 2: the window needs a second
             // space, or cannot have one (the hotkey window).

@@ -316,15 +316,11 @@ writes the file with the comments kept ([core-api.md](core-api.md#triggers-and-l
 
 ## Other machines
 
-A pane can show a session that runs on another machine with `tyttyy`. The session continues when
-pytty quits or the network goes away. `[window] new_tab_machine` (in the settings window: New
-tabs on machine) makes a machine the default for new windows and tabs. The value is an SSH host,
-or the name of a `[[hosts]]` entry:
+pytty can show the terminals of other machines that run `tyttyy`. A terminal there continues when
+pytty quits or the network goes away. Each `[[hosts]]` entry is a machine in the machines list of
+the sidebar:
 
 ```toml
-[window]
-new_tab_machine = \"main\"
-
 [[hosts]]
 name = \"main\"
 transport = [\"peti\", \"connect\", \"main\"]
@@ -332,14 +328,14 @@ transport = [\"peti\", \"connect\", \"main\"]
 
 | Key | Default | Meaning |
 |---|---|---|
-| `name` | | The name for `new_tab_machine` and `pytty new-tab --host` |
+| `name` | | The name in the machines list, and for `pytty new-tab --host` |
 | `transport` | `[\"ssh\", \"<name>\", \"tyttyy\", \"serve\"]` | The command that connects its stdin and stdout to `tyttyy serve` on the machine |
 | `udp` | `true` | Change to UDP after the SSH handshake. Not used with `transport` |
 | `predictive_echo_ms` | `50` | Show typed text before the machine echoes it, from this latency |
 
-- A split starts on the machine of its pane. A tab with a command or a directory of its own
-  starts on this computer.
-- When the machine does not answer in 3 seconds, the new tab starts on this computer.
+- Each machine has its own spaces. A new tab, split, space or window starts on the machine on
+  screen. A tab with a command or a directory of its own starts on this computer.
+- When the machine does not answer, no terminal opens, and pytty says so.
 - When the connection ends, pytty connects again until the machine answers, and then sends what
   you typed in the meantime. Restored panes wait for the machine in the same way.
 

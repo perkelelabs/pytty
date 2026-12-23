@@ -1,6 +1,6 @@
 # A space owns its tabs, and the session file and `pytty list --json` keep one flat list of tabs
 
-Status: accepted.
+Status: accepted. ADR 0037 adds the machine as a level above the space.
 
 A window gets a level above its tabs: the space. In the core each space owns its tabs
 (`WindowLayout { spaces, active_space, pinned }`, `Space { id, name, tabs, active }`), so

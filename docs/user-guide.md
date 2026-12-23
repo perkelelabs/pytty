@@ -229,6 +229,8 @@ in the config file.
 | Rename Space | - | - | - | `prefix+shift+w` |
 | Next Space | `⌥↓` | - | `Alt+Down` | - |
 | Previous Space | `⌥↑` | - | `Alt+Up` | - |
+| Next Machine | - | - | - | `prefix+m` |
+| Previous Machine | - | - | - | `prefix+shift+m` |
 | Select Space 1 | `⌃1` | - | `Ctrl+1` | `prefix+1` |
 | Select Space 2 | `⌃2` | - | `Ctrl+2` | `prefix+2` |
 | Select Space 3 | `⌃3` | - | `Ctrl+3` | `prefix+3` |
@@ -1085,7 +1087,8 @@ The actions do this:
   and tmux ends the programs in them.
 - A space closes when its last tab closes or moves out. The last space closes its window.
 - **Show Sidebar** shows or hides the list of the spaces of the window. The Show Spaces
-  button does the same. Without it, the list shows when the window has two or more spaces.
+  button does the same. Without it, the list shows when the window has two or more spaces, or
+  when you added a machine.
   The choice stays with the window, also after a restart. New Space shows a sidebar that you
   hid, so that you see the new space.
 - **Navigate Sidebar** lets you select a space or an agent pane with the keyboard (see
@@ -1099,6 +1102,30 @@ Scripts have `pytty new-space`, `pytty rename-space`, `pytty new-tab --space` an
 [scripting.md](scripting.md)). On Windows, these commands tell "not available" until
 pytty shows spaces there.
 
+### Machines
+
+On Linux, pytty can show the terminals of other computers that run
+`tyttyy`. Add them on the Machines page of the settings
+(`[[hosts]]`, see [config.md](config.md#other-machines)). The sidebar then has a list of the
+machines above the spaces: this computer first, then the others.
+
+Each machine has its own spaces, and the spaces list shows those of the selected machine.
+
+- Click a machine to show the space that you used last there. A machine with no space gets
+  one, with a terminal in your home folder on that machine.
+- New tabs, splits, spaces and windows start on the selected machine. `Ctrl+1` to `Ctrl+9`,
+  Next Space and Move Space count its spaces only.
+- A tab cannot move to a space of another machine, because its program cannot move.
+- The symbol of a machine is the most urgent state of its spaces. The agents list shows the
+  agents of all machines, with the name of the machine: `main: website`.
+- A machine that does not answer shows `offline`. No terminal opens there, and pytty tries
+  again until it answers. Its open terminals wait, and then continue where they were.
+- **Next Machine** (Ctrl+F, then M) and **Previous Machine** (Ctrl+F, then Shift+M) go
+  through the list.
+
+A command from a script (`pytty new-tab -- <command>`, or with `--cwd`) starts on this
+computer. Use `--host <name>` for another machine.
+
 ### Navigation mode
 
 Navigate Sidebar starts navigation mode: the sidebar shows, also in a window with one
@@ -1109,8 +1136,9 @@ the program in the pane does not get your keys until the mode ends.
   new press goes to the other end; a held key stops at the end. The selection does not
   stop on a heading row of the agents list. With a keyboard layout that has no Latin
   letters, use the arrows.
-- **Tab** goes from the spaces to the agents list and back.
-- **Enter** goes to the selected space or agent pane, also in another window, and ends the
+- **Tab** goes from the spaces to the agents list, then to the machines (when the list
+  shows), and back to the spaces.
+- **Enter** goes to the selected space, agent pane or machine, also in another window, and ends the
   mode.
 - **1** through **9** go to the space with that number and end the mode.
 - **Escape** ends the mode and goes back to the pane where it started.
@@ -1123,7 +1151,8 @@ or Escape to end the mode, the program in the pane where you go does not get it.
 
 By default the window changes only at Enter. With **Show the selection while navigating**
 in the settings window (`navigation_follows` in `[sidebar]`), the window shows each space
-or agent pane while the selection moves, and Escape shows the first pane again. An agent
+or agent pane while the selection moves, and Escape shows the first pane again. A machine shows
+only at Enter. An agent
 pane of another window shows only at Enter. Last Focused Pane does not go to the panes
 that the mode only passed. A tab or a split that the selection passed keeps the pane that
 it showed last.

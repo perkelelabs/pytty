@@ -197,7 +197,8 @@ platform.
 - `spaces` of a window has the spaces in their order. `name` is the name for people: the
   name that the user gave, else the name of the git repository of the directory of the
   first tab, else the name of that directory, else `Space N`. `number` is the position of
-  the space in the window, from 1. A change of the order (a drag of a row, Move Space Up)
+  the space among the spaces of its machine in the window, from 1. `machine` is the name of
+  its machine ([Machines](user-guide.md#machines)), and is not there for this computer. A change of the order (a drag of a row, Move Space Up)
   changes `number`, and `id` stays. `active` is true for the space on screen. `status` is
   the most urgent state of the panes of the space: `blocked`, `error`, `done`, `working`
   or `idle`, as `agent_state` of a pane. It is not there when no pane of the space reports

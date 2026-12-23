@@ -30,8 +30,8 @@ config; GTK mirrors it:
 | `src/ui/window.rs` | `PyTTYWindow`: one `AdwTabView` for each space (in a `GtkStack`) and the `AdwTabOverview` mirroring core tabs, the find panel's state, toasts, `win.do('<core action>')` |
 | `src/ui/top_row.rs` | `TopRow`: the row at the top of a window: window controls, buttons (with Show Spaces), and `AdwTabBar` |
 | `src/ui/sidebar_split.rs` | `SidebarSplit`: the sidebar, the panes next to it and the grip over the edge; the sidebar shows narrower in a narrow window, so that the panes keep 240 px |
-| `src/ui/sidebar_lists.rs` | `SidebarLists`: the spaces list above the agents list, each with its heading in its own scrolled window, and the divider between them; the place of the divider comes from `Workspace::sidebar_split` |
-| `src/ui/sidebar.rs` | `Sidebar`: the list of the spaces of a window and the agents list, at its left edge, the selection of navigation mode, the drag of a row and the drop of a tab on a row (see "Spaces") |
+| `src/ui/sidebar_lists.rs` | `SidebarLists`: the machines list at the height of its rows, then the spaces list above the agents list, each with its heading in its own scrolled window, and the divider between them; the place of the divider comes from `Workspace::sidebar_split` |
+| `src/ui/sidebar.rs` | `Sidebar`: the machines list, the list of the spaces of the machine on screen and the agents list, at its left edge, the selection of navigation mode, the drag of a row and the drop of a tab on a row (see "Spaces") |
 | `src/ui/sidebar_look.rs` | `SidebarStyle`: the colours of the terminal, the colour of each state symbol and the terminal font for the sidebar (`Workspace::sidebar_look`), in one CSS provider; gives the `[font] files` to Pango |
 | `src/ui/pane_status.rs` | The most urgent status of the panes of a tab, for its indicator |
 | `src/ui/find_panel.rs` | `FindPanel`: the find field and its controls in one row; drops controls in a narrow pane |
@@ -95,8 +95,10 @@ PyTTYWindow (AdwApplicationWindow)            one per core WindowId
                                                separator, in the colours and the font of the
                                                terminal; hidden while Workspace::sidebar_shown
                                                is false (see "Spaces")
-            SidebarLists                       the two lists and the divider between them
+            SidebarLists                       the lists and the divider between the last two
                                                (a drag moves the divider)
+              GtkBox                           the heading `machines`, the machines list and a
+                                               line; hidden when there is no other machine
               GtkLabel                         the heading `spaces`
               GtkScrolledWindow > GtkListBox   the spaces list
               GtkSeparator                     the line of the divider
@@ -801,6 +803,13 @@ and no sidebar.
   pump. That number changes with the spaces (`spaces_revision`: also a new directory,
   which changes a name with no layout event), with a status of a pane, and when the
   worker of the core finds another program in a pane. A read never asks the PTY.
+- **Machines** (ADR 0037): `PyTTYApplication` calls `Workspace::set_shows_machines(true)`
+  after `set_shows_spaces`. The list has the rows of `Workspace::machines`, and hides when
+  that is empty. A row has the state symbol of the machine, its name, and `offline` or `...`
+  for the connection. A click calls `select_machine`. At
+  `WorkspaceEvent::MachineUnreachable` a toast says that the machine does not answer. The
+  spaces list shows only the spaces of the machine on screen, and "Move to Space" lists the
+  same spaces. The preset `machines` checks it (it needs a `tyttyy` binary, see the file).
 - **Look**: the sidebar looks like a part of the terminal, as the sidebar of herdr. The
   colours and the font come from `Workspace::sidebar_look` (`docs/core-api.md`): the
   background with the opacity of the window (`window.opacity`), the text colour, a dim

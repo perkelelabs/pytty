@@ -1,5 +1,6 @@
-//! The sidebar at the left edge of a window, for all tabs of the window: the list of its
-//! spaces, one row for each space with its status, its number and its name, and below it
+//! The sidebar at the left edge of a window, for all tabs of the window: the list of the
+//! machines (this computer and the `[[hosts]]`; hidden when there is no other machine), the
+//! list of the spaces of the machine on screen, one row for each space with its status, its number and its name, and below it
 //! the agents list, one row for each agent pane and in the grouped order a heading row for
 //! each space (`Workspace::agents_list`).
 //!
@@ -43,8 +44,9 @@ use std::rc::Rc;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
 use pytty_core::{
-    AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, AgentsSort, PaneId,
-    SIDEBAR_WIDTH_MIN, SidebarItem, SidebarNavigation, SpaceId, TabId, WindowId, Workspace,
+    AgentPaneRow, AgentPaneState, AgentsHeading, AgentsListRow, AgentsSort, MachineLink,
+    MachineRow, PaneId, SIDEBAR_WIDTH_MIN, SidebarItem, SidebarNavigation, SpaceId, TabId,
+    WindowId, Workspace,
 };
 
 use super::app::{PyTTYApplication, with_ws};
@@ -116,6 +118,27 @@ struct Row {
     name: gtk::Label,
     /// The accessible label of the row.
     label: RefCell<String>,
+}
+
+/// The widgets of one row of the machines list.
+struct MachineWidgets {
+    row: gtk::ListBoxRow,
+    status: StateSymbol,
+    name: gtk::Label,
+    /// The connection in words, when there is something to say.
+    link: gtk::Label,
+    /// The accessible label of the row.
+    label: RefCell<String>,
+}
+
+/// The machines list above the spaces list.
+struct Machines {
+    /// The heading, the list and the line below it.
+    root: gtk::Box,
+    list: gtk::ListBox,
+    rows: RefCell<Vec<MachineWidgets>>,
+    /// The machine of each row, in the order of the rows; the click reads it.
+    machines: Rc<RefCell<Vec<Option<String>>>>,
 }
 
 /// What a row shows: the data of a space as plain values.
@@ -230,6 +253,7 @@ pub struct Sidebar {
     grip: gtk::Box,
     /// The grab area over the divider between the lists; a drag moves the divider.
     divider_grip: gtk::Box,
+    machines: Machines,
     list: gtk::ListBox,
     /// The context menu of a row; it gets the menu of the row at each right click.
     menu: gtk::PopoverMenu,
@@ -260,6 +284,7 @@ pub struct Sidebar {
 impl Sidebar {
     /// The sidebar of a window, with `panes` (the terminal area) next to it in `body`.
     pub fn new(panes: &impl IsA<gtk::Widget>) -> Self {
+        let machines = Machines::new();
         let heading = section_heading("spaces");
         let list = gtk::ListBox::builder()
             .selection_mode(gtk::SelectionMode::Single)
@@ -281,6 +306,7 @@ impl Sidebar {
         let divider_grip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         divider_grip.set_cursor_from_name(Some("row-resize"));
         let lists = SidebarLists::new(
+            machines.root.upcast_ref(),
             Section::new(&heading, &list),
             Section::new(&agents_header, &agents.list),
             divider_grip.upcast_ref(),
@@ -362,6 +388,7 @@ impl Sidebar {
             root,
             grip,
             divider_grip,
+            machines,
             list,
             menu,
             rows: RefCell::default(),
@@ -413,6 +440,7 @@ impl Sidebar {
         }
         if self.revision.get() != Some(revision) {
             self.revision.set(Some(revision));
+            self.machines.update(window);
             self.update(window);
             self.agents.update(window, sort);
         }
@@ -515,11 +543,14 @@ impl Sidebar {
     fn draw_navigation(&self, navigation: Option<SidebarNavigation>) {
         let rows = self.rows.borrow();
         let agent_rows = self.agents.rows.borrow();
+        let machine_rows = self.machines.rows.borrow();
         let selected = navigation.and_then(|n| match n.item {
+            SidebarItem::Machine(_) => machine_rows.get(n.row).map(|r| (&r.row, &r.label)),
             SidebarItem::Space(_) => rows.get(n.row).map(|r| (&r.row, &r.label)),
             SidebarItem::AgentPane(_) => agent_rows.get(n.row).map(|r| (&r.row, &r.label)),
         });
         let all = rows.iter().map(|r| &r.row);
+        let all = all.chain(machine_rows.iter().map(|r| &r.row));
         for row in all.chain(agent_rows.iter().map(|r| &r.row)) {
             if Some(row) == selected.map(|(row, _)| row) {
                 row.add_css_class(NAVIGATION_CLASS);
@@ -547,21 +578,64 @@ impl Sidebar {
         self.announced.replace(text);
     }
 
-    /// The selection of navigation mode as the sidebar draws it (debug scripts): `space N`
-    /// or `agent N` (rows from 1) and the text of the screen reader, or `none`.
+    /// The selection of navigation mode as the sidebar draws it (debug scripts): `space N`,
+    /// `machine N` or `agent N` (rows from 1) and the text of the screen reader, or `none`.
     pub fn debug_navigation(&self) -> String {
         let rows = self.rows.borrow();
         let agent_rows = self.agents.rows.borrow();
         let framed = |row: &gtk::ListBoxRow| row.has_css_class(NAVIGATION_CLASS);
         let space = rows.iter().position(|r| framed(&r.row));
         let agent = agent_rows.iter().position(|r| framed(&r.row));
+        let machine_rows = self.machines.rows.borrow();
+        let machine = machine_rows.iter().position(|r| framed(&r.row));
         let text = self.announced.borrow().clone();
+        if let (Some(n), None, None) = (machine, space, agent) {
+            return format!("machine {}: {text}", n + 1);
+        }
         match (space, agent) {
             (Some(n), None) => format!("space {}: {text}", n + 1),
             (None, Some(n)) => format!("agent {}: {text}", n + 1),
             (None, None) => "none".to_owned(),
             _ => "two rows".to_owned(),
         }
+    }
+
+    /// The rows of the machines list as it shows them (debug scripts), the machine on screen in
+    /// brackets: `None` while it is hidden.
+    pub fn debug_machines(&self) -> Option<String> {
+        if !self.machines.root.is_mapped() {
+            return None;
+        }
+        let selected = self.machines.list.selected_row();
+        let rows = self.machines.rows.borrow();
+        let texts: Vec<String> = rows
+            .iter()
+            .map(|r| {
+                let link = r.link.label();
+                let link = if link.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {link}")
+                };
+                let marks = debug_marks(r.status.state.get(), false);
+                let text = format!("{}{link}{marks}", r.name.label());
+                if selected.as_ref() == Some(&r.row) {
+                    format!("[{text}]")
+                } else {
+                    text
+                }
+            })
+            .collect();
+        Some(texts.join("|"))
+    }
+
+    /// Clicks row `number` (from 1) of the machines list, for a debug script.
+    pub fn debug_machine_activate(&self, number: usize) -> bool {
+        // Not borrowed while the click runs: it reads the rows again.
+        let row = number
+            .checked_sub(1)
+            .and_then(|i| Some(self.machines.rows.borrow().get(i)?.row.clone()));
+        row.is_some_and(|row| row.activate())
     }
 
     /// The rows as the sidebar shows them (debug scripts): `None` while it is hidden.
@@ -871,21 +945,23 @@ fn divider_reset() -> gtk::GestureClick {
     click
 }
 
-/// The rows of the sidebar of `window` and the index of the space on screen.
+/// The rows of the spaces list of `window`, the spaces of the machine on screen, and the index
+/// of the space on screen.
 pub fn rows_of(ws: &Workspace, window: WindowId) -> Option<(Vec<RowData>, usize)> {
     let all = ws.spaces(window)?;
+    let shown = all.spaces.get(all.active_space)?;
     let rows = all
         .spaces
         .iter()
-        .enumerate()
-        .map(|(index, space)| RowData {
+        .filter(|space| space.machine == shown.machine)
+        .map(|space| RowData {
             space: space.id,
-            number: index + 1,
+            number: space.number,
             name: space.name.clone(),
             status: ws.space_state(window, space.id),
         })
         .collect();
-    Some((rows, all.active_space))
+    Some((rows, shown.number - 1))
 }
 
 fn new_row() -> Row {
@@ -938,6 +1014,139 @@ fn fill_row(row: &Row, data: &RowData) {
         None => format!("Space {}, {}", data.number, data.name),
     };
     set_label(&row.row, &row.label, label);
+}
+
+impl Machines {
+    fn new() -> Self {
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::Single)
+            .focusable(false)
+            .build();
+        list.update_property(&[gtk::accessible::Property::Label("Machines")]);
+        let machines = Rc::new(RefCell::new(Vec::<Option<String>>::new()));
+        list.connect_row_activated(glib::clone!(
+            #[strong]
+            machines,
+            move |list, row| {
+                let machine = usize::try_from(row.index())
+                    .ok()
+                    .and_then(|i| machines.borrow().get(i).cloned());
+                if let (Some(machine), Some(window)) = (machine, window_of(list)) {
+                    show_machine(window, machine.as_deref());
+                }
+            }
+        ));
+        let root = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .visible(false)
+            .build();
+        root.append(&section_heading("machines"));
+        root.append(&list);
+        let line = gtk::Separator::new(gtk::Orientation::Horizontal);
+        line.set_margin_top(6);
+        root.append(&line);
+        Self {
+            root,
+            list,
+            rows: RefCell::default(),
+            machines,
+        }
+    }
+
+    /// Reads the rows of the machines list of `window` again.
+    fn update(&self, window: WindowId) {
+        let data = with_ws(|ws| ws.machines(window));
+        self.root.set_visible(!data.is_empty());
+        let mut rows = self.rows.borrow_mut();
+        while rows.len() > data.len() {
+            if let Some(row) = rows.pop() {
+                self.list.remove(&row.row);
+            }
+        }
+        while rows.len() < data.len() {
+            let row = new_machine_row();
+            self.list.append(&row.row);
+            rows.push(row);
+        }
+        let mut active = None;
+        for (row, data) in rows.iter().zip(&data) {
+            fill_machine_row(row, data);
+            if data.active {
+                active = Some(&row.row);
+            }
+        }
+        // Also after a click on a machine that does not answer: GTK selected its row.
+        self.list.select_row(active);
+        *self.machines.borrow_mut() = data.into_iter().map(|d| d.machine).collect();
+    }
+}
+
+fn new_machine_row() -> MachineWidgets {
+    let status = StateSymbol::new();
+    let name = gtk::Label::builder()
+        .xalign(0.0)
+        .hexpand(true)
+        .ellipsize(gtk::pango::EllipsizeMode::End)
+        .build();
+    let link = gtk::Label::builder()
+        .xalign(1.0)
+        .css_classes([DIM_CLASS, AGENT_PROGRAM_CLASS])
+        .build();
+    let content = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    content.append(&status.label);
+    content.append(&name);
+    content.append(&link);
+    let row = gtk::ListBoxRow::builder()
+        .child(&content)
+        .focusable(false)
+        .build();
+    MachineWidgets {
+        row,
+        status,
+        name,
+        link,
+        label: RefCell::default(),
+    }
+}
+
+fn fill_machine_row(row: &MachineWidgets, data: &MachineRow) {
+    row.name.set_label(&data.name);
+    row.status.set(data.state);
+    let (link, words) = match data.link {
+        MachineLink::Here => ("", "This computer"),
+        MachineLink::Connected => ("", "Connected"),
+        MachineLink::Connecting => ("...", "Connecting"),
+        MachineLink::Offline => ("offline", "Does not answer"),
+    };
+    row.link.set_label(link);
+    let there = matches!(data.link, MachineLink::Here | MachineLink::Connected);
+    set_widget_class(&row.name, DIM_CLASS, !there);
+    let state = data.state.map(AgentPaneState::title);
+    let tooltip: Vec<&str> = [&*data.name, words].into_iter().chain(state).collect();
+    row.row.set_tooltip_text(Some(&tooltip.join("\n")));
+    set_label(
+        &row.row,
+        &row.label,
+        format!("Machine {}", tooltip.join(", ")),
+    );
+}
+
+/// A click on a row of the machines list: the window shows the space of the machine that it
+/// showed last, or a new one, with the focus in its pane.
+fn show_machine(window: WindowId, machine: Option<&str>) {
+    with_ws(Workspace::end_sidebar_navigation);
+    if let Err(err) = with_ws(|ws| ws.select_machine(window, machine)) {
+        // The core sent the event that tells the user.
+        glib::g_message!("pytty", "{err}");
+    }
+    if let Some(app) = PyTTYApplication::get() {
+        app.pump();
+        if let Some(win) = app.window(window) {
+            // The selected row follows the machine on screen, also when nothing changed.
+            win.sidebar().machines.update(window);
+            win.focus_terminal();
+        }
+    }
 }
 
 impl Agents {

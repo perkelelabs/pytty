@@ -453,6 +453,12 @@ pub enum Error {
     Vt(#[from] pytty_vt::Error),
     #[error("unknown action `{0}`")]
     UnknownAction(String),
+    /// A new terminal could not start on another machine.
+    #[error("{0} does not answer")]
+    Machine(String),
+    /// The space is a space of the named machine, and the request names another one.
+    #[error("the space is on {0}")]
+    OtherMachine(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

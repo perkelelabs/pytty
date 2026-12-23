@@ -93,6 +93,8 @@ pub(crate) fn code_of(kind: EntryKind) -> u32 {
         EntryKind::Trigger => PYTTY_ENTRY_TRIGGER,
         EntryKind::LinkRule => PYTTY_ENTRY_LINK_RULE,
         EntryKind::LinkOpen => PYTTY_ENTRY_LINK_OPEN,
+        // On no page of `pytty_settings_pages`: a frontend of this ABI shows no machines.
+        EntryKind::Machine => u32::MAX,
     }
 }
 
@@ -171,7 +173,7 @@ pub unsafe extern "C" fn pytty_entry_fields(
             title: strings[1].as_ptr(),
             help: strings[2].as_ptr(),
             kind: match field.kind {
-                EntryFieldKind::Text => PyTTYEntryFieldKind::Text,
+                EntryFieldKind::Text | EntryFieldKind::Command => PyTTYEntryFieldKind::Text,
                 EntryFieldKind::Regex => PyTTYEntryFieldKind::Regex,
                 EntryFieldKind::Color => PyTTYEntryFieldKind::Color,
                 EntryFieldKind::Choice => PyTTYEntryFieldKind::Choice,

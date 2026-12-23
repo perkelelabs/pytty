@@ -25,6 +25,11 @@ pub struct WindowSpaces {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SpaceSnapshot {
     pub id: SpaceId,
+    /// Its machine ([`Workspace::machines`]); `None` is this computer.
+    pub machine: Option<String>,
+    /// Its number, from 1, among the spaces of its machine in the window: `select_space`
+    /// takes it.
+    pub number: usize,
     /// The name for people ([`Workspace::space_name`]).
     pub name: String,
     /// The name that the user gave; without it, `name` follows the directory of the first
@@ -94,8 +99,8 @@ impl Workspace {
 
     /// Whether `window` shows its sidebar: while navigation mode is on in the window
     /// (`navigate_sidebar`), else the override of `toggle_sidebar` when the user set one,
-    /// else what `[sidebar] show` says (`auto`: two or more spaces; `always`: also one
-    /// space). Never where the window cannot have a second space (the hotkey window, a
+    /// else what `[sidebar] show` says (`auto`: two or more spaces, or two or more machines;
+    /// `always`: also one space). Never where the window cannot have a second space (the hotkey window, a
     /// frontend that does not show spaces).
     pub fn sidebar_shown(&self, window: WindowId) -> bool {
         self.sidebar_on(window)
@@ -109,7 +114,10 @@ impl Workspace {
             return false;
         };
         let default_shown = match self.config.sidebar.show {
-            SidebarShow::Auto => w.layout.spaces().len() > 1,
+            SidebarShow::Auto => {
+                w.layout.spaces().len() > 1
+                    || (self.shows_machines && !self.config.hosts.is_empty())
+            }
             SidebarShow::Always => true,
         };
         self.spaces_unavailable(window).is_none() && w.sidebar.unwrap_or(default_shown)
@@ -240,6 +248,8 @@ impl Workspace {
     /// with `at_start`, in the directory of `pane` when `spawn` has none. Without `space`
     /// it is the space of `pane`, and for a pinned pane the space on screen. The tab
     /// becomes the active tab of its space, and a space that does not show stays so.
+    /// Without `space`, a `spawn` for another machine than that of `pane` opens in the space
+    /// of that machine that the window showed last, or in a new one, and shows it.
     /// `None` when `pane` or `space` is gone.
     pub(super) fn open_tab(
         &mut self,
@@ -248,11 +258,16 @@ impl Workspace {
         spawn: &SpawnOptions,
         at_start: bool,
     ) -> Result<Option<OpenedTab>> {
-        let space = space.or_else(|| self.space_showing(pane));
-        let Some((space, window)) = space.and_then(|s| Some((s, self.window_of_space(s)?))) else {
+        let named = space.is_some();
+        let here = space.or_else(|| self.space_showing(pane));
+        let Some((here, window)) = here.and_then(|s| Some((s, self.window_of_space(s)?))) else {
             return Ok(None);
         };
-        let Some((tab, pane)) = self.spawn_tab(window, pane, spawn)? else {
+        let (machine, space) = self.place_for_tab(window, space, here, spawn)?;
+        let Some(space) = space else {
+            return self.new_space_on(machine, window, pane, spawn, None);
+        };
+        let Some((tab, pane)) = self.spawn_tab(machine, window, pane, spawn)? else {
             return Ok(None);
         };
         let opened = OpenedTab {
@@ -269,6 +284,10 @@ impl Workspace {
                 tab: tab_index,
             };
             layout.insert_tab(at, tab);
+            // The caller asked for a tab at a pane, and got it on another machine.
+            if !named && opened.space != here {
+                layout.select_space(at.space);
+            }
             true
         });
         Ok(Some(opened))
@@ -294,7 +313,23 @@ impl Workspace {
         if self.spaces_unavailable(window).is_some() {
             return Ok(None);
         }
-        let Some((tab, pane)) = self.spawn_tab(window, pane, spawn)? else {
+        let Some(here) = self.space_showing(pane) else {
+            return Ok(None);
+        };
+        let (machine, _) = self.place_for_tab(window, None, here, spawn)?;
+        self.new_space_on(machine, window, pane, spawn, name)
+    }
+
+    /// [`Workspace::new_space`] on `machine`.
+    pub(super) fn new_space_on(
+        &mut self,
+        machine: Option<String>,
+        window: WindowId,
+        pane: PaneId,
+        spawn: &SpawnOptions,
+        name: Option<String>,
+    ) -> Result<Option<OpenedTab>> {
+        let Some((tab, pane)) = self.spawn_tab(machine.clone(), window, pane, spawn)? else {
             return Ok(None);
         };
         let tab_id = tab.id();
@@ -307,7 +342,7 @@ impl Workspace {
         }
         let mut space = None;
         self.change_layout(window, |layout| {
-            let index = layout.add_space(tab);
+            let index = layout.add_space_on(machine, tab);
             let new = layout.space_mut(index).expect("the new space");
             new.name = name;
             space = Some(new.id());
@@ -348,22 +383,23 @@ impl Workspace {
         })
     }
 
-    /// Move `space` to position `index` (clamped to the end) among the spaces of its window
-    /// (a drag of its row). The window shows the same space as before.
+    /// Move `space` to position `index` (clamped to the end) among the spaces of its machine
+    /// in its window (a drag of its row). The window shows the same space as before.
     pub fn move_space_to(&mut self, space: SpaceId, index: usize) -> bool {
         let Some(window) = self.window_of_space(space) else {
             return false;
         };
         self.change_layout(window, |layout| {
             let from = layout.space_index(space).expect("the space of the window");
-            let index = index.min(layout.spaces().len() - 1);
-            from != index && layout.place_space(from, index)
+            let machine = layout.spaces()[from].machine();
+            let index = index.min(layout.spaces_of_machine(machine).len() - 1);
+            layout.place_on_machine(from) != index && layout.place_space(from, index)
         })
     }
 
     /// Why `tab` cannot move to `space` (`None`: it can): the window of `space` cannot
-    /// have spaces, `tab` is a tab of tmux or is in `space` already, or one of the two is
-    /// gone ([`Unavailable::NotNow`]). The tab can be in another window.
+    /// have spaces, `tab` is a tab of tmux or is in `space` already, `space` is on another
+    /// machine, or one of the two is gone ([`Unavailable::NotNow`]). The tab can be in another window.
     pub fn move_tab_to_space_unavailable(&self, tab: TabId, space: SpaceId) -> Option<Unavailable> {
         let (Some(source), Some(target)) = (self.window_of_tab(tab), self.window_of_space(space))
         else {
@@ -377,9 +413,22 @@ impl Workspace {
         }
         let here = self.window(source).and_then(|w| {
             let at = w.layout.tab_index(tab)?;
-            Some(w.layout.spaces()[at.space].id())
+            Some(&w.layout.spaces()[at.space])
         });
-        (here == Some(space)).then_some(Unavailable::SameSpace)
+        let there = self.window(target).and_then(|w| {
+            let at = w.layout.space_index(space)?;
+            Some(&w.layout.spaces()[at])
+        });
+        let (Some(here), Some(there)) = (here, there) else {
+            return Some(Unavailable::NotNow);
+        };
+        if here.id() == there.id() {
+            Some(Unavailable::SameSpace)
+        } else if here.machine() != there.machine() {
+            Some(Unavailable::OtherMachine)
+        } else {
+            None
+        }
     }
 
     /// Why `space` cannot move by `delta` places in the list of its window (`None`: it can):
@@ -394,8 +443,13 @@ impl Workspace {
             return Some(reason);
         }
         let layout = self.window(window).map(|w| &w.layout);
-        let count = layout.map_or(0, |l| l.spaces().len());
-        let index = layout.and_then(|l| l.space_index(space)).unwrap_or(0);
+        let (index, count) = layout
+            .and_then(|l| {
+                let at = l.space_index(space)?;
+                let count = l.spaces_of_machine(l.spaces()[at].machine()).len();
+                Some((l.place_on_machine(at), count))
+            })
+            .unwrap_or_default();
         if count < 2 {
             Some(Unavailable::OneSpace)
         } else if delta < 0 && index == 0 {
@@ -418,7 +472,8 @@ impl Workspace {
             return false;
         };
         let layout = self.window(window).map(|w| &w.layout);
-        let Some(index) = layout.and_then(|l| l.space_index(space)) else {
+        let Some(index) = layout.and_then(|l| Some(l.place_on_machine(l.space_index(space)?)))
+        else {
             return false;
         };
         self.move_space_to(space, index.saturating_add_signed(delta))
@@ -543,7 +598,9 @@ impl Workspace {
             spaces: spaces
                 .map(|(index, space)| SpaceSnapshot {
                     id: space.id(),
-                    name: self.name_of_space(space, index),
+                    machine: space.machine().map(str::to_owned),
+                    number: w.layout.place_on_machine(index) + 1,
+                    name: self.name_of_space(space, w.layout.place_on_machine(index)),
                     custom_name: space.name.clone(),
                     active_tab: space.active_index(),
                     tabs: self.tab_snapshots(w, index),
@@ -702,7 +759,7 @@ mod tests {
         let a = ws.focused_pane(window).unwrap();
         ws.poll_events();
         let actions = space_actions();
-        assert_eq!(actions.len(), 28);
+        assert_eq!(actions.len(), 30);
         for action in actions {
             assert_eq!(
                 unavailable(&ws, action, a),

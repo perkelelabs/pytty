@@ -480,6 +480,7 @@ pub unsafe extern "C" fn pytty_app_poll_events(
                 e.code = i32::from(pending);
                 e
             }
+            WorkspaceEvent::MachineUnreachable { .. } => continue,
             WorkspaceEvent::SidebarNavigation(window) => {
                 Builder::new(PyTTYEventKind::SidebarNavigation).window(window)
             }

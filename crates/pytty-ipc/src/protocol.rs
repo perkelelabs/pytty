@@ -310,7 +310,11 @@ pub struct SpaceInfo {
     pub id: u64,
     /// The name for people: the name that the user gave, else the name from its directory.
     pub name: String,
-    /// Its position in the window, from 1.
+    /// Its machine: the name of a `[[hosts]]` entry or an SSH host. Not there for this
+    /// computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// Its position among the spaces of its machine in the window, from 1.
     pub number: usize,
     /// The space on screen: one space in each window.
     pub active: bool,

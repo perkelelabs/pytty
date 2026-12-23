@@ -95,6 +95,9 @@ pub enum Action {
     CloseSpace,
     NextSpace,
     PreviousSpace,
+    /// Show the next machine of the sidebar, with the space that the window showed there last.
+    NextMachine,
+    PreviousMachine,
     /// 1-based.
     SelectSpace(u8),
     /// Move the space on screen up (negative) or down in the list of spaces.
@@ -257,6 +260,12 @@ impl Action {
         ("close_space", Action::CloseSpace, "Close Space"),
         ("next_space", Action::NextSpace, "Next Space"),
         ("previous_space", Action::PreviousSpace, "Previous Space"),
+        ("next_machine", Action::NextMachine, "Next Machine"),
+        (
+            "previous_machine",
+            Action::PreviousMachine,
+            "Previous Machine",
+        ),
         ("rename_space", Action::RenameSpace, "Rename Space"),
         ("toggle_sidebar", Action::ToggleSidebar, "Show Sidebar"),
         (
@@ -464,6 +473,8 @@ impl Action {
             Action::RenameSpace,
             Action::NextSpace,
             Action::PreviousSpace,
+            Action::NextMachine,
+            Action::PreviousMachine,
             Action::MoveSpace(-1),
             Action::MoveSpace(1),
         ]);
@@ -591,7 +602,13 @@ impl Action {
                 | Action::ToggleSidebar
                 | Action::ToggleAgentsSort
                 | Action::NavigateSidebar
-        )
+        ) || self.needs_machines()
+    }
+
+    /// Whether the action is one of the machine actions: it runs only where the frontend shows
+    /// machines ([`crate::Workspace::set_shows_machines`]).
+    pub fn needs_machines(self) -> bool {
+        matches!(self, Action::NextMachine | Action::PreviousMachine)
     }
 
     /// The stable id: the config-file spelling, e.g. `split:right`. Same as `to_string`.
@@ -1854,6 +1871,8 @@ pub const PREFIX_DEFAULTS: &[(&str, Action)] = &[
     ("prefix+shift+d", Action::CloseSpace),
     ("prefix+b", Action::ToggleSidebar),
     ("prefix+w", Action::NavigateSidebar),
+    ("prefix+m", Action::NextMachine),
+    ("prefix+shift+m", Action::PreviousMachine),
     ("prefix+space", Action::FirstAgent),
     ("prefix+a", Action::NextAgent),
     ("prefix+shift+a", Action::PreviousAgent),
@@ -2813,6 +2832,8 @@ mod tests {
             ("prefix+shift+n", Action::NewSpace),
             ("prefix+b", Action::ToggleSidebar),
             ("prefix+w", Action::NavigateSidebar),
+            ("prefix+m", Action::NextMachine),
+            ("prefix+shift+m", Action::PreviousMachine),
             ("prefix+shift+w", Action::RenameSpace),
             ("prefix+shift+d", Action::CloseSpace),
             ("prefix+c", Action::NewTab),

@@ -9,8 +9,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use pytty_core::{
-    Action, Config, Direction, GridSize, HostConfig, Notify, ProgramState, Session, SessionConfig,
-    SpawnOptions, Workspace,
+    Action, Config, Direction, GridSize, HostConfig, MachineLink, Notify, ProgramState, Session,
+    SessionConfig, SpawnOptions, Unavailable, Workspace, WorkspaceEvent,
 };
 use pytty_pty::PtySize;
 use pytty_pty::tyttyy::{Role, TyttyyConnection};
@@ -1095,8 +1095,51 @@ fn restored_remote_panes_wait_for_the_network() {
     wait_for_text(session, "kept", Duration::from_secs(10));
 }
 
+/// The machine of the program of `pane`; `None` is this computer.
+fn machine_of(ws: &Workspace, pane: pytty_core::PaneId) -> Option<String> {
+    let identity = ws.session(pane).unwrap().tyttyy_running_identity();
+    identity.map(|(host, _)| host).filter(|h| h != "local")
+}
+
+/// `(machine, number, tabs, on screen)` of each space of `window`.
+fn spaces_of(
+    ws: &Workspace,
+    window: pytty_core::WindowId,
+) -> Vec<(Option<String>, usize, usize, bool)> {
+    let all = ws.spaces(window).unwrap();
+    let spaces = all.spaces.iter().enumerate();
+    spaces
+        .map(|(at, space)| {
+            let on_screen = at == all.active_space;
+            (
+                space.machine.clone(),
+                space.number,
+                space.tabs.len(),
+                on_screen,
+            )
+        })
+        .collect()
+}
+
+/// A workspace of a frontend that shows spaces and machines.
+fn workspace_with_machines(config: Config) -> Workspace {
+    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    ws.set_shows_spaces(true);
+    ws.set_shows_machines(true);
+    ws
+}
+
+fn wait_for_link(ws: &mut Workspace, window: pytty_core::WindowId, link: MachineLink) {
+    let start = Instant::now();
+    while ws.machines(window)[1].link != link {
+        assert!(start.elapsed() < Duration::from_secs(10), "no {link:?}");
+        thread::sleep(Duration::from_millis(20));
+        ws.poll_events();
+    }
+}
+
 #[test]
-fn new_tabs_start_on_the_configured_machine_and_here_without_a_network() {
+fn each_machine_has_its_own_spaces() {
     let Ok(bin) = find_tyttyy_bin() else {
         eprintln!("skipping: tyttyy binary not present");
         return;
@@ -1105,49 +1148,174 @@ fn new_tabs_start_on_the_configured_machine_and_here_without_a_network() {
     let network = Network::new(&state);
     network.connect();
     let mut config = network.config(&bin);
-    config.window.new_tab_machine = "far".into();
+    config.window.confirm_close = false;
+    config.window.undo_close_seconds = 0;
     config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "cat".into()];
-    let host = |ws: &Workspace, pane| {
-        let identity = ws.session(pane).unwrap().tyttyy_running_identity();
-        identity.map(|(host, _)| host)
-    };
-    let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    let far = Some("far".to_owned());
+    let mut ws = workspace_with_machines(config);
     let win = ws.open_window(None).unwrap();
-    let remote = ws.focused_pane(win).unwrap();
-    assert_eq!(host(&ws, remote).as_deref(), Some("far"));
+    let here = ws.focused_pane(win).unwrap();
+    assert_eq!(machine_of(&ws, here), None);
+    assert!(ws.sidebar_shown(win), "the machines need the sidebar");
+    wait_for_link(&mut ws, win, MachineLink::Connected);
+    let names = |ws: &Workspace| -> Vec<(Option<String>, bool)> {
+        let rows = ws.machines(win).into_iter();
+        rows.map(|row| (row.machine, row.active)).collect()
+    };
+    assert_eq!(names(&ws), [(None, true), (far.clone(), false)]);
 
-    // A command is for this computer, and a split of its pane stays here.
-    let local = SpawnOptions {
-        command: Some(vec!["/bin/sh".into(), "-c".into(), "cat".into()]),
+    // The first look at a machine makes a space with a tab there.
+    assert!(ws.select_machine(win, Some("far")).unwrap());
+    let there = ws.focused_pane(win).unwrap();
+    assert_eq!(machine_of(&ws, there), far);
+    assert_eq!(names(&ws), [(None, false), (far.clone(), true)]);
+    assert_eq!(
+        spaces_of(&ws, win),
+        [(None, 1, 1, false), (far.clone(), 1, 1, true)]
+    );
+
+    // New tabs, splits, spaces and windows stay on the machine on screen.
+    for action in [
+        Action::NewTab,
+        Action::Split(Direction::Right),
+        Action::NewSpace,
+    ] {
+        let pane = ws.focused_pane(win).unwrap();
+        assert!(ws.perform(action, pane).unwrap());
+        let pane = ws.focused_pane(win).unwrap();
+        assert_eq!(machine_of(&ws, pane), far, "{action}");
+    }
+    let expected = [
+        (None, 1, 1, false),
+        (far.clone(), 1, 2, false),
+        (far.clone(), 2, 1, true),
+    ];
+    assert_eq!(spaces_of(&ws, win), expected);
+    let pane = ws.focused_pane(win).unwrap();
+    assert!(ws.perform(Action::NewWindow, pane).unwrap());
+    let other = *ws.windows().last().unwrap();
+    assert_eq!(spaces_of(&ws, other), [(far.clone(), 1, 1, true)]);
+    ws.close_pane(ws.focused_pane(other).unwrap());
+
+    // The numbers are those of the machine on screen, and next_space stays there.
+    assert!(ws.perform(Action::SelectSpace(1), pane).unwrap());
+    assert!(spaces_of(&ws, win)[1].3);
+    let why = |ws: &Workspace, action| ws.action_info(action, pane).unavailable;
+    assert_eq!(
+        why(&ws, Action::SelectSpace(3)),
+        Some(Unavailable::FewerSpaces(3))
+    );
+    for _ in 0..2 {
+        assert!(ws.perform(Action::NextSpace, pane).unwrap());
+        assert_eq!(spaces_of(&ws, win)[0], (None, 1, 1, false));
+    }
+    assert!(ws.perform(Action::NextSpace, pane).unwrap());
+
+    // A program cannot move to another machine.
+    let all = ws.spaces(win).unwrap();
+    let tab = all.spaces[1].tabs[0].id;
+    let local = all.spaces[0].id;
+    assert_eq!(
+        ws.move_tab_to_space_unavailable(tab, local),
+        Some(Unavailable::OtherMachine)
+    );
+    assert!(!ws.move_tab_to_space(tab, local));
+
+    // Each machine comes back with the space that showed last, also through a pane.
+    assert!(ws.perform(Action::NextMachine, pane).unwrap());
+    assert!(spaces_of(&ws, win)[0].3);
+    assert!(ws.perform(Action::PreviousMachine, here).unwrap());
+    assert!(spaces_of(&ws, win)[2].3);
+    assert!(ws.focus_pane(here));
+    assert_eq!(names(&ws), [(None, true), (far.clone(), false)]);
+
+    // `pytty new-tab --host far`, and a command of this computer from the other machine.
+    let on = |host: Option<&str>, command: Option<&str>| SpawnOptions {
+        host: host.map(str::to_owned),
+        command: command.map(|c| vec!["/bin/sh".into(), "-c".into(), c.into()]),
         ..SpawnOptions::default()
     };
-    let here = ws.open_window_with(None, &local).unwrap();
-    let here = ws.focused_pane(here).unwrap();
-    assert_eq!(host(&ws, here), None);
-    let split = |ws: &mut Workspace, pane| {
-        ws.perform(Action::Split(Direction::Right), pane).unwrap();
-        let window = ws.window_of(pane).unwrap();
-        ws.focused_pane(window).unwrap()
-    };
-    let beside = split(&mut ws, here);
-    assert_ne!(beside, here);
-    assert_eq!(host(&ws, beside), None);
-    let beside = split(&mut ws, remote);
-    assert_ne!(beside, remote);
-    assert_eq!(host(&ws, beside).as_deref(), Some("far"));
+    ws.new_tab(here, None, &on(Some("far"), None)).unwrap();
+    assert_eq!(spaces_of(&ws, win)[2], (far.clone(), 2, 2, true));
+    let pane = ws.focused_pane(win).unwrap();
+    ws.new_tab(pane, None, &on(None, Some("cat"))).unwrap();
+    assert_eq!(spaces_of(&ws, win)[0], (None, 1, 2, true));
+    let local_pane = ws.focused_pane(win).unwrap();
+    assert_eq!(machine_of(&ws, local_pane), None);
+    let wrong = ws.new_tab(here, Some(local), &on(Some("far"), None));
+    assert!(wrong.is_err(), "the space is on this computer");
 
-    network.lose();
-    thread::sleep(Duration::from_millis(300));
-    let start = Instant::now();
+    // The last space of a machine closes: its row stays.
+    for space in ws.spaces(win).unwrap().spaces.into_iter().skip(1) {
+        let pane = ws.space_pane(space.id).unwrap();
+        ws.perform(Action::CloseSpace, pane).unwrap();
+    }
+    assert_eq!(spaces_of(&ws, win), [(None, 1, 2, true)]);
+    assert_eq!(names(&ws), [(None, true), (far, false)]);
+}
+
+#[test]
+fn a_machine_that_does_not_answer_gets_no_tab_of_this_computer() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("offline");
+    let network = Network::new(&state);
+    network.connect();
+    let mut config = network.config(&bin);
+    config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "cat".into()];
+    let mut ws = workspace_with_machines(config);
     let win = ws.open_window(None).unwrap();
-    assert_eq!(host(&ws, ws.focused_pane(win).unwrap()), None);
-    assert!(start.elapsed() < Duration::from_secs(5));
+    wait_for_link(&mut ws, win, MachineLink::Connected);
+    network.lose();
+    wait_for_link(&mut ws, win, MachineLink::Offline);
+
+    ws.poll_events();
+    let revision = ws.spaces_revision();
     let start = Instant::now();
-    ws.open_window(None).unwrap();
-    assert!(
-        start.elapsed() < Duration::from_secs(1),
-        "only the first tab waits"
-    );
+    assert!(ws.select_machine(win, Some("far")).is_err());
+    assert!(start.elapsed() < Duration::from_secs(1), "the UI waits");
+    let unreachable = WorkspaceEvent::MachineUnreachable {
+        window: win,
+        machine: "far".into(),
+    };
+    assert!(ws.poll_events().contains(&unreachable));
+    assert_eq!(spaces_of(&ws, win), [(None, 1, 1, true)]);
+
+    // It comes back by itself, with no pane that needs it.
+    network.connect();
+    wait_for_link(&mut ws, win, MachineLink::Connected);
+    assert_ne!(ws.spaces_revision(), revision, "the sidebar reads the list");
+    assert!(ws.select_machine(win, Some("far")).unwrap());
+}
+
+#[test]
+fn a_restore_brings_the_spaces_of_each_machine_back() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("machine-restore");
+    let network = Network::new(&state);
+    network.connect();
+    let mut config = network.config(&bin);
+    config.restore.processes = true;
+    config.terminal.command = vec!["/bin/sh".into(), "-c".into(), "cat".into()];
+    let saved = state.dir.join("workspace");
+    std::fs::create_dir_all(&saved).unwrap();
+    let expected = [(None, 1, 1, false), (Some("far".to_owned()), 1, 1, true)];
+    {
+        let mut ws = workspace_with_machines(config.clone());
+        let win = ws.open_window(None).unwrap();
+        wait_for_link(&mut ws, win, MachineLink::Connected);
+        ws.select_machine(win, Some("far")).unwrap();
+        assert_eq!(spaces_of(&ws, win), expected);
+        ws.save_session(&saved, false).unwrap();
+    }
+    let mut ws = workspace_with_machines(config);
+    let windows = ws.restore_session(&saved).unwrap();
+    assert_eq!(spaces_of(&ws, windows[0]), expected);
 }
 
 /// By hand, against a real machine: `PYTTY_TEST_TRANSPORT="peti connect main"`. It ends the
@@ -1162,15 +1330,18 @@ fn a_real_machine_continues_after_its_transport_ends() {
     let script = format!("echo $$ > {}; exec {transport}", pid.display());
     let mut config = Config::default();
     config.restore.processes = false;
-    config.window.new_tab_machine = "real".into();
     config.hosts.push(HostConfig {
         name: "real".into(),
         transport: Some(vec!["/bin/sh".into(), "-c".into(), script]),
         ..HostConfig::default()
     });
     let (mut ws, _) = Workspace::new(config, Arc::new(|_: Notify| {}));
+    let real = SpawnOptions {
+        host: Some("real".into()),
+        ..SpawnOptions::default()
+    };
     let start = Instant::now();
-    let win = ws.open_window(None).unwrap();
+    let win = ws.open_window_with(None, &real).unwrap();
     eprintln!("first tab: {:?}", start.elapsed());
     let session = ws.session(ws.focused_pane(win).unwrap()).unwrap();
     assert_eq!(session.tyttyy_identity().unwrap().0, "real");
@@ -1187,7 +1358,7 @@ fn a_real_machine_continues_after_its_transport_ends() {
     eprintln!("back after {:?}", start.elapsed());
 
     let start = Instant::now();
-    let second = ws.open_window(None).unwrap();
+    let second = ws.open_window_with(None, &real).unwrap();
     eprintln!("second tab: {:?}", start.elapsed());
     for win in [win, second] {
         let session = ws.session(ws.focused_pane(win).unwrap()).unwrap();

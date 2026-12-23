@@ -750,10 +750,12 @@ impl Workspace {
             let window_prefix = priority_window_prefix(window, w.id, number, hotkey);
             let spaces = w.layout.spaces();
             for (at, space) in spaces.iter().enumerate() {
-                let space_name = self.name_of_space(space, at);
-                // The place names the space only when the window has two or more.
-                let name = (spaces.len() > 1).then_some(space_name.as_str());
-                let shown_space = (!hotkey && spaces.len() > 1).then_some(space_name.as_str());
+                let space_name = self.full_name_of_space(&w.layout, at);
+                // The place names the space only when the window has two or more, or when it
+                // is on another machine.
+                let names_space = spaces.len() > 1 || space.machine().is_some();
+                let name = names_space.then_some(space_name.as_str());
+                let shown_space = name.filter(|_| !hotkey);
                 let mut group = Group {
                     heading: AgentsHeading {
                         window: w.id,

@@ -17,6 +17,7 @@ mod ended;
 mod focus_history;
 mod insert_path;
 mod link_opening;
+mod machines;
 mod navigation;
 mod processes;
 mod relaunch;
@@ -80,6 +81,12 @@ pub enum WorkspaceEvent {
     WindowClosed(WindowId),
     /// Tabs, splits, ratios, zoom or focus changed: re-read [`Workspace::snapshot`].
     LayoutChanged(WindowId),
+    /// A new terminal in `window` could not start, because `machine` does not answer. Tell the
+    /// user.
+    MachineUnreachable {
+        window: WindowId,
+        machine: String,
+    },
     /// An event from a pane's session (title, bell, notification, clipboard write, exit).
     Pane {
         pane: PaneId,
@@ -220,6 +227,7 @@ pub use broadcast::Broadcast;
 pub use insert_path::{
     InsertPath, MAX_PATH_ITEMS, PathCompletion, PathItem, PathItemKind, PathList,
 };
+pub use machines::{MachineLink, MachineRow};
 pub use navigation::{SidebarItem, SidebarNavigation};
 pub use processes::{MigrationReport, SessionBackend};
 pub use restore::{
@@ -438,6 +446,10 @@ pub enum Unavailable {
     FirstSpace,
     /// Move Space Down: the space is the last one of its window.
     LastSpace,
+    /// Next Machine, Previous Machine: the config names no other machine.
+    NoMachines,
+    /// Move Tab to Space: the space is on another machine, and a program cannot move there.
+    OtherMachine,
 }
 
 impl fmt::Display for Unavailable {
@@ -473,6 +485,8 @@ impl fmt::Display for Unavailable {
             Self::HotkeyWindow => "Not for the hotkey window",
             Self::OneSpace => "Needs two or more spaces",
             Self::FewerSpaces(n) => return write!(f, "Needs {n} or more spaces"),
+            Self::NoMachines => "Needs another machine",
+            Self::OtherMachine => "The space is on another machine",
             Self::SameSpace => "The tab is in this space",
             Self::TmuxTab => "Not for a tmux tab",
             Self::FirstSpace => "The space is first",
@@ -545,6 +559,8 @@ struct Window {
     /// (`toggle_agents_sort`), never the same as `[sidebar] agents_sort`; none: the setting.
     /// Saved with the session.
     agents_sort: Option<AgentsSort>,
+    /// The space that the window showed last on each machine (`None`: this computer).
+    machine_spaces: BTreeMap<Option<String>, SpaceId>,
 }
 
 impl Window {
@@ -563,6 +579,7 @@ impl Window {
             sidebar_width: None,
             sidebar_split: None,
             agents_sort: None,
+            machine_spaces: BTreeMap::new(),
         }
     }
 }
@@ -720,6 +737,10 @@ pub struct Workspace {
     repository_names: space_name::RepositoryNames,
     /// The frontend shows spaces ([`Workspace::set_shows_spaces`]).
     shows_spaces: bool,
+    /// The frontend shows machines ([`Workspace::set_shows_machines`]).
+    shows_machines: bool,
+    /// The connection to each other machine at the last look, for `spaces_revision`.
+    machine_links: Vec<(String, MachineLink)>,
     /// The program names of the panes, for the agents list.
     agent_panes: agents::AgentPanes,
     /// Debounced background writer that keeps `session.toml` current while running.
@@ -819,6 +840,8 @@ impl Workspace {
             navigation: None,
             repository_names: Default::default(),
             shows_spaces: false,
+            shows_machines: false,
+            machine_links: Vec::new(),
             agent_panes: Default::default(),
             checkpoint: restore::Checkpointer::default(),
             checkpoint_dirty: false,
@@ -1117,7 +1140,9 @@ impl Workspace {
     /// Grouped active keybindings for the shortcuts overlay (`AppUi::ShortcutsOverlay`),
     /// following [`crate::menu_bar::MENU_BAR`] and omitting unbound or unavailable actions.
     pub fn shortcuts_overlay(&self) -> Vec<crate::shortcuts::ShortcutOverlayGroup> {
-        crate::shortcuts::build_shortcuts_overlay(&self.bindings, self.platform, self.shows_spaces)
+        crate::shortcuts::build_shortcuts_overlay(&self.bindings, self.platform, |action| {
+            self.shows_action(action)
+        })
     }
 
     /// The prefix key in effect formatted for the current platform (e.g. `"Ctrl+F"` or
@@ -1129,8 +1154,14 @@ impl Workspace {
     }
 
     fn without_hidden(&self, mut shortcuts: Vec<ShortcutInfo>) -> Vec<ShortcutInfo> {
-        shortcuts.retain(|info| self.shows_spaces || !info.action.needs_spaces());
+        shortcuts.retain(|info| self.shows_action(info.action));
         shortcuts
+    }
+
+    /// Whether the frontend shows what `action` acts on: the spaces and the machines.
+    pub(crate) fn shows_action(&self, action: Action) -> bool {
+        (self.shows_spaces || !action.needs_spaces())
+            && (self.shows_machines || !action.needs_machines())
     }
 
     /// The action that has `chord` now, if any: a shortcut editor shows it as a conflict.
@@ -1603,11 +1634,16 @@ impl Workspace {
         let size = size
             .unwrap_or_else(|| GridSize::new(self.config.window.columns, self.config.window.rows));
         let window = WindowId::new();
-        let pane = self.spawn_pane(window, size, None, spawn)?;
+        let machine = Self::machine_of_spawn(None, spawn);
+        let pane = self.spawn_pane(machine.clone(), window, size, None, spawn)?;
+        let machine = machine.filter(|_| self.shows_machines);
+        let space = Space::new(Tab::new(pane)).on_machine(machine);
+        let layout = WindowLayout::from_spaces(vec![space], 0).expect("one space");
         self.windows.push(Window {
             focused: true,
-            ..Window::new(window, WindowLayout::new(pane), self.config.font.size)
+            ..Window::new(window, layout, self.config.font.size)
         });
+        self.remember_machine_space(window);
         self.sync_broadcast(window);
         // A new window is taken to be the key one until the frontend says otherwise.
         self.sync_focus(&[], &[window]);
@@ -1618,9 +1654,11 @@ impl Workspace {
 
     /// The tab that `new_tab` makes for `window`, with its first pane: one pane, or the two
     /// panes of `window.new_tab_split`, in the directory of `pane` when `spawn` has none.
-    /// The tab is in no layout yet. `None` when `pane` is gone.
+    /// The tab is in no layout yet. It starts on `machine`, and there is an error when that
+    /// does not answer. `None` when `pane` is gone.
     fn spawn_tab(
         &mut self,
+        machine: Option<String>,
         window: WindowId,
         pane: PaneId,
         spawn: &SpawnOptions,
@@ -1643,9 +1681,9 @@ impl Workspace {
             Some(axis) => split_grid(size, axis, ratio),
             None => (size, size),
         };
-        let opened = self.spawn_pane(window, first_size, Some(pane), spawn)?;
+        let opened = self.spawn_pane(machine.clone(), window, first_size, Some(pane), spawn)?;
         let tab = match split_axis {
-            Some(axis) => match self.spawn_pane(window, second_size, Some(pane), spawn) {
+            Some(axis) => match self.spawn_pane(machine, window, second_size, Some(pane), spawn) {
                 Ok(second) => Tab::split_pair(opened, second, axis, ratio),
                 Err(err) => {
                     self.drop_pane(opened);
@@ -1894,7 +1932,9 @@ impl Workspace {
                 || GridSize::new(self.config.window.columns, self.config.window.rows),
                 Session::size,
             );
-            Some(self.spawn_pane(window, size, Some(pane), &SpawnOptions::default())?)
+            let spawn = SpawnOptions::default();
+            let machine = self.machine_of_split(pane, &spawn);
+            Some(self.spawn_pane(machine, window, size, Some(pane), &spawn)?)
         } else {
             None
         };
@@ -2209,6 +2249,11 @@ impl Workspace {
         let touched: Vec<WindowId> = std::iter::once(source).chain(to.map(|(w, _)| w)).collect();
         let focused_before = self.keyboard_focus(&touched);
         let font_size = self.window(source)?.font_size;
+        let machine = {
+            let layout = &self.window(source)?.layout;
+            let from = layout.tab_index(tab)?;
+            layout.spaces()[from.space].machine().map(str::to_owned)
+        };
         let moved = {
             let layout = &mut self.window_mut(source)?.layout;
             let from = layout.tab_index(tab)?;
@@ -2218,14 +2263,18 @@ impl Workspace {
         let to = to.and_then(|(w, at)| Some((self.windows.iter().position(|x| x.id == w)?, at)));
         let destination = match to {
             Some((i, at)) => {
-                self.windows[i].layout.insert_tab(at, moved);
+                self.windows[i]
+                    .layout
+                    .insert_tab_of_machine(at, machine, moved);
                 self.windows[i].id
             }
             None => {
                 let id = WindowId::new();
+                let space = Space::new(moved).on_machine(machine);
+                let layout = WindowLayout::from_spaces(vec![space], 0)?;
                 self.windows.push(Window {
                     focused: true,
-                    ..Window::new(id, WindowLayout::from_tab(moved), font_size)
+                    ..Window::new(id, layout, font_size)
                 });
                 self.push(WorkspaceEvent::WindowOpened(id));
                 id
@@ -2304,7 +2353,7 @@ impl Workspace {
     /// goes to the program, because the action can do nothing.
     pub fn lookup_key(&self, event: &KeyEvent) -> Option<Action> {
         let action = self.bindings.lookup(event)?;
-        (self.shows_spaces || !action.needs_spaces()).then_some(action)
+        self.shows_action(action).then_some(action)
     }
 
     /// [`Workspace::lookup_key`] for a key in `pane`. A key of a space action is also not
@@ -3399,7 +3448,9 @@ impl Workspace {
         let split = layout.zip(index).is_some_and(|(l, i)| l.is_split(i));
         let need = |ok: bool, why: Unavailable| (!ok).then_some(why);
         let has_session = need(session.is_some(), Unavailable::NotNow);
-        let spaces = layout.map_or(0, |l| l.spaces().len());
+        // The numbers and the order of the spaces are those of the machine on screen.
+        let listed = layout.map_or_else(Vec::new, WindowLayout::listed_spaces);
+        let spaces = listed.len();
         let no_spaces = window.and_then(|w| self.spaces_unavailable(w.id));
         match action {
             Action::Copy => (
@@ -3497,6 +3548,13 @@ impl Workspace {
             Action::NextSpace | Action::PreviousSpace => {
                 (no_spaces.or(need(spaces > 1, Unavailable::OneSpace)), false)
             }
+            Action::NextMachine | Action::PreviousMachine => {
+                let machines = window.map_or(0, |w| self.machines(w.id).len());
+                (
+                    no_spaces.or(need(machines > 1, Unavailable::NoMachines)),
+                    false,
+                )
+            }
             Action::MoveSpace(delta) => {
                 let shown = layout.map(|l| l.active_space().id());
                 let why = shown.map_or(Some(Unavailable::NotNow), |space| {
@@ -3510,8 +3568,9 @@ impl Workspace {
                     index.is_some_and(|i| i < spaces),
                     Unavailable::FewerSpaces(n),
                 );
+                let space = index.and_then(|i| listed.get(i).copied());
                 let active = layout.map(|l| l.active_space_index());
-                (no_spaces.or(few), index.is_some() && index == active)
+                (no_spaces.or(few), space.is_some() && space == active)
             }
             Action::ToggleSidebar => (no_spaces, window.is_some_and(|w| self.sidebar_on(w.id))),
             Action::ToggleAgentsSort => {
@@ -3525,7 +3584,7 @@ impl Workspace {
                 let few = need(to.is_some_and(|i| i < spaces), Unavailable::FewerSpaces(n));
                 let space = layout
                     .zip(to)
-                    .and_then(|(l, i)| l.spaces().get(i))
+                    .and_then(|(l, i)| l.spaces().get(*listed.get(i)?))
                     .map(Space::id);
                 let why = || self.move_tab_to_space_unavailable(tab?.id(), space?);
                 (no_spaces.or(few).or_else(why), false)
@@ -3629,7 +3688,15 @@ impl Workspace {
         let size = session.pane_size();
         match action {
             Action::NewWindow => {
-                self.open_window_with(Some(size), spawn)?;
+                // On the machine that the window shows.
+                let layout = self.window(window).map(|w| &w.layout);
+                let here = layout.and_then(|l| l.active_space().machine());
+                let host = Self::machine_of_spawn(here, spawn);
+                let spawn = SpawnOptions {
+                    host: host.or_else(|| spawn.host.clone()),
+                    ..spawn.clone()
+                };
+                self.open_window_with(Some(size), &spawn)?;
             }
             Action::NewTab | Action::NewTabAtStart => {
                 let at_start = action == Action::NewTabAtStart;
@@ -3768,8 +3835,11 @@ impl Workspace {
                 let forward = action == Action::NextSpace;
                 return Ok(self.change_layout(window, |layout| {
                     layout.cycle_space(forward);
-                    layout.spaces().len() > 1
+                    layout.listed_spaces().len() > 1
                 }));
+            }
+            Action::NextMachine | Action::PreviousMachine => {
+                return self.cycle_machine(window, action == Action::NextMachine);
             }
             Action::SelectSpace(n) => {
                 return Ok(self.change_layout(window, |layout| layout.select_space_number(n)));
@@ -3785,7 +3855,8 @@ impl Workspace {
                     .map(Tab::id);
                 let space = self.window(window).and_then(|w| {
                     let index = usize::from(n).checked_sub(1)?;
-                    w.layout.spaces().get(index).map(Space::id)
+                    let space = *w.layout.listed_spaces().get(index)?;
+                    w.layout.spaces().get(space).map(Space::id)
                 });
                 let (Some(tab), Some(space)) = (tab, space) else {
                     return Ok(false);
@@ -3985,6 +4056,7 @@ impl Workspace {
         self.take_insert_path_ready();
         self.take_installed_build();
         self.take_space_names();
+        self.check_machine_links();
         let mut exited = Vec::new();
         let mut links = Vec::new();
         let mut moved = Vec::new();
@@ -4234,6 +4306,7 @@ impl Workspace {
     }
 
     fn layout_changed(&mut self, window: WindowId) {
+        self.remember_machine_space(window);
         // Splitting, moving or closing panes can change a tab's group too.
         if self.config.window.tab_order == TabOrder::Attention {
             self.order_tabs(window);
@@ -4316,20 +4389,10 @@ impl Workspace {
         })
     }
 
+    /// A new pane on `machine` (`None`: where `spawn` says, else this computer). An error,
+    /// with [`WorkspaceEvent::MachineUnreachable`], when the machine does not answer: a shell
+    /// of this computer in its place would look like one of the machine.
     fn spawn_pane(
-        &mut self,
-        window: WindowId,
-        size: GridSize,
-        cwd_from: Option<PaneId>,
-        spawn: &SpawnOptions,
-    ) -> Result<PaneId> {
-        let machine = self.machine_for(None, spawn);
-        self.spawn_pane_on(machine, window, size, cwd_from, spawn)
-    }
-
-    /// A new pane on the remote `machine`. On this computer when there is none, or when it
-    /// does not answer: a new tab must open without a network too.
-    fn spawn_pane_on(
         &mut self,
         machine: Option<String>,
         window: WindowId,
@@ -4337,21 +4400,17 @@ impl Workspace {
         cwd_from: Option<PaneId>,
         spawn: &SpawnOptions,
     ) -> Result<PaneId> {
-        if let Some(host) = machine {
-            if self.machine_is_ready(&host) {
-                let remote = SpawnOptions {
-                    host: Some(host.clone()),
-                    ..spawn.clone()
-                };
-                match self.spawn_pane_with(window, size, cwd_from, &remote, PaneStart::Fresh) {
-                    Ok(pane) => return Ok(pane),
-                    Err(err) => log::warn!("a new pane could not start on {host}: {err}"),
-                }
-            } else {
-                log::warn!("{host} does not answer: a new pane starts on this computer");
-            }
+        let Some(host) = machine else {
+            return self.spawn_pane_with(window, size, cwd_from, spawn, PaneStart::Fresh);
+        };
+        if !self.machine_is_ready(&host) {
+            return Err(self.machine_unreachable(window, &host));
         }
-        self.spawn_pane_with(window, size, cwd_from, spawn, PaneStart::Fresh)
+        let remote = SpawnOptions {
+            host: Some(host),
+            ..spawn.clone()
+        };
+        self.spawn_pane_with(window, size, cwd_from, &remote, PaneStart::Fresh)
     }
 
     /// [`Workspace::spawn_pane`] with a say in how the terminal starts (restoring).
@@ -4399,11 +4458,10 @@ impl Workspace {
         // different remote `tyttyy` host (where the local path would not exist).
         let same_host_cwd = cwd_from.and_then(|p| {
             let sess = self.session(p)?;
-            if is_remote_tyttyy {
-                let (h, _) = sess.tyttyy_running_identity()?;
-                if spawn.host.as_deref() != Some(h.as_str()) {
-                    return None;
-                }
+            let from = sess.tyttyy_running_identity().map(|(host, _)| host);
+            let from = from.as_deref().unwrap_or("local");
+            if spawn.host.as_deref().unwrap_or("local") != from {
+                return None;
             }
             sess.working_directory()
         });
@@ -4965,8 +5023,8 @@ impl Workspace {
         let Some(size) = self.session(target).map(|session| session.pane_size()) else {
             return Ok(None);
         };
-        let machine = self.machine_for(Some(target), spawn);
-        let pane = self.spawn_pane_on(machine, window, half(size, dir), Some(target), spawn)?;
+        let machine = self.machine_of_split(target, spawn);
+        let pane = self.spawn_pane(machine, window, half(size, dir), Some(target), spawn)?;
         self.change_layout(window, |layout| layout.split(target, dir, pane));
         Ok(Some(pane))
     }

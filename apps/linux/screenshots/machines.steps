@@ -1,0 +1,60 @@
+# The machines list in the sidebar (ADR 0037): this computer and two `[[hosts]]`, one that
+# answers and one that does not. A click on a machine shows its spaces, and the first click
+# makes one; new tabs stay on the machine on screen; a machine that does not answer opens no
+# terminal and says so; navigation mode reaches the list; the Machines page of the settings
+# adds a machine. The other machine is a `tyttyy serve` with its own state directory. Run with
+# COMPOSITOR=x11, and with a tyttyy binary at /target/tyttyy-bin/tyttyy in the target volume.
+# Checks print "machines-check <name>: ok|FAIL".
+exec mkdir -p ~/alpha ~/far/state ~/far/run ~/far/work ~/.config/pytty ~/.local/bin && cp /target/tyttyy-bin/tyttyy ~/.local/bin/ && chmod 700 ~/far/run
+exec printf '%s\n' '#!/bin/sh' "cd $HOME/far/work" "exec env XDG_STATE_HOME=$HOME/far/state XDG_RUNTIME_DIR=$HOME/far/run HOME=$HOME/far/work $HOME/.local/bin/tyttyy serve" > ~/far/serve; chmod +x ~/far/serve
+type PS1='$ '; cd ~/alpha; clear\n
+machines one-machine hidden
+sidebar one-machine-sidebar hidden
+exec printf '# my config\n\n[[hosts]]\nname = "main"\ntransport = ["%s/far/serve"]\n\n[[hosts]]\nname = "attic"\ntransport = ["false"]\n' "$HOME" > ~/.config/pytty/config.toml
+do reload_config
+machines start [pytty-test]|main|attic offline
+sidebar local-space [1 alpha]
+shot local
+# The first look at a machine makes a space with a tab there.
+machine-click 2
+machines on-main pytty-test|[main]|attic offline
+type PS1='$ '; clear; echo far-pane\n
+expect far-pane
+type cd "$HOME"; printf '\\e]7501;state=blocked:app=codex\\e\\\\'; clear; echo far-codex; sleep 600\n
+expect far-codex
+do new_space
+do new_tab
+type PS1='$ '; clear; echo far-second\n
+expect far-second
+shot remote
+exec /target/debug/pytty-linux list
+# Back: only the space of this computer, and the state of the other machine shows.
+machine-click 1
+machines back [pytty-test]|main (blocked)|attic offline
+sidebar back-space [1 alpha]
+shot back
+# A machine that does not answer: the selection stays, and a toast says why.
+machine-click 3
+machines offline [pytty-test]|main (blocked)|attic offline
+exec sleep 0.5
+shot offline
+# The machine comes back with the space that showed last.
+do next_machine
+machines next pytty-test|[main (blocked)]|attic offline
+check-text next-pane far-second
+# Navigation mode: Tab goes from the spaces to the agents, then to the machines.
+do navigate_sidebar
+exec xdotool key Tab Tab
+navigation nav-machine machine 2: Machine main, Connected, Needs you
+exec xdotool key k
+navigation nav-up machine 1: Machine pytty-test, This computer
+shot navigation
+exec xdotool key Return
+machines nav-enter [pytty-test]|main (blocked)|attic offline
+navigation nav-end none
+# The settings window adds a machine.
+do preferences
+exec sleep 1
+prefs machines
+exec sleep 0.5
+shot settings

@@ -253,6 +253,8 @@ pub const MENU_BAR: &[Menu] = &[
                 action("close_space"),
                 action("previous_space"),
                 action("next_space"),
+                action("previous_machine"),
+                action("next_machine"),
                 action("move_space:-1"),
                 action("move_space:1"),
                 submenu(

@@ -58,6 +58,8 @@ pub const SHORTCUT_SECTIONS: &[(&str, &[&str])] = &[
             "rename_space",
             "next_space",
             "previous_space",
+            "next_machine",
+            "previous_machine",
             "move_space:",
             "select_space:",
             "move_tab_to_space:",

@@ -168,7 +168,7 @@ impl Workspace {
             for info in self.actions(target) {
                 if info.action == Action::QuitAndEndPrograms && !self.keeps_programs()
                     || info.action == Action::RelaunchToUpdate && !self.update_waits()
-                    || info.action.needs_spaces() && !self.shows_spaces()
+                    || !self.shows_action(info.action)
                 {
                     continue;
                 }
@@ -195,7 +195,12 @@ impl Workspace {
                 continue;
             };
             for space in &all.spaces {
-                let name = (all.spaces.len() > 1).then_some(space.name.as_str());
+                let full_name = match &space.machine {
+                    Some(machine) => format!("{machine}: {}", space.name),
+                    None => space.name.clone(),
+                };
+                let name =
+                    (all.spaces.len() > 1 || space.machine.is_some()).then_some(full_name.as_str());
                 for (t, tab) in space.tabs.iter().enumerate() {
                     let mut subtitle = place(Some(t), name, w, count);
                     if let Some(cwd) = self.session(tab.focused).and_then(|s| s.cwd()) {

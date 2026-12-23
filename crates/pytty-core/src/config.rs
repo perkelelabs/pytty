@@ -48,8 +48,8 @@ pub use link_open::{
 };
 pub use link_rules::{LinkActionName, LinkRuleConfig};
 pub use pages::{
-    PREFIX_OPTION_KEY, SETTINGS_PAGES, SettingsPageDef, SettingsPageKind, settings_page,
-    settings_page_for_entry, settings_page_for_option,
+    MACHINES_PAGE, PREFIX_OPTION_KEY, SETTINGS_PAGES, SettingsPageDef, SettingsPageKind,
+    settings_page, settings_page_for_entry, settings_page_for_option,
 };
 pub use private_fs::{create_private_dir, read_state, write_private, write_state};
 pub(crate) use private_fs::{read_state_in, write_state_in};
@@ -256,8 +256,6 @@ section! {
         tab_order: TabOrder = TabOrder::Manual, "Tab order";
         /// Start each new tab split into two panes, focusing the first pane. `off`: a single pane; `right`: two panes side by side; `down`: two panes stacked.
         new_tab_split: NewTabSplit = NewTabSplit::Off, "Split new tabs";
-        /// Machine that new windows and tabs start on: the name of a `[[hosts]]` entry, or an SSH host that has `tyttyy`. Empty: this computer. A split starts on the machine of its pane.
-        new_tab_machine: String = String::new(), "New tabs on machine";
         /// Share of the tab given to the first pane when `new_tab_split` is enabled (0.6 is 60/40).
         new_tab_split_ratio: f32 = 0.6, "New tab split ratio", float(0.1, 0.9);
         /// A title bar on each pane: drag it to move the pane, click its pin to show the pane in every tab. `split`: while a tab shows more than one pane.
