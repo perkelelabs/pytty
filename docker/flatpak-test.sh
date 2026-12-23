@@ -124,7 +124,7 @@ keep-programs
 type clear; echo "marker-\$((40+2))"; sleep 600\\n
 expect marker-42
 $(host 'pgrep -f "^sleep 600"' sleep-before)
-$(host 'pgrep -f "[k]ukka-host-agent --ptyd"' daemon-before)
+$(host 'pgrep -f "[p]ytty-host-agent --ptyd"' daemon-before)
 exec touch $dir/ready
 exec while [ ! -e $dir/installed ]; do sleep 0.2; done
 exec test -e /app/.updated && echo "package-flatpak-restart-check updated: ok" >&2 || echo "package-flatpak-restart-check updated: FAIL" >&2
@@ -137,7 +137,7 @@ check-text marker marker-42
 notice no-notice hidden
 exec sed -n "s/^app-commit=//p" /.flatpak-info > $dir/commit
 $(host 'pgrep -f "^sleep 600"' sleep-after)
-$(host 'd=$(pgrep -f "[k]ukka-host-agent --ptyd"); echo "$d $(readlink /proc/$d/exe)"' daemon)
+$(host 'd=$(pgrep -f "[p]ytty-host-agent --ptyd"); echo "$d $(readlink /proc/$d/exe)"' daemon)
 STEPS
 )
 export PYTTY_DEBUG_SCRIPT
