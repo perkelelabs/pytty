@@ -63,6 +63,9 @@ pub enum Action {
     FocusPreviousPane,
     /// Go back to the pane that had the focus before, in any tab or window.
     FocusLastPane,
+    /// Go to the first pane of the agents list in the `priority` order, whatever order the
+    /// list shows, also in another window.
+    FirstAgent,
     /// Go to the next pane of the agents list, also in another window.
     NextAgent,
     /// Go to the previous pane of the agents list, also in another window.
@@ -231,6 +234,7 @@ impl Action {
             Action::FocusLastPane,
             "Last Focused Pane",
         ),
+        ("first_agent", Action::FirstAgent, "First Agent by Priority"),
         ("next_agent", Action::NextAgent, "Next Agent"),
         ("previous_agent", Action::PreviousAgent, "Previous Agent"),
         ("equalize_panes", Action::EqualizePanes, "Equalize Panes"),
@@ -476,6 +480,7 @@ impl Action {
             Action::FocusNextPane,
             Action::FocusPreviousPane,
             Action::FocusLastPane,
+            Action::FirstAgent,
             Action::NextAgent,
             Action::PreviousAgent,
             Action::ResizePane(Left),
@@ -1849,6 +1854,7 @@ pub const PREFIX_DEFAULTS: &[(&str, Action)] = &[
     ("prefix+shift+d", Action::CloseSpace),
     ("prefix+b", Action::ToggleSidebar),
     ("prefix+w", Action::NavigateSidebar),
+    ("prefix+space", Action::FirstAgent),
     ("prefix+a", Action::NextAgent),
     ("prefix+shift+a", Action::PreviousAgent),
     ("prefix+?", Action::ShowShortcutsOverlay),
@@ -2801,6 +2807,7 @@ mod tests {
         let mut expected: Vec<(String, Action)> = [
             ("prefix+prefix", Action::FocusLastPane),
             ("prefix+f", Action::SendPrefix),
+            ("prefix+space", Action::FirstAgent),
             ("prefix+a", Action::NextAgent),
             ("prefix+shift+a", Action::PreviousAgent),
             ("prefix+shift+n", Action::NewSpace),

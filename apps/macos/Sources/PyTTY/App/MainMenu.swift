@@ -150,6 +150,7 @@ enum MainMenu {
             action("show_activity"),
             action("previous_agent"),
             action("next_agent"),
+            action("first_agent"),
             .separator(),
             action("new_space"),
             action("rename_space", title: "Rename Space\u{2026}"),

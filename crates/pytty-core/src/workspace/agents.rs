@@ -24,6 +24,7 @@ use pytty_vt::{ProgramState, Progress, SemanticMark};
 use super::activity::{self, ActivityGroup};
 use super::restore::matching_program;
 use super::{Notify, Workspace, WorkspaceEvent};
+use crate::action::Action;
 use crate::config::{AgentsScope, AgentsSort};
 use crate::diagnostics::{self, Op};
 use crate::layout::{PaneId, Pinned, SpaceId, TabId, WindowId};
@@ -690,7 +691,7 @@ impl Workspace {
             let mut rows: Vec<AgentPaneRow> =
                 groups.into_iter().flat_map(|group| group.rows).collect();
             // A stable sort: rows with the same key keep the order of the windows and tabs.
-            rows.sort_by_key(|row| (row.agent.state, self.agent_panes.recency(row.pane)));
+            rows.sort_by_key(|row| self.priority_key(row));
             return rows.into_iter().map(AgentsListRow::Agent).collect();
         }
         let mut list = Vec::new();
@@ -948,7 +949,7 @@ impl Workspace {
 
     /// The pane where `next_agent` (`previous_agent` when not `forward`) goes from
     /// `current`, in the order of the agents list of its window.
-    pub(super) fn next_agent_pane(&self, current: PaneId, forward: bool) -> Option<PaneId> {
+    fn next_agent_pane(&self, current: PaneId, forward: bool) -> Option<PaneId> {
         let window = self.window_of(current)?;
         let rows: Vec<PaneId> = self
             .agent_panes(window)
@@ -958,11 +959,37 @@ impl Workspace {
         cycle(&rows, current, forward)
     }
 
-    /// `next_agent` or `previous_agent` on `current`. A pane in another window gets the
-    /// focus as with `pytty focus --pane`: its window comes to the front
+    /// The pane where `first_agent` goes from `current`: the first row of the agents list of
+    /// its window in the `priority` order, also when the list shows the `spaces` order.
+    /// `None` when that is `current`.
+    fn first_agent_pane(&self, current: PaneId) -> Option<PaneId> {
+        let window = self.window_of(current)?;
+        self.agent_groups(window)
+            .into_iter()
+            .flat_map(|group| group.rows)
+            .min_by_key(|row| self.priority_key(row))
+            .map(|row| row.pane)
+            .filter(|&pane| pane != current)
+    }
+
+    /// The sort key of `row` in the `priority` order.
+    fn priority_key(&self, row: &AgentPaneRow) -> (AgentPaneState, Reverse<u64>) {
+        (row.agent.state, self.agent_panes.recency(row.pane))
+    }
+
+    /// The pane where `first_agent`, `next_agent` or `previous_agent` goes from `current`.
+    pub(super) fn agent_pane_for(&self, action: Action, current: PaneId) -> Option<PaneId> {
+        match action {
+            Action::FirstAgent => self.first_agent_pane(current),
+            _ => self.next_agent_pane(current, action == Action::NextAgent),
+        }
+    }
+
+    /// `first_agent`, `next_agent` or `previous_agent` on `current`. A pane in another window
+    /// gets the focus as with `pytty focus --pane`: its window comes to the front
     /// ([`Workspace::activate_pane`]).
-    pub(super) fn go_to_agent_pane(&mut self, current: PaneId, forward: bool) -> bool {
-        let Some(pane) = self.next_agent_pane(current, forward) else {
+    pub(super) fn go_to_agent_pane(&mut self, action: Action, current: PaneId) -> bool {
+        let Some(pane) = self.agent_pane_for(action, current) else {
             return false;
         };
         if self.window_of(pane) == self.window_of(current) {

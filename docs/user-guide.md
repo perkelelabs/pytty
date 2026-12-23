@@ -256,6 +256,7 @@ in the config file.
 | Next Pane | `⌘]` | `Ctrl+Shift+]` | `Ctrl+Shift+]` | - |
 | Previous Pane | `⌘[` | `Ctrl+Shift+[` | `Ctrl+Shift+[` | - |
 | Last Focused Pane | - | - | - | `prefix+prefix` |
+| First Agent by Priority | - | - | - | `prefix+space` |
 | Next Agent | `⌥⇧↓` | `Alt+Shift+Down` | `Alt+Shift+Down` | `prefix+a` |
 | Previous Agent | `⌥⇧↑` | `Alt+Shift+Up` | `Alt+Shift+Up` | `prefix+shift+a` |
 | Resize Pane Left | `⌃⌘←` | `Ctrl+Alt+Shift+Left` | `Ctrl+Super+Left`, `Ctrl+Alt+Shift+Left` | - |
@@ -654,7 +655,9 @@ Scripts get the same list with `pytty activity` (see [scripting.md](scripting.md
 pytty keeps a list of the panes where an agent program runs, the agent panes. **Next Agent**
 (Ctrl+F, then A; also Alt+Shift+Down, ⌥⇧↓ on macOS) and **Previous Agent** (Ctrl+F,
 then Shift+A; also Alt+Shift+Up, ⌥⇧↑ on macOS) go to the next or previous agent pane, also
-in another window. They are in the command palette, in the Window menu on macOS and in the
+in another window. **First Agent by Priority** (Ctrl+F, then Space) goes to the agent pane
+that is first in the Priority order (needs you, failed, finished, then the others), also
+when the list shows the Grouped order. They are in the command palette, in the Window menu on macOS and in the
 Window menu of the menu bar on Linux.
 
 Programs in the terminal do not get Alt+Shift+Down and Alt+Shift+Up, also when no agent

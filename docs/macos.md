@@ -202,7 +202,7 @@ config. The Swift side mirrors it and does platform work only:
   tooltip only when they changed (the revision changes at each title change, and Claude Code
   animates its title while it works). The worker of the core finds a new program with no
   event, so `Core.poll` also calls `coreDidHandleEvents` when only the revision changed. Next
-  Agent and Previous Agent are in the Window menu (⌥⇧↓, ⌥⇧↑); with Settings in front they
+  Agent, Previous Agent (⌥⇧↓, ⌥⇧↑) and First Agent by Priority are in the Window menu; with Settings in front they
   start from the frontmost terminal window. Settings > Sidebar has Agents of, Order of
   agents, Agent programs (Add Program) and Show the selection while navigating, made from the
   schema.

@@ -293,6 +293,35 @@ fn the_sort_of_a_window_orders_its_list_and_next_agent() {
     assert_eq!(h.ws.focused_pane(window), Some(blocked));
 }
 
+/// First Agent goes to the top of the priority order, also when the list shows the `spaces`
+/// order and the pane is in another window. On the first pane it does nothing.
+#[test]
+fn first_agent_goes_to_the_top_of_the_priority_order() {
+    for sort in [AgentsSort::Spaces, AgentsSort::Priority] {
+        let mut h = Harness::new(|config| config.sidebar.agents_sort = sort);
+        let first = h.ws.open_window(None).unwrap();
+        let quiet = h.ws.focused_pane(first).unwrap();
+        let info = h.ws.action_info(Action::FirstAgent, quiet);
+        assert_eq!(info.unavailable, Some(Unavailable::NoAgentPane));
+        let working = h.tab_printing(quiet, "7501;state=working");
+        let second = h.ws.open_window(None).unwrap();
+        let blocked = h.tab_printing(h.ws.focused_pane(second).unwrap(), "7501;state=blocked");
+        h.wait_until("two reports", |ws| ws.agent_panes(first).len() == 2);
+        h.ws.poll_events();
+
+        for from in [quiet, working] {
+            assert!(h.ws.focus_pane(from));
+            assert!(h.ws.perform(Action::FirstAgent, from).unwrap(), "{sort:?}");
+            assert_eq!(h.ws.focused_pane(second), Some(blocked));
+            let events = h.ws.poll_events();
+            assert!(events.contains(&WorkspaceEvent::ActivateWindow(second)));
+        }
+        let info = h.ws.action_info(Action::FirstAgent, blocked);
+        assert_eq!(info.unavailable, Some(Unavailable::NoAgentPane));
+        assert!(!h.ws.perform(Action::FirstAgent, blocked).unwrap());
+    }
+}
+
 /// A place names the window only when two or more windows that are not the hotkey window
 /// are open, and never with `agents_scope = "window"`: then all rows are of one window.
 #[test]

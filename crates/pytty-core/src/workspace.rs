@@ -414,7 +414,8 @@ pub enum Unavailable {
     NoNewerBuild,
     /// Last Focused Pane: no other open pane had the focus.
     NoLastPane,
-    /// Next Agent, Previous Agent: no other pane is in the agents list.
+    /// Next Agent, Previous Agent: no other pane is in the agents list. First Agent by
+    /// Priority: also when the pane is the first one.
     NoAgentPane,
     /// The pane has no terminal, or the action never runs (`unbind`).
     NotNow,
@@ -3566,9 +3567,8 @@ impl Workspace {
                 need(self.last_pane(target).is_some(), Unavailable::NoLastPane),
                 false,
             ),
-            Action::NextAgent | Action::PreviousAgent => {
-                let forward = action == Action::NextAgent;
-                let other = self.next_agent_pane(target, forward).is_some();
+            Action::FirstAgent | Action::NextAgent | Action::PreviousAgent => {
+                let other = self.agent_pane_for(action, target).is_some();
                 (need(other, Unavailable::NoAgentPane), false)
             }
             Action::Unbind => (Some(Unavailable::NotNow), false),
@@ -3669,8 +3669,8 @@ impl Workspace {
                 return Ok(self.change_tab(target, |layout, tab| layout.focus_next(tab, forward)));
             }
             Action::FocusLastPane => return Ok(self.focus_last_pane(target)),
-            Action::NextAgent | Action::PreviousAgent => {
-                return Ok(self.go_to_agent_pane(target, action == Action::NextAgent));
+            Action::FirstAgent | Action::NextAgent | Action::PreviousAgent => {
+                return Ok(self.go_to_agent_pane(action, target));
             }
             Action::ResizePane(dir) => {
                 return Ok(

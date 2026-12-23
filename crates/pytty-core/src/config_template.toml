@@ -221,7 +221,7 @@
 # "ctrl+shift+g" = 'send_text:git status\r'  # decode \n \r \t \e \0 \xHH \\
 # Actions: new_window new_tab new_tab_at_start close_pane close_tab close_window undo_close split:right split:down
 #   split:left split:up focus_pane:left|right|up|down focus_next_pane focus_previous_pane
-#   focus_last_pane next_agent previous_agent
+#   focus_last_pane first_agent next_agent previous_agent
 #   resize_pane:left|right|up|down equalize_panes toggle_zoom pin_pane next_tab previous_tab
 #   select_tab:N (0 = last) move_tab:N move_tab_to_first move_tab_to_last
 #   copy copy_last_command paste paste_selection select_all

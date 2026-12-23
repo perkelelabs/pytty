@@ -486,6 +486,7 @@ fn action_category(id: &str) -> &'static str {
         | "focus_next_pane"
         | "focus_previous_pane"
         | "focus_last_pane"
+        | "first_agent"
         | "next_agent"
         | "previous_agent"
         | "resize_pane"

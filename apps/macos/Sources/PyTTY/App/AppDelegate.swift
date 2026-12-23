@@ -285,7 +285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         switch id {
         case "new_window", "new_tab": newWindow()
         // Settings in front: from the pane of the terminal window behind it.
-        case "next_agent", "previous_agent":
+        case "first_agent", "next_agent", "previous_agent":
             if let id, let pane = windows.keyPane ?? windows.frontPane { core.perform(id, pane: pane) }
         case "undo_close": core.perform("undo_close", pane: nil)
         case "open_config": openConfigFile()
@@ -446,7 +446,7 @@ extension AppDelegate: NSMenuItemValidation {
             let id = item.representedObject as? String ?? ""
             if id == "import_settings" { return Core.iTerm2Available }
             if id == "undo_close" { return core.actionState("undo_close", pane: nil).enabled }
-            if id == "next_agent" || id == "previous_agent" {
+            if ["first_agent", "next_agent", "previous_agent"].contains(id) {
                 return core.actionState(id, pane: windows.keyPane ?? windows.frontPane).enabled
             }
             if id == "relaunch_to_update" { return core.updateWaits }
