@@ -1,7 +1,7 @@
 // Files from the browser to the computer: from the phone, dropped on a pane, or pasted.
 
 import { el, toast } from "./dom.js";
-import { send } from "./link.js";
+import { connected, send } from "./link.js";
 import * as panes from "./panes.js";
 import { S } from "./main.js";
 
@@ -31,14 +31,27 @@ export async function sendFiles(files, pane = S.focus) {
       toast(`${file.name} was not sent: ${error.message}`);
     }
   }
+  // A phone ends the connection while its picker or camera covers the page.
+  for (let tries = 0; paths.length && !connected() && tries < 100; tries += 1) {
+    await new Promise((resolve) => { setTimeout(resolve, 200); });
+  }
   busy.remove();
-  if (paths.length) send("files", { pane, paths });
+  if (!paths.length) return;
+  if (!connected()) { toast("No connection: send the files again"); return; }
+  send("files", { pane, paths });
+  toast(paths.length === 1 ? "The file is in the prompt" : `${paths.length} files are in the prompt`);
 }
 
 export function chooseFiles() {
   const pane = S.focus;
-  const input = el("input", { type: "file", multiple: true });
-  input.onchange = () => { if (input.files.length) sendFiles([...input.files], pane); };
+  // In the page, because Safari can forget an input that is not and then tells nothing.
+  document.querySelector("#files")?.remove();
+  const input = el("input", { id: "files", type: "file", multiple: true, hidden: true });
+  input.onchange = () => {
+    if (input.files.length) sendFiles([...input.files], pane);
+    input.remove();
+  };
+  document.body.append(input);
   input.click();
 }
 

@@ -53,6 +53,8 @@ function open() {
   };
 }
 
+export const connected = () => socket?.readyState === 1;
+
 export function send(t, message = {}) {
   if (socket?.readyState === 1) socket.send(JSON.stringify({ t, ...message }));
 }
