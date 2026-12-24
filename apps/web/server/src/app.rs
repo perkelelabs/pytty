@@ -663,7 +663,8 @@ impl App {
         }
     }
 
-    /// A tab with the agent of `--agent`, in the directory of `pane`. The shell stays after it.
+    /// A tab with the agent of `--agent`, on the machine and in the directory of `pane`. The
+    /// shell stays after it.
     fn new_agent(&mut self, pane: Option<PaneId>) {
         let (Some(pane), Some(command)) = (pane, &self.agent) else {
             return;
@@ -672,6 +673,8 @@ impl App {
         let script = format!("{shell} -ilc \"$0\"; exec {shell} -il");
         let spawn = SpawnOptions {
             command: Some(vec!["/bin/sh".into(), "-c".into(), script, command.clone()]),
+            // A command with no host starts on this computer.
+            host: state::machine_of(&self.ws, self.window, pane),
             ..SpawnOptions::default()
         };
         let result = self.ws.new_tab(pane, None, &spawn);
