@@ -1725,3 +1725,24 @@ fn a_terminal_that_starts_elsewhere_gets_no_tab_when_quitting_ends_programs() {
     let session = list.iter().find(|s| s.id == id).unwrap();
     assert_eq!(session.state, pytty_pty::tyttyy::SessionLifecycle::Running);
 }
+
+#[test]
+fn the_session_that_receives_a_file_gets_no_tab() {
+    let Ok(bin) = find_tyttyy_bin() else {
+        eprintln!("skipping: tyttyy binary not present");
+        return;
+    };
+    let state = TempState::new("follow-file");
+    let network = Network::new(&state);
+    network.connect();
+    let mut ws = workspace_with_machines(following(network.config(&bin)));
+    let win = ws.open_window(None).unwrap();
+    wait_for_link(&mut ws, win, MachineLink::Connected);
+    let web = TyttyyConnection::connect("local", vec![bin, "serve".into()]).unwrap();
+    let command = ["/bin/sh", "-c", "cat", "pytty-receive", "a.png"].map(str::to_owned);
+    let size = PtySize::new(80, 24);
+    web.spawn_and_attach(None, &command, None, &[], size, &[])
+        .unwrap();
+    poll_for_a_while(&mut ws);
+    assert_eq!(tab_count(&ws, win), 1);
+}

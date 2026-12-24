@@ -671,6 +671,10 @@ type LinkCallback = Arc<dyn Fn() + Send + Sync>;
 /// The wait between attempts when no session waits for the connection.
 const IDLE_WAIT: Duration = Duration::from_secs(60);
 
+/// The `$0` of the short-lived session that receives a pasted file for a pane
+/// (`sh -c <script> pytty-receive ...`). It is no terminal to show.
+const RECEIVER: &str = "pytty-receive";
+
 /// Shared connection to one `tyttyy serve` instance (local or remote).
 pub struct TyttyyConnection {
     host: String,
@@ -911,7 +915,10 @@ impl TyttyyConnection {
 
     fn found_sessions(&self, mut list: Vec<SessionSummary>) {
         let callback = self.on_found.lock().clone();
-        list.retain(|session| session.state == SessionLifecycle::Running);
+        list.retain(|session| {
+            session.state == SessionLifecycle::Running
+                && session.command.get(3).is_none_or(|name| name != RECEIVER)
+        });
         if let Some(callback) = callback.filter(|_| !list.is_empty()) {
             self.found.lock().append(&mut list);
             callback();
