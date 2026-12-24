@@ -31,6 +31,18 @@ fi
 # iOS stops the clock of the app in the background, and TLS needs the right time.
 (while :; do hwclock --hctosys --utc 2>/dev/null; sleep 20; done) &
 
+# Tailscale changes this file, and iOS can end the app before it changes it back.
+printf 'nameserver 10.0.2.3\nnameserver 1.1.1.1\noptions timeout:2 attempts:2\n' > /etc/resolv.conf
+rm -f /etc/resolv.pre-tailscale-backup.conf
+# The login is on the home disk, so that a new system disk keeps it.
+if [ -c /dev/net/tun ] && mountpoint -q /home; then
+    mkdir -p -m 700 /home/.tailscale
+    (while :; do
+        tailscaled --statedir=/home/.tailscale --socket=/run/tailscale/tailscaled.sock 2>/run/tailscaled.log
+        sleep 5
+    done) &
+fi
+
 port= ports=
 for name in /sys/class/virtio-ports/*/name; do
     device=/dev/$(basename "$(dirname "$name")")

@@ -21,6 +21,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         iproute2 iputils-ping jq python3 ripgrep fd-find rsync sudo tmux tree unzip vim-tiny xz-utils \
         util-linux util-linux-extra build-essential \
     && apt-get clean && rm -rf /var/lib/apt/lists/*
+# Its own network in the guest: iOS allows one VPN, which StikDebug needs.
+RUN curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.noarmor.gpg \
+        -o /usr/share/keyrings/tailscale-archive-keyring.gpg \
+    && curl -fsSL https://pkgs.tailscale.com/stable/debian/trixie.tailscale-keyring.list \
+        -o /etc/apt/sources.list.d/tailscale.list \
+    && apt-get update && apt-get install -y --no-install-recommends tailscale iptables \
+    && apt-get clean && rm -rf /var/lib/apt/lists/*
 RUN sed -i 's/^# *\(en_US.UTF-8\)/\1/' /etc/locale.gen && locale-gen
 RUN useradd --create-home --shell /bin/bash --groups sudo dev \
     && echo 'dev ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/dev && chmod 0440 /etc/sudoers.d/dev

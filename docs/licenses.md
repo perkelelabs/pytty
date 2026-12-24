@@ -68,6 +68,8 @@ The iPhone app ([ios.md](ios.md)) has these programs as separate files:
   `scripts/build_dependencies.sh`.
 - A Debian system (https://www.debian.org) with the Linux kernel (GPL 2.0). The license of each
   package is in `/usr/share/doc/<package>/copyright` of the system. Sources: https://sources.debian.org
+- Tailscale, Copyright (c) Tailscale Inc & contributors, BSD 3-Clause License. Source:
+  https://github.com/tailscale/tailscale
 - Claude Code, Copyright (c) Anthropic PBC, under its own terms (https://code.claude.com/docs/en/legal-and-compliance).
 
 The app is for the user who builds it. Do not give it to others without the sources of the GPL parts.

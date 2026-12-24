@@ -38,6 +38,12 @@ A second serial port (`ports.sock`) carries the list of the ports that the Linux
   globe above the terminal lists the servers. Other apps on the phone can connect to these ports,
   other computers cannot.
 
+## Tailscale
+
+The Linux has Tailscale of its own, next to the one VPN that iOS allows. `sudo tailscale up` prints
+the link to log in. The login is on the home disk (`/home/.tailscale`), so *Reset System* keeps it.
+A system disk from before Tailscale was in the image gets it with *Reset System*.
+
 ## Fast and slow
 
 QEMU compiles the code of the guest (JIT), which iOS allows only to an app that a debugger
