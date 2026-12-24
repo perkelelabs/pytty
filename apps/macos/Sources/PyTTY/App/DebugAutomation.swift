@@ -119,7 +119,9 @@ import ScreenCaptureKit
 ///                       its view, title)
 ///   windowinfo:<path>   each visible window's frame, full screen state, macOS Space and screen, and the
 ///                       frame of the indicator of a key sequence that waits
-///   sidebar:<path>      the rows of the sidebar of the focused window: number | title |
+///   sidebar:<path>      the rows of the sidebar of the focused window: for each machine
+///                       (none with only this computer) machine | name | connection | current |
+///                       selected | accessible label; then for each space number | title |
 ///                       state | current | selected (navigation mode; "selected out of view"
 ///                       while the row is not all in view) | accessible label; then each row of the
 ///                       agents list: agent | heading | subtitle | state | current | selected |
@@ -127,6 +129,7 @@ import ScreenCaptureKit
 ///                       "agents none" while it shows "No agents"
 ///   sidebarclick:<n>    click row n (from 1) of that sidebar: mouse events to its window,
 ///                       which hit-tests them
+///   machineclick:<n>    the same on row n of its machines list
 ///   agentclick:<n>      the same on row n of its agents list
 ///   sidebarmenu:<n>:<path>  the menu of row n (what a right click on it gets): its items,
 ///                       "(disabled)" after a dimmed one
@@ -913,7 +916,13 @@ enum DebugAutomation {
                 guard row.data?.isSelected == true else { return "-" }
                 return row.visibleRect.height < row.bounds.height ? "selected out of view" : "selected"
             }
-            var out = (sidebar?.rows ?? []).compactMap { row in
+            var out = (sidebar?.machineRows ?? []).compactMap { row in
+                row.data.map { r in
+                    "machine | \(r.title) | \(r.subtitle.isEmpty ? "-" : r.subtitle) | \(r.isCurrent ? "current" : "-") | "
+                        + "\(selected(row)) | \(r.label)\n"
+                }
+            }.joined()
+            out += (sidebar?.rows ?? []).compactMap { row in
                 row.data.map { r in
                     "\(r.number) | \(r.title) | \(Core.title(of: r.state) ?? "-") | \(r.isCurrent ? "current" : "-") | "
                         + "\(selected(row)) | \(r.label)\n"
@@ -1034,6 +1043,8 @@ enum DebugAutomation {
             }
         case "sidebarclick":
             if let row = sidebarRow(arg) { dragRow(from: row, to: row) }
+        case "machineclick":
+            if let row = Int(arg).flatMap({ focusedGroup?.sidebar.machineRows[safe: $0 - 1] }) { dragRow(from: row, to: row) }
         case "agentclick":
             if let row = Int(arg).flatMap({ focusedGroup?.sidebar.agentRows[safe: $0 - 1] }) { dragRow(from: row, to: row) }
         case "sidebarmenu", "sidebarpick":
