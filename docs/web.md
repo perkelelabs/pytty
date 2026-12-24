@@ -54,6 +54,17 @@ Add the page to the home screen: it then opens without the bars of the browser.
   Ctrl+Enter, Shift+Tab, Tab, Ctrl+C, Ctrl+O and paste. With a shell, those of a shell.
 - A tap opens a link. A long press selects a word, and then a drag selects more; Copy is above.
 
+## Files and photos
+
+The button left of the text field on the phone sends photos and files to the computer. In a desktop
+browser, drop them on a pane, or paste a picture. The page then types their paths in the pane, as the
+apps do for a dropped file, so an agent can read them. Nothing is sent to the program before you press
+Enter.
+
+A file can have 100 MB. The files are in `web-files` in the state directory, and pytty removes each
+after 30 days. This works only for panes of the computer that `pytty-web` runs on, not for those of
+another machine.
+
 ## Your own messages
 
 `scroll_to_prompt:-1` and `:1` (Ctrl+Shift+Z and Ctrl+Shift+X, or the blue keys on the phone) go to

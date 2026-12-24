@@ -474,6 +474,18 @@ impl App {
                     }
                 }
             }
+            // The text to type for files, as when they are dropped on the window of an app.
+            "files" => {
+                if let Some(pane) = pane {
+                    let paths = message["paths"].as_array().into_iter().flatten();
+                    let paths: Vec<&str> = paths.filter_map(Value::as_str).collect();
+                    let dropped = self.ws.dropped_paths(pane, paths);
+                    // The space at the end lets the user type on.
+                    let text = format!("{} ", dropped.text);
+                    let result = self.ws.paste(pane, &text);
+                    self.check(result);
+                }
+            }
             "compose" => {
                 if let Some(pane) = pane {
                     let submit = message["submit"] == true;
