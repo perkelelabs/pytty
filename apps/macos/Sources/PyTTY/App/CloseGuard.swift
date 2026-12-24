@@ -3,7 +3,7 @@ import PyTTYCore
 
 /// Asks before closing ends running programs (`[window] confirm_close`). The core decides
 /// when to ask: its `close_pane`, `close_tab`, `close_window` and `quit` emit
-/// `PYTTY_UI_CONFIRM_CLOSE` instead of closing busy panes; this shows the question and
+/// `PY_TTY_UI_CONFIRM_CLOSE` instead of closing busy panes; this shows the question and
 /// gives the core the answer. Smoke runs log the question and close.
 enum CloseGuard {
     static func ask(_ core: Core, request id: UInt64, in window: NSWindow?, log: (String) -> Void) {

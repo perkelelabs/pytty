@@ -67,7 +67,7 @@ final class InsertPathController: NSObject, NSWindowDelegate {
         note.contentView?.addSubview(label)
     }
 
-    /// Opens at the text cursor of `view`'s pane (`PYTTY_UI_INSERT_PATH`).
+    /// Opens at the text cursor of `view`'s pane (`PY_TTY_UI_INSERT_PATH`).
     func show(at view: TerminalView) {
         close()
         guard let parent = view.window, NSApp.isActive || !FocusPolicy.takesFocus, parent.isVisible,
@@ -155,7 +155,7 @@ final class InsertPathController: NSObject, NSWindowDelegate {
         if pane != nil, model.reason != nil { close() }
     }
 
-    /// `PYTTY_EVENT_KIND_INSERT_PATH_READY`: the folder that the list of `pane` asked for is
+    /// `PY_TTY_EVENT_KIND_INSERT_PATH_READY`: the folder that the list of `pane` asked for is
     /// read. Nothing for a list that closed or shows another pane.
     func ready(_ pane: PaneID) {
         if pane == self.pane { update() }

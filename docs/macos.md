@@ -169,10 +169,10 @@ config. The Swift side mirrors it and does platform work only:
   `pytty_agents_sort_label(pytty_app_agents_sort)`) at the right of the `agents` heading that
   performs `toggle_agents_sort` (truncated with an ellipsis in a narrow sidebar; fixed
   accessibility name `"Order of agents"`, value set to the order label, tooltip `"Order of
-  agents: <label>"`). In the grouped order, heading rows (`PYTTY_AGENT_ROW_KIND_HEADING`)
+  agents: <label>"`). In the grouped order, heading rows (`PY_TTY_AGENT_ROW_KIND_HEADING`)
   show their title in `dim` starting at the left edge with no symbol column and no tooltip; a
   click ends navigation mode and activates `pytty_app_space_pane` (the `Pinned` heading does
-  nothing). An agent row (`PYTTY_AGENT_ROW_KIND_AGENT`) has the two-cell state symbol (`×`,
+  nothing). An agent row (`PY_TTY_AGENT_ROW_KIND_AGENT`) has the two-cell state symbol (`×`,
   `!`, `✓`, `●`, `○`, `·`) aligned to the top of the first line, a tooltip with the whole
   place, the program name and `state_text`, and VoiceOver reads it as a button with
   `accessible_label` ("codex, Needs you, Window 2 · 1 sh"):
@@ -250,7 +250,7 @@ config. The Swift side mirrors it and does platform work only:
   three share `.accessoryBarAction` bezel style and sit vertically centered in the title bar;
   none takes keyboard focus, the hotkey panel has none, and `window.tab_bar_buttons = false`
   removes the accessory from the title bar.
-- **Rename Space** (`PYTTY_UI_RENAME_SPACE`, the space in `count`): a sheet with a text
+- **Rename Space** (`PY_TTY_UI_RENAME_SPACE`, the space in `count`): a sheet with a text
   field that has the name the user gave (the name of now as its placeholder), Rename and
   Cancel; Rename gives the text to `pytty_app_rename_space`, and an empty text follows the
   directory again. The key monitor of the app (`keepHeldKeyFromFields`) keeps the repeats
@@ -263,7 +263,7 @@ config. The Swift side mirrors it and does platform work only:
   action needs two spaces, or is not for the hotkey window). A tab also moves to another space
   with the mouse: drag a native tab onto a space row in the sidebar (same window or another
   window), or right-click a space row and choose Move Tab Here. Close Space with running
-  programs asks "Close this space?" (the heading of the core, `PYTTY_CLOSE_ACTION_SPACE`).
+  programs asks "Close this space?" (the heading of the core, `PY_TTY_CLOSE_ACTION_SPACE`).
 - **Keyboard focus** follows the core only. A click, title bar click, drop or closed find
   bar calls `TerminalView.takeFocus` (`core.focus`, then first responder); each layout
   change makes the core's focused pane first responder. When AppKit picks a first
@@ -381,7 +381,7 @@ config. The Swift side mirrors it and does platform work only:
   the wait and opens no tab, as Ctrl+F, then Ctrl+Shift+T on Linux. A menu item ends the
   wait in the core (`pytty_app_perform`), and so does a terminal that gives up the keyboard
   (`resignFirstResponder`: a click in the find field). At
-  `PYTTY_EVENT_KIND_PREFIX_PENDING` the active tab window of `event.window` shows the first
+  `PY_TTY_EVENT_KIND_PREFIX_PENDING` the active tab window of `event.window` shows the first
   key (`⌃F …`, at the top right under the title bar or the tab bar: also with one tab, in
   full screen and in the hotkey panel) and posts a VoiceOver announcement with the keys as
   words ("Control F: press the second key, or Escape to cancel"; `KeyLabel.spoken`); the
@@ -485,7 +485,7 @@ config. The Swift side mirrors it and does platform work only:
   the shortcut; All Panes in Tab, Also Other Tabs of Window, Also Pinned Panes, All Panes
   in Window / in All Windows, This Pane, Only From This Pane, Off), checked from
   `pytty_app_action_state`; the renderer stripes receiving panes. Holding the shortcut
-  (shift+cmd+I) opens the chooser: the core sends `PYTTY_UI_BROADCAST_CHOOSER` for the pane
+  (shift+cmd+I) opens the chooser: the core sends `PY_TTY_UI_BROADCAST_CHOOSER` for the pane
   on the first key repeat, `TerminalWindows` builds an `NSMenu` from
   `pytty_app_broadcast_choices` (rows, titles, check marks and enabled state are the
   core's; `TerminalView.broadcastChooser`) and pops it up under the pane's text cursor;
@@ -636,7 +636,7 @@ config. The Swift side mirrors it and does platform work only:
   (`pytty_app_import_iterm2_apply`, the config then reloads by itself); Not Now asks again
   next launch while there is still no config file; Never stops asking (UserDefaults). The
   core's `import_settings` action (app menu, command palette; `SHOW_UI` with
-  `PYTTY_UI_IMPORT_SETTINGS`) and Settings open the same view as a window any time. iTerm2's files are only
+  `PY_TTY_UI_IMPORT_SETTINGS`) and Settings open the same view as a window any time. iTerm2's files are only
   read. `PYTTY_ITERM2_DIR` replaces their location: `smoke.sh` points it at
   `crates/pytty-core/tests/fixtures/iterm2`, and a smoke run without it sees no iTerm2
   settings, so tests never read the user's. Smoke runs never offer it on their own.
@@ -777,7 +777,7 @@ config. The Swift side mirrors it and does platform work only:
   Window > Activity also works when no terminal window is key: `AppDelegate` shows the list,
   as it shows Settings.
 - **Insert Path** (`InsertPathController.swift`, `insert_path`, cmd+ctrl+i; Edit > Insert
-  Path): on `SHOW_UI` `PYTTY_UI_INSERT_PATH` a small list (420x300 pt) opens under the text
+  Path): on `SHOW_UI` `PY_TTY_UI_INSERT_PATH` a small list (420x300 pt) opens under the text
   cursor of the pane (the rectangle of `firstRect`, the one the input method uses; over the
   line when the screen has no room below). `pytty_app_insert_path_start` gives the folder of
   the shell, or the reason why there is none ("Needs a shell on this machine": a host in
@@ -827,7 +827,7 @@ config. The Swift side mirrors it and does platform work only:
   (`NOTIFICATION`), the frontend times nothing itself.
 - **Closing with running programs** (`CloseGuard.swift`, `[window] confirm_close`). The
   core decides: `close_pane`, `close_tab`, `close_window` and `quit` on panes that still run
-  programs emit `SHOW_UI` / `PYTTY_UI_CONFIRM_CLOSE` instead of closing. The frontend reads
+  programs emit `SHOW_UI` / `PY_TTY_UI_CONFIRM_CLOSE` instead of closing. The frontend reads
   the request (`pytty_app_close_request`: which action, how many panes, the foreground
   programs' names), shows "Close this pane? vim is still running." with Close / Cancel as a
   sheet on the pane's window, and answers with `pytty_app_confirm_close`. Every close goes

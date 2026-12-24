@@ -34,7 +34,7 @@ extension TerminalView {
     /// `dropped` asks even when the core would paste, saying why (dropped paths it flags).
     func paste(text: String, dropped: Bool = false) {
         guard !text.isEmpty,
-              dropped || core.paste(text, pane: pane) == PYTTY_PASTE_OUTCOME_NEEDS_CONFIRMATION else { return }
+              dropped || core.paste(text, pane: pane) == PY_TTY_PASTE_OUTCOME_NEEDS_CONFIRMATION else { return }
         let alert = NSAlert()
         let lines = text.split(whereSeparator: \.isNewline).count
         alert.messageText = lines > 1 ? "Paste \(lines) lines?" : "Paste text that runs a command?"

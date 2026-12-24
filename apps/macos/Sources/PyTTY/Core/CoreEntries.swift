@@ -153,16 +153,16 @@ enum SendKind: Int, CaseIterable, Identifiable {
 
     var cValue: PyTTYSendKind {
         switch self {
-        case .escape: PYTTY_SEND_KIND_ESCAPE
-        case .text: PYTTY_SEND_KIND_TEXT
-        case .hex: PYTTY_SEND_KIND_HEX
+        case .escape: PY_TTY_SEND_KIND_ESCAPE
+        case .text: PY_TTY_SEND_KIND_TEXT
+        case .hex: PY_TTY_SEND_KIND_HEX
         }
     }
 
     init(_ c: PyTTYSendKind) {
         switch c {
-        case PYTTY_SEND_KIND_TEXT: self = .text
-        case PYTTY_SEND_KIND_HEX: self = .hex
+        case PY_TTY_SEND_KIND_TEXT: self = .text
+        case PY_TTY_SEND_KIND_HEX: self = .hex
         default: self = .escape
         }
     }
@@ -304,7 +304,7 @@ extension Core {
     func shortcuts() -> [ShortcutInfo] { shortcutInfos { pytty_app_shortcuts(handle, $0, $1) } }
 
     /// The active keybindings grouped by menu and partitioned into balanced columns for an
-    /// overlay `width` logical pixels wide (`PYTTY_UI_SHORTCUTS_OVERLAY`), optionally filtered
+    /// overlay `width` logical pixels wide (`PY_TTY_UI_SHORTCUTS_OVERLAY`), optionally filtered
     /// by `query` and `prefixOnly`.
     func shortcutsOverlay(width: Int, query: String = "", prefixOnly: Bool = false) -> [ShortcutOverlayColumn] {
         struct RawItem {

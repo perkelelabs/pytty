@@ -164,7 +164,7 @@ private struct EntryForm: View {
     private func check() -> [EntryProblem] {
         guard values.count == fields.count else { return [] }
         var problems = model.checkEntry(kind, effective)
-        for (field, command) in zip(fields, effective) where field.kind == PYTTY_ENTRY_FIELD_KIND_PROGRAM {
+        for (field, command) in zip(fields, effective) where field.kind == PY_TTY_ENTRY_FIELD_KIND_PROGRAM {
             if let message = Core.editorProblem(command ?? "") {
                 problems.append(EntryProblem(field: field.key, message: message))
             }
@@ -229,29 +229,29 @@ private struct EntryForm: View {
 
     @ViewBuilder private func control(_ index: Int, _ field: EntryField) -> some View {
         switch field.kind {
-        case PYTTY_ENTRY_FIELD_KIND_CHOICE:
+        case PY_TTY_ENTRY_FIELD_KIND_CHOICE:
             Picker(field.title, selection: Binding(
                 get: { values[index] ?? field.defaultValue ?? "" },
                 set: { values[index] = $0 == field.defaultValue ? nil : $0 })) {
                 ForEach(field.choices, id: \.value) { Text($0.label).tag($0.value) }
             }
-        case PYTTY_ENTRY_FIELD_KIND_BOOL:
+        case PY_TTY_ENTRY_FIELD_KIND_BOOL:
             Toggle(field.title, isOn: Binding(
                 get: { values[index] == "true" }, set: { values[index] = $0 ? "true" : nil }))
-        case PYTTY_ENTRY_FIELD_KIND_PROFILE:
+        case PY_TTY_ENTRY_FIELD_KIND_PROFILE:
             Picker(field.title, selection: Binding(get: { values[index] ?? "" }, set: { values[index] = $0.isEmpty ? nil : $0 })) {
                 Text(field.emptyLabel).tag("")
                 // A profile that the config no longer has stays selectable, as the entry names it.
                 ForEach(profileNames(values[index]), id: \.self) { Text($0).tag($0) }
             }
-        case PYTTY_ENTRY_FIELD_KIND_PROGRAM:
+        case PY_TTY_ENTRY_FIELD_KIND_PROGRAM:
             LinkProgramField(
                 title: field.title, kind: current(of: "kind") ?? "", command: $values[index],
                 setOpen: { set("open", to: $0) })
         default:
             TextField(field.title, text: Binding(
                 get: { values[index] ?? "" }, set: { values[index] = $0.isEmpty ? nil : $0 }))
-                .font(field.kind == PYTTY_ENTRY_FIELD_KIND_REGEX ? .body.monospaced() : .body)
+                .font(field.kind == PY_TTY_ENTRY_FIELD_KIND_REGEX ? .body.monospaced() : .body)
                 .textFieldStyle(.roundedBorder)
         }
     }

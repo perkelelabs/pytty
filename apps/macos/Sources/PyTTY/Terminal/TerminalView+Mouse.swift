@@ -20,7 +20,7 @@ extension TerminalView {
         var e = PyTTYMouseEvent(action: action, button: button, mods: event.modifierFlags.pyttyMods,
                                 x: Float(p.x), y: Float(p.y))
         let outcome = pytty_app_mouse(core.handle, pane.raw, &e)
-        if outcome == PYTTY_MOUSE_OUTCOME_SELECTION { startSelectionAutoscroll() }
+        if outcome == PY_TTY_MOUSE_OUTCOME_SELECTION { startSelectionAutoscroll() }
         return outcome
     }
 
@@ -55,37 +55,37 @@ extension TerminalView {
         takeFocus()
         // Cmd-click opens the link under the pointer instead of starting a selection.
         if event.modifierFlags.contains(.command), core.openLink(pane, at: pixelPosition(event)) { return }
-        sendMouse(event, PYTTY_MOUSE_ACTION_PRESS, PYTTY_MOUSE_BUTTON_LEFT)
+        sendMouse(event, PY_TTY_MOUSE_ACTION_PRESS, PY_TTY_MOUSE_BUTTON_LEFT)
     }
 
     override func mouseUp(with event: NSEvent) {
         stopSelectionAutoscroll()
-        sendMouse(event, PYTTY_MOUSE_ACTION_RELEASE, PYTTY_MOUSE_BUTTON_LEFT)
+        sendMouse(event, PY_TTY_MOUSE_ACTION_RELEASE, PY_TTY_MOUSE_BUTTON_LEFT)
     }
 
     override func rightMouseDown(with event: NSEvent) {
         // With mouse reporting on, the program gets the click; otherwise the context menu.
-        if sendMouse(event, PYTTY_MOUSE_ACTION_PRESS, PYTTY_MOUSE_BUTTON_RIGHT) == PYTTY_MOUSE_OUTCOME_IGNORED {
+        if sendMouse(event, PY_TTY_MOUSE_ACTION_PRESS, PY_TTY_MOUSE_BUTTON_RIGHT) == PY_TTY_MOUSE_OUTCOME_IGNORED {
             super.rightMouseDown(with: event)
         }
     }
 
-    override func rightMouseUp(with event: NSEvent) { sendMouse(event, PYTTY_MOUSE_ACTION_RELEASE, PYTTY_MOUSE_BUTTON_RIGHT) }
-    override func otherMouseDown(with event: NSEvent) { sendMouse(event, PYTTY_MOUSE_ACTION_PRESS, Self.button(event)) }
-    override func otherMouseUp(with event: NSEvent) { sendMouse(event, PYTTY_MOUSE_ACTION_RELEASE, Self.button(event)) }
+    override func rightMouseUp(with event: NSEvent) { sendMouse(event, PY_TTY_MOUSE_ACTION_RELEASE, PY_TTY_MOUSE_BUTTON_RIGHT) }
+    override func otherMouseDown(with event: NSEvent) { sendMouse(event, PY_TTY_MOUSE_ACTION_PRESS, Self.button(event)) }
+    override func otherMouseUp(with event: NSEvent) { sendMouse(event, PY_TTY_MOUSE_ACTION_RELEASE, Self.button(event)) }
 
     private static func button(_ event: NSEvent) -> PyTTYMouseButton {
         switch event.buttonNumber {
-        case 3: PYTTY_MOUSE_BUTTON_BACK
-        case 4: PYTTY_MOUSE_BUTTON_FORWARD
-        default: PYTTY_MOUSE_BUTTON_MIDDLE
+        case 3: PY_TTY_MOUSE_BUTTON_BACK
+        case 4: PY_TTY_MOUSE_BUTTON_FORWARD
+        default: PY_TTY_MOUSE_BUTTON_MIDDLE
         }
     }
 
     override func mouseMoved(with event: NSEvent) {
         lastPointer = pixelPosition(event)
         updateHover(commandHeld: event.modifierFlags.contains(.command))
-        sendMouse(event, PYTTY_MOUSE_ACTION_MOTION, PYTTY_MOUSE_BUTTON_NONE)
+        sendMouse(event, PY_TTY_MOUSE_ACTION_MOTION, PY_TTY_MOUSE_BUTTON_NONE)
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -104,20 +104,20 @@ extension TerminalView {
     /// while the program has mouse reporting on, else I-beam.
     func pointerShape() -> NSCursor {
         switch core.mouseShape(pane) {
-        case PYTTY_MOUSE_SHAPE_POINTER: .pointingHand
-        case PYTTY_MOUSE_SHAPE_DEFAULT, PYTTY_MOUSE_SHAPE_WAIT, PYTTY_MOUSE_SHAPE_PROGRESS, PYTTY_MOUSE_SHAPE_HELP: .arrow
-        case PYTTY_MOUSE_SHAPE_CROSSHAIR: .crosshair
-        case PYTTY_MOUSE_SHAPE_NOT_ALLOWED: .operationNotAllowed
-        case PYTTY_MOUSE_SHAPE_GRAB: .openHand
-        case PYTTY_MOUSE_SHAPE_GRABBING, PYTTY_MOUSE_SHAPE_MOVE: .closedHand
-        case PYTTY_MOUSE_SHAPE_COL_RESIZE: .resizeLeftRight
-        case PYTTY_MOUSE_SHAPE_ROW_RESIZE: .resizeUpDown
+        case PY_TTY_MOUSE_SHAPE_POINTER: .pointingHand
+        case PY_TTY_MOUSE_SHAPE_DEFAULT, PY_TTY_MOUSE_SHAPE_WAIT, PY_TTY_MOUSE_SHAPE_PROGRESS, PY_TTY_MOUSE_SHAPE_HELP: .arrow
+        case PY_TTY_MOUSE_SHAPE_CROSSHAIR: .crosshair
+        case PY_TTY_MOUSE_SHAPE_NOT_ALLOWED: .operationNotAllowed
+        case PY_TTY_MOUSE_SHAPE_GRAB: .openHand
+        case PY_TTY_MOUSE_SHAPE_GRABBING, PY_TTY_MOUSE_SHAPE_MOVE: .closedHand
+        case PY_TTY_MOUSE_SHAPE_COL_RESIZE: .resizeLeftRight
+        case PY_TTY_MOUSE_SHAPE_ROW_RESIZE: .resizeUpDown
         default: .iBeam
         }
     }
-    override func mouseDragged(with event: NSEvent) { sendMouse(event, PYTTY_MOUSE_ACTION_MOTION, PYTTY_MOUSE_BUTTON_LEFT) }
-    override func rightMouseDragged(with event: NSEvent) { sendMouse(event, PYTTY_MOUSE_ACTION_MOTION, PYTTY_MOUSE_BUTTON_RIGHT) }
-    override func otherMouseDragged(with event: NSEvent) { sendMouse(event, PYTTY_MOUSE_ACTION_MOTION, Self.button(event)) }
+    override func mouseDragged(with event: NSEvent) { sendMouse(event, PY_TTY_MOUSE_ACTION_MOTION, PY_TTY_MOUSE_BUTTON_LEFT) }
+    override func rightMouseDragged(with event: NSEvent) { sendMouse(event, PY_TTY_MOUSE_ACTION_MOTION, PY_TTY_MOUSE_BUTTON_RIGHT) }
+    override func otherMouseDragged(with event: NSEvent) { sendMouse(event, PY_TTY_MOUSE_ACTION_MOTION, Self.button(event)) }
 
     override func scrollWheel(with event: NSEvent) {
         // The core takes lines (negative: up into history) and keeps the fractions.
@@ -153,7 +153,7 @@ extension TerminalView {
         return menu
     }
 
-    /// The broadcast chooser (the broadcast shortcut held down, `PYTTY_UI_BROADCAST_CHOOSER`):
+    /// The broadcast chooser (the broadcast shortcut held down, `PY_TTY_UI_BROADCAST_CHOOSER`):
     /// which rows, their titles, check marks and enabled state are the core's; picking one
     /// performs it on this pane.
     func broadcastChooser() -> NSMenu {

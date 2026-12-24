@@ -150,8 +150,8 @@ directory), `pytty_app_spaces_revision`, `pytty_app_sidebar_shown`,
 `pytty_app_rename_space` (NULL or empty: the directory again), `pytty_app_move_space_by`,
 `pytty_app_move_space_to` and `pytty_app_move_tab_to_space`; `pytty_app_move_space_unavailable`
 and `pytty_app_move_tab_to_space_unavailable` give the reason as owned text, NULL when the
-call can run. `PYTTY_UI_RENAME_SPACE` (the space in `count`) asks for the rename field,
-`PYTTY_CLOSE_ACTION_SPACE` is the close question of a space, and
+call can run. `PY_TTY_UI_RENAME_SPACE` (the space in `count`) asks for the rename field,
+`PY_TTY_CLOSE_ACTION_SPACE` is the close question of a space, and
 `pytty_program_state_title` gives a state in words ("Needs you").
 
 `LayoutRects { panes: Vec<PaneRect { pane, rect, collapsed }>, dividers: Vec<DividerRect {
@@ -401,7 +401,7 @@ problem names it). The C ABI has `PyTTYShortcutInfo::sequences` and `default_seq
 (`KeyChord::blocks_typing`: a first key of a sequence that the terminal needs); for input `pytty_app_key_is_bound`
 (now `key_is_bound`), `pytty_app_prefix_pending`, `pytty_app_pending_sequence_label`,
 `pytty_app_end_key_sequence`, `pytty_app_held_key` and `pytty_app_held_key_released` (with
-the key code of the platform) and the event `PYTTY_EVENT_KIND_PREFIX_PENDING`. `from_key_event` gives `None` for a modifier key alone, a release, a composing key
+the key code of the platform) and the event `PY_TTY_EVENT_KIND_PREFIX_PENDING`. `from_key_event` gives `None` for a modifier key alone, a release, a composing key
 and keys the syntax cannot write (keypad); a letter of a non-Latin layout gives the US
 letter of its key.
 `KeyChord::label(platform)` renders a shortcut (`⇧⌘T` on macOS, `Ctrl+Shift+T` elsewhere);
@@ -773,8 +773,8 @@ ws.activity_revision() -> u64                  // changes when the list can chan
   while it handles the events sees that change in the same comparison.
 
 The C ABI (`crates/pytty-ffi/src/features.rs`) has the same contract: `SHOW_UI` with
-`PYTTY_UI_ACTIVITY` asks for the popup. `pytty_app_activity_items(app, query, callback,
-userdata)` gives the rows as `PyTTYPaletteItem`s (kind `PYTTY_PALETTE_KIND_PANE`), and
+`PY_TTY_UI_ACTIVITY` asks for the popup. `pytty_app_activity_items(app, query, callback,
+userdata)` gives the rows as `PyTTYPaletteItem`s (kind `PY_TTY_PALETTE_KIND_PANE`), and
 `pytty_app_run_palette_item` goes to the pane. While the popup shows, compare
 `pytty_app_activity_revision(app)` after `pytty_app_poll_events` and the handling of its
 events, and read the rows again when it is different.
@@ -926,16 +926,16 @@ ws.agent_panes_revision() -> u64   // changes when the list can change
 - The C ABI: `pytty_app_agents_list(app, window, callback, userdata)` gives a
   `PyTTYAgentPaneRow` for each row of `agents_list` as the sidebar shows them, with the
   `heading` and the `title` of the order (`title` is NULL for none), and with `kind`
-  (`PYTTY_AGENT_ROW_KIND_AGENT` or `PYTTY_AGENT_ROW_KIND_HEADING`; a heading row has `pane`
-  0, its title in `heading` and `accessible_label`, and `PYTTY_PROGRAM_STATE_NONE`). A row
+  (`PY_TTY_AGENT_ROW_KIND_AGENT` or `PY_TTY_AGENT_ROW_KIND_HEADING`; a heading row has `pane`
+  0, its title in `heading` and `accessible_label`, and `PY_TTY_PROGRAM_STATE_NONE`). A row
   has the fields of `AgentPaneRow`, the `name`, `state` and `label` of the agent, and the
   texts of a row from the core: `subtitle` (`AgentPane::subtitle`), `state_text`
   (`AgentPane::state_text`) and `accessible_label` (`AgentPaneRow::accessible_label`).
   `pytty_app_agent_panes_revision` gives `agent_panes_revision()`. The field `attention` is
   `needs_attention()` of the state (`false` for a heading row): show the row in bold. The
-  state `Unknown` is `PYTTY_PROGRAM_STATE_UNKNOWN`. `pytty_program_state_symbol(state)`
+  state `Unknown` is `PY_TTY_PROGRAM_STATE_UNKNOWN`. `pytty_program_state_symbol(state)`
   gives the symbol of a state (`symbol()`) as a static string: never free it. It is NULL for
-  `PYTTY_PROGRAM_STATE_NONE`, as `pytty_program_state_title` is. The worker can change the
+  `PY_TTY_PROGRAM_STATE_NONE`, as `pytty_program_state_title` is. The worker can change the
   number in `pytty_app_poll_events` with no event: compare it after each poll, also one with
   no events.
 
@@ -1011,7 +1011,7 @@ ws.end_sidebar_navigation()
   [linux.md](linux.md#navigation-mode). macOS draws the frame of the selection on the space
   and agent rows, scrolls it into view and tells each new row to VoiceOver with an
   announcement ([macos.md](macos.md)). Windows
-  shows no sidebar yet, so the mode cannot start there. The C ABI has the event `PYTTY_EVENT_KIND_SIDEBAR_NAVIGATION`,
+  shows no sidebar yet, so the mode cannot start there. The C ABI has the event `PY_TTY_EVENT_KIND_SIDEBAR_NAVIGATION`,
   `pytty_app_sidebar_navigation(app, window)` (a `PyTTYSidebarNavigation`: `on`, the
   `kind` of the row, the `id` of its space or pane, and `row`) and
   `pytty_app_end_sidebar_navigation`.
@@ -1049,7 +1049,7 @@ One line ending at the end of the text (`\n` or `\r\n`, which a copy often takes
 text) is dropped first; any other control character asks first. Empty text types nothing.
 The C ABI is `pytty_app_paste_escaped(app, pane, text, len)`:
 NULL when it pasted, else the quoted text to confirm (free with `pytty_string_free`); the
-event is `PYTTY_EVENT_KIND_PASTE_ESCAPED_REQUESTED`. Clipboard text can hold what a path
+event is `PY_TTY_EVENT_KIND_PASTE_ESCAPED_REQUESTED`. Clipboard text can hold what a path
 cannot: a `"` ends the quotes of cmd, and cmd reads `<`, `>` and `|` (on Windows they ask
 first, see above; the cmd quoting puts them in double quotes).
 
@@ -1142,15 +1142,15 @@ ws.insert_path_end(pane)                                         // the list clo
   disk answers, and the list stays `Loading`; Escape closes it (`insert_path_end`), and
   another folder starts another read.
 
-The C ABI: `PYTTY_UI_INSERT_PATH` (with `pane`) asks for the list, and
-`PYTTY_EVENT_KIND_INSERT_PATH_READY` says that a folder is read.
+The C ABI: `PY_TTY_UI_INSERT_PATH` (with `pane`) asks for the list, and
+`PY_TTY_EVENT_KIND_INSERT_PATH_READY` says that a folder is read.
 `pytty_app_insert_path_start(app, pane, &reason)` gives the folder (owned), or NULL and the
 reason (owned; `reason` can be NULL). `pytty_app_insert_path_end(app, pane)` when the list
 closes. `pytty_app_insert_path_items(app, pane, directory, query, callback,
-userdata, &failure)` gives `PYTTY_PATH_LIST_LOADING`, `_READY` (each `PyTTYPathItem { name,
+userdata, &failure)` gives `PY_TTY_PATH_LIST_LOADING`, `_READY` (each `PyTTYPathItem { name,
 folder, matched, matched_count }` went to the callback) or `_FAILED` (`failure`, owned; `failure` can be NULL).
 `pytty_app_insert_path_complete(app, directory, query, selected, &text)` gives
-`PYTTY_PATH_COMPLETION_NONE`, `_QUERY` (new filter text in `text`, owned) or `_FOLDER` (folder
+`PY_TTY_PATH_COMPLETION_NONE`, `_QUERY` (new filter text in `text`, owned) or `_FOLDER` (folder
 path in `text`, owned; `text` can be NULL).
 `pytty_app_insert_path_commit(app, pane, path)` gives NULL when it typed the path, else the
 quoted text to confirm (owned), as `pytty_app_paste_escaped` does.
@@ -1299,7 +1299,7 @@ if held && ws.open_link(pane, Some(cell)) { /* do not pass the click to ws.mouse
 | `OpenUrl(url)` | Open the address with the default application of the system (the browser for a web address) |
 | `OpenFile { path, line, column, directory }` | Open the file or the folder with its default application of the system. `path` is absolute; `line` and `column` are for an application that can use them |
 | `ShowInFileManager { path, directory }` | `directory`: show the folder `path`. Else: show the folder of the file `path` with the file selected |
-| `ProgramFailed { program, error }` | Tell the user "Cannot start `program`: `error`". `error` is a short reason without a period at the end. C ABI: `PYTTY_EVENT_KIND_PROGRAM_FAILED` (`title` is the program, `text` the reason) |
+| `ProgramFailed { program, error }` | Tell the user "Cannot start `program`: `error`". `error` is a short reason without a period at the end. C ABI: `PY_TTY_EVENT_KIND_PROGRAM_FAILED` (`title` is the program, `text` the reason) |
 | `WorkspaceEvent::WindowOpened`, `LayoutChanged` | As always: the program of a rule can run in a new window or tab |
 
 - A window of a rule has the size of the config. A tab opens in the window of the pane, also in a
@@ -1701,12 +1701,12 @@ the quit path with these differences.
   window: the frontend has that one. A quit before the first
   press ends its programs, as for each hotkey window.
 
-The C ABI: `PYTTY_EVENT_KIND_UPDATE_INSTALLED`, `pytty_app_watch_installed_build`,
+The C ABI: `PY_TTY_EVENT_KIND_UPDATE_INSTALLED`, `pytty_app_watch_installed_build`,
 `pytty_app_check_installed_build`, `pytty_app_update_notice` (a `PyTTYUpdateNotice` to a
 callback, no call when there is no row), `pytty_app_dismiss_update_notice`,
 `pytty_app_update_waits`, `pytty_app_restarting`, `pytty_app_restarted`,
 `pytty_app_set_hotkey_window_shown`, `pytty_app_hotkey_was_shown`,
-`pytty_app_waiting_hotkey_window` (0: none), and `PYTTY_CLOSE_ACTION_RELAUNCH_TO_UPDATE` in a
+`pytty_app_waiting_hotkey_window` (0: none), and `PY_TTY_CLOSE_ACTION_RELAUNCH_TO_UPDATE` in a
 `PyTTYCloseRequest`. The minimized state and Space / workspace of a window:
 `pytty_app_set_window_minimized` (`PlaceReport::Minimized`), `pytty_app_window_minimized`,
 `pytty_app_set_window_workspace` (`PlaceReport::Workspace`), and `pytty_app_window_workspace`
@@ -2172,7 +2172,7 @@ there is no profile or the profile is missing, and sends the user to the Profile
 the settings window (show it below the drop-down, with a way to that page). Profiles are
 made on that page (see "Profiles" below), in the file, or by an import from iTerm2 or
 Windows Terminal. The C ABI gives the same entries as `choices` of a
-`PYTTY_OPTION_KIND_PROFILE` option (value `""` for "None"), with `note` and `missing`.
+`PY_TTY_OPTION_KIND_PROFILE` option (value `""` for "None"), with `note` and `missing`.
 
 Sections are declared with the `section!` macro in `config.rs`, which emits the serde
 struct, its `Default` and its schema from one declaration, so they cannot drift; tests
@@ -2337,7 +2337,7 @@ The C ABI gives the same to Swift (`crates/pytty-ffi/src/profiles.rs`):
 `pytty_app_delete_profile` (false and an owned message on failure),
 `pytty_app_profile_delete_text`, `pytty_app_profile_rules` and
 `pytty_app_set_profile_rules` (`PyTTYProfileRule`, NULL for a field that a rule does not
-set). `PYTTY_OPTION_KIND_PERCENT_OR_COUNT` is the last value of `PyTTYOptionKind`, so the
+set). `PY_TTY_OPTION_KIND_PERCENT_OR_COUNT` is the last value of `PyTTYOptionKind`, so the
 others keep their numbers; its `min` and `max` are the limits of the number and `unit` (the
 last field of `PyTTYConfigOption`) names what it counts.
 

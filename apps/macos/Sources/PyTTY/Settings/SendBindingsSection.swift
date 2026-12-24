@@ -189,17 +189,17 @@ private struct SendBindingEditorSheet: View {
         }
         let label = ShortcutRecorder.RecorderButton.display(shortcut)
         switch model.chordUse(shortcut) {
-        case PYTTY_CHORD_USE_ACTION:
+        case PY_TTY_CHORD_USE_ACTION:
             let title = model.shortcutOwner(shortcut)?.title ?? "a global action"
             if isProfile {
                 return "Warning: \(label) is bound to global app action \u{201C}\(title)\u{201D}, which takes priority over profile send bindings."
             }
             return "\(label) is currently bound to \u{201C}\(title)\u{201D}. Saving will replace it."
-        case PYTTY_CHORD_USE_PREFIX:
+        case PY_TTY_CHORD_USE_PREFIX:
             return "\(label) is the prefix key. Saving will disable the prefix key."
-        case PYTTY_CHORD_USE_SEQUENCE_START:
+        case PY_TTY_CHORD_USE_SEQUENCE_START:
             return "\(label) starts a key sequence. Saving will disable those sequences."
-        case PYTTY_CHORD_USE_SEND:
+        case PY_TTY_CHORD_USE_SEND:
             if editing?.shortcut != shortcut && !isProfile, let summary = model.chordSendSummary(shortcut) {
                 return "\(label) is currently bound to \(summary). Saving will replace it."
             }
