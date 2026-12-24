@@ -41,8 +41,9 @@ A second serial port (`ports.sock`) carries the list of the ports that the Linux
 ## Fast and slow
 
 QEMU compiles the code of the guest (JIT), which iOS allows only to an app that a debugger
-attached to. [StikDebug](https://github.com/StephenDev0/StikDebug) does that on the phone: the app
-opens it at each start and waits. Without it (or with *Use StikDebug* off) the app uses an
+attached to. [StikDebug](https://github.com/StikDebug/StikDebug) does that on the phone: the app
+opens it at each start and waits. StikDebug is not in the App Store: sign its `.ipa` yourself. It
+needs a pairing file and a loopback VPN, both set up in its settings. Without it (or with *Use StikDebug* off) the app uses an
 interpreter, which is many times slower.
 
 ## Background
