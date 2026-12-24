@@ -651,6 +651,32 @@ pane needs you".
 
 Scripts get the same list with `pytty activity` (see [scripting.md](scripting.md)).
 
+## Servers (Windows)
+
+Programs can run in terminals on a server, for example a Claude Code that works on while your
+computer sleeps. The server needs [tyttyy](https://github.com/perkelelabs/tyttyy), which keeps
+the terminals (Linux or macOS), and `ssh` must reach it with a key.
+
+Select **Servers…** in the window menu (Alt+Space, or a right-click on the tab strip) or in
+the menu of the new-tab button (right-click on +). The list shows the hosts of
+`~/.ssh/config` and the `[[hosts]]` of the config file. Select a server to connect. Its
+sessions then come in the list, with their title, program and folder:
+
+- Select a session to open it in a new tab. If a tab shows it already, pytty goes there. If
+  another computer uses it, you get the keyboard.
+- **New terminal on** a server starts your login shell there in a new tab.
+
+When you quit pytty, or close its last window, the programs on the server run on, and the tabs
+come back at the next launch (`processes` in `[restore]`, on by default). To close only a tab
+or a pane ends its program on the server too.
+
+When the connection breaks, for example after your computer slept, the pane stops. Open
+**Servers…** and select the server: it connects again, and the pane goes on.
+
+pytty has no place to type a password or to accept the key of a new server. Use a key without
+a passphrase or the Windows ssh-agent, and connect once with `ssh` to a new server. When a
+connection fails, the row of the server shows the reason.
+
 ## Agents
 
 pytty keeps a list of the panes where an agent program runs, the agent panes. **Next Agent**

@@ -779,6 +779,32 @@ userdata)` gives the rows as `PyTTYPaletteItem`s (kind `PYTTY_PALETTE_KIND_PANE`
 `pytty_app_activity_revision(app)` after `pytty_app_poll_events` and the handling of its
 events, and read the rows again when it is different.
 
+## Servers
+
+The server list shows the machines whose `tyttyy` keeps terminal sessions, and the sessions
+there. Only the Windows app has a menu item for it now.
+
+```rust
+ws.servers_start()                       // the list opens: read ~/.ssh/config, ask connected servers
+ws.server_rows(query) -> Vec<ServerRow { title, subtitle, matched, pick }>
+ws.pick_server_row(&pick, pane)          // do what the row says; a new tab goes to the window of `pane`
+ws.servers_revision() -> u64             // changes when the rows can change
+```
+
+- The servers are the `[[hosts]]` of the config, then the hosts of `~/.ssh/config` without
+  patterns and without those with `User git`; `Include` files are not read.
+- `ServerPick::Connect(host)` connects on a worker thread (`ssh` can take seconds) and reads the
+  sessions; the row says "Connecting…", then its sessions follow, or the reason of the failure. A
+  lost connection connects again with `TyttyyConnection::reconnect`, so its panes go on.
+- `ServerPick::Session { host, id }` goes to the pane that shows the session, else opens it in a
+  new tab, and takes the writer role when another client has it. `ServerPick::NewSession(host)`
+  starts the login shell there. `ServerPick::Nothing` is a row that only tells something.
+- On Windows a session of a server gets no command, directory or shell integration of the local
+  config: they are for this machine. `ssh` runs with `BatchMode=yes`, because the app has no
+  terminal for its questions; the end of its error output is the reason of a failure.
+- `close_windows` of the last window is a quit while it shows a session of a server that quitting
+  keeps (`[restore] processes`).
+
 ## Agents list
 
 The agents list shows the agent panes of the space on screen, of all windows, or of one window: the panes of agent

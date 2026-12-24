@@ -22,7 +22,6 @@ use crate::tmux::{self, Gateway};
 use parking_lot::{Condvar, Mutex, MutexGuard, RwLock};
 use pytty_frame::Frame;
 use pytty_frame::{BackgroundImage, ImageData, TIMESTAMP_COLUMNS};
-#[cfg(unix)]
 use pytty_pty::tyttyy::StatusReport;
 use pytty_pty::{Child, ExitStatus, ProcessInfo, PtyMaster, PtyReader, PtySize, PtyWriter};
 use pytty_vt::{
@@ -31,7 +30,6 @@ use pytty_vt::{
     OptionAsAlt, ProgramStatusReport, Progress, RenderView, ScreenPoint, Scroll, SearchCover,
     SearchQuery, SearchStatus, SemanticMark, Stop, TermColors, Vt, VtEvent,
 };
-#[cfg(unix)]
 use pytty_vt::{BlockedKind, ProgramState};
 
 use crate::config::Osc52Read;
@@ -147,7 +145,6 @@ pub struct SessionConfig {
     pub daemon_tag: u64,
     /// Optional `tyttyy serve` connection (local or remote). When set, the session runs
     /// through `tyttyy` instead of `pytty-ptyd` or a direct PTY.
-    #[cfg(unix)]
     pub tyttyy: Option<Arc<pytty_pty::tyttyy::TyttyyConnection>>,
     /// Existing `tyttyy` session id or name to attach to when `tyttyy` is set.
     pub tyttyy_session: Option<String>,
@@ -187,7 +184,6 @@ impl Default for SessionConfig {
             triggers: Arc::from(Vec::new()),
             daemon: None,
             daemon_tag: 0,
-            #[cfg(unix)]
             tyttyy: None,
             tyttyy_session: None,
             tyttyy_viewer: false,
@@ -1035,7 +1031,6 @@ pub struct Session {
     /// Predictive echo overlay tracker for `tyttyy` sessions (Phase 3).
     predictive_echo: Mutex<PredictiveEcho>,
     /// Next input sequence number for predictive echo tracking.
-    #[cfg_attr(not(unix), allow(dead_code))]
     echo_seq: AtomicU64,
 }
 
@@ -1084,7 +1079,6 @@ impl Session {
     }
 
     fn spawn_inner(config: SessionConfig, wakeup: Wakeup, snapshot: Option<&[u8]>) -> Result<Self> {
-        #[cfg(unix)]
         if let (Some(conn), Some(sid)) = (config.tyttyy.clone(), config.tyttyy_session.clone()) {
             let role = if config.tyttyy_viewer {
                 pytty_pty::tyttyy::Role::Viewer
@@ -1115,7 +1109,6 @@ impl Session {
         let restored = snapshot.and_then(|snapshot| Vt::restore(snapshot).ok());
         let vt = configured_vt(&config, size, restored)?;
         let command = pty_command(&config);
-        #[cfg(unix)]
         if let Some(conn) = &config.tyttyy {
             let cwd = config
                 .cwd
@@ -1240,7 +1233,6 @@ impl Session {
                 }
             }
             shared.initial_replay_remaining.store(0, Ordering::Release);
-            #[cfg(unix)]
             if !shared.status.lock().snapshot().records.is_empty()
                 && let Some(kept) = pty.master.tyttyy_kept_status()
             {
@@ -1478,7 +1470,6 @@ impl Session {
     /// [`Session::write`] without a copy.
     fn send(&self, bytes: Vec<u8>) {
         if self.shared.tmux.lock().is_none() {
-            #[cfg(unix)]
             if let Program::Pty { master, .. } = &self.program
                 && let Some(echo) = master.tyttyy_echo_state()
             {
@@ -1493,7 +1484,6 @@ impl Session {
     }
 
     /// If backed by `tyttyy`, return `(host, session_id)`.
-    #[cfg(unix)]
     pub fn tyttyy_identity(&self) -> Option<(String, String)> {
         let Program::Pty { master, .. } = &self.program else {
             return None;
@@ -1503,49 +1493,35 @@ impl Session {
 
     /// If backed by a live (not yet exited) `tyttyy` session, return `(host, session_id)`.
     pub fn tyttyy_running_identity(&self) -> Option<(String, String)> {
-        #[cfg(unix)]
-        {
-            let Program::Pty { master, child, .. } = &self.program else {
-                return None;
-            };
-            if child.exit_status().is_some() {
-                return None;
-            }
-            master.tyttyy_identity()
+        let Program::Pty { master, child, .. } = &self.program else {
+            return None;
+        };
+        if child.exit_status().is_some() {
+            return None;
         }
-        #[cfg(not(unix))]
-        {
-            None
-        }
+        master.tyttyy_identity()
     }
 
     /// Leave a running `tyttyy` session alive and detach this client pane from it.
     pub(crate) fn detach_tyttyy(&self) -> Option<(String, String)> {
-        #[cfg(unix)]
-        {
-            let identity = self.tyttyy_running_identity()?;
-            let Program::Pty { child, .. } = &self.program else {
-                return None;
-            };
-            child.stop_reading();
-            self.shared.wait_reader_done(DETACH_READ_TIMEOUT);
-            *self.shared.wakeup.write() = None;
-            self.shared.triggers.stop();
-            match child.detach(None) {
-                Ok(()) => Some(identity),
-                Err(err) => {
-                    log::warn!(
-                        "tyttyy session {}/{} could not be detached ({err}); closing it",
-                        identity.0,
-                        identity.1
-                    );
-                    None
-                }
+        let identity = self.tyttyy_running_identity()?;
+        let Program::Pty { child, .. } = &self.program else {
+            return None;
+        };
+        child.stop_reading();
+        self.shared.wait_reader_done(DETACH_READ_TIMEOUT);
+        *self.shared.wakeup.write() = None;
+        self.shared.triggers.stop();
+        match child.detach(None) {
+            Ok(()) => Some(identity),
+            Err(err) => {
+                log::warn!(
+                    "tyttyy session {}/{} could not be detached ({err}); closing it",
+                    identity.0,
+                    identity.1
+                );
+                None
             }
-        }
-        #[cfg(not(unix))]
-        {
-            None
         }
     }
 
@@ -1560,8 +1536,15 @@ impl Session {
         self.predictive_echo.lock().overlay_text()
     }
 
+    /// If backed by `tyttyy`, whether this client types (`Writer`) or only watches.
+    pub fn tyttyy_role(&self) -> Option<pytty_pty::tyttyy::Role> {
+        let Program::Pty { master, .. } = &self.program else {
+            return None;
+        };
+        master.tyttyy_echo_state().map(|state| state.role)
+    }
+
     /// Take over writer role on a `tyttyy` session.
-    #[cfg(unix)]
     pub fn tyttyy_takeover_writer(&self) -> std::io::Result<()> {
         let Program::Pty { master, .. } = &self.program else {
             return Err(std::io::Error::new(
@@ -1573,7 +1556,6 @@ impl Session {
     }
 
     /// Reconnect the underlying `tyttyy` transport and resume active sessions.
-    #[cfg(unix)]
     pub fn tyttyy_reconnect(&self) -> std::io::Result<()> {
         let Program::Pty { master, .. } = &self.program else {
             return Err(std::io::Error::new(
@@ -2534,7 +2516,6 @@ impl Session {
             left = end(status);
             left.is_some()
         });
-        #[cfg(unix)]
         if let (Some(report), Program::Pty { master, .. }) = (left.clone(), &self.program)
             && let Some(report) = to_tyttyy_report(report)
         {
@@ -3191,27 +3172,22 @@ impl Session {
     /// Detach a `tyttyy`-backed session without sending `SIGHUP`, returning
     /// `(host, session_id, snapshot)` so the caller can hand it off or re-attach it.
     pub(crate) fn detach_tyttyy_with_snapshot(&self) -> Option<(String, String, Option<Vec<u8>>)> {
-        #[cfg(unix)]
-        {
-            let (host, sid) = self.tyttyy_running_identity()?;
-            let Program::Pty { child, .. } = &self.program else {
-                return None;
-            };
-            child.stop_reading();
-            self.shared.wait_reader_done(DETACH_READ_TIMEOUT);
-            *self.shared.wakeup.write() = None;
-            self.shared.triggers.stop();
-            let snapshot = self.snapshot();
-            match child.detach(None) {
-                Ok(()) => Some((host, sid, snapshot)),
-                Err(err) => {
-                    log::warn!("tyttyy session {host}/{sid} could not detach ({err})");
-                    None
-                }
+        let (host, sid) = self.tyttyy_running_identity()?;
+        let Program::Pty { child, .. } = &self.program else {
+            return None;
+        };
+        child.stop_reading();
+        self.shared.wait_reader_done(DETACH_READ_TIMEOUT);
+        *self.shared.wakeup.write() = None;
+        self.shared.triggers.stop();
+        let snapshot = self.snapshot();
+        match child.detach(None) {
+            Ok(()) => Some((host, sid, snapshot)),
+            Err(err) => {
+                log::warn!("tyttyy session {host}/{sid} could not detach ({err})");
+                None
             }
         }
-        #[cfg(not(unix))]
-        None
     }
 
     /// Hang up and stop notifying, even while other `Arc`s (a render thread) still hold the
@@ -3256,7 +3232,6 @@ impl Session {
             let hover = input.hover.as_ref().map(|hit| (hit.start, hit.end));
             (input.focused, hover, input.preedit.clone())
         };
-        #[cfg(unix)]
         let echo_overlay = if let Program::Pty { master, .. } = &self.program
             && let Some(echo) = master.tyttyy_echo_state()
         {
@@ -3271,8 +3246,6 @@ impl Session {
         } else {
             None
         };
-        #[cfg(not(unix))]
-        let echo_overlay: Option<String> = None;
         let preedit = ime_preedit.or_else(|| {
             echo_overlay.map(|text| {
                 let len = text.len();
@@ -3868,7 +3841,6 @@ fn process_output(
 }
 
 /// The states and the kinds of a report, each at its number in the `tyttyy` protocol.
-#[cfg(unix)]
 const TYTTYY_STATES: [ProgramState; 6] = [
     ProgramState::Idle,
     ProgramState::Working,
@@ -3877,14 +3849,12 @@ const TYTTYY_STATES: [ProgramState; 6] = [
     ProgramState::Error,
     ProgramState::Clear,
 ];
-#[cfg(unix)]
 const TYTTYY_KINDS: [BlockedKind; 3] = [
     BlockedKind::Permission,
     BlockedKind::Question,
     BlockedKind::Auth,
 ];
 
-#[cfg(unix)]
 fn to_tyttyy_report(report: ProgramStatusReport) -> Option<StatusReport> {
     let kind = |kind| TYTTYY_KINDS.iter().position(|&k| k == kind);
     Some(StatusReport {
@@ -3899,7 +3869,6 @@ fn to_tyttyy_report(report: ProgramStatusReport) -> Option<StatusReport> {
 }
 
 /// `None` for a state that this version does not know.
-#[cfg(unix)]
 fn from_tyttyy_report(report: StatusReport) -> Option<ProgramStatusReport> {
     let kind = |kind| TYTTYY_KINDS.get(usize::from(kind)).copied();
     Some(ProgramStatusReport {

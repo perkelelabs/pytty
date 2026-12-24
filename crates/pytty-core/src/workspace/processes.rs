@@ -6,7 +6,6 @@
 //! backends can coexist during transitions: existing `pytty-ptyd` sessions remain attached
 //! and alive even when new local tabs launch in `tyttyy`.
 
-#[cfg(unix)]
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -49,7 +48,6 @@ const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 /// How long a new tab waits for its machine. The connection starts with the app, so only a
 /// tab right after the start, or without a network, waits at all.
-#[cfg(unix)]
 const MACHINE_WAIT: Duration = Duration::from_secs(3);
 
 /// The workspace's links to `tyttyy` (primary) and `pytty-ptyd` (fallback).
@@ -64,7 +62,7 @@ pub(super) struct Processes {
     local_tyttyy: bool,
     /// Path to the local `tyttyy` binary, when known (for update watching).
     local_tyttyy_program: Option<PathBuf>,
-    #[cfg_attr(not(unix), allow(dead_code))]
+    #[cfg(unix)]
     tyttyy_retry_after: Option<Instant>,
     /// The quit to come ends the programs ([`Workspace::end_programs_on_quit`]).
     pub(super) end_on_quit: bool,
@@ -74,11 +72,9 @@ pub(super) struct Processes {
     #[cfg(unix)]
     pub(super) detached_tyttyy: Vec<(String, PaneId)>,
     /// Active `tyttyy serve` connections keyed by host name (`"local"` or `[[hosts]]` name).
-    #[cfg(unix)]
-    tyttyy_hosts: BTreeMap<String, Arc<pytty_pty::tyttyy::TyttyyConnection>>,
+    pub(super) tyttyy_hosts: BTreeMap<String, Arc<pytty_pty::tyttyy::TyttyyConnection>>,
     /// After a machine did not answer: until then a new tab for one that is not connected
     /// does not wait.
-    #[cfg_attr(not(unix), allow(dead_code))]
     machine_retry_after: Option<Instant>,
 }
 
@@ -148,7 +144,6 @@ impl Workspace {
 
     /// The connection to the remote `host`, which can still be on its way: this function
     /// does not wait.
-    #[cfg(unix)]
     pub(super) fn remote_connection(
         &mut self,
         host: &str,
@@ -175,7 +170,6 @@ impl Workspace {
     /// Start the connections to the machines of the config, and keep them: the machines list
     /// shows which ones answer, and a new tab must not wait for ssh.
     pub(super) fn connect_machines(&mut self) {
-        #[cfg(unix)]
         if self.shows_machines {
             let hosts = self.config.hosts.iter().map(|host| host.name.clone());
             for host in hosts.filter(|host| host != "local").collect::<Vec<_>>() {
@@ -192,7 +186,6 @@ impl Workspace {
         let Some(machine) = machine else {
             return MachineLink::Here;
         };
-        #[cfg(unix)]
         if let Some(conn) = self.processes.tyttyy_hosts.get(machine) {
             return if conn.is_connected() {
                 MachineLink::Connected
@@ -202,7 +195,6 @@ impl Workspace {
                 MachineLink::Connecting
             };
         }
-        let _ = machine;
         MachineLink::Offline
     }
 
@@ -212,20 +204,17 @@ impl Workspace {
         if old.hosts == self.config.hosts {
             return;
         }
-        #[cfg(unix)]
-        {
-            let of = |config: &crate::Config, name: &str| {
-                config.hosts.iter().find(|h| h.name == name).cloned()
-            };
-            let new = &self.config;
-            self.processes.tyttyy_hosts.retain(|name, conn| {
-                let keep = of(old, name) == of(new, name);
-                if !keep {
-                    conn.keep_for_sessions();
-                }
-                keep
-            });
-        }
+        let of = |config: &crate::Config, name: &str| {
+            config.hosts.iter().find(|h| h.name == name).cloned()
+        };
+        let new = &self.config;
+        self.processes.tyttyy_hosts.retain(|name, conn| {
+            let keep = of(old, name) == of(new, name);
+            if !keep {
+                conn.keep_for_sessions();
+            }
+            keep
+        });
         self.connect_machines();
         self.spaces_revision += 1;
     }
@@ -241,7 +230,6 @@ impl Workspace {
     }
 
     /// Whether `host` is ready for a new pane, after a short wait at most.
-    #[cfg(unix)]
     pub(super) fn machine_is_ready(&mut self, host: &str) -> bool {
         let Ok(conn) = self.remote_connection(host) else {
             return false;
@@ -263,14 +251,8 @@ impl Workspace {
         ready
     }
 
-    #[cfg(not(unix))]
-    pub(super) fn machine_is_ready(&mut self, _host: &str) -> bool {
-        false
-    }
-
     /// Get or open a `tyttyy serve` connection for `host` (`"local"`, a configured
     /// `[[hosts]]` entry, or an ad-hoc SSH host).
-    #[cfg(unix)]
     pub fn tyttyy_connection(
         &mut self,
         host: &str,
@@ -294,14 +276,6 @@ impl Workspace {
             .tyttyy_hosts
             .insert(host.to_owned(), conn.clone());
         Ok(conn)
-    }
-
-    #[cfg(not(unix))]
-    pub fn tyttyy_connection(&mut self, _host: &str) -> crate::Result<Arc<()>> {
-        Err(crate::Error::Spawn(std::io::Error::new(
-            std::io::ErrorKind::Unsupported,
-            "tyttyy is not supported on this platform yet",
-        )))
     }
 
     /// Enable the fallback `pytty-ptyd` daemon for `[restore] processes`.
@@ -435,6 +409,15 @@ impl Workspace {
         (restore.enabled || self.restart.requested)
             && restore.processes
             && !self.processes.end_on_quit
+    }
+
+    /// Whether quitting now leaves a `tyttyy` session of `windows` running: also without a
+    /// local daemon (Windows), because the session is on a server.
+    pub(super) fn keeps_server_sessions(&self, windows: &[WindowId]) -> bool {
+        self.keep_tyttyy_processes()
+            && (self.panes.values()).any(|pane| {
+                windows.contains(&pane.window) && pane.session.tyttyy_running_identity().is_some()
+            })
     }
 
     /// Whether quitting now leaves the pane's program running.
@@ -1109,7 +1092,7 @@ impl Workspace {
     }
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(unix)]
 fn wrap_host_path_with_fd3(cmd: Vec<String>) -> Vec<String> {
     let mut argv = vec![
         "flatpak-spawn".to_owned(),
@@ -1125,7 +1108,7 @@ fn wrap_host_path_with_fd3(cmd: Vec<String>) -> Vec<String> {
     argv
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(unix)]
 pub(crate) fn tyttyy_adopt_command(local_bin: Option<&Path>, in_sandbox: bool) -> Vec<String> {
     if in_sandbox {
         return wrap_host_path_with_fd3(vec![
@@ -1146,7 +1129,7 @@ pub(crate) fn tyttyy_adopt_command(local_bin: Option<&Path>, in_sandbox: bool) -
     ]
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(unix)]
 pub(crate) fn tyttyy_handoff_command(
     session_id: &str,
     local_bin: Option<&Path>,
@@ -1206,7 +1189,29 @@ pub(super) fn wrap_host_path(cmd: Vec<String>) -> Vec<String> {
     argv
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+/// Options of the default `ssh` transport. The Windows app has no terminal where `ssh` could
+/// ask for a password or about a new host key: it fails at once, and its message says why.
+/// Without a terminal nobody would see a dead connection either, so `ssh` looks for one.
+const SSH_OPTIONS: &[&str] = if cfg!(windows) {
+    &[
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=8",
+        "-o",
+        "ServerAliveInterval=15",
+    ]
+} else {
+    &[]
+};
+
+fn ssh_command(host: &str) -> Vec<String> {
+    let mut argv = vec!["ssh".to_owned(), "-T".to_owned()];
+    argv.extend(SSH_OPTIONS.iter().map(|&option| option.to_owned()));
+    argv.extend([host, "tyttyy", "serve"].map(str::to_owned));
+    argv
+}
+
 pub(crate) fn tyttyy_transport_command(
     host: &str,
     cfg: Option<&crate::config::HostConfig>,
@@ -1259,13 +1264,7 @@ pub(crate) fn tyttyy_transport_command(
     if let Some(bin) = local_bin {
         bridge.push(bin.to_string_lossy().into_owned());
     } else {
-        return vec![
-            "ssh".to_owned(),
-            "-T".to_owned(),
-            host.to_owned(),
-            "tyttyy".to_owned(),
-            "serve".to_owned(),
-        ];
+        return ssh_command(host);
     }
     if !allow_udp {
         bridge.push("--no-udp".to_owned());
@@ -1317,8 +1316,11 @@ mod tests {
         );
         assert_eq!(
             tyttyy_transport_command("server", None, None, false),
-            vec!["ssh", "-T", "server", "tyttyy", "serve"]
+            super::ssh_command("server")
         );
+        let ssh = super::ssh_command("server");
+        assert_eq!(ssh[..2], ["ssh", "-T"]);
+        assert_eq!(ssh[ssh.len() - 3..], ["server", "tyttyy", "serve"]);
         let no_udp = HostConfig {
             name: "server".into(),
             udp: false,

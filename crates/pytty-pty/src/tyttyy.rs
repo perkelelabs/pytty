@@ -2,19 +2,13 @@
 //!
 //! Speaks `tyttyy` Client Protocol v1 over stdio (`tyttyy serve`, `ssh <host> tyttyy serve`,
 //! or any configured transport command). Spawns the transport with `posix_spawn` on Unix
-//! (ADR 0015), keeps zero async runtime (ADR 0019), supports reconnect with persistent
-//! `client_key` + `seq` deduplication + output `offset`, and supports multi-attach
+//! (ADR 0015) and with pipes and no console window on Windows, keeps zero async runtime
+//! (ADR 0019), supports reconnect with persistent `client_key` + `seq` deduplication + output `offset`, and supports multi-attach
 //! (`writer` / `viewer` roles).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::ffi::{CString, OsStr};
-use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
-use std::mem::MaybeUninit;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
-use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock, Weak};
@@ -22,10 +16,22 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
-use rustix::io::FdFlags;
-use rustix::process::{Pid, Signal, WaitOptions};
 
 use crate::{ExitStatus, ProcessInfo, Pty, PtyMaster, PtyReader, PtySize, PtyWriter};
+
+#[cfg(unix)]
+mod migrate;
+#[cfg(unix)]
+pub use migrate::{TyttyyAdoptRequest, TyttyyHandedOff, adopt_into_tyttyy, handoff_from_tyttyy};
+
+#[cfg_attr(unix, path = "tyttyy/transport_unix.rs")]
+#[cfg_attr(windows, path = "tyttyy/transport_windows.rs")]
+mod transport;
+#[cfg(unix)]
+use std::fs::File as ProcessInput;
+#[cfg(windows)]
+use std::process::ChildStdin as ProcessInput;
+use transport::Process;
 
 pub const PROTOCOL_MAJOR: u16 = 1;
 pub const PROTOCOL_MINOR: u16 = 2;
@@ -34,6 +40,8 @@ pub const MIGRATE_MINOR: u16 = 1;
 /// First minor version supporting `ProcessInfo` and `child_pid` on `Attached`.
 pub const PROCESS_INFO_MINOR: u16 = 2;
 const MAX_FRAME: usize = 64 << 20;
+/// `SIGHUP` on every system that `tyttyy` runs on (this side can be Windows).
+const SIGHUP: i32 = 1;
 
 pub const EVENT_CREATED: u32 = 1 << 0;
 pub const EVENT_EXITED: u32 = 1 << 1;
@@ -520,26 +528,23 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
 // ---- Connection and session bridges -----------------------------------------------------
 
 struct TransportProc {
-    pid: Pid,
-    writer: Mutex<Option<BufWriter<File>>>,
+    process: Mutex<Process>,
+    writer: Mutex<Option<BufWriter<ProcessInput>>>,
 }
 
 impl Drop for TransportProc {
     fn drop(&mut self) {
         // Close stdin first so `tyttyy serve` / bridge shuts down cleanly and sends UDP Close.
         drop(self.writer.lock().take());
+        let process = self.process.get_mut();
         let deadline = std::time::Instant::now() + Duration::from_millis(150);
         while std::time::Instant::now() < deadline {
-            if matches!(
-                rustix::process::waitpid(Some(self.pid), WaitOptions::NOHANG),
-                Ok(Some(_))
-            ) {
+            if process.ended() {
                 return;
             }
             thread::sleep(Duration::from_millis(10));
         }
-        let _ = rustix::process::kill_process(self.pid, Signal::TERM);
-        let _ = rustix::process::waitpid(Some(self.pid), WaitOptions::NOHANG);
+        process.terminate();
     }
 }
 
@@ -919,10 +924,10 @@ impl TyttyyConnection {
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.link.store(DOWN, Ordering::Release);
         self.pending.lock().clear();
-        let (pid, stdin_fd, stdout_fd) = spawn_transport(&self.transport)?;
+        let (process, input, output) = transport::spawn(&self.transport)?;
         let proc = Arc::new(TransportProc {
-            pid,
-            writer: Mutex::new(Some(BufWriter::new(File::from(stdin_fd)))),
+            process: Mutex::new(process),
+            writer: Mutex::new(Some(BufWriter::new(input))),
         });
         let old = self.proc.lock().replace(proc);
         drop(old);
@@ -930,7 +935,7 @@ impl TyttyyConnection {
 
         let shared = self.clone();
         thread::spawn(move || {
-            let mut r = BufReader::new(File::from(stdout_fd));
+            let mut r = BufReader::new(output);
             while let Ok(Some((tag, req_id, body))) = read_frame(&mut r) {
                 let decoded = match decode_reply(tag, &body) {
                     Ok(Some(msg)) => msg,
@@ -963,26 +968,37 @@ impl TyttyyConnection {
             shared.lost();
         });
 
-        let mut e = Enc::new();
-        e.u16(PROTOCOL_MAJOR);
-        e.u16(PROTOCOL_MINOR);
-        match self.call(1, &e.0)? {
-            Reply::Hello { major, minor } if major == PROTOCOL_MAJOR => {
-                self.server_minor.store(minor, Ordering::Relaxed);
-            }
-            Reply::Hello { major, minor } => {
-                return Err(io::Error::other(format!(
-                    "tyttyy protocol mismatch: server {major}.{minor}, client {PROTOCOL_MAJOR}.{PROTOCOL_MINOR}"
-                )));
-            }
-            Reply::Failed(msg) => return Err(io::Error::other(msg)),
-            _ => return Err(io::Error::other("unexpected hello reply from tyttyy")),
+        if let Err(err) = self.hello() {
+            // Ends the command too: the reader thread would keep it and this connection.
+            let failed = self.proc.lock().take();
+            let said = failed.and_then(|proc| proc.process.lock().error_output());
+            return Err(match said {
+                Some(said) => io::Error::new(err.kind(), format!("{said} ({err})")),
+                None => err,
+            });
         }
 
         let mut sub = Enc::new();
         sub.u32(EVENT_ALL);
         let _ = self.call(9, &sub.0);
         Ok(())
+    }
+
+    fn hello(self: &Arc<Self>) -> io::Result<()> {
+        let mut e = Enc::new();
+        e.u16(PROTOCOL_MAJOR);
+        e.u16(PROTOCOL_MINOR);
+        match self.call(1, &e.0)? {
+            Reply::Hello { major, minor } if major == PROTOCOL_MAJOR => {
+                self.server_minor.store(minor, Ordering::Relaxed);
+                Ok(())
+            }
+            Reply::Hello { major, minor } => Err(io::Error::other(format!(
+                "tyttyy protocol mismatch: server {major}.{minor}, client {PROTOCOL_MAJOR}.{PROTOCOL_MINOR}"
+            ))),
+            Reply::Failed(msg) => Err(io::Error::other(msg)),
+            _ => Err(io::Error::other("unexpected hello reply from tyttyy")),
+        }
     }
 
     /// The host has no such session: its program ended while there was no connection. The
@@ -1683,6 +1699,7 @@ impl TyttyyMaster {
         self.bridge.state.lock().initial_replay.drain(..).collect()
     }
 
+    #[cfg(unix)]
     pub(crate) fn is_local(&self) -> bool {
         self.bridge.host == "local"
     }
@@ -1861,10 +1878,10 @@ impl TyttyyChild {
         if self.bridge.conn.reconnects() {
             let mut e = Enc::new();
             e.str(&self.bridge.id);
-            e.i32(libc::SIGHUP);
+            e.i32(SIGHUP);
             self.bridge.conn.post(12, &e.0);
         } else {
-            let _ = self.bridge.conn.kill(&self.bridge.id, libc::SIGHUP);
+            let _ = self.bridge.conn.kill(&self.bridge.id, SIGHUP);
         }
         Ok(())
     }
@@ -1886,364 +1903,5 @@ impl TyttyyChild {
         }
         self.bridge.conn.sessions.lock().remove(&self.bridge.id);
         Ok(())
-    }
-}
-
-fn spawn_transport(args: &[String]) -> io::Result<(Pid, OwnedFd, OwnedFd)> {
-    let (in_r, in_w) = rustix::pipe::pipe()?;
-    let (out_r, out_w) = rustix::pipe::pipe()?;
-    // Also the ends of the child, which gets them as its stdin and stdout: with a second copy,
-    // a process that it leaves behind (a session, an ssh master) keeps a dead transport open.
-    for end in [&in_r, &in_w, &out_r, &out_w] {
-        rustix::io::fcntl_setfd(end, FdFlags::CLOEXEC)?;
-    }
-
-    let prog_c = CString::new(OsStr::new(&args[0]).as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in program"))?;
-    let mut argv_c = Vec::with_capacity(args.len());
-    for a in args {
-        argv_c.push(
-            CString::new(OsStr::new(a).as_bytes())
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in arg"))?,
-        );
-    }
-    let mut argv_ptrs: Vec<*mut libc::c_char> =
-        argv_c.iter().map(|s| s.as_ptr().cast_mut()).collect();
-    argv_ptrs.push(ptr::null_mut());
-
-    let env_c: Vec<CString> = std::env::vars_os()
-        .filter_map(|(k, v)| {
-            let mut buf = Vec::with_capacity(k.len() + 1 + v.len());
-            buf.extend_from_slice(k.as_bytes());
-            buf.push(b'=');
-            buf.extend_from_slice(v.as_bytes());
-            CString::new(buf).ok()
-        })
-        .collect();
-    let mut env_ptrs: Vec<*mut libc::c_char> =
-        env_c.iter().map(|s| s.as_ptr().cast_mut()).collect();
-    env_ptrs.push(ptr::null_mut());
-
-    let mut attrs: MaybeUninit<libc::posix_spawnattr_t> = MaybeUninit::uninit();
-    let mut actions: MaybeUninit<libc::posix_spawn_file_actions_t> = MaybeUninit::uninit();
-    unsafe {
-        let rc = libc::posix_spawnattr_init(attrs.as_mut_ptr());
-        if rc != 0 {
-            return Err(io::Error::from_raw_os_error(rc));
-        }
-        let mut attrs = attrs.assume_init();
-        let rc = libc::posix_spawn_file_actions_init(actions.as_mut_ptr());
-        if rc != 0 {
-            libc::posix_spawnattr_destroy(&mut attrs);
-            return Err(io::Error::from_raw_os_error(rc));
-        }
-        let mut actions = actions.assume_init();
-
-        libc::posix_spawn_file_actions_adddup2(&mut actions, in_r.as_raw_fd(), 0);
-        libc::posix_spawn_file_actions_adddup2(&mut actions, out_w.as_raw_fd(), 1);
-        libc::posix_spawn_file_actions_addclose(&mut actions, in_w.as_raw_fd());
-        libc::posix_spawn_file_actions_addclose(&mut actions, out_r.as_raw_fd());
-
-        let mut pid: libc::pid_t = 0;
-        let rc = libc::posix_spawnp(
-            &mut pid,
-            prog_c.as_ptr(),
-            &actions,
-            &attrs,
-            argv_ptrs.as_ptr(),
-            env_ptrs.as_ptr(),
-        );
-        libc::posix_spawn_file_actions_destroy(&mut actions);
-        libc::posix_spawnattr_destroy(&mut attrs);
-        if rc != 0 {
-            return Err(io::Error::from_raw_os_error(rc));
-        }
-        let pid = Pid::from_raw(pid).ok_or_else(|| io::Error::other("invalid transport pid"))?;
-        Ok((pid, in_w, out_r))
-    }
-}
-
-/// Convert `std::os::fd::OwnedFd` into `File` (re-export helper for internal tests).
-#[allow(dead_code)]
-fn _unused(_f: OwnedFd) -> File {
-    unsafe { File::from_raw_fd(_f.as_raw_fd()) }
-}
-
-// ---- Live session migration (`adopt` / `handoff` via SCM_RIGHTS) ----------------------
-
-#[derive(Clone, Debug)]
-pub struct TyttyyAdoptRequest {
-    pub child_pid: u32,
-    pub size: PtySize,
-    pub name: Option<String>,
-    pub cwd: Option<String>,
-    pub command: Vec<String>,
-    pub tags: Vec<(String, String)>,
-    pub seed: Vec<u8>,
-}
-
-#[derive(Debug)]
-pub struct TyttyyHandedOff {
-    pub master: OwnedFd,
-    pub child_pid: u32,
-    pub size: PtySize,
-    pub snapshot: Vec<u8>,
-    pub cwd: Option<String>,
-    pub command: Vec<String>,
-    pub name: Option<String>,
-    pub tags: Vec<(String, String)>,
-}
-
-fn spawn_with_socket_fd3(
-    args: &[String],
-) -> io::Result<(std::process::Child, std::os::unix::net::UnixStream)> {
-    use std::os::unix::net::UnixStream;
-    use std::os::unix::process::CommandExt;
-
-    if args.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "empty tyttyy command",
-        ));
-    }
-    let (ours, theirs) = UnixStream::pair()?;
-    let fd = theirs.as_raw_fd();
-    let mut cmd = std::process::Command::new(&args[0]);
-    cmd.args(&args[1..]).stdin(std::process::Stdio::null());
-    // SAFETY: only async-signal-safe calls between fork and exec.
-    unsafe {
-        cmd.pre_exec(move || {
-            if fd == 3 {
-                let flags = libc::fcntl(3, libc::F_GETFD);
-                libc::fcntl(3, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
-            } else if libc::dup2(fd, 3) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let child = cmd.spawn()?;
-    drop(theirs);
-    Ok((child, ours))
-}
-
-fn scm_send_frame(
-    stream: &std::os::unix::net::UnixStream,
-    tag: u8,
-    req_id: u64,
-    body: &[u8],
-    fd: Option<std::os::fd::BorrowedFd<'_>>,
-) -> io::Result<()> {
-    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags};
-    #[cfg(not(target_vendor = "apple"))]
-    const SEND_FLAGS: SendFlags = SendFlags::NOSIGNAL;
-    #[cfg(target_vendor = "apple")]
-    const SEND_FLAGS: SendFlags = SendFlags::empty();
-    #[cfg(target_vendor = "apple")]
-    rustix::net::sockopt::set_socket_nosigpipe(stream, true)?;
-
-    let payload_len = 9usize
-        .checked_add(body.len())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "frame too large"))?;
-    let mut frame = Vec::with_capacity(4 + payload_len);
-    frame.extend_from_slice(&(payload_len as u32).to_le_bytes());
-    frame.push(tag);
-    frame.extend_from_slice(&req_id.to_le_bytes());
-    frame.extend_from_slice(body);
-
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut ancillary = SendAncillaryBuffer::new(&mut space);
-    let fds;
-    if let Some(fd) = fd {
-        fds = [fd];
-        ancillary.push(SendAncillaryMessage::ScmRights(&fds));
-    }
-    let mut sent = loop {
-        match rustix::net::sendmsg(
-            stream,
-            &[std::io::IoSlice::new(&frame)],
-            &mut ancillary,
-            SEND_FLAGS,
-        ) {
-            Err(rustix::io::Errno::INTR) => continue,
-            other => break other?,
-        }
-    };
-    while sent < frame.len() {
-        match rustix::net::send(stream, &frame[sent..], SEND_FLAGS) {
-            Ok(0) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::WriteZero,
-                    "short write on unix socket",
-                ));
-            }
-            Ok(n) => sent += n,
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(err) => return Err(err.into()),
-        }
-    }
-    Ok(())
-}
-
-type ScmFrame = (u8, u64, Vec<u8>, Option<OwnedFd>);
-
-fn scm_recv_frame(stream: &std::os::unix::net::UnixStream) -> io::Result<Option<ScmFrame>> {
-    use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags};
-    #[cfg(not(target_vendor = "apple"))]
-    const RECV_FLAGS: RecvFlags = RecvFlags::CMSG_CLOEXEC;
-    #[cfg(target_vendor = "apple")]
-    const RECV_FLAGS: RecvFlags = RecvFlags::empty();
-
-    let mut fds: Vec<OwnedFd> = Vec::new();
-    let recv_exact =
-        |dst: &mut [u8], fds: &mut Vec<OwnedFd>, allow_eof: bool| -> io::Result<bool> {
-            let mut off = 0usize;
-            while off < dst.len() {
-                let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
-                let mut ancillary = RecvAncillaryBuffer::new(&mut space);
-                let res = match rustix::net::recvmsg(
-                    stream,
-                    &mut [std::io::IoSliceMut::new(&mut dst[off..])],
-                    &mut ancillary,
-                    RECV_FLAGS,
-                ) {
-                    Err(rustix::io::Errno::INTR) => continue,
-                    other => other?,
-                };
-                for msg in ancillary.drain() {
-                    if let RecvAncillaryMessage::ScmRights(iter) = msg {
-                        for fd in iter {
-                            #[cfg(target_vendor = "apple")]
-                            rustix::io::fcntl_setfd(&fd, FdFlags::CLOEXEC)?;
-                            fds.push(fd);
-                        }
-                    }
-                }
-                if res.bytes == 0 {
-                    if allow_eof && off == 0 {
-                        return Ok(false);
-                    }
-                    return Err(io::Error::new(
-                        io::ErrorKind::UnexpectedEof,
-                        "unexpected EOF reading tyttyy scm frame",
-                    ));
-                }
-                off += res.bytes;
-            }
-            Ok(true)
-        };
-
-    let mut len_buf = [0u8; 4];
-    if !recv_exact(&mut len_buf, &mut fds, true)? {
-        return Ok(None);
-    }
-    let payload_len = u32::from_le_bytes(len_buf) as usize;
-    if !(9..=MAX_FRAME).contains(&payload_len) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("invalid tyttyy frame length {payload_len}"),
-        ));
-    }
-    let mut payload = vec![0u8; payload_len];
-    recv_exact(&mut payload, &mut fds, false)?;
-    let tag = payload[0];
-    let req_id = u64::from_le_bytes(payload[1..9].try_into().unwrap());
-    let body = payload[9..].to_vec();
-    Ok(Some((tag, req_id, body, fds.into_iter().next())))
-}
-
-/// Transfer an existing PTY master fd and child PID into a local `tyttyy` holder.
-/// `adopt_cmd` should invoke `tyttyy adopt --socket-fd 3` (optionally via `flatpak-spawn`).
-pub fn adopt_into_tyttyy(
-    adopt_cmd: &[String],
-    req: &TyttyyAdoptRequest,
-    master: OwnedFd,
-) -> io::Result<String> {
-    use std::os::fd::AsFd;
-
-    let (mut child, sock) = spawn_with_socket_fd3(adopt_cmd)?;
-    let mut e = Enc::new();
-    e.u32(req.child_pid);
-    e.size(req.size);
-    e.opt_str(req.name.as_deref());
-    e.opt_str(req.cwd.as_deref());
-    e.str_vec(&req.command);
-    e.kv_vec(&req.tags);
-    e.bytes(&req.seed);
-
-    scm_send_frame(&sock, 1, 1, &e.0, Some(master.as_fd()))?;
-    drop(master);
-
-    let reply = scm_recv_frame(&sock)?;
-    drop(sock);
-    let _ = child.wait();
-
-    let Some((tag, _, body, _)) = reply else {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "tyttyy adopt closed without reply",
-        ));
-    };
-    let mut d = Dec::new(&body);
-    match tag {
-        1 => d.str(),
-        2 => Err(io::Error::other(d.str()?)),
-        other => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("unexpected tyttyy adopt reply tag {other}"),
-        )),
-    }
-}
-
-/// Request a live handoff from a local `tyttyy` holder, returning its PTY master fd and state.
-/// `handoff_cmd` should invoke `tyttyy handoff --socket-fd 3 <id>` (optionally via `flatpak-spawn`).
-pub fn handoff_from_tyttyy(handoff_cmd: &[String]) -> io::Result<TyttyyHandedOff> {
-    let (mut child, sock) = spawn_with_socket_fd3(handoff_cmd)?;
-    let reply = scm_recv_frame(&sock)?;
-    drop(sock);
-    let _ = child.wait();
-
-    let Some((tag, _, body, maybe_fd)) = reply else {
-        return Err(io::Error::new(
-            io::ErrorKind::UnexpectedEof,
-            "tyttyy handoff closed without reply",
-        ));
-    };
-    let mut d = Dec::new(&body);
-    match tag {
-        7 => {
-            let master = maybe_fd.ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "tyttyy handoff reply missing PTY master fd",
-                )
-            })?;
-            let child_pid = d.u32()?;
-            let size = d.size()?;
-            let snapshot = d.bytes()?;
-            let cwd = d.opt_str()?;
-            let command = (0..d.u32()?)
-                .map(|_| d.str())
-                .collect::<io::Result<Vec<_>>>()?;
-            let name = d.opt_str()?;
-            let tags = (0..d.u32()?)
-                .map(|_| Ok((d.str()?, d.str()?)))
-                .collect::<io::Result<Vec<_>>>()?;
-            Ok(TyttyyHandedOff {
-                master,
-                child_pid,
-                size,
-                snapshot,
-                cwd,
-                command,
-                name,
-                tags,
-            })
-        }
-        3 => Err(io::Error::other(d.str()?)),
-        other => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("unexpected tyttyy handoff reply tag {other}"),
-        )),
     }
 }

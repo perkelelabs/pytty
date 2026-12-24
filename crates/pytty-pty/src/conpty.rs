@@ -209,13 +209,13 @@ pub(crate) fn spawn(command: &Command, size: PtySize) -> io::Result<Pty> {
     Ok(Pty {
         reader: PtyReader::new(File::from(output_read)),
         writer: PtyWriter::file(File::from(input_write)),
-        master: PtyMaster(Master(console.clone())),
-        child: crate::Child(Child {
+        master: PtyMaster(crate::MasterImpl::ConPty(Master(console.clone()))),
+        child: crate::Child(crate::ChildImpl::ConPty(Child {
             process,
             pid,
             console,
             status: OnceLock::new(),
-        }),
+        })),
     })
 }
 
@@ -629,10 +629,6 @@ impl Master {
 
     pub(crate) fn initial_replay_bytes(&self) -> u64 {
         0
-    }
-
-    pub(crate) fn take_initial_replay(&self) -> Vec<Vec<u8>> {
-        Vec::new()
     }
 
     /// Every process started under the shell, children before grandchildren; not the shell.

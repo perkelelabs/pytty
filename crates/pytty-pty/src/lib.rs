@@ -31,8 +31,11 @@ use conpty as sys;
 mod remote;
 #[cfg(unix)]
 use remote::{AnyChild as ChildImpl, AnyMaster as MasterImpl};
+/// A ConPTY of this process, or a `tyttyy` session on another machine.
 #[cfg(windows)]
-use sys::{Child as ChildImpl, Master as MasterImpl};
+mod backend;
+#[cfg(windows)]
+use backend::{AnyChild as ChildImpl, AnyMaster as MasterImpl};
 
 /// Inside a Flatpak sandbox, terminals run on the host through `pytty-host-agent`.
 #[cfg(target_os = "linux")]
@@ -59,7 +62,6 @@ pub mod daemon;
 pub use daemon::{AdoptSession, Attached, Daemon, HandedOff, Upgrade};
 
 /// Client for the standalone `tyttyy` backend daemon (local and remote transports).
-#[cfg(unix)]
 pub mod tyttyy;
 
 /// A session of the persistent daemon ([`Daemon`]). Written as 16 hex digits.
@@ -470,7 +472,6 @@ pub struct PtyReader {
     /// ends the reading while the terminal stays open ([`Child::stop_reading`]).
     #[cfg(unix)]
     remote: Option<(io::Cursor<Vec<u8>>, std::sync::Arc<remote::Stop>)>,
-    #[cfg(unix)]
     tyttyy: Option<tyttyy::TyttyyReader>,
 }
 
@@ -480,7 +481,6 @@ impl PtyReader {
             file: Some(file),
             #[cfg(unix)]
             remote: None,
-            #[cfg(unix)]
             tyttyy: None,
         }
     }
@@ -494,10 +494,10 @@ impl PtyReader {
         }
     }
 
-    #[cfg(unix)]
     pub(crate) fn tyttyy(reader: tyttyy::TyttyyReader) -> Self {
         Self {
             file: None,
+            #[cfg(unix)]
             remote: None,
             tyttyy: Some(reader),
         }
@@ -514,7 +514,6 @@ impl Read for PtyReader {
     // one read.
     #[cfg_attr(windows, allow(clippy::never_loop))]
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        #[cfg(unix)]
         if let Some(reader) = &mut self.tyttyy {
             return reader.read(buf);
         }
@@ -567,12 +566,10 @@ pub struct PtyWriter(WriterImpl);
 
 enum WriterImpl {
     File(std::fs::File),
-    #[cfg(unix)]
     Tyttyy(tyttyy::TyttyyWriter),
 }
 
 impl PtyWriter {
-    #[cfg(unix)]
     pub(crate) fn tyttyy(writer: tyttyy::TyttyyWriter) -> Self {
         Self(WriterImpl::Tyttyy(writer))
     }
@@ -599,7 +596,6 @@ impl PtyWriter {
                     Err(io::ErrorKind::WouldBlock.into())
                 }
             }
-            #[cfg(unix)]
             WriterImpl::Tyttyy(w) => w.write(buf),
         }
     }
@@ -608,7 +604,6 @@ impl PtyWriter {
     pub fn try_clone(&self) -> io::Result<Self> {
         match &self.0 {
             WriterImpl::File(f) => Ok(Self(WriterImpl::File(f.try_clone()?))),
-            #[cfg(unix)]
             WriterImpl::Tyttyy(w) => Ok(Self(WriterImpl::Tyttyy(w.try_clone()?))),
         }
     }
@@ -628,7 +623,6 @@ impl Write for PtyWriter {
                     other => return other,
                 }
             },
-            #[cfg(unix)]
             WriterImpl::Tyttyy(w) => w.write(buf),
         }
     }
@@ -636,7 +630,6 @@ impl Write for PtyWriter {
     fn flush(&mut self) -> io::Result<()> {
         match &mut self.0 {
             WriterImpl::File(f) => f.flush(),
-            #[cfg(unix)]
             WriterImpl::Tyttyy(w) => w.flush(),
         }
     }
@@ -726,13 +719,11 @@ impl PtyMaster {
     }
 
     /// If backed by `tyttyy`, return current echo/role/input_ack telemetry.
-    #[cfg(unix)]
     pub fn tyttyy_echo_state(&self) -> Option<tyttyy::EchoState> {
         self.0.tyttyy_echo_state()
     }
 
     /// If backed by `tyttyy`, return `(host, session_id)`.
-    #[cfg(unix)]
     pub fn tyttyy_identity(&self) -> Option<(String, String)> {
         self.0.tyttyy_identity()
     }
@@ -744,7 +735,6 @@ impl PtyMaster {
     }
 
     /// If backed by `tyttyy`, return the session's size as reported on attach or last resize.
-    #[cfg(unix)]
     pub fn tyttyy_size(&self) -> Option<PtySize> {
         self.0.tyttyy_size()
     }
@@ -756,7 +746,6 @@ impl PtyMaster {
     }
 
     /// If backed by `tyttyy`, take over the writer role for this session.
-    #[cfg(unix)]
     pub fn tyttyy_takeover_writer(&self) -> io::Result<()> {
         self.0.tyttyy_takeover_writer()
     }
@@ -764,20 +753,17 @@ impl PtyMaster {
     /// If backed by `tyttyy`, the status report that the session keeps (`Some(None)`: it
     /// keeps none). It can be newer than the last one in the output: see
     /// [`Self::tyttyy_report_status`].
-    #[cfg(unix)]
     pub fn tyttyy_kept_status(&self) -> Option<Option<tyttyy::StatusReport>> {
         self.0.tyttyy_kept_status()
     }
 
     /// If backed by `tyttyy`, replace the status report that the session keeps for the next
     /// attach.
-    #[cfg(unix)]
     pub fn tyttyy_report_status(&self, report: &tyttyy::StatusReport) {
         self.0.tyttyy_report_status(report);
     }
 
     /// If backed by `tyttyy`, reconnect the transport and resume active sessions.
-    #[cfg(unix)]
     pub fn tyttyy_reconnect(&self) -> io::Result<()> {
         self.0.tyttyy_reconnect()
     }
@@ -877,7 +863,6 @@ impl Child {
     /// Output the reader has not read stays in the terminal for the daemon. Does nothing
     /// for a child of this process.
     pub fn stop_reading(&self) {
-        #[cfg(unix)]
         self.0.stop_reading();
     }
 
@@ -898,14 +883,6 @@ impl Child {
     /// snapshot once the reader is done. Afterwards [`Child::hangup`] does nothing and
     /// [`Child::wait`] fails.
     pub fn detach(&self, snapshot: Option<Vec<u8>>) -> io::Result<()> {
-        #[cfg(unix)]
-        {
-            self.0.detach(snapshot)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = snapshot;
-            Err(io::ErrorKind::Unsupported.into())
-        }
+        self.0.detach(snapshot)
     }
 }

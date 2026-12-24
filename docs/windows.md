@@ -452,17 +452,17 @@ Opened by the core's `preferences` action (Ctrl+,) through `Ui { ui: Preferences
 the window menu ("Settings", Alt+Space or right-click on the tab strip). Debug-script steps:
 `settings`, `shotsettings <png>`.
 
-The window menu also has "New Window with Profile", "New Tab with Profile" and "Activity"
-(the activity list, below) above "Settings". The first two are popup submenus with an item
+The window menu also has "New Window with Profile", "New Tab with Profile", "Servers…" and
+"Activity" (the lists below) above "Settings". The first two are popup submenus with an item
 per profile of the config, then "Manage profiles…" (the settings on the Profiles page),
 alone without a profile. A right-click on the new-tab button (+) opens the list of "New
-Tab with Profile". The items call
+Tab with Profile", which ends with "Servers…" too. The items call
 `ws.open_with_profile(Action::NewTab / NewWindow, focused pane, name)`, as the palette does.
 The command ids (`profile_menu.rs`, unit-tested) are multiples of 16 below 0xF000, as
 `WM_SYSCOMMAND` needs; a name has its `&` doubled (an access key otherwise) and is cut with
 "…" after 40 characters. The window fills the submenus again on each `ConfigReloaded`.
 
-## Command palette, shortcuts, Find in All Panes, activity list, Insert Path
+## Command palette, shortcuts, Find in All Panes, activity list, servers, Insert Path
 
 One popup (`src/win/palette.rs`): a search
 field over an owner-drawn list, centred under the tab strip (Insert Path: at the text
@@ -471,7 +471,7 @@ the visible rows less one, Enter or a double-click runs it. Esc and Enter give t
 back to the window; a click elsewhere does not take it back (that would undo a click on
 another window, of pytty too). For screen readers the field is named by its grey text (Insert
 Path: "Filter files and folders in <folder name>") and the list by what it lists ("Commands", "Keyboard shortcuts", "Panes with matches", "Panes",
-"Files and folders"); the list box keeps each row's text (`LBS_HASSTRINGS`: the title, then
+"Servers and sessions", "Files and folders"); the list box keeps each row's text (`LBS_HASSTRINGS`: the title, then
 ", " and the detail).
 
 - **Command palette** (`command_palette`, Ctrl+Shift+P): the core's `palette_items(query)`,
@@ -501,6 +501,11 @@ Path: "Filter files and folders in <folder name>") and the list by what it lists
   the app compares `activity_revision()` with the number of the last `pump`; when it
   changed, an open list reads its rows again (`Palette::reload`), and the selected pane
   stays selected.
+- **Servers** ("Servers…" in the window menu and in the menu of the new-tab button): the rows of
+  `server_rows(query)` ([core-api.md](core-api.md#servers)), two lines each. Opening the list
+  calls `servers_start()`; Enter calls `pick_server_row(pick, focused pane)`. The popup stays
+  open when the row connects to a server, and an open list reads its rows again when
+  `servers_revision()` changed after a `pump`. An error to open the terminal shows in a dialog.
 - **Insert Path** (`insert_path`, Ctrl+Alt+Shift+I; `Ui { ui: InsertPath(pane) }`): the
   files and folders of the folder of the pane's shell, to type one path at the cursor
   (`src/insert_path_model.rs`, unit-tested: the rows, the keys, the place). The window calls
