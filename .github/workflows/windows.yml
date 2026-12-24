@@ -64,7 +64,8 @@ jobs:
           zig: ${{ matrix.zig }}
           cache-key: ${{ matrix.target }}
 
-      # pytty-ffi is the macOS frontend's C ABI (Metal surfaces): not built on Windows.
+      # pytty-ffi is the macOS frontend's C ABI (Metal surfaces), and pytty-web needs Unix sockets:
+      # not built on Windows.
       # The shell-integration tests skip shells that are missing: make sure pwsh (preinstalled
       # on both images) is the one on PATH, so its test really runs.
       - name: Check pwsh
@@ -73,11 +74,11 @@ jobs:
           pwsh -NoProfile -Command '$PSVersionTable.PSVersion.ToString()'
 
       - name: Build tests
-        run: cargo test --workspace --exclude pytty-ffi --target ${{ matrix.target }} --no-run
+        run: cargo test --workspace --exclude pytty-ffi --exclude pytty-web --target ${{ matrix.target }} --no-run
 
       # Render goldens get their own step (and artifact) below.
       - name: Test (workspace except render goldens)
-        run: cargo test --workspace --exclude pytty-ffi --target ${{ matrix.target }} -- --skip golden_images
+        run: cargo test --workspace --exclude pytty-ffi --exclude pytty-web --target ${{ matrix.target }} -- --skip golden_images
 
       - name: Render goldens
         # Run even when tests failed: one regression must not hide app-level results.
@@ -85,7 +86,7 @@ jobs:
         # and leaves <case>.actual.png (and .diff.png) for the golden-diffs artifact. The same
         # package selection as the tests, so no dependency is built again with other features.
         if: success() || failure()
-        run: cargo test --workspace --exclude pytty-ffi --target ${{ matrix.target }} --test golden
+        run: cargo test --workspace --exclude pytty-ffi --exclude pytty-web --target ${{ matrix.target }} --test golden
 
       - name: Build pytty.exe
         if: success() || failure()

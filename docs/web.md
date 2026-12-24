@@ -2,7 +2,7 @@
 
 `pytty-web` is pytty in a browser. It runs on the computer that has the terminals and shows them on
 a desktop, where it looks and works like the Linux app, and on a phone, where it has a view for touch.
-ADR 0039 has the reasons for the design.
+ADR 0039 has the reasons for the design. The computer has Linux or macOS; the browser can be anywhere.
 
 ## Build and run
 
