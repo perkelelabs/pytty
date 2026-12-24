@@ -118,7 +118,7 @@ impl GridSize {
         }
     }
 
-    fn surface_width(&self) -> u32 {
+    pub fn surface_width(&self) -> u32 {
         u32::from(self.cols) * self.cell_width + 2 * self.padding_x
     }
 

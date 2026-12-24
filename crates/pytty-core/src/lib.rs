@@ -17,6 +17,7 @@ pub mod layout;
 pub mod link_programs;
 pub mod links;
 pub mod menu_bar;
+mod message_jump;
 pub mod palette;
 mod path_kinds;
 pub mod predictive_echo;
@@ -56,6 +57,8 @@ pub use palette::{PaletteError, PaletteItem, PaletteKind};
 pub use predictive_echo::PredictiveEcho;
 pub use pytty_frame as frame_types;
 pub use pytty_frame::Frame;
+#[cfg(unix)]
+pub use pytty_pty::tyttyy::{SessionLifecycle, SessionSummary};
 pub use pytty_pty::{ExitStatus, ProcessInfo, spawn_detached};
 pub use pytty_vt::{
     AccessibilityText, BlockedKind, CellPoint, ClipboardTarget, CopyModeKey, CursorStyle, GridSize,

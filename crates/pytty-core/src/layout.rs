@@ -1973,6 +1973,15 @@ impl WindowLayout {
         index
     }
 
+    /// Add a tab after the other tabs of space `index`. What is on screen stays.
+    pub fn append_tab(&mut self, index: usize, tab: Tab) {
+        if let Some(space) = self.spaces.get_mut(index) {
+            let active = space.active;
+            space.insert(usize::MAX, tab);
+            space.active = active;
+        }
+    }
+
     /// The indexes of the spaces of `machine` (`None`: this computer), in their order.
     pub fn spaces_of_machine(&self, machine: Option<&str>) -> Vec<usize> {
         let spaces = self.spaces.iter().enumerate();

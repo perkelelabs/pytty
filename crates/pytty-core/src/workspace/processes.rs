@@ -680,6 +680,64 @@ impl Workspace {
         }
     }
 
+    /// The connection to the `tyttyy` of this computer, to list its sessions from another
+    /// thread: the list waits for the daemon.
+    #[cfg(unix)]
+    pub fn local_sessions(&mut self) -> Option<Arc<pytty_pty::tyttyy::TyttyyConnection>> {
+        self.local_tyttyy_connection()
+    }
+
+    /// Shows a running session of this computer that another program started (pytty on another
+    /// computer, `tyttyy spawn`) as a tab of `window`: in the space with the name of its
+    /// directory, or in a new space. What is on screen stays. `None` when a pane shows it
+    /// already.
+    #[cfg(unix)]
+    pub fn show_session(
+        &mut self,
+        window: WindowId,
+        session: &pytty_pty::tyttyy::SessionSummary,
+    ) -> crate::Result<Option<PaneId>> {
+        let shown = self.panes.values().any(|state| {
+            let identity = state.session.tyttyy_running_identity();
+            identity.is_some_and(|(_, id)| id == session.id)
+        });
+        if shown {
+            return Ok(None);
+        }
+        // A session with no directory of its own starts in the home folder.
+        let cwd = session.cwd.as_ref().map(PathBuf::from);
+        let cwd = cwd.or_else(|| etcetera::home_dir().ok());
+        let name = cwd.as_deref().map(|cwd| self.name_of_directory(cwd));
+        let spawn = SpawnOptions {
+            host: Some("local".into()),
+            session: Some(session.id.clone()),
+            cwd,
+            ..SpawnOptions::default()
+        };
+        // Its own size: another program can show it now.
+        let size = GridSize::new(session.size.cols, session.size.rows);
+        let start = PaneStart::AttachTyttyy(PaneId::new(), None);
+        let pane = self.spawn_pane_with(window, size, None, &spawn, start)?;
+        if let Some(state) = self.panes.get_mut(&pane) {
+            state.adopted = true;
+        }
+        let space = self.window(window).and_then(|w| {
+            let layout = &w.layout;
+            let mut here = layout.spaces_of_machine(None).into_iter().enumerate();
+            here.find(|&(place, i)| Some(self.name_of_space(&layout.spaces()[i], place)) == name)
+        });
+        self.change_layout(window, |layout| {
+            let tab = crate::layout::Tab::new(pane);
+            if let Some((_, index)) = space {
+                layout.append_tab(index, tab);
+            } else {
+                layout.insert_space(usize::MAX, crate::layout::Space::new(tab));
+            }
+            true
+        });
+        Ok(Some(pane))
+    }
+
     /// On quit, after the sessions to keep were detached: hang up remaining non-detached
     /// sessions in both `pytty-ptyd` and `tyttyy`.
     pub(super) fn end_attached_sessions(&self) {

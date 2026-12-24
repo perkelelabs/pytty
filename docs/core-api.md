@@ -458,7 +458,7 @@ out, so that a user cannot give a shortcut to an action that cannot run. `action
 | `find_next` `find_previous` | Find Next... | `SearchUpdated` (next walks into older output) |
 | `open_link` | Open Link | opens the underlined link or a selection that is one (disabled otherwise): the core starts the program of a rule or the editor, else `Pane { event: OpenUrl / OpenFile / ShowInFileManager }` |
 | `scroll_line_up/down` `scroll_page_up/down` `scroll_to_top/bottom` | Scroll... | in the core |
-| `scroll_to_prompt:-1` `scroll_to_prompt:1` | Previous/Next Prompt | needs shell integration (OSC 133) |
+| `scroll_to_prompt:-1` `scroll_to_prompt:1` | Previous/Next Prompt | needs shell integration (OSC 133); in an agent pane: your messages |
 | `select_last_output` | Select Output of Last Command | needs shell integration (OSC 133); `cmd+shift+o` on macOS, `ctrl+shift+o` elsewhere |
 | `broadcast_toggle` | Broadcast Input | the panes of the tab on screen type together, or what the pane is part of stops; held down, its shortcut asks for the chooser (`AppUi::BroadcastChooser`); `LayoutChanged`; see [Broadcast input](#broadcast-input); `cmd+shift+i` on macOS, `ctrl+shift+i` elsewhere |
 | `broadcast_all` `broadcast_window` `broadcast_tab` `broadcast_other_tabs` `broadcast_pinned` `broadcast_pane` `broadcast_source` | Broadcast Input to All Panes in All Windows... | toggles, `LayoutChanged`; see [Broadcast input](#broadcast-input); no default shortcuts |
@@ -1249,7 +1249,8 @@ reported with OSC 7, on a local host and only when the file exists), `domain` (a
 address without its scheme, such as `kakka.yle.fi` or `example.com:8080/docs`, opened with
 `https://`: only with a known top-level domain, and with one that is also a file extension or
 a usual name in code only before a path, so `docs.rs/regex` and not `main.rs`), `git_hash`, `ipv4`, `ipv6`. Rules match
-the logical line, so a link wrapped over several rows is one link.
+the logical line, so a link wrapped over several rows is one link. So is an address that a program broke itself at
+the right edge, when the next row goes on with a part of an address.
 
 For file rules, an absent host, `localhost`, a loopback address, and the machine's full
 or short hostname count as local. An unqualified machine name also matches its `.local`
@@ -1328,6 +1329,9 @@ scripts send) the core knows where prompts, commands and their output are:
 - Prompt rows carry an `OverlayKind::PromptMark { success }` overlay (`None` while the
   command runs, then whether it exited 0). `scroll_to_prompt:-1/1` jump between prompts.
   The marks and the jumps use only the prompts of the active screen (normal or alternate).
+  In an agent pane that draws on the whole screen, the jumps go to the messages of the user:
+  the core turns the mouse wheel for the program and reads its screen (`message_jump.rs`),
+  until a message is at the top, or the user scrolls, clicks or types.
   The workspace hides prompt mark overlays while a pane is an agent pane (some agent
   programs draw their interface on the normal screen), and restores them when it ends.
 - `Event::Semantic(mark)` passes every mark on.

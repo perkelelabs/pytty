@@ -3967,6 +3967,12 @@ impl Workspace {
             Action::ScrollPageDown => session.scroll(Scroll::Pages(1)),
             Action::ScrollToTop => session.scroll(Scroll::Top),
             Action::ScrollToBottom => session.scroll(Scroll::Bottom),
+            // The prompts of an agent are the messages of the user.
+            Action::ScrollToPrompt(n)
+                if self.agent_pane(target).is_some()
+                    && self
+                        .session_handle(target)
+                        .is_some_and(|session| session.jump_to_message(n < 0)) => {}
             Action::ScrollToPrompt(n) => session.scroll(Scroll::Prompt(isize::from(n))),
             Action::ClearScrollback => session.clear_scrollback(),
             Action::ResetTerminal => session.reset(),

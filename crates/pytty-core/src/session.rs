@@ -37,6 +37,7 @@ use pytty_vt::{BlockedKind, ProgramState};
 use crate::config::Osc52Read;
 use crate::frame::{self, FrameInputs, HoverSpan};
 use crate::links::{self, Hit, LinkRules, LinkTarget};
+use crate::message_jump::{MessageJump, Step};
 use crate::predictive_echo::PredictiveEcho;
 use crate::scroll_glide::ScrollGlide;
 use crate::status::{PaneStatus, StatusTracker};
@@ -984,6 +985,8 @@ struct InputSide {
     glide: Option<ScrollGlide>,
     /// Mouse reporting was on when the glide started. The glide ends when this changes.
     glide_reported: bool,
+    /// Advances when the user scrolls, clicks or types: a [`Session::jump_to_message`] ends.
+    moves: u64,
     links: Arc<LinkRules>,
     /// The link under the pointer, drawn underlined.
     hover: Option<Hit>,
@@ -999,6 +1002,13 @@ struct InputSide {
     autoscroll_remainder: f64,
     /// Text the input method is composing, with the caret as a byte offset.
     preedit: Option<(String, usize)>,
+}
+
+impl InputSide {
+    fn end_glide(&mut self) {
+        self.glide = None;
+        self.moves += 1;
+    }
 }
 
 /// A running terminal session. All methods take `&self`; it is `Send + Sync`, so it can be
@@ -1343,6 +1353,7 @@ impl Session {
                 scroll_remainder: 0.0,
                 glide: None,
                 glide_reported: false,
+                moves: 0,
                 links: config.link_rules,
                 hover: None,
                 clicks: 0,
@@ -1776,7 +1787,7 @@ impl Session {
             match event.action {
                 MouseAction::Press => {
                     input.buttons_down |= bit;
-                    input.glide = None;
+                    input.end_glide();
                 }
                 MouseAction::Release => input.buttons_down &= !bit,
                 MouseAction::Motion => {}
@@ -1813,7 +1824,7 @@ impl Session {
             return Ok(MouseOutcome::Ignored);
         }
         let mut input = self.pointer.lock();
-        input.glide = None;
+        input.end_glide();
         let mut vt = self.shared.vt.lock();
         let (outcome, _) = self.scroll_precise(&mut input, &mut vt, lines)?;
         drop(vt);
@@ -1919,7 +1930,7 @@ impl Session {
 
     /// End a glide (the fingers touched the touchpad again).
     pub fn scroll_glide_stop(&self) {
-        self.pointer.lock().glide = None;
+        self.pointer.lock().end_glide();
     }
 
     /// A selection drag left the pointer above or below the pane, where the view should
@@ -2056,6 +2067,14 @@ impl Session {
         self.shared.focused.store(focused, Ordering::Release);
         if focused {
             self.reset_cursor_blink();
+            // Another program can show the same tyttyy session, in its own size: the program
+            // has the size of the one that the user uses.
+            if self.tyttyy_running_identity().is_some() {
+                let size = self.size();
+                if let Err(err) = self.resize_pty(Some(size)) {
+                    log::debug!("the size of the session: {err}");
+                }
+            }
         }
         let mut bytes = Vec::new();
         self.shared.vt.lock().encode_focus(focused, &mut bytes);
@@ -2252,6 +2271,81 @@ impl Session {
         self.scroll_glide_stop();
         self.shared.vt.lock().scroll(scroll);
         self.shared.mark_dirty();
+    }
+
+    /// Scroll to the message of the user above the view (`up`) or below its top, in the
+    /// conversation of an agent that draws on the whole screen ([`crate::message_jump`]). It goes
+    /// on in a thread, until it is there or the user scrolls, clicks or types. Returns `false`
+    /// when the program does not take the mouse wheel.
+    pub(crate) fn jump_to_message(self: &Arc<Self>, up: bool) -> bool {
+        const POLL: Duration = Duration::from_millis(12);
+        let screen = |session: &Self| -> Option<Vec<String>> {
+            let vt = session.shared.vt.lock();
+            let text = (vt.alt_screen() && vt.mouse_tracking()).then(|| vt.accessibility_text());
+            Some(text?.text.split('\n').map(str::to_owned).collect())
+        };
+        let turn = |session: &Self, notches: i32, moves: u64| -> bool {
+            let input = session.pointer.lock();
+            let mut vt = session.shared.vt.lock();
+            let mut bytes = Vec::new();
+            // In the middle, where the conversation is.
+            let size = vt.size();
+            let wheel = MouseEvent {
+                action: MouseAction::Press,
+                button: Some(if notches < 0 {
+                    MouseButton::WheelUp
+                } else {
+                    MouseButton::WheelDown
+                }),
+                mods: Mods::empty(),
+                x: size.surface_width() as f32 / 2.0,
+                y: size.surface_height() as f32 / 3.0,
+            };
+            if input.moves != moves || !vt.mouse_tracking() {
+                return false;
+            }
+            for _ in 0..notches.unsigned_abs() {
+                if vt.encode_mouse(&wheel, false, &mut bytes).is_err() {
+                    return false;
+                }
+            }
+            drop(vt);
+            drop(input);
+            session.write(&bytes);
+            true
+        };
+        let Some(rows) = screen(self) else {
+            return false;
+        };
+        self.scroll_glide_stop();
+        let moves = self.pointer.lock().moves;
+        let (mut jump, first) = MessageJump::start(up, rows, Instant::now());
+        if !turn(self, first, moves) {
+            return false;
+        }
+        let session = Arc::downgrade(self);
+        std::thread::Builder::new()
+            .name("pytty-message-jump".into())
+            .spawn(move || {
+                loop {
+                    std::thread::sleep(POLL);
+                    let Some(session) = session.upgrade() else {
+                        break;
+                    };
+                    let Some(rows) = screen(&session) else {
+                        break;
+                    };
+                    if session.pointer.lock().moves != moves {
+                        break;
+                    }
+                    match jump.step(rows, Instant::now()) {
+                        Step::Wait => {}
+                        Step::Wheel(notches) if turn(&session, notches, moves) => {}
+                        Step::Wheel(_) | Step::Done => break,
+                    }
+                }
+            })
+            .is_ok()
     }
 
     /// Change colours; the next frame is redrawn in full.

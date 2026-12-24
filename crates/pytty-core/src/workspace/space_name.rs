@@ -232,6 +232,16 @@ impl Workspace {
             .unwrap_or_else(|| format!("Space {}", index + 1))
     }
 
+    /// The automatic name of a space in the directory `dir` of this computer.
+    pub(super) fn name_of_directory(&self, dir: &Path) -> String {
+        let home = etcetera::home_dir().ok();
+        let notifier = self.notifier.clone();
+        let pending = self.notify_pending.clone();
+        let wake = move || wake(&notifier, &pending);
+        let known = self.repository_names.name(dir, home.as_deref(), wake);
+        known.unwrap_or_else(|| directory_name(dir, home.as_deref()))
+    }
+
     /// The directory that gives the automatic name of `space`: the directory that the
     /// shell of the pane reported (OSC 7), else the one that the pane started in. It does
     /// not ask the system for the directory of the process, because a read of a name must
