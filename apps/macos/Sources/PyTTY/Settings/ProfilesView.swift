@@ -60,7 +60,7 @@ struct ProfilesView: View {
                         HStack {
                             OptionRow(model: model, option: option)
                             // A colour row has its own Reset.
-                            if model.isSet(option), option.kind != PY_TTY_OPTION_KIND_COLOR {
+                            if model.isSet(option), option.kind != PYTTY_OPTION_KIND_COLOR {
                                 Button("Reset") { model.set(option.key, "") }
                                     .controlSize(.small)
                                     .help("Reset to the general setting")

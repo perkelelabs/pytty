@@ -9,7 +9,7 @@ struct PaneProgress: Equatable {
     /// 0...100, nil when the program gave none.
     var percent: Int?
 
-    var isActive: Bool { state != PY_TTY_PROGRESS_STATE_REMOVE }
+    var isActive: Bool { state != PYTTY_PROGRESS_STATE_REMOVE }
 }
 
 /// Getting the user's attention for panes they are not looking at: desktop notifications
@@ -186,7 +186,7 @@ final class Attention: NSObject, UNUserNotificationCenterDelegate {
         } else {
             let values = active.compactMap(\.percent)
             dockProgress.fraction = values.isEmpty ? nil : Double(values.reduce(0, +)) / Double(values.count) / 100
-            dockProgress.isError = active.contains { $0.state == PY_TTY_PROGRESS_STATE_ERROR }
+            dockProgress.isError = active.contains { $0.state == PYTTY_PROGRESS_STATE_ERROR }
             tile.contentView = dockProgress
         }
         tile.display()

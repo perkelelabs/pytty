@@ -170,40 +170,40 @@ struct OptionRow: View {
 
     @ViewBuilder private var control: some View {
         switch option.kind {
-        case PY_TTY_OPTION_KIND_BOOL:
+        case PYTTY_OPTION_KIND_BOOL:
             Toggle(isOn: Binding(get: { option.effective == "true" }, set: { model.set(option.key, bool: $0) })) { label }
-        case PY_TTY_OPTION_KIND_INTEGER, PY_TTY_OPTION_KIND_FLOAT:
+        case PYTTY_OPTION_KIND_INTEGER, PYTTY_OPTION_KIND_FLOAT:
             NumberRow(model: model, option: option) { label }
-        case PY_TTY_OPTION_KIND_CHOICE:
+        case PYTTY_OPTION_KIND_CHOICE:
             Picker(selection: Binding(get: { TOML.unquote(option.effective) }, set: { model.set(option.key, string: $0) })) {
                 ForEach(option.choices, id: \.value) { Text($0.label).tag($0.value) }
             } label: { label }
-        case PY_TTY_OPTION_KIND_COLOR_SCHEME:
+        case PYTTY_OPTION_KIND_COLOR_SCHEME:
             SchemePickerRow(model: model, option: option) { label }
-        case PY_TTY_OPTION_KIND_FONT_FAMILY:
+        case PYTTY_OPTION_KIND_FONT_FAMILY:
             Picker(selection: Binding(get: { TOML.unquote(option.value) }, set: { model.set(option.key, string: $0) })) {
                 Text(option.isProfileField ? "General Setting" : "System Monospaced").tag("")
                 ForEach(SettingsModel.monospacedFamilies, id: \.self) { Text($0).tag($0) }
             } label: { label }
-        case PY_TTY_OPTION_KIND_COLOR:
+        case PYTTY_OPTION_KIND_COLOR:
             ColorRow(model: model, option: option) { label }
-        case PY_TTY_OPTION_KIND_SHORTCUT:
+        case PYTTY_OPTION_KIND_SHORTCUT:
             LabeledContent {
                 // Delete clears: an empty string turns the shortcut off (no key: the default).
                 ShortcutRecorder(shortcut: TOML.unquote(option.effective)) { model.set(option.key, TOML.quote($0)) }
                     .frame(width: 180, height: 24)
             } label: { label }
-        case PY_TTY_OPTION_KIND_PERCENT_OR_COUNT:
+        case PYTTY_OPTION_KIND_PERCENT_OR_COUNT:
             ExtentRow(model: model, option: option) { label }
-        case PY_TTY_OPTION_KIND_TEXT where option.key == editorKey:
+        case PYTTY_OPTION_KIND_TEXT where option.key == editorKey:
             EditorRow(model: model, option: option) { label }
-        case PY_TTY_OPTION_KIND_TEXT:
+        case PYTTY_OPTION_KIND_TEXT:
             TextRow(model: model, option: option) { label }
-        case PY_TTY_OPTION_KIND_PROFILE:
+        case PYTTY_OPTION_KIND_PROFILE:
             ProfileRow(model: model, option: option) { label }
-        case PY_TTY_OPTION_KIND_TEXT_LIST:
+        case PYTTY_OPTION_KIND_TEXT_LIST:
             ListRow(model: model, option: option) { label }
-        case PY_TTY_OPTION_KIND_ENVIRONMENT:
+        case PYTTY_OPTION_KIND_ENVIRONMENT:
             EnvironmentRow(model: model, option: option) { label }
         default:
             // Colour lists and tables: no page edits them (the colours come from the schemes).
@@ -243,7 +243,7 @@ private struct NumberRow<Label: View>: View {
     @ViewBuilder let label: () -> Label
 
     var body: some View {
-        let integer = option.kind == PY_TTY_OPTION_KIND_INTEGER
+        let integer = option.kind == PYTTY_OPTION_KIND_INTEGER
         let value = Binding<Double>(
             get: { Double(option.effective) ?? option.min },
             set: { model.set(option.key, number: min(max($0, option.min), option.max), integer: integer) })

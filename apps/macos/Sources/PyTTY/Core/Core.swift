@@ -184,10 +184,10 @@ final class Core {
     @discardableResult
     func movePane(_ pane: PaneID, onto target: PaneID, side: PaneSide) -> Bool {
         let direction = switch side {
-        case .left: PY_TTY_DIRECTION_LEFT
-        case .right: PY_TTY_DIRECTION_RIGHT
-        case .up: PY_TTY_DIRECTION_UP
-        case .down: PY_TTY_DIRECTION_DOWN
+        case .left: PYTTY_DIRECTION_LEFT
+        case .right: PYTTY_DIRECTION_RIGHT
+        case .up: PYTTY_DIRECTION_UP
+        case .down: PYTTY_DIRECTION_DOWN
         }
         return pytty_app_move_pane(handle, pane.raw, target.raw, direction)
     }
@@ -222,7 +222,7 @@ final class Core {
             let flat = UnsafeBufferPointer(start: tab.nodes, count: tab.node_count).map { n in
                 FlatLayoutNode(
                     pane: n.pane, split: n.split,
-                    axis: n.axis == PY_TTY_AXIS_VERTICAL ? .vertical : .horizontal,
+                    axis: n.axis == PYTTY_AXIS_VERTICAL ? .vertical : .horizontal,
                     ratio: Double(n.ratio), first: Int(n.first), second: Int(n.second))
             }
             guard let root = PaneNode(flat: flat) else { return nil }
@@ -276,7 +276,7 @@ final class Core {
         var checked: Bool
     }
 
-    /// What the broadcast chooser offers at `pane`, top to bottom (`PY_TTY_UI_BROADCAST_CHOOSER`);
+    /// What the broadcast chooser offers at `pane`, top to bottom (`PYTTY_UI_BROADCAST_CHOOSER`);
     /// nil is a separator.
     func broadcastChoices(_ pane: PaneID) -> [BroadcastChoice?] {
         var result: [BroadcastChoice?] = []
@@ -416,8 +416,8 @@ extension Core {
     /// Searches a pane (empty pattern closes the search). Returns the status, or the error
     /// message for an invalid regex (the previous search stays).
     func search(_ pane: PaneID, pattern: String, regex: Bool, caseSensitive: Bool?) -> Result<SearchStatus, SearchError> {
-        let mode = caseSensitive.map { $0 ? PY_TTY_SEARCH_CASE_SENSITIVE : PY_TTY_SEARCH_CASE_INSENSITIVE }
-            ?? PY_TTY_SEARCH_CASE_SMART
+        let mode = caseSensitive.map { $0 ? PYTTY_SEARCH_CASE_SENSITIVE : PYTTY_SEARCH_CASE_INSENSITIVE }
+            ?? PYTTY_SEARCH_CASE_SMART
         var status = PyTTYSearchStatus()
         var error: UnsafeMutablePointer<CChar>?
         guard pytty_app_search(handle, pane.raw, pattern, regex, mode, &status, &error) else {
@@ -564,9 +564,9 @@ extension Core {
                     .compactMap { EntryKind(rawValue: $0) }
                 let kind: SettingsPageDef.Kind
                 switch p.kind {
-                case PY_TTY_SETTINGS_PAGE_KIND_PROFILES: kind = .profiles
-                case PY_TTY_SETTINGS_PAGE_KIND_SHORTCUTS: kind = .shortcuts
-                case PY_TTY_SETTINGS_PAGE_KIND_ENTRIES: kind = .entries(entries.first ?? .trigger)
+                case PYTTY_SETTINGS_PAGE_KIND_PROFILES: kind = .profiles
+                case PYTTY_SETTINGS_PAGE_KIND_SHORTCUTS: kind = .shortcuts
+                case PYTTY_SETTINGS_PAGE_KIND_ENTRIES: kind = .entries(entries.first ?? .trigger)
                 default: kind = .sections
                 }
                 userdata.assumingMemoryBound(to: [SettingsPageDef].self).pointee.append(SettingsPageDef(
@@ -729,7 +729,7 @@ extension Core {
                 guard let userdata, let b = banner?.pointee else { return }
                 userdata.assumingMemoryBound(to: ConfigBannerInfo?.self).pointee = ConfigBannerInfo(
                     text: String(cString: b.text), first: ConfigProblemInfo(b.first),
-                    showsProblems: b.more == PY_TTY_BANNER_MORE_SHOW_PROBLEMS, moreLabel: String(cString: b.more_label))
+                    showsProblems: b.more == PYTTY_BANNER_MORE_SHOW_PROBLEMS, moreLabel: String(cString: b.more_label))
             }, sink)
         }
         return result
@@ -968,7 +968,7 @@ extension Core {
     /// Whether quitting leaves programs running in the process daemon (`[restore] processes`).
     var keepsPrograms: Bool { pytty_app_keeps_programs(handle) }
 
-    /// A close the core waits to have confirmed (`PY_TTY_UI_CONFIRM_CLOSE`).
+    /// A close the core waits to have confirmed (`PYTTY_UI_CONFIRM_CLOSE`).
     struct CloseRequest {
         var action: PyTTYCloseAction
         var pane: PaneID
@@ -1092,8 +1092,8 @@ extension Core {
 
     /// Starts (or with an empty pattern ends) Find in All Panes.
     func searchAll(pattern: String, regex: Bool, caseSensitive: Bool?) -> Result<[PaneMatches], SearchError> {
-        let mode = caseSensitive.map { $0 ? PY_TTY_SEARCH_CASE_SENSITIVE : PY_TTY_SEARCH_CASE_INSENSITIVE }
-            ?? PY_TTY_SEARCH_CASE_SMART
+        let mode = caseSensitive.map { $0 ? PYTTY_SEARCH_CASE_SENSITIVE : PYTTY_SEARCH_CASE_INSENSITIVE }
+            ?? PYTTY_SEARCH_CASE_SMART
         var results: [PaneMatches] = []
         var error: UnsafeMutablePointer<CChar>?
         let ok = withUnsafeMutablePointer(to: &results) { sink in
@@ -1159,7 +1159,7 @@ extension Core {
     func runPaletteItem(_ id: String) -> Bool { pytty_app_run_palette_item(handle, id) }
 
     /// The activity list: the panes that need the user, as palette rows (kind
-    /// `PY_TTY_PALETTE_KIND_PANE`; `runPaletteItem` goes to the pane).
+    /// `PYTTY_PALETTE_KIND_PANE`; `runPaletteItem` goes to the pane).
     func activityItems(_ query: String) -> [PaletteItem] { paletteRows(pytty_app_activity_items, query) }
 
     /// Changes when the activity list can change: compare it after the events of a poll.
@@ -1234,8 +1234,8 @@ extension Core {
         }
         let text = Self.owned(failure)
         switch list {
-        case PY_TTY_PATH_LIST_READY: return .ready(rows)
-        case PY_TTY_PATH_LIST_FAILED: return .failed(text ?? "")
+        case PYTTY_PATH_LIST_READY: return .ready(rows)
+        case PYTTY_PATH_LIST_FAILED: return .failed(text ?? "")
         default: return .loading
         }
     }
@@ -1247,8 +1247,8 @@ extension Core {
         let kind = pytty_app_insert_path_complete(handle, directory, query, max(0, selected), &text)
         let owned = Self.owned(text)
         switch kind {
-        case PY_TTY_PATH_COMPLETION_QUERY: return owned.map { .query($0) } ?? .none
-        case PY_TTY_PATH_COMPLETION_FOLDER: return owned.map { .folder($0) } ?? .none
+        case PYTTY_PATH_COMPLETION_QUERY: return owned.map { .query($0) } ?? .none
+        case PYTTY_PATH_COMPLETION_FOLDER: return owned.map { .folder($0) } ?? .none
         default: return .none
         }
     }

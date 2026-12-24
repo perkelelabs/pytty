@@ -379,7 +379,7 @@ final class TerminalView: NSView {
 
     @IBAction func performCoreAction(_ sender: Any?) {
         guard let id = (sender as? NSMenuItem)?.representedObject as? String else { return }
-        // Closing running programs asks first: the core sends PY_TTY_UI_CONFIRM_CLOSE.
+        // Closing running programs asks first: the core sends PYTTY_UI_CONFIRM_CLOSE.
         core.perform(id, pane: pane)
     }
 }

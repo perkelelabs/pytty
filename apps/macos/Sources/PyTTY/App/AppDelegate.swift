@@ -240,15 +240,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// App UI the core's actions ask for.
     private func show(_ ui: PyTTYUi) {
         switch ui {
-        case PY_TTY_UI_PREFERENCES: settings.show()
-        case PY_TTY_UI_SHORTCUTS:
+        case PYTTY_UI_PREFERENCES: settings.show()
+        case PYTTY_UI_SHORTCUTS:
             settings.show()
             settings.select(section: SettingsWindowController.shortcutsPage)
-        case PY_TTY_UI_SHORTCUTS_OVERLAY: shortcutsOverlay.show(over: paletteParent)
-        case PY_TTY_UI_FIND_GLOBALLY: windows.globalFind.show()
-        case PY_TTY_UI_IMPORT_SETTINGS: iTerm2Import.show()
-        case PY_TTY_UI_COMMAND_PALETTE: palette.show(over: paletteParent)
-        case PY_TTY_UI_ACTIVITY: palette.show(over: paletteParent, activity: true)
+        case PYTTY_UI_SHORTCUTS_OVERLAY: shortcutsOverlay.show(over: paletteParent)
+        case PYTTY_UI_FIND_GLOBALLY: windows.globalFind.show()
+        case PYTTY_UI_IMPORT_SETTINGS: iTerm2Import.show()
+        case PYTTY_UI_COMMAND_PALETTE: palette.show(over: paletteParent)
+        case PYTTY_UI_ACTIVITY: palette.show(over: paletteParent, activity: true)
         default:
             NSSound.beep()
         }
@@ -290,9 +290,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "undo_close": core.perform("undo_close", pane: nil)
         case "open_config": openConfigFile()
         case "preferences": settings.show()
-        case "show_shortcuts": show(PY_TTY_UI_SHORTCUTS)
-        case "show_shortcuts_overlay": show(PY_TTY_UI_SHORTCUTS_OVERLAY)
-        case "show_activity": show(PY_TTY_UI_ACTIVITY)
+        case "show_shortcuts": show(PYTTY_UI_SHORTCUTS)
+        case "show_shortcuts_overlay": show(PYTTY_UI_SHORTCUTS_OVERLAY)
+        case "show_activity": show(PYTTY_UI_ACTIVITY)
         case "import_settings": iTerm2Import.show()
         case "quit": NSApp.terminate(nil)
         case "quit_and_end_programs":

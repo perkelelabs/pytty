@@ -14,10 +14,10 @@ struct PaneStatus: Equatable {
     /// Lower is more urgent: what the tab shows first.
     var urgency: Int {
         switch state {
-        case PY_TTY_PROGRAM_STATE_BLOCKED: 0
-        case PY_TTY_PROGRAM_STATE_ERROR: 1
-        case PY_TTY_PROGRAM_STATE_DONE: 2
-        case PY_TTY_PROGRAM_STATE_WORKING: 3
+        case PYTTY_PROGRAM_STATE_BLOCKED: 0
+        case PYTTY_PROGRAM_STATE_ERROR: 1
+        case PYTTY_PROGRAM_STATE_DONE: 2
+        case PYTTY_PROGRAM_STATE_WORKING: 3
         default: 9
         }
     }
@@ -45,11 +45,11 @@ enum TabIndicator: Equatable {
     /// (a spinner), for no state and for unknown.
     static func symbol(for state: PyTTYProgramState) -> (name: String, color: NSColor)? {
         switch state {
-        case PY_TTY_PROGRAM_STATE_BLOCKED: ("hand.raised.fill", .systemOrange)
-        case PY_TTY_PROGRAM_STATE_ERROR: ("exclamationmark.triangle.fill", .systemRed)
-        case PY_TTY_PROGRAM_STATE_DONE: ("checkmark.circle.fill", .systemGreen)
+        case PYTTY_PROGRAM_STATE_BLOCKED: ("hand.raised.fill", .systemOrange)
+        case PYTTY_PROGRAM_STATE_ERROR: ("exclamationmark.triangle.fill", .systemRed)
+        case PYTTY_PROGRAM_STATE_DONE: ("checkmark.circle.fill", .systemGreen)
         // Only a space row shows idle: a tab shows nothing then.
-        case PY_TTY_PROGRAM_STATE_IDLE: ("moon.fill", .secondaryLabelColor)
+        case PYTTY_PROGRAM_STATE_IDLE: ("moon.fill", .secondaryLabelColor)
         default: nil
         }
     }
@@ -60,8 +60,8 @@ enum TabIndicator: Equatable {
             // `pick` keeps only blocked, error, done and working.
             Self.symbol(for: s.state).map { .symbol($0.name, $0.color) } ?? .progress(s.progress)
         case .progress(let p):
-            p.state == PY_TTY_PROGRESS_STATE_ERROR ? .symbol("exclamationmark.triangle.fill", .systemRed)
-                : .progress(p.state == PY_TTY_PROGRESS_STATE_INDETERMINATE ? nil : p.percent)
+            p.state == PYTTY_PROGRESS_STATE_ERROR ? .symbol("exclamationmark.triangle.fill", .systemRed)
+                : .progress(p.state == PYTTY_PROGRESS_STATE_INDETERMINATE ? nil : p.percent)
         }
     }
 
@@ -69,9 +69,9 @@ enum TabIndicator: Equatable {
         switch self {
         case .status(let s):
             let what = switch s.state {
-            case PY_TTY_PROGRAM_STATE_BLOCKED: "Waiting for you"
-            case PY_TTY_PROGRAM_STATE_ERROR: "Failed"
-            case PY_TTY_PROGRAM_STATE_DONE: "Done"
+            case PYTTY_PROGRAM_STATE_BLOCKED: "Waiting for you"
+            case PYTTY_PROGRAM_STATE_ERROR: "Failed"
+            case PYTTY_PROGRAM_STATE_DONE: "Done"
             default: "Working"
             }
             return [s.app, what, s.text].compactMap(\.self).joined(separator: ": ")

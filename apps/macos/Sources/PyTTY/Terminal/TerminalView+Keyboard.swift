@@ -60,7 +60,7 @@ extension TerminalView {
     override func keyDown(with event: NSEvent) {
         // The note of Insert Path closes; Escape, Return and Space in its pane only close it.
         if AppDelegate.shared.windows.insertPath?.keyInPane(pane, event) == true, !hasMarkedText() { return }
-        let action = event.isARepeat ? PY_TTY_KEY_ACTION_REPEAT : PY_TTY_KEY_ACTION_PRESS
+        let action = event.isARepeat ? PYTTY_KEY_ACTION_REPEAT : PYTTY_KEY_ACTION_PRESS
         // Shortcuts and key sequences first, so a bound key never reaches the input method
         // (the second key of a sequence, a held one, the keys of navigation mode). It keeps
         // its text: the core gives it to the program where its shortcut cannot run (a space
@@ -97,7 +97,7 @@ extension TerminalView {
     }
 
     override func keyUp(with event: NSEvent) {
-        sendKey(event, action: PY_TTY_KEY_ACTION_RELEASE, text: nil)
+        sendKey(event, action: PYTTY_KEY_ACTION_RELEASE, text: nil)
     }
 
     override func flagsChanged(with event: NSEvent) {
@@ -105,7 +105,7 @@ extension TerminalView {
         guard let bit = modifierBit(keyCode: event.keyCode), !hasMarkedText() else { return }
         let mods = event.modifierFlags.pyttyMods
         var e = PyTTYKeyEvent()
-        e.action = mods & bit != 0 ? PY_TTY_KEY_ACTION_PRESS : PY_TTY_KEY_ACTION_RELEASE
+        e.action = mods & bit != 0 ? PYTTY_KEY_ACTION_PRESS : PYTTY_KEY_ACTION_RELEASE
         e.keycode = event.keyCode
         e.mods = mods
         pytty_app_key(core.handle, pane.raw, &e)
@@ -139,7 +139,7 @@ extension TerminalView {
     /// asks before the menu bar gets the key (`NSWindow.swallowsHeldShortcut`).
     func isHeldShortcut(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown, event.isARepeat else { return false }
-        var e = coreEvent(event, action: PY_TTY_KEY_ACTION_REPEAT)
+        var e = coreEvent(event, action: PYTTY_KEY_ACTION_REPEAT)
         return pytty_app_key_held(core.handle, pane.raw, &e)
     }
 
@@ -169,7 +169,7 @@ extension TerminalView {
         } else {
             pytty_app_key(core.handle, pane.raw, &e)
         }
-        if action != PY_TTY_KEY_ACTION_RELEASE {
+        if action != PYTTY_KEY_ACTION_RELEASE {
             updateBlinkTimer()
         }
     }
@@ -179,7 +179,7 @@ extension TerminalView {
     private func sendCommittedText(_ text: String) {
         guard !text.isEmpty else { return }
         var e = PyTTYKeyEvent()
-        e.action = PY_TTY_KEY_ACTION_PRESS
+        e.action = PYTTY_KEY_ACTION_PRESS
         e.keycode = 0xFFFF
         text.withCString { ptr in
             e.text = ptr

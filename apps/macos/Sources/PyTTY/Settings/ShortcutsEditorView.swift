@@ -100,19 +100,19 @@ struct ShortcutsEditorView: View {
         error = nil
         let label = ShortcutRecorder.RecorderButton.display(chord)
         switch model.chordUse(chord) {
-        case PY_TTY_CHORD_USE_PREFIX:
+        case PYTTY_CHORD_USE_PREFIX:
             ask("\(label) is the prefix key.",
                 "Turn the prefix and its key sequences off, and give \(label) to \u{201C}\(info.title)\u{201D}?",
                 button: "Turn Prefix Off") {
                 model.set("keys.prefix", TOML.quote(""))
                 error = model.addShortcut(info.action, chord)
             }
-        case PY_TTY_CHORD_USE_SEQUENCE_START:
+        case PYTTY_CHORD_USE_SEQUENCE_START:
             ask("\(label) starts a key sequence.",
                 "With this shortcut, the key sequences that start with \(label) are off.", button: "Set Anyway") {
                 error = model.addShortcut(info.action, chord)
             }
-        case PY_TTY_CHORD_USE_SEND:
+        case PYTTY_CHORD_USE_SEND:
             let summary = model.chordSendSummary(chord) ?? "a send-to-terminal binding"
             ask("\(label) is bound to \(summary).",
                 "Replace it with \u{201C}\(info.title)\u{201D}?", button: "Replace") {
@@ -144,7 +144,7 @@ struct ShortcutsEditorView: View {
         }
         let label = model.sequenceLabel(sequence)
         var problems: [String] = []
-        let user = model.chordUse(keys[0]) == PY_TTY_CHORD_USE_ACTION ? model.shortcutOwner(keys[0]) : nil
+        let user = model.chordUse(keys[0]) == PYTTY_CHORD_USE_ACTION ? model.shortcutOwner(keys[0]) : nil
         if let user {
             problems.append("\(first) is the shortcut of \u{201C}\(user.title)\u{201D}. A key sequence cannot start "
                 + "with a shortcut: \u{201C}\(user.title)\u{201D} loses it.")

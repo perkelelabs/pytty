@@ -177,10 +177,10 @@ private struct PaletteView: View {
 
     private func icon(_ kind: PyTTYPaletteKind) -> String {
         switch kind {
-        case PY_TTY_PALETTE_KIND_TAB: "macwindow"
-        case PY_TTY_PALETTE_KIND_PROFILE: "person.crop.square"
-        case PY_TTY_PALETTE_KIND_COLOR_SCHEME: "paintpalette"
-        case PY_TTY_PALETTE_KIND_PANE: "terminal"
+        case PYTTY_PALETTE_KIND_TAB: "macwindow"
+        case PYTTY_PALETTE_KIND_PROFILE: "person.crop.square"
+        case PYTTY_PALETTE_KIND_COLOR_SCHEME: "paintpalette"
+        case PYTTY_PALETTE_KIND_PANE: "terminal"
         default: "command"
         }
     }

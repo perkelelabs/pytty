@@ -27,7 +27,7 @@ final class TerminalWindows: CoreDelegate {
     var onShowHotkeyWindow: (() -> Void)?
     /// The core closed the hotkey window (its last shell exited).
     var onHotkeyWindowClosed: (() -> Void)?
-    /// The update notice or menu availability changed (`PY_TTY_EVENT_KIND_UPDATE_INSTALLED`).
+    /// The update notice or menu availability changed (`PYTTY_EVENT_KIND_UPDATE_INSTALLED`).
     var onUpdateNoticeChanged: (() -> Void)?
     /// Find in All Panes, created on first use.
     private(set) lazy var globalFind = GlobalFindController(windows: self)
@@ -52,7 +52,7 @@ final class TerminalWindows: CoreDelegate {
     private(set) var configBanner: ConfigBannerInfo?
     /// What the "Relaunch to Update" banner shows; nil when no notice is active.
     private(set) var updateNotice: UpdateNoticeInfo?
-    /// `PY_TTY_EVENT_KIND_UPDATE_INSTALLED` arrived in this batch.
+    /// `PYTTY_EVENT_KIND_UPDATE_INSTALLED` arrived in this batch.
     private var updateEvents = false
     /// The config was reloaded or failed to load in this batch of events.
     private var configEvents = false
@@ -254,11 +254,11 @@ final class TerminalWindows: CoreDelegate {
             NSLog("pytty event \(event.kind.rawValue) window \(event.window) pane \(event.pane) \(event.text ?? "")")
         }
         switch event.kind {
-        case PY_TTY_EVENT_KIND_WINDOW_OPENED:
+        case PYTTY_EVENT_KIND_WINDOW_OPENED:
             let presentation: WindowGroup.Presentation = pendingPanel.map { .panel($0) } ?? .tabs
             pendingPanel = nil
             groups[event.window] = WindowGroup(id: event.window, windows: self, presentation: presentation)
-        case PY_TTY_EVENT_KIND_WINDOW_CLOSED:
+        case PYTTY_EVENT_KIND_WINDOW_CLOSED:
             let wasPanel: Bool
             if let group = groups.removeValue(forKey: event.window) {
                 wasPanel = if case .panel = group.presentation { true } else { false }
@@ -267,105 +267,105 @@ final class TerminalWindows: CoreDelegate {
                 wasPanel = false
             }
             if wasPanel { onHotkeyWindowClosed?() }
-        case PY_TTY_EVENT_KIND_LAYOUT_CHANGED, PY_TTY_EVENT_KIND_TITLE_CHANGED, PY_TTY_EVENT_KIND_CWD_CHANGED:
-            if event.kind == PY_TTY_EVENT_KIND_TITLE_CHANGED, event.pane.raw != 0 { paneTitles[event.pane] = event.text }
+        case PYTTY_EVENT_KIND_LAYOUT_CHANGED, PYTTY_EVENT_KIND_TITLE_CHANGED, PYTTY_EVENT_KIND_CWD_CHANGED:
+            if event.kind == PYTTY_EVENT_KIND_TITLE_CHANGED, event.pane.raw != 0 { paneTitles[event.pane] = event.text }
             guard let group = groups[event.window], let layout = core.snapshot(event.window) else { return }
             group.apply(layout)
-        case PY_TTY_EVENT_KIND_BELL:
+        case PYTTY_EVENT_KIND_BELL:
             attention.bell(pane: event.pane)
-        case PY_TTY_EVENT_KIND_NOTIFICATION:
+        case PYTTY_EVENT_KIND_NOTIFICATION:
             attention.notify(pane: event.pane, title: event.title, body: event.text ?? "")
-        case PY_TTY_EVENT_KIND_WITHDRAW_NOTIFICATION:
+        case PYTTY_EVENT_KIND_WITHDRAW_NOTIFICATION:
             attention.withdraw(event.count)
-        case PY_TTY_EVENT_KIND_PROGRESS:
+        case PYTTY_EVENT_KIND_PROGRESS:
             let value = PaneProgress(state: PyTTYProgressState(rawValue: UInt32(event.code)),
                                      percent: event.index < 0 ? nil : Int(event.index))
             progress[event.pane] = value.isActive ? value : nil
             showProgress()
-        case PY_TTY_EVENT_KIND_COPY_TO_CLIPBOARD:
+        case PYTTY_EVENT_KIND_COPY_TO_CLIPBOARD:
             // The primary selection is an X11/Wayland concept.
             guard !event.primary, let text = event.text else { return }
             let pb = NSPasteboard.general
             pb.clearContents()
             pb.setString(text, forType: .string)
-        case PY_TTY_EVENT_KIND_PASTE_REQUESTED:
+        case PYTTY_EVENT_KIND_PASTE_REQUESTED:
             guard !event.primary else { return }
             _ = paneViews[event.pane]?.insert(NSPasteboard.general)
-        case PY_TTY_EVENT_KIND_PASTE_ESCAPED_REQUESTED:
+        case PYTTY_EVENT_KIND_PASTE_ESCAPED_REQUESTED:
             paneViews[event.pane]?.pasteEscaped(NSPasteboard.general)
-        case PY_TTY_EVENT_KIND_INSERT_PATH_READY:
+        case PYTTY_EVENT_KIND_INSERT_PATH_READY:
             insertPath?.ready(event.pane)
-        case PY_TTY_EVENT_KIND_FONT_SIZE_CHANGED:
+        case PYTTY_EVENT_KIND_FONT_SIZE_CHANGED:
             for pane in groups[event.window]?.layout?.panes ?? [] { paneViews[pane]?.fontSize = event.number }
             onHotkeyFrameInputsChanged?(event.window)
-        case PY_TTY_EVENT_KIND_TOGGLE_FULLSCREEN:
+        case PYTTY_EVENT_KIND_TOGGLE_FULLSCREEN:
             groups[event.window]?.activeWindow?.toggleFullScreen(nil)
-        case PY_TTY_EVENT_KIND_OPEN_CONFIG:
+        case PYTTY_EVENT_KIND_OPEN_CONFIG:
             guard let path = event.text else { return }
             openInEditor(URL(filePath: path))
-        case PY_TTY_EVENT_KIND_CONFIG_RELOADED, PY_TTY_EVENT_KIND_CONFIG_WARNING, PY_TTY_EVENT_KIND_CONFIG_FAILED:
+        case PYTTY_EVENT_KIND_CONFIG_RELOADED, PYTTY_EVENT_KIND_CONFIG_WARNING, PYTTY_EVENT_KIND_CONFIG_FAILED:
             // The core has the problems; the banner asks for them after the batch. A failed
             // load keeps the previous config in effect.
             configEvents = true
-            if event.kind == PY_TTY_EVENT_KIND_CONFIG_RELOADED {
+            if event.kind == PYTTY_EVENT_KIND_CONFIG_RELOADED {
                 configReloaded = true
                 onHotkeyFrameInputsChanged?(0)
             }
-        case PY_TTY_EVENT_KIND_SHOW_FIND:
+        case PYTTY_EVENT_KIND_SHOW_FIND:
             paneViews[event.pane]?.showFindBar()
-        case PY_TTY_EVENT_KIND_TOGGLE_COMPOSER:
+        case PYTTY_EVENT_KIND_TOGGLE_COMPOSER:
             paneViews[event.pane]?.paneView?.toggleComposer(core: core)
-        case PY_TTY_EVENT_KIND_SEARCH_UPDATED:
+        case PYTTY_EVENT_KIND_SEARCH_UPDATED:
             paneViews[event.pane]?.findStatusChanged(total: Int(event.count), selected: event.index < 0 ? nil : Int(event.index))
             globalFindNeedsRefresh = true
-        case PY_TTY_EVENT_KIND_PANE_APPEARANCE_CHANGED:
+        case PYTTY_EVENT_KIND_PANE_APPEARANCE_CHANGED:
             paneViews[event.pane]?.reloadFont()
             paneViews[event.pane]?.refreshThemeColors()
             onHotkeyFrameInputsChanged?(0)
-        case PY_TTY_EVENT_KIND_TOGGLE_HOTKEY_WINDOW:
+        case PYTTY_EVENT_KIND_TOGGLE_HOTKEY_WINDOW:
             onToggleHotkeyWindow?()
-        case PY_TTY_EVENT_KIND_STATUS_CHANGED:
+        case PYTTY_EVENT_KIND_STATUS_CHANGED:
             let value = PaneStatus(state: PyTTYProgramState(rawValue: UInt32(event.code)), app: event.title,
                                    text: event.text, progress: event.index < 0 ? nil : Int(event.index))
             status[event.pane] = value.urgency < 9 ? value : nil
             showProgress()
-        case PY_TTY_EVENT_KIND_OPEN_URL:
+        case PYTTY_EVENT_KIND_OPEN_URL:
             if let text = event.text, let url = URL(string: text) { open(url) }
-        case PY_TTY_EVENT_KIND_OPEN_FILE:
+        case PYTTY_EVENT_KIND_OPEN_FILE:
             // The core starts the program of a rule and the editor: this is for the default app.
             if let path = event.text { open(URL(filePath: path)) }
-        case PY_TTY_EVENT_KIND_SHOW_IN_FILE_MANAGER:
+        case PYTTY_EVENT_KIND_SHOW_IN_FILE_MANAGER:
             if let path = event.text { showInFinder(path, isFolder: event.code != 0) }
-        case PY_TTY_EVENT_KIND_PROGRAM_FAILED:
+        case PYTTY_EVENT_KIND_PROGRAM_FAILED:
             showProgramFailed(event.title ?? "", event.text ?? "", in: questionWindow(for: event.pane))
-        case PY_TTY_EVENT_KIND_CLIPBOARD_READ:
+        case PYTTY_EVENT_KIND_CLIPBOARD_READ:
             answerClipboardRead(event.pane, primary: event.primary, confirm: event.code != 0)
-        case PY_TTY_EVENT_KIND_DOWNLOAD:
+        case PYTTY_EVENT_KIND_DOWNLOAD:
             download(event.text ?? "", event.data ?? Data(), from: event.pane)
-        case PY_TTY_EVENT_KIND_SHOW_UI:
+        case PYTTY_EVENT_KIND_SHOW_UI:
             let ui = PyTTYUi(rawValue: UInt32(event.code))
             switch ui {
-            case PY_TTY_UI_TOGGLE_HOTKEY_WINDOW: onToggleHotkeyWindow?()
-            case PY_TTY_UI_BROADCAST_CHOOSER: showBroadcastChooser(at: event.pane)
-            case PY_TTY_UI_INSERT_PATH:
+            case PYTTY_UI_TOGGLE_HOTKEY_WINDOW: onToggleHotkeyWindow?()
+            case PYTTY_UI_BROADCAST_CHOOSER: showBroadcastChooser(at: event.pane)
+            case PYTTY_UI_INSERT_PATH:
                 guard let view = paneViews[event.pane] else { return }
                 if insertPath == nil { insertPath = InsertPathController(core: core) }
                 insertPath?.show(at: view)
-            case PY_TTY_UI_RENAME_SPACE:
+            case PYTTY_UI_RENAME_SPACE:
                 // The space id is in `count`; the event names no window.
                 groups.values.first { $0.spaces?.spaces.contains { $0.id == event.count } == true }?
                     .askSpaceName(event.count)
-            case PY_TTY_UI_CONFIRM_CLOSE:
+            case PYTTY_UI_CONFIRM_CLOSE:
                 let window = core.closeRequest(event.count).flatMap { questionWindow(for: $0.pane) }
                 CloseGuard.ask(core, request: event.count, in: window) { attention.smokeLog.append($0) }
             default: onShowUi?(ui)
             }
-        case PY_TTY_EVENT_KIND_PREFIX_PENDING:
+        case PYTTY_EVENT_KIND_PREFIX_PENDING:
             showWaitingSequence(event.code != 0 ? Core.owned(pytty_app_pending_sequence_label(core.handle)) : nil,
                                 in: event.window)
-        case PY_TTY_EVENT_KIND_APP_NOTIFICATION:
+        case PYTTY_EVENT_KIND_APP_NOTIFICATION:
             attention.notifyFromScript(title: event.title, body: event.text ?? "")
-        case PY_TTY_EVENT_KIND_SIDEBAR_NAVIGATION:
+        case PYTTY_EVENT_KIND_SIDEBAR_NAVIGATION:
             // Navigation mode started, moved or ended: it shows the sidebar and the selection.
             guard let group = groups[event.window] else { return }
             group.refreshSidebar()
@@ -375,7 +375,7 @@ final class TerminalWindows: CoreDelegate {
                let controller = view.window?.windowController as? TabWindowController {
                 controller.focus(view)
             }
-        case PY_TTY_EVENT_KIND_ACTIVATE_WINDOW:
+        case PYTTY_EVENT_KIND_ACTIVATE_WINDOW:
             if event.window != 0 && event.window == core.waitingHotkeyWindow {
                 smokeLog("show hotkey window")
                 onShowHotkeyWindow?()
@@ -391,9 +391,9 @@ final class TerminalWindows: CoreDelegate {
             smokeLog("activate window \(event.window)")
             FocusPolicy.show(window)
             FocusPolicy.activate()
-        case PY_TTY_EVENT_KIND_UPDATE_INSTALLED:
+        case PYTTY_EVENT_KIND_UPDATE_INSTALLED:
             updateEvents = true
-        case PY_TTY_EVENT_KIND_QUIT:
+        case PYTTY_EVENT_KIND_QUIT:
             // The core already asked about running programs. An open sheet would block
             // termination, so it goes first.
             quitting = true

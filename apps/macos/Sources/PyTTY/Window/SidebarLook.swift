@@ -79,12 +79,12 @@ struct SidebarLook: Equatable {
 
     func color(for state: PyTTYProgramState) -> NSColor {
         switch state {
-        case PY_TTY_PROGRAM_STATE_BLOCKED: blocked
-        case PY_TTY_PROGRAM_STATE_ERROR: error
-        case PY_TTY_PROGRAM_STATE_DONE: done
-        case PY_TTY_PROGRAM_STATE_WORKING: working
-        case PY_TTY_PROGRAM_STATE_IDLE: idle
-        case PY_TTY_PROGRAM_STATE_UNKNOWN: unknown
+        case PYTTY_PROGRAM_STATE_BLOCKED: blocked
+        case PYTTY_PROGRAM_STATE_ERROR: error
+        case PYTTY_PROGRAM_STATE_DONE: done
+        case PYTTY_PROGRAM_STATE_WORKING: working
+        case PYTTY_PROGRAM_STATE_IDLE: idle
+        case PYTTY_PROGRAM_STATE_UNKNOWN: unknown
         default: dim
         }
     }

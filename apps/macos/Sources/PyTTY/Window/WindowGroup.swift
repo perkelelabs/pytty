@@ -439,7 +439,7 @@ final class WindowGroup {
         sidebar.look = windows.sidebarLook
         sidebar.dividerShare = core.sidebarSplit(id)
         let sort = core.agentsSort(id)
-        let isPriority = sort == PY_TTY_AGENTS_SORT_PRIORITY
+        let isPriority = sort == PYTTY_AGENTS_SORT_PRIORITY
         sidebar.setSortLabel(Core.agentsSortLabel(sort))
         let minW = sidebar.minimumWidth
         let minH = sidebar.minimumHeight
@@ -466,16 +466,16 @@ final class WindowGroup {
                 label: (["Space \(index + 1)", space.name] + [words].compactMap(\.self)).joined(separator: ", "),
                 toolTip: ([space.name] + [words].compactMap(\.self)).joined(separator: "\n"),
                 isCurrent: space.id == spaces.active,
-                isSelected: navigation.map { $0.kind == PY_TTY_SIDEBAR_ITEM_KIND_SPACE && $0.id == space.id } ?? false)
+                isSelected: navigation.map { $0.kind == PYTTY_SIDEBAR_ITEM_KIND_SPACE && $0.id == space.id } ?? false)
         }
         let focusedPane = core.focusedPane(id)
         let agentData = agentRows.map { row -> SidebarListRow.Data in
-            if row.kind == PY_TTY_AGENT_ROW_KIND_HEADING {
+            if row.kind == PYTTY_AGENT_ROW_KIND_HEADING {
                 return SidebarListRow.Data(
                     item: .heading(space: row.space, title: row.heading),
                     number: "",
                     title: row.heading,
-                    state: PY_TTY_PROGRAM_STATE_NONE,
+                    state: PYTTY_PROGRAM_STATE_NONE,
                     label: row.accessibleLabel,
                     toolTip: nil,
                     isCurrent: false,
@@ -493,7 +493,7 @@ final class WindowGroup {
                 label: row.accessibleLabel,
                 toolTip: ([place, row.name] + [row.stateText].compactMap(\.self)).joined(separator: "\n"),
                 isCurrent: row.pane == focusedPane,
-                isSelected: navigation.map { $0.kind == PY_TTY_SIDEBAR_ITEM_KIND_AGENT_PANE && $0.id == row.pane.raw } ?? false,
+                isSelected: navigation.map { $0.kind == PYTTY_SIDEBAR_ITEM_KIND_AGENT_PANE && $0.id == row.pane.raw } ?? false,
                 attention: row.attention,
                 subtitle: row.subtitle,
                 isPriority: isPriority)
@@ -545,7 +545,7 @@ final class WindowGroup {
     /// it; a click on a space heading row shows that space (`Pinned` does nothing).
     private func pressAgent(_ index: Int) {
         guard let row = agentRows[safe: index] else { return }
-        if row.kind == PY_TTY_AGENT_ROW_KIND_HEADING {
+        if row.kind == PYTTY_AGENT_ROW_KIND_HEADING {
             guard row.space != 0 else { return }
             core.endSidebarNavigation()
             if let pane = core.spacePane(row.space) { core.activatePane(pane) }
@@ -588,7 +588,7 @@ final class WindowGroup {
         return menu
     }
 
-    /// Rename Space (`PY_TTY_UI_RENAME_SPACE`): a sheet with the name that the user gave (the
+    /// Rename Space (`PYTTY_UI_RENAME_SPACE`): a sheet with the name that the user gave (the
     /// name of now as the placeholder). An empty name follows the directory again.
     func askSpaceName(_ space: UInt64) {
         guard let info = spaces?.spaces.first(where: { $0.id == space }), let window = activeWindow else { return }
