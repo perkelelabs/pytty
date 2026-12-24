@@ -380,6 +380,7 @@ typedef enum {
    * the reason.
    */
   PYTTY_EVENT_KIND_FILES_FAILED,
+  /**
    * A new terminal in `window` could not start, because the machine `text` does not
    * answer: tell the user.
    */
