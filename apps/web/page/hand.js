@@ -1,6 +1,7 @@
 // A phone: swipes between the panes, keys for agents and shells, and a field for text.
 
 import { $, el, icon } from "./dom.js";
+import { chooseFiles } from "./files.js";
 import { chatJump } from "./chat.js";
 import { send } from "./link.js";
 import * as panes from "./panes.js";
@@ -216,6 +217,7 @@ export function startHand() {
   });
   const button = el("button.send", { ariaLabel: "Send", onclick: submit }, icon("go-up"));
   button.addEventListener("mousedown", (event) => event.preventDefault());
-  $("hand").append(el("div", { id: "keys" }), el("div", { id: "write" }, field, button));
+  const attach = el("button.attach", { ariaLabel: "Send Files", onclick: () => chooseFiles() }, icon("list-add"));
+  $("hand").append(el("div", { id: "keys" }), el("div", { id: "write" }, attach, field, button));
   startTouch();
 }
