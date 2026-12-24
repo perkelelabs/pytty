@@ -1,7 +1,8 @@
 //! Links and smart selection: what the text under the pointer means. An OSC 8 hyperlink
 //! first, then regex rules matched against the logical line through the cell: URLs, emails,
 //! file paths with `:line:column` (semantic history, only when the file exists), web
-//! addresses without a scheme, git hashes and IP addresses, after any configured rules.
+//! addresses without a scheme, git hashes and IP addresses, after any configured rules. An
+//! address that a program broke at the edge of the screen is one link ([`broken_url`]).
 
 use std::collections::BTreeMap;
 use std::ops::Range;
@@ -230,6 +231,9 @@ pub(crate) fn hit_test(
             rule: "osc8".to_owned(),
         });
     }
+    if let Some(hit) = broken_url(vt, at, rules, cwd) {
+        return Some(hit);
+    }
     let (line, byte) = vt.line_at(at)?;
     let text = line.text();
     for rule in rules.rules() {
@@ -259,6 +263,78 @@ pub(crate) fn hit_test(
                 rule: rule.name.clone(),
             });
         }
+    }
+    None
+}
+
+/// Rows that an address of [`broken_url`] can have.
+const URL_ROWS: u16 = 12;
+/// A program can leave this many columns free at the right edge.
+const EDGE: u16 = 2;
+
+/// Whether `word` at the start of a row can be the rest of an address that filled the row above.
+/// A plain word is the next word of the text.
+fn continues_url(word: &str) -> bool {
+    let word = word.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '"', '\'']);
+    let marks = |c: char| c.is_ascii_digit() || "/-_.~%?#&=+:@".contains(c);
+    let inner = |c: char| c.is_ascii_uppercase();
+    word.is_ascii()
+        && (word.contains(marks) || word.get(1..).is_some_and(|rest| rest.contains(inner)))
+}
+
+/// The address at viewport cell `at` that a program broke over more than one row. An agent wraps
+/// its text itself, so the terminal does not know that the rows belong together: the address goes
+/// to the right edge, and the next row starts with more of it, after the indent.
+fn broken_url(vt: &Vt, at: CellPoint, rules: &LinkRules, cwd: Option<&Cwd>) -> Option<Hit> {
+    let size = vt.size();
+    let point = ScreenPoint::new(at.col, vt.viewport_top() + u64::from(at.row));
+    let edge = |end: ScreenPoint| end.col + 1 + EDGE >= size.cols;
+    let row = |row: u16| Some(vt.line_at(CellPoint { col: 0, row })?.0);
+    for top in (at.row.saturating_sub(URL_ROWS)..=at.row).rev() {
+        let Some(first) = row(top) else { break };
+        let text = first.text().trim_end();
+        let found = rules
+            .rules()
+            .iter()
+            .filter(|rule| rule.action == LinkAction::Url)
+            .find_map(|rule| {
+                let found = rule.regex.find_iter(text).last()?;
+                // The expression leaves out a mark at the end, which belongs to a longer address.
+                let rest = &text[found.end()..];
+                (!rest.contains(char::is_whitespace)).then_some((rule, found.start()))
+            });
+        let Some((rule, from)) = found else { continue };
+        let (start, mut end) = vt.line_cells(&first, from..text.len())?;
+        let mut url = text[from..].to_owned();
+        let mut next = top + 1;
+        while edge(end) && next < size.rows && next - top < URL_ROWS {
+            let Some(line) = row(next) else { break };
+            let text = line.text();
+            let indent = text.len() - text.trim_start().len();
+            let word = text[indent..].split_whitespace().next().unwrap_or("");
+            if !continues_url(word) {
+                break;
+            }
+            url.push_str(word);
+            end = vt.line_cells(&line, indent..indent + word.len())?.1;
+            next += 1;
+        }
+        if next == top + 1 {
+            return None;
+        }
+        let caps = rule.regex.captures(&url)?;
+        let (range, target) = resolve(&rule.action, &caps, cwd, &rules.paths)?;
+        end.col = end.col.saturating_sub((url.len() - range.end) as u16);
+        let key = |p: ScreenPoint| (p.row, p.col);
+        return (range.start == 0 && key(start) <= key(point) && key(point) <= key(end)).then(
+            || Hit {
+                text: url[range].to_owned(),
+                start,
+                end,
+                target,
+                rule: rule.name.clone(),
+            },
+        );
     }
     None
 }
@@ -602,6 +678,35 @@ mod tests {
                 Some(LinkTarget::Url("issue:42".into()))
             );
         }
+    }
+
+    #[test]
+    fn an_address_that_a_program_broke_over_rows_is_one_link() {
+        let hit = |rows: &[&str], col: u16, row: u16| {
+            let mut vt = Vt::new(20, 6).unwrap();
+            vt.feed(rows.join("\r\n").as_bytes());
+            let rules = LinkRules::default();
+            let hit = hit_test(&vt, CellPoint { col, row }, &rules, None, true)?;
+            Some((hit.text, hit.start.row, hit.end.row, hit.end.col))
+        };
+        let rows = [
+            "  see https://a.test",
+            "  /PFz3r8vmGX6YPwiLU",
+            "  kZzH. Then more",
+        ];
+        let whole = "https://a.test/PFz3r8vmGX6YPwiLUkZzH";
+        for (col, row) in [(8, 0), (2, 1), (5, 2)] {
+            assert_eq!(hit(&rows, col, row), Some((whole.into(), 0, 2, 5)));
+        }
+        assert_eq!(hit(&rows, 8, 2), None);
+        // The next word of the text, a row that is not full, and the next item of a list.
+        let short = Some(("https://a.test".to_owned(), 0, 0, 19));
+        assert_eq!(
+            hit(&["  see https://a.test", "  and then /more"], 8, 0),
+            short
+        );
+        let early = Some(("https://a.test".to_owned(), 0, 0, 13));
+        assert_eq!(hit(&["https://a.test", "/more"], 3, 0), early);
     }
 
     #[test]
