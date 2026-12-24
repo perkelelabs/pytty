@@ -3,6 +3,7 @@
 //! pytty (`apps/web/client`) and everything around them with `apps/web/page`.
 
 mod app;
+mod chat;
 mod forward;
 mod http;
 mod page;

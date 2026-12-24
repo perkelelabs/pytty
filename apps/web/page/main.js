@@ -5,6 +5,7 @@ import { connect, get, send } from "./link.js";
 import * as panes from "./panes.js";
 import { focusInput, startInput } from "./input.js";
 import { showHand, startHand } from "./hand.js";
+import { chatButton, chatItems, showChat } from "./chat.js";
 
 /** The state of the server's window. */
 export const S = {};
@@ -182,7 +183,7 @@ function drawHandTop(top) {
   top.replaceChildren(lists,
     el("div", { id: "place", onclick: openDrawer }, el("b", {}, place?.title ?? "pytty"),
       el("small", {}, [machine, place?.space, S.row.length > 1 ? `${here + 1}/${S.row.length}` : null].filter(Boolean).join(" · "))),
-    S.new_agent ? iconButton("list-add", "New Agent", newAgent) : null,
+    ...[chatButton(), S.new_agent && iconButton("list-add", "New Agent", newAgent)].filter(Boolean),
     iconButton("tab-new", "New Terminal", () => run("new_tab")),
     iconButton("open-menu", "Main Menu", mainMenu));
 }
@@ -465,6 +466,7 @@ const messages = {
     else if (ui === "rename_space") renameSpace(space);
     else settings();
   },
+  chat: chatItems,
   show_find: ({ pane }) => find(pane),
   found,
   composer() { document.querySelector("#write textarea")?.focus(); },
@@ -503,7 +505,7 @@ function draw(changes) {
     if (panes.useLook(S.look)) sendView();
   }
   const has = (...keys) => keys.some((key) => key in changes);
-  if (has("tabs", "row", "sidebar", "focus", "machines", "agents", "new_agent")) drawTop();
+  if (has("tabs", "row", "sidebar", "focus", "machines", "agents", "new_agent", "layout")) drawTop();
   if (has("machines", "spaces", "agents", "sort", "sidebar", "focus", "look")) drawSidebar();
   if (has("sidebar")) sendView();
   if (has("layout", "focus", "row", "look")) {
@@ -516,6 +518,7 @@ function draw(changes) {
       gone: (id) => !alive.has(id) && !S.layout.panes.some((pane) => pane.id === id),
     });
     showHand();
+    showChat();
   }
   if (has("sequence")) {
     $("sequence").hidden = !S.sequence;
@@ -532,6 +535,7 @@ export const focusedPane = () => S.layout?.panes.find((pane) => pane.id === S.fo
 function shape() {
   document.body.classList.toggle("hand", isHand());
   $("hand").hidden = !isHand();
+  if (S.layout) showChat();
   closeDrawer();
   closeMenu();
   if (S.look) { panes.useLook(S.look); draw(S); }
@@ -558,7 +562,7 @@ async function start() {
     open() {
       $("lost").hidden = true;
       panes.forget();
-      if (S.look) sendView();
+      if (S.look) { sendView(); showChat(true); }
       if (document.hasFocus()) send("focus");
     },
     lost() { $("lost").hidden = false; },

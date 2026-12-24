@@ -226,3 +226,36 @@ dialog.wide[open] { display: flex; flex-direction: column; }
 .bubble { position: absolute; z-index: 8; transform: translateX(-50%); display: flex; gap: 2px; }
 .bubble button { min-height: 36px; padding: 0 10px; font-weight: 700; }
 body.on-link .pane canvas { cursor: pointer !important; }
+
+/* The conversation of an agent, over its pane. */
+#chat { position: absolute; inset: 0; z-index: 4; overflow: hidden auto; padding: 12px 12px 16px; background: var(--bar);
+  font-size: 16px; line-height: 1.45; user-select: text; -webkit-user-select: text; touch-action: pan-y; overscroll-behavior: contain; }
+#chat .messages { display: flex; flex-direction: column; gap: 10px; }
+#chat .me { align-self: flex-end; max-width: 85%; padding: 8px 13px; border-radius: 18px; background: var(--accent); color: #fff;
+  white-space: pre-wrap; overflow-wrap: anywhere; }
+#chat .agent { overflow-wrap: anywhere; }
+#chat .agent > :first-child { margin-top: 0; }
+#chat .agent > :last-child { margin-bottom: 0; }
+#chat p { margin: 8px 0; white-space: pre-wrap; }
+#chat h3 { margin: 14px 0 6px; font-size: 1.08em; }
+#chat ul, #chat ol { margin: 8px 0; padding-left: 1.5em; }
+#chat li { margin: 3px 0; }
+#chat hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+#chat a { color: var(--accent-text); }
+#chat code, #chat pre { font-family: "Adwaita Mono", monospace; font-size: 13.5px; background: color-mix(in srgb, currentColor 9%, transparent); }
+#chat code { padding: 1px 5px; border-radius: 5px; }
+#chat pre { margin: 8px 0; padding: 9px 11px; border-radius: 10px; overflow-x: auto; touch-action: pan-x pan-y; }
+#chat .wide { overflow-x: auto; touch-action: pan-x pan-y; }
+#chat table { border-collapse: collapse; font-size: 14px; }
+#chat th, #chat td { padding: 5px 9px; border: 1px solid var(--line); text-align: left; vertical-align: top; }
+#chat details { border-radius: 10px; background: color-mix(in srgb, currentColor 6%, transparent); font-size: 14px; }
+#chat summary { display: flex; align-items: center; gap: 7px; min-height: 36px; padding: 0 11px; list-style: none; }
+#chat summary::-webkit-details-marker { display: none; }
+#chat summary .icon { width: 12px; height: 12px; opacity: .6; transition: transform .12s; }
+#chat details[open] summary .icon { transform: rotate(90deg); }
+#chat summary span:last-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .7; }
+#chat details pre { margin: 0 8px 8px; max-height: 45vh; overflow: auto; }
+#chat .failed summary b { color: var(--danger); }
+#chat .none { text-align: center; opacity: .6; }
+#chat .state { padding-top: 12px; text-align: center; }
+#chat .state span { opacity: .7; }

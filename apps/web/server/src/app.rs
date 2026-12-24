@@ -15,6 +15,7 @@ use pytty_core::{
 };
 use serde_json::{Map, Value, json};
 
+use crate::chat::Chat;
 use crate::state;
 
 pub type ClientId = u64;
@@ -70,6 +71,8 @@ struct Client {
     behind: HashSet<PaneId>,
     frames: u32,
     state: Map<String, Value>,
+    /// The conversation that the client shows as a chat.
+    chat: Option<Chat>,
 }
 
 #[derive(Default)]
@@ -287,6 +290,7 @@ impl App {
                     behind: HashSet::new(),
                     frames: 0,
                     state: Map::new(),
+                    chat: None,
                 };
                 self.clients.insert(id, client);
             }
@@ -347,6 +351,17 @@ impl App {
                 Err(err) => eprintln!("session {}: {err}", session.id),
             }
         }
+    }
+
+    /// The conversation of the Claude Code in `pane`. The files of another machine are not here,
+    /// and the number of its process can be that of another program on this computer.
+    fn chat(&self, client: ClientId, pane: PaneId) -> Option<Chat> {
+        if !state::is_here(&self.ws, self.window, pane) {
+            return None;
+        }
+        let pid = self.ws.session(pane)?.foreground_process()?.pid;
+        let outputs = self.clients.get(&client)?.outputs.clone();
+        Some(Chat::open(pane.get(), pid, outputs))
     }
 
     fn focus_changed(&mut self) {
@@ -472,6 +487,14 @@ impl App {
                             );
                         }
                     }
+                }
+            }
+            "chat" => {
+                let open = (message["open"] == true)
+                    .then(|| self.chat(client, pane?))
+                    .flatten();
+                if let Some(client) = self.clients.get_mut(&client) {
+                    client.chat = open;
                 }
             }
             "compose" => {

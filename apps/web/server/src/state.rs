@@ -73,6 +73,15 @@ pub fn row(ws: &Workspace, window: WindowId) -> Vec<Place> {
     row
 }
 
+/// Whether the program of a pane runs on this computer.
+pub fn is_here(ws: &Workspace, window: WindowId, pane: PaneId) -> bool {
+    let all = ws.spaces(window);
+    all.is_some_and(|all| {
+        let mut here = all.spaces.iter().filter(|space| space.machine.is_none());
+        here.any(|space| space.tabs.iter().any(|tab| panes(ws, tab).contains(&pane)))
+    })
+}
+
 /// Everything around the panes.
 pub fn window(ws: &Workspace, window: WindowId) -> Map<String, Value> {
     let machines: Vec<Value> = ws

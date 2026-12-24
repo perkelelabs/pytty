@@ -54,6 +54,18 @@ Add the page to the home screen: it then opens without the bars of the browser.
   Ctrl+Enter, Shift+Tab, Tab, Ctrl+C, Ctrl+O and paste. With a shell, those of a shell.
 - A tap opens a link. A long press selects a word, and then a drag selects more; Copy is above.
 
+## Chat
+
+On the phone, the button with a speech balloon at the top shows the conversation of Claude Code as a
+chat: your messages, the answers, and the tools in rows that open. The same button goes back to the
+terminal. The text field at the bottom works as before.
+
+`pytty-web` reads the conversation from the file that Claude Code writes (in `~/.claude`, or
+`CLAUDE_CONFIG_DIR`), so the chat needs no setting and changes nothing in the agent. A long
+conversation starts at its last part. A question of Claude Code, such as one about a permission, is
+only on its screen: the chat then shows a button to the terminal. Other agents, and agents on
+another machine, have no chat.
+
 ## Your own messages
 
 `scroll_to_prompt:-1` and `:1` (Ctrl+Shift+Z and Ctrl+Shift+X, or the blue keys on the phone) go to
