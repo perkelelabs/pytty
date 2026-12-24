@@ -1164,10 +1164,11 @@ mod tests {
         assert!(rows.iter().all(|r| r.column < r.column_count));
     }
 
+    type Send = (String, PyTTYSendKind, String, bool, bool);
+
     unsafe extern "C" fn collect_send(userdata: *mut c_void, info: *const PyTTYSendBindingInfo) {
         let info = unsafe { &*info };
-        let out =
-            unsafe { &mut *userdata.cast::<Vec<(String, PyTTYSendKind, String, bool, bool)>>() };
+        let out = unsafe { &mut *userdata.cast::<Vec<Send>>() };
         out.push((
             text(info.shortcut),
             info.kind,
@@ -1231,11 +1232,11 @@ mod tests {
         assert!(unsafe { pytty_app_has_profile_keybindings(app) });
         assert_eq!(unsafe { pytty_app_profiles_with_keybindings_count(app) }, 1);
 
-        let mut global = Vec::new();
+        let mut global: Vec<Send> = Vec::new();
         unsafe { pytty_app_send_bindings(app, Some(collect_send), (&raw mut global).cast()) };
         assert_eq!(global.len(), 3);
 
-        let mut prof = Vec::new();
+        let mut prof: Vec<Send> = Vec::new();
         unsafe {
             pytty_app_profile_send_bindings(
                 app,
