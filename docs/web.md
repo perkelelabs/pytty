@@ -67,15 +67,29 @@ another machine.
 
 ## Chat
 
-On the phone, the button with a speech balloon at the top shows the conversation of Claude Code as a
-chat: your messages, the answers, and the tools in rows that open. The same button goes back to the
-terminal. The text field at the bottom works as before.
+On the phone, the button with a speech balloon at the top shows the conversation of Claude Code,
+Codex or Antigravity CLI as a chat: your messages, the answers, and the tools in rows that open. The
+same button goes back to the terminal. The text field at the bottom works as before.
 
-`pytty-web` reads the conversation from the file that Claude Code writes (in `~/.claude`, or
-`CLAUDE_CONFIG_DIR`), so the chat needs no setting and changes nothing in the agent. A long
-conversation starts at its last part. A question of Claude Code, such as one about a permission, is
-only on its screen: the chat then shows a button to the terminal. Other agents, and agents on
-another machine, have no chat.
+`pytty-web` reads the conversation from the file that the agent writes, so nothing in the agent
+changes. A long conversation starts at its last part. A question of the agent, such as one about a
+permission, is only on its screen: the chat then shows a button to the terminal. Other agents, and
+agents on another machine, have no chat.
+
+| Agent | Files | How the chat finds the conversation of a pane |
+|---|---|---|
+| Claude Code | `~/.claude`, or `CLAUDE_CONFIG_DIR` | The file of the session with the PID of the program |
+| Codex | `~/.codex`, or `CODEX_HOME` | The id in the status line of Codex |
+| Antigravity CLI | `~/.gemini/antigravity-cli` | The lock file that the program has open (Linux and macOS) |
+
+**Codex needs a setting**: add `thread-id` to its status line, with `/statusline` or in
+`~/.codex/config.toml`. One process writes the conversations of all its windows, so nothing else tells
+which of them a pane shows.
+
+```toml
+[tui]
+status_line = ["thread-id", "model-with-reasoning", "current-dir"]
+```
 
 ## Your own messages
 

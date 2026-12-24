@@ -9,13 +9,19 @@ let wanted = false;
 /** The pane whose conversation the server sends. */
 let open = null;
 let view = null;
+const UNKNOWN = "Codex does not show which conversation this is. "
+  + "Add thread-id to its status line: /statusline in Codex.";
 /** The tools that wait for their result, by id. */
 const tools = new Map();
 
-/** The server can read the conversations of Claude Code, and only those of its own computer. */
+/** The agents whose conversations the server can read, with their names. */
+const AGENTS = { claude: "Claude", codex: "Codex", agy: "Antigravity", antigravity: "Antigravity" };
+const agentName = () => AGENTS[focusedPane()?.agent];
+
+/** Only those of its own computer. */
 function hasChat() {
   const machine = S.machines.find((each) => each.active);
-  return isHand() && focusedPane()?.agent === "claude" && (!machine || machine.link === "here");
+  return isHand() && !!agentName() && (!machine || machine.link === "here");
 }
 
 export function chatButton() {
@@ -54,7 +60,7 @@ function state() {
   if (line.dataset.now === String(now)) return;
   line.dataset.now = String(now);
   if (now === "blocked") {
-    line.replaceChildren(el("button.pill.suggested", { onclick: toggle }, "Claude asks something: show the terminal"));
+    line.replaceChildren(el("button.pill.suggested", { onclick: toggle }, `${agentName() ?? "The agent"} asks something: show the terminal`));
   } else {
     line.replaceChildren(...(now === "working" ? [el("span.mark.working", {}, "Working…")] : []));
   }
@@ -75,13 +81,13 @@ export function chatJump(step) {
   return true;
 }
 
-export function chatItems({ pane, new: fresh, items }) {
+export function chatItems({ pane, new: fresh, items, unknown }) {
   if (!view || pane !== open) return;
   const stays = fresh || atEnd() || items.some((item) => item.is === "me");
   const list = view.querySelector(".messages");
   if (fresh) {
     tools.clear();
-    list.replaceChildren(...(items.length ? [] : [el("p.none", {}, "No messages yet")]));
+    list.replaceChildren(...(items.length ? [] : [el("p.none", {}, unknown ? UNKNOWN : "No messages yet")]));
   } else if (items.length) {
     list.querySelector(".none")?.remove();
   }

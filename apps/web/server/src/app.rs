@@ -15,7 +15,7 @@ use pytty_core::{
 };
 use serde_json::{Map, Value, json};
 
-use crate::chat::Chat;
+use crate::chat::{Agent, Chat};
 use crate::state;
 
 pub type ClientId = u64;
@@ -359,9 +359,23 @@ impl App {
         if !state::is_here(&self.ws, self.window, pane) {
             return None;
         }
-        let pid = self.ws.session(pane)?.foreground_process()?.pid;
+        let agent = Agent::named(&self.ws.agent_pane(pane)?.name)?;
+        let session = self.ws.session(pane)?;
+        let pid = session.foreground_process()?.pid;
         let outputs = self.clients.get(&client)?.outputs.clone();
-        Some(Chat::open(pane.get(), pid, outputs))
+        Some(Chat::open(pane.get(), agent, pid, outputs))
+    }
+
+    /// Gives the chats the screens that name their conversation.
+    fn read_screens(&self) {
+        for chat in self.clients.values().filter_map(|c| c.chat.as_ref()) {
+            let session = self.ws.session(PaneId::from_raw(chat.pane));
+            if chat.reads_screen()
+                && let Some(text) = session.and_then(|session| session.text(false).ok())
+            {
+                chat.screen(&text);
+            }
+        }
     }
 
     fn focus_changed(&mut self) {
@@ -747,6 +761,7 @@ impl App {
         }
         self.list_sessions();
         self.tick();
+        self.read_screens();
         self.lay_out();
         self.fill();
         self.send_frames();

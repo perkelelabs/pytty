@@ -1,12 +1,16 @@
-//! The conversation of an agent as messages, for the chat of the page. Claude Code writes each
-//! conversation to a file while it works; a thread reads what is new in it.
+//! The conversation of an agent as messages, for the chat of the page. The agents write each
+//! conversation to a file while they work; a thread reads what is new in it.
 
+mod agy;
+mod codex;
+
+use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -20,56 +24,116 @@ const MAX_ITEMS: usize = 400;
 const MAX_TOOL: usize = 3000;
 const INTERVAL: Duration = Duration::from_millis(400);
 
+/// An agent whose conversations the chat can read.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Agent {
+    #[default]
+    Claude,
+    Codex,
+    Antigravity,
+}
+
+impl Agent {
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "claude" => Some(Self::Claude),
+            "codex" => Some(Self::Codex),
+            "agy" | "antigravity" => Some(Self::Antigravity),
+            _ => None,
+        }
+    }
+}
+
 /// Sends the conversation of a program to a client until it is dropped.
-pub struct Chat(Arc<AtomicBool>);
+pub struct Chat {
+    pub pane: u64,
+    agent: Agent,
+    ended: Arc<AtomicBool>,
+    /// The conversation that the screen of Codex names.
+    shown: Arc<Mutex<Option<String>>>,
+}
 
 impl Drop for Chat {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.ended.store(true, Ordering::Relaxed);
     }
 }
 
 impl Chat {
-    /// `pid` is the Claude Code that runs in `pane`.
-    pub fn open(pane: u64, pid: u32, outputs: Sender<Output>) -> Self {
-        let ended = Arc::new(AtomicBool::new(false));
-        let stop = ended.clone();
+    /// `pid` is the agent that runs in `pane`.
+    pub fn open(pane: u64, agent: Agent, pid: u32, outputs: Sender<Output>) -> Self {
+        let chat = Self {
+            pane,
+            agent,
+            ended: Arc::default(),
+            shown: Arc::default(),
+        };
+        let (stop, shown) = (chat.ended.clone(), chat.shown.clone());
         std::thread::spawn(move || {
-            let Some(folder) = claude_folder() else {
-                return;
-            };
             let mut log = Log::default();
-            let mut first = true;
+            let mut last = None;
             while !stop.load(Ordering::Relaxed) {
+                let id = (shown.lock())
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clone();
                 // `/clear` and `/resume` give the program another conversation.
-                let path = conversation(&folder, pid);
-                let changed = path != log.path;
-                if changed {
+                let path = match (agent, &id) {
+                    (Agent::Claude, _) => claude_folder().and_then(|dir| conversation(&dir, pid)),
+                    (Agent::Antigravity, _) => agy::conversation(pid),
+                    // The path of an id stays, and the search for it reads many folders.
+                    (Agent::Codex, _) if log.path.is_some() && last == Some(id.clone()) => {
+                        log.path.clone()
+                    }
+                    (Agent::Codex, Some(id)) => codex::conversation(id),
+                    (Agent::Codex, None) => None,
+                };
+                let new = path != log.path || last.as_ref() != Some(&id);
+                if new {
                     log = Log {
                         path,
+                        agent,
                         ..Log::default()
                     };
                 }
                 let items = log.read().unwrap_or_default();
-                if first || changed || !items.is_empty() {
-                    let new = first || changed;
-                    let value = json!({ "t": "chat", "pane": pane, "new": new, "items": items });
+                if new || !items.is_empty() {
+                    let unknown = agent == Agent::Codex && id.is_none();
+                    let value = json!({
+                        "t": "chat", "pane": pane, "new": new, "items": items, "unknown": unknown,
+                    });
                     if outputs.send(Output::Json(value)).is_err() {
                         return;
                     }
-                    first = false;
                 }
+                last = Some(id);
                 std::thread::sleep(INTERVAL);
             }
         });
-        Self(ended)
+        chat
+    }
+
+    /// Whether [`Self::screen`] needs the text of the pane.
+    pub fn reads_screen(&self) -> bool {
+        self.agent == Agent::Codex
+    }
+
+    /// A screen without a status line, as while a list is open, changes nothing.
+    pub fn screen(&self, text: &str) {
+        if let Some(id) = codex::shown(text) {
+            *self.shown.lock().unwrap_or_else(PoisonError::into_inner) = Some(id);
+        }
     }
 }
 
-fn claude_folder() -> Option<PathBuf> {
-    let set = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty());
-    let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(".claude"));
+/// The folder of an agent: from the environment, or in the home directory.
+fn folder(variable: &str, name: &str) -> Option<PathBuf> {
+    let set = std::env::var_os(variable).filter(|dir| !dir.is_empty());
+    let home = || Some(PathBuf::from(std::env::var_os("HOME")?).join(name));
     set.map(PathBuf::from).or_else(home)
+}
+
+fn claude_folder() -> Option<PathBuf> {
+    folder("CLAUDE_CONFIG_DIR", ".claude")
 }
 
 /// The file of the conversation that the Claude Code with this `pid` has open. There is none
@@ -94,6 +158,9 @@ fn conversation(folder: &Path, pid: u32) -> Option<PathBuf> {
 #[derive(Default)]
 struct Log {
     path: Option<PathBuf>,
+    agent: Agent,
+    /// The tools of Antigravity that wait for their result.
+    waiting: VecDeque<String>,
     at: u64,
     /// The start of a line that is not complete yet.
     rest: Vec<u8>,
@@ -125,7 +192,11 @@ impl Log {
         let mut items = Vec::new();
         for line in lines.split(|b| *b == b'\n') {
             if let Ok(entry) = serde_json::from_slice(line) {
-                entry_items(&entry, &mut items);
+                match self.agent {
+                    Agent::Claude => entry_items(&entry, &mut items),
+                    Agent::Codex => codex::entry_items(&entry, &mut items),
+                    Agent::Antigravity => agy::entry_items(&entry, &mut self.waiting, &mut items),
+                }
             }
         }
         items.drain(..items.len().saturating_sub(MAX_ITEMS));
@@ -164,18 +235,25 @@ fn is_notice(text: &str) -> bool {
 }
 
 /// What a tool works on, for its line in the chat.
-fn about(input: &Value) -> String {
+fn about(input: &Value) -> &str {
     let keys = [
         "description",
+        "toolSummary",
         "file_path",
+        "Path",
         "command",
+        "CommandLine",
         "pattern",
         "query",
         "url",
     ];
     let found = keys.iter().find_map(|key| input[key].as_str());
-    let line = found.and_then(|text| text.lines().next()).unwrap_or("");
-    short(line, 120)
+    found.unwrap_or("")
+}
+
+fn tool(id: &Value, name: &str, about: &str, input: &str) -> Value {
+    let line = short(about.trim().lines().next().unwrap_or(""), 120);
+    json!({ "is": "tool", "id": id, "name": name, "about": line, "text": short(input, MAX_TOOL) })
 }
 
 /// Adds what an entry of the file shows in the chat.
@@ -231,10 +309,8 @@ fn entry_items(entry: &Value, items: &mut Vec<Value>) {
                     Some("tool_use") => {
                         let input = &part["input"];
                         let all = serde_json::to_string_pretty(input).unwrap_or_default();
-                        items.push(json!({
-                            "is": "tool", "id": part["id"], "name": part["name"],
-                            "about": about(input), "text": short(&all, MAX_TOOL),
-                        }));
+                        let name = part["name"].as_str().unwrap_or("");
+                        items.push(tool(&part["id"], name, about(input), &all));
                     }
                     _ => {}
                 }
