@@ -40,9 +40,22 @@ A second serial port (`ports.sock`) carries the list of the ports that the Linux
 
 ## Tailscale
 
-The Linux has Tailscale of its own, next to the one VPN that iOS allows. `sudo tailscale up` prints
-the link to log in. The login is on the home disk (`/home/.tailscale`), so *Reset System* keeps it.
-A system disk from before Tailscale was in the image gets it with *Reset System*.
+The Linux has Tailscale of its own, next to the one VPN that iOS allows. `ts` (`guest/ts`) needs
+little typing:
+
+| Command | Does |
+|---|---|
+| `ts me@box:2222` | Connects with SSH, and remembers the user and the port |
+| `ts box`, `ts` | Connects again, `ts` to the last machine |
+| `ts ls` | The machines that are online |
+| `ts key` | Shows the public key |
+
+The first time it also logs in to Tailscale (the link goes to the clipboard of the phone) and makes
+an SSH key. Every machine of the tailnet can read the public key at `http://iphone/key`, so that a
+machine can add it without a password.
+
+The login is on the home disk (`/home/.tailscale`), so *Reset System* keeps it. An update of the app
+brings a new `ts` only with *Reset System*.
 
 ## Fast and slow
 

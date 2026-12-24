@@ -1,0 +1,75 @@
+#!/bin/bash
+# ts: SSH to the machines of the tailnet with little typing. It logs in to Tailscale and makes
+# the key when they are missing.
+set -euo pipefail
+usage="ts me@box:2222  connect, and remember it
+ts box          connect again
+ts              connect to the last machine
+ts ls           the machines online
+ts key          show the public key"
+state=${XDG_CONFIG_HOME:-$HOME/.config}/ts/hosts # lines: host user port, the last one used at the end
+key=$HOME/.ssh/id_ed25519
+
+backend() { tailscale status --json --peers=false 2>/dev/null | jq -r '.BackendState // empty'; }
+
+login() {
+    local now line
+    for _ in $(seq 40); do
+        now=$(backend) || true
+        [[ $now == Running ]] && return
+        [[ $now == NeedsLogin || $now == Stopped ]] && break
+        sleep 0.5
+    done
+    [[ -n $now ]] || { echo "ts: tailscaled does not run (sudo cat /run/tailscaled.log)" >&2; exit 1; }
+    sudo tailscale up 2>&1 | while IFS= read -r line; do
+        if [[ $line =~ https://[^[:space:]]+ ]]; then
+            # OSC 52 puts the link on the clipboard of the phone.
+            printf '\e]52;c;%s\a' "$(printf %s "${BASH_REMATCH[0]}" | base64 -w0)"
+            printf 'Log in to Tailscale. The link is copied:\npaste it in Safari.\n\n%s\n\n' "${BASH_REMATCH[0]}"
+        elif [[ -n $line && $line != "To authenticate"* ]]; then
+            printf '%s\n' "$line"
+        fi
+    done
+    [[ $(backend) == Running ]] || { echo "ts: not logged in" >&2; exit 1; }
+}
+
+make_key() {
+    [[ -f $key ]] || ssh-keygen -q -t ed25519 -N '' -C "$USER@$(hostname)" -f "$key"
+    # The tailnet can read the public key at http://<this machine>/key, so a machine can add it
+    # without a password.
+    sudo tailscale serve --bg --http=80 --set-path=/key "text:$(cat "$key.pub")" >/dev/null 2>&1 || true
+}
+
+case ${1:-} in
+    -h | --help | help) echo "$usage"; exit ;;
+    ls)
+        login
+        tailscale status --json | jq -r '.Peer[]? | select(.Online) | .DNSName | split(".")[0]' | sort | column -c "${COLUMNS:-$(tput cols)}"
+        exit ;;
+    key) login; make_key; cat "$key.pub"; exit ;;
+    -*) echo "$usage" >&2; exit 2 ;;
+    '')
+        [[ -s $state ]] || { login; make_key; echo "$usage"; exit; }
+        read -r host user port < <(tail -n 1 "$state") ;;
+    *)
+        target=$1; shift
+        user= port=
+        [[ $target == *@* ]] && { user=${target%%@*}; target=${target#*@}; }
+        [[ $target =~ ^(.+):([0-9]+)$ ]] && { target=${BASH_REMATCH[1]}; port=${BASH_REMATCH[2]}; }
+        host=$target old_user= old_port=
+        [[ -f $state ]] && read -r _ old_user old_port < <(awk -v h="$host" '$1 == h' "$state") || true
+        user=${user:-${old_user:-$USER}} port=${port:-${old_port:-22}} ;;
+esac
+
+login
+make_key
+address=$(tailscale ip -4 "$host" 2>/dev/null) || { echo "ts: no machine $host in the tailnet (ts ls)" >&2; exit 1; }
+mkdir -p "$(dirname "$state")"
+{ [[ -f $state ]] && awk -v h="$host" '$1 != h' "$state"; echo "$host $user $port"; } > "$state.new" || true
+mv "$state.new" "$state"
+# Tailscale proves which machine answers, so a new host key needs no question.
+status=0
+ssh -p "$port" -o HostName="$address" -o HostKeyAlias="$host:$port" -o StrictHostKeyChecking=accept-new \
+    -o ServerAliveInterval=20 "$user@$host" "$@" || status=$?
+[[ $status != 255 ]] || echo "ts: if $host refused the key, add this line to its authorized_keys: $(cat "$key.pub")" >&2
+exit "$status"

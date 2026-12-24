@@ -33,10 +33,11 @@ RUN useradd --create-home --shell /bin/bash --groups sudo dev \
     && echo 'dev ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/dev && chmod 0440 /etc/sudoers.d/dev
 COPY --from=tyttyy /tyttyy /usr/local/bin/tyttyy
 COPY init /usr/local/sbin/pytty-init
+COPY ts /usr/local/bin/ts
 COPY ports /usr/local/lib/pytty/ports
 COPY initramfs-init initramfs.sh /usr/local/lib/pytty/
 COPY profile.sh /etc/profile.d/pytty.sh
-RUN chmod 0755 /usr/local/sbin/pytty-init /usr/local/lib/pytty/* && /usr/local/lib/pytty/initramfs.sh
+RUN chmod 0755 /usr/local/sbin/pytty-init /usr/local/bin/ts /usr/local/lib/pytty/* && /usr/local/lib/pytty/initramfs.sh
 # In the home directory, so that Claude Code can update itself.
 USER dev
 RUN curl -fsSL https://claude.ai/install.sh | bash && ~/.local/bin/claude --version
