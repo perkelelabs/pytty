@@ -233,6 +233,7 @@ impl Workspace {
     }
 
     /// The automatic name of a space in the directory `dir` of this computer.
+    #[cfg(unix)]
     pub(super) fn name_of_directory(&self, dir: &Path) -> String {
         let home = etcetera::home_dir().ok();
         let notifier = self.notifier.clone();
