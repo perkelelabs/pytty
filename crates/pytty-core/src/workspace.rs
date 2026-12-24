@@ -4634,9 +4634,10 @@ impl Workspace {
         wakeup: crate::session::Wakeup,
         start: PaneStart<'_>,
     ) -> Result<Session> {
-        // On Windows a `tyttyy` session is on another machine: the integration would start
-        // PowerShell there with the scripts of this one.
-        if self.platform != Platform::Windows || config.tyttyy.is_none() {
+        if integrates_shell(
+            self.platform,
+            config.tyttyy.as_ref().map(|conn| conn.host()),
+        ) {
             self.config.prepare_shell_integration(&mut config);
         }
         match start {
@@ -5296,6 +5297,13 @@ fn format_running_programs(platform: Platform, programs: &[String], busy_count: 
     }
 }
 
+/// Whether a new shell gets the shell integration: its scripts are files of this computer. On
+/// another machine their paths lead nowhere, and zsh would not even read the user's `.zshrc`.
+/// `host` is that of the `tyttyy` session; on Windows each is on another machine.
+fn integrates_shell(platform: Platform, host: Option<&str>) -> bool {
+    host.is_none_or(|host| host == "local" && platform != Platform::Windows)
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -5368,6 +5376,17 @@ mod tests {
                 LayoutNodeKind::Split { .. } => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn shell_integration_stays_on_this_computer() {
+        for platform in [Platform::MacOs, Platform::Linux] {
+            assert!(integrates_shell(platform, None));
+            assert!(integrates_shell(platform, Some("local")));
+            assert!(!integrates_shell(platform, Some("server")));
+        }
+        assert!(integrates_shell(Platform::Windows, None));
+        assert!(!integrates_shell(Platform::Windows, Some("server")));
     }
 
     #[test]
