@@ -67,9 +67,12 @@ another machine.
 
 ## Chat
 
-On the phone, the button with a speech balloon at the top shows the conversation of Claude Code,
+The button with a speech balloon at the top shows the conversation of Claude Code,
 Codex or Antigravity CLI as a chat: your messages, the answers, and the tools in rows that open. The
-same button goes back to the terminal. The text field at the bottom works as before.
+same button goes back to the terminal. The text field at the bottom of a phone
+works as before. On a computer the chat has its own: Enter sends, Shift+Enter makes a new line and
+Escape stops the agent. The plus button, a pasted picture and a file that you drop on the chat go with
+the next message, as paths.
 
 `pytty-web` reads the conversation from the file that the agent writes, so nothing in the agent
 changes. A long conversation starts at its last part. A question of the agent, such as one about a

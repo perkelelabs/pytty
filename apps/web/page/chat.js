@@ -1,14 +1,20 @@
-// The conversation of an agent as a chat, over its pane on a phone.
+// The conversation of an agent as a chat, over its pane.
 
-import { $, el, icon, iconButton } from "./dom.js";
-import { send } from "./link.js";
+import { $, el, icon, iconButton, toast } from "./dom.js";
+import { chooseFiles, uploadFiles } from "./files.js";
+import { focusInput, press } from "./input.js";
+import { connected, send } from "./link.js";
 import { focusedPane, isHand, S } from "./main.js";
 
 /** The user wants the chat for panes that can have it. */
 let wanted = false;
 /** The pane whose conversation the server sends. */
 let open = null;
+/** The conversation, in a box with the text field that a computer has below it. */
 let view = null;
+let box = null;
+/** By pane. */
+const drafts = new Map();
 const UNKNOWN = "Codex does not show which conversation this is. "
   + "Add thread-id to its status line: /statusline in Codex.";
 /** The tools that wait for their result, by id. */
@@ -21,7 +27,7 @@ const agentName = () => AGENTS[focusedPane()?.agent];
 /** Only those of its own computer. */
 function hasChat() {
   const machine = S.machines.find((each) => each.active);
-  return isHand() && !!agentName() && (!machine || machine.link === "here");
+  return !!agentName() && (!machine || machine.link === "here");
 }
 
 export function chatButton() {
@@ -32,6 +38,7 @@ export function chatButton() {
 function toggle() {
   wanted = !wanted;
   showChat();
+  focusInput();
 }
 
 /** After a change of the focus, of the agent or of the connection. */
@@ -40,17 +47,117 @@ export function showChat(again = false) {
   if (pane !== open || (again && pane !== null)) {
     if (open !== null || pane !== null) send("chat", { pane: pane ?? open, open: pane !== null });
     open = pane;
-    view?.remove();
+    box?.remove();
+    box = null;
     view = null;
     tools.clear();
     if (pane !== null) {
       view = el("div", { id: "chat", role: "log", ariaLabel: "Conversation" },
         el("div.messages"), el("div.state"));
-      $("area").append(view);
+      box = el("div", { id: "chat-box" }, view, field(pane));
+      $("area").append(box);
+      showFiles();
     }
+    // The keys go to what shows now, but a field with the focus elsewhere on the page keeps it.
+    if ([document.body, $("input")].includes(document.activeElement)) focusInput();
   }
+  if (box) place();
   $("top").querySelector(".icon[style*='chat']")?.parentElement.classList.toggle("on", wanted);
   if (view) state();
+}
+
+/** Over the terminal of its pane: other panes of a split stay in view. */
+function place() {
+  const canvas = $("panes").querySelector(`.pane[data-pane="${open}"] canvas`);
+  if (isHand() || !canvas) { box.removeAttribute("style"); return; }
+  const area = $("area").getBoundingClientRect();
+  const at = canvas.getBoundingClientRect();
+  Object.assign(box.style, {
+    left: `${at.left - area.left}px`, top: `${at.top - area.top}px`, width: `${at.width}px`, height: `${at.height}px`,
+  });
+}
+
+/** What the user wrote for a pane and did not send yet, with its files. */
+function draft(pane) {
+  if (!drafts.has(pane)) drafts.set(pane, { text: "", files: [], sending: 0 });
+  return drafts.get(pane);
+}
+
+/** The files go with the next message. */
+export async function attach(files, pane = open) {
+  const mine = draft(pane);
+  mine.sending += 1;
+  try {
+    mine.files.push(...await uploadFiles(files));
+  } finally {
+    mine.sending -= 1;
+  }
+  if (pane === open) showFiles();
+}
+
+function showFiles() {
+  const { files } = draft(open);
+  box.querySelector(".files").replaceChildren(...files.map((file) =>
+    el("span.file", { title: file.path }, el("span", {}, file.name),
+      iconButton("window-close", `Remove ${file.name}`, () => {
+        files.splice(files.indexOf(file), 1);
+        showFiles();
+        focusInput();
+      }))));
+}
+
+/** A path with a space or a quote stays one word for the agent. */
+const quoted = (path) => (/^[\w./@%+=:,-]+$/.test(path) ? path : `'${path.replaceAll("'", "'\\''")}'`);
+
+/** The text field for a computer; a phone has its own below the panes. */
+function field(pane) {
+  const mine = draft(pane);
+  const grow = () => {
+    text.style.height = "auto";
+    text.style.height = `${Math.min(200, text.scrollHeight)}px`;
+  };
+  const submit = () => {
+    if (mine.sending) { toast("The files are not there yet"); return; }
+    const paths = mine.files.map((file) => quoted(file.path)).join(" ");
+    const whole = [paths, text.value].filter((part) => part.trim()).join("\n");
+    if (!whole) return;
+    if (!connected()) { toast("No connection: send the message again"); return; }
+    send("compose", { pane, text: whole, submit: true });
+    text.value = "";
+    mine.text = "";
+    mine.files.length = 0;
+    showFiles();
+    grow();
+  };
+  const name = `Message to ${agentName()}`;
+  const text = el("textarea.entry", {
+    rows: 1, placeholder: name, ariaLabel: name, value: mine.text,
+    oninput: () => { mine.text = text.value; grow(); },
+    onpaste: (event) => {
+      const files = [...event.clipboardData.files];
+      if (!files.length || event.clipboardData.getData("text/plain")) return;
+      event.preventDefault();
+      attach(files, pane);
+    },
+    onkeydown: (event) => {
+      if (event.isComposing) return;
+      if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); submit(); }
+      // Stops the agent, as in the terminal.
+      if (event.key === "Escape") { event.preventDefault(); press("Escape"); }
+    },
+  });
+  requestAnimationFrame(grow);
+  return el("div.write", {}, el("div.files"),
+    el("button.attach", { title: "Attach Files", ariaLabel: "Attach Files", onclick: () => chooseFiles((files) => { attach(files, pane); text.focus(); }) }, icon("list-add")),
+    text,
+    el("button.send", { title: "Send", ariaLabel: "Send", onclick: () => { submit(); text.focus(); } }, icon("go-up")));
+}
+
+/** Gives the text field of a computer the focus. `false` without a chat. */
+export function focusChat() {
+  if (!box) return false;
+  box.querySelector("textarea").focus({ preventScroll: true });
+  return true;
 }
 
 /** What the agent does now. Its questions are on its screen, not in the conversation. */

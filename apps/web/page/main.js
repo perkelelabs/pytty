@@ -165,6 +165,7 @@ function drawTop() {
     iconButton("tab-new", "New Tab", () => { run("new_tab"); focusInput(); }),
     ...(S.new_agent ? [iconButton("list-add", "New Agent", newAgent)] : []),
     tabs,
+    ...[chatButton()].filter(Boolean),
     el("button.flat", { title: "Activity", ariaLabel: "Activity", tabIndex: -1, onclick: () => palette("activity") },
       el("span", { id: "count" }, String(S.tabs.length))),
     iconButton("open-menu", "Main Menu", mainMenu),
