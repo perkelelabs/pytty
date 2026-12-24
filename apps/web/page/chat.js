@@ -13,6 +13,12 @@ let open = null;
 /** The conversation, in a box with the text field that a computer has below it. */
 let view = null;
 let box = null;
+/** What the agent does, in its own words: `{ text, about }`. */
+let work = null;
+/** The messages that the agent has not read yet: `{ text, hidden }`. */
+let queue = [];
+/** How much of its limits each agent has used, by its name: `{ name, used, reset }`. */
+const limits = new Map();
 /** By pane. */
 const drafts = new Map();
 const UNKNOWN = "Codex does not show which conversation this is. "
@@ -51,12 +57,15 @@ export function showChat(again = false) {
     box = null;
     view = null;
     tools.clear();
+    work = null;
+    queue = [];
     if (pane !== null) {
       view = el("div", { id: "chat", role: "log", ariaLabel: "Conversation" },
-        el("div.messages"), el("div.state"));
-      box = el("div", { id: "chat-box" }, view, field(pane));
+        el("div.messages"), el("div.queue"), el("div.state"));
+      box = el("div", { id: "chat-box" }, view, el("div.limits"), field(pane));
       $("area").append(box);
       showFiles();
+      showLimits();
     }
     // The keys go to what shows now, but a field with the focus elsewhere on the page keeps it.
     if ([document.body, $("input")].includes(document.activeElement)) focusInput();
@@ -123,6 +132,7 @@ function field(pane) {
     if (!whole) return;
     if (!connected()) { toast("No connection: send the message again"); return; }
     send("compose", { pane, text: whole, submit: true });
+    chatSent(whole);
     text.value = "";
     mine.text = "";
     mine.files.length = 0;
@@ -164,14 +174,77 @@ export function focusChat() {
 function state() {
   const now = focusedPane()?.state;
   const line = view.querySelector(".state");
-  if (line.dataset.now === String(now)) return;
-  line.dataset.now = String(now);
+  showQueue();
+  const all = JSON.stringify([now, work]);
+  if (line.dataset.now === all) return;
+  const stays = atEnd() || !line.dataset.now?.startsWith(`["${now}"`);
+  line.dataset.now = all;
   if (now === "blocked") {
     line.replaceChildren(el("button.pill.suggested", { onclick: toggle }, `${agentName() ?? "The agent"} asks something: show the terminal`));
   } else {
-    line.replaceChildren(...(now === "working" ? [el("span.mark.working", {}, "Working…")] : []));
+    line.replaceChildren(...(now === "working" ?
+      [el("span.mark.working", {}, work?.text ?? "Working…"), work?.about ? el("small", {}, work.about) : null].filter(Boolean) : []));
   }
-  if (now === "blocked" || now === "working") follow(true);
+  if (now === "blocked" || now === "working") follow(stays);
+}
+
+export function chatStatus({ pane, work: now, limits: used }) {
+  if (!view || pane !== open) return;
+  work = now;
+  // A narrow terminal can have no room for them: then the last ones stay.
+  if (used.length) { limits.set(agentName(), used); showLimits(); }
+  state();
+}
+
+// Messages that wait
+
+const plain = (text) => text.replace(/\s+/g, " ").trim();
+
+/** Only a file of Claude tells what waits. For another agent it is what went from here. */
+export function chatSent(text) {
+  if (!view || agentName() === "Claude" || focusedPane()?.state !== "working") return;
+  queue.push({ text });
+  showQueue();
+  follow(true);
+}
+
+function changeQueue({ does, text, hidden }) {
+  if (does === "enqueue") { queue.push({ text, hidden }); return; }
+  if (does === "popAll") { queue = []; return; }
+  const at = text ? queue.findIndex((each) => plain(each.text) === plain(text)) : 0;
+  if (at >= 0) queue.splice(at, 1);
+}
+
+function showQueue() {
+  const list = view.querySelector(".queue");
+  // An agent that waits for the user has read all; an old file can end with some in the queue.
+  const waits = ["working", "blocked"].includes(focusedPane()?.state) ? queue.filter((each) => !each.hidden) : [];
+  const key = JSON.stringify(waits);
+  if (list.dataset.key === key) return;
+  list.dataset.key = key;
+  list.replaceChildren(...waits.map((each) => el("div.me", {}, each.text, el("small", {}, "Queued"))));
+}
+
+// Limits of the account
+
+/** `3h31m` from now to a time in seconds since 1970. */
+function until(time) {
+  const minutes = Math.max(0, Math.round((time - Date.now() / 1000) / 60));
+  const [days, hours] = [Math.floor(minutes / 1440), Math.floor((minutes % 1440) / 60)];
+  if (days) return `${days}d${hours}h`;
+  return hours ? `${hours}h${minutes % 60}m` : `${minutes}m`;
+}
+
+function showLimits() {
+  const used = limits.get(agentName()) ?? [];
+  box.querySelector(".limits").replaceChildren(...used.map((each) => {
+    const percent = Math.round(each.used);
+    const reset = typeof each.reset === "number" ? until(each.reset) : each.reset;
+    const bar = el("i");
+    bar.style.setProperty("--used", `${Math.min(100, percent)}%`);
+    return el(`span.limit${percent >= 80 ? ".high" : ""}`, {}, el("b", {}, each.name), bar, `${percent}%`,
+      reset ? el("small", {}, `resets in ${reset}`) : null);
+  }));
 }
 
 const atEnd = () => view.scrollHeight - view.scrollTop - view.clientHeight < 80;
@@ -194,14 +267,19 @@ export function chatItems({ pane, new: fresh, items, unknown }) {
   const list = view.querySelector(".messages");
   if (fresh) {
     tools.clear();
+    queue = [];
     list.replaceChildren(...(items.length ? [] : [el("p.none", {}, unknown ? UNKNOWN : "No messages yet")]));
   } else if (items.length) {
     list.querySelector(".none")?.remove();
   }
   for (const item of items) {
+    if (item.is === "queue") { changeQueue(item); continue; }
+    if (item.is === "limits") { limits.set(agentName(), item.limits); showLimits(); continue; }
+    if (item.is === "me" && agentName() !== "Claude") changeQueue({ text: item.text });
     const element = draw(item);
     if (element) list.append(element);
   }
+  showQueue();
   follow(stays);
 }
 

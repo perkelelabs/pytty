@@ -2,7 +2,7 @@
 
 import { $, el, icon } from "./dom.js";
 import { chooseFiles } from "./files.js";
-import { chatJump } from "./chat.js";
+import { chatJump, chatSent } from "./chat.js";
 import { send } from "./link.js";
 import * as panes from "./panes.js";
 import { closeDrawer, focusedPane, isHand, paste, run, S } from "./main.js";
@@ -91,8 +91,10 @@ function grow() {
 
 function submit() {
   const field = $("text");
-  if (field.value) send("compose", { pane: S.focus, text: field.value, submit: true });
-  else press("Enter");
+  if (field.value) {
+    send("compose", { pane: S.focus, text: field.value, submit: true });
+    chatSent(field.value);
+  } else press("Enter");
   field.value = "";
   grow();
 }

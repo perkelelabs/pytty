@@ -58,8 +58,30 @@ fn find(folder: &Path, id: &str, depth: usize) -> Option<PathBuf> {
     paths.into_iter().find(is_it)
 }
 
+/// The windows of the account: 300 minutes are `5h`. `reset` is in seconds since 1970.
+fn limits(limits: &Value) -> Vec<Value> {
+    let windows = ["primary", "secondary"].map(|key| &limits[key]);
+    let each = windows.into_iter().filter_map(|window| {
+        let minutes = window["window_minutes"].as_u64()?;
+        let name = match minutes {
+            m if m >= 1440 => format!("{}d", m / 1440),
+            m => format!("{}h", m.div_ceil(60)),
+        };
+        let used = window["used_percent"].as_f64()?;
+        Some(json!({ "name": name, "used": used, "reset": window["resets_at"] }))
+    });
+    each.collect()
+}
+
 /// Adds what an entry of the file shows in the chat.
 pub fn entry_items(entry: &Value, items: &mut Vec<Value>) {
+    if entry["type"] == "event_msg" && entry["payload"]["type"] == "token_count" {
+        let limits = limits(&entry["payload"]["rate_limits"]);
+        if !limits.is_empty() {
+            items.push(json!({ "is": "limits", "limits": limits }));
+        }
+        return;
+    }
     let item = &entry["payload"]["item"];
     if entry["type"] != "event_msg" || entry["payload"]["type"] != "item_completed" {
         return;
@@ -145,6 +167,25 @@ mod tests {
         fs::write(&path, "").unwrap();
         assert_eq!(find(&folder, ID, 3), Some(path));
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_limits_of_the_account() {
+        let entry = json!({ "type": "event_msg", "payload": { "type": "token_count", "info": null,
+            "rate_limits": {
+                "primary": { "used_percent": 12.5, "window_minutes": 300, "resets_at": 1798160000 },
+                "secondary": { "used_percent": 40.0, "window_minutes": 10080, "resets_at": null } } } });
+        let mut items = Vec::new();
+        entry_items(&entry, &mut items);
+        let limits = json!([
+            { "name": "5h", "used": 12.5, "reset": 1798160000 },
+            { "name": "7d", "used": 40.0, "reset": null },
+        ]);
+        assert_eq!(items, [json!({ "is": "limits", "limits": limits })]);
+        items.clear();
+        let none = json!({ "type": "event_msg", "payload": { "type": "token_count", "rate_limits": null } });
+        entry_items(&none, &mut items);
+        assert!(items.is_empty());
     }
 
     #[test]
