@@ -1,11 +1,14 @@
 //! `PyTTYApp`: the core `Workspace` (windows, tabs, panes, sessions, config, actions).
 
 use std::ffi::{c_char, c_void};
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use pytty_core::{
-    Action, Appearance, Direction, PaneId, PasteOutcome, SplitId, TabId, WindowId, Workspace,
+    Action, Appearance, Direction, PaneId, PasteOutcome, SpawnOptions, SplitId, TabId, WindowId,
+    Workspace,
 };
 
 use crate::{log_err, owned_string, read_bytes, read_str};
@@ -113,6 +116,7 @@ pub unsafe extern "C" fn pytty_app_new(
 /// pytty-pty never writes its own copy to the temporary directory then. Outside a bundle
 /// (`swift run`, tests) pytty-pty's copy is used. Done once per process; a problem comes back
 /// as a startup warning.
+#[cfg(target_os = "macos")]
 fn install_ctty_helper() -> Option<String> {
     static INSTALLED: std::sync::Once = std::sync::Once::new();
     let mut warning = None;
@@ -132,6 +136,12 @@ fn install_ctty_helper() -> Option<String> {
         }
     });
     warning
+}
+
+/// An app on iOS starts no programs: its terminals are of another machine.
+#[cfg(not(target_os = "macos"))]
+fn install_ctty_helper() -> Option<String> {
+    None
 }
 
 /// Starts the scripting server for the `pytty` CLI (docs/scripting.md) at `socket_path`,
@@ -196,6 +206,37 @@ pub(crate) fn pane(id: u64) -> PaneId {
 pub unsafe extern "C" fn pytty_app_open_window(app: *mut PyTTYApp) -> u64 {
     let app = unsafe { self::app(app) };
     log_err("open window", app.ws.open_window(None)).map_or(0, WindowId::get)
+}
+
+/// [`pytty_app_open_window`] with a terminal of the machine `host`, a `[[hosts]]` entry. The
+/// new tabs of the window start there too, when the frontend shows machines
+/// ([`pytty_app_set_shows_machines`]). Returns 0 when the machine does not answer: a
+/// machine that starts can answer a moment later, so try again.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread); `host` is a NUL-terminated UTF-8 string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_open_window_on(app: *mut PyTTYApp, host: *const c_char) -> u64 {
+    let app = unsafe { self::app(app) };
+    let Some(host) = (unsafe { read_str(host) }) else {
+        return 0;
+    };
+    let spawn = SpawnOptions {
+        host: Some(host.to_owned()),
+        ..SpawnOptions::default()
+    };
+    log_err("open window", app.ws.open_window_with(None, &spawn)).map_or(0, WindowId::get)
+}
+
+/// The windows can have spaces of the machines of the config (`[[hosts]]`), and the
+/// connections to them start now. Call it one time, before the first window and after
+/// `pytty_app_set_shows_spaces`.
+///
+/// # Safety
+/// `app` is a live `PyTTYApp` (main thread).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pytty_app_set_shows_machines(app: *mut PyTTYApp, shows: bool) {
+    unsafe { self::app(app) }.ws.set_shows_machines(shows);
 }
 
 /// # Safety

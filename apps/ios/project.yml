@@ -1,0 +1,71 @@
+# The Xcode project of the iPhone app: `just ios build` writes PyTTY.xcodeproj (not checked in).
+name: PyTTY
+options:
+  bundleIdPrefix: com.perkelelabs
+  deploymentTarget:
+    iOS: "26.0"
+  developmentLanguage: en
+configFiles:
+  Debug: Config/PyTTY.xcconfig
+  Release: Config/PyTTY.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_DEFAULT_ACTOR_ISOLATION: MainActor
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+    CODE_SIGN_STYLE: Automatic
+    ARCHS: arm64
+targets:
+  PyTTY:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+      - Assets.xcassets
+      # The render thread and the layout model are those of the Mac app.
+      - path: ../macos/Sources/PyTTY/Terminal/RenderThread.swift
+        group: Shared
+      - path: ../macos/Sources/PyTTYModel/Layout.swift
+        group: Shared
+      - path: ../../docs/licenses.md
+        buildPhase: resources
+        group: Shared
+      - path: build/guest
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - framework: build/PyTTYCore.xcframework
+        embed: false
+      - sdk: Metal.framework
+      - sdk: QuartzCore.framework
+      - sdk: CoreText.framework
+      - sdk: AVFAudio.framework
+    postBuildScripts:
+      - name: Embed QEMU
+        script: '"$SRCROOT/scripts/embed-qemu.sh"'
+        basedOnDependencyAnalysis: false
+    info:
+      path: build/Info.plist
+      properties:
+        CFBundleDisplayName: PyTTY
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        UISupportedInterfaceOrientations: &orientations
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad: *orientations
+        LSApplicationQueriesSchemes: [stikdebug]
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(PYTTY_BUNDLE_ID)
+        CODE_SIGN_ENTITLEMENTS: $(PYTTY_ENTITLEMENTS)
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/VM/Qemu.h
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        OTHER_LDFLAGS: ["-lc++", "-lz"]

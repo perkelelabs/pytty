@@ -564,7 +564,7 @@ pub(crate) struct HiddenFamily {
     pub name: &'static str,
     pub hidden: &'static str,
     /// PostScript names of its fonts start with one of these, hidden or installed.
-    #[cfg_attr(not(target_os = "macos"), allow(dead_code, reason = "macOS only"))]
+    #[cfg_attr(not(target_vendor = "apple"), allow(dead_code, reason = "macOS only"))]
     pub postscript: &'static [&'static str],
 }
 
@@ -660,7 +660,7 @@ impl Discovery {
     /// such.
     fn installed_name(&mut self, name: &str) -> String {
         match HIDDEN_FAMILIES.iter().find(|family| family.name == name) {
-            Some(family) if cfg!(target_os = "macos") && self.find(name).is_none() => {
+            Some(family) if cfg!(target_vendor = "apple") && self.find(name).is_none() => {
                 family.hidden.to_owned()
             }
             _ => name.to_owned(),

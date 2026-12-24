@@ -120,7 +120,7 @@ impl Backend for Sink {
         false
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn trace_next_present(&mut self, _: crate::backend::PresentTrace) {}
 
     fn break_next_frame(&mut self) {}

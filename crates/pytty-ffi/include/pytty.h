@@ -10,7 +10,7 @@
 /**
  * Bumped on every breaking change to `pytty.h`; Swift checks it at startup.
  */
-#define PYTTY_ABI_VERSION 16
+#define PYTTY_ABI_VERSION 17
 
 /**
  * `kind` of the entry functions: `[[triggers]]`.
@@ -1901,6 +1901,27 @@ void pytty_app_free(PyTTYApp *app);
  * `app` is a live `PyTTYApp` (main thread).
  */
 uint64_t pytty_app_open_window(PyTTYApp *app);
+
+/**
+ * [`pytty_app_open_window`] with a terminal of the machine `host`, a `[[hosts]]` entry. The
+ * new tabs of the window start there too, when the frontend shows machines
+ * ([`pytty_app_set_shows_machines`]). Returns 0 when the machine does not answer: a
+ * machine that starts can answer a moment later, so try again.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread); `host` is a NUL-terminated UTF-8 string.
+ */
+uint64_t pytty_app_open_window_on(PyTTYApp *app, const char *host);
+
+/**
+ * The windows can have spaces of the machines of the config (`[[hosts]]`), and the
+ * connections to them start now. Call it one time, before the first window and after
+ * `pytty_app_set_shows_spaces`.
+ *
+ * # Safety
+ * `app` is a live `PyTTYApp` (main thread).
+ */
+void pytty_app_set_shows_machines(PyTTYApp *app, bool shows);
 
 /**
  * # Safety

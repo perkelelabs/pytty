@@ -359,7 +359,7 @@ fn nerd_font_icons_fit_their_cells() {
 /// Mono": every style draws with it, and fallback continues from its own list (PingFang
 /// for Chinese, as the system UI's), not from Times New Roman's (Songti), which opening it
 /// by name gives.
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[test]
 fn sf_mono_draws_every_style_and_falls_back_like_it() {
     let config = FontConfig {

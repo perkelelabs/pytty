@@ -520,26 +520,35 @@ fn decode_reply(tag: u8, body: &[u8]) -> io::Result<Option<Reply>> {
 // ---- Connection and session bridges -----------------------------------------------------
 
 struct TransportProc {
-    pid: Pid,
+    /// `None` for a socket ([`socket_of_transport`]), which has no process.
+    pid: Option<Pid>,
     writer: Mutex<Option<BufWriter<File>>>,
 }
 
 impl Drop for TransportProc {
     fn drop(&mut self) {
         // Close stdin first so `tyttyy serve` / bridge shuts down cleanly and sends UDP Close.
-        drop(self.writer.lock().take());
+        let writer = self.writer.lock().take();
+        let Some(pid) = self.pid else {
+            // The reader thread has a copy of the socket: only a shutdown ends the connection.
+            if let Some(writer) = &writer {
+                let _ = rustix::net::shutdown(writer.get_ref(), rustix::net::Shutdown::Both);
+            }
+            return;
+        };
+        drop(writer);
         let deadline = std::time::Instant::now() + Duration::from_millis(150);
         while std::time::Instant::now() < deadline {
             if matches!(
-                rustix::process::waitpid(Some(self.pid), WaitOptions::NOHANG),
+                rustix::process::waitpid(Some(pid), WaitOptions::NOHANG),
                 Ok(Some(_))
             ) {
                 return;
             }
             thread::sleep(Duration::from_millis(10));
         }
-        let _ = rustix::process::kill_process(self.pid, Signal::TERM);
-        let _ = rustix::process::waitpid(Some(self.pid), WaitOptions::NOHANG);
+        let _ = rustix::process::kill_process(pid, Signal::TERM);
+        let _ = rustix::process::waitpid(Some(pid), WaitOptions::NOHANG);
     }
 }
 
@@ -919,7 +928,22 @@ impl TyttyyConnection {
         let generation = self.generation.fetch_add(1, Ordering::AcqRel) + 1;
         self.link.store(DOWN, Ordering::Release);
         self.pending.lock().clear();
-        let (pid, stdin_fd, stdout_fd) = spawn_transport(&self.transport)?;
+        let (pid, stdin_fd, stdout_fd) = match socket_of_transport(&self.transport) {
+            Some(path) => {
+                // The serial port of a virtual machine takes one connection at a time, and its
+                // `tyttyy serve` must see the end of the old one.
+                if let Some(old) = self.proc.lock().take() {
+                    drop(old);
+                    thread::sleep(SOCKET_PAUSE);
+                }
+                let (stdin_fd, stdout_fd) = connect_socket(path)?;
+                (None, stdin_fd, stdout_fd)
+            }
+            None => {
+                let (pid, stdin_fd, stdout_fd) = spawn_transport(&self.transport)?;
+                (Some(pid), stdin_fd, stdout_fd)
+            }
+        };
         let proc = Arc::new(TransportProc {
             pid,
             writer: Mutex::new(Some(BufWriter::new(File::from(stdin_fd)))),
@@ -1889,6 +1913,27 @@ impl TyttyyChild {
     }
 }
 
+/// How long a socket stays closed before the next connection.
+const SOCKET_PAUSE: Duration = Duration::from_millis(500);
+
+/// The path of the transport `["unix", "<path>"]`: a Unix socket that `tyttyy serve` answers
+/// at its other end. An app that cannot start processes (iOS) uses it.
+fn socket_of_transport(transport: &[String]) -> Option<&str> {
+    match transport {
+        [scheme, path] if scheme == "unix" => Some(path),
+        _ => None,
+    }
+}
+
+fn connect_socket(path: &str) -> io::Result<(OwnedFd, OwnedFd)> {
+    let stream = std::os::unix::net::UnixStream::connect(path)?;
+    // An answer that does not come must not stop the process with a signal.
+    #[cfg(target_vendor = "apple")]
+    rustix::net::sockopt::set_socket_nosigpipe(&stream, true)?;
+    let copy = stream.try_clone()?;
+    Ok((stream.into(), copy.into()))
+}
+
 fn spawn_transport(args: &[String]) -> io::Result<(Pid, OwnedFd, OwnedFd)> {
     let (in_r, in_w) = rustix::pipe::pipe()?;
     let (out_r, out_w) = rustix::pipe::pipe()?;
@@ -2245,5 +2290,48 @@ pub fn handoff_from_tyttyy(handoff_cmd: &[String]) -> io::Result<TyttyyHandedOff
             io::ErrorKind::InvalidData,
             format!("unexpected tyttyy handoff reply tag {other}"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod socket_tests {
+    use std::io::Read;
+
+    use super::*;
+
+    #[test]
+    fn only_unix_and_a_path_is_a_socket() {
+        let transport = |args: &[&str]| args.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            socket_of_transport(&transport(&["unix", "tmp/a.sock"])),
+            Some("tmp/a.sock")
+        );
+        assert_eq!(socket_of_transport(&transport(&["unix"])), None);
+        assert_eq!(socket_of_transport(&transport(&["ssh", "main"])), None);
+        assert_eq!(socket_of_transport(&transport(&["unix", "a", "b"])), None);
+    }
+
+    /// The other end is a serial port that takes the next connection only after this one ends.
+    #[test]
+    fn a_dropped_socket_ends_for_both_sides_while_the_reader_has_a_copy() {
+        let path =
+            std::env::temp_dir().join(format!("pytty-socket-test-{}.sock", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let (writer, reader) = connect_socket(path.to_str().unwrap()).unwrap();
+        let (mut peer, _) = listener.accept().unwrap();
+        std::fs::remove_file(&path).unwrap();
+        for end in [
+            &peer,
+            &std::os::unix::net::UnixStream::from(reader.try_clone().unwrap()),
+        ] {
+            end.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        }
+        drop(TransportProc {
+            pid: None,
+            writer: Mutex::new(Some(BufWriter::new(File::from(writer)))),
+        });
+        assert_eq!(peer.read(&mut [0]).unwrap(), 0);
+        assert_eq!(File::from(reader).read(&mut [0]).unwrap(), 0);
     }
 }

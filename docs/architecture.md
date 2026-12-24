@@ -47,6 +47,7 @@ third_party/
   libghostty-vt-sys  Vendored fork of the libghostty-rs -sys crate: Ghostty pin, MSVC cross-build patch
 apps/
   macos          Swift 6 + AppKit, links PyTTYCore.xcframework built from pytty-ffi
+  ios            Swift 6 + SwiftUI and UIKit, the same xcframework, and a Linux in QEMU (ios.md)
   windows        Rust + windows-rs: Win32, DWM Mica, custom tab strip, DirectComposition surface
   linux          Rust + gtk4-rs + libadwaita: AdwTabView, dmabuf texture + GtkGraphicsOffload
   web            pytty in a browser (web.md): `server` (std threads, HTTP and WebSocket) runs the core,
