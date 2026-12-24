@@ -24,6 +24,7 @@ mod processes;
 mod relaunch;
 mod restore;
 mod servers;
+mod shared_spaces;
 mod sidebar_look;
 mod space_name;
 mod spaces;
@@ -752,6 +753,8 @@ pub struct Workspace {
     /// The daemon that programs outlive the app in (`[restore] processes`).
     processes: processes::Processes,
     servers: servers::Servers,
+    /// The spaces that the clients of a machine share.
+    shared: shared_spaces::SharedSpaces,
     /// The connected screens ([`Workspace::set_screens`]).
     screens: Vec<WindowScreen>,
     /// The last value of `Window::focused_at`.
@@ -858,6 +861,7 @@ impl Workspace {
             broadcast_press: None,
             processes: processes::Processes::default(),
             servers: servers::Servers::default(),
+            shared: Default::default(),
             command_problems: Default::default(),
             insert_path: Default::default(),
             config_failure: None,
@@ -4193,6 +4197,7 @@ impl Workspace {
         for window in regroup {
             self.refresh_tab_order(window);
         }
+        self.sync_shared_spaces();
         self.update_agent_panes();
         self.navigation_rows_check();
         if self.events.iter().any(activity::changes_list) {
@@ -4315,6 +4320,7 @@ impl Workspace {
             _ => {}
         }
         self.events.push(event);
+        self.shared.dirty |= checkpoint;
         if checkpoint && self.checkpoint.has_dir() && self.config.restore.enabled {
             self.checkpoint_dirty = true;
         }
@@ -4652,6 +4658,7 @@ impl Workspace {
 
     /// Hang up a pane's session and forget it (render threads may still hold a handle).
     fn drop_pane(&mut self, pane: PaneId) {
+        self.forget_shared_pane(pane);
         self.auto_profiles.forget(pane);
         self.prompt_panes.remove(&pane);
         self.composer.remove(&pane);

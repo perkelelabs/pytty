@@ -1417,6 +1417,10 @@ impl Session {
     pub fn send_composer(&self, text: &str, submit: bool) -> Result<()> {
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
         self.exit_copy_mode();
+        // Before the bytes: the program can answer them at once, and that result is new.
+        if submit || !normalized.is_empty() {
+            self.end_seen(StatusTracker::seen);
+        }
         let bracketed = { self.shared.vt.lock().bracketed_paste() };
         if !normalized.is_empty() {
             self.paste_inner(&normalized, true)?;
@@ -1452,9 +1456,6 @@ impl Session {
             if changed || !normalized.is_empty() {
                 self.shared.mark_dirty();
             }
-        }
-        if submit || !normalized.is_empty() {
-            self.end_seen(StatusTracker::seen);
         }
         Ok(())
     }
@@ -1588,8 +1589,9 @@ impl Session {
         };
         self.scroll_glide_stop();
         self.input_sent.store(true, Ordering::Release);
-        self.send(bytes.to_vec());
+        // Before the bytes: the program can answer them at once, and that result is new.
         self.end_seen(StatusTracker::seen);
+        self.send(bytes.to_vec());
         if changed {
             self.shared.mark_dirty();
         }
@@ -1629,8 +1631,9 @@ impl Session {
             }
         }
         self.input_sent.store(true, Ordering::Release);
-        self.send(bytes);
+        // Before the bytes: the program can answer them at once, and that result is new.
         self.end_seen(StatusTracker::seen);
+        self.send(bytes);
         // The echo renders when it arrives; only a moved view or an ended selection needs a
         // frame now.
         if changed {

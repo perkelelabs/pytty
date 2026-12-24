@@ -691,18 +691,11 @@ impl Workspace {
         let cwd = session.cwd.as_ref().map(PathBuf::from);
         let cwd = cwd.or_else(|| etcetera::home_dir().ok());
         let name = cwd.as_deref().map(|cwd| self.name_of_directory(cwd));
-        let spawn = SpawnOptions {
-            host: Some("local".into()),
-            session: Some(session.id.clone()),
-            cwd,
-            ..SpawnOptions::default()
-        };
-        // Its own size: another program can show it now.
-        let size = GridSize::new(session.size.cols, session.size.rows);
-        let start = PaneStart::AttachTyttyy(PaneId::new(), None);
-        let pane = self.spawn_pane_with(window, size, None, &spawn, start)?;
-        if let Some(state) = self.panes.get_mut(&pane) {
-            state.adopted = true;
+        let pane = self.open_session(None, window, session)?;
+        if let Some(state) = self.panes.get_mut(&pane)
+            && state.cwd.is_none()
+        {
+            state.cwd = cwd;
         }
         let space = self.window(window).and_then(|w| {
             let layout = &w.layout;
