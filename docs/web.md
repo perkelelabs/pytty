@@ -16,7 +16,7 @@ just web run      # for this computer only: http://127.0.0.1:8790
 | `--owner <login>` | Only this Tailscale login gets in. The page needs `tailscale serve` in front of it |
 | `--anyone` | No login: for tests on this computer. Who opens the page has your shell |
 | `--port <port>` | Default 8790, always on 127.0.0.1 |
-| `--agent <command>` | The command of the New Agent button. A shell stays in the tab when it ends |
+| `--agent <command>` | The command of the New Agent button. It runs on the machine that shows, which must have it. A shell stays in the tab when it ends |
 | `--links <first>-<last>` | Ports for links to servers on the computer (below) |
 | `--page <folder>` | The page, default `../share/pytty-web` next to the program |
 
