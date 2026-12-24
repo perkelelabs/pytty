@@ -9,7 +9,10 @@ struct PyTTYApp: App {
             MainView()
         }
         .onChange(of: phase, initial: true) { _, phase in
-            if phase == .active { VirtualMachine.shared.start() }
+            if phase == .active {
+                VirtualMachine.shared.start()
+                if !Preferences.background { Ports.shared.reopen() }
+            }
             AppModel.shared.activeChanged(phase == .active)
             KeepAlive.shared.update(Preferences.background)
         }
@@ -68,6 +71,22 @@ private struct TerminalPane: UIViewRepresentable {
     }
 }
 
+/// The servers in the Linux, to open in the browser.
+private struct PortsMenu: View {
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Menu {
+            ForEach(Ports.shared.open, id: \.self) { port in
+                Button("localhost:\(String(port))") {
+                    if let url = URL(string: "http://localhost:\(port)") { openURL(url) }
+                }
+            }
+        } label: { Image(systemName: "globe").frame(width: 40, height: 36) }
+            .accessibilityLabel("Servers")
+    }
+}
+
 private struct TabBar: View {
     let model: AppModel
     @Binding var showsSettings: Bool
@@ -105,6 +124,7 @@ private struct TabBar: View {
             }
             Button { model.newTab() } label: { Image(systemName: "plus").frame(width: 40, height: 36) }
                 .accessibilityLabel("New Tab")
+            if !Ports.shared.open.isEmpty { PortsMenu() }
             Button { showsSettings = true } label: { Image(systemName: "gearshape").frame(width: 40, height: 36) }
                 .accessibilityLabel("Settings")
         }

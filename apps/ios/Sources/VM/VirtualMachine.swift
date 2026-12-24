@@ -129,7 +129,7 @@ final class VirtualMachine {
             throw Failure(errorDescription: "The app has no Linux")
         }
         FileManager.default.changeCurrentDirectoryPath(NSHomeDirectory())
-        try? FileManager.default.removeItem(atPath: Self.socket)
+        for path in [Self.socket, Ports.list, Ports.monitor] { try? FileManager.default.removeItem(atPath: path) }
         try? FileManager.default.removeItem(at: Self.consoleLog)
         // QEMU writes its errors to stderr.
         freopen(Self.errorLog.path, "w", stderr)
@@ -164,7 +164,11 @@ final class VirtualMachine {
             + ["-netdev", "user,id=net", "-device", "virtio-net-pci,netdev=net,romfile=",
                "-device", "virtio-rng-pci", "-device", "virtio-serial-pci",
                "-chardev", "socket,id=pytty,path=\(Self.socket),server=on,wait=off",
-               "-device", "virtserialport,chardev=pytty,name=pytty"]
+               "-device", "virtserialport,chardev=pytty,name=pytty",
+               "-chardev", "socket,id=ports,path=\(Ports.list),server=on,wait=off",
+               "-device", "virtserialport,chardev=ports,name=ports",
+               "-chardev", "socket,id=monitor,path=\(Ports.monitor),server=on,wait=off",
+               "-mon", "chardev=monitor,mode=control"]
         let name = engine == .fast ? "qemu-aarch64-softmmu" : "qemu-aarch64-tcti"
         let library = frameworks.appending(path: "\(name).framework/\(name)").path
         let strings = arguments.map { strdup($0) }
@@ -185,6 +189,7 @@ final class VirtualMachine {
         while state == .booting {
             if Self.tail(of: Self.consoleLog).contains("pytty: ready") {
                 state = .running
+                Ports.shared.start()
                 return
             }
             try await Task.sleep(for: .milliseconds(100))

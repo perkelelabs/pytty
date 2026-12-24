@@ -31,11 +31,21 @@ fi
 # iOS stops the clock of the app in the background, and TLS needs the right time.
 (while :; do hwclock --hctosys --utc 2>/dev/null; sleep 20; done) &
 
-port=
+port= ports=
 for name in /sys/class/virtio-ports/*/name; do
-    [ "$(cat "$name")" = pytty ] || continue
-    port=/dev/$(basename "$(dirname "$name")")
+    device=/dev/$(basename "$(dirname "$name")")
+    case $(cat "$name") in
+        pytty) port=$device ;;
+        ports) ports=$device ;;
+    esac
 done
+if [ -n "$ports" ]; then
+    chown dev "$ports"
+    (while :; do
+        setpriv --reuid=dev --regid=dev --init-groups /usr/local/lib/pytty/ports "$ports" 2>>/run/ports.log
+        sleep 1
+    done) &
+fi
 if [ -z "$port" ]; then
     echo "pytty: no terminal port"
     exec bash

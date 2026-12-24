@@ -7,7 +7,7 @@ tyttyy=${1:?usage: build.sh <folder with the sources of tyttyy>}
 mkdir -p "$here/../build/guest"
 context=$(mktemp -d)
 trap 'rm -rf "$context"' EXIT
-cp "$here"/{Dockerfile,init,initramfs-init,initramfs.sh,profile.sh,disks.sh} "$context/"
+cp "$here"/{Dockerfile,init,ports,initramfs-init,initramfs.sh,profile.sh,disks.sh} "$context/"
 rsync -a --exclude target --exclude .git "$tyttyy/" "$context/tyttyy/"
 docker build --platform linux/arm64 --output "type=local,dest=$here/../build/guest" "$context"
 ls -lh "$here/../build/guest"

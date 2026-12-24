@@ -19,7 +19,10 @@ terminals of another computer from a phone, use [the web version](web.md).
 
 The Linux is a machine like any other to the core ([config.md](config.md#other-machines)), with
 `transport = ["unix", "tmp/pytty.sock"]`. QEMU connects that socket to a virtio serial port, where
-`tyttyy serve` answers. There is no TCP port, because every app on the phone could connect to it.
+`tyttyy serve` answers. There is no TCP port for the terminals, because every app on the phone could connect to it.
+
+A second serial port (`ports.sock`) carries the list of the ports that the Linux listens on
+(`guest/ports`), and `Sources/VM/Ports.swift` opens them with the monitor of QEMU (`monitor.sock`).
 
 ## The Linux
 
@@ -30,7 +33,10 @@ The Linux is a machine like any other to the core ([config.md](config.md#other-m
 - No KVM and no GPU. Programs for x86 do not run.
 - Two disks in Application Support: `system.qcow2` and `home.qcow2`. An update of the app does not
   replace them. *Reset System* in the settings makes a new system disk and keeps the home directory.
-- The network goes out through the app. Nothing on the phone or the network can connect to the Linux.
+- The network goes out through the app. A TCP port from 1024 up that a program in the Linux listens
+  on is open on the phone too: Safari shows a development server at `http://localhost:3000`, and the
+  globe above the terminal lists the servers. Other apps on the phone can connect to these ports,
+  other computers cannot.
 
 ## Fast and slow
 
