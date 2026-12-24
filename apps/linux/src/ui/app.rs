@@ -832,6 +832,8 @@ impl PyTTYApplication {
                     app.paste_quoted(pane, with_ws(|ws| ws.paste_escaped(pane, text)));
                 });
             }
+            // Nothing here calls `send_files` yet.
+            WorkspaceEvent::FilesReady { .. } | WorkspaceEvent::FilesFailed { .. } => {}
             WorkspaceEvent::InsertPathReady { pane } => super::insert_path::ready(pane),
             WorkspaceEvent::UpdateInstalled => self.update_installed(),
             WorkspaceEvent::PrefixPending {

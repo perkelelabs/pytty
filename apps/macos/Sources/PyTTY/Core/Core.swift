@@ -311,6 +311,21 @@ final class Core {
         return (String(cString: raw), confirm)
     }
 
+    /// Copies files to the machine of `pane`, when that is not this Mac: `FILES_READY` or
+    /// `FILES_FAILED` follows. False when the program in the pane can read the paths as they are.
+    func sendFiles(_ paths: [String], pane: PaneID) -> Bool {
+        var cPaths: [UnsafePointer<CChar>?] = paths.map { UnsafePointer(strdup($0)) }
+        defer { cPaths.forEach { free(UnsafeMutablePointer(mutating: $0)) } }
+        return pytty_app_send_files(handle, pane.raw, &cPaths, cPaths.count)
+    }
+
+    /// Saves `data` as a file `name` on the machine of `pane`; the events of `sendFiles` follow.
+    func sendData(_ data: Data, name: String, pane: PaneID) {
+        data.withUnsafeBytes {
+            pytty_app_send_data(handle, pane.raw, name, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+        }
+    }
+
     /// `text` for a confirmation dialog: control characters visible, a long text cut in the middle.
     func textPreview(_ text: String) -> String {
         guard let raw = pytty_text_preview(text) else { return text }

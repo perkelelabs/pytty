@@ -23,6 +23,7 @@ mod navigation;
 mod processes;
 mod relaunch;
 mod restore;
+mod send_files;
 mod servers;
 mod sidebar_look;
 mod space_name;
@@ -182,6 +183,19 @@ pub enum WorkspaceEvent {
     InsertPathReady {
         pane: PaneId,
     },
+    /// The files of [`Workspace::send_files`] are where the program in `pane` can read them:
+    /// type `text`, their quoted paths with a space at the end. With `confirm`, ask first, as
+    /// for [`Workspace::dropped_paths`].
+    FilesReady {
+        pane: PaneId,
+        text: String,
+        confirm: bool,
+    },
+    /// [`Workspace::send_files`] did not work, and nothing was typed: tell the user.
+    FilesFailed {
+        pane: PaneId,
+        error: String,
+    },
     /// A newer build of pytty is installed, and its notice is to show: put the banner row of
     /// [`Workspace::update_notice`] in each terminal window, the hotkey window too. It comes
     /// again when one more build is installed. Never on Windows.
@@ -247,6 +261,7 @@ pub use restore::{
     SavedNode, SavedPane, SavedPinned, SavedSession, SavedSpace, SavedTab, SavedWindow,
     default_state_dir,
 };
+pub use send_files::FileToSend;
 pub use servers::{ServerPick, ServerRow};
 pub use sidebar_look::{STATE_CONTRAST, SidebarLook};
 pub use spaces::{
@@ -740,6 +755,7 @@ pub struct Workspace {
     command_problems: command_check::CommandProblems,
     /// The folder that Insert Path reads.
     insert_path: insert_path::Listing,
+    sending: send_files::Sending,
     /// Why the last load of the config file failed, until a load succeeds: the first line
     /// of the config warnings.
     config_failure: Option<ConfigDiagnostic>,
@@ -860,6 +876,7 @@ impl Workspace {
             servers: servers::Servers::default(),
             command_problems: Default::default(),
             insert_path: Default::default(),
+            sending: Default::default(),
             config_failure: None,
             watch_failure: None,
             quick_exit: ended::QUICK_EXIT,
@@ -4090,6 +4107,7 @@ impl Workspace {
         }
         self.take_command_check();
         self.take_insert_path_ready();
+        self.take_sent_files();
         self.take_installed_build();
         self.take_space_names();
         self.check_machine_links();
